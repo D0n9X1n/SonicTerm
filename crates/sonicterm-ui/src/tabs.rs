@@ -74,6 +74,8 @@ pub enum MarkKind {
     Notify,
     /// A command finished after this many seconds, recorded when the tab got the mark.
     Finished(u64),
+    /// An agent in the tab became blocked or failed.
+    NeedsYou,
 }
 
 /// Why a tab needs the user, set while it is not the active tab and cleared when it is visited.
@@ -85,13 +87,16 @@ pub struct TabMarks {
     pub notify: bool,
     /// A command that ran this many seconds finished.
     pub finished_secs: Option<u64>,
+    /// An agent in the tab is blocked or failed. Never stored on the tab: it is read from the
+    /// tab's panes when the marks are listed, so it lasts while it is reported.
+    pub needs_you: bool,
 }
 
 impl TabMarks {
     /// Whether any source marked the tab.
     #[must_use]
     pub fn is_marked(&self) -> bool {
-        self.bell || self.notify || self.finished_secs.is_some()
+        self.bell || self.notify || self.finished_secs.is_some() || self.needs_you
     }
 }
 
@@ -741,6 +746,17 @@ impl TabBar {
             self.last_mark = Some((id, kind));
         }
         !before.is_marked() && after.is_marked()
+    }
+
+    /// Record that an agent in tab `index` newly needs the user, as the newest mark, so a reader
+    /// hears it in the order it happened among bells and finishes. Nothing is stored on the tab,
+    /// whose status marker shows it.
+    pub fn note_needs_you(&mut self, index: usize) {
+        if let Some(tab) = self.tabs.get(index) {
+            let id = tab.id;
+            self.mark_seq += 1;
+            self.last_mark = Some((id, MarkKind::NeedsYou));
+        }
     }
 
     /// How many marks tabs have newly got, and the tab and kind of the newest.

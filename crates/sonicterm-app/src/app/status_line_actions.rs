@@ -514,9 +514,17 @@ impl App {
     pub(in crate::app) fn activate_next_alert(&mut self, window_id: WindowId) {
         let next_marked = |window: &WindowState, from: usize| {
             let count = window.tabs.len();
-            (1..=count)
-                .map(|step| (from + step) % count)
-                .find(|index| window.tabs.tabs()[*index].marks.is_marked())
+            let marked: Vec<usize> =
+                super::marked_tabs(window).into_iter().map(|(number, _)| number - 1).collect();
+            // The active tab is where the user is: it is never the next one to go to. Another
+            // window (`from` past its last tab) is searched from its first tab.
+            let order: Vec<usize> = if from >= count {
+                (0..count).collect()
+            } else {
+                // When: `from` is this window's active tab, the tabs after it, wrapping, without it.
+                (1..count).map(|step| (from + step) % count).collect()
+            };
+            order.into_iter().find(|index| marked.contains(index))
         };
         let here = self
             .registry

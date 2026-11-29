@@ -324,6 +324,7 @@ status-spoken-pane-zoomed = ペインをズーム中
 status-spoken-alert-tab = タブ { $tab }：{ $sources }
 status-spoken-alert-bell = ベル
 status-spoken-alert-notify = 通知
+status-spoken-alert-needs-you = 対応が必要
 status-spoken-alert-finished = { $duration } で終了
 status-spoken-alert-windows = ほかに { $count } ウィンドウに通知あり
 status-spoken-clip-written = クリップボードに { $size } を書き込み

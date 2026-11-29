@@ -511,17 +511,21 @@ fn apply_alerts_keys(alerts: &mut AlertsSettings, table: &toml::Table) -> Result
     }
     if let Some(value) = table.get("sources") {
         let sources = value.as_array().context("sources must be a list")?;
-        let (mut bell, mut notify, mut finished) = (false, false, false);
+        let (mut bell, mut notify, mut finished, mut needs_you) = (false, false, false, false);
         for source in sources {
             match source.as_str() {
                 Some("bell") => bell = true,
                 Some("notify") => notify = true,
                 Some("finished") => finished = true,
+                Some("needs_you") => needs_you = true,
                 // An unknown source fails the load rather than silently marking nothing.
-                _ => bail!("sources entries must be \"bell\", \"notify\" or \"finished\""),
+                _ => bail!(
+                    "sources entries must be \"bell\", \"notify\", \"finished\" or \"needs_you\""
+                ),
             }
         }
-        (alerts.bell, alerts.notify, alerts.finished) = (bell, notify, finished);
+        (alerts.bell, alerts.notify, alerts.finished, alerts.needs_you) =
+            (bell, notify, finished, needs_you);
     }
     Ok(())
 }

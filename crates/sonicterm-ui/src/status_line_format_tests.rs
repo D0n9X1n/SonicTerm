@@ -422,6 +422,41 @@ fn history_font_and_size_show_only_active_display() {
 }
 
 #[test]
+fn alerts_names_an_agent_that_needs_you() {
+    // A tab whose agent is blocked or failed reads "needs you" in the spoken value, beside any
+    // other source on that tab.
+    use crate::tabs::TabMarks;
+    let i18n = translator("en");
+    let waiting = TabMarks { needs_you: true, bell: true, ..Default::default() };
+    let inputs = StatusLineInputs {
+        alerts: AlertsInput { tabs: vec![(3, waiting)], other_windows: 0 },
+        ..idle_inputs()
+    };
+    let view = build_view(&developer(), false, &inputs, &i18n, NumberStyle::POINT);
+    let alerts =
+        view.segments.into_iter().find(|segment| segment.id == StatusSegmentId::Alerts).unwrap();
+    assert_eq!(text_of(&alerts.parts), "Alerts: #3");
+    assert_eq!(alerts.spoken.value, "tab 3: needs you, bell");
+    // Each translation says it in its own words, never through the English fallback.
+    let alone = TabMarks { needs_you: true, ..Default::default() };
+    let inputs = StatusLineInputs {
+        alerts: AlertsInput { tabs: vec![(3, alone)], other_windows: 0 },
+        ..idle_inputs()
+    };
+    for (locale, said) in [("zh-CN", "标签页 3：需要你"), ("ja", "タブ 3：対応が必要")]
+    {
+        let i18n = translator(locale);
+        let view = build_view(&developer(), false, &inputs, &i18n, NumberStyle::POINT);
+        let alerts = view
+            .segments
+            .into_iter()
+            .find(|segment| segment.id == StatusSegmentId::Alerts)
+            .unwrap();
+        assert_eq!(alerts.spoken.value, said, "{locale}");
+    }
+}
+
+#[test]
 fn alerts_lists_marked_tabs_and_names_each_source() {
     // `Alerts: #2 #3` in tab order, `+N` past four tabs, `+1 window` for marks elsewhere; the
     // spoken value names each source and never says a program is waiting. It is protected and

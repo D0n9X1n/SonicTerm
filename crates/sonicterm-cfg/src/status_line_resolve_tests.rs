@@ -371,13 +371,22 @@ fn alerts_settings_resolve() {
     let defaults = StatusLineConfig::default().resolve().unwrap();
     assert_eq!(defaults.alerts, AlertsSettings::default());
     assert!(defaults.alerts.bell && defaults.alerts.notify && defaults.alerts.finished);
+    assert!(defaults.alerts.needs_you, "an agent that needs you marks by default");
     assert_eq!(defaults.alerts.min_secs, 10);
     let config = parse("[status_line.segment.alerts]\nmin_secs = 0\nsources = [\"bell\"]\n");
     let resolved = config.resolve().unwrap();
     assert_eq!(
         resolved.alerts,
-        AlertsSettings { min_secs: 0, bell: true, notify: false, finished: false }
+        AlertsSettings {
+            min_secs: 0,
+            bell: true,
+            notify: false,
+            finished: false,
+            needs_you: false
+        }
     );
+    let agents = parse("[status_line.segment.alerts]\nsources = [\"needs_you\"]\n");
+    assert!(agents.resolve().unwrap().alerts.needs_you);
     assert!(config.unknown_keys().is_empty());
     assert!(!StatusSegmentId::Alerts.meta().allows_always);
     assert!(StatusSegmentId::Alerts.meta().clickable);

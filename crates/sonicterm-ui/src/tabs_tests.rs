@@ -832,3 +832,19 @@ fn the_status_marker_is_measured_and_held_like_other_content() {
     bar.refresh_content_widths(now, false, 1, false, column_width);
     assert!(bar.tabs()[0].content_width_px().unwrap() > plain);
 }
+
+/// Recording that an agent newly needs the user makes it the newest mark of its tab and stores
+/// nothing on the tab.
+#[test]
+fn noting_needs_you_is_the_newest_mark_and_stores_nothing() {
+    let mut bar = TabBar::new();
+    bar.push(Tab::new("front"));
+    bar.push(Tab::new("agent"));
+    let (start, _) = bar.last_mark();
+    bar.note_needs_you(1);
+    let agent = bar.tabs()[1].id;
+    assert_eq!(bar.last_mark(), (start + 1, Some((agent, MarkKind::NeedsYou))));
+    assert!(!bar.tabs()[1].marks.is_marked(), "nothing stored");
+    bar.note_needs_you(9);
+    assert_eq!(bar.last_mark().0, start + 1, "no such tab");
+}

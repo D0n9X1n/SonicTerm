@@ -174,6 +174,8 @@ pub(crate) struct Announcement {
     pub(crate) text: String,
     /// Errors interrupt; everything else waits its turn.
     pub(crate) assertive: bool,
+    /// Which delivery this is, so the same words said again are a new update for the reader.
+    pub(crate) serial: u64,
 }
 
 /// How bad the health segment is.
@@ -203,6 +205,8 @@ pub(crate) struct Pending {
     assertive: bool,
     /// When the transition happened.
     queued_at: Instant,
+    /// It says an agent needs the user, so it is dropped once that source is left out.
+    needs_you: bool,
 }
 
 /// One exposed segment: what a request against it must still find.
@@ -270,6 +274,10 @@ pub(crate) struct WindowAccessibility {
     resize_epoch: u64,
     /// The tab bar's new-mark count when last read; a higher count means a tab got a new mark.
     seen_mark: u64,
+    /// Deliveries so far; each one gives the node a new serial, so a repeat still updates it.
+    delivered: u64,
+    /// The announcement the last tree sent carried, so the same words said again are first cleared.
+    spoken: Option<Announcement>,
     /// A connection reached a warm spare: its first flush as a terminal window takes the baseline.
     baseline_pending: bool,
     /// The ledger charge of this model, under the window's owner.
@@ -369,7 +377,7 @@ impl WindowAccessibility {
         settings: &ResolvedAccessibility,
         id: StatusSegmentId,
         text: String,
-        assertive: bool,
+        (assertive, needs_you): (bool, bool),
         now: Instant,
     ) {
         if !settings.announce.contains(&id) {
@@ -377,20 +385,12 @@ impl WindowAccessibility {
             return;
         }
         self.queue.retain(|pending| pending.id != id);
-        if self.announced.get(&id).is_some_and(|(_, said)| *said == text) {
-            // When: the latest transition says what `announced` last said, nothing new is queued.
+        if !needs_you && self.announced.get(&id).is_some_and(|(_, said)| *said == text) {
+            // When: not needs_you and the latest transition says what `announced` last said,
+            // nothing new is queued; an agent needing the user again is always news.
             return;
         }
-        self.queue.push(Pending { id, text, assertive, queued_at: now });
-    }
-
-    /// When `pending` may be delivered: after its segment's interval and the announcement spacing.
-    fn ready_at(&self, pending: &Pending, interval: Duration) -> Instant {
-        let segment = self
-            .announced
-            .get(&pending.id)
-            .map_or(pending.queued_at, |(at, _)| (*at + interval).max(pending.queued_at));
-        self.last_delivery.map_or(segment, |last| segment.max(last + ANNOUNCE_SPACING))
+        self.queue.push(Pending { id, text, assertive, queued_at: now, needs_you });
     }
 
     /// Put the most urgent ready transition on the announcement node, assertive before polite and
@@ -413,17 +413,9 @@ impl WindowAccessibility {
         let pending = self.queue.remove(index);
         self.announced.insert(pending.id, (now, pending.text.clone()));
         self.last_delivery = Some(now);
-        self.announcement = Some(Announcement { text: pending.text, assertive: pending.assertive });
-    }
-
-    /// When the next queued transition becomes ready.
-    fn next_wake(&self, settings: &ResolvedAccessibility) -> Option<Instant> {
-        let interval = Duration::from_millis(settings.announce_min_interval_ms);
-        self.queue
-            .iter()
-            .filter(|pending| settings.announce.contains(&pending.id))
-            .map(|pending| self.ready_at(pending, interval))
-            .min()
+        self.delivered += 1;
+        let (text, assertive, serial) = (pending.text, pending.assertive, self.delivered);
+        self.announcement = Some(Announcement { text, assertive, serial });
     }
 
     /// Bytes this model retains as allocated storage: hash tables through the shared table estimate
@@ -440,6 +432,7 @@ impl WindowAccessibility {
             + self.queue.iter().map(|pending| pending.text.capacity()).sum::<usize>()
             + self.structure.segments.capacity() * std::mem::size_of::<Exposed>()
             + self.announcement.as_ref().map_or(0, |said| said.text.capacity())
+            + self.spoken.as_ref().map_or(0, |said| said.text.capacity())
             + self.health_text.as_ref().map_or(0, String::capacity)
             + targets
     }
@@ -454,6 +447,7 @@ impl WindowAccessibility {
 }
 
 /// Everything a window's tree is built from.
+#[derive(Clone)]
 pub(crate) struct TreeInputs<'strip> {
     /// The window's native title, the root's name.
     pub(crate) title: String,
@@ -734,6 +728,8 @@ impl App {
             })
             .unwrap_or_default();
         let mut due: Vec<(StatusSegmentId, String, bool)> = Vec::new();
+        let needs_you_listed = self.lists_needs_you(window_id);
+        let mut needs_you_due = false;
         if !baseline {
             // Changes since the last flush announce; a baseline only records what is there.
             if (severity, &health_text) != (previous_health, &previous_text) {
@@ -744,9 +740,9 @@ impl App {
                     .unwrap_or_else(|| self.i18n.translate("status-accessible-recovered"));
                 due.push((StatusSegmentId::Health, text, severity == Severity::Error));
             }
-            let phrase = last_mark
-                .filter(|_| mark_seq != seen_mark)
-                .and_then(|(tab, kind)| self.mark_phrase(window_id, tab, kind));
+            let newest = last_mark.filter(|_| mark_seq != seen_mark);
+            needs_you_due = newest.is_some_and(|(_, kind)| kind == MarkKind::NeedsYou);
+            let phrase = newest.and_then(|(tab, kind)| self.mark_phrase(window_id, tab, kind));
             if let Some(phrase) = phrase {
                 // The newest mark since the last flush; its `alerts` entry replaces one still
                 // waiting, so at most one alert is pending.
@@ -778,10 +774,13 @@ impl App {
         state.health_text = health_text;
         state.seen_mark = mark_seq;
         state.baseline_pending = false;
-        // A reload that stopped announcing a segment drops its pending transition and deadline.
-        state.queue.retain(|pending| settings.announce.contains(&pending.id));
+        // A reload that stopped announcing a segment, or left out `needs_you`, drops what it queued.
+        state.queue.retain(|pending| {
+            settings.announce.contains(&pending.id) && (needs_you_listed || !pending.needs_you)
+        });
         for (id, text, assertive) in due {
-            state.queue_transition(&settings, id, text, assertive, now);
+            let needs_you = needs_you_due && id == StatusSegmentId::Alerts;
+            state.queue_transition(&settings, id, text, (assertive, needs_you), now);
         }
         state.deliver_due(&settings, now);
         let wake = state.next_wake(&settings);
@@ -825,6 +824,7 @@ impl App {
         (&inputs.announcement, inputs.focus).hash(&mut hasher);
         let hash = hasher.finish();
         if state.sent_hash != Some(hash) {
+            state.clear_a_repeat(&inputs);
             let update = build_tree(&inputs);
             state.sent_hash = Some(hash);
             tracing::debug!(?window_id, nodes = update.nodes.len(), "accessibility tree sent");
@@ -928,6 +928,7 @@ impl App {
                     state.sent_hash = None;
                     state.structure = Structure::default();
                     state.announcement = None;
+                    state.spoken = None;
                     // The model is freed, not only emptied, so nothing stays allocated for it.
                     state.queue = Vec::new();
                     state.announced = HashMap::new();

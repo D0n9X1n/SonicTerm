@@ -209,6 +209,10 @@ pub(crate) struct StatusLineState {
     hidden_alerts: Option<Option<sonicterm_cfg::status_line::AlertsSettings>>,
     /// A pane retired since the last sync, so the per-pane records are pruned once.
     pub(super) panes_retired: bool,
+    /// The tabs, in any window, whose agent needed the user when last recorded; a tab not here that
+    /// needs it now is new. Tab ids are unique across windows, so a tab moved to another window
+    /// keeps its record.
+    pub(super) needs_you_tabs: Vec<sonicterm_ui::tabs::TabId>,
 }
 
 /// One window's latest input refusal, failure or block; it retains no input bytes.
@@ -702,6 +706,22 @@ impl App {
         // hidden sync, so that sync's record no longer describes every window.
         self.status_line.hidden_alerts = None;
         self.current_tab_marks_settings()
+    }
+
+    /// Whether the applied alerts sources list `needs_you`, whatever any window last synced.
+    pub(super) fn needs_you_listed(&self) -> bool {
+        self.status_line.resolved.alerts.needs_you
+    }
+
+    /// Tests: apply alerts sources with or without `needs_you`, as a reload would.
+    #[cfg(test)]
+    pub(super) fn __test_list_needs_you(&mut self, listed: bool) {
+        self.status_line.resolved.alerts.needs_you = listed;
+        for window in self.registry.windows.values_mut() {
+            if let Some(settings) = window.alert_settings.as_mut() {
+                settings.needs_you = listed;
+            }
+        }
     }
 
     /// The alert settings `[notifications] tab_marks` gives a window from the applied config.

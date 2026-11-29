@@ -139,6 +139,7 @@ pub(super) fn allocated_bytes(state: &WindowAccessibility) -> usize {
         + state.queue.iter().map(|pending| pending.text.capacity()).sum::<usize>()
         + state.structure.segments.capacity() * std::mem::size_of::<Exposed>()
         + state.announcement.as_ref().map_or(0, |said| said.text.capacity())
+        + state.spoken.as_ref().map_or(0, |said| said.text.capacity())
         + state.health_text.as_ref().map_or(0, String::capacity)
         + sonicterm_types::retained_hash_table_bytes::<u64, RequestTarget>(
             state.targets.lock().unwrap().capacity(),

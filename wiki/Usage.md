@@ -205,9 +205,17 @@ ASCII marker before the tab's text: `[!]` blocked (waiting for you), `[x]` error
 to the most recently changed report. The marker is separate from the title, so it never changes
 the tab name, the window title or a rename, and it updates for a background tab or an inactive
 split too. Working, blocked and idle reports end at the next shell prompt or when the program
-exits; done and error stay until you focus that pane or type into it. The marker is a hint only:
+exits; done and error stay until you focus that pane or type into it. So blocked (`[!]`, an agent
+waiting for your answer) stays across visits until the program reports a new state, while error
+(`[x]`) clears once you focus or type into the pane. Blocked and error count as an
+agent that needs you: the `alerts` segment lists that tab, a screen reader hears "needs you", and
+the segment's click goes to it (source `needs_you`, see [Configuration](Configuration)).
+Through tmux or rmux these reports do not arrive; see [Terminal Multiplexers](Terminal-Multiplexers).
+The marker is a hint only:
 it never switches tabs, focuses a window, types or notifies. It uses ASCII rather than kitty's
 symbol glyphs, so it needs no symbol font.
+
+![Four tabs in SonicTerm: the active tab "notes" in front, "agent 1" marked [!] because its agent waits for an answer, "agent 2" marked [done], and a dot before "build", whose program rang the bell](https://raw.githubusercontent.com/D0n9X1n/SonicTerm/main/assets/screenshots/agent-tabs.png)
 
 ### Window names and numbers
 

@@ -665,6 +665,13 @@ pub(super) fn tab_status_marker(
     }
 }
 
+/// Whether an agent in the tab of `leaves` needs the user: the most urgent record of its panes is
+/// blocked or error. Read from the panes, so a window that has not drawn since still answers.
+pub(super) fn tab_needs_you(leaves: &[u64], panes: &HashMap<u64, super::PaneState>) -> bool {
+    use sonicterm_ui::tabs::StatusMarker;
+    matches!(tab_status_marker(leaves, panes), Some(StatusMarker::Blocked | StatusMarker::Error))
+}
+
 impl super::PaneState {
     /// Store `summary` when it is newer than the stored one; returns whether it was stored. A
     /// worker summary older than an acknowledgment the App already applied is dropped.
@@ -744,6 +751,34 @@ impl App {
         if stored {
             self.redraw_window_of_pane(pane_id);
         }
+        self.record_needs_you();
+    }
+
+    /// Record each tab that newly needs the user as its window's newest mark, after every stored
+    /// report and every dispatch (a visit or key may expose a blocked record under an
+    /// acknowledged one), while the applied sources list `needs_you`. A tab that already needed
+    /// the user is not new, whichever of its panes reports; one that stopped and needs it again
+    /// is, and a tab moved to another window is not. The record follows either way, so a later
+    /// change of the sources never replays old news.
+    pub(super) fn record_needs_you(&mut self) {
+        let listed = self.needs_you_listed();
+        let known = std::mem::take(&mut self.status_line.needs_you_tabs);
+        let mut now = Vec::new();
+        for window in self.registry.windows.values_mut() {
+            let tabs = window.tab_states.iter().zip(window.tabs.tabs());
+            let needing: Vec<sonicterm_ui::tabs::TabId> = tabs
+                .filter(|(state, _)| tab_needs_you(&state.tree.leaves(), &window.panes))
+                .map(|(_, tab)| tab.id)
+                .collect();
+            for tab in needing.iter().filter(|tab| listed && !known.contains(tab)) {
+                // A tab newly needs the user: it is the newest mark of the window holding it.
+                if let Some(index) = window.tabs.index_of(*tab) {
+                    window.tabs.note_needs_you(index);
+                }
+            }
+            now.extend(needing);
+        }
+        self.status_line.needs_you_tabs = now;
     }
 
     /// Ask the window holding `pane_id` for a frame, so its tab markers are read again.
@@ -762,16 +797,19 @@ impl App {
         self.acknowledge_tab_activations();
         // A tab switch, split move, closed pane or moved tab in the keyboard window is reported once.
         self.settle_focus_reports();
-        // Only the frontmost window has a focused pane; others lost theirs on their blur.
-        if let Some(win_id) = self.registry.frontmost_window {
+        // Only the keyboard window has a focused pane; others lost theirs on their blur.
+        if let Some(win_id) = self.keyboard_window() {
             self.acknowledge_focused_status_in(win_id);
         }
+        // A visit or key may have exposed a blocked record under an acknowledged one.
+        self.record_needs_you();
     }
 
     /// Acknowledge focus in window `win_id`: after an event, and before its markers are read for a
     /// frame.
     pub(super) fn acknowledge_focused_status_in(&mut self, win_id: WindowId) {
-        let frontmost = self.registry.frontmost_window == Some(win_id);
+        // Seen follows keyboard focus, never a window recorded for commands without taking focus.
+        let frontmost = self.keyboard_window() == Some(win_id);
         if let Some(window) = self.registry.windows.get_mut(&win_id) {
             acknowledge_focused_status(window, win_id, frontmost);
         }
@@ -799,3 +837,7 @@ mod program_state_occasion_tests;
 #[cfg(test)]
 #[path = "program_state_status_tests.rs"]
 mod program_state_status_tests;
+
+#[cfg(test)]
+#[path = "program_state_needs_you_tests.rs"]
+mod program_state_needs_you_tests;

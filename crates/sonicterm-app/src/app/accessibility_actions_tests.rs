@@ -550,3 +550,70 @@ fn space_runs_a_focused_segment_while_mouse_clicks_are_off() {
         assert!(!app.status_line_shown(), "{key:?} ran the segment's click");
     }
 }
+
+#[test]
+fn a_background_agent_that_needs_you_is_announced() {
+    // A connected reader hears a background tab's agent become blocked; with `needs_you` left out
+    // of the alerts sources it hears nothing.
+    for (listed, heard) in [(true, Some("Alerts tab 2: needs you")), (false, None)] {
+        let (mut app, window_id) = app_with_tabs(&["one", "two"]);
+        app.registry.windows.get_mut(&window_id).unwrap().tabs.activate(0);
+        let start = Instant::now();
+        activate(&mut app, window_id, start);
+        app.__test_list_needs_you(listed);
+        // The agent's report reaches the App as the VT worker hands it over.
+        let pane_id = app.registry.windows[&window_id].tab_states[1].active_pane;
+        let summary = {
+            let pane = app.registry.pane_mut(pane_id).unwrap();
+            let events = pane.parser.lock().advance(b"\x1b]7501;state=blocked:kind=permission\x07");
+            events.into_iter().rev().find_map(|event| match event {
+                sonicterm_vt::vt::VtEvent::ProgramStatus(summary) => Some(summary),
+                _ => None,
+            })
+        };
+        app.note_program_status(pane_id, summary.expect("a blocked summary"));
+        let _ = app.flush_accessibility(start + Duration::from_secs(1));
+        assert_eq!(
+            announced(&app, window_id).map(|said| said.text).as_deref(),
+            heard,
+            "listed={listed}"
+        );
+    }
+}
+
+#[test]
+fn a_reload_without_needs_you_drops_a_needs_you_announcement_still_waiting() {
+    // A blocked agent's announcement waiting for the alerts interval is never spoken once a reload
+    // takes `needs_you` out of the alerts sources.
+    let (mut app, window_id) = app_with_tabs(&["one", "two", "three"]);
+    app.registry.windows.get_mut(&window_id).unwrap().tabs.activate(0);
+    let start = Instant::now();
+    activate(&mut app, window_id, start);
+    app.registry.windows.get_mut(&window_id).unwrap().tabs.mark(2, |marks| marks.bell = true);
+    let _ = app.flush_accessibility(start + Duration::from_secs(1));
+    let first = announced(&app, window_id).map(|said| said.text);
+    assert_eq!(first.as_deref(), Some("Alerts tab 3: bell"), "the bell is heard first");
+    let pane_id = app.registry.windows[&window_id].tab_states[1].active_pane;
+    let summary = {
+        let pane = app.registry.pane_mut(pane_id).unwrap();
+        let events = pane.parser.lock().advance(b"\x1b]7501;state=blocked:kind=permission\x07");
+        events.into_iter().rev().find_map(|event| match event {
+            sonicterm_vt::vt::VtEvent::ProgramStatus(summary) => Some(summary),
+            _ => None,
+        })
+    };
+    app.note_program_status(pane_id, summary.expect("a blocked summary"));
+    let wake = app.flush_accessibility(start + Duration::from_secs(2));
+    assert!(wake.is_some(), "needs you waits for the alerts interval");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sonicterm.toml");
+    std::fs::write(
+        &path,
+        "[status_line]\nenabled = true\n[status_line.segment.alerts]\nsources = [\"bell\"]\n",
+    )
+    .unwrap();
+    app.config = sonicterm_cfg::config::Config::load_strict(&path).unwrap();
+    let _ = app.sync_status_line(start + Duration::from_secs(3));
+    let _ = app.flush_accessibility(start + Duration::from_secs(30));
+    assert_eq!(announced(&app, window_id).map(|said| said.text), first, "nothing new spoken");
+}

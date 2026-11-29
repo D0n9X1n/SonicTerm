@@ -328,6 +328,7 @@ status-spoken-pane-zoomed = pane zoomed
 status-spoken-alert-tab = tab { $tab }: { $sources }
 status-spoken-alert-bell = bell
 status-spoken-alert-notify = notification
+status-spoken-alert-needs-you = needs you
 status-spoken-alert-finished = finished after { $duration }
 status-spoken-alert-windows = { $count } other windows with alerts
 status-spoken-clip-written = { $size } written to the clipboard

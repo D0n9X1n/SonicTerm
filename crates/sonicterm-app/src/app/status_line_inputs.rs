@@ -395,15 +395,23 @@ pub(crate) fn classify_render(
 }
 
 /// How this window's frames are rendered.
-/// The tabs of `window` that carry a mark, numbered from 1.
+/// The tabs of `window` that carry a mark, numbered from 1, with an agent that needs the user
+/// counted while the window's alert settings list that source.
 pub(super) fn marked_tabs(window: &WindowState) -> Vec<(usize, sonicterm_ui::tabs::TabMarks)> {
+    let needs_you = window.alert_settings.is_some_and(|settings| settings.needs_you);
     window
         .tabs
         .tabs()
         .iter()
         .enumerate()
-        .filter(|(_, tab)| tab.marks.is_marked())
-        .map(|(index, tab)| (index + 1, tab.marks))
+        .map(|(index, tab)| {
+            let derived = needs_you
+                && window.tab_states.get(index).is_some_and(|state| {
+                    super::super::program_state::tab_needs_you(&state.tree.leaves(), &window.panes)
+                });
+            (index + 1, sonicterm_ui::tabs::TabMarks { needs_you: derived, ..tab.marks })
+        })
+        .filter(|(_, marks)| marks.is_marked())
         .collect()
 }
 
