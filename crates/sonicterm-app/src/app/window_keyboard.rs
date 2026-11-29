@@ -366,6 +366,7 @@ impl App {
         // Focus is applied on its native event, not sampled by the next frame: a blur clears every
         // pane's focus, so a refocus between two redraws is still an edge that acknowledges and
         // reports. Pointer releases are written first, so a program sees them while still focused.
+        self.note_keyboard_focus(win_id, focused);
         if let Some((pane_id, bytes)) = pointer_release {
             self.write_to_pane(pane_id, bytes, PtyInputSource::PointerButton);
         }
@@ -373,6 +374,7 @@ impl App {
             self.write_to_pane(pane_id, bytes, PtyInputSource::PointerButton);
         }
         self.acknowledge_focused_status_in(win_id);
+        self.settle_focus_reports();
     }
 }
 

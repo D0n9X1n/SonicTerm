@@ -127,9 +127,10 @@ fn source_focus_cleanup_preserves_peer_state_and_report_destinations() {
         );
         window.panes[&active].parser.lock().advance(b"\x1b[?1004h");
         app.registry.windows.get_mut(&other).unwrap().ime.handle_preedit("peer", None);
-        // The owner had focus before its blur, so its active pane holds focus to report losing.
-        app.registry.frontmost_window = Some(owner);
-        app.acknowledge_focused_status_in(owner);
+        // The owner had keyboard focus before its blur, so its active pane has focus to report
+        // losing; the peer is the window commands go to.
+        app.note_keyboard_focus(owner, true);
+        app.settle_focus_reports();
         app.registry.frontmost_window = Some(other);
         app.__test_enable_pty_write_log();
 

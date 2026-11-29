@@ -1,7 +1,7 @@
-//! Pins DECSET 1004 focus reports to the focused pane: a pane with focus reporting on hears one
-//! `CSI O` when it stops being the focused pane of the focused window and one `CSI I` when it
-//! becomes it, whether a tab switch, a split move, a closed pane or a window focus edge moved
-//! focus; a pane without focus reporting hears nothing.
+//! Pins DECSET 1004 focus reports to the pane holding keyboard focus: a pane with focus reporting
+//! on hears one `CSI O` when it stops holding it and one `CSI I` when it starts, whether a tab
+//! switch, a split move, a closed pane or a native window focus edge moved it; a window marked for
+//! commands without taking focus moves nothing; a pane without focus reporting hears nothing.
 
 use sonicterm_cfg::config::Config;
 use sonicterm_cfg::keymap::{Direction, Keymap};
@@ -106,7 +106,7 @@ fn closing_the_focused_pane_reports_focus_in_to_its_successor() {
     let _ = app.__test_drain_pty_writes();
     assert!(app.__test_invoke_close_active_pane_in_child(child));
     app.after_dispatch();
-    assert_eq!(reports(&app), vec![(first, "in")]);
+    assert_eq!(reports(&app), vec![(first, "in")], "the closed pane is not written to");
 }
 
 /// A window focus edge reports once to the focused pane, as before: blur sends one `CSI O`, focus
@@ -161,4 +161,51 @@ fn a_focused_pane_moved_to_another_window_reports_nothing() {
     app.handle_window_focus_changed(source, false);
     app.after_dispatch();
     assert_eq!(reports(&app), vec![], "the pane held focus the whole time");
+}
+
+/// A pane that turns focus reporting on while it already holds focus hears nothing until its next
+/// edge: an ordinary event in between reports nothing, and the next blur reports one `CSI O`.
+#[test]
+fn a_late_opt_in_reports_only_the_next_edge() {
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    let child = app.__test_seed_child_window(&["only"]);
+    let pane = app.registry.windows[&child].tab_states[0].active_pane;
+    app.handle_window_focus_changed(child, true);
+    app.after_dispatch();
+    report_focus(&app, pane);
+    app.after_dispatch();
+    assert_eq!(reports(&app), vec![], "turning reports on is not an edge");
+    app.handle_window_focus_changed(child, false);
+    assert_eq!(reports(&app), vec![(pane, "out")]);
+}
+
+/// When the new window's focus arrives before the old window's blur, the pane that lost focus
+/// still hears it first, and the late blur adds nothing.
+#[test]
+fn focus_moving_between_windows_reports_the_loss_first_in_either_event_order() {
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    let first = app.__test_seed_child_window(&["first"]);
+    let second = app.__test_seed_child_window(&["second"]);
+    let first_pane = app.registry.windows[&first].tab_states[0].active_pane;
+    let second_pane = app.registry.windows[&second].tab_states[0].active_pane;
+    report_focus(&app, first_pane);
+    report_focus(&app, second_pane);
+    app.handle_window_focus_changed(first, true);
+    let _ = app.__test_drain_pty_writes();
+    app.handle_window_focus_changed(second, true);
+    app.handle_window_focus_changed(first, false);
+    app.after_dispatch();
+    assert_eq!(reports(&app), vec![(first_pane, "out"), (second_pane, "in")]);
+}
+
+/// A window recorded for commands without taking keyboard focus, as the About and Memory Usage
+/// windows are when asked to come forward, moves no report: the pane that kept focus hears nothing.
+#[test]
+fn a_window_marked_frontmost_without_focus_moves_no_report() {
+    let (mut app, child, _front, _back) = two_focused_tabs();
+    let other = app.__test_seed_child_window(&["other"]);
+    app.registry.frontmost_window = Some(other);
+    app.after_dispatch();
+    app.acknowledge_focused_status_in(child);
+    assert_eq!(reports(&app), vec![]);
 }

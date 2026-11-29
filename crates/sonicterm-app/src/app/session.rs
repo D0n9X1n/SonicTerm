@@ -231,6 +231,7 @@ impl App {
             os_drag_sink: None,
             default_handlers: default_handlers::DefaultHandlersState::default(),
             tab_bar_visible: true,
+            focus_report: Default::default(),
             status_line: Default::default(),
             program: Default::default(),
             quit_hold: quit_hold::QuitHold::new(),

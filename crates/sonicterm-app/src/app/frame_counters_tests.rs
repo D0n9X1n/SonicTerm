@@ -408,6 +408,8 @@ pub(super) const PANE_PARSER_LOCKS: &[(&str, usize)] = &[
     ("app/child_window.rs", 2),
     ("app/child_window_pointer.rs", 1),
     ("app/config_apply.rs", 1),
+    // A focus move reads whether each pane on its two sides asked for DECSET 1004 reports.
+    ("app/focus_report.rs", 1),
     ("app/keymap_dispatch/explicit_source.rs", 1),
     // The report pane's theme seed at creation, and the report feed that replaces its text.
     ("app/memory_report_window.rs", 2),
@@ -418,9 +420,8 @@ pub(super) const PANE_PARSER_LOCKS: &[(&str, usize)] = &[
     ("app/pane_refresh.rs", 4),
     ("app/pane_state.rs", 1),
     ("app/pane_target.rs", 1),
-    // OSC 7501: a focus or key acknowledgment, and a child exit, end records and read the summary;
-    // the focus settle reads whether a pane asked for DECSET 1004 reports.
-    ("app/program_state.rs", 3),
+    // OSC 7501: a focus or key acknowledgment, and a child exit, end records and read the summary.
+    ("app/program_state.rs", 2),
     ("app/mcp/control_loop.rs", 2),
     // run_command's start: the prompt check and pin, and the unpin after a refused write, both bounded.
     ("app/mcp/run.rs", 2),

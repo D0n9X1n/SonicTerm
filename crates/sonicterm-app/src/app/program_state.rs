@@ -710,38 +710,24 @@ impl super::PaneState {
 
 /// Acknowledge, on its focus edge, the active pane of window `win_id` when it is the frontmost
 /// window: a pane that just gained focus there, including one moved in from another window, sees
-/// its done and error records end. Returns the DECSET 1004 reports this settle owes, losses first,
-/// each as the pane and whether it gained focus.
+/// its done and error records end. Returns whether any ended.
 pub(super) fn acknowledge_focused_status(
     window: &mut super::WindowState,
     win_id: WindowId,
     frontmost: bool,
-) -> Vec<(u64, bool)> {
+) -> bool {
     let focused = frontmost
         .then(|| window.tab_states.get(window.tabs.active_index()).map(|tab| tab.active_pane))
         .flatten();
-    let mut reports = Vec::new();
+    let mut ended = false;
     for (pane_id, pane) in window.panes.iter_mut() {
         let now_focused = (Some(*pane_id) == focused).then_some(win_id);
         if now_focused.is_some() && pane.status_focused != now_focused {
-            pane.acknowledge_program_status();
+            ended |= pane.acknowledge_program_status();
         }
         pane.status_focused = now_focused;
-        let held = now_focused.is_some();
-        if held != pane.focus_held {
-            // The pane gained or lost focus on this settle; it is told only if it asked for reports.
-            pane.focus_held = held;
-            let reporting =
-                crate::app::frame_counters::lock_parser(&pane.parser).focus_reporting_enabled();
-            if reporting {
-                reports.push((*pane_id, held));
-            }
-        }
     }
-    // The pane that lost focus hears it before the one that gained it, as a terminal reports a
-    // move between two panes.
-    reports.sort_by_key(|(_, gained)| *gained);
-    reports
+    ended
 }
 
 impl App {
@@ -774,6 +760,8 @@ impl App {
     /// it, so a pane focused and left again before the next redraw still sees its records end.
     pub(super) fn after_dispatch(&mut self) {
         self.acknowledge_tab_activations();
+        // A tab switch, split move, closed pane or moved tab in the keyboard window is reported once.
+        self.settle_focus_reports();
         // Only the frontmost window has a focused pane; others lost theirs on their blur.
         if let Some(win_id) = self.registry.frontmost_window {
             self.acknowledge_focused_status_in(win_id);
@@ -784,17 +772,8 @@ impl App {
     /// frame.
     pub(super) fn acknowledge_focused_status_in(&mut self, win_id: WindowId) {
         let frontmost = self.registry.frontmost_window == Some(win_id);
-        let reports = match self.registry.windows.get_mut(&win_id) {
-            Some(window) => acknowledge_focused_status(window, win_id, frontmost),
-            None => Vec::new(),
-        };
-        for (pane_id, gained) in reports {
-            let bytes: &[u8] = if gained { b"\x1b[I" } else { b"\x1b[O" };
-            self.write_to_pane(
-                pane_id,
-                bytes.to_vec(),
-                crate::app::input_dispatch::PtyInputSource::FocusReport,
-            );
+        if let Some(window) = self.registry.windows.get_mut(&win_id) {
+            acknowledge_focused_status(window, win_id, frontmost);
         }
     }
 }
@@ -820,7 +799,3 @@ mod program_state_occasion_tests;
 #[cfg(test)]
 #[path = "program_state_status_tests.rs"]
 mod program_state_status_tests;
-
-#[cfg(test)]
-#[path = "program_state_focus_report_tests.rs"]
-mod program_state_focus_report_tests;

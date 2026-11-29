@@ -1,0 +1,74 @@
+//! DECSET 1004 focus reports follow the pane that holds keyboard focus: the active pane of the
+//! active tab in the window the platform last reported focused. Each settle compares that pane
+//! with the one last told it gained focus and reports the change, the loss first.
+//!
+//! Keyboard focus is recorded only from native focus events, never from the windows SonicTerm
+//! routes commands to, so a window that was asked to come forward but never took focus moves no
+//! report. A pane that keeps focus while its tab moves to another window reports nothing.
+
+use winit::window::WindowId;
+
+use super::input_dispatch::PtyInputSource;
+use super::App;
+
+/// The focus DECSET 1004 reports describe.
+#[derive(Debug, Default)]
+pub(crate) struct FocusReportState {
+    /// The window the platform last reported focused; `None` after its blur.
+    keyboard_window: Option<WindowId>,
+    /// The pane last told it gained focus, until it is told it lost it.
+    holder: Option<u64>,
+}
+
+impl App {
+    /// Record a native focus edge of `win_id` for focus reports: a gain makes it the keyboard
+    /// window, and a blur clears it only while it is the keyboard window, so a late blur of a
+    /// window that already lost focus to another moves nothing.
+    pub(super) fn note_keyboard_focus(&mut self, win_id: WindowId, focused: bool) {
+        let state = &mut self.focus_report;
+        if focused {
+            state.keyboard_window = Some(win_id);
+        } else if state.keyboard_window == Some(win_id) {
+            // When: keyboard_window is win_id, its blur leaves no SonicTerm window focused.
+            state.keyboard_window = None;
+        }
+    }
+
+    /// The pane that holds keyboard focus now: the active pane of the keyboard window's active
+    /// tab, when that window still exists.
+    fn keyboard_focused_pane(&self) -> Option<u64> {
+        let window = self.registry.windows.get(&self.focus_report.keyboard_window?)?;
+        let pane_id = window.tab_states.get(window.tabs.active_index())?.active_pane;
+        window.panes.contains_key(&pane_id).then_some(pane_id)
+    }
+
+    /// Report a change of the pane holding keyboard focus: `CSI O` to the pane that lost it, then
+    /// `CSI I` to the pane that gained it, each only while that pane asks for focus reports. A
+    /// pane that closed with focus is not written to; the holder simply moves on.
+    pub(super) fn settle_focus_reports(&mut self) {
+        let focused = self.keyboard_focused_pane();
+        let previous = self.focus_report.holder;
+        if previous == focused {
+            // When: previous equals focused, the same pane holds focus and nothing is reported.
+            return;
+        }
+        self.focus_report.holder = focused;
+        for (pane_id, gained) in [(previous, false), (focused, true)] {
+            let Some(pane_id) = pane_id else {
+                // When: pane_id is None, there is no pane on this side of the move.
+                continue;
+            };
+            let reporting = self.registry.pane(pane_id).is_some_and(|pane| {
+                crate::app::frame_counters::lock_parser(&pane.parser).focus_reporting_enabled()
+            });
+            if reporting {
+                let bytes: &[u8] = if gained { b"\x1b[I" } else { b"\x1b[O" };
+                self.write_to_pane(pane_id, bytes.to_vec(), PtyInputSource::FocusReport);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "focus_report_tests.rs"]
+mod focus_report_tests;
