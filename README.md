@@ -45,6 +45,10 @@
     <td width="50%"><a href="assets/screenshots/read-only-search.png"><img src="assets/screenshots/read-only-search.png" alt="SonicTerm in READONLY mode, searching a source file with highlighted matches" width="100%"/></a><br/><sub><b>READONLY search</b> — dig through scrollback without typing into the shell.</sub></td>
     <td width="50%"><a href="assets/screenshots/file-detection.png"><img src="assets/screenshots/file-detection.png" alt="SonicTerm detecting an underlined file path and previewing its resolved absolute path" width="100%"/></a><br/><sub><b>Clickable paths</b> — hold <kbd>Cmd</kbd> to preview, click to reveal, never to run.</sub></td>
   </tr>
+  <tr>
+    <td width="50%"><a href="assets/screenshots/tab-marks.png"><img src="assets/screenshots/tab-marks.png" alt="Three SonicTerm tabs: the active tab in front and a dot before a background tab whose program rang the bell" width="100%"/></a><br/><sub><b>Tabs that need you</b> — a bell, a notification or a finished command marks its background tab.</sub></td>
+    <td width="50%"><a href="assets/screenshots/status-line.png"><img src="assets/screenshots/status-line.png" alt="SonicTerm with its status line at the top showing mouse mode, CPU, frame time and memory over a git log and a diff stat" width="100%"/></a><br/><sub><b>Status line</b> — optional strip of live facts; off by default.</sub></td>
+  </tr>
 </table>
 
 <p align="center">
