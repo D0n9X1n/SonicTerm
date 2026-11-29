@@ -25,19 +25,30 @@ impl App {
     /// window, and a blur clears it only while it is the keyboard window, so a late blur of a
     /// window that already lost focus to another moves nothing.
     pub(super) fn note_keyboard_focus(&mut self, win_id: WindowId, focused: bool) {
-        let state = &mut self.focus_report;
+        let previous = self.focus_report.keyboard_window;
         if focused {
-            state.keyboard_window = Some(win_id);
-        } else if state.keyboard_window == Some(win_id) {
-            // When: keyboard_window is win_id, its blur leaves no SonicTerm window focused.
-            state.keyboard_window = None;
+            if let Some(previous) = previous.filter(|previous| *previous != win_id) {
+                // Focus arrived before the previous window's blur: its held buttons are released
+                // now, so its program sees them before its focus loss.
+                self.release_held_pointer(previous);
+            }
+            self.focus_report.keyboard_window = Some(win_id);
+        } else if previous == Some(win_id) {
+            // When: previous is win_id, its blur leaves no SonicTerm window focused.
+            self.focus_report.keyboard_window = None;
         }
     }
 
     /// The pane that holds keyboard focus now: the active pane of the keyboard window's active
     /// tab, when that window still exists.
-    fn keyboard_focused_pane(&self) -> Option<u64> {
-        let window = self.registry.windows.get(&self.focus_report.keyboard_window?)?;
+    fn keyboard_focused_pane(&mut self) -> Option<u64> {
+        let keyboard_window = self.focus_report.keyboard_window?;
+        let Some(window) = self.registry.windows.get(&keyboard_window) else {
+            // When: the keyboard window closed without a blur, no window holds focus; forgetting
+            // it means a later window that reuses its native id is not taken as focused.
+            self.focus_report.keyboard_window = None;
+            return None;
+        };
         let pane_id = window.tab_states.get(window.tabs.active_index())?.active_pane;
         window.panes.contains_key(&pane_id).then_some(pane_id)
     }
@@ -66,6 +77,14 @@ impl App {
                 self.write_to_pane(pane_id, bytes.to_vec(), PtyInputSource::FocusReport);
             }
         }
+    }
+}
+
+#[cfg(test)]
+impl App {
+    /// The window focus reports take as focused.
+    pub(super) fn focus_report_keyboard_window(&self) -> Option<WindowId> {
+        self.focus_report.keyboard_window
     }
 }
 

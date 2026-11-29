@@ -245,7 +245,8 @@ Current protocol support includes:
   focus, as the active pane of the active tab in the window the platform reports focused, and
   `CSI O` when it stops, whether a window focus change, a tab switch, a split move or a closed
   pane moved focus. The pane that lost focus hears it first, also when the platform reports the
-  new window's focus before the old window's blur. A window brought forward for a command without
+  new window's focus before the old window's blur; that window's held mouse buttons are released
+  before its loss is reported. A window brought forward for a command without
   taking focus moves nothing. A pane that closes, or keeps focus while its tab moves to another
   window, is not written to, and focus that moves away and back within one event reports nothing.
   Turning reports on is not itself an edge.), and kitty keyboard flag set/push/pop/query;
