@@ -28,8 +28,9 @@ impl App {
         let previous = self.focus_report.keyboard_window;
         if focused {
             if let Some(previous) = previous.filter(|previous| *previous != win_id) {
-                // Focus arrived before the previous window's blur: its held buttons are released
-                // now, so its program sees them before its focus loss.
+                // Focus arrived before the previous window's blur: its held keys and buttons are
+                // released now, as its blur would, so its program sees them before its focus loss.
+                self.release_window_native_keys(previous);
                 self.release_held_pointer(previous);
             }
             self.focus_report.keyboard_window = Some(win_id);

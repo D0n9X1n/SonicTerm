@@ -290,3 +290,40 @@ fn a_tab_moved_to_a_new_window_reports_at_each_event() {
     app.after_dispatch();
     assert_eq!(reports(&app), vec![(staying, "out"), (moving, "in")]);
 }
+
+/// Focus that moves to another SonicTerm window before the old window's blur releases the old
+/// window's held native (Win32 input mode) key first, as its blur does, so its program sees the
+/// key-up before `CSI O`, and the late blur sends nothing twice.
+#[cfg(windows)]
+#[test]
+fn a_held_native_key_is_released_before_a_cross_window_focus_loss() {
+    use crate::app::keyboard_protocol::HeldKey;
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    let first = app.__test_seed_child_window(&["first"]);
+    let second = app.__test_seed_child_window(&["second"]);
+    let first_pane = app.registry.windows[&first].tab_states[0].active_pane;
+    let second_pane = app.registry.windows[&second].tab_states[0].active_pane;
+    report_focus(&app, first_pane);
+    report_focus(&app, second_pane);
+    app.__test_advance_child_pane_parser(first, first_pane, b"\x1b[?9001h");
+    app.handle_window_focus_changed(first, true);
+    let epoch = app.registry.pane(first_pane).unwrap().parser.lock().keyboard_protocol_epoch();
+    app.registry.windows.get_mut(&first).unwrap().pty_pressed_keys.insert(
+        winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::KeyA),
+        std::collections::BTreeMap::from([(
+            first_pane,
+            HeldKey::Win32 { epoch, virtual_key: 65, scan_code: 30, control_key_state: 16 },
+        )]),
+    );
+    let _ = app.__test_drain_pty_writes();
+    app.handle_window_focus_changed(second, true);
+    app.handle_window_focus_changed(first, false);
+    assert_eq!(
+        app.__test_drain_pty_writes(),
+        vec![
+            (first_pane, b"\x1b[65;30;0;0;0;1_".to_vec()),
+            (first_pane, b"\x1b[O".to_vec()),
+            (second_pane, b"\x1b[I".to_vec()),
+        ]
+    );
+}
