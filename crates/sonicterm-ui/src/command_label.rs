@@ -73,6 +73,7 @@ pub const ALL_VARIANT_KINDS: &[&str] = &[
     "ResetStatusLineFontScale",
     "ChooseStatusLineSegments",
     "FocusStatusLine",
+    "FocusNextNeedsYou",
     "RenameTab",
     "RenameWindow",
     "UpdateTabColor",
@@ -441,6 +442,12 @@ pub fn descriptor(action: &Action) -> CommandDescriptor {
             "command-focus-status-line",
             &["status", "keyboard", "accessibility", "screen reader"],
         ),
+        Action::FocusNextNeedsYou => (
+            "FocusNextNeedsYou",
+            Tabs,
+            "command-focus-next-needs-you",
+            &["agent", "blocked", "waiting", "alert", "needs you", "jump"],
+        ),
         Action::ToggleIntegratedTitlebar => (
             "ToggleIntegratedTitlebar",
             Appearance,
@@ -634,7 +641,8 @@ pub fn descriptor(action: &Action) -> CommandDescriptor {
         | Action::ChooseStatusLineSegments
         | Action::ChooseFontFamily
         | Action::ChooseTheme
-        | Action::FocusStatusLine => (Requirement::Window, true),
+        | Action::FocusStatusLine
+        | Action::FocusNextNeedsYou => (Requirement::Window, true),
         Action::CloseTab
         | Action::CloseActivePaneOrTab
         | Action::RenameTab
@@ -725,6 +733,7 @@ pub fn label(action: &Action) -> String {
         Action::ChooseFontFamily => "Font: Choose Family…".into(),
         Action::ChooseTheme => "Theme: Choose…".into(),
         Action::FocusStatusLine => "Focus Status Line".into(),
+        Action::FocusNextNeedsYou => "Go to Next Agent Needing You".into(),
         Action::RenameTab => "Rename Active Tab".into(),
         Action::RenameWindow => "Rename Window".into(),
         Action::UpdateTabColor => "Update Tab Color".into(),

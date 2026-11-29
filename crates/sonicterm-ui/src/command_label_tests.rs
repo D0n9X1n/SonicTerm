@@ -91,6 +91,7 @@ fn command_context_requirements_and_readonly_policy_are_explicit() {
                 | Action::ChooseFontFamily
                 | Action::ChooseTheme
                 | Action::FocusStatusLine
+                | Action::FocusNextNeedsYou
         );
         assert_eq!(descriptor(&action).read_only_allowed, expected, "{action:?}");
         assert_eq!(
@@ -137,6 +138,25 @@ fn focus_status_line_is_a_read_only_window_command() {
     assert_eq!(entry.requirement, CommandRequirement::Window);
     assert!(all_actions().contains(&Action::FocusStatusLine));
     assert_eq!(crate::i18n::test_translator("en").translate(entry.label_key), "Focus Status Line");
+}
+
+/// `focus_next_needs_you` is a window command labelled "Go to Next Agent Needing You" in the
+/// palette, in every translation, and READONLY allows it because it only moves focus.
+#[test]
+fn focus_next_needs_you_is_a_read_only_window_command() {
+    let entry = descriptor(&Action::FocusNextNeedsYou);
+    assert_eq!(entry.id, "FocusNextNeedsYou");
+    assert_eq!(entry.label_key, "command-focus-next-needs-you");
+    assert!(entry.read_only_allowed);
+    assert_eq!(entry.requirement, CommandRequirement::Window);
+    assert!(all_actions().contains(&Action::FocusNextNeedsYou));
+    for (locale, label) in [
+        ("en", "Go to Next Agent Needing You"),
+        ("zh-CN", "转到下一个需要你的代理"),
+        ("ja", "対応が必要な次のエージェントへ移動"),
+    ] {
+        assert_eq!(crate::i18n::test_translator(locale).translate(entry.label_key), label);
+    }
 }
 
 /// `show_agents` is a window command labelled "Agents…" that READONLY allows, because the page only

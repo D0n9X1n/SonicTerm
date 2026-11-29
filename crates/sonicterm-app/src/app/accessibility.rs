@@ -372,7 +372,7 @@ impl WindowAccessibility {
 
     /// Queue `text` as `id`'s latest transition, replacing one still waiting, unless `announce`
     /// does not list `id` or `text` is what `id` last said.
-    fn queue_transition(
+    pub(super) fn queue_transition(
         &mut self,
         settings: &ResolvedAccessibility,
         id: StatusSegmentId,

@@ -209,7 +209,9 @@ exits; done and error stay until you focus that pane or type into it. So blocked
 waiting for your answer) stays across visits until the program reports a new state, while error
 (`[x]`) clears once you focus or type into the pane. Blocked and error count as an
 agent that needs you: the `alerts` segment lists that tab, a screen reader hears "needs you", and
-the segment's click goes to it (source `needs_you`, see [Configuration](Configuration)).
+the segment's click goes to it (source `needs_you`, see [Configuration](Configuration)). Bind
+`focus_next_needs_you` to jump straight to the next agent that needs you and its waiting split
+(see [Keybindings](Keybindings)).
 Through tmux or rmux these reports do not arrive; see [Terminal Multiplexers](Terminal-Multiplexers).
 The marker is a hint only:
 it never switches tabs, focuses a window, types or notifies. It uses ASCII rather than kitty's

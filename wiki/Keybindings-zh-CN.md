@@ -202,7 +202,7 @@ super+ctrl+alt+shift+key
 | 剪贴板与导航 | `copy_to_clipboard`、`paste_from_clipboard`、`enter_copy_mode`、`enter_quick_select` |
 | 字体 | `increase_font_size`、`decrease_font_size`、`reset_font_size`、`increase_font_weight`、`decrease_font_weight`、`reset_font_weight`、`save_current_settings`、`choose_font_family` |
 | 主题 | `choose_theme` |
-| UI | `toggle_tab_bar`、`toggle_status_line`、`toggle_status_line_sensitive`、`toggle_status_line_clicks`、`toggle_integrated_titlebar`、`status_line_position_top`、`status_line_position_bottom`、`increase_status_line_font_scale`、`decrease_status_line_font_scale`、`reset_status_line_font_scale`、`choose_status_line_segments`、`focus_status_line`、`rename_tab`、`update_tab_color`、`open_search`、`open_command_palette` |
+| UI | `toggle_tab_bar`、`toggle_status_line`、`toggle_status_line_sensitive`、`toggle_status_line_clicks`、`toggle_integrated_titlebar`、`status_line_position_top`、`status_line_position_bottom`、`increase_status_line_font_scale`、`decrease_status_line_font_scale`、`reset_status_line_font_scale`、`choose_status_line_segments`、`focus_status_line`、`focus_next_needs_you`、`rename_tab`、`update_tab_color`、`open_search`、`open_command_palette` |
 | 窗口与应用 | `new_window`、`rename_window`、`move_tab_to_new_window`、`toggle_fullscreen`、`quit_app` |
 | 文件与维护 | `edit_config_file`、`open_keymap_file`、`reload_config`、`check_for_updates` |
 | Shell 导航 | `scroll_to_prev_prompt`、`scroll_to_next_prompt` |
@@ -219,6 +219,16 @@ super+ctrl+alt+shift+key
 时，焦点也会结束。点击某个段会先归还焦点再执行其动作，因此它打开的编辑框、命令面板或浮层会立即
 接收按键和输入法。重新加载的 `strong_focus` 会作用于已画出的焦点环。获得焦点
 的段周围画有焦点环；`[accessibility] strong_focus` 会将其加粗一倍。
+
+`focus_next_needs_you`（命令面板：“转到下一个需要你的代理”）默认未绑定，并在 READONLY 下
+允许，因为它只移动焦点。它跳到当前标签页之后、通过 OSC 7501 报告阻塞或出错的下一个标签页
+（见[用法](Usage-zh-CN)），循环，从不停留在当前标签页；本窗口没有时，跳到另一个终端窗口中的
+第一个这样的标签页并聚焦该窗口。在该标签页内，代理正在等待的分屏会成为活动窗格。没有任何
+窗口的标签页带有代理状态时，改为跟随响铃和通知标记，这是运行 tmux 或 rmux 的标签页唯一的
+信号；完成和已结束的命令从不跟随。没有可去的地方时不做任何事。已连接的屏幕阅读器会听到焦点
+去了哪里，例如“提醒 标签页 3：需要你”，作为 `alerts` 播报。
+
+![执行 focus_next_needs_you 后的 SonicTerm：标有 [!] 的标签页成为活动标签页，其右侧分屏中代理在询问是否允许编辑，光标在该分屏中](https://raw.githubusercontent.com/D0n9X1n/SonicTerm/main/assets/screenshots/needs-you-jump.png)
 
 `show_memory_usage` 与 `copy_memory_report` 默认未绑定。在内存占用报告窗口中，macOS 上
 `Cmd+Shift+C`、Windows 和 Linux 上 `Alt+Shift+C` 复制整份报告，`R` 重新采样，`Esc` 关闭

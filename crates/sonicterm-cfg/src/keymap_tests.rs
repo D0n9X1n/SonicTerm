@@ -258,6 +258,27 @@ fn focus_status_line_parses_and_has_no_default_binding() {
     }
 }
 
+/// Contract: `focus_next_needs_you` deserializes from its snake_case name for a user binding, and
+/// no bundled keymap binds it, because it has no default binding.
+#[test]
+fn focus_next_needs_you_parses_and_has_no_default_binding() {
+    let source = "[meta]\nname = \"test\"\nversion = \"1\"\n\n[[binding]]\nkeys = \"alt+shift+n\"\naction = \"focus_next_needs_you\"\n";
+    let keymap: Keymap = toml::from_str(source).expect("focus_next_needs_you should deserialize");
+    assert_eq!(keymap.lookup("alt+shift+n"), Some(&Action::FocusNextNeedsYou));
+    for text in [
+        include_str!("../../../assets/keymaps/sonicterm.toml"),
+        include_str!("../../../assets/keymaps/sonicterm-macos.toml"),
+        include_str!("../../../assets/keymaps/sonicterm-windows.toml"),
+        include_str!("../../../assets/keymaps/sonicterm-linux.toml"),
+    ] {
+        let bundled: Keymap = toml::from_str(text).expect("bundled keymap parses");
+        assert!(bundled
+            .bindings
+            .iter()
+            .all(|binding| binding.action.0 != Action::FocusNextNeedsYou));
+    }
+}
+
 /// Contract: `show_agents` deserializes from its snake_case name for a user binding, and no
 /// bundled keymap binds it, because the Agents page has no default key.
 #[test]

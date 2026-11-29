@@ -74,6 +74,7 @@ pub fn action_display_name(action: &Action) -> String {
         Action::ResetStatusLineFontScale => "ResetStatusLineFontScale".into(),
         Action::ChooseStatusLineSegments => "ChooseStatusLineSegments".into(),
         Action::FocusStatusLine => "FocusStatusLine".into(),
+        Action::FocusNextNeedsYou => "FocusNextNeedsYou".into(),
         Action::RenameTab => "RenameTab".into(),
         Action::RenameWindow => "RenameWindow".into(),
         Action::UpdateTabColor => "UpdateTabColor".into(),
@@ -183,6 +184,7 @@ pub fn palette_actions() -> Vec<Action> {
         Action::ResetStatusLineFontScale,
         Action::ChooseStatusLineSegments,
         Action::FocusStatusLine,
+        Action::FocusNextNeedsYou,
         Action::RenameTab,
         Action::UpdateTabColor,
         // Window

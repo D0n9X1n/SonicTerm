@@ -242,6 +242,12 @@ pub(super) fn health_state(
 }
 
 impl WindowAccessibility {
+    /// Tests: how many announcements this window delivered.
+    #[cfg(test)]
+    pub(in crate::app) fn delivered_count(&self) -> u64 {
+        self.delivered
+    }
+
     /// Before a tree that says the same words as the last one in a new delivery, send one with the
     /// announcement cleared: a platform reader announces only a changed live label.
     pub(super) fn clear_a_repeat(&mut self, inputs: &TreeInputs) {
@@ -294,6 +300,37 @@ impl App {
         }
         let index = self.registry.windows.get(&window_id)?.tabs.index_of(tab)?;
         Some(self.alert_phrase(index + 1, kind))
+    }
+
+    /// Tell `window_id`'s connected reader that focus went to tab number `tab` for `kind`, as an
+    /// `alerts` announcement at its usual pace; a needs-you one is said again even if repeated.
+    pub(in crate::app) fn announce_jump(
+        &mut self,
+        window_id: WindowId,
+        tab: usize,
+        kind: MarkKind,
+    ) {
+        let text = self.alert_phrase(tab, kind);
+        let settings = self.status_accessibility().clone();
+        let Some(state) = self.accessibility.get_mut(&window_id).filter(|state| state.active)
+        else {
+            // When: no reader is connected to `window_id`, there is no one to tell.
+            return;
+        };
+        let needs_you = kind == MarkKind::NeedsYou;
+        state.queue_transition(
+            &settings,
+            StatusSegmentId::Alerts,
+            text,
+            (false, needs_you),
+            Instant::now(),
+        );
+    }
+
+    /// Tests: what `window_id`'s announcement node says now.
+    #[cfg(test)]
+    pub(in crate::app) fn __test_announcement(&self, window_id: WindowId) -> Option<String> {
+        self.accessibility.get(&window_id)?.announcement.as_ref().map(|said| said.text.clone())
     }
 
     /// The words for a new `kind` mark on tab number `tab`; a finish says the duration its mark

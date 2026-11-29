@@ -932,6 +932,7 @@ pub(crate) fn report_route(action: &Action) -> ReportRoute {
         | Action::RenameWindow
         | Action::MoveTabToNewWindow
         | Action::FocusStatusLine
+        | Action::FocusNextNeedsYou
         | Action::ScrollToPrevPrompt
         | Action::ScrollToNextPrompt => ReportRoute::Consume,
     }

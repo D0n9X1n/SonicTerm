@@ -241,7 +241,7 @@ Actions without arguments use a string. The active action names are:
 | Clipboard and navigation | `copy_to_clipboard`, `paste_from_clipboard`, `enter_copy_mode`, `enter_quick_select` |
 | Font | `increase_font_size`, `decrease_font_size`, `reset_font_size`, `increase_font_weight`, `decrease_font_weight`, `reset_font_weight`, `save_current_settings`, `choose_font_family` |
 | Theme | `choose_theme` |
-| UI | `toggle_tab_bar`, `toggle_status_line`, `toggle_status_line_sensitive`, `toggle_status_line_clicks`, `toggle_integrated_titlebar`, `status_line_position_top`, `status_line_position_bottom`, `increase_status_line_font_scale`, `decrease_status_line_font_scale`, `reset_status_line_font_scale`, `choose_status_line_segments`, `focus_status_line`, `rename_tab`, `update_tab_color`, `open_search`, `open_command_palette` |
+| UI | `toggle_tab_bar`, `toggle_status_line`, `toggle_status_line_sensitive`, `toggle_status_line_clicks`, `toggle_integrated_titlebar`, `status_line_position_top`, `status_line_position_bottom`, `increase_status_line_font_scale`, `decrease_status_line_font_scale`, `reset_status_line_font_scale`, `choose_status_line_segments`, `focus_status_line`, `focus_next_needs_you`, `rename_tab`, `update_tab_color`, `open_search`, `open_command_palette` |
 | Window and app | `new_window`, `rename_window`, `move_tab_to_new_window`, `toggle_fullscreen`, `quit_app` |
 | Files and maintenance | `edit_config_file`, `open_keymap_file`, `reload_config`, `check_for_updates` |
 | Shell navigation | `scroll_to_prev_prompt`, `scroll_to_next_prompt` |
@@ -264,6 +264,20 @@ pressed outside the strip, or the segment checklist opens. Clicking a segment
 returns focus before its action runs, so an editor, palette or overlay it opens
 receives keys and IME at once. A reload of `strong_focus` applies to a ring
 already drawn. A ring marks the focused segment; `[accessibility] strong_focus` doubles it.
+
+`focus_next_needs_you` (palette: "Go to Next Agent Needing You") has no default
+binding and is allowed in READONLY, because it only moves focus. It goes to the
+next tab whose agent reports blocked or error over OSC 7501 (see
+[Usage](Usage)), after the active tab and wrapping, never staying on the active
+tab; with none in this window it goes to the first such tab of another terminal
+window and focuses that window. Inside the tab, the split whose agent is waiting
+becomes the active pane. When no tab in any window has agent state, it follows
+bell and notification marks instead, the only signal from a tab running tmux or
+rmux; done and finished commands are never followed. With nothing to go to, it
+does nothing. A connected screen reader hears where focus went, for example
+"Alerts tab 3: needs you", as an `alerts` announcement.
+
+![SonicTerm after focus_next_needs_you: the tab marked [!] is active and its right split, where an agent asks to allow an edit, holds the cursor](https://raw.githubusercontent.com/D0n9X1n/SonicTerm/main/assets/screenshots/needs-you-jump.png)
 
 `show_memory_usage` and `copy_memory_report` are unbound by default. Inside the
 Memory Usage report window, `Cmd+Shift+C` on macOS or `Alt+Shift+C` on Windows
