@@ -527,8 +527,8 @@ fn bell_marks_a_hidden_tab_until_it_is_visited() {
     assert!(!app.registry.windows[&child].tabs.tabs()[0].marks.is_marked(), "a ring the user saw");
 }
 
-/// Without alerts listed nothing is marked; an OSC 9 notification marks nothing until the
-/// notification parser lands, and its OSC-terminating BEL is not a bell, nor is a ConEmu `9;4`.
+/// Without alert settings nothing is marked; an OSC 9 notification's OSC-terminating BEL is not a
+/// bell, nor is a ConEmu `9;4`, so output service never marks them (notifications mark elsewhere).
 #[test]
 fn osc_9_and_unlisted_alerts_mark_nothing() {
     let (mut app, _main, child) = owners();
@@ -589,4 +589,57 @@ fn alerts_click_goes_to_the_next_marked_tab() {
     app.activate_next_alert(child);
     assert_eq!(app.registry.windows[&child].tabs.active_index(), 1);
     assert!(!app.registry.windows[&child].tabs.tabs()[1].marks.is_marked());
+}
+
+/// `owners()` with `[notifications] tab_marks` set to `tab_marks` and the status line hidden, after
+/// one status sync has applied it.
+fn owners_with_tab_marks(tab_marks: bool) -> (App, WindowId, WindowId) {
+    let (mut app, main, child) = owners();
+    app.config.notifications.tab_marks = tab_marks;
+    assert!(!app.config.status_line.enabled, "the strip is hidden, as in a default config");
+    let _ = app.sync_status_line(Instant::now());
+    (app, main, child)
+}
+
+/// With `tab_marks` on, the default, a bell in a hidden tab marks it while no strip shows, the
+/// active tab is never marked, and visiting the marked tab clears it.
+#[test]
+fn tab_marks_mark_a_hidden_tab_without_the_status_line() {
+    let (mut app, _main, child) = owners_with_tab_marks(true);
+    let (active, hidden) = (tab_pane(&app, child, 0), tab_pane(&app, child, 1));
+    worker_batch(&app, child, hidden, b"\x07");
+    service(&mut app, child, hidden);
+    assert!(app.registry.windows[&child].tabs.tabs()[1].marks.bell, "hidden tab marked");
+
+    worker_batch(&app, child, active, b"\x07");
+    service(&mut app, child, active);
+    assert!(!app.registry.windows[&child].tabs.tabs()[0].marks.is_marked(), "active tab");
+
+    app.registry.windows.get_mut(&child).unwrap().tabs.activate(1);
+    app.acknowledge_tab_activations();
+    assert!(!app.registry.windows[&child].tabs.tabs()[1].marks.is_marked(), "visited");
+}
+
+/// With `tab_marks` off and no strip listing `alerts`, a bell in a hidden tab marks nothing.
+#[test]
+fn tab_marks_off_keeps_marks_behind_the_status_line() {
+    let (mut app, _main, child) = owners_with_tab_marks(false);
+    let hidden = tab_pane(&app, child, 1);
+    worker_batch(&app, child, hidden, b"\x07");
+    service(&mut app, child, hidden);
+    assert!(!app.registry.windows[&child].tabs.tabs()[1].marks.is_marked());
+}
+
+/// A reload that turns `tab_marks` off stops marking at the next sync, and one that turns it back
+/// on resumes, while the strip stays hidden.
+#[test]
+fn a_reload_of_tab_marks_applies_at_the_next_sync() {
+    let (mut app, _main, child) = owners_with_tab_marks(true);
+    assert!(app.registry.windows[&child].alert_settings.is_some());
+    app.config.notifications.tab_marks = false;
+    let _ = app.sync_status_line(Instant::now());
+    assert!(app.registry.windows[&child].alert_settings.is_none(), "off after the reload");
+    app.config.notifications.tab_marks = true;
+    let _ = app.sync_status_line(Instant::now());
+    assert!(app.registry.windows[&child].alert_settings.is_some(), "on again");
 }

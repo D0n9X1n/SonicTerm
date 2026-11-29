@@ -687,6 +687,17 @@ impl App {
             && !self.accessibility.values().any(|access| access.active)
     }
 
+    /// Set each terminal window's alert settings while no strip shows and no reader listens: the
+    /// alerts segment's settings when `[notifications] tab_marks` is on, else none.
+    fn apply_tab_marks_alone(&mut self) {
+        let settings =
+            self.config.notifications.tab_marks.then_some(self.status_line.resolved.alerts);
+        for window in self.registry.windows.values_mut() {
+            // Only terminal windows carry tabs that programs can mark; the Memory Usage report never does.
+            window.alert_settings = settings.filter(|_| window.role == super::WindowRole::Terminal);
+        }
+    }
+
     /// Drop the per-pane records of panes no window holds any more, after a retirement.
     fn forget_retired_panes(&mut self) {
         let Self {
