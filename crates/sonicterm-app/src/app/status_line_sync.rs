@@ -264,20 +264,10 @@ impl App {
         let alert_settings = (visible && alerts_shown)
             .then_some(state.resolved.alerts)
             .or(config.notifications.tab_marks.then_some(state.resolved.alerts));
-        let marked: HashMap<WindowId, Vec<(usize, sonicterm_ui::tabs::TabMarks)>> = windows
-            .iter()
-            .map(|(window_id, window)| {
-                let tabs = window
-                    .tabs
-                    .tabs()
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, tab)| tab.marks.is_marked())
-                    .map(|(index, tab)| (index + 1, tab.marks))
-                    .collect();
-                (*window_id, tabs)
-            })
-            .collect();
+        let marked = apply_alert_settings(windows, alert_settings, |window_id| {
+            alerts_announced
+                .filter(|_| accessibility.get(&window_id).is_some_and(|access| access.active))
+        });
         let zoom_shown = listed(StatusSegmentId::Zoom);
         let glyphs_shown = listed(StatusSegmentId::Glyphs);
         let frame_listed = listed(StatusSegmentId::Frame);
@@ -323,12 +313,6 @@ impl App {
         let mut shows = StripShows::default();
         let numbers = NumberStyle::for_locale(if locale.is_empty() { "en" } else { &locale });
         for (window_id, window) in windows.iter_mut() {
-            // Marks are recorded while a shown strip lists `alerts`, or a connected assistive
-            // technology announces them, renderer or not.
-            let listening = accessibility.get(window_id).is_some_and(|access| access.active);
-            window.alert_settings = alert_settings
-                .or(alerts_announced.filter(|_| listening))
-                .filter(|_| window.role == super::super::WindowRole::Terminal);
             // Only terminal windows carry the strip; the Memory Usage report never does.
             let shown = visible && window.role == super::super::WindowRole::Terminal;
             let Some(strip) = strip_settings(window) else {
@@ -532,18 +516,7 @@ impl App {
                         None => ClipSource::Closed,
                     },
                 }),
-                alerts: if alerts_shown {
-                    AlertsInput {
-                        tabs: marked.get(window_id).cloned().unwrap_or_default(),
-                        other_windows: marked
-                            .iter()
-                            .filter(|(other, tabs)| *other != window_id && !tabs.is_empty())
-                            .count(),
-                    }
-                } else {
-                    // When: alerts_shown is false, no list has `alerts`.
-                    AlertsInput::default()
-                },
+                alerts: alerts_input(&marked, *window_id, alerts_shown),
             };
             // In an integrated window the strip at the top is the titlebar band and always
             // presents the name; a strip elsewhere leaves the name to the band.
@@ -691,6 +664,42 @@ impl App {
             }
             window.title_band = window.renderer.as_ref().and_then(|renderer| renderer.band_hit());
         }
+    }
+}
+
+/// Give each window this sync's alert settings, then list its marked tabs by them, so a reload
+/// that changes the sources lists by the new ones in the same pass. Marks are recorded while a
+/// shown strip lists `alerts`, `tab_marks` is on, or a connected assistive technology announces
+/// them (`announced`), renderer or not.
+pub(super) fn apply_alert_settings(
+    windows: &mut crate::app::window_registry_state::WindowMap,
+    alert_settings: Option<sonicterm_cfg::status_line::AlertsSettings>,
+    announced: impl Fn(WindowId) -> Option<sonicterm_cfg::status_line::AlertsSettings>,
+) -> HashMap<WindowId, Vec<(usize, sonicterm_ui::tabs::TabMarks)>> {
+    for (window_id, window) in windows.iter_mut() {
+        window.alert_settings = alert_settings
+            .or_else(|| announced(*window_id))
+            .filter(|_| window.role == super::super::WindowRole::Terminal);
+    }
+    windows.iter().map(|(window_id, window)| (*window_id, super::marked_tabs(window))).collect()
+}
+
+/// The strip's alerts input for `window_id` from every window's listed marks.
+pub(super) fn alerts_input(
+    marked: &HashMap<WindowId, Vec<(usize, sonicterm_ui::tabs::TabMarks)>>,
+    window_id: WindowId,
+    alerts_shown: bool,
+) -> AlertsInput {
+    if !alerts_shown {
+        // When: alerts_shown is false, no list has `alerts`.
+        return AlertsInput::default();
+    }
+    AlertsInput {
+        tabs: marked.get(&window_id).cloned().unwrap_or_default(),
+        other_windows: marked
+            .iter()
+            .filter(|(other, tabs)| **other != window_id && !tabs.is_empty())
+            .count(),
     }
 }
 

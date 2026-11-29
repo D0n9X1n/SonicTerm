@@ -94,3 +94,34 @@ fn only_a_right_buttoned_band_quiets_its_sides() {
     assert!(!quiets_band_sides(StripRole::Plain));
     assert!(!quiets_band_sides(StripRole::BelowBand));
 }
+
+/// A reload that takes `needs_you` out of the alerts sources builds the strip's next alerts input
+/// from the new sources: the blocked tab is listed before and not in the first input after.
+#[test]
+fn a_reload_without_needs_you_builds_the_strip_input_from_the_new_sources() {
+    let mut app = App::new(
+        sonicterm_cfg::theme::Theme::default(),
+        sonicterm_cfg::config::Config::default(),
+        sonicterm_cfg::keymap::Keymap::default(),
+    );
+    let window_id = app.__test_seed_child_window(&["front", "back"]);
+    let back = app.registry.windows[&window_id].tab_states[1].active_pane;
+    let defaults = sonicterm_cfg::status_line::AlertsSettings::default();
+    let _ = apply_alert_settings(&mut app.registry.windows, Some(defaults), |_| None);
+    let summary = {
+        let pane = app.registry.pane_mut(back).unwrap();
+        let events = pane.parser.lock().advance(b"\x1b]7501;state=blocked:kind=permission\x07");
+        events.into_iter().rev().find_map(|event| match event {
+            sonicterm_vt::vt::VtEvent::ProgramStatus(summary) => Some(summary),
+            _ => None,
+        })
+    };
+    app.note_program_status(back, summary.expect("a blocked summary"));
+    let marked = apply_alert_settings(&mut app.registry.windows, Some(defaults), |_| None);
+    assert_eq!(alerts_input(&marked, window_id, true).tabs.len(), 1, "blocked is listed");
+    let reloaded = sonicterm_cfg::status_line::AlertsSettings { needs_you: false, ..defaults };
+    let marked = apply_alert_settings(&mut app.registry.windows, Some(reloaded), |_| None);
+    let input = alerts_input(&marked, window_id, true);
+    assert!(input.tabs.is_empty(), "the first input after the reload uses the new sources");
+    assert_eq!(alerts_input(&marked, window_id, false), AlertsInput::default());
+}

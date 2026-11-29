@@ -241,16 +241,58 @@ pub(super) fn health_state(
     (severity, text)
 }
 
+impl WindowAccessibility {
+    /// Before a tree that says the same words as the last one in a new delivery, send one with the
+    /// announcement cleared: a platform reader announces only a changed live label.
+    pub(super) fn clear_a_repeat(&mut self, inputs: &TreeInputs) {
+        let repeat = self.spoken.as_ref().zip(inputs.announcement.as_ref());
+        if repeat.is_some_and(|(said, now)| said.text == now.text && said.serial != now.serial) {
+            // The same words in a new delivery: cleared first, set by the caller's update.
+            self.send(build_tree(&TreeInputs { announcement: None, ..inputs.clone() }));
+        }
+        self.spoken.clone_from(&inputs.announcement);
+    }
+
+    /// When `pending` may be delivered: after its segment's interval and the announcement spacing.
+    pub(super) fn ready_at(&self, pending: &Pending, interval: Duration) -> Instant {
+        let segment = self
+            .announced
+            .get(&pending.id)
+            .map_or(pending.queued_at, |(at, _)| (*at + interval).max(pending.queued_at));
+        self.last_delivery.map_or(segment, |last| segment.max(last + ANNOUNCE_SPACING))
+    }
+
+    /// When the next queued transition becomes ready.
+    pub(super) fn next_wake(&self, settings: &ResolvedAccessibility) -> Option<Instant> {
+        let interval = Duration::from_millis(settings.announce_min_interval_ms);
+        self.queue
+            .iter()
+            .filter(|pending| settings.announce.contains(&pending.id))
+            .map(|pending| self.ready_at(pending, interval))
+            .min()
+    }
+}
+
 impl App {
-    /// The words for `kind` newly marked on tab `tab` of `window_id`; `None` once the tab closed.
+    /// Whether the applied alerts sources list `needs_you`, read from the configuration rather
+    /// than a window's last sync, so a reader that connected before that sync still hears it.
+    pub(super) fn lists_needs_you(&self, _window_id: WindowId) -> bool {
+        self.needs_you_listed()
+    }
+
+    /// The words for `kind` newly marked on tab `tab` of `window_id`; `None` once the tab closed,
+    /// or for an agent needing the user while the window's sources leave `needs_you` out.
     pub(super) fn mark_phrase(
         &self,
         window_id: WindowId,
         tab: TabId,
         kind: MarkKind,
     ) -> Option<String> {
-        let tabs = &self.registry.windows.get(&window_id)?.tabs;
-        let index = tabs.index_of(tab)?;
+        if kind == MarkKind::NeedsYou && !self.lists_needs_you(window_id) {
+            // When: kind is NeedsYou and the window's sources leave it out, it is not announced.
+            return None;
+        }
+        let index = self.registry.windows.get(&window_id)?.tabs.index_of(tab)?;
         Some(self.alert_phrase(index + 1, kind))
     }
 
@@ -261,6 +303,7 @@ impl App {
         let source = match kind {
             MarkKind::Bell => i18n.translate("status-spoken-alert-bell"),
             MarkKind::Notify => i18n.translate("status-spoken-alert-notify"),
+            MarkKind::NeedsYou => i18n.translate("status-spoken-alert-needs-you"),
             MarkKind::Finished(secs) => {
                 // Say how long the command ran.
                 let duration = format_duration(secs);
@@ -286,3 +329,7 @@ mod accessibility_tree_tests;
 #[cfg(test)]
 #[path = "accessibility_tree_caption_tests.rs"]
 mod accessibility_tree_caption_tests;
+
+#[cfg(test)]
+#[path = "accessibility_tree_needs_you_tests.rs"]
+mod accessibility_tree_needs_you_tests;

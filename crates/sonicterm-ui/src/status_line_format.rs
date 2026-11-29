@@ -475,6 +475,9 @@ pub(super) fn format_alerts(
         .iter()
         .map(|(number, marks)| {
             let mut sources = Vec::new();
+            if marks.needs_you {
+                sources.push(env.i18n.translate("status-spoken-alert-needs-you"));
+            }
             if marks.bell {
                 sources.push(env.i18n.translate("status-spoken-alert-bell"));
             }

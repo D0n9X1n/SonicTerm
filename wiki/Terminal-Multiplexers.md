@@ -230,6 +230,30 @@ a foreign host: it never
 guesses from the process's directory, multiplexer status metadata, another pane,
 or a named user's home. Absolute paths do not need OSC 7.
 
+## Agent status and bells
+
+Agents report their state with OSC 7501 (see [Usage](Usage)). Run directly in a SonicTerm tab or
+split, done and error show until you focus or type into the pane, and blocked stays until the
+program reports a new state, prompt or exit. Measured with tmux 3.8 and rmux 0.10 on macOS, using
+their default settings:
+
+| From a program in a pane | Reaches SonicTerm |
+| --- | --- |
+| A bell (BEL), also from a window that is not shown | Yes, while `bell-action` is `any` (the default in both) |
+| OSC 7501 program status | No |
+| OSC 9 and OSC 777 notifications | No |
+
+Claude Code asks the terminal whether it understands OSC 7501 before it reports anything; the
+multiplexer answers nothing, so inside tmux or rmux Claude Code sends no status at all. Copilot CLI
+reports without asking, and its report reaches SonicTerm only with the multiplexer's
+`allow-passthrough on`, a trust decision covered under Mouse and clipboard.
+
+So through tmux or rmux an agent's status reaches SonicTerm only as the bell, which marks the tab
+that holds the multiplexer client (see [Usage](Usage)); SonicTerm cannot tell which agent inside
+rang. Agents run under hc, as mux-agents runs its members, report their status to hc; the
+mux-agents board shows each agent's state and rings the bell into the multiplexer, so that board is
+where to see which agent needs you.
+
 ## Titles and shell integration
 
 For a foreground `rmux`, `tmux`, `screen` or `herdr`, a nonempty raw OSC title is

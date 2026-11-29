@@ -40,6 +40,11 @@ impl App {
         }
     }
 
+    /// The window the platform last reported focused.
+    pub(super) fn keyboard_window(&self) -> Option<WindowId> {
+        self.focus_report.keyboard_window
+    }
+
     /// The pane that holds keyboard focus now: the active pane of the keyboard window's active
     /// tab, when that window still exists.
     fn keyboard_focused_pane(&mut self) -> Option<u64> {

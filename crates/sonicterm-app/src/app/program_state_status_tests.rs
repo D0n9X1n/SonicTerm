@@ -256,6 +256,7 @@ fn a_split_visited_and_left_between_redraws_acknowledges() {
     assert!(app.__test_invoke_focus_pane_dir_in_child(child, left));
     app.after_dispatch();
     feed(&mut app, second, "\x1b]7501;state=done\x07");
+    assert_eq!(markers(&mut app, child), vec![Some(StatusMarker::Done)], "an inactive split marks");
     // Two events, first -> second -> first, with no redraw in between.
     assert!(app.__test_invoke_focus_pane_dir_in_child(child, right));
     app.after_dispatch();

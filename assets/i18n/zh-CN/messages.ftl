@@ -324,6 +324,7 @@ status-spoken-pane-zoomed = 窗格已放大
 status-spoken-alert-tab = 标签页 { $tab }：{ $sources }
 status-spoken-alert-bell = 响铃
 status-spoken-alert-notify = 通知
+status-spoken-alert-needs-you = 需要你
 status-spoken-alert-finished = { $duration } 后完成
 status-spoken-alert-windows = 另有 { $count } 个窗口有提醒
 status-spoken-clip-written = 已向剪贴板写入 { $size }

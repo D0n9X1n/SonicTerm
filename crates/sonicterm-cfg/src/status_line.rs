@@ -522,11 +522,13 @@ pub struct AlertsSettings {
     pub notify: bool,
     /// A finished command marks its tab.
     pub finished: bool,
+    /// An agent that is blocked or failed (its OSC 7501 state) marks its tab.
+    pub needs_you: bool,
 }
 
 impl Default for AlertsSettings {
     fn default() -> Self {
-        Self { min_secs: 10, bell: true, notify: true, finished: true }
+        Self { min_secs: 10, bell: true, notify: true, finished: true, needs_you: true }
     }
 }
 
