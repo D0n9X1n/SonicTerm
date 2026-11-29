@@ -127,6 +127,8 @@ fn child_focus_blur_repaints_through_the_renderer_without_pane_dirt() {
 fn child_focus_reports_decset_focus_to_child_active_pane() {
     let (mut app, _main_pane, child, child_pane) = main_and_child();
     assert!(app.__test_advance_child_pane_parser(child, child_pane, b"\x1b[?1004h"));
+    // The child held focus, so its active pane has focus to lose.
+    app.__test_handle_child_focus_changed(child, true);
     let _ = app.__test_drain_pty_writes();
 
     app.__test_handle_child_focus_changed(child, false);

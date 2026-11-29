@@ -760,6 +760,8 @@ impl App {
     /// it, so a pane focused and left again before the next redraw still sees its records end.
     pub(super) fn after_dispatch(&mut self) {
         self.acknowledge_tab_activations();
+        // A tab switch, split move, closed pane or moved tab in the keyboard window is reported once.
+        self.settle_focus_reports();
         // Only the frontmost window has a focused pane; others lost theirs on their blur.
         if let Some(win_id) = self.registry.frontmost_window {
             self.acknowledge_focused_status_in(win_id);

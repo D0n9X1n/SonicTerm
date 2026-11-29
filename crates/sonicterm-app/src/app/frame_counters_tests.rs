@@ -408,6 +408,8 @@ pub(super) const PANE_PARSER_LOCKS: &[(&str, usize)] = &[
     ("app/child_window.rs", 2),
     ("app/child_window_pointer.rs", 1),
     ("app/config_apply.rs", 1),
+    // A focus move reads whether each pane on its two sides asked for DECSET 1004 reports.
+    ("app/focus_report.rs", 1),
     ("app/keymap_dispatch/explicit_source.rs", 1),
     // The report pane's theme seed at creation, and the report feed that replaces its text.
     ("app/memory_report_window.rs", 2),
@@ -430,7 +432,7 @@ pub(super) const PANE_PARSER_LOCKS: &[(&str, usize)] = &[
     // The pane spawn, and the worker latch reading the parser once before its first batch.
     ("app/spawn_pane.rs", 2),
     ("app/viewport_anchor.rs", 1),
-    ("app/window_keyboard.rs", 2),
+    ("app/window_keyboard.rs", 1),
 ];
 
 /// The only functions allowed a plain parser lock: the VT worker's own section, which runs off

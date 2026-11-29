@@ -386,3 +386,55 @@ fn a_full_notice_queue_refuses_a_message_before_it_is_queued() {
     let shown = call_through_loop(&mut app, &shared, "notify", arguments, "agent");
     assert_eq!(shown["structuredContent"]["status"], "shown", "{shown}");
 }
+
+/// An accepted `focus_pane` in the window holding keyboard focus moves focus like a tab switch:
+/// after the event, the pane that lost it hears `CSI O` and the agent's pane `CSI I`, each only
+/// because it asked for focus reports.
+#[test]
+fn an_accepted_focus_pane_reports_the_focus_move() {
+    let sessions = LiveSessions::default();
+    let mine = sessions.open();
+    let (mut app, user, agent) = seeded(mine);
+    for pane_id in [user, agent] {
+        app.registry.pane(pane_id).unwrap().parser.lock().advance(b"\x1b[?1004h");
+    }
+    let main = app.registry.main_window_id.unwrap();
+    app.main_mut().unwrap().tabs.activate(0);
+    app.handle_window_focus_changed(main, true);
+    app.after_dispatch();
+    app.__test_enable_pty_write_log();
+    let _ = app.__test_drain_pty_writes();
+    let own = access(McpControl::Agent, McpIsolation::Shared, mine);
+    assert!(matches!(app.mcp_focus_pane(&sessions, own, agent), LoopReply::Focused { .. }));
+    app.after_dispatch();
+    assert_eq!(
+        app.__test_drain_pty_writes(),
+        vec![(user, b"\x1b[O".to_vec()), (agent, b"\x1b[I".to_vec())]
+    );
+}
+
+/// Focus that moves away and back within one event reports nothing: two accepted `focus_pane`
+/// calls in one drain, to the agent's pane and back to the user's, leave the same pane holding
+/// keyboard focus when the event settles.
+#[test]
+fn focus_moved_away_and_back_in_one_event_reports_nothing() {
+    let sessions = LiveSessions::default();
+    let (mine, theirs) = (sessions.open(), sessions.open());
+    let (mut app, user, agent) = seeded(mine);
+    app.main_mut().unwrap().panes.get_mut(&user).unwrap().creator = PaneOwner::Agent(theirs);
+    for pane_id in [user, agent] {
+        app.registry.pane(pane_id).unwrap().parser.lock().advance(b"\x1b[?1004h");
+    }
+    let main = app.registry.main_window_id.unwrap();
+    app.main_mut().unwrap().tabs.activate(0);
+    app.handle_window_focus_changed(main, true);
+    app.after_dispatch();
+    app.__test_enable_pty_write_log();
+    let _ = app.__test_drain_pty_writes();
+    let to_agent = access(McpControl::Agent, McpIsolation::Shared, mine);
+    let back_to_user = access(McpControl::Agent, McpIsolation::Shared, theirs);
+    assert!(matches!(app.mcp_focus_pane(&sessions, to_agent, agent), LoopReply::Focused { .. }));
+    assert!(matches!(app.mcp_focus_pane(&sessions, back_to_user, user), LoopReply::Focused { .. }));
+    app.after_dispatch();
+    assert_eq!(app.__test_drain_pty_writes(), vec![]);
+}

@@ -321,9 +321,10 @@ impl App {
         if !focused {
             self.release_window_native_keys(win_id);
         }
-        let mut pointer_release = None;
-        let mut secondary_release = None;
-        let mut focus_report = None;
+        if !focused {
+            // Native button-up may never arrive after blur; the source's latched gestures end now.
+            self.release_held_pointer(win_id);
+        }
         if let Some(window) = self.registry.windows.get_mut(&win_id) {
             if focused {
                 window.ime_cursor_throttle.reset();
@@ -334,13 +335,6 @@ impl App {
             }
             window.ime.cancel();
             if !focused {
-                // Native button-up may never arrive after blur; consume the source's latched gesture.
-                pointer_release =
-                    take_focus_loss_pointer_release(&mut window.pointer_gesture, window.modifiers)
-                        .and_then(|route| {
-                            pointer_route_bytes(route, PointerReportKind::LeftRelease)
-                        });
-                secondary_release = window.take_secondary_release();
                 // Focus loss ends the drag's hold, so the bar's fade can start.
                 window.end_scrollbar_drag(
                     self.config.appearance.scrollbar,
@@ -360,32 +354,34 @@ impl App {
                 window.test_renderer_focus_marker = Some(focused);
             }
             // Focus reaches the renderer as a damage class (cursor rows and tab bar), so no pane
-            // is dirtied and no peer parser is locked; only the active pane's reporting is read.
-            if let Some(active_pane) =
-                window.tab_states.get(window.tabs.active_index()).map(|tab| tab.active_pane)
-            {
-                let enabled = window.panes.get(&active_pane).is_some_and(|pane| {
-                    crate::app::frame_counters::lock_parser(&pane.parser).focus_reporting_enabled()
-                });
-                if enabled {
-                    let bytes: &[u8] = if focused { b"\x1b[I" } else { b"\x1b[O" };
-                    focus_report = Some((active_pane, bytes.to_vec()));
-                }
-            }
+            // is dirtied; the focus settle below sends the active pane's DECSET 1004 report.
             // IME stays enabled; focus-in resets only its caret throttle to avoid native context churn.
             window.request_window_redraw();
         }
         // Focus is applied on its native event, not sampled by the next frame: a blur clears every
-        // pane's focus, so a refocus between two redraws is still an edge that acknowledges.
+        // pane's focus, so a refocus between two redraws is still an edge that acknowledges and
+        // reports. Held buttons were released above, so a program sees them while still focused.
+        self.note_keyboard_focus(win_id, focused);
         self.acknowledge_focused_status_in(win_id);
-        if let Some((pane_id, bytes)) = pointer_release {
+        self.settle_focus_reports();
+    }
+}
+
+impl App {
+    /// Release the buttons a gesture in `win_id` still holds, as on its blur: the latched primary
+    /// press and any secondary press, each written to the pane that owns it. A window whose focus
+    /// moved to another SonicTerm window is released before its focus loss is reported.
+    pub(super) fn release_held_pointer(&mut self, win_id: WindowId) {
+        let Some(window) = self.registry.windows.get_mut(&win_id) else {
+            // When: win_id is gone, it holds no gesture.
+            return;
+        };
+        let pointer_release =
+            take_focus_loss_pointer_release(&mut window.pointer_gesture, window.modifiers)
+                .and_then(|route| pointer_route_bytes(route, PointerReportKind::LeftRelease));
+        let secondary_release = window.take_secondary_release();
+        for (pane_id, bytes) in pointer_release.into_iter().chain(secondary_release) {
             self.write_to_pane(pane_id, bytes, PtyInputSource::PointerButton);
-        }
-        if let Some((pane_id, bytes)) = secondary_release {
-            self.write_to_pane(pane_id, bytes, PtyInputSource::PointerButton);
-        }
-        if let Some((pane_id, bytes)) = focus_report {
-            self.write_to_pane(pane_id, bytes, PtyInputSource::FocusReport);
         }
     }
 }

@@ -292,6 +292,7 @@ const _: () = {
     let _: fn(&mut App, u64, &str, &str, u32) -> Option<u64> = App::arm_s10_attribution;
     let _: fn(&mut App, u64) = App::disarm_s10_attribution;
 };
+mod focus_report;
 mod privilege;
 mod program_state;
 mod prompt_click;
@@ -597,6 +598,8 @@ pub struct App {
     /// `true`. Exposed via [`Self::tab_bar_visible`] so the renderer
     /// + hit-test code can read it on each frame.
     pub(super) tab_bar_visible: bool,
+    /// The pane DECSET 1004 focus reports last told it holds keyboard focus.
+    pub(super) focus_report: focus_report::FocusReportState,
     /// Status line strip: session toggles, memory sampler, reload errors and per-window pane facts.
     pub(super) status_line: status_line::StatusLineState,
     /// Program-reported progress for the taskbar, Dock or launcher, and the program toast.
