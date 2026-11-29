@@ -204,7 +204,8 @@ pub(crate) struct StatusLineState {
     /// owes one pass to take that down. `false` at start: nothing has been set up yet.
     full_sync_owed: bool,
     /// The alert settings a hidden, unheard sync last gave every terminal window, so it touches
-    /// the windows only when `tab_marks` or the alerts settings change. `None` after a full pass.
+    /// the windows only when `tab_marks` or the alerts settings change. `None` after a full pass
+    /// or a new terminal window, either of which can leave a window holding other settings.
     hidden_alerts: Option<Option<sonicterm_cfg::status_line::AlertsSettings>>,
     /// A pane retired since the last sync, so the per-pane records are pruned once.
     pub(super) panes_retired: bool,
@@ -690,20 +691,28 @@ impl App {
             && !self.accessibility.values().any(|access| access.active)
     }
 
-    /// The alert settings `[notifications] tab_marks` gives a terminal window on its own: the
-    /// alerts segment's settings from the current config while it is on, else none.
+    /// The alert settings a new terminal window starts with: the alerts segment's settings from
+    /// the current config while `[notifications] tab_marks` is on, else none.
     pub(super) fn tab_marks_alert_settings(
         &mut self,
     ) -> Option<sonicterm_cfg::status_line::AlertsSettings> {
         // A window created before the first sync still reads the configured sources, not defaults.
         self.apply_status_line_config();
+        // The new window reads the current config, which a reload may have changed since the last
+        // hidden sync, so that sync's record no longer describes every window.
+        self.status_line.hidden_alerts = None;
+        self.current_tab_marks_settings()
+    }
+
+    /// The alert settings `[notifications] tab_marks` gives a window from the applied config.
+    fn current_tab_marks_settings(&self) -> Option<sonicterm_cfg::status_line::AlertsSettings> {
         self.config.notifications.tab_marks.then_some(self.status_line.resolved.alerts)
     }
 
     /// Give every terminal window the `tab_marks` alert settings while no strip shows and no reader
     /// listens, walking the windows only when those settings differ from the ones last given.
     fn apply_tab_marks_alone(&mut self) {
-        let settings = self.tab_marks_alert_settings();
+        let settings = self.current_tab_marks_settings();
         if self.status_line.hidden_alerts == Some(settings) {
             // When: hidden_alerts already equals settings, every window holds them; new windows
             // take them at creation.

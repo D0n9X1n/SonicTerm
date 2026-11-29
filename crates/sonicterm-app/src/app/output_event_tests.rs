@@ -600,20 +600,11 @@ fn owners_with_tab_marks(tab_marks: bool) -> (App, WindowId, WindowId) {
 /// `owners()` with `text` as its config file, after one status sync has applied it.
 fn owners_with_config(text: &str) -> (App, WindowId, WindowId) {
     let (mut app, main, child) = owners();
-    // Each case writes its own file, so tests running at once never read another's config.
-    let case = {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        text.hash(&mut hasher);
-        hasher.finish()
-    };
-    let dir =
-        std::env::temp_dir().join(format!("sonicterm-tab-marks-{case:x}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("sonicterm.toml");
+    // Each call writes its own directory, so tests running at once never read another's file.
+    let dir = tempfile::tempdir().expect("scratch config directory");
+    let path = dir.path().join("sonicterm.toml");
     std::fs::write(&path, text).unwrap();
     app.config = sonicterm_cfg::config::Config::load_strict(&path).expect("test config parses");
-    let _ = std::fs::remove_dir_all(&dir);
     let _ = app.sync_status_line(Instant::now());
     (app, main, child)
 }
@@ -752,4 +743,39 @@ fn every_terminal_window_constructor_takes_the_tab_marks_settings() {
         );
         assert!(!source.contains("alert_settings: None,"), "{name}");
     }
+}
+
+/// While the strip stays hidden, a reload that changes only the alerts segment's `sources` or
+/// `min_secs` reaches the windows at the next sync, after the hidden path has recorded its settings.
+#[test]
+fn a_hidden_reload_of_the_alerts_sources_reaches_the_windows() {
+    let (mut app, _main, child) = owners_with_tab_marks(true);
+    let _ = app.sync_status_line(Instant::now());
+    assert!(child_alerts(&app, child).is_some_and(|settings| settings.bell));
+    let (reloaded, _main, _child) = owners_with_config(
+        "[status_line.segment.alerts]\nsources = [\"finished\"]\nmin_secs = 45\n",
+    );
+    app.config = reloaded.config.clone();
+    let _ = app.sync_status_line(Instant::now());
+    let settings = child_alerts(&app, child).expect("tab_marks stays on");
+    assert_eq!(
+        (settings.bell, settings.notify, settings.finished, settings.min_secs),
+        (false, false, true, 45)
+    );
+}
+
+/// A terminal window created after a reload but before the next hidden sync takes the current
+/// settings, and the next sync still walks every window, so none keeps settings the reload left.
+#[test]
+fn a_window_created_between_a_reload_and_its_sync_is_not_skipped() {
+    let (mut app, _main, child) = owners_with_tab_marks(true);
+    let _ = app.sync_status_line(Instant::now());
+    app.config.notifications.tab_marks = false;
+    // Stand in for a constructor: it reads the current config before the next sync runs.
+    let created = app.tab_marks_alert_settings();
+    assert!(created.is_none());
+    app.registry.windows.get_mut(&child).unwrap().alert_settings = created;
+    app.config.notifications.tab_marks = true;
+    let _ = app.sync_status_line(Instant::now());
+    assert!(child_alerts(&app, child).is_some(), "the sync after a new window walks every window");
 }
