@@ -181,6 +181,8 @@ fn real_pty_accepted_pointer_and_focus_routes_survive_readonly() {
             assert_eq!(submitted.take(), vec![(pane, b"\x1b[<4;4;3m".to_vec())]);
             assert!(app.registry.windows[&window].pointer_gesture.is_none());
             app.interaction.command_palette.close();
+            // The window holds focus before the blur, so its pane has focus to report losing.
+            app.handle_window_focus_changed(window, true);
             app.registry.windows[&window].panes[&pane].parser.lock().advance(b"\x1b[?1004h");
             app.wait_for_input_queues();
             app.handle_window_focus_changed(window, false);

@@ -241,7 +241,11 @@ Current protocol support includes:
 - SGR styles, indexed and true color, underline style and color, and
   background-color erase semantics;
 - primary and alternate screens, application cursor keys, bracketed paste,
-  focus reporting, and kitty keyboard flag set/push/pop/query;
+  focus reporting (DECSET 1004: a pane that asked hears `CSI I` when it becomes the focused pane
+  of the focused window and `CSI O` when it stops being it, whether a window focus change, a tab
+  switch, a split move or a closed pane moved focus; the pane that lost focus hears it first, and
+  a pane moved to another window with its focus hears nothing), and kitty keyboard flag
+  set/push/pop/query;
 - OSC 0/2 titles, the OSC 1 tab name, the host-aware working directory from OSC 7, OSC 9;9 and OSC
   1337 `CurrentDir`, OSC 8 hyperlinks, OSC 52
   and OSC 1337 `Copy=:` clipboard writes, OSC 4/10/11/12/17/19 color queries and sets, the OSC 21 kitty color

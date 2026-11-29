@@ -101,7 +101,8 @@ fn keyboard_owner_precedence_is_source_scoped_for_main_and_child() {
 
 #[test]
 fn source_focus_cleanup_preserves_peer_state_and_report_destinations() {
-    // Blur releases the latched pointer pane before reporting focus on the active pane and leaves peer composition intact.
+    // Blur releases the latched pointer pane before reporting focus loss on the active pane, which
+    // held focus, and leaves peer composition intact.
     let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
     app.__test_seed_tab("main-pointer");
     app.__test_seed_tab("main-active");
@@ -126,6 +127,9 @@ fn source_focus_cleanup_preserves_peer_state_and_report_destinations() {
         );
         window.panes[&active].parser.lock().advance(b"\x1b[?1004h");
         app.registry.windows.get_mut(&other).unwrap().ime.handle_preedit("peer", None);
+        // The owner had focus before its blur, so its active pane holds focus to report losing.
+        app.registry.frontmost_window = Some(owner);
+        app.acknowledge_focused_status_in(owner);
         app.registry.frontmost_window = Some(other);
         app.__test_enable_pty_write_log();
 

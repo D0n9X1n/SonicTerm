@@ -418,8 +418,9 @@ pub(super) const PANE_PARSER_LOCKS: &[(&str, usize)] = &[
     ("app/pane_refresh.rs", 4),
     ("app/pane_state.rs", 1),
     ("app/pane_target.rs", 1),
-    // OSC 7501: a focus or key acknowledgment, and a child exit, end records and read the summary.
-    ("app/program_state.rs", 2),
+    // OSC 7501: a focus or key acknowledgment, and a child exit, end records and read the summary;
+    // the focus settle reads whether a pane asked for DECSET 1004 reports.
+    ("app/program_state.rs", 3),
     ("app/mcp/control_loop.rs", 2),
     // run_command's start: the prompt check and pin, and the unpin after a refused write, both bounded.
     ("app/mcp/run.rs", 2),
@@ -430,7 +431,7 @@ pub(super) const PANE_PARSER_LOCKS: &[(&str, usize)] = &[
     // The pane spawn, and the worker latch reading the parser once before its first batch.
     ("app/spawn_pane.rs", 2),
     ("app/viewport_anchor.rs", 1),
-    ("app/window_keyboard.rs", 2),
+    ("app/window_keyboard.rs", 1),
 ];
 
 /// The only functions allowed a plain parser lock: the VT worker's own section, which runs off
