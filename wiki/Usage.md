@@ -190,8 +190,9 @@ difference from kitty and Ghostty, which ignore OSC 1.
 
 When a program in a background tab rings the bell, sends a notification or finishes a long
 command, the tab shows `●` before its title, so you can see from another tab which one wants you.
-Visiting the tab clears it. This is on by default and does not need the status line;
-`[notifications] tab_marks` turns it off (see [Configuration](Configuration)).
+Visiting the tab clears it. This is on by default and does not need the status line. With
+`[notifications] tab_marks = false`, tabs are marked only while a shown status line lists
+`alerts` or a screen reader announces alerts (see [Configuration](Configuration)).
 
 ![Three tabs in SonicTerm: the active tab "notes" in front, and a dot before the background tab "agent 2", whose program rang the bell](https://raw.githubusercontent.com/D0n9X1n/SonicTerm/main/assets/screenshots/tab-marks.png)
 

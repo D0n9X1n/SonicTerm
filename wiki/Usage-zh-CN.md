@@ -144,7 +144,7 @@ Ctrl+A 全选查询内容。移动文本选区不会改变当前搜索结果。�
 
 ### 后台标签页标记
 
-后台标签页中的程序响铃、发送通知或长命令结束时，该标签页的标题前会显示 `●`，让你在其他标签页中也能看出哪个标签页在等你。访问该标签页会清除标记。此功能默认开启，不需要状态栏；`[notifications] tab_marks` 可将其关闭（见[配置](Configuration-zh-CN)）。
+后台标签页中的程序响铃、发送通知或长命令结束时，该标签页的标题前会显示 `●`，让你在其他标签页中也能看出哪个标签页在等你。访问该标签页会清除标记。此功能默认开启，不需要状态栏。设为 `[notifications] tab_marks = false` 时，只有在显示的状态栏列出 `alerts` 或屏幕阅读器朗读提醒时才会标记标签页（见[配置](Configuration-zh-CN)）。
 
 ![SonicTerm 中的三个标签页：活动标签页 "notes" 在前，后台标签页 "agent 2" 前有一个圆点，表示其中的程序响过铃](https://raw.githubusercontent.com/D0n9X1n/SonicTerm/main/assets/screenshots/tab-marks.png)
 
