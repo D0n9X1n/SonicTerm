@@ -157,6 +157,8 @@ Ctrl+A 全选查询内容。移动文本选区不会改变当前搜索结果。�
 工作中、阻塞和空闲的报告在下一个 shell 提示符出现或程序退出时结束；完成和出错会保留，直到你聚焦该窗格或在其中按键。因此阻塞（`[!]`，代理在等你回答）在访问后仍会保留，直到程序报告新的状态；出错（`[x]`）在你聚焦该窗格或在其中按键后清除。阻塞和出错都算作需要你的代理：`alerts` 段会列出该标签页，屏幕阅读器会听到"需要你"，点击该段会跳到它（来源 `needs_you`，见[配置](Configuration-zh-CN)）。通过 tmux 或 rmux 时这些报告不会到达；见[终端复用器](Terminal-Multiplexers-zh-CN)。
 标记只作提示：从不切换标签页、聚焦窗口、输入或发出通知。它使用 ASCII 而不是 kitty 的符号字形，因此不需要符号字体。
 
+![SonicTerm 中的四个标签页：活动标签页 "notes" 在前，"agent 1" 标有 [!]，因为其代理在等待回答；"agent 2" 标有 [done]；"build" 前有一个圆点，表示其中的程序响过铃](https://raw.githubusercontent.com/D0n9X1n/SonicTerm/main/assets/screenshots/agent-tabs.png)
+
 ### 窗口名称与编号
 
 终端窗口在进程内从 1 开始编号。没有自定义名称的窗口以其活动标签页命名，例如

@@ -215,6 +215,8 @@ The marker is a hint only:
 it never switches tabs, focuses a window, types or notifies. It uses ASCII rather than kitty's
 symbol glyphs, so it needs no symbol font.
 
+![Four tabs in SonicTerm: the active tab "notes" in front, "agent 1" marked [!] because its agent waits for an answer, "agent 2" marked [done], and a dot before "build", whose program rang the bell](https://raw.githubusercontent.com/D0n9X1n/SonicTerm/main/assets/screenshots/agent-tabs.png)
+
 ### Window names and numbers
 
 Terminal windows receive process-local numbers starting at 1. A window without

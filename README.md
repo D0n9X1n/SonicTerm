@@ -46,7 +46,7 @@
     <td width="50%"><a href="assets/screenshots/file-detection.png"><img src="assets/screenshots/file-detection.png" alt="SonicTerm detecting an underlined file path and previewing its resolved absolute path" width="100%"/></a><br/><sub><b>Clickable paths</b> — hold <kbd>Cmd</kbd> to preview, click to reveal, never to run.</sub></td>
   </tr>
   <tr>
-    <td width="50%"><a href="assets/screenshots/tab-marks.png"><img src="assets/screenshots/tab-marks.png" alt="Three SonicTerm tabs: the active tab in front and a dot before a background tab whose program rang the bell" width="100%"/></a><br/><sub><b>Tabs that need you</b> — a bell, a notification or a finished long command marks its background tab.</sub></td>
+    <td width="50%"><a href="assets/screenshots/agent-tabs.png"><img src="assets/screenshots/agent-tabs.png" alt="Four SonicTerm tabs: the active tab in front, an agent blocked on a question marked [!], an agent that finished marked [done], and a dot before a tab whose program rang the bell" width="100%"/></a><br/><sub><b>Tabs that need you</b> — an agent blocked or failed, a finished agent, a bell, a notification or a finished long command marks its background tab.</sub></td>
     <td width="50%"><a href="assets/screenshots/status-line.png"><img src="assets/screenshots/status-line.png" alt="SonicTerm with its status line at the top showing mouse mode, CPU, frame time and memory over a git log and a diff stat" width="100%"/></a><br/><sub><b>Status line</b> — optional strip of live facts; off by default.</sub></td>
   </tr>
 </table>
