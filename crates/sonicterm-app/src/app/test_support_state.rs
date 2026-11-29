@@ -38,6 +38,9 @@ pub struct TestSupportState {
     /// Unit-test observation of actual PTY spawn inputs; absent from production builds.
     #[cfg(test)]
     pub(in crate::app) test_pane_launches: std::cell::RefCell<Vec<(u64, pane_launch::PaneLaunch)>>,
+    /// Unit-test record of each window `focus_next_needs_you` asked the platform to focus.
+    #[cfg(test)]
+    pub(in crate::app) test_focus_requests: std::cell::RefCell<Vec<WindowId>>,
     /// Unit-test record of each logged PTY write's pane and producer source, so tests can check attribution.
     #[cfg(test)]
     pub(in crate::app) test_pty_write_sources: std::cell::RefCell<Vec<(u64, PtyInputSource)>>,

@@ -26,9 +26,18 @@ fn report(app: &mut App, pane_id: u64, bytes: &[u8]) {
     app.note_program_status(pane_id, summary.expect("a summary"));
 }
 
-/// A child window of `titles` with tab 0 active and its alert settings applied.
+/// An app that speaks English whatever the test process's locale.
+fn english() -> App {
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    app.i18n = sonicterm_ui::i18n::I18n::exactly("en");
+    app
+}
+
+/// A child window of `titles` with tab 0 active, a window number in opening order, and its alert
+/// settings applied.
 fn window(app: &mut App, titles: &[&str]) -> WindowId {
     let id = app.__test_seed_child_window(titles);
+    app.registry.window_keys.intern(id);
     app.registry.windows.get_mut(&id).unwrap().tabs.activate(0);
     let _ = app.sync_status_line(Instant::now());
     id
@@ -46,7 +55,7 @@ const BLOCKED: &[u8] = b"\x1b]7501;state=blocked:kind=permission\x07";
 
 #[test]
 fn goes_to_the_next_tab_needing_you_after_the_active_one_and_wraps() {
-    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    let mut app = english();
     let here = window(&mut app, &["a", "b", "c", "d"]);
     let pane = pane_of(&app, here, 0);
     report(&mut app, pane, BLOCKED);
@@ -63,7 +72,7 @@ fn goes_to_the_next_tab_needing_you_after_the_active_one_and_wraps() {
 
 #[test]
 fn done_and_finished_tabs_are_not_needing_you() {
-    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    let mut app = english();
     let here = window(&mut app, &["a", "b", "c"]);
     let pane = pane_of(&app, here, 1);
     report(&mut app, pane, b"\x1b]7501;state=done\x07");
@@ -75,7 +84,7 @@ fn done_and_finished_tabs_are_not_needing_you() {
 
 #[test]
 fn goes_to_another_window_when_none_here_needs_you() {
-    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    let mut app = english();
     let here = window(&mut app, &["a", "b"]);
     let other = window(&mut app, &["x", "y", "z"]);
     let pane = pane_of(&app, other, 2);
@@ -87,7 +96,7 @@ fn goes_to_another_window_when_none_here_needs_you() {
 
 #[test]
 fn the_waiting_split_becomes_the_active_pane() {
-    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    let mut app = english();
     let here = window(&mut app, &["a", "b"]);
     app.registry.windows.get_mut(&here).unwrap().tabs.activate(1);
     assert!(app.__test_invoke_split_active_pane_in_child(here, Direction::Right));
@@ -104,7 +113,7 @@ fn the_waiting_split_becomes_the_active_pane() {
 
 #[test]
 fn falls_back_to_bells_and_notifications_only_without_agent_state() {
-    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    let mut app = english();
     let here = window(&mut app, &["a", "b", "c", "d"]);
     let tabs = &mut app.registry.windows.get_mut(&here).unwrap().tabs;
     tabs.mark(1, |marks| marks.bell = true);
@@ -129,7 +138,7 @@ fn falls_back_to_bells_and_notifications_only_without_agent_state() {
 
 #[test]
 fn nothing_needing_you_moves_nothing_and_says_nothing() {
-    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    let mut app = english();
     let here = window(&mut app, &["a", "b"]);
     let start = Instant::now();
     app.handle_accessibility_request(here, AccessibilityRequest::InitialTree);
@@ -143,7 +152,7 @@ fn nothing_needing_you_moves_nothing_and_says_nothing() {
 
 #[test]
 fn a_reader_hears_where_focus_went() {
-    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    let mut app = english();
     let here = window(&mut app, &["a", "b", "c"]);
     let start = Instant::now();
     app.handle_accessibility_request(here, AccessibilityRequest::InitialTree);
@@ -163,7 +172,7 @@ fn a_reader_hears_where_focus_went() {
 
 #[test]
 fn readonly_allows_it() {
-    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    let mut app = english();
     let here = window(&mut app, &["a", "b"]);
     let pane = pane_of(&app, here, 1);
     report(&mut app, pane, BLOCKED);
@@ -177,7 +186,7 @@ fn readonly_allows_it() {
 fn the_active_tab_alone_needing_you_moves_nothing_here() {
     // The user is already there: with no other tab here or elsewhere, nothing moves and nothing
     // new is said.
-    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    let mut app = english();
     let here = window(&mut app, &["a", "b"]);
     let start = Instant::now();
     app.handle_accessibility_request(here, AccessibilityRequest::InitialTree);
@@ -191,4 +200,206 @@ fn the_active_tab_alone_needing_you_moves_nothing_here() {
     assert_eq!(active(&app, here), 0);
     assert_eq!(app.__test_announcement(here), heard, "no jump was announced");
     assert_eq!(app.accessibility[&here].delivered_count(), 1, "only the report was delivered");
+}
+
+/// Connect a reader to `id` and take its baseline.
+fn listen(app: &mut App, id: WindowId, at: Instant) {
+    app.handle_accessibility_request(id, AccessibilityRequest::InitialTree);
+    let _ = app.flush_accessibility(at);
+}
+
+#[test]
+fn a_zoomed_tab_is_unzoomed_to_show_the_waiting_split() {
+    let mut app = english();
+    let here = window(&mut app, &["a", "b"]);
+    app.registry.windows.get_mut(&here).unwrap().tabs.activate(1);
+    assert!(app.__test_invoke_split_active_pane_in_child(here, Direction::Right));
+    let leaves = app.registry.windows[&here].tab_states[1].tree.leaves();
+    let (shown, waiting) = (leaves[0], leaves[1]);
+    let tab = &mut app.registry.windows.get_mut(&here).unwrap().tab_states[1];
+    tab.active_pane = shown;
+    assert!(tab.tree.toggle_zoom(shown));
+    report(&mut app, waiting, BLOCKED);
+    app.registry.windows.get_mut(&here).unwrap().tabs.activate(0);
+    app.run_action_for_window(&Action::FocusNextNeedsYou, here);
+    let tab = &app.registry.windows[&here].tab_states[1];
+    assert_eq!(tab.tree.zoomed_pane_id(), None, "unzoomed");
+    assert_eq!(tab.active_pane, waiting, "the hidden split that asked");
+}
+
+#[test]
+fn other_windows_are_searched_in_the_order_they_opened() {
+    let mut app = english();
+    let here = window(&mut app, &["a"]);
+    let windows: Vec<WindowId> = (0..6).map(|_| window(&mut app, &["x", "y"])).collect();
+    for id in &windows {
+        let pane = pane_of(&app, *id, 1);
+        report(&mut app, pane, BLOCKED);
+    }
+    app.run_action_for_window(&Action::FocusNextNeedsYou, here);
+    assert_eq!(active(&app, windows[0]), 1, "the first window opened");
+    for id in &windows[1..] {
+        assert_eq!(active(&app, *id), 0, "later windows untouched");
+    }
+    assert_eq!(*app.testing.test_focus_requests.borrow(), [windows[0]], "that window is focused");
+}
+
+#[test]
+fn a_jump_within_the_window_focuses_no_window() {
+    let mut app = english();
+    let here = window(&mut app, &["a", "b"]);
+    let pane = pane_of(&app, here, 1);
+    report(&mut app, pane, BLOCKED);
+    app.run_action_for_window(&Action::FocusNextNeedsYou, here);
+    assert!(app.testing.test_focus_requests.borrow().is_empty());
+}
+
+#[test]
+fn the_jump_tells_the_programs_it_moved_focus_between() {
+    let mut app = english();
+    let here = window(&mut app, &["a", "b"]);
+    let (from, to) = (pane_of(&app, here, 0), pane_of(&app, here, 1));
+    for pane in [from, to] {
+        app.registry.pane(pane).unwrap().parser.lock().advance(b"\x1b[?1004h");
+    }
+    app.handle_window_focus_changed(here, true);
+    app.after_dispatch();
+    report(&mut app, to, BLOCKED);
+    let _ = app.__test_drain_pty_writes();
+    app.run_action_for_window(&Action::FocusNextNeedsYou, here);
+    app.after_dispatch();
+    let reports: Vec<(u64, Vec<u8>)> = app
+        .__test_drain_pty_writes()
+        .into_iter()
+        .filter(|(_, bytes)| bytes == b"\x1b[I" || bytes == b"\x1b[O")
+        .collect();
+    assert_eq!(reports, [(from, b"\x1b[O".to_vec()), (to, b"\x1b[I".to_vec())]);
+}
+
+#[test]
+fn a_jump_is_said_even_with_needs_you_left_out_of_the_passive_sources() {
+    let mut app = english();
+    let here = window(&mut app, &["a", "b"]);
+    let start = Instant::now();
+    listen(&mut app, here, start);
+    // The sources as a reload applies them: the window's settings and the resolved configuration.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sonicterm.toml");
+    std::fs::write(&path, "[status_line.segment.alerts]\nsources = [\"bell\"]\n").unwrap();
+    let i18n = sonicterm_ui::i18n::I18n::exactly("en");
+    app.config = sonicterm_cfg::config::Config::load_strict(&path).unwrap();
+    let _ = app.sync_status_line(start);
+    app.i18n = i18n;
+    assert!(!app.needs_you_listed(), "needs_you is left out");
+    let pane = pane_of(&app, here, 1);
+    report(&mut app, pane, BLOCKED);
+    app.run_action_for_window(&Action::FocusNextNeedsYou, here);
+    let _ = app.flush_accessibility(start + Duration::from_secs(30));
+    assert_eq!(app.__test_announcement(here).as_deref(), Some("Alerts tab 2: needs you"));
+}
+
+#[test]
+fn an_older_unheard_mark_never_replaces_where_focus_went() {
+    let mut app = english();
+    let here = window(&mut app, &["a", "b", "c"]);
+    let start = Instant::now();
+    listen(&mut app, here, start);
+    let pane = pane_of(&app, here, 1);
+    report(&mut app, pane, BLOCKED);
+    app.registry.windows.get_mut(&here).unwrap().tabs.mark(2, |marks| marks.bell = true);
+    app.run_action_for_window(&Action::FocusNextNeedsYou, here);
+    let _ = app.flush_accessibility(start + Duration::from_secs(30));
+    assert_eq!(app.__test_announcement(here).as_deref(), Some("Alerts tab 2: needs you"));
+}
+
+#[test]
+fn a_jump_to_a_window_without_a_reader_is_said_where_the_key_was_pressed() {
+    let mut app = english();
+    let here = window(&mut app, &["a"]);
+    let other = window(&mut app, &["x", "y"]);
+    let start = Instant::now();
+    listen(&mut app, here, start);
+    let pane = pane_of(&app, other, 1);
+    report(&mut app, pane, BLOCKED);
+    app.run_action_for_window(&Action::FocusNextNeedsYou, here);
+    let _ = app.flush_accessibility(start + Duration::from_secs(30));
+    assert_eq!(app.__test_announcement(here).as_deref(), Some("Alerts tab 2: needs you"));
+}
+
+#[test]
+fn the_same_jump_twice_is_said_twice() {
+    let mut app = english();
+    let here = window(&mut app, &["a", "b"]);
+    let start = Instant::now();
+    listen(&mut app, here, start);
+    let pane = pane_of(&app, here, 1);
+    report(&mut app, pane, BLOCKED);
+    app.run_action_for_window(&Action::FocusNextNeedsYou, here);
+    let _ = app.flush_accessibility(start + Duration::from_secs(30));
+    let first = app.accessibility[&here].delivered_count();
+    app.registry.windows.get_mut(&here).unwrap().tabs.activate(0);
+    app.run_action_for_window(&Action::FocusNextNeedsYou, here);
+    let _ = app.flush_accessibility(start + Duration::from_secs(60));
+    assert_eq!(app.__test_announcement(here).as_deref(), Some("Alerts tab 2: needs you"));
+    assert_eq!(app.accessibility[&here].delivered_count(), first + 1, "said again");
+}
+
+#[test]
+fn fallback_jumps_say_bell_or_notification() {
+    let mut app = english();
+    let here = window(&mut app, &["a", "b", "c"]);
+    let start = Instant::now();
+    listen(&mut app, here, start);
+    let tabs = &mut app.registry.windows.get_mut(&here).unwrap().tabs;
+    tabs.mark(1, |marks| marks.bell = true);
+    tabs.mark(2, |marks| marks.notify = true);
+    app.run_action_for_window(&Action::FocusNextNeedsYou, here);
+    let _ = app.flush_accessibility(start + Duration::from_secs(30));
+    assert_eq!(app.__test_announcement(here).as_deref(), Some("Alerts tab 2: bell"));
+    app.run_action_for_window(&Action::FocusNextNeedsYou, here);
+    let _ = app.flush_accessibility(start + Duration::from_secs(60));
+    assert_eq!(app.__test_announcement(here).as_deref(), Some("Alerts tab 3: notification"));
+}
+
+#[test]
+fn a_jump_says_nothing_while_announce_leaves_out_alerts() {
+    let mut app = english();
+    app.config.status_line.accessibility.announce =
+        vec![sonicterm_cfg::status_line::StatusSegmentId::Health];
+    let here = window(&mut app, &["a", "b"]);
+    let start = Instant::now();
+    listen(&mut app, here, start);
+    let pane = pane_of(&app, here, 1);
+    report(&mut app, pane, BLOCKED);
+    app.run_action_for_window(&Action::FocusNextNeedsYou, here);
+    let _ = app.flush_accessibility(start + Duration::from_secs(30));
+    assert_eq!(active(&app, here), 1, "it still moves");
+    assert_eq!(app.__test_announcement(here), None);
+}
+
+#[test]
+fn a_fallback_jump_keeps_the_tabs_active_split() {
+    let mut app = english();
+    let here = window(&mut app, &["a", "b"]);
+    app.registry.windows.get_mut(&here).unwrap().tabs.activate(1);
+    assert!(app.__test_invoke_split_active_pane_in_child(here, Direction::Right));
+    let leaves = app.registry.windows[&here].tab_states[1].tree.leaves();
+    app.registry.windows.get_mut(&here).unwrap().tab_states[1].active_pane = leaves[0];
+    let tabs = &mut app.registry.windows.get_mut(&here).unwrap().tabs;
+    tabs.activate(0);
+    tabs.mark(1, |marks| marks.bell = true);
+    app.run_action_for_window(&Action::FocusNextNeedsYou, here);
+    assert_eq!(active(&app, here), 1);
+    assert_eq!(pane_of(&app, here, 1), leaves[0], "the split already active stays");
+}
+
+#[test]
+fn a_working_agent_is_not_needing_you_so_bells_are_followed() {
+    let mut app = english();
+    let here = window(&mut app, &["a", "b", "c"]);
+    let pane = pane_of(&app, here, 1);
+    report(&mut app, pane, b"\x1b]7501;state=working\x07");
+    app.registry.windows.get_mut(&here).unwrap().tabs.mark(2, |marks| marks.bell = true);
+    app.run_action_for_window(&Action::FocusNextNeedsYou, here);
+    assert_eq!(active(&app, here), 2, "the bell: no agent is blocked or in error");
 }

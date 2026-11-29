@@ -302,29 +302,34 @@ impl App {
         Some(self.alert_phrase(index + 1, kind))
     }
 
-    /// Tell `window_id`'s connected reader that focus went to tab number `tab` for `kind`, as an
-    /// `alerts` announcement at its usual pace; a needs-you one is said again even if repeated.
+    /// Tell a connected reader that focus went to tab number `tab` of `target` for `kind`: the
+    /// reader of `target`, else that of `source`, where the key was pressed. It is an `alerts`
+    /// announcement said even if repeated, kept whatever the passive sources list, and it
+    /// supersedes older marks the reader had not heard yet, which are no longer where focus is.
     pub(in crate::app) fn announce_jump(
         &mut self,
-        window_id: WindowId,
+        (source, target): (WindowId, WindowId),
         tab: usize,
         kind: MarkKind,
     ) {
         let text = self.alert_phrase(tab, kind);
         let settings = self.status_accessibility().clone();
-        let Some(state) = self.accessibility.get_mut(&window_id).filter(|state| state.active)
-        else {
-            // When: no reader is connected to `window_id`, there is no one to tell.
+        let listening =
+            |id: &WindowId| self.accessibility.get(id).is_some_and(|state| state.active);
+        let Some(window_id) = [target, source].into_iter().find(listening) else {
+            // When: `find(listening)` finds no window, neither `target` nor `source` has a reader.
             return;
         };
-        let needs_you = kind == MarkKind::NeedsYou;
-        state.queue_transition(
-            &settings,
-            StatusSegmentId::Alerts,
-            text,
-            (false, needs_you),
-            Instant::now(),
-        );
+        let read = self.registry.windows.get(&window_id).map(|window| window.tabs.last_mark().0);
+        let Some(state) = self.accessibility.get_mut(&window_id) else {
+            // When: the listening window has no state, nothing is told.
+            return;
+        };
+        if let Some(read) = read {
+            state.seen_mark = read;
+        }
+        let alerts = StatusSegmentId::Alerts;
+        state.queue_transition(&settings, alerts, text, (false, false, true), Instant::now());
     }
 
     /// Tests: what `window_id`'s announcement node says now.

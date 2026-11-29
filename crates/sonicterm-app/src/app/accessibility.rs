@@ -377,7 +377,7 @@ impl WindowAccessibility {
         settings: &ResolvedAccessibility,
         id: StatusSegmentId,
         text: String,
-        (assertive, needs_you): (bool, bool),
+        (assertive, needs_you, repeat): (bool, bool, bool),
         now: Instant,
     ) {
         if !settings.announce.contains(&id) {
@@ -385,9 +385,9 @@ impl WindowAccessibility {
             return;
         }
         self.queue.retain(|pending| pending.id != id);
-        if !needs_you && self.announced.get(&id).is_some_and(|(_, said)| *said == text) {
-            // When: not needs_you and the latest transition says what `announced` last said,
-            // nothing new is queued; an agent needing the user again is always news.
+        if !repeat && self.announced.get(&id).is_some_and(|(_, said)| *said == text) {
+            // When: not `repeat` and the latest transition says what `announced` last said,
+            // nothing new is queued; an agent needing the user again, or a jump, is always news.
             return;
         }
         self.queue.push(Pending { id, text, assertive, queued_at: now, needs_you });
@@ -780,7 +780,7 @@ impl App {
         });
         for (id, text, assertive) in due {
             let needs_you = needs_you_due && id == StatusSegmentId::Alerts;
-            state.queue_transition(&settings, id, text, (assertive, needs_you), now);
+            state.queue_transition(&settings, id, text, (assertive, needs_you, needs_you), now);
         }
         state.deliver_due(&settings, now);
         let wake = state.next_wake(&settings);

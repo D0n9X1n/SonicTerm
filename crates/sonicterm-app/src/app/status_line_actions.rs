@@ -610,16 +610,24 @@ impl App {
             .get(&window_id)
             .and_then(|window| next(window, window.tabs.active_index()))
             .map(|(index, kind)| (window_id, index, kind));
+        // Other terminal windows in window order: by window number, the order they opened.
+        let mut others: Vec<(u64, WindowId)> = self
+            .registry
+            .windows
+            .iter()
+            .filter(|(other, window)| {
+                **other != window_id && window.role == super::super::WindowRole::Terminal
+            })
+            .map(|(other, _)| {
+                (self.registry.window_keys.get(*other).map_or(u64::MAX, |key| key.raw()), *other)
+            })
+            .collect();
+        others.sort_unstable();
         let target = here.or_else(|| {
-            self.registry
-                .windows
-                .iter()
-                .filter(|(other, window)| {
-                    **other != window_id && window.role == super::super::WindowRole::Terminal
-                })
-                .find_map(|(other, window)| {
-                    next(window, window.tab_states.len()).map(|(index, kind)| (*other, index, kind))
-                })
+            others.iter().find_map(|(_, other)| {
+                let window = self.registry.windows.get(other)?;
+                next(window, window.tab_states.len()).map(|(index, kind)| (*other, index, kind))
+            })
         });
         let Some((target_window, index, kind)) = target else {
             // When: target is None, nothing anywhere needs the user.
@@ -637,19 +645,29 @@ impl App {
                     super::super::program_state::tab_needs_you(&[*pane], &window.panes)
                 })
             });
+            let tree = window.tab_states.get_mut(index).map(|tab| &mut tab.tree);
+            if let Some(tree) = tree.filter(|tree| {
+                waiting.is_some_and(|pane| tree.zoomed_pane_id().is_some_and(|zoom| zoom != pane))
+            }) {
+                // A zoom hides the split that asked, so the tab is unzoomed to show it.
+                let zoomed = tree.zoomed_pane_id().unwrap_or_default();
+                tree.toggle_zoom(zoomed);
+            }
             if let Some(change) = waiting.and_then(|pane| window.begin_pane_focus_change(pane)) {
                 // The split that asked becomes the active pane.
                 window.finish_pane_focus_change(change);
             }
         }
         if target_window != window_id {
+            #[cfg(test)]
+            self.testing.test_focus_requests.borrow_mut().push(target_window);
             if let Some(window) =
                 self.registry.windows.get(&target_window).and_then(|state| state.window.as_ref())
             {
                 window.focus_window();
             }
         }
-        self.announce_jump(target_window, index + 1, kind);
+        self.announce_jump((window_id, target_window), index + 1, kind);
     }
 
     /// Acknowledge the budget trims of `window_id`'s focused pane, as the last frame saw them.

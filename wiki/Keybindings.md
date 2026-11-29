@@ -270,12 +270,17 @@ binding and is allowed in READONLY, because it only moves focus. It goes to the
 next tab whose agent reports blocked or error over OSC 7501 (see
 [Usage](Usage)), after the active tab and wrapping, never staying on the active
 tab; with none in this window it goes to the first such tab of another terminal
-window and focuses that window. Inside the tab, the split whose agent is waiting
-becomes the active pane. When no tab in any window has agent state, it follows
-bell and notification marks instead, the only signal from a tab running tmux or
-rmux; done and finished commands are never followed. With nothing to go to, it
-does nothing. A connected screen reader hears where focus went, for example
-"Alerts tab 3: needs you", as an `alerts` announcement.
+window, in the order the windows opened, and brings that window forward. It runs
+only from a key, a palette entry or a click you made in SonicTerm, so SonicTerm is
+already the active app; an agent's MCP `focus_pane` never brings a window forward.
+Inside the tab, the split whose agent is waiting becomes the active pane, and a
+zoom that hides it is undone. When no agent in any window is blocked or in error,
+it follows bell and notification marks instead, the only signal from a tab running
+tmux or rmux; working, done and finished commands are never followed. With nothing
+to go to, it does nothing. A connected screen reader hears where focus went, for
+example "Alerts tab 3: needs you", as an `alerts` announcement, even when the
+`needs_you` source is left out of the alerts segment; with no reader on the window
+it went to, the window where you pressed the key says it.
 
 ![SonicTerm after focus_next_needs_you: the tab marked [!] is active and its right split, where an agent asks to allow an edit, holds the cursor](https://raw.githubusercontent.com/D0n9X1n/SonicTerm/main/assets/screenshots/needs-you-jump.png)
 
