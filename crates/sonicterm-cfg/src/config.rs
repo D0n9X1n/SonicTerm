@@ -467,6 +467,10 @@ pub struct NotificationsConfig {
     /// Mirror `OSC 9;4` progress to the taskbar, Dock or launcher.
     #[serde(default = "default_taskbar_progress")]
     pub taskbar_progress: bool,
+    /// Mark a background tab when a program there rings the bell, sends a notification or
+    /// finishes a long command, whether or not the status line shows `alerts`.
+    #[serde(default = "default_tab_marks")]
+    pub tab_marks: bool,
 }
 
 /// Where OSC 9 and OSC 777 program notifications go.
@@ -484,6 +488,12 @@ pub enum Osc9Delivery {
 }
 
 fn default_taskbar_progress() -> bool {
+    true
+}
+
+/// Default for [`NotificationsConfig::tab_marks`]: `true`, so a program that asks for attention
+/// in a background tab is seen without turning on the status line.
+fn default_tab_marks() -> bool {
     true
 }
 
@@ -523,6 +533,7 @@ impl Default for NotificationsConfig {
             long_command_cmdline: false,
             osc9: Osc9Delivery::default(),
             taskbar_progress: default_taskbar_progress(),
+            tab_marks: default_tab_marks(),
         }
     }
 }

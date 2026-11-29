@@ -527,8 +527,8 @@ fn bell_marks_a_hidden_tab_until_it_is_visited() {
     assert!(!app.registry.windows[&child].tabs.tabs()[0].marks.is_marked(), "a ring the user saw");
 }
 
-/// Without alerts listed nothing is marked; an OSC 9 notification marks nothing until the
-/// notification parser lands, and its OSC-terminating BEL is not a bell, nor is a ConEmu `9;4`.
+/// Without alert settings nothing is marked; an OSC 9 notification's OSC-terminating BEL is not a
+/// bell, nor is a ConEmu `9;4`, so output service never marks them (notifications mark elsewhere).
 #[test]
 fn osc_9_and_unlisted_alerts_mark_nothing() {
     let (mut app, _main, child) = owners();
@@ -589,4 +589,193 @@ fn alerts_click_goes_to_the_next_marked_tab() {
     app.activate_next_alert(child);
     assert_eq!(app.registry.windows[&child].tabs.active_index(), 1);
     assert!(!app.registry.windows[&child].tabs.tabs()[1].marks.is_marked());
+}
+
+/// `owners()` with `[notifications] tab_marks` set to `tab_marks` and the status line hidden, after
+/// one status sync has applied it.
+fn owners_with_tab_marks(tab_marks: bool) -> (App, WindowId, WindowId) {
+    owners_with_config(&format!("[notifications]\ntab_marks = {tab_marks}\n"))
+}
+
+/// `owners()` with `text` as its config file, after one status sync has applied it.
+fn owners_with_config(text: &str) -> (App, WindowId, WindowId) {
+    let (mut app, main, child) = owners();
+    // Each call writes its own directory, so tests running at once never read another's file.
+    let dir = tempfile::tempdir().expect("scratch config directory");
+    let path = dir.path().join("sonicterm.toml");
+    std::fs::write(&path, text).unwrap();
+    app.config = sonicterm_cfg::config::Config::load_strict(&path).expect("test config parses");
+    let _ = app.sync_status_line(Instant::now());
+    (app, main, child)
+}
+
+/// The child window's alert settings after the last sync.
+fn child_alerts(app: &App, child: WindowId) -> Option<sonicterm_cfg::status_line::AlertsSettings> {
+    app.registry.windows[&child].alert_settings
+}
+
+/// With `tab_marks` on, the default, a bell in a hidden tab marks it while no strip shows, the
+/// active tab is never marked, and visiting the marked tab clears it.
+#[test]
+fn tab_marks_mark_a_hidden_tab_without_the_status_line() {
+    let (mut app, _main, child) = owners_with_tab_marks(true);
+    let (active, hidden) = (tab_pane(&app, child, 0), tab_pane(&app, child, 1));
+    worker_batch(&app, child, hidden, b"\x07");
+    service(&mut app, child, hidden);
+    assert!(app.registry.windows[&child].tabs.tabs()[1].marks.bell, "hidden tab marked");
+
+    worker_batch(&app, child, active, b"\x07");
+    service(&mut app, child, active);
+    assert!(!app.registry.windows[&child].tabs.tabs()[0].marks.is_marked(), "active tab");
+
+    app.registry.windows.get_mut(&child).unwrap().tabs.activate(1);
+    app.acknowledge_tab_activations();
+    assert!(!app.registry.windows[&child].tabs.tabs()[1].marks.is_marked(), "visited");
+}
+
+/// With `tab_marks` off and no strip listing `alerts`, a bell in a hidden tab marks nothing.
+#[test]
+fn tab_marks_off_keeps_marks_behind_the_status_line() {
+    let (mut app, _main, child) = owners_with_tab_marks(false);
+    let hidden = tab_pane(&app, child, 1);
+    worker_batch(&app, child, hidden, b"\x07");
+    service(&mut app, child, hidden);
+    assert!(!app.registry.windows[&child].tabs.tabs()[1].marks.is_marked());
+}
+
+/// A reload that turns `tab_marks` off stops marking at the next sync, and one that turns it back
+/// on resumes, while the strip stays hidden.
+#[test]
+fn a_reload_of_tab_marks_applies_at_the_next_sync() {
+    let (mut app, _main, child) = owners_with_tab_marks(true);
+    assert!(app.registry.windows[&child].alert_settings.is_some());
+    app.config.notifications.tab_marks = false;
+    let _ = app.sync_status_line(Instant::now());
+    assert!(app.registry.windows[&child].alert_settings.is_none(), "off after the reload");
+    app.config.notifications.tab_marks = true;
+    let _ = app.sync_status_line(Instant::now());
+    assert!(app.registry.windows[&child].alert_settings.is_some(), "on again");
+}
+
+/// `tab_marks` uses the alerts segment's configured `sources` and `min_secs` while the strip is
+/// hidden: a source left out marks nothing, and the threshold is the configured one.
+#[test]
+fn tab_marks_follow_the_alerts_sources_and_min_secs() {
+    let (mut app, _main, child) = owners_with_config(
+        "[status_line.segment.alerts]\nsources = [\"notify\", \"finished\"]\nmin_secs = 30\n",
+    );
+    let settings = child_alerts(&app, child).expect("tab_marks is on by default");
+    assert_eq!((settings.bell, settings.notify, settings.finished), (false, true, true));
+    assert_eq!(settings.min_secs, 30);
+    let hidden = tab_pane(&app, child, 1);
+    worker_batch(&app, child, hidden, b"\x07");
+    service(&mut app, child, hidden);
+    assert!(!app.registry.windows[&child].tabs.tabs()[1].marks.is_marked(), "bell left out");
+}
+
+/// A shown strip that does not list `alerts` still marks with `tab_marks` on (the full pass), and
+/// with `tab_marks` off only a shown strip that lists `alerts` marks; hiding it stops marking.
+#[test]
+fn the_full_pass_honours_tab_marks_and_the_listed_segment() {
+    let (app, _main, child) =
+        owners_with_config("[status_line]\nenabled = true\nright = [\"mem\"]\n");
+    assert!(child_alerts(&app, child).is_some(), "tab_marks marks beside a strip without alerts");
+
+    let (app, _main, child) = owners_with_config(
+        "[notifications]\ntab_marks = false\n[status_line]\nenabled = true\nright = [\"mem\"]\n",
+    );
+    assert!(child_alerts(&app, child).is_none(), "a strip without alerts marks nothing");
+
+    let (mut app, _main, child) = owners_with_config(
+        "[notifications]\ntab_marks = false\n[status_line]\nenabled = true\nright = [\"alerts\"]\n",
+    );
+    assert!(child_alerts(&app, child).is_some(), "a shown strip listing alerts marks");
+    app.toggle_status_line();
+    let _ = app.sync_status_line(Instant::now());
+    assert!(child_alerts(&app, child).is_none(), "hiding the strip stops marking");
+}
+
+/// With `tab_marks` off and the strip hidden, an announcing reader in the window turns marks on,
+/// and its leaving turns them off again at the next sync.
+#[test]
+fn a_reader_marks_with_tab_marks_off_until_it_leaves() {
+    let (mut app, _main, child) = owners_with_tab_marks(false);
+    assert!(child_alerts(&app, child).is_none());
+    let mut reader = crate::app::accessibility::WindowAccessibility::default();
+    reader.active = true;
+    app.accessibility.insert(child, reader);
+    let _ = app.sync_status_line(Instant::now());
+    assert!(child_alerts(&app, child).is_some(), "the reader announces alerts by default");
+    app.accessibility.clear();
+    let _ = app.sync_status_line(Instant::now());
+    let _ = app.sync_status_line(Instant::now());
+    assert!(child_alerts(&app, child).is_none(), "the reader left");
+}
+
+/// A hidden, unheard sync gives the windows their settings once and then leaves them alone until
+/// the settings change: a window's value set by hand survives an unchanged sync.
+#[test]
+fn a_settled_hidden_sync_rewrites_windows_only_on_a_change() {
+    let (mut app, _main, child) = owners_with_tab_marks(true);
+    app.registry.windows.get_mut(&child).unwrap().alert_settings = None;
+    let _ = app.sync_status_line(Instant::now());
+    assert!(child_alerts(&app, child).is_none(), "no change, so the windows are not walked");
+    app.config.notifications.tab_marks = false;
+    let _ = app.sync_status_line(Instant::now());
+    app.config.notifications.tab_marks = true;
+    let _ = app.sync_status_line(Instant::now());
+    assert!(child_alerts(&app, child).is_some(), "a change walks the windows");
+}
+
+/// Every path that builds a terminal window (New Window, tear-out and the first window at resume)
+/// gives it the `tab_marks` alert settings, so a bell before the first sync still marks its tab.
+#[test]
+fn every_terminal_window_constructor_takes_the_tab_marks_settings() {
+    for (name, source) in [
+        ("misc_window_create.rs", include_str!("misc_window_create.rs")),
+        ("tear_out.rs", include_str!("tear_out.rs")),
+        ("event_loop.rs", include_str!("event_loop.rs")),
+    ] {
+        assert_eq!(
+            source.matches("alert_settings: self.tab_marks_alert_settings(),").count(),
+            1,
+            "{name}"
+        );
+        assert!(!source.contains("alert_settings: None,"), "{name}");
+    }
+}
+
+/// While the strip stays hidden, a reload that changes only the alerts segment's `sources` or
+/// `min_secs` reaches the windows at the next sync, after the hidden path has recorded its settings.
+#[test]
+fn a_hidden_reload_of_the_alerts_sources_reaches_the_windows() {
+    let (mut app, _main, child) = owners_with_tab_marks(true);
+    let _ = app.sync_status_line(Instant::now());
+    assert!(child_alerts(&app, child).is_some_and(|settings| settings.bell));
+    let (reloaded, _main, _child) = owners_with_config(
+        "[status_line.segment.alerts]\nsources = [\"finished\"]\nmin_secs = 45\n",
+    );
+    app.config = reloaded.config.clone();
+    let _ = app.sync_status_line(Instant::now());
+    let settings = child_alerts(&app, child).expect("tab_marks stays on");
+    assert_eq!(
+        (settings.bell, settings.notify, settings.finished, settings.min_secs),
+        (false, false, true, 45)
+    );
+}
+
+/// A terminal window created after a reload but before the next hidden sync takes the current
+/// settings, and the next sync still walks every window, so none keeps settings the reload left.
+#[test]
+fn a_window_created_between_a_reload_and_its_sync_is_not_skipped() {
+    let (mut app, _main, child) = owners_with_tab_marks(true);
+    let _ = app.sync_status_line(Instant::now());
+    app.config.notifications.tab_marks = false;
+    // Stand in for a constructor: it reads the current config before the next sync runs.
+    let created = app.tab_marks_alert_settings();
+    assert!(created.is_none());
+    app.registry.windows.get_mut(&child).unwrap().alert_settings = created;
+    app.config.notifications.tab_marks = true;
+    let _ = app.sync_status_line(Instant::now());
+    assert!(child_alerts(&app, child).is_some(), "the sync after a new window walks every window");
 }

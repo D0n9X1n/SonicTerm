@@ -92,6 +92,7 @@ impl App {
             // When: `status_line_settled_hidden()` holds, the sync has nothing to change; hidden input
             // is never recorded, so a deferred one is dropped.
             self.status_line.deferred_input.set(None);
+            self.apply_tab_marks_alone();
             return None;
         }
         self.note_status_line(|counters| counters.full_passes += 1);
@@ -234,6 +235,7 @@ impl App {
             i18n,
             dispatch_redraws,
             accessibility,
+            config,
             ..
         } = self;
         // An assistive technology hears new alert marks even while no shown strip lists `alerts`.
@@ -258,7 +260,10 @@ impl App {
             next_wake = Some(next_wake.map_or(wake, |next| next.min(wake)));
         }
         let alerts_shown = listed(StatusSegmentId::Alerts);
-        let alert_settings = (visible && alerts_shown).then_some(state.resolved.alerts);
+        // `tab_marks` records marks for the tab bar's `●` whether or not a strip lists `alerts`.
+        let alert_settings = (visible && alerts_shown)
+            .then_some(state.resolved.alerts)
+            .or(config.notifications.tab_marks.then_some(state.resolved.alerts));
         let marked: HashMap<WindowId, Vec<(usize, sonicterm_ui::tabs::TabMarks)>> = windows
             .iter()
             .map(|(window_id, window)| {
@@ -582,6 +587,8 @@ impl App {
         self.status_line.armed_wake = wake;
         // A shown strip or a served reader leaves state a later hidden, unheard sync must take down.
         self.status_line.full_sync_owed = visible || listening;
+        // The full pass set every window's alert settings itself, so the next hidden sync rewrites them once.
+        self.status_line.hidden_alerts = None;
         wake
     }
 }
