@@ -587,6 +587,8 @@ impl App {
         self.status_line.armed_wake = wake;
         // A shown strip or a served reader leaves state a later hidden, unheard sync must take down.
         self.status_line.full_sync_owed = visible || listening;
+        // The full pass set every window's alert settings itself, so the next hidden sync rewrites them once.
+        self.status_line.hidden_alerts = None;
         wake
     }
 }

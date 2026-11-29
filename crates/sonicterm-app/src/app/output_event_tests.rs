@@ -594,11 +594,33 @@ fn alerts_click_goes_to_the_next_marked_tab() {
 /// `owners()` with `[notifications] tab_marks` set to `tab_marks` and the status line hidden, after
 /// one status sync has applied it.
 fn owners_with_tab_marks(tab_marks: bool) -> (App, WindowId, WindowId) {
+    owners_with_config(&format!("[notifications]\ntab_marks = {tab_marks}\n"))
+}
+
+/// `owners()` with `text` as its config file, after one status sync has applied it.
+fn owners_with_config(text: &str) -> (App, WindowId, WindowId) {
     let (mut app, main, child) = owners();
-    app.config.notifications.tab_marks = tab_marks;
-    assert!(!app.config.status_line.enabled, "the strip is hidden, as in a default config");
+    // Each case writes its own file, so tests running at once never read another's config.
+    let case = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        text.hash(&mut hasher);
+        hasher.finish()
+    };
+    let dir =
+        std::env::temp_dir().join(format!("sonicterm-tab-marks-{case:x}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("sonicterm.toml");
+    std::fs::write(&path, text).unwrap();
+    app.config = sonicterm_cfg::config::Config::load_strict(&path).expect("test config parses");
+    let _ = std::fs::remove_dir_all(&dir);
     let _ = app.sync_status_line(Instant::now());
     (app, main, child)
+}
+
+/// The child window's alert settings after the last sync.
+fn child_alerts(app: &App, child: WindowId) -> Option<sonicterm_cfg::status_line::AlertsSettings> {
+    app.registry.windows[&child].alert_settings
 }
 
 /// With `tab_marks` on, the default, a bell in a hidden tab marks it while no strip shows, the
@@ -642,4 +664,92 @@ fn a_reload_of_tab_marks_applies_at_the_next_sync() {
     app.config.notifications.tab_marks = true;
     let _ = app.sync_status_line(Instant::now());
     assert!(app.registry.windows[&child].alert_settings.is_some(), "on again");
+}
+
+/// `tab_marks` uses the alerts segment's configured `sources` and `min_secs` while the strip is
+/// hidden: a source left out marks nothing, and the threshold is the configured one.
+#[test]
+fn tab_marks_follow_the_alerts_sources_and_min_secs() {
+    let (mut app, _main, child) = owners_with_config(
+        "[status_line.segment.alerts]\nsources = [\"notify\", \"finished\"]\nmin_secs = 30\n",
+    );
+    let settings = child_alerts(&app, child).expect("tab_marks is on by default");
+    assert_eq!((settings.bell, settings.notify, settings.finished), (false, true, true));
+    assert_eq!(settings.min_secs, 30);
+    let hidden = tab_pane(&app, child, 1);
+    worker_batch(&app, child, hidden, b"\x07");
+    service(&mut app, child, hidden);
+    assert!(!app.registry.windows[&child].tabs.tabs()[1].marks.is_marked(), "bell left out");
+}
+
+/// A shown strip that does not list `alerts` still marks with `tab_marks` on (the full pass), and
+/// with `tab_marks` off only a shown strip that lists `alerts` marks; hiding it stops marking.
+#[test]
+fn the_full_pass_honours_tab_marks_and_the_listed_segment() {
+    let (app, _main, child) =
+        owners_with_config("[status_line]\nenabled = true\nright = [\"mem\"]\n");
+    assert!(child_alerts(&app, child).is_some(), "tab_marks marks beside a strip without alerts");
+
+    let (app, _main, child) = owners_with_config(
+        "[notifications]\ntab_marks = false\n[status_line]\nenabled = true\nright = [\"mem\"]\n",
+    );
+    assert!(child_alerts(&app, child).is_none(), "a strip without alerts marks nothing");
+
+    let (mut app, _main, child) = owners_with_config(
+        "[notifications]\ntab_marks = false\n[status_line]\nenabled = true\nright = [\"alerts\"]\n",
+    );
+    assert!(child_alerts(&app, child).is_some(), "a shown strip listing alerts marks");
+    app.toggle_status_line();
+    let _ = app.sync_status_line(Instant::now());
+    assert!(child_alerts(&app, child).is_none(), "hiding the strip stops marking");
+}
+
+/// With `tab_marks` off and the strip hidden, an announcing reader in the window turns marks on,
+/// and its leaving turns them off again at the next sync.
+#[test]
+fn a_reader_marks_with_tab_marks_off_until_it_leaves() {
+    let (mut app, _main, child) = owners_with_tab_marks(false);
+    assert!(child_alerts(&app, child).is_none());
+    let mut reader = crate::app::accessibility::WindowAccessibility::default();
+    reader.active = true;
+    app.accessibility.insert(child, reader);
+    let _ = app.sync_status_line(Instant::now());
+    assert!(child_alerts(&app, child).is_some(), "the reader announces alerts by default");
+    app.accessibility.clear();
+    let _ = app.sync_status_line(Instant::now());
+    let _ = app.sync_status_line(Instant::now());
+    assert!(child_alerts(&app, child).is_none(), "the reader left");
+}
+
+/// A hidden, unheard sync gives the windows their settings once and then leaves them alone until
+/// the settings change: a window's value set by hand survives an unchanged sync.
+#[test]
+fn a_settled_hidden_sync_rewrites_windows_only_on_a_change() {
+    let (mut app, _main, child) = owners_with_tab_marks(true);
+    app.registry.windows.get_mut(&child).unwrap().alert_settings = None;
+    let _ = app.sync_status_line(Instant::now());
+    assert!(child_alerts(&app, child).is_none(), "no change, so the windows are not walked");
+    app.config.notifications.tab_marks = false;
+    let _ = app.sync_status_line(Instant::now());
+    app.config.notifications.tab_marks = true;
+    let _ = app.sync_status_line(Instant::now());
+    assert!(child_alerts(&app, child).is_some(), "a change walks the windows");
+}
+
+/// Every path that builds a terminal window (New Window, tear-out and the first window at resume)
+/// gives it the `tab_marks` alert settings, so a bell before the first sync still marks its tab.
+#[test]
+fn every_terminal_window_constructor_takes_the_tab_marks_settings() {
+    for (name, source) in [
+        ("misc_window_create.rs", include_str!("misc_window_create.rs")),
+        ("tear_out.rs", include_str!("tear_out.rs")),
+        ("event_loop.rs", include_str!("event_loop.rs")),
+    ] {
+        assert_eq!(
+            source.matches("alert_settings: self.tab_marks_alert_settings(),").count(),
+            1,
+            "{name}"
+        );
+        assert!(!source.contains("alert_settings: None,"), "{name}");
+    }
 }

@@ -338,7 +338,8 @@ impl App {
             native_cursor: Default::default(),
             sel_status: Default::default(),
             ime_discarded_at: None,
-            alert_settings: None,
+            // A new terminal window marks background tabs from its first output when `tab_marks` is on.
+            alert_settings: self.tab_marks_alert_settings(),
             hover_detection: super::super::path_target::HoverDetectionCache::default(),
             notification: None,
             hidden: false,

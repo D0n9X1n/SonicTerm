@@ -203,6 +203,9 @@ pub(crate) struct StatusLineState {
     /// The last full pass showed the strip or served a reader, so a hidden, unheard sync still
     /// owes one pass to take that down. `false` at start: nothing has been set up yet.
     full_sync_owed: bool,
+    /// The alert settings a hidden, unheard sync last gave every terminal window, so it touches
+    /// the windows only when `tab_marks` or the alerts settings change. `None` after a full pass.
+    hidden_alerts: Option<Option<sonicterm_cfg::status_line::AlertsSettings>>,
     /// A pane retired since the last sync, so the per-pane records are pruned once.
     pub(super) panes_retired: bool,
 }
@@ -687,11 +690,26 @@ impl App {
             && !self.accessibility.values().any(|access| access.active)
     }
 
-    /// Set each terminal window's alert settings while no strip shows and no reader listens: the
-    /// alerts segment's settings when `[notifications] tab_marks` is on, else none.
+    /// The alert settings `[notifications] tab_marks` gives a terminal window on its own: the
+    /// alerts segment's settings from the current config while it is on, else none.
+    pub(super) fn tab_marks_alert_settings(
+        &mut self,
+    ) -> Option<sonicterm_cfg::status_line::AlertsSettings> {
+        // A window created before the first sync still reads the configured sources, not defaults.
+        self.apply_status_line_config();
+        self.config.notifications.tab_marks.then_some(self.status_line.resolved.alerts)
+    }
+
+    /// Give every terminal window the `tab_marks` alert settings while no strip shows and no reader
+    /// listens, walking the windows only when those settings differ from the ones last given.
     fn apply_tab_marks_alone(&mut self) {
-        let settings =
-            self.config.notifications.tab_marks.then_some(self.status_line.resolved.alerts);
+        let settings = self.tab_marks_alert_settings();
+        if self.status_line.hidden_alerts == Some(settings) {
+            // When: hidden_alerts already equals settings, every window holds them; new windows
+            // take them at creation.
+            return;
+        }
+        self.status_line.hidden_alerts = Some(settings);
         for window in self.registry.windows.values_mut() {
             // Only terminal windows carry tabs that programs can mark; the Memory Usage report never does.
             window.alert_settings = settings.filter(|_| window.role == super::WindowRole::Terminal);
