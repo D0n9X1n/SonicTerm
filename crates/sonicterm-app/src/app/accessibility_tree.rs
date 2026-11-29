@@ -242,6 +242,35 @@ pub(super) fn health_state(
 }
 
 impl WindowAccessibility {
+    /// Queue `text` as `id`'s latest transition, replacing one still waiting, unless `announce`
+    /// does not list `id` or `text` is what `id` last said.
+    pub(super) fn queue_transition(
+        &mut self,
+        settings: &ResolvedAccessibility,
+        id: StatusSegmentId,
+        text: String,
+        (assertive, needs_you, repeat): (bool, bool, bool),
+        now: Instant,
+    ) {
+        if !settings.announce.contains(&id) {
+            // When: `announce` does not list `id`, the segment never announces.
+            return;
+        }
+        if !repeat && self.queue.iter().any(|pending| pending.id == id && pending.jump) {
+            // When: not `repeat` and a jump waits for `id`, where focus went is said first; a
+            // passive transition queued behind it would replace it unheard.
+            return;
+        }
+        self.queue.retain(|pending| pending.id != id);
+        if !repeat && self.announced.get(&id).is_some_and(|(_, said)| *said == text) {
+            // When: not `repeat` and the latest transition says what `announced` last said,
+            // nothing new is queued; an agent needing the user again, or a jump, is always news.
+            return;
+        }
+        let jump = repeat && !needs_you;
+        self.queue.push(Pending { id, text, assertive, queued_at: now, needs_you, jump });
+    }
+
     /// Tests: how many announcements this window delivered.
     #[cfg(test)]
     pub(in crate::app) fn delivered_count(&self) -> u64 {

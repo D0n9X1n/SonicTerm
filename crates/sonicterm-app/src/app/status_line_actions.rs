@@ -649,25 +649,42 @@ impl App {
             if let Some(tree) = tree.filter(|tree| {
                 waiting.is_some_and(|pane| tree.zoomed_pane_id().is_some_and(|zoom| zoom != pane))
             }) {
-                // A zoom hides the split that asked, so the tab is unzoomed to show it.
+                // A zoom hides the split that asked, so the tab is unzoomed to show it, and every
+                // pane it shows again takes its split size.
                 let zoomed = tree.zoomed_pane_id().unwrap_or_default();
                 tree.toggle_zoom(zoomed);
+                window.complete_topology_change(
+                    super::super::TopologyChange {
+                        resize_visible: true,
+                        focus_feedback: None,
+                        dirt: super::super::window_state::TopologyDirt::Window,
+                    },
+                    None,
+                );
             }
             if let Some(change) = waiting.and_then(|pane| window.begin_pane_focus_change(pane)) {
                 // The split that asked becomes the active pane.
                 window.finish_pane_focus_change(change);
             }
         }
-        if target_window != window_id {
-            #[cfg(test)]
-            self.testing.test_focus_requests.borrow_mut().push(target_window);
-            if let Some(window) =
-                self.registry.windows.get(&target_window).and_then(|state| state.window.as_ref())
-            {
-                window.focus_window();
-            }
+        if target_window != window_id && self.keyboard_window().is_some() {
+            // Another window is brought forward only while SonicTerm holds keyboard focus, so a
+            // deferred click after SonicTerm lost focus never activates it.
+            self.request_window_focus(target_window);
         }
         self.announce_jump((window_id, target_window), index + 1, kind);
+    }
+
+    /// Ask the platform to focus `window_id`'s native window; tests without one record the ask.
+    fn request_window_focus(&self, window_id: WindowId) {
+        let native = self.registry.windows.get(&window_id).and_then(|state| state.window.as_ref());
+        let Some(native) = native else {
+            // When: `window_id` has no native window (a headless test), the ask is recorded.
+            #[cfg(test)]
+            self.testing.test_focus_requests.borrow_mut().push(window_id);
+            return;
+        };
+        native.focus_window();
     }
 
     /// Acknowledge the budget trims of `window_id`'s focused pane, as the last frame saw them.

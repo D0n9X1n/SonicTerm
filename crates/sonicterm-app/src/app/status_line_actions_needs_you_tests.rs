@@ -38,6 +38,13 @@ fn english() -> App {
 fn window(app: &mut App, titles: &[&str]) -> WindowId {
     let id = app.__test_seed_child_window(titles);
     app.registry.window_keys.intern(id);
+    app.registry.windows.get_mut(&id).unwrap().test_pane_viewport =
+        Some((sonicterm_ui::pane::Rect { x: 0.0, y: 0.0, w: 800.0, h: 400.0 }, 10.0, 20.0));
+    // The user is in SonicTerm: the first window holds keyboard focus.
+    if app.keyboard_window().is_none() {
+        app.handle_window_focus_changed(id, true);
+        app.after_dispatch();
+    }
     app.registry.windows.get_mut(&id).unwrap().tabs.activate(0);
     let _ = app.sync_status_line(Instant::now());
     id
@@ -402,4 +409,61 @@ fn a_working_agent_is_not_needing_you_so_bells_are_followed() {
     app.registry.windows.get_mut(&here).unwrap().tabs.mark(2, |marks| marks.bell = true);
     app.run_action_for_window(&Action::FocusNextNeedsYou, here);
     assert_eq!(active(&app, here), 2, "the bell: no agent is blocked or in error");
+}
+
+/// The columns of `pane_id`'s grid.
+fn cols(app: &App, pane_id: u64) -> u16 {
+    app.registry.pane(pane_id).unwrap().parser.lock().grid().cols
+}
+
+#[test]
+fn every_pane_an_unzoom_shows_again_takes_its_split_size() {
+    let mut app = english();
+    let here = window(&mut app, &["a", "b"]);
+    app.registry.windows.get_mut(&here).unwrap().tabs.activate(1);
+    assert!(app.__test_invoke_split_active_pane_in_child(here, Direction::Right));
+    let leaves = app.registry.windows[&here].tab_states[1].tree.leaves();
+    let (shown, waiting) = (leaves[0], leaves[1]);
+    let split_cols = cols(&app, shown);
+    app.registry.windows.get_mut(&here).unwrap().tab_states[1].active_pane = shown;
+    assert!(app.toggle_active_pane_zoom_in_child(here));
+    assert!(cols(&app, shown) > split_cols, "zoomed to the full width");
+    report(&mut app, waiting, BLOCKED);
+    app.registry.windows.get_mut(&here).unwrap().tabs.activate(0);
+    app.run_action_for_window(&Action::FocusNextNeedsYou, here);
+    assert_eq!(cols(&app, shown), split_cols, "back to its half of the split");
+}
+
+#[test]
+fn no_window_is_brought_forward_after_sonicterm_lost_focus() {
+    let mut app = english();
+    let here = window(&mut app, &["a"]);
+    let other = window(&mut app, &["x", "y"]);
+    let pane = pane_of(&app, other, 1);
+    report(&mut app, pane, BLOCKED);
+    app.handle_window_focus_changed(here, false);
+    app.after_dispatch();
+    assert_eq!(app.keyboard_window(), None, "SonicTerm is not the active app");
+    // A deferred click still moves the tabs, but nothing is activated.
+    app.run_action_for_window(&Action::FocusNextNeedsYou, here);
+    assert_eq!(active(&app, other), 1);
+    assert!(app.testing.test_focus_requests.borrow().is_empty());
+}
+
+#[test]
+fn a_later_passive_alert_never_replaces_a_jump_still_waiting() {
+    let mut app = english();
+    let here = window(&mut app, &["a", "b", "c"]);
+    let start = Instant::now();
+    listen(&mut app, here, start);
+    let pane = pane_of(&app, here, 1);
+    report(&mut app, pane, BLOCKED);
+    // The blocked report is heard; the jump then waits for the alerts interval.
+    let _ = app.flush_accessibility(start + Duration::from_secs(1));
+    app.run_action_for_window(&Action::FocusNextNeedsYou, here);
+    let _ = app.flush_accessibility(start + Duration::from_secs(2));
+    app.registry.windows.get_mut(&here).unwrap().tabs.mark(2, |marks| marks.bell = true);
+    let _ = app.flush_accessibility(start + Duration::from_secs(3));
+    let _ = app.flush_accessibility(start + Duration::from_secs(30));
+    assert_eq!(app.__test_announcement(here).as_deref(), Some("Alerts tab 2: needs you"));
 }
