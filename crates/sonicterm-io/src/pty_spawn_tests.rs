@@ -411,10 +411,10 @@ fn a_direct_launch_inherits_no_stray_descriptor() {
     let sentinel_path = root.path().join("sentinel");
     std::fs::write(&sentinel_path, b"mine").expect("write the sentinel");
     let sentinel_file = std::fs::File::open(&sentinel_path).expect("open the sentinel");
+    let sentinel_raw = std::os::unix::io::AsRawFd::as_raw_fd(&sentinel_file);
     let sentinel =
-        // SAFETY: `F_DUPFD` copies the live descriptor to a new number of its own; it is closed
-        // below.
-        unsafe { libc::fcntl(std::os::unix::io::AsRawFd::as_raw_fd(&sentinel_file), libc::F_DUPFD, high) };
+        // SAFETY: `F_DUPFD` copies the live descriptor to a new number of its own; it is closed below.
+        unsafe { libc::fcntl(sentinel_raw, libc::F_DUPFD, high) };
     assert!(sentinel >= high, "a sentinel from {high}");
     let identity = |fd: libc::c_int| {
         // SAFETY: a zeroed `stat` is writable output storage for `fstat`.
