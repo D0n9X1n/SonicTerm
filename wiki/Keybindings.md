@@ -270,7 +270,9 @@ binding and is allowed in READONLY, because it only moves focus. It goes to the
 next tab whose agent reports blocked or error over OSC 7501 (see
 [Usage](Usage)), after the active tab and wrapping, never staying on the active
 tab; with none in this window it goes to the first such tab of another terminal
-window, in the order the windows opened, and brings that window forward. It runs
+window, in the order the windows opened, and asks the platform to bring that
+window forward; the platform may refuse (on Wayland a program cannot take focus,
+and a minimized window is not raised), and then focus stays where it was. It runs
 only from a key, a palette entry or a click you made in SonicTerm, so SonicTerm is
 already the active app; an agent's MCP `focus_pane` never brings a window forward.
 Inside the tab, the split whose agent is waiting becomes the active pane, and a
