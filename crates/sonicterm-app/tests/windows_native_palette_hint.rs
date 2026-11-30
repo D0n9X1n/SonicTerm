@@ -459,7 +459,7 @@ fn run_probe(active: &ActiveEventLoop) -> Result<NativeKeys, String> {
     assert!(app.__test_pty_write_log().is_empty(), "modal wheel never reaches the terminal");
     render(&mut app, active, id);
     let mut model = sonicterm_ui::command_palette::CommandPalette::new();
-    let i18n = sonicterm_ui::i18n::I18n::new(Some("ja"));
+    let i18n = sonicterm_ui::i18n::I18n::exactly("ja");
     model.set_tabs(app.main_tabs().unwrap(), &i18n);
     model.open_tabs();
     let size = window.inner_size();

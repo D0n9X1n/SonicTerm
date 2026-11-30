@@ -286,11 +286,9 @@ impl App {
         // strings are re-derived on the next frame instead of requiring a
         // restart.
         if new_cfg.locale != self.config.locale {
-            let requested =
-                // When: locale is non-empty, so the configured tag reaches
-                // reload_locale; None would defer to the OS locale instead.
-                if new_cfg.locale.is_empty() { None } else { Some(new_cfg.locale.as_str()) };
-            self.i18n.reload_locale(requested);
+            // The same translator construction and `set_locale` use, so a reload follows the
+            // same rules, the test pin included.
+            self.i18n = super::locale::translator(&new_cfg.locale);
             self.interaction.palette_pointer_capture = None;
             self.interaction.command_palette.set_locale(&self.i18n);
             tracing::info!(locale = %self.i18n.locale(), "live-reload: locale");

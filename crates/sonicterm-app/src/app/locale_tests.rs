@@ -39,10 +39,54 @@ fn pinned_locale_fixture() {
     assert_eq!(app.locale(), "zh-CN");
     app.set_locale("");
     assert_eq!(app.locale(), "en");
+    // A config reload takes the same pinned translator as construction and `set_locale`.
+    let mut japanese = app.config.clone();
+    japanese.locale = "ja".into();
+    app.apply_new_config(japanese);
+    assert_eq!(app.locale(), "ja");
+    let mut english = app.config.clone();
+    english.locale = "en".into();
+    app.apply_new_config(english);
+    assert_eq!(app.locale(), "en");
+    assert_eq!(app.translate("menu-file-new-tab"), "New Tab");
+    let mut automatic = app.config.clone();
+    automatic.locale = String::new();
+    app.apply_new_config(automatic);
+    assert_eq!(app.locale(), "en", "an empty locale is pinned under test, as set_locale is");
 }
 
-/// No app test builds its own environment-following translator, so a new text assertion cannot
-/// depend on `SONIC_LOCALE` or the host language again.
+/// Outside tests, an empty locale defers to `SONIC_LOCALE` and the OS, and a configured one is
+/// used as given: the production path the test pin replaces.
+#[test]
+#[ignore = "child fixture for the_production_translator_follows_the_environment"]
+fn production_translator_fixture() {
+    assert!(std::env::var_os(LEAF).is_some(), "started by the parent test");
+    assert_eq!(super::environment_translator("").locale(), "ja", "SONIC_LOCALE wins");
+    assert_eq!(super::environment_translator("zh-CN").locale(), "ja", "over the config too");
+    std::env::remove_var("SONIC_LOCALE");
+    let detected = sonicterm_ui::i18n::I18n::new(None).locale();
+    assert_eq!(super::environment_translator("").locale(), detected, "the OS decides");
+    assert_eq!(super::environment_translator("zh-CN").locale(), "zh-CN");
+}
+
+#[test]
+fn the_production_translator_follows_the_environment() {
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "app::locale::locale_tests::production_translator_fixture", "--ignored"])
+        .env("SONIC_LOCALE", "ja")
+        .env(LEAF, "1")
+        .output()
+        .expect("run the fixture");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && text.contains("1 passed"), "{text}");
+}
+
+/// Calls that build or rebuild a translator from `SONIC_LOCALE` and the OS.
+const ENVIRONMENT_TRANSLATORS: [&str; 3] = ["I18n::new(", "I18n::default(", ".reload_locale("];
+
+/// Only locale.rs builds the app's translator, in its unit tests, integration tests, examples
+/// and production code alike, so a new text assertion cannot depend on `SONIC_LOCALE` or the
+/// host language again.
 #[test]
 fn app_tests_never_build_an_environment_translator() {
     fn visit(dir: &std::path::Path, hits: &mut Vec<String>) {
@@ -51,8 +95,10 @@ fn app_tests_never_build_an_environment_translator() {
             if path.is_dir() {
                 // When: `path` is a folder, search the files inside it as well.
                 visit(&path, hits);
-            } else if path.to_string_lossy().ends_with("_tests.rs")
-                && std::fs::read_to_string(&path).unwrap_or_default().contains("I18n::new(")
+            } else if path.extension().is_some_and(|extension| extension == "rs")
+                && ENVIRONMENT_TRANSLATORS
+                    .iter()
+                    .any(|call| std::fs::read_to_string(&path).unwrap_or_default().contains(call))
             {
                 // When: a test file under `dir` calls `I18n::new(`, record it as a finding.
                 hits.push(path.display().to_string());
@@ -60,8 +106,16 @@ fn app_tests_never_build_an_environment_translator() {
         }
     }
     let mut hits = Vec::new();
-    visit(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut hits);
-    // This file names the call only in its search pattern.
-    hits.retain(|path| !path.ends_with("locale_tests.rs"));
-    assert!(hits.is_empty(), "use I18n::exactly in tests: {hits:?}");
+    let crate_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    for folder in ["src", "tests", "examples"] {
+        let folder = crate_root.join(folder);
+        if folder.is_dir() {
+            // When: `folder` exists, every Rust file under it is searched.
+            visit(&folder, &mut hits);
+        }
+    }
+    // locale.rs is the one place that builds the app's translator; this file names the calls
+    // only in its search pattern.
+    hits.retain(|path| !path.ends_with("app/locale.rs") && !path.ends_with("locale_tests.rs"));
+    assert!(hits.is_empty(), "build the app's translator only through locale.rs: {hits:?}");
 }
