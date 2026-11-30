@@ -40,22 +40,46 @@ pub fn shell_startup_args(shell_path: &str, opts: ShellSpawnOpts) -> Vec<String>
     }
 }
 
+/// A child's environment as the launch builds it: portable-pty's builder for a shell, or the one
+/// snapshot a direct launch keeps.
+pub(super) trait ChildEnv {
+    /// The value of `name`, if set; read only by Unix launches and the macOS locale fallback.
+    #[cfg_attr(windows, allow(dead_code))]
+    fn value(&self, name: &str) -> Option<&std::ffi::OsStr>;
+    /// Set `name` to `value`.
+    fn set(&mut self, name: &str, value: &str);
+    /// Remove `name`.
+    fn remove(&mut self, name: &str);
+}
+
+impl ChildEnv for CommandBuilder {
+    fn value(&self, name: &str) -> Option<&std::ffi::OsStr> {
+        self.get_env(name)
+    }
+    fn set(&mut self, name: &str, value: &str) {
+        self.env(name, value);
+    }
+    fn remove(&mut self, name: &str) {
+        self.env_remove(name);
+    }
+}
+
 #[cfg(target_os = "macos")]
-fn apply_terminal_locale_env(builder: &mut CommandBuilder) {
-    let lc_all = builder.get_env("LC_ALL").and_then(|v| v.to_str());
-    let lc_ctype = builder.get_env("LC_CTYPE").and_then(|v| v.to_str());
-    let lang = builder.get_env("LANG").and_then(|v| v.to_str());
+fn apply_terminal_locale_env(env: &mut impl ChildEnv) {
+    let lc_all = env.value("LC_ALL").and_then(|v| v.to_str());
+    let lc_ctype = env.value("LC_CTYPE").and_then(|v| v.to_str());
+    let lang = env.value("LANG").and_then(|v| v.to_str());
 
     if should_apply_utf8_locale_fallback(lc_all, lc_ctype, lang) {
         if is_empty_env(lang) {
-            builder.env("LANG", DEFAULT_LANG_UTF8_LOCALE);
+            env.set("LANG", DEFAULT_LANG_UTF8_LOCALE);
         }
-        builder.env("LC_CTYPE", DEFAULT_LC_CTYPE_UTF8_LOCALE);
+        env.set("LC_CTYPE", DEFAULT_LC_CTYPE_UTF8_LOCALE);
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn apply_terminal_locale_env(_builder: &mut CommandBuilder) {}
+fn apply_terminal_locale_env(_env: &mut impl ChildEnv) {}
 
 /// Reports whether macOS needs a UTF-8 locale fallback without overriding `LC_ALL`.
 #[doc(hidden)]
@@ -492,22 +516,39 @@ pub const SHELL_TOKEN_ENV: &str = "SONICTERM_SHELL_TOKEN";
 /// environment, as when SonicTerm was started from another pane, is removed first, so a child
 /// holds a token only when `extra_env` gives it its own pane's.
 pub fn apply_extra_env(builder: &mut CommandBuilder, extra_env: &[(String, String)]) {
-    builder.env_remove(SHELL_TOKEN_ENV);
+    extra_env_into(builder, extra_env);
+}
+
+/// [`apply_extra_env`] on any child environment.
+pub(super) fn extra_env_into(env: &mut impl ChildEnv, extra_env: &[(String, String)]) {
+    env.remove(SHELL_TOKEN_ENV);
     for (name, value) in extra_env {
-        builder.env(name, value);
+        env.set(name, value);
     }
 }
 
 /// Applies terminal capability, identity, and locale variables to a child command.
 pub fn apply_child_pty_env(builder: &mut CommandBuilder, term_program: &str) {
-    builder.env("TERM", "xterm-256color");
-    builder.env("COLORTERM", "truecolor");
+    child_pty_env_into(builder, term_program);
+}
+
+/// [`apply_child_pty_env`] on any child environment.
+pub(super) fn child_pty_env_into(env: &mut impl ChildEnv, term_program: &str) {
+    env.set("TERM", "xterm-256color");
+    env.set("COLORTERM", "truecolor");
     // Identify the terminal to programs that branch on TERM_PROGRAM
     // (e.g. Copilot CLI, shells, prompt frameworks). Mirrors iTerm2 /
     // WezTerm, which set TERM_PROGRAM + TERM_PROGRAM_VERSION.
-    builder.env("TERM_PROGRAM", term_program);
-    builder.env("TERM_PROGRAM_VERSION", term_program_version(term_program));
-    apply_terminal_locale_env(builder);
+    env.set("TERM_PROGRAM", term_program);
+    env.set("TERM_PROGRAM_VERSION", term_program_version(term_program));
+    apply_terminal_locale_env(env);
+}
+
+/// The shell a direct launch's `SHELL` names when the snapshot has none, as portable-pty sets it
+/// for a spawn: the passwd shell if it runs, else `/bin/sh`. It reads no environment.
+#[cfg(unix)]
+pub(super) fn passwd_default_shell() -> String {
+    resolve_unix_default_shell_with(None, passwd_shell().as_deref(), unix_shell_is_executable)
 }
 
 #[cfg(test)]

@@ -187,26 +187,20 @@ fn the_kernels_maximum_is_taken_exactly_or_refused() {
     assert!(fallback_bound(1 << 31).is_err(), "a maximum past c_int is refused, not clamped");
 }
 
-/// The program's environment is the builder's: its values override the snapshot, removed keys are
-/// gone, `SHELL` is always set, and an interior NUL is refused.
+/// The program's environment is exactly the one it is given, in order and byte for byte, and an
+/// interior NUL is refused.
 #[test]
-fn the_environment_keeps_the_builders_values_and_drops_what_it_removed() {
-    let snapshot = vec![
-        (OsString::from("KEPT"), OsString::from("snapshot")),
-        (OsString::from("GONE"), OsString::from("snapshot")),
+fn the_environment_is_exactly_the_one_given() {
+    use std::os::unix::ffi::OsStringExt;
+    let env = vec![
+        (OsString::from("FIRST"), OsString::from("1")),
+        (OsString::from("RAW"), OsString::from_vec(b"a\xffb".to_vec())),
     ];
-    let mut builder = CommandBuilder::new("/bin/true");
-    builder.env_clear();
-    builder.env("KEPT", "builder");
-    builder.env("ADDED", "new");
-    let entries = environment(&snapshot, &builder).expect("entries");
+    let entries = environment(&env).expect("entries");
     let entries: Vec<&[u8]> = entries.iter().map(|entry| entry.as_bytes()).collect();
-    assert!(entries.contains(&&b"KEPT=builder"[..]), "{entries:?}");
-    assert!(entries.contains(&&b"ADDED=new"[..]), "{entries:?}");
-    assert!(!entries.iter().any(|entry| entry.starts_with(b"GONE=")), "{entries:?}");
-    assert!(entries.iter().any(|entry| entry.starts_with(b"SHELL=")), "{entries:?}");
-    builder.env("BAD", "a\0b");
-    assert!(environment(&snapshot, &builder).is_err(), "an interior NUL is refused");
+    assert_eq!(entries, [&b"FIRST=1"[..], &b"RAW=a\xffb"[..]]);
+    let bad = vec![(OsString::from("BAD"), OsString::from("a\0b"))];
+    assert!(environment(&bad).is_err(), "an interior NUL is refused");
     assert!(c_string(OsStr::new("a\0b")).is_err());
     let strings = [c_string(OsStr::new("one")).expect("one")];
     let array = pointers(&strings);

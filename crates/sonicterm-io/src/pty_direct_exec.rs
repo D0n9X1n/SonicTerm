@@ -8,14 +8,13 @@
 use std::ffi::{CString, OsStr, OsString};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 
-use portable_pty::{Child, CommandBuilder, MasterPty};
+use portable_pty::{Child, MasterPty};
 
-/// Run `program` with `args` (argv[0] is `program` as resolved), the environment `builder` holds
+/// Run `program` with `args` (argv[0] is `program` as resolved), exactly the environment `env`
 /// and working folder `cwd`, as the session leader of the PTY whose master is `master`. Returns the
 /// child, or the `execve` error without having run anything else.
 pub(super) fn spawn_direct(
@@ -23,8 +22,7 @@ pub(super) fn spawn_direct(
     program: &Path,
     args: &[OsString],
     cwd: &Path,
-    env_snapshot: &[(OsString, OsString)],
-    builder: &CommandBuilder,
+    env: &[(OsString, OsString)],
 ) -> anyhow::Result<Box<dyn Child + Send + Sync>> {
     #[cfg(test)]
     AT_START.with_borrow(|hook| hook.as_ref().map(|hook| hook()));
@@ -34,7 +32,7 @@ pub(super) fn spawn_direct(
     for arg in args {
         argv.push(c_string(arg)?);
     }
-    let envp = environment(env_snapshot, builder)?;
+    let envp = environment(env)?;
     // Built before the fork: the child only reads these pointer arrays.
     let argv_ptrs = pointers(&argv);
     let envp_ptrs = pointers(&envp);
@@ -501,31 +499,12 @@ fn descriptor_number(name: &[u8]) -> Option<libc::c_int> {
     })
 }
 
-/// `KEY=VALUE` entries for the program, byte for byte as `builder` holds them: the environment
-/// snapshot the builder was seeded with, `env_snapshot`, with the launch's changes, and `SHELL` as
-/// portable-pty sets it for a spawn. A key or value that is not UTF-8 is kept as it is.
-fn environment(
-    env_snapshot: &[(OsString, OsString)],
-    builder: &CommandBuilder,
-) -> io::Result<Vec<CString>> {
-    // Every key the builder may hold: the snapshot it was seeded with, and those the launch set
-    // since (UTF-8, as the launch's own variables are). Values come from the builder.
-    let mut keys: Vec<OsString> = env_snapshot.iter().map(|(key, _)| key.clone()).collect();
-    keys.extend(builder.iter_extra_env_as_str().map(|(key, _)| OsString::from(key)));
-    keys.push(OsString::from("SHELL"));
-    keys.sort();
-    keys.dedup();
-    let mut entries = Vec::with_capacity(keys.len());
-    for key in keys {
-        let value = match builder.get_env(&key) {
-            Some(value) => value.to_owned(),
-            None if key == "SHELL" => OsString::from(builder.get_shell()),
-            None => {
-                // When: `get_env` finds no `key`, the builder removed it, so it is not passed on.
-                continue;
-            }
-        };
-        let mut entry = key.into_vec();
+/// `KEY=VALUE` entries for the program, byte for byte as `env` holds them, in order. A key or value
+/// that is not UTF-8 is kept as it is; an interior NUL is refused.
+fn environment(env: &[(OsString, OsString)]) -> io::Result<Vec<CString>> {
+    let mut entries = Vec::with_capacity(env.len());
+    for (key, value) in env {
+        let mut entry = key.as_bytes().to_vec();
         entry.push(b'=');
         entry.extend_from_slice(value.as_bytes());
         entries
@@ -536,7 +515,7 @@ fn environment(
 
 #[cfg(test)]
 thread_local! {
-    /// A test's action as a direct launch starts, after its builder copied the environment.
+    /// A test's action as a direct launch starts, after its environment was built.
     pub(crate) static AT_START: std::cell::RefCell<Option<Box<dyn Fn()>>> =
         const { std::cell::RefCell::new(None) };
     /// A test's action just before the fork, after everything the child uses is prepared, to

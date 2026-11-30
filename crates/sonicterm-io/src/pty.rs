@@ -921,6 +921,8 @@ pub use pty_shell::{
     shell_startup_args, should_apply_utf8_locale_fallback, SHELL_TOKEN_ENV,
 };
 use pty_shell::{apply_clean_e2e_environment, resolve_spawn_shell};
+#[cfg(unix)]
+use pty_shell::{child_pty_env_into, extra_env_into, passwd_default_shell, ChildEnv};
 use pty_writer::spawn_writer_thread;
 use pty_writer_file::pty_writer;
 
