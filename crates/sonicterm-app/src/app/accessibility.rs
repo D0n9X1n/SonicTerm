@@ -194,6 +194,9 @@ pub(crate) enum Severity {
 /// text changes again.
 const ANNOUNCE_SPACING: Duration = Duration::from_millis(500);
 
+/// The window holding a marked tab, the tab, and the serial of its mark.
+pub(crate) type QueuedMark = (WindowId, TabId, u64);
+
 /// A transition waiting for its segment's minimum interval; only the latest per segment is kept.
 #[derive(Debug, Clone)]
 pub(crate) struct Pending {
@@ -209,9 +212,10 @@ pub(crate) struct Pending {
     needs_you: bool,
     /// It says where a jump took focus; a passive transition never replaces it.
     jump: bool,
-    /// For an `alerts` mark: the tab that got it and the mark's serial. It is heard when
-    /// delivered, not when queued, and is dropped if its tab leaves the window first.
-    mark: Option<(TabId, u64)>,
+    /// For an `alerts` mark or a jump: the window holding the tab it names, the tab and the
+    /// mark's serial. It is heard when delivered, not when queued; an alert is dropped once its
+    /// mark is no longer the window's newest unheard one, a jump once its tab leaves that window.
+    mark: Option<QueuedMark>,
 }
 
 /// One exposed segment: what a request against it must still find.
@@ -382,7 +386,7 @@ impl WindowAccessibility {
         &mut self,
         settings: &ResolvedAccessibility,
         now: Instant,
-    ) -> Option<(TabId, u64)> {
+    ) -> Option<(QueuedMark, bool)> {
         let interval = Duration::from_millis(settings.announce_min_interval_ms);
         let next = self
             .queue
@@ -398,7 +402,7 @@ impl WindowAccessibility {
             return None;
         };
         let pending = self.queue.remove(index);
-        let mark = pending.mark;
+        let mark = pending.mark.map(|mark| (mark, pending.jump));
         self.announced.insert(pending.id, (now, pending.text.clone()));
         self.last_delivery = Some(now);
         self.delivered += 1;
@@ -709,8 +713,7 @@ impl App {
             .map(|state| (state.health, state.health_text.clone(), state.baseline_pending))
             .unwrap_or_default();
         let unheard = self.unheard_mark(window_id, baseline);
-        let mut due: Vec<(StatusSegmentId, String, bool)> = Vec::new();
-        let mut due_mark = None;
+        let mut due = None;
         let needs_you_listed = self.lists_needs_you(window_id);
         // Health's severity or text changed since the last flush announces; a baseline only
         // records it. The change replaces a pending one, so a stale one is never delivered: the
@@ -719,14 +722,7 @@ impl App {
             let text = health_text
                 .clone()
                 .unwrap_or_else(|| self.i18n.translate("status-accessible-recovered"));
-            due.push((StatusSegmentId::Health, text, severity == Severity::Error));
-        }
-        let needs_you_due = unheard.is_some_and(|(_, _, kind)| kind == MarkKind::NeedsYou);
-        if let Some((phrase, mark)) = self.unheard_alert(window_id, unheard) {
-            // The newest unheard mark; its `alerts` entry replaces an older one still waiting, so
-            // at most one alert is pending.
-            due.push((StatusSegmentId::Alerts, phrase, false));
-            due_mark = Some(mark);
+            due = Some((text, severity == Severity::Error));
         }
         let window = self.registry.windows.get(&window_id)?;
         let native_size = window.window.as_ref().map(|native| native.inner_size());
@@ -748,7 +744,6 @@ impl App {
         let announcements_label = self.i18n.translate("status-accessible-announcements");
         let caption = self.accessible_caption(window_id);
         let name_band = self.accessible_name_band(window_id);
-        let held = self.held_tabs(window_id);
         let state = self.accessibility.get_mut(&window_id)?;
         state.health = severity;
         state.health_text = health_text;
@@ -757,31 +752,13 @@ impl App {
         state.queue.retain(|pending| {
             settings.announce.contains(&pending.id) && (needs_you_listed || !pending.needs_you)
         });
-        // A queued mark whose tab left this window goes with the tab: the window that now holds
-        // it says it, under the number it has there.
-        state.queue.retain(|pending| pending.mark.is_none_or(|(tab, _)| held.contains(&tab)));
-        for (id, text, assertive) in due {
-            let alerts = id == StatusSegmentId::Alerts;
-            let needs_you = needs_you_due && alerts;
-            state.queue_transition(
-                &settings,
-                id,
-                text,
-                (assertive, needs_you, needs_you, false),
-                now,
-            );
-            if let Some(pending) = state.queue.last_mut().filter(|_| alerts) {
-                pending.mark = due_mark;
-            }
+        if let Some((text, assertive)) = due {
+            let flags = (assertive, false, false, false);
+            state.queue_transition(&settings, StatusSegmentId::Health, text, flags, None, now);
         }
-        let delivered = state.deliver_due(&settings, now);
-        if let Some((_, serial)) = delivered {
-            // The reader heard this mark now: it and every older mark here stay heard, here and
-            // wherever their tabs move.
-            if let Some(window) = self.registry.windows.get_mut(&window_id) {
-                window.tabs.hear_marks_through(serial);
-            }
-        }
+        self.queue_alert(window_id, &settings, unheard, now);
+        let delivered = self.accessibility.get_mut(&window_id)?.deliver_due(&settings, now);
+        self.hear_delivered(delivered);
         let state = self.accessibility.get_mut(&window_id)?;
         let wake = state.next_wake(&settings);
         let restructured = state.structure != structure;

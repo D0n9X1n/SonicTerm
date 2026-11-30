@@ -437,3 +437,179 @@ fn a_request_torn_into_a_spare_after_its_reader_connected_is_heard() {
     let _ = app.flush_accessibility(start + Duration::from_secs(60));
     assert_eq!(heard(&app, second).as_deref(), Some("Alerts tab 3: needs you"));
 }
+
+/// Every announcement `window_id`'s reader hears from `start` through 60 seconds, in order.
+fn heard_over_a_minute(app: &mut App, window_id: WindowId, start: Instant) -> Vec<String> {
+    let mut said = Vec::new();
+    let mut delivered = access(app, window_id).delivered_count();
+    for second in 1..=60 {
+        let _ = app.flush_accessibility(start + Duration::from_secs(second));
+        let now = access(app, window_id).delivered_count();
+        if now != delivered {
+            // When: `delivered_count` moved, a new announcement was put on the node.
+            said.extend(heard(app, window_id));
+            delivered = now;
+        }
+    }
+    said
+}
+
+#[test]
+fn a_jump_not_yet_said_does_not_hear_its_tab() {
+    // Readers in A and B. A jump to A's blocked tab is queued in A; before it is said, the tab
+    // moves to B. B still says the request; A does not say the old tab number.
+    let (mut app, first, second, start) = two_heard_windows();
+    app.registry.windows.get_mut(&first).unwrap().tabs.mark(1, |marks| marks.bell = true);
+    let _ = app.flush_accessibility(start);
+    let pane = app.registry.windows[&first].tab_states[1].active_pane;
+    app.registry.windows.get_mut(&first).unwrap().tabs.activate(1);
+    app.registry.windows.get_mut(&first).unwrap().tabs.activate(0);
+    report(&mut app, pane, b"\x1b]7501;state=blocked:kind=permission\x07");
+    app.handle_window_focus_changed(first, true);
+    assert!(app.run_action_for_window(&sonicterm_cfg::keymap::Action::FocusNextNeedsYou, first));
+    app.registry.windows.get_mut(&first).unwrap().tabs.activate(0);
+    app.transfer_tab(Some(first), 1, Some(second), 2).expect("the tab moves");
+    app.after_dispatch();
+    app.registry.windows.get_mut(&second).unwrap().tabs.activate(0);
+    let in_second = heard_over_a_minute(&mut app, second, start);
+    assert!(in_second.iter().any(|said| said == "Alerts tab 3: needs you"), "{in_second:?}");
+}
+
+#[test]
+fn a_jump_hears_only_the_tab_it_named() {
+    // Only A has a reader. Tabs 2 and 3 of B block, in that order. A jump from A to B's tab 2
+    // is said; then B's tab 3 moves into A, still unheard, and A says it.
+    let (mut app, first, second, start) = two_heard_windows();
+    app.handle_accessibility_request(second, AccessibilityRequest::Deactivated);
+    let titles = ["one", "two", "three"];
+    let third = app.__test_seed_child_window(&titles);
+    app.registry.windows.get_mut(&third).unwrap().test_pane_viewport =
+        Some((sonicterm_ui::pane::Rect { x: 0.0, y: 0.0, w: 200.0, h: 60.0 }, 10.0, 20.0));
+    app.registry.windows.get_mut(&third).unwrap().tabs.activate(0);
+    let _ = second;
+    for index in [1, 2] {
+        let pane = app.registry.windows[&third].tab_states[index].active_pane;
+        report(&mut app, pane, b"\x1b]7501;state=blocked:kind=permission\x07");
+    }
+    app.handle_window_focus_changed(first, true);
+    assert!(app.run_action_for_window(&sonicterm_cfg::keymap::Action::FocusNextNeedsYou, first));
+    let _ = app.flush_accessibility(start + Duration::from_secs(1));
+    app.registry.windows.get_mut(&third).unwrap().tabs.activate(0);
+    let delivered = access(&app, first).delivered_count();
+    app.transfer_tab(Some(third), 2, Some(first), 2).expect("tab 3 moves");
+    app.after_dispatch();
+    app.registry.windows.get_mut(&first).unwrap().tabs.activate(0);
+    let said = heard_over_a_minute(&mut app, first, start + Duration::from_secs(1));
+    assert!(access(&app, first).delivered_count() > delivered, "{said:?}");
+    assert!(said.iter().any(|text| text == "Alerts tab 3: needs you"), "{said:?}");
+}
+
+#[test]
+fn a_mark_never_tags_another_segments_announcement() {
+    // Only health announces. Health goes wrong and recovers while a tab has a new mark, then the
+    // tab moves away: the recovery is still said.
+    let (mut app, first, second, start) = two_heard_windows();
+    app.config.status_line.accessibility.announce = vec![StatusSegmentId::Health];
+    let _ = app.sync_status_line(start);
+    app.set_config_reload_error(Some(&anyhow::anyhow!("bad key")));
+    let _ = app.flush_accessibility(start + Duration::from_secs(1));
+    // The recovery waits its interval, queued on the same flush as a new mark.
+    app.registry.windows.get_mut(&first).unwrap().tabs.mark(1, |marks| marks.bell = true);
+    app.set_config_reload_error(None);
+    let _ = app.flush_accessibility(start + Duration::from_secs(2));
+    app.transfer_tab(Some(first), 1, Some(second), 2).expect("the tab moves");
+    app.after_dispatch();
+    let said = heard_over_a_minute(&mut app, first, start + Duration::from_secs(2));
+    assert!(said.iter().any(|text| text.contains("recovered")), "{said:?}");
+}
+
+#[test]
+fn a_queued_alert_whose_mark_is_no_longer_newest_is_not_said() {
+    // A bell on tab 2 is queued while the interval runs; tab 3 then finishes and closes. The
+    // bell was never the newest mark that remained, and the queued copy goes too.
+    let (mut app, window_id) = app_with_tabs(&["one", "two", "three"]);
+    app.registry.windows.get_mut(&window_id).unwrap().tabs.activate(0);
+    let start = Instant::now();
+    activate(&mut app, window_id, start);
+    app.registry.windows.get_mut(&window_id).unwrap().tabs.mark(2, |marks| marks.notify = true);
+    let _ = app.flush_accessibility(start + Duration::from_secs(1));
+    let delivered = access(&app, window_id).delivered_count();
+    app.registry.windows.get_mut(&window_id).unwrap().tabs.mark(1, |marks| marks.bell = true);
+    let _ = app.flush_accessibility(start + Duration::from_secs(2));
+    app.registry
+        .windows
+        .get_mut(&window_id)
+        .unwrap()
+        .tabs
+        .mark(2, |marks| marks.finished_secs = Some(3));
+    assert!(app.close_tab_at_in_child(window_id, 2));
+    let said = heard_over_a_minute(&mut app, window_id, start + Duration::from_secs(2));
+    assert_eq!(access(&app, window_id).delivered_count(), delivered, "{said:?}");
+}
+
+#[test]
+fn a_request_left_out_and_listed_again_is_not_replayed() {
+    let (mut app, window_id, pane, start) = heard_window();
+    report(&mut app, pane, b"\x1b]7501;state=blocked:kind=permission\x07");
+    app.__test_list_needs_you(false);
+    let _ = app.flush_accessibility(start + Duration::from_secs(1));
+    app.__test_list_needs_you(true);
+    let said = heard_over_a_minute(&mut app, window_id, start + Duration::from_secs(1));
+    assert!(said.is_empty(), "nothing new happened: {said:?}");
+}
+
+#[test]
+fn a_waiting_alert_keeps_its_place_ahead_of_newer_news() {
+    // A second bell waits its interval; a polite health warning arrives just as it becomes due.
+    // The older bell is said first.
+    let (mut app, window_id) = app_with_tabs(&["one", "two", "three"]);
+    app.registry.windows.get_mut(&window_id).unwrap().tabs.activate(0);
+    let start = Instant::now();
+    activate(&mut app, window_id, start);
+    app.registry.windows.get_mut(&window_id).unwrap().tabs.mark(1, |marks| marks.bell = true);
+    let _ = app.flush_accessibility(start + Duration::from_secs(1));
+    app.registry.windows.get_mut(&window_id).unwrap().tabs.mark(2, |marks| marks.bell = true);
+    let _ = app.flush_accessibility(start + Duration::from_secs(2));
+    let said = heard_over_a_minute(&mut app, window_id, start + Duration::from_secs(2));
+    assert_eq!(said.first().map(String::as_str), Some("Alerts tab 3: bell"), "{said:?}");
+}
+
+#[test]
+fn a_newer_request_after_closing_the_newest_marks_tab_is_still_said() {
+    let (mut app, window_id) = app_with_tabs(&["one", "two", "three"]);
+    app.registry.windows.get_mut(&window_id).unwrap().tabs.activate(0);
+    let start = Instant::now();
+    activate(&mut app, window_id, start);
+    app.registry.windows.get_mut(&window_id).unwrap().tabs.mark(2, |marks| marks.bell = true);
+    assert!(app.close_tab_at_in_child(window_id, 2));
+    app.registry.windows.get_mut(&window_id).unwrap().tabs.mark(1, |marks| marks.bell = true);
+    let _ = app.flush_accessibility(start + Duration::from_secs(1));
+    assert_eq!(heard(&app, window_id).as_deref(), Some("Alerts tab 2: bell"));
+}
+
+#[test]
+fn a_request_from_a_reaped_window_is_said_where_its_tab_went() {
+    // Only A has a reader. A jump from A to C's blocked tab is queued; before it is said, C's
+    // tabs both move into A and C is reaped. The jump goes with C, and A says the request
+    // under the number the tab has in A.
+    let (mut app, first, second, start) = two_heard_windows();
+    app.handle_accessibility_request(second, AccessibilityRequest::Deactivated);
+    let third = app.__test_seed_child_window(&["one", "two"]);
+    app.registry.windows.get_mut(&third).unwrap().test_pane_viewport =
+        Some((sonicterm_ui::pane::Rect { x: 0.0, y: 0.0, w: 200.0, h: 60.0 }, 10.0, 20.0));
+    app.registry.windows.get_mut(&third).unwrap().tabs.activate(0);
+    let pane = app.registry.windows[&third].tab_states[1].active_pane;
+    report(&mut app, pane, b"\x1b]7501;state=blocked:kind=permission\x07");
+    app.handle_window_focus_changed(first, true);
+    assert!(app.run_action_for_window(&sonicterm_cfg::keymap::Action::FocusNextNeedsYou, first));
+    let tabs_in_first = app.registry.windows[&first].tabs.len();
+    app.registry.windows.get_mut(&third).unwrap().tabs.activate(0);
+    app.transfer_tab(Some(third), 1, Some(first), tabs_in_first).expect("the blocked tab moves");
+    app.transfer_tab(Some(third), 0, Some(first), tabs_in_first + 1).expect("the last tab moves");
+    app.after_dispatch();
+    assert!(!app.registry.windows.contains_key(&third), "C is reaped");
+    app.registry.windows.get_mut(&first).unwrap().tabs.activate(0);
+    let said = heard_over_a_minute(&mut app, first, start);
+    let expected = format!("Alerts tab {}: needs you", tabs_in_first + 1);
+    assert_eq!(said, vec![expected]);
+}

@@ -88,3 +88,41 @@ fn hearing_through_a_serial_keeps_newer_marks_unheard() {
     bar.hear_marks_through(bar.last_mark().0);
     assert_eq!(bar.newest_unheard_mark(), None, "all heard");
 }
+
+/// Detaching the tab with the newest mark leaves the next newest unheard one, never a mark heard
+/// before; the detached tab takes its mark along.
+#[test]
+fn detaching_the_newest_marks_tab_leaves_the_next_newest() {
+    let mut bar = marked_bar(4);
+    bar.mark(1, |marks| marks.bell = true);
+    let (oldest, _) = bar.last_mark();
+    bar.mark(2, |marks| marks.notify = true);
+    bar.mark(3, |marks| marks.finished_secs = Some(5));
+    bar.hear_marks_through(oldest);
+    let newest = bar.tabs()[3].id;
+    let moved = bar.detach(newest).expect("the tab");
+    let middle = bar.tabs()[2].id;
+    let unheard = bar.newest_unheard_mark().map(|(_, id, kind)| (id, kind));
+    assert_eq!(unheard, Some((middle, MarkKind::Notify)));
+    let mut other = marked_bar(1);
+    other.insert(1, moved);
+    let arrived = other.newest_unheard_mark().map(|(_, id, kind)| (id, kind));
+    assert_eq!(arrived, Some((newest, MarkKind::Finished(5))));
+}
+
+/// Hearing one tab through its mark leaves an older mark on another tab unheard, and `mark_of`
+/// names a tab's newest mark by its number.
+#[test]
+fn hearing_one_tab_leaves_the_others_unheard() {
+    let mut bar = marked_bar(3);
+    assert_eq!(bar.mark_of(1), None);
+    bar.mark(1, |marks| marks.bell = true);
+    bar.mark(2, |marks| marks.notify = true);
+    let (named, serial) = bar.mark_of(2).expect("tab 3 is marked");
+    assert_eq!(named, bar.tabs()[2].id);
+    bar.hear_tab_through(named, serial);
+    let older = bar.tabs()[1].id;
+    let unheard = bar.newest_unheard_mark().map(|(_, id, kind)| (id, kind));
+    assert_eq!(unheard, Some((older, MarkKind::Bell)));
+    assert_eq!(bar.mark_of(9), None, "no such tab");
+}

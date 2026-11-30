@@ -98,6 +98,20 @@ impl TabBar {
         }
     }
 
+    /// Tab number `index`'s id and the serial of its newest mark, if it has one.
+    #[must_use]
+    pub fn mark_of(&self, index: usize) -> Option<(TabId, u64)> {
+        let tab = self.tabs.get(index)?;
+        tab.newest_mark.map(|(serial, _)| (tab.id, serial))
+    }
+
+    /// Record tab `id`'s marks up to `serial` as heard, leaving every other tab's alone.
+    pub fn hear_tab_through(&mut self, id: TabId, serial: u64) {
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.heard_mark = tab.heard_mark.max(serial);
+        }
+    }
+
     /// The serial through which tab `id`'s marks were heard.
     fn heard_through(&self, id: TabId) -> u64 {
         self.tabs.iter().find(|tab| tab.id == id).map_or(0, |tab| tab.heard_mark)
