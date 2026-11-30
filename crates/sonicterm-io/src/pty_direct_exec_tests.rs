@@ -1,0 +1,285 @@
+use super::*;
+
+/// Run the ignored fixture `name` of this module in a fresh copy of the test binary, where it may
+/// change its own session and descriptors, and return whether it passed, with its output.
+fn run_fixture(name: &str) -> (bool, String) {
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            &format!("pty::pty_direct_exec::pty_direct_exec_tests::{name}"),
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("SONICTERM_DIRECT_EXEC_FIXTURE", "1")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run the fixture");
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    (output.status.success() && text.contains("1 passed"), format!("{text}{errors}"))
+}
+
+/// A fixture runs only when a parent test started it.
+fn assert_started_by_parent() {
+    assert!(std::env::var_os("SONICTERM_DIRECT_EXEC_FIXTURE").is_some(), "started by the parent");
+}
+
+/// Whether `fd` is open in this process.
+fn is_open(fd: libc::c_int) -> bool {
+    // SAFETY: `fcntl(F_GETFD)` only reads `fd`'s flags; an unused `fd` gives -1.
+    unsafe { libc::fcntl(fd, libc::F_GETFD) != -1 }
+}
+
+/// Whether `fd` is open with close-on-exec.
+fn closes_on_exec(fd: libc::c_int) -> bool {
+    let flags =
+        // SAFETY: `fcntl(F_GETFD)` only reads `fd`'s flags.
+        unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    flags != -1 && flags & libc::FD_CLOEXEC != 0
+}
+
+/// A copy of `source` at the lowest free number from `from`, inheritable unless `cloexec`.
+fn copy_at(source: libc::c_int, from: libc::c_int, cloexec: bool) -> libc::c_int {
+    let command = if cloexec { libc::F_DUPFD_CLOEXEC } else { libc::F_DUPFD };
+    let copy =
+        // SAFETY: `F_DUPFD`/`F_DUPFD_CLOEXEC` copy the live `source` to a new descriptor.
+        unsafe { libc::fcntl(source, command, from) };
+    assert!(copy >= from, "copied {source} from {from}");
+    copy
+}
+
+/// A NUL-terminated path for `path`.
+fn c_path(path: &std::path::Path) -> CString {
+    c_string(path.as_os_str()).expect("a path without NUL")
+}
+
+#[test]
+fn a_listing_entry_names_a_descriptor_only_by_its_digits() {
+    assert_eq!(descriptor_number(b"12"), Some(12));
+    assert_eq!(descriptor_number(b"12\0\0\0"), Some(12), "the NUL and padding end the name");
+    assert_eq!(descriptor_number(b"0"), Some(0));
+    for name in [&b""[..], b".", b"..", b"1a", b"a1", b"\0"] {
+        assert_eq!(descriptor_number(name), None, "{name:?}");
+    }
+    assert_eq!(descriptor_number(b"99999999999"), None, "a number past c_int is no descriptor");
+}
+
+/// One directory record naming `name`, laid out as this system's listing call writes it, padded
+/// to 8 bytes; `length` overrides its record length.
+fn record(name: &[u8], length: Option<u16>) -> Vec<u8> {
+    #[cfg(target_os = "macos")]
+    let header = 21;
+    #[cfg(not(target_os = "macos"))]
+    let header = 19;
+    let unpadded = header + name.len() + 1;
+    let padded = unpadded.div_ceil(8) * 8;
+    let mut bytes = vec![0u8; padded];
+    let stated = length.unwrap_or(u16::try_from(padded).expect("short record"));
+    bytes[16..18].copy_from_slice(&stated.to_ne_bytes());
+    #[cfg(target_os = "macos")]
+    bytes[18..20].copy_from_slice(&u16::try_from(name.len()).expect("short name").to_ne_bytes());
+    bytes[header..header + name.len()].copy_from_slice(name);
+    bytes
+}
+
+#[test]
+fn each_record_of_a_listing_is_read_in_order() {
+    let mut records = record(b".", None);
+    records.extend(record(b"5", None));
+    records.extend(record(b"42", None));
+    let mut names = Vec::new();
+    for_each_name(&records, |name| names.push(descriptor_number(name)));
+    assert_eq!(names, [None, Some(5), Some(42)]);
+}
+
+#[test]
+fn a_malformed_or_cut_record_stops_the_reading() {
+    let mut records = record(b"5", None);
+    records.extend(record(b"7", Some(0)));
+    records.extend(record(b"9", None));
+    let mut names = Vec::new();
+    for_each_name(&records, |name| names.push(descriptor_number(name)));
+    assert_eq!(names, [Some(5)], "a zero length ends the listing");
+    // A record whose length runs past the buffer is read up to the buffer's end.
+    let long = record(b"8", Some(4096));
+    let mut names = Vec::new();
+    for_each_name(&long, |name| names.push(descriptor_number(name)));
+    assert_eq!(names, [Some(8)]);
+    let mut none = Vec::new();
+    for_each_name(&long[..10], |name| none.push(name.to_vec()));
+    assert!(none.is_empty(), "a piece shorter than a header holds no record");
+}
+
+#[test]
+fn a_listing_that_cannot_be_opened_or_read_is_incomplete() {
+    let missing = c"/nonexistent-sonicterm-descriptor-listing";
+    assert!(!close_listed(missing, &mut [0; 64]), "an unopenable listing is incomplete");
+    let root = tempfile::tempdir().expect("tempdir");
+    std::fs::write(root.path().join("entry"), b"").expect("write");
+    // One byte holds no record, so the first read fails.
+    assert!(!close_listed(&c_path(root.path()), &mut [0; 1]), "an unreadable listing");
+}
+
+#[test]
+fn a_listing_without_numbered_entries_closes_nothing() {
+    let root = tempfile::tempdir().expect("tempdir");
+    for name in ["notes", "x1", "1x"] {
+        std::fs::write(root.path().join(name), b"").expect("write");
+    }
+    let held = std::fs::File::open(root.path()).expect("open");
+    let raw = std::os::unix::io::AsRawFd::as_raw_fd(&held);
+    let inheritable = copy_at(raw, 300, false);
+    assert!(close_listed(&c_path(root.path()), &mut [0; 4096]), "the whole listing was read");
+    assert!(is_open(inheritable), "no entry named it");
+    // SAFETY: `inheritable` was copied above and is closed once here.
+    unsafe {
+        libc::close(inheritable);
+    }
+}
+
+#[test]
+fn the_fallback_bound_reaches_the_soft_limit() {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    let result =
+        // SAFETY: `getrlimit` writes only `limit`.
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
+    assert_eq!(result, 0);
+    let bound = ListingRoom::new().bound;
+    let soft = libc::c_int::try_from(limit.rlim_cur).unwrap_or(libc::c_int::MAX);
+    assert!(bound >= soft, "{bound} reaches the soft limit {soft}");
+    assert!(kernel_cap() > 0);
+}
+
+#[test]
+fn the_environment_keeps_the_builders_values_and_drops_what_it_removed() {
+    let snapshot = vec![
+        (OsString::from("KEPT"), OsString::from("snapshot")),
+        (OsString::from("GONE"), OsString::from("snapshot")),
+    ];
+    let mut builder = CommandBuilder::new("/bin/true");
+    builder.env_clear();
+    builder.env("KEPT", "builder");
+    builder.env("ADDED", "new");
+    let entries = environment(&snapshot, &builder).expect("entries");
+    let entries: Vec<&[u8]> = entries.iter().map(|entry| entry.as_bytes()).collect();
+    assert!(entries.contains(&&b"KEPT=builder"[..]), "{entries:?}");
+    assert!(entries.contains(&&b"ADDED=new"[..]), "{entries:?}");
+    assert!(!entries.iter().any(|entry| entry.starts_with(b"GONE=")), "{entries:?}");
+    assert!(entries.iter().any(|entry| entry.starts_with(b"SHELL=")), "{entries:?}");
+    builder.env("BAD", "a\0b");
+    assert!(environment(&snapshot, &builder).is_err(), "an interior NUL is refused");
+    assert!(c_string(OsStr::new("a\0b")).is_err());
+    let strings = [c_string(OsStr::new("one")).expect("one")];
+    let array = pointers(&strings);
+    assert_eq!(array.first(), strings[0].as_ptr());
+    assert!(pointers(&[]).first().is_null(), "an empty array has no first string");
+}
+
+/// The child's closing steps, each run in this fixture process: a listing closes what it names
+/// unless it closes on exec, the bounded loop closes what a failed listing missed, the real
+/// listing does as well, and the whole step leaves nothing inheritable.
+#[test]
+#[ignore = "child fixture for the_child_closes_every_inheritable_descriptor"]
+fn closing_fixture() {
+    assert_started_by_parent();
+    let root = tempfile::tempdir().expect("tempdir");
+    let held = std::fs::File::open(root.path()).expect("open");
+    let raw = std::os::unix::io::AsRawFd::as_raw_fd(&held);
+    let kept = copy_at(raw, 400, true);
+    let listing = root.path().join("listing");
+    std::fs::create_dir(&listing).expect("listing");
+    let inheritable = copy_at(raw, 300, false);
+    for fd in [inheritable, kept] {
+        std::fs::write(listing.join(fd.to_string()), b"").expect("entry");
+    }
+    assert!(close_listed(&c_path(&listing), &mut [0; 4096]));
+    assert!(!is_open(inheritable), "a listed inheritable descriptor closes");
+    assert!(is_open(kept), "a descriptor that closes on exec stays");
+    let inheritable = copy_at(raw, 300, false);
+    close_below(inheritable + 1);
+    assert!(!is_open(inheritable), "the loop closes below its bound");
+    assert!(is_open(kept));
+    let inheritable = copy_at(raw, 300, false);
+    close_without_range(&mut ListingRoom::with_records(1));
+    assert!(!is_open(inheritable), "a failed listing falls back to the loop");
+    let inheritable = copy_at(raw, 300, false);
+    close_without_range(&mut ListingRoom::new());
+    assert!(!is_open(inheritable), "this process's own listing names it");
+    let inheritable = copy_at(raw, 300, false);
+    close_inheritable(&mut ListingRoom::new());
+    assert!(!is_open(inheritable) || closes_on_exec(inheritable), "nothing is inherited");
+    assert!(is_open(kept));
+}
+
+#[test]
+fn the_child_closes_every_inheritable_descriptor() {
+    let (passed, output) = run_fixture("closing_fixture");
+    assert!(passed, "{output}");
+}
+
+/// The child's setup, run in this fixture process, reports each step that fails: without a
+/// terminal on 0 it cannot take one, and once it leads a session it cannot start another.
+#[test]
+#[ignore = "child fixture for the_child_setup_reports_where_it_stopped"]
+fn setup_failure_fixture() {
+    assert_started_by_parent();
+    let argv_strings = [c_string(OsStr::new("/nonexistent/sonicterm-direct-exec")).expect("argv")];
+    let argv = pointers(&argv_strings);
+    let envp = pointers(&[]);
+    let mut room = ListingRoom::new();
+    let error =
+        // SAFETY: this fixture process may lose its handlers, session and descriptors.
+        unsafe { child_setup(&mut room, &argv, &envp) };
+    // Linux says ENOTTY for a non-terminal; macOS says ENODEV for /dev/null.
+    let refused = [libc::ENOTTY, libc::ENODEV];
+    assert!(
+        error.raw_os_error().is_some_and(|code| refused.contains(&code)),
+        "no terminal: {error}"
+    );
+    let error =
+        // SAFETY: as above; the process already leads a session.
+        unsafe { child_setup(&mut room, &argv, &envp) };
+    assert_eq!(error.raw_os_error(), Some(libc::EPERM), "a session leader: {error}");
+}
+
+/// The child's setup with a terminal on 0 takes it, closes what it must, and returns the
+/// `execve` error for a program that does not exist.
+#[test]
+#[ignore = "child fixture for the_child_setup_reports_where_it_stopped"]
+fn setup_exec_fixture() {
+    assert_started_by_parent();
+    let pair = portable_pty::native_pty_system()
+        .openpty(portable_pty::PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })
+        .expect("a PTY");
+    let tty = pair.master.tty_name().expect("the terminal's name");
+    let terminal = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOCTTY)
+        .open(&tty)
+        .expect("open the terminal");
+    let raw = std::os::unix::io::AsRawFd::as_raw_fd(&terminal);
+    let result =
+        // SAFETY: `dup2` puts the live terminal on 0, replacing this fixture's null stdin.
+        unsafe { libc::dup2(raw, 0) };
+    assert_eq!(result, 0);
+    let argv_strings = [c_string(OsStr::new("/nonexistent/sonicterm-direct-exec")).expect("argv")];
+    let argv = pointers(&argv_strings);
+    let envp = pointers(&[]);
+    let error =
+        // SAFETY: this fixture process may lose its handlers, session and descriptors.
+        unsafe { child_setup(&mut ListingRoom::new(), &argv, &envp) };
+    assert_eq!(error.kind(), io::ErrorKind::NotFound, "the exec failed: {error}");
+    // The closing step may have closed the PTY's descriptors; they are not closed twice.
+    std::mem::forget(terminal);
+    std::mem::forget(pair);
+}
+
+#[test]
+fn the_child_setup_reports_where_it_stopped() {
+    for fixture in ["setup_failure_fixture", "setup_exec_fixture"] {
+        let (passed, output) = run_fixture(fixture);
+        assert!(passed, "{fixture}: {output}");
+    }
+}

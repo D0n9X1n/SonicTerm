@@ -58,40 +58,66 @@ pub(super) fn spawn_direct(
     // functions (signal, sigprocmask, setsid, ioctl, close_range, open, getdents, fcntl, close,
     // execve) on memory built before the fork; it allocates nothing.
     unsafe {
-        command.pre_exec(move || {
-            for signal in [
-                libc::SIGCHLD,
-                libc::SIGHUP,
-                libc::SIGINT,
-                libc::SIGQUIT,
-                libc::SIGTERM,
-                libc::SIGALRM,
-            ] {
-                libc::signal(signal, libc::SIG_DFL);
-            }
-            let empty: libc::sigset_t = std::mem::zeroed();
-            libc::sigprocmask(libc::SIG_SETMASK, &empty, std::ptr::null_mut());
-            if libc::setsid() == -1 {
-                // When: `setsid` fails, the child cannot lead a session, so it stops here.
-                return Err(io::Error::last_os_error());
-            }
-            #[allow(clippy::cast_lossless)]
-            if libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
-                // When: `TIOCSCTTY` fails, the PTY cannot be the controlling terminal.
-                return Err(io::Error::last_os_error());
-            }
-            // Every descriptor but the terminal on 0-2 goes, whenever it was opened, so the
-            // program inherits nothing the app holds; std's exec-error pipe is close-on-exec and
-            // stays to report a failure. No listing, so nothing can be missed.
-            close_inheritable(&mut room);
-            // Returns only on failure, which std reports to the parent as the spawn error.
-            libc::execve(argv_ptrs.first(), argv_ptrs.as_ptr(), envp_ptrs.as_ptr());
-            Err(io::Error::last_os_error())
-        });
+        command.pre_exec(move || Err(child_setup(&mut room, &argv_ptrs, &envp_ptrs)));
     }
     #[cfg(test)]
     BEFORE_FORK.with_borrow(|hook| hook.as_ref().map(|hook| hook()));
     Ok(Box::new(command.spawn()?))
+}
+
+/// In the forked child: reset signals, lead a new session with the terminal on 0-2 as its
+/// controlling terminal, close every inheritable descriptor from 3, then `execve` `argv` with
+/// `envp`. Returns only on failure, with the error std reports to the parent as the spawn error.
+///
+/// # Safety
+///
+/// Call it only in a process that may lose its signal handlers, session and inheritable
+/// descriptors, with `argv` and `envp` naming strings that are still alive.
+// SAFETY: the caller upholds the contract above; each call inside states its own.
+unsafe fn child_setup(
+    room: &mut ListingRoom,
+    argv: &SendPointers,
+    envp: &SendPointers,
+) -> io::Error {
+    for signal in
+        [libc::SIGCHLD, libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGALRM]
+    {
+        // SAFETY: resetting a signal to its default touches only this process's handlers.
+        unsafe {
+            libc::signal(signal, libc::SIG_DFL);
+        }
+    }
+    let empty: libc::sigset_t =
+        // SAFETY: an all-zero `sigset_t` is the empty set.
+        unsafe { std::mem::zeroed() };
+    // SAFETY: `empty` is a valid set, and no old mask is asked for.
+    unsafe {
+        libc::sigprocmask(libc::SIG_SETMASK, &raw const empty, std::ptr::null_mut());
+    }
+    let led =
+        // SAFETY: `setsid` only changes this process's session.
+        unsafe { libc::setsid() };
+    if led == -1 {
+        // When: `led == -1`, `setsid` failed: the child cannot lead a session, so it stops here.
+        return io::Error::last_os_error();
+    }
+    #[allow(clippy::cast_lossless)]
+    let taken =
+        // SAFETY: `TIOCSCTTY` on descriptor 0 takes no pointer.
+        unsafe { libc::ioctl(0, libc::TIOCSCTTY as _, 0) };
+    if taken == -1 {
+        // When: `taken == -1`, `TIOCSCTTY` failed: the PTY cannot be the controlling terminal.
+        return io::Error::last_os_error();
+    }
+    // Every descriptor but the terminal on 0-2 goes, whenever it was opened, so the program
+    // inherits nothing the app holds; std's exec-error pipe is close-on-exec and stays to report
+    // a failure.
+    close_inheritable(room);
+    // SAFETY: `argv` and `envp` are null-terminated arrays of live NUL-terminated strings.
+    unsafe {
+        libc::execve(argv.first(), argv.as_ptr(), envp.as_ptr());
+    }
+    io::Error::last_os_error()
 }
 
 /// Room, allocated before the fork, for the child to read its descriptor listing into.
@@ -105,7 +131,12 @@ pub(super) struct ListingRoom {
 impl ListingRoom {
     /// Room to read one listing in pieces, and the fallback bound.
     pub(super) fn new() -> Self {
-        Self { records: vec![0; 64 * 1024], bound: fallback_bound() }
+        Self::with_records(64 * 1024)
+    }
+
+    /// Room for `bytes` of listing records at a time, and the fallback bound.
+    fn with_records(bytes: usize) -> Self {
+        Self { records: vec![0; bytes], bound: fallback_bound() }
     }
 }
 
@@ -177,14 +208,32 @@ pub(super) fn close_inheritable(room: &mut ListingRoom) {
             return;
         }
     }
-    if close_listed(&mut room.records) {
+    close_without_range(room);
+}
+
+/// Without `close_range`: close what the descriptor listing names, else every descriptor up to
+/// the fallback bound.
+fn close_without_range(room: &mut ListingRoom) {
+    if close_listed(LISTING, &mut room.records) {
         // When: `close_listed` read the whole listing, every listed descriptor is handled.
         return;
     }
-    for fd in 3..room.bound {
+    close_below(room.bound);
+}
+
+/// Close every descriptor from 3 below `bound` that lacks close-on-exec.
+fn close_below(bound: libc::c_int) {
+    for fd in 3..bound {
         close_if_inheritable(fd);
     }
 }
+
+/// This process's descriptor listing.
+#[cfg(target_os = "linux")]
+const LISTING: &std::ffi::CStr = c"/proc/self/fd";
+/// This process's descriptor listing.
+#[cfg(not(target_os = "linux"))]
+const LISTING: &std::ffi::CStr = c"/dev/fd";
 
 /// `CLOSE_RANGE_CLOEXEC` from linux/close_range.h.
 #[cfg(target_os = "linux")]
@@ -205,14 +254,10 @@ fn close_if_inheritable(fd: libc::c_int) {
     }
 }
 
-/// Read this process's descriptor listing (`/proc/self/fd` on Linux, `/dev/fd` elsewhere) in
-/// pieces into `records` and close each listed descriptor from 3 that lacks close-on-exec.
-/// Returns whether the whole listing was read.
-fn close_listed(records: &mut [u8]) -> bool {
-    #[cfg(target_os = "linux")]
-    let path = c"/proc/self/fd";
-    #[cfg(not(target_os = "linux"))]
-    let path = c"/dev/fd";
+/// Read the descriptor listing at `path` (this process's: [`LISTING`]) in pieces into `records`
+/// and close each listed descriptor from 3 that lacks close-on-exec. Returns whether the whole
+/// listing was read.
+fn close_listed(path: &std::ffi::CStr, records: &mut [u8]) -> bool {
     let dir =
         // SAFETY: `path` is a NUL-terminated literal; `open` only reads it.
         unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
@@ -394,3 +439,7 @@ impl SendPointers {
 unsafe impl Send for SendPointers {}
 // SAFETY: as for `Send`; nothing writes through them.
 unsafe impl Sync for SendPointers {}
+
+#[cfg(test)]
+#[path = "pty_direct_exec_tests.rs"]
+mod pty_direct_exec_tests;
