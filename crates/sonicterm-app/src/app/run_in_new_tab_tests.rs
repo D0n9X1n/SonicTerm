@@ -23,13 +23,12 @@ fn app() -> App {
     App::new(Theme::default(), config, Keymap::default())
 }
 
-/// A program path whose parent is a regular file the test holds, so nothing can ever exist at
-/// it: a launch reports "no such program" and never runs anything, whatever else shares the
-/// temp folder. The file lives as long as the guard.
-fn absent_program(name: &str) -> (tempfile::NamedTempFile, String) {
-    let parent = tempfile::NamedTempFile::new().expect("temp file");
-    let path = parent.path().join(name).to_string_lossy().into_owned();
-    (parent, path)
+/// A program path no system can resolve: a middle component holds a NUL, which every native
+/// path lookup refuses, so a launch reports "no such program" and never runs anything. The
+/// last component is `name`, which the file-name assertions read.
+fn absent_program(name: &str) -> String {
+    let root = if cfg!(windows) { r"C:\" } else { "/" };
+    format!("{root}sonicterm-absent\0{}{name}", std::path::MAIN_SEPARATOR)
 }
 
 fn action(argv: &[&str], cwd: RunCwd, title: Option<&str>) -> Action {
@@ -55,7 +54,7 @@ fn real_folder(name: &str) -> (tempfile::TempDir, PathBuf, String) {
 
 #[test]
 fn runs_exactly_the_argv_in_one_new_focused_tab_with_its_title() {
-    let (_top_folder, top) = absent_program("top");
+    let top = absent_program("top");
     let mut app = app();
     app.__test_seed_tab("first");
     let folder = if cfg!(windows) { r"C:\work" } else { "/work" };
@@ -80,7 +79,7 @@ fn runs_exactly_the_argv_in_one_new_focused_tab_with_its_title() {
 
 #[test]
 fn without_a_title_the_tab_is_named_after_the_program() {
-    let (_top_folder, top) = absent_program("top");
+    let top = absent_program("top");
     let mut app = app();
     app.__test_seed_tab("first");
     app.run_action(&action(&[top.as_str()], RunCwd::Home, None));
@@ -89,7 +88,7 @@ fn without_a_title_the_tab_is_named_after_the_program() {
 
 #[test]
 fn home_starts_in_the_home_folder() {
-    let (_top_folder, top) = absent_program("top");
+    let top = absent_program("top");
     let mut app = app();
     app.__test_seed_tab("first");
     app.run_action(&action(&[top.as_str()], RunCwd::Home, None));
@@ -99,7 +98,7 @@ fn home_starts_in_the_home_folder() {
 
 #[test]
 fn current_inherits_the_focused_panes_folder() {
-    let (_top_folder, top) = absent_program("top");
+    let top = absent_program("top");
     let mut app = app();
     let pane = app.__test_seed_tab("source");
     let (_root, expected, url) = real_folder("source");
@@ -111,7 +110,7 @@ fn current_inherits_the_focused_panes_folder() {
 
 #[test]
 fn a_frontmost_child_window_is_asked_first_and_main_takes_it_only_if_the_child_cannot() {
-    let (_top_folder, top) = absent_program("top");
+    let top = absent_program("top");
     // A test child has no renderer, so it cannot size a pane and declines, as a real child does
     // only when it closed between focus and dispatch; the main window then takes the tab. The
     // child's own folder is still the one inherited.
@@ -137,7 +136,7 @@ fn a_frontmost_child_window_is_asked_first_and_main_takes_it_only_if_the_child_c
 
 #[test]
 fn readonly_refuses_it() {
-    let (_top_folder, top) = absent_program("top");
+    let top = absent_program("top");
     let mut app = app();
     app.__test_seed_tab("first");
     app.main_mut().unwrap().copy_mode =
@@ -152,7 +151,7 @@ fn readonly_refuses_it() {
 fn a_missing_program_reports_why_in_its_tab_and_opens_no_shell() {
     let mut app = app();
     app.__test_seed_tab("first");
-    let (_folder, program) = absent_program("no-such-tool");
+    let program = absent_program("no-such-tool");
     app.run_action(&action(&[program.as_str()], RunCwd::Home, Some("Tool")));
     let main = app.main().unwrap();
     assert_eq!(main.tabs.len(), 2, "the tab opens to show why");
@@ -172,7 +171,7 @@ fn a_missing_program_reports_why_in_its_tab_and_opens_no_shell() {
 
 #[test]
 fn the_configured_title_survives_the_programs_own_title_and_a_refresh() {
-    let (_top_folder, top) = absent_program("top");
+    let top = absent_program("top");
     let mut app = app();
     app.__test_seed_tab("first");
     app.run_action(&action(&[top.as_str()], RunCwd::Home, Some("Top")));
@@ -192,7 +191,7 @@ fn the_configured_title_survives_the_programs_own_title_and_a_refresh() {
 /// A frontmost child window that can host the tab gets it, focused, and main is unchanged.
 #[test]
 fn a_frontmost_child_window_takes_the_tab() {
-    let (_top_folder, top) = absent_program("top");
+    let top = absent_program("top");
     let mut app = app();
     app.__test_seed_tab("main");
     let child = app.__test_seed_child_window(&["first"]);
@@ -217,7 +216,7 @@ fn a_frontmost_child_window_takes_the_tab() {
 /// frontmost window.
 #[test]
 fn readonly_main_refuses_the_fallback() {
-    let (_top_folder, top) = absent_program("top");
+    let top = absent_program("top");
     let mut app = app();
     app.__test_seed_tab("first");
     app.main_mut().unwrap().copy_mode =
@@ -231,7 +230,7 @@ fn readonly_main_refuses_the_fallback() {
 /// With no main window to hold the tab, the program never starts.
 #[test]
 fn nothing_starts_without_a_window_to_hold_it() {
-    let (_top_folder, top) = absent_program("top");
+    let top = absent_program("top");
     let mut app = app();
     assert!(app.registry.main_window_id.is_none());
     app.run_action(&action(&[top.as_str()], RunCwd::Home, None));
@@ -241,7 +240,7 @@ fn nothing_starts_without_a_window_to_hold_it() {
 /// A hidden main window that takes the tab is shown, so the program is never left unseen.
 #[test]
 fn a_hidden_main_window_is_shown_when_it_takes_the_tab() {
-    let (_top_folder, top) = absent_program("top");
+    let top = absent_program("top");
     let mut app = app();
     app.__test_seed_tab("first");
     app.hide_main_window();
@@ -255,7 +254,7 @@ fn a_hidden_main_window_is_shown_when_it_takes_the_tab() {
 /// first label on the next refresh.
 #[test]
 fn without_a_title_the_programs_own_title_names_the_tab() {
-    let (_top_folder, top) = absent_program("top");
+    let top = absent_program("top");
     let mut app = app();
     app.__test_seed_tab("first");
     app.run_action(&action(&[top.as_str()], RunCwd::Home, None));
@@ -276,7 +275,7 @@ fn without_a_title_the_programs_own_title_names_the_tab() {
 fn a_missing_program_is_posted_as_a_notification() {
     let mut app = app();
     app.__test_seed_tab("first");
-    let (_folder, program) = absent_program("no-such-tool");
+    let program = absent_program("no-such-tool");
     app.run_action(&action(&[program.as_str()], RunCwd::Home, Some("Tool")));
     let posted = app.testing.test_posted_events.borrow();
     let failures: Vec<&String> = posted
@@ -293,7 +292,7 @@ fn a_missing_program_is_posted_as_a_notification() {
 /// A reported folder that no longer exists falls back to home, as New Tab's shell does.
 #[test]
 fn a_vanished_current_folder_falls_back_to_home() {
-    let (_top_folder, top) = absent_program("top");
+    let top = absent_program("top");
     let mut app = app();
     let pane = app.__test_seed_tab("source");
     let root = tempfile::tempdir().expect("tempdir");
@@ -313,7 +312,7 @@ fn a_vanished_current_folder_falls_back_to_home() {
 /// A title with control characters names the tab with the same printable text as the palette.
 #[test]
 fn the_tab_shows_the_printable_title() {
-    let (_top_folder, top) = absent_program("top");
+    let top = absent_program("top");
     let mut app = app();
     app.__test_seed_tab("first");
     let run = RunInNewTab {
@@ -330,7 +329,7 @@ fn the_tab_shows_the_printable_title() {
 /// A configured title that starts with `#` names the tab once, not after an index it mistook.
 #[test]
 fn a_title_starting_with_a_hash_is_shown_once() {
-    let (_top_folder, top) = absent_program("top");
+    let top = absent_program("top");
     let mut app = app();
     app.__test_seed_tab("first");
     app.run_action(&action(&[top.as_str()], RunCwd::Home, Some("#ops watch")));
@@ -348,8 +347,8 @@ fn a_title_starting_with_a_hash_is_shown_once() {
 /// A program whose file name starts with `#` never changes the configured title.
 #[test]
 fn a_program_named_with_a_hash_keeps_the_configured_title() {
-    let (_hash_ops_folder, hash_ops) = absent_program("#ops watch");
-    let (_hash_seven_folder, hash_seven) = absent_program("#7ops watch");
+    let hash_ops = absent_program("#ops watch");
+    let hash_seven = absent_program("#7ops watch");
     let mut app = app();
     app.__test_seed_tab("first");
     app.run_action(&action(&[hash_ops.as_str()], RunCwd::Home, Some("Monitor")));
