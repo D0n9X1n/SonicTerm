@@ -636,10 +636,18 @@ action = "new_tab"
 /// copying it into a keymap built on a bundled one runs the program rather than another action.
 #[test]
 fn the_documented_run_in_new_tab_example_uses_a_free_key() {
-    for page in [
+    let pages = [
         include_str!("../../../wiki/Keybindings.md"),
         include_str!("../../../wiki/Keybindings-zh-CN.md"),
-    ] {
+    ];
+    // Each page as checked out on any platform: LF, and CRLF as a Windows checkout has it.
+    let copies = pages.iter().flat_map(|page| {
+        let lf = page.replace("\r\n", "\n");
+        let crlf = lf.replace('\n', "\r\n");
+        [lf, crlf]
+    });
+    for page in copies {
+        let page = page.as_str();
         let start = page.find("action = { run_in_new_tab").expect("the example is documented");
         let block_start = page[..start].rfind("[[binding]]").expect("its binding header");
         // The block runs through its line's own end, LF or a Windows checkout's CRLF, which TOML
