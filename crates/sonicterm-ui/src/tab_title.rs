@@ -45,6 +45,23 @@ pub fn format_tab_title(
     process: Option<&str>,
     raw_title: Option<&str>,
 ) -> String {
+    format_tab_title_launched(index, cwd, process, raw_title, None)
+}
+
+/// As [`format_tab_title`], for a tab whose program was launched directly: `launched`, its file
+/// name, names the body only when there is no OSC title, no folder and nothing else to show, in
+/// place of `shell`, and the icon while no foreground process is known. It is never taken for an
+/// OSC title, so a folder still wins over it.
+#[must_use]
+pub fn format_tab_title_launched(
+    index: usize,
+    cwd: Option<&str>,
+    process: Option<&str>,
+    raw_title: Option<&str>,
+    launched: Option<&str>,
+) -> String {
+    let launched = launched.map(str::trim).filter(|name| !name.is_empty());
+    let process = process.or(launched);
     let tab_number = index + 1;
     let icon = icon_for_process(process, cwd.is_some());
 
@@ -60,8 +77,12 @@ pub fn format_tab_title(
     } else if let Some(osc_title) = raw_title {
         // When: `cwd` is absent but `raw_title` has text, the OSC title names the session.
         osc_title.to_string()
+    } else if let Some(program) = launched {
+        // When: neither `cwd` nor `raw_title` is set, a direct launch is named by its program.
+        program.to_string()
     } else {
-        // When: neither `cwd` nor `raw_title` is set, the body falls back to a bare shell label.
+        // When: neither `cwd`, `raw_title` nor a launched program is set, the body falls back to a
+        // bare shell label.
         "shell".to_string()
     };
 

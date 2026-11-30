@@ -250,7 +250,18 @@ impl App {
             }
             Placement::Tab => {
                 let index = window.tab_states.len();
-                window.tabs.insert_inactive(index, Tab::new(title.unwrap_or_default()));
+                // An untitled tab is named at once as its first refresh would name it (by the
+                // program a direct launch runs, else `shell`), since only the active tab refreshes.
+                let title = title.unwrap_or_else(|| {
+                    sonicterm_ui::tab_title::format_tab_title_launched(
+                        index,
+                        None,
+                        None,
+                        None,
+                        pane.launched_program.as_deref(),
+                    )
+                });
+                window.tabs.insert_inactive(index, Tab::new(title));
                 window.tab_states.push(TabState::new(PaneTree::leaf(pane_id), pane_id));
                 index
             }
