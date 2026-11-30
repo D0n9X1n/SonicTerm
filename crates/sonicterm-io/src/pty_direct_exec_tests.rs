@@ -156,8 +156,8 @@ fn a_listing_without_numbered_entries_closes_nothing() {
 fn the_fallback_bound_is_the_kernels_not_the_open_files_limit() {
     let bound = ListingRoom::new().bound;
     let cap = libc::c_int::try_from(kernel_cap()).unwrap_or(libc::c_int::MAX);
-    assert_eq!(bound, cap, "read from the kernel only");
-    assert!(bound > 1024 && bound <= 1 << 20, "{bound}");
+    assert!(bound >= cap, "at least the kernel's maximum: {bound} < {cap}");
+    assert!(bound > 1024 && bound <= 1 << 30, "{bound}");
 }
 
 #[test]
@@ -437,4 +437,20 @@ fn the_terminal_opens_by_its_pts_name() {
     let mut echoed = [0u8; 4];
     reader.read_exact(&mut echoed).expect("read through the master");
     assert_eq!(&echoed, b"name", "the master's own terminal");
+}
+
+/// Linux: the loop's bound follows a raised `fs.nr_open`, read from the kernel, so a descriptor
+/// above the 2^20 default on such a host is still closed; never below the default.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_linux_bound_follows_the_kernels_maximum() {
+    let configured = std::fs::read_to_string("/proc/sys/fs/nr_open")
+        .ok()
+        .and_then(|text| text.trim().parse::<libc::rlim_t>().ok());
+    let cap = kernel_cap();
+    match configured {
+        Some(nr_open) => assert_eq!(cap, nr_open.min(1 << 30), "the kernel's own maximum"),
+        None => assert_eq!(cap, 1 << 20, "the default without /proc"),
+    }
+    assert!(ListingRoom::new().bound >= libc::c_int::try_from(cap).unwrap_or(libc::c_int::MAX));
 }

@@ -402,12 +402,14 @@ fn a_direct_launch_inherits_no_stray_descriptor() {
         // SAFETY: `getrlimit` writes only `limit`.
         unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
     assert_eq!(read, 0);
-    let high = libc::c_int::try_from(limit.rlim_cur.min(100_000)).unwrap_or(1024) - 1;
+    let high = libc::c_int::try_from(limit.rlim_cur.min(100_000)).unwrap_or(1024) / 4 * 3;
+    // The kernel picks the lowest free number from `high`, so no descriptor another test owns is
+    // replaced; `dup2` onto a fixed number would close one silently.
     let stray =
-        // SAFETY: `dup2` of the live descriptor `raw` onto the free number `high`; it is closed
-        // below.
-        unsafe { libc::dup2(raw, high) };
-    assert_eq!(stray, high, "a descriptor without close-on-exec at {high}");
+        // SAFETY: `F_DUPFD` copies the live descriptor `raw` to a new number of its own, without
+        // close-on-exec; it is closed below.
+        unsafe { libc::fcntl(raw, libc::F_DUPFD, high) };
+    assert!(stray >= high, "a descriptor without close-on-exec from {high}");
     let out = root.path().join("out");
     let script = root.path().join("script");
     let body = format!(

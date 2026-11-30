@@ -214,10 +214,17 @@ fn open_count_headroom() -> usize {
 }
 
 /// The last-resort loop's bound, for when the child can list its descriptors no other way: the
-/// kernel's per-process maximum (`kern.maxfilesperproc` on macOS), at most 2^20. It never reads
-/// the open-files limit: a lowered limit, soft or hard, leaves descriptors above it open.
+/// kernel's per-process maximum (`kern.maxfilesperproc` on macOS, `fs.nr_open` on Linux), or the
+/// hard open-files limit if that is higher. It never trusts a lowered limit alone: lowering it,
+/// soft or hard, leaves descriptors above it open.
 fn fallback_bound() -> libc::c_int {
-    libc::c_int::try_from(kernel_cap()).unwrap_or(libc::c_int::MAX)
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    let read =
+        // SAFETY: `getrlimit` writes only `limit`.
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
+    let hard = if read == 0 { limit.rlim_max } else { 0 };
+    let bound = kernel_cap().max(hard.min(1 << 30));
+    libc::c_int::try_from(bound).unwrap_or(libc::c_int::MAX)
 }
 
 /// macOS: the kernel's per-process descriptor maximum, at most 2^20.
@@ -240,8 +247,18 @@ fn kernel_cap() -> libc::rlim_t {
     read.filter(|cap| *cap > 0).map_or(1 << 20, |cap| cap.min(1 << 20))
 }
 
+/// Linux: the kernel's per-process descriptor maximum, `fs.nr_open`, read before the fork (an
+/// administrator may raise it past its 2^20 default), else 2^20; at most 2^30.
+#[cfg(target_os = "linux")]
+fn kernel_cap() -> libc::rlim_t {
+    let read = std::fs::read_to_string("/proc/sys/fs/nr_open")
+        .ok()
+        .and_then(|text| text.trim().parse::<libc::rlim_t>().ok());
+    read.filter(|cap| *cap > 0).map_or(1 << 20, |cap| cap.min(1 << 30))
+}
+
 /// Other Unix: 2^20, the cap no listing-less loop goes past.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn kernel_cap() -> libc::rlim_t {
     1 << 20
 }
