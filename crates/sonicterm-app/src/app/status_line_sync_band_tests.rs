@@ -47,7 +47,7 @@ fn exactly_one_surface_shows_the_name() {
     let inputs = StatusLineInputs { window: applied("Work", true), ..Default::default() };
     let numbers = NumberStyle::for_locale("en");
     let mut shows = StripShows::default();
-    let i18n = sonicterm_ui::i18n::I18n::new(Some("en"));
+    let i18n = sonicterm_ui::i18n::I18n::exactly("en");
     let mut build = |app: &mut App, role| {
         app.status_line.built.clear();
         app.status_line
