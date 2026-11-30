@@ -152,7 +152,10 @@ fn a_missing_program_reports_why_in_its_tab_and_opens_no_shell() {
     let mut app = app();
     app.__test_seed_tab("first");
     let program = absent_program("no-such-tool");
-    app.run_action(&action(&[program.as_str()], RunCwd::Home, Some("Tool")));
+    // A folder that exists, so the failure is the program's and not the folder's.
+    let folder = tempfile::tempdir().expect("tempdir");
+    let cwd = RunCwd::Path(folder.path().canonicalize().expect("canonical"));
+    app.run_action(&action(&[program.as_str()], cwd, Some("Tool")));
     let main = app.main().unwrap();
     assert_eq!(main.tabs.len(), 2, "the tab opens to show why");
     let pane_id = main.tab_states[1].active_pane;
@@ -166,7 +169,7 @@ fn a_missing_program_reports_why_in_its_tab_and_opens_no_shell() {
             .collect::<Vec<_>>()
             .join("\n")
     };
-    assert!(text.contains("no-such-tool"), "the reason names the program: {text}");
+    assert!(text.contains("cannot run no-such-tool: no such program"), "the reason: {text}");
 }
 
 #[test]
@@ -276,7 +279,10 @@ fn a_missing_program_is_posted_as_a_notification() {
     let mut app = app();
     app.__test_seed_tab("first");
     let program = absent_program("no-such-tool");
-    app.run_action(&action(&[program.as_str()], RunCwd::Home, Some("Tool")));
+    // A folder that exists, so the failure is the program's and not the folder's.
+    let folder = tempfile::tempdir().expect("tempdir");
+    let cwd = RunCwd::Path(folder.path().canonicalize().expect("canonical"));
+    app.run_action(&action(&[program.as_str()], cwd, Some("Tool")));
     let posted = app.testing.test_posted_events.borrow();
     let failures: Vec<&String> = posted
         .iter()
@@ -286,7 +292,7 @@ fn a_missing_program_is_posted_as_a_notification() {
         })
         .collect();
     assert_eq!(failures.len(), 1, "one notification: {posted:?}");
-    assert!(failures[0].contains("no-such-tool"), "{}", failures[0]);
+    assert_eq!(failures[0], "cannot run no-such-tool: no such program");
 }
 
 /// A reported folder that no longer exists falls back to home, as New Tab's shell does.
