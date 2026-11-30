@@ -62,6 +62,7 @@ pub fn action_display_name(action: &Action) -> String {
         Action::ShowAgents => "ShowAgents".into(),
         Action::SetDefaultHandlers => "SetDefaultHandlers".into(),
         Action::ApplyTheme(name) => format!("ApplyTheme({name})"),
+        Action::RunInNewTab(run) => format!("RunInNewTab({})", run.label()),
         Action::ToggleTabBar => "ToggleTabBar".into(),
         Action::ToggleStatusLine => "ToggleStatusLine".into(),
         Action::ToggleStatusLineSensitive => "ToggleStatusLineSensitive".into(),
@@ -114,6 +115,11 @@ fn scroll_name(scroll: ScrollAction) -> &'static str {
 pub fn all_actions() -> Vec<Action> {
     let mut actions = palette_actions();
     actions.push(Action::ApplyTheme("wezterm".into()));
+    actions.push(Action::RunInNewTab(sonicterm_types::RunInNewTab {
+        argv: vec!["top".into()],
+        cwd: sonicterm_types::RunCwd::Current,
+        title: None,
+    }));
     // The palette lists the titlebar toggle only on macOS; it is bindable everywhere.
     if !actions.contains(&Action::ToggleIntegratedTitlebar) {
         actions.push(Action::ToggleIntegratedTitlebar);

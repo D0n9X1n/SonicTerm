@@ -712,3 +712,45 @@ fn a_bound_titlebar_toggle_is_listed_only_where_the_titlebar_switches() {
     assert!(!palette_lists(&Action::ToggleIntegratedTitlebar) || cfg!(target_os = "macos"));
     assert!(palette_lists(&Action::ToggleStatusLine), "other actions are listed everywhere");
 }
+
+/// Each configured `run_in_new_tab` binding is listed once in the palette, by its label, with its
+/// key as the hint; none is listed without a binding.
+#[test]
+fn configured_run_in_new_tab_bindings_are_listed() {
+    let source = r#"
+[meta]
+name = "test"
+version = "1"
+
+[[binding]]
+keys = "super+shift+b"
+action = { run_in_new_tab = { argv = ["/usr/bin/top"], title = "Watch" } }
+
+[[binding]]
+keys = "super+shift+l"
+action = { run_in_new_tab = { argv = ["/usr/bin/tail", "-f", "log.txt"] } }
+"#;
+    let keymap = Keymap::parse_resilient(source, "test").unwrap();
+    let i18n = translator("en");
+    let mut palette = CommandPalette::new();
+    let runs = |palette: &CommandPalette| {
+        palette
+            .all
+            .iter()
+            .filter(|entry| matches!(entry, PaletteEntry::Command(Action::RunInNewTab(_))))
+            .count()
+    };
+    assert_eq!(runs(&palette), 0, "nothing configured yet");
+    palette.set_keymap(&keymap, &i18n);
+    palette.set_keymap(&keymap, &i18n);
+    assert_eq!(runs(&palette), 2, "one entry per binding, not duplicated");
+    palette.set_context(CommandContext { window_available: true, ..Default::default() });
+    palette.open();
+    palette.set_query("Run: Watch");
+    assert!(matches!(
+        palette.highlighted(),
+        Some(PaletteEntry::Command(Action::RunInNewTab(run))) if run.title.as_deref() == Some("Watch")
+    ));
+    palette.set_keymap(&Keymap::default(), &i18n);
+    assert_eq!(runs(&palette), 0, "a reload without them drops them");
+}

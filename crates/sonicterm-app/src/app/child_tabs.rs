@@ -190,6 +190,16 @@ impl App {
             self.registry.windows.get(&win_id),
             &self.local_hostname,
         );
+        self.spawn_tab_in_child_with(win_id, &launch, None)
+    }
+
+    /// Spawn `launch` in a new focused tab of child `win_id`, titled `title` or `shell N`.
+    pub(super) fn spawn_tab_in_child_with(
+        &mut self,
+        win_id: WindowId,
+        launch: &super::pane_launch::PaneLaunch,
+        title: Option<String>,
+    ) -> bool {
         let (cols, rows, child_window) = {
             let Some(child) = self.registry.windows.get_mut(&win_id) else {
                 // When: `windows` no longer holds `win_id`, so the recorded child
@@ -211,7 +221,7 @@ impl App {
         };
         let pane_id = next_pane_id();
         let pane_state =
-            self.spawn_pane_state_for_child(pane_id, cols, rows, child_window.clone(), &launch);
+            self.spawn_pane_state_for_child(pane_id, cols, rows, child_window.clone(), launch);
         let Some(child) = self.registry.windows.get_mut(&win_id) else {
             // When: windows lost win_id, retire the uninstalled pane instead of closing its native transport inline.
             self.retire_pane(DetachedPane::unattached(pane_id, pane_state));
@@ -219,7 +229,7 @@ impl App {
         };
         child.panes.attach_new(pane_id, pane_state);
         let tab_number = child.tabs.len() + 1;
-        child.tabs.push(Tab::new(format!("shell {tab_number}")));
+        child.tabs.push(Tab::new(title.unwrap_or_else(|| format!("shell {tab_number}"))));
         child.tab_states.push(TabState::new(PaneTree::leaf(pane_id), pane_id));
         let last = child.tabs.len().saturating_sub(1);
         child.tabs.activate(last);

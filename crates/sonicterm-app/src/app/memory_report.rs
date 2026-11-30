@@ -889,6 +889,7 @@ pub(crate) fn report_route(action: &Action) -> ReportRoute {
             ReportRoute::CloseReport
         }
         Action::NewTab
+        | Action::RunInNewTab(_)
         | Action::NewWindow
         | Action::ReloadConfig
         | Action::ApplyTheme(_)

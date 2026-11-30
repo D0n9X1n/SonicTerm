@@ -582,3 +582,52 @@ fn toggle_status_line_clicks_parses_and_has_no_default_binding() {
             .all(|binding| binding.action.0 != Action::ToggleStatusLineClicks));
     }
 }
+
+/// Contract: `run_in_new_tab` parses from a keymap table with its argv, cwd and title; a binding
+/// with an empty argv or a relative cwd is skipped, its neighbours kept; no bundled keymap binds it.
+#[test]
+fn run_in_new_tab_parses_and_bad_bindings_are_skipped() {
+    let toml_src = r#"
+[meta]
+name = "test"
+version = "1"
+
+[[binding]]
+keys = "super+shift+b"
+action = { run_in_new_tab = { argv = ["/usr/bin/top", "-o", "cpu"], cwd = "home", title = "Top" } }
+
+[[binding]]
+keys = "super+shift+e"
+action = { run_in_new_tab = { argv = [] } }
+
+[[binding]]
+keys = "super+shift+r"
+action = { run_in_new_tab = { argv = ["top"], cwd = "relative" } }
+
+[[binding]]
+keys = "super+t"
+action = "new_tab"
+"#;
+    let keymap = Keymap::parse_resilient(toml_src, "test").expect("structurally valid");
+    let Some(Action::RunInNewTab(run)) = keymap.lookup("super+shift+b") else {
+        panic!("run_in_new_tab binding parsed");
+    };
+    assert_eq!(run.argv, ["/usr/bin/top", "-o", "cpu"]);
+    assert_eq!(run.cwd, sonicterm_types::RunCwd::Home);
+    assert_eq!(run.title.as_deref(), Some("Top"));
+    assert_eq!(keymap.lookup("super+shift+e"), None, "empty argv skipped");
+    assert_eq!(keymap.lookup("super+shift+r"), None, "relative cwd skipped");
+    assert_eq!(keymap.lookup("super+t"), Some(&Action::NewTab), "neighbours kept");
+    for text in [
+        include_str!("../../../assets/keymaps/sonicterm.toml"),
+        include_str!("../../../assets/keymaps/sonicterm-macos.toml"),
+        include_str!("../../../assets/keymaps/sonicterm-windows.toml"),
+        include_str!("../../../assets/keymaps/sonicterm-linux.toml"),
+    ] {
+        let bundled: Keymap = toml::from_str(text).expect("bundled keymap parses");
+        assert!(!bundled
+            .bindings
+            .iter()
+            .any(|binding| matches!(binding.action.0, Action::RunInNewTab(_))));
+    }
+}
