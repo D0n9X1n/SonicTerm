@@ -90,6 +90,17 @@ impl PtyHandle {
         rows: u16,
         opts: &ShellSpawnOpts,
     ) -> std::result::Result<Self, CommandSpawnError> {
+        // One snapshot of the app's environment, bytes and all, is read once: the program is
+        // found on its PATH and gets it with the launch's own changes, so a concurrent change to
+        // the environment can never pair one PATH's program with another PATH.
+        #[cfg(unix)]
+        let snapshot: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os().collect();
+        #[cfg(all(unix, test))]
+        AFTER_SNAPSHOT.with_borrow(|hook| hook.as_ref().map(|hook| hook()));
+        #[cfg(unix)]
+        let path_var =
+            snapshot.iter().find(|(key, _)| key == "PATH").map(|(_, value)| value.clone());
+        #[cfg(not(unix))]
         let path_var = crate::command_resolve::process_path_var();
         let resolved = crate::command_resolve::resolve_program(
             &spawn.program,
@@ -97,10 +108,6 @@ impl PtyHandle {
             path_var.as_deref(),
         )?;
         let mut builder = CommandBuilder::new(resolved.as_os_str());
-        // One snapshot of the app's environment, bytes and all, is what the program gets with the
-        // launch's own changes; nothing reads the environment again before it runs.
-        #[cfg(unix)]
-        let snapshot: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os().collect();
         #[cfg(unix)]
         {
             builder.env_clear();
@@ -342,6 +349,14 @@ fn process_start_for_platform(native: &(dyn Child + Send + Sync), _pid: u32) -> 
 #[cfg(not(any(target_os = "macos", windows)))]
 fn process_start_for_platform(_native: &(dyn Child + Send + Sync), _pid: u32) -> Option<u64> {
     None
+}
+
+#[cfg(all(unix, test))]
+thread_local! {
+    /// A test's action right after a direct launch read its environment snapshot, to change the
+    /// environment there as another thread could.
+    pub(crate) static AFTER_SNAPSHOT: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]

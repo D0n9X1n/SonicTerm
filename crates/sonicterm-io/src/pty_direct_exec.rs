@@ -48,8 +48,8 @@ pub(super) fn spawn_direct(
         .stdout(terminal.try_clone()?)
         .stderr(terminal);
     // SAFETY: the closure runs in the forked child before exec and calls only async-signal-safe
-    // functions (signal, sigprocmask, setsid, ioctl, close_range, open, getdents, fcntl, close,
-    // execve) on memory built before the fork; it allocates nothing.
+    // functions (signal, sigprocmask, setsid, ioctl, close_range, getpid, proc_pidinfo, open,
+    // getdents, fcntl, close, execve) on memory built before the fork; it allocates nothing.
     unsafe {
         command.pre_exec(move || Err(child_setup(&mut room, &argv_ptrs, &envp_ptrs)));
     }
@@ -170,45 +170,57 @@ unsafe fn child_setup(
     io::Error::last_os_error()
 }
 
-/// Room, allocated before the fork, for the child to read its descriptor listing into.
+/// Room, allocated before the fork, for the child to find its descriptors in.
 pub(super) struct ListingRoom {
     /// Directory records for `getdents64`, or the `/dev/fd` entries on macOS.
     records: Vec<u8>,
-    /// The fallback loop's bound, read before the fork: see [`fallback_bound`].
+    /// macOS: `proc_fdinfo` entries for `proc_pidinfo(PROC_PIDLISTFDS)`, sized from the
+    /// descriptors open before the fork with headroom for more.
+    #[cfg(target_os = "macos")]
+    open: Vec<libc::proc_fdinfo>,
+    /// The last-resort loop's bound: see [`fallback_bound`].
     bound: libc::c_int,
 }
 
 impl ListingRoom {
-    /// Room to read one listing in pieces, and the fallback bound.
+    /// Room to read one listing in pieces, the macOS descriptor list, and the fallback bound.
     pub(super) fn new() -> Self {
         Self::with_records(64 * 1024)
     }
 
-    /// Room for `bytes` of listing records at a time, and the fallback bound.
+    /// Room for `bytes` of listing records at a time, the macOS descriptor list, and the
+    /// fallback bound.
     fn with_records(bytes: usize) -> Self {
-        Self { records: vec![0; bytes], bound: fallback_bound() }
+        Self {
+            records: vec![0; bytes],
+            #[cfg(target_os = "macos")]
+            open: vec![libc::proc_fdinfo { proc_fd: 0, proc_fdtype: 0 }; open_count_headroom()],
+            bound: fallback_bound(),
+        }
     }
 }
 
-/// The fallback loop's bound, for when the child cannot read its descriptor listing:
-/// max(soft limit, min(hard limit, a cap)), the cap being `kern.maxfilesperproc` on macOS and
-/// 2^20 elsewhere. A descriptor above a lowered soft limit is still below it.
-fn fallback_bound() -> libc::c_int {
-    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-    let read =
-        // SAFETY: `getrlimit` writes only `limit`.
-        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
-    let cap = kernel_cap();
-    // An unreadable limit leaves only the cap to bound the loop.
-    let (soft, hard) = match read {
-        0 => (limit.rlim_cur, limit.rlim_max),
-        _ => (cap, cap),
-    };
-    let bound = soft.max(hard.min(cap));
-    libc::c_int::try_from(bound).unwrap_or(libc::c_int::MAX)
+/// macOS: how many `proc_fdinfo` entries to make room for: those open now, doubled, plus 256,
+/// so descriptors another thread opens before the fork still fit.
+#[cfg(target_os = "macos")]
+fn open_count_headroom() -> usize {
+    let size =
+        // SAFETY: a null buffer asks `proc_pidinfo` only for the size the list needs.
+        unsafe {
+            libc::proc_pidinfo(libc::getpid(), libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0)
+        };
+    let open = usize::try_from(size).unwrap_or(0) / std::mem::size_of::<libc::proc_fdinfo>();
+    open * 2 + 256
 }
 
-/// macOS: the kernel's per-process descriptor maximum, else 2^20.
+/// The last-resort loop's bound, for when the child can list its descriptors no other way: the
+/// kernel's per-process maximum (`kern.maxfilesperproc` on macOS), at most 2^20. It never reads
+/// the open-files limit: a lowered limit, soft or hard, leaves descriptors above it open.
+fn fallback_bound() -> libc::c_int {
+    libc::c_int::try_from(kernel_cap()).unwrap_or(libc::c_int::MAX)
+}
+
+/// macOS: the kernel's per-process descriptor maximum, at most 2^20.
 #[cfg(target_os = "macos")]
 fn kernel_cap() -> libc::rlim_t {
     let mut per_process: libc::c_int = 0;
@@ -225,7 +237,7 @@ fn kernel_cap() -> libc::rlim_t {
             )
         };
     let read = (asked == 0).then(|| libc::rlim_t::try_from(per_process).ok()).flatten();
-    read.filter(|cap| *cap > 0).unwrap_or(1 << 20)
+    read.filter(|cap| *cap > 0).map_or(1 << 20, |cap| cap.min(1 << 20))
 }
 
 /// Other Unix: 2^20, the cap no listing-less loop goes past.
@@ -264,11 +276,48 @@ pub(super) fn close_inheritable(room: &mut ListingRoom) {
 /// Without `close_range`: close what the descriptor listing names, else every descriptor up to
 /// the fallback bound.
 fn close_without_range(room: &mut ListingRoom) {
+    #[cfg(target_os = "macos")]
+    if close_open_list(&mut room.open) {
+        // When: `close_open_list` read the whole descriptor list, every open one is handled.
+        return;
+    }
     if close_listed(LISTING, &mut room.records) {
         // When: `close_listed` read the whole listing, every listed descriptor is handled.
         return;
     }
     close_below(room.bound);
+}
+
+/// macOS: list this process's open descriptors with `proc_pidinfo(PROC_PIDLISTFDS)` into
+/// `open`, and close each from 3 that lacks close-on-exec. Returns whether the whole list fit.
+#[cfg(target_os = "macos")]
+fn close_open_list(open: &mut [libc::proc_fdinfo]) -> bool {
+    let room = std::mem::size_of_val(open);
+    let Ok(room) = libc::c_int::try_from(room) else {
+        // When: `room` overflows c_int, the list cannot be asked for.
+        return false;
+    };
+    let filled =
+        // SAFETY: `proc_pidinfo` writes at most `room` bytes of `proc_fdinfo` into `open`.
+        unsafe {
+            libc::proc_pidinfo(libc::getpid(), libc::PROC_PIDLISTFDS, 0, open.as_mut_ptr().cast(), room)
+        };
+    let Ok(filled) = usize::try_from(filled) else {
+        // When: `filled` is negative, the list could not be read.
+        return false;
+    };
+    if filled == 0 || filled >= std::mem::size_of_val(open) {
+        // When: nothing came back, or the list filled its room and may have been cut, it is
+        // not trusted.
+        return false;
+    }
+    let count = filled / std::mem::size_of::<libc::proc_fdinfo>();
+    for entry in &open[..count] {
+        if entry.proc_fd > 2 {
+            close_if_inheritable(entry.proc_fd);
+        }
+    }
+    true
 }
 
 /// Close every descriptor from 3 below `bound` that lacks close-on-exec.

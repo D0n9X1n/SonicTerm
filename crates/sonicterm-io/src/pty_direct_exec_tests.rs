@@ -49,6 +49,20 @@ fn copy_at(source: libc::c_int, from: libc::c_int, cloexec: bool) -> libc::c_int
     copy
 }
 
+/// A descriptor number well above those open now and below the soft open-files limit, from
+/// which `copy_at` finds free numbers: three quarters of the way to the limit, at most 3072.
+fn high_fd() -> libc::c_int {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    let read =
+        // SAFETY: `getrlimit` writes only `limit`.
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
+    assert_eq!(read, 0);
+    let soft = libc::c_int::try_from(limit.rlim_cur.min(4096)).unwrap_or(4096);
+    let from = soft / 4 * 3;
+    assert!(from > 16, "a soft limit of {soft} leaves room for the test");
+    from
+}
+
 /// A NUL-terminated path for `path`.
 fn c_path(path: &std::path::Path) -> CString {
     c_string(path.as_os_str()).expect("a path without NUL")
@@ -129,7 +143,7 @@ fn a_listing_without_numbered_entries_closes_nothing() {
     }
     let held = std::fs::File::open(root.path()).expect("open");
     let raw = std::os::unix::io::AsRawFd::as_raw_fd(&held);
-    let inheritable = copy_at(raw, 300, false);
+    let inheritable = copy_at(raw, high_fd(), false);
     assert!(close_listed(&c_path(root.path()), &mut [0; 4096]), "the whole listing was read");
     assert!(is_open(inheritable), "no entry named it");
     // SAFETY: `inheritable` was copied above and is closed once here.
@@ -139,16 +153,11 @@ fn a_listing_without_numbered_entries_closes_nothing() {
 }
 
 #[test]
-fn the_fallback_bound_reaches_the_soft_limit() {
-    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-    let result =
-        // SAFETY: `getrlimit` writes only `limit`.
-        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
-    assert_eq!(result, 0);
+fn the_fallback_bound_is_the_kernels_not_the_open_files_limit() {
     let bound = ListingRoom::new().bound;
-    let soft = libc::c_int::try_from(limit.rlim_cur).unwrap_or(libc::c_int::MAX);
-    assert!(bound >= soft, "{bound} reaches the soft limit {soft}");
-    assert!(kernel_cap() > 0);
+    let cap = libc::c_int::try_from(kernel_cap()).unwrap_or(libc::c_int::MAX);
+    assert_eq!(bound, cap, "read from the kernel only");
+    assert!(bound > 1024 && bound <= 1 << 20, "{bound}");
 }
 
 #[test]
@@ -186,27 +195,27 @@ fn closing_fixture() {
     let root = tempfile::tempdir().expect("tempdir");
     let held = std::fs::File::open(root.path()).expect("open");
     let raw = std::os::unix::io::AsRawFd::as_raw_fd(&held);
-    let kept = copy_at(raw, 400, true);
+    let kept = copy_at(raw, high_fd() + 8, true);
     let listing = root.path().join("listing");
     std::fs::create_dir(&listing).expect("listing");
-    let inheritable = copy_at(raw, 300, false);
+    let inheritable = copy_at(raw, high_fd(), false);
     for fd in [inheritable, kept] {
         std::fs::write(listing.join(fd.to_string()), b"").expect("entry");
     }
     assert!(close_listed(&c_path(&listing), &mut [0; 4096]));
     assert!(!is_open(inheritable), "a listed inheritable descriptor closes");
     assert!(is_open(kept), "a descriptor that closes on exec stays");
-    let inheritable = copy_at(raw, 300, false);
+    let inheritable = copy_at(raw, high_fd(), false);
     close_below(inheritable + 1);
     assert!(!is_open(inheritable), "the loop closes below its bound");
     assert!(is_open(kept));
-    let inheritable = copy_at(raw, 300, false);
+    let inheritable = copy_at(raw, high_fd(), false);
     close_without_range(&mut ListingRoom::with_records(1));
     assert!(!is_open(inheritable), "a failed listing falls back to the loop");
-    let inheritable = copy_at(raw, 300, false);
+    let inheritable = copy_at(raw, high_fd(), false);
     close_without_range(&mut ListingRoom::new());
     assert!(!is_open(inheritable), "this process's own listing names it");
-    let inheritable = copy_at(raw, 300, false);
+    let inheritable = copy_at(raw, high_fd(), false);
     close_inheritable(&mut ListingRoom::new());
     assert!(!is_open(inheritable) || closes_on_exec(inheritable), "nothing is inherited");
     assert!(is_open(kept));
@@ -252,13 +261,7 @@ fn setup_exec_fixture() {
     let pair = portable_pty::native_pty_system()
         .openpty(portable_pty::PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })
         .expect("a PTY");
-    let tty = pair.master.tty_name().expect("the terminal's name");
-    let terminal = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(libc::O_NOCTTY)
-        .open(&tty)
-        .expect("open the terminal");
+    let terminal = open_terminal(&*pair.master).expect("open the terminal");
     let raw = std::os::unix::io::AsRawFd::as_raw_fd(&terminal);
     let result =
         // SAFETY: `dup2` puts the live terminal on 0, replacing this fixture's null stdin.
@@ -353,4 +356,85 @@ fn a_master_without_a_name_is_refused_off_linux() {
     assert!(open_terminal(&*pair.master).is_ok(), "a named master opens");
     let master = NamelessMaster(pair.master);
     assert!(open_terminal(&master).is_err(), "no name, no terminal");
+}
+
+/// Both open-files limits lowered below an inheritable descriptor, and every listing starved: the
+/// last-resort loop, bounded by the kernel's maximum and not the limits, still closes it.
+#[test]
+#[ignore = "child fixture for a_descriptor_above_both_lowered_limits_is_closed"]
+fn both_limits_lowered_fixture() {
+    assert_started_by_parent();
+    let root = tempfile::tempdir().expect("tempdir");
+    let held = std::fs::File::open(root.path()).expect("open");
+    let raw = std::os::unix::io::AsRawFd::as_raw_fd(&held);
+    let high =
+        // SAFETY: `dup2` copies the live `raw` onto 128, without close-on-exec.
+        unsafe { libc::dup2(raw, 128) };
+    assert_eq!(high, 128, "fd 128 exists");
+    let lowered = libc::rlimit { rlim_cur: 64, rlim_max: 64 };
+    let set =
+        // SAFETY: `setrlimit` lowers only this fixture process's limits.
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const lowered) };
+    assert_eq!(set, 0, "both limits lowered to 64");
+    let mut starved = ListingRoom::with_records(1);
+    #[cfg(target_os = "macos")]
+    starved.open.truncate(1);
+    close_without_range(&mut starved);
+    assert!(!is_open(128), "the descriptor above both limits is closed");
+}
+
+#[test]
+fn a_descriptor_above_both_lowered_limits_is_closed() {
+    let (passed, output) = run_fixture("both_limits_lowered_fixture");
+    assert!(passed, "{output}");
+}
+
+/// macOS: the process's own descriptor list names an inheritable descriptor, which closes, and
+/// one that closes on exec stays; a list too small to hold them all is not trusted.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "child fixture for the_open_descriptor_list_closes_what_it_names"]
+fn open_list_fixture() {
+    assert_started_by_parent();
+    let root = tempfile::tempdir().expect("tempdir");
+    let held = std::fs::File::open(root.path()).expect("open");
+    let raw = std::os::unix::io::AsRawFd::as_raw_fd(&held);
+    let inheritable = copy_at(raw, high_fd(), false);
+    let kept = copy_at(raw, high_fd() + 8, true);
+    let mut small = vec![libc::proc_fdinfo { proc_fd: 0, proc_fdtype: 0 }; 1];
+    assert!(!close_open_list(&mut small), "a list that may be cut is not trusted");
+    assert!(close_open_list(&mut ListingRoom::new().open), "the whole list fit");
+    assert!(!is_open(inheritable), "the listed inheritable descriptor closes");
+    assert!(is_open(kept), "a descriptor that closes on exec stays");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_open_descriptor_list_closes_what_it_names() {
+    let (passed, output) = run_fixture("open_list_fixture");
+    assert!(passed, "{output}");
+}
+
+/// Linux: the terminal also opens by the name `ptsname_r` gives for the master, the path taken
+/// when `TIOCGPTPEER` is not there, with no name from portable-pty.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_terminal_opens_by_its_pts_name() {
+    use std::io::{Read, Write};
+    let pair = portable_pty::native_pty_system()
+        .openpty(portable_pty::PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })
+        .expect("a PTY");
+    let master = NamelessMaster(pair.master);
+    let name = terminal_name(&master).expect("ptsname_r names the terminal");
+    let mut terminal = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOCTTY)
+        .open(&name)
+        .expect("open by name");
+    let mut reader = master.try_clone_reader().expect("reader");
+    terminal.write_all(b"name\r\n").expect("write");
+    let mut echoed = [0u8; 4];
+    reader.read_exact(&mut echoed).expect("read through the master");
+    assert_eq!(&echoed, b"name", "the master's own terminal");
 }

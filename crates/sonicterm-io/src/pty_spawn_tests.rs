@@ -433,3 +433,69 @@ fn a_direct_launch_inherits_no_stray_descriptor() {
     }
     assert_eq!(std::fs::read_to_string(&out).expect("written").trim(), "closed");
 }
+
+/// A bare name is found on the PATH of the same environment snapshot the program gets: a PATH
+/// changed after the snapshot, as another thread could, picks neither the program nor its PATH.
+/// It runs in its own process, since it changes the process-wide PATH.
+#[cfg(unix)]
+#[test]
+fn a_bare_name_is_found_on_the_path_the_program_gets() {
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            "pty::pty_spawn::pty_spawn_tests::path_snapshot_fixture",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("SONICTERM_PATH_SNAPSHOT_FIXTURE", "1")
+        .output()
+        .expect("run the fixture");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success() && text.contains("1 passed"), "{text}{errors}");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "child fixture for a_bare_name_is_found_on_the_path_the_program_gets"]
+fn path_snapshot_fixture() {
+    use std::os::unix::fs::PermissionsExt;
+    assert!(std::env::var_os("SONICTERM_PATH_SNAPSHOT_FIXTURE").is_some(), "started by the parent");
+    let root = tempfile::tempdir().expect("tempdir");
+    let out = root.path().join("out");
+    for folder in ["first", "second"] {
+        let dir = root.path().join(folder);
+        std::fs::create_dir(&dir).expect("folder");
+        let probe = dir.join("sonicterm-path-probe");
+        let body = format!("#!/bin/sh\nprintf '%s %s' {folder} \"$PATH\" > '{}'\n", out.display());
+        std::fs::write(&probe, body).expect("write");
+        std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    let first = root.path().join("first");
+    let second = root.path().join("second");
+    let saved = std::env::var_os("PATH");
+    std::env::set_var("PATH", &first);
+    let changed = second.clone();
+    crate::pty::pty_spawn::AFTER_SNAPSHOT.with_borrow_mut(|hook| {
+        *hook = Some(Box::new(move || std::env::set_var("PATH", &changed)));
+    });
+    let spawn = CommandSpawn {
+        program: "sonicterm-path-probe".into(),
+        args: Vec::new(),
+        cwd: root.path().to_path_buf(),
+    };
+    let result = PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default());
+    crate::pty::pty_spawn::AFTER_SNAPSHOT.with_borrow_mut(|hook| *hook = None);
+    match saved {
+        Some(path) => std::env::set_var("PATH", path),
+        None => std::env::remove_var("PATH"),
+    }
+    let _pty = result.expect("runs");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !out.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let ran = std::fs::read_to_string(&out).expect("written");
+    assert_eq!(ran, format!("first {}", first.display()), "found and run on one PATH");
+}
