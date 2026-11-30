@@ -160,33 +160,6 @@ fn a_listing_without_numbered_entries_closes_nothing() {
     }
 }
 
-/// The last-resort close loop's bound is the kernel's own descriptor maximum, as the system's
-/// `sysctl` reports it, never the open-files limit (unlimited on macOS).
-#[cfg(target_os = "macos")]
-#[test]
-fn the_fallback_bound_is_the_kernels_not_the_open_files_limit() {
-    let reported = std::process::Command::new("/usr/sbin/sysctl")
-        .args(["-n", "kern.maxfilesperproc"])
-        .output()
-        .expect("run sysctl");
-    let expected: libc::c_int =
-        String::from_utf8_lossy(&reported.stdout).trim().parse().expect("a number");
-    assert_eq!(ListingRoom::new().expect("room").bound, expected);
-}
-
-/// A maximum is taken exactly as the kernel gives it, with no clamp, and anything else is refused:
-/// a direct launch never closes up to a guess.
-#[test]
-fn the_kernels_maximum_is_taken_exactly_or_refused() {
-    let raised = (1u64 << 30) + 64;
-    assert_eq!(parse_cap(&format!("{raised}\n")).expect("a raised maximum"), raised);
-    assert_eq!(fallback_bound(raised).expect("fits c_int"), (1 << 30) + 64, "never clamped");
-    for text in ["", "0", "-1", "lots", "12 34"] {
-        assert!(parse_cap(text).is_err(), "{text:?}");
-    }
-    assert!(fallback_bound(1 << 31).is_err(), "a maximum past c_int is refused, not clamped");
-}
-
 /// The program's environment is exactly the one it is given, in order and byte for byte, and an
 /// interior NUL is refused.
 #[test]
@@ -209,8 +182,9 @@ fn the_environment_is_exactly_the_one_given() {
 }
 
 /// The child's closing steps, each run in this fixture process: a listing closes what it names
-/// unless it closes on exec, the bounded loop closes what a failed listing missed, the real
-/// listing does as well, and the whole step leaves nothing inheritable.
+/// unless it closes on exec, a listing that cannot be read whole is not trusted and closes
+/// nothing, the real listing names what it should, and the whole step leaves nothing
+/// inheritable.
 #[test]
 #[ignore = "child fixture for the_child_closes_every_inheritable_descriptor"]
 fn closing_fixture() {
@@ -229,17 +203,14 @@ fn closing_fixture() {
     assert!(!is_open(inheritable), "a listed inheritable descriptor closes");
     assert!(is_open(kept), "a descriptor that closes on exec stays");
     let inheritable = copy_at(raw, high_fd(), false);
-    close_below(inheritable + 1);
-    assert!(!is_open(inheritable), "the loop closes below its bound");
-    assert!(is_open(kept));
-    let inheritable = copy_at(raw, high_fd(), false);
-    close_without_range(&mut ListingRoom::with_records(1).expect("room"));
-    assert!(!is_open(inheritable), "a failed listing falls back to the loop");
-    let inheritable = copy_at(raw, high_fd(), false);
-    close_without_range(&mut ListingRoom::new().expect("room"));
+    let mut starved = ListingRoom::with_records(1);
+    starved.fail.list = true;
+    assert!(!close_without_range(&mut starved), "a listing too small to read is not trusted");
+    assert!(is_open(inheritable), "and nothing is closed by a guess");
+    close_without_range(&mut ListingRoom::new());
     assert!(!is_open(inheritable), "this process's own listing names it");
     let inheritable = copy_at(raw, high_fd(), false);
-    close_inheritable(&mut ListingRoom::new().expect("room"));
+    close_inheritable(&mut ListingRoom::new());
     assert!(!is_open(inheritable) || closes_on_exec(inheritable), "nothing is inherited");
     assert!(is_open(kept));
 }
@@ -261,7 +232,7 @@ fn setup_failure_fixture() {
     let argv_strings = [c_string(OsStr::new("/nonexistent/sonicterm-direct-exec")).expect("argv")];
     let argv = pointers(&argv_strings);
     let envp = pointers(&[]);
-    let mut room = ListingRoom::new().expect("room");
+    let mut room = ListingRoom::new();
     let error =
         // SAFETY: this fixture process may lose its handlers, session and descriptors.
         unsafe { child_setup(&mut room, &argv, &envp) };
@@ -297,7 +268,7 @@ fn setup_exec_fixture() {
     let envp = pointers(&[]);
     let error =
         // SAFETY: this fixture process may lose its handlers, session and descriptors.
-        unsafe { child_setup(&mut ListingRoom::new().expect("room"), &argv, &envp) };
+        unsafe { child_setup(&mut ListingRoom::new(), &argv, &envp) };
     assert_eq!(error.kind(), io::ErrorKind::NotFound, "the exec failed: {error}");
     // The closing step may have closed the PTY's descriptors; they are not closed twice.
     std::mem::forget(terminal);
@@ -384,8 +355,9 @@ fn a_master_without_a_name_is_refused_off_linux() {
     assert!(open_terminal(&master).is_err(), "no name, no terminal");
 }
 
-/// Both open-files limits lowered below an inheritable descriptor, and every listing starved: the
-/// last-resort loop, bounded by the kernel's maximum and not the limits, still closes it.
+/// Both open-files limits lowered below an inheritable descriptor: the listings name it all the
+/// same, so it closes; with every way of finding descriptors failed, nothing is closed by a guess
+/// and the step reports that it could not close them.
 #[test]
 #[ignore = "child fixture for a_descriptor_above_both_lowered_limits_is_closed"]
 fn both_limits_lowered_fixture() {
@@ -402,11 +374,12 @@ fn both_limits_lowered_fixture() {
         // SAFETY: `setrlimit` lowers only this fixture process's limits.
         unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const lowered) };
     assert_eq!(set, 0, "both limits lowered to 64");
-    let mut starved = ListingRoom::with_records(1).expect("room");
-    #[cfg(target_os = "macos")]
-    starved.open.truncate(1);
-    close_without_range(&mut starved);
-    assert!(!is_open(128), "the descriptor above both limits is closed");
+    let mut failed = ListingRoom::new();
+    failed.fail = Failures { range: true, list: true, listing: true };
+    assert!(!close_inheritable(&mut failed), "every way failed: refused");
+    assert!(is_open(128), "nothing was closed by a guess");
+    assert!(close_inheritable(&mut ListingRoom::new()), "a listing was read whole");
+    assert!(!is_open(128) || closes_on_exec(128), "the descriptor above both limits goes");
 }
 
 /// With both the soft and hard open-files limits lowered, a descriptor above them is still closed
@@ -431,7 +404,7 @@ fn open_list_fixture() {
     let kept = copy_at(raw, high_fd() + 8, true);
     let mut small = vec![libc::proc_fdinfo { proc_fd: 0, proc_fdtype: 0 }; 1];
     assert!(!close_open_list(&mut small), "a list that may be cut is not trusted");
-    assert!(close_open_list(&mut ListingRoom::new().expect("room").open), "the whole list fit");
+    assert!(close_open_list(&mut ListingRoom::new().open), "the whole list fit");
     assert!(!is_open(inheritable), "the listed inheritable descriptor closes");
     assert!(is_open(kept), "a descriptor that closes on exec stays");
 }
@@ -466,20 +439,4 @@ fn the_terminal_opens_by_its_pts_name() {
     let mut echoed = [0u8; 4];
     reader.read_exact(&mut echoed).expect("read through the master");
     assert_eq!(&echoed, b"name", "the master's own terminal");
-}
-
-/// Linux: the loop's bound is `fs.nr_open` exactly, as `sysctl` reports it, so a descriptor
-/// above the 2^20 default on a host that raised it is still closed.
-#[cfg(target_os = "linux")]
-#[test]
-fn the_linux_bound_follows_the_kernels_maximum() {
-    let reported = std::process::Command::new("sysctl").args(["-n", "fs.nr_open"]).output();
-    let Some(expected) = reported.ok().and_then(|output| {
-        String::from_utf8_lossy(&output.stdout).trim().parse::<libc::c_int>().ok()
-    }) else {
-        // When: `sysctl` is not there to report it, there is no independent oracle.
-        eprintln!("skipped: no sysctl");
-        return;
-    };
-    assert_eq!(ListingRoom::new().expect("room").bound, expected);
 }

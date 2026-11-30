@@ -11,7 +11,20 @@ fn apply_child_cwd(builder: &mut CommandBuilder, explicit: Option<&Path>, home: 
 
 /// Map a native spawn failure to a fixed reason; `portable-pty`'s text names paths and is not forwarded.
 fn sanitize_spawn_error(program: &std::ffi::OsStr, error: &anyhow::Error) -> CommandSpawnError {
-    let reason = match error.downcast_ref::<std::io::Error>().map(std::io::Error::kind) {
+    let native = error.downcast_ref::<std::io::Error>();
+    #[cfg(unix)]
+    if native.and_then(std::io::Error::raw_os_error)
+        == Some(crate::pty::pty_direct_exec::REFUSED_ERRNO)
+    {
+        // When: the errno is `REFUSED_ERRNO`, the child refused to run with descriptors it could
+        // not close, which is said as it is.
+        let reason = crate::pty::pty_direct_exec::UNSAFE_DESCRIPTORS;
+        return CommandSpawnError::Spawn {
+            program: crate::command_resolve::display_name(program),
+            reason,
+        };
+    }
+    let reason = match native.map(std::io::Error::kind) {
         Some(std::io::ErrorKind::NotFound) => "the program or its interpreter was not found",
         Some(std::io::ErrorKind::PermissionDenied) => "permission denied",
         _ => "the operating system refused to start it",
@@ -336,7 +349,10 @@ impl EnvSnapshot {
     /// Read the app's whole environment once.
     fn read() -> Self {
         #[cfg(test)]
-        ENV_READS.with(|reads| reads.set(reads.get() + 1));
+        if let Some(entries) = READ_ENV.with_borrow(|read| read.as_ref().map(|read| read())) {
+            // When: a test gave its own reader, that is the environment read.
+            return Self(entries);
+        }
         Self(std::env::vars_os().collect())
     }
 }
@@ -398,14 +414,20 @@ fn process_start_for_platform(_native: &(dyn Child + Send + Sync), _pid: u32) ->
     None
 }
 
+/// A test's stand-in for reading the app's environment.
+#[cfg(all(unix, test))]
+type EnvReader = dyn Fn() -> Vec<(std::ffi::OsString, std::ffi::OsString)>;
+
 #[cfg(all(unix, test))]
 thread_local! {
     /// A test's action right after a direct launch read its environment snapshot, to change the
     /// environment there as another thread could.
     pub(crate) static AFTER_SNAPSHOT: std::cell::RefCell<Option<Box<dyn Fn()>>> =
         const { std::cell::RefCell::new(None) };
-    /// How many times this thread's direct launches read the app's environment.
-    pub(crate) static ENV_READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// A test's stand-in for reading the app's environment, to give a launch one that differs
+    /// from the process's own.
+    pub(crate) static READ_ENV: std::cell::RefCell<Option<Box<EnvReader>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]

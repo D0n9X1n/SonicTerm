@@ -334,7 +334,8 @@ fn unix_shell_is_executable(path: &Path) -> bool {
 
 #[cfg(unix)]
 fn passwd_shell() -> Option<String> {
-    passwd_field(|record| record.pw_shell).and_then(|bytes| String::from_utf8(bytes).ok())
+    passwd_field(getpwuid_r_current, |record| record.pw_shell)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
 }
 
 /// The current account's home directory from its passwd record, for when `HOME` is unset or
@@ -342,7 +343,38 @@ fn passwd_shell() -> Option<String> {
 #[cfg(unix)]
 #[must_use]
 pub fn passwd_home() -> Option<PathBuf> {
-    passwd_field(|record| record.pw_dir).and_then(home_from_bytes)
+    passwd_home_from(getpwuid_r_current)
+}
+
+/// The home directory `lookup`'s passwd record names, as [`passwd_home`] reads it.
+#[cfg(unix)]
+fn passwd_home_from(lookup: impl Fn(&mut PasswdRead<'_>) -> libc::c_int) -> Option<PathBuf> {
+    passwd_field(lookup, |record| record.pw_dir).and_then(home_from_bytes)
+}
+
+/// The storage one passwd lookup fills: the record, the buffer its strings point into, and the
+/// result pointer, as `getpwuid_r` takes them.
+#[cfg(unix)]
+struct PasswdRead<'a> {
+    record: &'a mut libc::passwd,
+    buffer: &'a mut [u8],
+    result: &'a mut *mut libc::passwd,
+}
+
+/// The real lookup: `getpwuid_r` for the current real user id.
+#[cfg(unix)]
+fn getpwuid_r_current(read: &mut PasswdRead<'_>) -> libc::c_int {
+    // SAFETY: `record`, `buffer` and `result` stay writable for the call, and `buffer.len()` is
+    // the buffer's size; `getuid` supplies the current real user id.
+    unsafe {
+        libc::getpwuid_r(
+            libc::getuid(),
+            read.record,
+            read.buffer.as_mut_ptr().cast(),
+            read.buffer.len(),
+            read.result,
+        )
+    }
 }
 
 /// A passwd home field as a path, byte for byte (a Unix path need not be UTF-8); `None` when empty.
@@ -352,9 +384,14 @@ fn home_from_bytes(home: Vec<u8>) -> Option<PathBuf> {
     (!home.is_empty()).then(|| PathBuf::from(std::ffi::OsString::from_vec(home)))
 }
 
-/// One field of the current account's passwd record, chosen by `field`, as its raw bytes.
+/// One field of the passwd record `lookup` fills (the current account's, in the app), chosen by
+/// `field`, as its raw bytes. `lookup` must leave every field it sets null or pointing to a
+/// NUL-terminated string in the buffer, as `getpwuid_r` does.
 #[cfg(unix)]
-fn passwd_field(field: impl Fn(&libc::passwd) -> *mut libc::c_char) -> Option<Vec<u8>> {
+fn passwd_field(
+    lookup: impl Fn(&mut PasswdRead<'_>) -> libc::c_int,
+    field: impl Fn(&libc::passwd) -> *mut libc::c_char,
+) -> Option<Vec<u8>> {
     let mut capacity = 16 * 1024;
     loop {
         let mut record: libc::passwd =
@@ -362,17 +399,11 @@ fn passwd_field(field: impl Fn(&libc::passwd) -> *mut libc::c_char) -> Option<Ve
             unsafe { std::mem::zeroed() };
         let mut result = std::ptr::null_mut();
         let mut buffer = vec![0u8; capacity];
-        let status =
-            // SAFETY: `record`, `buffer`, and `result` remain writable for this call; `getuid` supplies the current real user id.
-            unsafe {
-                libc::getpwuid_r(
-                    libc::getuid(),
-                    &mut record,
-                    buffer.as_mut_ptr().cast(),
-                    buffer.len(),
-                    &mut result,
-                )
-            };
+        let status = lookup(&mut PasswdRead {
+            record: &mut record,
+            buffer: &mut buffer,
+            result: &mut result,
+        });
         if status == libc::ERANGE && capacity < 1024 * 1024 {
             // When: `status` is `ERANGE`, retry with bounded larger storage instead of reading a partial record.
             capacity *= 2;
@@ -383,7 +414,7 @@ fn passwd_field(field: impl Fn(&libc::passwd) -> *mut libc::c_char) -> Option<Ve
             return None;
         }
         let value =
-            // SAFETY: a successful `getpwuid_r` filled `record` with field pointers into `buffer`.
+            // SAFETY: a successful lookup filled `record` with field pointers into `buffer`.
             unsafe { record_field(&record, &field) };
         return value;
     }
@@ -548,7 +579,17 @@ pub(super) fn child_pty_env_into(env: &mut impl ChildEnv, term_program: &str) {
 /// for a spawn: the passwd shell if it runs, else `/bin/sh`. It reads no environment.
 #[cfg(unix)]
 pub(super) fn passwd_default_shell() -> String {
-    resolve_unix_default_shell_with(None, passwd_shell().as_deref(), unix_shell_is_executable)
+    passwd_default_shell_from(passwd_shell(), unix_shell_is_executable)
+}
+
+/// `passwd_shell` exactly as the record has it, untrimmed, when it runs, else `/bin/sh`: the
+/// path portable-pty's own fallback gives.
+#[cfg(unix)]
+fn passwd_default_shell_from(
+    passwd_shell: Option<String>,
+    executable: impl Fn(&Path) -> bool,
+) -> String {
+    passwd_shell.filter(|shell| executable(Path::new(shell))).unwrap_or_else(|| "/bin/sh".into())
 }
 
 #[cfg(test)]

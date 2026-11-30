@@ -305,6 +305,12 @@ action = { run_in_new_tab = { argv = ["/opt/homebrew/bin/mux-agent", "board"], c
 例如 `argv = ["cmd", "/c", "mux-agent.cmd", "board"]`。READONLY 会拒绝该 action，因为它会
 创建窗格。
 
+在 macOS 和 Linux 上，程序除 0-2 上的终端外不继承 SonicTerm 的任何描述符。新进程在程序启动前
+关闭其余描述符：Linux 5.11 及以上用 `close_range`，否则 macOS 上用进程自己的描述符列表，再
+否则用 `/proc/self/fd`（Linux）或 `/dev/fd`（macOS）的列表。这些方式都不可用时程序不会运行，
+标签页显示 "cannot close inherited descriptors safely on this system"：宁可启动失败，也不让
+程序持有 SonicTerm 的文件、套接字或管道。
+
 ![按下一个键后的 SonicTerm：名为 Watch 的新标签页直接运行一个构建监视程序，不经过 shell](https://raw.githubusercontent.com/D0n9X1n/SonicTerm/main/assets/screenshots/run-in-new-tab.png)
 
 字号 action 每次调整 `1` point，并把当前字号限制在 `8..=48`。字重 action

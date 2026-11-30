@@ -372,6 +372,14 @@ example. On Windows, run a `.cmd` or `.bat` shim through `cmd`, for example
 `argv = ["cmd", "/c", "mux-agent.cmd", "board"]`. READONLY refuses the action
 because it creates a pane.
 
+On macOS and Linux the program inherits no descriptor of SonicTerm's but the
+terminal on 0-2. Before it starts, the new process closes the others: through
+`close_range` on Linux 5.11 and later, else the process's own descriptor list on
+macOS, else the `/proc/self/fd` (Linux) or `/dev/fd` (macOS) listing. If none of
+these works, the program does not run, and the tab says "cannot close inherited
+descriptors safely on this system": a launch error rather than a program that
+could hold a file, socket or pipe of SonicTerm's.
+
 ![SonicTerm after one key press: a new tab named Watch runs a build watcher directly, with no shell](https://raw.githubusercontent.com/D0n9X1n/SonicTerm/main/assets/screenshots/run-in-new-tab.png)
 
 Font-size actions step by `1` point and clamp the live size to `8..=48`.

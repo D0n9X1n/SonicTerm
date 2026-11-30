@@ -544,11 +544,12 @@ fn path_snapshot_fixture() {
     assert_eq!(ran, format!("first {}  kept", first.display()), "found and run on one snapshot");
 }
 
-/// With no readable kernel descriptor maximum (an unreadable `/proc/sys/fs/nr_open`, say), a
-/// direct launch is refused before anything runs, never started with a guessed bound.
+/// With `close_range`, the process's own descriptor list and the descriptor listing all failing
+/// in the child, a direct launch is refused with its reason, and nothing runs.
 #[cfg(unix)]
 #[test]
-fn a_direct_launch_without_a_known_descriptor_maximum_is_refused() {
+fn a_direct_launch_that_cannot_close_its_descriptors_is_refused() {
+    use crate::pty::pty_direct_exec::{Failures, FAILURES, UNSAFE_DESCRIPTORS};
     let root = tempfile::tempdir().expect("tempdir");
     let out = root.path().join("ran");
     let spawn = CommandSpawn {
@@ -556,42 +557,63 @@ fn a_direct_launch_without_a_known_descriptor_maximum_is_refused() {
         args: vec!["-c".into(), format!("echo ran > '{}'", out.display()).into()],
         cwd: root.path().to_path_buf(),
     };
-    crate::pty::pty_direct_exec::CAP_READ.with_borrow_mut(|read| {
-        *read = Some(Box::new(|| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))));
-    });
+    FAILURES.set(Failures { range: true, list: true, listing: true });
     let result = PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default());
-    crate::pty::pty_direct_exec::CAP_READ.with_borrow_mut(|read| *read = None);
+    FAILURES.set(Failures::default());
     let error = result.err().expect("refused");
-    assert!(error.to_string().contains("sh"), "names the program: {error}");
+    assert_eq!(error.to_string(), format!("cannot run sh: {UNSAFE_DESCRIPTORS}"));
     std::thread::sleep(std::time::Duration::from_millis(200));
     assert!(!out.exists(), "nothing ran");
+    let ran = PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default());
+    assert!(ran.is_ok(), "the same launch runs when a way works: {:?}", ran.err());
 }
 
-/// A direct launch reads the app's environment once, and that one read is the only one: the
-/// source that builds the launch makes no other `vars_os` call and no portable-pty builder,
-/// whose constructors read it again.
+/// A direct launch reads the app's environment once, and only that read reaches the program:
+/// given a reader whose environment differs from the process's own (another `PATH`, a variable
+/// only it has, no `HOME`), the program is found on the reader's `PATH` and sees exactly the
+/// reader's variables, so any other read of the process's environment would show.
 #[cfg(unix)]
 #[test]
 fn a_direct_launch_reads_the_environment_once() {
+    use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().expect("tempdir");
+    let bin = root.path().join("bin");
+    std::fs::create_dir(&bin).expect("bin");
+    let out = root.path().join("out");
+    let probe = bin.join("sonicterm-reader-probe");
+    let body = format!(
+        "#!/bin/sh\nprintf '%s|%s|%s' \"$PATH\" \"$SONICTERM_READER_ONLY\" \"${{HOME-unset}}\" > '{}'\n",
+        out.display()
+    );
+    std::fs::write(&probe, body).expect("write");
+    std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    assert!(std::env::var_os("HOME").is_some(), "the process has a HOME the reader leaves out");
+    let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counted = std::rc::Rc::clone(&reads);
+    let path = bin.clone();
+    crate::pty::pty_spawn::READ_ENV.with_borrow_mut(|read| {
+        *read = Some(Box::new(move || {
+            counted.set(counted.get() + 1);
+            vec![("PATH".into(), path.clone().into()), ("SONICTERM_READER_ONLY".into(), "1".into())]
+        }));
+    });
     let spawn = CommandSpawn {
-        program: "/usr/bin/true".into(),
+        program: "sonicterm-reader-probe".into(),
         args: Vec::new(),
         cwd: root.path().to_path_buf(),
     };
-    crate::pty::pty_spawn::ENV_READS.with(|reads| reads.set(0));
-    let _pty = PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default()).expect("runs");
-    assert_eq!(crate::pty::pty_spawn::ENV_READS.with(std::cell::Cell::get), 1, "one read");
-    let source = include_str!("pty_spawn.rs");
-    let (_, launch) = source.split_once("pub fn spawn_command(").expect("spawn_command");
-    let launch = launch.split("\n    }\n").next().unwrap_or(launch);
-    let unix = launch.split("#[cfg(not(unix))]\n        let launch").next().unwrap_or(launch);
-    assert!(!unix.contains("vars_os"), "no other read of the environment");
-    assert!(!unix.contains("CommandBuilder::"), "no builder, which would read it again");
-    let direct = include_str!("pty_direct_exec.rs");
-    let (_, body) = direct.split_once("pub(super) fn spawn_direct(").expect("spawn_direct");
-    let body = body.split("\n}\n").next().unwrap_or(body);
-    assert!(!body.contains("vars_os") && !body.contains("CommandBuilder"), "{body}");
+    let result = PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default());
+    crate::pty::pty_spawn::READ_ENV.with_borrow_mut(|read| *read = None);
+    let pty = result.expect("found on the reader's PATH");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !out.exists() && std::time::Instant::now() < deadline {
+        while pty.out_rx.try_recv().is_ok() {}
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let got = std::fs::read_to_string(&out).expect("written");
+    assert_eq!(got, format!("{}|1|unset", bin.display()), "only the reader's environment");
+    assert_eq!(reads.get(), 1, "one read");
 }
 
 /// What a direct launch's program gets on top of the app's environment: the terminal identity,
@@ -664,22 +686,41 @@ fn direct_launch_variables_fixture() {
     assert_eq!(value("TERM").as_deref(), Some("xterm-256color"), "{got}");
     assert_eq!(value("TERM_PROGRAM").as_deref(), Some("SonicTerm"), "{got}");
     assert_eq!(value("SONICTERM_PANE_ID").as_deref(), Some("42"), "{got}");
-    assert_eq!(value(crate::pty::SHELL_TOKEN_ENV), None, "the inherited token is gone: {got}");
+    assert_eq!(value("token_present").as_deref(), Some("false"), "the token is gone: {got}");
+    let mode = std::os::unix::fs::PermissionsExt::mode(
+        &std::fs::metadata(&out).expect("the dump").permissions(),
+    );
+    assert_eq!(mode & 0o777, 0o600, "only its owner can read the dump");
+    assert_eq!(got.lines().count(), 5, "only the asserted keys: {got}");
     assert!(value("SHELL").is_some_and(|shell| shell.starts_with('/')), "a SHELL is set: {got}");
 }
 
-/// Probe run as a direct launch: write every variable it got, one `NAME=value` per line, to the
-/// file `SONICTERM_ENV_DUMP` names.
+/// Probe run as a direct launch: write the variables the parent asserts on, and only those, one
+/// `NAME=value` per line, to a new file only its owner can read, which `SONICTERM_ENV_DUMP`
+/// names. The token is written as present or not, never its value.
 #[cfg(unix)]
 #[test]
 #[ignore = "child fixture for a_direct_launch_adds_its_own_variables_to_the_snapshot"]
 fn environment_dump_fixture() {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
     let Some(out) = std::env::var_os("SONICTERM_ENV_DUMP") else {
         // When: `SONICTERM_ENV_DUMP` is unset, this was not started by the parent.
         panic!("started by the parent");
     };
-    let lines: Vec<String> = std::env::vars_os()
-        .map(|(key, value)| format!("{}={}", key.to_string_lossy(), value.to_string_lossy()))
+    let mut lines: Vec<String> = ["TERM", "TERM_PROGRAM", "SONICTERM_PANE_ID", "SHELL"]
+        .into_iter()
+        .filter_map(|name| {
+            std::env::var_os(name).map(|value| format!("{name}={}", value.to_string_lossy()))
+        })
         .collect();
-    std::fs::write(out, lines.join("\n")).expect("write the variables");
+    let token = std::env::var_os(crate::pty::SHELL_TOKEN_ENV).is_some();
+    lines.push(format!("token_present={token}"));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(out)
+        .expect("create the dump");
+    file.write_all(lines.join("\n").as_bytes()).expect("write the variables");
 }

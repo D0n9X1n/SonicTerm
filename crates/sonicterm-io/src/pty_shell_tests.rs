@@ -490,3 +490,60 @@ fn the_passwd_read_keeps_a_home_that_is_not_utf8() {
         unsafe { record_field(&record, &|record: &libc::passwd| record.pw_shell) };
     assert_eq!(none, None, "a null field is no value");
 }
+
+/// A lookup standing in for `getpwuid_r`: it copies `dir` and `shell` into the caller's buffer
+/// and points the record at them, after first asking for more room once.
+#[cfg(unix)]
+fn fake_lookup(
+    dir: &'static [u8],
+    shell: &'static [u8],
+) -> impl Fn(&mut PasswdRead<'_>) -> libc::c_int {
+    let asked = std::cell::Cell::new(false);
+    move |read: &mut PasswdRead<'_>| {
+        if !asked.replace(true) {
+            // When: this is the first call, the buffer is reported too small, as a large record does.
+            return libc::ERANGE;
+        }
+        let needed = dir.len() + shell.len() + 2;
+        let buffer = &mut read.buffer[..needed];
+        buffer[..dir.len()].copy_from_slice(dir);
+        buffer[dir.len()] = 0;
+        buffer[dir.len() + 1..needed - 1].copy_from_slice(shell);
+        buffer[needed - 1] = 0;
+        let start = buffer.as_mut_ptr();
+        read.record.pw_dir = start.cast();
+        let shell_start =
+            // SAFETY: `dir.len() + 1` is inside the `needed` bytes of `buffer`.
+            unsafe { start.add(dir.len() + 1) };
+        read.record.pw_shell = shell_start.cast();
+        *read.result = std::ptr::from_mut(read.record);
+        0
+    }
+}
+
+/// Through the real lookup path, retry included, a home that is not UTF-8 comes back byte for
+/// byte, and a failed lookup gives no home.
+#[cfg(unix)]
+#[test]
+fn the_passwd_lookup_returns_a_home_that_is_not_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let home = passwd_home_from(fake_lookup(b"/home/caf\xff", b"/bin/zsh")).expect("a home");
+    assert_eq!(home.as_os_str().as_bytes(), b"/home/caf\xff");
+    assert_eq!(passwd_home_from(|_: &mut PasswdRead<'_>| libc::EIO), None, "a failed lookup");
+    assert_eq!(passwd_home_from(|_: &mut PasswdRead<'_>| 0), None, "no record found");
+}
+
+/// The passwd shell a direct launch's `SHELL` falls back to is the record's path exactly, a
+/// trailing space included, when it runs, and `/bin/sh` when it does not, as portable-pty gives.
+#[cfg(unix)]
+#[test]
+fn the_shell_fallback_keeps_the_passwd_path_exactly() {
+    let named = |path: &Path| path == Path::new("/opt/odd shell ");
+    let exact = passwd_default_shell_from(Some("/opt/odd shell ".into()), named);
+    assert_eq!(exact, "/opt/odd shell ");
+    assert_eq!(passwd_default_shell_from(Some("/opt/odd shell".into()), named), "/bin/sh");
+    assert_eq!(passwd_default_shell_from(None, named), "/bin/sh");
+    let shell =
+        passwd_field(fake_lookup(b"/home/me", b"/opt/odd shell "), |record| record.pw_shell);
+    assert_eq!(shell.as_deref(), Some(&b"/opt/odd shell "[..]), "the lookup keeps the space");
+}

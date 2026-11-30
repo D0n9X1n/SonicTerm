@@ -36,9 +36,12 @@ pub(super) fn spawn_direct(
     // Built before the fork: the child only reads these pointer arrays.
     let argv_ptrs = pointers(&argv);
     let envp_ptrs = pointers(&envp);
-    // Room for the child's descriptor listing and the fallback bound, made before the fork; with
-    // no known kernel maximum the launch is refused rather than closing up to a guess.
-    let mut room = ListingRoom::new()?;
+    // Room for the child's descriptor listing, made before the fork.
+    let mut room = ListingRoom::new();
+    #[cfg(test)]
+    {
+        room.fail = FAILURES.get();
+    }
     let mut command = std::process::Command::new(program);
     command
         .current_dir(cwd)
@@ -161,7 +164,11 @@ unsafe fn child_setup(
     // Every descriptor but the terminal on 0-2 goes, whenever it was opened, so the program
     // inherits nothing the app holds; std's exec-error pipe is close-on-exec and stays to report
     // a failure.
-    close_inheritable(room);
+    if !close_inheritable(room) {
+        // When: `close_inheritable` found no way to list descriptors, one could survive unseen,
+        // so nothing runs; the parent reads `REFUSED_ERRNO` as `UNSAFE_DESCRIPTORS`.
+        return io::Error::from_raw_os_error(REFUSED_ERRNO);
+    }
     // SAFETY: `argv` and `envp` are null-terminated arrays of live NUL-terminated strings.
     unsafe {
         libc::execve(argv.first(), argv.as_ptr(), envp.as_ptr());
@@ -177,26 +184,48 @@ pub(super) struct ListingRoom {
     /// descriptors open before the fork with headroom for more.
     #[cfg(target_os = "macos")]
     open: Vec<libc::proc_fdinfo>,
-    /// The last-resort loop's bound: see [`fallback_bound`].
-    bound: libc::c_int,
+    /// Tests: which ways of finding descriptors to treat as failed.
+    #[cfg(test)]
+    pub(super) fail: Failures,
 }
 
+/// Tests: the ways of finding this process's descriptors a test makes fail, to reach the refusal.
+#[cfg(test)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Failures {
+    /// `close_range` (Linux); elsewhere there is none, so it is failed already.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "no close_range here"))]
+    pub(crate) range: bool,
+    /// The process's own descriptor list (macOS); elsewhere there is none.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "no descriptor list here"))]
+    pub(crate) list: bool,
+    /// The descriptor directory listing.
+    pub(crate) listing: bool,
+}
+
+/// Why a direct launch is refused when no way of finding its descriptors works.
+pub(super) const UNSAFE_DESCRIPTORS: &str =
+    "cannot close inherited descriptors safely on this system";
+
+/// The errno the child reports for that refusal. The steps before it fail with `setsid`'s and
+/// `ioctl`'s own errors, and `execve` does not document it.
+pub(super) const REFUSED_ERRNO: libc::c_int = libc::ENOTSUP;
+
 impl ListingRoom {
-    /// Room to read one listing in pieces, the macOS descriptor list, and the fallback bound; an
-    /// error when the kernel's descriptor maximum cannot be read.
-    pub(super) fn new() -> io::Result<Self> {
+    /// Room to read one listing in pieces and the macOS descriptor list.
+    pub(super) fn new() -> Self {
         Self::with_records(64 * 1024)
     }
 
-    /// Room for `bytes` of listing records at a time, the macOS descriptor list, and the
-    /// fallback bound.
-    fn with_records(bytes: usize) -> io::Result<Self> {
-        Ok(Self {
+    /// Room for `bytes` of listing records at a time and the macOS descriptor list.
+    fn with_records(bytes: usize) -> Self {
+        Self {
             records: vec![0; bytes],
             #[cfg(target_os = "macos")]
             open: vec![libc::proc_fdinfo { proc_fd: 0, proc_fdtype: 0 }; open_count_headroom()],
-            bound: fallback_bound(read_kernel_cap()?)?,
-        })
+            #[cfg(test)]
+            fail: Failures::default(),
+        }
     }
 }
 
@@ -213,80 +242,11 @@ fn open_count_headroom() -> usize {
     open * 2 + 256
 }
 
-/// The last-resort loop's bound, for when the child can list its descriptors no other way: the
-/// kernel's per-process maximum `cap` (`kern.maxfilesperproc` on macOS, `fs.nr_open` on Linux),
-/// which no descriptor can reach or pass. Never the open-files limit: a lowered one leaves
-/// descriptors above it open, and macOS reports an unlimited hard limit. A maximum past `c_int`
-/// is refused, not clamped.
-pub(super) fn fallback_bound(cap: u64) -> io::Result<libc::c_int> {
-    libc::c_int::try_from(cap).map_err(|_| {
-        io::Error::new(io::ErrorKind::InvalidData, "the kernel's descriptor maximum is too large")
-    })
-}
-
-/// The kernel's descriptor maximum, or under test what [`CAP_READ`] stands in with.
-fn read_kernel_cap() -> io::Result<u64> {
-    #[cfg(test)]
-    if let Some(stand_in) = CAP_READ.with_borrow(|stand_in| stand_in.as_ref().map(|read| read())) {
-        // When: `CAP_READ` holds a `stand_in`, that test answer is the maximum.
-        return stand_in;
-    }
-    kernel_cap()
-}
-
-/// macOS: the kernel's per-process descriptor maximum, `kern.maxfilesperproc`.
-#[cfg(target_os = "macos")]
-pub(super) fn kernel_cap() -> io::Result<u64> {
-    let mut per_process: libc::c_int = 0;
-    let mut size = std::mem::size_of::<libc::c_int>();
-    let asked =
-        // SAFETY: `sysctlbyname` writes at most `size` bytes into `per_process`.
-        unsafe {
-            libc::sysctlbyname(
-                c"kern.maxfilesperproc".as_ptr(),
-                (&raw mut per_process).cast(),
-                &raw mut size,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-    if asked != 0 {
-        // When: `asked` is not 0, `sysctlbyname` failed and the maximum is not known.
-        return Err(io::Error::last_os_error());
-    }
-    positive_cap(u64::try_from(per_process).ok())
-}
-
-/// Linux: the kernel's per-process descriptor maximum, `fs.nr_open`, read before the fork; an
-/// administrator may raise it past its 2^20 default.
-#[cfg(target_os = "linux")]
-pub(super) fn kernel_cap() -> io::Result<u64> {
-    parse_cap(&std::fs::read_to_string("/proc/sys/fs/nr_open")?)
-}
-
-/// The descriptor maximum a sysctl file holds, `text`; an error unless it is one positive number.
-#[cfg(any(target_os = "linux", test))]
-pub(super) fn parse_cap(text: &str) -> io::Result<u64> {
-    positive_cap(text.trim().parse::<u64>().ok())
-}
-
-/// `cap` when it is a positive maximum, else an error.
-fn positive_cap(cap: Option<u64>) -> io::Result<u64> {
-    cap.filter(|cap| *cap > 0)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no readable descriptor maximum"))
-}
-
-/// Other Unix: no known maximum, so a direct launch is refused there rather than guessed.
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub(super) fn kernel_cap() -> io::Result<u64> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "no known descriptor maximum"))
-}
-
 /// In the forked child: close every descriptor from 3 that lacks close-on-exec, so the program
 /// inherits none, at least as main's portable-pty spawn does. std's exec-error pipe is
 /// close-on-exec and stays to report a failure; the rest with close-on-exec close at `execve`.
 /// Uses only async-signal-safe calls on memory allocated before the fork.
-pub(super) fn close_inheritable(room: &mut ListingRoom) {
+pub(super) fn close_inheritable(room: &mut ListingRoom) -> bool {
     #[cfg(target_os = "linux")]
     {
         // Linux 5.11 and later mark every descriptor from 3 close-on-exec in one call, through
@@ -301,27 +261,36 @@ pub(super) fn close_inheritable(room: &mut ListingRoom) {
                     CLOSE_RANGE_CLOEXEC,
                 )
             };
+        #[cfg(test)]
+        let marked = if room.fail.range { -1 } else { marked };
         if marked == 0 {
             // When: `marked == 0`, every descriptor from 3 now closes at `execve`.
-            return;
+            return true;
         }
     }
-    close_without_range(room);
+    close_without_range(room)
 }
 
-/// Without `close_range`: close what the descriptor listing names, else every descriptor up to
-/// the fallback bound.
-fn close_without_range(room: &mut ListingRoom) {
+/// Without `close_range`: close what this process's descriptor list or listing names. Returns
+/// whether one of them was read whole; when neither was, no descriptor is known to be closed.
+fn close_without_range(room: &mut ListingRoom) -> bool {
     #[cfg(target_os = "macos")]
-    if close_open_list(&mut room.open) {
-        // When: `close_open_list` read the whole descriptor list, every open one is handled.
-        return;
+    {
+        #[cfg(test)]
+        let listed = !room.fail.list && close_open_list(&mut room.open);
+        #[cfg(not(test))]
+        let listed = close_open_list(&mut room.open);
+        if listed {
+            // When: `listed`, the whole descriptor list was read and every open one handled.
+            return true;
+        }
     }
-    if close_listed(LISTING, &mut room.records) {
-        // When: `close_listed` read the whole listing, every listed descriptor is handled.
-        return;
-    }
-    close_below(room.bound);
+    #[cfg(test)]
+    let listing =
+        if room.fail.listing { c"/nonexistent-sonicterm-descriptor-listing" } else { LISTING };
+    #[cfg(not(test))]
+    let listing = LISTING;
+    close_listed(listing, &mut room.records)
 }
 
 /// macOS: list this process's open descriptors with `proc_pidinfo(PROC_PIDLISTFDS)` into
@@ -354,13 +323,6 @@ fn close_open_list(open: &mut [libc::proc_fdinfo]) -> bool {
         }
     }
     true
-}
-
-/// Close every descriptor from 3 below `bound` that lacks close-on-exec.
-fn close_below(bound: libc::c_int) {
-    for fd in 3..bound {
-        close_if_inheritable(fd);
-    }
 }
 
 /// This process's descriptor listing.
@@ -522,9 +484,9 @@ thread_local! {
     /// open a descriptor there as another thread could.
     pub(crate) static BEFORE_FORK: std::cell::RefCell<Option<Box<dyn Fn()>>> =
         const { std::cell::RefCell::new(None) };
-    /// A test's stand-in for reading the kernel's descriptor maximum.
-    pub(crate) static CAP_READ: std::cell::RefCell<Option<Box<dyn Fn() -> io::Result<u64>>>> =
-        const { std::cell::RefCell::new(None) };
+    /// The ways of finding descriptors a test makes fail for the next direct launch.
+    pub(crate) static FAILURES: std::cell::Cell<Failures> =
+        const { std::cell::Cell::new(Failures { range: false, list: false, listing: false }) };
 }
 
 /// A NUL-terminated copy of `text`; an interior NUL cannot name a program, argument or variable.
