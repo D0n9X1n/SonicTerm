@@ -105,11 +105,12 @@ pub fn fit_title_to_width(
 
 pub(super) fn title_body(title: &str) -> &str {
     let trimmed = title.trim();
-    let Some(rest) = trimmed.strip_prefix('#') else {
-        // When: trimmed opens with no '#', so nothing was prefixed and the
-        // whole title already is the body.
+    if strip_index_prefix(trimmed).is_none() {
+        // When: trimmed opens with no `#N` index, nothing was prefixed and the whole title
+        // already is the body.
         return trimmed;
-    };
+    }
+    let rest = &trimmed[1..];
     let Some(space) = rest.find(' ') else {
         // When: rest holds no separator, so no body was appended after the
         // index and trimmed is returned unchanged.

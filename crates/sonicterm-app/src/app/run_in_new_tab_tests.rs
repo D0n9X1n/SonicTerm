@@ -332,4 +332,9 @@ fn a_program_named_with_a_hash_keeps_the_configured_title() {
     assert_eq!(app.main().unwrap().tabs.tabs()[2].title, "Monitor");
     app.run_action(&action(&["/tmp/#7ops watch"], RunCwd::Home, None));
     assert_eq!(app.main().unwrap().tabs.tabs()[3].title, "#7ops watch", "the file name, unchanged");
+    assert_eq!(
+        app.main().unwrap().tabs.active_title_body().as_deref(),
+        Some("#7ops watch"),
+        "Rename starts from the whole name"
+    );
 }

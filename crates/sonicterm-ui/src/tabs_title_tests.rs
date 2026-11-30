@@ -15,6 +15,9 @@ fn the_index_prefix_is_split_only_when_digits_follow_the_hash() {
     assert_eq!(strip_index_prefix("#3"), Some(""));
     assert_eq!(title_body("#3 ~/work"), "~/work");
     assert_eq!(title_body("Welcome"), "Welcome");
+    // A name that only starts with `#` is all body.
+    assert_eq!(title_body("#7ops watch"), "#7ops watch");
+    assert_eq!(title_body("#ops watch"), "#ops watch");
 }
 
 /// A body replacement keeps the `#N` index, and a title without one becomes the body.
