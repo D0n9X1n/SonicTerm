@@ -252,7 +252,8 @@ impl App {
                 let index = window.tab_states.len();
                 // An untitled tab is named at once as its first refresh would name it (by the
                 // program a direct launch runs, else `shell`), since only the active tab refreshes.
-                let title = title.unwrap_or_else(|| {
+                // A blank title is no title, as `set_title` and the rename command treat one.
+                let title = title.filter(|title| !title.trim().is_empty()).unwrap_or_else(|| {
                     sonicterm_ui::tab_title::format_tab_title_launched(
                         index,
                         None,
