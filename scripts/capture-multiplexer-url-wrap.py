@@ -212,8 +212,12 @@ def record(binary: str, case: str) -> tuple[bytes, list[str]]:
                 run_bounded(base + ["refresh-client"])
                 refreshed = True
     finally:
-        # scoped-mux: `base` is [binary, -L, <private name>, ...], so this kill-server ends only the private server
-        run_bounded(base + ["kill-server"])
+        # Each stop names its program and its private server on the same line.
+        # scoped-mux: an `==` test on the program name; each branch stops only the private server
+        if binary == "tmux":
+            run_bounded(["tmux", "-L", socket_name, "kill-server"])
+        else:
+            run_bounded(["rmux", "-L", socket_name, "kill-server"])
         if process is not None:
             reap(process)
         if controller is not None:
