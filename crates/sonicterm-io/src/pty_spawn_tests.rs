@@ -137,3 +137,42 @@ fn a_script_runs_directly_with_its_argv_and_folder() {
     let text = std::fs::read_to_string(&out).expect("the script wrote its facts");
     assert_eq!(text, format!("{}|a b|{}|xterm-256color", script.display(), cwd.display()));
 }
+
+/// A descriptor the app holds without close-on-exec is not inherited by a direct launch, as it
+/// is not by a shell.
+#[cfg(unix)]
+#[test]
+fn a_direct_launch_inherits_no_stray_descriptor() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().expect("tempdir");
+    let held = std::fs::File::open(root.path()).expect("open");
+    let raw = std::os::unix::io::AsRawFd::as_raw_fd(&held);
+    let stray =
+        // SAFETY: `dup` of the live descriptor `raw`; the copy is closed below.
+        unsafe { libc::dup(raw) };
+    assert!(stray > 2, "a descriptor without close-on-exec");
+    let out = root.path().join("out");
+    let script = root.path().join("script");
+    let body = format!(
+        "#!/bin/sh\nif [ -e /dev/fd/{stray} ]; then echo open; else echo closed; fi > '{}'\n",
+        out.display()
+    );
+    std::fs::write(&script, body).expect("write");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let spawn = CommandSpawn {
+        program: script.into_os_string(),
+        args: Vec::new(),
+        cwd: root.path().to_path_buf(),
+    };
+    let _pty = PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default()).expect("runs");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !out.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    // SAFETY: `stray` is the copy made above, closed once here.
+    unsafe {
+        libc::close(stray);
+    }
+    assert_eq!(std::fs::read_to_string(&out).expect("written").trim(), "closed");
+}

@@ -37,6 +37,11 @@ pub(super) fn spawn_direct(
     // Built before the fork: the child only reads these pointer arrays.
     let argv_ptrs = pointers(&argv);
     let envp_ptrs = pointers(&envp);
+    // Read before the fork, so the child closes up to it without asking.
+    let open_max =
+        // SAFETY: `sysconf` only reads a process limit.
+        unsafe { libc::sysconf(libc::_SC_OPEN_MAX) };
+    let open_max = libc::c_int::try_from(open_max).unwrap_or(1024).clamp(3, 65_536);
     let mut command = std::process::Command::new(program);
     command
         .current_dir(cwd)
@@ -45,7 +50,7 @@ pub(super) fn spawn_direct(
         .stdout(terminal.try_clone()?)
         .stderr(terminal);
     // SAFETY: the closure runs in the forked child before exec and calls only async-signal-safe
-    // functions (signal, sigprocmask, setsid, ioctl, close, execve) on memory built before the
+    // functions (signal, sigprocmask, setsid, ioctl, fcntl, close, execve) on memory built before the
     // fork; it allocates nothing.
     unsafe {
         command.pre_exec(move || {
@@ -69,6 +74,16 @@ pub(super) fn spawn_direct(
             if libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
                 // When: `TIOCSCTTY` fails, the PTY cannot be the controlling terminal.
                 return Err(io::Error::last_os_error());
+            }
+            // Every descriptor but the terminal on 0-2 closes, as portable-pty's own spawn does,
+            // except std's exec-error pipe, which is close-on-exec and reports a failure; the
+            // program inherits nothing the app holds. `close` is async-signal-safe.
+            for fd in 3..open_max {
+                let flags = libc::fcntl(fd, libc::F_GETFD);
+                // Only a descriptor open without close-on-exec would reach the program.
+                if flags != -1 && flags & libc::FD_CLOEXEC == 0 {
+                    libc::close(fd);
+                }
             }
             // Returns only on failure, which std reports to the parent as the spawn error.
             libc::execve(argv_ptrs.first(), argv_ptrs.as_ptr(), envp_ptrs.as_ptr());
