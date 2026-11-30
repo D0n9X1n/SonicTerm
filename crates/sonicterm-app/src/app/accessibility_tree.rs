@@ -256,8 +256,11 @@ impl WindowAccessibility {
             // When: `announce` does not list `id`, the segment never announces.
             return;
         }
-        let replaced =
-            self.queue.iter().find(|pending| pending.id == id).map(|pending| pending.stamp);
+        let replaced = self
+            .queue
+            .iter()
+            .find(|pending| pending.id == id)
+            .map(|pending| (pending.queued_at, pending.stamp));
         self.queue.retain(|pending| pending.id != id);
         // Health is measured against what the reader was told instead (A17), not its last words.
         if id != StatusSegmentId::Health
@@ -266,9 +269,11 @@ impl WindowAccessibility {
             // When: the latest transition says what `announced` last said, nothing new is queued.
             return;
         }
-        // A replaced change keeps the place of the one it replaces (A17).
-        let stamp = replaced.unwrap_or_else(sonicterm_ui::tabs::next_wait_stamp);
-        self.queue.push(Pending { id, text, assertive, queued_at: now, stamp });
+        // A replaced change keeps the waiting place of the one it replaces, its time and its
+        // stamp (A17).
+        let (queued_at, stamp) =
+            replaced.unwrap_or_else(|| (now, sonicterm_ui::tabs::next_wait_stamp()));
+        self.queue.push(Pending { id, text, assertive, queued_at, stamp });
     }
 
     /// Tests: how many announcements this window delivered.
@@ -290,6 +295,59 @@ impl WindowAccessibility {
 }
 
 impl App {
+    /// Note what waits to be said at the dispatch that changed it, not at the next flush: health's
+    /// severity and text, and the start of the alert slot's wait. Changes made before one flush
+    /// are then said oldest first (rule 15); the flush samples health again and finds it the same.
+    pub(in crate::app) fn note_waits_at_dispatch(&mut self) {
+        let now = (self.dispatch_clock)();
+        let settings = self.status_accessibility().clone();
+        let watched: Vec<WindowId> = self
+            .accessibility
+            .iter()
+            .filter(|(window_id, state)| {
+                state.active
+                    && !state.baseline_pending
+                    && self.registry.windows.contains_key(window_id)
+            })
+            .map(|(window_id, _)| *window_id)
+            .filter(|window_id| !self.is_about_window(*window_id))
+            .collect();
+        for window_id in watched {
+            self.note_health(window_id, &settings, now);
+            self.start_alert_wait(window_id, now);
+        }
+    }
+
+    /// Queue `window_id`'s health change at `now`, as the flush does from the same sample, and
+    /// record the state, so the flush finds nothing new. A return to what the reader was last told
+    /// drops what waited (A17).
+    fn note_health(&mut self, window_id: WindowId, settings: &ResolvedAccessibility, now: Instant) {
+        let Some(inputs) = self.accessible_inputs(window_id) else {
+            // When: `accessible_inputs` has nothing for `window_id`, there is no health to read.
+            return;
+        };
+        let view = self.accessible_view(&[StatusSegmentId::Health], &inputs);
+        let (severity, text) = health_state(&view, &self.i18n);
+        let recovered = self.i18n.translate("status-accessible-recovered");
+        let Some(state) = self.accessibility.get_mut(&window_id) else {
+            // When: `accessibility` has no `window_id` entry, nothing is queued.
+            return;
+        };
+        let back_to_told = state.told_health == (severity, text.clone());
+        if back_to_told {
+            // Health is back where the reader was told: nothing is news.
+            state.queue.retain(|pending| pending.id != StatusSegmentId::Health);
+        }
+        if !back_to_told && (severity, &text) != (state.health, &state.health_text) {
+            // Health changed since it was last sampled: the change waits from now.
+            let words = text.clone().unwrap_or(recovered);
+            let assertive = severity == Severity::Error;
+            state.queue_transition(settings, StatusSegmentId::Health, words, assertive, now);
+        }
+        state.health = severity;
+        state.health_text = text;
+    }
+
     /// Tests: what `window_id`'s announcement node says now.
     #[cfg(test)]
     pub(in crate::app) fn __test_announcement(&self, window_id: WindowId) -> Option<String> {
@@ -347,3 +405,7 @@ mod accessibility_tree_late_binding_tests;
 #[cfg(test)]
 #[path = "accessibility_tree_review_tests.rs"]
 mod accessibility_tree_review_tests;
+
+#[cfg(test)]
+#[path = "cycle2_order_tests.rs"]
+mod cycle2_order_tests;

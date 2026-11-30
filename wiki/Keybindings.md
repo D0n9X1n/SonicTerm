@@ -284,7 +284,9 @@ example "Alerts tab 3: needs you", as an `alerts` announcement, even when the
 `needs_you` source is left out of the alerts segment; with no reader on the window
 it went to, the window where you pressed the key says it. Who says it is decided
 when it is said, under the tab's number then, and a tab that leaves its window
-before then is not said. Within the same window it is said at once. A jump into
+before then is not said. Within the same window it is said at once, subject to the half-second spacing
+between announcements and the `alerts` interval (`announce_min_interval_ms`),
+since a jump is an `alerts` announcement; it is never dropped as a repeat. A jump into
 another window, whether it changes that window's tab or only raises it, is said
 once that window takes focus within 2 s; otherwise the window where you pressed
 the key says once "Could not bring the window forward: tab 3 needs you" instead.

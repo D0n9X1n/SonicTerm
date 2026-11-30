@@ -188,8 +188,8 @@ difference from kitty and Ghostty, which ignore OSC 1.
 
 ### Background tab marks
 
-When a program in a background tab rings the bell, sends a notification or finishes a long
-command, the tab shows `●` before its title, so you can see from another tab which one wants you.
+When a program in a tab that is not visible (see Program status marker below) rings the bell,
+sends a notification or finishes a long command, the tab shows `●` before its title, so you can see from another tab which one wants you.
 Visiting the tab clears it. This is on by default and does not need the status line. With
 `[notifications] tab_marks = false`, tabs are marked only while a shown status line lists
 `alerts` or a screen reader announces alerts (see [Configuration](Configuration)).
@@ -450,12 +450,12 @@ reload or resize came between; otherwise it is dropped.
 The tree's segments are the ones the last presented frame drew; their names come
 from the current values, so memory and CPU stay current while the window is
 covered. Health warnings and new tab alerts are announced, even while the strip
-is off; what is already wrong when a screen reader connects is not announced. Tabs
-of its window already marked when it connects are said once, as
+is off; what is already wrong when a screen reader connects is not announced. The
+unheard marks its window holds when it connects are said once, as
 one summary after the first tree, oldest mark first: the first four as "tab N:
 kind" under their numbers then, and "+K" for the rest, for example "Alerts: tab 2:
 bell, tab 5: needs you, tab 3: notification, tab 7: finished after 10s +6". Marks
-made before it is said join it; with none, nothing is said. It happens on every
+made before it is said join it; with no unheard mark, nothing is said. Saying it hears every mark it names. It happens on every
 connect, a reconnect too. The summary keeps the half-second spacing but not the
 alerts interval, so the next new mark is said normally right after it. Each tab
 holds one unheard mark of each kind, its newest: a newer bell replaces an older one,
@@ -467,7 +467,9 @@ a tab marked before the reader connected, a further alert of the same kind
 another kind is announced. A tab that moves to another window takes its unheard
 marks, which that window says under their new numbers; a tab that closes lets go of
 the marks it held. A
-segment announces at most once per `announce_min_interval_ms`, and a change
+segment announces at most once per `announce_min_interval_ms`, any two
+announcements in a window are at least half a second apart, a jump counts as an
+`alerts` announcement, and a change
 inside that interval waits and is said when it ends, errors first; a later change
 replaces it, so only the current state is said, and a reload that removes a
 segment from `announce` drops what it had waiting. Figures such

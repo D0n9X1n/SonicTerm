@@ -558,10 +558,11 @@ impl App {
         // and a waiting jump goes to the window whose reader says it now.
         let mut wake: Option<Instant> = self.expire_awaited_jump(now);
         self.rehome_waiting_jump();
-        for window_id in watched {
-            if let Some(next) = self.flush_window_accessibility(window_id, now) {
-                wake = Some(wake.map_or(next, |current| current.min(next)));
-            }
+        // This flush is the jump's delivery (A10): one that no reader may say even now is
+        // dropped unsaid, so a reader that connects later never hears it.
+        self.focus_report.parked = None;
+        for next in self.flush_windows_in_order(&watched, now).into_iter().flatten() {
+            wake = Some(wake.map_or(next, |current| current.min(next)));
         }
         wake
     }
@@ -727,6 +728,11 @@ impl App {
         let caption = self.accessible_caption(window_id);
         let name_band = self.accessible_name_band(window_id);
         let state = self.accessibility.get_mut(&window_id)?;
+        if baseline {
+            // A spare's reader connected before its inputs: this first terminal flush is its
+            // baseline, so what it shows now is what the reader was told (rule 17).
+            state.told_health = (severity, health_text.clone());
+        }
         state.health = severity;
         state.health_text = health_text;
         state.baseline_pending = false;
@@ -833,6 +839,14 @@ impl App {
 }
 
 #[cfg(test)]
+impl WindowAccessibility {
+    /// Tests: the words on the announcement node now.
+    pub(in crate::app) fn announced_text(&self) -> Option<String> {
+        self.announcement.as_ref().map(|said| said.text.clone())
+    }
+}
+
+#[cfg(test)]
 #[path = "accessibility_tests.rs"]
 mod accessibility_tests;
 
@@ -841,6 +855,7 @@ mod alerts;
 
 #[path = "accessibility_tree.rs"]
 mod tree;
+pub(crate) use alerts::QueuedJump;
 pub(crate) use tree::{build_about_tree, build_tree, segment_node};
 use tree::{health_state, rect, segment_for_node};
 #[path = "accessibility_actions.rs"]
@@ -879,7 +894,7 @@ impl App {
                     state.health_text = health_text;
                 }
                 // What the window's tabs carry when a reader connects is no individual alert: it
-                // is said once, as the connect summary, after the first tree (#1967).
+                // is said once, as the connect summary, after the first tree.
                 state.alerts.summary = Some(alerts::SummaryWait {
                     since: (self.dispatch_clock)(),
                     stamp: sonicterm_ui::tabs::next_wait_stamp(),

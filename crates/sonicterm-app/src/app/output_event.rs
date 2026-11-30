@@ -107,8 +107,9 @@ fn run_after_acknowledge_hook() {
 }
 
 impl App {
-    /// Mark the tab of `pane_id` in `owner` when the pane rang since its tab was last visited and
-    /// that tab is not active. Service never acknowledges, so the mark stays until a visit. Returns
+    /// Mark the tab of `pane_id` in `owner` when the pane rang since its last service, the bell
+    /// source is listed and that tab is not visible (rules 1 and 3). Each ring is taken as it
+    /// arrives, so a ring seen, or rung while its source was off, never marks later. Returns
     /// whether the tab's mark appeared.
     // Ordering: bells is Relaxed; it is compared only with this pane's own acknowledgement.
     fn mark_bell(&mut self, owner: WindowId, pane_id: u64) -> bool {
@@ -116,16 +117,19 @@ impl App {
             // When: no window has owner, there is no tab to mark.
             return false;
         };
-        if !window.alert_settings.is_some_and(|settings| settings.bell) {
-            // When: alert_settings has no bell source, bells mark nothing.
-            return false;
-        }
-        let Some(pane) = window.panes.get(&pane_id) else {
+        let Some(pane) = window.panes.get_mut(&pane_id) else {
             // When: the window no longer holds pane_id, nothing rang there.
             return false;
         };
-        if pane.bells.load(Ordering::Relaxed) <= pane.acked_bells {
-            // When: bells is not past acked_bells, every ring was seen.
+        let bells = pane.bells.load(Ordering::Relaxed);
+        let rang = bells > pane.acked_bells;
+        pane.acked_bells = bells;
+        if !rang {
+            // When: not `rang`, no ring arrived since the last service.
+            return false;
+        }
+        if !window.alert_settings.is_some_and(|settings| settings.bell) {
+            // When: alert_settings has no bell source, the ring is never a mark.
             return false;
         }
         let Some(tab_idx) =
@@ -142,11 +146,23 @@ impl App {
     /// user saw is never replayed. A log that overflowed acknowledges the whole window.
     // Ordering: bells is Relaxed; an acknowledgement is compared only with the same pane's count.
     pub(super) fn acknowledge_tab_activations(&mut self) {
+        let seen: Vec<WindowId> = self
+            .registry
+            .windows
+            .keys()
+            .copied()
+            .filter(|window_id| self.visible(*window_id, None))
+            .collect();
         let Self { registry: crate::app::WindowRegistry { windows, .. }, config, .. } = self;
-        for window in windows.values_mut() {
+        for (window_id, window) in windows.iter_mut() {
             let log = window.tabs.take_activation_log();
             if log.entries.is_empty() && !log.overflowed {
                 // When: the log is empty, nothing was activated or left.
+                continue;
+            }
+            if !seen.contains(window_id) {
+                // When: `seen` lacks `window_id`, an activation there is no visit (rule 1, A14):
+                // its rings and command ends stay to mark the tab.
                 continue;
             }
             let indices: Vec<usize> = if log.overflowed {

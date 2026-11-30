@@ -731,17 +731,14 @@ impl super::PaneState {
     }
 }
 
-/// Acknowledge, on its focus edge, the active pane of window `win_id` when it is the frontmost
-/// window: a pane that just gained focus there, including one moved in from another window, sees
-/// its done and error records end. Returns whether any ended.
+/// Acknowledge, on the edge where it becomes seen, the pane `focused` of window `win_id`: a pane
+/// that just became visible there (S1), including one moved in from another window or one whose
+/// window was uncovered, sees its done and error records end. Returns whether any ended.
 pub(super) fn acknowledge_focused_status(
     window: &mut super::WindowState,
     win_id: WindowId,
-    frontmost: bool,
+    focused: Option<u64>,
 ) -> bool {
-    let focused = frontmost
-        .then(|| window.tab_states.get(window.tabs.active_index()).map(|tab| tab.active_pane))
-        .flatten();
     let mut ended = false;
     for (pane_id, pane) in window.panes.iter_mut() {
         let now_focused = (Some(*pane_id) == focused).then_some(win_id);
@@ -880,17 +877,22 @@ impl App {
         // a reader listens (rule 3), so listing it again never brings them back.
         self.let_go_unlisted_everywhere();
         // A connect summary with nothing left to sum up ends now, before a later mark could
-        // fold into it: that mark is news, said on its own (#1967).
+        // fold into it: that mark is news, said on its own.
         self.end_empty_summaries();
+        self.note_waits_at_dispatch();
     }
 
     /// Acknowledge focus in window `win_id`: after an event, and before its markers are read for a
     /// frame.
     pub(super) fn acknowledge_focused_status_in(&mut self, win_id: WindowId) {
-        // Seen follows keyboard focus, never a window recorded for commands without taking focus.
-        let frontmost = self.keyboard_window() == Some(win_id);
+        // Seen follows the one visible() test (S1): the active pane of a visible tab, never in a
+        // window recorded for commands without taking focus, nor in a covered or minimized one.
+        let active = self.registry.windows.get(&win_id).and_then(|window| {
+            window.tab_states.get(window.tabs.active_index()).map(|tab| tab.active_pane)
+        });
+        let focused = active.filter(|pane_id| self.visible(win_id, Some(*pane_id)));
         if let Some(window) = self.registry.windows.get_mut(&win_id) {
-            acknowledge_focused_status(window, win_id, frontmost);
+            acknowledge_focused_status(window, win_id, focused);
         }
     }
 }
@@ -920,3 +922,7 @@ mod program_state_status_tests;
 #[cfg(test)]
 #[path = "program_state_needs_you_tests.rs"]
 mod program_state_needs_you_tests;
+
+#[cfg(test)]
+#[path = "cycle2_marks_tests.rs"]
+mod cycle2_marks_tests;

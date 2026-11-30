@@ -152,6 +152,11 @@ jobs:
       - name: Measure PTY close baseline
         run: cargo test -p sonicterm-app --lib pty_close_baseline -- --ignored --nocapture
 
+      # Minutes long: the App against the independent alerts model over 20,000 generated sequences. It reuses
+      # the library test binary the baseline just built.
+      - name: Sweep the alerts model
+        run: cargo test -p sonicterm-app --lib the_app_says_what_the_model_says_over_the_wide_sweep -- --ignored --nocapture
+
       - name: Check formatting
         run: cargo fmt --all --check
 
@@ -1127,6 +1132,11 @@ jobs:
         # Includes the cold test-binary build; the baseline-only observation envelope is 640 seconds.
         run: cargo test -p sonicterm-app --lib pty_close_baseline -- --ignored --nocapture
 
+      - name: Sweep the alerts model
+        # Minutes long: the App against the independent alerts model over 20,000 generated sequences. It reuses
+        # the library test binary the baseline just built.
+        run: cargo test -p sonicterm-app --lib the_app_says_what_the_model_says_over_the_wide_sweep -- --ignored --nocapture
+
       - name: Report host window capability
         run: cargo test -p sonicterm-gpu --test ci_host_capability_probe -- --nocapture
 
@@ -1462,6 +1472,11 @@ jobs:
       # Includes the cold test-binary build; the baseline-only observation envelope is 640 seconds.
       - name: Measure PTY close baseline
         run: cargo test -p sonicterm-app --lib pty_close_baseline -- --ignored --nocapture
+
+      # Minutes long: the App against the independent alerts model over 20,000 generated sequences. It reuses
+      # the library test binary the baseline just built.
+      - name: Sweep the alerts model
+        run: cargo test -p sonicterm-app --lib the_app_says_what_the_model_says_over_the_wide_sweep -- --ignored --nocapture
 
       - name: Check formatting
         run: cargo fmt --all --check

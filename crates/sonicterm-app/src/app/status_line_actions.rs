@@ -712,7 +712,7 @@ impl App {
         }
         if target_window != window_id {
             // When: `target_window` is not `window_id`, the jump waits for that window's focus,
-            // which the platform may refuse; without it, the fallback is said (#1978).
+            // which the platform may refuse; without it, the fallback is said.
             let deadline = (self.dispatch_clock)() + super::super::focus_report::JUMP_FOCUS_WAIT;
             let named = self.registry.windows.get(&target_window).and_then(|window| {
                 let id = window.tabs.tabs().get(index)?.id;

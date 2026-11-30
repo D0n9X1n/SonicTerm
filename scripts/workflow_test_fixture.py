@@ -95,10 +95,12 @@ WINDOWS_TEST_SHARDS = (
 
 # The non-setup steps of the single Windows test job at cac36ca4, main's tip when the split was rebased,
 # verbatim, except that the harness API step carries every local-gate.py HARNESS_API_CFGS entry and is
-# followed by the same tests with the echo trace. Each must appear exactly once across the parallel Windows
-# test shards, unchanged, in this relative order within its shard.
+# followed by the same tests with the echo trace, and that the alerts model sweep follows the PTY close
+# baseline, whose test binary it reuses. Each must appear exactly once across the parallel Windows test
+# shards, unchanged, in this relative order within its shard.
 WINDOWS_TEST_WORK = (
     '      - name: Measure PTY close baseline\n        # Includes the cold test-binary build; the baseline-only observation envelope is 640 seconds.\n        run: cargo test -p sonicterm-app --lib pty_close_baseline -- --ignored --nocapture\n',
+    '      - name: Sweep the alerts model\n        # Minutes long: the App against the independent alerts model over 20,000 generated sequences. It reuses\n        # the library test binary the baseline just built.\n        run: cargo test -p sonicterm-app --lib the_app_says_what_the_model_says_over_the_wide_sweep -- --ignored --nocapture\n',
     '      - name: Run workspace unit and integration tests\n        shell: bash\n        run: bash scripts/check-workspace-crates.sh\n',
     '      - name: Run workspace documentation tests\n        run: cargo test --workspace --doc --no-fail-fast\n',
     '      - name: Run scenario harness unit tests\n        run: cargo test --locked -p sonicterm-app --example perf_scenarios\n',
@@ -161,7 +163,7 @@ WINDOWS_SHARD_WORK = {
         "Run scenario harness unit tests with the harness API cfgs and the echo trace",
     ),
     "windows-tests-runtime": (
-        "Measure PTY close baseline", "Report host window capability", "Report host adapter classification", "Report renderer churn baseline",
+        "Measure PTY close baseline", "Sweep the alerts model", "Report host window capability", "Report host adapter classification", "Report renderer churn baseline",
         "Require Windows GDI capability=EXERCISED", "Upload Windows GDI probe log",
         "Verify Windows WARP allocator baseline", "Verify Windows selection presentation",
         "Require F-ConPTY protocol forms",

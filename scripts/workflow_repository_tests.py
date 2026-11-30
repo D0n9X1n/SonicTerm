@@ -217,7 +217,7 @@ class RepositoryTests(unittest.TestCase):
         smoke = workflow_test_fixture.windows_work_step("Require Windows perf scenario smoke")
         msi = workflow_test_fixture.windows_work_step("Test MSI validator")
         baseline = workflow_test_fixture.windows_work_step("Measure PTY close baseline")
-        probe = workflow_test_fixture.windows_work_step("Report host window capability")
+        sweep = workflow_test_fixture.windows_work_step("Sweep the alerts model")
         checkout = workflow_test_fixture.WINDOWS_SHARD_SETUP[0]
         rust = workflow_test_fixture.WINDOWS_SHARD_SETUP[1]
         disguised = ("      - name: Install Rust evidence copy\n"
@@ -242,8 +242,8 @@ class RepositoryTests(unittest.TestCase):
             # The baseline is runtime's first work step, straight after the Cargo restore, so its build stays cold.
             "baseline missing": in_shard("windows-tests-runtime", baseline + "\n", ""),
             "baseline duplicated": in_shard("windows-tests-runtime", baseline, baseline + "\n" + baseline),
-            "a probe built before the baseline": in_shard(
-                "windows-tests-runtime", baseline + "\n" + probe, probe + "\n" + baseline),
+            "a test built before the baseline": in_shard(
+                "windows-tests-runtime", baseline + "\n" + sweep, sweep + "\n" + baseline),
             # A true relocation keeps the inventory exactly-once, so only the shard assignment can catch it.
             "baseline returned to the workspace shard": baseline_head + "  windows-tests-workspace:\n"
                 + baseline_tail.replace(workspace_tests, baseline + "\n" + workspace_tests, 1),

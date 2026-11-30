@@ -1,6 +1,6 @@
 //! The final review's findings on the late-binding redesign, each as a named test, its three
-//! smallest traces where the earlier reference model was wrong, and the connect summary (#1967)
-//! and raise-only jump fallback (#1978) checks.
+//! smallest traces where the earlier reference model was wrong, and the connect summary and
+//! raise-only jump fallback checks.
 
 use super::super::accessibility_tests::*;
 use super::accessibility_tree_late_binding_tests::*;
@@ -78,9 +78,10 @@ fn a_source_removed_while_no_reader_watches_does_not_replay() {
 #[test]
 fn a_waiting_bell_keeps_its_place_when_a_jumps_tab_moves_away() {
     // A bell waits its interval; another tab blocks and is jumped to; that tab then moves away. A
-    // polite health warning comes as the bell is due: the older bell is said first.
+    // polite health warning comes as the bell is due: the older bell is said first. The waiting
+    // bell is on another tab than the first, so it is news, not an echo of the words just said.
     let (mut app, first, second, start) =
-        windows(&["front", "one", "agent"], &["x"], (true, false));
+        windows(&["front", "one", "two", "agent"], &["x"], (true, false));
     app.config.status_line.accessibility.announce =
         vec![StatusSegmentId::Alerts, StatusSegmentId::Health];
     let _ = app.sync_status_line(start);
@@ -88,18 +89,18 @@ fn a_waiting_bell_keeps_its_place_when_a_jumps_tab_moves_away() {
     let _ = app.flush_accessibility(start + Duration::from_secs(1));
     app.registry.windows.get_mut(&first).unwrap().tabs.activate(1);
     app.registry.windows.get_mut(&first).unwrap().tabs.activate(0);
-    ring(&mut app, first, 1);
+    ring(&mut app, first, 2);
     let _ = app.flush_accessibility(start + Duration::from_secs(2));
-    block(&mut app, first, 2);
+    block(&mut app, first, 3);
     jump(&mut app, first);
     app.registry.windows.get_mut(&first).unwrap().tabs.activate(0);
     let _ = app.flush_accessibility(start + Duration::from_secs(3));
-    move_tab(&mut app, first, 2, second, 1);
+    move_tab(&mut app, first, 3, second, 1);
     let interval = app.status_accessibility().announce_min_interval_ms;
     let due = start + Duration::from_secs(1) + Duration::from_millis(interval);
     app.status_line.render_override = Some(sonicterm_ui::status_line::RenderHealth::SoftwareForced);
     let _ = app.flush_accessibility(due);
-    assert_eq!(announced(&app, first).map(|said| said.text).as_deref(), Some("Alerts tab 2: bell"));
+    assert_eq!(announced(&app, first).map(|said| said.text).as_deref(), Some("Alerts tab 3: bell"));
 }
 
 #[test]
@@ -191,7 +192,7 @@ fn a_reaped_sources_tab_leaves_the_destinations_older_bell_unheard_until_said() 
     let _ = (start, AlertsSettings::default(), Instant::now());
 }
 
-/// PM2 (#1967): a reader that connects to a window with ten marked tabs hears one summary, oldest
+/// A reader that connects to a window with ten marked tabs hears one summary, oldest
 /// first, the first four by tab and the rest as a count; a mark made right after is said on its
 /// own at once, since the summary does not hold the alerts interval.
 #[test]
@@ -217,7 +218,7 @@ fn ten_marked_tabs_are_one_summary_and_the_next_mark_is_said_at_once() {
     assert!(more.is_empty(), "nothing is said twice: {more:?}");
 }
 
-/// PM2 (A13): a jump into another window whose tab was already active only asks for that window;
+/// A13: a jump into another window whose tab was already active only asks for that window;
 /// with no focus within 2 s, the pressed window hears the fallback once and never the jump's own
 /// words.
 #[test]
@@ -241,7 +242,7 @@ fn a_raise_only_jump_without_focus_says_the_fallback_exactly_once() {
     );
 }
 
-/// #1967: a reconnect is a connect. A reader hears tab 2's bell in the first summary, leaves,
+/// A reconnect is a connect. A reader hears tab 2's bell in the first summary, leaves,
 /// and tab 3 rings while nobody listens; on its return it hears a summary again, naming only the
 /// mark still unheard, since saying the first summary heard tab 2's.
 #[test]
@@ -259,7 +260,7 @@ fn a_reconnect_hears_a_summary_again_for_marks_still_unheard() {
     assert_eq!(words(&heard, 0), ["Alerts: tab 3: bell"], "the reconnect: {heard:?}");
 }
 
-/// #1967: a window with no unheard mark when its reader connects says no summary, so a mark made
+/// A window with no unheard mark when its reader connects says no summary, so a mark made
 /// right after the connect is news and is said on its own, never folded into a summary.
 #[test]
 fn a_window_with_no_unheard_marks_hears_nothing_on_connect() {
@@ -271,7 +272,7 @@ fn a_window_with_no_unheard_marks_hears_nothing_on_connect() {
     assert_eq!(words(&heard, 0), ["Alerts tab 2: bell"], "no summary: {heard:?}");
 }
 
-/// #1967: marks made after the reader connected but before the summary is said fold into it,
+/// Marks made after the reader connected but before the summary is said fold into it,
 /// oldest first, and none is said on its own: one rings before the first flush, while the summary
 /// is held out of the first tree, and one after it.
 #[test]
@@ -288,7 +289,7 @@ fn marks_made_between_connect_and_the_summary_fold_into_it() {
     assert_eq!(words(&heard, 0), [summary], "one summary: {heard:?}");
 }
 
-/// #1978: the 2 s wait for a raise-only jump's focus is inclusive. Focus that arrives exactly at
+/// The 2 s wait for a raise-only jump's focus is inclusive. Focus that arrives exactly at
 /// the deadline says the normal jump words in the window that came forward, and no fallback.
 #[test]
 fn focus_at_exactly_two_seconds_says_the_normal_jump() {
@@ -309,7 +310,7 @@ fn focus_at_exactly_two_seconds_says_the_normal_jump() {
     assert!(words(&heard, 0).is_empty(), "no fallback: {heard:?}");
 }
 
-/// #1978: a raise-only jump whose tab leaves its window while the jump waits for focus is
+/// A raise-only jump whose tab leaves its window while the jump waits for focus is
 /// dropped silently: no fallback and no jump words, even when the tab comes back before the
 /// deadline, since it is then a new arrival.
 #[test]
@@ -331,7 +332,7 @@ fn a_raise_only_jump_whose_tab_moves_away_while_waiting_says_nothing() {
     assert!(app.focus_report.awaiting_focus.is_none(), "the wait is dropped");
 }
 
-/// #1967: the connect summary keeps only the half-second spacing, never the alerts interval. A
+/// The connect summary keeps only the half-second spacing, never the alerts interval. A
 /// reader that heard a bell a second before it reconnects hears the summary at once, not when
 /// the alerts interval after that bell ends.
 #[test]

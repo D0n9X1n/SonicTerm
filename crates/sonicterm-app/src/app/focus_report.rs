@@ -24,6 +24,9 @@ pub(crate) struct FocusReportState {
     /// The alert sources last applied to drawn marks: a source left out since clears its marks
     /// once.
     pub(super) drawn_sources: Option<sonicterm_cfg::status_line::AlertsSettings>,
+    /// The pending jump while no reader may say it (A9, A10): a reader that connects before it is
+    /// delivered says it. It waits for no one, so it reports no wake (rule 18).
+    pub(super) parked: Option<super::accessibility::QueuedJump>,
 }
 
 /// A jump into another window, announced only once that window gains native focus.
@@ -83,8 +86,9 @@ impl App {
             // When: `awaiting_focus` is None, no jump waits for focus.
             return;
         };
-        if jump.fallen_back && (self.dispatch_clock)() > jump.deadline {
-            // When: focus came after the deadline, the queued fallback stands.
+        if (self.dispatch_clock)() > jump.deadline {
+            // When: focus came after the deadline, it confirms nothing: the fallback, queued or
+            // still due at the next flush, is said once instead (rule 13).
             self.focus_report.awaiting_focus = Some(jump);
             return;
         }
@@ -94,7 +98,7 @@ impl App {
             .get(&jump.target)
             .and_then(|window| window.tabs.arrival_of(jump.tab))
             .is_some_and(|arrival| arrival == jump.arrival);
-        if current && (self.dispatch_clock)() <= jump.deadline {
+        if current {
             self.announce_jump_to((jump.source, jump.target), jump.tab, jump.kind);
         }
     }
@@ -106,11 +110,6 @@ impl App {
         now: std::time::Instant,
     ) -> Option<std::time::Instant> {
         let jump = self.focus_report.awaiting_focus?;
-        if now < jump.deadline {
-            // When: `now` is before the deadline, focus may still confirm it; wake then. A focus
-            // edge at the deadline itself still confirms it, but a flush there falls back.
-            return Some(jump.deadline);
-        }
         if jump.fallen_back {
             // When: `fallen_back`, the fallback is queued already and its slot drives the wake.
             return None;
@@ -121,6 +120,22 @@ impl App {
             .get(&jump.target)
             .and_then(|window| window.tabs.arrival_of(jump.tab))
             .is_some_and(|arrival| arrival == jump.arrival);
+        if !current {
+            // When: not `current`, the tab left the window it named: the jump is dropped unsaid
+            // (rule 12) and nothing waits, so no wake is reported.
+            self.focus_report.awaiting_focus = None;
+            return None;
+        }
+        if now < jump.deadline {
+            // When: `now` is before the deadline, focus may still confirm it; wake then, if a
+            // reader in the pressed window would say the fallback.
+            let heard = self.accessibility.get(&jump.source).is_some_and(|state| state.active)
+                && self
+                    .status_accessibility()
+                    .announce
+                    .contains(&sonicterm_cfg::status_line::StatusSegmentId::Alerts);
+            return heard.then_some(jump.deadline);
+        }
         let queued = current
             && self.announce_not_forward(
                 (jump.source, jump.target),

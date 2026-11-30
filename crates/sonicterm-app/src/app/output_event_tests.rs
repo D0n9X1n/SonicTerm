@@ -495,24 +495,33 @@ fn service(app: &mut App, child: WindowId, pane_id: u64) {
     app.service_output_event(OutputEvent::Pane { window_id: child, pane_id }, Instant::now());
 }
 
-/// A bell in a hidden tab marks it once; a bell in the active tab marks nothing, and leaving that
-/// tab acknowledges it, so the ring the user saw is never replayed. Visiting clears the mark.
+/// Rules 1 and 3: a bell in a hidden tab marks it once; a bell in the visible tab of the focused
+/// window marks nothing, and is never replayed; visiting clears the mark. A bell is taken when it
+/// arrives, so one rung while its source is off marks nothing, even once the source is back.
 #[test]
 fn bell_marks_a_hidden_tab_until_it_is_visited() {
     let (mut app, _main, child) = alerting_owners();
+    app.handle_window_focus_changed(child, true);
+    app.after_dispatch();
     let (active, hidden) = (tab_pane(&app, child, 0), tab_pane(&app, child, 1));
+    let listed = app.registry.windows[&child].alert_settings;
+    let quiet =
+        listed.map(|alerts| sonicterm_cfg::status_line::AlertsSettings { bell: false, ..alerts });
+    app.registry.windows.get_mut(&child).unwrap().alert_settings = quiet;
+    worker_batch(&app, child, hidden, b"\x07");
+    service(&mut app, child, hidden);
+    assert!(!app.registry.windows[&child].tabs.tabs()[1].marks.is_marked(), "source off");
+    app.registry.windows.get_mut(&child).unwrap().alert_settings = listed;
+    service(&mut app, child, hidden);
+    assert!(!app.registry.windows[&child].tabs.tabs()[1].marks.is_marked(), "never later");
     worker_batch(&app, child, hidden, b"\x07\x07\x07");
     assert_eq!(
         app.registry.windows[&child].panes[&hidden].bells.load(Ordering::Relaxed),
-        1,
+        2,
         "one per batch"
     );
     service(&mut app, child, hidden);
     assert!(app.registry.windows[&child].tabs.tabs()[1].marks.bell);
-    assert_eq!(
-        app.registry.windows[&child].panes[&hidden].acked_bells, 0,
-        "service never acknowledges"
-    );
 
     worker_batch(&app, child, active, b"\x07");
     service(&mut app, child, active);
@@ -547,8 +556,9 @@ fn osc_9_and_unlisted_alerts_mark_nothing() {
     assert!(!app.registry.windows[&child].tabs.tabs()[1].marks.is_marked());
 }
 
-/// A command that ran at least `min_secs` and ended in a hidden tab marks it with its duration; a
-/// shorter one marks nothing, and a command end queued before a visit is drained as seen.
+/// Rule 1 and A14: a command that ran at least `min_secs` and ended in a hidden tab marks it with
+/// its duration; a shorter one marks nothing. A command end queued before a visit is drained as
+/// seen only when the window is visible; the same visit in an unfocused window marks it.
 #[test]
 fn finished_command_marks_a_hidden_tab_after_min_secs() {
     use sonicterm_vt::vt::CommandEvent;
@@ -567,6 +577,8 @@ fn finished_command_marks_a_hidden_tab_after_min_secs() {
     push(&app, 12);
     app.command_maintenance(child, Instant::now());
     assert_eq!(app.registry.windows[&child].tabs.tabs()[1].marks.finished_secs, Some(12));
+    app.handle_window_focus_changed(child, true);
+    app.after_dispatch();
     app.registry.windows.get_mut(&child).unwrap().tabs.activate(1);
     app.registry.windows.get_mut(&child).unwrap().tabs.activate(0);
     push(&app, 30);
@@ -578,6 +590,19 @@ fn finished_command_marks_a_hidden_tab_after_min_secs() {
     assert!(
         !app.registry.windows[&child].tabs.tabs()[1].marks.is_marked(),
         "seen during the visit"
+    );
+    app.handle_window_focus_changed(child, false);
+    app.after_dispatch();
+    push(&app, 30);
+    app.registry.windows.get_mut(&child).unwrap().tabs.activate(1);
+    app.acknowledge_tab_activations();
+    app.registry.windows.get_mut(&child).unwrap().tabs.activate(0);
+    app.acknowledge_tab_activations();
+    app.command_maintenance(child, Instant::now());
+    assert_eq!(
+        app.registry.windows[&child].tabs.tabs()[1].marks.finished_secs,
+        Some(30),
+        "an unfocused window's visit is no visit"
     );
 }
 

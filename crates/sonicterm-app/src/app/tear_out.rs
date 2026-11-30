@@ -709,6 +709,15 @@ pub struct PendingTearOut {
     pub drop_screen_pos: Option<(i32, i32)>,
 }
 
+/// The tab bar of a torn-out tab's new window, holding only `tab`. It starts unseen, so pushing
+/// the tab is no visit and its marks stay until the window is visible (rules 1 and 7).
+pub(in crate::app) fn torn_out_tab_bar(tab: Tab) -> TabBar {
+    let mut bar = TabBar::new();
+    bar.set_seen(false);
+    bar.push(tab);
+    bar
+}
+
 #[cfg(test)]
 #[path = "tear_out_tests.rs"]
 mod tear_out_tests;
@@ -764,8 +773,7 @@ impl App {
             )
             .map(|id| super::OwnerGuard::new(self.governor.clone(), id))
             .ok();
-        let mut child_tabs = TabBar::new();
-        child_tabs.push(transaction.tab.clone());
+        let child_tabs = torn_out_tab_bar(transaction.tab.clone());
         let mut tab_states = Vec::with_capacity(1);
         self.registry.windows.reserve(1);
         if let Err(error) = self
