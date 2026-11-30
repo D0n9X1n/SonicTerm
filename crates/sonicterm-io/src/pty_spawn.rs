@@ -96,11 +96,18 @@ impl PtyHandle {
             &spawn.cwd,
             path_var.as_deref(),
         )?;
-        // The variable names the builder copies now, read together, so a direct launch passes
-        // exactly what the builder holds even if the app's environment changes before it runs.
-        #[cfg(unix)]
-        let env_keys: Vec<std::ffi::OsString> = std::env::vars_os().map(|(key, _)| key).collect();
         let mut builder = CommandBuilder::new(resolved.as_os_str());
+        // One snapshot of the app's environment, bytes and all, is what the program gets with the
+        // launch's own changes; nothing reads the environment again before it runs.
+        #[cfg(unix)]
+        let snapshot: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os().collect();
+        #[cfg(unix)]
+        {
+            builder.env_clear();
+            for (key, value) in &snapshot {
+                builder.env(key, value);
+            }
+        }
         for arg in &spawn.args {
             builder.arg(arg);
         }
@@ -115,7 +122,7 @@ impl PtyHandle {
             program: &resolved,
             args: &spawn.args,
             cwd: &spawn.cwd,
-            env_keys: &env_keys,
+            env_snapshot: &snapshot,
         });
         #[cfg(not(unix))]
         let direct = None;
@@ -148,7 +155,7 @@ impl PtyHandle {
                     direct.program,
                     direct.args,
                     direct.cwd,
-                    direct.env_keys,
+                    direct.env_snapshot,
                     &builder,
                 )?
             }
@@ -293,9 +300,9 @@ pub(super) struct DirectLaunch<'a> {
     args: &'a [std::ffi::OsString],
     #[cfg_attr(not(unix), allow(dead_code))]
     cwd: &'a Path,
-    /// The variable names in the environment the builder copied.
+    /// The environment snapshot the builder was seeded with.
     #[cfg_attr(not(unix), allow(dead_code))]
-    env_keys: &'a [std::ffi::OsString],
+    env_snapshot: &'a [(std::ffi::OsString, std::ffi::OsString)],
 }
 
 /// Pid and start token of the retained, unreaped child; `None` when either is unavailable.

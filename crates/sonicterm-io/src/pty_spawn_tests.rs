@@ -205,6 +205,65 @@ fn a_descriptor_opened_just_before_the_fork_is_not_inherited() {
     assert_eq!(std::fs::read_to_string(&out).expect("written").trim(), "closed");
 }
 
+/// While a thread keeps opening descriptors without close-on-exec through a direct launch, the
+/// program holds none of them: the child closes everything from 3 after the fork.
+#[cfg(unix)]
+#[test]
+fn descriptors_another_thread_opens_during_a_launch_are_not_inherited() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().expect("tempdir");
+    let out = root.path().join("out");
+    let script = root.path().join("script");
+    // The script lists what it holds; a shell's own listing holds at most one more.
+    let body = format!("#!/bin/sh\nls /dev/fd > '{}'\n", out.display());
+    std::fs::write(&script, body).expect("write");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let spawn = CommandSpawn {
+        program: script.into_os_string(),
+        args: Vec::new(),
+        cwd: root.path().to_path_buf(),
+    };
+    let held_by_program = || {
+        let _ = std::fs::remove_file(&out);
+        let pty =
+            PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default()).expect("runs");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !out.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        drop(pty);
+        let listed = std::fs::read_to_string(&out).expect("written");
+        listed.split_whitespace().filter(|fd| fd.parse::<u32>().is_ok_and(|fd| fd > 2)).count()
+    };
+    // What the program holds with nothing else opening descriptors.
+    let quiet = held_by_program();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let opener = {
+        let stop = stop.clone();
+        let folder = root.path().to_path_buf();
+        std::thread::spawn(move || {
+            // Each pass holds a fresh inheritable descriptor for a moment, then lets it go.
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let file = std::fs::File::open(&folder).expect("open");
+                let raw = std::os::unix::io::AsRawFd::as_raw_fd(&file);
+                let copy =
+                    // SAFETY: `dup` of the live `raw`; the copy is closed just below.
+                    unsafe { libc::dup(raw) };
+                std::thread::yield_now();
+                // SAFETY: `copy` was made above and is closed once here.
+                unsafe {
+                    libc::close(copy);
+                }
+            }
+        })
+    };
+    let busiest = (0..30).map(|_| held_by_program()).max().unwrap_or(0);
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    opener.join().expect("the opener stops");
+    assert!(busiest <= quiet, "the program inherited a descriptor ({busiest} > {quiet})");
+}
+
 /// Opening the PTY for a direct launch never makes it the app's controlling terminal: a session
 /// leader without one keeps none, and its native child, which opens no terminal itself, has the
 /// PTY as its controlling terminal and is in its foreground group.

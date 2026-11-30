@@ -23,7 +23,7 @@ pub(super) fn spawn_direct(
     program: &Path,
     args: &[OsString],
     cwd: &Path,
-    env_keys: &[OsString],
+    env_snapshot: &[(OsString, OsString)],
     builder: &CommandBuilder,
 ) -> anyhow::Result<Box<dyn Child + Send + Sync>> {
     #[cfg(test)]
@@ -41,13 +41,12 @@ pub(super) fn spawn_direct(
     for arg in args {
         argv.push(c_string(arg)?);
     }
-    let envp = environment(env_keys, builder)?;
+    let envp = environment(env_snapshot, builder)?;
     // Built before the fork: the child only reads these pointer arrays.
     let argv_ptrs = pointers(&argv);
     let envp_ptrs = pointers(&envp);
-    // The child lists its own descriptors after the fork into this, allocated now; a descriptor
-    // another thread opens up to the fork is in that listing.
-    let mut listing = DescriptorListing::new();
+    // The highest descriptor number this process can hold, read now so the child need not ask.
+    let limit = descriptor_limit();
     let mut command = std::process::Command::new(program);
     command
         .current_dir(cwd)
@@ -56,9 +55,8 @@ pub(super) fn spawn_direct(
         .stdout(terminal.try_clone()?)
         .stderr(terminal);
     // SAFETY: the closure runs in the forked child before exec and calls only async-signal-safe
-    // functions (signal, sigprocmask, setsid, ioctl, proc_pidinfo or open/getdents64, fcntl, close,
-    // execve) on memory built before the
-    // fork; it allocates nothing.
+    // functions (signal, sigprocmask, setsid, ioctl, close_range, fcntl, close, execve) on memory
+    // built before the fork; it allocates nothing.
     unsafe {
         command.pre_exec(move || {
             for signal in [
@@ -82,14 +80,10 @@ pub(super) fn spawn_direct(
                 // When: `TIOCSCTTY` fails, the PTY cannot be the controlling terminal.
                 return Err(io::Error::last_os_error());
             }
-            // Every descriptor but the terminal on 0-2 closes, as portable-pty's own spawn does,
-            // except std's exec-error pipe, which is close-on-exec and reports a failure; the
-            // program inherits nothing the app holds. `close` is async-signal-safe.
-            if !listing.close_inheritable() {
-                // When: `close_inheritable` could not list the child's descriptors, the program
-                // is not started rather than risk one it should not hold.
-                return Err(io::Error::other("cannot list the descriptors to close"));
-            }
+            // Every descriptor but the terminal on 0-2 goes, whenever it was opened, so the
+            // program inherits nothing the app holds; std's exec-error pipe is close-on-exec and
+            // stays to report a failure. No listing, so nothing can be missed.
+            close_from_three(limit);
             // Returns only on failure, which std reports to the parent as the spawn error.
             libc::execve(argv_ptrs.first(), argv_ptrs.as_ptr(), envp_ptrs.as_ptr());
             Err(io::Error::last_os_error())
@@ -100,167 +94,78 @@ pub(super) fn spawn_direct(
     Ok(Box::new(command.spawn()?))
 }
 
-/// Room to list the child's open descriptors after the fork, where it may not allocate.
-struct DescriptorListing {
-    buffer: Vec<u8>,
-}
-
-impl DescriptorListing {
-    /// Room for every descriptor this process may open, up to a bound that a listing larger than
-    /// it reports by refusing.
-    fn new() -> Self {
-        let limit =
-            // SAFETY: `sysconf` only reads a process limit.
-            unsafe { libc::sysconf(libc::_SC_OPEN_MAX) };
-        let count = usize::try_from(limit).unwrap_or(4096).clamp(256, 1 << 20);
-        Self { buffer: vec![0; count * ENTRY_BYTES] }
-    }
-
-    /// In the forked child: close every descriptor above 2 that lacks close-on-exec. Returns
-    /// whether the listing was complete. Uses only async-signal-safe calls on the buffer.
-    fn close_inheritable(&mut self) -> bool {
-        let Some(count) = list_descriptors(&mut self.buffer) else {
-            // When: `list_descriptors` failed or overflowed, the listing is incomplete.
-            return false;
-        };
-        for index in 0..count {
-            let fd = descriptor_at(&self.buffer, index);
-            if fd <= 2 {
-                // When: `fd` is the terminal on 0-2, the program keeps it.
-                continue;
-            }
-            let flags =
-                // SAFETY: `fcntl(F_GETFD)` only reads `fd`'s flags; a closed `fd` gives -1.
-                unsafe { libc::fcntl(fd, libc::F_GETFD) };
-            // Only a descriptor open without close-on-exec would reach the program; std's own
-            // exec-error pipe is close-on-exec and stays to report a failure.
-            if flags != -1 && flags & libc::FD_CLOEXEC == 0 {
-                // When: `flags` lack FD_CLOEXEC, the program would inherit `fd`, so it closes.
-                // SAFETY: `fd` is open in this child, which owns its copy; closing it touches
-                // nothing in the parent.
-                unsafe {
-                    libc::close(fd);
-                }
-            }
+/// One past the highest descriptor number this process can hold: its open-files limit, and on
+/// macOS no more than the kernel's per-process maximum, which caps the table whatever the limit.
+fn descriptor_limit() -> libc::c_int {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    let read =
+        // SAFETY: `getrlimit` writes only `limit`.
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
+    let mut highest = if read == 0 { limit.rlim_cur } else { libc::rlim_t::MAX };
+    #[cfg(target_os = "macos")]
+    {
+        let mut per_process: libc::c_int = 0;
+        let mut size = std::mem::size_of::<libc::c_int>();
+        let asked =
+            // SAFETY: `sysctlbyname` writes at most `size` bytes into `per_process`.
+            unsafe {
+                libc::sysctlbyname(
+                    c"kern.maxfilesperproc".as_ptr(),
+                    (&raw mut per_process).cast(),
+                    &raw mut size,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+        // The kernel's per-process maximum, when read, caps the table whatever the limit says.
+        if asked == 0 && per_process > 0 {
+            highest = highest.min(libc::rlim_t::try_from(per_process).unwrap_or(highest));
         }
-        true
     }
+    libc::c_int::try_from(highest).unwrap_or(libc::c_int::MAX)
 }
 
-/// macOS: `proc_pidinfo(PROC_PIDLISTFDS)` fills `proc_fdinfo` records.
-#[cfg(target_os = "macos")]
-const ENTRY_BYTES: usize = std::mem::size_of::<libc::proc_fdinfo>();
-
-/// macOS: list this process's descriptors into `buffer`; the number listed, or `None`.
-#[cfg(target_os = "macos")]
-fn list_descriptors(buffer: &mut [u8]) -> Option<usize> {
-    let size = libc::c_int::try_from(buffer.len()).ok()?;
-    let filled =
-        // SAFETY: `proc_pidinfo` writes at most `size` bytes into `buffer`, which holds them.
-        unsafe {
-            libc::proc_pidinfo(
-                libc::getpid(),
-                libc::PROC_PIDLISTFDS,
-                0,
-                buffer.as_mut_ptr().cast(),
-                size,
-            )
-        };
-    let filled = usize::try_from(filled).ok().filter(|filled| *filled > 0)?;
-    // A full buffer may have been cut short; refuse rather than miss one.
-    (filled < buffer.len()).then_some(filled / ENTRY_BYTES)
-}
-
-/// macOS: the descriptor number of record `index`.
-#[cfg(target_os = "macos")]
-fn descriptor_at(buffer: &[u8], index: usize) -> libc::c_int {
-    let start = index * ENTRY_BYTES;
-    let mut bytes = [0u8; 4];
-    bytes.copy_from_slice(&buffer[start..start + 4]);
-    libc::c_int::from_ne_bytes(bytes)
-}
-
-/// Linux and other Unix: one descriptor number per 4 bytes, read from `/proc/self/fd` or
-/// `/dev/fd` with `getdents64`.
-#[cfg(not(target_os = "macos"))]
-const ENTRY_BYTES: usize = 4;
-
-/// Linux and other Unix: list this process's descriptors as numbers at the front of `buffer`,
-/// reading directory records into its back half; the number listed, or `None`.
-#[cfg(not(target_os = "macos"))]
-fn list_descriptors(buffer: &mut [u8]) -> Option<usize> {
+/// In the forked child: close every descriptor from 3 up that lacks close-on-exec, so none is
+/// inherited; those with close-on-exec, std's exec-error pipe among them, close at `execve`.
+/// Uses only async-signal-safe calls and allocates nothing.
+fn close_from_three(limit: libc::c_int) {
     #[cfg(target_os = "linux")]
-    let path = c"/proc/self/fd";
-    #[cfg(not(target_os = "linux"))]
-    let path = c"/dev/fd";
-    let dir =
-        // SAFETY: `path` is a NUL-terminated literal; `open` only reads it.
-        unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
-    if dir < 0 {
-        // When: `dir < 0`, the listing could not be opened and is incomplete.
-        return None;
-    }
-    let half = buffer.len() / 2;
-    let (numbers, records) = buffer.split_at_mut(half);
-    let mut count = 0;
-    let complete = loop {
-        let read =
-            // SAFETY: `getdents64` writes at most `records.len()` bytes into `records`.
-            unsafe { libc::syscall(libc::SYS_getdents64, dir, records.as_mut_ptr(), records.len()) };
-        if read <= 0 {
-            // When: `read <= 0`, `getdents64` reached the end (0) or failed (< 0).
-            break read == 0;
+    {
+        // One call marks every descriptor from 3 close-on-exec, on Linux 5.11 and later.
+        let marked =
+            // SAFETY: `close_range` only changes this child's own descriptor flags.
+            unsafe { libc::close_range(3, libc::c_uint::MAX, libc::CLOSE_RANGE_CLOEXEC as _) };
+        if marked == 0 {
+            // When: `marked == 0`, `close_range` succeeded and every descriptor from 3 closes at
+            // `execve`.
+            return;
         }
-        let mut offset = 0;
-        let read = usize::try_from(read).unwrap_or(0);
-        while offset + 19 <= read {
-            let length =
-                usize::from(u16::from_ne_bytes([records[offset + 16], records[offset + 17]]));
-            let name = &records[offset + 19..(offset + length).min(read)];
-            let digits = name.iter().take_while(|byte| byte.is_ascii_digit()).count();
-            if digits > 0 && name.get(digits) == Some(&0) {
-                // When: `name` is all digits up to its NUL, it is a descriptor number.
-                let mut fd: libc::c_int = 0;
-                for byte in &name[..digits] {
-                    fd = fd.saturating_mul(10).saturating_add(libc::c_int::from(byte - b'0'));
-                }
-                if (count + 1) * ENTRY_BYTES > numbers.len() {
-                    // When: `numbers` is full, the listing would be cut short.
-                    // SAFETY: `dir` was opened above and is closed once here.
-                    unsafe {
-                        libc::close(dir);
-                    }
-                    return None;
-                }
-                numbers[count * ENTRY_BYTES..(count + 1) * ENTRY_BYTES]
-                    .copy_from_slice(&fd.to_ne_bytes());
-                count += 1;
+    }
+    for fd in 3..limit {
+        let flags =
+            // SAFETY: `fcntl(F_GETFD)` only reads `fd`'s flags; an unused `fd` gives -1.
+            unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        if flags != -1 && flags & libc::FD_CLOEXEC == 0 {
+            // When: `flags` lack FD_CLOEXEC, the program would inherit `fd`, so it closes.
+            // SAFETY: `fd` is open in this child, which owns its copy; closing it touches
+            // nothing in the parent.
+            unsafe {
+                libc::close(fd);
             }
-            offset += length.max(1);
         }
-    };
-    // SAFETY: `dir` was opened above and is closed once here.
-    unsafe {
-        libc::close(dir);
     }
-    complete.then_some(count)
-}
-
-/// Linux and other Unix: the descriptor number at `index`.
-#[cfg(not(target_os = "macos"))]
-fn descriptor_at(buffer: &[u8], index: usize) -> libc::c_int {
-    let mut bytes = [0u8; 4];
-    bytes.copy_from_slice(&buffer[index * ENTRY_BYTES..(index + 1) * ENTRY_BYTES]);
-    libc::c_int::from_ne_bytes(bytes)
 }
 
 /// `KEY=VALUE` entries for the program, byte for byte as `builder` holds them: the environment
-/// `CommandBuilder::new` copied, whose names are `env_keys`, with the builder's changes, and `SHELL` as
+/// snapshot the builder was seeded with, `env_snapshot`, with the launch's changes, and `SHELL` as
 /// portable-pty sets it for a spawn. A key or value that is not UTF-8 is kept as it is.
-fn environment(env_keys: &[OsString], builder: &CommandBuilder) -> io::Result<Vec<CString>> {
-    // Every key the builder may hold: those of the environment it copied, read with it, and
-    // those it set since (UTF-8, as the launch's own variables are).
-    let mut keys: Vec<OsString> = env_keys.to_vec();
+fn environment(
+    env_snapshot: &[(OsString, OsString)],
+    builder: &CommandBuilder,
+) -> io::Result<Vec<CString>> {
+    // Every key the builder may hold: the snapshot it was seeded with, and those the launch set
+    // since (UTF-8, as the launch's own variables are). Values come from the builder.
+    let mut keys: Vec<OsString> = env_snapshot.iter().map(|(key, _)| key.clone()).collect();
     keys.extend(builder.iter_extra_env_as_str().map(|(key, _)| OsString::from(key)));
     keys.push(OsString::from("SHELL"));
     keys.sort();
