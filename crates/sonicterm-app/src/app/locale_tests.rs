@@ -61,12 +61,17 @@ fn pinned_locale_fixture() {
 #[ignore = "child fixture for the_production_translator_follows_the_environment"]
 fn production_translator_fixture() {
     assert!(std::env::var_os(LEAF).is_some(), "started by the parent test");
-    assert_eq!(super::environment_translator("").locale(), "ja", "SONIC_LOCALE wins");
-    assert_eq!(super::environment_translator("zh-CN").locale(), "ja", "over the config too");
+    // The selection's production arm, not only the function it calls.
+    let production = |requested: &str| super::select_translator(requested, false).locale();
+    assert_eq!(production(""), "ja", "SONIC_LOCALE wins");
+    assert_eq!(production("zh-CN"), "ja", "over the config too");
+    // The pinned arm ignores the environment.
+    assert_eq!(super::select_translator("", true).locale(), "en");
+    assert_eq!(super::select_translator("zh-CN", true).locale(), "zh-CN");
     std::env::remove_var("SONIC_LOCALE");
     let detected = sonicterm_ui::i18n::I18n::new(None).locale();
-    assert_eq!(super::environment_translator("").locale(), detected, "the OS decides");
-    assert_eq!(super::environment_translator("zh-CN").locale(), "zh-CN");
+    assert_eq!(production(""), detected, "the OS decides");
+    assert_eq!(production("zh-CN"), "zh-CN");
 }
 
 #[test]
@@ -123,4 +128,26 @@ fn app_tests_never_build_an_environment_translator() {
     ];
     hits.retain(|path| !allowed.contains(path));
     assert!(hits.is_empty(), "build the app's translator only through locale.rs: {hits:?}");
+}
+
+/// The accessibility tests read English text, so they must not depend on `SONIC_LOCALE`: they are
+/// run in child processes with it unset, `ja` and `zh-CN`, and must pass under each.
+#[test]
+fn the_accessibility_tests_pass_under_every_locale() {
+    if std::env::var_os(LEAF).is_some() {
+        // When: this is itself a child run, it does not start more.
+        return;
+    }
+    for locale in [None, Some("ja"), Some("zh-CN")] {
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child.args(["app::accessibility", "--test-threads=4"]).env(LEAF, "1");
+        match locale {
+            Some(tag) => child.env("SONIC_LOCALE", tag),
+            None => child.env_remove("SONIC_LOCALE"),
+        };
+        let out = child.output().expect("run the accessibility tests");
+        let text = String::from_utf8_lossy(&out.stdout);
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && text.contains(" passed;"), "{locale:?}: {text}{errors}");
+    }
 }

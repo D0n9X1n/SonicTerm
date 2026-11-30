@@ -40,9 +40,15 @@ impl App {
 /// app serves exactly `requested`, English when empty, so neither `SONIC_LOCALE` nor the host's
 /// language changes the text a test reads.
 pub(super) fn translator(requested: &str) -> sonicterm_ui::i18n::I18n {
-    if cfg!(any(test, feature = "test-support")) {
-        // When: `cfg!(any(test, feature = "test-support"))` holds, pin the bundle so the
-        // environment cannot change test text.
+    select_translator(requested, cfg!(any(test, feature = "test-support")))
+}
+
+/// The translator for `requested`: pinned exactly when `pinned` (English when empty), else the
+/// production translator. `translator` passes whether this build is a test build.
+pub(super) fn select_translator(requested: &str, pinned: bool) -> sonicterm_ui::i18n::I18n {
+    if pinned {
+        // When: `pinned` holds, the bundle is exactly `requested`, so the environment cannot
+        // change test text.
         let tag = Some(requested).filter(|tag| !tag.is_empty()).unwrap_or("en");
         return sonicterm_ui::i18n::I18n::exactly(tag);
     }
