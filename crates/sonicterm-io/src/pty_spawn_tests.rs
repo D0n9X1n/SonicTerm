@@ -102,10 +102,20 @@ fn a_file_the_kernel_refuses_never_runs_in_a_shell() {
             cwd: root.path().to_path_buf(),
         };
         let result = PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default());
-        // macOS refuses both; Linux runs an unterminated `#!` line's interpreter directly.
         if cfg!(target_os = "macos") || file == &long {
+            // macOS refuses both files; every system refuses the overlong line.
             assert!(result.is_err(), "{}: the spawn reports the refusal", file.display());
+            continue;
         }
+        // Linux runs an unterminated `#!` line's interpreter directly: `false` exits 1, while a
+        // shell reading the line as a comment would exit 0.
+        let pty = result.expect("Linux runs the interpreter");
+        let probe = pty.child_exit_probe();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !probe.has_exited().unwrap_or(false) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(probe.exit_status(), Some(PaneExitStatus::Code(1)), "false ran, not a shell");
     }
     std::thread::sleep(std::time::Duration::from_millis(500));
     assert!(!marker.exists(), "no shell ran the file");
@@ -141,6 +151,66 @@ fn a_direct_launch_keeps_raw_environment_values() {
     }
     std::thread::sleep(std::time::Duration::from_millis(100));
     assert_eq!(std::fs::read(&out).expect("written"), b"a\xffb");
+}
+
+/// Opening the PTY for a direct launch never makes it the app's controlling terminal: a session
+/// leader without one keeps none, and its child owns the PTY.
+#[cfg(unix)]
+#[test]
+#[ignore = "child fixture for a_direct_launch_leaves_the_app_without_a_terminal"]
+fn detached_direct_launch_fixture() {
+    use std::os::unix::fs::PermissionsExt;
+    assert!(std::env::var_os("SONICTERM_DETACHED_LAUNCH").is_some(), "started by the parent");
+    let root = tempfile::tempdir().expect("tempdir");
+    let out = root.path().join("out");
+    let script = root.path().join("script");
+    let body = format!("#!/bin/sh\ntty > '{}'\n", out.display());
+    std::fs::write(&script, body).expect("write");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let spawn = CommandSpawn {
+        program: script.into_os_string(),
+        args: Vec::new(),
+        cwd: root.path().to_path_buf(),
+    };
+    let _pty = PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default()).expect("runs");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !out.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let child_tty = std::fs::read_to_string(&out).expect("written");
+    assert!(child_tty.starts_with("/dev/"), "the child has the PTY: {child_tty}");
+    let own = std::fs::OpenOptions::new().read(true).open("/dev/tty");
+    assert!(own.is_err(), "the app still has no controlling terminal");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_direct_launch_leaves_the_app_without_a_terminal() {
+    use std::os::unix::process::CommandExt;
+    let mut command = std::process::Command::new(std::env::current_exe().expect("test binary"));
+    command
+        .args([
+            "--exact",
+            "pty::pty_spawn::pty_spawn_tests::detached_direct_launch_fixture",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("SONICTERM_DETACHED_LAUNCH", "1")
+        .stdin(std::process::Stdio::null());
+    // SAFETY: `setsid` in the forked child makes it a session leader with no terminal.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                // When: `setsid` fails, the fixture cannot start detached.
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let output = command.output().expect("run the fixture");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && text.contains("1 passed"), "{text}");
 }
 
 /// A `#!` script still runs directly, with exactly its argv, in its folder.
@@ -182,10 +252,18 @@ fn a_direct_launch_inherits_no_stray_descriptor() {
     let root = tempfile::tempdir().expect("tempdir");
     let held = std::fs::File::open(root.path()).expect("open");
     let raw = std::os::unix::io::AsRawFd::as_raw_fd(&held);
+    // A high number, past any fixed scan, below this process's limit.
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    let read =
+        // SAFETY: `getrlimit` writes only `limit`.
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
+    assert_eq!(read, 0);
+    let high = libc::c_int::try_from(limit.rlim_cur.min(100_000)).unwrap_or(1024) - 1;
     let stray =
-        // SAFETY: `dup` of the live descriptor `raw`; the copy is closed below.
-        unsafe { libc::dup(raw) };
-    assert!(stray > 2, "a descriptor without close-on-exec");
+        // SAFETY: `dup2` of the live descriptor `raw` onto the free number `high`; it is closed
+        // below.
+        unsafe { libc::dup2(raw, high) };
+    assert_eq!(stray, high, "a descriptor without close-on-exec at {high}");
     let out = root.path().join("out");
     let script = root.path().join("script");
     let body = format!(

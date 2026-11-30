@@ -86,6 +86,9 @@ fn bad_arguments_never_reach_the_loop() {
         ("send_keys", json!({ "pane_id": "1", "keys": [null] })),
         ("create_pane", json!({ "anchor_pane_id": "1", "placement": "up" })),
         ("create_pane", json!({ "anchor_pane_id": "1", "placement": "tab", "argv": [1, 2] })),
+        // An explicit argv names a program; an empty one is not a request for the shell.
+        ("create_pane", json!({ "anchor_pane_id": "1", "placement": "tab", "argv": [] })),
+        ("create_pane", json!({ "anchor_pane_id": "1", "placement": "tab", "argv": [""] })),
         ("run_command", json!({ "pane_id": "1" })),
         ("close_pane", json!({})),
         ("focus_pane", json!({})),

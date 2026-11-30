@@ -42,11 +42,8 @@ pub(super) fn spawn_direct(
     // Built before the fork: the child only reads these pointer arrays.
     let argv_ptrs = pointers(&argv);
     let envp_ptrs = pointers(&envp);
-    // Read before the fork, so the child closes up to it without asking.
-    let open_max =
-        // SAFETY: `sysconf` only reads a process limit.
-        unsafe { libc::sysconf(libc::_SC_OPEN_MAX) };
-    let open_max = libc::c_int::try_from(open_max).unwrap_or(1024).clamp(3, 65_536);
+    // Listed before the fork, so the child closes exactly these, however high, without a scan.
+    let inherited = open_descriptors();
     let mut command = std::process::Command::new(program);
     command
         .current_dir(cwd)
@@ -83,7 +80,7 @@ pub(super) fn spawn_direct(
             // Every descriptor but the terminal on 0-2 closes, as portable-pty's own spawn does,
             // except std's exec-error pipe, which is close-on-exec and reports a failure; the
             // program inherits nothing the app holds. `close` is async-signal-safe.
-            for fd in 3..open_max {
+            for &fd in &inherited {
                 let flags = libc::fcntl(fd, libc::F_GETFD);
                 // Only a descriptor open without close-on-exec would reach the program.
                 if flags != -1 && flags & libc::FD_CLOEXEC == 0 {
@@ -98,12 +95,32 @@ pub(super) fn spawn_direct(
     Ok(Box::new(command.spawn()?))
 }
 
+/// Every descriptor above 2 this process has open now. A descriptor opened by another thread
+/// after this list is read is not in it; the app opens its own with close-on-exec, as Rust does.
+fn open_descriptors() -> Vec<libc::c_int> {
+    // Linux lists them under /proc; macOS and the BSDs under /dev/fd.
+    #[cfg(target_os = "linux")]
+    let listing = "/proc/self/fd";
+    #[cfg(not(target_os = "linux"))]
+    let listing = "/dev/fd";
+    let Ok(entries) = std::fs::read_dir(listing) else {
+        // When: `read_dir` cannot list `listing`, nothing beyond std's own cloexec is closed.
+        return Vec::new();
+    };
+    entries
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<libc::c_int>().ok())
+        .filter(|fd| *fd > 2)
+        .collect()
+}
+
 /// `KEY=VALUE` entries for the program, byte for byte as `builder` holds them: the app's own
 /// environment (which `CommandBuilder::new` copied) with the builder's changes, and `SHELL` as
 /// portable-pty sets it for a spawn. A key or value that is not UTF-8 is kept as it is.
 fn environment(builder: &CommandBuilder) -> io::Result<Vec<CString>> {
+    // Every key the builder may hold: its own listing (UTF-8 keys, including any the app's
+    // environment lost since the builder copied it) and the app's environment for the rest.
     let mut keys: Vec<OsString> = std::env::vars_os().map(|(key, _)| key).collect();
-    keys.extend(builder.iter_extra_env_as_str().map(|(key, _)| OsString::from(key)));
+    keys.extend(builder.iter_full_env_as_str().map(|(key, _)| OsString::from(key)));
     keys.push(OsString::from("SHELL"));
     keys.sort();
     keys.dedup();

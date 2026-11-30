@@ -289,14 +289,20 @@ fn placement_arg(arguments: &Value) -> Option<Placement> {
     }
 }
 
-/// The `argv` argument: empty when absent, `None` when it is not an array of strings.
+/// The `argv` argument: empty when absent, `None` when it is not an array of strings or names no
+/// program. An explicit `argv` always names a program to run directly; only leaving it out
+/// starts the configured shell.
 fn argv_arg(arguments: &Value) -> Option<Vec<OsString>> {
     let Some(value) = arguments.get("argv") else {
         // When: `arguments` hold no `argv` `value`, the helper runs the configured shell.
         return Some(Vec::new());
     };
     let items = value.as_array()?;
-    items.iter().map(|item| item.as_str().map(OsString::from)).collect()
+    let argv: Vec<OsString> =
+        items.iter().map(|item| item.as_str().map(OsString::from)).collect::<Option<_>>()?;
+    // An empty argv or program is refused, never read as a request for the shell.
+    argv.first().filter(|program| !program.is_empty())?;
+    Some(argv)
 }
 
 /// `create_pane`.
@@ -311,7 +317,7 @@ fn create_pane(shared: &McpShared, arguments: &Value, scope: &CallScope) -> Valu
     };
     let Some(argv) = argv_arg(arguments) else {
         // When: `argv_arg` found something other than an array of strings, nothing is created.
-        return invalid("argv must be an array of strings");
+        return invalid("argv must be a nonempty array of strings naming a program");
     };
     let launch = AgentLaunch {
         argv,
