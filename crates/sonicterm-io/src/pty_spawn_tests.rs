@@ -469,7 +469,10 @@ fn path_snapshot_fixture() {
         let dir = root.path().join(folder);
         std::fs::create_dir(&dir).expect("folder");
         let probe = dir.join("sonicterm-path-probe");
-        let body = format!("#!/bin/sh\nprintf '%s %s' {folder} \"$PATH\" > '{}'\n", out.display());
+        let body = format!(
+            "#!/bin/sh\nprintf '%s %s %s %s' {folder} \"$PATH\" \"$SONICTERM_LATE_VAR\" \"$SONICTERM_GONE_VAR\" > '{}'\n",
+            out.display()
+        );
         std::fs::write(&probe, body).expect("write");
         std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     }
@@ -477,9 +480,14 @@ fn path_snapshot_fixture() {
     let second = root.path().join("second");
     let saved = std::env::var_os("PATH");
     std::env::set_var("PATH", &first);
+    std::env::set_var("SONICTERM_GONE_VAR", "kept");
     let changed = second.clone();
     crate::pty::pty_spawn::AFTER_SNAPSHOT.with_borrow_mut(|hook| {
-        *hook = Some(Box::new(move || std::env::set_var("PATH", &changed)));
+        *hook = Some(Box::new(move || {
+            std::env::set_var("PATH", &changed);
+            std::env::set_var("SONICTERM_LATE_VAR", "late");
+            std::env::remove_var("SONICTERM_GONE_VAR");
+        }));
     });
     let spawn = CommandSpawn {
         program: "sonicterm-path-probe".into(),
@@ -488,6 +496,8 @@ fn path_snapshot_fixture() {
     };
     let result = PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default());
     crate::pty::pty_spawn::AFTER_SNAPSHOT.with_borrow_mut(|hook| *hook = None);
+    std::env::remove_var("SONICTERM_LATE_VAR");
+    std::env::remove_var("SONICTERM_GONE_VAR");
     match saved {
         Some(path) => std::env::set_var("PATH", path),
         None => std::env::remove_var("PATH"),
@@ -499,5 +509,7 @@ fn path_snapshot_fixture() {
     }
     std::thread::sleep(std::time::Duration::from_millis(100));
     let ran = std::fs::read_to_string(&out).expect("written");
-    assert_eq!(ran, format!("first {}", first.display()), "found and run on one PATH");
+    // Only the snapshot reaches the program, never a later read of the environment: a variable
+    // set after the snapshot is absent and one removed after it is still there.
+    assert_eq!(ran, format!("first {}  kept", first.display()), "found and run on one snapshot");
 }

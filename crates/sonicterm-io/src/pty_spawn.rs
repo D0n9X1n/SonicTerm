@@ -90,9 +90,11 @@ impl PtyHandle {
         rows: u16,
         opts: &ShellSpawnOpts,
     ) -> std::result::Result<Self, CommandSpawnError> {
-        // One snapshot of the app's environment, bytes and all, is read once: the program is
-        // found on its PATH and gets it with the launch's own changes, so a concurrent change to
-        // the environment can never pair one PATH's program with another PATH.
+        // One snapshot of the app's environment, bytes and all, is the only one the launch uses:
+        // the program is found on its PATH and gets it with the launch's own changes, so a
+        // concurrent change to the environment can never pair one PATH's program with another
+        // PATH. portable-pty's builder copies the environment again when it is made (every
+        // constructor does); `env_clear` drops that copy before anything reads it.
         #[cfg(unix)]
         let snapshot: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os().collect();
         #[cfg(all(unix, test))]
