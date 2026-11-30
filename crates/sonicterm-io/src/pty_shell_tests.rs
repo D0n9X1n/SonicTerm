@@ -457,3 +457,13 @@ fn powershell_integration_marks_commands_under_conpty() {
     assert!(kinds.contains("ABDAB"), "the cancelled line's D follows no C: {kinds}");
     assert!(text.contains("token-[]"), "the shell's environment kept the token: {text}");
 }
+
+/// A home that is not UTF-8 is kept byte for byte, and an empty one is no home.
+#[cfg(unix)]
+#[test]
+fn a_passwd_home_keeps_bytes_that_are_not_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let home = home_from_bytes(b"/home/caf\xe9".to_vec()).expect("a non-empty home");
+    assert_eq!(home.as_os_str().as_bytes(), b"/home/caf\xe9");
+    assert_eq!(home_from_bytes(Vec::new()), None);
+}

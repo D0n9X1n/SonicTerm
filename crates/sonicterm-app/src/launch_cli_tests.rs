@@ -301,10 +301,51 @@ fn home_without_home_fixture() {
     assert_eq!(home_dir(), Some(PathBuf::from(expected)));
 }
 
+/// The account's home as the system's own tools report it, independent of SonicTerm's reader:
+/// `id -P` on macOS, `getent passwd` elsewhere; `None` where neither answers.
+#[cfg(unix)]
+fn system_home() -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let user = String::from_utf8(
+        std::process::Command::new("id").arg("-un").output().ok()?.stdout,
+    )
+    .ok()?;
+    let record = if cfg!(target_os = "macos") {
+        std::process::Command::new("id").args(["-P", user.trim()]).output().ok()?.stdout
+    } else {
+        std::process::Command::new("getent").args(["passwd", user.trim()]).output().ok()?.stdout
+    };
+    // `name:pass:uid:gid:gecos:home:shell` (getent), or with class, change and expire fields
+    // before gecos (`id -P`); the home is the second field from the end either way.
+    let line = record.split(|byte| *byte == b'\n').next()?;
+    let fields: Vec<&[u8]> = line.split(|byte| *byte == b':').collect();
+    let home = fields.get(fields.len().checked_sub(2)?)?;
+    Some(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(home)))
+}
+
+/// The passwd home is the account's real home, read by the system's own tools, not a copy of the
+/// reader's answer.
 #[cfg(unix)]
 #[test]
+fn the_passwd_home_is_the_accounts_home() {
+    let Some(expected) = system_home() else {
+        // When: neither `id -P` nor `getent` answers here, there is no independent oracle.
+        eprintln!("skipped: no system passwd tool");
+        return;
+    };
+    assert_eq!(sonicterm_io::pty::passwd_home(), Some(expected));
+}
+
+#[cfg(unix)]
+/// With `HOME` unset or empty, the launch resolves `~` to the account's home as the system
+/// reports it.
+#[test]
 fn home_without_home_is_the_accounts_home() {
-    let expected = sonicterm_io::pty::passwd_home().expect("this account has a home");
+    let Some(expected) = system_home() else {
+        // When: neither `id -P` nor `getent` answers here, there is no independent oracle.
+        eprintln!("skipped: no system passwd tool");
+        return;
+    };
     assert!(expected.is_absolute(), "{}", expected.display());
     for home in [None, Some("")] {
         let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"));

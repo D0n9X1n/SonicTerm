@@ -310,7 +310,7 @@ fn unix_shell_is_executable(path: &Path) -> bool {
 
 #[cfg(unix)]
 fn passwd_shell() -> Option<String> {
-    passwd_field(|record| record.pw_shell)
+    passwd_field(|record| record.pw_shell).and_then(|bytes| String::from_utf8(bytes).ok())
 }
 
 /// The current account's home directory from its passwd record, for when `HOME` is unset or
@@ -318,12 +318,19 @@ fn passwd_shell() -> Option<String> {
 #[cfg(unix)]
 #[must_use]
 pub fn passwd_home() -> Option<PathBuf> {
-    passwd_field(|record| record.pw_dir).filter(|home| !home.is_empty()).map(PathBuf::from)
+    passwd_field(|record| record.pw_dir).and_then(home_from_bytes)
 }
 
-/// One string field of the current account's passwd record, chosen by `field`.
+/// A passwd home field as a path, byte for byte (a Unix path need not be UTF-8); `None` when empty.
 #[cfg(unix)]
-fn passwd_field(field: impl Fn(&libc::passwd) -> *mut libc::c_char) -> Option<String> {
+fn home_from_bytes(home: Vec<u8>) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    (!home.is_empty()).then(|| PathBuf::from(std::ffi::OsString::from_vec(home)))
+}
+
+/// One field of the current account's passwd record, chosen by `field`, as its raw bytes.
+#[cfg(unix)]
+fn passwd_field(field: impl Fn(&libc::passwd) -> *mut libc::c_char) -> Option<Vec<u8>> {
     use std::ffi::CStr;
 
     let mut capacity = 16 * 1024;
@@ -356,10 +363,7 @@ fn passwd_field(field: impl Fn(&libc::passwd) -> *mut libc::c_char) -> Option<St
         }
         return
             // SAFETY: successful `getpwuid_r` stores NUL-terminated field pointers into the live `buffer`.
-            unsafe { CStr::from_ptr(value) }
-                .to_str()
-                .ok()
-                .map(str::to_string);
+            Some(unsafe { CStr::from_ptr(value) }.to_bytes().to_vec());
     }
 }
 
