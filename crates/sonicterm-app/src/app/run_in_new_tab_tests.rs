@@ -23,12 +23,13 @@ fn app() -> App {
     App::new(Theme::default(), config, Keymap::default())
 }
 
-/// A program path inside a fresh test-owned folder where nothing exists, so a launch reports
-/// "no such program" and never runs anything; the folder lives as long as the guard.
-fn absent_program(name: &str) -> (tempfile::TempDir, String) {
-    let folder = tempfile::tempdir().expect("tempdir");
-    let path = folder.path().join(name).to_string_lossy().into_owned();
-    (folder, path)
+/// A program path whose parent is a regular file the test holds, so nothing can ever exist at
+/// it: a launch reports "no such program" and never runs anything, whatever else shares the
+/// temp folder. The file lives as long as the guard.
+fn absent_program(name: &str) -> (tempfile::NamedTempFile, String) {
+    let parent = tempfile::NamedTempFile::new().expect("temp file");
+    let path = parent.path().join(name).to_string_lossy().into_owned();
+    (parent, path)
 }
 
 fn action(argv: &[&str], cwd: RunCwd, title: Option<&str>) -> Action {
