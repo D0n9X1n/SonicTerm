@@ -749,6 +749,8 @@ mod native_window_title_tests;
 mod pty_test_support;
 
 #[cfg(test)]
+mod multiplexer_command;
+#[cfg(test)]
 mod source_scan_support;
 #[cfg(test)]
 mod source_syntax_support;

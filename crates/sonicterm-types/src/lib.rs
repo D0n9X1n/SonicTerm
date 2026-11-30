@@ -20,6 +20,7 @@ pub mod hyperlink_id;
 pub mod launch_request;
 pub mod lifecycle;
 pub mod mod_key;
+pub mod multiplexer;
 pub mod open_script;
 pub mod paste_encoding;
 pub mod resource;

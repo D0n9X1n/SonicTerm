@@ -154,8 +154,7 @@ fn fixture() -> MemoryReport {
                     ChildProcess {
                         pid: 101,
                         depth: 1,
-                        // scoped-mux: the name field of a ChildProcess value rendered into the report; no process is started
-                        name: "tmux".to_string(),
+                        name: sonicterm_types::multiplexer::TMUX.to_string(),
                         memory: MemoryMetric::Bytes(12 * MIB as u64),
                     },
                 ],

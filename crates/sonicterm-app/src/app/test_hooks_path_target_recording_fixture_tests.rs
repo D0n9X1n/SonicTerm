@@ -234,15 +234,12 @@ fn primary_screen_hard_wrapped_urls_join_and_listings_do_not() {
 #[ignore = "re-records from the installed tmux and rmux"]
 fn url_wrap_recordings_match_live_multiplexers() {
     let installed = |binary: &str| {
-        std::process::Command::new(binary)
-            .arg("-V")
-            .output()
-            .is_ok_and(|output| output.status.success())
+        crate::app::multiplexer_command::multiplexer_version_command(binary)
+            .is_ok_and(|mut version| version.output().is_ok_and(|output| output.status.success()))
     };
-    if !installed("tmux") || !installed("rmux") {
+    if !sonicterm_types::multiplexer::PROGRAMS.into_iter().all(installed) {
         // When: either multiplexer is missing, there is nothing live to compare against.
         eprintln!("skipped: tmux and rmux must both be installed");
-        // scoped-mux-end
         return;
     }
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

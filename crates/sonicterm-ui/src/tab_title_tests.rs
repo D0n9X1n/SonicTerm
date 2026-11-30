@@ -1,4 +1,5 @@
 use super::*;
+use sonicterm_types::multiplexer::{RMUX, TMUX};
 
 struct ProcessFamily {
     category: &'static str,
@@ -102,10 +103,8 @@ const PROCESS_FAMILIES: &[ProcessFamily] = &[
     },
     ProcessFamily {
         category: "Remote / mux",
-        // scoped-mux-begin: the application, aliases and icon of one row of the icon table under test; no process is started
         application: "rmux / tmux / herdr",
-        aliases: &["rmux", "tmux", "herdr"],
-        // scoped-mux-end
+        aliases: &[RMUX, TMUX, "herdr"],
         icon: '\u{f0574}',
         glyph: "md-view-quilt",
     },
@@ -460,8 +459,7 @@ fn cwd_takes_precedence_and_is_reduced_to_two_components() {
 // Multiplexer titles identify the selected session/window even when its shell reports a CWD.
 #[test]
 fn multiplexer_titles_take_precedence_over_cwd() {
-    // scoped-mux-begin: foreground process names passed to format_tab_title; no process is started
-    for process in ["rmux", "RMUX", "tmux", "screen", "herdr"] {
+    for process in [RMUX, &RMUX.to_uppercase(), TMUX, "screen", "herdr"] {
         let title = format_tab_title(
             0,
             Some("/work/project"),
@@ -472,8 +470,7 @@ fn multiplexer_titles_take_precedence_over_cwd() {
         assert!(format_tab_title(0, Some("/work/project"), Some(process), Some(" "))
             .ends_with("work/project"));
     }
-    for process in ["zsh", "rmux-helper", "/bin/rmux", "herdr-core"] {
-        // scoped-mux-end
+    for process in ["zsh", "rmux-helper", &format!("/bin/{RMUX}"), "herdr-core"] {
         assert!(format_tab_title(0, Some("/work/project"), Some(process), Some("session"))
             .ends_with("work/project"));
     }
