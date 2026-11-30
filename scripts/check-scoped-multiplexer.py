@@ -228,9 +228,34 @@ def logical_commands(source: str, yaml: bool, powershell: bool) -> list[tuple[st
     return commands
 
 
+class _CountingReader:
+    """A text stream that hands `shlex` one character per read and counts what it has handed
+    out, so a token's end is known from public behavior alone: `shlex` reads characters one at a
+    time with `read(1)` and keeps no private buffer this has to look into."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self.position = 0
+
+    def read(self, size: int = -1) -> str:
+        """Up to `size` characters (all with a negative `size`), advancing the count."""
+        end = len(self._text) if size < 0 else min(len(self._text), self.position + size)
+        chunk = self._text[self.position:end]
+        self.position = end
+        return chunk
+
+    def readline(self) -> str:
+        """The rest of the current line, which `shlex` asks for only to skip a comment."""
+        end = self._text.find("\n", self.position)
+        end = len(self._text) if end < 0 else end + 1
+        chunk = self._text[self.position:end]
+        self.position = end
+        return chunk
+
+
 def tokens(text: str, powershell: bool) -> list[tuple[str, int]]:
     """`text`'s shell words and operators, each with the offset where it ends."""
-    stream = io.StringIO(text)
+    stream = _CountingReader(text)
     lexer = shlex.shlex(stream, posix=True,
                         punctuation_chars=_POWERSHELL_PUNCTUATION if powershell else _PUNCTUATION)
     lexer.whitespace_split = True
@@ -243,8 +268,9 @@ def tokens(text: str, powershell: bool) -> list[tuple[str, int]]:
         token = lexer.get_token()
         if token is None or token == lexer.eof:
             return out
-        # The offset of the token's last character, or of the one delimiter read after it.
-        out.append((token, max(stream.tell() - len(lexer._pushback_chars) - 1, 0)))
+        # The offset of the token's last character, or of the one delimiter read after it: the
+        # count of characters handed to `shlex`, less the one it read to see the token end.
+        out.append((token, max(stream.position - 1, 0)))
 
 
 def command_words(text: str, powershell: bool) -> list[tuple[str, int]]:

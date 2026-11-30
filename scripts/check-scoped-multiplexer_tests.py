@@ -219,5 +219,50 @@ class ExitTests(unittest.TestCase):
             self.assertEqual(scoped_multiplexer.main(["--root", str(root)]), 0)
 
 
+class TokenizerContractTests(unittest.TestCase):
+    """The checker learns where a shell word ends by counting what `shlex` reads from a stream
+    it supplies, through public calls only. These pin the `shlex` behaviour that relies on, so a
+    Python whose `shlex` reads differently fails here, loudly, before any line is misreported."""
+
+    def test_shlex_reads_one_character_at_a_time(self):
+        # The count is exact only while `shlex` asks for one character per read.
+        sizes = []
+
+        class Spy:
+            def __init__(self, text):
+                self.text, self.at = text, 0
+
+            def read(self, size=-1):
+                sizes.append(size)
+                chunk = self.text[self.at:self.at + max(size, 0)]
+                self.at += len(chunk)
+                return chunk
+
+            def readline(self):
+                return ""
+
+        import shlex
+        lexer = shlex.shlex(Spy("ab; cd"), posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        list(lexer)
+        self.assertTrue(sizes and set(sizes) == {1}, f"shlex read sizes {sorted(set(sizes))}")
+
+    def test_each_word_ends_where_its_line_number_is_read(self):
+        # A word's reported end falls inside the word or on the one delimiter after it, which is
+        # what maps it to the right physical line.
+        text = "printf '%s' \"a b\"; tmux -L x ls"
+        words = scoped_multiplexer.tokens(text, False)
+        self.assertEqual([word for word, _ in words],
+                         ["printf", "%s", "a b", ";", multiplexer.TMUX, "-L", "x", "ls"])
+        # Each end is the word's last character or the single delimiter right after it.
+        self.assertEqual([end for _, end in words], [6, 11, 17, 18, 23, 26, 28, 30])
+
+    def test_a_word_after_a_continuation_reports_its_own_line(self):
+        # The case the offset exists for: the word on the second physical line is reported there.
+        source = "echo a; \\\n  tmux ls\n"
+        self.assertEqual(flagged("scripts/probe.sh", source), [2])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

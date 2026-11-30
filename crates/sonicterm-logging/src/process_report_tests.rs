@@ -426,3 +426,58 @@ fn a_reused_pid_is_gone_and_the_same_process_is_not() {
     assert!(error.contains("unrelated") && error.contains("999"), "{error}");
     assert_eq!(exited_process_is_gone(&FakeTable::new(HashMap::new()), 42, 500), Ok(()), "absent");
 }
+
+/// The kernel updates a process's footprint and its lifetime peak separately, so one query can
+/// return a footprint above the recorded peak while other threads allocate (about 1% of
+/// samples on macOS under eight allocating threads). A reported peak below the
+/// current figure is raised to it, as Linux does for `VmHWM`; a true peak above it is kept, and a
+/// missing figure stays missing.
+#[test]
+fn a_peak_read_below_the_current_figure_is_raised_to_it() {
+    let raised = peak_at_least_current(MemoryMetric::Bytes(4096), MemoryMetric::Bytes(8192));
+    assert_eq!(raised, MemoryMetric::Bytes(8192), "a lagging peak reads as the current figure");
+    let kept = peak_at_least_current(MemoryMetric::Bytes(9000), MemoryMetric::Bytes(8192));
+    assert_eq!(kept, MemoryMetric::Bytes(9000), "a true peak is kept");
+    let missing = peak_at_least_current(MemoryMetric::Unsupported, MemoryMetric::Bytes(8192));
+    assert_eq!(missing, MemoryMetric::Unsupported, "no peak stays no peak");
+    let alone = peak_at_least_current(MemoryMetric::Bytes(4096), MemoryMetric::Unsupported);
+    assert_eq!(alone, MemoryMetric::Bytes(4096), "a peak with no current figure is unchanged");
+}
+
+/// The process's own footprint reads a peak at least the current figure even while other threads
+/// allocate and free: the condition under which the kernel's two figures disagree. Two thousand
+/// samples under four allocating threads; without raising the peak, 300 to 500 of them read
+/// inverted on macOS, every run.
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+#[test]
+fn the_footprint_peak_is_never_below_the_current_figure_under_allocation() {
+    use std::sync::atomic::Ordering;
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let workers: Vec<_> = (0..4u8)
+        .map(|seed| {
+            let stop = std::sync::Arc::clone(&stop);
+            std::thread::spawn(move || {
+                let mut round = 0u32;
+                while !stop.load(Ordering::Relaxed) {
+                    let block = vec![seed ^ round as u8; 1 << (16 + round % 6)];
+                    std::hint::black_box(&block);
+                    round = round.wrapping_add(1);
+                }
+            })
+        })
+        .collect();
+    let inverted = (0..2000)
+        .filter(|_| {
+            let footprint = sample_footprint();
+            matches!(
+                (footprint.current.bytes(), footprint.peak.bytes()),
+                (Some(current), Some(peak)) if peak < current
+            )
+        })
+        .count();
+    stop.store(true, Ordering::Relaxed);
+    for worker in workers {
+        worker.join().expect("allocating thread");
+    }
+    assert_eq!(inverted, 0, "{inverted} of 2000 samples read a peak below the current figure");
+}
