@@ -76,8 +76,18 @@ fn run_parent() {
     let expected = tricky_args();
     let mut args = vec![OsString::from(CHILD_FLAG), out.clone().into_os_string()];
     args.extend(expected.iter().cloned());
+    // Launched by a bare name found on PATH, so argv[0] must be the resolved path, not the
+    // spelling the launcher gave.
+    let exe = std::env::current_exe().expect("current exe");
+    let folder = exe.parent().expect("exe folder").to_path_buf();
+    let path = std::env::join_paths(
+        std::iter::once(folder)
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
+    )
+    .expect("join PATH");
+    std::env::set_var("PATH", path);
     let spawn = CommandSpawn {
-        program: std::env::current_exe().expect("current exe").into_os_string(),
+        program: exe.file_name().expect("exe name").to_owned(),
         args,
         cwd: root.path().to_path_buf(),
     };
@@ -93,7 +103,8 @@ fn run_parent() {
     let mut lines = record.lines();
     // argv[0] is the program as resolved, as the launch ran it.
     let program_line = lines.next().expect("argv[0] line");
-    assert_eq!(program_line, hex_line(spawn.program.as_os_str()), "argv[0] is the program");
+    assert_ne!(hex_line(spawn.program.as_os_str()), hex_line(exe.as_os_str()), "a bare name");
+    assert_eq!(program_line, hex_line(exe.as_os_str()), "argv[0] is the resolved program");
     let cwd_line = lines.next().expect("cwd line");
     let canonical_root = std::fs::canonicalize(root.path()).expect("canonical root");
     let canonical_child = decode_path(cwd_line);

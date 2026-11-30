@@ -164,16 +164,94 @@ fn a_direct_launch_keeps_raw_environment_values() {
 #[cfg(unix)]
 #[test]
 fn a_descriptor_opened_just_before_the_fork_is_not_inherited() {
-    use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().expect("tempdir");
-    let out = root.path().join("out");
-    let script = root.path().join("script");
     let held = std::fs::File::open(root.path()).expect("open");
     let raw = std::os::unix::io::AsRawFd::as_raw_fd(&held);
-    let late = 977;
+    let late = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(-1));
+    let made = late.clone();
+    crate::pty::pty_direct_exec::BEFORE_FORK.with_borrow_mut(|hook| {
+        *hook = Some(Box::new(move || {
+            let copy =
+                // SAFETY: `F_DUPFD` copies the live `raw` to the lowest free number from 100,
+                // without close-on-exec; the copy is closed below.
+                unsafe { libc::fcntl(raw, libc::F_DUPFD, 100) };
+            made.store(copy, std::sync::atomic::Ordering::Relaxed);
+        }));
+    });
+    let state =
+        launch_reporting_descriptor(&root, || late.load(std::sync::atomic::Ordering::Relaxed));
+    crate::pty::pty_direct_exec::BEFORE_FORK.with_borrow_mut(|hook| *hook = None);
+    let late = late.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(late >= 100, "the hook made an inheritable descriptor");
+    // SAFETY: `late` was made by the hook above and is closed once here.
+    unsafe {
+        libc::close(late);
+    }
+    assert_eq!(state, "closed");
+}
+
+/// A descriptor above the soft open-files limit, which lowering the limit leaves open, is not
+/// inherited either: what to close is never bounded by the limit.
+#[cfg(unix)]
+#[test]
+#[ignore = "child fixture for a_descriptor_above_a_lowered_limit_is_not_inherited"]
+fn above_lowered_limit_fixture() {
+    assert!(std::env::var_os("SONICTERM_LOWERED_LIMIT").is_some(), "started by the parent");
+    let root = tempfile::tempdir().expect("tempdir");
+    let held = std::fs::File::open(root.path()).expect("open");
+    let raw = std::os::unix::io::AsRawFd::as_raw_fd(&held);
+    let high =
+        // SAFETY: `dup2` copies the live `raw` onto 128, without close-on-exec.
+        unsafe { libc::dup2(raw, 128) };
+    assert_eq!(high, 128, "fd 128 exists");
+    let flags =
+        // SAFETY: `fcntl(F_GETFD)` only reads fd 128's flags.
+        unsafe { libc::fcntl(128, libc::F_GETFD) };
+    assert_eq!(flags & libc::FD_CLOEXEC, 0, "fd 128 is inheritable");
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    let read =
+        // SAFETY: `getrlimit` writes only `limit`.
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
+    assert_eq!(read, 0);
+    limit.rlim_cur = 64;
+    let lowered =
+        // SAFETY: `setrlimit` lowers only this fixture process's soft limit.
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) };
+    assert_eq!(lowered, 0);
+    assert_eq!(launch_reporting_descriptor(&root, || 128), "closed");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_descriptor_above_a_lowered_limit_is_not_inherited() {
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            "pty::pty_spawn::pty_spawn_tests::above_lowered_limit_fixture",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("SONICTERM_LOWERED_LIMIT", "1")
+        .output()
+        .expect("run the fixture");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success() && text.contains("1 passed"), "{text}{errors}");
+}
+
+/// Launch a script in `root` that reports whether descriptor `fd()` (read at script-writing
+/// time, after the launch's hook ran) is open in the program: "open" or "closed".
+#[cfg(unix)]
+fn launch_reporting_descriptor(root: &tempfile::TempDir, fd: impl Fn() -> libc::c_int) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let out = root.path().join("descriptor-state");
+    let script = root.path().join("report-descriptor");
+    // The script reads which descriptor to look for from a file written after the launch.
+    let which = root.path().join("which-descriptor");
     let body = format!(
-        "#!/bin/sh\nif [ -e /dev/fd/{late} ]; then echo open; else echo closed; fi > '{}'\n",
-        out.display()
+        "#!/bin/sh\nwhile [ ! -s '{which}' ]; do sleep 0.01; done\nfd=$(cat '{which}')\nif [ -e /dev/fd/$fd ]; then echo open; else echo closed; fi > '{out}'\n",
+        which = which.display(),
+        out = out.display()
     );
     std::fs::write(&script, body).expect("write");
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
@@ -182,86 +260,15 @@ fn a_descriptor_opened_just_before_the_fork_is_not_inherited() {
         args: Vec::new(),
         cwd: root.path().to_path_buf(),
     };
-    crate::pty::pty_direct_exec::BEFORE_FORK.with_borrow_mut(|hook| {
-        *hook = Some(Box::new(move || {
-            // SAFETY: `dup2` of the live `raw` onto the free number `late`; closed below.
-            unsafe {
-                libc::dup2(raw, late);
-            }
-        }));
-    });
-    let result = PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default());
-    crate::pty::pty_direct_exec::BEFORE_FORK.with_borrow_mut(|hook| *hook = None);
-    let _pty = result.expect("runs");
+    let pty = PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default()).expect("runs");
+    std::fs::write(&which, fd().to_string()).expect("write");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while !out.exists() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     std::thread::sleep(std::time::Duration::from_millis(100));
-    // SAFETY: `late` was made by the hook above and is closed once here.
-    unsafe {
-        libc::close(late);
-    }
-    assert_eq!(std::fs::read_to_string(&out).expect("written").trim(), "closed");
-}
-
-/// While a thread keeps opening descriptors without close-on-exec through a direct launch, the
-/// program holds none of them: the child closes everything from 3 after the fork.
-#[cfg(unix)]
-#[test]
-fn descriptors_another_thread_opens_during_a_launch_are_not_inherited() {
-    use std::os::unix::fs::PermissionsExt;
-    let root = tempfile::tempdir().expect("tempdir");
-    let out = root.path().join("out");
-    let script = root.path().join("script");
-    // The script lists what it holds; a shell's own listing holds at most one more.
-    let body = format!("#!/bin/sh\nls /dev/fd > '{}'\n", out.display());
-    std::fs::write(&script, body).expect("write");
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    let spawn = CommandSpawn {
-        program: script.into_os_string(),
-        args: Vec::new(),
-        cwd: root.path().to_path_buf(),
-    };
-    let held_by_program = || {
-        let _ = std::fs::remove_file(&out);
-        let pty =
-            PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default()).expect("runs");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !out.exists() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        drop(pty);
-        let listed = std::fs::read_to_string(&out).expect("written");
-        listed.split_whitespace().filter(|fd| fd.parse::<u32>().is_ok_and(|fd| fd > 2)).count()
-    };
-    // What the program holds with nothing else opening descriptors.
-    let quiet = held_by_program();
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let opener = {
-        let stop = stop.clone();
-        let folder = root.path().to_path_buf();
-        std::thread::spawn(move || {
-            // Each pass holds a fresh inheritable descriptor for a moment, then lets it go.
-            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                let file = std::fs::File::open(&folder).expect("open");
-                let raw = std::os::unix::io::AsRawFd::as_raw_fd(&file);
-                let copy =
-                    // SAFETY: `dup` of the live `raw`; the copy is closed just below.
-                    unsafe { libc::dup(raw) };
-                std::thread::yield_now();
-                // SAFETY: `copy` was made above and is closed once here.
-                unsafe {
-                    libc::close(copy);
-                }
-            }
-        })
-    };
-    let busiest = (0..30).map(|_| held_by_program()).max().unwrap_or(0);
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    opener.join().expect("the opener stops");
-    assert!(busiest <= quiet, "the program inherited a descriptor ({busiest} > {quiet})");
+    drop(pty);
+    std::fs::read_to_string(&out).expect("written").trim().to_owned()
 }
 
 /// Opening the PTY for a direct launch never makes it the app's controlling terminal: a session
