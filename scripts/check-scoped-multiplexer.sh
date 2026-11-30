@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scoped-mux-begin: this gate step's own description; nothing runs tmux
+# scoped-mux-begin: the header comment of this gate step; the script runs only python3
 # Refuse any tmux or rmux word in tracked tooling or tests not followed at once by `-L <name>`,
 # `-S <path>` or `-V`, and any `kill-server` without such a call before it, unless the line
 # carries a `scoped-mux:` allow comment saying why: a call that names no server reaches the

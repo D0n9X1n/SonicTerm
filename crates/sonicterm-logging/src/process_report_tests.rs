@@ -66,7 +66,7 @@ impl ProcessTable for FakeTable {
 fn sample_table() -> FakeTable {
     FakeTable::new(HashMap::from([
         (10, ("zsh", 100, vec![30, 20], 1_000)),
-        // scoped-mux: a process name in process-report test data; nothing runs it
+        // scoped-mux: a process name in a synthetic process table passed to the report renderer; no process is started
         (20, ("tmux", 200, vec![21], 2_000)),
         (21, ("vim", 210, vec![], 3_000)),
         (30, ("claude", 300, vec![], 4_000)),

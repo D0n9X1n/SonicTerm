@@ -687,7 +687,7 @@ impl MemoryReport {
             };
             render_tree(text, &root.label, pid, tree);
         }
-        // scoped-mux-begin: report text naming tmux; nothing runs it
+        // scoped-mux-begin: a fixed sentence pushed into the Memory Usage report text; no process is started
         push_line(
             text,
             "  A process that left its shell's tree (a daemonized tmux server, for example) is not listed;",

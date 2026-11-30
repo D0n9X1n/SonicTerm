@@ -8,7 +8,7 @@
 //! - `{parent}/{leaf}` — the last two path components of the pane's cwd.
 //!   A single-component path (e.g. `/tmp`) shows as just that component.
 //!
-// scoped-mux: a module doc naming multiplexers; nothing runs them
+// scoped-mux: module doc on tab-title precedence for multiplexer sessions; no process is started
 //! OSC 0/2 titles take priority for rmux/tmux/screen/herdr sessions; other processes
 //! use them only when no CWD is available. User title overrides live in the tab state.
 
@@ -68,7 +68,7 @@ pub fn format_tab_title_launched(
 
     let raw_title = raw_title.map(str::trim).filter(|trimmed| !trimmed.is_empty());
     let multiplexer = process.is_some_and(|name| {
-        // scoped-mux: process names matched for tab titles; nothing runs them
+        // scoped-mux: the names compared with eq_ignore_ascii_case to pick the title source; no process is started
         ["rmux", "tmux", "screen", "herdr"].iter().any(|mux| name.eq_ignore_ascii_case(mux))
     });
     let body = if let Some(title) = raw_title.filter(|_| multiplexer) {
@@ -186,7 +186,7 @@ fn icon_for_process(process: Option<&str>, has_cwd: bool) -> char {
             "emacs" | "emacsclient" => return '\u{E7CF}', // dev-emacs
             "nano" => return '\u{E838}',                  // dev-nano
             "ssh" | "mosh" => return '\u{F08C0}',         // md-ssh
-            // scoped-mux: process names matched for tab icons; nothing runs them
+            // scoped-mux: match arms comparing the foreground process name for its icon; no process is started
             "rmux" | "tmux" | "herdr" => return '\u{F0574}', // md-view-quilt: a split-pane layout
             "screen" => return '\u{EB4C}',                   // cod-screen-full
             "git" | "lazygit" | "tig" => return '\u{F1D3}',  // fa-git

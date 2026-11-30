@@ -74,7 +74,7 @@ const TITLE_FIXTURES: [&[u8]; 4] = [
 #[test]
 fn without_osc1_the_label_and_caption_are_unchanged() {
     for output in TITLE_FIXTURES {
-        // scoped-mux: a process name in tab-title test data; nothing runs it
+        // scoped-mux: foreground process names a tab title is formatted from; no process is started
         for name in ["zsh", "tmux"] {
             let (mut tabs, mut pane, parser) = single_tab(output);
             cache(&mut pane, name);
@@ -195,7 +195,7 @@ fn a_direct_launchs_program_is_the_last_fallback_never_a_title() {
     refresh_active_tab_title(&mut tabs, 0, &pane, &parser.lock(), 0);
     assert!(tabs.active().unwrap().title.ends_with(" sleep"), "{:?}", tabs.active().unwrap().title);
     let (mut tabs, mut pane, parser) = single_tab(b"\x1b]7;file://localhost/work/project\x07");
-    // scoped-mux: a launched program name in test data; nothing runs it
+    // scoped-mux: the launched_program string a tab title is formatted from; no process is started
     pane.launched_program = Some("tmux".into());
     refresh_active_tab_title(&mut tabs, 0, &pane, &parser.lock(), 0);
     let title = &tabs.active().unwrap().title;

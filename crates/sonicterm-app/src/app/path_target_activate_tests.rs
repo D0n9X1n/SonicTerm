@@ -608,7 +608,7 @@ fn hyperlink_hover_matches_plain_url_coverage() {
 /// sides of the border, and never reaches across it.
 #[test]
 fn split_pane_links_underline_every_fragment() {
-    // scoped-mux-begin: comments on recorded tmux and rmux drawing; nothing runs them
+    // scoped-mux-begin: comments describing the escape sequences a synthetic grid reproduces; no process is started
     // A 21-column alternate screen split at column 10, as tmux draws it: the left pane is columns
     // 0-9 and the right pane is columns 11-20.
     let mut output = String::from("\x1b[?1049h");

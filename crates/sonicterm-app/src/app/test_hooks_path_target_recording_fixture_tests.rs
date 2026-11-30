@@ -4,7 +4,7 @@ use super::*;
 
 /// Every recording whose URL rows end at the pane edge resolves, at a cell in its first, a middle
 /// and its last fragment, to the complete URL with every fragment underlined: wraps the pane
-// scoped-mux: a doc comment naming tmux and rmux; nothing runs them
+// scoped-mux: doc comment on recordings replayed from files; no process is started
 /// recorded, the bracketed hard wrap, and Claude Code's own edge-exact break in tmux and rmux,
 /// full width and in a split.
 #[test]
@@ -39,7 +39,7 @@ fn recorded_multiplexer_urls_resolve_from_every_fragment() {
 
 /// A program that leaves even one blank cell before the pane edge did not break the URL there,
 /// so its rows are not joined: the first row resolves to its own fragment and a continuation row
-// scoped-mux: a doc comment naming tmux and rmux; nothing runs them
+// scoped-mux: doc comment on recordings replayed from files; no process is started
 /// to nothing, in tmux and rmux.
 #[test]
 fn recorded_urls_breaking_before_the_edge_are_not_joined() {
@@ -225,7 +225,7 @@ fn primary_screen_hard_wrapped_urls_join_and_listings_do_not() {
     }
 }
 
-// scoped-mux-begin: an ignored test that runs only `tmux -V`/`rmux -V` (a version query, no server) and the capture script, which scopes every call with -L
+// scoped-mux-begin: #[ignore] test: its only direct calls are `<binary> -V` (version query, no server); recording goes through capture-multiplexer-url-wrap.py, whose every call starts with -L <private name>
 /// Re-records every case from the installed tmux and rmux and checks the rows that show the URL
 /// still match the committed recordings, so a multiplexer update that changes how it draws is
 /// noticed. Needs both multiplexers and Python 3; run with `--ignored`.
@@ -277,7 +277,7 @@ fn url_wrap_recordings_match_live_multiplexers() {
     assert!(changed.is_empty(), "URL rows changed in {changed:?}");
 }
 
-// scoped-mux-begin: doc comments on recorded tmux drawing; nothing runs it
+// scoped-mux-begin: doc comments describing recordings replayed from files; no process is started
 /// Claude Code's OSC 8 link, wrapped at the right edge of a full-width tmux pane with a
 /// two-space hanging indent, underlines every fragment and opens the complete URI from any row.
 /// Synthetic equivalent of a recording of the real CLI through tmux 3.8 with `hyperlinks`.

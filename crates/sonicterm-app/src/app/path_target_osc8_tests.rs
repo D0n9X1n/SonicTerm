@@ -213,7 +213,7 @@ fn long_wrapped_url_resolves_and_underlines_every_row() {
     }
 }
 
-// scoped-mux-begin: doc comments on recorded tmux drawing; nothing runs it
+// scoped-mux-begin: doc comments describing the escape sequences a synthetic grid reproduces; no process is started
 /// tmux redraws a wrapped line row by row with CR LF on the alternate screen, recording no soft
 /// wrap; the pane-edge join still resolves the whole URL and underlines every row.
 #[test]
