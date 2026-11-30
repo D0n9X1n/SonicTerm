@@ -406,6 +406,24 @@ fn a_direct_launch_inherits_no_stray_descriptor() {
         unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
     assert_eq!(read, 0);
     let high = libc::c_int::try_from(limit.rlim_cur.min(100_000)).unwrap_or(1024) / 4 * 3;
+    // A descriptor of this process that the test must not touch: a sentinel on a file of its own,
+    // not the folder the copy below refers to, at the number a `dup2` onto `high` would take.
+    let sentinel_path = root.path().join("sentinel");
+    std::fs::write(&sentinel_path, b"mine").expect("write the sentinel");
+    let sentinel_file = std::fs::File::open(&sentinel_path).expect("open the sentinel");
+    let sentinel =
+        // SAFETY: `F_DUPFD` copies the live descriptor to a new number of its own; it is closed
+        // below.
+        unsafe { libc::fcntl(std::os::unix::io::AsRawFd::as_raw_fd(&sentinel_file), libc::F_DUPFD, high) };
+    assert!(sentinel >= high, "a sentinel from {high}");
+    let identity = |fd: libc::c_int| {
+        // SAFETY: a zeroed `stat` is writable output storage for `fstat`.
+        let mut status: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: `fstat` writes only `status`.
+        let read = unsafe { libc::fstat(fd, &raw mut status) };
+        (read == 0).then_some((status.st_dev, status.st_ino))
+    };
+    let before = identity(sentinel);
     // The kernel picks the lowest free number from `high`, so no descriptor another test owns is
     // replaced; `dup2` onto a fixed number would close one silently.
     let stray =
@@ -432,9 +450,14 @@ fn a_direct_launch_inherits_no_stray_descriptor() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     std::thread::sleep(std::time::Duration::from_millis(100));
-    // SAFETY: `stray` is the copy made above, closed once here.
+    // The sentinel is still the same open file: the test closed or replaced nothing it did not
+    // make.
+    assert_eq!(identity(sentinel), before, "the parent's own descriptor is untouched");
+    assert!(before.is_some());
+    // SAFETY: `stray` and `sentinel` are the copies made above, each closed once here.
     unsafe {
         libc::close(stray);
+        libc::close(sentinel);
     }
     assert_eq!(std::fs::read_to_string(&out).expect("written").trim(), "closed");
 }
