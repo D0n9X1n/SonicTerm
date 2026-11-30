@@ -19,6 +19,9 @@ fn the_index_prefix_is_split_only_when_digits_follow_the_hash() {
 fn a_replaced_body_keeps_the_index() {
     assert_eq!(title_with_replaced_body("#2 ~/work", "renamed"), "#2 renamed");
     assert_eq!(title_with_replaced_body("Welcome", "renamed"), "renamed");
+    // A leading `#` with no digits is text, not an index.
+    assert_eq!(title_with_replaced_body("#ops watch", "Monitor"), "Monitor");
+    assert_eq!(title_with_replaced_body("#x ~/work", "renamed"), "renamed");
 }
 
 /// A title within the width plus the rounding tolerance is kept whole; a longer one is cut at a

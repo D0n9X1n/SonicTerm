@@ -8,11 +8,12 @@ use unicode_segmentation::UnicodeSegmentation;
 /// `template` carries no such index prefix, `body` becomes the whole title.
 pub fn title_with_replaced_body(template: &str, body: &str) -> String {
     let trimmed = template.trim();
-    let Some(rest) = trimmed.strip_prefix('#') else {
-        // When: trimmed opens with no '#', so there is no index to preserve and
-        // body stands alone as the title.
+    if strip_index_prefix(trimmed).is_none() {
+        // When: trimmed opens with no `#N` (a '#' followed by digits), there is no index to
+        // preserve and body stands alone as the title.
         return body.to_string();
-    };
+    }
+    let rest = &trimmed[1..];
     let Some(space) = rest.find(' ') else {
         // When: rest holds no separator, so the template is a bare index with
         // no body to keep and body replaces the whole title.

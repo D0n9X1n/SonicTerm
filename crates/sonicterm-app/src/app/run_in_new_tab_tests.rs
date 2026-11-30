@@ -320,3 +320,12 @@ fn a_title_starting_with_a_hash_is_shown_once() {
     assert_eq!(title.matches("#ops").count(), 1, "{title:?}");
     assert!(title.ends_with("#ops watch"), "{title:?}");
 }
+
+/// A program whose file name starts with `#` never changes the configured title.
+#[test]
+fn a_program_named_with_a_hash_keeps_the_configured_title() {
+    let mut app = app();
+    app.__test_seed_tab("first");
+    app.run_action(&action(&["/tmp/#ops watch"], RunCwd::Home, Some("Monitor")));
+    assert_eq!(app.main().unwrap().tabs.tabs()[1].title, "Monitor");
+}
