@@ -274,8 +274,6 @@ pub(crate) struct WindowAccessibility {
     health_text: Option<String>,
     /// Bumped by each resize or scale change the adapter is handed.
     resize_epoch: u64,
-    /// The tab bar's new-mark count when last read; a higher count means a tab got a new mark.
-    seen_mark: u64,
     /// Deliveries so far; each one gives the node a new serial, so a repeat still updates it.
     delivered: u64,
     /// The announcement the last tree sent carried, so the same words said again are first cleared.
@@ -693,18 +691,17 @@ impl App {
         let view = self.accessible_view(&ids, &inputs);
         let strip = accessible_strip(&committed, &view, self.status_hide_sensitive(), &self.i18n);
         let (severity, health_text) = health_state(&view, &self.i18n);
-        // Marks are detected where a tab gets them: the bar counts each new one.
-        let (mark_seq, last_mark) = self
+        // Marks are recorded on the tab that gets them and travel with it; the newest one no
+        // reader has heard is this window's news, wherever its tab got it.
+        let unheard = self
             .registry
             .windows
             .get(&window_id)
-            .map_or((0, None), |window| window.tabs.last_mark());
-        let (previous_health, previous_text, seen_mark, baseline) = self
+            .and_then(|window| window.tabs.newest_unheard_mark());
+        let (previous_health, previous_text, baseline) = self
             .accessibility
             .get(&window_id)
-            .map(|state| {
-                (state.health, state.health_text.clone(), state.seen_mark, state.baseline_pending)
-            })
+            .map(|state| (state.health, state.health_text.clone(), state.baseline_pending))
             .unwrap_or_default();
         let mut due: Vec<(StatusSegmentId, String, bool)> = Vec::new();
         let needs_you_listed = self.lists_needs_you(window_id);
@@ -719,7 +716,7 @@ impl App {
                     .unwrap_or_else(|| self.i18n.translate("status-accessible-recovered"));
                 due.push((StatusSegmentId::Health, text, severity == Severity::Error));
             }
-            let newest = last_mark.filter(|_| mark_seq != seen_mark);
+            let newest = unheard.map(|(_, tab, kind)| (tab, kind));
             needs_you_due = newest.is_some_and(|(_, kind)| kind == MarkKind::NeedsYou);
             let phrase = newest.and_then(|(tab, kind)| self.mark_phrase(window_id, tab, kind));
             if let Some(phrase) = phrase {
@@ -748,10 +745,16 @@ impl App {
         let announcements_label = self.i18n.translate("status-accessible-announcements");
         let caption = self.accessible_caption(window_id);
         let name_band = self.accessible_name_band(window_id);
+        if let Some((serial, _, _)) = unheard {
+            // The newest unheard mark is this flush's news (or a baseline's): it and every older
+            // mark here are heard now, and stay heard if their tab moves.
+            if let Some(window) = self.registry.windows.get_mut(&window_id) {
+                window.tabs.hear_marks_through(serial);
+            }
+        }
         let state = self.accessibility.get_mut(&window_id)?;
         state.health = severity;
         state.health_text = health_text;
-        state.seen_mark = mark_seq;
         state.baseline_pending = false;
         // A reload that stopped announcing a segment, or left out `needs_you`, drops what it queued.
         state.queue.retain(|pending| {
@@ -903,7 +906,10 @@ impl App {
                 if let Some((health, health_text, mark_seq)) = baseline {
                     state.health = health;
                     state.health_text = health_text;
-                    state.seen_mark = mark_seq;
+                    // What the window's tabs carry when a reader connects is not news.
+                    if let Some(window) = self.registry.windows.get_mut(&window_id) {
+                        window.tabs.hear_marks_through(mark_seq);
+                    }
                 }
             }
             AccessibilityRequest::Deactivated => {
@@ -917,7 +923,6 @@ impl App {
                     // The model is freed, not only emptied, so nothing stays allocated for it.
                     state.queue = Vec::new();
                     state.announced = HashMap::new();
-                    state.seen_mark = 0;
                     if let Ok(mut targets) = state.targets.lock() {
                         *targets = HashMap::new();
                     }

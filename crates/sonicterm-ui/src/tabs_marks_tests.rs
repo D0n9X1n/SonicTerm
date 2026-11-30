@@ -1,0 +1,73 @@
+use super::super::{MarkKind, Tab, TabBar};
+
+/// A bar of `count` tabs with the first active.
+fn marked_bar(count: usize) -> TabBar {
+    let mut bar = TabBar::new();
+    for index in 0..count {
+        bar.push(Tab::new(format!("#{} tab", index + 1)));
+    }
+    bar.activate(0);
+    let _ = bar.take_activation_log();
+    bar
+}
+
+/// Each newly set mark is recorded on its tab, with its kind and a process-wide serial that only
+/// increases, so a reader never compares remembered marks; a mark already set records nothing.
+#[test]
+fn each_new_mark_is_recorded_with_its_tab_and_kind() {
+    let mut bar = marked_bar(4);
+    assert_eq!(bar.last_mark(), (0, None));
+    bar.mark(2, |marks| marks.bell = true);
+    let ringing = bar.tabs()[2].id;
+    let (first, newest) = bar.last_mark();
+    assert_eq!(newest, Some((ringing, MarkKind::Bell)));
+    bar.mark(2, |marks| marks.bell = true);
+    assert_eq!(bar.last_mark().0, first, "a mark already set is not new");
+    bar.mark(2, |marks| marks.finished_secs = Some(4));
+    let (second, newest) = bar.last_mark();
+    assert!(second > first);
+    assert_eq!(newest, Some((ringing, MarkKind::Finished(4))));
+    bar.mark(0, |marks| marks.notify = true);
+    assert_eq!(bar.last_mark().0, second, "the active tab takes no mark");
+}
+
+/// A mark heard through a serial is not unheard again, and that travels with its tab to
+/// another bar; a newer mark there is still unheard.
+#[test]
+fn a_heard_mark_stays_heard_when_its_tab_moves() {
+    let mut first = marked_bar(3);
+    first.mark(1, |marks| marks.bell = true);
+    let (serial, _) = first.last_mark();
+    assert!(first.newest_unheard_mark().is_some());
+    first.hear_marks_through(serial);
+    assert_eq!(first.newest_unheard_mark(), None);
+    let moved = first.detach(first.tabs()[1].id).expect("the tab");
+    let mut second = marked_bar(2);
+    second.insert(2, moved);
+    assert_eq!(second.newest_unheard_mark(), None, "heard before it moved");
+    second.activate(0);
+    second.mark(1, |marks| marks.notify = true);
+    let notified = second.tabs()[1].id;
+    assert_eq!(
+        second.newest_unheard_mark().map(|(_, id, kind)| (id, kind)),
+        Some((notified, MarkKind::Notify))
+    );
+}
+
+/// Recording that an agent newly needs the user makes it the newest mark of its tab and stores
+/// no drawn mark on the tab.
+#[test]
+fn noting_needs_you_is_the_newest_mark_and_stores_nothing() {
+    let mut bar = TabBar::new();
+    bar.push(Tab::new("front"));
+    bar.push(Tab::new("agent"));
+    let (start, _) = bar.last_mark();
+    bar.note_needs_you(1);
+    let agent = bar.tabs()[1].id;
+    let (noted, newest) = bar.last_mark();
+    assert!(noted > start);
+    assert_eq!(newest, Some((agent, MarkKind::NeedsYou)));
+    assert!(!bar.tabs()[1].marks.is_marked(), "no drawn mark is stored");
+    bar.note_needs_you(9);
+    assert_eq!(bar.last_mark().0, noted, "no such tab");
+}

@@ -345,14 +345,15 @@ impl App {
             // When: `find(listening)` finds no window, neither `target` nor `source` has a reader.
             return;
         };
-        let read = self.registry.windows.get(&window_id).map(|window| window.tabs.last_mark().0);
+        // The jump supersedes every mark the reader had not heard here: they are heard now.
+        if let Some(window) = self.registry.windows.get_mut(&window_id) {
+            let (newest, _) = window.tabs.last_mark();
+            window.tabs.hear_marks_through(newest);
+        }
         let Some(state) = self.accessibility.get_mut(&window_id) else {
             // When: the listening window has no state, nothing is told.
             return;
         };
-        if let Some(read) = read {
-            state.seen_mark = read;
-        }
         let alerts = StatusSegmentId::Alerts;
         state.queue_transition(&settings, alerts, text, (false, false, true, true), Instant::now());
     }

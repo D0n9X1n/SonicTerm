@@ -162,6 +162,12 @@ pub struct Tab {
     pub command: CommandStatus,
     /// Why this tab needs the user; travels with the tab when it moves to another window.
     pub marks: TabMarks,
+    /// This tab's newest mark and its process-wide serial; it travels with the tab, so a window
+    /// that receives the tab before a reader heard the mark still announces it in order.
+    newest_mark: Option<(u64, MarkKind)>,
+    /// The serial through which a reader heard this tab's marks; travels with the tab, so a mark
+    /// heard in one window is not said again in another.
+    heard_mark: u64,
     /// Path or scheme-like icon hint ("github", "chrome", "bilibili", ...).
     /// The render layer maps this to a glyph/asset.
     pub icon_hint: Option<String>,
@@ -190,6 +196,8 @@ impl Tab {
             status: None,
             command: CommandStatus::default(),
             marks: TabMarks::default(),
+            newest_mark: None,
+            heard_mark: 0,
             icon_hint: None,
             measured: None,
             laid_out: None,
@@ -331,10 +339,6 @@ pub struct TabBar {
     /// `(tab_min_width, tab_max_width)` in logical pixels, as the last
     /// `refresh_content_widths` pass laid the bar out with them; `None` until then.
     laid_out_limits: Option<(f32, f32)>,
-    /// Bumped by each mark a tab newly gets.
-    mark_seq: u64,
-    /// The tab and kind of the newest mark.
-    last_mark: Option<(TabId, MarkKind)>,
 }
 
 impl TabBar {
@@ -713,57 +717,6 @@ impl TabBar {
         std::mem::take(&mut self.activation_log)
     }
 
-    /// Mark the tab at `index` with `update` unless it is the active tab. Returns whether the
-    /// tab's drawn mark appeared, the only change that repaints the tab bar.
-    pub fn mark(&mut self, index: usize, update: impl FnOnce(&mut TabMarks)) -> bool {
-        if index == self.active {
-            // When: index is the active tab, the user already sees it.
-            return false;
-        }
-        let Some(tab) = self.tabs.get_mut(index) else {
-            // When: no tab has index, there is nothing to mark.
-            return false;
-        };
-        let before = tab.marks;
-        update(&mut tab.marks);
-        let after = tab.marks;
-        // The newest mark is recorded where it is set, the most specific kind first.
-        let newly = if let (None, Some(secs)) = (before.finished_secs, after.finished_secs) {
-            Some(MarkKind::Finished(secs))
-        } else if !before.notify && after.notify {
-            // When: `notify` newly set and no finish did, the notification is the new mark.
-            Some(MarkKind::Notify)
-        } else if !before.bell && after.bell {
-            // When: only `bell` newly set, the bell is the new mark.
-            Some(MarkKind::Bell)
-        } else {
-            // When: neither `finished_secs`, `notify` nor `bell` newly set, nothing is recorded.
-            None
-        };
-        if let Some(kind) = newly {
-            let id = tab.id;
-            self.mark_seq += 1;
-            self.last_mark = Some((id, kind));
-        }
-        !before.is_marked() && after.is_marked()
-    }
-
-    /// Record that an agent in tab `index` newly needs the user, as the newest mark, so a reader
-    /// hears it in the order it happened among bells and finishes. Nothing is stored on the tab,
-    /// whose status marker shows it.
-    pub fn note_needs_you(&mut self, index: usize) {
-        if let Some(tab) = self.tabs.get(index) {
-            let id = tab.id;
-            self.mark_seq += 1;
-            self.last_mark = Some((id, MarkKind::NeedsYou));
-        }
-    }
-
-    /// How many marks tabs have newly got, and the tab and kind of the newest.
-    pub fn last_mark(&self) -> (u64, Option<(TabId, MarkKind)>) {
-        (self.mark_seq, self.last_mark)
-    }
-
     /// Index of the tab with `id`, if the bar holds it.
     #[must_use]
     pub fn index_of(&self, id: TabId) -> Option<usize> {
@@ -959,6 +912,9 @@ impl TabBar {
 
 #[path = "tabs_title.rs"]
 mod tabs_title;
+
+#[path = "tabs_marks.rs"]
+mod tabs_marks;
 pub use tabs_title::{
     fit_title_to_width, title_with_replaced_body, FittedTitle, TITLE_FIT_TOLERANCE_PX,
 };

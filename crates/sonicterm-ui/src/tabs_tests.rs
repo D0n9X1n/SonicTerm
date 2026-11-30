@@ -753,23 +753,6 @@ fn the_agent_marker_is_measured_and_held_like_other_content() {
     assert!(bar.tabs()[0].content_width_px().unwrap() > plain);
 }
 
-/// Each newly set mark is recorded where it is set, with its tab and kind and a sequence number, so
-/// a reader of the bar never compares remembered marks; a mark already set records nothing.
-#[test]
-fn each_new_mark_is_recorded_with_its_tab_and_kind() {
-    let mut bar = marked_bar(4);
-    assert_eq!(bar.last_mark(), (0, None));
-    bar.mark(2, |marks| marks.bell = true);
-    let ringing = bar.tabs()[2].id;
-    assert_eq!(bar.last_mark(), (1, Some((ringing, MarkKind::Bell))));
-    bar.mark(2, |marks| marks.bell = true);
-    assert_eq!(bar.last_mark().0, 1, "a mark already set is not new");
-    bar.mark(2, |marks| marks.finished_secs = Some(4));
-    assert_eq!(bar.last_mark(), (2, Some((ringing, MarkKind::Finished(4)))));
-    bar.mark(0, |marks| marks.notify = true);
-    assert_eq!(bar.last_mark().0, 2, "the active tab takes no mark");
-}
-
 /// A helper tab inserted without activation keeps the user's active tab (moving its index when
 /// the insert lands before it), leaves the activation counter alone, and renumbers every title.
 #[test]
@@ -831,20 +814,4 @@ fn the_status_marker_is_measured_and_held_like_other_content() {
     assert_eq!(bar.tabs()[0].content_width_px(), Some(plain), "a held bar keeps its width");
     bar.refresh_content_widths(now, false, 1, false, column_width);
     assert!(bar.tabs()[0].content_width_px().unwrap() > plain);
-}
-
-/// Recording that an agent newly needs the user makes it the newest mark of its tab and stores
-/// nothing on the tab.
-#[test]
-fn noting_needs_you_is_the_newest_mark_and_stores_nothing() {
-    let mut bar = TabBar::new();
-    bar.push(Tab::new("front"));
-    bar.push(Tab::new("agent"));
-    let (start, _) = bar.last_mark();
-    bar.note_needs_you(1);
-    let agent = bar.tabs()[1].id;
-    assert_eq!(bar.last_mark(), (start + 1, Some((agent, MarkKind::NeedsYou))));
-    assert!(!bar.tabs()[1].marks.is_marked(), "nothing stored");
-    bar.note_needs_you(9);
-    assert_eq!(bar.last_mark().0, start + 1, "no such tab");
 }

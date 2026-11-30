@@ -234,3 +234,83 @@ fn a_disconnect_frees_the_words_last_sent() {
     assert!(access(&app, window_id).spoken.is_none(), "freed with the model");
     assert_eq!(access(&app, window_id).retained_bytes(), 0);
 }
+
+/// Two child windows with a reader on each; window A's tab 2 is `agent`, B has `one`.
+fn two_heard_windows() -> (App, WindowId, WindowId, Instant) {
+    let mut app = App::new(
+        sonicterm_cfg::theme::Theme::default(),
+        sonicterm_cfg::config::Config::default(),
+        sonicterm_cfg::keymap::Keymap::default(),
+    );
+    let first = app.__test_seed_child_window(&["front", "agent"]);
+    let second = app.__test_seed_child_window(&["one", "two"]);
+    for window in [first, second] {
+        app.registry.windows.get_mut(&window).unwrap().test_pane_viewport =
+            Some((sonicterm_ui::pane::Rect { x: 0.0, y: 0.0, w: 200.0, h: 60.0 }, 10.0, 20.0));
+        app.registry.windows.get_mut(&window).unwrap().tabs.activate(0);
+    }
+    let _ = app.sync_status_line(Instant::now());
+    let start = Instant::now();
+    activate(&mut app, first, start);
+    activate(&mut app, second, start);
+    (app, first, second, start)
+}
+
+#[test]
+fn an_unheard_needs_you_follows_its_tab_to_another_window() {
+    // The agent blocks in window A; before A's reader hears it, its tab moves to window B. B's
+    // reader hears it there, under its new tab number; A's does not, as A no longer has it.
+    let (mut app, first, second, start) = two_heard_windows();
+    let pane = app.registry.windows[&first].tab_states[1].active_pane;
+    report(&mut app, pane, b"\x1b]7501;state=blocked:kind=permission\x07");
+    app.transfer_tab(Some(first), 1, Some(second), 2).expect("the tab moves");
+    app.after_dispatch();
+    app.registry.windows.get_mut(&second).unwrap().tabs.activate(0);
+    let _ = app.flush_accessibility(start + Duration::from_secs(1));
+    assert_eq!(heard(&app, second).as_deref(), Some("Alerts tab 3: needs you"));
+    assert_eq!(heard(&app, first), None, "window A no longer holds the tab");
+}
+
+#[test]
+fn a_heard_needs_you_is_not_repeated_after_its_tab_moves() {
+    let (mut app, first, second, start) = two_heard_windows();
+    let pane = app.registry.windows[&first].tab_states[1].active_pane;
+    report(&mut app, pane, b"\x1b]7501;state=blocked:kind=permission\x07");
+    let _ = app.flush_accessibility(start + Duration::from_secs(1));
+    assert_eq!(heard(&app, first).as_deref(), Some("Alerts tab 2: needs you"));
+    app.transfer_tab(Some(first), 1, Some(second), 2).expect("the tab moves");
+    app.after_dispatch();
+    app.registry.windows.get_mut(&second).unwrap().tabs.activate(0);
+    let _ = app.flush_accessibility(start + Duration::from_secs(60));
+    assert_eq!(heard(&app, second), None, "already heard in window A");
+}
+
+#[test]
+fn a_newer_bell_in_the_destination_is_heard_before_an_older_moved_mark() {
+    // Order is kept across windows: the agent blocked in A, then a bell rang in B; the blocked
+    // tab moves to B before either flush. The bell is newer, so it is what B's reader hears.
+    let (mut app, first, second, start) = two_heard_windows();
+    let pane = app.registry.windows[&first].tab_states[1].active_pane;
+    report(&mut app, pane, b"\x1b]7501;state=blocked:kind=permission\x07");
+    app.registry.windows.get_mut(&second).unwrap().tabs.mark(1, |marks| marks.bell = true);
+    app.transfer_tab(Some(first), 1, Some(second), 2).expect("the tab moves");
+    app.after_dispatch();
+    app.registry.windows.get_mut(&second).unwrap().tabs.activate(0);
+    let _ = app.flush_accessibility(start + Duration::from_secs(1));
+    assert_eq!(heard(&app, second).as_deref(), Some("Alerts tab 2: bell"));
+}
+
+#[test]
+fn a_moved_mark_newer_than_the_destinations_bell_is_heard() {
+    // A bell rang in B, then the agent blocked in A, then its tab moved to B: the moved mark is
+    // the newest, so B's reader hears it.
+    let (mut app, first, second, start) = two_heard_windows();
+    app.registry.windows.get_mut(&second).unwrap().tabs.mark(1, |marks| marks.bell = true);
+    let pane = app.registry.windows[&first].tab_states[1].active_pane;
+    report(&mut app, pane, b"\x1b]7501;state=blocked:kind=permission\x07");
+    app.transfer_tab(Some(first), 1, Some(second), 2).expect("the tab moves");
+    app.after_dispatch();
+    app.registry.windows.get_mut(&second).unwrap().tabs.activate(0);
+    let _ = app.flush_accessibility(start + Duration::from_secs(1));
+    assert_eq!(heard(&app, second).as_deref(), Some("Alerts tab 3: needs you"));
+}
