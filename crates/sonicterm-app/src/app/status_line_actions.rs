@@ -688,7 +688,7 @@ impl App {
     }
 
     /// Ask the platform to focus `window_id`'s native window; tests without one record the ask.
-    fn request_window_focus(&self, window_id: WindowId) {
+    pub(in crate::app) fn request_window_focus(&self, window_id: WindowId) {
         let native = self.registry.windows.get(&window_id).and_then(|state| state.window.as_ref());
         let Some(native) = native else {
             // When: `window_id` has no native window (a headless test), the ask is recorded.

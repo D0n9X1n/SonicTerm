@@ -546,3 +546,27 @@ fn a_sample_during_a_press_waits_for_the_gesture_to_end() {
         .as_deref()
         .is_some_and(|text| text.contains("uptime 2s")));
 }
+
+/// Contract: a tab-creating action pressed in a report window opens its tab in the terminal
+/// window it was redirected to and asks the platform to focus that window, so the next keystroke
+/// reaches the new tab; a redirected action that creates no tab moves no focus.
+#[test]
+fn a_redirected_new_tab_focuses_the_window_it_opened_in() {
+    let (mut app, _, report_id) = app_with_report();
+    let main = app.registry.main_window_id.expect("main window");
+    let before = app.__test_main_tab_count();
+    assert!(app.run_action_for_window(&Action::NewTab, report_id));
+    assert_eq!(app.__test_main_tab_count(), before + 1, "the tab opened in the main window");
+    assert_eq!(*app.testing.test_focus_requests.borrow(), [main], "that window is focused");
+    let run = Action::RunInNewTab(sonicterm_types::RunInNewTab {
+        argv: vec!["/bin/true".to_owned()],
+        cwd: sonicterm_types::RunCwd::Home,
+        title: Some("run".to_owned()),
+    });
+    assert!(app.run_action_for_window(&run, report_id));
+    assert_eq!(app.__test_main_tab_count(), before + 2);
+    assert_eq!(*app.testing.test_focus_requests.borrow(), [main, main]);
+    app.testing.test_focus_requests.borrow_mut().clear();
+    assert!(app.run_action_for_window(&Action::ToggleTabBar, report_id));
+    assert!(app.testing.test_focus_requests.borrow().is_empty(), "no tab, no focus change");
+}

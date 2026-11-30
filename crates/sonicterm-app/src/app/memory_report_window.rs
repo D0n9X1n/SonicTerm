@@ -606,11 +606,23 @@ impl App {
             }
             ReportRoute::Consume => Some(true),
             ReportRoute::Redirect => {
-                // Run in the redirect target, or consume the action when no terminal window exists.
-                let handled = self
-                    .memory_report_redirect_target()
-                    .map(|target| self.run_action_for_window(action, target));
-                Some(handled.unwrap_or(true))
+                // When: `route` is Redirect, the action runs in the redirect target, or is
+                // consumed when no terminal window exists.
+                let Some(target) = self.memory_report_redirect_target() else {
+                    // When: `memory_report_redirect_target` finds no terminal window, the action
+                    // is consumed.
+                    return Some(true);
+                };
+                let tabs =
+                    |app: &Self| app.registry.windows.get(&target).map(|window| window.tabs.len());
+                let before = tabs(self);
+                let handled = self.run_action_for_window(action, target);
+                if tabs(self) > before {
+                    // A tab opened there: that window takes keyboard focus, so the next keystroke
+                    // reaches the new tab instead of the report.
+                    self.request_window_focus(target);
+                }
+                Some(handled)
             }
         }
     }
