@@ -8,7 +8,9 @@ session the user has. Every call here must name its own server.
 
 Scanned: the first-party tooling and tests, that is tracked `scripts/` and `.github/` files and
 the `src/`, `tests/`, `examples/` and `benches/` trees of each crate (vendored trees are not):
-shell scripts and workflows (`.sh`, `.bash`, `.yml`, `.yaml`), Python scripts and Rust sources.
+shell, PowerShell and workflow files (`.sh`, `.bash`, `.ps1`, `.yml`, `.yaml`), Python scripts
+and Rust sources. A shell line is split at every command separator, and each command is checked
+on its own.
 Flagged:
 - shell: `tmux` or `rmux` at a command position, or `kill-server` anywhere, on a line without
   `-L` or `-S`;
@@ -38,14 +40,24 @@ MULTIPLEXERS = ("tmux", "rmux")
 SCOPE_FLAGS = ("-L", "-S")
 # This checker and its tests hold the unscoped forms as data.
 SELF = ("scripts/check-scoped-multiplexer.py", "scripts/check-scoped-multiplexer_tests.py")
-SHELL_SUFFIXES = (".sh", ".bash", ".yml", ".yaml")
+SHELL_SUFFIXES = (".sh", ".bash", ".yml", ".yaml", ".ps1")
 # A multiplexer word at a command position: line start, after a separator, `$(`, a backtick,
 # `exec`, `sudo` or an `env` with its options and assignments.
+# Wrappers that run the command after them unchanged, with their options and assignments.
+# `command -v`/`-V` and `type` only look a program up, so they are not wrappers.
+_WRAPPER = (
+    r"(?:(?:exec|sudo|command(?!\s+-[vV])|nohup|nice|xargs|timeout|stdbuf|time|builtin)"
+    r"(?:\s+-\S+)*(?:\s+\d+\S*)?\s+|env(?:\s+(?:-\S+|\w+=\S*))*\s+|\w+=\S*\s+)"
+)
+# A multiplexer word at the start of a command, after any wrappers: a separator split the line, so
+# a command is what is left after leading space, a workflow `run:` and wrappers.
 _SHELL_CALL = re.compile(
-    r"(?:^|[;&|(`]|\$\(|\b(?:exec|sudo|command)\s|\benv(?:\s+(?:-\S+|\w+=\S*))*\s)\s*(?:run:\s*)?"
-    r"(?:\S*/)?(tmux|rmux)(?![\w.-])"
+    r"^\s*(?:-\s+)?(?:run:\s*)?" + _WRAPPER + r"*[\"']?(?:\S*/)?(tmux|rmux)[\"']?(?![\w.-])"
 )
 _SHELL_SCOPED = re.compile(r"(?:^|\s)-[LS](?:\s|\S)")
+# Command separators: `;`, `&&`, `||`, `|`, a lone `&` (PowerShell's call operator or a background
+# job), and `$(` / backtick command substitution, each of which starts a new command.
+_SEPARATOR = re.compile(r"&&|\|\||;|\||&|\$\(|`|\)")
 _RUST_CALL = re.compile(r'Command::new\(\s*"(tmux|rmux)"\s*\)')
 
 
@@ -58,16 +70,40 @@ class Finding:
     reason: str
 
 
+def logical_lines(source: str) -> list[tuple[int, str]]:
+    """`source`'s lines with trailing-backslash (shell) or backtick (PowerShell) continuations
+    joined, each with the number of its first line. A here-doc body is read line by line, as the
+    shell it feeds runs it."""
+    joined: list[tuple[int, str]] = []
+    pending: tuple[int, str] | None = None
+    for number, raw in enumerate(source.splitlines(), 1):
+        line = raw.rstrip()
+        continued = line.endswith("\\") or line.endswith(" `")
+        text = line[:-1] if continued else line
+        start, prefix = pending if pending else (number, "")
+        if continued:
+            pending = (start, prefix + text + " ")
+            continue
+        joined.append((start, prefix + text))
+        pending = None
+    if pending:
+        joined.append(pending)
+    return joined
+
+
 def shell_findings(path: str, source: str) -> list[Finding]:
-    """Unscoped calls on the lines of a shell script or workflow."""
+    """Unscoped calls on the lines of a shell script, PowerShell script or workflow: each command a
+    separator starts is checked on its own, so a scoped command never scopes the next one."""
     findings = []
-    for number, line in enumerate(source.splitlines(), 1):
+    for number, line in logical_lines(source):
         code = line.split(" #", 1)[0] if not line.lstrip().startswith("#") else ""
-        called = _SHELL_CALL.search(code)
-        killed = "kill-server" in code
-        if (called or killed) and not _SHELL_SCOPED.search(code):
-            reason = "kill-server" if killed else f"{called.group(1)} call"
-            findings.append(Finding(path, number, f"{reason} without -L or -S"))
+        for command in _SEPARATOR.split(code):
+            called = _SHELL_CALL.search(command)
+            killed = "kill-server" in command
+            if (called or killed) and not _SHELL_SCOPED.search(command):
+                reason = "kill-server" if killed else f"{called.group(1)} call"
+                findings.append(Finding(path, number, f"{reason} without -L or -S"))
+                break
     return findings
 
 

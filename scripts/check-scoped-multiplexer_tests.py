@@ -33,7 +33,8 @@ class ShellTests(unittest.TestCase):
             "/opt/homebrew/bin/tmux attach",
             "something kill-server",
         ])
-        self.assertEqual(flagged("scripts/probe.sh", source), [1, 2, 4, 5, 6])
+        # Line 3: an environment variable alone does not scope a call.
+        self.assertEqual(flagged("scripts/probe.sh", source), [1, 2, 3, 4, 5, 6])
 
     def test_a_scoped_call_comment_or_mention_is_accepted(self):
         source = "\n".join([
@@ -44,6 +45,55 @@ class ShellTests(unittest.TestCase):
             "command -v tmux >/dev/null",
         ])
         self.assertEqual(flagged("scripts/probe.sh", source), [], "a `command -v` lookup is no call")
+
+    def test_each_chained_command_needs_its_own_scope(self):
+        # A scoped command earlier on the line does not scope a later one; every separator counts.
+        for line in ('tmux -L "$N" ls && tmux kill-server', 'tmux -L x ls; tmux new -d',
+                     'tmux -S "$W/s" ls || rmux kill-server', 'echo | tmux attach',
+                     'out=$(tmux -L x ls) && tmux ls'):
+            self.assertEqual(flagged("scripts/probe.sh", line), [1], line)
+        self.assertEqual(flagged("scripts/probe.sh", 'tmux -L x ls && tmux -L x kill-server'), [])
+
+    def test_command_substitution_is_its_own_command(self):
+        # A scoped outer command does not scope an unscoped one inside $(...) or backticks.
+        self.assertEqual(flagged("scripts/probe.sh", 'echo -L "$(tmux kill-server)"'), [1])
+        self.assertEqual(flagged("scripts/probe.sh", 'echo -S `rmux kill-server`'), [1])
+
+    def test_a_continued_line_is_one_command(self):
+        # A command continued with a trailing backslash is checked whole, so `-L` on the next line
+        # scopes it and a `kill-server` there without one is caught.
+        self.assertEqual(flagged("scripts/probe.sh", "tmux \\\n  kill-server"), [1])
+        self.assertEqual(flagged("scripts/probe.sh", "tmux -L x \\\n  kill-server"), [])
+
+    def test_a_here_doc_body_is_read_command_by_command(self):
+        # Commands fed to a shell or a remote host through a here-doc run too, each on its own.
+        source = "bash <<EOF\ntmux -L x ls; tmux kill-server\nEOF"
+        self.assertEqual(flagged("scripts/probe.sh", source), [2])
+        source = "ssh host <<'EOF'\n  rmux -S s ls && rmux kill-server\nEOF"
+        self.assertEqual(flagged("scripts/probe.sh", source), [2])
+
+    def test_wrappers_do_not_hide_a_call(self):
+        # env with assignments, xargs, nohup, timeout and sudo run their command unchanged.
+        for line in ("env FOO=1 tmux kill-server", "env -i HOME=/x RMUX_TMPDIR=/y tmux kill-server",
+                     "echo s | xargs tmux kill-session -t", "nohup tmux new -d", "timeout 5 rmux ls",
+                     "sudo -E tmux ls"):
+            self.assertEqual(flagged("scripts/probe.sh", line), [1], line)
+        self.assertEqual(flagged("scripts/probe.sh", "env FOO=1 tmux -L x ls"), [])
+
+    def test_an_absolute_path_is_a_call(self):
+        # A path names the same program; a scoped call by one path does not scope the next.
+        for line in ("/usr/bin/tmux kill-server", '"$HOME/bin/tmux" ls',
+                     "/usr/bin/tmux -L x ls && /usr/bin/tmux kill-server"):
+            self.assertEqual(flagged("scripts/probe.sh", line), [1], line)
+        self.assertEqual(flagged("scripts/probe.sh", "/usr/bin/tmux -L x kill-server"), [])
+
+    def test_powershell_tooling_is_read(self):
+        # PowerShell scripts call multiplexers too; `&` and `;` separate commands there.
+        self.assertEqual(flagged("scripts/probe.ps1", "& tmux kill-server"), [1])
+        self.assertEqual(flagged("scripts/probe.ps1", "rmux -L $name ls; rmux new -d"), [1])
+        self.assertEqual(flagged("scripts/probe.ps1", "# tmux kill-server, never unscoped"), [])
+        self.assertEqual(flagged("scripts/probe.ps1", "rmux -L $name kill-server"), [])
+        self.assertTrue(scoped_multiplexer.in_scope("scripts/probe.ps1"))
 
     def test_a_workflow_run_line_is_read(self):
         self.assertEqual(flagged(".github/workflows/ci.yml", "        run: tmux kill-server"), [1])
