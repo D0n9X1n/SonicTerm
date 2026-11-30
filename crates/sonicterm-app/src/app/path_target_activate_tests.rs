@@ -608,6 +608,7 @@ fn hyperlink_hover_matches_plain_url_coverage() {
 /// sides of the border, and never reaches across it.
 #[test]
 fn split_pane_links_underline_every_fragment() {
+    // scoped-mux-begin: comments on recorded tmux and rmux drawing; nothing runs them
     // A 21-column alternate screen split at column 10, as tmux draws it: the left pane is columns
     // 0-9 and the right pane is columns 11-20.
     let mut output = String::from("\x1b[?1049h");
@@ -637,6 +638,7 @@ fn split_pane_links_underline_every_fragment() {
 #[test]
 fn full_width_multiplexer_links_underline_every_fragment() {
     // rmux closes the link before each cursor move; Zellij reopens it without closing.
+    // scoped-mux-end
     for row_end in ["\x1b]8;;\x1b\\", ""] {
         let link = "\x1b]8;;https://example.com/full\x1b\\";
         let output = format!(

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# scoped-mux: the module doc naming tmux and rmux; nothing runs them
 """Record the bytes tmux and rmux write to their outer terminal for a long, wrapping URL.
 
 Each case starts the multiplexer in a pseudo-terminal of fixed size, with a private `-L`
@@ -42,6 +43,7 @@ import termios
 import time
 
 URL = (
+    # scoped-mux: a recorded URL naming tmux; nothing runs it
     "https://github.com/D0n9X1n/SonicTerm/issues/1669#hard-wrapped-bare-urls-in-tmux-and-rmux-"
     "are-joined-across-rows-when-a-program-breaks-them?from=claude-code&case=multiplexer-panes"
 )
@@ -53,6 +55,7 @@ CLAUDE_BULLET = "⏺ "
 CLAUDE_INDENT = "  "
 PAREN_PREFIX = "See ("
 PAREN_SUFFIX = ") for details"
+# scoped-mux: the program names this script runs, each call through `base`, which starts with -L <private name>
 MULTIPLEXERS = ("tmux", "rmux")
 # Case name -> (layout, drawn in the right pane of a split, columns left blank before the edge).
 CASES = {
@@ -111,14 +114,17 @@ def visible_fragments(case: str) -> list[str]:
 def multiplexer_commands(binary: str, socket_name: str, case: str) -> tuple[list[list[str]], list[str], int]:
     """Setup commands to run first, the client command line to record, and the outer width.
 
+    # scoped-mux-begin: a docstring on how tmux and rmux chain commands; nothing runs them
     tmux runs a `;`-chained command line, so one client both builds and shows the session.
     rmux runs only the first command of such a chain, so its session is built detached
+    # scoped-mux-end
     (created at the recording size, status line off, split) and the recorded client attaches.
     """
     _, split, _ = CASES[case]
     inner = "printf '%s\\n' " + " ".join(shlex.quote(line) for line in program_lines(case)) + "; sleep 60"
     base = [binary, "-L", socket_name, "-f", "/dev/null"]
     columns = SPLIT_COLUMNS if split else FULL_COLUMNS
+    # scoped-mux: compares the program name; the call is `base`, which starts with -L <private name>
     if binary == "tmux":
         if split:
             client = base + [
@@ -141,6 +147,7 @@ def multiplexer_commands(binary: str, socket_name: str, case: str) -> tuple[list
 
 def clean_environment() -> dict[str, str]:
     """This process's environment without multiplexer variables, with a fixed terminal type and locale."""
+    # scoped-mux: drops TMUX/RMUX variables from the environment; nothing runs them
     environment = {name: value for name, value in os.environ.items() if not name.startswith(("TMUX", "RMUX"))}
     environment.update(TERM="xterm-256color", LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8")
     return environment
@@ -205,6 +212,7 @@ def record(binary: str, case: str) -> tuple[bytes, list[str]]:
                 run_bounded(base + ["refresh-client"])
                 refreshed = True
     finally:
+        # scoped-mux: `base` is [binary, -L, <private name>, ...], so this kill-server ends only the private server
         run_bounded(base + ["kill-server"])
         if process is not None:
             reap(process)

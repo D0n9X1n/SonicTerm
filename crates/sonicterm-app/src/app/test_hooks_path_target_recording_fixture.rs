@@ -41,6 +41,7 @@ macro_rules! recorded_case {
     };
 }
 
+// scoped-mux-begin: recording file names; nothing runs tmux or rmux
 /// Every committed recording, tmux and rmux.
 pub(super) const RECORDED_CASES: &[RecordedCase] = &[
     recorded_case!("tmux-plain-full", Plain, false, 0),
@@ -59,6 +60,7 @@ pub(super) const RECORDED_CASES: &[RecordedCase] = &[
     recorded_case!("rmux-claude-margin2-full", Claude, false, 2),
     recorded_case!("rmux-claude-margin3-full", Claude, false, 3),
     recorded_case!("rmux-paren-full", Paren, false, 0),
+    // scoped-mux-end
 ];
 
 impl RecordedCase {
@@ -173,6 +175,7 @@ pub(super) fn describe_target(target: Option<&CellTargetSnapshot>) -> String {
 
 /// The rows real Claude Code draws for `url` in a pane `columns` wide on the alternate screen:
 /// `⏺ ` and the URL from column 2, every non-last row ending exactly at the edge, continuation
+// scoped-mux: a doc comment naming tmux; nothing runs it
 /// rows indented two, as measured with Claude Code 2.1.306 in tmux.
 pub(super) fn claude_reply_rows(
     columns: usize,
@@ -210,10 +213,12 @@ pub(super) fn assert_claude_reply_joins(columns: usize, url: &str) {
     }
 }
 
+// scoped-mux-begin: doc comments and a recorded URL naming tmux; nothing runs it
 /// The URL Claude Code was asked to print when its tmux output was recorded.
 pub(super) const CLAUDE_OSC8_URL: &str = "https://github.com/D0n9X1n/SonicTerm/issues/1669#hard-wrapped-bare-urls-in-tmux-and-rmux-are-joined-across-rows-when-a-program-breaks-them?from=claude-code&case=multiplexer-panes";
 
 /// One wrapped OSC 8 link as tmux redraws Claude Code's reply when the client has the
+// scoped-mux-end
 /// `hyperlinks` feature: each row is positioned with a cursor move, re-opens the link with the
 /// same `tmuxN` id and closes it at the row's end. `first_col` is the pane's first column
 /// (1-based for the cursor move); every row is `width` cells, the first after `⏺ `.

@@ -189,6 +189,7 @@ pub(super) fn main_and_child_scale_handlers_use_inner_size_writer() {
     assert!(renderer_resize < native_resize, "renderer rejection must precede native commit");
 }
 
+// scoped-mux: a doc comment naming rmux; nothing runs it
 /// Each language file names both requirements for explicit rmux application passthrough.
 #[test]
 pub(super) fn rmux_osc52_documentation_enables_clipboard_and_passthrough() {

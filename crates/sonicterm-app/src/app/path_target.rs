@@ -417,6 +417,7 @@ struct HardwrapRows<'grid> {
 impl<'grid> HardwrapRows<'grid> {}
 
 /// Blank cells a program may leave before a pane's right edge when it breaks a long token across
+// scoped-mux: a doc comment naming tmux; nothing runs it
 /// rows itself. Claude Code 2.1.306, measured in tmux at 64, 80, 103 and 120 columns, ends every
 /// non-last row of a wrapped URL exactly at the edge, so no margin is allowed.
 const HARDWRAP_EDGE_MARGIN: u16 = 0;
@@ -490,6 +491,7 @@ struct PathCellText {
     scalars: Vec<PathScalar>,
 }
 
+// scoped-mux: a doc comment naming tmux and rmux; nothing runs them
 /// Vertical box-drawing glyphs that tmux, rmux and Zellij draw down the column between two panes.
 ///
 /// A column counts as a pane edge only when two adjacent rows both draw one of these there.

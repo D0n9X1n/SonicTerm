@@ -460,6 +460,15 @@ shell 是自己会话的首进程，进程组终止无法触及它；锚进程�
 遍历一次，因此循环会结束；遍历在 200,000 个条目或 32 层处停止。目标无法读取或遍历在该上限处停止时，
 检查无法得出结论：`home-check.json` 记录 `"unresolved": true`，该次运行无效，在 smoke 中则失败。
 
+`scoped-multiplexer` 步骤让工具与测试远离你自己的 tmux 或 rmux 服务。它把 `scripts/`、`.github/`
+以及各 crate 的 `src/`、`tests/`、`examples/`、`benches/` 下每个受跟踪的脚本、workflow、Python
+文件与 Rust 源码当作纯文本读取，并接上续行。它标记每个 `tmux` 或 `rmux` 单词（不分大小写、
+任意路径、带或不带 `.exe`），除非紧跟其后的是 `-L <name>`、`-S <path>` 或 `-V`；它也标记同一行中
+之前没有这样调用的每个 `kill-server`。不运行任何程序、或以其他方式限定了服务的被标记行，须带一条
+说明原因的允许注释：写在该行或其上方单独一行的 `# scoped-mux: <reason>` 或
+`// scoped-mux: <reason>`，或者在无法容纳注释的行前后写 `scoped-mux-begin: <reason>` 与
+`scoped-mux-end`。该步骤列出每个被允许的行；没有可允许内容的允许注释或未闭合的块会使其失败。
+
 ### 读取对比表
 
 脚本输出 pull request 用的对比表，每个场景与指标一行，列为 Scenario、Metric (unit)、Baseline、

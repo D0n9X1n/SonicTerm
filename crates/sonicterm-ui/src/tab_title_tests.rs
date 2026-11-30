@@ -102,8 +102,10 @@ const PROCESS_FAMILIES: &[ProcessFamily] = &[
     },
     ProcessFamily {
         category: "Remote / mux",
+        // scoped-mux-begin: process names in icon test data; nothing runs them
         application: "rmux / tmux / herdr",
         aliases: &["rmux", "tmux", "herdr"],
+        // scoped-mux-end
         icon: '\u{f0574}',
         glyph: "md-view-quilt",
     },
@@ -458,6 +460,7 @@ fn cwd_takes_precedence_and_is_reduced_to_two_components() {
 // Multiplexer titles identify the selected session/window even when its shell reports a CWD.
 #[test]
 fn multiplexer_titles_take_precedence_over_cwd() {
+    // scoped-mux-begin: process names in tab-title test data; nothing runs them
     for process in ["rmux", "RMUX", "tmux", "screen", "herdr"] {
         let title = format_tab_title(
             0,
@@ -470,6 +473,7 @@ fn multiplexer_titles_take_precedence_over_cwd() {
             .ends_with("work/project"));
     }
     for process in ["zsh", "rmux-helper", "/bin/rmux", "herdr-core"] {
+        // scoped-mux-end
         assert!(format_tab_title(0, Some("/work/project"), Some(process), Some("session"))
             .ends_with("work/project"));
     }

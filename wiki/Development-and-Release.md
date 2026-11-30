@@ -688,6 +688,20 @@ stops at 200,000 entries or 32 levels. When a target is unreadable or the walk
 stops at that bound, the check is unresolved: `home-check.json` records
 `"unresolved": true`, and the run is invalid, or the smoke fails.
 
+The `scoped-multiplexer` step keeps tooling and tests away from your own tmux
+or rmux server. It reads every tracked script, workflow, Python file and Rust
+source under `scripts/`, `.github/` and each crate's `src/`, `tests/`,
+`examples/` and `benches/` as plain text, with line continuations joined. It
+flags each `tmux` or `rmux` word, in any case, by any path, with or without
+`.exe`, unless `-L <name>`, `-S <path>` or `-V` comes right after it. It also
+flags each `kill-server` that has no such call before it on its line. A
+flagged line that runs nothing, or whose call is scoped another way, carries an
+allow comment naming why: `# scoped-mux: <reason>` or `// scoped-mux: <reason>`
+on the line or alone on the line above, or `scoped-mux-begin: <reason>` and
+`scoped-mux-end` around lines that cannot hold a comment. The step lists every
+allowed line, and an allow comment with nothing to allow, or a block left open,
+fails it.
+
 ### Reading the table
 
 The script prints the pull-request table, one row per scenario and metric, with

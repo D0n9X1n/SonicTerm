@@ -99,6 +99,7 @@ where
 /// repainting only redraws the rows the grid marked dirty. That is correct
 /// for a normal shell pane: a changed prompt line is a narrow edit and
 /// leaving the surrounding rows untouched is exactly what we want. It is
+// scoped-mux: a doc comment naming tmux; nothing runs it
 /// WRONG for an alternate-screen app (vim/nvim/less/tmux). Those apps
 /// scroll, split, and repaint regions such that a row which was NOT
 /// re-emitted this frame can still be visually stale — the app moved

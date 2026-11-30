@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
-# Refuse a tmux or rmux call in tracked tooling or tests without its own `-L` or `-S` server: one
-# that names neither reaches the user's default server, and its `kill-server` ends every session
-# they have. The checker's contract tests run first, so a pattern regression cannot pass the scan.
+# scoped-mux-begin: this gate step's own description; nothing runs tmux
+# Refuse any tmux or rmux word in tracked tooling or tests not followed at once by `-L <name>`,
+# `-S <path>` or `-V`, and any `kill-server` without such a call before it, unless the line
+# carries a `scoped-mux:` allow comment saying why: a call that names no server reaches the
+# user's default one, and its `kill-server` ends every session they have. The checker's
+# contract tests run first, so a pattern regression cannot pass the scan.
+# scoped-mux-end
 
 set -euo pipefail
 

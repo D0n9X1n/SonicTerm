@@ -11,6 +11,7 @@ fn shell_integration_title_refresh_preserves_mux_and_manual_titles() {
     let now = Instant::now();
     pane.fg_proc_cache = Some((
         now,
+        // scoped-mux: a foreground process name in test data; nothing runs it
         Some(sonicterm_io::proc_info::ForegroundProcess { name: "rmux".into(), privileged: false }),
     ));
     refresh_active_tab_title(&mut tabs, 0, &pane, &parser.lock(), 0);
