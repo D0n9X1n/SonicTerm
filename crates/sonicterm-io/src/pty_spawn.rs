@@ -96,6 +96,10 @@ impl PtyHandle {
             &spawn.cwd,
             path_var.as_deref(),
         )?;
+        // The variable names the builder copies now, read together, so a direct launch passes
+        // exactly what the builder holds even if the app's environment changes before it runs.
+        #[cfg(unix)]
+        let env_keys: Vec<std::ffi::OsString> = std::env::vars_os().map(|(key, _)| key).collect();
         let mut builder = CommandBuilder::new(resolved.as_os_str());
         for arg in &spawn.args {
             builder.arg(arg);
@@ -107,7 +111,12 @@ impl PtyHandle {
         // On Unix the program is started by `execve` alone, so libc never retries it through a
         // shell; Windows has no such retry.
         #[cfg(unix)]
-        let direct = Some(DirectLaunch { program: &resolved, args: &spawn.args, cwd: &spawn.cwd });
+        let direct = Some(DirectLaunch {
+            program: &resolved,
+            args: &spawn.args,
+            cwd: &spawn.cwd,
+            env_keys: &env_keys,
+        });
         #[cfg(not(unix))]
         let direct = None;
         Self::spawn_built(builder, direct, program_path, cols, rows, opts)
@@ -139,6 +148,7 @@ impl PtyHandle {
                     direct.program,
                     direct.args,
                     direct.cwd,
+                    direct.env_keys,
                     &builder,
                 )?
             }
@@ -283,6 +293,9 @@ pub(super) struct DirectLaunch<'a> {
     args: &'a [std::ffi::OsString],
     #[cfg_attr(not(unix), allow(dead_code))]
     cwd: &'a Path,
+    /// The variable names in the environment the builder copied.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    env_keys: &'a [std::ffi::OsString],
 }
 
 /// Pid and start token of the retained, unreaped child; `None` when either is unavailable.

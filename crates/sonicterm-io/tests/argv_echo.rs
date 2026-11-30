@@ -1,7 +1,7 @@
 //! Exact-argv check for direct command launches.
 //!
 //! This binary is its own child: run with `--argv-echo-child OUT`, it writes
-//! its cwd and then each later argument as one hex line (raw bytes on Unix,
+//! its argv[0], its cwd and then each later argument as one hex line (raw bytes on Unix,
 //! UTF-16 code units on Windows) to `OUT`. Run plainly, it spawns itself
 //! through `PtyHandle::spawn_command` and compares those lines exactly, so the
 //! assertion never depends on shell or console rendering.
@@ -30,11 +30,14 @@ fn hex_line(arg: &std::ffi::OsStr) -> String {
     }
 }
 
-/// Child mode: record the cwd and every argument after the output path.
+/// Child mode: record argv[0], the cwd and every argument after the output path.
 fn run_child(args: &[OsString]) {
     let out = PathBuf::from(&args[0]);
     let cwd = std::env::current_dir().expect("child cwd");
-    let mut text = hex_line(cwd.as_os_str());
+    let program = std::env::args_os().next().expect("argv[0]");
+    let mut text = hex_line(&program);
+    text.push('\n');
+    text.push_str(&hex_line(cwd.as_os_str()));
     text.push('\n');
     for arg in &args[1..] {
         text.push_str(&hex_line(arg));
@@ -88,6 +91,9 @@ fn run_parent() {
     let record = wait_for_record(&pty, &out);
     drop(pty);
     let mut lines = record.lines();
+    // argv[0] is the program as resolved, as the launch ran it.
+    let program_line = lines.next().expect("argv[0] line");
+    assert_eq!(program_line, hex_line(spawn.program.as_os_str()), "argv[0] is the program");
     let cwd_line = lines.next().expect("cwd line");
     let canonical_root = std::fs::canonicalize(root.path()).expect("canonical root");
     let canonical_child = decode_path(cwd_line);

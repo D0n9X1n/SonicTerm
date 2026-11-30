@@ -142,7 +142,13 @@ fn a_direct_launch_keeps_raw_environment_values() {
         args: Vec::new(),
         cwd: root.path().to_path_buf(),
     };
+    // The app's environment loses the variable after the launch copied it, as another thread
+    // could make it; the program still gets the copy.
+    crate::pty::pty_direct_exec::AT_START.with_borrow_mut(|hook| {
+        *hook = Some(Box::new(|| std::env::remove_var("SONICTERM_RAW_ENV_TEST")));
+    });
     let result = PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default());
+    crate::pty::pty_direct_exec::AT_START.with_borrow_mut(|hook| *hook = None);
     std::env::remove_var("SONICTERM_RAW_ENV_TEST");
     let _pty = result.expect("runs");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -153,18 +159,22 @@ fn a_direct_launch_keeps_raw_environment_values() {
     assert_eq!(std::fs::read(&out).expect("written"), b"a\xffb");
 }
 
-/// Opening the PTY for a direct launch never makes it the app's controlling terminal: a session
-/// leader without one keeps none, and its child owns the PTY.
+/// A descriptor opened without close-on-exec just before the fork, as another thread may open
+/// one at any moment, is still not inherited: the child finds what to close after the fork.
 #[cfg(unix)]
 #[test]
-#[ignore = "child fixture for a_direct_launch_leaves_the_app_without_a_terminal"]
-fn detached_direct_launch_fixture() {
+fn a_descriptor_opened_just_before_the_fork_is_not_inherited() {
     use std::os::unix::fs::PermissionsExt;
-    assert!(std::env::var_os("SONICTERM_DETACHED_LAUNCH").is_some(), "started by the parent");
     let root = tempfile::tempdir().expect("tempdir");
     let out = root.path().join("out");
     let script = root.path().join("script");
-    let body = format!("#!/bin/sh\ntty > '{}'\n", out.display());
+    let held = std::fs::File::open(root.path()).expect("open");
+    let raw = std::os::unix::io::AsRawFd::as_raw_fd(&held);
+    let late = 977;
+    let body = format!(
+        "#!/bin/sh\nif [ -e /dev/fd/{late} ]; then echo open; else echo closed; fi > '{}'\n",
+        out.display()
+    );
     std::fs::write(&script, body).expect("write");
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     let spawn = CommandSpawn {
@@ -172,16 +182,84 @@ fn detached_direct_launch_fixture() {
         args: Vec::new(),
         cwd: root.path().to_path_buf(),
     };
-    let _pty = PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default()).expect("runs");
+    crate::pty::pty_direct_exec::BEFORE_FORK.with_borrow_mut(|hook| {
+        *hook = Some(Box::new(move || {
+            // SAFETY: `dup2` of the live `raw` onto the free number `late`; closed below.
+            unsafe {
+                libc::dup2(raw, late);
+            }
+        }));
+    });
+    let result = PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default());
+    crate::pty::pty_direct_exec::BEFORE_FORK.with_borrow_mut(|hook| *hook = None);
+    let _pty = result.expect("runs");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while !out.exists() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     std::thread::sleep(std::time::Duration::from_millis(100));
-    let child_tty = std::fs::read_to_string(&out).expect("written");
-    assert!(child_tty.starts_with("/dev/"), "the child has the PTY: {child_tty}");
+    // SAFETY: `late` was made by the hook above and is closed once here.
+    unsafe {
+        libc::close(late);
+    }
+    assert_eq!(std::fs::read_to_string(&out).expect("written").trim(), "closed");
+}
+
+/// Opening the PTY for a direct launch never makes it the app's controlling terminal: a session
+/// leader without one keeps none, and its native child, which opens no terminal itself, has the
+/// PTY as its controlling terminal and is in its foreground group.
+#[cfg(unix)]
+#[test]
+#[ignore = "child fixture for a_direct_launch_leaves_the_app_without_a_terminal"]
+fn detached_direct_launch_fixture() {
+    assert!(std::env::var_os("SONICTERM_DETACHED_LAUNCH").is_some(), "started by the parent");
+    let root = tempfile::tempdir().expect("tempdir");
+    let out = root.path().join("out");
+    std::env::set_var("SONICTERM_CTTY_PROBE_OUT", &out);
+    let spawn = CommandSpawn {
+        program: std::env::current_exe().expect("test binary").into_os_string(),
+        args: [
+            "--exact",
+            "pty::pty_spawn::pty_spawn_tests::ctty_probe_fixture",
+            "--ignored",
+            "--test-threads=1",
+        ]
+        .map(std::ffi::OsString::from)
+        .into(),
+        cwd: root.path().to_path_buf(),
+    };
+    let pty = PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default()).expect("runs");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !out.exists() && std::time::Instant::now() < deadline {
+        while pty.out_rx.try_recv().is_ok() {}
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let facts = std::fs::read_to_string(&out).expect("the probe wrote its facts");
+    assert_eq!(facts, "ctty fg", "the child's controlling terminal is the PTY");
     let own = std::fs::OpenOptions::new().read(true).open("/dev/tty");
     assert!(own.is_err(), "the app still has no controlling terminal");
+}
+
+/// Probe run as a direct launch: whether it has a controlling terminal and leads its foreground
+/// group, without ever opening a terminal device that could make one.
+#[cfg(unix)]
+#[test]
+#[ignore = "probe started by detached_direct_launch_fixture"]
+fn ctty_probe_fixture() {
+    let Some(out) = std::env::var_os("SONICTERM_CTTY_PROBE_OUT") else {
+        // When: `SONICTERM_CTTY_PROBE_OUT` is unset, the probe was not started by its fixture.
+        return;
+    };
+    // `/dev/tty` opens only for a process that already has a controlling terminal.
+    let ctty = std::fs::OpenOptions::new().read(true).open("/dev/tty").is_ok();
+    let foreground =
+        // SAFETY: `tcgetpgrp` and `getpgrp` only read process state.
+        unsafe { libc::tcgetpgrp(0) == libc::getpgrp() };
+    let facts =
+        format!("{} {}", if ctty { "ctty" } else { "none" }, if foreground { "fg" } else { "bg" });
+    let partial = std::path::PathBuf::from(&out).with_extension("partial");
+    std::fs::write(&partial, facts).expect("write");
+    std::fs::rename(&partial, &out).expect("publish");
 }
 
 #[cfg(unix)]
