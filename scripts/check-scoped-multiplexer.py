@@ -25,7 +25,7 @@ and flags a program name only where it can start a process:
   backtick, after `then`, `do`, `else`, `{` or `!`, after a redirection and its target, after
   leading `VAR=x` assignments, and after `env`, `exec`, `xargs`, `sudo`, `nohup`, `command` or
   `time` and their flags. A `$(` or backtick inside a quoted word is read as a command too. In
-  YAML a leading `run:` key is dropped first, so its command is in command position.
+  YAML only `run:` values are read, a one-line value or a `|`/`>` block; other keys are data.
 - PowerShell: the same, with a backtick as the escape and continuation, `<# #>` blocks dropped,
   and also after the `&` call operator, `{`, and as `Start-Process`'s program (its first
   non-flag word or `-FilePath` value).
