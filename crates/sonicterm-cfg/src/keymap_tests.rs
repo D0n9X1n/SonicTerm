@@ -642,10 +642,11 @@ fn the_documented_run_in_new_tab_example_uses_a_free_key() {
     ] {
         let start = page.find("action = { run_in_new_tab").expect("the example is documented");
         let block_start = page[..start].rfind("[[binding]]").expect("its binding header");
-        let block_end = start + page[start..].find('\n').expect("one line");
-        // A Windows checkout may end the page's lines with CRLF.
-        let block = page[block_start..block_end].replace("\r\n", "\n");
-        let source = format!("[meta]\nname = \"doc\"\nversion = \"1\"\n\n{}", block.trim_end());
+        // The block runs through its line's own end, LF or a Windows checkout's CRLF, which TOML
+        // reads alike; nothing else is trimmed, so a stray character still fails to parse.
+        let block_end = start + page[start..].find('\n').expect("one line") + 1;
+        let block = &page[block_start..block_end];
+        let source = format!("[meta]\nname = \"doc\"\nversion = \"1\"\n\n{block}");
         let example = Keymap::parse_resilient(&source, "doc").expect("the example parses");
         let binding = &example.bindings[0];
         assert!(matches!(binding.action.0, Action::RunInNewTab(_)), "{source}");
