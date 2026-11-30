@@ -89,7 +89,7 @@ const ENVIRONMENT_TRANSLATORS: [&str; 3] = ["I18n::new(", "I18n::default(", ".re
 /// host language again.
 #[test]
 fn app_tests_never_build_an_environment_translator() {
-    fn visit(dir: &std::path::Path, hits: &mut Vec<String>) {
+    fn visit(dir: &std::path::Path, hits: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(dir).expect("read source folder") {
             let path = entry.expect("source entry").path();
             if path.is_dir() {
@@ -100,13 +100,13 @@ fn app_tests_never_build_an_environment_translator() {
                     .iter()
                     .any(|call| std::fs::read_to_string(&path).unwrap_or_default().contains(call))
             {
-                // When: a test file under `dir` calls `I18n::new(`, record it as a finding.
-                hits.push(path.display().to_string());
+                // When: the Rust file at `path` calls one of them, it is a finding.
+                hits.push(path);
             }
         }
     }
-    let mut hits = Vec::new();
     let crate_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut hits = Vec::new();
     for folder in ["src", "tests", "examples"] {
         let folder = crate_root.join(folder);
         if folder.is_dir() {
@@ -114,8 +114,13 @@ fn app_tests_never_build_an_environment_translator() {
             visit(&folder, &mut hits);
         }
     }
-    // locale.rs is the one place that builds the app's translator; this file names the calls
-    // only in its search pattern.
-    hits.retain(|path| !path.ends_with("app/locale.rs") && !path.ends_with("locale_tests.rs"));
+    // Exactly two files may name the calls: locale.rs builds the app's translator, and this file
+    // lists them as its search pattern. Paths are compared whole, so no other file of either name
+    // is exempt, whatever the platform's separator.
+    let allowed = [
+        crate_root.join("src").join("app").join("locale.rs"),
+        crate_root.join("src").join("app").join("locale_tests.rs"),
+    ];
+    hits.retain(|path| !allowed.contains(path));
     assert!(hits.is_empty(), "build the app's translator only through locale.rs: {hits:?}");
 }
