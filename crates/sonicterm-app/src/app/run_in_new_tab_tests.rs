@@ -328,4 +328,8 @@ fn a_program_named_with_a_hash_keeps_the_configured_title() {
     app.__test_seed_tab("first");
     app.run_action(&action(&["/tmp/#ops watch"], RunCwd::Home, Some("Monitor")));
     assert_eq!(app.main().unwrap().tabs.tabs()[1].title, "Monitor");
+    app.run_action(&action(&["/tmp/#7ops watch"], RunCwd::Home, Some("Monitor")));
+    assert_eq!(app.main().unwrap().tabs.tabs()[2].title, "Monitor");
+    app.run_action(&action(&["/tmp/#7ops watch"], RunCwd::Home, None));
+    assert_eq!(app.main().unwrap().tabs.tabs()[3].title, "#7ops watch", "the file name, unchanged");
 }

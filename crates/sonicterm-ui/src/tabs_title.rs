@@ -148,7 +148,13 @@ pub(super) fn strip_index_prefix(title: &str) -> Option<&str> {
         // carries no position number to strip.
         return None;
     }
-    Some(&rest[digits_end..])
+    let after = &rest[digits_end..];
+    if !after.is_empty() && !after.starts_with(' ') {
+        // When: `after` runs straight on from the digits, they belong to a name such as `#7ops`
+        // and are no position number.
+        return None;
+    }
+    Some(after)
 }
 
 #[cfg(test)]

@@ -10,6 +10,9 @@ fn the_index_prefix_is_split_only_when_digits_follow_the_hash() {
     assert_eq!(strip_index_prefix("#12 ~/work"), Some(" ~/work"));
     assert_eq!(strip_index_prefix("#x ~/work"), None);
     assert_eq!(strip_index_prefix("Welcome"), None);
+    // Digits run into text are part of a name, not an index.
+    assert_eq!(strip_index_prefix("#7ops watch"), None);
+    assert_eq!(strip_index_prefix("#3"), Some(""));
     assert_eq!(title_body("#3 ~/work"), "~/work");
     assert_eq!(title_body("Welcome"), "Welcome");
 }
@@ -22,6 +25,7 @@ fn a_replaced_body_keeps_the_index() {
     // A leading `#` with no digits is text, not an index.
     assert_eq!(title_with_replaced_body("#ops watch", "Monitor"), "Monitor");
     assert_eq!(title_with_replaced_body("#x ~/work", "renamed"), "renamed");
+    assert_eq!(title_with_replaced_body("#7ops watch", "Monitor"), "Monitor");
 }
 
 /// A title within the width plus the rounding tolerance is kept whole; a longer one is cut at a
