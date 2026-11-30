@@ -104,8 +104,14 @@ class RustTests(unittest.TestCase):
 
 
 class ExitTests(unittest.TestCase):
+    def scratch(self) -> Path:
+        """A temporary folder removed after the test; `enterContext` needs Python 3.11."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        return Path(folder.name)
+
     def repository(self, files: dict[str, str]) -> Path:
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        root = self.scratch()
         subprocess.run(["git", "init", "-q", str(root)], check=True, timeout=60)
         for name, text in files.items():
             (root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -122,7 +128,7 @@ class ExitTests(unittest.TestCase):
     def test_an_unreadable_file_or_no_repository_is_an_error(self):
         broken = self.repository({"scripts/bad.py": "def (:\n"})
         self.assertEqual(scoped_multiplexer.main(["--root", str(broken)]), 2)
-        outside = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        outside = self.scratch()
         self.assertEqual(scoped_multiplexer.main(["--root", str(outside)]), 2)
 
     def test_vendored_and_unrelated_paths_are_not_scanned(self):
