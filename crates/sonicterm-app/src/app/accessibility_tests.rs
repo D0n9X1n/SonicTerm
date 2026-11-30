@@ -108,27 +108,6 @@ pub(super) fn app_with_tabs(titles: &[&str]) -> (App, WindowId) {
     (app, window_id)
 }
 
-/// Seed `count` tabs, connect a reader, mark `marked` tabs with `marks` before the connection,
-/// then ring tab `rings`: returns what the reader heard.
-pub(super) fn ring_after_marks(
-    count: usize,
-    marked: usize,
-    marks: fn(&mut TabMarks),
-    rings: usize,
-) -> String {
-    let titles: Vec<String> = (0..count).map(|index| format!("tab {index}")).collect();
-    let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
-    let (mut app, window_id) = app_with_tabs(&titles);
-    for tab in 0..marked {
-        app.registry.windows.get_mut(&window_id).unwrap().tabs.mark(tab, marks);
-    }
-    let start = Instant::now();
-    activate(&mut app, window_id, start);
-    app.registry.windows.get_mut(&window_id).unwrap().tabs.mark(rings, |marks| marks.bell = true);
-    let _ = app.flush_accessibility(start + Duration::from_secs(1));
-    announced(&app, window_id).map(|said| said.text).unwrap_or_default()
-}
-
 /// The model's bytes as allocated storage: hash tables through the repository's shared table
 /// estimate, vectors and strings by capacity.
 pub(super) fn allocated_bytes(state: &WindowAccessibility) -> usize {

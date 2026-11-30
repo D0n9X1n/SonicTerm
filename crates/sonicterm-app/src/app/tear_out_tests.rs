@@ -464,7 +464,7 @@ pub(super) fn assert_pty_marker(
     );
 }
 
-pub(super) fn fail_without_destination(
+pub(in crate::app) fn fail_without_destination(
     app: &mut App,
     transaction: DetachedTab,
     _screen_pos: Option<(i32, i32)>,

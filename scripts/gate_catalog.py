@@ -38,6 +38,13 @@ STEPS = (
          ("cargo", "test", "-p", "sonicterm-app", "--lib", "pty_close_baseline", "--", "--ignored", "--nocapture"),
          gate_model.HOSTS, 1200, "local", ("rust", "native"), ("macos-core", _WINDOWS_RUNTIME, "linux-core"),
          windows_preparations=(gate_model.Preparation(),)),
+    # The wide model sweep (#1974): the App against the independent model over 20 fixed seed bases,
+    # 20,000 sequences. It runs for minutes, so it is a step of its own.
+    gate_model.Step("a11y-model-sweep",
+         ("cargo", "test", "-p", "sonicterm-app", "--lib", "the_app_says_what_the_model_says_over_the_wide_sweep",
+          "--", "--ignored", "--nocapture"),
+         gate_model.HOSTS, 1800, "local", ("rust", "native"), ("macos-core", _WINDOWS_RUNTIME, "linux-core"),
+         windows_preparations=(gate_model.Preparation(),)),
     # Physical source size is platform independent; contract tests run before the tracked-tree scan.
     gate_model.Step("source-size", ("python3", "scripts/check-source-size.py"), gate_model.HOSTS, 120,
          "local", ("python",), ("tooling",)),

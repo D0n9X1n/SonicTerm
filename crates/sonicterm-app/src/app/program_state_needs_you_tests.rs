@@ -172,19 +172,102 @@ fn a_reload_without_needs_you_lists_the_tab_no_more_at_once() {
     assert!(app.accessible_inputs(child).unwrap().alerts.tabs.is_empty());
 }
 
-/// A done that arrives in the pane already holding keyboard focus keeps the existing lifetime: it
-/// shows until the pane gains focus again or is typed into.
+/// S1: a done reported by the pane the user is looking at (the active pane of the active tab of
+/// the focused, shown window) is seen as it arrives, so it marks nothing.
 #[test]
-fn done_in_the_focused_pane_shows_until_focus_returns() {
+fn done_in_the_focused_visible_pane_marks_nothing() {
     let (mut app, child, front, _back) = focused_two_tabs();
     feed(&mut app, front, "\x1b]7501;state=done\x07");
+    assert_eq!(markers(&mut app, child)[0], None, "seen as it arrived");
+}
+
+/// A focused child window of one tab split in two, the right split active; its panes left to
+/// right.
+fn focused_split() -> (App, WindowId, u64, u64) {
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    let child = app.__test_seed_child_window(&["split"]);
+    assert!(app.__test_child_split_active_right(child));
+    let leaves = app.registry.windows[&child].tab_states[0].tree.leaves();
+    app.handle_window_focus_changed(child, true);
     app.after_dispatch();
-    assert_eq!(markers(&mut app, child)[0], Some(StatusMarker::Done), "no new focus edge");
-    app.registry.windows.get_mut(&child).unwrap().tabs.activate(1);
+    (app, child, leaves[0], leaves[1])
+}
+
+/// S1 (B): an inactive split of the visible tab is not looked at, so its done marks [done];
+/// focusing that split clears it.
+#[test]
+fn done_in_an_inactive_split_marks_until_that_split_is_focused() {
+    let (mut app, child, left, right) = focused_split();
+    feed(&mut app, left, "\x1b]7501;state=done\x07");
+    assert_eq!(markers(&mut app, child), vec![Some(StatusMarker::Done)], "the left split marks");
+    let _ = right;
+    let direction = sonicterm_cfg::keymap::Direction::Left;
+    assert!(app.__test_invoke_focus_pane_dir_in_child(child, direction));
     app.after_dispatch();
-    app.registry.windows.get_mut(&child).unwrap().tabs.activate(0);
+    assert_eq!(markers(&mut app, child), vec![None], "focused");
+}
+
+/// S1: a pane hidden by another pane's zoom is not visible, so its done marks [done]; unzooming
+/// and focusing it clears it. The zoomed pane itself is visible, so its done marks nothing.
+#[test]
+fn done_in_a_pane_hidden_by_zoom_marks_and_the_zoomed_pane_does_not() {
+    let (mut app, child, left, right) = focused_split();
+    assert!(app.__test_invoke_toggle_active_pane_zoom_in_child(child));
+    app.after_dispatch();
+    feed(&mut app, right, "\x1b]7501;state=done\x07");
+    assert_eq!(markers(&mut app, child), vec![None], "the zoomed pane is looked at");
+    feed(&mut app, left, "\x1b]7501;state=done\x07");
+    assert_eq!(markers(&mut app, child), vec![Some(StatusMarker::Done)], "hidden by the zoom");
+    assert!(app.__test_invoke_toggle_active_pane_zoom_in_child(child));
+    let direction = sonicterm_cfg::keymap::Direction::Left;
+    assert!(app.__test_invoke_focus_pane_dir_in_child(child, direction));
+    app.after_dispatch();
+    assert_eq!(markers(&mut app, child), vec![None], "unzoomed and focused");
+}
+
+/// S1: a covered window is not looked at, so a done in its active pane marks [done]; once the
+/// window shows again and takes focus, the focus clears it.
+#[test]
+fn done_in_a_covered_window_marks_until_focus_returns() {
+    let (mut app, child, front, _back) = focused_two_tabs();
+    app.handle_window_occlusion(child, true);
+    app.after_dispatch();
+    feed(&mut app, front, "\x1b]7501;state=done\x07");
+    assert_eq!(markers(&mut app, child)[0], Some(StatusMarker::Done), "covered");
+    app.handle_window_occlusion(child, false);
+    app.handle_window_focus_changed(child, false);
+    app.after_dispatch();
+    app.handle_window_focus_changed(child, true);
     app.after_dispatch();
     assert_eq!(markers(&mut app, child)[0], None, "focus returned");
+}
+
+/// S1: error is unchanged, it clears on focus: one reported in the looked-at pane stays until a
+/// focus edge, and a blur and refocus ends it.
+#[test]
+fn error_in_the_focused_pane_clears_on_focus() {
+    let (mut app, child, front, _back) = focused_two_tabs();
+    feed(&mut app, front, "\x1b]7501;state=error\x07");
+    assert_eq!(markers(&mut app, child)[0], Some(StatusMarker::Error), "waits for a look");
+    app.handle_window_focus_changed(child, false);
+    app.after_dispatch();
+    app.handle_window_focus_changed(child, true);
+    app.after_dispatch();
+    assert_eq!(markers(&mut app, child)[0], None, "focus cleared it");
+}
+
+/// Rule 1 (visible): the active tab of a window without keyboard focus is not visible, so a bell
+/// there marks it like a background tab; the window's focus gain visits it.
+#[test]
+fn a_bell_on_the_active_tab_of_an_unfocused_window_marks_until_it_takes_focus() {
+    let (mut app, child, _front, _back) = focused_two_tabs();
+    app.handle_window_focus_changed(child, false);
+    app.after_dispatch();
+    let tabs = &mut app.registry.windows.get_mut(&child).unwrap().tabs;
+    assert!(tabs.mark(0, |marks| marks.bell = true), "the active tab is marked");
+    app.handle_window_focus_changed(child, true);
+    app.after_dispatch();
+    assert!(!app.registry.windows[&child].tabs.tabs()[0].marks.bell, "visited on focus");
 }
 
 /// Blocked and error each count as needing the user, listed while reported; left out of the

@@ -1,0 +1,1190 @@
+// Independent reference model of RULES.md (#1974 / #1978 / #1967): what a screen reader hears about tab
+// marks and jumps. Written from the rule list alone. std only, no unsafe, no dependencies.
+
+/// # Ambiguities
+///
+/// Each entry cites the binding decision in RULES.md ("Decisions on the model's 22 ambiguities") that it
+/// follows. Entries B1-B9 are the model's judgement calls for rule 9a and the rule 13 fallback, which no
+/// decision covers.
+///
+/// 1. **Time order (decision A1).** One global counter ticks once per mark, reader connection and wait
+///    start. Every "older"/"oldest" comparison uses it.
+///    - **One mark per tab and kind (rule 4a).** Making a mark lets go of any older unheard mark of the same
+///      kind on the same tab (a finished mark with other seconds is the same kind). So hearing the newest
+///      one, by an alert, an echo, a jump or the summary, settles that kind for the tab.
+/// 2. **News (decision A2).** A mark is news to a window if it was made after that window's reader
+///    connected, wherever it was made. A tab brought in later carries its later marks as news.
+///    - Marks already present at connect are said by the rule 9a summary, not one by one.
+///    - A mark made before the connect elsewhere and brought in after the summary was said is not news
+///      there. It is never said individually in that window and stays unheard, so a later reconnect's
+///      summary names it.
+///    - A said alert still hears every older mark the window holds (rule 5), news or not.
+/// 3. **Reconnecting (decision A3).**
+///    - `Reader { on: true }` on a window that already has a reader changes nothing.
+///    - `on: false` drops what was waiting: the pending health change, the alert wait and the pending
+///      summary.
+///    - The last words (rule 8), the last delivery time (spacing), the last alerts-turn time and the last
+///      health announcement time (the two intervals) belong to the window and survive reconnects.
+///    - Every connect that turns a reader on starts a rule 9a summary.
+/// 4. **Echo (decision A4).** An echo is decided at the alert's turn: when spacing and the interval allow
+///    and rule 15 picks the alert.
+///    - The echoing mark is heard unsaid, and nothing older is heard.
+///    - The turn is used: the interval restarts, so the next mark waits its own turn. Spacing does not
+///      restart, because nothing was said.
+///    - An echo is not an announcement, so a ready health change or summary can still be said in that
+///      flush.
+///    - `wake` counts a waiting echo like any waiting alert.
+/// 5. **Jumps are alerts announcements (decision A5).** A jump obeys spacing and the interval, restarts the
+///    interval, sets the last words, and is never deduplicated: it is said even when its words equal the
+///    last words. The last words are set only by alerts and jumps (including the rule 13 fallback), never by
+///    health or the summary.
+/// 6. **Close (decision A6).** Every unheard mark the window holds at that moment that is older than the
+///    closed tab's newest mark is let go, plus every unheard mark of the closed tab. "The closed tab's
+///    newest mark" is its newest mark in any state (unheard, heard or let go). A tab with no marks lets
+///    nothing go.
+/// 7. **Jump order (decision A7).**
+///    - **Panes (rule 10, amended).** A tab has N panes (default 1) in tree order 0..N, one active pane
+///      (default 0) and a needs-you state per pane. `Agent { tab }` is pane 0; `PaneAgent`, `Panes` and
+///      `ActivatePane` are the optional pane events. With one pane per tab nothing differs from a tab model.
+///    - **Needs-you pass, by pane.** First the other panes of the pressed window's active tab, after its
+///      active pane in tree order, wrapping (never the active pane itself). Then the pressed window's tabs
+///      after its active tab, wrapping (never the active tab), then every other open window in `WinId`
+///      order, each from its first tab, active tab included. Within each of those tabs the target is its
+///      first pane in tree order that needs the user, from pane 0, whichever pane is active there.
+///    - "Needs the user" is the pane's current agent state; a tab needs the user if any pane does.
+///    - **Fallback pass, by tab.** If no pane anywhere needs the user, a drawn bell or a drawn notification,
+///      which are equal targets (rule 10), over the tabs after the pressed window's active tab, wrapping,
+///      then other windows as above. A tab with both is said as a notification. Finished marks are never
+///      targets. The fallback does not change the target tab's active pane.
+///    - If the only pane that needs the user is the pressed window's active pane, nothing moves, and there
+///      is no fallback to bells or notifications (A7, amended).
+/// 8. **No target (decision A8).** A jump with no target changes nothing and cancels nothing.
+/// 9. **One pending jump (decision A9)** across all windows. A newer jump replaces it wherever it waits.
+/// 10. **Who says a jump (decision A10)** is decided at each delivery: the target window's reader, else the
+///     pressed window's. A normal jump that has neither at a flush or clock step is dropped.
+/// 11. **What a jump hears (decision A11).** Every unheard mark of the target tab with the jump's kind. It is
+///     said even when there is none, for example when that kind's source is unlisted.
+/// 12. **Leaving (decision A12).** A leave is a move to a different window, or a close. `Reorder`, a `Move`
+///     to the same window and a failed tear-out are not.
+/// 13. **Cross-window jumps (rule 13 amended, decision A13).**
+///     - Every jump whose target is in another window waits for that window's focus gain, whether it
+///       changes that window's tab or pane or only asks for focus (raise-only). A jump within the pressed
+///       window is a normal jump at once.
+///     - `Focus { win: target }` at a clock no later than press + 2000 ms (inclusive) makes it a normal
+///       jump. Only a focus gain after the press counts; focus the target window already had does not.
+///     - While it waits for focus, the jump itself does not count toward `wake`. Its fallback (B7-B9) does,
+///       at press + 2000 ms.
+/// 14. **Every jump (decision A14, corrected)** makes its target tab the active tab of its window, and for a
+///     needs-you target its target pane the active pane, at press time.
+///     - In the pressed window that is a visit, at the press, as A14 states, even when the model has given
+///       that window no `Focus` (a key press reaches the window it was pressed in).
+///     - In another window it is not a visit (Terms, visible: that window does not hold focus). The visit is
+///       the moment the tab becomes visible: that window's `Focus` while it is not covered and the tab is still
+///       its active tab. A focus within 2 s is the case A14 names. Needs-you is live state and is untouched.
+///     - If the fallback is said instead, the drawn marks stay. They clear only when the tab next becomes
+///       visible, which by the Terms definition ("Visiting a tab means it becomes visible ... used by A14")
+///       includes a `Focus` that comes after the 2 s; A14's "those marks stay" is read as "the fallback does
+///       not clear them", not as "a late focus does not either".
+///     - A newer jump (A9) does not change this: visiting depends only on what is visible.
+/// 14a. **Visible (Terms, rule 1 amended).** A tab is visible when it is the active tab of the window that
+///     holds keyboard focus (the last `Focus`) and that window is not covered or minimized (`Covered`, false
+///     by default). Zoom is not modelled: a zoom hides only other panes of the same tab, and the zoomed pane
+///     keeps that tab visible, so tab visibility, which is all rule 1 needs, does not change.
+///     - At most one tab is visible. When the visible tab changes to a tab, that tab is visited (its drawn
+///       bell, notification and finished marks clear). Making a tab active in a window without focus, or in
+///       a covered one, is not a visit.
+///     - Rule 1: a bell, notification or finished command marks a tab only while it is not visible, so the
+///       active tab of an unfocused or covered window is marked like a background tab. Needs-you (rule 2) is
+///       made whether or not the tab is visible.
+///     - Two visits are stated outright and kept unconditional: the jump's in the pressed window (A14) and
+///       the new active tab after a leave (A20, "counts as visited").
+///     - No window has focus at the start, so no tab is visible until a `Focus`.
+/// 15. **Sources (decision A15).** Removing bell, notification or finished also clears that kind's drawn
+///     marks. Needs-you state does not depend on sources.
+/// 16. **Finished repeats (decision A16).** A finished command while a finished mark is drawn is not new,
+///     even with a different duration.
+/// 17. **Health (decision A17).**
+///     - A change is measured against what the reader was last told. With no reader, the baseline follows
+///       the current state. A connecting reader starts from the current state.
+///     - A pending change is replaced by the current state, and a return to the told state cancels it.
+///     - A replaced change keeps its waiting place.
+///     - The error flag is ignored when there is no text. "Health recovered" is never assertive.
+///     - Health is its own segment (rule 17): it speaks at most once per `I` since it last spoke, with the
+///       same `I` value as the alerts segment but a separate clock, and spacing applies. A change inside
+///       that interval waits until it ends. Alerts, jumps, the fallback and the summary do not touch it.
+/// 18. **Ranking (decision A18).**
+///     - Readiness: a jump (including its fallback) and an alert need spacing and the alerts interval. A
+///       health change needs spacing and the health segment's own interval (rule 17). The summary needs
+///       spacing only.
+///     - Among ready ones: an assertive health change, then the jump, then the oldest waiting of health,
+///       summary and alert, by when each began to wait. A health change that its interval still holds is
+///       not ready, even when assertive.
+///     - So a ready non-assertive health change is said before a jump that the alerts interval still holds.
+/// 19. **Alert wait (decision A19).** The alert waits only while the window holds an unheard news mark it
+///     would say: its newest unheard news mark, echo or not (A4). The wait keeps its start time while that
+///     holds, and a new wait starts if it lapses. While a summary is pending the alert would say nothing
+///     (those marks fold into the summary), so it does not wait.
+/// 20. **Activation after a leave (decision A20).** When a tab leaves a window (a move to another window,
+///     or a close), another active tab stays active. If the active tab itself left, the tab now at its
+///     slot becomes active, else the last tab, and it counts as visited.
+/// 21. **Closed windows (decision A21)** keep their `WinId` and are skipped from then on. A window created
+///     with 0 tabs starts closed.
+/// 22. **Ignored events (decision A22).** Unknown tabs or windows are ignored, and a `Clock` that goes
+///     backwards is ignored. `wake` never reports a time earlier than the current clock.
+///
+/// ## Rule 9a (connect summary) and rule 13 (cross-window fallback)
+///
+/// - **B1. Summary content (amended, PM call).** When it is said, the summary covers every unheard mark the
+///   window holds then, whenever it was made. That folds in marks made after the connect and marks a tab
+///   brought in before the summary. It names each tab's newest unheard mark of each kind once: a tab with
+///   two bells appears once, under its newest bell, and a tab with a bell and a needs-you appears twice.
+///   Entries are ordered oldest first by that newest mark.
+/// - **B2. Summary format.** `"Alerts: "`, then the first four entries joined by `", "`, then `" +K"` when K
+///   more remain. Each entry is `"tab N: <kind>"`, with N the tab's number when said and `<kind>` worded as
+///   for alerts. K counts entries, not marks. Saying it hears every unheard mark the window holds.
+/// - **B3. "After the first tree."** The summary is never said in the flush that follows the connect event.
+///   It can be said at any later flush (same clock or later), subject to spacing. `wake` reports the
+///   spacing time. "Never at the same instant as the connect" is read as "never in the same delivery",
+///   not as "never at the same millisecond".
+/// - **B4. Summary ranking.** It sits in rule 15's "oldest waiting" pool, with the connect as its start.
+///   While it is pending, individual alerts are held, because their marks fold in.
+/// - **B5. Summary timing.** It sets spacing. It does not touch the interval and does not set the last
+///   words, so the next new mark is said normally once spacing allows.
+/// - **B6. Empty summary.** A pending summary is cancelled, silently, whenever the window holds no unheard
+///   marks. A mark made after that is an ordinary alert.
+/// - **B7. The fallback is the jump's announcement.** It ranks as the jump, obeys spacing and the interval,
+///   restarts the interval and sets the last words. It becomes due at press + 2000 ms. `wake` for the
+///   pressed window reports the latest of that time, spacing and the interval.
+/// - **B8. Fallback speaker and words.** Only the pressed window's reader says it. If that window has no
+///   reader once it is due, the jump is dropped.
+///   - Text: `"Could not bring the window forward: tab N <kind>"`, with N the tab's number when said and
+///     `<kind>` worded as for a jump. There is no colon after N.
+///   - It hears that tab's unheard marks of that kind.
+/// - **B9. The bound.** A `Focus` at exactly press + 2000 ms that comes before the fallback is said counts as
+///   in time (normal words). A flush at that clock says the fallback when it is ready. Once the fallback is
+///   said, or the jump is replaced or dropped, a `Focus` does nothing.
+#[allow(dead_code)]
+pub mod ambiguities {}
+
+use std::collections::BTreeMap;
+
+pub type TabId = u64;
+pub type WinId = usize; // index in creation order; also "the order windows opened"
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Bell,
+    Notify,
+    Finished(u64),
+    NeedsYou,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// Time advances to `ms` (milliseconds since start; never decreases).
+    Clock { ms: u64 },
+    /// A bell / notification / finished command (with its seconds) happens in tab `tab`.
+    Bell { tab: TabId },
+    Notify { tab: TabId },
+    Finished { tab: TabId, secs: u64 },
+    /// The agent in pane 0 of tab `tab` now reports blocked/error (`needs: true`) or anything else
+    /// (`needs: false`). With the default one pane per tab, that is the tab's agent.
+    Agent { tab: TabId, needs: bool },
+    /// Optional (rule 10 panes): the agent in pane `pane` (0-based, tree order) of tab `tab` reports.
+    PaneAgent { tab: TabId, pane: usize, needs: bool },
+    /// Optional (rule 10 panes): tab `tab` now has `count` panes (at least 1). Panes past the new count
+    /// are gone with their needs-you state; the active pane is clamped to the last pane.
+    Panes { tab: TabId, count: usize },
+    /// Optional (rule 10 panes): pane `pane` becomes the active pane of tab `tab`. It does not activate
+    /// the tab itself.
+    ActivatePane { tab: TabId, pane: usize },
+    /// Tab `tab` becomes the active tab of the window holding it.
+    Activate { tab: TabId },
+    /// Move tab `tab` to window `to` at position `index` (0-based, clamped); it becomes active there.
+    /// The source window's active tab stays the same tab if another was active, else the tab now at the
+    /// removed slot (or the last one) (A20). An empty source window closes (its reader with it).
+    Move { tab: TabId, to: WinId, index: usize },
+    /// Move tab `tab` within its window to position `index` (0-based); the active tab stays the same tab.
+    Reorder { tab: TabId, index: usize },
+    /// Close tab `tab`; the window's active tab becomes the same tab if another was active, else the tab now at
+    /// the closed slot (or the last one).
+    Close { tab: TabId },
+    /// A tear-out of `tab` that fails and is rolled back: nothing changes (rule 12).
+    FailedTearOut { tab: TabId },
+    /// The user presses the jump key in window `win` (rules 10–14).
+    Jump { win: WinId },
+    /// Window `win` gains native keyboard focus (and every other window loses it).
+    Focus { win: WinId },
+    /// Optional (Terms, visible): window `win` becomes covered or minimized (`covered: true`) or not.
+    /// Never covered by default.
+    Covered { win: WinId, covered: bool },
+    /// A reader connects to / disconnects from window `win`.
+    Reader { win: WinId, on: bool },
+    /// The listed sources become exactly these.
+    Sources { bell: bool, notify: bool, finished: bool, needs_you: bool },
+    /// Health of window `win` becomes `text` (None = nothing wrong); `error` makes it assertive.
+    Health { win: WinId, text: Option<String>, error: bool },
+}
+
+/// Minimum gap between two announcements in one window (Terms: spacing).
+const SPACING_MS: u64 = 500;
+/// How long a cross-window jump waits for the window's native focus gain (rule 13).
+const FOCUS_WAIT_MS: u64 = 2000;
+/// How many marks the connect summary names before "+K" (rule 9a).
+const SUMMARY_NAMED: usize = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hearing {
+    Unheard,
+    Heard,
+    LetGo,
+}
+
+#[derive(Clone, Debug)]
+struct Mark {
+    stamp: u64,
+    tab: TabId,
+    kind: Kind,
+    state: Hearing,
+}
+
+#[derive(Clone, Debug)]
+struct TabState {
+    drawn_bell: bool,
+    drawn_notify: bool,
+    drawn_finished: bool,
+    /// Needs-you per pane, in tree order; its length is the pane count (rule 10).
+    pane_needs: Vec<bool>,
+    active_pane: usize,
+    /// How many times the tab left a window (rule 12).
+    leaves: u64,
+}
+
+impl Default for TabState {
+    fn default() -> Self {
+        TabState {
+            drawn_bell: false,
+            drawn_notify: false,
+            drawn_finished: false,
+            pane_needs: vec![false],
+            active_pane: 0,
+            leaves: 0,
+        }
+    }
+}
+
+impl TabState {
+    /// RULE 2 / RULE 10: a tab needs the user when any of its panes does.
+    fn needs(&self) -> bool {
+        self.pane_needs.iter().any(|&nd| nd)
+    }
+}
+
+type HealthState = (Option<String>, bool);
+
+#[derive(Clone, Debug)]
+struct Window {
+    open: bool,
+    tabs: Vec<TabId>,
+    active: Option<TabId>,
+    reader: bool,
+    reader_since: u64,
+    /// Last announcement of any kind (spacing).
+    last_said: Option<u64>,
+    /// Last turn of the alerts segment: alert, echo, jump or fallback (interval).
+    last_alert: Option<u64>,
+    /// Last health announcement: the health segment's own interval (rule 17).
+    last_health: Option<u64>,
+    last_words: Option<String>,
+    alert_since: Option<u64>,
+    /// Pending connect summary, with the connect's stamp (rule 9a).
+    summary_since: Option<u64>,
+    /// True until the flush that follows the connect is over (rule 9a, B3).
+    summary_held: bool,
+    health_now: HealthState,
+    health_base: HealthState,
+    health_since: Option<u64>,
+    /// Covered or minimized (Terms, visible); false by default.
+    covered: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Jump {
+    tab: TabId,
+    win: WinId,
+    pressed: WinId,
+    kind: Kind,
+    leaves: u64,
+    /// Some(deadline) for a cross-window jump that has not had its focus gain (rule 13).
+    deadline: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JumpMode {
+    /// Cross-window, before the deadline, no focus yet: nobody can say it.
+    AwaitFocus,
+    /// Cross-window, deadline reached without focus: the pressed window says the fallback.
+    Fallback,
+    Normal,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Pick {
+    Health,
+    Summary,
+    Alert(usize),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Sources {
+    bell: bool,
+    notify: bool,
+    finished: bool,
+    needs_you: bool,
+}
+
+pub struct Model {
+    windows: Vec<Window>,
+    tab_states: BTreeMap<TabId, TabState>,
+    marks: Vec<Mark>,
+    sources: Sources,
+    interval: u64,
+    now: u64,
+    stamp: u64,
+    jump: Option<Jump>,
+    focus: Option<WinId>,
+    /// The tab that was visible after the last event (Terms, visible).
+    visible: Option<TabId>,
+}
+
+fn format_secs(secs: u64) -> String {
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m{:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{}h{:02}m", secs / 3600, (secs % 3600) / 60)
+    }
+}
+
+fn kind_label(kind: Kind) -> String {
+    match kind {
+        Kind::Bell => "bell".to_string(),
+        Kind::Notify => "notification".to_string(),
+        Kind::Finished(secs) => format!("finished after {}", format_secs(secs)),
+        Kind::NeedsYou => "needs you".to_string(),
+    }
+}
+
+fn same_kind(left: Kind, right: Kind) -> bool {
+    std::mem::discriminant(&left) == std::mem::discriminant(&right)
+}
+
+impl Model {
+    /// Windows with these tab counts. Tab ids are 1.. in window order then tab order. Tab 0 of each is active.
+    /// No window has focus, no reader, every source listed, the interval is `interval_ms`, spacing is 500 ms.
+    pub fn new(tabs_per_window: &[usize], interval_ms: u64) -> Self {
+        let mut windows = Vec::new();
+        let mut tab_states = BTreeMap::new();
+        let mut next_id: TabId = 1;
+        for &count in tabs_per_window {
+            let mut ids = Vec::new();
+            for _slot in 0..count {
+                ids.push(next_id);
+                tab_states.insert(next_id, TabState::default());
+                next_id += 1;
+            }
+            windows.push(Window {
+                open: !ids.is_empty(),
+                active: ids.first().copied(),
+                tabs: ids,
+                reader: false,
+                reader_since: 0,
+                last_said: None,
+                last_alert: None,
+                last_health: None,
+                last_words: None,
+                alert_since: None,
+                summary_since: None,
+                summary_held: false,
+                health_now: (None, false),
+                health_base: (None, false),
+                health_since: None,
+                covered: false,
+            });
+        }
+        Model {
+            windows,
+            tab_states,
+            marks: Vec::new(),
+            sources: Sources { bell: true, notify: true, finished: true, needs_you: true },
+            interval: interval_ms,
+            now: 0,
+            stamp: 0,
+            jump: None,
+            focus: None,
+            visible: None,
+        }
+    }
+
+    /// The tab ids of window `win`, in order (for the harness to map positions).
+    pub fn tabs(&self, win: WinId) -> Vec<TabId> {
+        self.windows.get(win).map(|wnd| wnd.tabs.clone()).unwrap_or_default()
+    }
+
+    // ---------- helpers ----------
+
+    fn next_stamp(&mut self) -> u64 {
+        self.stamp += 1;
+        self.stamp
+    }
+
+    fn win_ok(&self, win: WinId) -> bool {
+        self.windows.get(win).is_some_and(|wnd| wnd.open)
+    }
+
+    fn has_reader(&self, win: WinId) -> bool {
+        self.win_ok(win) && self.windows[win].reader
+    }
+
+    fn locate(&self, tab: TabId) -> Option<(WinId, usize)> {
+        for (win, wnd) in self.windows.iter().enumerate() {
+            if !wnd.open {
+                continue;
+            }
+            if let Some(pos) = wnd.tabs.iter().position(|&tb| tb == tab) {
+                return Some((win, pos));
+            }
+        }
+        None
+    }
+
+    fn number(&self, tab: TabId) -> Option<usize> {
+        self.locate(tab).map(|(_win, pos)| pos + 1)
+    }
+
+    fn source_on(&self, kind: Kind) -> bool {
+        match kind {
+            Kind::Bell => self.sources.bell,
+            Kind::Notify => self.sources.notify,
+            Kind::Finished(..) => self.sources.finished,
+            Kind::NeedsYou => self.sources.needs_you,
+        }
+    }
+
+    fn alert_words(&self, tab: TabId, kind: Kind) -> Option<String> {
+        // RULE 5 / RULE 11: N is the tab's number when it is said.
+        Some(format!("Alerts tab {}: {}", self.number(tab)?, kind_label(kind)))
+    }
+
+    fn make_mark(&mut self, tab: TabId, kind: Kind) {
+        // RULE 4 (A1): marks are ordered by one global counter; the stamp travels with the tab.
+        // RULE 4a: one unheard mark per tab and kind, its newest; the older one is settled (let go).
+        for mk in self.marks.iter_mut() {
+            if mk.tab == tab && mk.state == Hearing::Unheard && same_kind(mk.kind, kind) {
+                mk.state = Hearing::LetGo;
+            }
+        }
+        let stamp = self.next_stamp();
+        self.marks.push(Mark { stamp, tab, kind, state: Hearing::Unheard });
+    }
+
+    fn visit(&mut self, tab: TabId) {
+        // RULE 1: visiting a tab clears its drawn bell, notification and finished marks.
+        if let Some(st) = self.tab_states.get_mut(&tab) {
+            st.drawn_bell = false;
+            st.drawn_notify = false;
+            st.drawn_finished = false;
+        }
+    }
+
+    /// Terms (visible): the active tab of the focused window, if that window is not covered or minimized.
+    fn visible_tab(&self) -> Option<TabId> {
+        let win = self.focus.filter(|&win| self.win_ok(win) && !self.windows[win].covered)?;
+        self.windows[win].active
+    }
+
+    /// Terms / rule 1: a tab that becomes visible is visited.
+    fn refresh_visible(&mut self) {
+        let now = self.visible_tab();
+        if now != self.visible {
+            if let Some(tab) = now {
+                self.visit(tab);
+            }
+        }
+        self.visible = now;
+    }
+
+    /// Makes `tab` the active tab of `win`. Not a visit by itself; a visit happens if it becomes visible.
+    fn set_active(&mut self, win: WinId, tab: TabId) {
+        self.windows[win].active = Some(tab);
+    }
+
+    fn close_window(&mut self, win: WinId) {
+        // Move/Close (A21): an empty window closes, its reader with it.
+        let wnd = &mut self.windows[win];
+        wnd.open = false;
+        wnd.tabs.clear();
+        wnd.active = None;
+        wnd.reader = false;
+        wnd.alert_since = None;
+        wnd.summary_since = None;
+        wnd.summary_held = false;
+        wnd.health_since = None;
+        if self.focus == Some(win) {
+            self.focus = None;
+        }
+    }
+
+    /// Unheard marks the window holds, oldest first (indices into `marks`, which is in stamp order).
+    fn held_unheard(&self, win: WinId) -> Vec<usize> {
+        let wnd = &self.windows[win];
+        if !wnd.open {
+            return Vec::new();
+        }
+        (0..self.marks.len())
+            .filter(|&idx| self.marks[idx].state == Hearing::Unheard && wnd.tabs.contains(&self.marks[idx].tab))
+            .collect()
+    }
+
+    /// RULE 9 / A2: unheard marks held by `win` that were made after its reader connected, newest first.
+    fn news_marks(&self, win: WinId) -> Vec<usize> {
+        if !self.has_reader(win) {
+            return Vec::new();
+        }
+        let since = self.windows[win].reader_since;
+        let mut list: Vec<usize> =
+            self.held_unheard(win).into_iter().filter(|&idx| self.marks[idx].stamp > since).collect();
+        list.reverse();
+        list
+    }
+
+    fn is_echo(&self, win: WinId, idx: usize) -> bool {
+        // RULE 8: same words as the alert segment's last words is an echo; needs-you is always said.
+        let mark = &self.marks[idx];
+        if mark.kind == Kind::NeedsYou {
+            return false;
+        }
+        let words = self.alert_words(mark.tab, mark.kind);
+        words.is_some() && words == self.windows[win].last_words
+    }
+
+    /// RULE 5 / A19: the mark the alert would say: the newest unheard news mark, echo or not.
+    /// Nothing while a connect summary is pending (rule 9a, B4).
+    fn alert_candidate(&self, win: WinId) -> Option<usize> {
+        if self.windows[win].summary_since.is_some() {
+            return None;
+        }
+        self.news_marks(win).first().copied()
+    }
+
+    fn refresh_waits(&mut self) {
+        for win in 0..self.windows.len() {
+            // RULE 9a (B6): with no unheard marks, nothing is said.
+            if self.windows[win].summary_since.is_some() && self.held_unheard(win).is_empty() {
+                self.windows[win].summary_since = None;
+            }
+            // RULE 16 / A19: the alert keeps its place from when it began to wait, while it has a mark.
+            let waiting = self.alert_candidate(win).is_some();
+            if waiting {
+                if self.windows[win].alert_since.is_none() {
+                    let stamp = self.next_stamp();
+                    self.windows[win].alert_since = Some(stamp);
+                }
+            } else {
+                self.windows[win].alert_since = None;
+            }
+        }
+    }
+
+    fn jump_valid(&self, jump: &Jump) -> bool {
+        // RULE 12: dropped if its tab left the window it named, even if it came back.
+        let Some((win, _pos)) = self.locate(jump.tab) else { return false };
+        let leaves = self.tab_states.get(&jump.tab).map(|st| st.leaves);
+        win == jump.win && leaves == Some(jump.leaves)
+    }
+
+    fn jump_mode(&self, jump: &Jump) -> JumpMode {
+        match jump.deadline {
+            None => JumpMode::Normal,
+            Some(deadline) if self.now >= deadline => JumpMode::Fallback,
+            Some(..) => JumpMode::AwaitFocus,
+        }
+    }
+
+    fn jump_speaker(&self, jump: &Jump) -> Option<WinId> {
+        match self.jump_mode(jump) {
+            JumpMode::AwaitFocus => None,
+            // RULE 13: the fallback is heard by the pressed window's reader.
+            JumpMode::Fallback => self.has_reader(jump.pressed).then_some(jump.pressed),
+            // RULE 11 / A10: the target window's reader, else the pressed window's, decided at delivery.
+            JumpMode::Normal => {
+                if self.has_reader(jump.win) {
+                    Some(jump.win)
+                } else if self.has_reader(jump.pressed) {
+                    Some(jump.pressed)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    fn check_jump(&mut self) {
+        let drop_it = match &self.jump {
+            None => false,
+            Some(jump) => {
+                let unsayable = self.jump_mode(jump) != JumpMode::AwaitFocus && self.jump_speaker(jump).is_none();
+                // RULE 12 applies while it waits, including a cross-window jump waiting for focus (rule 13).
+                !self.jump_valid(jump) || unsayable
+            }
+        };
+        if drop_it {
+            self.jump = None;
+        }
+    }
+
+    /// The jump target: (tab, window, kind, pane to activate). The pane is Some only for needs-you.
+    fn find_jump_target(&self, pressed: WinId) -> Option<(TabId, WinId, Kind, Option<usize>)> {
+        let wnd = &self.windows[pressed];
+        let state = |tb: &TabId| self.tab_states.get(tb).cloned().unwrap_or_default();
+        // RULE 10 (amended): first the other panes of the active tab, after the active pane in tree
+        // order, wrapping; never the active pane itself.
+        if let Some(act) = wnd.active {
+            let st = state(&act);
+            let count = st.pane_needs.len();
+            for step in 1..count {
+                let pane = (st.active_pane + step) % count;
+                if st.pane_needs[pane] {
+                    return Some((act, pressed, Kind::NeedsYou, Some(pane)));
+                }
+            }
+        }
+        // RULE 10: then the later tabs of this window, wrapping (never the active tab), then other windows
+        // in the order they opened.
+        let mut order: Vec<(WinId, TabId)> = Vec::new();
+        let count = wnd.tabs.len();
+        let start = wnd
+            .active
+            .and_then(|act| wnd.tabs.iter().position(|&tb| tb == act))
+            .unwrap_or(0);
+        for step in 1..count {
+            order.push((pressed, wnd.tabs[(start + step) % count]));
+        }
+        for (win, other) in self.windows.iter().enumerate() {
+            if win == pressed || !other.open {
+                continue;
+            }
+            for &tb in &other.tabs {
+                order.push((win, tb));
+            }
+        }
+        for &(win, tb) in &order {
+            // Within such a tab, its first pane in tree order that needs the user.
+            if let Some(pane) = state(&tb).pane_needs.iter().position(|&nd| nd) {
+                return Some((tb, win, Kind::NeedsYou, Some(pane)));
+            }
+        }
+        // RULE 10 / A7 (amended): "no tab anywhere" includes the active tab, which now can need the user
+        // only through its active pane; then nothing moves, and there is no fallback.
+        if wnd.active.is_some_and(|act| state(&act).needs()) {
+            return None;
+        }
+        // RULE 10: the fallback keeps its tab-level order. A drawn bell and a drawn notification are equal;
+        // a tab with both is said as a notification.
+        let &(win, tb) = order.iter().find(|(_win, tb)| state(tb).drawn_bell || state(tb).drawn_notify)?;
+        let kind = if state(&tb).drawn_notify { Kind::Notify } else { Kind::Bell };
+        Some((tb, win, kind, None))
+    }
+
+    /// A20: after `tab` left window `win` from slot `pos` (already removed): another active tab stays
+    /// active; if `tab` was active, the tab now at its slot, else the last, becomes active and is visited.
+    /// An empty window closes.
+    fn after_leave(&mut self, win: WinId, pos: usize, tab: TabId) {
+        let count = self.windows[win].tabs.len();
+        if count == 0 {
+            self.close_window(win);
+        } else if self.windows[win].active == Some(tab) {
+            let next = self.windows[win].tabs[pos.min(count - 1)];
+            self.set_active(win, next);
+            // A20: it counts as visited, stated outright.
+            self.visit(next);
+        }
+    }
+
+    fn reorder(&mut self, tab: TabId, index: usize) {
+        let Some((win, pos)) = self.locate(tab) else { return };
+        let tabs = &mut self.windows[win].tabs;
+        tabs.remove(pos);
+        let ins = index.min(tabs.len());
+        tabs.insert(ins, tab);
+    }
+
+    fn set_pane_needs(&mut self, tab: TabId, pane: usize, needs: bool) {
+        // RULE 2: a tab that newly needs the user (any pane, after none did) gets a new mark, active or
+        // not. Moving does not change it. A22: an unknown tab or pane is ignored.
+        if self.locate(tab).is_none() {
+            return;
+        }
+        let Some(st) = self.tab_states.get_mut(&tab) else { return };
+        if pane >= st.pane_needs.len() {
+            return;
+        }
+        let was = st.needs();
+        st.pane_needs[pane] = needs;
+        if st.needs() && !was && self.sources.needs_you {
+            self.make_mark(tab, Kind::NeedsYou);
+        }
+    }
+
+    fn surface_mark(&mut self, tab: TabId, kind: Kind) {
+        // RULE 1 (amended): bell/notification/finished mark a tab only while it is not visible, and a repeat
+        // of the same kind while the tab already shows it is not new (A16). RULE 3: an unlisted source makes
+        // no mark.
+        if self.locate(tab).is_none() {
+            return;
+        }
+        if self.visible_tab() == Some(tab) || !self.source_on(kind) {
+            return;
+        }
+        let Some(st) = self.tab_states.get_mut(&tab) else { return };
+        let drawn = match kind {
+            Kind::Bell => &mut st.drawn_bell,
+            Kind::Notify => &mut st.drawn_notify,
+            Kind::Finished(..) => &mut st.drawn_finished,
+            Kind::NeedsYou => return,
+        };
+        if *drawn {
+            return;
+        }
+        *drawn = true;
+        self.make_mark(tab, kind);
+    }
+
+    // ---------- events ----------
+
+    pub fn apply(&mut self, event: Event) {
+        self.apply_event(event);
+        // Terms / rule 1: a tab that became visible through this event is visited. Run after every event,
+        // including the ones that return early.
+        self.refresh_visible();
+        self.refresh_waits();
+    }
+
+    fn apply_event(&mut self, event: Event) {
+        match event {
+            Event::Clock { ms } => {
+                // A22: the clock never goes backward.
+                self.now = self.now.max(ms);
+                self.check_jump();
+            }
+            Event::Bell { tab } => self.surface_mark(tab, Kind::Bell),
+            Event::Notify { tab } => self.surface_mark(tab, Kind::Notify),
+            Event::Finished { tab, secs } => self.surface_mark(tab, Kind::Finished(secs)),
+            Event::Agent { tab, needs } => self.set_pane_needs(tab, 0, needs),
+            Event::PaneAgent { tab, pane, needs } => self.set_pane_needs(tab, pane, needs),
+            Event::Panes { tab, count } => {
+                if self.locate(tab).is_none() {
+                    return;
+                }
+                // RULE 10 panes: a tab has at least one pane. Losing a needing pane is no mark (rule 2).
+                let Some(st) = self.tab_states.get_mut(&tab) else { return };
+                st.pane_needs.resize(count.max(1), false);
+                st.active_pane = st.active_pane.min(st.pane_needs.len() - 1);
+            }
+            Event::ActivatePane { tab, pane } => {
+                if self.locate(tab).is_none() {
+                    return;
+                }
+                let Some(st) = self.tab_states.get_mut(&tab) else { return };
+                if pane < st.pane_needs.len() {
+                    st.active_pane = pane;
+                }
+            }
+            Event::Activate { tab } => {
+                if let Some((win, _pos)) = self.locate(tab) {
+                    self.set_active(win, tab);
+                }
+            }
+            Event::Move { tab, to, index } => {
+                let Some((from, pos)) = self.locate(tab) else { return };
+                if !self.win_ok(to) {
+                    return;
+                }
+                if to == from {
+                    // A12: a move within the window is not a leave.
+                    self.reorder(tab, index);
+                    self.set_active(to, tab);
+                    return;
+                }
+                // RULE 7: the tab takes its marks along; they are found through the tab's window.
+                self.windows[from].tabs.remove(pos);
+                self.after_leave(from, pos, tab);
+                let ins = index.min(self.windows[to].tabs.len());
+                self.windows[to].tabs.insert(ins, tab);
+                self.set_active(to, tab);
+                // RULE 12 / A12: a move to another window is a leave.
+                if let Some(st) = self.tab_states.get_mut(&tab) {
+                    st.leaves += 1;
+                }
+            }
+            Event::Reorder { tab, index } => self.reorder(tab, index),
+            Event::Close { tab } => {
+                let Some((win, pos)) = self.locate(tab) else { return };
+                // RULE 6 / A6: marks this window holds now that are older than the closed tab's newest mark
+                // are let go, plus the closed tab's own; the window does not fall back to them.
+                let newest = self.marks.iter().filter(|mk| mk.tab == tab).map(|mk| mk.stamp).max();
+                let held = self.windows[win].tabs.clone();
+                for mk in self.marks.iter_mut() {
+                    if mk.state != Hearing::Unheard {
+                        continue;
+                    }
+                    let older = newest.is_some_and(|nw| mk.stamp < nw) && held.contains(&mk.tab);
+                    if mk.tab == tab || older {
+                        mk.state = Hearing::LetGo;
+                    }
+                }
+                self.windows[win].tabs.remove(pos);
+                self.tab_states.remove(&tab);
+                self.after_leave(win, pos, tab);
+            }
+            Event::Covered { win, covered } => {
+                if self.win_ok(win) {
+                    self.windows[win].covered = covered;
+                }
+            }
+            Event::FailedTearOut { .. } => {
+                // RULE 12: a rolled-back tear-out is not a leave; nothing changes.
+            }
+            Event::Jump { win } => {
+                if !self.win_ok(win) {
+                    return;
+                }
+                // A8: no target changes nothing and cancels nothing.
+                let Some((tab, target, kind, pane)) = self.find_jump_target(win) else { return };
+                // RULE 13 (amended): every jump into another window waits for its focus gain, whether it
+                // changes that window's tab or pane or only asks for focus.
+                let cross_window = target != win;
+                // A14 (corrected): every jump activates its tab and pane at once. In the pressed window that
+                // is a visit; in another window the visit is when the tab becomes visible (its focus gain).
+                self.set_active(target, tab);
+                if !cross_window {
+                    self.visit(tab);
+                }
+                if let (Some(pane), Some(st)) = (pane, self.tab_states.get_mut(&tab)) {
+                    st.active_pane = pane;
+                }
+                let leaves = self.tab_states.get(&tab).map(|st| st.leaves).unwrap_or(0);
+                // RULE 14 / A9: a newer jump replaces a waiting one, wherever it waits.
+                self.jump = Some(Jump {
+                    tab,
+                    win: target,
+                    pressed: win,
+                    kind,
+                    leaves,
+                    deadline: cross_window.then_some(self.now + FOCUS_WAIT_MS),
+                });
+            }
+            Event::Focus { win } => {
+                if !self.win_ok(win) {
+                    return;
+                }
+                self.focus = Some(win);
+                let now = self.now;
+                // A14 (corrected): the visit itself follows from visibility (refresh_visible).
+                // RULE 13 / A13: the native focus gain within 2 s (inclusive) makes it a normal jump.
+                if let Some(jump) = self.jump.as_mut() {
+                    if jump.win == win && jump.deadline.is_some_and(|deadline| now <= deadline) {
+                        jump.deadline = None;
+                    }
+                }
+            }
+            Event::Reader { win, on } => {
+                if !self.win_ok(win) {
+                    return;
+                }
+                if on {
+                    if !self.windows[win].reader {
+                        // RULE 9: no individual alert for marks already there.
+                        // RULE 9a / A3: every connect starts one summary, held past the first flush.
+                        let stamp = self.next_stamp();
+                        let wnd = &mut self.windows[win];
+                        wnd.reader = true;
+                        wnd.reader_since = stamp;
+                        wnd.health_base = wnd.health_now.clone();
+                        wnd.health_since = None;
+                        wnd.alert_since = None;
+                        wnd.summary_since = Some(stamp);
+                        wnd.summary_held = true;
+                    }
+                } else {
+                    // A3: a disconnect drops what was waiting; last words and timing stay.
+                    let wnd = &mut self.windows[win];
+                    wnd.reader = false;
+                    wnd.health_since = None;
+                    wnd.alert_since = None;
+                    wnd.summary_since = None;
+                    wnd.summary_held = false;
+                }
+            }
+            Event::Sources { bell, notify, finished, needs_you } => {
+                // RULE 3: removing a source lets its unheard marks go, in every window, for good.
+                let old = self.sources;
+                let removed = |kind: Kind| match kind {
+                    Kind::Bell => old.bell && !bell,
+                    Kind::Notify => old.notify && !notify,
+                    Kind::Finished(..) => old.finished && !finished,
+                    Kind::NeedsYou => old.needs_you && !needs_you,
+                };
+                for mk in self.marks.iter_mut() {
+                    if mk.state == Hearing::Unheard && removed(mk.kind) {
+                        mk.state = Hearing::LetGo;
+                    }
+                }
+                // A15: removing a source clears that kind's drawn marks; needs-you state is untouched.
+                for st in self.tab_states.values_mut() {
+                    if !bell {
+                        st.drawn_bell = false;
+                    }
+                    if !notify {
+                        st.drawn_notify = false;
+                    }
+                    if !finished {
+                        st.drawn_finished = false;
+                    }
+                }
+                self.sources = Sources { bell, notify, finished, needs_you };
+            }
+            Event::Health { win, text, error } => {
+                if !self.win_ok(win) {
+                    return;
+                }
+                // RULE 17 / A17: measured against what the reader was told; a pending change is replaced.
+                let state: HealthState = (text.clone(), error && text.is_some());
+                let reader = self.windows[win].reader;
+                let base = self.windows[win].health_base.clone();
+                let pending = self.windows[win].health_since;
+                let since = if !reader || state == base {
+                    None
+                } else if pending.is_some() {
+                    pending
+                } else {
+                    Some(self.next_stamp())
+                };
+                let wnd = &mut self.windows[win];
+                wnd.health_now = state.clone();
+                if !reader {
+                    wnd.health_base = state;
+                }
+                wnd.health_since = since;
+            }
+        }
+    }
+
+    // ---------- delivery ----------
+
+    fn say_health(&mut self, win: WinId) -> String {
+        // RULE 17: its text, or "Health recovered" once it clears.
+        let now = self.now;
+        let wnd = &mut self.windows[win];
+        let text = wnd.health_now.0.clone().unwrap_or_else(|| "Health recovered".to_string());
+        wnd.health_base = wnd.health_now.clone();
+        wnd.health_since = None;
+        wnd.last_said = Some(now);
+        wnd.last_health = Some(now);
+        text
+    }
+
+    fn say_jump(&mut self, win: WinId) -> Option<String> {
+        let jump = self.jump.take()?;
+        let number = self.number(jump.tab)?;
+        let text = if jump.deadline.is_some() {
+            // A14 (corrected): the fallback does not visit, so the tab's drawn marks stay.
+            // RULE 13 (B8): the fallback, never the normal jump words.
+            format!("Could not bring the window forward: tab {} {}", number, kind_label(jump.kind))
+        } else {
+            // RULE 11: named under the tab's number when said.
+            format!("Alerts tab {}: {}", number, kind_label(jump.kind))
+        };
+        // RULE 11 / A11: hears only that tab's marks of that kind.
+        for mk in self.marks.iter_mut() {
+            if mk.tab == jump.tab && mk.state == Hearing::Unheard && same_kind(mk.kind, jump.kind) {
+                mk.state = Hearing::Heard;
+            }
+        }
+        // A5: an alerts announcement: restarts the interval and sets the last words; never deduplicated.
+        let now = self.now;
+        let wnd = &mut self.windows[win];
+        wnd.last_said = Some(now);
+        wnd.last_alert = Some(now);
+        wnd.last_words = Some(text.clone());
+        Some(text)
+    }
+
+    fn say_summary(&mut self, win: WinId) -> Option<String> {
+        // RULE 9a: oldest first, four named, then "+K"; saying it hears every unheard mark held.
+        let held = self.held_unheard(win);
+        self.windows[win].summary_since = None;
+        if held.is_empty() {
+            return None;
+        }
+        // B1 / RULE 4a: the held unheard marks are already one per tab and kind, oldest first.
+        let newest = &held;
+        let mut entries = Vec::new();
+        for &idx in newest.iter().take(SUMMARY_NAMED) {
+            let mark = &self.marks[idx];
+            entries.push(format!("tab {}: {}", self.number(mark.tab)?, kind_label(mark.kind)));
+        }
+        let mut text = format!("Alerts: {}", entries.join(", "));
+        if newest.len() > SUMMARY_NAMED {
+            text.push_str(&format!(" +{}", newest.len() - SUMMARY_NAMED));
+        }
+        for &idx in &held {
+            self.marks[idx].state = Hearing::Heard;
+        }
+        // RULE 9a (B5): spacing only; not the interval, not the last words.
+        self.windows[win].last_said = Some(self.now);
+        Some(text)
+    }
+
+    fn say_alert(&mut self, win: WinId, idx: usize) -> Option<String> {
+        if self.is_echo(win, idx) {
+            // RULE 8 / A4: decided at the alert's turn; heard unsaid, nothing older; the turn is used.
+            self.marks[idx].state = Hearing::Heard;
+            self.windows[win].last_alert = Some(self.now);
+            return None;
+        }
+        let (tab, kind, stamp) = (self.marks[idx].tab, self.marks[idx].kind, self.marks[idx].stamp);
+        let words = self.alert_words(tab, kind)?;
+        // RULE 5: saying it hears it and every older mark the window holds.
+        let held = self.windows[win].tabs.clone();
+        for mk in self.marks.iter_mut() {
+            if mk.state == Hearing::Unheard && mk.stamp <= stamp && held.contains(&mk.tab) {
+                mk.state = Hearing::Heard;
+            }
+        }
+        let now = self.now;
+        let wnd = &mut self.windows[win];
+        wnd.last_words = Some(words.clone());
+        wnd.last_alert = Some(now);
+        wnd.last_said = Some(now);
+        Some(words)
+    }
+
+    fn alert_ready_at(&self, win: WinId) -> u64 {
+        // RULE 16: the alerts segment speaks at most once per interval (alerts and jumps, A5).
+        self.windows[win].last_alert.map_or(0, |at| at + self.interval)
+    }
+
+    fn health_ready_at(&self, win: WinId) -> u64 {
+        // RULE 17: the health segment speaks at most once per its own interval, apart from alerts.
+        self.windows[win].last_health.map_or(0, |at| at + self.interval)
+    }
+
+    fn spacing_ready_at(&self, win: WinId) -> u64 {
+        self.windows[win].last_said.map_or(0, |at| at + SPACING_MS)
+    }
+
+    /// Deliver what is due at the current clock, at most one announcement per window that has a reader.
+    /// Returns each delivery as (window, text). Call it after every event.
+    pub fn flush(&mut self) -> Vec<(WinId, String)> {
+        self.check_jump();
+        self.refresh_waits();
+        let mut out = Vec::new();
+        for win in 0..self.windows.len() {
+            if !self.has_reader(win) || self.now < self.spacing_ready_at(win) {
+                continue;
+            }
+            let interval_ok = self.now >= self.alert_ready_at(win);
+            let health_ok = self.now >= self.health_ready_at(win);
+            // RULE 15 / A18: one per delivery: assertive health, then a jump, then the oldest waiting.
+            let wnd = &self.windows[win];
+            let health_waiting = health_ok && wnd.health_since.is_some();
+            if health_waiting && wnd.health_now.1 {
+                let text = self.say_health(win);
+                out.push((win, text));
+                continue;
+            }
+            let jump_here =
+                interval_ok && self.jump.as_ref().is_some_and(|jump| self.jump_speaker(jump) == Some(win));
+            if jump_here {
+                if let Some(text) = self.say_jump(win) {
+                    out.push((win, text));
+                }
+                continue;
+            }
+            let mut pool: Vec<(u64, Pick)> = Vec::new();
+            if let (Some(since), true) = (wnd.health_since, health_ok) {
+                pool.push((since, Pick::Health));
+            }
+            if let (Some(since), false) = (wnd.summary_since, wnd.summary_held) {
+                pool.push((since, Pick::Summary));
+            }
+            if interval_ok {
+                if let (Some(idx), Some(since)) = (self.alert_candidate(win), wnd.alert_since) {
+                    pool.push((since, Pick::Alert(idx)));
+                }
+            }
+            // RULE 15: the oldest waiting first. An echo (A4) says nothing, so the next ready one may speak.
+            pool.sort_by_key(|entry| entry.0);
+            for &(_since, pick) in &pool {
+                let text = match pick {
+                    Pick::Health => Some(self.say_health(win)),
+                    Pick::Summary => self.say_summary(win),
+                    Pick::Alert(idx) => self.say_alert(win, idx),
+                };
+                if let Some(text) = text {
+                    out.push((win, text));
+                    break;
+                }
+            }
+        }
+        // RULE 9a (B3): the flush that follows the connect is over.
+        for wnd in self.windows.iter_mut() {
+            wnd.summary_held = false;
+        }
+        self.refresh_waits();
+        out
+    }
+
+    /// For each window with a reader: the earliest time (ms) something waiting can be said, or None if
+    /// nothing waits.
+    pub fn wake(&self) -> Vec<(WinId, Option<u64>)> {
+        // RULE 18: report when the next waiting announcement can be said; nothing when nothing waits.
+        let mut out = Vec::new();
+        for win in 0..self.windows.len() {
+            if !self.has_reader(win) {
+                continue;
+            }
+            let base = self.spacing_ready_at(win);
+            let turn = base.max(self.alert_ready_at(win));
+            let mut times: Vec<u64> = Vec::new();
+            if self.windows[win].health_since.is_some() {
+                times.push(base.max(self.health_ready_at(win)));
+            }
+            if self.windows[win].summary_since.is_some() {
+                times.push(base);
+            }
+            if let Some(jump) = self.jump.as_ref().filter(|jump| self.jump_valid(jump)) {
+                match self.jump_mode(jump) {
+                    // A13: the waiting jump does not count; its fallback does, at press + 2000 ms.
+                    JumpMode::AwaitFocus => {
+                        if jump.pressed == win {
+                            times.push(turn.max(jump.deadline.unwrap_or(0)));
+                        }
+                    }
+                    JumpMode::Fallback | JumpMode::Normal => {
+                        if self.jump_speaker(jump) == Some(win) {
+                            times.push(turn);
+                        }
+                    }
+                }
+            }
+            if self.alert_candidate(win).is_some() {
+                times.push(turn);
+            }
+            out.push((win, times.into_iter().min().map(|at| at.max(self.now))));
+        }
+        out
+    }
+}

@@ -266,12 +266,12 @@ receives keys and IME at once. A reload of `strong_focus` applies to a ring
 already drawn. A ring marks the focused segment; `[accessibility] strong_focus` doubles it.
 
 `focus_next_needs_you` (palette: "Go to Next Agent Needing You") has no default
-binding and is allowed in READONLY, because it only moves focus. It goes to the
-next tab whose agent reports blocked or error over OSC 7501 (see
-[Usage](Usage)), after the active tab and wrapping, never staying on the active
-tab; with none in this window it goes to the first such tab of another terminal
-window, in the order the windows opened, and asks the platform to bring that
-window forward; the platform may refuse (on Wayland a program cannot take focus,
+binding and is allowed in READONLY, because it only moves focus. It goes to an
+agent that reports blocked or error over OSC 7501 (see [Usage](Usage)): first to
+another waiting split of the active tab, then to the later tabs, wrapping, then
+to such a tab of another terminal window, in the order the windows opened, and
+it never stays on the active pane. For another window it asks the platform to
+bring that window forward; the platform may refuse (on Wayland a program cannot take focus,
 and a minimized window is not raised), and then focus stays where it was. It runs
 only from a key, a palette entry or a click you made in SonicTerm, so SonicTerm is
 already the active app; an agent's MCP `focus_pane` never brings a window forward.
@@ -282,7 +282,16 @@ tmux or rmux; working, done and finished commands are never followed. With nothi
 to go to, it does nothing. A connected screen reader hears where focus went, for
 example "Alerts tab 3: needs you", as an `alerts` announcement, even when the
 `needs_you` source is left out of the alerts segment; with no reader on the window
-it went to, the window where you pressed the key says it.
+it went to, the window where you pressed the key says it. Who says it is decided
+when it is said, under the tab's number then, and a tab that leaves its window
+before then is not said. Within the same window it is said at once. A jump into
+another window, whether it changes that window's tab or only raises it, is said
+once that window takes focus within 2 s; otherwise the window where you pressed
+the key says once "Could not bring the window forward: tab 3 needs you" instead.
+A newer jump replaces one still waiting. Such a jump counts as a visit, which
+clears the tab's marks, only once that window takes focus within 2 s; with the
+fallback, the tab's marks stay, since the tab never became visible (see
+[Usage](Usage), Program status marker).
 
 ![SonicTerm after focus_next_needs_you: the tab marked [!] is active and its right split, where an agent asks to allow an edit, holds the cursor](https://raw.githubusercontent.com/D0n9X1n/SonicTerm/main/assets/screenshots/needs-you-jump.png)
 

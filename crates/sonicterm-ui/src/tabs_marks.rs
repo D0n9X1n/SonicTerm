@@ -30,6 +30,12 @@ pub(super) fn next_arrival() -> u64 {
     ARRIVAL.fetch_add(1, Ordering::Relaxed) + 1
 }
 
+/// A new stamp from the same counter marks take theirs from, for a wait that must keep its place
+/// among marks and other waits that began at the same instant.
+pub fn next_wait_stamp() -> u64 {
+    next_mark_serial()
+}
+
 /// The serial of the newest mark any tab has got so far; a mark made later has a higher one.
 // Ordering: MARK_SERIAL uses Relaxed; a reader only compares serials it read itself.
 #[must_use]
@@ -90,11 +96,12 @@ impl KindMarks {
 }
 
 impl TabBar {
-    /// Mark the tab at `index` with `update` unless it is the active tab. Returns whether the
-    /// tab's drawn mark appeared, the only change that repaints the tab bar.
+    /// Mark the tab at `index` with `update` unless the user sees it: it is the active tab of a
+    /// seen bar. Returns whether the tab's drawn mark appeared, the only change that repaints the
+    /// tab bar.
     pub fn mark(&mut self, index: usize, update: impl FnOnce(&mut TabMarks)) -> bool {
-        if index == self.active {
-            // When: index is the active tab, the user already sees it.
+        if index == self.active && !self.unseen {
+            // When: index is the active tab of a seen bar, the user already sees it.
             return false;
         }
         let Some(tab) = self.tabs.get_mut(index) else {
@@ -118,6 +125,52 @@ impl TabBar {
         !before.is_marked() && after.is_marked()
     }
 
+    /// Whether the user sees this bar's active tab now, as the App decides it (Terms, visible). A
+    /// bar that turns seen visits its active tab, so a tab activated unseen is visited only when
+    /// it comes into view.
+    pub fn set_seen(&mut self, seen: bool) {
+        let turned_seen = self.unseen && seen;
+        self.unseen = !seen;
+        if turned_seen {
+            self.visit_active();
+        }
+    }
+
+    /// Visit the active tab: its drawn bell, notification and finished marks clear, so the next
+    /// one is new.
+    pub fn visit_active(&mut self) {
+        let active = self.active;
+        if let Some(tab) = self.tabs.get_mut(active) {
+            tab.marks = TabMarks::default();
+        }
+    }
+
+    /// Give each tab `marks` names its drawn marks back, as they were before a change that is
+    /// being undone.
+    pub fn restore_marks(&mut self, marks: &[(TabId, TabMarks)]) {
+        for (id, drawn) in marks {
+            if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == *id) {
+                tab.marks = *drawn;
+            }
+        }
+    }
+
+    /// Clear every tab's drawn marks of a kind `listed` rejects: a source left out draws nothing,
+    /// and listing it again shows only marks made after that.
+    pub fn clear_unlisted_marks(&mut self, listed: impl Fn(MarkKind) -> bool) {
+        for tab in &mut self.tabs {
+            if !listed(MarkKind::Bell) {
+                tab.marks.bell = false;
+            }
+            if !listed(MarkKind::Notify) {
+                tab.marks.notify = false;
+            }
+            if !listed(MarkKind::Finished(0)) {
+                tab.marks.finished_secs = None;
+            }
+        }
+    }
+
     /// Record that an agent in tab `index` newly needs the user, as the newest mark, so a reader
     /// hears it in the order it happened among bells and finishes. Nothing is stored on the tab,
     /// whose status marker shows it.
@@ -137,14 +190,13 @@ impl TabBar {
             .map_or((0, None), |(serial, id, kind)| (serial, Some((id, kind))))
     }
 
-    /// The newest mark here that no reader has heard, with its serial, tab and kind; `None` when
-    /// the newest mark here is heard, or is older than a mark a closed tab took with it. A mark
-    /// heard in another window before its tab moved here stays heard.
+    /// The newest mark here that no reader has heard, with its serial, tab and kind. A mark heard
+    /// or let go in another window before its tab moved here stays so.
     pub fn newest_unheard_mark(&self) -> Option<(u64, TabId, MarkKind)> {
         self.tabs
             .iter()
             .flat_map(|tab| tab.kind_marks.all().map(move |mark| (mark, tab.id)))
-            .filter(|(mark, _)| !mark.heard && mark.serial > self.closed_mark)
+            .filter(|(mark, _)| !mark.heard)
             .max_by_key(|(mark, _)| mark.serial)
             .map(|(mark, id)| (mark.serial, id, mark.kind))
     }
@@ -171,6 +223,50 @@ impl TabBar {
         self.tabs.iter().find(|tab| tab.id == id).map(|tab| tab.arrival)
     }
 
+    /// Let go, unsaid, every unheard mark here of a kind `listed` rejects, wherever a reader is.
+    pub fn let_go_unlisted(&mut self, listed: impl Fn(MarkKind) -> bool) {
+        for tab in &mut self.tabs {
+            tab.kind_marks.hear(|mark| !mark.heard && !listed(mark.kind));
+        }
+    }
+
+    /// The newest unheard mark here made after serial `after` other than tab `skip`'s mark of
+    /// kind `skip_kind`.
+    #[must_use]
+    pub fn newest_unheard_except(
+        &self,
+        skip: Option<(TabId, MarkKind)>,
+        after: u64,
+    ) -> Option<(u64, TabId, MarkKind)> {
+        self.tabs
+            .iter()
+            .flat_map(|tab| tab.kind_marks.all().map(move |mark| (mark, tab.id)))
+            .filter(|(mark, _)| !mark.heard && mark.serial > after)
+            .filter(|(mark, id)| {
+                skip.is_none_or(|(tab, kind)| !(tab == *id && same_kind(kind, mark.kind)))
+            })
+            .max_by_key(|(mark, _)| mark.serial)
+            .map(|(mark, id)| (mark.serial, id, mark.kind))
+    }
+
+    /// Every unheard mark here, oldest first: each tab's newest of each kind, with its tab's index.
+    #[must_use]
+    pub fn unheard_marks_oldest_first(&self) -> Vec<(u64, usize, MarkKind)> {
+        let mut marks: Vec<(u64, usize, MarkKind)> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .flat_map(|(index, tab)| {
+                tab.kind_marks
+                    .all()
+                    .filter(|mark| !mark.heard)
+                    .map(move |mark| (mark.serial, index, mark.kind))
+            })
+            .collect();
+        marks.sort_by_key(|(serial, _, _)| *serial);
+        marks
+    }
+
     /// Tab `id`'s newest mark of `kind`, if any.
     #[must_use]
     pub fn mark_of_kind(&self, id: TabId, kind: MarkKind) -> Option<TabMark> {
@@ -180,6 +276,11 @@ impl TabBar {
 }
 
 impl KindMarks {
+    /// Let go, unsaid, every held mark up to `serial`.
+    pub(super) fn let_go_through(&mut self, serial: u64) {
+        self.hear(|mark| mark.serial <= serial);
+    }
+
     /// Mark heard every held mark `which` selects.
     fn hear(&mut self, which: impl Fn(&TabMark) -> bool) {
         for slot in [&mut self.bell, &mut self.notify, &mut self.finished, &mut self.needs_you] {

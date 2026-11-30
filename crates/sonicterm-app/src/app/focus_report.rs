@@ -18,26 +18,36 @@ pub(crate) struct FocusReportState {
     keyboard_window: Option<WindowId>,
     /// The pane last told it gained focus, until it is told it lost it.
     holder: Option<u64>,
-    /// A jump into another window that changed nothing there and only asked the platform to
-    /// focus it: said once that window's native focus confirms it, if that comes by the deadline.
+    /// A jump into another window: said once that window's native focus confirms it, if that
+    /// comes by the deadline, else the fallback is said in the window the key was pressed in.
     pub(super) awaiting_focus: Option<AwaitedJump>,
+    /// The alert sources last applied to drawn marks: a source left out since clears its marks
+    /// once.
+    pub(super) drawn_sources: Option<sonicterm_cfg::status_line::AlertsSettings>,
 }
 
-/// A jump announced only once its target window gains native focus.
+/// A jump into another window, announced only once that window gains native focus.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct AwaitedJump {
     /// The window the key was pressed in.
     pub(super) source: WindowId,
     /// The window asked to come forward.
     pub(super) target: WindowId,
-    /// Its tab number, one-based, and why it needs the user.
-    pub(super) tab: usize,
+    /// The tab it named, never its number, and its arrival stamp then: a tab that left, or left
+    /// and came back, cancels the jump.
+    pub(super) tab: sonicterm_ui::tabs::TabId,
+    pub(super) arrival: u64,
+    /// Why it needs the user.
     pub(super) kind: sonicterm_ui::tabs::MarkKind,
-    /// After this, a focus gain no longer confirms the jump.
+    /// After this, a focus gain no longer confirms the jump, and it falls back.
     pub(super) deadline: std::time::Instant,
+    /// The fallback was queued at the deadline; a focus gain at the deadline itself, before the
+    /// fallback is said, still confirms the jump (A13, B9).
+    pub(super) fallen_back: bool,
 }
 
-/// How long a jump waits for its window's focus before it is never said.
+/// How long a jump into another window waits for its focus before it falls back to being said,
+/// as "Could not bring the window forward", in the window the key was pressed in.
 pub(super) const JUMP_FOCUS_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl App {
@@ -61,16 +71,71 @@ impl App {
         }
     }
 
-    /// `win_id` gained focus: a jump awaiting it, still in time, is said now; any other waiting
-    /// jump is dropped, since focus went elsewhere.
+    /// `win_id` gained focus: a jump awaiting it, still in time, is said now. A jump awaiting
+    /// another window keeps waiting, so it is never dropped unsaid: its window may still come
+    /// forward, and at its deadline it falls back.
     fn confirm_awaited_jump(&mut self, win_id: WindowId) {
+        if !self.focus_report.awaiting_focus.is_some_and(|jump| jump.target == win_id) {
+            // When: no jump awaits `win_id`, nothing changes.
+            return;
+        }
         let Some(jump) = self.focus_report.awaiting_focus.take() else {
             // When: `awaiting_focus` is None, no jump waits for focus.
             return;
         };
-        if jump.target == win_id && (self.dispatch_clock)() <= jump.deadline {
-            self.announce_jump((jump.source, jump.target), jump.tab, jump.kind);
+        if jump.fallen_back && (self.dispatch_clock)() > jump.deadline {
+            // When: focus came after the deadline, the queued fallback stands.
+            self.focus_report.awaiting_focus = Some(jump);
+            return;
         }
+        let current = self
+            .registry
+            .windows
+            .get(&jump.target)
+            .and_then(|window| window.tabs.arrival_of(jump.tab))
+            .is_some_and(|arrival| arrival == jump.arrival);
+        if current && (self.dispatch_clock)() <= jump.deadline {
+            self.announce_jump_to((jump.source, jump.target), jump.tab, jump.kind);
+        }
+    }
+
+    /// A jump into another window whose focus did not come by its deadline falls back, once, to
+    /// being said in the window the key was pressed in; returns the deadline while one waits.
+    pub(super) fn expire_awaited_jump(
+        &mut self,
+        now: std::time::Instant,
+    ) -> Option<std::time::Instant> {
+        let jump = self.focus_report.awaiting_focus?;
+        if now < jump.deadline {
+            // When: `now` is before the deadline, focus may still confirm it; wake then. A focus
+            // edge at the deadline itself still confirms it, but a flush there falls back.
+            return Some(jump.deadline);
+        }
+        if jump.fallen_back {
+            // When: `fallen_back`, the fallback is queued already and its slot drives the wake.
+            return None;
+        }
+        let current = self
+            .registry
+            .windows
+            .get(&jump.target)
+            .and_then(|window| window.tabs.arrival_of(jump.tab))
+            .is_some_and(|arrival| arrival == jump.arrival);
+        let queued = current
+            && self.announce_not_forward(
+                (jump.source, jump.target),
+                jump.tab,
+                jump.arrival,
+                jump.kind,
+            );
+        match self.focus_report.awaiting_focus.as_mut() {
+            Some(waiting) if queued => waiting.fallen_back = true,
+            _ => {
+                // The tab left, or no reader would say the fallback: nothing waits any more.
+                self.focus_report.awaiting_focus = None;
+            }
+        }
+        None
     }
 
     /// The window the platform last reported focused.

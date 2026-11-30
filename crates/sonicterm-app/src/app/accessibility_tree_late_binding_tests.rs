@@ -8,10 +8,10 @@ use sonicterm_cfg::keymap::Action;
 use sonicterm_cfg::status_line::{AlertsSettings, StatusSegmentId};
 use std::time::{Duration, Instant};
 
-const BLOCKED: &[u8] = b"\x1b]7501;state=blocked:kind=permission\x07";
+pub(super) const BLOCKED: &[u8] = b"\x1b]7501;state=blocked:kind=permission\x07";
 
 /// Hand `pane_id` an OSC 7501 report as its VT worker and the event loop do.
-fn report(app: &mut App, pane_id: u64, bytes: &[u8]) {
+pub(super) fn report(app: &mut App, pane_id: u64, bytes: &[u8]) {
     let summary = {
         let pane = app.registry.pane_mut(pane_id).unwrap();
         let events = pane.parser.lock().advance(bytes);
@@ -24,23 +24,23 @@ fn report(app: &mut App, pane_id: u64, bytes: &[u8]) {
 }
 
 /// The pane of tab `tab` in `window_id`.
-fn pane_of(app: &App, window_id: WindowId, tab: usize) -> u64 {
+pub(super) fn pane_of(app: &App, window_id: WindowId, tab: usize) -> u64 {
     app.registry.windows[&window_id].tab_states[tab].active_pane
 }
 
 /// Block tab `tab` of `window_id`.
-fn block(app: &mut App, window_id: WindowId, tab: usize) {
+pub(super) fn block(app: &mut App, window_id: WindowId, tab: usize) {
     let pane = pane_of(app, window_id, tab);
     report(app, pane, BLOCKED);
 }
 
 /// Ring the bell of tab `tab` of `window_id`.
-fn ring(app: &mut App, window_id: WindowId, tab: usize) {
+pub(super) fn ring(app: &mut App, window_id: WindowId, tab: usize) {
     app.registry.windows.get_mut(&window_id).unwrap().tabs.mark(tab, |marks| marks.bell = true);
 }
 
 /// Window `titles` as a headless child, tab 1 active, laid out, with a window number.
-fn child(app: &mut App, titles: &[&str]) -> WindowId {
+pub(super) fn child(app: &mut App, titles: &[&str]) -> WindowId {
     let id = app.__test_seed_child_window(titles);
     app.registry.window_keys.intern(id);
     let window = app.registry.windows.get_mut(&id).unwrap();
@@ -51,7 +51,7 @@ fn child(app: &mut App, titles: &[&str]) -> WindowId {
 }
 
 /// An app with windows A and B of `titles`, A holding keyboard focus, and readers on `readers`.
-fn windows(
+pub(super) fn windows(
     a_titles: &[&str],
     b_titles: &[&str],
     readers: (bool, bool),
@@ -78,7 +78,7 @@ fn windows(
 }
 
 /// Move tab `from` of `source` to position `to` of `target`, as a drag does.
-fn move_tab(app: &mut App, source: WindowId, from: usize, target: WindowId, to: usize) {
+pub(super) fn move_tab(app: &mut App, source: WindowId, from: usize, target: WindowId, to: usize) {
     app.transfer_tab(Some(source), from, Some(target), to).expect("the tab moves");
     app.after_dispatch();
     for window in [source, target] {
@@ -89,12 +89,16 @@ fn move_tab(app: &mut App, source: WindowId, from: usize, target: WindowId, to: 
 }
 
 /// Jump from `window_id` to the next tab that needs the user.
-fn jump(app: &mut App, window_id: WindowId) {
+pub(super) fn jump(app: &mut App, window_id: WindowId) {
     assert!(app.run_action_for_window(&Action::FocusNextNeedsYou, window_id));
 }
 
 /// Everything each reader of `windows` hears from `from` for a minute, flushing every second.
-fn heard_for_a_minute(app: &mut App, windows: &[WindowId], from: Instant) -> Vec<(usize, String)> {
+pub(super) fn heard_for_a_minute(
+    app: &mut App,
+    windows: &[WindowId],
+    from: Instant,
+) -> Vec<(usize, String)> {
     let mut heard = Vec::new();
     let mut counts: Vec<u64> = windows
         .iter()
@@ -115,7 +119,7 @@ fn heard_for_a_minute(app: &mut App, windows: &[WindowId], from: Instant) -> Vec
 }
 
 /// The words window `slot` heard.
-fn words(heard: &[(usize, String)], slot: usize) -> Vec<&str> {
+pub(super) fn words(heard: &[(usize, String)], slot: usize) -> Vec<&str> {
     heard.iter().filter(|(at, _)| *at == slot).map(|(_, text)| text.as_str()).collect()
 }
 

@@ -256,12 +256,19 @@ impl WindowAccessibility {
             // When: `announce` does not list `id`, the segment never announces.
             return;
         }
+        let replaced =
+            self.queue.iter().find(|pending| pending.id == id).map(|pending| pending.stamp);
         self.queue.retain(|pending| pending.id != id);
-        if self.announced.get(&id).is_some_and(|(_, said)| *said == text) {
+        // Health is measured against what the reader was told instead (A17), not its last words.
+        if id != StatusSegmentId::Health
+            && self.announced.get(&id).is_some_and(|(_, said)| *said == text)
+        {
             // When: the latest transition says what `announced` last said, nothing new is queued.
             return;
         }
-        self.queue.push(Pending { id, text, assertive, queued_at: now });
+        // A replaced change keeps the place of the one it replaces (A17).
+        let stamp = replaced.unwrap_or_else(sonicterm_ui::tabs::next_wait_stamp);
+        self.queue.push(Pending { id, text, assertive, queued_at: now, stamp });
     }
 
     /// Tests: how many announcements this window delivered.
@@ -293,7 +300,19 @@ impl App {
     /// recorded, which a visit to the tab since does not clear.
     pub(super) fn alert_phrase(&self, tab: usize, kind: MarkKind) -> String {
         let i18n = &self.i18n;
-        let source = match kind {
+        let source = self.alert_kind_words(kind);
+        let tab_text = tab.to_string();
+        let phrase = i18n.t_args(
+            "status-spoken-alert-tab",
+            Some(&[("tab", tab_text.as_str()), ("sources", source.as_str())]),
+        );
+        format!("{} {phrase}", i18n.translate("status-spoken-alerts"))
+    }
+
+    /// The words for a mark of `kind`, as an alert names it.
+    pub(super) fn alert_kind_words(&self, kind: MarkKind) -> String {
+        let i18n = &self.i18n;
+        match kind {
             MarkKind::Bell => i18n.translate("status-spoken-alert-bell"),
             MarkKind::Notify => i18n.translate("status-spoken-alert-notify"),
             MarkKind::NeedsYou => i18n.translate("status-spoken-alert-needs-you"),
@@ -305,13 +324,7 @@ impl App {
                     Some(&[("duration", duration.as_str())]),
                 )
             }
-        };
-        let tab_text = tab.to_string();
-        let phrase = i18n.t_args(
-            "status-spoken-alert-tab",
-            Some(&[("tab", tab_text.as_str()), ("sources", source.as_str())]),
-        );
-        format!("{} {phrase}", i18n.translate("status-spoken-alerts"))
+        }
     }
 }
 
@@ -330,3 +343,7 @@ mod accessibility_tree_needs_you_tests;
 #[cfg(test)]
 #[path = "accessibility_tree_late_binding_tests.rs"]
 mod accessibility_tree_late_binding_tests;
+
+#[cfg(test)]
+#[path = "accessibility_tree_review_tests.rs"]
+mod accessibility_tree_review_tests;

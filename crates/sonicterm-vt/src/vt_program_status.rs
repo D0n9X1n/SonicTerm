@@ -616,6 +616,15 @@ impl Parser {
         changed
     }
 
+    /// A `done` record arrived while the user looks at the pane: end the `done` records only, so
+    /// it marks nothing; an `error` waits for a key or a focus edge. Returns whether any ended.
+    pub fn acknowledge_done_status(&mut self) -> bool {
+        let changed =
+            self.performer.end_program_status(|record| matches!(record.state, StatusState::Done));
+        self.performer.program_status_dirty = false;
+        changed
+    }
+
     /// The user saw the pane (focus or a key): end `done` and `error` records. Returns whether
     /// any ended.
     pub fn acknowledge_program_status(&mut self) -> bool {

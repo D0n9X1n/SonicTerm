@@ -333,12 +333,11 @@ pub struct LaidOutWidths {
 
 #[derive(Debug, Default, Clone)]
 pub struct TabBar {
-    /// The serial of the newest mark on a tab this bar closed; a mark no newer is not news, so
-    /// closing the tab of the newest mark never brings back an older one. A tab that moves to
-    /// another window takes its marks with it instead.
-    closed_mark: u64,
     tabs: Vec<Tab>,
     active: usize,
+    /// The user does not see this bar's active tab now: its window lacks keyboard focus, or is
+    /// covered or minimized. A bar is seen until the App says otherwise.
+    unseen: bool,
     /// How many times the active tab has changed identity.
     activation: u64,
     /// Active-tab changes not yet acknowledged by the App.
@@ -715,10 +714,9 @@ impl TabBar {
                 self.activation_log.overflowed = true;
             }
         }
-        // A visited tab no longer needs the user.
-        let active = self.active;
-        if let Some(tab) = self.tabs.get_mut(active) {
-            tab.marks = TabMarks::default();
+        if !self.unseen {
+            // A tab that becomes active where the user sees it is visited.
+            self.visit_active();
         }
     }
 
@@ -786,6 +784,17 @@ impl TabBar {
         id
     }
 
+    /// Put `tab` back at `index`, clamped, as an undone move: its arrival stamp is kept, so a jump
+    /// that named it is still current. The caller restores the active tab.
+    pub fn restore(&mut self, index: usize, tab: Tab) {
+        let idx = index.min(self.tabs.len());
+        self.tabs.insert(idx, tab);
+        if idx <= self.active && self.tabs.len() > 1 {
+            self.active += 1;
+        }
+        self.recompute_all_titles();
+    }
+
     /// Insert `tab` at `index`, clamping to `[0, len]`, without activating it: the active tab, the
     /// activation history and attention marks are unchanged, and every `#N` prefix is renumbered.
     /// An agent opens helper tabs this way so the user's focus never moves.
@@ -806,10 +815,16 @@ impl TabBar {
     /// has that id.
     pub fn close(&mut self, id: TabId) {
         let before = self.active_id();
+        let mut left_active = false;
         if let Some(pos) = self.tabs.iter().position(|candidate| candidate.id == id) {
+            left_active = pos == self.active;
             let closed = self.tabs.remove(pos);
-            // A closed tab's newest mark keeps older marks here as quiet as they were.
-            self.closed_mark = self.closed_mark.max(closed.kind_marks.newest_serial());
+            // A closed tab's newest mark keeps older marks this bar holds now as quiet as they
+            // were; a mark that arrives later from another bar is unaffected.
+            let cutoff = closed.kind_marks.newest_serial();
+            for tab in &mut self.tabs {
+                tab.kind_marks.let_go_through(cutoff);
+            }
             // Three cases for adjusting `active` after removing `pos`:
             //  - pos < active: every index above `pos` shifts down by 1,
             //    so the originally-active tab is now at `active - 1`.
@@ -834,6 +849,10 @@ impl TabBar {
             self.recompute_all_titles();
         }
         self.note_activation(before);
+        if left_active {
+            // The tab that takes the closed active tab's place counts as visited (A20).
+            self.visit_active();
+        }
     }
 
     /// Make the tab at `index` the active one. No-op when `index` is out of
@@ -912,6 +931,7 @@ impl TabBar {
     pub fn detach(&mut self, id: TabId) -> Option<Tab> {
         let before = self.active_id();
         let pos = self.tabs.iter().position(|candidate| candidate.id == id)?;
+        let left_active = pos == self.active;
         let tab = self.tabs.remove(pos);
         if pos < self.active {
             self.active -= 1;
@@ -920,6 +940,10 @@ impl TabBar {
             self.active = self.tabs.len().saturating_sub(1);
         }
         self.note_activation(before);
+        if left_active {
+            // The tab that takes the detached active tab's place counts as visited (A20).
+            self.visit_active();
+        }
         self.recompute_all_titles();
         Some(tab)
     }
@@ -935,7 +959,7 @@ pub use tabs_title::{
 };
 use tabs_title::{strip_index_prefix, title_body};
 
-pub use tabs_marks::{mark_serial_now, KindMarks, TabMark};
+pub use tabs_marks::{mark_serial_now, next_wait_stamp, KindMarks, TabMark};
 
 #[cfg(test)]
 #[path = "tabs_tests.rs"]

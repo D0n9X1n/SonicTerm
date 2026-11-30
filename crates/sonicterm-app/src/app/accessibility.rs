@@ -205,6 +205,8 @@ pub(crate) struct Pending {
     assertive: bool,
     /// When the transition happened.
     queued_at: Instant,
+    /// Its place among waits that began at the same instant.
+    stamp: u64,
 }
 
 /// One exposed segment: what a request against it must still find.
@@ -271,6 +273,9 @@ pub(crate) struct WindowAccessibility {
     health: Severity,
     /// Health's spoken name last seen; `None` while nothing is wrong.
     health_text: Option<String>,
+    /// The health the reader was last told (or found when it connected): a change is measured
+    /// against it, so a return to it cancels what waits (A17).
+    told_health: (Severity, Option<String>),
     /// Bumped by each resize or scale change the adapter is handed.
     resize_epoch: u64,
     /// Deliveries so far; each one gives the node a new serial, so a repeat still updates it.
@@ -537,14 +542,22 @@ impl App {
             windows.contains_key(window_id)
                 || warm_window_pool.iter().any(|warm| warm.window.id() == *window_id)
         });
-        let watched: Vec<WindowId> = accessibility
+        let mut watched: Vec<WindowId> = accessibility
             .iter()
             .filter(|(window_id, state)| {
                 (state.active || state.focus.is_some()) && windows.contains_key(window_id)
             })
             .map(|(window_id, _)| *window_id)
             .collect();
-        let mut wake: Option<Instant> = None;
+        // Windows are flushed in the order they opened, so when one window's announcement hears a
+        // mark another window would say at the same instant, the outcome never depends on a
+        // hash order: each mark is said once.
+        let keys = &self.registry.window_keys;
+        watched.sort_by_key(|window_id| keys.get(*window_id).map_or(u64::MAX, |key| key.raw()));
+        // A cross-window jump past its focus deadline falls back first, so this flush can say it,
+        // and a waiting jump goes to the window whose reader says it now.
+        let mut wake: Option<Instant> = self.expire_awaited_jump(now);
+        self.rehome_waiting_jump();
         for window_id in watched {
             if let Some(next) = self.flush_window_accessibility(window_id, now) {
                 wake = Some(wake.map_or(next, |current| current.min(next)));
@@ -673,19 +686,25 @@ impl App {
             .get(&window_id)
             .map(|state| (state.health, state.health_text.clone(), state.baseline_pending))
             .unwrap_or_default();
-        if baseline {
-            // A spare's first flush: what was there when the reader connected is not news.
-            self.hear_baseline(window_id);
-        }
         let mut due = None;
         // Health's severity or text changed since the last flush announces; a baseline only
         // records it. The change replaces a pending one, so a stale one is never delivered: the
         // current state, or its recovery once nothing is wrong.
+        let told = self.accessibility.get(&window_id).map(|state| state.told_health.clone());
+        let back_to_told =
+            told.as_ref().is_some_and(|told| *told == (severity, health_text.clone()));
         if !baseline && (severity, &health_text) != (previous_health, &previous_text) {
             let text = health_text
                 .clone()
                 .unwrap_or_else(|| self.i18n.translate("status-accessible-recovered"));
             due = Some((text, severity == Severity::Error));
+        }
+        if back_to_told {
+            // Back where the reader was last told: nothing is news, and what waited is dropped.
+            due = None;
+            if let Some(state) = self.accessibility.get_mut(&window_id) {
+                state.queue.retain(|pending| pending.id != StatusSegmentId::Health);
+            }
         }
         let window = self.registry.windows.get(&window_id)?;
         let native_size = window.window.as_ref().map(|native| native.inner_size());
@@ -854,16 +873,25 @@ impl App {
                 // A warm spare has no inputs yet: its first flush as a terminal window takes them.
                 state.baseline_pending = baseline.is_none();
                 state.baseline_serial = sonicterm_ui::tabs::mark_serial_now();
-                if let Some((health, health_text, mark_seq)) = baseline {
+                if let Some((health, health_text, _)) = baseline {
+                    state.told_health = (health, health_text.clone());
                     state.health = health;
                     state.health_text = health_text;
-                    // What the window's tabs carry when a reader connects is not news.
-                    if let Some(window) = self.registry.windows.get_mut(&window_id) {
-                        window.tabs.hear_marks_through(mark_seq);
-                    }
                 }
+                // What the window's tabs carry when a reader connects is no individual alert: it
+                // is said once, as the connect summary, after the first tree (#1967).
+                state.alerts.summary = Some(alerts::SummaryWait {
+                    since: (self.dispatch_clock)(),
+                    stamp: sonicterm_ui::tabs::next_wait_stamp(),
+                    held: true,
+                });
             }
             AccessibilityRequest::Deactivated => {
+                // A jump this reader was to say goes to the other window that may say it (A10).
+                let jump = self
+                    .accessibility
+                    .get_mut(&window_id)
+                    .and_then(|state| state.alerts.jump.take());
                 if let Some(state) = self.accessibility.get_mut(&window_id) {
                     tracing::info!(?window_id, "assistive technology disconnected");
                     state.active = false;
@@ -873,18 +901,22 @@ impl App {
                     state.spoken = None;
                     // The model is freed, not only emptied, so nothing stays allocated for it.
                     state.queue = Vec::new();
+                    // What waited is dropped; each segment's last words and timing stay, so a
+                    // reconnect never says them twice nor sooner than its interval (A3).
                     state.alerts = alerts::AlertSlots::default();
-                    state.announced = HashMap::new();
                     if let Ok(mut targets) = state.targets.lock() {
                         *targets = HashMap::new();
                     }
                     // A poisoned table is dropped with the model when the window closes.
                     state.health = Severity::None;
                     state.health_text = None;
-                    state.last_delivery = None;
+                    state.told_health = (Severity::None, None);
                     state.baseline_pending = false;
-                    // Nothing is retained for a disconnected reader, so its ledger charge ends.
-                    state.charges.clear();
+                }
+                // Only the segments' last words stay for a reconnect (A3); the charge follows them.
+                self.charge_accessibility(window_id);
+                if let Some(jump) = jump {
+                    self.place_waiting_jump(jump);
                 }
             }
             AccessibilityRequest::Focus { node, target } => {

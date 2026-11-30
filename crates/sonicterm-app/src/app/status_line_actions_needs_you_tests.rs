@@ -319,6 +319,8 @@ fn an_older_unheard_mark_never_replaces_where_focus_went() {
     assert_eq!(app.__test_announcement(here).as_deref(), Some("Alerts tab 2: needs you"));
 }
 
+/// Rules 11 and 13: a jump into a window without a reader is said where the key was pressed,
+/// once the window it went to takes focus.
 #[test]
 fn a_jump_to_a_window_without_a_reader_is_said_where_the_key_was_pressed() {
     let mut app = english();
@@ -329,6 +331,8 @@ fn a_jump_to_a_window_without_a_reader_is_said_where_the_key_was_pressed() {
     let pane = pane_of(&app, other, 1);
     report(&mut app, pane, BLOCKED);
     app.run_action_for_window(&Action::FocusNextNeedsYou, here);
+    app.handle_window_focus_changed(here, false);
+    app.handle_window_focus_changed(other, true);
     let _ = app.flush_accessibility(start + Duration::from_secs(30));
     assert_eq!(app.__test_announcement(here).as_deref(), Some("Alerts tab 2: needs you"));
 }
@@ -562,11 +566,14 @@ fn delivered(app: &App, windows: &[WindowId]) -> u64 {
     windows.iter().map(|id| app.accessibility[id].delivered_count()).sum()
 }
 
+/// Rule 13: a jump that only raises another window is said once that window takes focus within
+/// 2 s, never before.
 #[test]
 fn a_jump_that_only_raises_a_window_is_said_once_it_has_focus() {
     let (mut app, here, other, start) = raise_only_jump();
     let before = delivered(&app, &[here, other]);
-    let _ = app.flush_accessibility(start + Duration::from_secs(30));
+    // Still inside the 2 s the jump waits for the window's focus.
+    let _ = app.flush_accessibility(start + Duration::from_millis(1500));
     assert_eq!(delivered(&app, &[here, other]), before, "nothing said before focus came");
     app.handle_window_focus_changed(here, false);
     app.handle_window_focus_changed(other, true);
@@ -576,22 +583,25 @@ fn a_jump_that_only_raises_a_window_is_said_once_it_has_focus() {
     assert_eq!(delivered(&app, &[here, other]), before + 1, "said once, where focus is");
 }
 
+/// Rule 13 (A13): the platform ignored the request (Wayland, a minimized window). After 2 s the
+/// pressed window hears the fallback once, never the jump's own words, and a late focus says
+/// nothing more.
 #[test]
-fn a_jump_whose_window_never_took_focus_says_nothing() {
-    // The platform ignored the request (Wayland, a minimized window): the reader is not told
-    // that focus moved, now or later.
+fn a_jump_whose_window_never_took_focus_says_the_fallback_once() {
     let (mut app, here, other, start) = raise_only_jump();
     let before = delivered(&app, &[here, other]);
     app.__test_set_dispatch_clock(|| Instant::now() + Duration::from_secs(5));
     let _ = app.flush_accessibility(start + Duration::from_secs(30));
+    let fallback = "Could not bring the window forward: tab 2 needs you";
+    assert_eq!(app.__test_announcement(here).as_deref(), Some(fallback));
     app.handle_window_focus_changed(other, true);
     let _ = app.flush_accessibility(start + Duration::from_secs(60));
-    assert_eq!(delivered(&app, &[here, other]), before, "a late focus says nothing");
+    assert_eq!(delivered(&app, &[here, other]), before + 1, "said once; a late focus says nothing");
 }
 
-#[test]
-fn a_jump_that_moved_another_windows_tab_is_said_at_once() {
-    // The jump changed the other window, so it is news whether or not its focus request lands.
+/// A jump into another window that switches its selected tab, set up with a reader only where the
+/// key is pressed: the tab moved there and the platform was asked to focus the window.
+fn tab_switching_jump() -> (App, WindowId, WindowId, Instant) {
     let mut app = english();
     let here = window(&mut app, &["a"]);
     let other = window(&mut app, &["x", "y"]);
@@ -601,6 +611,47 @@ fn a_jump_that_moved_another_windows_tab_is_said_at_once() {
     report(&mut app, pane, BLOCKED);
     let _ = app.flush_accessibility(start + Duration::from_secs(1));
     app.run_action_for_window(&Action::FocusNextNeedsYou, here);
+    assert_eq!(active(&app, other), 1, "the other window's tab switched at the press");
+    assert_eq!(*app.testing.test_focus_requests.borrow(), [other], "the platform was asked");
+    (app, here, other, start)
+}
+
+/// Rule 13 (amended, S3): a jump that switches another window's selected tab is not said before
+/// that window's focus, is said once the focus comes within 2 s, and without focus the pressed
+/// window hears the fallback after 2 s instead.
+#[test]
+fn a_jump_that_switches_another_windows_tab_is_said_only_once_that_window_has_focus() {
+    let (mut app, here, other, start) = tab_switching_jump();
+    let before = app.accessibility[&here].delivered_count();
+    let _ = app.flush_accessibility(start + Duration::from_millis(1500));
+    assert_eq!(app.accessibility[&here].delivered_count(), before, "nothing before focus");
+    app.handle_window_focus_changed(here, false);
+    app.handle_window_focus_changed(other, true);
     let _ = app.flush_accessibility(start + Duration::from_secs(30));
     assert_eq!(app.__test_announcement(here).as_deref(), Some("Alerts tab 2: needs you"));
+    assert_eq!(app.accessibility[&here].delivered_count(), before + 1, "said once");
+
+    let (mut app, here, _, start) = tab_switching_jump();
+    let _ = app.flush_accessibility(start + Duration::from_secs(30));
+    let fallback = "Could not bring the window forward: tab 2 needs you";
+    assert_eq!(app.__test_announcement(here).as_deref(), Some(fallback), "no focus came");
+}
+
+/// Rule 10 (amended, S3): a waiting sibling split of the active tab comes first. The jump stays
+/// in the tab, makes that split the active pane, and asks no window for focus.
+#[test]
+fn a_waiting_sibling_split_in_the_active_tab_is_reached_and_becomes_the_active_pane() {
+    let mut app = english();
+    let here = window(&mut app, &["a", "b"]);
+    assert!(app.__test_invoke_split_active_pane_in_child(here, Direction::Right));
+    let leaves = app.registry.windows[&here].tab_states[0].tree.leaves();
+    let (waiting, current) = (leaves[0], leaves[1]);
+    assert_eq!(pane_of(&app, here, 0), current, "the new split is active");
+    let other = pane_of(&app, here, 1);
+    report(&mut app, other, BLOCKED);
+    report(&mut app, waiting, BLOCKED);
+    assert!(app.run_action_for_window(&Action::FocusNextNeedsYou, here));
+    assert_eq!(active(&app, here), 0, "the active tab, before later tabs");
+    assert_eq!(pane_of(&app, here, 0), waiting, "the sibling split that asked");
+    assert!(app.testing.test_focus_requests.borrow().is_empty());
 }

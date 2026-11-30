@@ -151,9 +151,9 @@ fn a_real_key_acknowledges_and_agent_input_does_not() {
 }
 
 /// Focus acknowledges on its edge: the active pane of the frontmost window sees its done and
-/// error records end once when it gains focus (native window focus or a tab switch), a report
-/// that arrives while it stays focused waits for a key, and an unfocused window acknowledges
-/// nothing. Nothing here focuses a window or a tab by itself.
+/// error records end once when it gains focus (native window focus or a tab switch), an error
+/// that arrives while it stays focused waits for a key, a done there is seen as it arrives (S1),
+/// and an unfocused window acknowledges nothing. Nothing here focuses a window or a tab by itself.
 #[test]
 fn focus_acknowledges_on_its_edge_only() {
     let (mut app, child, front, back) = two_tabs();
@@ -167,10 +167,13 @@ fn focus_acknowledges_on_its_edge_only() {
     assert_eq!(markers(&mut app, child), vec![Some(StatusMarker::Error), None]);
     feed(&mut app, back, "\x1b]7501;state=done\x07");
     app.acknowledge_focused_status_in(child);
-    assert_eq!(markers(&mut app, child)[1], Some(StatusMarker::Done), "no new focus edge");
+    assert_eq!(markers(&mut app, child)[1], None, "a done the user looks at is seen (S1)");
+    feed(&mut app, back, "\x1b]7501;state=error\x07");
+    app.acknowledge_focused_status_in(child);
+    assert_eq!(markers(&mut app, child)[1], Some(StatusMarker::Error), "no new focus edge");
     app.registry.windows.get_mut(&child).unwrap().tabs.activate(0);
     app.acknowledge_focused_status_in(child);
-    assert_eq!(markers(&mut app, child), vec![None, Some(StatusMarker::Done)]);
+    assert_eq!(markers(&mut app, child), vec![None, Some(StatusMarker::Error)]);
     app.handle_window_focus_changed(child, false);
     app.acknowledge_focused_status_in(child);
     app.registry.windows.get_mut(&child).unwrap().tabs.activate(1);

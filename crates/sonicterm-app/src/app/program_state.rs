@@ -703,6 +703,22 @@ impl super::PaneState {
         ended
     }
 
+    /// A done arrived while the user looks at the pane: end its done records under the parser
+    /// lock and store the new summary, so it marks nothing; an error stays for a key or a focus
+    /// edge. Returns whether any ended.
+    pub(super) fn acknowledge_done_status(&mut self) -> bool {
+        if !self.status_unseen.load(std::sync::atomic::Ordering::SeqCst) {
+            // When: `status_unseen` is clear, the parser holds no done or error record to end.
+            return false;
+        }
+        let mut parser = crate::app::frame_counters::lock_parser(&self.parser);
+        let ended = parser.acknowledge_done_status();
+        let summary = parser.program_status_summary();
+        drop(parser);
+        self.store_program_status(summary);
+        ended
+    }
+
     /// The child exited: end working, blocked and idle records and store the new summary.
     /// Returns whether any ended.
     pub(super) fn end_transient_program_status(&mut self) -> bool {
@@ -748,10 +764,65 @@ impl App {
     ) {
         let stored =
             self.registry.pane_mut(pane_id).is_some_and(|pane| pane.store_program_status(summary));
+        let seen = self
+            .registry
+            .window_of_pane(pane_id)
+            .is_some_and(|window_id| self.visible(window_id, Some(pane_id)));
+        if stored && seen {
+            // A done the user is looking at is seen as it arrives, so it marks nothing.
+            if let Some(pane) = self.registry.pane_mut(pane_id) {
+                pane.acknowledge_done_status();
+            }
+        }
         if stored {
             self.redraw_window_of_pane(pane_id);
         }
         self.record_needs_you();
+    }
+
+    /// Whether the user sees it now (Terms, visible), the one test S1, rule 1 and the A14 visit
+    /// share. With `pane` None, whether `window_id`'s active tab is visible: the window holds
+    /// keyboard focus and is neither covered nor minimized. With a pane, also that the pane is
+    /// that tab's active pane, which no other pane's zoom can hide, since S1 marks panes.
+    pub(super) fn visible(&self, window_id: WindowId, pane: Option<u64>) -> bool {
+        if self.keyboard_window() != Some(window_id) {
+            // When: `window_id` does not hold keyboard focus, nothing in it is seen.
+            return false;
+        }
+        let Some(window) = self.registry.windows.get(&window_id) else {
+            // When: the window closed, nothing in it is seen.
+            return false;
+        };
+        // A platform that cannot tell answers `None`, read as not minimized.
+        let minimized = window.window.as_ref().and_then(|native| native.is_minimized());
+        if window_hidden(window.redraw.native_occluded, window.redraw.backend_occluded, minimized) {
+            // When: the window is covered or minimized, nothing in it is seen.
+            return false;
+        }
+        let Some(pane_id) = pane else {
+            // When: no pane is named, the active tab of a focused, shown window is seen.
+            return true;
+        };
+        window.tab_states.get(window.tabs.active_index()).is_some_and(|tab| {
+            let zoomed_away = tab.tree.zoomed_pane_id().is_some_and(|zoomed| zoomed != pane_id);
+            tab.active_pane == pane_id && tab.tree.contains_pane(pane_id) && !zoomed_away
+        })
+    }
+
+    /// Tell every tab bar whether the user sees its active tab now; a bar that comes into view
+    /// visits its active tab (rule 1, A14).
+    pub(super) fn settle_tab_visibility(&mut self) {
+        let seen: Vec<(WindowId, bool)> = self
+            .registry
+            .windows
+            .keys()
+            .map(|window_id| (*window_id, self.visible(*window_id, None)))
+            .collect();
+        for (window_id, seen) in seen {
+            if let Some(window) = self.registry.windows.get_mut(&window_id) {
+                window.tabs.set_seen(seen);
+            }
+        }
     }
 
     /// Record each tab that newly needs the user as its window's newest mark, after every stored
@@ -794,6 +865,8 @@ impl App {
     /// pane. A focus move (a split, a tab or a closed pane) is acknowledged on the event that made
     /// it, so a pane focused and left again before the next redraw still sees its records end.
     pub(super) fn after_dispatch(&mut self) {
+        // What the user sees changed first, so a window that came forward visits its tab.
+        self.settle_tab_visibility();
         self.acknowledge_tab_activations();
         // A tab switch, split move, closed pane or moved tab in the keyboard window is reported once.
         self.settle_focus_reports();
@@ -803,6 +876,12 @@ impl App {
         }
         // A visit or key may have exposed a blocked record under an acknowledged one.
         self.record_needs_you();
+        // A source left out lets its unheard marks go at once, in every window, whether or not
+        // a reader listens (rule 3), so listing it again never brings them back.
+        self.let_go_unlisted_everywhere();
+        // A connect summary with nothing left to sum up ends now, before a later mark could
+        // fold into it: that mark is news, said on its own (#1967).
+        self.end_empty_summaries();
     }
 
     /// Acknowledge focus in window `win_id`: after an event, and before its markers are read for a

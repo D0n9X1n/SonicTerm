@@ -118,8 +118,10 @@ fn a_bell_after_a_tab_needs_you_is_the_one_heard() {
     assert_eq!(heard(&app, window_id).as_deref(), Some("Alerts tab 3: bell"));
 }
 
+/// Rules 9 and 9a: a tab blocked before the reader connected gets no individual alert; it is said
+/// once, in the connect summary after the first tree, and never again on its own.
 #[test]
-fn a_tab_blocked_before_the_reader_connected_is_not_news() {
+fn a_tab_blocked_before_the_reader_connected_is_said_only_in_the_summary() {
     let mut config = sonicterm_cfg::config::Config::default();
     config.notifications.tab_marks = false;
     let mut app = App::new(
@@ -135,7 +137,10 @@ fn a_tab_blocked_before_the_reader_connected_is_not_news() {
     activate(&mut app, window_id, start);
     let _ = app.sync_status_line(start + Duration::from_secs(1));
     let _ = app.flush_accessibility(start + Duration::from_secs(1));
-    assert_eq!(heard(&app, window_id), None, "it was blocked before the reader connected");
+    assert_eq!(heard(&app, window_id).as_deref(), Some("Alerts: tab 2: needs you"), "the summary");
+    let delivered = access(&app, window_id).delivered_count();
+    let _ = app.flush_accessibility(start + Duration::from_secs(60));
+    assert_eq!(access(&app, window_id).delivered_count(), delivered, "no individual alert follows");
 }
 
 #[test]
@@ -223,16 +228,28 @@ fn a_blocked_tab_moved_to_another_window_is_not_news_there() {
     assert_eq!(heard(&app, second).as_deref(), Some("Alerts tab 2: bell"));
 }
 
+/// Rule A3: a disconnect frees the words the tree last sent and everything that waited; only
+/// the segments' last words stay, so a reconnect never says them twice.
 #[test]
-fn a_disconnect_frees_the_words_last_sent() {
+fn a_disconnect_frees_the_words_last_sent_and_keeps_only_the_last_words() {
     let (mut app, window_id, pane, start) = heard_window();
     report(&mut app, pane, b"\x1b]7501;state=blocked:kind=permission\x07");
     let _ = app.flush_accessibility(start + Duration::from_secs(1));
     assert!(access(&app, window_id).spoken.is_some(), "the tree carried the words");
     assert_eq!(access(&app, window_id).retained_bytes(), allocated_bytes(access(&app, window_id)));
     app.handle_accessibility_request(window_id, AccessibilityRequest::Deactivated);
-    assert!(access(&app, window_id).spoken.is_none(), "freed with the model");
-    assert_eq!(access(&app, window_id).retained_bytes(), 0);
+    let state = access(&app, window_id);
+    assert!(state.spoken.is_none() && state.announcement.is_none(), "freed with the model");
+    assert_eq!(state.queue.capacity(), 0, "nothing waits");
+    assert_eq!(state.retained_bytes(), last_words_bytes(state), "only the last words stay");
+    assert!(state.announced.len() <= 2, "bounded by the segments that spoke");
+}
+
+/// The bytes the segments' last words hold: their table and their strings.
+fn last_words_bytes(state: &WindowAccessibility) -> usize {
+    sonicterm_types::retained_hash_table_bytes::<StatusSegmentId, (Instant, String)>(
+        state.announced.capacity(),
+    ) + state.announced.values().map(|(_, said)| said.capacity()).sum::<usize>()
 }
 
 /// Two child windows with a reader on each; window A's tab 2 is `agent`, B has `one`.
@@ -360,8 +377,10 @@ fn an_older_moved_mark_never_replaces_a_newer_queued_bell() {
     assert_eq!(heard(&app, second).as_deref(), Some("Alerts tab 2: bell"));
 }
 
+/// Rules 9 and 9a: a tab that arrived before the reader connected is said only in the connect
+/// summary; a mark made after the summary is said on its own.
 #[test]
-fn a_reader_that_connects_after_a_tab_arrives_hears_only_later_news() {
+fn a_reader_that_connects_after_a_tab_arrives_hears_it_only_in_the_summary() {
     let (mut app, first, second, start) = two_heard_windows();
     app.handle_accessibility_request(second, AccessibilityRequest::Deactivated);
     let pane = app.registry.windows[&first].tab_states[1].active_pane;
@@ -371,7 +390,8 @@ fn a_reader_that_connects_after_a_tab_arrives_hears_only_later_news() {
     app.registry.windows.get_mut(&second).unwrap().tabs.activate(0);
     activate(&mut app, second, start + Duration::from_secs(1));
     let _ = app.flush_accessibility(start + Duration::from_secs(2));
-    assert_eq!(heard(&app, second), None, "already there when the reader connected");
+    let summary = heard(&app, second);
+    assert_eq!(summary.as_deref(), Some("Alerts: tab 3: needs you"), "already there: summed up");
     app.registry.windows.get_mut(&second).unwrap().tabs.mark(1, |marks| marks.bell = true);
     let _ = app.flush_accessibility(start + Duration::from_secs(60));
     assert_eq!(heard(&app, second).as_deref(), Some("Alerts tab 2: bell"));
@@ -397,16 +417,20 @@ fn closing_the_tab_of_the_newest_mark_does_not_bring_back_an_older_one() {
     assert_eq!(heard(&app, window_id), None);
 }
 
+/// Rule 13: only window A has a reader. A jump from A to the blocked tab in B is said in A once
+/// B's focus gain comes within 2 s; when that tab then moves into A, its request was heard, so A
+/// does not say it again.
 #[test]
 fn a_needs_you_heard_through_a_jump_is_not_repeated_after_its_tab_moves() {
-    // Only window A has a reader. A jump from A to the blocked tab in B is said in A; when that
-    // tab then moves into A, its request was heard, so A does not say it again.
     let (mut app, first, second, start) = two_heard_windows();
     app.handle_accessibility_request(second, AccessibilityRequest::Deactivated);
     let pane = app.registry.windows[&second].tab_states[1].active_pane;
     report(&mut app, pane, b"\x1b]7501;state=blocked:kind=permission\x07");
     app.handle_window_focus_changed(first, true);
     assert!(app.run_action_for_window(&sonicterm_cfg::keymap::Action::FocusNextNeedsYou, first));
+    // B comes forward at once, well within the 2 s the jump waits for it.
+    app.handle_window_focus_changed(first, false);
+    app.handle_window_focus_changed(second, true);
     let _ = app.flush_accessibility(start + Duration::from_secs(1));
     let said = heard(&app, first);
     assert!(said.as_deref().is_some_and(|text| text.contains("needs you")), "{said:?}");
@@ -418,8 +442,10 @@ fn a_needs_you_heard_through_a_jump_is_not_repeated_after_its_tab_moves() {
     assert_eq!(access(&app, first).delivered_count(), delivered, "nothing new is said");
 }
 
+/// Rule 9a: a request that a tab brings into a spare after its reader connected, before the
+/// connect summary is said, folds into that summary and gets no individual alert.
 #[test]
-fn a_request_torn_into_a_spare_after_its_reader_connected_is_heard() {
+fn a_request_torn_into_a_spare_after_its_reader_connected_is_heard_in_the_summary() {
     // B's reader connects while B is still a spare (no baseline yet). The agent then blocks in A
     // and its tab moves into B before B's first flush: it is news to B's reader, which connected
     // before it happened.
@@ -435,7 +461,10 @@ fn a_request_torn_into_a_spare_after_its_reader_connected_is_heard() {
     app.registry.windows.get_mut(&second).unwrap().tabs.activate(0);
     let _ = app.flush_accessibility(start + Duration::from_secs(1));
     let _ = app.flush_accessibility(start + Duration::from_secs(60));
-    assert_eq!(heard(&app, second).as_deref(), Some("Alerts tab 3: needs you"));
+    assert_eq!(heard(&app, second).as_deref(), Some("Alerts: tab 3: needs you"), "folded in");
+    let delivered = access(&app, second).delivered_count();
+    let _ = app.flush_accessibility(start + Duration::from_secs(120));
+    assert_eq!(access(&app, second).delivered_count(), delivered, "no individual alert follows");
 }
 
 /// Every announcement `window_id`'s reader hears from `start` through 60 seconds, in order.

@@ -333,11 +333,12 @@ fn a_segment_click_hands_the_keyboard_to_what_it_opens() {
     assert!(!app.status_focus_key(window_id, &Key::Named(NamedKey::Enter), false));
 }
 
+/// Cycle 2 finding 7 and rule A3: the ledger charge is the capacity-based estimate while
+/// connected and after many updates; a disconnect frees the model but for the segments' last
+/// words, which a reconnect needs, and the charge follows them; tab marks are bounded by the
+/// segment count, not the tab count.
 #[test]
-fn the_charge_always_equals_the_capacity_estimate_and_disconnect_frees_the_model() {
-    // Cycle 2 finding 7: the ledger charge is the capacity-based estimate while connected and
-    // after many updates; a disconnect frees the model, so both are zero; tab marks are bounded
-    // by the segment count, not the tab count.
+fn the_charge_always_equals_the_capacity_estimate_and_disconnect_keeps_only_the_last_words() {
     let titles: Vec<String> = (0..30).map(|index| format!("tab {index}")).collect();
     let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
     let (mut app, window_id) = app_with_tabs(&titles);
@@ -361,8 +362,13 @@ fn the_charge_always_equals_the_capacity_estimate_and_disconnect_frees_the_model
         assert_eq!(charged(&app), access(&app, window_id).retained_bytes(), "step {step}");
     }
     app.handle_accessibility_request(window_id, AccessibilityRequest::Deactivated);
-    assert_eq!(charged(&app), 0);
-    assert_eq!(access(&app, window_id).retained_bytes(), 0, "the model itself is freed");
+    let state = access(&app, window_id);
+    let last_words = sonicterm_types::retained_hash_table_bytes::<StatusSegmentId, (Instant, String)>(
+        state.announced.capacity(),
+    ) + state.announced.values().map(|(_, said)| said.capacity()).sum::<usize>();
+    assert_eq!(state.retained_bytes(), last_words, "the rest of the model is freed");
+    assert_eq!(charged(&app), last_words, "the charge follows what stays");
+    assert!(state.announced.len() <= 2, "bounded by the segments that spoke");
 }
 
 #[test]
@@ -421,23 +427,49 @@ fn a_mouse_click_on_a_segment_hands_the_keyboard_to_what_it_opens() {
     assert_eq!(app.interaction.command_palette.query(), format!("{before}x"));
 }
 
+/// Round 4 item 3 and rules 9 and 9a: a mark is detected when its tab gets it, never by
+/// comparing remembered marks. However many tabs were marked before the reader connected (21
+/// ringing tabs, or 7 tabs with every kind), they are said once as the connect summary, and a
+/// new mark right after is said on its own, since the summary holds no alerts interval.
 #[test]
-fn a_new_mark_is_announced_however_many_tabs_are_already_marked() {
-    // Round 4 item 3: a mark is detected when its tab gets it, never by comparing remembered
-    // marks, so a 22nd ringing tab and an 8th after 7 fully marked tabs are both announced.
-    let heard = ring_after_marks(30, 21, |marks| marks.bell = true, 21);
-    assert!(heard.contains("22") && heard.contains("bell"), "{heard}");
-    let heard = ring_after_marks(
-        30,
-        7,
-        |marks| {
-            marks.bell = true;
-            marks.notify = true;
-            marks.finished_secs = Some(3);
-        },
-        7,
-    );
-    assert!(heard.contains('8') && heard.contains("bell"), "{heard}");
+fn a_new_mark_after_the_summary_is_announced_however_many_tabs_are_already_marked() {
+    let cases: [(usize, fn(&mut TabMarks), &str, usize); 2] = [
+        (
+            21,
+            |marks| marks.bell = true,
+            "Alerts: tab 1: bell, tab 2: bell, tab 3: bell, tab 4: bell +17",
+            21,
+        ),
+        (
+            7,
+            |marks| {
+                marks.bell = true;
+                marks.notify = true;
+                marks.finished_secs = Some(3);
+            },
+            "Alerts: tab 1: bell, tab 1: notification, tab 1: finished after 3s, tab 2: bell +17",
+            7,
+        ),
+    ];
+    for (marked, marks, summary, rings) in cases {
+        let titles: Vec<String> = (0..30).map(|index| format!("tab {index}")).collect();
+        let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+        let (mut app, window_id) = app_with_tabs(&titles);
+        for tab in 0..marked {
+            app.registry.windows.get_mut(&window_id).unwrap().tabs.mark(tab, marks);
+        }
+        let start = Instant::now();
+        activate(&mut app, window_id, start);
+        let _ = app.flush_accessibility(start + Duration::from_secs(1));
+        let said = announced(&app, window_id).map(|said| said.text);
+        assert_eq!(said.as_deref(), Some(summary), "the summary first");
+        let tabs = &mut app.registry.windows.get_mut(&window_id).unwrap().tabs;
+        tabs.mark(rings, |marks| marks.bell = true);
+        let _ = app.flush_accessibility(start + Duration::from_millis(1600));
+        let said = announced(&app, window_id).map(|said| said.text);
+        let expected = format!("Alerts tab {}: bell", rings + 1);
+        assert_eq!(said.as_deref(), Some(expected.as_str()), "then the new mark, at once");
+    }
 }
 
 #[test]

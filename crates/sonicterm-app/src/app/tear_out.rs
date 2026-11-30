@@ -72,6 +72,9 @@ pub(super) struct DetachedTab {
     request: super::WindowRequest,
     original_index: usize,
     prior_active_tab_id: Option<sonicterm_ui::tabs::TabId>,
+    /// Every source tab's drawn marks before the detach: the tab that became active while this
+    /// one was out was not visited, so a rollback puts its marks back.
+    prior_marks: Vec<(sonicterm_ui::tabs::TabId, sonicterm_ui::tabs::TabMarks)>,
     tab: Tab,
     state: TabState,
     panes: super::DetachedPanes,
@@ -84,7 +87,16 @@ impl DetachedTab {
         target: WindowId,
         index: usize,
     ) -> Result<(), super::TransferError> {
-        let Self { source, request, original_index, prior_active_tab_id, tab, state, panes } = self;
+        let Self {
+            source,
+            request,
+            original_index,
+            prior_active_tab_id,
+            prior_marks,
+            tab,
+            state,
+            panes,
+        } = self;
         let attached = if app.registry.main_window_id == Some(target) {
             app.attach_tab_state(index, tab, state, panes)
         } else {
@@ -98,6 +110,7 @@ impl DetachedTab {
                 request,
                 original_index,
                 prior_active_tab_id,
+                prior_marks,
                 tab: failure.tab,
                 state: failure.state,
                 panes: failure.panes,
@@ -338,8 +351,12 @@ impl App {
                 // When: the source tab's active/visible identity is invalid, refuse before any custody is detached.
                 return None;
             }
-            window.tabs.active().map(|tab| tab.id)
+            (
+                window.tabs.active().map(|tab| tab.id),
+                window.tabs.tabs().iter().map(|tab| (tab.id, tab.marks)).collect::<Vec<_>>(),
+            )
         };
+        let (prior_active_tab_id, prior_marks) = prior_active_tab_id;
         let request = self.window_request(Some(source_window));
         let (tab, state, panes) = match source {
             TearOutSource::Main(_) => self.detach_tab_state(index),
@@ -350,6 +367,7 @@ impl App {
             request,
             original_index: index,
             prior_active_tab_id,
+            prior_marks,
             tab,
             state,
             panes,
@@ -363,6 +381,7 @@ impl App {
             request: _,
             original_index,
             prior_active_tab_id,
+            prior_marks,
             tab,
             state,
             panes,
@@ -373,7 +392,7 @@ impl App {
         let index = original_index.min(window.tabs.len());
         let refused = window.panes.attach_set(panes);
         assert_eq!(refused.len(), 0, "a detached pane id must remain absent until rollback");
-        window.tabs.insert(index, tab);
+        window.tabs.restore(index, tab);
         window.tab_states.insert(index, state);
         // The restored tab and every later one changed position.
         window.revoke_tab_positions(index..);
@@ -381,6 +400,9 @@ impl App {
             .and_then(|id| window.tabs.tabs().iter().position(|tab| tab.id == id))
             .unwrap_or(index);
         window.tabs.activate(active_index);
+        // A rolled-back tear-out moved nothing and visited nothing: every tab shows its marks
+        // again, as before the detach.
+        window.tabs.restore_marks(&prior_marks);
         // Rollback deliberately bypasses the normal attach helpers: resize,
         // redraw-target replacement, and owner reattribution are transfer effects.
     }
@@ -690,6 +712,10 @@ pub struct PendingTearOut {
 #[cfg(test)]
 #[path = "tear_out_tests.rs"]
 mod tear_out_tests;
+
+/// The failing tear-out installer other modules' tests drive a rolled-back tear-out with.
+#[cfg(test)]
+pub(in crate::app) use tear_out_tests::fail_without_destination;
 
 #[cfg(test)]
 #[path = "tear_out_timing_tests.rs"]

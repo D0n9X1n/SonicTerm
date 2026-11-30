@@ -561,10 +561,13 @@ impl App {
         }
     }
 
-    /// `focus_next_needs_you`: go to the next tab whose agent is blocked or failed, after
-    /// `window_id`'s active tab and wrapping, then in another terminal window, which is focused,
-    /// and make its waiting split the active pane. With no agent state in any window, follow bell
-    /// and notification marks instead. A connected reader hears where focus went.
+    /// `focus_next_needs_you`: go to the next pane whose agent is blocked or failed: the other
+    /// panes of `window_id`'s active tab in tree order after the active pane, wrapping; then the
+    /// later tabs of this window, wrapping; then the other terminal windows in the order they
+    /// opened, the one gone to being focused. The waiting split becomes the active pane, and the
+    /// jump never stays on the active pane. With no agent state in any window, follow bell and
+    /// notification marks instead, in the same order at the tab level. A connected reader hears
+    /// where focus went.
     pub(in crate::app) fn focus_next_needs_you(&mut self, window_id: WindowId) {
         use sonicterm_ui::tabs::MarkKind;
         let agents = self.registry.windows.values().any(|window| {
@@ -604,12 +607,25 @@ impl App {
             };
             order.into_iter().find_map(|index| qualifies(window, index).map(|kind| (index, kind)))
         };
-        let here = self
-            .registry
-            .windows
-            .get(&window_id)
-            .and_then(|window| next(window, window.tabs.active_index()))
-            .map(|(index, kind)| (window_id, index, kind));
+        // The other panes of the active tab come first, in tree order after the active pane and
+        // wrapping, never the active pane itself; marks are a tab's, so the fallback skips them.
+        let sibling = self.registry.windows.get(&window_id).filter(|_| agents).and_then(|window| {
+            let index = window.tabs.active_index();
+            let tab = window.tab_states.get(index)?;
+            let leaves = tab.tree.leaves();
+            let at = leaves.iter().position(|pane| *pane == tab.active_pane)?;
+            (1..leaves.len())
+                .map(|step| leaves[(at + step) % leaves.len()])
+                .find(|pane| super::super::program_state::tab_needs_you(&[*pane], &window.panes))
+                .map(|pane| (window_id, index, MarkKind::NeedsYou, Some(pane)))
+        });
+        let here = sibling.or_else(|| {
+            self.registry
+                .windows
+                .get(&window_id)
+                .and_then(|window| next(window, window.tabs.active_index()))
+                .map(|(index, kind)| (window_id, index, kind, None))
+        });
         // Other terminal windows in window order: by window number, the order they opened.
         let mut others: Vec<(u64, WindowId)> = self
             .registry
@@ -626,10 +642,11 @@ impl App {
         let target = here.or_else(|| {
             others.iter().find_map(|(_, other)| {
                 let window = self.registry.windows.get(other)?;
-                next(window, window.tab_states.len()).map(|(index, kind)| (*other, index, kind))
+                next(window, window.tab_states.len())
+                    .map(|(index, kind)| (*other, index, kind, None))
             })
         });
-        let Some((target_window, index, kind)) = target else {
+        let Some((target_window, index, kind, named_pane)) = target else {
             // When: target is None, nothing anywhere needs the user.
             return;
         };
@@ -647,9 +664,17 @@ impl App {
             self.activate_tab_in_child(target_window, index);
         }
         if let Some(window) = self.registry.windows.get_mut(&target_window) {
-            let waiting = window.tab_states.get(index).and_then(|tab| {
-                tab.tree.leaves().into_iter().find(|pane| {
-                    super::super::program_state::tab_needs_you(&[*pane], &window.panes)
+            if target_window == window_id {
+                // A jump in the pressed window is a visit at the press, seen or not (A14); in
+                // another window the visit comes when it is seen, on its focus gain.
+                window.tabs.visit_active();
+            }
+            // A sibling of the active pane is named; in another tab, its first waiting split.
+            let waiting = named_pane.or_else(|| {
+                window.tab_states.get(index).and_then(|tab| {
+                    tab.tree.leaves().into_iter().find(|pane| {
+                        super::super::program_state::tab_needs_you(&[*pane], &window.panes)
+                    })
                 })
             });
             let tree = window.tab_states.get_mut(index).map(|tab| &mut tab.tree);
@@ -685,17 +710,27 @@ impl App {
             // When: not `raised` and `place` is unchanged, focus went nowhere and nothing is said.
             return;
         }
-        if !moved {
-            // When: `moved` is false, the jump only asked the platform to focus another window,
-            // which it may ignore: it is said once that window's focus confirms it.
+        if target_window != window_id {
+            // When: `target_window` is not `window_id`, the jump waits for that window's focus,
+            // which the platform may refuse; without it, the fallback is said (#1978).
             let deadline = (self.dispatch_clock)() + super::super::focus_report::JUMP_FOCUS_WAIT;
-            self.focus_report.awaiting_focus = Some(super::super::focus_report::AwaitedJump {
-                source: window_id,
-                target: target_window,
-                tab: index + 1,
-                kind,
-                deadline,
+            let named = self.registry.windows.get(&target_window).and_then(|window| {
+                let id = window.tabs.tabs().get(index)?.id;
+                Some((id, window.tabs.arrival_of(id)?))
             });
+            if let Some((tab, arrival)) = named {
+                // This jump replaces any that still waits, wherever it waits (A9).
+                self.drop_waiting_jumps();
+                self.focus_report.awaiting_focus = Some(super::super::focus_report::AwaitedJump {
+                    source: window_id,
+                    target: target_window,
+                    tab,
+                    arrival,
+                    kind,
+                    deadline,
+                    fallen_back: false,
+                });
+            }
             return;
         }
         self.announce_jump((window_id, target_window), index + 1, kind);

@@ -463,10 +463,11 @@ fn a_reload_applies_strong_focus_to_a_drawn_ring() {
     assert_eq!(access(&app, window_id).ring, Some((StatusSegmentId::Mem, true)));
 }
 
+/// Finding #17 and rule A3: a connected window's model is charged to its window owner and
+/// released on disconnect but for the segments' last words, which a reconnect needs; however many
+/// transitions arrive, it keeps at most one per segment.
 #[test]
 fn the_retained_model_is_charged_to_the_window_owner_and_stays_bounded() {
-    // Finding #17: a connected window's model is charged to its window owner and released on
-    // disconnect; however many transitions arrive, it keeps at most one per segment.
     let (mut app, window_id) = app_with_window();
     present(&mut app, window_id, &[(StatusSegmentId::Mem, 0.0, true)]);
     let owner =
@@ -487,5 +488,10 @@ fn the_retained_model_is_charged_to_the_window_owner_and_stays_bounded() {
     assert!(state.queue.len() <= StatusSegmentId::ALL.len());
     assert!(state.announced.len() <= StatusSegmentId::ALL.len());
     app.handle_accessibility_request(window_id, AccessibilityRequest::Deactivated);
-    assert_eq!(charged(&app), 0, "nothing is retained for a disconnected reader");
+    let state = access(&app, window_id);
+    let last_words = sonicterm_types::retained_hash_table_bytes::<StatusSegmentId, (Instant, String)>(
+        state.announced.capacity(),
+    ) + state.announced.values().map(|(_, said)| said.capacity()).sum::<usize>();
+    assert_eq!(charged(&app), last_words, "only the last words stay for a disconnected reader");
+    assert!(state.announced.len() <= StatusSegmentId::ALL.len());
 }

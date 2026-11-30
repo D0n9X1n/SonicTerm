@@ -205,9 +205,25 @@ ASCII marker before the tab's text: `[!]` blocked (waiting for you), `[x]` error
 to the most recently changed report. The marker is separate from the title, so it never changes
 the tab name, the window title or a rename, and it updates for a background tab or an inactive
 split too. Working, blocked and idle reports end at the next shell prompt or when the program
-exits; done and error stay until you focus that pane or type into it. So blocked (`[!]`, an agent
-waiting for your answer) stays across visits until the program reports a new state, while error
-(`[x]`) clears once you focus or type into the pane. Blocked and error count as an
+exits. The other markers differ by what they tell you:
+
+- Blocked (`[!]`, an agent waiting for your answer) is live: it comes from the program's current
+  state, so it stays across visits until the program reports another state. Herdr treats
+  needs-you the same way: it always alerts, from live state.
+- Error (`[x]`) clears once you focus or type into the pane.
+- Done (`[done]`) is shown only for a turn that finished while its pane was not visible, and
+  clears when you visit it. A done reported in the pane you are looking at marks nothing, as
+  Herdr's done alerts only when nobody is looking.
+- Bell and notification marks (`●`) also clear on a visit.
+
+Visible means one thing wherever these pages use it for marks: a pane is visible when its tab is
+the active tab of the window that has keyboard focus, that window is neither covered nor
+minimized, and no other pane's zoom hides it. So the active tab of a window that is not in front,
+or is covered or minimized, is not visible. For a done mark, the pane must also be the active
+(focused) pane of that tab, so a done in an inactive split of the tab you are looking at, or in a
+pane hidden by another pane's zoom, is marked and clears when you focus that split.
+
+Blocked and error count as an
 agent that needs you: the `alerts` segment lists that tab, a screen reader hears "needs you", and
 the segment's click goes to it (source `needs_you`, see [Configuration](Configuration)). Bind
 `focus_next_needs_you` to jump straight to the next agent that needs you and its waiting split
@@ -435,12 +451,22 @@ The tree's segments are the ones the last presented frame drew; their names come
 from the current values, so memory and CPU stay current while the window is
 covered. Health warnings and new tab alerts are announced, even while the strip
 is off; what is already wrong when a screen reader connects is not announced. Tabs
-already marked when it connects are not announced, and the tree does not list
-them: the `●` is drawn in the tab bar only, and the `alerts` value is in the tree
-only while a shown strip presents it. Each source of a mark is tracked on its own,
-so on a tab marked before the reader connected, a further alert of the same kind
+of its window already marked when it connects are said once, as
+one summary after the first tree, oldest mark first: the first four as "tab N:
+kind" under their numbers then, and "+K" for the rest, for example "Alerts: tab 2:
+bell, tab 5: needs you, tab 3: notification, tab 7: finished after 10s +6". Marks
+made before it is said join it; with none, nothing is said. It happens on every
+connect, a reconnect too. The summary keeps the half-second spacing but not the
+alerts interval, so the next new mark is said normally right after it. Each tab
+holds one unheard mark of each kind, its newest: a newer bell replaces an older one,
+and hearing it settles that kind for the tab. The tree does not list marked tabs:
+the `●` is drawn in the tab bar only, and the `alerts` value is in the tree only
+while a shown strip presents it. Each source of a mark is tracked on its own, so on
+a tab marked before the reader connected, a further alert of the same kind
 (another bell, say) is silent until the tab is visited, while the first alert of
-another kind is announced. A
+another kind is announced. A tab that moves to another window takes its unheard
+marks, which that window says under their new numbers; a tab that closes lets go of
+the marks it held. A
 segment announces at most once per `announce_min_interval_ms`, and a change
 inside that interval waits and is said when it ends, errors first; a later change
 replaces it, so only the current state is said, and a reload that removes a
