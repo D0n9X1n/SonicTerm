@@ -103,7 +103,8 @@ STEPS = (
          "local", ("bash",), _SCRIPT_CHECKS),
     gate_model.Step("scoped-multiplexer", ("bash", "scripts/check-scoped-multiplexer.sh"), gate_model.HOSTS, 120,
          "local", ("bash",), _SCRIPT_CHECKS),
-    gate_model.Step("workflow-supply-chain", ("bash", "scripts/check-workflow-supply-chain.sh"), gate_model.HOSTS, 300,
+    # Measured at 84-96 s on CI and 190-276 s on a loaded desktop; the budget is twice the slowest.
+    gate_model.Step("workflow-supply-chain", ("bash", "scripts/check-workflow-supply-chain.sh"), gate_model.HOSTS, 600,
          "local", ("rust", "bash"), _SCRIPT_CHECKS),
     # Keep the one macOS-only custody regression on macOS when the portable suite moves to Ubuntu.
     gate_model.Step("macos-gate-custody", ("python3", "scripts/local-gate_tests.py",
