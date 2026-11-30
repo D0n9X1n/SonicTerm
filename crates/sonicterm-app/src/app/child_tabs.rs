@@ -200,48 +200,46 @@ impl App {
         launch: &super::pane_launch::PaneLaunch,
         title: Option<String>,
     ) -> bool {
+        let Some((pane_id, pane_state)) = self.spawn_child_tab_pane(win_id, launch) else {
+            // When: `spawn_child_tab_pane` found no child able to host a pane, the caller falls
+            // back to the main window.
+            return false;
+        };
+        self.install_child_tab(win_id, pane_id, pane_state, title)
+    }
+
+    /// A pane running `launch` sized for child `win_id`, or `None` when that child is gone or
+    /// has no renderer or native window yet. Under test, a headless child (neither) can be asked
+    /// to host one without a process.
+    fn spawn_child_tab_pane(
+        &self,
+        win_id: WindowId,
+        launch: &super::pane_launch::PaneLaunch,
+    ) -> Option<(u64, PaneState)> {
+        let child = self.registry.windows.get(&win_id)?;
+        let pane_id = next_pane_id();
         #[cfg(test)]
         if self.testing.test_headless_child_tabs
-            && self
-                .registry
-                .windows
-                .get(&win_id)
-                .is_some_and(|child| child.renderer.is_none() && child.window.is_none())
+            && child.renderer.is_none()
+            && child.window.is_none()
         {
-            // When: a test asked headless children to host tabs and `win_id` is one, it gets a
+            // When: a test asked headless children to host tabs and `child` is one, it gets a
             // pane without a process, as a real child gets one with.
-            self.testing.test_pane_launches.borrow_mut().push((0, launch.clone()));
+            self.testing.test_pane_launches.borrow_mut().push((pane_id, launch.clone()));
             let parser = Arc::new(Mutex::new(Parser::new_with_staging_pool(
                 Grid::new(80, 24),
                 None,
                 Arc::clone(&self.capture_staging_pool),
             )));
-            let pane = PaneState::new_with_media_pool(parser, None, &self.inline_media_pool);
-            return self.install_child_tab(win_id, next_pane_id(), pane, title);
+            return Some((
+                pane_id,
+                PaneState::new_with_media_pool(parser, None, &self.inline_media_pool),
+            ));
         }
-        let (cols, rows, child_window) = {
-            let Some(child) = self.registry.windows.get_mut(&win_id) else {
-                // When: `windows` no longer holds `win_id`, so the recorded child
-                // is gone and the caller falls back to the main App's `new_tab`.
-                return false;
-            };
-            let Some(renderer) = child.renderer.as_ref() else {
-                // When: this child has no `renderer`, so no cell grid size exists
-                // to spawn the pane's PTY against.
-                return false;
-            };
-            let Some(win) = child.window.as_ref() else {
-                // When: this child has no `window`, so the new pane would have no
-                // redraw target to bind its VT output to.
-                return false;
-            };
-            let (cols, rows) = renderer.cells();
-            (cols, rows, win.clone())
-        };
-        let pane_id = next_pane_id();
-        let pane_state =
-            self.spawn_pane_state_for_child(pane_id, cols, rows, child_window.clone(), launch);
-        self.install_child_tab(win_id, pane_id, pane_state, title)
+        // A child with no renderer has no cell size, and one with no window no redraw target.
+        let (cols, rows) = child.renderer.as_ref()?.cells();
+        let window = child.window.clone()?;
+        Some((pane_id, self.spawn_pane_state_for_child(pane_id, cols, rows, window, launch)))
     }
 
     /// Add `pane_state` as a new focused tab of child `win_id`, titled `title` or `shell N`; a

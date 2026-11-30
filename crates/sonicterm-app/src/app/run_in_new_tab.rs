@@ -22,7 +22,11 @@ impl App {
             &self.local_hostname,
         );
         let (cwd, cwd_source) = match &run.cwd {
-            RunCwd::Current => (inherited.cwd, Some(CwdSource::Dir)),
+            // A reported folder that no longer exists falls back to home, as New Tab's shell does.
+            RunCwd::Current => match inherited.cwd.filter(|cwd| cwd.is_dir()) {
+                Some(cwd) => (Some(cwd), Some(CwdSource::Dir)),
+                None => (crate::launch_cli::home_dir(), Some(CwdSource::Home)),
+            },
             RunCwd::Home => (crate::launch_cli::home_dir(), Some(CwdSource::Home)),
             RunCwd::Path(path) => (Some(path.clone()), Some(CwdSource::Dir)),
         };
@@ -78,11 +82,11 @@ impl App {
         };
         let last = window.tabs.len().saturating_sub(1);
         window.tabs.activate(last);
-        if let (Some(name), Some(tab)) = (run.title.as_ref(), window.tabs.tabs().get(last)) {
+        if let (Some(_), Some(tab)) = (run.title.as_ref(), window.tabs.tabs().get(last)) {
             // A configured title is the tab's name, as a rename is: the program's own title and
-            // folder never replace it.
+            // folder never replace it. It is the printable label the palette shows too.
             let id = tab.id;
-            window.tabs.set_custom_title(id, name.clone());
+            window.tabs.set_custom_title(id, run.label());
         }
     }
 }

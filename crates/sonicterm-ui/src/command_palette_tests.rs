@@ -754,3 +754,31 @@ action = { run_in_new_tab = { argv = ["/usr/bin/tail", "-f", "log.txt"] } }
     palette.set_keymap(&Keymap::default(), &i18n);
     assert_eq!(runs(&palette), 0, "a reload without them drops them");
 }
+
+/// Two keys bound to the same `run_in_new_tab` action share one palette entry.
+#[test]
+fn two_keys_for_one_run_in_new_tab_share_an_entry() {
+    let source = r#"
+[meta]
+name = "test"
+version = "1"
+
+[[binding]]
+keys = "f8"
+action = { run_in_new_tab = { argv = ["/usr/bin/top"], title = "Watch" } }
+
+[[binding]]
+keys = "f9"
+action = { run_in_new_tab = { argv = ["/usr/bin/top"], title = "Watch" } }
+"#;
+    let keymap = Keymap::parse_resilient(source, "test").unwrap();
+    assert_eq!(keymap.bindings.len(), 2, "both keys work");
+    let mut palette = CommandPalette::new();
+    palette.set_keymap(&keymap, &translator("en"));
+    let entries = palette
+        .all
+        .iter()
+        .filter(|entry| matches!(entry, PaletteEntry::Command(Action::RunInNewTab(_))))
+        .count();
+    assert_eq!(entries, 1);
+}

@@ -31,6 +31,19 @@ fn action(argv: &[&str], cwd: RunCwd, title: Option<&str>) -> Action {
     })
 }
 
+/// A real folder named `name` under a fresh temp folder, and its OSC 7 URL path.
+fn real_folder(name: &str) -> (tempfile::TempDir, PathBuf, String) {
+    let root = tempfile::tempdir().expect("tempdir");
+    let folder = root.path().join(name);
+    std::fs::create_dir(&folder).expect("mkdir");
+    let folder = folder.canonicalize().expect("canonical");
+    let text = folder.to_string_lossy().into_owned();
+    let text = text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned();
+    let folder = PathBuf::from(&text);
+    let url = if cfg!(windows) { format!("/{}", text.replace('\\', "/")) } else { text };
+    (root, folder, url)
+}
+
 #[test]
 fn runs_exactly_the_argv_in_one_new_focused_tab_with_its_title() {
     let mut app = app();
@@ -79,12 +92,11 @@ fn home_starts_in_the_home_folder() {
 fn current_inherits_the_focused_panes_folder() {
     let mut app = app();
     let pane = app.__test_seed_tab("source");
-    let native = if cfg!(windows) { "/C:/work/source" } else { "/work/source" };
-    app.__test_advance_pane_parser(pane, format!("\x1b]7;file://localhost{native}\x07").as_bytes());
+    let (_root, expected, url) = real_folder("source");
+    app.__test_advance_pane_parser(pane, format!("\x1b]7;file://localhost{url}\x07").as_bytes());
     app.run_action(&action(&["/usr/bin/top"], RunCwd::Current, None));
-    let expected = if cfg!(windows) { r"C:\work\source" } else { "/work/source" };
     let launches = app.testing.test_pane_launches.borrow();
-    assert_eq!(launches[0].1.cwd, Some(PathBuf::from(expected)));
+    assert_eq!(launches[0].1.cwd, Some(expected));
 }
 
 #[test]
@@ -96,17 +108,16 @@ fn a_frontmost_child_window_is_asked_first_and_main_takes_it_only_if_the_child_c
     app.__test_seed_tab("main");
     let child = app.__test_seed_child_window(&["first"]);
     let pane = app.registry.windows[&child].tab_states[0].active_pane;
-    let native = if cfg!(windows) { "/C:/work/child" } else { "/work/child" };
+    let (_root, expected, url) = real_folder("child");
     app.registry.windows[&child].panes[&pane]
         .parser
         .lock()
-        .advance(format!("\x1b]7;file://localhost{native}\x07").as_bytes());
+        .advance(format!("\x1b]7;file://localhost{url}\x07").as_bytes());
     app.registry.frontmost_window = Some(child);
     app.run_action(&action(&["/usr/bin/top"], RunCwd::Current, Some("Top")));
-    let expected = if cfg!(windows) { r"C:\work\child" } else { "/work/child" };
     let launches = app.testing.test_pane_launches.borrow();
     assert_eq!(launches.len(), 1, "one pane, not one per window");
-    assert_eq!(launches[0].1.cwd, Some(PathBuf::from(expected)), "the child's folder");
+    assert_eq!(launches[0].1.cwd, Some(expected), "the child's folder");
     drop(launches);
     assert_eq!(app.registry.windows[&child].tabs.len(), 1);
     assert_eq!(app.main().unwrap().tabs.len(), 2);
@@ -253,7 +264,48 @@ fn a_missing_program_is_posted_as_a_notification() {
         std::env::temp_dir().join("sonicterm-run-in-new-tab-missing").join("no-such-tool");
     let program = missing.to_string_lossy().into_owned();
     app.run_action(&action(&[program.as_str()], RunCwd::Home, Some("Tool")));
-    let posted = app.testing.test_launch_failures.borrow();
-    assert_eq!(posted.len(), 1, "one notification");
-    assert!(posted[0].contains("no-such-tool"), "{}", posted[0]);
+    let posted = app.testing.test_posted_events.borrow();
+    let failures: Vec<&String> = posted
+        .iter()
+        .filter_map(|event| match event {
+            crate::app::UserEvent::LaunchFailed { message } => Some(message),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(failures.len(), 1, "one notification: {posted:?}");
+    assert!(failures[0].contains("no-such-tool"), "{}", failures[0]);
+}
+
+/// A reported folder that no longer exists falls back to home, as New Tab's shell does.
+#[test]
+fn a_vanished_current_folder_falls_back_to_home() {
+    let mut app = app();
+    let pane = app.__test_seed_tab("source");
+    let gone = std::env::temp_dir().join("sonicterm-run-in-new-tab-gone").join("deleted");
+    assert!(!gone.exists());
+    let url = if cfg!(windows) {
+        format!("/{}", gone.to_string_lossy().replace('\\', "/"))
+    } else {
+        gone.to_string_lossy().into_owned()
+    };
+    app.__test_advance_pane_parser(pane, format!("\x1b]7;file://localhost{url}\x07").as_bytes());
+    app.run_action(&action(&["/usr/bin/top"], RunCwd::Current, None));
+    let launches = app.testing.test_pane_launches.borrow();
+    assert_eq!(launches[0].1.cwd, crate::launch_cli::home_dir());
+}
+
+/// A title with control characters names the tab with the same printable text as the palette.
+#[test]
+fn the_tab_shows_the_printable_title() {
+    let mut app = app();
+    app.__test_seed_tab("first");
+    let run = RunInNewTab {
+        argv: vec!["/usr/bin/top".into()],
+        cwd: RunCwd::Home,
+        title: Some("Build\nlog".into()),
+    };
+    app.run_action(&Action::RunInNewTab(run.clone()));
+    let title = &app.main().unwrap().tabs.tabs()[1].title;
+    assert!(title.contains(&run.label()), "{title:?} shows {:?}", run.label());
+    assert!(!title.contains('\n'), "{title:?}");
 }

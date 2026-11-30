@@ -348,7 +348,8 @@ action = { run_in_new_tab = { argv = ["/opt/homebrew/bin/mux-agent", "board"], c
   go through a shell, so quotes, `$VARIABLES`, `~` and `*` are not expanded. An
   empty `argv` skips the binding with a warning, as an unknown action does.
 - `cwd` is where the program starts: `"current"` (the default) uses the folder the
-  focused pane reports over OSC 7, as New Tab does; `"home"` uses your home folder;
+  focused pane reports over OSC 7, as New Tab does, or your home folder if that
+  folder no longer exists; `"home"` uses your home folder;
   or an absolute path. A relative path skips the binding.
 - `title` names the tab, as a rename does, so the program's own title never
   replaces it, and names the palette entry. Without it, the tab is titled like any

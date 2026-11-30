@@ -183,11 +183,11 @@ mod platform {
     /// A file this user may execute but not read is allowed: a shell fallback
     /// could not read it either.
     fn check_header(candidate: &Path, name: &str) -> Result<(), CommandSpawnError> {
-        let mut header = Vec::with_capacity(4);
+        let mut header = Vec::with_capacity(HEADER_BYTES);
         match std::fs::File::open(candidate) {
             Ok(file) => {
                 // When: `file` opened, read its first bytes; a short or failed read leaves fewer, which is refused.
-                let _ = file.take(4).read_to_end(&mut header);
+                let _ = file.take(HEADER_BYTES as u64).read_to_end(&mut header);
             }
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
                 // When: `PermissionDenied` on an execute-only file means no shell fallback could read it either.
@@ -205,9 +205,21 @@ mod platform {
         Err(CommandSpawnError::NoInterpreterLine { program: name.to_string() })
     }
 
-    /// Whether `header` starts a `#!` script or this platform's native executable.
+    /// How much of a file's start is read: enough for any `#!` line the kernel accepts.
+    const HEADER_BYTES: usize = 512;
+
+    /// Whether `header` starts a `#!` line naming an interpreter, or this platform's native
+    /// executable. A `#!` followed only by blanks before the line ends names none, and the kernel
+    /// rejects it with `ENOEXEC` as it does a file with no `#!` at all.
     pub(super) fn is_known_header(header: &[u8]) -> bool {
-        header.starts_with(b"#!") || NATIVE_MAGIC.iter().any(|magic| header.starts_with(magic))
+        if let Some(line) = header.strip_prefix(b"#!") {
+            // When: `header` starts with `#!`, it runs only if an interpreter follows the blanks.
+            return line
+                .iter()
+                .take_while(|byte| **byte != b'\n')
+                .any(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | 0));
+        }
+        NATIVE_MAGIC.iter().any(|magic| header.starts_with(magic))
     }
 
     /// Mach-O thin (32/64-bit, both byte orders) and universal headers.

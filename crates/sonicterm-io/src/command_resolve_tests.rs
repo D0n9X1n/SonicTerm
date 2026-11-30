@@ -103,6 +103,18 @@ mod unix {
         write_file(&path, b"echo pwned\n", 0o755);
         let error = resolve_program(path.as_os_str(), root.path(), None).unwrap_err();
         assert!(matches!(error, CommandSpawnError::NoInterpreterLine { .. }), "{error:?}");
+        // A `#!` line that names no interpreter is rejected by the kernel with ENOEXEC too.
+        for (name, body) in
+            [("bare", &b"#!\n"[..]), ("blank", b"#!   \t\nexit 0\n"), ("only", b"#!")]
+        {
+            let script = root.path().join(name);
+            write_file(&script, body, 0o755);
+            let error = resolve_program(script.as_os_str(), root.path(), None).unwrap_err();
+            assert!(
+                matches!(error, CommandSpawnError::NoInterpreterLine { .. }),
+                "{name}: {error:?}"
+            );
+        }
         let empty = root.path().join("empty");
         write_file(&empty, b"", 0o755);
         let error = resolve_program(empty.as_os_str(), root.path(), None).unwrap_err();
@@ -151,6 +163,9 @@ mod unix {
     #[test]
     fn known_headers_are_shebang_and_native_magic() {
         assert!(platform::is_known_header(b"#!/bin/sh"));
+        assert!(platform::is_known_header(b"#! /usr/bin/env python3"));
+        assert!(!platform::is_known_header(b"#!\n"));
+        assert!(!platform::is_known_header(b"#! \t"));
         assert!(!platform::is_known_header(b"echo"));
         assert!(!platform::is_known_header(b""));
         #[cfg(target_os = "macos")]
