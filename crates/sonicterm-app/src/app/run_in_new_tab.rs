@@ -54,11 +54,21 @@ impl App {
             Some(id) => id,
             None => {
                 // When: `target` is None, no child took the tab, so the main window opens it.
-                self.new_tab_with_launch(title, launch);
-                let Some(main_id) = self.registry.main_window_id else {
-                    // When: `main_window_id` is None, the tab had nowhere to go.
+                let Some(main_id) = self.registry.main_window_id.filter(|_| self.main().is_some())
+                else {
+                    // When: there is no main window, the tab has nowhere to go, so nothing starts.
                     return;
                 };
+                if self.read_only_active_for_kind(FrontmostKind::Main) {
+                    // When: `read_only_active_for_kind(Main)` holds, main refuses a new pane as it
+                    // refuses New Tab.
+                    return;
+                }
+                self.new_tab_with_launch(title, launch);
+                if self.main_is_hidden() {
+                    // The hidden main window is shown so the program is never left unseen.
+                    self.show_main_window();
+                }
                 main_id
             }
         };

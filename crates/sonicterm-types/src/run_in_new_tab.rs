@@ -3,11 +3,10 @@
 
 use std::path::PathBuf;
 
-use serde::{de, Deserialize, Deserializer, Serialize};
+use serde::{de, ser, Deserialize, Deserializer, Serialize, Serializer};
 
 /// Where a `run_in_new_tab` program starts.
-#[derive(Clone, Debug, Default, Eq, Hash, PartialEq, Serialize)]
-#[serde(untagged)]
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
 pub enum RunCwd {
     /// The focused pane's accepted OSC 7 folder, as New Tab inherits; the default.
     #[default]
@@ -16,6 +15,20 @@ pub enum RunCwd {
     Home,
     /// An absolute folder.
     Path(PathBuf),
+}
+
+/// Written as the text it is read from: `"current"`, `"home"` or the absolute path.
+impl Serialize for RunCwd {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Current => serializer.serialize_str("current"),
+            Self::Home => serializer.serialize_str("home"),
+            Self::Path(path) => match path.to_str() {
+                Some(text) => serializer.serialize_str(text),
+                None => Err(ser::Error::custom("cwd is not valid Unicode")),
+            },
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for RunCwd {
@@ -56,7 +69,11 @@ impl RunInNewTab {
     pub fn label(&self) -> String {
         match &self.title {
             Some(title) => crate::replace_control_characters(title),
-            None => crate::printable_file_name(std::ffi::OsStr::new(&self.argv[0])),
+            None => self
+                .argv
+                .first()
+                .map(|program| crate::printable_file_name(std::ffi::OsStr::new(program)))
+                .unwrap_or_default(),
         }
     }
 }

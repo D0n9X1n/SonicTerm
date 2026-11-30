@@ -631,3 +631,35 @@ action = "new_tab"
             .any(|binding| matches!(binding.action.0, Action::RunInNewTab(_))));
     }
 }
+
+/// The wiki's `run_in_new_tab` example parses and its key is unbound in every bundled keymap, so
+/// copying it into a keymap built on a bundled one runs the program rather than another action.
+#[test]
+fn the_documented_run_in_new_tab_example_uses_a_free_key() {
+    for page in [
+        include_str!("../../../wiki/Keybindings.md"),
+        include_str!("../../../wiki/Keybindings-zh-CN.md"),
+    ] {
+        let start = page.find("action = { run_in_new_tab").expect("the example is documented");
+        let block_start = page[..start].rfind("[[binding]]").expect("its binding header");
+        let block_end = start + page[start..].find('\n').expect("one line");
+        let source =
+            format!("[meta]\nname = \"doc\"\nversion = \"1\"\n\n{}", &page[block_start..block_end]);
+        let example = Keymap::parse_resilient(&source, "doc").expect("the example parses");
+        let binding = &example.bindings[0];
+        assert!(matches!(binding.action.0, Action::RunInNewTab(_)), "{source}");
+        for (os, text) in [
+            ("macos", include_str!("../../../assets/keymaps/sonicterm-macos.toml")),
+            ("windows", include_str!("../../../assets/keymaps/sonicterm-windows.toml")),
+            ("linux", include_str!("../../../assets/keymaps/sonicterm-linux.toml")),
+            ("generic", include_str!("../../../assets/keymaps/sonicterm.toml")),
+        ] {
+            let bundled: Keymap = toml::from_str(text).expect("bundled keymap parses");
+            assert!(
+                bundled.lookup(&binding.keys).is_none(),
+                "{} is already bound in the {os} keymap",
+                binding.keys
+            );
+        }
+    }
+}

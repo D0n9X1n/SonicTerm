@@ -278,11 +278,12 @@ action = { apply_theme = "nord" }
 #### 在新标签页中运行程序
 
 `run_in_new_tab` 在当前窗口打开一个新标签页，运行你配置的程序，并聚焦该标签页。它默认
-未绑定；每个配置的绑定也会以“运行：<标题>”列在命令面板中。
+未绑定；每个配置的绑定也会以“运行：<标题>”列在命令面板中；绑定到同一 action 的两个键共用一项。
+请选择内置绑定未使用的键：同一个键以第一个绑定为准。
 
 ```toml
 [[binding]]
-keys = "super+shift+b"
+keys = "super+shift+a"
 action = { run_in_new_tab = { argv = ["/opt/homebrew/bin/mux-agent", "board"], cwd = "current", title = "Agents" } }
 ```
 

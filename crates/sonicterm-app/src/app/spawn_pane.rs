@@ -582,15 +582,6 @@ impl App {
         }
     }
 
-    /// Write a command's failure `message` into its pane's grid and post it as a notification.
-    fn report_launch_failure(&self, parser: &Arc<Mutex<Parser>>, message: String) {
-        super::pane_exit::write_local_line(parser, &message);
-        if let Some(proxy) = self.event_loop_proxy.as_ref() {
-            // When: `event_loop_proxy` is set, surface the failure in the notification bubble.
-            let _ = proxy.send_event(UserEvent::LaunchFailed { message });
-        }
-    }
-
     /// The shell spawn options for a new pane, main or child: the launch's own options, clean
     /// startup under the runtime smoke, and output read timestamps exactly when the pane's frame
     /// counters are on. The gate is fixed by then, so the reader's flag is fixed for its life.

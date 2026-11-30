@@ -200,6 +200,25 @@ impl App {
         launch: &super::pane_launch::PaneLaunch,
         title: Option<String>,
     ) -> bool {
+        #[cfg(test)]
+        if self.testing.test_headless_child_tabs
+            && self
+                .registry
+                .windows
+                .get(&win_id)
+                .is_some_and(|child| child.renderer.is_none() && child.window.is_none())
+        {
+            // When: a test asked headless children to host tabs and `win_id` is one, it gets a
+            // pane without a process, as a real child gets one with.
+            self.testing.test_pane_launches.borrow_mut().push((0, launch.clone()));
+            let parser = Arc::new(Mutex::new(Parser::new_with_staging_pool(
+                Grid::new(80, 24),
+                None,
+                Arc::clone(&self.capture_staging_pool),
+            )));
+            let pane = PaneState::new_with_media_pool(parser, None, &self.inline_media_pool);
+            return self.install_child_tab(win_id, next_pane_id(), pane, title);
+        }
         let (cols, rows, child_window) = {
             let Some(child) = self.registry.windows.get_mut(&win_id) else {
                 // When: `windows` no longer holds `win_id`, so the recorded child
@@ -222,6 +241,18 @@ impl App {
         let pane_id = next_pane_id();
         let pane_state =
             self.spawn_pane_state_for_child(pane_id, cols, rows, child_window.clone(), launch);
+        self.install_child_tab(win_id, pane_id, pane_state, title)
+    }
+
+    /// Add `pane_state` as a new focused tab of child `win_id`, titled `title` or `shell N`; a
+    /// child that closed meanwhile retires the pane and reports `false`.
+    fn install_child_tab(
+        &mut self,
+        win_id: WindowId,
+        pane_id: u64,
+        pane_state: PaneState,
+        title: Option<String>,
+    ) -> bool {
         let Some(child) = self.registry.windows.get_mut(&win_id) else {
             // When: windows lost win_id, retire the uninstalled pane instead of closing its native transport inline.
             self.retire_pane(DetachedPane::unattached(pane_id, pane_state));

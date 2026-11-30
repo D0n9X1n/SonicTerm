@@ -334,11 +334,13 @@ Broadcast scopes are `tab` and `all_tabs`.
 
 `run_in_new_tab` opens one new tab in the focused window running a program you
 configure, and focuses it. It has no default binding; each configured binding is
-also listed in the command palette as "Run: <title>".
+also listed in the command palette as "Run: <title>"; two keys bound to the
+same action share one entry. Pick a key no bundled binding uses: the first
+binding for a key wins.
 
 ```toml
 [[binding]]
-keys = "super+shift+b"
+keys = "super+shift+a"
 action = { run_in_new_tab = { argv = ["/opt/homebrew/bin/mux-agent", "board"], cwd = "current", title = "Agents" } }
 ```
 

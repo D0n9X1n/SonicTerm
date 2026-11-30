@@ -91,6 +91,17 @@ struct ExitedPaneSite {
 }
 
 impl App {
+    /// Write a command's failure `message` into its pane's grid and post it as a notification.
+    pub(super) fn report_launch_failure(&self, parser: &Arc<Mutex<Parser>>, message: String) {
+        write_local_line(parser, &message);
+        #[cfg(test)]
+        self.testing.test_launch_failures.borrow_mut().push(message.clone());
+        if let Some(proxy) = self.event_loop_proxy.as_ref() {
+            // When: `event_loop_proxy` is set, surface the failure in the notification bubble.
+            let _ = proxy.send_event(super::UserEvent::LaunchFailed { message });
+        }
+    }
+
     /// Act on a pane whose child process ended.
     ///
     /// `status` is the classification made by that pane's VT worker before it

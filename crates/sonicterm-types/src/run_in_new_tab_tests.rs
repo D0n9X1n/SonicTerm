@@ -49,3 +49,25 @@ fn label_is_the_title_or_the_program_file_name() {
     let bare = parse("run = { argv = [\"/usr/bin/top\", \"-o\"] }").unwrap();
     assert_eq!(bare.label(), "top");
 }
+
+/// Every form serializes to the text it parses from, so a saved keymap loads back unchanged.
+#[test]
+fn every_form_round_trips_through_toml() {
+    #[derive(serde::Serialize)]
+    struct Wrap<'a> {
+        run: &'a RunInNewTab,
+    }
+    let absolute = if cfg!(windows) { "C:/work" } else { "/work" };
+    for cwd in [RunCwd::Current, RunCwd::Home, RunCwd::Path(std::path::PathBuf::from(absolute))] {
+        let run = RunInNewTab { argv: vec!["top".into()], cwd, title: Some("Top".into()) };
+        let text = toml::to_string(&Wrap { run: &run }).expect("serializes");
+        assert_eq!(parse(&text).expect("parses back"), run, "{text}");
+    }
+}
+
+/// A value built in Rust with no program still has a label rather than panicking.
+#[test]
+fn label_of_an_empty_argv_is_empty() {
+    let run = RunInNewTab { argv: Vec::new(), cwd: RunCwd::Current, title: None };
+    assert_eq!(run.label(), "");
+}

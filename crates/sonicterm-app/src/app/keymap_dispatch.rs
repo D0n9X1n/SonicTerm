@@ -186,7 +186,7 @@ impl App {
         });
     }
 
-    fn read_only_active_for_kind(&self, kind: FrontmostKind) -> bool {
+    pub(super) fn read_only_active_for_kind(&self, kind: FrontmostKind) -> bool {
         match kind {
             FrontmostKind::Main => self
                 .main()

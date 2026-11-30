@@ -41,6 +41,13 @@ pub struct TestSupportState {
     /// Unit-test record of each window `focus_next_needs_you` asked the platform to focus.
     #[cfg(test)]
     pub(in crate::app) test_focus_requests: std::cell::RefCell<Vec<WindowId>>,
+    /// Unit-test record of every launch failure posted as a notification.
+    #[cfg(test)]
+    pub(in crate::app) test_launch_failures: std::cell::RefCell<Vec<String>>,
+    /// Whether a headless test child window (no renderer, no native window) hosts a new tab as
+    /// a pane without a process instead of declining it.
+    #[cfg(test)]
+    pub(in crate::app) test_headless_child_tabs: bool,
     /// Unit-test record of each logged PTY write's pane and producer source, so tests can check attribution.
     #[cfg(test)]
     pub(in crate::app) test_pty_write_sources: std::cell::RefCell<Vec<(u64, PtyInputSource)>>,

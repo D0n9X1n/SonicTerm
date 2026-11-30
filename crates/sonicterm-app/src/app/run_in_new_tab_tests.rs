@@ -166,3 +166,94 @@ fn the_configured_title_survives_the_programs_own_title_and_a_refresh() {
     assert!(title.contains("Top"), "the configured name stays: {title}");
     assert!(!title.contains("shell"), "{title}");
 }
+
+/// A frontmost child window that can host the tab gets it, focused, and main is unchanged.
+#[test]
+fn a_frontmost_child_window_takes_the_tab() {
+    let mut app = app();
+    app.__test_seed_tab("main");
+    let child = app.__test_seed_child_window(&["first"]);
+    app.testing.test_headless_child_tabs = true;
+    app.registry.frontmost_window = Some(child);
+    app.run_action(&action(&["/usr/bin/top"], RunCwd::Home, Some("Top")));
+    let window = &app.registry.windows[&child];
+    assert_eq!(window.tabs.len(), 2, "one new tab in the child");
+    assert_eq!(window.tabs.active_index(), 1, "focused there");
+    assert_eq!(window.tabs.tabs()[1].title, "Top");
+    let launches = app.testing.test_pane_launches.borrow();
+    assert_eq!(launches.len(), 1);
+    assert_eq!(
+        launches[0].1.command.as_ref().map(|command| command.program.clone()),
+        Some("/usr/bin/top".into())
+    );
+    drop(launches);
+    assert_eq!(app.main().unwrap().tabs.len(), 1, "main is unchanged");
+}
+
+/// The main-window fallback is refused when main is in READONLY, even with no recorded
+/// frontmost window.
+#[test]
+fn readonly_main_refuses_the_fallback() {
+    let mut app = app();
+    app.__test_seed_tab("first");
+    app.main_mut().unwrap().copy_mode =
+        Some(sonicterm_ui::copy_mode::CopyModeState::read_only_at((0, 0)));
+    app.registry.frontmost_window = None;
+    app.run_action(&action(&["/usr/bin/top"], RunCwd::Home, None));
+    assert!(app.testing.test_pane_launches.borrow().is_empty(), "nothing starts");
+    assert_eq!(app.main().unwrap().tabs.len(), 1);
+}
+
+/// With no main window to hold the tab, the program never starts.
+#[test]
+fn nothing_starts_without_a_window_to_hold_it() {
+    let mut app = app();
+    assert!(app.registry.main_window_id.is_none());
+    app.run_action(&action(&["/usr/bin/top"], RunCwd::Home, None));
+    assert!(app.testing.test_pane_launches.borrow().is_empty());
+}
+
+/// A hidden main window that takes the tab is shown, so the program is never left unseen.
+#[test]
+fn a_hidden_main_window_is_shown_when_it_takes_the_tab() {
+    let mut app = app();
+    app.__test_seed_tab("first");
+    app.hide_main_window();
+    assert!(app.main_is_hidden());
+    app.run_action(&action(&["/usr/bin/top"], RunCwd::Home, None));
+    assert_eq!(app.main().unwrap().tabs.len(), 2);
+    assert!(!app.main_is_hidden(), "main is shown with its new tab");
+}
+
+/// Without a title, the tab is named like any other: the program's own title replaces the
+/// first label on the next refresh.
+#[test]
+fn without_a_title_the_programs_own_title_names_the_tab() {
+    let mut app = app();
+    app.__test_seed_tab("first");
+    app.run_action(&action(&["/usr/bin/top"], RunCwd::Home, None));
+    let main = app.main_mut().unwrap();
+    let pane_id = main.tab_states[1].active_pane;
+    main.panes[&pane_id].parser.lock().advance(b"\x1b]2;watching 12 files\x07");
+    let pane = &main.panes[&pane_id];
+    let parser = pane.parser.lock();
+    let _ =
+        crate::app::tab_state::refresh_active_tab_title(&mut main.tabs, pane_id, pane, &parser, 1);
+    drop(parser);
+    let title = &main.tabs.tabs()[1].title;
+    assert!(title.contains("watching 12 files"), "the program's title shows: {title}");
+}
+
+/// A program that cannot start is also posted as a notification.
+#[test]
+fn a_missing_program_is_posted_as_a_notification() {
+    let mut app = app();
+    app.__test_seed_tab("first");
+    let missing =
+        std::env::temp_dir().join("sonicterm-run-in-new-tab-missing").join("no-such-tool");
+    let program = missing.to_string_lossy().into_owned();
+    app.run_action(&action(&[program.as_str()], RunCwd::Home, Some("Tool")));
+    let posted = app.testing.test_launch_failures.borrow();
+    assert_eq!(posted.len(), 1, "one notification");
+    assert!(posted[0].contains("no-such-tool"), "{}", posted[0]);
+}
