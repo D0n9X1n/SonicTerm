@@ -46,8 +46,12 @@ pub(super) fn pin_locale_by_default() -> bool {
         // When: `PIN_OVERRIDE` holds a test's `pinned`, a new app is built as that build would.
         return pinned;
     }
-    pins_locale(cfg!(any(test, feature = "test-support")))
+    pins_locale(IS_TEST_BUILD)
 }
+
+/// Whether this is a test build: this crate's tests, or the `test-support` feature (its
+/// integration tests and examples). The one place the pinning decision reads the build kind.
+pub(super) const IS_TEST_BUILD: bool = cfg!(any(test, feature = "test-support"));
 
 /// The pinning decision alone: a test build (`test_build`) pins its translator, and a shipping
 /// build does not, so the shipping answer is testable without building one.

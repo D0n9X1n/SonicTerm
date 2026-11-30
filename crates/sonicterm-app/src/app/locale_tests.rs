@@ -221,19 +221,56 @@ fn a_shipping_build_does_not_pin_the_translator() {
     assert!(super::pins_locale(true), "a test build is pinned");
 }
 
-/// The default passes exactly `cfg!(any(test, feature = "test-support"))` to the decision, read
-/// from locale.rs's code with comments blanked, so a shipping build reaches the `false` arm.
+/// The default the App calls at startup is the decision for this build, read by value: with no
+/// override it returns `pins_locale(IS_TEST_BUILD)`, and this test build is one.
 #[test]
-fn the_default_passes_whether_this_is_a_test_build() {
+fn the_default_is_the_decision_for_this_build() {
+    assert_eq!(super::PIN_OVERRIDE.get(), None, "no override on this thread");
+    assert_eq!(super::pin_locale_by_default(), super::IS_TEST_BUILD);
+    assert_eq!(super::pin_locale_by_default(), super::pins_locale(super::IS_TEST_BUILD));
+    const { assert!(super::IS_TEST_BUILD, "a test build") };
+}
+
+/// The build kind reaches the decision only through `IS_TEST_BUILD`, defined as exactly
+/// `cfg!(any(test, feature = "test-support"))`: no other `cfg!` sits in the default, the
+/// decision or the constant, so the value tests above cover what a shipping build returns. A
+/// `|| !cfg!(test)` anywhere there is false in every test build, which only this can see.
+#[test]
+fn the_decision_reads_the_build_only_through_is_test_build() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app/locale.rs");
     let source = std::fs::read_to_string(path).expect("read locale.rs");
     let (code, _) = crate::app::source_scan_support::code_views(&source);
-    let start = code.find("fn pin_locale_by_default").expect("the default");
-    let body = &code[start..code[start..].find("\n}\n").map_or(code.len(), |end| start + end)];
-    let calls: Vec<&str> = body.match_indices("pins_locale(").map(|(at, _)| &body[at..]).collect();
-    assert_eq!(calls.len(), 1, "one call to the decision: {body}");
-    assert!(
-        calls[0].starts_with("pins_locale(cfg!(any(test, feature = \"test-support\")))"),
-        "the shipping call site passes whether this is a test build: {body}"
+    let item = |head: &str| {
+        let start = code.find(head).unwrap_or_else(|| panic!("{head} in locale.rs"));
+        let end = code[start..].find("\n}\n").map_or(code.len(), |end| start + end + 2);
+        let end = if head.starts_with("pub(super) const IS") {
+            start + code[start..].find(";\n").expect("the constant ends") + 1
+        } else {
+            end
+        };
+        code[start..end].to_owned()
+    };
+    let constant = item("pub(super) const IS_TEST_BUILD");
+    assert_eq!(
+        constant.split_whitespace().collect::<Vec<_>>().join(" "),
+        "pub(super) const IS_TEST_BUILD: bool = cfg!(any(test, feature = \"test-support\"));",
+        "the one read of the build kind"
     );
+    let default = item("pub(super) fn pin_locale_by_default");
+    let decision = item("pub(super) const fn pins_locale");
+    for body in [&default, &decision] {
+        assert!(
+            !body.contains("cfg!"),
+            "the build kind is read only through IS_TEST_BUILD: {body}"
+        );
+    }
+    let tail: Vec<&str> = default.lines().rev().take(2).map(str::trim).collect();
+    assert_eq!(
+        tail,
+        ["}", "pins_locale(IS_TEST_BUILD)"],
+        "the default returns the decision: {default}"
+    );
+    let decision_body: Vec<&str> =
+        decision.lines().skip(1).map(str::trim).filter(|line| !line.is_empty()).collect();
+    assert_eq!(decision_body, ["test_build", "}"], "the decision is the build kind: {decision}");
 }
