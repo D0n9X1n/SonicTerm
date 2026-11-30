@@ -74,6 +74,10 @@ jobs:
         shell: bash
         run: bash scripts/check-window-owner-registration.sh
 
+      - name: Check every multiplexer call names its own server
+        shell: bash
+        run: bash scripts/check-scoped-multiplexer.sh
+
       - name: Check workflow supply chain
         shell: bash
         run: bash scripts/check-workflow-supply-chain.sh
@@ -697,6 +701,10 @@ jobs:
       - name: Check window owner registration
         shell: bash
         run: bash scripts/check-window-owner-registration.sh
+
+      - name: Check every multiplexer call names its own server
+        shell: bash
+        run: bash scripts/check-scoped-multiplexer.sh
 
       - name: Check workflow supply chain
         shell: bash
@@ -1538,6 +1546,7 @@ jobs:
           bash scripts/check-no-raw-process-exit.sh
           bash scripts/check-rust-version.sh
           bash scripts/check-window-owner-registration.sh
+          bash scripts/check-scoped-multiplexer.sh
           bash scripts/check-workflow-supply-chain.sh
           bash scripts/test-linux-packages.sh
           bash scripts/test-release-assets.sh
