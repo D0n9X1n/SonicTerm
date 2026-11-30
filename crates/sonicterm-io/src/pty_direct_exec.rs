@@ -28,14 +28,7 @@ pub(super) fn spawn_direct(
 ) -> anyhow::Result<Box<dyn Child + Send + Sync>> {
     #[cfg(test)]
     AT_START.with_borrow(|hook| hook.as_ref().map(|hook| hook()));
-    let tty = master.tty_name().ok_or_else(|| anyhow::anyhow!("the PTY has no terminal name"))?;
-    // `O_NOCTTY`: opening the slave must never make it the app's own controlling terminal,
-    // which would leave the child's `TIOCSCTTY` refused.
-    let terminal = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(libc::O_NOCTTY)
-        .open(&tty)?;
+    let terminal = open_terminal(master)?;
     let c_program = c_string(program.as_os_str())?;
     let mut argv = vec![c_program.clone()];
     for arg in args {
@@ -63,6 +56,63 @@ pub(super) fn spawn_direct(
     #[cfg(test)]
     BEFORE_FORK.with_borrow(|hook| hook.as_ref().map(|hook| hook()));
     Ok(Box::new(command.spawn()?))
+}
+
+/// The PTY's terminal end, opened read-write with `O_NOCTTY`, so it never becomes the app's own
+/// controlling terminal, which would leave the child's `TIOCSCTTY` refused. It needs no `/proc`.
+fn open_terminal(master: &dyn MasterPty) -> io::Result<std::fs::File> {
+    #[cfg(target_os = "linux")]
+    if let Some(peer) = master.as_raw_fd().and_then(terminal_peer) {
+        // When: `terminal_peer` opened the terminal from the master, no name is needed.
+        return Ok(peer);
+    }
+    let tty =
+        terminal_name(master).ok_or_else(|| io::Error::other("the PTY has no terminal name"))?;
+    std::fs::OpenOptions::new().read(true).write(true).custom_flags(libc::O_NOCTTY).open(tty)
+}
+
+/// Linux 4.13 and later: open the master's terminal end directly with `TIOCGPTPEER`, which
+/// reads no name and needs no `/proc`; `None` where the kernel lacks it.
+#[cfg(target_os = "linux")]
+fn terminal_peer(master: std::os::fd::RawFd) -> Option<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
+    let peer =
+        // SAFETY: `TIOCGPTPEER` on the live master takes its open flags as the argument and
+        // returns a new descriptor, or -1.
+        unsafe { libc::ioctl(master, libc::TIOCGPTPEER as _, flags) };
+    (peer >= 0).then(|| {
+        // SAFETY: a non-negative `peer` is a new descriptor this function alone owns.
+        unsafe { std::fs::File::from_raw_fd(peer) }
+    })
+}
+
+/// The terminal's path: on Linux from `ptsname_r` on the master, which reads no `/proc` (musl's
+/// `ttyname_r`, which portable-pty's name comes from, does), else portable-pty's name.
+fn terminal_name(master: &dyn MasterPty) -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "linux")]
+    if let Some(name) = master.as_raw_fd().and_then(pts_name) {
+        // When: `pts_name` named the terminal from the master, that name is used.
+        return Some(name);
+    }
+    master.tty_name()
+}
+
+/// Linux: the terminal path `ptsname_r` gives for `master`.
+#[cfg(target_os = "linux")]
+fn pts_name(master: std::os::fd::RawFd) -> Option<std::path::PathBuf> {
+    let mut name = [0 as libc::c_char; 128];
+    let named =
+        // SAFETY: `ptsname_r` writes at most `name.len()` bytes, NUL-terminated, into `name`.
+        unsafe { libc::ptsname_r(master, name.as_mut_ptr(), name.len()) };
+    if named != 0 {
+        // When: `named != 0`, the master has no terminal name.
+        return None;
+    }
+    let text =
+        // SAFETY: a successful `ptsname_r` left a NUL-terminated string in `name`.
+        unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) };
+    Some(std::path::PathBuf::from(OsStr::from_bytes(text.to_bytes())))
 }
 
 /// In the forked child: reset signals, lead a new session with the terminal on 0-2 as its

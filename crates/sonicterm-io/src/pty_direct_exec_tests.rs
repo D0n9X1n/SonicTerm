@@ -283,3 +283,74 @@ fn the_child_setup_reports_where_it_stopped() {
         assert!(passed, "{fixture}: {output}");
     }
 }
+
+/// A real master that reports no terminal name, as portable-pty's does on musl when `/proc` is
+/// not mounted (its `ttyname_r` reads `/proc/self/fd`).
+struct NamelessMaster(Box<dyn MasterPty + Send>);
+
+impl MasterPty for NamelessMaster {
+    fn resize(&self, size: portable_pty::PtySize) -> anyhow::Result<()> {
+        self.0.resize(size)
+    }
+
+    fn get_size(&self) -> anyhow::Result<portable_pty::PtySize> {
+        self.0.get_size()
+    }
+
+    fn try_clone_reader(&self) -> anyhow::Result<Box<dyn std::io::Read + Send>> {
+        self.0.try_clone_reader()
+    }
+
+    fn take_writer(&self) -> anyhow::Result<Box<dyn std::io::Write + Send>> {
+        self.0.take_writer()
+    }
+
+    fn process_group_leader(&self) -> Option<libc::pid_t> {
+        self.0.process_group_leader()
+    }
+
+    fn as_raw_fd(&self) -> Option<std::os::unix::io::RawFd> {
+        self.0.as_raw_fd()
+    }
+
+    fn tty_name(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+}
+
+/// The terminal end opens from the master without its name: on Linux through `TIOCGPTPEER` or
+/// `ptsname_r`, neither of which reads `/proc`. It is the master's own terminal, and opening it
+/// does not make it this process's controlling terminal.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_terminal_opens_without_its_name() {
+    use std::io::{Read, Write};
+    let pair = portable_pty::native_pty_system()
+        .openpty(portable_pty::PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })
+        .expect("a PTY");
+    let master = NamelessMaster(pair.master);
+    let mut terminal = open_terminal(&master).expect("opened without a name");
+    let fd = std::os::unix::io::AsRawFd::as_raw_fd(&terminal);
+    let is_terminal =
+        // SAFETY: `isatty` only reads `fd`'s type.
+        unsafe { libc::isatty(fd) };
+    assert_eq!(is_terminal, 1, "a terminal");
+    let mut reader = master.try_clone_reader().expect("reader");
+    terminal.write_all(b"peer\r\n").expect("write");
+    let mut echoed = [0u8; 4];
+    reader.read_exact(&mut echoed).expect("read through the master");
+    assert_eq!(&echoed, b"peer", "the master's own terminal");
+    assert!(pts_name(master.as_raw_fd().expect("fd")).is_some(), "ptsname_r names it");
+}
+
+/// Elsewhere the name comes from portable-pty, and a master without one is refused, not guessed.
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn a_master_without_a_name_is_refused_off_linux() {
+    let pair = portable_pty::native_pty_system()
+        .openpty(portable_pty::PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })
+        .expect("a PTY");
+    assert!(open_terminal(&*pair.master).is_ok(), "a named master opens");
+    let master = NamelessMaster(pair.master);
+    assert!(open_terminal(&master).is_err(), "no name, no terminal");
+}
