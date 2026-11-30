@@ -102,10 +102,45 @@ fn a_file_the_kernel_refuses_never_runs_in_a_shell() {
             cwd: root.path().to_path_buf(),
         };
         let result = PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default());
-        assert!(result.is_err(), "{}: the spawn reports the refusal", file.display());
+        // macOS refuses both; Linux runs an unterminated `#!` line's interpreter directly.
+        if cfg!(target_os = "macos") || file == &long {
+            assert!(result.is_err(), "{}: the spawn reports the refusal", file.display());
+        }
     }
     std::thread::sleep(std::time::Duration::from_millis(500));
     assert!(!marker.exists(), "no shell ran the file");
+}
+
+/// A direct launch gets the app's environment byte for byte, including a value that is not
+/// UTF-8, and never takes the terminal from the app.
+#[cfg(unix)]
+#[test]
+fn a_direct_launch_keeps_raw_environment_values() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().expect("tempdir");
+    let out = root.path().join("out");
+    let script = root.path().join("script");
+    let body =
+        format!("#!/bin/sh\nprintf '%s' \"$SONICTERM_RAW_ENV_TEST\" > '{}'\n", out.display());
+    std::fs::write(&script, body).expect("write");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let raw = std::ffi::OsStr::from_bytes(b"a\xffb");
+    std::env::set_var("SONICTERM_RAW_ENV_TEST", raw);
+    let spawn = CommandSpawn {
+        program: script.into_os_string(),
+        args: Vec::new(),
+        cwd: root.path().to_path_buf(),
+    };
+    let result = PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default());
+    std::env::remove_var("SONICTERM_RAW_ENV_TEST");
+    let _pty = result.expect("runs");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !out.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(std::fs::read(&out).expect("written"), b"a\xffb");
 }
 
 /// A `#!` script still runs directly, with exactly its argv, in its folder.

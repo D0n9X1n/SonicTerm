@@ -8,6 +8,8 @@
 use std::ffi::{CString, OsStr, OsString};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 
@@ -24,16 +26,19 @@ pub(super) fn spawn_direct(
     builder: &CommandBuilder,
 ) -> anyhow::Result<Box<dyn Child + Send + Sync>> {
     let tty = master.tty_name().ok_or_else(|| anyhow::anyhow!("the PTY has no terminal name"))?;
-    let terminal = std::fs::OpenOptions::new().read(true).write(true).open(&tty)?;
+    // `O_NOCTTY`: opening the slave must never make it the app's own controlling terminal,
+    // which would leave the child's `TIOCSCTTY` refused.
+    let terminal = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOCTTY)
+        .open(&tty)?;
     let c_program = c_string(program.as_os_str())?;
     let mut argv = vec![c_program.clone()];
     for arg in args {
         argv.push(c_string(arg)?);
     }
-    let envp: Vec<CString> = builder
-        .iter_full_env_as_str()
-        .map(|(key, value)| c_string(OsStr::new(&format!("{key}={value}"))))
-        .collect::<io::Result<_>>()?;
+    let envp = environment(builder)?;
     // Built before the fork: the child only reads these pointer arrays.
     let argv_ptrs = pointers(&argv);
     let envp_ptrs = pointers(&envp);
@@ -91,6 +96,34 @@ pub(super) fn spawn_direct(
         });
     }
     Ok(Box::new(command.spawn()?))
+}
+
+/// `KEY=VALUE` entries for the program, byte for byte as `builder` holds them: the app's own
+/// environment (which `CommandBuilder::new` copied) with the builder's changes, and `SHELL` as
+/// portable-pty sets it for a spawn. A key or value that is not UTF-8 is kept as it is.
+fn environment(builder: &CommandBuilder) -> io::Result<Vec<CString>> {
+    let mut keys: Vec<OsString> = std::env::vars_os().map(|(key, _)| key).collect();
+    keys.extend(builder.iter_extra_env_as_str().map(|(key, _)| OsString::from(key)));
+    keys.push(OsString::from("SHELL"));
+    keys.sort();
+    keys.dedup();
+    let mut entries = Vec::with_capacity(keys.len());
+    for key in keys {
+        let value = match builder.get_env(&key) {
+            Some(value) => value.to_owned(),
+            None if key == "SHELL" => OsString::from(builder.get_shell()),
+            None => {
+                // When: `get_env` finds no `key`, the builder removed it, so it is not passed on.
+                continue;
+            }
+        };
+        let mut entry = key.into_vec();
+        entry.push(b'=');
+        entry.extend_from_slice(value.as_bytes());
+        entries
+            .push(CString::new(entry).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?);
+    }
+    Ok(entries)
 }
 
 /// A NUL-terminated copy of `text`; an interior NUL cannot name a program, argument or variable.
