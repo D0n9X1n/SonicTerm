@@ -289,3 +289,40 @@ fn unpaired_surrogates_round_trip() {
             .unwrap_err();
     assert_eq!(error.rule, UsageRule::NonUnicodeTitle);
 }
+
+/// Unix: run in a child with `HOME` unset or empty, `home_dir` is the account's home from its
+/// passwd record, so a direct launch whose folder is home still gets one.
+#[cfg(unix)]
+#[test]
+#[ignore = "child fixture for home_without_home_is_the_accounts_home"]
+fn home_without_home_fixture() {
+    let expected = std::env::var_os("SONICTERM_EXPECTED_HOME").expect("started by the parent");
+    assert!(std::env::var_os("HOME").filter(|home| !home.is_empty()).is_none(), "HOME is not set");
+    assert_eq!(home_dir(), Some(PathBuf::from(expected)));
+}
+
+#[cfg(unix)]
+#[test]
+fn home_without_home_is_the_accounts_home() {
+    let expected = sonicterm_io::pty::passwd_home().expect("this account has a home");
+    assert!(expected.is_absolute(), "{}", expected.display());
+    for home in [None, Some("")] {
+        let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"));
+        child
+            .args([
+                "--exact",
+                "launch_cli::launch_cli_tests::home_without_home_fixture",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("SONICTERM_EXPECTED_HOME", &expected);
+        match home {
+            Some(value) => child.env("HOME", value),
+            None => child.env_remove("HOME"),
+        };
+        let output = child.output().expect("run the fixture");
+        let text = String::from_utf8_lossy(&output.stdout);
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success() && text.contains("1 passed"), "{home:?}: {text}{errors}");
+    }
+}

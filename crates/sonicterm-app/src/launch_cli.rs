@@ -504,14 +504,18 @@ fn default_cwd(
     }
 }
 
-/// The user's home directory as this platform names it.
+/// The user's home directory as this platform names it: `USERPROFILE` on Windows; on Unix `HOME`,
+/// else the account's home from its passwd record when `HOME` is unset or empty.
 #[must_use]
 pub fn home_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     let home = std::env::var_os("USERPROFILE");
     #[cfg(not(windows))]
     let home = std::env::var_os("HOME");
-    home.filter(|value| !value.is_empty()).map(PathBuf::from)
+    let named = home.filter(|value| !value.is_empty()).map(PathBuf::from);
+    #[cfg(unix)]
+    let named = named.or_else(sonicterm_io::pty::passwd_home);
+    named
 }
 
 #[cfg(test)]

@@ -914,6 +914,8 @@ pub(crate) use pty_sensitive_reply::sensitive_reply_channel;
 pub use pty_sensitive_reply::{SensitiveReply, SensitiveReplyError};
 #[cfg(unix)]
 use pty_session::terminate_unix_session;
+#[cfg(unix)]
+pub use pty_shell::passwd_home;
 pub use pty_shell::{
     apply_child_pty_env, apply_extra_env, default_lang_utf8_locale, default_lc_ctype_utf8_locale,
     shell_startup_args, should_apply_utf8_locale_fallback, SHELL_TOKEN_ENV,

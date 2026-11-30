@@ -310,6 +310,20 @@ fn unix_shell_is_executable(path: &Path) -> bool {
 
 #[cfg(unix)]
 fn passwd_shell() -> Option<String> {
+    passwd_field(|record| record.pw_shell)
+}
+
+/// The current account's home directory from its passwd record, for when `HOME` is unset or
+/// empty; `None` without a readable record or home.
+#[cfg(unix)]
+#[must_use]
+pub fn passwd_home() -> Option<PathBuf> {
+    passwd_field(|record| record.pw_dir).filter(|home| !home.is_empty()).map(PathBuf::from)
+}
+
+/// One string field of the current account's passwd record, chosen by `field`.
+#[cfg(unix)]
+fn passwd_field(field: impl Fn(&libc::passwd) -> *mut libc::c_char) -> Option<String> {
     use std::ffi::CStr;
 
     let mut capacity = 16 * 1024;
@@ -335,13 +349,14 @@ fn passwd_shell() -> Option<String> {
             capacity *= 2;
             continue;
         }
-        if status != 0 || result.is_null() || record.pw_shell.is_null() {
-            // When: lookup `status`, `result`, or `pw_shell` is invalid, no trustworthy passwd shell is available.
+        let value = field(&record);
+        if status != 0 || result.is_null() || value.is_null() {
+            // When: lookup `status`, `result`, or the chosen field is invalid, no trustworthy passwd value is available.
             return None;
         }
         return
-            // SAFETY: successful `getpwuid_r` stores a NUL-terminated `pw_shell` pointer into the live `buffer`.
-            unsafe { CStr::from_ptr(record.pw_shell) }
+            // SAFETY: successful `getpwuid_r` stores NUL-terminated field pointers into the live `buffer`.
+            unsafe { CStr::from_ptr(value) }
                 .to_str()
                 .ok()
                 .map(str::to_string);
