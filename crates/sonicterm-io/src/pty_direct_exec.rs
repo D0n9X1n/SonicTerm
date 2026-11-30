@@ -38,8 +38,9 @@ pub(super) fn spawn_direct(
     // Built before the fork: the child only reads these pointer arrays.
     let argv_ptrs = pointers(&argv);
     let envp_ptrs = pointers(&envp);
-    // Room for the child's descriptor listing and the fallback bound, made before the fork.
-    let mut room = ListingRoom::new();
+    // Room for the child's descriptor listing and the fallback bound, made before the fork; with
+    // no known kernel maximum the launch is refused rather than closing up to a guess.
+    let mut room = ListingRoom::new()?;
     let mut command = std::process::Command::new(program);
     command
         .current_dir(cwd)
@@ -183,20 +184,21 @@ pub(super) struct ListingRoom {
 }
 
 impl ListingRoom {
-    /// Room to read one listing in pieces, the macOS descriptor list, and the fallback bound.
-    pub(super) fn new() -> Self {
+    /// Room to read one listing in pieces, the macOS descriptor list, and the fallback bound; an
+    /// error when the kernel's descriptor maximum cannot be read.
+    pub(super) fn new() -> io::Result<Self> {
         Self::with_records(64 * 1024)
     }
 
     /// Room for `bytes` of listing records at a time, the macOS descriptor list, and the
     /// fallback bound.
-    fn with_records(bytes: usize) -> Self {
-        Self {
+    fn with_records(bytes: usize) -> io::Result<Self> {
+        Ok(Self {
             records: vec![0; bytes],
             #[cfg(target_os = "macos")]
             open: vec![libc::proc_fdinfo { proc_fd: 0, proc_fdtype: 0 }; open_count_headroom()],
-            bound: fallback_bound(),
-        }
+            bound: fallback_bound(read_kernel_cap()?)?,
+        })
     }
 }
 
@@ -214,22 +216,29 @@ fn open_count_headroom() -> usize {
 }
 
 /// The last-resort loop's bound, for when the child can list its descriptors no other way: the
-/// kernel's per-process maximum (`kern.maxfilesperproc` on macOS, `fs.nr_open` on Linux), or the
-/// hard open-files limit if that is higher. It never trusts a lowered limit alone: lowering it,
-/// soft or hard, leaves descriptors above it open.
-fn fallback_bound() -> libc::c_int {
-    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-    let read =
-        // SAFETY: `getrlimit` writes only `limit`.
-        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
-    let hard = if read == 0 { limit.rlim_max } else { 0 };
-    let bound = kernel_cap().max(hard.min(1 << 30));
-    libc::c_int::try_from(bound).unwrap_or(libc::c_int::MAX)
+/// kernel's per-process maximum `cap` (`kern.maxfilesperproc` on macOS, `fs.nr_open` on Linux),
+/// which no descriptor can reach or pass. Never the open-files limit: a lowered one leaves
+/// descriptors above it open, and macOS reports an unlimited hard limit. A maximum past `c_int`
+/// is refused, not clamped.
+pub(super) fn fallback_bound(cap: u64) -> io::Result<libc::c_int> {
+    libc::c_int::try_from(cap).map_err(|_| {
+        io::Error::new(io::ErrorKind::InvalidData, "the kernel's descriptor maximum is too large")
+    })
 }
 
-/// macOS: the kernel's per-process descriptor maximum, at most 2^20.
+/// The kernel's descriptor maximum, or under test what [`CAP_READ`] stands in with.
+fn read_kernel_cap() -> io::Result<u64> {
+    #[cfg(test)]
+    if let Some(stand_in) = CAP_READ.with_borrow(|stand_in| stand_in.as_ref().map(|read| read())) {
+        // When: a test stands in for the kernel, its answer is the maximum.
+        return stand_in;
+    }
+    kernel_cap()
+}
+
+/// macOS: the kernel's per-process descriptor maximum, `kern.maxfilesperproc`.
 #[cfg(target_os = "macos")]
-fn kernel_cap() -> libc::rlim_t {
+pub(super) fn kernel_cap() -> io::Result<u64> {
     let mut per_process: libc::c_int = 0;
     let mut size = std::mem::size_of::<libc::c_int>();
     let asked =
@@ -243,24 +252,36 @@ fn kernel_cap() -> libc::rlim_t {
                 0,
             )
         };
-    let read = (asked == 0).then(|| libc::rlim_t::try_from(per_process).ok()).flatten();
-    read.filter(|cap| *cap > 0).map_or(1 << 20, |cap| cap.min(1 << 20))
+    if asked != 0 {
+        // When: `asked` is not 0, `sysctlbyname` failed and the maximum is not known.
+        return Err(io::Error::last_os_error());
+    }
+    positive_cap(u64::try_from(per_process).ok())
 }
 
-/// Linux: the kernel's per-process descriptor maximum, `fs.nr_open`, read before the fork (an
-/// administrator may raise it past its 2^20 default), else 2^20; at most 2^30.
+/// Linux: the kernel's per-process descriptor maximum, `fs.nr_open`, read before the fork; an
+/// administrator may raise it past its 2^20 default.
 #[cfg(target_os = "linux")]
-fn kernel_cap() -> libc::rlim_t {
-    let read = std::fs::read_to_string("/proc/sys/fs/nr_open")
-        .ok()
-        .and_then(|text| text.trim().parse::<libc::rlim_t>().ok());
-    read.filter(|cap| *cap > 0).map_or(1 << 20, |cap| cap.min(1 << 30))
+pub(super) fn kernel_cap() -> io::Result<u64> {
+    parse_cap(&std::fs::read_to_string("/proc/sys/fs/nr_open")?)
 }
 
-/// Other Unix: 2^20, the cap no listing-less loop goes past.
+/// The descriptor maximum a sysctl file holds, `text`; an error unless it is one positive number.
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn parse_cap(text: &str) -> io::Result<u64> {
+    positive_cap(text.trim().parse::<u64>().ok())
+}
+
+/// `cap` when it is a positive maximum, else an error.
+fn positive_cap(cap: Option<u64>) -> io::Result<u64> {
+    cap.filter(|cap| *cap > 0)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no readable descriptor maximum"))
+}
+
+/// Other Unix: no known maximum, so a direct launch is refused there rather than guessed.
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn kernel_cap() -> libc::rlim_t {
-    1 << 20
+pub(super) fn kernel_cap() -> io::Result<u64> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "no known descriptor maximum"))
 }
 
 /// In the forked child: close every descriptor from 3 that lacks close-on-exec, so the program
@@ -521,6 +542,9 @@ thread_local! {
     /// A test's action just before the fork, after everything the child uses is prepared, to
     /// open a descriptor there as another thread could.
     pub(crate) static BEFORE_FORK: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// A test's stand-in for reading the kernel's descriptor maximum.
+    pub(crate) static CAP_READ: std::cell::RefCell<Option<Box<dyn Fn() -> io::Result<u64>>>> =
         const { std::cell::RefCell::new(None) };
 }
 

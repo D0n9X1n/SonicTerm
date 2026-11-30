@@ -518,3 +518,26 @@ fn path_snapshot_fixture() {
     // set after the snapshot is absent and one removed after it is still there.
     assert_eq!(ran, format!("first {}  kept", first.display()), "found and run on one snapshot");
 }
+
+/// With no readable kernel descriptor maximum (an unreadable `/proc/sys/fs/nr_open`, say), a
+/// direct launch is refused before anything runs, never started with a guessed bound.
+#[cfg(unix)]
+#[test]
+fn a_direct_launch_without_a_known_descriptor_maximum_is_refused() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let out = root.path().join("ran");
+    let spawn = CommandSpawn {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), format!("echo ran > '{}'", out.display()).into()],
+        cwd: root.path().to_path_buf(),
+    };
+    crate::pty::pty_direct_exec::CAP_READ.with_borrow_mut(|read| {
+        *read = Some(Box::new(|| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))));
+    });
+    let result = PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default());
+    crate::pty::pty_direct_exec::CAP_READ.with_borrow_mut(|read| *read = None);
+    let error = result.err().expect("refused");
+    assert!(error.to_string().contains("sh"), "names the program: {error}");
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(!out.exists(), "nothing ran");
+}
