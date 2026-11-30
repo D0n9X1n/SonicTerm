@@ -230,7 +230,7 @@ pub(super) fn fallback_bound(cap: u64) -> io::Result<libc::c_int> {
 fn read_kernel_cap() -> io::Result<u64> {
     #[cfg(test)]
     if let Some(stand_in) = CAP_READ.with_borrow(|stand_in| stand_in.as_ref().map(|read| read())) {
-        // When: a test stands in for the kernel, its answer is the maximum.
+        // When: `CAP_READ` holds a `stand_in`, that test answer is the maximum.
         return stand_in;
     }
     kernel_cap()
