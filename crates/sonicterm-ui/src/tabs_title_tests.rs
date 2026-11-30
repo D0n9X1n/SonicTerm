@@ -23,6 +23,42 @@ fn the_index_prefix_is_split_only_when_digits_follow_the_hash() {
     assert_eq!(title_body(" #7 watch"), "#7 watch");
 }
 
+/// Renumbering, body replacement and the rename editor read the same index from every title.
+#[test]
+fn every_helper_reads_the_same_index() {
+    for title in [
+        "#3",
+        "#3 ",
+        "#12 ~/work",
+        "#2 \u{f489} zsh",
+        "#7ops watch",
+        "#ops watch",
+        " #7 watch",
+        "#7\twatch",
+        "#\u{0663} x",
+        "Welcome",
+        "",
+        "#",
+        "#3  spaced  ",
+    ] {
+        let replaced = title_with_replaced_body(title, "X");
+        match strip_index_prefix(title) {
+            Some(_) => {
+                let index = &title[..title.find(' ').unwrap_or(title.len())];
+                assert!(replaced.starts_with(&format!("{index} ")), "{title:?} -> {replaced:?}");
+                assert!(replaced.ends_with('X'), "{title:?} -> {replaced:?}");
+                assert!(!title_body(title).starts_with(index), "{title:?} body keeps no index");
+            }
+            None => {
+                assert_eq!(replaced, "X", "{title:?}");
+                assert_eq!(title_body(title), title.trim(), "{title:?}");
+            }
+        }
+    }
+    assert_eq!(title_with_replaced_body("#3", "Monitor"), "#3 Monitor");
+    assert_eq!(title_body("#3"), "");
+}
+
 /// A body replacement keeps the `#N` index, and a title without one becomes the body.
 #[test]
 fn a_replaced_body_keeps_the_index() {
