@@ -319,6 +319,12 @@ fn a_title_starting_with_a_hash_is_shown_once() {
     let title = &app.main().unwrap().tabs.tabs()[1].title;
     assert_eq!(title.matches("#ops").count(), 1, "{title:?}");
     assert!(title.ends_with("#ops watch"), "{title:?}");
+    // A title that reads as an index is still only the name: the automatic title stays the
+    // program's file name, and nothing is renumbered into it.
+    app.run_action(&action(&["/usr/bin/top"], RunCwd::Home, Some("#7 watch")));
+    let tab = &app.main().unwrap().tabs.tabs()[2];
+    assert_eq!(tab.title, "#7 watch");
+    assert_eq!(tab.auto_title, "top");
 }
 
 /// A program whose file name starts with `#` never changes the configured title.
