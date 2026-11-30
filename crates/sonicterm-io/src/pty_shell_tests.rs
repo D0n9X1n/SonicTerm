@@ -194,6 +194,35 @@ fn unix_default_shell_rejects_non_executable_candidates() {
     );
 }
 
+/// The `SHELL` fallback asks the system whether this user may execute the file: a file the
+/// caller owns with mode 0001 (execute for others only) is refused and gives /bin/sh, and a 0700
+/// file is accepted. Root may execute any file with an execute bit, so it is skipped there.
+#[cfg(unix)]
+#[test]
+fn unix_shell_executable_check_asks_access_for_this_user() {
+    use std::os::unix::fs::PermissionsExt;
+    // SAFETY: `geteuid` only reads this process's effective user id.
+    let effective = unsafe { libc::geteuid() };
+    if effective == 0 {
+        // When: `effective == 0`, root passes X_OK for any execute bit, so there is nothing to tell apart.
+        eprintln!("skipped: running as root");
+        return;
+    }
+    let root = tempfile::tempdir().expect("tempdir");
+    let others_only = root.path().join("others-only");
+    let owner = root.path().join("owner");
+    for (path, mode) in [(&others_only, 0o001), (&owner, 0o700)] {
+        std::fs::write(path, "#!/bin/sh\n").expect("write");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+    }
+    assert!(!unix_shell_is_executable(&others_only), "mode 0001 is not executable by its owner");
+    let refused =
+        resolve_unix_default_shell_with(others_only.to_str(), None, unix_shell_is_executable);
+    assert_eq!(refused, "/bin/sh", "the refused SHELL falls back to /bin/sh");
+    assert!(unix_shell_is_executable(&owner), "mode 0700 is executable by its owner");
+    assert!(!unix_shell_is_executable(root.path()), "a directory is no shell");
+}
+
 #[cfg(target_os = "windows")]
 #[test]
 fn windows_default_shell_prefers_registered_pwsh_before_store_and_legacy() {

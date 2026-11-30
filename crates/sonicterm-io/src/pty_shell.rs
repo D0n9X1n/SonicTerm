@@ -324,12 +324,22 @@ fn resolve_unix_default_shell_with(
         .to_string()
 }
 
+/// Whether `path` is a file this process's user may execute, as the system decides it with
+/// `access(path, X_OK)`: an execute bit for someone else (mode 0001 on the caller's own file)
+/// does not count.
 #[cfg(unix)]
 fn unix_shell_is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::ffi::OsStrExt;
 
-    std::fs::metadata(path)
-        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+    if !std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+        return false;
+    }
+    let Ok(text) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `access` only reads the NUL-terminated `text`, which lives through the call.
+    let allowed = unsafe { libc::access(text.as_ptr(), libc::X_OK) };
+    allowed == 0
 }
 
 #[cfg(unix)]
