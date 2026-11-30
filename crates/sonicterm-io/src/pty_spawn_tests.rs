@@ -772,3 +772,125 @@ fn environment_dump_fixture() {
         .expect("create the dump");
     file.write_all(lines.join("\n").as_bytes()).expect("write the variables");
 }
+
+/// `source` with comments, string literals and char literals blanked to spaces, so only code can
+/// name a call; nested block comments and raw strings are skipped whole, and a lifetime is code.
+fn code_only(source: &str) -> String {
+    let chars: Vec<char> = source.chars().collect();
+    let mut out = String::with_capacity(source.len());
+    let mut index = 0;
+    let blank = |out: &mut String, from: &[char]| {
+        out.extend(from.iter().map(|&c| if c == '\n' { '\n' } else { ' ' }));
+    };
+    while index < chars.len() {
+        let rest = &chars[index..];
+        let ident_before =
+            index > 0 && (chars[index - 1].is_alphanumeric() || chars[index - 1] == '_');
+        let end = if rest.starts_with(&['/', '/']) {
+            rest.iter().position(|&c| c == '\n').unwrap_or(rest.len())
+        } else if rest.starts_with(&['/', '*']) {
+            let (mut depth, mut at) = (1, 2);
+            while at < rest.len() && depth > 0 {
+                if rest[at..].starts_with(&['/', '*']) {
+                    (depth, at) = (depth + 1, at + 2);
+                } else if rest[at..].starts_with(&['*', '/']) {
+                    (depth, at) = (depth - 1, at + 2);
+                } else {
+                    at += 1;
+                }
+            }
+            at
+        } else if !ident_before && (rest.starts_with(&['r', '#']) || rest.starts_with(&['r', '"']))
+        {
+            let hashes = rest[1..].iter().take_while(|&&c| c == '#').count();
+            let mut closing = vec!['"'];
+            closing.extend(std::iter::repeat_n('#', hashes));
+            let open = 2 + hashes;
+            (open..rest.len())
+                .find(|&at| rest[at..].starts_with(&closing))
+                .map_or(rest.len(), |at| at + closing.len())
+        } else if rest[0] == '"' {
+            let mut at = 1;
+            while at < rest.len() && rest[at] != '"' {
+                at += if rest[at] == '\\' { 2 } else { 1 };
+            }
+            at + 1
+        } else if rest[0] == '\'' && rest.get(1) == Some(&'\\') {
+            (3..rest.len()).find(|&at| rest[at] == '\'').map_or(rest.len(), |at| at + 1)
+        } else if rest[0] == '\'' && rest.get(2) == Some(&'\'') {
+            3
+        } else {
+            0
+        };
+        if end == 0 {
+            // When: no comment or literal starts here, the character is code.
+            out.push(rest[0]);
+            index += 1;
+        } else {
+            let end = end.min(rest.len());
+            blank(&mut out, &rest[..end]);
+            index += end;
+        }
+    }
+    out
+}
+
+/// The item that starts at `head` in `code`, through its matching closing brace.
+fn item<'a>(code: &'a str, head: &str) -> &'a str {
+    let start = code.find(head).unwrap_or_else(|| panic!("{head} is in the launch path"));
+    let open = start + code[start..].find('{').expect("a body");
+    let mut depth = 0;
+    for (offset, byte) in code[open..].bytes().enumerate() {
+        match byte {
+            b'{' => depth += 1,
+            b'}' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return &code[start..=open + offset];
+        }
+    }
+    &code[start..]
+}
+
+/// The raw environment reads in `body`, whitespace ignored.
+fn raw_env_reads(body: &str) -> Vec<&'static str> {
+    let flat: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+    ["vars_os(", "env::vars(", "env::var(", "env::var_os("]
+        .into_iter()
+        .filter(|read| flat.contains(read))
+        .collect()
+}
+
+/// The Unix launch path reads the raw environment only in `read_raw_env`: `spawn_command`,
+/// `spawn_built`, `EnvSnapshot` and its impls, and `spawn_direct` hold no `vars_os(`,
+/// `env::var(` or `env::var_os(` in their code, comments and strings skipped.
+#[test]
+fn the_launch_path_reads_the_raw_environment_only_through_read_raw_env() {
+    let spawn = code_only(include_str!("pty_spawn.rs"));
+    let direct = code_only(include_str!("pty_direct_exec.rs"));
+    assert_eq!(
+        raw_env_reads(item(&spawn, "fn read_raw_env(")),
+        ["vars_os("],
+        "the one raw read is seen"
+    );
+    let bodies = [
+        ("spawn_command", item(&spawn, "pub fn spawn_command(")),
+        ("spawn_built", item(&spawn, "fn spawn_built(")),
+        ("EnvSnapshot", item(&spawn, "pub(super) struct EnvSnapshot")),
+        ("impl EnvSnapshot", item(&spawn, "impl EnvSnapshot {")),
+        ("impl ChildEnv for EnvSnapshot", item(&spawn, "impl ChildEnv for EnvSnapshot {")),
+        ("spawn_direct", item(&direct, "pub(super) fn spawn_direct(")),
+    ];
+    for (name, body) in bodies {
+        assert_eq!(raw_env_reads(body), Vec::<&str>::new(), "{name} reads the environment itself");
+    }
+}
+
+/// The scan's own reading: comments, strings and raw strings are data, a lifetime is code.
+#[test]
+fn the_launch_path_scan_skips_comments_and_strings() {
+    let code = code_only("fn a<'a>(x: &'a str) { /* vars_os( */ let s = \"env::var(\"; let r = r#\"vars_os(\"#; let c = '\"'; vars_os() }\n// env::var_os(\n");
+    assert_eq!(raw_env_reads(&code), ["vars_os("]);
+    assert!(code.contains("fn a<'a>(x: &'a str)"), "{code}");
+}
