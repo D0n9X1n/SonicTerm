@@ -331,8 +331,6 @@ fn home_from_bytes(home: Vec<u8>) -> Option<PathBuf> {
 /// One field of the current account's passwd record, chosen by `field`, as its raw bytes.
 #[cfg(unix)]
 fn passwd_field(field: impl Fn(&libc::passwd) -> *mut libc::c_char) -> Option<Vec<u8>> {
-    use std::ffi::CStr;
-
     let mut capacity = 16 * 1024;
     loop {
         let mut record: libc::passwd =
@@ -356,16 +354,36 @@ fn passwd_field(field: impl Fn(&libc::passwd) -> *mut libc::c_char) -> Option<Ve
             capacity *= 2;
             continue;
         }
-        let value = field(&record);
-        if status != 0 || result.is_null() || value.is_null() {
-            // When: lookup `status`, `result`, or the chosen field is invalid, no trustworthy passwd value is available.
+        if status != 0 || result.is_null() {
+            // When: lookup `status` or `result` is invalid, no trustworthy passwd value is available.
             return None;
         }
-        let field =
-            // SAFETY: successful `getpwuid_r` stores NUL-terminated field pointers into the live `buffer`.
-            unsafe { CStr::from_ptr(value) };
-        return Some(field.to_bytes().to_vec());
+        // SAFETY: a successful `getpwuid_r` filled `record` with NUL-terminated field pointers into
+        // the live `buffer`.
+        return unsafe { record_field(&record, &field) };
     }
+}
+
+/// The field of `record` that `field` chooses, as its raw bytes; `None` for a null field.
+///
+/// # Safety
+/// Every pointer `field` can return from `record` is null or points to a NUL-terminated string
+/// that outlives this call.
+#[cfg(unix)]
+// SAFETY: the caller upholds the contract above; the one dereference inside states its own.
+unsafe fn record_field(
+    record: &libc::passwd,
+    field: &impl Fn(&libc::passwd) -> *mut libc::c_char,
+) -> Option<Vec<u8>> {
+    let value = field(record);
+    if value.is_null() {
+        // When: `value` is null, the record has no such field.
+        return None;
+    }
+    let text =
+        // SAFETY: the caller guarantees `value` is a live NUL-terminated string.
+        unsafe { std::ffi::CStr::from_ptr(value) };
+    Some(text.to_bytes().to_vec())
 }
 
 #[cfg(unix)]

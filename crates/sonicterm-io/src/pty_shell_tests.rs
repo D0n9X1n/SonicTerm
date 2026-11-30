@@ -467,3 +467,26 @@ fn a_passwd_home_keeps_bytes_that_are_not_utf8() {
     assert_eq!(home.as_os_str().as_bytes(), b"/home/caf\xe9");
     assert_eq!(home_from_bytes(Vec::new()), None);
 }
+
+/// The passwd read keeps a home that is not UTF-8 byte for byte: a record whose `pw_dir` ends in
+/// 0xff comes out of the field read, and so of the home lookup, unchanged.
+#[cfg(unix)]
+#[test]
+fn the_passwd_read_keeps_a_home_that_is_not_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let mut dir = *b"/home/caf\xff\0";
+    let mut record: libc::passwd =
+        // SAFETY: zeroed `passwd` is a valid value with every pointer null.
+        unsafe { std::mem::zeroed() };
+    record.pw_dir = dir.as_mut_ptr().cast();
+    let read =
+        // SAFETY: `pw_dir` points to the NUL-terminated `dir`, alive for the call; the rest is null.
+        unsafe { record_field(&record, &|record: &libc::passwd| record.pw_dir) };
+    assert_eq!(read.as_deref(), Some(&b"/home/caf\xff"[..]));
+    let home = read.and_then(home_from_bytes).expect("a home");
+    assert_eq!(home.as_os_str().as_bytes(), b"/home/caf\xff");
+    let none =
+        // SAFETY: every field of `record` but `pw_dir` is null.
+        unsafe { record_field(&record, &|record: &libc::passwd| record.pw_shell) };
+    assert_eq!(none, None, "a null field is no value");
+}
