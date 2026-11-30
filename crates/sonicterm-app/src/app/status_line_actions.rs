@@ -712,7 +712,7 @@ impl App {
         };
         let steps = focus_steps(native.is_minimized());
         if steps.unminimize {
-            // When: the window is minimized, macOS and Windows ignore a focus request for it.
+            // macOS and Windows ignore a focus request for a minimized window.
             native.set_minimized(false);
         }
         native.focus_window();

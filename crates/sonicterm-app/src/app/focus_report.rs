@@ -70,7 +70,7 @@ impl App {
             self.focus_report.keyboard_window = Some(win_id);
             self.confirm_awaited_jump(win_id);
             if self.focus_report.awaiting_redirect.is_some_and(|wait| wait.target == win_id) {
-                // When: the redirected tab's window took focus, no hint is needed.
+                // The redirected tab's window took focus, so no hint is needed.
                 self.focus_report.awaiting_redirect = None;
             }
         } else if previous == Some(win_id) {
@@ -100,7 +100,10 @@ impl App {
 
     /// Show the hint for a redirected tab whose window's focus did not come by its deadline, once;
     /// returns when to look again while one still waits.
-    pub(super) fn sync_redirect_focus_hint(&mut self, now: std::time::Instant) -> Option<std::time::Instant> {
+    pub(super) fn sync_redirect_focus_hint(
+        &mut self,
+        now: std::time::Instant,
+    ) -> Option<std::time::Instant> {
         let wait = self.focus_report.awaiting_redirect?;
         if now < wait.deadline {
             // When: the deadline has not come, wake for it.

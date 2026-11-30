@@ -361,9 +361,10 @@ fn passwd_field(field: impl Fn(&libc::passwd) -> *mut libc::c_char) -> Option<Ve
             // When: lookup `status`, `result`, or the chosen field is invalid, no trustworthy passwd value is available.
             return None;
         }
-        return
+        let field =
             // SAFETY: successful `getpwuid_r` stores NUL-terminated field pointers into the live `buffer`.
-            Some(unsafe { CStr::from_ptr(value) }.to_bytes().to_vec());
+            unsafe { CStr::from_ptr(value) };
+        return Some(field.to_bytes().to_vec());
     }
 }
 

@@ -581,7 +581,8 @@ fn report_hint(app: &App, report_id: WindowId) -> Option<String> {
 /// visible hint in the report, once; a focus edge in time shows none.
 #[test]
 fn a_redirected_tab_whose_window_never_takes_focus_shows_a_hint() {
-    let hint = "The new tab opened in the terminal window, which could not come forward: switch to \
+    let hint =
+        "The new tab opened in the terminal window, which could not come forward: switch to \
                 it to type there";
     let (mut app, _, report_id) = app_with_report();
     let main = app.registry.main_window_id.expect("main window");
@@ -603,4 +604,3 @@ fn a_redirected_tab_whose_window_never_takes_focus_shows_a_hint() {
     assert_eq!(app.sync_redirect_focus_hint(start + Duration::from_secs(60)), None);
     assert_eq!(report_hint(&app, report_id), None, "focus came");
 }
-

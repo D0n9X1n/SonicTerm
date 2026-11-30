@@ -306,10 +306,8 @@ fn home_without_home_fixture() {
 #[cfg(unix)]
 fn system_home() -> Option<std::path::PathBuf> {
     use std::os::unix::ffi::OsStrExt;
-    let user = String::from_utf8(
-        std::process::Command::new("id").arg("-un").output().ok()?.stdout,
-    )
-    .ok()?;
+    let user = String::from_utf8(std::process::Command::new("id").arg("-un").output().ok()?.stdout)
+        .ok()?;
     let record = if cfg!(target_os = "macos") {
         std::process::Command::new("id").args(["-P", user.trim()]).output().ok()?.stdout
     } else {
