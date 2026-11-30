@@ -327,6 +327,10 @@ pub struct LaidOutWidths {
 
 #[derive(Debug, Default, Clone)]
 pub struct TabBar {
+    /// The serial of the newest mark on a tab this bar closed; a mark no newer is not news, so
+    /// closing the tab of the newest mark never brings back an older one. A tab that moves to
+    /// another window takes its marks with it instead.
+    closed_mark: u64,
     tabs: Vec<Tab>,
     active: usize,
     /// How many times the active tab has changed identity.
@@ -794,7 +798,10 @@ impl TabBar {
     pub fn close(&mut self, id: TabId) {
         let before = self.active_id();
         if let Some(pos) = self.tabs.iter().position(|candidate| candidate.id == id) {
-            self.tabs.remove(pos);
+            let closed = self.tabs.remove(pos);
+            // A closed tab's mark keeps older marks here as quiet as they were.
+            let closed_serial = closed.newest_mark.map_or(0, |(serial, _)| serial);
+            self.closed_mark = self.closed_mark.max(closed_serial);
             // Three cases for adjusting `active` after removing `pos`:
             //  - pos < active: every index above `pos` shifts down by 1,
             //    so the originally-active tab is now at `active - 1`.
@@ -919,6 +926,8 @@ pub use tabs_title::{
     fit_title_to_width, title_with_replaced_body, FittedTitle, TITLE_FIT_TOLERANCE_PX,
 };
 use tabs_title::{strip_index_prefix, title_body};
+
+pub use tabs_marks::mark_serial_now;
 
 #[cfg(test)]
 #[path = "tabs_tests.rs"]

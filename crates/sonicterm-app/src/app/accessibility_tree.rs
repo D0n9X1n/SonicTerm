@@ -264,7 +264,15 @@ impl WindowAccessibility {
             // nothing new is queued; an agent needing the user again, or a jump, is always news.
             return;
         }
-        self.queue.push(Pending { id, text, assertive, queued_at: now, needs_you, jump });
+        self.queue.push(Pending {
+            id,
+            text,
+            assertive,
+            queued_at: now,
+            needs_you,
+            jump,
+            mark: None,
+        });
     }
 
     /// Tests: how many announcements this window delivered.
@@ -327,6 +335,42 @@ impl App {
         Some(self.alert_phrase(index + 1, kind))
     }
 
+    /// The newest mark in `window_id` no reader has heard. On a `baseline` flush, what was there
+    /// when the reader connected is heard first: marks made up to then are not news, and one made
+    /// after, which a tab brought here since, still is.
+    pub(super) fn unheard_mark(
+        &mut self,
+        window_id: WindowId,
+        baseline: bool,
+    ) -> Option<(u64, TabId, MarkKind)> {
+        // On a baseline flush, the marks made before the reader connected are heard first.
+        if baseline {
+            let connected =
+                self.accessibility.get(&window_id).map_or(0, |state| state.baseline_serial);
+            if let Some(window) = self.registry.windows.get_mut(&window_id) {
+                window.tabs.hear_marks_through(connected);
+            }
+        }
+        self.registry.windows.get(&window_id)?.tabs.newest_unheard_mark()
+    }
+
+    /// The tabs `window_id` holds now, whose queued marks it may still say.
+    pub(super) fn held_tabs(&self, window_id: WindowId) -> Vec<TabId> {
+        let tabs = self.registry.windows.get(&window_id).map(|window| window.tabs.tabs());
+        tabs.map(|tabs| tabs.iter().map(|tab| tab.id).collect()).unwrap_or_default()
+    }
+
+    /// The words for `unheard`, the newest unheard mark of `window_id`, and the tab and serial
+    /// its queued alert carries; `None` when it is left out or its tab is gone.
+    pub(super) fn unheard_alert(
+        &self,
+        window_id: WindowId,
+        unheard: Option<(u64, TabId, MarkKind)>,
+    ) -> Option<(String, (TabId, u64))> {
+        let (serial, tab, kind) = unheard?;
+        Some((self.mark_phrase(window_id, tab, kind)?, (tab, serial)))
+    }
+
     /// Tell a connected reader that focus went to tab number `tab` of `target` for `kind`: the
     /// reader of `target`, else that of `source`, where the key was pressed. It is an `alerts`
     /// announcement said even if repeated, kept whatever the passive sources list, and it
@@ -345,10 +389,14 @@ impl App {
             // When: `find(listening)` finds no window, neither `target` nor `source` has a reader.
             return;
         };
-        // The jump supersedes every mark the reader had not heard here: they are heard now.
-        if let Some(window) = self.registry.windows.get_mut(&window_id) {
-            let (newest, _) = window.tabs.last_mark();
-            window.tabs.hear_marks_through(newest);
+        // The jump supersedes every mark the reader had not heard in the window it speaks in, and
+        // tells it of the target tab: those marks are heard now, here and in the target window,
+        // and stay heard if their tabs move.
+        for heard_in in [window_id, target] {
+            if let Some(window) = self.registry.windows.get_mut(&heard_in) {
+                let (newest, _) = window.tabs.last_mark();
+                window.tabs.hear_marks_through(newest);
+            }
         }
         let Some(state) = self.accessibility.get_mut(&window_id) else {
             // When: the listening window has no state, nothing is told.

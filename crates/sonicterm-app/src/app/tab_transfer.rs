@@ -119,7 +119,8 @@ pub fn transfer_tab_between(
         }
     }
     let tab_id = tab.id;
-    src.tabs.close(tab_id);
+    // The tab moves, marks and all: it is detached, not closed.
+    let _ = src.tabs.detach(tab_id);
 
     // Attach
     let insert_at = dst_idx.min(dst.tabs.len());

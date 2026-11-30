@@ -314,3 +314,126 @@ fn a_moved_mark_newer_than_the_destinations_bell_is_heard() {
     let _ = app.flush_accessibility(start + Duration::from_secs(1));
     assert_eq!(heard(&app, second).as_deref(), Some("Alerts tab 3: needs you"));
 }
+
+#[test]
+fn a_queued_needs_you_follows_its_tab_and_the_source_drops_it() {
+    // Window A delivers one alert, so the next waits its interval. The agent blocks, A queues
+    // its alert, and before it is delivered the tab moves to B: B says it under its new number,
+    // and A, which no longer has the tab, says nothing about it.
+    let (mut app, first, second, start) = two_heard_windows();
+    app.registry.windows.get_mut(&first).unwrap().tabs.mark(1, |marks| marks.bell = true);
+    let _ = app.flush_accessibility(start + Duration::from_secs(1));
+    assert_eq!(heard(&app, first).as_deref(), Some("Alerts tab 2: bell"));
+    app.registry.windows.get_mut(&first).unwrap().tabs.activate(1);
+    app.registry.windows.get_mut(&first).unwrap().tabs.activate(0);
+    let pane = app.registry.windows[&first].tab_states[1].active_pane;
+    report(&mut app, pane, b"\x1b]7501;state=blocked:kind=permission\x07");
+    let _ = app.flush_accessibility(start + Duration::from_secs(2));
+    assert_eq!(heard(&app, first).as_deref(), Some("Alerts tab 2: bell"), "still waiting");
+    app.transfer_tab(Some(first), 1, Some(second), 2).expect("the tab moves");
+    app.after_dispatch();
+    app.registry.windows.get_mut(&second).unwrap().tabs.activate(0);
+    let _ = app.flush_accessibility(start + Duration::from_secs(60));
+    assert_eq!(heard(&app, second).as_deref(), Some("Alerts tab 3: needs you"));
+    assert_eq!(heard(&app, first).as_deref(), Some("Alerts tab 2: bell"), "A says nothing new");
+}
+
+#[test]
+fn an_older_moved_mark_never_replaces_a_newer_queued_bell() {
+    // The agent blocks in A (no reader there); a bell rings in B and B queues it while waiting
+    // its interval; then the blocked tab moves to B. The newer bell is what B's reader hears.
+    let (mut app, first, second, start) = two_heard_windows();
+    app.handle_accessibility_request(first, AccessibilityRequest::Deactivated);
+    app.registry.windows.get_mut(&second).unwrap().tabs.mark(1, |marks| marks.notify = true);
+    let _ = app.flush_accessibility(start + Duration::from_secs(1));
+    assert_eq!(heard(&app, second).as_deref(), Some("Alerts tab 2: notification"));
+    let pane = app.registry.windows[&first].tab_states[1].active_pane;
+    report(&mut app, pane, b"\x1b]7501;state=blocked:kind=permission\x07");
+    app.registry.windows.get_mut(&second).unwrap().tabs.activate(1);
+    app.registry.windows.get_mut(&second).unwrap().tabs.activate(0);
+    app.registry.windows.get_mut(&second).unwrap().tabs.mark(1, |marks| marks.bell = true);
+    let _ = app.flush_accessibility(start + Duration::from_secs(2));
+    app.transfer_tab(Some(first), 1, Some(second), 2).expect("the tab moves");
+    app.after_dispatch();
+    app.registry.windows.get_mut(&second).unwrap().tabs.activate(0);
+    let _ = app.flush_accessibility(start + Duration::from_secs(60));
+    assert_eq!(heard(&app, second).as_deref(), Some("Alerts tab 2: bell"));
+}
+
+#[test]
+fn a_reader_that_connects_after_a_tab_arrives_hears_only_later_news() {
+    let (mut app, first, second, start) = two_heard_windows();
+    app.handle_accessibility_request(second, AccessibilityRequest::Deactivated);
+    let pane = app.registry.windows[&first].tab_states[1].active_pane;
+    report(&mut app, pane, b"\x1b]7501;state=blocked:kind=permission\x07");
+    app.transfer_tab(Some(first), 1, Some(second), 2).expect("the tab moves");
+    app.after_dispatch();
+    app.registry.windows.get_mut(&second).unwrap().tabs.activate(0);
+    activate(&mut app, second, start + Duration::from_secs(1));
+    let _ = app.flush_accessibility(start + Duration::from_secs(2));
+    assert_eq!(heard(&app, second), None, "already there when the reader connected");
+    app.registry.windows.get_mut(&second).unwrap().tabs.mark(1, |marks| marks.bell = true);
+    let _ = app.flush_accessibility(start + Duration::from_secs(60));
+    assert_eq!(heard(&app, second).as_deref(), Some("Alerts tab 2: bell"));
+}
+
+#[test]
+fn closing_the_tab_of_the_newest_mark_does_not_bring_back_an_older_one() {
+    // One window: tab 2 rings, then tab 3 finishes; tab 3 closes before the flush. The newest
+    // mark's tab is gone, so nothing is said; the older bell is not news in its place.
+    let (mut app, window_id) = app_with_tabs(&["one", "two", "three"]);
+    app.registry.windows.get_mut(&window_id).unwrap().tabs.activate(0);
+    let start = Instant::now();
+    activate(&mut app, window_id, start);
+    app.registry.windows.get_mut(&window_id).unwrap().tabs.mark(1, |marks| marks.bell = true);
+    app.registry
+        .windows
+        .get_mut(&window_id)
+        .unwrap()
+        .tabs
+        .mark(2, |marks| marks.finished_secs = Some(3));
+    assert!(app.close_tab_at_in_child(window_id, 2));
+    let _ = app.flush_accessibility(start + Duration::from_secs(1));
+    assert_eq!(heard(&app, window_id), None);
+}
+
+#[test]
+fn a_needs_you_heard_through_a_jump_is_not_repeated_after_its_tab_moves() {
+    // Only window A has a reader. A jump from A to the blocked tab in B is said in A; when that
+    // tab then moves into A, its request was heard, so A does not say it again.
+    let (mut app, first, second, start) = two_heard_windows();
+    app.handle_accessibility_request(second, AccessibilityRequest::Deactivated);
+    let pane = app.registry.windows[&second].tab_states[1].active_pane;
+    report(&mut app, pane, b"\x1b]7501;state=blocked:kind=permission\x07");
+    app.handle_window_focus_changed(first, true);
+    assert!(app.run_action_for_window(&sonicterm_cfg::keymap::Action::FocusNextNeedsYou, first));
+    let _ = app.flush_accessibility(start + Duration::from_secs(1));
+    let said = heard(&app, first);
+    assert!(said.as_deref().is_some_and(|text| text.contains("needs you")), "{said:?}");
+    let delivered = access(&app, first).delivered_count();
+    app.transfer_tab(Some(second), 1, Some(first), 2).expect("the tab moves");
+    app.after_dispatch();
+    app.registry.windows.get_mut(&first).unwrap().tabs.activate(0);
+    let _ = app.flush_accessibility(start + Duration::from_secs(60));
+    assert_eq!(access(&app, first).delivered_count(), delivered, "nothing new is said");
+}
+
+#[test]
+fn a_request_torn_into_a_spare_after_its_reader_connected_is_heard() {
+    // B's reader connects while B is still a spare (no baseline yet). The agent then blocks in A
+    // and its tab moves into B before B's first flush: it is news to B's reader, which connected
+    // before it happened.
+    let (mut app, first, second, start) = two_heard_windows();
+    app.handle_accessibility_request(second, AccessibilityRequest::Deactivated);
+    let spare = app.registry.remove_window(second).expect("window B");
+    app.handle_accessibility_request(second, AccessibilityRequest::InitialTree);
+    app.registry.insert_window(second, spare);
+    let pane = app.registry.windows[&first].tab_states[1].active_pane;
+    report(&mut app, pane, b"\x1b]7501;state=blocked:kind=permission\x07");
+    app.transfer_tab(Some(first), 1, Some(second), 2).expect("the tab moves");
+    app.after_dispatch();
+    app.registry.windows.get_mut(&second).unwrap().tabs.activate(0);
+    let _ = app.flush_accessibility(start + Duration::from_secs(1));
+    let _ = app.flush_accessibility(start + Duration::from_secs(60));
+    assert_eq!(heard(&app, second).as_deref(), Some("Alerts tab 3: needs you"));
+}

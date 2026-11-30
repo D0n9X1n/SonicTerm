@@ -81,7 +81,8 @@ impl App {
         let state = window.tab_states.remove(index);
         // Every later tab moved up one position.
         window.revoke_tab_positions(index..);
-        window.tabs.close(tab.id);
+        // The tab moves, marks and all: it is detached, not closed.
+        let _ = window.tabs.detach(tab.id);
         for id in leaves {
             panes.push(window.remove_pane(id).expect("validated live leaf"));
         }

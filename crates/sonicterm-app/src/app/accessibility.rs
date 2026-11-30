@@ -209,6 +209,9 @@ pub(crate) struct Pending {
     needs_you: bool,
     /// It says where a jump took focus; a passive transition never replaces it.
     jump: bool,
+    /// For an `alerts` mark: the tab that got it and the mark's serial. It is heard when
+    /// delivered, not when queued, and is dropped if its tab leaves the window first.
+    mark: Option<(TabId, u64)>,
 }
 
 /// One exposed segment: what a request against it must still find.
@@ -280,6 +283,9 @@ pub(crate) struct WindowAccessibility {
     spoken: Option<Announcement>,
     /// A connection reached a warm spare: its first flush as a terminal window takes the baseline.
     baseline_pending: bool,
+    /// The newest mark serial when the reader connected to a spare: a mark made later, which a
+    /// tab may bring into the spare before its first flush, is news, not part of the baseline.
+    pub(super) baseline_serial: u64,
     /// The ledger charge of this model, under the window's owner.
     charges: HashMap<ResourceClass, sonicterm_resource::CommittedReservation>,
     /// Every update this window sent, for tests that read the built tree.
@@ -372,7 +378,11 @@ impl WindowAccessibility {
 
     /// Put the most urgent ready transition on the announcement node, assertive before polite and
     /// then oldest first. One per tree update, so a later one never overwrites it unheard.
-    fn deliver_due(&mut self, settings: &ResolvedAccessibility, now: Instant) {
+    fn deliver_due(
+        &mut self,
+        settings: &ResolvedAccessibility,
+        now: Instant,
+    ) -> Option<(TabId, u64)> {
         let interval = Duration::from_millis(settings.announce_min_interval_ms);
         let next = self
             .queue
@@ -385,14 +395,16 @@ impl WindowAccessibility {
             .map(|(index, _)| index);
         let Some(index) = next else {
             // When: `next` is None, no queued transition is ready and the node keeps its text.
-            return;
+            return None;
         };
         let pending = self.queue.remove(index);
+        let mark = pending.mark;
         self.announced.insert(pending.id, (now, pending.text.clone()));
         self.last_delivery = Some(now);
         self.delivered += 1;
         let (text, assertive, serial) = (pending.text, pending.assertive, self.delivered);
         self.announcement = Some(Announcement { text, assertive, serial });
+        mark
     }
 
     /// Bytes this model retains as allocated storage: hash tables through the shared table estimate
@@ -691,39 +703,30 @@ impl App {
         let view = self.accessible_view(&ids, &inputs);
         let strip = accessible_strip(&committed, &view, self.status_hide_sensitive(), &self.i18n);
         let (severity, health_text) = health_state(&view, &self.i18n);
-        // Marks are recorded on the tab that gets them and travel with it; the newest one no
-        // reader has heard is this window's news, wherever its tab got it.
-        let unheard = self
-            .registry
-            .windows
-            .get(&window_id)
-            .and_then(|window| window.tabs.newest_unheard_mark());
         let (previous_health, previous_text, baseline) = self
             .accessibility
             .get(&window_id)
             .map(|state| (state.health, state.health_text.clone(), state.baseline_pending))
             .unwrap_or_default();
+        let unheard = self.unheard_mark(window_id, baseline);
         let mut due: Vec<(StatusSegmentId, String, bool)> = Vec::new();
+        let mut due_mark = None;
         let needs_you_listed = self.lists_needs_you(window_id);
-        let mut needs_you_due = false;
-        if !baseline {
-            // Changes since the last flush announce; a baseline only records what is there.
-            if (severity, &health_text) != (previous_health, &previous_text) {
-                // Any change of health's severity or text replaces its pending transition, so a stale
-                // one is never delivered: the current state, or its recovery once nothing is wrong.
-                let text = health_text
-                    .clone()
-                    .unwrap_or_else(|| self.i18n.translate("status-accessible-recovered"));
-                due.push((StatusSegmentId::Health, text, severity == Severity::Error));
-            }
-            let newest = unheard.map(|(_, tab, kind)| (tab, kind));
-            needs_you_due = newest.is_some_and(|(_, kind)| kind == MarkKind::NeedsYou);
-            let phrase = newest.and_then(|(tab, kind)| self.mark_phrase(window_id, tab, kind));
-            if let Some(phrase) = phrase {
-                // The newest mark since the last flush; its `alerts` entry replaces one still
-                // waiting, so at most one alert is pending.
-                due.push((StatusSegmentId::Alerts, phrase, false));
-            }
+        // Health's severity or text changed since the last flush announces; a baseline only
+        // records it. The change replaces a pending one, so a stale one is never delivered: the
+        // current state, or its recovery once nothing is wrong.
+        if !baseline && (severity, &health_text) != (previous_health, &previous_text) {
+            let text = health_text
+                .clone()
+                .unwrap_or_else(|| self.i18n.translate("status-accessible-recovered"));
+            due.push((StatusSegmentId::Health, text, severity == Severity::Error));
+        }
+        let needs_you_due = unheard.is_some_and(|(_, _, kind)| kind == MarkKind::NeedsYou);
+        if let Some((phrase, mark)) = self.unheard_alert(window_id, unheard) {
+            // The newest unheard mark; its `alerts` entry replaces an older one still waiting, so
+            // at most one alert is pending.
+            due.push((StatusSegmentId::Alerts, phrase, false));
+            due_mark = Some(mark);
         }
         let window = self.registry.windows.get(&window_id)?;
         let native_size = window.window.as_ref().map(|native| native.inner_size());
@@ -745,13 +748,7 @@ impl App {
         let announcements_label = self.i18n.translate("status-accessible-announcements");
         let caption = self.accessible_caption(window_id);
         let name_band = self.accessible_name_band(window_id);
-        if let Some((serial, _, _)) = unheard {
-            // The newest unheard mark is this flush's news (or a baseline's): it and every older
-            // mark here are heard now, and stay heard if their tab moves.
-            if let Some(window) = self.registry.windows.get_mut(&window_id) {
-                window.tabs.hear_marks_through(serial);
-            }
-        }
+        let held = self.held_tabs(window_id);
         let state = self.accessibility.get_mut(&window_id)?;
         state.health = severity;
         state.health_text = health_text;
@@ -760,8 +757,12 @@ impl App {
         state.queue.retain(|pending| {
             settings.announce.contains(&pending.id) && (needs_you_listed || !pending.needs_you)
         });
+        // A queued mark whose tab left this window goes with the tab: the window that now holds
+        // it says it, under the number it has there.
+        state.queue.retain(|pending| pending.mark.is_none_or(|(tab, _)| held.contains(&tab)));
         for (id, text, assertive) in due {
-            let needs_you = needs_you_due && id == StatusSegmentId::Alerts;
+            let alerts = id == StatusSegmentId::Alerts;
+            let needs_you = needs_you_due && alerts;
             state.queue_transition(
                 &settings,
                 id,
@@ -769,8 +770,19 @@ impl App {
                 (assertive, needs_you, needs_you, false),
                 now,
             );
+            if let Some(pending) = state.queue.last_mut().filter(|_| alerts) {
+                pending.mark = due_mark;
+            }
         }
-        state.deliver_due(&settings, now);
+        let delivered = state.deliver_due(&settings, now);
+        if let Some((_, serial)) = delivered {
+            // The reader heard this mark now: it and every older mark here stay heard, here and
+            // wherever their tabs move.
+            if let Some(window) = self.registry.windows.get_mut(&window_id) {
+                window.tabs.hear_marks_through(serial);
+            }
+        }
+        let state = self.accessibility.get_mut(&window_id)?;
         let wake = state.next_wake(&settings);
         let restructured = state.structure != structure;
         if restructured {
@@ -903,6 +915,7 @@ impl App {
                 state.sent_hash = None;
                 // A warm spare has no inputs yet: its first flush as a terminal window takes them.
                 state.baseline_pending = baseline.is_none();
+                state.baseline_serial = sonicterm_ui::tabs::mark_serial_now();
                 if let Some((health, health_text, mark_seq)) = baseline {
                     state.health = health;
                     state.health_text = health_text;

@@ -16,6 +16,13 @@ fn next_mark_serial() -> u64 {
     MARK_SERIAL.fetch_add(1, Ordering::Relaxed) + 1
 }
 
+/// The serial of the newest mark any tab has got so far; a mark made later has a higher one.
+// Ordering: MARK_SERIAL uses Relaxed; a reader only compares serials it read itself.
+#[must_use]
+pub fn mark_serial_now() -> u64 {
+    MARK_SERIAL.load(Ordering::Relaxed)
+}
+
 impl TabBar {
     /// Mark the tab at `index` with `update` unless it is the active tab. Returns whether the
     /// tab's drawn mark appeared, the only change that repaints the tab bar.
@@ -77,6 +84,7 @@ impl TabBar {
             .filter_map(|tab| tab.newest_mark.map(|(serial, kind)| (serial, tab.id, kind)))
             .filter(|(serial, id, _)| self.heard_through(*id) < *serial)
             .max_by_key(|(serial, _, _)| *serial)
+            .filter(|(serial, _, _)| *serial > self.closed_mark)
     }
 
     /// Record every mark here up to `serial` as heard, so it is never announced again, here or

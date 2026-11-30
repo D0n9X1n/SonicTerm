@@ -71,3 +71,20 @@ fn noting_needs_you_is_the_newest_mark_and_stores_nothing() {
     bar.note_needs_you(9);
     assert_eq!(bar.last_mark().0, noted, "no such tab");
 }
+
+/// Hearing through a middle serial makes every older mark heard and leaves a newer one, on
+/// another tab, unheard.
+#[test]
+fn hearing_through_a_serial_keeps_newer_marks_unheard() {
+    let mut bar = marked_bar(4);
+    bar.mark(1, |marks| marks.bell = true);
+    bar.mark(2, |marks| marks.notify = true);
+    let (middle, _) = bar.last_mark();
+    bar.mark(3, |marks| marks.finished_secs = Some(2));
+    bar.hear_marks_through(middle);
+    let newest = bar.tabs()[3].id;
+    let unheard = bar.newest_unheard_mark().map(|(_, id, kind)| (id, kind));
+    assert_eq!(unheard, Some((newest, MarkKind::Finished(2))));
+    bar.hear_marks_through(bar.last_mark().0);
+    assert_eq!(bar.newest_unheard_mark(), None, "all heard");
+}
