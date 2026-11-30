@@ -759,7 +759,13 @@ impl App {
         });
         for (id, text, assertive) in due {
             let needs_you = needs_you_due && id == StatusSegmentId::Alerts;
-            state.queue_transition(&settings, id, text, (assertive, needs_you, needs_you), now);
+            state.queue_transition(
+                &settings,
+                id,
+                text,
+                (assertive, needs_you, needs_you, false),
+                now,
+            );
         }
         state.deliver_due(&settings, now);
         let wake = state.next_wake(&settings);

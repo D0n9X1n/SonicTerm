@@ -467,3 +467,74 @@ fn a_later_passive_alert_never_replaces_a_jump_still_waiting() {
     let _ = app.flush_accessibility(start + Duration::from_secs(30));
     assert_eq!(app.__test_announcement(here).as_deref(), Some("Alerts tab 2: needs you"));
 }
+
+#[test]
+fn a_jump_and_a_later_passive_alert_are_both_said_the_jump_first() {
+    for later in [Later::Bell, Later::Blocked] {
+        let mut app = english();
+        let here = window(&mut app, &["a", "b", "c"]);
+        let start = Instant::now();
+        listen(&mut app, here, start);
+        let pane = pane_of(&app, here, 1);
+        report(&mut app, pane, BLOCKED);
+        let _ = app.flush_accessibility(start + Duration::from_secs(1));
+        app.run_action_for_window(&Action::FocusNextNeedsYou, here);
+        let _ = app.flush_accessibility(start + Duration::from_secs(2));
+        match later {
+            Later::Bell => {
+                app.registry
+                    .windows
+                    .get_mut(&here)
+                    .unwrap()
+                    .tabs
+                    .mark(2, |marks| marks.bell = true);
+            }
+            Later::Blocked => {
+                let pane = pane_of(&app, here, 2);
+                report(&mut app, pane, BLOCKED);
+            }
+        }
+        let _ = app.flush_accessibility(start + Duration::from_secs(3));
+        let mut heard = Vec::new();
+        for at in [7, 13, 19, 25] {
+            let _ = app.flush_accessibility(start + Duration::from_secs(at));
+            if let Some(said) = app.__test_announcement(here) {
+                if heard.last() != Some(&said) {
+                    heard.push(said);
+                }
+            }
+        }
+        let latest = match later {
+            Later::Bell => "Alerts tab 3: bell",
+            Later::Blocked => "Alerts tab 3: needs you",
+        };
+        assert_eq!(heard, ["Alerts tab 2: needs you", latest], "{later:?}");
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Later {
+    Bell,
+    Blocked,
+}
+
+#[test]
+fn a_click_that_moves_nothing_says_nothing() {
+    // SonicTerm lost focus before a deferred click; the other window's waiting tab and pane were
+    // already active, so nothing moves and nothing may be said.
+    let mut app = english();
+    let here = window(&mut app, &["a"]);
+    let other = window(&mut app, &["x", "y"]);
+    app.registry.windows.get_mut(&other).unwrap().tabs.activate(1);
+    let start = Instant::now();
+    listen(&mut app, here, start);
+    let pane = pane_of(&app, other, 1);
+    report(&mut app, pane, BLOCKED);
+    let _ = app.flush_accessibility(start + Duration::from_secs(1));
+    let delivered = app.accessibility[&here].delivered_count();
+    app.handle_window_focus_changed(here, false);
+    app.after_dispatch();
+    app.run_action_for_window(&Action::FocusNextNeedsYou, here);
+    let _ = app.flush_accessibility(start + Duration::from_secs(30));
+    assert_eq!(app.accessibility[&here].delivered_count(), delivered, "nothing said");
+}

@@ -633,6 +633,13 @@ impl App {
             // When: target is None, nothing anywhere needs the user.
             return;
         };
+        let place = |app: &App| {
+            app.registry.windows.get(&target_window).map(|window| {
+                let tab = window.tabs.active_index();
+                (tab, window.tab_states.get(tab).map(|state| state.active_pane))
+            })
+        };
+        let before = place(self);
         if Some(target_window) == self.registry.main_window_id {
             self.activate_main_tab(index);
         } else {
@@ -667,10 +674,15 @@ impl App {
                 window.finish_pane_focus_change(change);
             }
         }
-        if target_window != window_id && self.keyboard_window().is_some() {
+        let raised = target_window != window_id && self.keyboard_window().is_some();
+        if raised {
             // Another window is brought forward only while SonicTerm holds keyboard focus, so a
             // deferred click after SonicTerm lost focus never activates it.
             self.request_window_focus(target_window);
+        }
+        if !raised && place(self) == before {
+            // When: not `raised` and `place` is unchanged, focus went nowhere and nothing is said.
+            return;
         }
         self.announce_jump((window_id, target_window), index + 1, kind);
     }

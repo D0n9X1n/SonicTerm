@@ -249,25 +249,21 @@ impl WindowAccessibility {
         settings: &ResolvedAccessibility,
         id: StatusSegmentId,
         text: String,
-        (assertive, needs_you, repeat): (bool, bool, bool),
+        (assertive, needs_you, repeat, jump): (bool, bool, bool, bool),
         now: Instant,
     ) {
         if !settings.announce.contains(&id) {
             // When: `announce` does not list `id`, the segment never announces.
             return;
         }
-        if !repeat && self.queue.iter().any(|pending| pending.id == id && pending.jump) {
-            // When: not `repeat` and a jump waits for `id`, where focus went is said first; a
-            // passive transition queued behind it would replace it unheard.
-            return;
-        }
-        self.queue.retain(|pending| pending.id != id);
+        // A jump and a passive transition wait in separate slots: neither replaces the other, so
+        // where focus went and the latest alert are both said, the jump (queued first) first.
+        self.queue.retain(|pending| pending.id != id || pending.jump != jump);
         if !repeat && self.announced.get(&id).is_some_and(|(_, said)| *said == text) {
             // When: not `repeat` and the latest transition says what `announced` last said,
             // nothing new is queued; an agent needing the user again, or a jump, is always news.
             return;
         }
-        let jump = repeat && !needs_you;
         self.queue.push(Pending { id, text, assertive, queued_at: now, needs_you, jump });
     }
 
@@ -358,7 +354,7 @@ impl App {
             state.seen_mark = read;
         }
         let alerts = StatusSegmentId::Alerts;
-        state.queue_transition(&settings, alerts, text, (false, false, true), Instant::now());
+        state.queue_transition(&settings, alerts, text, (false, false, true, true), Instant::now());
     }
 
     /// Tests: what `window_id`'s announcement node says now.
