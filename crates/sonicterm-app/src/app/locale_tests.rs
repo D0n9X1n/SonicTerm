@@ -212,3 +212,28 @@ fn an_unpinned_app_follows_the_environment() {
     let errors = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success() && text.contains("1 passed"), "{text}{errors}");
 }
+
+/// A shipping build, `test_build == false`, leaves the translator unpinned, so the user's
+/// `SONIC_LOCALE` and OS language reach it; a test build pins it.
+#[test]
+fn a_shipping_build_does_not_pin_the_translator() {
+    assert!(!super::pins_locale(false), "a shipping build is unpinned");
+    assert!(super::pins_locale(true), "a test build is pinned");
+}
+
+/// The default passes exactly `cfg!(any(test, feature = "test-support"))` to the decision, read
+/// from locale.rs's code with comments blanked, so a shipping build reaches the `false` arm.
+#[test]
+fn the_default_passes_whether_this_is_a_test_build() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app/locale.rs");
+    let source = std::fs::read_to_string(path).expect("read locale.rs");
+    let (code, _) = crate::app::source_scan_support::code_views(&source);
+    let start = code.find("fn pin_locale_by_default").expect("the default");
+    let body = &code[start..code[start..].find("\n}\n").map_or(code.len(), |end| start + end)];
+    let calls: Vec<&str> = body.match_indices("pins_locale(").map(|(at, _)| &body[at..]).collect();
+    assert_eq!(calls.len(), 1, "one call to the decision: {body}");
+    assert!(
+        calls[0].starts_with("pins_locale(cfg!(any(test, feature = \"test-support\")))"),
+        "the shipping call site passes whether this is a test build: {body}"
+    );
+}
