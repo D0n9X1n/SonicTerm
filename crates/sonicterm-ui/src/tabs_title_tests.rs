@@ -18,6 +18,9 @@ fn the_index_prefix_is_split_only_when_digits_follow_the_hash() {
     // A name that only starts with `#` is all body.
     assert_eq!(title_body("#7ops watch"), "#7ops watch");
     assert_eq!(title_body("#ops watch"), "#ops watch");
+    // An index starts the text: one after a space is part of a name, as renumbering reads it.
+    assert_eq!(strip_index_prefix(" #7 watch"), None);
+    assert_eq!(title_body(" #7 watch"), "#7 watch");
 }
 
 /// A body replacement keeps the `#N` index, and a title without one becomes the body.
@@ -29,6 +32,7 @@ fn a_replaced_body_keeps_the_index() {
     assert_eq!(title_with_replaced_body("#ops watch", "Monitor"), "Monitor");
     assert_eq!(title_with_replaced_body("#x ~/work", "renamed"), "renamed");
     assert_eq!(title_with_replaced_body("#7ops watch", "Monitor"), "Monitor");
+    assert_eq!(title_with_replaced_body(" #7 watch", "Monitor"), "Monitor");
 }
 
 /// A title within the width plus the rounding tolerance is kept whole; a longer one is cut at a

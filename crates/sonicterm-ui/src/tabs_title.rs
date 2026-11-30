@@ -7,12 +7,12 @@ use unicode_segmentation::UnicodeSegmentation;
 /// symbolic icon token that follows it, while `body` replaces the rest. When
 /// `template` carries no such index prefix, `body` becomes the whole title.
 pub fn title_with_replaced_body(template: &str, body: &str) -> String {
-    let trimmed = template.trim();
-    if strip_index_prefix(trimmed).is_none() {
-        // When: trimmed opens with no `#N` (a '#' followed by digits), there is no index to
+    if strip_index_prefix(template).is_none() {
+        // When: `template` opens with no `#N` (a '#' and digits), there is no index to
         // preserve and body stands alone as the title.
         return body.to_string();
     }
+    let trimmed = template.trim_end();
     let rest = &trimmed[1..];
     let Some(space) = rest.find(' ') else {
         // When: rest holds no separator, so the template is a bare index with
@@ -104,12 +104,12 @@ pub fn fit_title_to_width(
 }
 
 pub(super) fn title_body(title: &str) -> &str {
-    let trimmed = title.trim();
-    if strip_index_prefix(trimmed).is_none() {
-        // When: trimmed opens with no `#N` index, nothing was prefixed and the whole title
-        // already is the body.
-        return trimmed;
+    if strip_index_prefix(title).is_none() {
+        // When: `title` opens with no `#N` index, as renumbering reads it, nothing was prefixed
+        // and the whole title already is the body.
+        return title.trim();
     }
+    let trimmed = title.trim_end();
     let rest = &trimmed[1..];
     let Some(space) = rest.find(' ') else {
         // When: rest holds no separator, so no body was appended after the
