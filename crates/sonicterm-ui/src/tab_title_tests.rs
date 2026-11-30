@@ -599,3 +599,15 @@ fn program_icons_list_every_glyph_the_mapping_returns() {
         assert!(listed.contains(&fallback), "fallback {fallback:?} is not listed");
     }
 }
+
+/// A launched program's file name is shown exactly, spaces included: an all-space or space-padded
+/// Unix file name is still that program, never the bare `shell` label.
+#[test]
+fn a_launched_name_keeps_its_spaces() {
+    for name in ["   ", " watch ", "two words"] {
+        let title = format_tab_title_launched(0, None, None, None, Some(name));
+        assert!(title.ends_with(&format!(" {name}")), "{title:?} for {name:?}");
+        assert!(!title.ends_with("shell"), "{title:?}");
+    }
+    assert!(format_tab_title_launched(0, None, None, None, Some("")).ends_with("shell"));
+}

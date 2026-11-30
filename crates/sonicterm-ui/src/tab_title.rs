@@ -61,7 +61,8 @@ pub fn format_tab_title_launched(
     raw_title: Option<&str>,
     launched: Option<&str>,
 ) -> String {
-    let launched = launched.map(str::trim).filter(|name| !name.is_empty());
+    // The program's file name exactly as launched: spaces are part of a Unix file name.
+    let launched = launched.filter(|name| !name.is_empty());
     let process = process.or(launched);
     let tab_number = index + 1;
     let icon = icon_for_process(process, cwd.is_some());
