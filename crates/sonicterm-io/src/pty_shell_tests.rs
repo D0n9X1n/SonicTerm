@@ -201,8 +201,9 @@ fn unix_default_shell_rejects_non_executable_candidates() {
 #[test]
 fn unix_shell_executable_check_asks_access_for_this_user() {
     use std::os::unix::fs::PermissionsExt;
-    // SAFETY: `geteuid` only reads this process's effective user id.
-    let effective = unsafe { libc::geteuid() };
+    let effective =
+        // SAFETY: `geteuid` only reads this process's effective user id.
+        unsafe { libc::geteuid() };
     if effective == 0 {
         // When: `effective == 0`, root passes X_OK for any execute bit, so there is nothing to tell apart.
         eprintln!("skipped: running as root");

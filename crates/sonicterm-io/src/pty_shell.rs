@@ -332,13 +332,16 @@ fn unix_shell_is_executable(path: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
 
     if !std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+        // When: `path` is missing or not a regular file, it is no shell to run.
         return false;
     }
     let Ok(text) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        // When: `path` holds a NUL, no C path can name it.
         return false;
     };
-    // SAFETY: `access` only reads the NUL-terminated `text`, which lives through the call.
-    let allowed = unsafe { libc::access(text.as_ptr(), libc::X_OK) };
+    let allowed =
+        // SAFETY: `access` only reads the NUL-terminated `text`, which lives through the call.
+        unsafe { libc::access(text.as_ptr(), libc::X_OK) };
     allowed == 0
 }
 

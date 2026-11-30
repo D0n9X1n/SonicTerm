@@ -254,7 +254,7 @@ pub(super) fn close_inheritable(room: &mut ListingRoom) -> bool {
         // A test's failed `close_range` never makes the call, so no descriptor is marked behind
         // the refusal it proves.
         #[cfg(test)]
-        let marked = if room.fail.range { -1 } else { mark_from_three() };
+        let marked = (!room.fail.range).then(mark_from_three).unwrap_or(-1);
         #[cfg(not(test))]
         let marked = mark_from_three();
         if marked == 0 {
