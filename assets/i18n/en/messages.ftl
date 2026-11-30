@@ -105,6 +105,7 @@ theme-picker-footer = ↑↓ preview · ↵ keep · esc restore
 theme-picker-light = light
 theme-picker-dark = dark
 command-apply-theme = Apply Theme: { $name }
+command-run-in-new-tab = Run: { $name }
 command-toggle-tab-bar = Toggle Tab Bar
 command-toggle-status-line = Toggle Status Line
 command-toggle-status-line-sensitive = Toggle Status Line Sensitive Content

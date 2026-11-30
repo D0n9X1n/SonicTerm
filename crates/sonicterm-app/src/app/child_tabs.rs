@@ -190,28 +190,67 @@ impl App {
             self.registry.windows.get(&win_id),
             &self.local_hostname,
         );
-        let (cols, rows, child_window) = {
-            let Some(child) = self.registry.windows.get_mut(&win_id) else {
-                // When: `windows` no longer holds `win_id`, so the recorded child
-                // is gone and the caller falls back to the main App's `new_tab`.
-                return false;
-            };
-            let Some(renderer) = child.renderer.as_ref() else {
-                // When: this child has no `renderer`, so no cell grid size exists
-                // to spawn the pane's PTY against.
-                return false;
-            };
-            let Some(win) = child.window.as_ref() else {
-                // When: this child has no `window`, so the new pane would have no
-                // redraw target to bind its VT output to.
-                return false;
-            };
-            let (cols, rows) = renderer.cells();
-            (cols, rows, win.clone())
+        self.spawn_tab_in_child_with(win_id, &launch, None)
+    }
+
+    /// Spawn `launch` in a new focused tab of child `win_id`, titled `title` or `shell N`.
+    pub(super) fn spawn_tab_in_child_with(
+        &mut self,
+        win_id: WindowId,
+        launch: &super::pane_launch::PaneLaunch,
+        title: Option<String>,
+    ) -> bool {
+        let Some((pane_id, pane_state)) = self.spawn_child_tab_pane(win_id, launch) else {
+            // When: `spawn_child_tab_pane` found no child able to host a pane, the caller falls
+            // back to the main window.
+            return false;
         };
+        self.install_child_tab(win_id, pane_id, pane_state, title)
+    }
+
+    /// A pane running `launch` sized for child `win_id`, or `None` when that child is gone or
+    /// has no renderer or native window yet. Under test, a headless child (neither) can be asked
+    /// to host one without a process.
+    fn spawn_child_tab_pane(
+        &self,
+        win_id: WindowId,
+        launch: &super::pane_launch::PaneLaunch,
+    ) -> Option<(u64, PaneState)> {
+        let child = self.registry.windows.get(&win_id)?;
         let pane_id = next_pane_id();
-        let pane_state =
-            self.spawn_pane_state_for_child(pane_id, cols, rows, child_window.clone(), &launch);
+        #[cfg(test)]
+        if self.testing.test_headless_child_tabs
+            && child.renderer.is_none()
+            && child.window.is_none()
+        {
+            // When: a test asked headless children to host tabs and `child` is one, it gets a
+            // pane without a process, as a real child gets one with.
+            self.testing.test_pane_launches.borrow_mut().push((pane_id, launch.clone()));
+            let parser = Arc::new(Mutex::new(Parser::new_with_staging_pool(
+                Grid::new(80, 24),
+                None,
+                Arc::clone(&self.capture_staging_pool),
+            )));
+            return Some((
+                pane_id,
+                PaneState::new_with_media_pool(parser, None, &self.inline_media_pool),
+            ));
+        }
+        // A child with no renderer has no cell size, and one with no window no redraw target.
+        let (cols, rows) = child.renderer.as_ref()?.cells();
+        let window = child.window.clone()?;
+        Some((pane_id, self.spawn_pane_state_for_child(pane_id, cols, rows, window, launch)))
+    }
+
+    /// Add `pane_state` as a new focused tab of child `win_id`, titled `title` or `shell N`; a
+    /// child that closed meanwhile retires the pane and reports `false`.
+    fn install_child_tab(
+        &mut self,
+        win_id: WindowId,
+        pane_id: u64,
+        pane_state: PaneState,
+        title: Option<String>,
+    ) -> bool {
         let Some(child) = self.registry.windows.get_mut(&win_id) else {
             // When: windows lost win_id, retire the uninstalled pane instead of closing its native transport inline.
             self.retire_pane(DetachedPane::unattached(pane_id, pane_state));
@@ -219,7 +258,7 @@ impl App {
         };
         child.panes.attach_new(pane_id, pane_state);
         let tab_number = child.tabs.len() + 1;
-        child.tabs.push(Tab::new(format!("shell {tab_number}")));
+        child.tabs.push(Tab::new(title.unwrap_or_else(|| format!("shell {tab_number}"))));
         child.tab_states.push(TabState::new(PaneTree::leaf(pane_id), pane_id));
         let last = child.tabs.len().saturating_sub(1);
         child.tabs.activate(last);

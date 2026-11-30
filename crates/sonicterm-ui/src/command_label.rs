@@ -61,6 +61,7 @@ pub const ALL_VARIANT_KINDS: &[&str] = &[
     "ChooseFontFamily",
     "ChooseTheme",
     "ApplyTheme",
+    "RunInNewTab",
     "ToggleTabBar",
     "ToggleStatusLine",
     "ToggleStatusLineSensitive",
@@ -302,6 +303,12 @@ pub fn descriptor(action: &Action) -> CommandDescriptor {
     use CommandCategory::*;
     let (id, category, label_key, aliases): (_, _, _, &'static [&'static str]) = match action {
         Action::NewTab => ("NewTab", Tabs, "command-new-tab", &["create", "open"]),
+        Action::RunInNewTab(_) => (
+            "RunInNewTab",
+            Tabs,
+            "command-run-in-new-tab",
+            &["run", "launch", "program", "command"],
+        ),
         Action::CloseTab => ("CloseTab", Tabs, "command-close-tab", &["quit", "x"]),
         Action::CloseActivePaneOrTab => (
             "CloseActivePaneOrTab",
@@ -635,7 +642,8 @@ pub fn descriptor(action: &Action) -> CommandDescriptor {
         | Action::IncreaseStatusLineFontScale
         | Action::DecreaseStatusLineFontScale
         | Action::ResetStatusLineFontScale
-        | Action::ToggleFullscreen => (Requirement::Window, false),
+        | Action::ToggleFullscreen
+        | Action::RunInNewTab(_) => (Requirement::Window, false),
         Action::OpenCommandPalette
         | Action::RenameWindow
         | Action::ChooseStatusLineSegments
@@ -719,6 +727,7 @@ pub fn label(action: &Action) -> String {
         Action::ResetFontWeight => "Reset Font Weight to Config".into(),
         Action::SaveCurrentSettings => "Save Current Settings".into(),
         Action::ApplyTheme(name) => format!("Apply Theme: {name}"),
+        Action::RunInNewTab(run) => format!("Run: {}", run.label()),
         Action::ToggleTabBar => "Toggle Tab Bar".into(),
         Action::ToggleStatusLine => "Toggle Status Line".into(),
         Action::ToggleStatusLineSensitive => "Toggle Status Line Sensitive Content".into(),
@@ -846,6 +855,7 @@ pub fn localized_label(action: &Action, i18n: &crate::i18n::I18n) -> String {
     let entry = descriptor(action);
     let mut args = Vec::new();
     let numeric;
+    let run_label;
     match action {
         Action::ActivateTab(index) => {
             numeric = (index + 1).to_string();
@@ -865,6 +875,10 @@ pub fn localized_label(action: &Action, i18n: &crate::i18n::I18n) -> String {
             args.push(("scope", token));
         }
         Action::ApplyTheme(name) => args.push(("name", name.as_str())),
+        Action::RunInNewTab(run) => {
+            run_label = run.label();
+            args.push(("name", run_label.as_str()));
+        }
         Action::Scroll(target) => {
             let token = match target {
                 ScrollAction::LineUp => "line-up",

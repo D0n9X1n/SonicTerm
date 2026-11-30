@@ -105,6 +105,7 @@ theme-picker-footer = ↑↓ 预览 · ↵ 保留 · esc 恢复
 theme-picker-light = 浅色
 theme-picker-dark = 深色
 command-apply-theme = 应用主题：{ $name }
+command-run-in-new-tab = 运行：{ $name }
 command-toggle-tab-bar = 切换标签栏显示
 command-toggle-status-line = 切换状态栏显示
 command-toggle-status-line-sensitive = 切换状态栏敏感内容

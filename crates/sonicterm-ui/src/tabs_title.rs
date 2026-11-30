@@ -7,19 +7,12 @@ use unicode_segmentation::UnicodeSegmentation;
 /// symbolic icon token that follows it, while `body` replaces the rest. When
 /// `template` carries no such index prefix, `body` becomes the whole title.
 pub fn title_with_replaced_body(template: &str, body: &str) -> String {
-    let trimmed = template.trim();
-    let Some(rest) = trimmed.strip_prefix('#') else {
-        // When: trimmed opens with no '#', so there is no index to preserve and
-        // body stands alone as the title.
+    let Some((index, after)) = split_index(template) else {
+        // When: `split_index` finds no `#N` opening `template`, there is no index to preserve
+        // and body stands alone as the title.
         return body.to_string();
     };
-    let Some(space) = rest.find(' ') else {
-        // When: rest holds no separator, so the template is a bare index with
-        // no body to keep and body replaces the whole title.
-        return body.to_string();
-    };
-    let index = &trimmed[..space + 1];
-    let after_index = trimmed[space + 1..].trim_start();
+    let after_index = after.trim();
     let mut parts = after_index.splitn(2, ' ');
     let first = parts.next().unwrap_or_default();
     let rest = parts.next();
@@ -103,18 +96,12 @@ pub fn fit_title_to_width(
 }
 
 pub(super) fn title_body(title: &str) -> &str {
-    let trimmed = title.trim();
-    let Some(rest) = trimmed.strip_prefix('#') else {
-        // When: trimmed opens with no '#', so nothing was prefixed and the
-        // whole title already is the body.
-        return trimmed;
+    let Some((_, after)) = split_index(title) else {
+        // When: `split_index` finds no `#N` opening `title`, nothing was prefixed and the whole
+        // title already is the body.
+        return title.trim();
     };
-    let Some(space) = rest.find(' ') else {
-        // When: rest holds no separator, so no body was appended after the
-        // index and trimmed is returned unchanged.
-        return trimmed;
-    };
-    let after_index = trimmed[space + 1..].trim_start();
+    let after_index = after.trim();
     let mut parts = after_index.splitn(2, ' ');
     let first = parts.next().unwrap_or_default();
     let rest = parts.next();
@@ -132,22 +119,29 @@ pub(super) fn title_body(title: &str) -> &str {
     }
 }
 
-/// Strip a leading `#<digits>` index prefix (if any) from a tab title,
-/// returning the remaining body. Used by `recompute_all_titles` so a tab
-/// can be re-prefixed with its current position without doubling up the
-/// `#N`. The new wezterm-parity format places the icon directly after
-/// the digits with no space (`#1{icon} body`), so we strip only the
-/// `#<digits>` portion; any space (legacy bare-title fallback) is left
-/// in the body verbatim.
+/// Strip the `#N` index that opens a tab title, returning the text after it, which keeps its
+/// separating space. Used by `recompute_all_titles` so a tab can be re-prefixed with its current
+/// position without doubling up the `#N`.
 pub(super) fn strip_index_prefix(title: &str) -> Option<&str> {
+    split_index(title).map(|(_, after)| after)
+}
+
+/// The `#N` index that opens `title` and the text after it. An index is `#`, ASCII digits, then
+/// a space or the end, at the very start: `#7ops` or ` #7 x` is a name, not an index. Every
+/// title helper reads the index here, so renumbering, renames and the rename editor agree.
+fn split_index(title: &str) -> Option<(&str, &str)> {
     let rest = title.strip_prefix('#')?;
     let digits_end = rest.find(|character: char| !character.is_ascii_digit()).unwrap_or(rest.len());
     if digits_end == 0 {
-        // When: digits_end is zero, so no digit follows the '#' and the title
-        // carries no position number to strip.
+        // When: digits_end is zero, no digit follows the '#' and there is no position number.
         return None;
     }
-    Some(&rest[digits_end..])
+    let after = &rest[digits_end..];
+    if !after.is_empty() && !after.starts_with(' ') {
+        // When: `after` runs straight on from the digits, they belong to a name such as `#7ops`.
+        return None;
+    }
+    Some((&title[..=digits_end], after))
 }
 
 #[cfg(test)]

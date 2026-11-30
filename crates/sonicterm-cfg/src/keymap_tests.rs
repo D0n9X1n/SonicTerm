@@ -582,3 +582,94 @@ fn toggle_status_line_clicks_parses_and_has_no_default_binding() {
             .all(|binding| binding.action.0 != Action::ToggleStatusLineClicks));
     }
 }
+
+/// Contract: `run_in_new_tab` parses from a keymap table with its argv, cwd and title; a binding
+/// with an empty argv or a relative cwd is skipped, its neighbours kept; no bundled keymap binds it.
+#[test]
+fn run_in_new_tab_parses_and_bad_bindings_are_skipped() {
+    let toml_src = r#"
+[meta]
+name = "test"
+version = "1"
+
+[[binding]]
+keys = "super+shift+b"
+action = { run_in_new_tab = { argv = ["/usr/bin/top", "-o", "cpu"], cwd = "home", title = "Top" } }
+
+[[binding]]
+keys = "super+shift+e"
+action = { run_in_new_tab = { argv = [] } }
+
+[[binding]]
+keys = "super+shift+r"
+action = { run_in_new_tab = { argv = ["top"], cwd = "relative" } }
+
+[[binding]]
+keys = "super+t"
+action = "new_tab"
+"#;
+    let keymap = Keymap::parse_resilient(toml_src, "test").expect("structurally valid");
+    let Some(Action::RunInNewTab(run)) = keymap.lookup("super+shift+b") else {
+        panic!("run_in_new_tab binding parsed");
+    };
+    assert_eq!(run.argv, ["/usr/bin/top", "-o", "cpu"]);
+    assert_eq!(run.cwd, sonicterm_types::RunCwd::Home);
+    assert_eq!(run.title.as_deref(), Some("Top"));
+    assert_eq!(keymap.lookup("super+shift+e"), None, "empty argv skipped");
+    assert_eq!(keymap.lookup("super+shift+r"), None, "relative cwd skipped");
+    assert_eq!(keymap.lookup("super+t"), Some(&Action::NewTab), "neighbours kept");
+    for text in [
+        include_str!("../../../assets/keymaps/sonicterm.toml"),
+        include_str!("../../../assets/keymaps/sonicterm-macos.toml"),
+        include_str!("../../../assets/keymaps/sonicterm-windows.toml"),
+        include_str!("../../../assets/keymaps/sonicterm-linux.toml"),
+    ] {
+        let bundled: Keymap = toml::from_str(text).expect("bundled keymap parses");
+        assert!(!bundled
+            .bindings
+            .iter()
+            .any(|binding| matches!(binding.action.0, Action::RunInNewTab(_))));
+    }
+}
+
+/// The wiki's `run_in_new_tab` example parses and its key is unbound in every bundled keymap, so
+/// copying it into a keymap built on a bundled one runs the program rather than another action.
+#[test]
+fn the_documented_run_in_new_tab_example_uses_a_free_key() {
+    let pages = [
+        include_str!("../../../wiki/Keybindings.md"),
+        include_str!("../../../wiki/Keybindings-zh-CN.md"),
+    ];
+    // Each page as checked out on any platform: LF, and CRLF as a Windows checkout has it.
+    let copies = pages.iter().flat_map(|page| {
+        let lf_page = page.replace("\r\n", "\n");
+        let crlf_page = lf_page.replace('\n', "\r\n");
+        [lf_page, crlf_page]
+    });
+    for page in copies {
+        let page = page.as_str();
+        let start = page.find("action = { run_in_new_tab").expect("the example is documented");
+        let block_start = page[..start].rfind("[[binding]]").expect("its binding header");
+        // The block runs through its line's own end, LF or a Windows checkout's CRLF, which TOML
+        // reads alike; nothing else is trimmed, so a stray character still fails to parse.
+        let block_end = start + page[start..].find('\n').expect("one line") + 1;
+        let block = &page[block_start..block_end];
+        let source = format!("[meta]\nname = \"doc\"\nversion = \"1\"\n\n{block}");
+        let example = Keymap::parse_resilient(&source, "doc").expect("the example parses");
+        let binding = &example.bindings[0];
+        assert!(matches!(binding.action.0, Action::RunInNewTab(_)), "{source}");
+        for (os, text) in [
+            ("macos", include_str!("../../../assets/keymaps/sonicterm-macos.toml")),
+            ("windows", include_str!("../../../assets/keymaps/sonicterm-windows.toml")),
+            ("linux", include_str!("../../../assets/keymaps/sonicterm-linux.toml")),
+            ("generic", include_str!("../../../assets/keymaps/sonicterm.toml")),
+        ] {
+            let bundled: Keymap = toml::from_str(text).expect("bundled keymap parses");
+            assert!(
+                bundled.lookup(&binding.keys).is_none(),
+                "{} is already bound in the {os} keymap",
+                binding.keys
+            );
+        }
+    }
+}

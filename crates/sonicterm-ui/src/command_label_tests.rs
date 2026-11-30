@@ -172,3 +172,29 @@ fn show_agents_is_a_read_only_window_command() {
     assert_eq!(label(&Action::ShowAgents), "Agents…");
     assert_eq!(crate::i18n::test_translator("en").translate(entry.label_key), "Agents…");
 }
+
+/// `run_in_new_tab` is a window command labelled "Run: <title>" (or the program name) in every
+/// translation, refused in READONLY because it creates a pane.
+#[test]
+fn run_in_new_tab_is_labelled_by_its_title_and_refused_in_readonly() {
+    let run = |argv: &[&str], title: Option<&str>| {
+        Action::RunInNewTab(sonicterm_types::RunInNewTab {
+            argv: argv.iter().map(|arg| (*arg).to_owned()).collect(),
+            cwd: sonicterm_types::RunCwd::Current,
+            title: title.map(str::to_owned),
+        })
+    };
+    let titled = run(&["/usr/bin/top"], Some("Watch"));
+    let entry = descriptor(&titled);
+    assert_eq!(entry.id, "RunInNewTab");
+    assert_eq!(entry.label_key, "command-run-in-new-tab");
+    assert!(!entry.read_only_allowed);
+    assert_eq!(entry.requirement, CommandRequirement::Window);
+    for (locale, said) in [("en", "Run: Watch"), ("zh-CN", "运行：Watch"), ("ja", "実行：Watch")]
+    {
+        assert_eq!(localized_label(&titled, &crate::i18n::test_translator(locale)), said);
+    }
+    let bare = run(&["/usr/bin/top", "-o"], None);
+    assert_eq!(localized_label(&bare, &crate::i18n::test_translator("en")), "Run: top");
+    assert_eq!(label(&bare), "Run: top");
+}

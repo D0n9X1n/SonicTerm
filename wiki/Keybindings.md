@@ -330,6 +330,44 @@ that 5% step; `0` does nothing. Scroll values are
 `line_up`, `line_down`, `page_up`, `page_down`, `to_top`, and `to_bottom`.
 Broadcast scopes are `tab` and `all_tabs`.
 
+#### Run a program in a new tab
+
+`run_in_new_tab` opens one new tab in the focused window running a program you
+configure, and focuses it. It has no default binding; each configured binding is
+also listed in the command palette as "Run: <title>"; two keys bound to the
+same action share one entry. Pick a key no bundled binding uses: the first
+binding for a key wins.
+
+```toml
+[[binding]]
+keys = "super+shift+a"
+action = { run_in_new_tab = { argv = ["/opt/homebrew/bin/mux-agent", "board"], cwd = "current", title = "Agents" } }
+```
+
+- `argv` is the program and its arguments, passed exactly as written. They never
+  go through a shell, so quotes, `$VARIABLES`, `~` and `*` are not expanded. An
+  empty `argv` skips the binding with a warning, as an unknown action does.
+- `cwd` is where the program starts: `"current"` (the default) uses the folder the
+  focused pane reports over OSC 7, as New Tab does, or your home folder if that
+  folder no longer exists; `"home"` uses your home folder;
+  or an absolute path. A relative path skips the binding.
+- `title` names the tab, as a rename does, so the program's own title never
+  replaces it, and names the palette entry. Without it, the tab is titled like any
+  other tab, from the program and its folder, and the palette entry uses the
+  program's file name.
+
+The program is found as New Tab's `-e` finds one: on macOS and Linux through
+`PATH`, on Windows an explicit path or a `.exe`/`.com` on `PATH`, never a batch
+file. If it cannot start, the tab stays open and says why, and it also shows as a
+notification; SonicTerm never falls back to running a shell. A SonicTerm started
+from the Finder or the Dock on macOS inherits launchd's short `PATH`
+(`/usr/bin:/bin:/usr/sbin:/sbin`), so give the program's absolute path, as in the
+example. On Windows, run a `.cmd` or `.bat` shim through `cmd`, for example
+`argv = ["cmd", "/c", "mux-agent.cmd", "board"]`. READONLY refuses the action
+because it creates a pane.
+
+![SonicTerm after one key press: a new tab named Watch runs a build watcher directly, with no shell](https://raw.githubusercontent.com/D0n9X1n/SonicTerm/main/assets/screenshots/run-in-new-tab.png)
+
 Font-size actions step by `1` point and clamp the live size to `8..=48`.
 Font-weight actions step by `0.25` and clamp to `0.5..=5.0`. Reset returns to
 the last loaded or saved config value. The weight and save actions have no

@@ -23,6 +23,7 @@ pub mod mod_key;
 pub mod open_script;
 pub mod paste_encoding;
 pub mod resource;
+pub mod run_in_new_tab;
 pub mod script_draft;
 pub mod shell_quote;
 pub mod terminal_report;
@@ -52,6 +53,7 @@ pub use resource::{
     ResizeOperation, ResourceAmount, ResourceClass, ResourceOwnerId, ResourceSnapshot, RetryToken,
     RetryWakeup,
 };
+pub use run_in_new_tab::{RunCwd, RunInNewTab};
 pub use script_draft::{
     classify_shell, format_script_draft, shell_quote_powershell, DraftRejection, ShellDialect,
 };

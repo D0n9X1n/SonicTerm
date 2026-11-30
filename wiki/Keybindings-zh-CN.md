@@ -275,6 +275,35 @@ action = { apply_theme = "nord" }
 `line_down`、`page_up`、`page_down`、`to_top`、`to_bottom`。广播范围是
 `tab` 和 `all_tabs`。
 
+#### 在新标签页中运行程序
+
+`run_in_new_tab` 在当前窗口打开一个新标签页，运行你配置的程序，并聚焦该标签页。它默认
+未绑定；每个配置的绑定也会以“运行：<标题>”列在命令面板中；绑定到同一 action 的两个键共用一项。
+请选择内置绑定未使用的键：同一个键以第一个绑定为准。
+
+```toml
+[[binding]]
+keys = "super+shift+a"
+action = { run_in_new_tab = { argv = ["/opt/homebrew/bin/mux-agent", "board"], cwd = "current", title = "Agents" } }
+```
+
+- `argv` 是程序及其参数，按原样传递，从不经过 shell，因此引号、`$VARIABLES`、`~` 和
+  `*` 都不会展开。空的 `argv` 会跳过该绑定并给出警告，与未知 action 相同。
+- `cwd` 是程序的起始文件夹：`"current"`（默认）使用当前窗格通过 OSC 7 报告的文件夹，
+  与新建标签页相同，该文件夹已不存在时使用主文件夹；`"home"` 使用主文件夹；也可以是绝对路径。相对路径会跳过该绑定。
+- `title` 像重命名一样为标签页命名，程序自己的标题不会替换它，同时为命令面板项命名。省略时，
+  标签页与其他标签页一样按程序和文件夹命名，命令面板项使用程序的文件名。
+
+程序的查找方式与新建标签页的 `-e` 相同：macOS 和 Linux 上按 `PATH` 查找，Windows 上
+使用明确路径或 `PATH` 中的 `.exe`/`.com`，从不运行批处理文件。程序无法启动时，标签页会
+保留并说明原因，同时显示为通知；SonicTerm 从不改为运行 shell。在 macOS 上从访达或程序坞
+启动的 SonicTerm 继承 launchd 较短的 `PATH`（`/usr/bin:/bin:/usr/sbin:/sbin`），因此请像
+示例那样给出程序的绝对路径。在 Windows 上，`.cmd` 或 `.bat` 包装脚本需要通过 `cmd` 运行，
+例如 `argv = ["cmd", "/c", "mux-agent.cmd", "board"]`。READONLY 会拒绝该 action，因为它会
+创建窗格。
+
+![按下一个键后的 SonicTerm：名为 Watch 的新标签页直接运行一个构建监视程序，不经过 shell](https://raw.githubusercontent.com/D0n9X1n/SonicTerm/main/assets/screenshots/run-in-new-tab.png)
+
 字号 action 每次调整 `1` point，并把当前字号限制在 `8..=48`。字重 action
 每次调整 `0.25`，范围是 `0.5..=5.0`。Reset 会回到最近加载或保存的配置值。
 字重与保存 action 默认没有快捷键，但可从命令面板执行。

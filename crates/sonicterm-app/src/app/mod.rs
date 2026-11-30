@@ -260,6 +260,7 @@ pub(crate) mod pane_signal;
 pub(crate) use pane_signal::PaneSignal;
 mod pane_launch;
 mod pane_refresh;
+mod run_in_new_tab;
 pub use pane_refresh::{
     invalidate_selection_for_content, mark_all_panes_dirty, resize_all_panes,
     resize_panes_to_rects, seed_parser_theme_colors,

@@ -51,7 +51,7 @@
   </tr>
   <tr>
     <td width="50%"><a href="assets/screenshots/needs-you-jump.png"><img src="assets/screenshots/needs-you-jump.png" alt="SonicTerm after one key press: the tab marked [!] is active and its right split, where an agent asks to allow an edit, holds the cursor" width="100%"/></a><br/><sub><b>Jump to the agent that needs you</b> — one key goes to the next blocked or failed agent and its waiting split.</sub></td>
-    <td width="50%"></td>
+    <td width="50%"><a href="assets/screenshots/run-in-new-tab.png"><img src="assets/screenshots/run-in-new-tab.png" alt="SonicTerm after one key press: a new tab named Watch runs a build watcher directly, with no shell" width="100%"/></a><br/><sub><b>A program on a key</b> — bind a program to a key; it opens in its own tab, no shell.</sub></td>
   </tr>
 </table>
 

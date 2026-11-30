@@ -105,6 +105,7 @@ theme-picker-footer = ↑↓ プレビュー · ↵ 決定 · esc 元に戻す
 theme-picker-light = ライト
 theme-picker-dark = ダーク
 command-apply-theme = テーマを適用：{ $name }
+command-run-in-new-tab = 実行：{ $name }
 command-toggle-tab-bar = タブバーの表示を切り替え
 command-toggle-status-line = ステータスラインの表示を切り替え
 command-toggle-status-line-sensitive = ステータスラインの機密内容を切り替え

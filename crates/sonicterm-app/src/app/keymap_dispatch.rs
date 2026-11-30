@@ -186,7 +186,7 @@ impl App {
         });
     }
 
-    fn read_only_active_for_kind(&self, kind: FrontmostKind) -> bool {
+    pub(super) fn read_only_active_for_kind(&self, kind: FrontmostKind) -> bool {
         match kind {
             FrontmostKind::Main => self
                 .main()
@@ -261,6 +261,7 @@ impl App {
                 let tab_number = self.main_tabs().map(|tabs| tabs.len() + 1).unwrap_or(1);
                 self.new_tab(format!("shell {tab_number}"));
             }
+            Action::RunInNewTab(run) => self.run_in_new_tab(run),
             Action::CloseTab => {
                 // When: action is Action::CloseTab, close the routed window's active tab.
 

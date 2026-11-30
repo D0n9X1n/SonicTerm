@@ -168,6 +168,8 @@ pub enum Action {
     /// Go to the next tab whose agent is blocked or failed, and its waiting split; with no agent
     /// state anywhere, the next tab marked by a bell or a notification.
     FocusNextNeedsYou,
+    /// Run a configured program, with no shell, in a new tab of the focused window.
+    RunInNewTab(crate::RunInNewTab),
     /// Rename the active tab title body.
     RenameTab,
     /// Pick a custom accent color for the active tab.
