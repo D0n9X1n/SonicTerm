@@ -813,3 +813,13 @@ fn default_handlers_command_is_registered_and_translated() {
         .expect("keywords find the command");
     assert_eq!(palette.shortcut_hint_for_visible_index(index), None);
 }
+
+/// `exactly` serves the named shipped locale whatever `SONIC_LOCALE` says.
+#[test]
+fn exactly_ignores_the_environment() {
+    assert_eq!(I18n::exactly("en").translate("command-focus-status-line"), "Focus Status Line");
+    assert_eq!(
+        I18n::exactly("ja").translate("command-focus-status-line"),
+        "ステータスラインにフォーカス"
+    );
+}

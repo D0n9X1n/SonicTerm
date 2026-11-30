@@ -207,6 +207,8 @@ pub(crate) struct Pending {
     queued_at: Instant,
     /// It says an agent needs the user, so it is dropped once that source is left out.
     needs_you: bool,
+    /// It says where a jump took focus; a passive transition never replaces it.
+    jump: bool,
 }
 
 /// One exposed segment: what a request against it must still find.
@@ -368,29 +370,6 @@ impl WindowAccessibility {
             *targets = table;
         }
         // A poisoned table keeps its old targets; every request against them is then dropped.
-    }
-
-    /// Queue `text` as `id`'s latest transition, replacing one still waiting, unless `announce`
-    /// does not list `id` or `text` is what `id` last said.
-    fn queue_transition(
-        &mut self,
-        settings: &ResolvedAccessibility,
-        id: StatusSegmentId,
-        text: String,
-        (assertive, needs_you): (bool, bool),
-        now: Instant,
-    ) {
-        if !settings.announce.contains(&id) {
-            // When: `announce` does not list `id`, the segment never announces.
-            return;
-        }
-        self.queue.retain(|pending| pending.id != id);
-        if !needs_you && self.announced.get(&id).is_some_and(|(_, said)| *said == text) {
-            // When: not needs_you and the latest transition says what `announced` last said,
-            // nothing new is queued; an agent needing the user again is always news.
-            return;
-        }
-        self.queue.push(Pending { id, text, assertive, queued_at: now, needs_you });
     }
 
     /// Put the most urgent ready transition on the announcement node, assertive before polite and
@@ -780,7 +759,13 @@ impl App {
         });
         for (id, text, assertive) in due {
             let needs_you = needs_you_due && id == StatusSegmentId::Alerts;
-            state.queue_transition(&settings, id, text, (assertive, needs_you), now);
+            state.queue_transition(
+                &settings,
+                id,
+                text,
+                (assertive, needs_you, needs_you, false),
+                now,
+            );
         }
         state.deliver_due(&settings, now);
         let wake = state.next_wake(&settings);

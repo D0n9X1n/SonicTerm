@@ -117,6 +117,7 @@ command-decrease-status-line-font-scale = ステータスライン: 文字を小
 command-reset-status-line-font-scale = ステータスライン: 文字サイズをリセット
 command-choose-status-line-segments = ステータスライン: セグメントを選択
 command-focus-status-line = ステータスラインにフォーカス
+command-focus-next-needs-you = 対応が必要な次のエージェントへ移動
 command-rename-tab = 現在のタブの名前を変更
 command-rename-window = ウィンドウの名前を変更
 palette-window-name-placeholder = ウィンドウ名（空欄でリセット）…

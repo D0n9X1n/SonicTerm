@@ -117,6 +117,7 @@ command-decrease-status-line-font-scale = 状态栏：缩小文字
 command-reset-status-line-font-scale = 状态栏：重置文字大小
 command-choose-status-line-segments = 状态栏：选择段
 command-focus-status-line = 聚焦状态栏
+command-focus-next-needs-you = 转到下一个需要你的代理
 command-rename-tab = 重命名当前标签页
 command-rename-window = 重命名窗口
 palette-window-name-placeholder = 窗口名称（留空重置）…

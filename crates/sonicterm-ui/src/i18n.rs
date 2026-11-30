@@ -57,6 +57,15 @@ impl I18n {
         Self { active: active_id, active_bundle, fallback }
     }
 
+    /// Serve exactly the shipped locale `tag`, ignoring `SONIC_LOCALE` and the OS, so a caller
+    /// that must say a known phrase (a test of spoken text) does not depend on the environment.
+    #[must_use]
+    pub fn exactly(tag: &str) -> Self {
+        let tag = negotiate(tag);
+        let active: LanguageIdentifier = tag.parse().unwrap_or(langid!("en"));
+        Self { active, active_bundle: build_bundle(&tag), fallback: build_bundle("en") }
+    }
+
     /// Currently active locale tag (`"en"`, `"zh-CN"`, `"ja"`).
     pub fn locale(&self) -> String {
         self.active.to_string()

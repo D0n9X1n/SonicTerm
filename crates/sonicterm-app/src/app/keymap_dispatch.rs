@@ -520,6 +520,17 @@ impl App {
                     self.focus_status_line(target);
                 }
             }
+            Action::FocusNextNeedsYou => {
+                let source = match self.frontmost_kind() {
+                    FrontmostKind::Child(id) => Some(id),
+                    FrontmostKind::Main | FrontmostKind::None | FrontmostKind::Other => {
+                        self.registry.main_window_id
+                    }
+                };
+                if let Some(source) = source {
+                    self.focus_next_needs_you(source);
+                }
+            }
             Action::ToggleStatusLine => self.toggle_status_line(),
             Action::ToggleStatusLineSensitive => self.toggle_status_line_sensitive(),
             Action::ToggleStatusLineClicks => {

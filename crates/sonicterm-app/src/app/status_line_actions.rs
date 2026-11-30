@@ -561,6 +561,144 @@ impl App {
         }
     }
 
+    /// `focus_next_needs_you`: go to the next tab whose agent is blocked or failed, after
+    /// `window_id`'s active tab and wrapping, then in another terminal window, which is focused,
+    /// and make its waiting split the active pane. With no agent state in any window, follow bell
+    /// and notification marks instead. A connected reader hears where focus went.
+    pub(in crate::app) fn focus_next_needs_you(&mut self, window_id: WindowId) {
+        use sonicterm_ui::tabs::MarkKind;
+        let agents = self.registry.windows.values().any(|window| {
+            window.tab_states.iter().any(|tab| {
+                super::super::program_state::tab_needs_you(&tab.tree.leaves(), &window.panes)
+            })
+        });
+        // A tab qualifies by an agent needing the user, or without agents anywhere by a bell or
+        // a notification; the kind is what the reader hears.
+        let qualifies = |window: &WindowState, index: usize| -> Option<MarkKind> {
+            let tab = window.tab_states.get(index)?;
+            if agents {
+                // When: `agents` is true, an agent needs the user somewhere; only such tabs qualify.
+                return super::super::program_state::tab_needs_you(
+                    &tab.tree.leaves(),
+                    &window.panes,
+                )
+                .then_some(MarkKind::NeedsYou);
+            }
+            {
+                // No agent state exists anywhere: a bell or notification mark is followed instead.
+                let marks = window.tabs.tabs().get(index)?.marks;
+                (marks.bell || marks.notify).then_some(if marks.notify {
+                    MarkKind::Notify
+                } else {
+                    MarkKind::Bell
+                })
+            }
+        };
+        let next = |window: &WindowState, from: usize| {
+            let count = window.tab_states.len();
+            let order: Vec<usize> = if from >= count {
+                (0..count).collect()
+            } else {
+                // When: `from` is this window's active tab, the tabs after it, wrapping, without it.
+                (1..count).map(|step| (from + step) % count).collect()
+            };
+            order.into_iter().find_map(|index| qualifies(window, index).map(|kind| (index, kind)))
+        };
+        let here = self
+            .registry
+            .windows
+            .get(&window_id)
+            .and_then(|window| next(window, window.tabs.active_index()))
+            .map(|(index, kind)| (window_id, index, kind));
+        // Other terminal windows in window order: by window number, the order they opened.
+        let mut others: Vec<(u64, WindowId)> = self
+            .registry
+            .windows
+            .iter()
+            .filter(|(other, window)| {
+                **other != window_id && window.role == super::super::WindowRole::Terminal
+            })
+            .map(|(other, _)| {
+                (self.registry.window_keys.get(*other).map_or(u64::MAX, |key| key.raw()), *other)
+            })
+            .collect();
+        others.sort_unstable();
+        let target = here.or_else(|| {
+            others.iter().find_map(|(_, other)| {
+                let window = self.registry.windows.get(other)?;
+                next(window, window.tab_states.len()).map(|(index, kind)| (*other, index, kind))
+            })
+        });
+        let Some((target_window, index, kind)) = target else {
+            // When: target is None, nothing anywhere needs the user.
+            return;
+        };
+        let place = |app: &App| {
+            app.registry.windows.get(&target_window).map(|window| {
+                let tab = window.tabs.active_index();
+                (tab, window.tab_states.get(tab).map(|state| state.active_pane))
+            })
+        };
+        let before = place(self);
+        if Some(target_window) == self.registry.main_window_id {
+            self.activate_main_tab(index);
+        } else {
+            // When: target_window is not the main window, it is a torn-out child.
+            self.activate_tab_in_child(target_window, index);
+        }
+        if let Some(window) = self.registry.windows.get_mut(&target_window) {
+            let waiting = window.tab_states.get(index).and_then(|tab| {
+                tab.tree.leaves().into_iter().find(|pane| {
+                    super::super::program_state::tab_needs_you(&[*pane], &window.panes)
+                })
+            });
+            let tree = window.tab_states.get_mut(index).map(|tab| &mut tab.tree);
+            if let Some(tree) = tree.filter(|tree| {
+                waiting.is_some_and(|pane| tree.zoomed_pane_id().is_some_and(|zoom| zoom != pane))
+            }) {
+                // A zoom hides the split that asked, so the tab is unzoomed to show it, and every
+                // pane it shows again takes its split size.
+                let zoomed = tree.zoomed_pane_id().unwrap_or_default();
+                tree.toggle_zoom(zoomed);
+                window.complete_topology_change(
+                    super::super::TopologyChange {
+                        resize_visible: true,
+                        focus_feedback: None,
+                        dirt: super::super::window_state::TopologyDirt::Window,
+                    },
+                    None,
+                );
+            }
+            if let Some(change) = waiting.and_then(|pane| window.begin_pane_focus_change(pane)) {
+                // The split that asked becomes the active pane.
+                window.finish_pane_focus_change(change);
+            }
+        }
+        let raised = target_window != window_id && self.keyboard_window().is_some();
+        if raised {
+            // Another window is brought forward only while SonicTerm holds keyboard focus, so a
+            // deferred click after SonicTerm lost focus never activates it.
+            self.request_window_focus(target_window);
+        }
+        if !raised && place(self) == before {
+            // When: not `raised` and `place` is unchanged, focus went nowhere and nothing is said.
+            return;
+        }
+        self.announce_jump((window_id, target_window), index + 1, kind);
+    }
+
+    /// Ask the platform to focus `window_id`'s native window; tests without one record the ask.
+    fn request_window_focus(&self, window_id: WindowId) {
+        let native = self.registry.windows.get(&window_id).and_then(|state| state.window.as_ref());
+        let Some(native) = native else {
+            // When: `window_id` has no native window (a headless test), the ask is recorded.
+            #[cfg(test)]
+            self.testing.test_focus_requests.borrow_mut().push(window_id);
+            return;
+        };
+        native.focus_window();
+    }
+
     /// Acknowledge the budget trims of `window_id`'s focused pane, as the last frame saw them.
     pub(super) fn acknowledge_history(&mut self, window_id: WindowId) {
         if let Some(facts) = self.status_line.pane_facts.get(&window_id).copied() {
@@ -590,3 +728,7 @@ impl App {
 #[cfg(test)]
 #[path = "status_line_actions_tests.rs"]
 mod status_line_actions_tests;
+
+#[cfg(test)]
+#[path = "status_line_actions_needs_you_tests.rs"]
+mod status_line_actions_needs_you_tests;

@@ -242,6 +242,37 @@ pub(super) fn health_state(
 }
 
 impl WindowAccessibility {
+    /// Queue `text` as `id`'s latest transition, replacing one still waiting, unless `announce`
+    /// does not list `id` or `text` is what `id` last said.
+    pub(super) fn queue_transition(
+        &mut self,
+        settings: &ResolvedAccessibility,
+        id: StatusSegmentId,
+        text: String,
+        (assertive, needs_you, repeat, jump): (bool, bool, bool, bool),
+        now: Instant,
+    ) {
+        if !settings.announce.contains(&id) {
+            // When: `announce` does not list `id`, the segment never announces.
+            return;
+        }
+        // A jump and a passive transition wait in separate slots: neither replaces the other, so
+        // where focus went and the latest alert are both said, the jump (queued first) first.
+        self.queue.retain(|pending| pending.id != id || pending.jump != jump);
+        if !repeat && self.announced.get(&id).is_some_and(|(_, said)| *said == text) {
+            // When: not `repeat` and the latest transition says what `announced` last said,
+            // nothing new is queued; an agent needing the user again, or a jump, is always news.
+            return;
+        }
+        self.queue.push(Pending { id, text, assertive, queued_at: now, needs_you, jump });
+    }
+
+    /// Tests: how many announcements this window delivered.
+    #[cfg(test)]
+    pub(in crate::app) fn delivered_count(&self) -> u64 {
+        self.delivered
+    }
+
     /// Before a tree that says the same words as the last one in a new delivery, send one with the
     /// announcement cleared: a platform reader announces only a changed live label.
     pub(super) fn clear_a_repeat(&mut self, inputs: &TreeInputs) {
@@ -294,6 +325,42 @@ impl App {
         }
         let index = self.registry.windows.get(&window_id)?.tabs.index_of(tab)?;
         Some(self.alert_phrase(index + 1, kind))
+    }
+
+    /// Tell a connected reader that focus went to tab number `tab` of `target` for `kind`: the
+    /// reader of `target`, else that of `source`, where the key was pressed. It is an `alerts`
+    /// announcement said even if repeated, kept whatever the passive sources list, and it
+    /// supersedes older marks the reader had not heard yet, which are no longer where focus is.
+    pub(in crate::app) fn announce_jump(
+        &mut self,
+        (source, target): (WindowId, WindowId),
+        tab: usize,
+        kind: MarkKind,
+    ) {
+        let text = self.alert_phrase(tab, kind);
+        let settings = self.status_accessibility().clone();
+        let listening =
+            |id: &WindowId| self.accessibility.get(id).is_some_and(|state| state.active);
+        let Some(window_id) = [target, source].into_iter().find(listening) else {
+            // When: `find(listening)` finds no window, neither `target` nor `source` has a reader.
+            return;
+        };
+        let read = self.registry.windows.get(&window_id).map(|window| window.tabs.last_mark().0);
+        let Some(state) = self.accessibility.get_mut(&window_id) else {
+            // When: the listening window has no state, nothing is told.
+            return;
+        };
+        if let Some(read) = read {
+            state.seen_mark = read;
+        }
+        let alerts = StatusSegmentId::Alerts;
+        state.queue_transition(&settings, alerts, text, (false, false, true, true), Instant::now());
+    }
+
+    /// Tests: what `window_id`'s announcement node says now.
+    #[cfg(test)]
+    pub(in crate::app) fn __test_announcement(&self, window_id: WindowId) -> Option<String> {
+        self.accessibility.get(&window_id)?.announcement.as_ref().map(|said| said.text.clone())
     }
 
     /// The words for a new `kind` mark on tab number `tab`; a finish says the duration its mark

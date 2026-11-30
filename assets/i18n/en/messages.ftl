@@ -117,6 +117,7 @@ command-decrease-status-line-font-scale = Status Line: Smaller Text
 command-reset-status-line-font-scale = Status Line: Reset Text Size
 command-choose-status-line-segments = Status Line: Choose Segments
 command-focus-status-line = Focus Status Line
+command-focus-next-needs-you = Go to Next Agent Needing You
 command-rename-tab = Rename Active Tab
 command-rename-window = Rename Window
 palette-window-name-placeholder = Window name (blank resets)…
