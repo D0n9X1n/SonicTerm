@@ -538,3 +538,69 @@ fn a_click_that_moves_nothing_says_nothing() {
     let _ = app.flush_accessibility(start + Duration::from_secs(30));
     assert_eq!(app.accessibility[&here].delivered_count(), delivered, "nothing said");
 }
+
+/// A jump into another window whose waiting tab and pane are already active only asks the
+/// platform to focus that window, set up here with readers on both windows.
+fn raise_only_jump() -> (App, WindowId, WindowId, Instant) {
+    let mut app = english();
+    let here = window(&mut app, &["a"]);
+    let other = window(&mut app, &["x", "y"]);
+    app.registry.windows.get_mut(&other).unwrap().tabs.activate(1);
+    let start = Instant::now();
+    listen(&mut app, here, start);
+    listen(&mut app, other, start);
+    let pane = pane_of(&app, other, 1);
+    report(&mut app, pane, BLOCKED);
+    let _ = app.flush_accessibility(start + Duration::from_secs(1));
+    app.run_action_for_window(&Action::FocusNextNeedsYou, here);
+    assert_eq!(*app.testing.test_focus_requests.borrow(), [other], "the platform was asked");
+    (app, here, other, start)
+}
+
+/// Every announcement either window delivered so far.
+fn delivered(app: &App, windows: &[WindowId]) -> u64 {
+    windows.iter().map(|id| app.accessibility[id].delivered_count()).sum()
+}
+
+#[test]
+fn a_jump_that_only_raises_a_window_is_said_once_it_has_focus() {
+    let (mut app, here, other, start) = raise_only_jump();
+    let before = delivered(&app, &[here, other]);
+    let _ = app.flush_accessibility(start + Duration::from_secs(30));
+    assert_eq!(delivered(&app, &[here, other]), before, "nothing said before focus came");
+    app.handle_window_focus_changed(here, false);
+    app.handle_window_focus_changed(other, true);
+    let _ = app.flush_accessibility(start + Duration::from_secs(31));
+    let _ = app.flush_accessibility(start + Duration::from_secs(60));
+    assert_eq!(app.__test_announcement(other).as_deref(), Some("Alerts tab 2: needs you"));
+    assert_eq!(delivered(&app, &[here, other]), before + 1, "said once, where focus is");
+}
+
+#[test]
+fn a_jump_whose_window_never_took_focus_says_nothing() {
+    // The platform ignored the request (Wayland, a minimized window): the reader is not told
+    // that focus moved, now or later.
+    let (mut app, here, other, start) = raise_only_jump();
+    let before = delivered(&app, &[here, other]);
+    app.__test_set_dispatch_clock(|| Instant::now() + Duration::from_secs(5));
+    let _ = app.flush_accessibility(start + Duration::from_secs(30));
+    app.handle_window_focus_changed(other, true);
+    let _ = app.flush_accessibility(start + Duration::from_secs(60));
+    assert_eq!(delivered(&app, &[here, other]), before, "a late focus says nothing");
+}
+
+#[test]
+fn a_jump_that_moved_another_windows_tab_is_said_at_once() {
+    // The jump changed the other window, so it is news whether or not its focus request lands.
+    let mut app = english();
+    let here = window(&mut app, &["a"]);
+    let other = window(&mut app, &["x", "y"]);
+    let start = Instant::now();
+    listen(&mut app, here, start);
+    let pane = pane_of(&app, other, 1);
+    report(&mut app, pane, BLOCKED);
+    let _ = app.flush_accessibility(start + Duration::from_secs(1));
+    app.run_action_for_window(&Action::FocusNextNeedsYou, here);
+    let _ = app.flush_accessibility(start + Duration::from_secs(30));
+    assert_eq!(app.__test_announcement(here).as_deref(), Some("Alerts tab 2: needs you"));
+}

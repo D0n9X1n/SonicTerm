@@ -680,8 +680,22 @@ impl App {
             // deferred click after SonicTerm lost focus never activates it.
             self.request_window_focus(target_window);
         }
-        if !raised && place(self) == before {
+        let moved = place(self) != before;
+        if !raised && !moved {
             // When: not `raised` and `place` is unchanged, focus went nowhere and nothing is said.
+            return;
+        }
+        if !moved {
+            // When: `moved` is false, the jump only asked the platform to focus another window,
+            // which it may ignore: it is said once that window's focus confirms it.
+            let deadline = (self.dispatch_clock)() + super::super::focus_report::JUMP_FOCUS_WAIT;
+            self.focus_report.awaiting_focus = Some(super::super::focus_report::AwaitedJump {
+                source: window_id,
+                target: target_window,
+                tab: index + 1,
+                kind,
+                deadline,
+            });
             return;
         }
         self.announce_jump((window_id, target_window), index + 1, kind);

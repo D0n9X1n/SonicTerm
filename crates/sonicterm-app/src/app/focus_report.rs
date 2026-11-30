@@ -18,7 +18,27 @@ pub(crate) struct FocusReportState {
     keyboard_window: Option<WindowId>,
     /// The pane last told it gained focus, until it is told it lost it.
     holder: Option<u64>,
+    /// A jump into another window that changed nothing there and only asked the platform to
+    /// focus it: said once that window's native focus confirms it, if that comes by the deadline.
+    pub(super) awaiting_focus: Option<AwaitedJump>,
 }
+
+/// A jump announced only once its target window gains native focus.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AwaitedJump {
+    /// The window the key was pressed in.
+    pub(super) source: WindowId,
+    /// The window asked to come forward.
+    pub(super) target: WindowId,
+    /// Its tab number, one-based, and why it needs the user.
+    pub(super) tab: usize,
+    pub(super) kind: sonicterm_ui::tabs::MarkKind,
+    /// After this, a focus gain no longer confirms the jump.
+    pub(super) deadline: std::time::Instant,
+}
+
+/// How long a jump waits for its window's focus before it is never said.
+pub(super) const JUMP_FOCUS_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl App {
     /// Record a native focus edge of `win_id` for focus reports: a gain makes it the keyboard
@@ -34,9 +54,22 @@ impl App {
                 self.release_held_pointer(previous);
             }
             self.focus_report.keyboard_window = Some(win_id);
+            self.confirm_awaited_jump(win_id);
         } else if previous == Some(win_id) {
             // When: previous is win_id, its blur leaves no SonicTerm window focused.
             self.focus_report.keyboard_window = None;
+        }
+    }
+
+    /// `win_id` gained focus: a jump awaiting it, still in time, is said now; any other waiting
+    /// jump is dropped, since focus went elsewhere.
+    fn confirm_awaited_jump(&mut self, win_id: WindowId) {
+        let Some(jump) = self.focus_report.awaiting_focus.take() else {
+            // When: `awaiting_focus` is None, no jump waits for focus.
+            return;
+        };
+        if jump.target == win_id && (self.dispatch_clock)() <= jump.deadline {
+            self.announce_jump((jump.source, jump.target), jump.tab, jump.kind);
         }
     }
 
