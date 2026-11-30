@@ -1,180 +1,177 @@
 #!/usr/bin/env python3
-"""Contract tests for check-scoped-multiplexer.py: what it flags, what it accepts, and its exits.
+"""Contract tests for check-scoped-multiplexer.py: what it flags, what is prose, and its exits.
 
-The server kill is written `@KILL` in the data and put back before a scan, so no line here holds
-one bare; the data lines with a multiplexer word sit in allow blocks, and none is run."""
+Every fixture is a string handed to `scan_file`, or a file written into a private temporary
+repository and scanned; none is run. `SCOPED_MULTIPLEXER_CHECKER` names another copy of the
+checker to test, so the round-3 cases can be shown failing against an older one."""
 
 from __future__ import annotations
 
 import contextlib
 import importlib.util
 import io
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
 
-_SPEC = importlib.util.spec_from_file_location("scoped_multiplexer", Path(__file__).with_name(
-    "check-scoped-multiplexer.py"))
+import multiplexer
+
+# An old allow marker, built so no tracked line holds it.
+ALLOW = "-".join(("scoped", "mux")) + ":"
+
+_CHECKER = Path(os.environ.get("SCOPED_MULTIPLEXER_CHECKER", Path(__file__).with_name(
+    "check-scoped-multiplexer.py")))
+_SPEC = importlib.util.spec_from_file_location("scoped_multiplexer", _CHECKER)
 scoped_multiplexer = importlib.util.module_from_spec(_SPEC)
 # Registered before it runs, as an import would be: `dataclasses` resolves the module's annotations through it.
 sys.modules[_SPEC.name] = scoped_multiplexer
 _SPEC.loader.exec_module(scoped_multiplexer)
 
 
-def kills(source: str) -> str:
-    """`source` with each `@KILL` made the server kill again."""
-    return source.replace("@KILL", scoped_multiplexer.KILL)
-
-
 def flagged(path: str, source: str) -> list[int]:
-    """The line numbers the checker flags in `source` read as `path`, allowed lines left out."""
-    return [result.line for result in scoped_multiplexer.scan_file(path, kills(source)) if not result.allowed]
+    """The line numbers the checker flags in `source` read as `path`; a line an older checker
+    reports as allowed is not flagged."""
+    return sorted({result.line for result in scoped_multiplexer.scan_file(path, source)
+                   if not getattr(result, "allowed", False)})
 
 
-def allowed(path: str, source: str) -> list[tuple[int, str]]:
-    """The lines the checker allows in `source` read as `path`, with each reason."""
-    return [(result.line, result.reason) for result in scoped_multiplexer.scan_file(path, kills(source))
-            if result.allowed]
-
-
-class WordTests(unittest.TestCase):
-    def test_every_multiplexer_word_is_flagged_wherever_it_is(self):
-        # scoped-mux-begin: unscoped call forms this test feeds scan_file as strings; none is run
-        # Fail closed: no shell is read, so every form is a word without a scope right after it.
-        for line in ("tmux new-session -d", "TMUX ls", "Rmux ls", "/opt/homebrew/bin/tmux attach",
-                     r"C:\tools\rmux.exe ls", "xargs -L 1 tmux list-sessions", "( tmux ls )",
-                     'env "FOO=1" tmux ls', "out=$(rmux list-sessions)", "echo `tmux ls`",
-                     "# needs tmux installed", 'echo "tmux"', "TMUX_TMPDIR=/tmp/x tmux ls"):
+class RoundThreeTests(unittest.TestCase):
+    def test_finding_1_a_redirection_or_backtick_after_the_flag_does_not_scope_it(self):
+        """A raw tmux in command position is flagged whatever follows it, and the helper refuses
+        `>log` as a server name."""
+        for line in ("tmux -L >log kill-server", "v=`tmux -V`", "tmux -V`printf x`"):
             self.assertEqual(flagged("scripts/probe.sh", line), [1], line)
-        self.assertEqual(flagged("scripts/probe.py", 'subprocess.run(["tmux", "ls"])'), [1])
-        self.assertEqual(flagged("crates/app/tests/probe.rs", 'Command::new("rmux").arg("ls");'), [1])
-        # scoped-mux-end
+        with self.assertRaises(ValueError):
+            multiplexer.multiplexer_argv(multiplexer.TMUX, ("-L", ">log"), "kill-server")
 
-    def test_a_scope_counts_only_right_after_the_word(self):
-        # scoped-mux-begin: scoped and misplaced-flag call forms fed to scan_file as strings; none is run
-        # `-L`, `-S` or `-V` with nothing between: a flag after the command, after another option,
-        # or owned by another program (`xargs -L`) does not scope the call.
-        for line in ("tmux new -L x", "tmux -f /dev/null -L x ls", "xargs -L 1 tmux ls",
-                     "tmux -Lx ls; tmux ls", "tmux -L", "tmux -X -L x"):
+    def test_finding_2_a_fake_allow_in_a_triple_quoted_string_hides_nothing(self):
+        """A string that looks like an allow comment does not cover the raw call after it."""
+        source = (f'import subprocess\nNOTE = """\n# {ALLOW} a fake allow"""\n'
+                  'subprocess.run(["tmux", "ls"])\n')
+        self.assertEqual(flagged("scripts/probe.py", source), [4])
+
+    def test_finding_3_a_comment_is_prose_and_the_command_below_it_is_not(self):
+        """An install hint in a comment is not flagged; the raw call on the next line is."""
+        self.assertEqual(flagged("scripts/probe.sh", "# install tmux first\ntmux ls\n"), [2])
+
+    def test_finding_4_a_comment_ending_in_a_backslash_does_not_continue(self):
+        """A backslash inside a comment joins nothing, so the next line is its own command."""
+        self.assertEqual(flagged("scripts/probe.sh", "# stop tmux here \\\ntmux kill-server\n"), [2])
+        self.assertEqual(flagged("scripts/probe.sh", "echo hi # note \\\ntmux kill-server\n"), [2])
+
+    def test_finding_5_a_continued_mention_then_a_command_on_the_next_line(self):
+        """A mention on a continued line is an argument; the command after `;` below it is flagged."""
+        self.assertEqual(flagged("scripts/probe.sh", "echo tmux \\\n; tmux kill-server\n"), [2])
+
+
+class ShellTests(unittest.TestCase):
+    def test_every_command_position_is_read(self):
+        """A tmux or rmux word is flagged as the first word, after each separator, keyword,
+        assignment or wrapper, and inside a substitution."""
+        for line in ("tmux ls", "a; tmux ls", "a && rmux ls", "a || tmux ls", "a | rmux ls", "a & tmux",
+                     "(rmux ls)", "x=$(tmux ls)", 'x="$(tmux ls)"', "if true; then tmux ls; fi",
+                     "for n in a; do rmux ls; done", "! tmux ls", "{ tmux ls; }", "A=1 B=2 tmux ls",
+                     "env -i A=1 tmux ls", "exec rmux", "xargs -0 tmux", "sudo -n tmux", "nohup rmux &",
+                     "command tmux", "time rmux ls", ">log tmux ls", "2>&1 rmux ls",
+                     "/usr/bin/tmux -V", "TMUX.exe ls"):
             self.assertEqual(flagged("scripts/probe.sh", line), [1], line)
-        for line in ('tmux -L "$SOCKET" new-session -d', 'rmux -S "$W/socket" @KILL', "tmux -V",
-                     "tmux -Lname ls", "rmux.exe -L x ls", "/usr/bin/tmux -L x @KILL",
-                     "tmux -L x ls && tmux -L x @KILL"):
+        # A word split by a continuation is joined, and reported on the line where it ends.
+        self.assertEqual(flagged("scripts/probe.sh", "tm\\\nux ls"), [2])
+
+    def test_an_argument_or_a_comment_is_prose(self):
+        """A word in argument position, a longer word, a quoted mention and a comment are not flagged."""
+        for line in ("echo install tmux first", "grep -q tmux file", "brew install tmux rmux",
+                     "echo 'tmux ls'", "tmuxinator start", "my_tmux ls", "rmux-helper ls",
+                     "# tmux ls", "echo hi  # then tmux ls", "for n in tmux rmux; do echo $n; done"):
             self.assertEqual(flagged("scripts/probe.sh", line), [], line)
-        self.assertEqual(flagged("scripts/probe.py", 'run(["tmux", "-L", name, "ls"])'), [])
-        # Code between the word and its flag is not read: such a call needs an allow comment.
-        self.assertEqual(flagged("crates/app/tests/probe.rs", 'Command::new("tmux").args(["-L", n]);'), [1])
-        self.assertEqual(flagged("crates/app/tests/probe.rs", 'Command::new("tmux").arg("-L").arg(n);'), [1])
-        # scoped-mux-end
 
-    def test_a_name_inside_a_longer_word_is_no_multiplexer(self):
-        for line in ("tmuxinator start", "my_tmux_helper", "rmux2 ls", "mytmux ls", "x_rmux ls"):
-            self.assertEqual(flagged("scripts/probe.sh", line), [], line)
+    def test_a_heredoc_body_is_read_as_commands(self):
+        """A heredoc body is read as commands, a stated limit that only ever flags more."""
+        self.assertEqual(flagged("scripts/probe.sh", "cat <<EOF\ntmux ls\nEOF\nrmux ls\n"), [2, 4])
 
-    def test_kill_server_needs_a_scoped_multiplexer_before_it(self):
-        for line in ("something @KILL", "tmux -L x ls; @KILL", 'run(base + ["@KILL"])',
-                     "tmux -L x ls | xargs @KILL"):
-            self.assertEqual(flagged("scripts/probe.sh", line), [1], line)
-        self.assertEqual(flagged("scripts/probe.sh", "tmux -S s @KILL"), [])
+    def test_a_workflow_reads_only_its_run_values(self):
+        """In YAML only `run:` values are commands: a name or env value is data."""
+        source = ("name: install tmux\nsteps:\n  - run: tmux ls\n  - name: x\n    run: |\n"
+                  "      echo tmux\n      rmux ls\n    env:\n      A: tmux\n")
+        self.assertEqual(flagged(".github/workflows/ci.yml", source), [3, 7])
 
-    def test_a_word_continued_across_lines_is_one_word(self):
-        # A backslash (or, in PowerShell, a backtick) continuation is joined as the shell joins it.
-        self.assertEqual(flagged("scripts/probe.sh", "tm\\\nux ls"), [1])
-        self.assertEqual(flagged("scripts/probe.ps1", "rm`\nux ls"), [1])
-        self.assertEqual(flagged("scripts/probe.sh", "tmux -L x \\\n  @KILL"), [])
+    def test_powershell_reads_the_call_operator_and_start_process(self):
+        """PowerShell adds `&` and Start-Process, uses a backtick escape and drops block comments."""
+        source = ('& tmux ls\n& "C:/x/rmux.exe" -V\nStart-Process -FilePath tmux\n'
+                  'Start-Process rmux -ArgumentList x\nWrite-Host "install tmux"\n<# tmux ls #>\n'
+                  "# tmux ls\necho `\n; tmux\n")
+        self.assertEqual(flagged("scripts/probe.ps1", source), [1, 2, 3, 4, 9])
 
-    def test_every_scanned_kind_of_file_is_read(self):
-        # scoped-mux-begin: one unscoped call fed to scan_file under each suffix; never run
-        for path in ("scripts/a.sh", "scripts/a.bash", "scripts/a.ps1", ".github/workflows/ci.yml",
-                     ".github/a.yaml", "scripts/a.py", "crates/app/src/a.rs"):
-            self.assertEqual(flagged(path, "tmux ls"), [1], path)
-            self.assertTrue(scoped_multiplexer.in_scope(path), path)
-        # scoped-mux-end
 
-    def test_a_scope_is_a_whole_argument(self):
-        # scoped-mux-begin: partial and whole scope arguments fed to scan_file as strings; none is run
-        # `-V` must end its argument and the call; `-L` and `-S` need a whole value after them, not
-        # a comment, a splat or nothing. A list's `-V` or `-L` must be followed by a comma or the
-        # list's end, so a conditional cannot pick an unscoped call.
-        for line in ("tmux -V.extra", "tmux -Vx ls", "tmux -L # note", "tmux -L // note",
-                     "tmux -S", 'echo "$(tmux -V)"x; tmux -L'):
-            self.assertEqual(flagged("scripts/probe.sh", line), [1], line)
-        for line in ('run(["tmux", "-V" if probe else "ls"])', 'run(["tmux", "-L" if x else "ls", n])',
-                     'run(["tmux", "-L", *rest])', 'run(["tmux", "-V"] if probe else ["tmux", "ls"])'):
+class PythonTests(unittest.TestCase):
+    def test_a_process_call_with_a_multiplexer_program_is_flagged(self):
+        """A process call by any alias is flagged when a list's first item or a string command's
+        first word names tmux or rmux."""
+        source = ("import os, subprocess as sp\nfrom subprocess import Popen as P\n"
+                  'sp.check_output("tmux ls", shell=True)\nos.system("rmux kill-server")\n'
+                  'P(["/usr/bin/tmux", "-V"])\nos.execvp("rmux", ["rmux"])\n')
+        self.assertEqual(flagged("scripts/probe.py", source), [3, 4, 5, 6])
+
+    def test_a_constant_that_is_only_a_name_is_flagged(self):
+        """A string or bytes constant whose whole value is a name is flagged, wherever it is."""
+        for line in ('name = "tmux"', "name = b'RMUX.exe'", 'run(["echo", "tmux"])'):
             self.assertEqual(flagged("scripts/probe.py", line), [1], line)
-        for line in ("tmux -V", "tmux -V | head -1", "v=$(tmux -V)", "tmux -L x ls # a note"):
-            self.assertEqual(flagged("scripts/probe.sh", line), [], line)
-        for line in ('run(["tmux", "-V"])', 'run(["tmux", "-L", name, "ls"])', "run(['tmux', '-S', path])"):
-            self.assertEqual(flagged("scripts/probe.py", line), [], line)
-        # scoped-mux-end
 
-    def test_each_physical_line_is_read_on_its_own_too(self):
-        # Joining continuations can hide a word in a longer one; the physical line still shows it.
-        self.assertEqual(flagged("scripts/probe.py", "x = foo\\\ntmux ls"), [2])
+    def test_docstrings_comments_and_longer_strings_are_prose(self):
+        """A docstring, a comment and a longer string that holds the word are not flagged."""
+        source = ('"""Run tmux ls."""\n# tmux ls\nhint = "install tmux first"\n'
+                  'def probe():\n    """tmux"""\n')
+        self.assertEqual(flagged("scripts/probe.py", source), [])
 
+    def test_the_helper_is_the_one_place_a_name_is_written(self):
+        """scripts/multiplexer.py may write the names; any other file is read."""
+        self.assertEqual(flagged("scripts/multiplexer.py", 'TMUX = "tmux"\n'), [])
+        self.assertEqual(flagged("scripts/other.py", 'TMUX = "tmux"\n'), [1])
+
+
+class RustTests(unittest.TestCase):
+    def test_command_new_and_a_whole_name_literal_are_flagged(self):
+        """`Command::new` with a name, and any literal that is only a name, are flagged."""
+        source = ('let a = Command::new("tmux");\nlet b = "rmux";\nlet d = r#"tmux"#;\n'
+                  'let e = std::process::Command::new(\n    "RMUX.exe",\n);\n')
+        self.assertEqual(flagged("crates/app/tests/probe.rs", source), [1, 2, 3, 5])
+
+    def test_comments_and_longer_strings_are_prose(self):
+        """Comments, doc comments, a block comment and a longer string are not flagged; a char
+        literal or a lifetime does not open a string."""
+        source = ("// tmux ls\n/// rmux\n//! tmux\n/* \"tmux\" */\nlet c = \"tmux ls\";\n"
+                  "let f = '\"'; let g = \"x\";\nfn h<'a>(x: &'a str) {}\n")
+        self.assertEqual(flagged("crates/app/src/probe.rs", source), [])
+
+    def test_the_names_module_is_the_one_place_a_name_is_written(self):
+        """sonicterm-types' multiplexer.rs may write the names; any other file is read."""
+        self.assertEqual(flagged("crates/sonicterm-types/src/multiplexer.rs", 'const T: &str = "tmux";'), [])
+        self.assertEqual(flagged("crates/sonicterm-app/src/x.rs", 'const T: &str = "tmux";'), [1])
+
+
+class ScopeTests(unittest.TestCase):
     def test_the_checker_files_are_scanned_like_any_other(self):
-        # scoped-mux-begin: an unscoped call fed to scan_file under the checker's own paths; never run
+        """The checker and its tests are read like any other script."""
         for path in ("scripts/check-scoped-multiplexer.py", "scripts/check-scoped-multiplexer_tests.py"):
-            self.assertEqual(flagged(path, "tmux @KILL"), [1], path)
-        # scoped-mux-end
+            self.assertEqual(flagged(path, 'import subprocess\nsubprocess.run(["tmux"])\n'), [2], path)
+            self.assertTrue(scoped_multiplexer.in_scope(path), path)
 
+    def test_there_is_no_allow_comment(self):
+        """An allow comment, on the line or above it, hides nothing."""
+        self.assertEqual(flagged("scripts/probe.sh", f"tmux ls  # {ALLOW} why\n"), [1])
+        self.assertEqual(flagged("crates/app/src/a.rs", f'// {ALLOW} why\nlet n = "tmux";\n'), [2])
 
-class AllowTests(unittest.TestCase):
-    def test_an_allow_comment_lets_a_line_pass_and_is_listed(self):
-        # scoped-mux-begin: allowed mentions fed to scan_file as strings; none is run
-        self.assertEqual(flagged("scripts/probe.sh", "# needs tmux installed  # scoped-mux: prose"), [])
-        self.assertEqual(allowed("scripts/probe.sh", "echo tmux  # scoped-mux: a mention"),
-                         [(1, "a mention")])
-        self.assertEqual(allowed("crates/a/src/a.rs", "// scoped-mux: test data\nlet n = \"tmux\";"),
-                         [(2, "test data")])
-        # scoped-mux-end
-
-    def test_an_allow_comment_above_must_be_alone_on_its_line(self):
-        # scoped-mux-begin: a misplaced allow fed to scan_file as a string; never run
-        # A code line above with a trailing allow comment allows only itself.
-        source = "echo tmux  # scoped-mux: this line\ntmux @KILL"
-        self.assertEqual(flagged("scripts/probe.sh", source), [2])
-        # scoped-mux-end
-
-    def test_an_allow_marker_inside_a_string_is_no_allow(self):
-        # scoped-mux-begin: allow markers hidden in strings, fed to scan_file; none is run
-        # The marker is read only outside string literals, so a string cannot hide the line's end.
-        for line in ('echo "# scoped-mux: x"; tmux @KILL', "echo '// scoped-mux: x' && rmux ls"):
-            self.assertEqual(flagged("scripts/probe.sh", line), [1], line)
-        self.assertEqual(flagged("scripts/probe.py", 'print("tmux")  # scoped-mux: a mention'), [])
-        # scoped-mux-end
-
-    def test_an_allow_covers_only_its_own_physical_line(self):
-        # scoped-mux-begin: continued allows fed to scan_file as strings; none is run
-        # A comment's trailing backslash, or a continuation, does not carry the allow to the next
-        # line, and an allow on a continued line does not reach back to the word's line.
-        self.assertEqual(flagged("scripts/probe.sh", "# scoped-mux: a note \\\ntmux @KILL"), [1, 2])
-        self.assertEqual(flagged("scripts/probe.sh", "echo tmux \\\n  ok  # scoped-mux: x"), [1, 2])
-        self.assertEqual(flagged("scripts/probe.sh", "echo \\\n  tmux  # scoped-mux: a mention"), [])
-        # A comment does not continue, even after code: the server kill below stands alone.
-        self.assertEqual(flagged("scripts/probe.sh", "tmux -L x ls  # scoped-mux: why \\\n@KILL"), [1, 2])
-        # scoped-mux-end
-
-    def test_an_allow_on_a_line_with_no_multiplexer_word_is_a_finding(self):
-        # A server kill with no multiplexer word on its line names its program another way, which
-        # no allow may cover.
-        self.assertEqual(flagged("scripts/probe.py", 'run(base + ["@KILL"])  # scoped-mux: x'), [1])
-        self.assertEqual(flagged("scripts/probe.py", '# scoped-mux: x\nrun(base + ["@KILL"])'), [2])
-        self.assertEqual(flagged("scripts/probe.sh", "# scoped-mux-begin: x\n@KILL\n# scoped-mux-end"),
-                         [2])
-
-    def test_a_block_allows_the_lines_inside_it(self):
-        source = "# scoped-mux-begin: recorded text\ntmux one\nrmux two\n# scoped-mux-end\ntmux three"
-        self.assertEqual(allowed("scripts/probe.sh", source), [(2, "recorded text"), (3, "recorded text")])
-        self.assertEqual(flagged("scripts/probe.sh", source), [5], "after the block it is flagged")
-
-    def test_an_unused_or_unclosed_allow_is_a_finding(self):
-        self.assertEqual(flagged("scripts/probe.sh", "echo hi  # scoped-mux: nothing here"), [1])
-        self.assertEqual(flagged("scripts/probe.sh", "# scoped-mux-begin: x\necho hi\n# scoped-mux-end"), [1])
-        self.assertEqual(flagged("scripts/probe.sh", "# scoped-mux-begin: x\ntmux ls"), [1])
-        self.assertEqual(flagged("scripts/probe.sh", "# scoped-mux-end"), [1])
+    def test_vendored_and_unrelated_paths_are_not_scanned(self):
+        """Only first-party tooling and tests are read."""
+        self.assertFalse(scoped_multiplexer.in_scope("crates/sonicterm-freetype/freetype2/src/tools/x.py"))
+        self.assertFalse(scoped_multiplexer.in_scope("wiki/Home.md"))
+        for path in ("scripts/a.sh", "scripts/a.bash", "scripts/a.ps1", ".github/workflows/ci.yml",
+                     ".github/a.yaml", "crates/sonicterm-app/tests/a.rs", "crates/sonicterm-io/src/pty.rs",
+                     "crates/sonicterm-app/examples/a/b.rs", "crates/sonicterm-app/benches/a.rs"):
+            self.assertTrue(scoped_multiplexer.in_scope(path), path)
 
 
 class ExitTests(unittest.TestCase):
@@ -185,6 +182,7 @@ class ExitTests(unittest.TestCase):
         return Path(folder.name)
 
     def repository(self, files: dict[str, str]) -> Path:
+        """A private git repository holding `files`, added but never run."""
         root = self.scratch()
         subprocess.run(["git", "init", "-q", str(root)], check=True, timeout=60)
         for name, text in files.items():
@@ -193,45 +191,29 @@ class ExitTests(unittest.TestCase):
         subprocess.run(["git", "-C", str(root), "add", "-A"], check=True, timeout=60)
         return root
 
-    def test_a_clean_tree_passes_and_a_finding_fails(self):
-        # scoped-mux-begin: files written into a private temporary repository and scanned; never run
-        clean = self.repository({"scripts/ok.sh": 'tmux -L "$N" ls\n'})
+    def test_a_clean_tree_passes_and_a_finding_fails_with_its_line(self):
+        """Exit 0 with only prose, 1 with a finding printed as `path:line reason`."""
+        clean = self.repository({"scripts/ok.sh": "# needs tmux\necho install tmux\n"})
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(scoped_multiplexer.main(["--root", str(clean)]), 0)
-        dirty = self.repository({"scripts/bad.sh": kills("tmux @KILL\n")})
-        self.assertEqual(scoped_multiplexer.main(["--root", str(dirty)]), 1)
-        # scoped-mux-end
-
-    def test_a_flagged_line_needs_its_allow_comment(self):
-        # scoped-mux-begin: an install hint written into a private temporary repository and scanned; never run
-        # The same mention fails the scan without its allow comment and passes, listed, with it.
-        bare = self.repository({"scripts/note.sh": "echo 'install tmux first'\n"})
-        self.assertEqual(scoped_multiplexer.main(["--root", str(bare)]), 1)
-        allowed_tree = self.repository(
-            {"scripts/note.sh": "echo 'install tmux first'  # scoped-mux: an install hint\n"})
+        dirty = self.repository({"scripts/bad.sh": "echo hi\ntmux ls\n"})
         listing = io.StringIO()
-        with contextlib.redirect_stdout(listing):
-            self.assertEqual(scoped_multiplexer.main(["--root", str(allowed_tree)]), 0)
-        self.assertIn("scripts/note.sh:1 allowed: an install hint", listing.getvalue())
-        # scoped-mux-end
+        with contextlib.redirect_stdout(listing), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(scoped_multiplexer.main(["--root", str(dirty)]), 1)
+        self.assertTrue(listing.getvalue().startswith("scripts/bad.sh:2 "), listing.getvalue())
 
     def test_an_unreadable_file_or_no_repository_is_an_error(self):
-        # scoped-mux-begin: a file written into a private temporary repository and scanned; never run
-        broken = self.repository({"scripts/bad.py": "tmux"})
+        """Exit 2 when a file is not UTF-8, cannot be parsed, or there is no repository."""
+        broken = self.repository({"scripts/bad.py": "x = 1\n"})
         (broken / "scripts/bad.py").write_bytes(b"\xff\xfe")
-        self.assertEqual(scoped_multiplexer.main(["--root", str(broken)]), 2)
-        outside = self.scratch()
-        self.assertEqual(scoped_multiplexer.main(["--root", str(outside)]), 2)
-        # scoped-mux-end
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(scoped_multiplexer.main(["--root", str(broken)]), 2)
+            unparsable = self.repository({"scripts/bad.py": "def (:\n"})
+            self.assertEqual(scoped_multiplexer.main(["--root", str(unparsable)]), 2)
+            self.assertEqual(scoped_multiplexer.main(["--root", str(self.scratch())]), 2)
 
-    def test_vendored_and_unrelated_paths_are_not_scanned(self):
-        self.assertFalse(scoped_multiplexer.in_scope("crates/sonicterm-freetype/freetype2/src/tools/x.py"))
-        self.assertFalse(scoped_multiplexer.in_scope("wiki/Home.md"))
-        for path in ("scripts/a.sh", ".github/workflows/ci.yml", "crates/sonicterm-app/tests/a.rs",
-                     "crates/sonicterm-io/src/pty.rs", "crates/sonicterm-app/examples/a/b.rs"):
-            self.assertTrue(scoped_multiplexer.in_scope(path), path)
-
-    def test_this_repository_has_no_unscoped_call(self):
+    def test_this_repository_has_no_finding(self):
+        """Every tmux or rmux in this repository's tooling and tests goes through its helper."""
         root = Path(__file__).resolve().parent.parent
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(scoped_multiplexer.main(["--root", str(root)]), 0)

@@ -221,7 +221,6 @@ pub(super) fn inferred_continuation_above(
 
 /// Return the OSC 7 directory that relative and contextual text resolves against.
 ///
-// scoped-mux: doc comment on how multiplexers lay out panes on the alternate screen; no process is started
 /// On the alternate screen a full-screen program such as tmux or rmux can show several panes while
 /// it relays only the active pane's directory, and the screen cannot show which pane holds the
 /// text: pane borders may be box drawing, ASCII or blank, or look like a program's own rule. So

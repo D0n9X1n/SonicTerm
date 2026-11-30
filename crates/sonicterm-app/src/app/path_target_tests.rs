@@ -254,7 +254,6 @@ pub(super) fn hover_span(
     sonicterm_render_model::inputs::HoveredUrlSpan { row, start_col, end_col }
 }
 
-// scoped-mux: doc comment of a helper that writes border cells into a test grid; no process is started
 /// Draw a vertical pane border down one 1-based column on every row, as tmux does for a split.
 pub(super) fn pane_border(column: u16, rows: u16) -> String {
     (1..=rows).map(|row| format!("\x1b[{row};{column}H\u{2502}")).collect()

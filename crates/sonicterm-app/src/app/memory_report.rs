@@ -687,12 +687,10 @@ impl MemoryReport {
             };
             render_tree(text, &root.label, pid, tree);
         }
-        // scoped-mux-begin: a fixed sentence pushed into the Memory Usage report text; no process is started
         push_line(
             text,
             "  A process that left its shell's tree (a daemonized tmux server, for example) is not listed;",
         );
-        // scoped-mux-end
         push_line(text, "  WSL and remote processes are not visible from here.");
     }
 }

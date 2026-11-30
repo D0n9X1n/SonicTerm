@@ -167,7 +167,6 @@ fn fixture() -> MemoryReport {
 /// The fixture's rendering, pinned: section order, labels, units, the signed difference and
 /// the process tree layout are all part of the copied report a user pastes into an issue.
 /// `{CHILD}` stands for the host's per-process figure label, the one platform-dependent word.
-// scoped-mux-begin: the GOLDEN report text the renderer's output is compared with; no process is started
 const GOLDEN: &str = r#"SonicTerm 9.9.9 memory report - 2026-10-17 12:22:23 -07:00 - pid 4242 - uptime 9d 3h
 (Select text and copy it, or press Cmd+Shift+C for the whole report. R refreshes, Esc closes.)
 
@@ -232,7 +231,6 @@ CHILD PROCESSES (each pane's shell and descendants, {CHILD}; not part of SonicTe
   A process that left its shell's tree (a daemonized tmux server, for example) is not listed;
   WSL and remote processes are not visible from here.
 "#;
-// scoped-mux-end
 
 /// Contract: a fixed report renders byte-for-byte to the reviewed golden text.
 #[test]

@@ -213,7 +213,6 @@ fn long_wrapped_url_resolves_and_underlines_every_row() {
     }
 }
 
-// scoped-mux-begin: doc comments describing the escape sequences a synthetic grid reproduces; no process is started
 /// tmux redraws a wrapped line row by row with CR LF on the alternate screen, recording no soft
 /// wrap; the pane-edge join still resolves the whole URL and underlines every row.
 #[test]
@@ -232,7 +231,6 @@ fn tmux_redrawn_long_url_resolves_on_the_alternate_screen() {
 /// An app such as Claude Code wraps a long OSC 8 link itself with a hanging indent and a one-cell
 /// right margin; on the alternate screen both rows underline from either fragment, with or
 /// without tmux popup borders around the pane.
-// scoped-mux-end
 #[test]
 fn hanging_indent_osc8_link_underlines_both_rows() {
     let link = "\x1b]8;;https://fr.wikipedia.org/wiki/Llanfair\x1b\\";
