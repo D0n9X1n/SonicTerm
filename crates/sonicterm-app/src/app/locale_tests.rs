@@ -169,17 +169,46 @@ fn the_accessibility_tests_pass_under_every_locale() {
     }
 }
 
-/// `translator` pins the locale only in test builds: its pin is exactly the test cfg, so a
-/// production build always takes the environment's translator, whose behavior the fixture above
-/// checks. The cfg is fixed at compile time, so a test build cannot run the production arm
-/// through `translator` itself; this reads the one line that decides it.
+/// An app that does not pin its translator, as a shipping build's does not, follows the
+/// environment through every path that builds it, construction included: `set_locale` and a config reload take
+/// `SONIC_LOCALE` over the configured locale, and with it unset an empty locale is the OS's.
 #[test]
-fn only_test_builds_pin_the_translator() {
-    let source = include_str!("locale.rs");
-    let (_, body) = source.split_once("pub(super) fn translator(").expect("translator");
-    let body = body.split("\n}\n").next().unwrap_or(body);
-    assert!(
-        body.contains("select_translator(requested, cfg!(any(test, feature = \"test-support\")))"),
-        "{body}"
-    );
+#[ignore = "child fixture for an_unpinned_app_follows_the_environment"]
+fn unpinned_app_fixture() {
+    assert!(std::env::var_os(LEAF).is_some(), "started by the parent test");
+    let pinned = App::new(Theme::default(), Config::default(), Keymap::default());
+    assert!(pinned.locale_pinned, "a test build pins by default");
+    assert_eq!(pinned.locale(), "en");
+    super::PIN_OVERRIDE.set(Some(false));
+    let configured = Config { locale: "zh-CN".into(), ..Config::default() };
+    let mut app = App::new(Theme::default(), configured, Keymap::default());
+    super::PIN_OVERRIDE.set(None);
+    assert_eq!(app.locale(), "ja", "built unpinned: SONIC_LOCALE wins");
+    app.set_locale("zh-CN");
+    assert_eq!(app.locale(), "ja", "set_locale: SONIC_LOCALE wins");
+    let mut chinese = app.config.clone();
+    chinese.locale = "en".into();
+    app.apply_new_config(chinese);
+    assert_eq!(app.locale(), "ja", "a reload: SONIC_LOCALE wins");
+    std::env::remove_var("SONIC_LOCALE");
+    let detected = sonicterm_ui::i18n::I18n::new(None).locale();
+    app.set_locale("");
+    assert_eq!(app.locale(), detected, "the OS decides");
+    app.set_locale("zh-CN");
+    assert_eq!(app.locale(), "zh-CN", "the configured locale, with no SONIC_LOCALE");
+}
+
+/// The app's own locale paths follow the environment once unpinned, run in a child so the
+/// parent's environment stays untouched.
+#[test]
+fn an_unpinned_app_follows_the_environment() {
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "app::locale::locale_tests::unpinned_app_fixture", "--ignored"])
+        .env("SONIC_LOCALE", "ja")
+        .env(LEAF, "1")
+        .output()
+        .expect("run the fixture");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && text.contains("1 passed"), "{text}{errors}");
 }

@@ -230,6 +230,15 @@ impl App {
         // sample that changes nothing cannot become a heartbeat redraw. An idle
         // session has neither a frame nor foreground-probe contributor; only the
         // retention cadence wakes it, and that wake remains draw-free.
+        match self.fold_due_work() {
+            Some(at) => event_loop.set_control_flow(ControlFlow::WaitUntil(at)),
+            None => event_loop.set_control_flow(ControlFlow::Wait),
+        }
+    }
+
+    /// The wait fold: run every timed step at the dispatch clock's now, keep the deadlines they
+    /// arm in `redraw_due`, and return the earliest, which the loop waits until.
+    pub(in crate::app) fn fold_due_work(&mut self) -> Option<Instant> {
         let now = self.dispatch_now();
         let motion_wake = self.flush_pointer_motion(now);
         let mut due = self.refresh_frame_due_work_at(now);
@@ -308,10 +317,7 @@ impl App {
             });
         }
         self.redraw_due = due;
-        match self.redraw_due.iter().map(|work| work.deadline).min() {
-            Some(at) => event_loop.set_control_flow(ControlFlow::WaitUntil(at)),
-            None => event_loop.set_control_flow(ControlFlow::Wait),
-        }
+        self.redraw_due.iter().map(|work| work.deadline).min()
     }
 
     /// When the next memory snapshot is due.

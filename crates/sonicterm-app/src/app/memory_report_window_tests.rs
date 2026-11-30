@@ -610,17 +610,32 @@ fn a_redirected_tab_whose_window_never_takes_focus_shows_a_hint() {
     assert_eq!(report_hint(&app, report_id), None, "focus came");
 }
 
-/// The wait fold runs the hint step: the source that folds deadlines calls it, so a hint can never
-/// be left armed with no wake.
+/// The wait fold runs the hint step: with a tab redirected from the report and no focus edge,
+/// the fold the event loop runs on every pass arms a wake about 2 s out, and the pass at that
+/// time shows the hint, so a hint can never be left armed with no wake.
 #[test]
 fn the_wait_fold_runs_the_report_hint_step() {
-    let source = include_str!("event_loop_wait.rs");
-    let (_, fold) = source.split_once("pub(in crate::app) fn do_about_to_wait(").expect("the fold");
-    let fold = fold.split("\n    pub").next().unwrap_or(fold);
-    assert!(
-        fold.contains("due.extend(self.focus_hint_wake(now));"),
-        "the fold arms the hint's wake"
-    );
+    use crate::app::redraw::redraw_dispatch_tests::{fake_now, set_fake_now};
+    use crate::app::redraw::DueCause;
+    let (mut app, _, report_id) = app_with_report();
+    let start = Instant::now();
+    set_fake_now(start);
+    app.__test_set_dispatch_clock(fake_now);
+    assert!(app.run_action_for_window(&Action::NewTab, report_id));
+    let wake = app.fold_due_work().expect("the fold arms a wake");
+    let hint_wake = app
+        .redraw_due
+        .iter()
+        .filter(|due| due.cause == DueCause::StatusLine)
+        .map(|due| due.deadline)
+        .find(|deadline| *deadline > start + Duration::from_millis(1900))
+        .expect("the hint's wake, about 2 s out, is armed");
+    assert!(wake <= hint_wake, "the loop wakes by then");
+    assert_eq!(report_hint(&app, report_id), None, "no hint before the wait ends");
+    set_fake_now(hint_wake);
+    app.fold_due_work();
+    let hint = report_hint(&app, report_id).expect("the fold's pass at that time showed it");
+    assert!(!hint.is_empty());
 }
 
 /// Memory Usage and About each keep their own wait: with a tab redirected from both and no focus
