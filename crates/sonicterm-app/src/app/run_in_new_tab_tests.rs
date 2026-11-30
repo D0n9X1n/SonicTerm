@@ -309,3 +309,14 @@ fn the_tab_shows_the_printable_title() {
     assert!(title.contains(&run.label()), "{title:?} shows {:?}", run.label());
     assert!(!title.contains('\n'), "{title:?}");
 }
+
+/// A configured title that starts with `#` names the tab once, not after an index it mistook.
+#[test]
+fn a_title_starting_with_a_hash_is_shown_once() {
+    let mut app = app();
+    app.__test_seed_tab("first");
+    app.run_action(&action(&["/usr/bin/top"], RunCwd::Home, Some("#ops watch")));
+    let title = &app.main().unwrap().tabs.tabs()[1].title;
+    assert_eq!(title.matches("#ops").count(), 1, "{title:?}");
+    assert!(title.ends_with("#ops watch"), "{title:?}");
+}

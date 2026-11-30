@@ -41,7 +41,9 @@ impl App {
             command: Some(CommandLaunch { program, args: argv.collect() }),
             ..PaneLaunch::default()
         };
-        let title = run.label();
+        // The tab's automatic title starts as the program's file name; a configured title is
+        // its custom name below, never the template an index is read from.
+        let title = RunInNewTab { title: None, ..run.clone() }.label();
         let mut target = None;
         // The frontmost child gets the tab unless it declines.
         if let Some(id) = child {
