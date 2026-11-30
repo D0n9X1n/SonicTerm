@@ -178,9 +178,11 @@ class WindowsCustodyTests(unittest.TestCase):
 
     def test_target_launch_failure_preserves_none_exit(self):
         # Target CreateProcess refusal is LAUNCH, rather than the bootstrap's successful protocol exit.
+        # A hosted runner can take seconds to refuse a freshly written .exe (an on-access scan), so
+        # the step gets the time a refusal may take; a refusal is still LAUNCH, never TIMEOUT.
         invalid = self.root / "invalid.exe"
         invalid.write_bytes(b"not an executable")
-        result, _ = self.execute(argv=(str(invalid),))
+        result, _ = self.execute(argv=(str(invalid),), timeout=15)
         self.assertEqual(result.status, gate_model.LAUNCH)
         self.assertIsNone(result.exit_code)
         self.settled(result)
