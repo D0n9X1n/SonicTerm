@@ -296,7 +296,10 @@ global bindings, and an open search field, IME composition or READONLY mode
 receives them first. Copy, search, scrolling, font size and the command palette
 work there as in any window; close-tab and close-pane close the report; new tab,
 new window, config and theme actions run in the main terminal window, and a tab
-opened that way takes keyboard focus as `focus_next_needs_you` does; paste,
+opened that way takes keyboard focus as `focus_next_needs_you` does; if that
+window has not taken focus within 2 seconds, the report shows "The new tab opened
+in the terminal window, which could not come forward: switch to it to type there";
+paste,
 splits, tab switching and broadcast do nothing.
 
 Parameterized actions use inline TOML tables:

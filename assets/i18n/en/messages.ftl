@@ -196,6 +196,7 @@ palette-command-footer =
     } · ↑↓ navigate · ↵ run · esc close
 memory-report-window-title = Memory Usage
 memory-report-copied = Copied the memory report
+report-redirect-not-focused = The new tab opened in the terminal window, which could not come forward: switch to it to type there
 about-window-title = About SonicTerm
 about-version = Version
 about-system = System

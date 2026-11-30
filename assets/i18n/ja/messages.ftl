@@ -192,6 +192,7 @@ palette-color-title = { $title } の色
 palette-command-footer = { $count }件のコマンド · ↑↓ 移動 · ↵ 実行 · esc 閉じる
 memory-report-window-title = メモリ使用量
 memory-report-copied = メモリレポートをコピーしました
+report-redirect-not-focused = 新しいタブはターミナルウィンドウで開きましたが、そのウィンドウを前面に出せませんでした。入力するにはそのウィンドウに切り替えてください
 about-window-title = SonicTerm について
 about-version = バージョン
 about-system = システム

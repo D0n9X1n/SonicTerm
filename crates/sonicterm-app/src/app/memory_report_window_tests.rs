@@ -4,6 +4,7 @@ use sonicterm_ui::selection::Selection;
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::*;
 
@@ -570,3 +571,36 @@ fn a_redirected_new_tab_focuses_the_window_it_opened_in() {
     assert!(app.run_action_for_window(&Action::ToggleTabBar, report_id));
     assert!(app.testing.test_focus_requests.borrow().is_empty(), "no tab, no focus change");
 }
+
+/// The report window's notification text, if one shows.
+fn report_hint(app: &App, report_id: WindowId) -> Option<String> {
+    app.registry.windows[&report_id].notification.as_ref().map(|bubble| bubble.message.clone())
+}
+
+/// A tab opened from a report window whose terminal window shows no focus edge within 2 s gets a
+/// visible hint in the report, once; a focus edge in time shows none.
+#[test]
+fn a_redirected_tab_whose_window_never_takes_focus_shows_a_hint() {
+    let hint = "The new tab opened in the terminal window, which could not come forward: switch to \
+                it to type there";
+    let (mut app, _, report_id) = app_with_report();
+    let main = app.registry.main_window_id.expect("main window");
+    let start = Instant::now();
+    assert!(app.run_action_for_window(&Action::NewTab, report_id));
+    let deadline = app.sync_redirect_focus_hint(start).expect("waits for focus");
+    assert!(deadline > start + Duration::from_millis(1900), "about 2 s: {:?}", deadline - start);
+    assert_eq!(app.sync_redirect_focus_hint(deadline - Duration::from_millis(1)), Some(deadline));
+    assert_eq!(report_hint(&app, report_id), None, "no hint before the wait ends");
+    assert_eq!(app.sync_redirect_focus_hint(start + Duration::from_secs(3)), None);
+    assert_eq!(report_hint(&app, report_id).as_deref(), Some(hint));
+    app.registry.windows.get_mut(&report_id).unwrap().notification = None;
+    assert_eq!(app.sync_redirect_focus_hint(start + Duration::from_secs(9)), None);
+    assert_eq!(report_hint(&app, report_id), None, "said once");
+    // A focus edge in time: no hint.
+    assert!(app.run_action_for_window(&Action::NewTab, report_id));
+    app.handle_window_focus_changed(report_id, false);
+    app.handle_window_focus_changed(main, true);
+    assert_eq!(app.sync_redirect_focus_hint(start + Duration::from_secs(60)), None);
+    assert_eq!(report_hint(&app, report_id), None, "focus came");
+}
+

@@ -192,6 +192,7 @@ palette-color-title = { $title } 的颜色
 palette-command-footer = { $count } 个命令 · ↑↓ 导航 · ↵ 执行 · esc 关闭
 memory-report-window-title = 内存占用
 memory-report-copied = 已复制内存报告
+report-redirect-not-focused = 新标签页已在终端窗口中打开，但无法将该窗口带到前面：切换到该窗口即可在其中输入
 about-window-title = 关于 SonicTerm
 about-version = 版本
 about-system = 系统

@@ -21,6 +21,20 @@ pub(crate) struct FocusReportState {
     /// A jump into another window that changed nothing there and only asked the platform to
     /// focus it: said once that window's native focus confirms it, if that comes by the deadline.
     pub(super) awaiting_focus: Option<AwaitedJump>,
+    /// A tab opened from a report window into a terminal window that was asked to take focus:
+    /// unless that window's focus arrives by the deadline, the report shows a hint.
+    pub(super) awaiting_redirect: Option<AwaitedRedirect>,
+}
+
+/// A redirected tab whose terminal window was asked to take keyboard focus.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AwaitedRedirect {
+    /// The report window the key was pressed in, where the hint shows.
+    pub(super) report: WindowId,
+    /// The terminal window the tab opened in.
+    pub(super) target: WindowId,
+    /// When the hint shows if focus has not arrived.
+    pub(super) deadline: std::time::Instant,
 }
 
 /// A jump announced only once its target window gains native focus.
@@ -55,6 +69,10 @@ impl App {
             }
             self.focus_report.keyboard_window = Some(win_id);
             self.confirm_awaited_jump(win_id);
+            if self.focus_report.awaiting_redirect.is_some_and(|wait| wait.target == win_id) {
+                // When: the redirected tab's window took focus, no hint is needed.
+                self.focus_report.awaiting_redirect = None;
+            }
         } else if previous == Some(win_id) {
             // When: previous is win_id, its blur leaves no SonicTerm window focused.
             self.focus_report.keyboard_window = None;
@@ -71,6 +89,33 @@ impl App {
         if jump.target == win_id && (self.dispatch_clock)() <= jump.deadline {
             self.announce_jump((jump.source, jump.target), jump.tab, jump.kind);
         }
+    }
+
+    /// After a tab opened from report window `report` in `target`, which was asked to take focus:
+    /// wait up to [`JUMP_FOCUS_WAIT`] for its focus before the report shows a hint.
+    pub(super) fn await_redirect_focus(&mut self, report: WindowId, target: WindowId) {
+        let deadline = (self.dispatch_clock)() + JUMP_FOCUS_WAIT;
+        self.focus_report.awaiting_redirect = Some(AwaitedRedirect { report, target, deadline });
+    }
+
+    /// Show the hint for a redirected tab whose window's focus did not come by its deadline, once;
+    /// returns when to look again while one still waits.
+    pub(super) fn sync_redirect_focus_hint(&mut self, now: std::time::Instant) -> Option<std::time::Instant> {
+        let wait = self.focus_report.awaiting_redirect?;
+        if now < wait.deadline {
+            // When: the deadline has not come, wake for it.
+            return Some(wait.deadline);
+        }
+        self.focus_report.awaiting_redirect = None;
+        if self.registry.windows.contains_key(&wait.report) {
+            let message = self.i18n.translate("report-redirect-not-focused");
+            self.show_notification_for_kind(
+                super::FrontmostKind::Child(wait.report),
+                sonicterm_ui::overlays::NotificationLevel::Info,
+                message,
+            );
+        }
+        None
     }
 
     /// The window the platform last reported focused.
