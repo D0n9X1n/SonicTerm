@@ -263,14 +263,7 @@ impl App {
                 deadline,
             });
         }
-        if let Some(deadline) = self.sync_redirect_focus_hint(now) {
-            // A redirected tab's window may still take focus; wake to show the hint if it does not.
-            due.push(super::super::redraw::DueWork {
-                owner: None,
-                cause: super::super::redraw::DueCause::StatusLine,
-                deadline,
-            });
-        }
+        due.extend(self.focus_hint_wake(now));
         if let Some(deadline) = self.sync_taskbar_progress(now) {
             // A progress value waits for its surface's trailing edge; wake to deliver it.
             due.push(super::super::redraw::DueWork {

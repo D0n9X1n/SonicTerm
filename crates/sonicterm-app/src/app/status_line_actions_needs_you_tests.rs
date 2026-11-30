@@ -616,3 +616,51 @@ fn a_focus_request_restores_a_minimized_window_and_asks_for_attention() {
     assert_eq!(focus_steps(Some(false)), FocusSteps { unminimize: false, attention: true });
     assert_eq!(focus_steps(None), FocusSteps { unminimize: false, attention: true });
 }
+
+/// A window that records the native calls a focus request makes, in order.
+struct RecordedWindow {
+    minimized: Option<bool>,
+    calls: std::cell::RefCell<Vec<&'static str>>,
+}
+
+impl super::FocusTarget for RecordedWindow {
+    fn is_minimized(&self) -> Option<bool> {
+        self.minimized
+    }
+    fn set_minimized(&self, minimized: bool) {
+        self.calls.borrow_mut().push(if minimized { "minimize" } else { "restore" });
+    }
+    fn focus_window(&self) {
+        self.calls.borrow_mut().push("focus");
+    }
+    fn request_attention(&self) {
+        self.calls.borrow_mut().push("attention");
+    }
+}
+
+/// Bringing a window forward makes the native calls in order: restore a minimized one, focus it,
+/// then ask for attention; a window that is not minimized is not restored.
+#[test]
+fn bringing_a_window_forward_restores_focuses_and_asks_for_attention() {
+    for (minimized, expected) in [
+        (Some(true), &["restore", "focus", "attention"][..]),
+        (Some(false), &["focus", "attention"][..]),
+        (None, &["focus", "attention"][..]),
+    ] {
+        let window = RecordedWindow { minimized, calls: std::cell::RefCell::default() };
+        super::bring_forward(&window);
+        assert_eq!(*window.calls.borrow(), expected, "{minimized:?}");
+    }
+}
+
+/// A focus request on a real window goes through `bring_forward`, so the restore, focus and
+/// attention calls checked above are the ones the platform gets.
+#[test]
+fn a_focus_request_on_a_native_window_brings_it_forward() {
+    let source = include_str!("status_line_actions.rs");
+    let (_, body) = source
+        .split_once("pub(in crate::app) fn request_window_focus(")
+        .expect("request_window_focus");
+    let body = body.split("\n    }\n").next().unwrap_or(body);
+    assert!(body.contains("bring_forward(native.as_ref());"), "{body}");
+}

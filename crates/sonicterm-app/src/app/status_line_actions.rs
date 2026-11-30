@@ -710,17 +710,7 @@ impl App {
             self.testing.test_focus_requests.borrow_mut().push(window_id);
             return;
         };
-        let steps = focus_steps(native.is_minimized());
-        if steps.unminimize {
-            // macOS and Windows ignore a focus request for a minimized window.
-            native.set_minimized(false);
-        }
-        native.focus_window();
-        if steps.attention {
-            // Wayland cannot take focus at all, and another app may refuse it: the window then
-            // asks for attention, so the user can still find where the keys now go.
-            native.request_user_attention(Some(winit::window::UserAttentionType::Informational));
-        }
+        bring_forward(native.as_ref());
     }
 
     /// Acknowledge the budget trims of `window_id`'s focused pane, as the last frame saw them.
@@ -746,6 +736,49 @@ impl App {
             window.mark_redraw(RedrawCause::Input);
             window.request_window_redraw();
         }
+    }
+}
+
+/// The native calls a focus request makes, so they can be checked without a platform window.
+pub(in crate::app) trait FocusTarget {
+    /// Whether the window reports being minimized; `None` where the platform cannot tell.
+    fn is_minimized(&self) -> Option<bool>;
+    /// Restore (`false`) or minimize the window.
+    fn set_minimized(&self, minimized: bool);
+    /// Bring the window forward and give it keyboard focus, where the platform allows.
+    fn focus_window(&self);
+    /// Ask for the user's attention, which has no effect once the app holds focus.
+    fn request_attention(&self);
+}
+
+impl FocusTarget for winit::window::Window {
+    fn is_minimized(&self) -> Option<bool> {
+        winit::window::Window::is_minimized(self)
+    }
+    fn set_minimized(&self, minimized: bool) {
+        winit::window::Window::set_minimized(self, minimized);
+    }
+    fn focus_window(&self) {
+        winit::window::Window::focus_window(self);
+    }
+    fn request_attention(&self) {
+        self.request_user_attention(Some(winit::window::UserAttentionType::Informational));
+    }
+}
+
+/// Ask the platform to bring `native` forward: restore it first if it is minimized, then focus
+/// it, then ask for attention.
+pub(in crate::app) fn bring_forward(native: &dyn FocusTarget) {
+    let steps = focus_steps(native.is_minimized());
+    if steps.unminimize {
+        // macOS and Windows ignore a focus request for a minimized window.
+        native.set_minimized(false);
+    }
+    native.focus_window();
+    if steps.attention {
+        // Wayland cannot take focus at all, and another app may refuse it: the window then asks
+        // for attention, so the user can still find where the keys now go.
+        native.request_attention();
     }
 }
 
