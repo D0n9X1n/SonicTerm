@@ -47,6 +47,11 @@ fn run_child(args: &[OsString]) {
     let partial = out.with_extension("partial");
     std::fs::write(&partial, text).expect("write argv record");
     std::fs::rename(&partial, &out).expect("publish argv record");
+    // Exit work after the record, as an instrumented build writes its coverage profile at exit:
+    // the parent must not end this process before it gets here.
+    let done = out.with_extension("exited");
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::write(done, b"exited").expect("write the exit marker");
 }
 
 /// The arguments whose exact delivery the launch contract promises.
@@ -99,7 +104,15 @@ fn run_parent() {
         let _ = pty.send_input_nonblocking(b"\x1b[1;1R".to_vec());
     }
     let record = wait_for_record(&pty, &out);
+    // The child exits on its own once it has written the record. Wait for that before dropping the
+    // PTY: the drop ends the child, and an instrumented child still writing its coverage profile at
+    // exit would leave the file cut short, failing the coverage merge.
+    wait_for_exit(&pty);
     drop(pty);
+    assert!(
+        out.with_extension("exited").exists(),
+        "the child finished its own exit work before the PTY was dropped"
+    );
     let mut lines = record.lines();
     // argv[0] is the program as resolved, as the launch ran it.
     let program_line = lines.next().expect("argv[0] line");
@@ -129,6 +142,21 @@ fn wait_for_record(pty: &PtyHandle, out: &Path) -> String {
             return text;
         }
         assert!(Instant::now() < deadline, "the argv echo child wrote no record in time");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Wait, within a fixed bound, for the child to exit by itself, draining PTY output meanwhile.
+fn wait_for_exit(pty: &PtyHandle) {
+    let probe = pty.child_exit_probe();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        while pty.out_rx.try_recv().is_ok() {}
+        if probe.has_exited().expect("probe the child") {
+            // When: the probe saw the child exit, it finished writing everything it writes at exit.
+            return;
+        }
+        assert!(Instant::now() < deadline, "the argv echo child did not exit in time");
         std::thread::sleep(Duration::from_millis(20));
     }
 }
