@@ -417,10 +417,12 @@ fn a_direct_launch_inherits_no_stray_descriptor() {
         unsafe { libc::fcntl(sentinel_raw, libc::F_DUPFD, high) };
     assert!(sentinel >= high, "a sentinel from {high}");
     let identity = |fd: libc::c_int| {
-        // SAFETY: a zeroed `stat` is writable output storage for `fstat`.
-        let mut status: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: `fstat` writes only `status`.
-        let read = unsafe { libc::fstat(fd, &raw mut status) };
+        let mut status: libc::stat =
+            // SAFETY: a zeroed `stat` is writable output storage for `fstat`.
+            unsafe { std::mem::zeroed() };
+        let read =
+            // SAFETY: `fstat` writes only `status`.
+            unsafe { libc::fstat(fd, &raw mut status) };
         (read == 0).then_some((status.st_dev, status.st_ino))
     };
     let before = identity(sentinel);
