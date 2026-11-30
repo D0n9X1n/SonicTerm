@@ -353,8 +353,16 @@ impl EnvSnapshot {
             // When: a test gave its own reader, that is the environment read.
             return Self(entries);
         }
-        Self(std::env::vars_os().collect())
+        Self(read_raw_env())
     }
+}
+
+/// The one raw enumeration of the app's environment a launch makes; tests count each call.
+#[cfg(unix)]
+fn read_raw_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    #[cfg(test)]
+    RAW_ENV_READS.set(RAW_ENV_READS.get() + 1);
+    std::env::vars_os().collect()
 }
 
 #[cfg(unix)]
@@ -428,6 +436,8 @@ thread_local! {
     /// from the process's own.
     pub(crate) static READ_ENV: std::cell::RefCell<Option<Box<EnvReader>>> =
         const { std::cell::RefCell::new(None) };
+    /// How many raw reads of the environment this thread has made, through `read_raw_env`.
+    pub(crate) static RAW_ENV_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

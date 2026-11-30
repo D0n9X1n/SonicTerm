@@ -575,12 +575,17 @@ fn a_direct_launch_that_cannot_close_its_descriptors_is_refused() {
 /// A direct launch reads the app's environment once, and only that read reaches the program:
 /// given a reader whose environment differs from the process's own (another `PATH`, a variable
 /// only it has, no `HOME`), the program is found on the reader's `PATH` and sees exactly the
-/// reader's variables, so any other read of the process's environment would show.
+/// reader's variables, so any other read of the process's environment would show. Run in a
+/// child process, which sets its own `HOME`, so the test holds with `HOME` unset in the parent.
 #[cfg(unix)]
 #[test]
-fn a_direct_launch_reads_the_environment_once() {
+#[ignore = "child fixture for a_direct_launch_reads_the_environment_once"]
+fn environment_read_once_fixture() {
     use std::os::unix::fs::PermissionsExt;
+    assert!(std::env::var_os("SONICTERM_ENV_READ_ONCE").is_some(), "started by the parent");
     let root = tempfile::tempdir().expect("tempdir");
+    // This fixture is alone in its process (one test thread), so setting HOME races nothing.
+    std::env::set_var("HOME", root.path());
     let bin = root.path().join("bin");
     std::fs::create_dir(&bin).expect("bin");
     let out = root.path().join("out");
@@ -618,6 +623,45 @@ fn a_direct_launch_reads_the_environment_once() {
     let got = std::fs::read_to_string(&out).expect("written");
     assert_eq!(got, format!("{}|1|unset", bin.display()), "only the reader's environment");
     assert_eq!(reads.get(), 1, "one read");
+}
+
+/// The one-read fixture, run in a child process that sets its own `HOME`.
+#[cfg(unix)]
+#[test]
+fn a_direct_launch_reads_the_environment_once() {
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            "pty::pty_spawn::pty_spawn_tests::environment_read_once_fixture",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("SONICTERM_ENV_READ_ONCE", "1")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run the fixture");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success() && text.contains("1 passed"), "{text}{errors}");
+}
+
+/// A direct launch with no stand-in reader enumerates the process's raw environment exactly
+/// once, through `read_raw_env`, so a second enumeration anywhere on that path fails here.
+#[cfg(unix)]
+#[test]
+fn a_direct_launch_makes_one_raw_environment_read() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let spawn = CommandSpawn {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), "exit 0".into()],
+        cwd: root.path().to_path_buf(),
+    };
+    let before = crate::pty::pty_spawn::RAW_ENV_READS.get();
+    let pty = PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default());
+    let reads = crate::pty::pty_spawn::RAW_ENV_READS.get() - before;
+    assert!(pty.is_ok(), "the launch runs: {:?}", pty.err());
+    assert_eq!(reads, 1, "exactly one raw read of the environment per launch");
 }
 
 /// What a direct launch's program gets on top of the app's environment: the terminal identity,
