@@ -9,7 +9,9 @@ its server first: `multiplexer_argv(program, ("-L", name), *args)` gives
 `program` is exactly `tmux` or `rmux`, or a path whose last component is one of them, in any
 case, with or without `.exe`. A server value is refused when it is empty, starts with `-`, or
 holds whitespace, a NUL or a shell metacharacter (`<>|&;` backtick `$()`), so `-L >log` or
-`-L -V` can never name the server. Refusals raise `ValueError`; nothing here starts a process.
+`-L -V` can never name the server, and `-L default` (any case) is refused because it names the
+default server. A later `-L` or `-S` in `args`, alone, joined (`-Sfoo`) or after `--`, is
+refused too, since tmux reads the last one and `-S` overrides `-L`. Refusals raise `ValueError`; nothing here starts a process.
 
 `scripts/check-scoped-multiplexer.py` treats this module as the only place a tmux or rmux
 program name may be written as a string literal.
@@ -28,6 +30,8 @@ PROGRAMS = (TMUX, RMUX)
 # inside one would otherwise talk to that server.
 VARIABLE_PREFIXES = ("TMUX", "RMUX")
 SERVER_FLAGS = ("-L", "-S")
+# tmux's own socket name for the default server, refused as a `-L` value in any case.
+DEFAULT_SERVER = "default"
 _PROGRAM = re.compile(r"(?:tmux|rmux)(?:\.exe)?", re.IGNORECASE)
 # Whitespace, NUL and the shell metacharacters a server value may not hold.
 _REFUSED = re.compile(r"[\s\x00<>|&;`$()]")
@@ -62,15 +66,26 @@ def server_arguments(server: tuple[str, PathText]) -> list[str]:
         raise ValueError(f"{flag} value looks like a flag: {text!r}")
     if _REFUSED.search(text):
         raise ValueError(f"{flag} value holds whitespace, NUL or a shell metacharacter: {text!r}")
+    if flag == "-L" and text.lower() == DEFAULT_SERVER:
+        raise ValueError(f"-L {text!r} names the default server")
     return [flag, text]
+
+
+def refuse_server_flags(args: tuple[str, ...]) -> None:
+    """Refuse a later `-L` or `-S` among `args`, alone or joined to its value, before or after
+    `--`: tmux reads the last one, and `-S` overrides `-L`, so the private server would no
+    longer be the one named."""
+    for arg in args:
+        if not isinstance(arg, str):
+            raise ValueError(f"an argument is a string, not {arg!r}")
+        if arg.startswith(SERVER_FLAGS):
+            raise ValueError(f"a later server flag would override the private server: {arg!r}")
 
 
 def multiplexer_argv(program: PathText, server: tuple[str, PathText], *args: str) -> list[str]:
     """`[program, flag, value, *args]`: a command line for the private server `server`."""
     program_name(program)
-    for arg in args:
-        if not isinstance(arg, str):
-            raise ValueError(f"an argument is a string, not {arg!r}")
+    refuse_server_flags(args)
     return [os.fspath(program), *server_arguments(server), *args]
 
 

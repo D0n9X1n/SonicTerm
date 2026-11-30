@@ -11,40 +11,50 @@ multiplexer, so there is no shell helper. This check reads the code's structure,
 and flags a program name only where it can start a process:
 
 - Python, read with `ast`: a call to `subprocess.*`, `os.exec*`, `os.spawn*`, `os.system`,
-  `os.popen` or a `Popen`, by any import alias, whose program is a tmux or rmux name: the first
-  item of a list or tuple literal, or the first word of a string command. Also any string
-  constant whose whole value is such a name. Docstrings, and all of `scripts/multiplexer.py`,
-  are not read.
-- Rust: comments and doc comments are skipped. `Command::new(` with a tmux or rmux literal is
-  flagged, and so is any string literal whose whole value is such a name, outside
-  `crates/sonicterm-types/src/multiplexer.rs`, the one place the names are written.
+  `os.popen` or a `Popen`, by any import alias, or to a function the file defines that passes a
+  parameter on to one (such as `run_bounded`), whose program or argv is raw: a list or tuple
+  literal or a concatenation whose first item is a tmux or rmux literal, the helper's `TMUX`,
+  `RMUX` or `PROGRAMS`, a name assigned from one or looping over one, or a parameter named like
+  `binary`, `program` or `multiplexer`; a name assigned such an argv; or a string command with a
+  multiplexer in any command position, read as shell. An argv from `multiplexer_argv` or
+  `multiplexer_version_argv` is not raw. A name in any other position is data. Docstrings, and
+  all of `scripts/multiplexer.py`, are not read.
+- Rust: comments and doc comments are skipped. `Command::new(` with a tmux or rmux literal, the
+  `TMUX` or `RMUX` constant by any path, or `program_name(..)` is flagged outside
+  sonicterm-app's `multiplexer_command.rs`, and any string literal whose whole value is a name is
+  flagged outside `crates/sonicterm-types/src/multiplexer.rs`, the one place the names are
+  written.
 - Shell and workflow YAML: each logical command is read with `shlex` (comments dropped).
   Backslash continuations are joined as the shell joins them, but a backslash inside a comment
   never continues, and a quote left open continues onto the next line. A tmux or rmux word in
   command position is flagged: the first word, after `;` `&&` `||` `|` `&` `(` `$(` or a
-  backtick, after `then`, `do`, `else`, `{` or `!`, after a redirection and its target, after
-  leading `VAR=x` assignments, and after `env`, `exec`, `xargs`, `sudo`, `nohup`, `command` or
-  `time` and their flags. A `$(` or backtick inside a quoted word is read as a command too. In
-  YAML only `run:` values are read, a one-line value or a `|`/`>` block; other keys are data.
-- PowerShell: the same, with a backtick as the escape and continuation, `<# #>` blocks dropped,
-  and also after the `&` call operator, `{`, and as `Start-Process`'s program (its first
-  non-flag word or `-FilePath` value).
+  backtick, after a `case` arm's `pattern)`, after `then`, `do`, `else`, `{` or `!`, after a
+  redirection and its target, after leading `VAR=x` assignments, and after `env`, `exec`,
+  `xargs`, `sudo`, `nohup`, `command` or `time` and their flags (sudo's `-u`, `-g` and other
+  value flags with their value). A `$(` or backtick inside double quotes is read as a command;
+  inside single quotes it is data. An unquoted heredoc body is read as commands; a quoted one
+  (`<<'EOF'`, `<<"EOF"`) is data. In YAML only `run:` values are read: a one-line value, unquoted
+  as YAML first when quoted, or a `|`/`>` block; other keys are data.
+- PowerShell: the same, with a backtick as the escape and continuation, `<# #>` blocks outside
+  strings dropped (inside a string they are data), and also after the `&` call operator, `{`,
+  and as `Start-Process`'s program (its first non-flag word or `-FilePath` value).
 
 A name is `tmux` or `rmux`, in any case, by any path, with or without `.exe`. Prose is never a
-finding: comments, docstrings, a longer string that holds the word, and a word in argument
-position (`echo install tmux`). There is no allow comment.
+finding: comments, docstrings, a string that is not a program, and a word in argument position
+(`echo install tmux`, `["echo", "tmux"]`). There is no allow comment.
 
-Limits: a program chosen at run time (a variable, a computed list, `getattr`) is not followed;
-a Python program is read only from a literal in the call itself; a Rust string with escapes
-that spell a name is not decoded; a wrapper flag that takes a value (`sudo -u user`) is read as
-the command; a heredoc body is read as commands; a YAML `run:` value written as a quoted
-scalar is one word. These miss only a program spelled indirectly, which code review catches.
+Limits: a Python program reached through `getattr`, a container, another module's function or
+an argument not named for a program is not followed; a Rust program held in a variable is not
+followed (`Command::new(program)`), nor is a Rust string with escapes that spell a name; a
+wrapper flag that takes a value is skipped only for `sudo`. These miss only a program spelled
+indirectly, which code review catches.
 
-Scanned: tracked `scripts/` and `.github/` files and the `src/`, `tests/`, `examples/` and
-`benches/` trees of each crate (vendored trees are not), this checker and its tests included,
-with the suffixes `.sh`, `.bash`, `.ps1`, `.yml`, `.yaml`, `.py` and `.rs`. Each finding prints
-as `path:line reason`. Exits 1 on findings, 2 when the tracked-file list or a file cannot be
-read or parsed, so an incomplete scan never passes.
+Scanned: tracked `scripts/`, `.github/` and `crates/` files, this checker and its tests
+included, except the vendored trees the Rust comment gate skips (`rust_comment_model.py`'s
+`EXCLUDED_PREFIXES`, with its authored files inside them kept), with the suffixes `.sh`,
+`.bash`, `.ps1`, `.yml`, `.yaml`, `.py` and `.rs`. Each finding prints as `path:line reason`.
+Exits 1 on findings, 2 when the tracked-file list or a file cannot be read or parsed, so an
+incomplete scan never passes.
 """
 
 from __future__ import annotations
@@ -52,7 +62,6 @@ from __future__ import annotations
 import argparse
 import ast
 from dataclasses import dataclass
-import io
 from pathlib import Path
 import re
 import shlex
@@ -60,6 +69,7 @@ import subprocess
 import sys
 
 import multiplexer
+from rust_comment_model import AUTHORED_VENDOR_FILES, EXCLUDED_PREFIXES
 
 PROGRAM = "check-scoped-multiplexer"
 GIT_TIMEOUT_S = 60
@@ -81,10 +91,17 @@ _REDIRECTION = re.compile(r"[0-9]*[<>]+&?")
 _YAML_RUN = re.compile(r"^(\s*)(?:-\s+)?run:[ \t]*(.*)$")
 _YAML_BLOCK = re.compile(r"[|>][-+0-9]*[ \t]*(?:#.*)?")
 _HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
-_POWERSHELL_BLOCK = re.compile(r"<#.*?#>", re.DOTALL)
-_SUBSTITUTION = re.compile(r"\$\(|`")
-_POWERSHELL_SUBSTITUTION = re.compile(r"\$\(")
+# A wrapper's options that take the next word as their value, so that word is not the command.
+_WRAPPER_VALUE_FLAGS = {
+    "sudo": frozenset({"-u", "-g", "-U", "-C", "-D", "-R", "-T", "-p", "-r", "-t", "-h", "--user", "--group",
+                       "--other-user", "--close-from", "--chdir", "--chroot", "--command-timeout",
+                       "--prompt", "--role", "--type", "--host"}),
+}
 _PROCESS_MODULES = ("subprocess", "os")
+_HELPER_MODULE = "multiplexer"
+_HELPER_NAMES = frozenset({"TMUX", "RMUX", "PROGRAMS"})
+# A parameter whose name says it holds a multiplexer program.
+_PROGRAM_PARAMETER = re.compile(r"binary|program|multiplexer", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -162,6 +179,70 @@ def open_quote(text: str, powershell: bool) -> bool:
     return quote is not None
 
 
+def blank_powershell_blocks(source: str) -> str:
+    """`source` with each `<# #>` block comment outside a string and a line comment blanked
+    (line breaks kept, so line numbers stay); `<#` or `#>` inside a string is data."""
+    out = list(source)
+    quote = None
+    index = 0
+    while index < len(source):
+        char = source[index]
+        if quote is not None:
+            if char == "`" and quote == '"':
+                index += 2
+                continue
+            if char == quote:
+                quote = None
+            index += 1
+            continue
+        if char == "`":
+            index += 2
+        elif char in "\"'":
+            quote = char
+            index += 1
+        elif source.startswith("<#", index):
+            end = source.find("#>", index + 2)
+            end = len(source) if end < 0 else end + 2
+            for blank in range(index, end):
+                if out[blank] != "\n":
+                    out[blank] = " "
+            index = end
+        elif char == "#":
+            end = source.find("\n", index)
+            index = len(source) if end < 0 else end
+        else:
+            index += 1
+    return "".join(out)
+
+
+def yaml_unquoted(value: str) -> str:
+    """A one-line YAML scalar's value: a single- or double-quoted scalar unquoted as YAML reads
+    it (a trailing comment dropped), anything else as written."""
+    if not value or value[0] not in "\"'":
+        return value
+    quote = value[0]
+    out = []
+    index = 1
+    escapes = {"n": "\n", "t": "\t", "\\": "\\", '"': '"', "/": "/", "0": "\0", " ": " "}
+    while index < len(value):
+        char = value[index]
+        if quote == "'" and char == "'":
+            if value.startswith("''", index):
+                out.append("'")
+                index += 2
+                continue
+            break
+        if quote == '"' and char == "\\" and index + 1 < len(value):
+            out.append(escapes.get(value[index + 1], value[index + 1]))
+            index += 2
+            continue
+        if quote == '"' and char == '"':
+            break
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
 def yaml_run_source(source: str) -> str:
     """The shell in the workflow `source`: each `run:` value, a plain one-line scalar or a `|`
     or `>` block (its lines indented deeper than the key), with every other line blanked so line
@@ -176,7 +257,7 @@ def yaml_run_source(source: str) -> str:
             continue
         value = match.group(2)
         if not _YAML_BLOCK.fullmatch(value):
-            out[index - 1] = value
+            out[index - 1] = yaml_unquoted(value)
             continue
         indent = len(match.group(1))
         while index < len(lines) and (not lines[index].strip()
@@ -193,21 +274,24 @@ def logical_commands(source: str, yaml: bool, powershell: bool) -> list[tuple[st
     continues with its line break kept; a heredoc body line is a command of its own."""
     escape = "`" if powershell else "\\"
     if powershell:
-        # A block comment is blanked line by line, so line numbers stay.
-        source = _POWERSHELL_BLOCK.sub(lambda block: re.sub(r"[^\n]", " ", block.group(0)), source)
+        source = blank_powershell_blocks(source)
     if yaml:
         source = yaml_run_source(source)
     commands: list[tuple[str, list[tuple[int, int]]]] = []
     text = ""
     starts: list[tuple[int, int]] = []
-    heredocs: list[str] = []
+    # Each pending heredoc's delimiter, and whether it was quoted, which makes its body data.
+    heredocs: list[tuple[str, bool]] = []
     for number, raw in enumerate(source.splitlines(), 1):
         line = raw.rstrip("\r")
         if heredocs and not text:
-            if line.strip() == heredocs[0]:
+            delimiter, quoted = heredocs[0]
+            if line.strip() == delimiter:
                 heredocs.pop(0)
                 continue
-            commands.append((line, [(0, number)]))
+            if not quoted:
+                # When: the heredoc is unquoted, its body is read as commands, flagging only more.
+                commands.append((line, [(0, number)]))
             continue
         starts.append((len(text), number))
         comment = comment_start(line, powershell) if not open_quote(text, powershell) else None
@@ -220,7 +304,7 @@ def logical_commands(source: str, yaml: bool, powershell: bool) -> list[tuple[st
             text += "\n"
             continue
         if not powershell:
-            heredocs += [match.group(2) for match in _HEREDOC.finditer(text)]
+            heredocs += [(match.group(2), bool(match.group(1))) for match in _HEREDOC.finditer(text)]
         commands.append((text, starts))
         text, starts = "", []
     if starts:
@@ -273,6 +357,48 @@ def tokens(text: str, powershell: bool) -> list[tuple[str, int]]:
         out.append((token, max(stream.position - 1, 0)))
 
 
+def quoted_substitutions(text: str, powershell: bool) -> list[tuple[int, int]]:
+    """Where each `$(...)` (and in a POSIX shell each backtick pair) inside a double-quoted
+    string of `text` holds its command, as `(start, end)`. One inside single quotes is data, and
+    an unquoted one is read with the words around it."""
+    escape = "`" if powershell else "\\"
+    found = []
+    quote = None
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == escape and quote != "'":
+            index += 2
+            continue
+        if quote == "'":
+            quote = None if char == "'" else quote
+            index += 1
+            continue
+        if quote is None:
+            if char in "\"'":
+                quote = char
+            index += 1
+            continue
+        if char == '"':
+            quote = None
+            index += 1
+        elif text.startswith("$(", index):
+            depth, cursor = 1, index + 2
+            while cursor < len(text) and depth:
+                depth += {"(": 1, ")": -1}.get(text[cursor], 0)
+                cursor += 1
+            found.append((index + 2, cursor - 1 if not depth else cursor))
+            index = cursor
+        elif char == "`" and not powershell:
+            close = text.find("`", index + 1)
+            close = len(text) if close < 0 else close
+            found.append((index + 1, close))
+            index = close + 1
+        else:
+            index += 1
+    return found
+
+
 def command_words(text: str, powershell: bool) -> list[tuple[str, int]]:
     """Each word of `text` in command position, with the offset where it ends."""
     try:
@@ -284,8 +410,12 @@ def command_words(text: str, powershell: bool) -> list[tuple[str, int]]:
         except ValueError as error:
             raise Unreadable(f"cannot read as shell: {error}") from error
     found: list[tuple[str, int]] = []
+    for start, stop in quoted_substitutions(text, powershell):
+        found += [(inner, start + end) for inner, end in command_words(text[start:stop], powershell)]
     position = True
-    wrapped = False
+    wrapper = None
+    # Open `(` operators; a `)` with none open ends a `case` arm's pattern.
+    depth = 0
     index = 0
     while index < len(words):
         word, end = words[index]
@@ -294,15 +424,17 @@ def command_words(text: str, powershell: bool) -> list[tuple[str, int]]:
             index += 2
             continue
         if operator:
-            position = position or any(char in _SEPARATING for char in word)
+            opened = word.count("(")
+            closed = word.count(")")
+            arm = closed > depth + opened
+            depth = max(depth + opened - closed, 0)
+            position = position or arm or any(char in _SEPARATING for char in word)
             index += 1
             continue
         if position and _REDIRECTION.fullmatch(word + (words[index + 1][0] if index + 1 < len(words) else "")):
             # When: a descriptor number precedes a redirection, both and the target are skipped.
             index += 3
             continue
-        for match in (_POWERSHELL_SUBSTITUTION if powershell else _SUBSTITUTION).finditer(word):
-            found += [(inner, end) for inner, _ in command_words(word[match.end():], powershell)]
         if not position:
             index += 1
             continue
@@ -312,16 +444,18 @@ def command_words(text: str, powershell: bool) -> list[tuple[str, int]]:
         elif word in _KEYWORDS or _ASSIGNMENT.match(word):
             pass
         elif word in _WRAPPERS:
-            wrapped = True
-        elif wrapped and word.startswith("-"):
-            pass
+            wrapper = word
+        elif wrapper is not None and word.startswith("-"):
+            if word in _WRAPPER_VALUE_FLAGS.get(wrapper, ()):
+                # When: the flag takes a value, the value is skipped with it.
+                index += 1
         elif powershell and word.lower() == "start-process":
             found += start_process_program(words[index + 1:])
             position = False
         else:
             position = False
         if not position:
-            wrapped = False
+            wrapper = None
         index += 1
     return found
 
@@ -353,31 +487,26 @@ def scan_shell(path: str, source: str) -> list[Finding]:
 # ---- Python ---------------------------------------------------------------------------------
 
 
-def docstrings(tree: ast.AST) -> set[int]:
-    """The ids of the string constants that are docstrings in `tree`."""
-    found = set()
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
-            first = node.body[0]
-            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) \
-                    and isinstance(first.value.value, str):
-                found.add(id(first.value))
-    return found
-
-
-def import_names(tree: ast.AST) -> dict[str, str]:
+def import_names(tree: ast.AST) -> tuple[dict[str, str], set[str], set[str]]:
     """Each local name bound by an import of `subprocess` or `os` (or a name from them), mapped
-    to its full dotted name."""
+    to its full dotted name; the local names of the `multiplexer` module; and the local names
+    bound to its `TMUX`, `RMUX` or `PROGRAMS`."""
     names = {}
+    helpers: set[str] = set()
+    programs: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name.split(".")[0] in _PROCESS_MODULES:
                     names[alias.asname or alias.name] = alias.name
+                if alias.name == _HELPER_MODULE:
+                    helpers.add(alias.asname or alias.name)
         elif isinstance(node, ast.ImportFrom) and node.module in _PROCESS_MODULES:
             for alias in node.names:
                 names[alias.asname or alias.name] = f"{node.module}.{alias.name}"
-    return names
+        elif isinstance(node, ast.ImportFrom) and node.module == _HELPER_MODULE:
+            programs |= {alias.asname or alias.name for alias in node.names if alias.name in _HELPER_NAMES}
+    return names, helpers, programs
 
 
 def dotted(node: ast.AST, names: dict[str, str]) -> str:
@@ -399,46 +528,134 @@ def starts_process(name: str) -> bool:
             or name.startswith(("os.exec", "os.spawn", "os.posix_spawn")))
 
 
-def call_program(call: ast.Call) -> ast.AST | None:
-    """The argument of `call` whose literal names a tmux or rmux program, if any: the first item
-    of a list or tuple literal, or the first word of a string command."""
-    for argument in [*call.args, *(keyword.value for keyword in call.keywords)]:
-        if isinstance(argument, (ast.List, ast.Tuple)) and argument.elts:
-            first = argument.elts[0]
-            if isinstance(first, ast.Constant) and isinstance(first.value, str) and is_program(first.value):
-                return first
-        if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+@dataclass
+class _Python:
+    """What one Python file binds: its process imports, its helper module names, and the
+    functions it defines that pass a parameter on as a process's argv, by that parameter's index."""
+
+    names: dict[str, str]
+    helpers: set[str]
+    wrappers: dict[str, int]
+
+    def program(self, node: ast.AST, programs: set[str]) -> bool:
+        """Whether `node` is a multiplexer program: a name literal, the helper's `TMUX`,
+        `RMUX` or `PROGRAMS` (or an item of it), or a name bound to one."""
+        if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
+            value = node.value.decode("utf-8", "replace") if isinstance(node.value, bytes) else node.value
+            return is_program(value)
+        if isinstance(node, ast.Name):
+            return node.id in programs
+        if isinstance(node, ast.Attribute):
+            return (isinstance(node.value, ast.Name) and node.value.id in self.helpers
+                    and node.attr in _HELPER_NAMES)
+        if isinstance(node, ast.Subscript):
+            return self.program(node.value, programs)
+        return False
+
+    def argv(self, node: ast.AST, programs: set[str], argvs: set[str]) -> bool:
+        """Whether `node` is an argv built without the helper whose program is a multiplexer: a
+        list or tuple literal or a concatenation starting with one, a name bound to such an argv,
+        or a shell string with a multiplexer in any command position."""
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return bool(node.elts) and self.program(node.elts[0], programs)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return self.argv(node.left, programs, argvs)
+        if isinstance(node, ast.Name):
+            return node.id in argvs
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
             try:
-                words = shlex.split(argument.value)
-            except ValueError:
-                words = argument.value.split()
-            if words and is_program(words[0]):
-                return argument
-    return None
+                return bool(command_words(node.value, False))
+            except Unreadable:
+                words = node.value.split()
+                return bool(words) and is_program(words[0])
+        return False
+
+    def bindings(self, scope: ast.AST, programs: set[str]) -> tuple[set[str], set[str]]:
+        """The names in `scope` bound to a multiplexer program (by assignment or a loop over
+        one) and to a raw multiplexer argv, starting from `programs`."""
+        programs = set(programs)
+        argvs: set[str] = set()
+        for _ in range(3):
+            for node in ast.walk(scope):
+                if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    bound = [target.id for target in targets if isinstance(target, ast.Name)]
+                    if self.program(node.value, programs):
+                        programs.update(bound)
+                    elif self.argv(node.value, programs, argvs):
+                        argvs.update(bound)
+                elif isinstance(node, (ast.For, ast.comprehension)) and self.program(node.iter, programs) \
+                        and isinstance(node.target, ast.Name):
+                    programs.add(node.target.id)
+        return programs, argvs
+
+    def argv_arguments(self, call: ast.Call) -> list[ast.AST] | None:
+        """The arguments of `call` that carry a process's program or argv, or `None` when it
+        starts no process."""
+        name = dotted(call.func, self.names)
+        if name in self.wrappers:
+            index = self.wrappers[name]
+            return call.args[index:index + 1]
+        if not starts_process(name):
+            return None
+        if name.startswith(("os.exec", "os.spawn", "os.posix_spawn")):
+            return list(call.args)
+        return [*call.args[:1], *(keyword.value for keyword in call.keywords if keyword.arg == "args")]
+
+    def raw(self, call: ast.Call, programs: set[str], argvs: set[str]) -> bool:
+        """Whether `call` starts a multiplexer from a raw program or argv."""
+        arguments = self.argv_arguments(call)
+        return arguments is not None and any(
+            self.program(argument, programs) or self.argv(argument, programs, argvs) for argument in arguments)
+
+
+def wrappers(tree: ast.AST, python: _Python) -> dict[str, int]:
+    """The functions `tree` defines that pass one of their parameters on as the program or argv
+    of a process call, or of another such function, each with that parameter's index."""
+    found: dict[str, int] = {}
+    for _ in range(3):
+        python.wrappers = dict(found)
+        for function in ast.walk(tree):
+            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)) or function.name in found:
+                continue
+            parameters = [argument.arg for argument in function.args.args]
+            for call in ast.walk(function):
+                arguments = python.argv_arguments(call) if isinstance(call, ast.Call) else None
+                passed = [argument.id for argument in arguments or [] if isinstance(argument, ast.Name)]
+                indexes = [parameters.index(name) for name in passed if name in parameters]
+                if indexes:
+                    found[function.name] = indexes[0]
+                    break
+    return found
 
 
 def scan_python(path: str, source: str) -> list[Finding]:
-    """The process calls with a tmux or rmux program, and the constants that are only such a
-    name, in the Python `source`."""
+    """The process calls in the Python `source` whose program or argv names tmux or rmux without
+    the helper: a literal, the helper's own names, or a name bound to either or to a parameter
+    named for a program, directly or through a wrapper the file defines."""
     if path == PYTHON_HELPER:
         return []
     try:
         tree = ast.parse(source, filename=path)
     except SyntaxError as error:
         raise Unreadable(f"cannot parse: {error}") from error
-    skipped = docstrings(tree)
-    names = import_names(tree)
+    names, helpers, imported = import_names(tree)
+    python = _Python(names, helpers, {})
+    python.wrappers = wrappers(tree, python)
     results = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and starts_process(dotted(node.func, names)):
-            program = call_program(node)
-            if program is not None:
+    scopes = [(tree, imported)]
+    for function in ast.walk(tree):
+        if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            arguments = function.args
+            parameters = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs]
+            scopes.append((function, imported | {argument.arg for argument in parameters
+                                                 if _PROGRAM_PARAMETER.search(argument.arg)}))
+    for scope, programs in scopes:
+        bound, argvs = python.bindings(scope, programs)
+        for node in ast.walk(scope):
+            if isinstance(node, ast.Call) and python.raw(node, bound, argvs):
                 results.setdefault(node.lineno, f"{dotted(node.func, names)} starts a multiplexer directly; "
                                                  "build its argv with multiplexer.py")
-        if isinstance(node, ast.Constant) and id(node) not in skipped:
-            value = node.value.decode("utf-8", "replace") if isinstance(node.value, bytes) else node.value
-            if isinstance(value, str) and is_program(value):
-                results.setdefault(node.lineno, f"{value!r} names a multiplexer; use multiplexer.py's names")
     return [Finding(path, line, reason) for line, reason in sorted(results.items())]
 
 
@@ -447,21 +664,29 @@ def scan_python(path: str, source: str) -> list[Finding]:
 _RUST_RAW = re.compile(r'(?:b|c)?r(#*)"')
 _RUST_STRING = re.compile(r'(?:b|c)?"')
 _COMMAND_NEW = re.compile(r"Command\s*::\s*new\s*\(\s*$")
+# `Command::new(` of the names module's constant, by any path, or of `program_name(..)`.
+_COMMAND_NEW_NAME = re.compile(
+    r"Command\s*::\s*new\s*\(\s*&?\s*(?:[A-Za-z_]\w*\s*::\s*)*(TMUX|RMUX|program_name\s*\()")
+RUST_COMMAND_HELPER = "crates/sonicterm-app/src/app/multiplexer_command.rs"
 
 
-def rust_strings(source: str) -> list[tuple[int, int, str]]:
+def rust_strings(source: str, comments: list[tuple[int, int]] | None = None) -> list[tuple[int, int, str]]:
     """Each string literal in the Rust `source` outside comments, as `(start, end, value)`; the
-    value is the text between the quotes, escapes left as written."""
+    value is the text between the quotes, escapes left as written. Each comment's span is added
+    to `comments` when it is given."""
     found = []
+    comments = [] if comments is None else comments
     index = 0
     length = len(source)
     while index < length:
         char = source[index]
         if source.startswith("//", index):
             end = source.find("\n", index)
+            comments.append((index, length if end < 0 else end))
             index = length if end < 0 else end
             continue
         if source.startswith("/*", index):
+            opened = index
             depth, index = 1, index + 2
             while index < length and depth:
                 if source.startswith("/*", index):
@@ -470,6 +695,7 @@ def rust_strings(source: str) -> list[tuple[int, int, str]]:
                     depth, index = depth - 1, index + 2
                 else:
                     index += 1
+            comments.append((opened, index))
             continue
         identifier_before = index > 0 and (source[index - 1].isalnum() or source[index - 1] == "_")
         raw = None if identifier_before else _RUST_RAW.match(source, index)
@@ -502,13 +728,31 @@ def rust_strings(source: str) -> list[tuple[int, int, str]]:
     return found
 
 
+def rust_code(source: str, strings: list[tuple[int, int, str]], comments: list[tuple[int, int]]) -> str:
+    """`source` with its string literals and comments blanked, line breaks kept."""
+    out = list(source)
+    for start, end in [*((start, end) for start, end, _ in strings), *comments]:
+        for index in range(start, min(end, len(out))):
+            if out[index] != "\n":
+                out[index] = " "
+    return "".join(out)
+
+
 def scan_rust(path: str, source: str) -> list[Finding]:
-    """The `Command::new` calls and the string literals that name a tmux or rmux program in
-    the Rust `source`, comments skipped."""
+    """The `Command::new` calls of a tmux or rmux literal, of the names module's constants or of
+    `program_name(..)`, and the string literals that name one, in the Rust `source`, comments
+    skipped."""
     if path == RUST_NAMES:
         return []
     results = {}
-    for start, _, value in rust_strings(source):
+    comments: list[tuple[int, int]] = []
+    strings = rust_strings(source, comments)
+    if path != RUST_COMMAND_HELPER:
+        for match in _COMMAND_NEW_NAME.finditer(rust_code(source, strings, comments)):
+            line = source.count("\n", 0, match.start(1)) + 1
+            results.setdefault(line, f"Command::new({match.group(1).rstrip('( ')}) starts a multiplexer "
+                                     "directly; use multiplexer_command")
+    for start, _, value in strings:
         if not is_program(value.replace("\\\\", "\\")):
             continue
         line = source.count("\n", 0, start) + 1
@@ -534,12 +778,16 @@ def scan_file(path: str, source: str) -> list[Finding]:
     return []
 
 
-_FIRST_PARTY = re.compile(r"^(?:scripts/|\.github/|crates/[^/]+/(?:src|tests|examples|benches)/)")
+_FIRST_PARTY = ("scripts/", ".github/", "crates/")
 
 
 def in_scope(path: str) -> bool:
-    """Whether the tracked file `path` is first-party tooling or tests this check reads."""
-    return bool(_FIRST_PARTY.match(path)) and path.endswith(SUFFIXES)
+    """Whether the tracked file `path` is first-party tooling or tests this check reads: every
+    file under `scripts/`, `.github/` and `crates/` but the vendored trees the comment gate
+    skips, with the authored files it keeps inside them."""
+    if not path.startswith(_FIRST_PARTY) or not path.endswith(SUFFIXES):
+        return False
+    return path in AUTHORED_VENDOR_FILES or not path.startswith(EXCLUDED_PREFIXES)
 
 
 def tracked_files(root: Path) -> list[str]:

@@ -69,6 +69,22 @@ class ServerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             multiplexer.multiplexer_argv(TMUX, ("-L", "x"), 3)
 
+    def test_the_default_socket_name_is_refused(self):
+        """`-L default` names tmux's own default server, in any case."""
+        for value in ("default", "DEFAULT", "Default"):
+            with self.assertRaises(ValueError, msg=value):
+                multiplexer.multiplexer_argv(TMUX, ("-L", value), "ls")
+        self.assertEqual(multiplexer.multiplexer_argv(TMUX, ("-S", "/private/tmp/default"))[2], "/private/tmp/default")
+
+    def test_a_later_server_flag_is_refused(self):
+        """A later -L or -S, alone, joined to its value or after `--`, would override the
+        private server, so it is refused."""
+        for args in (("-S", "/tmp/x", "ls"), ("-L", "other"), ("-Sfoo",), ("-Lbar", "ls"), ("--", "-S", "x")):
+            with self.assertRaises(ValueError, msg=repr(args)):
+                multiplexer.multiplexer_argv(TMUX, ("-L", "x"), *args)
+        self.assertEqual(multiplexer.multiplexer_argv(TMUX, ("-L", "x"), "split-window", "-l", "3", "-s"),
+                         [TMUX, "-L", "x", "split-window", "-l", "3", "-s"])
+
     def test_a_path_value_is_accepted(self):
         """A path object names an `-S` server as its text."""
         self.assertEqual(multiplexer.server_arguments(("-S", PurePosixPath("/private/tmp/s"))),

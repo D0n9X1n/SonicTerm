@@ -4,7 +4,10 @@
 //! the user running it, and a server kill there ends every session they have. So every command
 //! built here names its private server first, and a server value that could be read as
 //! something else (empty, flag-looking, or holding whitespace, a NUL or a shell metacharacter)
-//! is refused. The only command without a server is the version query, which starts none.
+//! is refused, as is `-L default` in any case, which names the default server. The caller's
+//! arguments are given here too, and a later `-L` or `-S` among them (alone, joined to its
+//! value, or after `--`) is refused, since tmux reads the last one and `-S` overrides `-L`.
+//! The only command without a server is the version query, which starts none.
 //! Nothing here runs a command.
 
 use std::ffi::OsStr;
@@ -33,10 +36,17 @@ pub(crate) enum MultiplexerCommandError {
     FlagLikeServer(String),
     /// The server value holds whitespace, a NUL or a shell metacharacter.
     UnsafeServer(String),
+    /// The `-L` value is `default` in some case, the default server's name.
+    DefaultServer,
+    /// A caller's argument is a later `-L` or `-S`, which would override the private server.
+    LaterServerFlag(String),
 }
 
 /// Shell metacharacters a server value may not hold.
 const REFUSED_CHARACTERS: &[char] = &['<', '>', '|', '&', ';', '`', '$', '(', ')', '\0'];
+
+/// tmux's socket name for the default server, refused as a `-L` value in any case.
+const DEFAULT_SERVER: &str = "default";
 
 /// `program` checked to be tmux or rmux, by any path, in any case, with or without `.exe`.
 fn checked_program(program: &OsStr) -> Result<&OsStr, MultiplexerCommandError> {
@@ -65,19 +75,34 @@ fn server_arguments(server: &Server) -> Result<(&'static str, &OsStr), Multiplex
     if text.chars().any(unsafe_character) {
         return Err(MultiplexerCommandError::UnsafeServer(text.into_owned()));
     }
+    if flag == "-L" && text.eq_ignore_ascii_case(DEFAULT_SERVER) {
+        return Err(MultiplexerCommandError::DefaultServer);
+    }
     Ok((flag, value))
 }
 
-/// A command for `program` with its private `server` as the first two arguments; the caller
-/// adds the rest.
-pub(crate) fn multiplexer_command(
+/// A command for `program` with its private `server` as the first two arguments, then `args`,
+/// none of which may be a later `-L` or `-S`.
+pub(crate) fn multiplexer_command<I, A>(
     program: impl AsRef<OsStr>,
     server: &Server,
-) -> Result<Command, MultiplexerCommandError> {
+    args: I,
+) -> Result<Command, MultiplexerCommandError>
+where
+    I: IntoIterator<Item = A>,
+    A: AsRef<OsStr>,
+{
     let program = checked_program(program.as_ref())?;
     let (flag, value) = server_arguments(server)?;
+    let args: Vec<A> = args.into_iter().collect();
+    for arg in &args {
+        let text = arg.as_ref().to_string_lossy();
+        if text.starts_with("-L") || text.starts_with("-S") {
+            return Err(MultiplexerCommandError::LaterServerFlag(text.into_owned()));
+        }
+    }
     let mut command = Command::new(program);
-    command.arg(flag).arg(value);
+    command.arg(flag).arg(value).args(args);
     Ok(command)
 }
 

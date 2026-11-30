@@ -115,10 +115,13 @@ class PythonTests(unittest.TestCase):
                   'P(["/usr/bin/tmux", "-V"])\nos.execvp("rmux", ["rmux"])\n')
         self.assertEqual(flagged("scripts/probe.py", source), [3, 4, 5, 6])
 
-    def test_a_constant_that_is_only_a_name_is_flagged(self):
-        """A string or bytes constant whose whole value is a name is flagged, wherever it is."""
-        for line in ('name = "tmux"', "name = b'RMUX.exe'", 'run(["echo", "tmux"])'):
-            self.assertEqual(flagged("scripts/probe.py", line), [1], line)
+    def test_a_name_only_in_program_position_is_flagged(self):
+        """A name is flagged as a process call's program, not as data: a constant alone or a
+        later argument is prose, and the constant used as the program is flagged where used."""
+        for line in ('name = "tmux"', "name = b'RMUX.exe'", 'import subprocess\nsubprocess.run(["echo", "tmux"])'):
+            self.assertEqual(flagged("scripts/probe.py", line), [], line)
+        self.assertEqual(flagged("scripts/probe.py", 'import subprocess\nname = "tmux"\nsubprocess.run([name, "ls"])\n'),
+                         [3])
 
     def test_docstrings_comments_and_longer_strings_are_prose(self):
         """A docstring, a comment and a longer string that holds the word are not flagged."""
@@ -128,8 +131,8 @@ class PythonTests(unittest.TestCase):
 
     def test_the_helper_is_the_one_place_a_name_is_written(self):
         """scripts/multiplexer.py may write the names; any other file is read."""
-        self.assertEqual(flagged("scripts/multiplexer.py", 'TMUX = "tmux"\n'), [])
-        self.assertEqual(flagged("scripts/other.py", 'TMUX = "tmux"\n'), [1])
+        self.assertEqual(flagged("scripts/multiplexer.py", 'import os\nTMUX = "tmux"\nos.system(TMUX)\n'), [])
+        self.assertEqual(flagged("scripts/other.py", 'import os\nTMUX = "tmux"\nos.system(TMUX)\n'), [3])
 
 
 class RustTests(unittest.TestCase):
@@ -172,6 +175,9 @@ class ScopeTests(unittest.TestCase):
                      ".github/a.yaml", "crates/sonicterm-app/tests/a.rs", "crates/sonicterm-io/src/pty.rs",
                      "crates/sonicterm-app/examples/a/b.rs", "crates/sonicterm-app/benches/a.rs"):
             self.assertTrue(scoped_multiplexer.in_scope(path), path)
+        for path in ("crates/sonicterm-harfbuzz/harfbuzz/src/rust/lib.rs", "crates/sonicterm-winit/src/a.rs",
+                     "crates/sonicterm-freetype/libpng/a.py", "crates/sonicterm-freetype/zlib/a.sh"):
+            self.assertFalse(scoped_multiplexer.in_scope(path), path)
 
 
 class ExitTests(unittest.TestCase):
@@ -217,6 +223,87 @@ class ExitTests(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(scoped_multiplexer.main(["--root", str(root)]), 0)
+
+
+class RoundFiveTests(unittest.TestCase):
+    """The side-branch review's findings 1 and 3 to 7, each a fixture string that is only scanned."""
+
+    scratch = ExitTests.scratch
+    repository = ExitTests.repository
+
+    def test_finding_1_a_variable_multiplexer_program_reaches_no_raw_call(self):
+        """A program held in a variable from the helper's names, a loop over them, or a parameter
+        named for one is flagged in a raw argv, through a wrapper the file defines too."""
+        wrapper = ("import subprocess\nimport multiplexer\n"
+                   "def run_bounded(command):\n    subprocess.run(command, check=False)\n"
+                   "def stop(binary, name):\n"
+                   "    run_bounded(multiplexer.multiplexer_argv(binary, ('-L', name), 'kill-server'))\n"
+                   "    run_bounded([binary, 'kill-server'])\n"
+                   "    run_bounded([binary] + ['kill-server'])\n"
+                   "    cmd = [binary, 'ls']\n    run_bounded(cmd)\n")
+        self.assertEqual(flagged("scripts/probe.py", wrapper), [7, 8, 10])
+        constants = ("import os, subprocess\nimport multiplexer\nfrom multiplexer import RMUX\n"
+                     "subprocess.run([multiplexer.TMUX, 'kill-server'])\n"
+                     "for program in multiplexer.PROGRAMS:\n    subprocess.Popen((program, 'ls'))\n"
+                     "os.execvp(RMUX, [RMUX])\nos.system(multiplexer.TMUX)\n"
+                     "subprocess.run(['git', 'status'])\nsubprocess.run(multiplexer.multiplexer_version_argv(RMUX))\n")
+        self.assertEqual(flagged("scripts/probe.py", constants), [4, 6, 7, 8])
+
+    def test_finding_1_rust_command_new_of_a_name_constant_is_flagged(self):
+        """`Command::new` of the TMUX or RMUX constant, or of `program_name(..)`, is flagged
+        outside the command helper."""
+        source = ("use sonicterm_types::multiplexer::{TMUX, program_name};\nlet a = Command::new(TMUX);\n"
+                  "let b = std::process::Command::new(\n    sonicterm_types::multiplexer::RMUX);\n"
+                  "let c = Command::new(program_name(x).unwrap());\nlet d = Command::new(\"git\");\n"
+                  "// Command::new(TMUX)\nlet e = \"Command::new(TMUX)\";\n")
+        self.assertEqual(flagged("crates/sonicterm-app/src/x.rs", source), [2, 4, 5])
+        self.assertEqual(flagged("crates/sonicterm-app/src/app/multiplexer_command.rs",
+                                 "let a = Command::new(TMUX);\n"), [])
+
+    def test_finding_3_a_python_shell_string_is_read_whole(self):
+        """A shell command string is read as shell, every command position in it."""
+        source = ('import os, subprocess\nos.system("true && tmux list-sessions")\n'
+                  'os.popen("echo hi; rmux ls")\nsubprocess.run("a | tmux ls", shell=True)\n'
+                  'os.system("echo install tmux")\n')
+        self.assertEqual(flagged("scripts/probe.py", source), [2, 3, 4])
+
+    def test_finding_4_a_case_arm_and_sudo_with_option_values(self):
+        """A `case` arm's pattern ends in command position, and sudo's option values are skipped."""
+        self.assertEqual(flagged("scripts/probe.sh", 'case "$1" in\n  list) tmux list-sessions ;;\nesac\n'), [2])
+        for line in ('sudo -u "$USER" tmux list-sessions', "sudo -g staff -E -H -n -- rmux ls",
+                     "sudo -u root -g wheel tmux"):
+            self.assertEqual(flagged("scripts/probe.sh", line), [1], line)
+        self.assertEqual(flagged("scripts/probe.sh", "echo $(date) tmux\n"), [])
+
+    def test_finding_5_a_quoted_yaml_run_and_powershell_markers_in_strings(self):
+        """A quoted `run:` scalar is unquoted as YAML and read as shell; `<#` and `#>` inside a
+        PowerShell string are data, so the command between them is read."""
+        source = ('steps:\n  - run: "tmux list-sessions"\n  - run: \'rmux ls\'  # note\n'
+                  '  - run: "echo \\"tmux\\""\n')
+        self.assertEqual(flagged(".github/workflows/ci.yml", source), [2, 3])
+        source = 'Write-Host "<#"\ntmux ls\nWrite-Host \'#>\'\n<# rmux ls #>\n'
+        self.assertEqual(flagged("scripts/probe.ps1", source), [2])
+
+    def test_finding_6_every_first_party_rust_file_under_crates_is_scanned(self):
+        """A build script and a crate-root test module are first-party and scanned."""
+        for path in ("crates/sonicterm-freetype/build_config_tests.rs", "crates/sonicterm-app/build.rs",
+                     "crates/sonicterm-freetype/build_config.rs",
+                     "crates/sonicterm-winit/src/platform_impl/windows/keyboard_tests.rs"):
+            self.assertTrue(scoped_multiplexer.in_scope(path), path)
+        root = self.repository({
+            "crates/sonicterm-freetype/build_config_tests.rs": 'fn f() { Command::new("tmux"); }\n'})
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(scoped_multiplexer.main(["--root", str(root)]), 1)
+
+    def test_finding_7_prose_is_never_a_finding(self):
+        """A single-quoted substitution, a quoted heredoc body and a later Python argument are data."""
+        for line in ("printf '%s' '$(tmux list-sessions)'", "echo '`rmux ls`'"):
+            self.assertEqual(flagged("scripts/probe.sh", line), [], line)
+        for opener in ("<<'EOF'", '<<"EOF"', "<<-'EOF'"):
+            source = f"cat {opener}\ntmux ls\nrun rmux\nEOF\nrmux ls\n"
+            self.assertEqual(flagged("scripts/probe.sh", source), [5], opener)
+        self.assertEqual(flagged("scripts/probe.sh", "cat <<EOF\ntmux ls\nEOF\n"), [2])
+        self.assertEqual(flagged("scripts/probe.py", 'import subprocess\nsubprocess.run(["echo", "tmux"])\n'), [])
 
 
 class TokenizerContractTests(unittest.TestCase):
