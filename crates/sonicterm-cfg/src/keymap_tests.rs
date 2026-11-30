@@ -642,9 +642,9 @@ fn the_documented_run_in_new_tab_example_uses_a_free_key() {
     ];
     // Each page as checked out on any platform: LF, and CRLF as a Windows checkout has it.
     let copies = pages.iter().flat_map(|page| {
-        let lf = page.replace("\r\n", "\n");
-        let crlf = lf.replace('\n', "\r\n");
-        [lf, crlf]
+        let lf_page = page.replace("\r\n", "\n");
+        let crlf_page = lf_page.replace('\n', "\r\n");
+        [lf_page, crlf_page]
     });
     for page in copies {
         let page = page.as_str();
