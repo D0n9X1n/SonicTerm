@@ -265,12 +265,17 @@ pub fn refresh_active_tab_title(
     tab_idx: usize,
 ) -> Option<String> {
     let cwd = parser.cwd().map(str::to_string);
-    let raw_title = parser.title().map(str::to_string);
+    let osc_title = parser.title().map(str::to_string);
     tabs.set_foreground_privileged(tab_idx, cached_foreground_privileged(pane));
-    let proc_name = pane
+    let foreground = pane
         .fg_proc_cache
         .as_ref()
         .and_then(|(_, process)| process.as_ref().map(|process| process.name.clone()));
+    // Until the foreground process is known, a direct launch's program names the tab: its icon,
+    // and the body when there is neither an OSC title nor a folder, in place of `shell`.
+    let launched = pane.launched_program.clone().filter(|_| foreground.is_none());
+    let raw_title = osc_title.or_else(|| launched.clone());
+    let proc_name = foreground.or(launched);
     let auto_title = sonicterm_ui::tab_title::format_tab_title(
         tab_idx,
         cwd.as_deref(),

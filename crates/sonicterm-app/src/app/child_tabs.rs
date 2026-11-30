@@ -161,6 +161,8 @@ impl App {
         let pty = self.spawn_launch_pty(pane_id, &parser, launch, cols, rows, &shell_opts).ok();
         let mut pane_state = PaneState::new_with_media_pool(parser, pty, &self.inline_media_pool);
         pane_state.hold_on_exit = launch.hold;
+        pane_state.launched_program =
+            launch.command.as_ref().map(|command| command.program_file_name());
         self.reserve_pane_teardown(&mut pane_state);
         let mut frame_counters = frame_counters;
         pane_state.guard_correlation = self.attach_guard_correlation(pane_id, &mut frame_counters);

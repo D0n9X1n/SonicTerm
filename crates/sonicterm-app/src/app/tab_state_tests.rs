@@ -147,3 +147,27 @@ fn the_label_follows_the_active_panes_osc1() {
         assert!(title.ends_with(body), "{title:?} ends with {body:?}");
     }
 }
+
+/// A pane that runs a program directly keeps its name: with no OSC title, folder or foreground
+/// process known yet, the automatic title names the program, not `shell`, and an index-like file
+/// name is the body, not a `#N` that renumbering would rewrite.
+#[test]
+fn a_direct_launch_is_named_by_its_program_until_something_better_is_known() {
+    let (mut tabs, mut pane, parser) = single_tab(b"");
+    pane.launched_program = Some("sleep".into());
+    refresh_active_tab_title(&mut tabs, 0, &pane, &parser.lock(), 0);
+    let tab = tabs.active().expect("one tab");
+    assert_eq!(tab.title, format_tab_title(0, None, Some("sleep"), Some("sleep")));
+    assert!(!tab.title.ends_with("shell"), "{:?}", tab.title);
+    // The foreground process, once known, names it as it would any tab.
+    cache(&mut pane, "vim");
+    refresh_active_tab_title(&mut tabs, 0, &pane, &parser.lock(), 0);
+    assert_eq!(tabs.active().unwrap().title, format_tab_title(0, None, Some("vim"), None));
+    // An index-like file name is kept whole.
+    let (mut tabs, mut pane, parser) = single_tab(b"");
+    pane.launched_program = Some("#7 watch".into());
+    refresh_active_tab_title(&mut tabs, 0, &pane, &parser.lock(), 0);
+    tabs.recompute_all_titles();
+    let title = &tabs.active().unwrap().title;
+    assert!(title.starts_with("#1 ") && title.ends_with("#7 watch"), "{title:?}");
+}
