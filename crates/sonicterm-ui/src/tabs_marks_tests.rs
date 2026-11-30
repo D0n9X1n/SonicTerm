@@ -110,19 +110,34 @@ fn detaching_the_newest_marks_tab_leaves_the_next_newest() {
     assert_eq!(arrived, Some((newest, MarkKind::Finished(5))));
 }
 
-/// Hearing one tab through its mark leaves an older mark on another tab unheard, and `mark_of`
-/// names a tab's newest mark by its number.
+/// Hearing one tab's kind leaves its other kinds and every other tab's marks unheard.
 #[test]
-fn hearing_one_tab_leaves_the_others_unheard() {
+fn hearing_one_tabs_kind_leaves_the_rest_unheard() {
     let mut bar = marked_bar(3);
-    assert_eq!(bar.mark_of(1), None);
+    let (one, two) = (bar.tabs()[1].id, bar.tabs()[2].id);
+    assert_eq!(bar.mark_of_kind(one, MarkKind::Bell), None);
     bar.mark(1, |marks| marks.bell = true);
-    bar.mark(2, |marks| marks.notify = true);
-    let (named, serial) = bar.mark_of(2).expect("tab 3 is marked");
-    assert_eq!(named, bar.tabs()[2].id);
-    bar.hear_tab_through(named, serial);
-    let older = bar.tabs()[1].id;
+    bar.note_needs_you(2);
+    bar.mark(2, |marks| marks.bell = true);
+    let request = bar.mark_of_kind(two, MarkKind::NeedsYou).expect("tab 3 needs you");
+    bar.hear_tab_kind(two, MarkKind::NeedsYou, request.serial);
     let unheard = bar.newest_unheard_mark().map(|(_, id, kind)| (id, kind));
-    assert_eq!(unheard, Some((older, MarkKind::Bell)));
-    assert_eq!(bar.mark_of(9), None, "no such tab");
+    assert_eq!(unheard, Some((two, MarkKind::Bell)), "tab 3's newer bell is not heard");
+    let bell = bar.mark_of_kind(two, MarkKind::Bell).expect("tab 3 rang");
+    bar.hear_tab_kind(two, MarkKind::Bell, bell.serial);
+    let unheard = bar.newest_unheard_mark().map(|(_, id, kind)| (id, kind));
+    assert_eq!(unheard, Some((one, MarkKind::Bell)), "tab 2's bell is not heard either");
+}
+
+/// A tab takes a new arrival stamp each time it enters a bar, so a tab that left and came back
+/// is told apart from one that never left.
+#[test]
+fn a_tab_that_leaves_and_comes_back_has_a_new_arrival() {
+    let mut bar = marked_bar(2);
+    let id = bar.tabs()[1].id;
+    let first = bar.arrival_of(id).expect("held");
+    let tab = bar.detach(id).expect("the tab");
+    assert_eq!(bar.arrival_of(id), None, "no longer held");
+    bar.insert(1, tab);
+    assert_ne!(bar.arrival_of(id), Some(first), "a new arrival");
 }

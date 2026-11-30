@@ -242,32 +242,26 @@ pub(super) fn health_state(
 }
 
 impl WindowAccessibility {
-    /// Queue `text` as `id`'s latest transition, carrying `mark`, replacing one still waiting,
-    /// unless `announce` does not list `id` or `text` is what `id` last said. Returns whether it
-    /// was queued.
+    /// Queue `text` as `id`'s latest transition, replacing one still waiting, unless `announce`
+    /// does not list `id` or `text` is what `id` last said.
     pub(super) fn queue_transition(
         &mut self,
         settings: &ResolvedAccessibility,
         id: StatusSegmentId,
         text: String,
-        (assertive, needs_you, repeat, jump): (bool, bool, bool, bool),
-        mark: Option<QueuedMark>,
+        assertive: bool,
         now: Instant,
-    ) -> bool {
+    ) {
         if !settings.announce.contains(&id) {
             // When: `announce` does not list `id`, the segment never announces.
-            return false;
+            return;
         }
-        // A jump and a passive transition wait in separate slots: neither replaces the other, so
-        // where focus went and the latest alert are both said, the jump (queued first) first.
-        self.queue.retain(|pending| pending.id != id || pending.jump != jump);
-        if !repeat && self.announced.get(&id).is_some_and(|(_, said)| *said == text) {
-            // When: not `repeat` and the latest transition says what `announced` last said,
-            // nothing new is queued; an agent needing the user again, or a jump, is always news.
-            return false;
+        self.queue.retain(|pending| pending.id != id);
+        if self.announced.get(&id).is_some_and(|(_, said)| *said == text) {
+            // When: the latest transition says what `announced` last said, nothing new is queued.
+            return;
         }
-        self.queue.push(Pending { id, text, assertive, queued_at: now, needs_you, jump, mark });
-        true
+        self.queue.push(Pending { id, text, assertive, queued_at: now });
     }
 
     /// Tests: how many announcements this window delivered.
@@ -286,210 +280,9 @@ impl WindowAccessibility {
         }
         self.spoken.clone_from(&inputs.announcement);
     }
-
-    /// When `pending` may be delivered: after its segment's interval and the announcement spacing.
-    pub(super) fn ready_at(&self, pending: &Pending, interval: Duration) -> Instant {
-        let segment = self
-            .announced
-            .get(&pending.id)
-            .map_or(pending.queued_at, |(at, _)| (*at + interval).max(pending.queued_at));
-        self.last_delivery.map_or(segment, |last| segment.max(last + ANNOUNCE_SPACING))
-    }
-
-    /// When the next queued transition becomes ready.
-    pub(super) fn next_wake(&self, settings: &ResolvedAccessibility) -> Option<Instant> {
-        let interval = Duration::from_millis(settings.announce_min_interval_ms);
-        self.queue
-            .iter()
-            .filter(|pending| settings.announce.contains(&pending.id))
-            .map(|pending| self.ready_at(pending, interval))
-            .min()
-    }
 }
 
 impl App {
-    /// Whether the applied alerts sources list `needs_you`, read from the configuration rather
-    /// than a window's last sync, so a reader that connected before that sync still hears it.
-    pub(super) fn lists_needs_you(&self, _window_id: WindowId) -> bool {
-        self.needs_you_listed()
-    }
-
-    /// The words for `kind` newly marked on tab `tab` of `window_id`; `None` once the tab closed,
-    /// or for an agent needing the user while the window's sources leave `needs_you` out.
-    pub(super) fn mark_phrase(
-        &self,
-        window_id: WindowId,
-        tab: TabId,
-        kind: MarkKind,
-    ) -> Option<String> {
-        if kind == MarkKind::NeedsYou && !self.lists_needs_you(window_id) {
-            // When: kind is NeedsYou and the window's sources leave it out, it is not announced.
-            return None;
-        }
-        let index = self.registry.windows.get(&window_id)?.tabs.index_of(tab)?;
-        Some(self.alert_phrase(index + 1, kind))
-    }
-
-    /// The newest mark in `window_id` no reader has heard. On a `baseline` flush, what was there
-    /// when the reader connected is heard first: marks made up to then are not news, and one made
-    /// after, which a tab brought here since, still is.
-    pub(super) fn unheard_mark(
-        &mut self,
-        window_id: WindowId,
-        baseline: bool,
-    ) -> Option<(u64, TabId, MarkKind)> {
-        // On a baseline flush, the marks made before the reader connected are heard first.
-        if baseline {
-            let connected =
-                self.accessibility.get(&window_id).map_or(0, |state| state.baseline_serial);
-            if let Some(window) = self.registry.windows.get_mut(&window_id) {
-                window.tabs.hear_marks_through(connected);
-            }
-        }
-        self.registry.windows.get(&window_id)?.tabs.newest_unheard_mark()
-    }
-
-    /// Keep `window_id`'s alert slot on `unheard`, its newest unheard mark, or empty. An alert
-    /// for any other mark is dropped, as is a jump whose tab left the window it named. A waiting
-    /// alert for the same mark keeps its place, worded for the tab's number now. A mark a queued
-    /// jump names is heard when the jump is said; one not said at all (its source or segment
-    /// left out, or the words said last) is heard now, so it is never replayed later.
-    pub(super) fn queue_alert(
-        &mut self,
-        window_id: WindowId,
-        settings: &ResolvedAccessibility,
-        unheard: Option<(u64, TabId, MarkKind)>,
-        now: Instant,
-    ) {
-        let newest = unheard.map(|(serial, tab, _)| (window_id, tab, serial));
-        let alert = self.unheard_alert(window_id, unheard);
-        let registry = &self.registry;
-        let Some(state) = self.accessibility.get_mut(&window_id) else {
-            // When: `accessibility` has no `window_id` entry, there is no slot to keep.
-            return;
-        };
-        let jumps: Vec<QueuedMark> = state
-            .queue
-            .iter()
-            .filter(|pending| pending.jump)
-            .filter_map(|pending| pending.mark)
-            .filter(|(holder, tab, _)| {
-                registry
-                    .windows
-                    .get(holder)
-                    .is_some_and(|window| window.tabs.index_of(*tab).is_some())
-            })
-            .collect();
-        state.queue.retain(|pending| {
-            let Some(mark) = pending.mark else {
-                // When: `pending.mark` is None, the entry names no mark and stays.
-                return true;
-            };
-            if pending.jump {
-                // When: `pending.jump` holds, it stays while its tab is where it named it.
-                return jumps.contains(&mark);
-            }
-            Some(mark) == newest && !jumps.contains(&mark)
-        });
-        let Some(mark @ (_, _, serial)) = newest else {
-            // When: `newest` is None, every mark here was heard and the slot stays empty.
-            return;
-        };
-        if jumps.contains(&mark) {
-            // When: a queued jump names `mark`, saying the jump hears it.
-            return;
-        }
-        let needs_you = unheard.is_some_and(|(_, _, kind)| kind == MarkKind::NeedsYou);
-        let waiting =
-            state.queue.iter_mut().find(|pending| !pending.jump && pending.mark == newest);
-        let queued = match (alert, waiting) {
-            (Some((phrase, _)), Some(waiting)) => {
-                // The same mark still waits: it keeps its place, worded for its tab's number now.
-                waiting.text = phrase;
-                true
-            }
-            (Some((phrase, _)), None) => {
-                let flags = (false, needs_you, needs_you, false);
-                state.queue_transition(
-                    settings,
-                    StatusSegmentId::Alerts,
-                    phrase,
-                    flags,
-                    newest,
-                    now,
-                )
-            }
-            (None, _) => false,
-        };
-        if !queued {
-            // A mark that is not said is heard now, so listing its source again never replays it.
-            if let Some(window) = self.registry.windows.get_mut(&window_id) {
-                window.tabs.hear_marks_through(serial);
-            }
-        }
-    }
-
-    /// The reader heard `delivered`'s mark: an alert hears it and every older mark of its window,
-    /// a jump only the tab it named. They stay heard wherever their tabs move.
-    pub(super) fn hear_delivered(&mut self, delivered: Option<(QueuedMark, bool)>) {
-        let Some(((holder, tab, serial), jump)) = delivered else {
-            // When: `delivered` is None, the announcement said no mark.
-            return;
-        };
-        let Some(window) = self.registry.windows.get_mut(&holder) else {
-            // When: `windows` has no `holder`, its tabs closed with it.
-            return;
-        };
-        if jump {
-            // A jump hears only the tab it named.
-            window.tabs.hear_tab_through(tab, serial);
-        } else {
-            // When: `jump` is false, the alert was the window's newest unheard mark.
-            window.tabs.hear_marks_through(serial);
-        }
-    }
-
-    /// The words for `unheard`, the newest unheard mark of `window_id`, and the tab and serial
-    /// its queued alert carries; `None` when it is left out or its tab is gone.
-    pub(super) fn unheard_alert(
-        &self,
-        window_id: WindowId,
-        unheard: Option<(u64, TabId, MarkKind)>,
-    ) -> Option<(String, (TabId, u64))> {
-        let (serial, tab, kind) = unheard?;
-        Some((self.mark_phrase(window_id, tab, kind)?, (tab, serial)))
-    }
-
-    /// Tell a connected reader that focus went to tab number `tab` of `target` for `kind`: the
-    /// reader of `target`, else that of `source`, where the key was pressed. It is an `alerts`
-    /// announcement said even if repeated and kept whatever the passive sources list. Once said,
-    /// it hears the named tab's mark, and only that one; it is dropped if the tab leaves first.
-    pub(in crate::app) fn announce_jump(
-        &mut self,
-        (source, target): (WindowId, WindowId),
-        tab: usize,
-        kind: MarkKind,
-    ) {
-        let text = self.alert_phrase(tab, kind);
-        let settings = self.status_accessibility().clone();
-        let listening =
-            |id: &WindowId| self.accessibility.get(id).is_some_and(|state| state.active);
-        let Some(window_id) = [target, source].into_iter().find(listening) else {
-            // When: `find(listening)` finds no window, neither `target` nor `source` has a reader.
-            return;
-        };
-        let named = self.registry.windows.get(&target).and_then(|window| {
-            window.tabs.mark_of(tab.wrapping_sub(1)).map(|(id, serial)| (target, id, serial))
-        });
-        let Some(state) = self.accessibility.get_mut(&window_id) else {
-            // When: the listening window has no state, nothing is told.
-            return;
-        };
-        let alerts = StatusSegmentId::Alerts;
-        let flags = (false, false, true, true);
-        state.queue_transition(&settings, alerts, text, flags, named, Instant::now());
-    }
-
     /// Tests: what `window_id`'s announcement node says now.
     #[cfg(test)]
     pub(in crate::app) fn __test_announcement(&self, window_id: WindowId) -> Option<String> {
@@ -533,3 +326,7 @@ mod accessibility_tree_caption_tests;
 #[cfg(test)]
 #[path = "accessibility_tree_needs_you_tests.rs"]
 mod accessibility_tree_needs_you_tests;
+
+#[cfg(test)]
+#[path = "accessibility_tree_late_binding_tests.rs"]
+mod accessibility_tree_late_binding_tests;

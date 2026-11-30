@@ -162,12 +162,12 @@ pub struct Tab {
     pub command: CommandStatus,
     /// Why this tab needs the user; travels with the tab when it moves to another window.
     pub marks: TabMarks,
-    /// This tab's newest mark and its process-wide serial; it travels with the tab, so a window
-    /// that receives the tab before a reader heard the mark still announces it in order.
-    newest_mark: Option<(u64, MarkKind)>,
-    /// The serial through which a reader heard this tab's marks; travels with the tab, so a mark
-    /// heard in one window is not said again in another.
-    heard_mark: u64,
+    /// This tab's newest mark of each kind, with its process-wide serial; it travels with the tab,
+    /// so a window that receives the tab before a reader heard a mark still says it, in order.
+    kind_marks: KindMarks,
+    /// Bumped each time the tab enters a tab bar, so a queued jump that named it before it left
+    /// and came back is known to be stale.
+    pub(crate) arrival: u64,
     /// Path or scheme-like icon hint ("github", "chrome", "bilibili", ...).
     /// The render layer maps this to a glyph/asset.
     pub icon_hint: Option<String>,
@@ -179,6 +179,12 @@ pub struct Tab {
 }
 
 impl Tab {
+    /// This tab's newest mark of each kind, with whether a reader heard it.
+    #[must_use]
+    pub fn kind_marks(&self) -> &KindMarks {
+        &self.kind_marks
+    }
+
     /// Build a tab with a freshly allocated id whose automatic and effective
     /// titles both start as `title`, carrying no user overrides.
     pub fn new(title: impl Into<String>) -> Self {
@@ -196,8 +202,8 @@ impl Tab {
             status: None,
             command: CommandStatus::default(),
             marks: TabMarks::default(),
-            newest_mark: None,
-            heard_mark: 0,
+            kind_marks: KindMarks::default(),
+            arrival: 0,
             icon_hint: None,
             measured: None,
             laid_out: None,
@@ -729,8 +735,9 @@ impl TabBar {
 
     /// Append `tab`, make it the active tab, renumber every `#N` prefix, and
     /// return the pushed tab's id.
-    pub fn push(&mut self, tab: Tab) -> TabId {
+    pub fn push(&mut self, mut tab: Tab) -> TabId {
         let before = self.active_id();
+        tab.arrival = tabs_marks::next_arrival();
         let id = tab.id;
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
@@ -767,8 +774,9 @@ impl TabBar {
     /// tab becomes the active tab. Used by the cross-window drag-merge
     /// flow to drop a torn tab into the destination bar at the slot the
     /// user released over.
-    pub fn insert(&mut self, index: usize, tab: Tab) -> TabId {
+    pub fn insert(&mut self, index: usize, mut tab: Tab) -> TabId {
         let before = self.active_id();
+        tab.arrival = tabs_marks::next_arrival();
         let idx = index.min(self.tabs.len());
         let id = tab.id;
         self.tabs.insert(idx, tab);
@@ -781,7 +789,8 @@ impl TabBar {
     /// Insert `tab` at `index`, clamping to `[0, len]`, without activating it: the active tab, the
     /// activation history and attention marks are unchanged, and every `#N` prefix is renumbered.
     /// An agent opens helper tabs this way so the user's focus never moves.
-    pub fn insert_inactive(&mut self, index: usize, tab: Tab) -> TabId {
+    pub fn insert_inactive(&mut self, index: usize, mut tab: Tab) -> TabId {
+        tab.arrival = tabs_marks::next_arrival();
         let had_tabs = !self.tabs.is_empty();
         let idx = index.min(self.tabs.len());
         let id = tab.id;
@@ -799,9 +808,8 @@ impl TabBar {
         let before = self.active_id();
         if let Some(pos) = self.tabs.iter().position(|candidate| candidate.id == id) {
             let closed = self.tabs.remove(pos);
-            // A closed tab's mark keeps older marks here as quiet as they were.
-            let closed_serial = closed.newest_mark.map_or(0, |(serial, _)| serial);
-            self.closed_mark = self.closed_mark.max(closed_serial);
+            // A closed tab's newest mark keeps older marks here as quiet as they were.
+            self.closed_mark = self.closed_mark.max(closed.kind_marks.newest_serial());
             // Three cases for adjusting `active` after removing `pos`:
             //  - pos < active: every index above `pos` shifts down by 1,
             //    so the originally-active tab is now at `active - 1`.
@@ -927,7 +935,7 @@ pub use tabs_title::{
 };
 use tabs_title::{strip_index_prefix, title_body};
 
-pub use tabs_marks::mark_serial_now;
+pub use tabs_marks::{mark_serial_now, KindMarks, TabMark};
 
 #[cfg(test)]
 #[path = "tabs_tests.rs"]

@@ -194,9 +194,6 @@ pub(crate) enum Severity {
 /// text changes again.
 const ANNOUNCE_SPACING: Duration = Duration::from_millis(500);
 
-/// The window holding a marked tab, the tab, and the serial of its mark.
-pub(crate) type QueuedMark = (WindowId, TabId, u64);
-
 /// A transition waiting for its segment's minimum interval; only the latest per segment is kept.
 #[derive(Debug, Clone)]
 pub(crate) struct Pending {
@@ -208,14 +205,6 @@ pub(crate) struct Pending {
     assertive: bool,
     /// When the transition happened.
     queued_at: Instant,
-    /// It says an agent needs the user, so it is dropped once that source is left out.
-    needs_you: bool,
-    /// It says where a jump took focus; a passive transition never replaces it.
-    jump: bool,
-    /// For an `alerts` mark or a jump: the window holding the tab it names, the tab and the
-    /// mark's serial. It is heard when delivered, not when queued; an alert is dropped once its
-    /// mark is no longer the window's newest unheard one, a jump once its tab leaves that window.
-    mark: Option<QueuedMark>,
 }
 
 /// One exposed segment: what a request against it must still find.
@@ -269,8 +258,11 @@ pub(crate) struct WindowAccessibility {
     ring: Option<(StatusSegmentId, bool)>,
     /// The announcement node's text, kept between announcements.
     announcement: Option<Announcement>,
-    /// Transitions waiting for their segment's interval, at most one per segment.
+    /// Health transitions waiting for their interval, at most one: alerts and jumps wait in
+    /// `alerts`, which holds no words.
     queue: Vec<Pending>,
+    /// The alert and jump slots, holding identities only.
+    alerts: alerts::AlertSlots,
     /// When and what each segment last announced, one entry per segment.
     announced: HashMap<StatusSegmentId, (Instant, String)>,
     /// When the last announcement was delivered.
@@ -378,37 +370,6 @@ impl WindowAccessibility {
             *targets = table;
         }
         // A poisoned table keeps its old targets; every request against them is then dropped.
-    }
-
-    /// Put the most urgent ready transition on the announcement node, assertive before polite and
-    /// then oldest first. One per tree update, so a later one never overwrites it unheard.
-    fn deliver_due(
-        &mut self,
-        settings: &ResolvedAccessibility,
-        now: Instant,
-    ) -> Option<(QueuedMark, bool)> {
-        let interval = Duration::from_millis(settings.announce_min_interval_ms);
-        let next = self
-            .queue
-            .iter()
-            .enumerate()
-            .filter(|(_, pending)| {
-                settings.announce.contains(&pending.id) && self.ready_at(pending, interval) <= now
-            })
-            .min_by_key(|(_, pending)| (!pending.assertive, pending.queued_at))
-            .map(|(index, _)| index);
-        let Some(index) = next else {
-            // When: `next` is None, no queued transition is ready and the node keeps its text.
-            return None;
-        };
-        let pending = self.queue.remove(index);
-        let mark = pending.mark.map(|mark| (mark, pending.jump));
-        self.announced.insert(pending.id, (now, pending.text.clone()));
-        self.last_delivery = Some(now);
-        self.delivered += 1;
-        let (text, assertive, serial) = (pending.text, pending.assertive, self.delivered);
-        self.announcement = Some(Announcement { text, assertive, serial });
-        mark
     }
 
     /// Bytes this model retains as allocated storage: hash tables through the shared table estimate
@@ -712,9 +673,11 @@ impl App {
             .get(&window_id)
             .map(|state| (state.health, state.health_text.clone(), state.baseline_pending))
             .unwrap_or_default();
-        let unheard = self.unheard_mark(window_id, baseline);
+        if baseline {
+            // A spare's first flush: what was there when the reader connected is not news.
+            self.hear_baseline(window_id);
+        }
         let mut due = None;
-        let needs_you_listed = self.lists_needs_you(window_id);
         // Health's severity or text changed since the last flush announces; a baseline only
         // records it. The change replaces a pending one, so a stale one is never delivered: the
         // current state, or its recovery once nothing is wrong.
@@ -748,19 +711,14 @@ impl App {
         state.health = severity;
         state.health_text = health_text;
         state.baseline_pending = false;
-        // A reload that stopped announcing a segment, or left out `needs_you`, drops what it queued.
-        state.queue.retain(|pending| {
-            settings.announce.contains(&pending.id) && (needs_you_listed || !pending.needs_you)
-        });
+        // A reload that stopped announcing a segment drops what it queued.
+        state.queue.retain(|pending| settings.announce.contains(&pending.id));
         if let Some((text, assertive)) = due {
-            let flags = (assertive, false, false, false);
-            state.queue_transition(&settings, StatusSegmentId::Health, text, flags, None, now);
+            state.queue_transition(&settings, StatusSegmentId::Health, text, assertive, now);
         }
-        self.queue_alert(window_id, &settings, unheard, now);
-        let delivered = self.accessibility.get_mut(&window_id)?.deliver_due(&settings, now);
-        self.hear_delivered(delivered);
+        self.prepare_alerts(window_id, &settings, now);
+        let wake = self.deliver_announcement(window_id, &settings, now);
         let state = self.accessibility.get_mut(&window_id)?;
-        let wake = state.next_wake(&settings);
         let restructured = state.structure != structure;
         if restructured {
             state.structure = structure;
@@ -859,6 +817,9 @@ impl App {
 #[path = "accessibility_tests.rs"]
 mod accessibility_tests;
 
+#[path = "accessibility_alerts.rs"]
+mod alerts;
+
 #[path = "accessibility_tree.rs"]
 mod tree;
 pub(crate) use tree::{build_about_tree, build_tree, segment_node};
@@ -912,6 +873,7 @@ impl App {
                     state.spoken = None;
                     // The model is freed, not only emptied, so nothing stays allocated for it.
                     state.queue = Vec::new();
+                    state.alerts = alerts::AlertSlots::default();
                     state.announced = HashMap::new();
                     if let Ok(mut targets) = state.targets.lock() {
                         *targets = HashMap::new();

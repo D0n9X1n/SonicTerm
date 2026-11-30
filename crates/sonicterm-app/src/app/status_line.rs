@@ -708,7 +708,13 @@ impl App {
         self.current_tab_marks_settings()
     }
 
-    /// Whether the applied alerts sources list `needs_you`, whatever any window last synced.
+    /// The applied alerts sources, read from the configuration rather than a window's last sync,
+    /// so a reader that connected before that sync still hears them.
+    pub(super) fn status_line_alert_sources(&self) -> sonicterm_cfg::status_line::AlertsSettings {
+        self.status_line.resolved.alerts
+    }
+
+    /// Whether the applied alerts sources list `needs_you`.
     pub(super) fn needs_you_listed(&self) -> bool {
         self.status_line.resolved.alerts.needs_you
     }
@@ -720,6 +726,20 @@ impl App {
         for window in self.registry.windows.values_mut() {
             if let Some(settings) = window.alert_settings.as_mut() {
                 settings.needs_you = listed;
+            }
+        }
+    }
+
+    /// Tests: apply exactly these alerts sources, as a reload would.
+    #[cfg(test)]
+    pub(super) fn __test_set_alert_sources(
+        &mut self,
+        sources: sonicterm_cfg::status_line::AlertsSettings,
+    ) {
+        self.status_line.resolved.alerts = sources;
+        for window in self.registry.windows.values_mut() {
+            if window.alert_settings.is_some() {
+                window.alert_settings = Some(sources);
             }
         }
     }
