@@ -301,6 +301,8 @@ fn detached_direct_launch_fixture() {
         while pty.out_rx.try_recv().is_ok() {}
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+    wait_for_child_exit(&pty);
+    assert!(out.with_extension("exited").exists(), "the probe finished its exit work first");
     let facts = std::fs::read_to_string(&out).expect("the probe wrote its facts");
     assert_eq!(facts, "ctty fg", "the child's controlling terminal is the PTY");
     let own = std::fs::OpenOptions::new().read(true).open("/dev/tty");
@@ -327,6 +329,7 @@ fn ctty_probe_fixture() {
     let partial = std::path::PathBuf::from(&out).with_extension("partial");
     std::fs::write(&partial, facts).expect("write");
     std::fs::rename(&partial, &out).expect("publish");
+    write_exit_marker(std::path::Path::new(&out));
 }
 
 /// A direct launch from an app with no controlling terminal gives the program the new PTY and
@@ -726,7 +729,8 @@ fn direct_launch_variables_fixture() {
         while pty.out_rx.try_recv().is_ok() {}
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    wait_for_child_exit(&pty);
+    assert!(out.with_extension("exited").exists(), "the dump finished its exit work first");
     let got = std::fs::read_to_string(&out).expect("written");
     let value = |name: &str| {
         got.lines().find_map(|line| line.strip_prefix(&format!("{name}="))).map(str::to_owned)
@@ -752,7 +756,7 @@ fn direct_launch_variables_fixture() {
 fn environment_dump_fixture() {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    let Some(out) = std::env::var_os("SONICTERM_ENV_DUMP") else {
+    let Some(out_path) = std::env::var_os("SONICTERM_ENV_DUMP") else {
         // When: `SONICTERM_ENV_DUMP` is unset, this was not started by the parent.
         panic!("started by the parent");
     };
@@ -768,9 +772,37 @@ fn environment_dump_fixture() {
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(out)
+        .open(&out_path)
         .expect("create the dump");
     file.write_all(lines.join("\n").as_bytes()).expect("write the variables");
+    drop(file);
+    write_exit_marker(std::path::Path::new(&out_path));
+}
+
+/// The last thing a test-binary child does under a PTY, after a pause that leaves its parent
+/// time to drop the PTY too early: write `<out>.exited` next to its output.
+#[cfg(unix)]
+fn write_exit_marker(out: &std::path::Path) {
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    std::fs::write(out.with_extension("exited"), b"exited").expect("write the exit marker");
+}
+
+/// Wait until the PTY's child has exited, draining its output, so dropping the PTY never ends a
+/// child that is still finishing its exit work (an instrumented test binary writes its coverage
+/// profile then).
+#[cfg(unix)]
+fn wait_for_child_exit(pty: &PtyHandle) {
+    let probe = pty.child_exit_probe();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        while pty.out_rx.try_recv().is_ok() {}
+        if probe.has_exited().expect("probe the child") {
+            // When: the probe saw the child exit, it finished everything it does at exit.
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "the test-binary child did not exit in time");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 /// `source` with comments, string literals and char literals blanked to spaces, so only code can
