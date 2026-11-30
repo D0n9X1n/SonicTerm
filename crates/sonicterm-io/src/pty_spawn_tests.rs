@@ -221,6 +221,7 @@ fn above_lowered_limit_fixture() {
     assert_eq!(launch_reporting_descriptor(&root, || 128), "closed");
 }
 
+/// A descriptor above a lowered open-files limit is not inherited by a directly launched program.
 #[cfg(unix)]
 #[test]
 fn a_descriptor_above_a_lowered_limit_is_not_inherited() {
@@ -328,6 +329,8 @@ fn ctty_probe_fixture() {
     std::fs::rename(&partial, &out).expect("publish");
 }
 
+/// A direct launch from an app with no controlling terminal gives the program the new PTY and
+/// leaves the app without one.
 #[cfg(unix)]
 #[test]
 fn a_direct_launch_leaves_the_app_without_a_terminal() {
@@ -457,6 +460,8 @@ fn a_bare_name_is_found_on_the_path_the_program_gets() {
     assert!(output.status.success() && text.contains("1 passed"), "{text}{errors}");
 }
 
+/// Child fixture: the program is found on, and gets, the one environment snapshot, even when the
+/// environment changes right after it was read.
 #[cfg(unix)]
 #[test]
 #[ignore = "child fixture for a_bare_name_is_found_on_the_path_the_program_gets"]

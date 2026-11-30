@@ -68,6 +68,8 @@ fn c_path(path: &std::path::Path) -> CString {
     c_string(path.as_os_str()).expect("a path without NUL")
 }
 
+/// A descriptor listing entry counts only when its whole name, up to the NUL, is decimal digits
+/// that fit a `c_int`.
 #[test]
 fn a_listing_entry_names_a_descriptor_only_by_its_digits() {
     assert_eq!(descriptor_number(b"12"), Some(12));
@@ -97,6 +99,7 @@ fn record(name: &[u8], length: Option<u16>) -> Vec<u8> {
     bytes
 }
 
+/// Every record of a directory listing buffer is visited, in order.
 #[test]
 fn each_record_of_a_listing_is_read_in_order() {
     let mut records = record(b".", None);
@@ -107,6 +110,8 @@ fn each_record_of_a_listing_is_read_in_order() {
     assert_eq!(names, [None, Some(5), Some(42)]);
 }
 
+/// A zero-length record ends the listing, a record running past the buffer is read up to its end,
+/// and a piece shorter than a header holds nothing.
 #[test]
 fn a_malformed_or_cut_record_stops_the_reading() {
     let mut records = record(b"5", None);
@@ -125,6 +130,8 @@ fn a_malformed_or_cut_record_stops_the_reading() {
     assert!(none.is_empty(), "a piece shorter than a header holds no record");
 }
 
+/// A listing that cannot be opened or read reports itself incomplete, so the caller falls back to
+/// the bounded loop.
 #[test]
 fn a_listing_that_cannot_be_opened_or_read_is_incomplete() {
     let missing = c"/nonexistent-sonicterm-descriptor-listing";
@@ -135,6 +142,7 @@ fn a_listing_that_cannot_be_opened_or_read_is_incomplete() {
     assert!(!close_listed(&c_path(root.path()), &mut [0; 1]), "an unreadable listing");
 }
 
+/// A listing read to its end whose entries name no descriptor closes nothing.
 #[test]
 fn a_listing_without_numbered_entries_closes_nothing() {
     let root = tempfile::tempdir().expect("tempdir");
@@ -152,6 +160,8 @@ fn a_listing_without_numbered_entries_closes_nothing() {
     }
 }
 
+/// The last-resort close loop reaches at least the kernel's descriptor maximum, not just the soft
+/// open-files limit, and stays bounded.
 #[test]
 fn the_fallback_bound_is_the_kernels_not_the_open_files_limit() {
     let bound = ListingRoom::new().bound;
@@ -160,6 +170,8 @@ fn the_fallback_bound_is_the_kernels_not_the_open_files_limit() {
     assert!(bound > 1024 && bound <= 1 << 30, "{bound}");
 }
 
+/// The program's environment is the builder's: its values override the snapshot, removed keys are
+/// gone, `SHELL` is always set, and an interior NUL is refused.
 #[test]
 fn the_environment_keeps_the_builders_values_and_drops_what_it_removed() {
     let snapshot = vec![
@@ -221,6 +233,8 @@ fn closing_fixture() {
     assert!(is_open(kept));
 }
 
+/// In a fixture process, a direct launch's child closes every inheritable descriptor and keeps
+/// those that close on exec.
 #[test]
 fn the_child_closes_every_inheritable_descriptor() {
     let (passed, output) = run_fixture("closing_fixture");
@@ -279,6 +293,7 @@ fn setup_exec_fixture() {
     std::mem::forget(pair);
 }
 
+/// Each failing step of the child's setup is reported by name, run in fixture processes.
 #[test]
 fn the_child_setup_reports_where_it_stopped() {
     for fixture in ["setup_failure_fixture", "setup_exec_fixture"] {
@@ -383,6 +398,8 @@ fn both_limits_lowered_fixture() {
     assert!(!is_open(128), "the descriptor above both limits is closed");
 }
 
+/// With both the soft and hard open-files limits lowered, a descriptor above them is still closed
+/// in the child.
 #[test]
 fn a_descriptor_above_both_lowered_limits_is_closed() {
     let (passed, output) = run_fixture("both_limits_lowered_fixture");
@@ -408,6 +425,7 @@ fn open_list_fixture() {
     assert!(is_open(kept), "a descriptor that closes on exec stays");
 }
 
+/// macOS: the child closes what the process's own descriptor list names, run in a fixture process.
 #[cfg(target_os = "macos")]
 #[test]
 fn the_open_descriptor_list_closes_what_it_names() {

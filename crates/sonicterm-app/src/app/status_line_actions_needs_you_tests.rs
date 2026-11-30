@@ -562,6 +562,7 @@ fn delivered(app: &App, windows: &[WindowId]) -> u64 {
     windows.iter().map(|id| app.accessibility[id].delivered_count()).sum()
 }
 
+/// A raise-only jump says nothing until the target window's focus arrives, then is said once there.
 #[test]
 fn a_jump_that_only_raises_a_window_is_said_once_it_has_focus() {
     let (mut app, here, other, start) = raise_only_jump();

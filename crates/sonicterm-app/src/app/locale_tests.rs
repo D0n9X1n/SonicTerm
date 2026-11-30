@@ -29,6 +29,8 @@ fn sonic_locale_does_not_change_the_test_translator() {
     }
 }
 
+/// Child fixture: under `SONIC_LOCALE`, a test build's app still starts in English and follows
+/// `set_locale` and config reloads, never the environment.
 #[test]
 #[ignore = "child fixture for sonic_locale_does_not_change_the_test_translator"]
 fn pinned_locale_fixture() {
@@ -74,6 +76,8 @@ fn production_translator_fixture() {
     assert_eq!(production("zh-CN"), "zh-CN");
 }
 
+/// The production arm of the translator selection reads `SONIC_LOCALE`, run in a child so the
+/// parent's environment stays untouched.
 #[test]
 fn the_production_translator_follows_the_environment() {
     let out = Command::new(std::env::current_exe().unwrap())
