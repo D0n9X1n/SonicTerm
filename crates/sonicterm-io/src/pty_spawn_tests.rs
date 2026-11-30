@@ -549,7 +549,7 @@ fn path_snapshot_fixture() {
 #[cfg(unix)]
 #[test]
 fn a_direct_launch_that_cannot_close_its_descriptors_is_refused() {
-    use crate::pty::pty_direct_exec::{Failures, FAILURES, UNSAFE_DESCRIPTORS};
+    use crate::pty::pty_direct_exec::{Failures, FAILURES};
     let root = tempfile::tempdir().expect("tempdir");
     let out = root.path().join("ran");
     let spawn = CommandSpawn {
@@ -561,7 +561,11 @@ fn a_direct_launch_that_cannot_close_its_descriptors_is_refused() {
     let result = PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default());
     FAILURES.set(Failures::default());
     let error = result.err().expect("refused");
-    assert_eq!(error.to_string(), format!("cannot run sh: {UNSAFE_DESCRIPTORS}"));
+    // The exact text the user reads, not the constant it is built from, so a changed message fails.
+    assert_eq!(
+        error.to_string(),
+        "cannot run sh: cannot close inherited descriptors safely on this system"
+    );
     std::thread::sleep(std::time::Duration::from_millis(200));
     assert!(!out.exists(), "nothing ran");
     let ran = PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default());

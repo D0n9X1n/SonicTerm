@@ -251,24 +251,32 @@ pub(super) fn close_inheritable(room: &mut ListingRoom) -> bool {
     {
         // Linux 5.11 and later mark every descriptor from 3 close-on-exec in one call, through
         // the raw syscall, which needs no libc symbol and so builds on GNU and musl alike.
-        let marked =
-            // SAFETY: `close_range` only changes this child's own descriptor flags.
-            unsafe {
-                libc::syscall(
-                    libc::SYS_close_range,
-                    3 as libc::c_uint,
-                    libc::c_uint::MAX,
-                    CLOSE_RANGE_CLOEXEC,
-                )
-            };
+        // A test's failed `close_range` never makes the call, so no descriptor is marked behind
+        // the refusal it proves.
         #[cfg(test)]
-        let marked = if room.fail.range { -1 } else { marked };
+        let marked = if room.fail.range { -1 } else { mark_from_three() };
+        #[cfg(not(test))]
+        let marked = mark_from_three();
         if marked == 0 {
             // When: `marked == 0`, every descriptor from 3 now closes at `execve`.
             return true;
         }
     }
     close_without_range(room)
+}
+
+/// Linux: mark every descriptor from 3 close-on-exec with `close_range`; 0 on success.
+#[cfg(target_os = "linux")]
+fn mark_from_three() -> libc::c_long {
+    // SAFETY: `close_range` only changes this child's own descriptor flags.
+    unsafe {
+        libc::syscall(
+            libc::SYS_close_range,
+            3 as libc::c_uint,
+            libc::c_uint::MAX,
+            CLOSE_RANGE_CLOEXEC,
+        )
+    }
 }
 
 /// Without `close_range`: close what this process's descriptor list or listing names. Returns

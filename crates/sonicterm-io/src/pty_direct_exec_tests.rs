@@ -356,8 +356,9 @@ fn a_master_without_a_name_is_refused_off_linux() {
 }
 
 /// Both open-files limits lowered below an inheritable descriptor: the listings name it all the
-/// same, so it closes; with every way of finding descriptors failed, nothing is closed by a guess
-/// and the step reports that it could not close them.
+/// same, so it closes; with every way of finding descriptors failed (Linux: `close_range`, the
+/// listing; macOS: the descriptor list, the listing), nothing is closed or marked close-on-exec,
+/// so fd 128 is still inheritable, and the step reports that it could not close them.
 #[test]
 #[ignore = "child fixture for a_descriptor_above_both_lowered_limits_is_closed"]
 fn both_limits_lowered_fixture() {
@@ -377,7 +378,10 @@ fn both_limits_lowered_fixture() {
     let mut failed = ListingRoom::new();
     failed.fail = Failures { range: true, list: true, listing: true };
     assert!(!close_inheritable(&mut failed), "every way failed: refused");
+    // Open is not enough: a step that marked it close-on-exec would also close it at `execve`,
+    // so it must still be inheritable, proving no way of finding descriptors ran.
     assert!(is_open(128), "nothing was closed by a guess");
+    assert!(!closes_on_exec(128), "fd 128 is still inheritable: nothing marked it either");
     assert!(close_inheritable(&mut ListingRoom::new()), "a listing was read whole");
     assert!(!is_open(128) || closes_on_exec(128), "the descriptor above both limits goes");
 }
