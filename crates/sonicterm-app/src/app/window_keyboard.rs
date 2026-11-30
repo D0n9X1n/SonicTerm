@@ -329,6 +329,11 @@ impl App {
             if focused {
                 window.ime_cursor_throttle.reset();
                 self.registry.frontmost_window = Some(win_id);
+                if let Some(native) = window.window.as_ref() {
+                    // X11 keeps an urgency hint until it is cleared; the window it asked for has
+                    // focus now. Elsewhere this has no effect.
+                    native.request_user_attention(None);
+                }
             } else if self.registry.frontmost_window == Some(win_id) {
                 // When: win_id still owns focus, clear it without cancelling a sibling's newer focus event.
                 self.registry.frontmost_window = None;

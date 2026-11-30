@@ -604,3 +604,14 @@ fn a_jump_that_moved_another_windows_tab_is_said_at_once() {
     let _ = app.flush_accessibility(start + Duration::from_secs(30));
     assert_eq!(app.__test_announcement(here).as_deref(), Some("Alerts tab 2: needs you"));
 }
+
+/// A focus request restores a minimized window first, which the platform otherwise leaves
+/// unfocused, and always asks for attention, so a backend that cannot move focus (Wayland) still
+/// shows where the keys go.
+#[test]
+fn a_focus_request_restores_a_minimized_window_and_asks_for_attention() {
+    use super::{focus_steps, FocusSteps};
+    assert_eq!(focus_steps(Some(true)), FocusSteps { unminimize: true, attention: true });
+    assert_eq!(focus_steps(Some(false)), FocusSteps { unminimize: false, attention: true });
+    assert_eq!(focus_steps(None), FocusSteps { unminimize: false, attention: true });
+}

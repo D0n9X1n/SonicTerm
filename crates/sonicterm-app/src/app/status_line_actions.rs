@@ -710,7 +710,17 @@ impl App {
             self.testing.test_focus_requests.borrow_mut().push(window_id);
             return;
         };
+        let steps = focus_steps(native.is_minimized());
+        if steps.unminimize {
+            // When: the window is minimized, macOS and Windows ignore a focus request for it.
+            native.set_minimized(false);
+        }
         native.focus_window();
+        if steps.attention {
+            // Wayland cannot take focus at all, and another app may refuse it: the window then
+            // asks for attention, so the user can still find where the keys now go.
+            native.request_user_attention(Some(winit::window::UserAttentionType::Informational));
+        }
     }
 
     /// Acknowledge the budget trims of `window_id`'s focused pane, as the last frame saw them.
@@ -737,6 +747,21 @@ impl App {
             window.request_window_redraw();
         }
     }
+}
+
+/// What asking to focus a native window does, given whether it reports being minimized.
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::app) struct FocusSteps {
+    /// Restore the window first: a minimized window ignores a focus request.
+    pub(in crate::app) unminimize: bool,
+    /// Ask for user attention as well, which has no effect once the app holds focus.
+    pub(in crate::app) attention: bool,
+}
+
+/// The steps for a focus request on a window whose minimized state is `minimized` (`None` where
+/// the platform cannot tell).
+pub(in crate::app) fn focus_steps(minimized: Option<bool>) -> FocusSteps {
+    FocusSteps { unminimize: minimized == Some(true), attention: true }
 }
 
 #[cfg(test)]

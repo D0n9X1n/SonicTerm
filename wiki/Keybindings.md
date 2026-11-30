@@ -271,8 +271,10 @@ next tab whose agent reports blocked or error over OSC 7501 (see
 [Usage](Usage)), after the active tab and wrapping, never staying on the active
 tab; with none in this window it goes to the first such tab of another terminal
 window, in the order the windows opened, and asks the platform to bring that
-window forward; the platform may refuse (on Wayland a program cannot take focus,
-and a minimized window is not raised), and then focus stays where it was. It runs
+window forward, restoring it first if it is minimized; the platform may refuse
+(on Wayland a program cannot take focus), and then focus stays where it was and the
+window asks for your attention instead (a bouncing Dock icon on macOS, a flashing
+taskbar button on Windows, an urgency hint on Linux). It runs
 only from a key, a palette entry or a click you made in SonicTerm, so SonicTerm is
 already the active app; an agent's MCP `focus_pane` never brings a window forward.
 Inside the tab, the split whose agent is waiting becomes the active pane, and a
@@ -293,7 +295,8 @@ window. The report window handles those keys itself, so they never become
 global bindings, and an open search field, IME composition or READONLY mode
 receives them first. Copy, search, scrolling, font size and the command palette
 work there as in any window; close-tab and close-pane close the report; new tab,
-new window, config and theme actions run in the main terminal window; paste,
+new window, config and theme actions run in the main terminal window, and a tab
+opened that way takes keyboard focus as `focus_next_needs_you` does; paste,
 splits, tab switching and broadcast do nothing.
 
 Parameterized actions use inline TOML tables:
