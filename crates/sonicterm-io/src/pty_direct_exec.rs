@@ -1,0 +1,111 @@
+//! Unix: start a launcher's resolved program on a PTY by `execve` alone.
+//!
+//! `std::process::Command` (which `portable-pty` uses) runs a program through `execvp`, and libc
+//! retries a file the kernel refuses with `ENOEXEC` through `/bin/sh`. A direct launch promises
+//! never to run a shell, so the child here calls `execve` itself from `pre_exec`: success replaces
+//! the child before std's own exec runs, and a failure is returned as the spawn error.
+
+use std::ffi::{CString, OsStr, OsString};
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+
+use portable_pty::{Child, CommandBuilder, MasterPty};
+
+/// Run `program` with `args` (argv[0] is `program` as resolved), the environment `builder` holds
+/// and working folder `cwd`, as the session leader of the PTY whose master is `master`. Returns the
+/// child, or the `execve` error without having run anything else.
+pub(super) fn spawn_direct(
+    master: &dyn MasterPty,
+    program: &Path,
+    args: &[OsString],
+    cwd: &Path,
+    builder: &CommandBuilder,
+) -> anyhow::Result<Box<dyn Child + Send + Sync>> {
+    let tty = master.tty_name().ok_or_else(|| anyhow::anyhow!("the PTY has no terminal name"))?;
+    let terminal = std::fs::OpenOptions::new().read(true).write(true).open(&tty)?;
+    let c_program = c_string(program.as_os_str())?;
+    let mut argv = vec![c_program.clone()];
+    for arg in args {
+        argv.push(c_string(arg)?);
+    }
+    let envp: Vec<CString> = builder
+        .iter_full_env_as_str()
+        .map(|(key, value)| c_string(OsStr::new(&format!("{key}={value}"))))
+        .collect::<io::Result<_>>()?;
+    // Built before the fork: the child only reads these pointer arrays.
+    let argv_ptrs = pointers(&argv);
+    let envp_ptrs = pointers(&envp);
+    let mut command = std::process::Command::new(program);
+    command
+        .current_dir(cwd)
+        .env_clear()
+        .stdin(terminal.try_clone()?)
+        .stdout(terminal.try_clone()?)
+        .stderr(terminal);
+    // SAFETY: the closure runs in the forked child before exec and calls only async-signal-safe
+    // functions (signal, sigprocmask, setsid, ioctl, close, execve) on memory built before the
+    // fork; it allocates nothing.
+    unsafe {
+        command.pre_exec(move || {
+            for signal in [
+                libc::SIGCHLD,
+                libc::SIGHUP,
+                libc::SIGINT,
+                libc::SIGQUIT,
+                libc::SIGTERM,
+                libc::SIGALRM,
+            ] {
+                libc::signal(signal, libc::SIG_DFL);
+            }
+            let empty: libc::sigset_t = std::mem::zeroed();
+            libc::sigprocmask(libc::SIG_SETMASK, &empty, std::ptr::null_mut());
+            if libc::setsid() == -1 {
+                // When: `setsid` fails, the child cannot lead a session, so it stops here.
+                return Err(io::Error::last_os_error());
+            }
+            #[allow(clippy::cast_lossless)]
+            if libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
+                // When: `TIOCSCTTY` fails, the PTY cannot be the controlling terminal.
+                return Err(io::Error::last_os_error());
+            }
+            // Returns only on failure, which std reports to the parent as the spawn error.
+            libc::execve(argv_ptrs.first(), argv_ptrs.as_ptr(), envp_ptrs.as_ptr());
+            Err(io::Error::last_os_error())
+        });
+    }
+    Ok(Box::new(command.spawn()?))
+}
+
+/// A NUL-terminated copy of `text`; an interior NUL cannot name a program, argument or variable.
+fn c_string(text: &OsStr) -> io::Result<CString> {
+    CString::new(text.as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+}
+
+/// A null-terminated array of pointers into `strings`, which must outlive it.
+fn pointers(strings: &[CString]) -> SendPointers {
+    let mut pointers: Vec<*const libc::c_char> = strings.iter().map(|text| text.as_ptr()).collect();
+    pointers.push(std::ptr::null());
+    SendPointers(pointers)
+}
+
+/// Pointer arrays moved into the `pre_exec` closure, which std requires to be `Send + Sync`.
+struct SendPointers(Vec<*const libc::c_char>);
+
+impl SendPointers {
+    /// The array itself, null-terminated.
+    fn as_ptr(&self) -> *const *const libc::c_char {
+        self.0.as_ptr()
+    }
+
+    /// The first string, or null for an empty array.
+    fn first(&self) -> *const libc::c_char {
+        self.0.first().copied().unwrap_or(std::ptr::null())
+    }
+}
+// SAFETY: the pointers name `CString`s the spawning thread keeps alive until `spawn` returns, and
+// only the forked child, a copy of that thread, reads them.
+unsafe impl Send for SendPointers {}
+// SAFETY: as for `Send`; nothing writes through them.
+unsafe impl Sync for SendPointers {}

@@ -877,6 +877,10 @@ mod pty_writer_file;
 #[path = "pty_spawn.rs"]
 mod pty_spawn;
 
+#[cfg(unix)]
+#[path = "pty_direct_exec.rs"]
+mod pty_direct_exec;
+
 #[path = "pty_reader.rs"]
 mod pty_reader;
 

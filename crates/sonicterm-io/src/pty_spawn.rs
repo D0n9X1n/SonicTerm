@@ -69,7 +69,7 @@ impl PtyHandle {
         apply_child_cwd(&mut builder, opts.cwd.as_deref(), home.as_deref());
         apply_child_pty_env(&mut builder, &opts.term_program);
         apply_extra_env(&mut builder, &opts.extra_env);
-        Self::spawn_built(builder, cmd.to_string(), cols, rows, &opts)
+        Self::spawn_built(builder, None, cmd.to_string(), cols, rows, &opts)
     }
 
     /// Run a launcher's program directly in a new PTY, with no shell.
@@ -104,7 +104,13 @@ impl PtyHandle {
         apply_child_pty_env(&mut builder, &opts.term_program);
         apply_extra_env(&mut builder, &opts.extra_env);
         let program_path = resolved.to_string_lossy().into_owned();
-        Self::spawn_built(builder, program_path, cols, rows, opts)
+        // On Unix the program is started by `execve` alone, so libc never retries it through a
+        // shell; Windows has no such retry.
+        #[cfg(unix)]
+        let direct = Some(DirectLaunch { program: &resolved, args: &spawn.args, cwd: &spawn.cwd });
+        #[cfg(not(unix))]
+        let direct = None;
+        Self::spawn_built(builder, direct, program_path, cols, rows, opts)
             .map_err(|error| sanitize_spawn_error(&spawn.program, &error))
     }
 
@@ -112,6 +118,7 @@ impl PtyHandle {
     /// `diagnostic_timestamps` and `input_seen` are read here.
     fn spawn_built(
         builder: CommandBuilder,
+        direct: Option<DirectLaunch<'_>>,
         program_path: String,
         cols: u16,
         rows: u16,
@@ -123,7 +130,24 @@ impl PtyHandle {
         let pty_system = native_pty_system();
         let pair = pty_system.openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })?;
 
-        let child = pair.slave.spawn_command(builder)?;
+        let child = match direct {
+            #[cfg(unix)]
+            Some(direct) => {
+                // When: `direct` holds a launcher's program, `execve` alone starts it.
+                crate::pty::pty_direct_exec::spawn_direct(
+                    &*pair.master,
+                    direct.program,
+                    direct.args,
+                    direct.cwd,
+                    &builder,
+                )?
+            }
+            _ => {
+                // A shell, or any launch on Windows: portable-pty
+                // starts `builder` as before.
+                pair.slave.spawn_command(builder)?
+            }
+        };
         drop(pair.slave);
 
         let master = pair.master;
@@ -248,6 +272,17 @@ impl PtyHandle {
             process_identity,
         })
     }
+}
+
+/// A program started by `execve` alone: its resolved path, its arguments and its folder.
+#[derive(Clone, Copy)]
+pub(super) struct DirectLaunch<'a> {
+    #[cfg_attr(not(unix), allow(dead_code))]
+    program: &'a Path,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    args: &'a [std::ffi::OsString],
+    #[cfg_attr(not(unix), allow(dead_code))]
+    cwd: &'a Path,
 }
 
 /// Pid and start token of the retained, unreaped child; `None` when either is unavailable.

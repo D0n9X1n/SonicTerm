@@ -79,3 +79,61 @@ fn spawn_errors_are_sanitized() {
     let error = sanitize_spawn_error(std::ffi::OsStr::new("/secret/dir/tool"), &native);
     assert_eq!(error.to_string(), "cannot run tool: permission denied");
 }
+
+/// Files the kernel refuses with `ENOEXEC` fail the spawn and never run through `/bin/sh`, as
+/// libc's `execvp` would run them: a `#!` line with no newline, and one longer than the kernel
+/// reads whose next line a shell would run.
+#[cfg(unix)]
+#[test]
+fn a_file_the_kernel_refuses_never_runs_in_a_shell() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().expect("tempdir");
+    let marker = root.path().join("a-shell-ran");
+    let unterminated = root.path().join("unterminated");
+    std::fs::write(&unterminated, b"#!/usr/bin/false").expect("write");
+    let long = root.path().join("long");
+    let line = format!("#!/{}\ntouch '{}'\n", "x".repeat(700), marker.display());
+    std::fs::write(&long, line).expect("write");
+    for file in [&unterminated, &long] {
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let spawn = CommandSpawn {
+            program: file.clone().into_os_string(),
+            args: Vec::new(),
+            cwd: root.path().to_path_buf(),
+        };
+        let result = PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default());
+        assert!(result.is_err(), "{}: the spawn reports the refusal", file.display());
+    }
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(!marker.exists(), "no shell ran the file");
+}
+
+/// A `#!` script still runs directly, with exactly its argv, in its folder.
+#[cfg(unix)]
+#[test]
+fn a_script_runs_directly_with_its_argv_and_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().expect("tempdir");
+    let out = root.path().join("out");
+    let script = root.path().join("script");
+    let body = format!(
+        "#!/bin/sh\nprintf '%s|%s|%s|%s' \"$0\" \"$1\" \"$(pwd -P)\" \"$TERM\" > '{}'\n",
+        out.display()
+    );
+    std::fs::write(&script, body).expect("write");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let cwd = root.path().canonicalize().expect("canonical");
+    let spawn = CommandSpawn {
+        program: script.clone().into_os_string(),
+        args: vec!["a b".into()],
+        cwd: cwd.clone(),
+    };
+    let _pty = PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default()).expect("runs");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !out.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let text = std::fs::read_to_string(&out).expect("the script wrote its facts");
+    assert_eq!(text, format!("{}|a b|{}|xterm-256color", script.display(), cwd.display()));
+}
