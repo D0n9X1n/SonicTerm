@@ -142,6 +142,18 @@ fn the_accessibility_tests_pass_under_every_locale() {
         // When: this is itself a child run, it does not start more.
         return;
     }
+    // How many accessibility tests there are, as the harness lists them: every run must pass all
+    // of them, so a filter that matches nothing, or a run that skips some, fails.
+    let listed = Command::new(std::env::current_exe().unwrap())
+        .args(["app::accessibility", "--list"])
+        .env(LEAF, "1")
+        .output()
+        .expect("list the accessibility tests");
+    let expected = String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .filter(|line| line.ends_with(": test"))
+        .count();
+    assert!(expected > 0, "no accessibility test is listed");
     for locale in [None, Some("ja"), Some("zh-CN")] {
         let mut child = Command::new(std::env::current_exe().unwrap());
         child.args(["app::accessibility", "--test-threads=4"]).env(LEAF, "1");
@@ -152,6 +164,22 @@ fn the_accessibility_tests_pass_under_every_locale() {
         let out = child.output().expect("run the accessibility tests");
         let text = String::from_utf8_lossy(&out.stdout);
         let errors = String::from_utf8_lossy(&out.stderr);
-        assert!(out.status.success() && text.contains(" passed;"), "{locale:?}: {text}{errors}");
+        let summary = format!("test result: ok. {expected} passed;");
+        assert!(out.status.success() && text.contains(&summary), "{locale:?}: {text}{errors}");
     }
+}
+
+/// `translator` pins the locale only in test builds: its pin is exactly the test cfg, so a
+/// production build always takes the environment's translator, whose behavior the fixture above
+/// checks. The cfg is fixed at compile time, so a test build cannot run the production arm
+/// through `translator` itself; this reads the one line that decides it.
+#[test]
+fn only_test_builds_pin_the_translator() {
+    let source = include_str!("locale.rs");
+    let (_, body) = source.split_once("pub(super) fn translator(").expect("translator");
+    let body = body.split("\n}\n").next().unwrap_or(body);
+    assert!(
+        body.contains("select_translator(requested, cfg!(any(test, feature = \"test-support\")))"),
+        "{body}"
+    );
 }
