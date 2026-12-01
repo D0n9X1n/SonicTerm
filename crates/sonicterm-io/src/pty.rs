@@ -874,6 +874,9 @@ mod pty_resize;
 #[path = "pty_writer_file.rs"]
 mod pty_writer_file;
 
+#[cfg(unix)]
+#[path = "pty_direct.rs"]
+mod pty_direct;
 #[path = "pty_spawn.rs"]
 mod pty_spawn;
 
@@ -914,7 +917,8 @@ use pty_session::terminate_unix_session;
 pub use pty_shell::passwd_home;
 pub use pty_shell::{
     apply_child_pty_env, apply_extra_env, default_lang_utf8_locale, default_lc_ctype_utf8_locale,
-    shell_startup_args, should_apply_utf8_locale_fallback, SHELL_TOKEN_ENV,
+    shell_startup_args, should_apply_utf8_locale_fallback, ChildEnv, ChildEnvironment,
+    SHELL_TOKEN_ENV,
 };
 use pty_shell::{apply_clean_e2e_environment, resolve_spawn_shell};
 use pty_writer::spawn_writer_thread;

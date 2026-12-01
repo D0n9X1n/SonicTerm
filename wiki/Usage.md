@@ -912,7 +912,8 @@ to the program, so `sonicterm -e ls -T x` passes `-T x` to `ls`.
   syntax, run the shell yourself: `sonicterm -e sh -c 'make && make test'`.
 - **Program lookup.** A bare name is searched on `PATH` (absolute entries only); a
   path runs as given, relative to the first tab's directory. On Linux and macOS a
-  text file runs only when it starts with `#!`. On Windows `.exe` and `.com` are
+  text file runs only when it starts with `#!` naming an interpreter, and a file
+  the system cannot run is refused, never handed to a shell. On Windows `.exe` and `.com` are
   found; `.bat` and `.cmd` files are refused, because Windows would run them through
   `cmd.exe` with quoting SonicTerm cannot make safe. Run them with
   `sonicterm-windows.exe -e cmd /c script.bat`.

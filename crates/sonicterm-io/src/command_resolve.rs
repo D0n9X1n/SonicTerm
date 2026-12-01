@@ -183,11 +183,11 @@ mod platform {
     /// A file this user may execute but not read is allowed: a shell fallback
     /// could not read it either.
     fn check_header(candidate: &Path, name: &str) -> Result<(), CommandSpawnError> {
-        let mut header = Vec::with_capacity(4);
+        let mut header = Vec::with_capacity(HEADER_BYTES);
         match std::fs::File::open(candidate) {
             Ok(file) => {
                 // When: `file` opened, read its first bytes; a short or failed read leaves fewer, which is refused.
-                let _ = file.take(4).read_to_end(&mut header);
+                let _ = file.take(HEADER_BYTES as u64).read_to_end(&mut header);
             }
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
                 // When: `PermissionDenied` on an execute-only file means no shell fallback could read it either.
@@ -205,9 +205,26 @@ mod platform {
         Err(CommandSpawnError::NoInterpreterLine { program: name.to_string() })
     }
 
-    /// Whether `header` starts a `#!` script or this platform's native executable.
+    /// How much of a file's start the header check reads: enough for the kernel's whole `#!` line.
+    const HEADER_BYTES: usize = 512;
+
+    /// Whether `header` starts a `#!` script naming an interpreter, or this platform's native
+    /// executable.
     pub(super) fn is_known_header(header: &[u8]) -> bool {
-        header.starts_with(b"#!") || NATIVE_MAGIC.iter().any(|magic| header.starts_with(magic))
+        if let Some(line) = header.strip_prefix(b"#!") {
+            // When: `header` starts with `#!`, the kernel runs it only when the line names an interpreter.
+            return names_interpreter(line);
+        }
+        NATIVE_MAGIC.iter().any(|magic| header.starts_with(magic))
+    }
+
+    /// Whether the rest of a `#!` line, `line`, names an interpreter: its first character after
+    /// blanks is neither a line end, a `#` (which the macOS kernel also reads as one), a carriage
+    /// return nor a NUL. The kernel refuses a line with none (`ENOEXEC`).
+    fn names_interpreter(line: &[u8]) -> bool {
+        line.iter()
+            .find(|byte| !matches!(byte, b' ' | b'\t'))
+            .is_some_and(|first| !matches!(first, b'\n' | b'\r' | b'#' | b'\0'))
     }
 
     /// Mach-O thin (32/64-bit, both byte orders) and universal headers.

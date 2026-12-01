@@ -659,7 +659,7 @@ Windows 可执行文件是 `sonicterm-windows.exe`，选项相同。
   `-e "cmd args"` 指名为 `cmd args` 的程序。需要 shell 语法时，请自己运行 shell：
   `sonicterm -e sh -c 'make && make test'`。
 - **程序查找。**单独的名称在 `PATH` 中查找（只用绝对路径条目）；路径按原样运行，
-  相对第一个标签页的目录解析。在 Linux 和 macOS 上，文本文件只有以 `#!` 开头才会运行。
+  相对第一个标签页的目录解析。在 Linux 和 macOS 上，文本文件只有以指明解释器的 `#!` 开头才会运行；系统无法运行的文件会被拒绝，绝不交给 shell。
   在 Windows 上可以找到 `.exe` 和 `.com`；`.bat` 和 `.cmd` 文件会被拒绝，因为 Windows
   会通过 `cmd.exe` 运行它们，而 SonicTerm 无法保证其引号处理安全。请用
   `sonicterm-windows.exe -e cmd /c script.bat` 运行。

@@ -194,6 +194,43 @@ fn unix_default_shell_rejects_non_executable_candidates() {
     );
 }
 
+/// The default a child's `SHELL` gets reads no environment and always names an executable: the
+/// account's passwd shell when this user may run it, else `/bin/sh`.
+#[cfg(unix)]
+#[test]
+fn the_default_for_a_child_shell_is_executable() {
+    let shell = default_shell_for_env();
+    assert!(unix_shell_is_executable(Path::new(&shell)), "{shell}");
+    let passwd = passwd_shell().filter(|candidate| unix_shell_is_executable(Path::new(candidate)));
+    assert_eq!(shell, passwd.unwrap_or_else(|| "/bin/sh".into()));
+}
+
+/// A shell is executable only when this user may run it: a file whose execute bits are all for
+/// other users fails `access(X_OK)` and is passed over, and a directory is never a shell. Root may
+/// run any file with an execute bit, so the per-user case is checked only for other users.
+#[cfg(unix)]
+#[test]
+fn a_shell_only_another_user_may_run_is_not_executable() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().expect("tempdir");
+    let others_only = root.path().join("others-only");
+    std::fs::write(&others_only, b"#!/bin/sh\n").expect("write fixture");
+    std::fs::set_permissions(&others_only, std::fs::Permissions::from_mode(0o611))
+        .expect("chmod fixture");
+    let owned = root.path().join("owned");
+    std::fs::write(&owned, b"#!/bin/sh\n").expect("write fixture");
+    std::fs::set_permissions(&owned, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    assert!(unix_shell_is_executable(&owned));
+    assert!(!unix_shell_is_executable(root.path()), "a directory is not a shell");
+    let euid =
+        // SAFETY: `geteuid` only reads this process's effective user id.
+        unsafe { libc::geteuid() };
+    let is_root = euid == 0;
+    if !is_root {
+        assert!(!unix_shell_is_executable(&others_only), "only other users may run it");
+    }
+}
+
 #[cfg(target_os = "windows")]
 #[test]
 fn windows_default_shell_prefers_registered_pwsh_before_store_and_legacy() {

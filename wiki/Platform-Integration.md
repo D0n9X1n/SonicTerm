@@ -381,7 +381,9 @@ and in-process tab movement remain available.
 
 Automatic shell selection chooses the first executable candidate in this order:
 `$SHELL`, the current user's passwd shell from `getpwuid_r`, then `/bin/sh`.
-Explicit shell configuration wins.
+Executable means a regular file that passes `access(X_OK)` for the current user,
+so a shell only another user may run is passed over. Explicit shell configuration
+wins.
 
 A portable package resolves the executable-adjacent `assets/`; a Debian install
 resolves `/usr/share/sonicterm/assets`. Startup verifies the bundled Symbols
@@ -409,9 +411,27 @@ When `HOME` is unset or empty, the home is the account's passwd home directory
   entries. A path is used as given; a relative path resolves against the launch
   directory.
 - The target must be a regular file that passes `access(X_OK)` and starts with
-  `#!` or the platform's native executable magic (ELF on Linux, Mach-O on macOS).
-  libc's `execvp` retries a file the kernel rejects with `ENOEXEC` through
-  `/bin/sh`; refusing such a file first keeps that shell path from running.
+  `#!` naming an interpreter, or the platform's native executable magic (ELF on
+  Linux, Mach-O on macOS). A `#!` line with no interpreter (blank, or a `#`, line
+  end or NUL first) is refused.
+- On Linux and macOS the program starts with `execve` alone, on a PTY pair
+  SonicTerm opens itself, so no shell runs whatever the kernel says: libc's
+  `execvp`, which `std::process::Command` and `portable-pty` end in, retries a
+  file the kernel rejects with `ENOEXEC` through `/bin/sh`, even an absolute path.
+  A refused format is reported as "the system cannot run this file's format, and
+  no shell is used". The child leads a new session with the held terminal as its
+  controlling terminal and its standard streams, marks every other inherited
+  descriptor close-on-exec, and gets one snapshot of SonicTerm's environment,
+  values that are not UTF-8 included, with `SHELL` defaulted only when none was
+  inherited, to the account's shell when this user may run it, else `/bin/sh`.
+  argv[0] is the resolved path. The child finds the descriptors in its own table,
+  not from a bound read before the fork, so one opened above a limit lowered since
+  is still marked: Linux uses one `close_range` call, else the child's own
+  `/proc/self/fd` listing, accepted only when it is on procfs and lists a pipe
+  the child has just made, which no other process holds; macOS walks the child's table up to the size the kernel
+  reports for it, and refuses a table of more than 2^20 entries. A descriptor is
+  never closed, since macOS kills a process that closes a guarded one. With no way
+  to find every descriptor the launch is refused.
 - The working directory must exist when the program starts; it never falls back
   to `$HOME`.
 - A failure opens the tab, writes the reason into its own grid, shows a

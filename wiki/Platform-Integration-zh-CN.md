@@ -302,7 +302,8 @@ backdrop 或跨进程标签页拖放。Linux shell 会在共享 app runner 上�
 ### Shell、字体与资源
 
 自动 shell 选择按顺序采用第一个可执行候选：`$SHELL`、`getpwuid_r` 返回的当前用户
-passwd shell、最后 `/bin/sh`。显式 shell 配置优先。
+passwd shell、最后 `/bin/sh`。可执行指当前用户能通过 `access(X_OK)` 检查的普通文件，因此只有其他用户
+能运行的 shell 会被跳过。显式 shell 配置优先。
 
 便携包使用 executable 相邻的 `assets/`；Debian 安装使用
 `/usr/share/sonicterm/assets`。启动时会检查内置的 Symbols Nerd Font Mono，把字体目录在原生
@@ -322,9 +323,17 @@ panic。用法错误会把用法打印到标准错误，记录一条写明参数
 
 - 不含 `/` 的名称在 SonicTerm 自己的 `PATH` 中查找，只使用绝对路径条目。路径按原样
   使用；相对路径相对启动目录解析。
-- 目标必须是通过 `access(X_OK)` 的普通文件，并以 `#!` 或平台原生可执行文件 magic
-  （Linux 为 ELF，macOS 为 Mach-O）开头。内核以 `ENOEXEC` 拒绝的文件会被 libc 的
-  `execvp` 交给 `/bin/sh` 重试；预先拒绝这类文件，可确保这条 shell 路径不会运行。
+- 目标必须是通过 `access(X_OK)` 的普通文件，并以指明解释器的 `#!`，或平台原生可执行文件 magic
+  （Linux 为 ELF，macOS 为 Mach-O）开头。没有解释器的 `#!` 行（空白，或首先出现 `#`、行尾或 NUL）会被拒绝。
+- 在 Linux 和 macOS 上，程序只用 `execve` 启动，运行在 SonicTerm 自己打开的 PTY 对上，因此无论内核如何回应，
+  都不会运行 shell：`std::process::Command` 和 `portable-pty` 最终调用的 libc `execvp`，会把内核以 `ENOEXEC`
+  拒绝的文件交给 `/bin/sh` 重试，绝对路径也不例外。格式被拒绝时报告“系统无法运行此文件的格式，且不使用
+  shell”。子进程以持有的终端作为控制终端和标准流，开启新会话；把其余每个继承的描述符标记为 close-on-exec；
+  并获得 SonicTerm 环境的一次快照，包括非 UTF-8 的值，只在没有继承 `SHELL` 时才补上默认值：当前用户可以运行时
+  使用账户的 shell，否则为 `/bin/sh`。argv[0] 为解析后的路径。子进程在自己的描述符表中查找描述符，而不是使用 fork
+  之前读取的上限，因此在上限后来被调低之前打开、位于其上的描述符仍会被标记：Linux 使用一次 `close_range` 调用，
+  否则读取子进程自己的 `/proc/self/fd` 列表，且只在它位于 procfs、并列出子进程刚创建的一个管道（没有其他进程持有它）时才采用；macOS 遍历子进程的描述符表，直到内核为它报告的大小，表项超过 2^20
+  时拒绝启动。描述符从不关闭，因为 macOS 会杀死关闭受保护描述符的进程。无法找到全部描述符时拒绝启动。
 - 程序启动时工作目录必须存在；不会退回到 `$HOME`。
 - 失败时仍打开标签页，把原因写入该标签页自己的网格，显示通知，且不启动任何其它进程。
 
