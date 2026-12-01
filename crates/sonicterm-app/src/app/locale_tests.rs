@@ -142,17 +142,19 @@ fn the_accessibility_tests_pass_under_every_locale() {
         // When: this is itself a child run, it does not start more.
         return;
     }
-    // How many accessibility tests there are, as the harness lists them: every run must pass all
-    // of them, so a filter that matches nothing, or a run that skips some, fails.
-    let listed = Command::new(std::env::current_exe().unwrap())
-        .args(["app::accessibility", "--list"])
-        .env(LEAF, "1")
-        .output()
-        .expect("list the accessibility tests");
-    let expected = String::from_utf8_lossy(&listed.stdout)
-        .lines()
-        .filter(|line| line.ends_with(": test"))
-        .count();
+    // How many accessibility tests a plain run executes, as the harness lists them: every run must
+    // pass all of them, so a filter that matches nothing, or a run that skips some, fails. `--list`
+    // also lists ignored tests (the wide model sweep), which a plain run does not execute.
+    let listed = |extra: &[&str]| {
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["app::accessibility", "--list"])
+            .args(extra)
+            .env(LEAF, "1")
+            .output()
+            .expect("list the accessibility tests");
+        String::from_utf8_lossy(&out.stdout).lines().filter(|line| line.ends_with(": test")).count()
+    };
+    let expected = listed(&[]) - listed(&["--ignored"]);
     assert!(expected > 0, "no accessibility test is listed");
     for locale in [None, Some("ja"), Some("zh-CN")] {
         let mut child = Command::new(std::env::current_exe().unwrap());

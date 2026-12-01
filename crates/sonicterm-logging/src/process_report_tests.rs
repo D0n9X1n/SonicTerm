@@ -481,3 +481,15 @@ fn the_footprint_peak_is_never_below_the_current_figure_under_allocation() {
     }
     assert_eq!(inverted, 0, "{inverted} of 2000 samples read a peak below the current figure");
 }
+
+/// Contract: a listed pid whose open fails because it names no process any more is absent, like
+/// one whose handle is signaled; one that is running, or that exists but refuses the open (a
+/// protected process), stays present. Windows Tool Help can list a just-exited pid whose object
+/// is already gone, which a child test saw as "still listed after exit" with no start token.
+#[test]
+fn a_listed_pid_that_names_no_process_is_absent() {
+    assert!(!listed_and_present(ListedOpen::Signaled), "an exited process is absent");
+    assert!(!listed_and_present(ListedOpen::Gone), "a pid that names no process is absent");
+    assert!(listed_and_present(ListedOpen::Running), "a running process is present");
+    assert!(listed_and_present(ListedOpen::Refused), "a protected process stays present");
+}

@@ -55,6 +55,27 @@ pub fn sample_footprint() -> ProcessFootprint {
     platform::footprint()
 }
 
+/// What opening a process that the process table listed told about it (Windows Tool Help keeps
+/// listing a process for a moment after its object goes away).
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ListedOpen {
+    /// Opened, and its handle is signaled: it has exited, and an open handle keeps its object.
+    Signaled,
+    /// Opened, and still running.
+    Running,
+    /// No such process any more: the open failed because the pid names no process.
+    Gone,
+    /// It exists but cannot be opened, such as a protected process.
+    Refused,
+}
+
+/// Whether a process the table listed is still present, from what opening it told.
+#[cfg(any(windows, test))]
+pub(crate) fn listed_and_present(open: ListedOpen) -> bool {
+    matches!(open, ListedOpen::Running | ListedOpen::Refused)
+}
+
 /// `peak` reported for a figure now at `current`, raised to `current` when it reads below it: the
 /// kernel updates a footprint and its peak separately, so one query can return a peak that lags
 /// the figure it bounds. A missing peak stays missing.

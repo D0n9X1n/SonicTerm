@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use windows::Win32::Foundation::{CloseHandle, LocalFree, FILETIME, HANDLE, HLOCAL, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{
+    CloseHandle, LocalFree, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, HLOCAL, WAIT_OBJECT_0,
+};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, Thread32First, Thread32Next,
     PROCESSENTRY32W, TH32CS_SNAPPROCESS, TH32CS_SNAPTHREAD, THREADENTRY32,
@@ -17,7 +19,10 @@ use windows::Win32::System::Threading::{
     THREAD_QUERY_LIMITED_INFORMATION,
 };
 
-use super::{group_thread_names, MemoryMetric, ProcessFootprint, ProcessTable, ThreadSummary};
+use super::{
+    group_thread_names, listed_and_present, ListedOpen, MemoryMetric, ProcessFootprint,
+    ProcessTable, ThreadSummary,
+};
 
 /// A kernel handle closed when this owner drops.
 struct OwnedHandle(HANDLE);
@@ -45,27 +50,41 @@ fn open_process(pid: u32) -> Option<OwnedHandle> {
     Some(OwnedHandle(handle))
 }
 
-/// Whether `pid` has exited although some open handle still keeps its process object alive.
+/// What opening a pid that Tool Help listed tells about it.
 ///
-/// Tool Help keeps listing such a process, so a listed pid is checked here: a process handle
-/// is signaled once the process exits. The exit code cannot tell, since `STILL_ACTIVE` (259)
-/// is also a legal exit code. A process this one cannot open for `PROCESS_SYNCHRONIZE`, such
-/// as a protected one, is not known to have exited and stays listed.
-fn has_exited(pid: u32) -> bool {
+/// Tool Help keeps listing a process for a moment after it exits: while some open handle still
+/// keeps its object (the handle is then signaled; the exit code cannot tell, since
+/// `STILL_ACTIVE` (259) is also a legal exit code), and briefly after the object is gone (the
+/// open then fails with `ERROR_INVALID_PARAMETER`, the pid names no process). A process this one
+/// cannot open for another reason, such as a protected one, is not known to have exited.
+fn open_listed(pid: u32) -> ListedOpen {
     let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
     let opened =
         // SAFETY: `OpenProcess` takes only plain values and returns an owned handle on success.
         unsafe { OpenProcess(access, false, pid) };
-    let Ok(raw) = opened else {
-        // When: `opened` failed, the process is gone from the table or protected; keep it.
-        return false;
+    let raw = match opened {
+        Ok(raw) => raw,
+        Err(error) if error.code() == ERROR_INVALID_PARAMETER.to_hresult() => {
+            // When: `error` is `ERROR_INVALID_PARAMETER`, no process has this pid any more.
+            return ListedOpen::Gone;
+        }
+        Err(_) => {
+            // When: `opened` failed with another error, the process exists but is protected.
+            return ListedOpen::Refused;
+        }
     };
     let handle = OwnedHandle(raw);
     let waited =
         // SAFETY: `handle.0` is a live process handle opened with `PROCESS_SYNCHRONIZE`, and a
         // zero timeout only polls its signaled state; `handle` closes it on every path.
         unsafe { WaitForSingleObject(handle.0, 0) };
-    waited == WAIT_OBJECT_0
+    // A signaled handle means the process exited and only a handle keeps its object.
+    if waited == WAIT_OBJECT_0 {
+        ListedOpen::Signaled
+    } else {
+        // When: `waited` is not `WAIT_OBJECT_0`, the process is still running.
+        ListedOpen::Running
+    }
 }
 
 /// The creation `FILETIME` of `handle`'s process as one 64-bit token.
@@ -105,8 +124,8 @@ pub(super) struct Table {
 impl ProcessTable for Table {
     fn name(&self, pid: u32) -> Option<String> {
         let (_, name) = self.entries.get(&pid)?;
-        if has_exited(pid) {
-            // When: `has_exited(pid)` holds, only a lingering handle keeps it listed; absent.
+        if !listed_and_present(open_listed(pid)) {
+            // When: the listed pid has exited or names no process any more, it is absent.
             return None;
         }
         Some(name.clone())

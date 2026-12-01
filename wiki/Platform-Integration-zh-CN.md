@@ -314,8 +314,10 @@ Fontconfig discovery 前传给 `FontStack`，并在字体重载时继续保留�
 `sonicterm` 通过共用的启动器语法读取 `std::env::args_os()`，因此非 Unicode 参数不会导致
 panic。用法错误会把用法打印到标准错误，记录一条写明参数位置和规则的 `warn`，并以 `2`
 退出；`--help` 以 `0` 退出。每次启动都是一个拥有新窗口的新进程，没有单实例 IPC。没有
-`--dir` 时，第一个标签页从进程工作目录开始，否则使用 `$HOME`，这正是 KIO 和 Debian
-启动器预期的行为。后续标签页沿用原规则：活动窗格的 OSC 7 目录，否则 `$HOME`。
+`--dir` 时，第一个标签页从进程工作目录开始，否则使用主目录，这正是 KIO 和 Debian
+启动器预期的行为。后续标签页沿用原规则：活动窗格的 OSC 7 目录，否则主目录。
+主目录即 `$HOME`；`HOME` 未设置或为空时，使用账户 passwd 记录中的主目录，因此清除了
+`HOME` 的启动器仍会在那里打开。
 
 `-e`、`--command` 和 `--` 通过 `PtyHandle::spawn_command` 直接运行程序，绝不经过 shell：
 

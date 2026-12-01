@@ -397,8 +397,10 @@ non-Unicode argument never panics. A usage error prints usage to standard error,
 logs one `warn` naming the argument position and rule, and exits `2`; `--help`
 exits `0`. Every launch is a new process with a new window; there is no
 single-instance IPC. Without `--dir`, the first tab starts in the process's
-working directory, else `$HOME`, which is what KIO and Debian launchers expect.
-Later tabs keep their rules: the active pane's OSC 7 directory, else `$HOME`.
+working directory, else the home folder, which is what KIO and Debian launchers expect.
+Later tabs keep their rules: the active pane's OSC 7 directory, else the home folder.
+The home folder is `$HOME`; when `HOME` is unset or empty, it is the account's home from
+its passwd record, so a launcher that clears `HOME` still opens there.
 
 `-e`, `--command` and `--` run the program directly through
 `PtyHandle::spawn_command`, never through a shell:
