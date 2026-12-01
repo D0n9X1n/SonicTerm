@@ -3,7 +3,7 @@
 //! This binary is its own child: run with `--argv-echo-child OUT`, it writes
 //! its argv[0], its cwd and then each later argument as one hex line (raw bytes on Unix,
 //! UTF-16 code units on Windows) to `OUT`. Run plainly, it spawns itself
-//! through `PtyHandle::spawn_command` and compares those lines exactly, so the
+//! through `SelfSpawnedPty::spawn_command` and compares those lines exactly, so the
 //! assertion never depends on shell or console rendering.
 
 #![warn(clippy::min_ident_chars)]
@@ -12,7 +12,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use sonicterm_io::pty::{CommandSpawn, PtyHandle, ShellSpawnOpts};
+use sonicterm_io::pty::{CommandSpawn, ShellSpawnOpts};
 use sonicterm_io::self_spawn::SelfSpawnedPty;
 
 const CHILD_FLAG: &str = "--argv-echo-child";
@@ -132,7 +132,7 @@ fn run_parent() {
 }
 
 /// Poll for the child's record while draining PTY output, within a fixed bound.
-fn wait_for_record(pty: &PtyHandle, out: &Path) -> String {
+fn wait_for_record(pty: &SelfSpawnedPty, out: &Path) -> String {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         while pty.out_rx.try_recv().is_ok() {}

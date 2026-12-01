@@ -268,9 +268,15 @@ Unicode 文件交付、精确目标身份及清理；它们不合成或验证物
 - 为 coverage 构建的 test binary 在退出时写入 profile。若测试以自身可执行文件启动子进程，
   并在子进程仍在退出时 drop 其 PTY，profile 会被截断，合并随之失败。所有这类测试都经过
   `sonicterm_io::self_spawn::SelfSpawnedPty`：它在 drop 前有界地等待子进程自行退出，超时则令测试失败。
-  把 PTY 交给 app 的测试，要等待随之返回的 `PtyExitWait`。`every_self_spawn_goes_through_the_helper`
-  扫描整个 workspace，发现其它在 PTY 下启动自身的测试即失败；只豁免两个有意结束子进程、且不在
-  coverage 内的 Windows 函数，并逐一写明原因。不使用 LLVM 的连续模式（`%c`）：在 macOS 上 counters
+  把 PTY 交给 app 的测试，要等待随之返回的 `PtyExitWait`；若 app 在看到子进程退出之前已开始拆除 PTY，
+  该等待返回 false。`every_self_spawn_goes_through_the_helper` 按文件扫描整个 workspace，默认拒绝：
+  `self_spawn.rs` 之外的文件，只要既提到自身可执行文件（`current_exe` 或 `CARGO_BIN_EXE_` 名称），
+  又能触及 `PtyHandle`（该名称、`use ... as` 别名或 `pty::*` glob），就会失败，除非具名 allowlist
+  列出该文件并写明原因。扫描前先清空注释与字面量；路径在所有平台上都以 `/` 比较和报告。allowlist
+  的每个条目列出具体函数，而不是整个文件：两个有意结束子进程、且不在 coverage 内的 Windows 函数，
+  可以在 PTY 下运行测试自身的可执行文件；三个测试文件列出通过 `PtyHandle` 启动 shell 或脚本的函数，
+  这些函数不得提到自身可执行文件。被列出的文件若在 `use` 项与所列函数之外触及 `PtyHandle` 即失败；
+  所列函数已不存在或不再需要该条目时也会失败。不使用 LLVM 的连续模式（`%c`）：在 macOS 上 counters
   段没有按页对齐，运行时会报告这一点。
 - `cargo deny --locked check` 在 `linux-core` job 与本地 gate 中，对所有 target 执行 `deny.toml`
   中的 advisory、license、ban 与 source policy。审计通过不代表被忽略的 advisory 已消失：每个

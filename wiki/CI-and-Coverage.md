@@ -399,10 +399,21 @@ gestures. See [Platform Integration](Platform-Integration).
   such test goes through `sonicterm_io::self_spawn::SelfSpawnedPty`, which waits
   up to a bound for the child to exit on its own before the drop and fails the
   test if it does not. A test that hands the PTY to the app waits on the
-  `PtyExitWait` it gets back. `every_self_spawn_goes_through_the_helper` scans
-  the workspace and fails on any other self-spawn under a PTY. It exempts only
-  two Windows functions that end their child on purpose and are outside
-  coverage, each named with its reason. LLVM's continuous mode (`%c`) is not
+  `PtyExitWait` it gets back. That wait returns false if the app began tearing
+  down the PTY before the child was seen to exit. `every_self_spawn_goes_through_the_helper`
+  scans the workspace file by file and denies by default. A file outside
+  `self_spawn.rs` that names its own executable (`current_exe`, or a
+  `CARGO_BIN_EXE_` name) and can reach `PtyHandle` (the name, a `use ... as`
+  alias, or a `pty::*` glob) fails, unless a named allowlist lists the file
+  with its reason. Comments and literals are blanked first, and paths are
+  compared and reported with `/` on every platform. Each allowlist entry names
+  its functions, not the whole file. Two Windows functions that end their child
+  on purpose, outside coverage, may run the test's own executable under a PTY.
+  Three test files list the functions that spawn a shell or script through
+  `PtyHandle`, and those functions may not name the executable. A listed file
+  that reaches `PtyHandle` anywhere else, outside a `use` item, fails, and so
+  does a listed function that is gone or no longer needs its entry. LLVM's
+  continuous mode (`%c`) is not
   used: on macOS the counters section is not page-aligned, and the runtime says
   so.
 - `cargo deny --locked check` enforces the advisory, license, ban, and source

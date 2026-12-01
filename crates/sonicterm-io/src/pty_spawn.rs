@@ -357,12 +357,39 @@ impl EnvSnapshot {
     }
 }
 
-/// The one raw enumeration of the app's environment a launch makes; tests count each call.
+/// The one raw enumeration of the app's environment a launch makes; tests count each one read.
 #[cfg(unix)]
 fn read_raw_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-    #[cfg(test)]
-    RAW_ENV_READS.set(RAW_ENV_READS.get() + 1);
-    std::env::vars_os().collect()
+    CountedEnv::new(std::env::vars_os()).collect()
+}
+
+/// An enumeration of the environment that tests count once, when its first entry is read.
+#[cfg(unix)]
+struct CountedEnv<I> {
+    entries: I,
+    started: bool,
+}
+
+#[cfg(unix)]
+impl<I> CountedEnv<I> {
+    fn new(entries: I) -> Self {
+        Self { entries, started: false }
+    }
+}
+
+#[cfg(unix)]
+impl<I: Iterator> Iterator for CountedEnv<I> {
+    type Item = I::Item;
+
+    fn next(&mut self) -> Option<I::Item> {
+        if !self.started {
+            // The first read begins the enumeration, which tests count.
+            self.started = true;
+            #[cfg(test)]
+            RAW_ENV_READS.set(RAW_ENV_READS.get() + 1);
+        }
+        self.entries.next()
+    }
 }
 
 #[cfg(unix)]
@@ -436,7 +463,7 @@ thread_local! {
     /// from the process's own.
     pub(crate) static READ_ENV: std::cell::RefCell<Option<Box<EnvReader>>> =
         const { std::cell::RefCell::new(None) };
-    /// How many raw reads of the environment this thread has made, through `read_raw_env`.
+    /// How many raw enumerations of the environment this thread has read, through `CountedEnv`.
     pub(crate) static RAW_ENV_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 

@@ -4,14 +4,15 @@
 //! as it exits, so a drop that lands while the child is still exiting leaves a truncated profile
 //! and the coverage merge fails. [`SelfSpawnedPty`] waits, within a bound, for the child to exit
 //! on its own before the PTY is dropped. `self_spawn_tests::every_self_spawn_goes_through_the_helper`
-//! fails on any test that hands its own executable to `PtyHandle` outside this type, except the
-//! few that end their child on purpose, which it names with their reason.
+//! fails on any source file outside this one that names the test's own executable and can reach
+//! `PtyHandle`, unless its named allowlist lists the file with a reason.
 
 use std::ops::Deref;
 use std::time::{Duration, Instant};
 
 use crate::pty::{
-    CommandSpawn, CommandSpawnError, PaneExitStatus, PtyChildExitProbe, PtyHandle, ShellSpawnOpts,
+    CommandSpawn, CommandSpawnError, PaneExitStatus, PtyChildExitProbe, PtyHandle, PtyInputSender,
+    ShellSpawnOpts,
 };
 
 /// How long a drop without [`SelfSpawnedPty::finish`] waits for the child to exit.
@@ -72,7 +73,8 @@ impl SelfSpawnedPty {
     /// [`PtyExitWait`] the test must call before that owner goes.
     pub fn hand_over(mut self) -> (PtyHandle, PtyExitWait) {
         let pty = self.pty.take().expect("a live PTY");
-        let wait = PtyExitWait { probe: Some(pty.child_exit_probe()) };
+        let wait =
+            PtyExitWait { probe: Some(pty.child_exit_probe()), closing: Some(pty.input_sender()) };
         (pty, wait)
     }
 }
@@ -82,13 +84,33 @@ impl SelfSpawnedPty {
 #[must_use = "wait for the child before its PTY's owner drops it"]
 pub struct PtyExitWait {
     probe: Option<PtyChildExitProbe>,
+    /// Reads whether the PTY's teardown has begun; held only until [`PtyExitWait::wait`] returns.
+    closing: Option<PtyInputSender>,
 }
 
 impl PtyExitWait {
-    /// Wait up to `within` for the child to exit by itself; returns whether it did.
+    /// Wait up to `within` for the child to exit by itself; returns whether it did. A wait that
+    /// finds the PTY's teardown begun before it saw the child exit returns `false`: the owner
+    /// dropped the PTY first, so the exit it sees may be the one that teardown caused.
     pub fn wait(mut self, within: Duration) -> bool {
         let probe = self.probe.take().expect("an unwaited probe");
-        wait_for_exit(&probe, None, within)
+        let closing = self.closing.take().expect("an unwaited teardown flag");
+        let deadline = Instant::now() + within;
+        loop {
+            let exited = probe.has_exited().unwrap_or(false);
+            // Read after the probe: teardown publishes closing before it ends the child, so an
+            // exit seen while this still reads false happened before any teardown began.
+            let torn_down = closing.is_closing();
+            if exited && !torn_down {
+                // When: `has_exited` holds and `torn_down` does not, the child ended by itself.
+                return true;
+            }
+            if torn_down || Instant::now() >= deadline {
+                // When: `torn_down` began before the exit was seen, or `deadline` passed first.
+                return false;
+            }
+            std::thread::sleep(POLL);
+        }
     }
 }
 
@@ -131,7 +153,7 @@ pub fn wait_for_exit(probe: &PtyChildExitProbe, pty: Option<&PtyHandle>, within:
     let deadline = Instant::now() + within;
     loop {
         if let Some(pty) = pty {
-            while pty.out_rx.try_recv().is_ok() {}
+            drain_until(|| pty.out_rx.try_recv().is_ok(), deadline);
         }
         if probe.has_exited().unwrap_or(false) {
             // When: the probe saw the child exit, it finished everything it does at exit.
@@ -143,6 +165,12 @@ pub fn wait_for_exit(probe: &PtyChildExitProbe, pty: Option<&PtyHandle>, within:
         }
         std::thread::sleep(POLL);
     }
+}
+
+/// Take output with `take_one`, which returns whether it took a chunk, until none is left or
+/// `deadline` passes, so a child that writes without pause cannot hold the wait past its bound.
+fn drain_until(mut take_one: impl FnMut() -> bool, deadline: Instant) {
+    while Instant::now() < deadline && take_one() {}
 }
 
 #[cfg(test)]

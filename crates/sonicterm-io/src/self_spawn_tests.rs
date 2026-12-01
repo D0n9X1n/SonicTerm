@@ -3,22 +3,76 @@
 use super::*;
 use crate::source_scan::{code_only, without_comments};
 
-/// Functions allowed to hand a test binary to `PtyHandle` themselves, each with why the helper
-/// does not fit: they end the child on purpose, and say so.
-const ENDS_ITS_CHILD_ON_PURPOSE: &[(&str, &str, &str)] = &[
-    (
-        "crates/sonicterm-app/src/app/test_hooks_close_baseline_detached_fixture.rs",
-        "run_detached_preservation",
-        "the close baseline measures the app's own teardown of a live console child, so the \
-         child must still be running when the app closes the pane; Windows only, outside coverage",
-    ),
-    (
-        "crates/sonicterm-app/examples/perf_scenarios/delivery.rs",
-        "read_replay",
-        "the delivery replay stops the role program once its checks complete, as a pane close \
-         would; Windows only, outside coverage",
-    ),
+/// A file allowed to name both the test's own executable and `PtyHandle`, scoped to named
+/// functions: in it, only `ends_its_child` and `spawns_others` may reach `PtyHandle`, and only
+/// `ends_its_child` may also name the executable.
+struct Listed {
+    file: &'static str,
+    /// Functions that spawn the test's own executable under a PTY and end it on purpose.
+    ends_its_child: &'static [&'static str],
+    /// Functions that reach `PtyHandle` only to spawn another program; they never name the
+    /// test's own executable.
+    spawns_others: &'static [&'static str],
+    reason: &'static str,
+}
+
+/// Every file allowed to name both, each with the functions that need it and why.
+const NAMES_BOTH: &[Listed] = &[
+    Listed {
+        file: "crates/sonicterm-app/src/app/test_hooks_close_baseline_detached_fixture.rs",
+        ends_its_child: &["run_detached_preservation"],
+        spawns_others: &[],
+        reason: "the close baseline measures the app's own teardown of a live console child, so \
+                 the child must still be running when the app closes the pane; Windows only, \
+                 outside coverage",
+    },
+    Listed {
+        file: "crates/sonicterm-app/examples/perf_scenarios/delivery.rs",
+        ends_its_child: &["read_replay"],
+        spawns_others: &[],
+        reason: "the delivery replay stops the role program once its checks complete, as a pane \
+                 close would; Windows only, outside coverage",
+    },
+    Listed {
+        file: "crates/sonicterm-io/src/pty_spawn_tests.rs",
+        ends_its_child: &[],
+        spawns_others: &[
+            "spawn_command_with_missing_cwd_fails",
+            "spawn_command_failure_starts_nothing",
+            "a_file_the_kernel_refuses_never_runs_in_a_shell",
+            "a_script_runs_directly_with_its_argv_and_folder",
+            "a_direct_launch_keeps_raw_environment_values",
+            "a_direct_launch_inherits_no_stray_descriptor",
+            "a_direct_launch_that_cannot_close_its_descriptors_is_refused",
+            "launch_reporting_descriptor",
+            "path_snapshot_fixture",
+            "environment_read_once_fixture",
+            "a_direct_launch_makes_one_raw_environment_read",
+        ],
+        reason: "these launch shells, scripts and missing programs through PtyHandle to test the \
+                 launch itself; the file runs its own binary only through Command or \
+                 SelfSpawnedPty",
+    },
+    Listed {
+        file: "crates/sonicterm-app/src/app/pty_test_support_tests.rs",
+        ends_its_child: &[],
+        spawns_others: &["timeout_reaps_real_pty_and_reports_last_phase"],
+        reason: "the deadline test kills a real shell PTY on purpose; the file runs its own \
+                 binary only through Command",
+    },
+    Listed {
+        file: "crates/sonicterm-app/src/app/mod_close_baseline_tests.rs",
+        ends_its_child: &[],
+        spawns_others: &["prepare_pane_with_ready_output"],
+        reason: "the close baseline gives the app a live shell PTY to close; the file runs its \
+                 own binary only through Command",
+    },
 ];
+
+/// `path` with every separator spelled '/', as the allowlist and every report spell it.
+fn normalized(path: &str) -> String {
+    path.replace('\\', "/")
+}
 
 /// Every `.rs` file of the workspace's crates, as (repository-relative path, text).
 fn workspace_sources() -> Vec<(String, String)> {
@@ -37,7 +91,7 @@ fn workspace_sources() -> Vec<(String, String)> {
             } else if name.ends_with(".rs") {
                 let text = std::fs::read_to_string(&path).expect("read a source file");
                 let relative = path.strip_prefix(&crates).expect("under crates");
-                found.push((format!("crates/{}", relative.to_string_lossy()), text));
+                found.push((normalized(&format!("crates/{}", relative.to_string_lossy())), text));
             }
         }
     }
@@ -102,48 +156,143 @@ fn enclosing(functions: &[(String, usize, usize)], at: usize) -> Option<&(String
         .min_by_key(|(_, start, end)| end - start)
 }
 
-/// Where `code` names the test's own executable: `current_exe(` in code, or a `CARGO_BIN_EXE_`
+/// The byte offsets where `word` stands as a whole identifier in `code`.
+fn word_at(code: &str, word: &str) -> Vec<usize> {
+    let ident = |chr: Option<char>| chr.is_some_and(|chr| chr.is_alphanumeric() || chr == '_');
+    code.match_indices(word)
+        .map(|(at, _)| at)
+        .filter(|&at| {
+            !ident(code[..at].chars().next_back()) && !ident(code[at + word.len()..].chars().next())
+        })
+        .collect()
+}
+
+/// Where `code` names the test's own executable: `current_exe` in code, or a `CARGO_BIN_EXE_`
 /// name, which only a literal spells, so `kept` (comments blanked, literals kept) is read for it.
 fn self_references(code: &str, kept: &str) -> Vec<usize> {
-    let mut at: Vec<usize> = code.match_indices("current_exe(").map(|(at, _)| at).collect();
+    let mut at = word_at(code, "current_exe");
     at.extend(kept.match_indices("CARGO_BIN_EXE_").map(|(at, _)| at));
+    at.sort_unstable();
     at
 }
 
-/// What the pin finds in one file: each function that names the test's own executable and a
-/// direct `PtyHandle` spawn, and is not allowed to.
+/// Where `code` can reach `PtyHandle`: the name itself, which every `use ... PtyHandle as X`
+/// alias spells too, or a glob import of the `pty` module, `pty::*` or `pty::{.., *}`.
+fn pty_references(code: &str) -> Vec<usize> {
+    let mut at = word_at(code, "PtyHandle");
+    for (path, _) in code.match_indices("pty") {
+        let rest = code[path + 3..].trim_start();
+        let Some(rest) = rest.strip_prefix("::") else {
+            // When: `pty` is not followed by a path separator, it imports nothing.
+            continue;
+        };
+        let rest = rest.trim_start();
+        let glob = rest.starts_with('*')
+            || rest.strip_prefix('{').is_some_and(|group| {
+                group.split('}').next().is_some_and(|items| items.contains('*'))
+            });
+        if glob && word_at(&code[path..path + 3], "pty").len() == 1 {
+            // When: `glob` holds for a whole `pty` path segment, everything in `pty` is in scope.
+            at.push(path);
+        }
+    }
+    at.sort_unstable();
+    at
+}
+
+/// The 1-based line of byte `at` in `code`.
+fn line_of(code: &str, at: usize) -> usize {
+    code[..at].matches('\n').count() + 1
+}
+
+/// Whether byte `at` of `code` lies in a `use` item, attributes before it skipped.
+fn in_use_item(code: &str, at: usize) -> bool {
+    let start = code[..at].rfind([';', '}']).map_or(0, |end| end + 1);
+    let mut item = code[start..at].trim_start();
+    while item.starts_with('#') {
+        let Some(close) = item.find(']') else {
+            // When: the attribute has no `close`, this is not an item head.
+            return false;
+        };
+        item = item[close + 1..].trim_start();
+    }
+    let item = item.strip_prefix("pub").map_or(item, |rest| {
+        let rest = rest.trim_start();
+        rest.strip_prefix('(')
+            .and_then(|scope| scope.split_once(')'))
+            .map_or(rest, |(_, after)| after)
+    });
+    item.trim_start().starts_with("use ")
+}
+
+/// What the pin finds in one file. A file that names the test's own executable and can reach
+/// `PtyHandle` fails unless `NAMES_BOTH` lists it. In a listed file, `PtyHandle` may be reached
+/// only in a `use` item or a listed function, and the executable may be named in any function
+/// but those listed in `spawns_others`.
 fn unwaited_self_spawns(path: &str, text: &str) -> Vec<String> {
+    let path = normalized(path);
     if path.ends_with("crates/sonicterm-io/src/self_spawn.rs") {
-        // When: the helper itself is the one place that spawns and waits.
+        // When: `path` is the helper itself, the one place that spawns and waits.
         return Vec::new();
     }
     let code = code_only(text);
     let kept = without_comments(text);
+    let selves = self_references(&code, &kept);
+    let ptys = pty_references(&code);
+    let (Some(&first_self), Some(&first_pty)) = (selves.first(), ptys.first()) else {
+        // When: the file lacks either name, it cannot hand its own executable to `PtyHandle`.
+        return Vec::new();
+    };
+    let Some(listed) = NAMES_BOTH.iter().find(|listed| path.ends_with(listed.file)) else {
+        // When: `NAMES_BOTH` does not list the file, naming both is the failure.
+        return vec![format!(
+            "{path}:{} names the test's own executable and {path}:{} reaches PtyHandle",
+            line_of(&code, first_self),
+            line_of(&code, first_pty),
+        )];
+    };
     let functions = functions(&code);
+    let owner = |at: usize| enclosing(&functions, at).map(|(name, ..)| name.as_str());
     let mut found = Vec::new();
-    for at in self_references(&code, &kept) {
-        let Some((name, start, end)) = enclosing(&functions, at) else {
-            // When: a reference outside any function, such as in a constant, spawns nothing.
-            continue;
+    let mut reported = Vec::new();
+    for at in ptys {
+        let allowed = match owner(at) {
+            Some(name) => {
+                listed.ends_its_child.contains(&name) || listed.spawns_others.contains(&name)
+            }
+            None => in_use_item(&code, at),
         };
-        let body: String = code[*start..*end].chars().filter(|chr| !chr.is_whitespace()).collect();
-        let spawns = body.contains("PtyHandle::spawn");
-        let allowed = ENDS_ITS_CHILD_ON_PURPOSE
-            .iter()
-            .any(|(file, function, _)| path.ends_with(file) && name == function);
-        let line = code[..at].matches('\n').count() + 1;
-        if spawns && !allowed {
-            found.push(format!("{path}:{line} in fn {name}"));
+        if !allowed && !reported.contains(&owner(at)) {
+            // When: the reference is neither in a `use` item nor in a listed function.
+            reported.push(owner(at));
+            let place =
+                owner(at).map_or("outside any function".to_owned(), |name| format!("in fn {name}"));
+            found
+                .push(format!("{path}:{} {place} reaches PtyHandle, unlisted", line_of(&code, at)));
         }
     }
-    found.dedup();
+    for at in selves {
+        let Some(name) = owner(at).filter(|name| listed.spawns_others.contains(name)) else {
+            // When: no function listed in `spawns_others` holds the reference.
+            continue;
+        };
+        if !reported.contains(&Some(name)) {
+            // When: this function has not been reported yet.
+            reported.push(Some(name));
+            found.push(format!(
+                "{path}:{} in fn {name} names the test's own executable, listed to spawn others",
+                line_of(&code, at)
+            ));
+        }
+    }
     found
 }
 
-/// No test hands its own executable, or a sibling test binary, straight to `PtyHandle`: each goes
-/// through [`SelfSpawnedPty`], which waits for the child's own exit before the drop, so a child
-/// built for coverage always finishes writing its profile. Only the functions in
-/// `ENDS_ITS_CHILD_ON_PURPOSE` are exempt, each with its reason.
+/// No test hands its own executable, or a sibling test binary, to `PtyHandle`: each goes through
+/// [`SelfSpawnedPty`], which waits for the child's own exit before the drop, so a child built for
+/// coverage always finishes writing its profile. A file that names both is refused unless
+/// `NAMES_BOTH` lists it with its reason. Every listed file must still name both, and every
+/// listed function must still be there once and still need its listing.
 #[test]
 fn every_self_spawn_goes_through_the_helper() {
     let sources = workspace_sources();
@@ -151,40 +300,111 @@ fn every_self_spawn_goes_through_the_helper() {
     let found: Vec<String> =
         sources.iter().flat_map(|(path, text)| unwaited_self_spawns(path, text)).collect();
     assert_eq!(found, Vec::<String>::new(), "use sonicterm_io::self_spawn::SelfSpawnedPty");
-    for (file, function, reason) in ENDS_ITS_CHILD_ON_PURPOSE {
+    for Listed { file, ends_its_child, spawns_others, reason } in NAMES_BOTH {
         let (_, text) = sources
             .iter()
             .find(|(path, _)| path.ends_with(file))
-            .unwrap_or_else(|| panic!("the exempt file {file} exists"));
+            .unwrap_or_else(|| panic!("the listed file {file} exists"));
         let code = code_only(text);
+        let kept = without_comments(text);
+        let selves = self_references(&code, &kept);
+        let ptys = pty_references(&code);
         assert!(
-            functions(&code).iter().any(|(name, ..)| name == function),
-            "the exempt fn {function} is still in {file} ({reason})"
+            !selves.is_empty() && !ptys.is_empty(),
+            "{file} no longer names both; drop it from NAMES_BOTH ({reason})"
         );
+        let functions = functions(&code);
+        let inside = |name: &str, refs: &[usize]| {
+            refs.iter().any(|&at| enclosing(&functions, at).is_some_and(|owner| owner.0 == name))
+        };
+        for name in ends_its_child.iter().chain(spawns_others.iter()) {
+            let count = functions.iter().filter(|function| function.0 == *name).count();
+            assert_eq!(count, 1, "the listed fn {name} is in {file} once ({reason})");
+            assert!(inside(name, &ptys), "the listed fn {name} still reaches PtyHandle in {file}");
+        }
+        for name in *ends_its_child {
+            assert!(inside(name, &selves), "the listed fn {name} still names both in {file}");
+        }
     }
 }
 
-/// The pin's own reading: a self-spawn in code is found, by `current_exe` or a binary name;
-/// prose, a spawn of another program, an allowed function and the helper are not.
+/// The pin's own reading: a file naming its own executable and `PtyHandle` in code fails, by any
+/// spelling (an alias, a glob import, a spawn in a helper fn or a closure); prose, a file naming
+/// only one of them, a listed file, a listed function and the helper do not.
 #[test]
 fn the_self_spawn_pin_reads_code_not_prose() {
+    let file = "crates/x/src/a.rs";
+    let refused = |text: &str| unwaited_self_spawns(file, text);
     let direct = "fn t() {\n    let exe = std::env::current_exe().unwrap();\n    let pty = PtyHandle::spawn_with_args(exe.to_str().unwrap(), &[], 80, 24);\n}\n";
-    assert_eq!(unwaited_self_spawns("crates/x/src/a.rs", direct), ["crates/x/src/a.rs:2 in fn t"]);
+    assert_eq!(
+        refused(direct),
+        [format!("{file}:2 names the test's own executable and {file}:3 reaches PtyHandle")]
+    );
     let named = "fn u() {\n    let pty = PtyHandle::spawn_with_args(env!(\"CARGO_BIN_EXE_helper\"), &[], 80, 24);\n}\n";
-    assert_eq!(unwaited_self_spawns("crates/x/src/a.rs", named), ["crates/x/src/a.rs:2 in fn u"]);
-    let spread = "fn v() {\n    let spawn = CommandSpawn { program: std::env::current_exe().unwrap().into(), args: vec![], cwd: dir() };\n    let pty = PtyHandle :: spawn_command(&spawn, 80, 24, &opts);\n}\n";
-    assert_eq!(unwaited_self_spawns("crates/x/src/a.rs", spread), ["crates/x/src/a.rs:2 in fn v"]);
+    assert_eq!(refused(named).len(), 1, "a sibling binary");
+    let alias = "use sonicterm_io::pty::PtyHandle as P;\nfn t() {\n    let exe = std::env::current_exe().unwrap();\n    let pty = P::spawn_with_args(exe.to_str().unwrap(), &[], 80, 24);\n}\n";
+    assert_eq!(refused(alias).len(), 1, "an alias");
+    let glob = "use sonicterm_io::pty::*;\nfn t() {\n    let exe = std::env::current_exe().unwrap();\n    let pty = Handle::spawn_with_args(exe.to_str().unwrap(), &[], 80, 24);\n}\n";
+    assert_eq!(refused(glob).len(), 1, "a glob import");
+    let grouped =
+        "use sonicterm_io::pty::{self, *};\nfn t() {\n    let exe = std::env::current_exe();\n}\n";
+    assert_eq!(refused(grouped).len(), 1, "a glob inside a group");
+    let helper = "fn t() {\n    let exe = std::env::current_exe().unwrap();\n    start(&exe);\n}\nfn start(exe: &Path) {\n    let pty = PtyHandle::spawn_with_args(exe.to_str().unwrap(), &[], 80, 24);\n}\n";
+    assert_eq!(refused(helper).len(), 1, "a spawn moved into a helper fn");
+    let closure = "static START: fn(&Path) = |exe| { PtyHandle::spawn_with_args(exe, &[], 80, 24); };\nfn t() {\n    START(&std::env::current_exe().unwrap());\n}\n";
+    assert_eq!(refused(closure).len(), 1, "a spawn in a closure");
     let helped = "fn w() {\n    let exe = std::env::current_exe().unwrap();\n    let pty = SelfSpawnedPty::spawn_with_args(exe.to_str().unwrap(), &[], 80, 24);\n}\n";
-    assert_eq!(unwaited_self_spawns("crates/x/src/a.rs", helped), Vec::<String>::new());
-    let prose = "// current_exe() then PtyHandle::spawn_command\nfn x() {\n    let s = \"current_exe() PtyHandle::spawn\";\n    let pty = PtyHandle::spawn(\"/bin/sh\", 80, 24);\n}\n";
-    assert_eq!(unwaited_self_spawns("crates/x/src/a.rs", prose), Vec::<String>::new());
-    let piped = "fn y() {\n    let child = Command::new(std::env::current_exe().unwrap()).spawn();\n}\nfn z() {\n    let pty = PtyHandle::spawn(\"/bin/sh\", 80, 24);\n}\n";
-    assert_eq!(unwaited_self_spawns("crates/x/src/a.rs", piped), Vec::<String>::new());
-    let (file, function, _) = ENDS_ITS_CHILD_ON_PURPOSE[1];
-    let allowed = format!("fn {function}() {{\n    let exe = std::env::current_exe();\n    let pty = PtyHandle::spawn_with_args(&exe, &[], 80, 24);\n}}\n");
-    assert_eq!(unwaited_self_spawns(file, &allowed), Vec::<String>::new());
+    assert_eq!(refused(helped), Vec::<String>::new());
+    let prose = "// current_exe() then PtyHandle::spawn_command\n/// use pty::*;\nfn x() {\n    let s = \"current_exe() PtyHandle::spawn pty::*\";\n    let child = Command::new(std::env::current_exe().unwrap()).spawn();\n}\n";
+    assert_eq!(refused(prose), Vec::<String>::new(), "prose and literals name nothing");
+    let other =
+        "fn z() {\n    let pty = PtyHandle::spawn(\"/bin/sh\", 80, 24);\n}\nfn empty_pty() {}\n";
+    assert_eq!(refused(other), Vec::<String>::new(), "PtyHandle alone");
+    let listed = &NAMES_BOTH[1];
+    let allowed = format!("use sonicterm_io::pty::PtyHandle;\nfn {}() {{\n    let exe = std::env::current_exe();\n    let pty = PtyHandle::spawn_with_args(&exe, &[], 80, 24);\n}}\n", listed.ends_its_child[0]);
+    assert_eq!(unwaited_self_spawns(listed.file, &allowed), Vec::<String>::new());
+    let unrelated = NAMES_BOTH[2].file;
+    assert_eq!(
+        unwaited_self_spawns(unrelated, direct),
+        [format!("{unrelated}:3 in fn t reaches PtyHandle, unlisted")],
+        "a listed file is still read per function"
+    );
+    let other = NAMES_BOTH[2].spawns_others[0];
+    let turned = format!("fn {other}() {{\n    let exe = std::env::current_exe();\n    let pty = PtyHandle::spawn(\"/bin/sh\", 80, 24);\n}}\n");
+    assert_eq!(
+        unwaited_self_spawns(unrelated, &turned),
+        [format!(
+            "{unrelated}:2 in fn {other} names the test's own executable, listed to spawn others"
+        )],
+        "a function listed to spawn others may not name the executable"
+    );
+    let floating = "static START: fn(&Path) = |exe| { PtyHandle::spawn_with_args(exe, &[], 80, 24); };\nfn t() {\n    START(&std::env::current_exe().unwrap());\n}\n";
+    assert_eq!(
+        unwaited_self_spawns(unrelated, floating),
+        [format!("{unrelated}:1 outside any function reaches PtyHandle, unlisted")],
+        "a reach outside every function and `use` item"
+    );
     assert_eq!(
         unwaited_self_spawns("crates/sonicterm-io/src/self_spawn.rs", direct),
+        Vec::<String>::new()
+    );
+}
+
+/// The pin reads paths in Windows spelling as it reads '/' ones, and reports them with '/'.
+#[test]
+fn the_self_spawn_pin_normalizes_windows_paths() {
+    assert_eq!(normalized("crates\\sonicterm-io\\src\\a.rs"), "crates/sonicterm-io/src/a.rs");
+    let windows = |path: &str| path.replace('/', "\\");
+    let listed = &NAMES_BOTH[1];
+    let allowed = format!("fn {}() {{\n    let exe = std::env::current_exe();\n    let pty = PtyHandle::spawn_with_args(&exe, &[], 80, 24);\n}}\n", listed.ends_its_child[0]);
+    assert_eq!(unwaited_self_spawns(&windows(listed.file), &allowed), Vec::<String>::new());
+    let direct = "fn t() {\n    let exe = std::env::current_exe().unwrap();\n    let pty = PtyHandle::spawn_with_args(exe.to_str().unwrap(), &[], 80, 24);\n}\n";
+    assert_eq!(
+        unwaited_self_spawns("crates\\x\\src\\a.rs", direct),
+        ["crates/x/src/a.rs:2 names the test's own executable and crates/x/src/a.rs:3 reaches PtyHandle"]
+    );
+    assert_eq!(
+        unwaited_self_spawns(&windows("crates/sonicterm-io/src/self_spawn.rs"), direct),
         Vec::<String>::new()
     );
 }
@@ -257,4 +477,57 @@ fn a_handed_over_pty_must_be_waited_for() {
     let unwaited = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(wait)));
     assert!(unwaited.is_err(), "an unwaited hand-over fails");
     drop(pty);
+}
+
+/// A wait that starts after the owner dropped the PTY of a still-running child does not report a
+/// clean exit: the exit it would see is the one the owner's teardown caused.
+#[cfg(unix)]
+#[test]
+fn a_wait_after_the_owner_dropped_a_live_child_is_refused() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let spawn = CommandSpawn {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), "while :; do sleep 1; done".into()],
+        cwd: root.path().to_path_buf(),
+    };
+    let (pty, wait) = SelfSpawnedPty::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default())
+        .expect("runs")
+        .hand_over();
+    drop(pty);
+    assert!(
+        !wait.wait(Duration::from_secs(10)),
+        "an exit the owner's teardown caused is not clean"
+    );
+}
+
+/// A drain under output that never pauses stops at its deadline, so the wait stays bounded.
+#[test]
+fn the_drain_stops_at_its_deadline_under_sustained_output() {
+    use super::drain_until;
+    use std::time::{Duration, Instant};
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drain_until(|| true, Instant::now() + Duration::from_millis(100));
+        let _ = done.send(());
+    });
+    assert!(
+        finished.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "the drain stopped at its deadline"
+    );
+}
+
+/// A listed file that gains a new function naming its own executable and reaching `PtyHandle`,
+/// directly or through a helper in the same file, is reported: a listing covers only its named
+/// functions.
+#[test]
+fn a_new_self_spawn_in_a_listed_file_is_reported() {
+    let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for Listed { file, .. } in NAMES_BOTH {
+        let text = std::fs::read_to_string(workspace.join(file)).expect("read the listed file");
+        assert_eq!(unwaited_self_spawns(file, &text), Vec::<String>::new(), "{file} today");
+        let direct = format!("{text}\nfn added_direct() {{\n    let exe = std::env::current_exe().unwrap();\n    let pty = PtyHandle::spawn_with_args(exe.to_str().unwrap(), &[], 80, 24);\n}}\n");
+        assert_eq!(unwaited_self_spawns(file, &direct).len(), 1, "{file}: a direct spawn");
+        let through = format!("{text}\nfn added_through_helper() {{\n    start(&std::env::current_exe().unwrap());\n}}\nfn start(exe: &Path) {{\n    let pty = PtyHandle::spawn_with_args(exe.to_str().unwrap(), &[], 80, 24);\n}}\n");
+        assert_eq!(unwaited_self_spawns(file, &through).len(), 1, "{file}: a spawn in a helper fn");
+    }
 }

@@ -51,13 +51,16 @@ use super::{
     classify, classify_repaint, find, hex, json_field, row_line, Case, Evidence, Expected,
     InputPhase, Outcome, ScanEvent, Scanner, LINE_PREFIX, PTY_COLS as COLS, PTY_ROWS as ROWS,
 };
-use crate::pty::{CommandSpawn, PtyHandle, ShellSpawnOpts};
+use crate::pty::{CommandSpawn, ShellSpawnOpts};
 use crate::self_spawn::SelfSpawnedPty;
 
 /// Selects the role; absent means the outer test.
 const ROLE_ENV: &str = "SONICTERM_CONPTY_FIXTURE_ROLE";
 /// How long a host waits for its child to exit after the scan, inside [`REPORT_MARGIN`].
 const CHILD_EXIT_WAIT: Duration = Duration::from_secs(5);
+/// The end line's `scan` for a host whose child did not exit within [`CHILD_EXIT_WAIT`]: not
+/// `done` or `required`, so the run does not finish.
+const CHILD_HUNG: &str = "child-hung";
 
 /// A directory already staged by `setup-windows-conpty.py --destination`; absent stages one.
 const RUNTIME_DIR_ENV: &str = "SONICTERM_CONPTY_FIXTURE_RUNTIME_DIR";
@@ -175,13 +178,14 @@ fn run_host<E: Engine>(role: &str, test_name: &str, cases: &[Case], mut engine: 
         spawned.is_ok(),
         selected.unwrap_or_default(),
     );
-    let (closed, scan_end) = match spawned {
+    let (closed, scan_end, hung) = match spawned {
         Ok(pty) => {
-            let scanned = drive(&pty, cases, &mut engine, loop_budget);
+            let (closed, scan_end) = drive(&pty, cases, &mut engine, loop_budget);
             // The child returns once it has written `DONE`; waiting for that before the drop lets
-            // it finish its exit work. On an expired scan the drop ends it, inside the margin.
-            pty.end(CHILD_EXIT_WAIT);
-            scanned
+            // it finish its exit work. On an expired scan the drop ends it, inside the margin. A
+            // child still running after the wait hung, and fails the end line below.
+            let exited = pty.end(CHILD_EXIT_WAIT);
+            (closed, scan_end, !exited)
         }
         Err(error) => {
             // The launch failed, so every row is inconclusive; the error names no payload.
@@ -189,22 +193,31 @@ fn run_host<E: Engine>(role: &str, test_name: &str, cases: &[Case], mut engine: 
                 "{LINE_PREFIX}{{\"kind\":\"launch-error\",\"error\":{:?}}}",
                 error.to_string()
             );
-            (HashMap::new(), ScanEnd::Disconnected)
+            (HashMap::new(), ScanEnd::Disconnected, false)
         }
     };
     emit_rows(cases, &closed, runtime_ok, &mut engine);
     // Only the last case may be scan-optional, and only a deadline inside it after every other
     // case closed lets the run pass without DONE.
     let last_optional = cases.last().filter(|case| case.scan_optional).map(|case| case.name);
-    let scan = scan_status(&scan_end, last_optional, required_closed(cases, &closed));
-    println!("{LINE_PREFIX}{{\"kind\":\"end\",\"role\":\"{role}\",\"scan\":\"{scan}\"}}");
+    // A child that did not exit within the wait fails the run, however its scan ended.
+    let scan = if hung {
+        CHILD_HUNG
+    } else {
+        // When: `hung` is false, the child exited by itself and the scan decides the run.
+        scan_status(&scan_end, last_optional, required_closed(cases, &closed))
+    };
+    println!(
+        "{LINE_PREFIX}{{\"kind\":\"end\",\"role\":\"{role}\",\"scan\":\"{scan}\",\"child_exited\":{}}}",
+        !hung
+    );
 }
 
 /// Scan the child's output until `DONE` or the deadline [`CaseClock`] puts in force; return each
 /// section's evidence that closed in time and why the scan ended. A chunk's time is when the
 /// host received it from the PTY reader. The caller waits for the child's exit, then drops `pty`.
 fn drive<E: Engine>(
-    pty: &PtyHandle,
+    pty: &SelfSpawnedPty,
     cases: &[Case],
     engine: &mut E,
     loop_budget: Duration,
@@ -744,6 +757,15 @@ impl Unjobbed for std::process::Child {
 fn check_report(role: &str, cases: &[Case], report: &HostReport, problems: &mut Vec<String>) {
     for line in &report.lines {
         println!("{role}: {line}");
+    }
+    let hung = report.lines.iter().any(|line| {
+        json_field(line, "kind").as_deref() == Some("end")
+            && json_field(line, "scan").as_deref() == Some(CHILD_HUNG)
+    });
+    if hung {
+        problems.push(format!(
+            "{role}: the child did not exit within {CHILD_EXIT_WAIT:?} after its scan ended"
+        ));
     }
     if !report.finished {
         problems.push(format!(

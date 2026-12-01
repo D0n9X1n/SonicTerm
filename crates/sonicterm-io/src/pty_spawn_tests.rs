@@ -654,7 +654,8 @@ fn a_direct_launch_reads_the_environment_once() {
 }
 
 /// A direct launch with no stand-in reader enumerates the process's raw environment exactly
-/// once, through `read_raw_env`, so a second enumeration anywhere on that path fails here.
+/// once: `CountedEnv` counts each enumeration read, not each `read_raw_env` call, so a second
+/// enumeration anywhere on that path fails here.
 #[cfg(unix)]
 #[test]
 fn a_direct_launch_makes_one_raw_environment_read() {
@@ -668,7 +669,7 @@ fn a_direct_launch_makes_one_raw_environment_read() {
     let pty = PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default());
     let reads = crate::pty::pty_spawn::RAW_ENV_READS.get() - before;
     assert!(pty.is_ok(), "the launch runs: {:?}", pty.err());
-    assert_eq!(reads, 1, "exactly one raw read of the environment per launch");
+    assert_eq!(reads, 1, "exactly one raw enumeration of the environment per launch");
 }
 
 /// What a direct launch's program gets on top of the app's environment: the terminal identity,
@@ -809,13 +810,16 @@ fn item<'a>(code: &'a str, head: &str) -> &'a str {
     &code[start..]
 }
 
-/// The raw environment reads in `body`, whitespace ignored.
+/// Every raw environment read in `body`, once per occurrence, in source order, whitespace ignored.
 fn raw_env_reads(body: &str) -> Vec<&'static str> {
     let flat: String = body.chars().filter(|c| !c.is_whitespace()).collect();
-    ["vars_os(", "env::vars(", "env::var(", "env::var_os("]
-        .into_iter()
-        .filter(|read| flat.contains(read))
-        .collect()
+    let mut found: Vec<(usize, &'static str)> =
+        ["vars_os(", "env::vars(", "env::var(", "env::var_os("]
+            .into_iter()
+            .flat_map(|read| flat.match_indices(read).map(move |(at, _)| (at, read)))
+            .collect();
+    found.sort_unstable();
+    found.into_iter().map(|(_, read)| read).collect()
 }
 
 /// The Unix launch path reads the raw environment only in `read_raw_env`: `spawn_command`,
@@ -828,8 +832,11 @@ fn the_launch_path_reads_the_raw_environment_only_through_read_raw_env() {
     assert_eq!(
         raw_env_reads(item(&spawn, "fn read_raw_env(")),
         ["vars_os("],
-        "the one raw read is seen"
+        "exactly one raw enumeration call site, counted by occurrence"
     );
+    assert_eq!(spawn.matches("vars_os(").count(), 1, "no other enumeration in the launch file");
+    let flat: String = item(&spawn, "fn read_raw_env(").split_whitespace().collect();
+    assert!(flat.contains("CountedEnv::new(std::env::vars_os())"), "the enumeration is counted");
     let bodies = [
         ("spawn_command", item(&spawn, "pub fn spawn_command(")),
         ("spawn_built", item(&spawn, "fn spawn_built(")),
@@ -849,4 +856,7 @@ fn the_launch_path_scan_skips_comments_and_strings() {
     let code = code_only("fn a<'a>(x: &'a str) { /* vars_os( */ let s = \"env::var(\"; let r = r#\"vars_os(\"#; let c = '\"'; vars_os() }\n// env::var_os(\n");
     assert_eq!(raw_env_reads(&code), ["vars_os("]);
     assert!(code.contains("fn a<'a>(x: &'a str)"), "{code}");
+    let twice =
+        "fn read_raw_env() { let _ = std::env::vars_os().count(); std::env::vars_os().collect() }";
+    assert_eq!(raw_env_reads(twice), ["vars_os(", "vars_os("], "each occurrence counts");
 }

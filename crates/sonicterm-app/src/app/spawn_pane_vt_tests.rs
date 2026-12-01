@@ -765,7 +765,7 @@ fn report_one_reply_from_the_terminal() {
 /// Panics with the output's tail when no complete marked line arrives in time.
 #[cfg(unix)]
 fn terminal_line(
-    pty: &sonicterm_io::pty::PtyHandle,
+    pty: &sonicterm_io::self_spawn::SelfSpawnedPty,
     output: &mut Vec<u8>,
     marker: &str,
     deadline: Instant,
