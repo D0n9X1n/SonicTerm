@@ -703,15 +703,22 @@ impl super::PaneState {
         ended
     }
 
-    /// A done arrived while the user looks at the pane: end its done records under the parser
-    /// lock and store the new summary, so it marks nothing; an error stays for a key or a focus
-    /// edge. Returns whether any ended.
-    pub(super) fn acknowledge_done_status(&mut self) -> bool {
+    /// A done arrived, in the summary of `generation`, while the user looks at the pane: end its
+    /// done records under the parser lock and store the new summary, so it marks nothing; an
+    /// error stays for a key or a focus edge. Only while the parser is still at `generation`: a
+    /// later report already parsed has its own summary queued, which is judged on its own and
+    /// acknowledges its done then, so this never stores or ends what a later report brought.
+    /// Returns whether any ended.
+    pub(super) fn acknowledge_done_status(&mut self, generation: u64) -> bool {
         if !self.status_unseen.load(std::sync::atomic::Ordering::SeqCst) {
             // When: `status_unseen` is clear, the parser holds no done or error record to end.
             return false;
         }
         let mut parser = crate::app::frame_counters::lock_parser(&self.parser);
+        if parser.program_status().generation() != generation {
+            // When: the parser moved past `generation`, a later report's summary is queued.
+            return false;
+        }
         let ended = parser.acknowledge_done_status();
         let summary = parser.program_status_summary();
         drop(parser);
@@ -765,22 +772,17 @@ impl App {
             .registry
             .window_of_pane(pane_id)
             .is_some_and(|window_id| self.visible(window_id, Some(pane_id)));
-        // This report is judged against the state the previous one left (rule 2), before an
-        // acknowledgment below stores the parser's newer state, which may already hold a later
-        // queued report.
-        self.record_needs_you();
         if stored && seen && summary.unseen {
-            // A done the user is looking at is seen as it arrives, so it marks nothing (S1). Only
-            // a report that holds a done or error acknowledges, so a later queued done is judged
-            // on its own event.
+            // A done the user is looking at is seen as it arrives, so it marks nothing (S1). It
+            // ends only what this summary carried, so each queued report is judged against the
+            // state the previous one left (rule 2).
             if let Some(pane) = self.registry.pane_mut(pane_id) {
-                pane.acknowledge_done_status();
+                pane.acknowledge_done_status(summary.generation);
             }
         }
         if stored {
             self.redraw_window_of_pane(pane_id);
         }
-        // The acknowledgment may have stored a newer state that a later queued report brought.
         self.record_needs_you();
     }
 

@@ -242,3 +242,7 @@ impl App {
 #[cfg(test)]
 #[path = "spawn_pane_commands_tests.rs"]
 mod spawn_pane_commands_tests;
+
+#[cfg(test)]
+#[path = "spawn_pane_commands_status_tests.rs"]
+mod spawn_pane_commands_status_tests;

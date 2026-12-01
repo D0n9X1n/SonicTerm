@@ -230,7 +230,9 @@ Blocked and error count as an
 agent that needs you: the `alerts` segment lists that tab, a screen reader hears "needs you", and
 the segment's click goes to it (source `needs_you`, see [Configuration](Configuration)). Bind
 `focus_next_needs_you` to jump straight to the next agent that needs you and its waiting split
-(see [Keybindings](Keybindings)).
+(see [Keybindings](Keybindings)). Each report counts on its own, in order, however the bytes
+arrive: a blocked followed at once by a done still marks the tab as needing you, and the done is
+then judged on its own.
 Through tmux or rmux these reports do not arrive; see [Terminal Multiplexers](Terminal-Multiplexers).
 The marker is a hint only:
 it never switches tabs, focuses a window, types or notifies. It uses ASCII rather than kitty's

@@ -14,6 +14,7 @@ use crate::app::redraw::redraw_dispatch_tests::{fake_now, set_fake_now};
 use crate::app::AccessibilityRequest;
 
 const BLOCKED: &[u8] = b"\x1b]7501;state=blocked:kind=permission\x07";
+const DONE: &[u8] = b"\x1b]7501;state=done\x07";
 
 /// Hand `pane_id` an OSC 7501 report as its VT worker and the event loop do.
 fn report(app: &mut App, pane_id: u64, bytes: &[u8]) {
@@ -504,7 +505,27 @@ fn a_blocked_report_queued_before_a_done_still_makes_its_needs_you_mark() {
     let mut app = plain_app();
     let window_id = focused_window(&mut app, &["agent"]);
     let pane_id = pane_of(&app, window_id, 0);
-    let queued: Vec<sonicterm_vt::vt::StatusSummary> = [BLOCKED, b"\x1b]7501;state=done\x07"]
+    let queued = queue_reports(&mut app, pane_id, &[BLOCKED, DONE]);
+    app.note_program_status(pane_id, queued[0]);
+    let newest = app.registry.windows[&window_id].tabs.newest_unheard_mark();
+    assert_eq!(
+        newest.map(|(_, _, kind)| kind),
+        Some(sonicterm_ui::tabs::MarkKind::NeedsYou),
+        "the blocked report makes a needs-you mark"
+    );
+    assert_eq!(markers(&mut app, window_id)[0], Some(sonicterm_ui::tabs::StatusMarker::Blocked));
+    app.note_program_status(pane_id, queued[1]);
+    assert_eq!(markers(&mut app, window_id)[0], None, "a done seen as it arrives marks nothing");
+}
+
+/// Parse each of `reports` in `pane_id` as its own worker batch and return the summaries the
+/// worker queued, in order, none of them handed to the App yet.
+fn queue_reports(
+    app: &mut App,
+    pane_id: u64,
+    reports: &[&[u8]],
+) -> Vec<sonicterm_vt::vt::StatusSummary> {
+    reports
         .iter()
         .map(|bytes| {
             let pane = app.registry.pane_mut(pane_id).expect("live pane");
@@ -518,15 +539,28 @@ fn a_blocked_report_queued_before_a_done_still_makes_its_needs_you_mark() {
                 })
                 .expect("a summary")
         })
-        .collect();
+        .collect()
+}
+
+/// Rule 2 and S1: a visible pane's worker queues done, blocked and done summaries before the
+/// App handles the first. Acknowledging the first done ends only what that summary carried, so
+/// the queued blocked summary is still judged on its own and makes a needs-you mark, and the
+/// final done, seen as it arrives, marks nothing.
+#[test]
+fn a_done_seen_before_queued_reports_leaves_their_needs_you_mark() {
+    let mut app = plain_app();
+    let window_id = focused_window(&mut app, &["agent"]);
+    let pane_id = pane_of(&app, window_id, 0);
+    let queued = queue_reports(&mut app, pane_id, &[DONE, BLOCKED, DONE]);
     app.note_program_status(pane_id, queued[0]);
+    app.note_program_status(pane_id, queued[1]);
     let newest = app.registry.windows[&window_id].tabs.newest_unheard_mark();
     assert_eq!(
         newest.map(|(_, _, kind)| kind),
         Some(sonicterm_ui::tabs::MarkKind::NeedsYou),
-        "the blocked report makes a needs-you mark"
+        "the queued blocked report makes a needs-you mark"
     );
     assert_eq!(markers(&mut app, window_id)[0], Some(sonicterm_ui::tabs::StatusMarker::Blocked));
-    app.note_program_status(pane_id, queued[1]);
+    app.note_program_status(pane_id, queued[2]);
     assert_eq!(markers(&mut app, window_id)[0], None, "a done seen as it arrives marks nothing");
 }

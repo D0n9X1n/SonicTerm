@@ -532,6 +532,7 @@ impl Performer {
                 // records are shared, so the copy is one vector of pointers.
                 if Arc::make_mut(&mut self.program_status).apply(report) {
                     self.note_program_status_change();
+                    self.publish_program_status_change();
                 }
             }
             Err(reason) => {
@@ -549,8 +550,19 @@ impl Performer {
         }
     }
 
-    /// Remove every record `ends` selects; marks the batch for a summary when any went.
+    /// Remove every record `ends` selects, in the stream, and push the change's summary event
+    /// when any went.
     pub(super) fn end_program_status(&mut self, ends: impl Fn(&StatusRecord) -> bool) -> bool {
+        let ended = self.remove_program_status(ends);
+        if ended {
+            self.publish_program_status_change();
+        }
+        ended
+    }
+
+    /// Remove every record `ends` selects without an event, for the host's own calls, which
+    /// store the summary themselves. Publishes whether a `done` or `error` record is held.
+    fn remove_program_status(&mut self, ends: impl Fn(&StatusRecord) -> bool) -> bool {
         let selected = self.program_status.records().any(&ends);
         // When: nothing is selected, the shared snapshot is not copied.
         if selected && Arc::make_mut(&mut self.program_status).remove_where(ends) {
@@ -560,22 +572,20 @@ impl Performer {
         false
     }
 
-    /// Mark the batch for a summary and publish whether a `done` or `error` record is held.
+    /// Publish whether a `done` or `error` record is held.
     fn note_program_status_change(&mut self) {
-        self.program_status_dirty = true;
         self.program_status_unseen.store(self.program_status.summary().unseen, Ordering::SeqCst);
+    }
+
+    /// Push one summary event for the change just made, at its place in the stream. A batch is a
+    /// transport detail (rule 2): each change is its own event however the bytes were read.
+    fn publish_program_status_change(&mut self) {
+        self.events.push(VtEvent::ProgramStatus(self.program_status.summary()));
     }
 
     /// An admitted OSC 133 prompt start ends working, blocked and idle records, in stream order.
     pub(super) fn end_transient_program_status(&mut self) -> bool {
         self.end_program_status(|record| record.state.is_transient())
-    }
-
-    /// Push one summary event when the batch changed the records.
-    pub(super) fn publish_program_status(&mut self) {
-        if std::mem::take(&mut self.program_status_dirty) {
-            self.events.push(VtEvent::ProgramStatus(self.program_status.summary()));
-        }
     }
 }
 
@@ -611,28 +621,21 @@ impl Parser {
 
     /// The pane's child exited: end working, blocked and idle records. Returns whether any ended.
     pub fn end_transient_program_status(&mut self) -> bool {
-        let changed = self.performer.end_transient_program_status();
-        self.performer.program_status_dirty = false;
-        changed
+        self.performer.remove_program_status(|record| record.state.is_transient())
     }
 
     /// A `done` record arrived while the user looks at the pane: end the `done` records only, so
     /// it marks nothing; an `error` waits for a key or a focus edge. Returns whether any ended.
     pub fn acknowledge_done_status(&mut self) -> bool {
-        let changed =
-            self.performer.end_program_status(|record| matches!(record.state, StatusState::Done));
-        self.performer.program_status_dirty = false;
-        changed
+        self.performer.remove_program_status(|record| matches!(record.state, StatusState::Done))
     }
 
     /// The user saw the pane (focus or a key): end `done` and `error` records. Returns whether
     /// any ended.
     pub fn acknowledge_program_status(&mut self) -> bool {
-        let changed = self.performer.end_program_status(|record| {
+        self.performer.remove_program_status(|record| {
             matches!(record.state, StatusState::Done | StatusState::Error)
-        });
-        self.performer.program_status_dirty = false;
-        changed
+        })
     }
 }
 

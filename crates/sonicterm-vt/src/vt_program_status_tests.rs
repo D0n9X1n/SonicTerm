@@ -1,6 +1,6 @@
 //! Pins OSC 7501 program status: kitty's grammar and limits (discard versus skip), the fixed query
 //! reply, the 32-record store with its two clocks, the prompt, exit, acknowledgment and RIS
-//! lifetimes, and the one summary event per batch.
+//! lifetimes, and the one summary event per change.
 
 use base64::Engine;
 use sonicterm_grid::grid::Grid;
@@ -224,10 +224,10 @@ fn the_store_evicts_by_report_recency_and_identical_reports_change_nothing() {
     assert_eq!(ids.first().map(String::as_str), Some("r0"), "r0 kept its change position");
 }
 
-/// A batch with several changes publishes one summary event, the last state, with the most urgent
-/// record (blocked over error over done over working over idle).
+/// A batch with several changes publishes one summary event per change, in stream order, each
+/// naming the most urgent record after it (blocked over error over done over working over idle).
 #[test]
-fn one_summary_event_per_batch_names_the_most_urgent_record() {
+fn each_change_publishes_a_summary_naming_the_most_urgent_record() {
     let mut parser = parser();
     let events = parser.advance(
         b"\x1b]7501;id=a:state=done\x07\x1b]7501;id=b:state=blocked\x07\x1b]7501;id=c:state=working:progress=7\x07",
@@ -239,10 +239,14 @@ fn one_summary_event_per_batch_names_the_most_urgent_record() {
             _ => None,
         })
         .collect();
-    assert_eq!(summaries.len(), 1);
-    assert_eq!(summaries[0].top.map(|top| top.state), Some(StatusState::Blocked));
-    assert!(summaries[0].unseen, "a done record is unseen until acknowledged");
-    assert_eq!(*summaries[0], parser.program_status_summary());
+    let tops: Vec<_> = summaries.iter().map(|summary| summary.top.map(|top| top.state)).collect();
+    assert_eq!(
+        tops,
+        [Some(StatusState::Done), Some(StatusState::Blocked), Some(StatusState::Blocked)],
+        "one event per change, in order"
+    );
+    assert!(summaries[2].unseen, "a done record is unseen until acknowledged");
+    assert_eq!(*summaries[2], parser.program_status_summary());
 }
 
 /// An admitted OSC 133 prompt start drops working, blocked and idle records at its position in the

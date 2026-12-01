@@ -71,7 +71,6 @@ impl Performer {
             icon_title: None,
             user_vars: Arc::default(),
             program_status: Arc::default(),
-            program_status_dirty: false,
             program_status_unseen: Arc::default(),
             program_status_refusals: 0,
             cwd: None,

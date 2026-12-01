@@ -163,7 +163,7 @@ Ctrl+A 全选查询内容。移动文本选区不会改变当前搜索结果。�
 
 这些页面在谈到标记时，“可见”只有一个含义：窗格可见是指它的标签页是拥有键盘焦点的窗口的活动标签页、该窗口既未被遮挡也未最小化，且没有其他窗格的缩放遮住它。因此，不在前面、被遮挡或已最小化的窗口中的活动标签页不可见。对于完成标记，该窗格还必须是该标签页的活动（获得焦点的）窗格，因此在你正看着的标签页中非活动分屏里的完成，或被其他窗格的缩放遮住的窗格中的完成，会被标记，并在你聚焦该分屏时清除。
 
-阻塞和出错都算作需要你的代理：`alerts` 段会列出该标签页，屏幕阅读器会听到"需要你"，点击该段会跳到它（来源 `needs_you`，见[配置](Configuration-zh-CN)）。绑定 `focus_next_needs_you` 可直接跳到下一个需要你的代理及其正在等待的分屏（见[快捷键](Keybindings-zh-CN)）。通过 tmux 或 rmux 时这些报告不会到达；见[终端复用器](Terminal-Multiplexers-zh-CN)。
+阻塞和出错都算作需要你的代理：`alerts` 段会列出该标签页，屏幕阅读器会听到"需要你"，点击该段会跳到它（来源 `needs_you`，见[配置](Configuration-zh-CN)）。绑定 `focus_next_needs_you` 可直接跳到下一个需要你的代理及其正在等待的分屏（见[快捷键](Keybindings-zh-CN)）。无论字节如何到达，每条报告都按顺序单独计算：阻塞之后紧接着完成，标签页仍会被标记为需要你，随后再单独判断该完成。通过 tmux 或 rmux 时这些报告不会到达；见[终端复用器](Terminal-Multiplexers-zh-CN)。
 标记只作提示：从不切换标签页、聚焦窗口、输入或发出通知。它使用 ASCII 而不是 kitty 的符号字形，因此不需要符号字体。
 
 ![SonicTerm 中的四个标签页：活动标签页 "notes" 在前，"agent 1" 标有 [!]，因为其代理在等待回答；"agent 2" 标有 [done]；"build" 前有一个圆点，表示其中的程序响过铃](https://raw.githubusercontent.com/D0n9X1n/SonicTerm/main/assets/screenshots/agent-tabs.png)

@@ -274,6 +274,8 @@ pub(in crate::app) struct PaneVtHandles {
     /// Whether this worker last reported an active `OSC 9;4` progress, so a command end or RIS
     /// sends a clear only when something is shown.
     progress_shown: std::cell::Cell<bool>,
+    /// Distinct OSC 7501 states this worker's batch cap dropped, a diagnostic total.
+    program_status_drops: std::cell::Cell<u64>,
     /// This worker's clipboard streams; a clone starts with none open, on the same staging.
     clipboard: std::cell::RefCell<super::osc52_stream::Osc52Intake>,
     /// This worker's OSC 5522 write transaction; a clone starts with none open.
@@ -317,6 +319,7 @@ impl PaneVtHandles {
             frame_counters: pane.frame_counters.clone(),
             echo_cache: std::cell::Cell::new(super::echo_watch::EchoCache::default()),
             progress_shown: std::cell::Cell::new(false),
+            program_status_drops: std::cell::Cell::new(0),
             clipboard: std::cell::RefCell::new(
                 super::osc52_stream::Osc52Intake::new(
                     super::osc52_stream::ClipboardStaging::process_default(),
@@ -727,6 +730,9 @@ mod commands;
 #[path = "spawn_pane_media.rs"]
 mod media_batch;
 
+#[path = "program_status_batch.rs"]
+mod status_batch;
+
 // Lock order: parser -> echo slot; then, one at a time after the parser releases: clipboard,
 // inline_images -> inline_media_charge, command_events.
 // Ordering: cursor_visible, cursor_steady, keyboard_input, pointer_input, pointer_shape, paste_events, bells,
@@ -751,8 +757,9 @@ fn process_pane_vt_batch_with<Bytes, Decode, Emit, Now, Send>(
 {
     let mut remaining = bytes.as_ref();
     let mut reply_batch = Vec::new();
-    // The batch's last OSC 7501 summary; a reply can split a batch, and it is sent once at its end.
-    let mut program_status = None;
+    // Every OSC 7501 change of the batch, in stream order, across the sections a reply splits it
+    // into; each is its own event (rule 2), sent bounded at the batch's end.
+    let mut program_statuses = Vec::new();
     let counters = handles.frame_counters.as_ref();
     if let Some(counters) = counters {
         // the App's gate is on, a nonempty batch counts once however often it takes the lock.
@@ -911,7 +918,7 @@ fn process_pane_vt_batch_with<Bytes, Decode, Emit, Now, Send>(
                     boundaries += 1;
                     progress = Some(None);
                 }
-                VtEvent::ProgramStatus(summary) => program_status = Some(summary),
+                VtEvent::ProgramStatus(summary) => program_statuses.push(summary),
                 VtEvent::Notify { title, body, id, occasion } => {
                     notices.push_notice(title, body, id, occasion)
                 }
@@ -984,7 +991,5 @@ fn process_pane_vt_batch_with<Bytes, Decode, Emit, Now, Send>(
             break;
         }
     }
-    if let Some(summary) = program_status {
-        emit_event(UserEvent::ProgramStatus { pane_id: handles.pane_id, summary });
-    }
+    status_batch::forward_statuses(handles, program_statuses, &mut emit_event);
 }

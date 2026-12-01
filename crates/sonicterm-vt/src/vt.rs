@@ -278,7 +278,8 @@ pub enum VtEvent {
     },
     /// RIS reset the terminal, so program-reported state (progress) is cleared.
     ProgramStateReset,
-    /// A batch changed the pane's OSC 7501 records; the summary is the batch's last state.
+    /// One change to the pane's OSC 7501 records, in stream order; the summary is the state just
+    /// after it. Each change is its own event, however the bytes were split into reads.
     ProgramStatus(StatusSummary),
 }
 
@@ -784,8 +785,6 @@ struct Performer {
     user_vars: Arc<UserVars>,
     /// OSC 7501 records, shared with readers as a snapshot; RIS removes them.
     program_status: Arc<ProgramStatus>,
-    /// Set when the current advance changed `program_status`, so it publishes one summary.
-    program_status_dirty: bool,
     /// Whether `program_status` holds a `done` or `error` record, stored at each change under the
     /// parser lock, so the host's key and focus paths read the parser's state without locking.
     program_status_unseen: Arc<std::sync::atomic::AtomicBool>,

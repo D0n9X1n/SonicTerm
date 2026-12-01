@@ -191,9 +191,12 @@ pub enum Event {
     Notify { tab: TabId },
     Finished { tab: TabId, secs: u64 },
     /// The agent in pane 0 of tab `tab` now reports blocked/error (`needs: true`) or anything else
-    /// (`needs: false`). With the default one pane per tab, that is the tab's agent.
+    /// (`needs: false`). With the default one pane per tab, that is the tab's agent. Each report is
+    /// its own event, in order, however the bytes arrive (rule 2, clarified): several reports in one
+    /// read are several `Agent` events, and a report split across reads is one.
     Agent { tab: TabId, needs: bool },
-    /// Optional (rule 10 panes): the agent in pane `pane` (0-based, tree order) of tab `tab` reports.
+    /// Optional (rule 10 panes): the agent in pane `pane` (0-based, tree order) of tab `tab` reports,
+    /// one event per report as for `Agent`.
     PaneAgent { tab: TabId, pane: usize, needs: bool },
     /// Optional (rule 10 panes): tab `tab` now has `count` panes (at least 1). Panes past the new count
     /// are gone with their needs-you state; the active pane is clamped to the last pane.

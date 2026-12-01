@@ -154,12 +154,18 @@ pub enum UserEvent {
         /// The active report, or `None` when the pane's progress ended.
         report: Option<sonicterm_vt::vt::ProgressReport>,
     },
-    /// A batch changed the pane's OSC 7501 records; the summary is the batch's last state.
+    /// One change to the pane's OSC 7501 records, in stream order; a batch sends one per change
+    /// the App can tell apart, at most 64, keeping every needs-you entry and exit the cap allows.
     ProgramStatus {
         /// The pane whose program reported it.
         pane_id: u64,
         /// The most urgent record and the store's generation.
         summary: sonicterm_vt::vt::StatusSummary,
+        /// Distinct states the batch cap dropped between the previous event and this one. Zero
+        /// means this change followed the previous directly. Nonzero means states were skipped,
+        /// so a consumer must not read the pair as one move; a needs-you change between them still
+        /// happened in the stream. The App does not read it today: it judges each summary alone.
+        skipped: u32,
     },
     /// A batch's OSC 9, 777 or 99 notifications of one occasion: the kept one and how many followed.
     ProgramNotify {

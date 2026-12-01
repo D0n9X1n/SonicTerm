@@ -368,7 +368,7 @@ impl Real {
         }
         for event in events {
             match event {
-                crate::app::UserEvent::ProgramStatus { pane_id, summary } => {
+                crate::app::UserEvent::ProgramStatus { pane_id, summary, .. } => {
                     self.app.note_program_status(pane_id, summary);
                 }
                 event @ (crate::app::UserEvent::ProgramNotify { .. }
