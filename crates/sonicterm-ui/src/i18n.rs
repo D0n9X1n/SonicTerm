@@ -57,6 +57,17 @@ impl I18n {
         Self { active: active_id, active_bundle, fallback }
     }
 
+    /// Build an [`I18n`] for exactly `tag`, ignoring `SONIC_LOCALE` and the OS locale. A tag that
+    /// is not shipped negotiates to the nearest shipped one, else English.
+    #[must_use]
+    pub fn exactly(tag: &str) -> Self {
+        let active_tag = negotiate(tag);
+        let active_id: LanguageIdentifier = active_tag.parse().unwrap_or(langid!("en"));
+        let active_bundle = build_bundle(&active_tag);
+        let fallback = build_bundle("en");
+        Self { active: active_id, active_bundle, fallback }
+    }
+
     /// Currently active locale tag (`"en"`, `"zh-CN"`, `"ja"`).
     pub fn locale(&self) -> String {
         self.active.to_string()

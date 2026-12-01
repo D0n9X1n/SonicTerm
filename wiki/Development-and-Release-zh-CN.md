@@ -119,6 +119,11 @@ fixture 只读取注释与 docstring，因为其中的字符串是测试数据�
 追踪器的链接都不算引用。其余每个数据例外都在 `scripts/check-history-references.py` 中列出并说明原因，
 不再匹配的例外会使该步骤失败。
 
+无论运行机器上的 `SONIC_LOCALE` 或系统 locale 是什么，`sonicterm-app` 的测试读到的文字都相同。在测试构建中
+（`cfg(test)` 或 `test-support` feature，正式二进制从不启用），App 的翻译器只使用配置的 `locale`，为空时使用英语；需要其他语言的测试用 `I18n::exactly` 构建翻译器。
+正式构建保持原有顺序：`SONIC_LOCALE`、`locale`、系统 locale。有一个测试会在 `SONIC_LOCALE` 未设置、`ja` 与
+`zh-CN` 下重新运行无障碍与关于窗口的测试集，因此读取进程 locale 的测试在任何机器上都会失败。
+
 ## 性能对比
 
 `scripts/perf-compare.py` 在同一台 macOS 或 Windows 主机上用同一个场景 harness 测量两个版本，并输出前后

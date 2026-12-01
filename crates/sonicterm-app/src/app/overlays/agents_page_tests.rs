@@ -243,7 +243,7 @@ fn every_row_and_confirm_line_fits_the_palette_width() {
     }
     app.registry.pane_mut(user).unwrap().creator = PaneOwner::Agent(long);
     for locale in ["en", "ja", "zh-CN"] {
-        app.i18n = sonicterm_ui::i18n::I18n::new(Some(locale));
+        app.i18n = sonicterm_ui::i18n::I18n::exactly(locale);
         app.run_action(&Action::ShowAgents);
         let rows: Vec<String> = app
             .interaction
@@ -271,7 +271,7 @@ fn every_row_and_confirm_line_fits_the_palette_width() {
         }
         let mut off = App::new(Theme::default(), Config::default(), Keymap::default());
         off.__test_seed_tab("user");
-        off.i18n = sonicterm_ui::i18n::I18n::new(Some(locale));
+        off.i18n = sonicterm_ui::i18n::I18n::exactly(locale);
         off.run_action(&Action::ShowAgents);
         for row in off.interaction.command_palette.agent_rows() {
             fits(&row.label, &format!("{locale} server-off row"));

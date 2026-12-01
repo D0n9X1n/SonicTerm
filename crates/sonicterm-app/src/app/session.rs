@@ -83,13 +83,7 @@ impl App {
         // frame (hot-reload updates them later via apply_new_config).
         sonicterm_ui::tabbar_view::set_min_tab_width(config.tab_min_width);
         sonicterm_ui::tabbar_view::set_max_tab_width(config.tab_max_width);
-        let i18n = sonicterm_ui::i18n::I18n::new(if config.locale.is_empty() {
-            None
-        } else {
-            // When: `config` names a locale, so that tag selects the translation
-            // set instead of leaving the OS default to choose it.
-            Some(config.locale.as_str())
-        });
+        let i18n = super::locale::app_translator(&config.locale);
         let mut command_palette = CommandPalette::new();
         command_palette.set_keymap(&keymap, &i18n);
         let configured_font_size = config.font.size;

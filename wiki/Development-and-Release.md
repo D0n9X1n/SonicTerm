@@ -126,6 +126,15 @@ links to another project's tracker are not citations. Each remaining data
 exception is listed in `scripts/check-history-references.py` with its reason,
 and an exception that no longer matches fails the step.
 
+The `sonicterm-app` tests read the same text whatever `SONIC_LOCALE` or the
+OS locale says on the machine that runs them. In a test build (`cfg(test)` or the
+`test-support` feature, which release binaries never enable) the App's
+translator serves exactly the configured `locale`, or English when it is empty,
+and tests that need another language build one with `I18n::exactly`. Production
+keeps its order: `SONIC_LOCALE`, then `locale`, then the OS locale. One test
+reruns the accessibility and About suites under `SONIC_LOCALE` unset, `ja` and
+`zh-CN`, so a test that reads the process locale fails on every machine.
+
 ## Comparing performance
 
 `scripts/perf-compare.py` measures two revisions with the same scenario harness
