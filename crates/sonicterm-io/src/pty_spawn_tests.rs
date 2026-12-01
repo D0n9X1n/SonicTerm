@@ -7,14 +7,14 @@ use crate::source_scan::code_only;
 fn explicit_child_cwd_overrides_home() {
     let explicit = std::env::temp_dir();
     let mut builder = CommandBuilder::new("sh");
-    apply_child_cwd(&mut builder, Some(&explicit), Some("/home/fallback"));
+    apply_child_cwd(&mut builder, Some(&explicit), Some(Path::new("/home/fallback")));
     assert_eq!(builder.get_cwd().map(Path::new), Some(explicit.as_path()));
 }
 
 #[test]
 fn child_cwd_uses_home_only_without_an_override() {
     let mut builder = CommandBuilder::new("sh");
-    apply_child_cwd(&mut builder, None, Some("/home/fallback"));
+    apply_child_cwd(&mut builder, None, Some(Path::new("/home/fallback")));
     assert_eq!(builder.get_cwd().map(Path::new), Some(Path::new("/home/fallback")));
 }
 
@@ -23,6 +23,27 @@ fn child_cwd_remains_unset_without_override_or_home() {
     let mut builder = CommandBuilder::new("sh");
     apply_child_cwd(&mut builder, None, None);
     assert_eq!(builder.get_cwd(), None);
+}
+
+/// An empty home is no home: the child keeps the app's cwd rather than getting cwd "".
+#[test]
+fn an_empty_home_sets_no_child_cwd() {
+    let mut builder = CommandBuilder::new("sh");
+    apply_child_cwd(&mut builder, None, Some(Path::new("")));
+    assert_eq!(builder.get_cwd(), None);
+}
+
+/// The shell's home is `HOME` when set and not empty, else the passwd home, which an empty
+/// record cannot turn into cwd "".
+#[test]
+fn the_home_fallback_skips_an_empty_home() {
+    let passwd = || Some(PathBuf::from("/home/account"));
+    let set = home_fallback_from(Some("/home/set".into()), || panic!("HOME is used"));
+    assert_eq!(set, Some(PathBuf::from("/home/set")));
+    assert_eq!(home_fallback_from(Some("".into()), passwd), Some(PathBuf::from("/home/account")));
+    assert_eq!(home_fallback_from(None, passwd), Some(PathBuf::from("/home/account")));
+    assert_eq!(home_fallback_from(Some("".into()), || Some(PathBuf::new())), None);
+    assert_eq!(home_fallback_from(None, || None), None);
 }
 
 #[test]
@@ -35,7 +56,7 @@ fn unusable_explicit_child_cwd_falls_back_to_home() {
     let _ = std::fs::remove_dir_all(&missing);
     let mut builder = CommandBuilder::new("sh");
 
-    apply_child_cwd(&mut builder, Some(&missing), Some("/home/fallback"));
+    apply_child_cwd(&mut builder, Some(&missing), Some(Path::new("/home/fallback")));
 
     assert_eq!(builder.get_cwd().map(Path::new), Some(Path::new("/home/fallback")));
 }
@@ -848,6 +869,121 @@ fn the_launch_path_reads_the_raw_environment_only_through_read_raw_env() {
     for (name, body) in bodies {
         assert_eq!(raw_env_reads(body), Vec::<&str>::new(), "{name} reads the environment itself");
     }
+}
+
+/// Where `files`, each (path, code with comments and literals blanked), name the environment's
+/// enumeration other than at the one wrapped call site in `read_raw_env`, as `path:line`.
+fn stray_env_enumerations(files: &[(String, String)]) -> Vec<String> {
+    let ident = |chr: Option<char>| chr.is_some_and(|chr| chr.is_alphanumeric() || chr == '_');
+    let words = |code: &str, word: &str| -> Vec<usize> {
+        let whole = |at: usize| {
+            !ident(code[..at].chars().next_back()) && !ident(code[at + word.len()..].chars().next())
+        };
+        code.match_indices(word).map(|(at, _)| at).filter(|&at| whole(at)).collect()
+    };
+    let flat = |text: &str| text.chars().filter(|chr| !chr.is_whitespace()).collect::<String>();
+    let mut found = Vec::new();
+    let mut wrapped = false;
+    for (name, code) in files {
+        let body = (name == "pty_spawn.rs")
+            .then(|| code.find("fn read_raw_env("))
+            .flatten()
+            .map(|start| (start, start + item(&code[start..], "fn read_raw_env(").len()));
+        let mut at: Vec<usize> = words(code, "vars_os");
+        at.extend(words(code, "vars"));
+        at.sort_unstable();
+        let mut lines = Vec::new();
+        for at in at {
+            let allowed = !wrapped
+                && body.is_some_and(|(start, end)| start <= at && at < end)
+                && flat(&code[..at]).ends_with("CountedEnv::new(std::env::")
+                && flat(&code[at..]).starts_with("vars_os())");
+            if allowed {
+                // When: this is the first wrapped call in `read_raw_env`, the one read it makes.
+                wrapped = true;
+                continue;
+            }
+            let line = code[..at].matches('\n').count() + 1;
+            if !lines.contains(&line) {
+                // When: no earlier occurrence on this line was reported.
+                lines.push(line);
+                found.push(format!("{name}:{line}"));
+            }
+        }
+    }
+    if !wrapped {
+        // When: no file holds the wrapped call in `read_raw_env`, the one read is gone.
+        found.push("pty_spawn.rs: no wrapped call in read_raw_env".to_owned());
+    }
+    found
+}
+
+/// Every `.rs` file of this crate's `src`, as (file name, code with comments and literals blanked).
+fn crate_code() -> Vec<(String, String)> {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut stack = vec![src.clone()];
+    let mut found = Vec::new();
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("read a source folder") {
+            let path = entry.expect("a folder entry").path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                let text = std::fs::read_to_string(&path).expect("read a source file");
+                let name = path.strip_prefix(&src).expect("under src").to_string_lossy();
+                found.push((name.replace('\\', "/"), code_only(&text)));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The crate enumerates the environment at one place only: the wrapped call in `read_raw_env`.
+/// Any other `vars_os` or `vars`, by a path, an import, an alias or a glob, fails.
+#[test]
+fn the_crate_enumerates_the_environment_only_in_read_raw_env() {
+    let files = crate_code();
+    assert!(files.iter().any(|(name, _)| name == "pty_spawn.rs"), "the scan reads the crate");
+    assert_eq!(stray_env_enumerations(&files), Vec::<String>::new());
+}
+
+/// The enumeration scan's own reading: an alias, an import, a glob and a second wrapped call all
+/// fail; the one wrapped call, comments and literals do not.
+#[test]
+fn the_enumeration_scan_refuses_every_other_spelling() {
+    let one = "fn read_raw_env() -> Vec<(OsString, OsString)> {\n    CountedEnv::new(std::env::vars_os()).collect()\n}\n";
+    let scan = |extra: &str| {
+        let files = [
+            ("pty_spawn.rs".to_owned(), code_only(&format!("{one}{extra}"))),
+            (
+                "other.rs".to_owned(),
+                code_only("// vars_os()\nfn a() { let s = \"env::vars()\"; }\n"),
+            ),
+        ];
+        stray_env_enumerations(&files)
+    };
+    assert_eq!(scan(""), Vec::<String>::new(), "the one wrapped call");
+    let alias =
+        "use std::env::vars_os as snapshot;\nfn count() -> usize {\n    snapshot().count()\n}\n";
+    assert_eq!(scan(alias), ["pty_spawn.rs:4"], "an alias");
+    let plain = "fn names() -> usize {\n    std::env::vars().count()\n}\n";
+    assert_eq!(scan(plain), ["pty_spawn.rs:5"], "env::vars(");
+    let grouped = "use std::env::{self, vars};\n";
+    assert_eq!(scan(grouped), ["pty_spawn.rs:4"], "an import in a group");
+    let second = "fn read_raw_env() -> Vec<(OsString, OsString)> {\n    let _ = CountedEnv::new(std::env::vars_os()).count();\n    CountedEnv::new(std::env::vars_os()).collect()\n}\n";
+    let files = [("pty_spawn.rs".to_owned(), code_only(second))];
+    assert_eq!(stray_env_enumerations(&files), ["pty_spawn.rs:3"], "a second wrapped call");
+    let elsewhere = [
+        ("pty_spawn.rs".to_owned(), code_only(one)),
+        (
+            "other.rs".to_owned(),
+            code_only("fn b() {\n    CountedEnv::new(std::env::vars_os());\n}\n"),
+        ),
+    ];
+    assert_eq!(stray_env_enumerations(&elsewhere), ["other.rs:2"], "a wrapped call elsewhere");
+    let missing = [("pty_spawn.rs".to_owned(), code_only("fn read_raw_env() {}\n"))];
+    assert_eq!(stray_env_enumerations(&missing), ["pty_spawn.rs: no wrapped call in read_raw_env"]);
 }
 
 /// The scan's own reading: comments, strings and raw strings are data, a lifetime is code.

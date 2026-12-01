@@ -659,3 +659,21 @@ fn an_eof_seen_only_after_the_deadline_is_still_a_disconnect() {
     assert_eq!(end, ScanEnd::Disconnected, "closed and drained");
     assert_eq!(scan_status(&end, tail, true), "expired", "a premature EOF fails the run");
 }
+
+/// A scan that completed with a child that did not exit is `child-hung` and fails the run; the
+/// same scan with an exited child finishes it.
+#[test]
+fn a_completed_scan_with_a_child_that_did_not_exit_fails() {
+    let hung = end_line("packaged", &ScanEnd::Done, None, true, false);
+    assert_eq!(super::super::json_field(&hung, "scan").as_deref(), Some(CHILD_HUNG), "{hung}");
+    assert_eq!(super::super::json_field(&hung, "child_exited").as_deref(), Some("false"));
+    assert!(!finished_run(&hung), "a hung child does not finish the run: {hung}");
+    assert!(child_hung(&hung), "the outer test reports the hung child: {hung}");
+    let tail = ScanEnd::Expired(Some("tail".to_owned()));
+    let optional = end_line("development", &tail, Some("tail"), true, false);
+    assert!(child_hung(&optional) && !finished_run(&optional), "{optional}");
+    let exited = end_line("packaged", &ScanEnd::Done, None, true, true);
+    assert!(finished_run(&exited) && !child_hung(&exited), "{exited}");
+    let expired = end_line("packaged", &ScanEnd::Disconnected, None, true, true);
+    assert!(!finished_run(&expired) && !child_hung(&expired), "{expired}");
+}

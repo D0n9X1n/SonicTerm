@@ -196,6 +196,46 @@ pub(crate) fn scan_status(
     }
 }
 
+/// The end line's `scan` for a host whose child did not exit within its wait: not `done` or
+/// `required`, so the run does not finish.
+pub(crate) const CHILD_HUNG: &str = "child-hung";
+
+/// A host's end line for `role`, from how its scan ended and whether its child then exited by
+/// itself: a child that did not exit is `child-hung` however the scan ended; otherwise the scan
+/// decides, as [`scan_status`] reads it.
+pub(crate) fn end_line(
+    role: &str,
+    end: &ScanEnd,
+    last_optional: Option<&str>,
+    others_closed: bool,
+    child_exited: bool,
+) -> String {
+    let hung = !child_exited;
+    let scan = if hung {
+        CHILD_HUNG
+    } else {
+        // When: `hung` is false, the child exited by itself and the scan decides the run.
+        scan_status(end, last_optional, others_closed)
+    };
+    format!(
+        "{}{{\"kind\":\"end\",\"role\":\"{role}\",\"scan\":\"{scan}\",\"child_exited\":{child_exited}}}",
+        super::LINE_PREFIX
+    )
+}
+
+/// Whether `control` is an end line of a finished run: its scan reached `DONE`, or closed every
+/// case but a scan-optional one, and its child exited.
+pub(crate) fn finished_run(control: &str) -> bool {
+    super::json_field(control, "kind").as_deref() == Some("end")
+        && matches!(super::json_field(control, "scan").as_deref(), Some("done" | "required"))
+}
+
+/// Whether `control` is an end line whose child did not exit after its scan.
+pub(crate) fn child_hung(control: &str) -> bool {
+    super::json_field(control, "kind").as_deref() == Some("end")
+        && super::json_field(control, "scan").as_deref() == Some(CHILD_HUNG)
+}
+
 /// The outer test's one total deadline. Work (staging and each host's run) ends a teardown
 /// allowance before it, so the last host's teardown still fits.
 pub(crate) struct RunClock {

@@ -176,8 +176,20 @@ fn self_references(code: &str, kept: &str) -> Vec<usize> {
     at
 }
 
-/// Where `code` can reach `PtyHandle`: the name itself, which every `use ... PtyHandle as X`
-/// alias spells too, or a glob import of the `pty` module, `pty::*` or `pty::{.., *}`.
+/// Where `code` renames `PtyHandle` with `as`, in a `use` item or anywhere else.
+fn pty_aliases(code: &str) -> Vec<usize> {
+    let ident = |chr: Option<char>| chr.is_some_and(|chr| chr.is_alphanumeric() || chr == '_');
+    word_at(code, "PtyHandle")
+        .into_iter()
+        .filter(|&at| {
+            let rest = code[at + "PtyHandle".len()..].trim_start();
+            rest.strip_prefix("as").is_some_and(|after| !ident(after.chars().next()))
+        })
+        .collect()
+}
+
+/// Where `code` can reach `PtyHandle`: the name itself, or a glob import of the `pty` module,
+/// `pty::*` or `pty::{.., *}`. An alias is refused by [`pty_aliases`], so no other name reaches it.
 fn pty_references(code: &str) -> Vec<usize> {
     let mut at = word_at(code, "PtyHandle");
     for (path, _) in code.match_indices("pty") {
@@ -225,10 +237,10 @@ fn in_use_item(code: &str, at: usize) -> bool {
     item.trim_start().starts_with("use ")
 }
 
-/// What the pin finds in one file. A file that names the test's own executable and can reach
-/// `PtyHandle` fails unless `NAMES_BOTH` lists it. In a listed file, `PtyHandle` may be reached
-/// only in a `use` item or a listed function, and the executable may be named in any function
-/// but those listed in `spawns_others`.
+/// What the pin finds in one file. Any `as` alias of `PtyHandle` fails, wherever it is. A file
+/// that names the test's own executable and can reach `PtyHandle` fails unless `NAMES_BOTH` lists
+/// it. In a listed file, `PtyHandle` may be reached only in a `use` item or a listed function, and
+/// the executable may be named in any function but those listed in `spawns_others`.
 fn unwaited_self_spawns(path: &str, text: &str) -> Vec<String> {
     let path = normalized(path);
     if path.ends_with("crates/sonicterm-io/src/self_spawn.rs") {
@@ -236,6 +248,14 @@ fn unwaited_self_spawns(path: &str, text: &str) -> Vec<String> {
         return Vec::new();
     }
     let code = code_only(text);
+    let aliases: Vec<String> = pty_aliases(&code)
+        .into_iter()
+        .map(|at| format!("{path}:{} renames PtyHandle; name it PtyHandle", line_of(&code, at)))
+        .collect();
+    if !aliases.is_empty() {
+        // When: an alias renames `PtyHandle`, which no file needs, so a reach could hide behind it.
+        return aliases;
+    }
     let kept = without_comments(text);
     let selves = self_references(&code, &kept);
     let ptys = pty_references(&code);
@@ -386,6 +406,35 @@ fn the_self_spawn_pin_reads_code_not_prose() {
     );
     assert_eq!(
         unwaited_self_spawns("crates/sonicterm-io/src/self_spawn.rs", direct),
+        Vec::<String>::new()
+    );
+}
+
+/// An `as` alias of `PtyHandle` fails anywhere but the helper, in a `use` line or not, in a listed
+/// file or not, so a function can reach `PtyHandle` only by its name or a glob import.
+#[test]
+fn an_alias_of_pty_handle_fails_everywhere() {
+    let listed = NAMES_BOTH[2].file;
+    let aliased = "use x::PtyHandle as P;\nfn f() {\n    let _ = current_exe();\n    P::spawn_with_args(\"sh\", &[], 80, 24);\n}\n";
+    assert_eq!(
+        unwaited_self_spawns(listed, aliased),
+        [format!("{listed}:1 renames PtyHandle; name it PtyHandle")],
+        "an alias in a listed file"
+    );
+    let file = "crates/x/src/a.rs";
+    let inner =
+        "fn g() {\n    use x::{PtyHandle\n        as Q};\n    Q::spawn(\"/bin/sh\", 80, 24);\n}\n";
+    assert_eq!(
+        unwaited_self_spawns(file, inner),
+        [format!("{file}:2 renames PtyHandle; name it PtyHandle")],
+        "an alias inside a function, without the executable"
+    );
+    let two = "use x::PtyHandle as P;\nuse y::PtyHandle as R;\n";
+    assert_eq!(unwaited_self_spawns(file, two).len(), 2, "each alias is reported");
+    let prose = "// use x::PtyHandle as P;\nfn h() {\n    let s = \"PtyHandle as P\";\n    let handle = PtyHandle::spawn(\"/bin/sh\", 80, 24);\n    let cast = handles as usize;\n}\n";
+    assert_eq!(unwaited_self_spawns(file, prose), Vec::<String>::new(), "prose and other casts");
+    assert_eq!(
+        unwaited_self_spawns("crates/sonicterm-io/src/self_spawn.rs", aliased),
         Vec::<String>::new()
     );
 }

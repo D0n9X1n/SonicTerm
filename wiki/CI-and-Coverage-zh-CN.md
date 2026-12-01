@@ -271,8 +271,9 @@ Unicode 文件交付、精确目标身份及清理；它们不合成或验证物
   把 PTY 交给 app 的测试，要等待随之返回的 `PtyExitWait`；若 app 在看到子进程退出之前已开始拆除 PTY，
   该等待返回 false。`every_self_spawn_goes_through_the_helper` 按文件扫描整个 workspace，默认拒绝：
   `self_spawn.rs` 之外的文件，只要既提到自身可执行文件（`current_exe` 或 `CARGO_BIN_EXE_` 名称），
-  又能触及 `PtyHandle`（该名称、`use ... as` 别名或 `pty::*` glob），就会失败，除非具名 allowlist
-  列出该文件并写明原因。扫描前先清空注释与字面量；路径在所有平台上都以 `/` 比较和报告。allowlist
+  又能触及 `PtyHandle`（该名称或 `pty::*` glob），就会失败，除非具名 allowlist 列出该文件并写明原因。
+  `self_spawn.rs` 之外，`PtyHandle` 的任何 `as` 别名本身即失败，无论是否在 `use` 项中、文件是否被列出，
+  因此不存在能触及它的其他名称。扫描前先清空注释与字面量；路径在所有平台上都以 `/` 比较和报告。allowlist
   的每个条目列出具体函数，而不是整个文件：两个有意结束子进程、且不在 coverage 内的 Windows 函数，
   可以在 PTY 下运行测试自身的可执行文件；三个测试文件列出通过 `PtyHandle` 启动 shell 或脚本的函数，
   这些函数不得提到自身可执行文件。被列出的文件若在 `use` 项与所列函数之外触及 `PtyHandle` 即失败；

@@ -1,12 +1,34 @@
 use super::*;
 
-fn apply_child_cwd(builder: &mut CommandBuilder, explicit: Option<&Path>, home: Option<&str>) {
+fn apply_child_cwd(builder: &mut CommandBuilder, explicit: Option<&Path>, home: Option<&Path>) {
     if let Some(cwd) = explicit.filter(|cwd| cwd.is_dir()) {
         builder.cwd(cwd);
-    } else if let Some(home) = home {
+    } else if let Some(home) = home.filter(|home| !home.as_os_str().is_empty()) {
         // When: `home` exists but no valid explicit directory does, use it as the child fallback.
         builder.cwd(home);
     }
+}
+
+/// The home a shell starts in without a usable explicit directory: `HOME` when set and not empty,
+/// else on Unix the account's home from its passwd record; `None` means no cwd override.
+fn home_fallback() -> Option<PathBuf> {
+    #[cfg(unix)]
+    let passwd = crate::pty::passwd_home;
+    #[cfg(not(unix))]
+    let passwd = || None;
+    home_fallback_from(std::env::var_os("HOME"), passwd)
+}
+
+/// [`home_fallback`] from the read `home` variable and the `passwd` lookup, tried only when
+/// `home` is unset or empty.
+fn home_fallback_from(
+    home: Option<std::ffi::OsString>,
+    passwd: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    home.filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(passwd)
+        .filter(|home| !home.as_os_str().is_empty())
 }
 
 /// Map a native spawn failure to a fixed reason; `portable-pty`'s text names paths and is not forwarded.
@@ -78,7 +100,7 @@ impl PtyHandle {
             builder.arg(a);
         }
         apply_clean_e2e_environment(&mut builder, opts.clean_e2e);
-        let home = std::env::var("HOME").ok();
+        let home = home_fallback();
         apply_child_cwd(&mut builder, opts.cwd.as_deref(), home.as_deref());
         apply_child_pty_env(&mut builder, &opts.term_program);
         apply_extra_env(&mut builder, &opts.extra_env);
