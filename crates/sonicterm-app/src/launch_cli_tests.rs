@@ -289,3 +289,24 @@ fn unpaired_surrogates_round_trip() {
             .unwrap_err();
     assert_eq!(error.rule, UsageRule::NonUnicodeTitle);
 }
+
+/// A home variable that is set and not empty wins; unset or empty falls back to the account's
+/// home, so a direct launch whose folder is home still starts when `HOME` is missing.
+#[test]
+fn home_falls_back_to_the_account_when_the_variable_is_unset_or_empty() {
+    let account = || Some(PathBuf::from("/account/home"));
+    let named = Some(std::ffi::OsString::from("/named/home"));
+    assert_eq!(home_or_account(named, account), Some(PathBuf::from("/named/home")));
+    assert_eq!(home_or_account(None, account), Some(PathBuf::from("/account/home")));
+    let empty = Some(std::ffi::OsString::new());
+    assert_eq!(home_or_account(empty, account), Some(PathBuf::from("/account/home")));
+    assert_eq!(home_or_account(None, || None), None);
+}
+
+/// On Unix the account fallback is the passwd home, a real directory for the test account.
+#[cfg(unix)]
+#[test]
+fn the_unix_account_home_is_the_passwd_home() {
+    assert_eq!(account_home(), sonicterm_io::pty::passwd_home());
+    assert!(account_home().is_some_and(|home| home.is_dir()));
+}

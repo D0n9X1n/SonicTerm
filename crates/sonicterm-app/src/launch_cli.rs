@@ -504,14 +504,35 @@ fn default_cwd(
     }
 }
 
-/// The user's home directory as this platform names it.
+/// The user's home directory as this platform names it: `USERPROFILE` on Windows, `HOME`
+/// elsewhere, and on Unix the account's passwd home when `HOME` is unset or empty.
 #[must_use]
 pub fn home_dir() -> Option<PathBuf> {
     #[cfg(windows)]
-    let home = std::env::var_os("USERPROFILE");
+    let named = std::env::var_os("USERPROFILE");
     #[cfg(not(windows))]
-    let home = std::env::var_os("HOME");
-    home.filter(|value| !value.is_empty()).map(PathBuf::from)
+    let named = std::env::var_os("HOME");
+    home_or_account(named, account_home)
+}
+
+/// `named`, the home variable's value, when it is set and not empty, else what `account` finds.
+fn home_or_account(
+    named: Option<std::ffi::OsString>,
+    account: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    named.filter(|value| !value.is_empty()).map(PathBuf::from).or_else(account)
+}
+
+/// The account's own home directory, which Unix records in the passwd database.
+#[cfg(unix)]
+fn account_home() -> Option<PathBuf> {
+    sonicterm_io::pty::passwd_home()
+}
+
+/// Windows names the home only through `USERPROFILE`, so there is no account fallback.
+#[cfg(not(unix))]
+fn account_home() -> Option<PathBuf> {
+    None
 }
 
 #[cfg(test)]
