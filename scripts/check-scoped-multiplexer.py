@@ -30,6 +30,14 @@ fails too, across whitespace and newlines: any `as` in `from multiplexer import`
 multiplexer as`, and any `as` in a Rust `use` whose path reaches `RUST_MODULES`, so review and
 search follow every use to the helper.
 
+`-S` is refused next to a multiplexer, since a socket path may be a real server's and the
+helpers accept only `-L` with a generated name: in Python and Rust, a string starting with `-`
+and holding `S` in its option letters (`"-S"`, `"-S<path>"`, `("-S", path)`) inside a helper
+call, and Rust's `Server::Socket`; in shell, `.ps1` and workflow text, such a word after the
+multiplexer word in one command (lines continued by `\\` or a backtick are joined, and `;`,
+`&&`, `||`, `|` and `&` end a command). Another program's `-S` (`python -I -S`, `man -S 1`) is
+not flagged. No allowlist entry allows a socket line.
+
 The one exception is `ALLOWLIST` below: entries of (path, the exact text of one line with its
 leading and trailing whitespace stripped, the reason), for prose, messages, doc strings, recorded
 data and process-name matching. An entry allows only lines of its path equal to its text, so
@@ -82,6 +90,18 @@ _PYTHON_KIND = re.compile(_CALL + r"(?:kind\s*=\s*)?(?:[A-Za-z_][A-Za-z0-9_]*\s*
 _RUST_KIND = re.compile(_CALL + r"(?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)*Multiplexer\s*::\s*(?P<kind>"
                         + "|".join(word.capitalize() for word in WORDS) + r")\s*[,)]")
 _KIND_PREFIX = re.compile(r"(?:Kind\s*\.|Multiplexer\s*::)\s*$")
+# `-S` names a socket path, which may be a real server's; the helpers accept only `-L <name>`.
+# In code: a string starting `-S` (or an option cluster holding `S`) inside a helper call, or
+# Rust's `Server::Socket`. In shell text: such a word after the multiplexer word on one command.
+_SOCKET_WORD = r"-[A-Za-z]*S"
+_CODE_SOCKET = re.compile(r"[\"']" + _SOCKET_WORD)
+_RUST_SOCKET = re.compile(r"(?<![A-Za-z0-9_])Server\s*::\s*Socket(?![A-Za-z0-9_])")
+_SHELL_SOCKET = re.compile(r"(?<![A-Za-z0-9_-])" + _SOCKET_WORD)
+_CALL_START = re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(HELPER_CALLS) + r")\s*\(")
+# What ends one shell command: a separator, a pipe or the end of a line not continued.
+_COMMAND_END = re.compile(r";|&&|\|\||[|&]")
+SHELL_SUFFIXES = (".sh", ".bash", ".ps1")
+
 # The helper modules a caller imports: Python's `multiplexer`, Rust's `multiplexer` (the kinds)
 # and `multiplexer_command`. Any rename in an import that reaches one of them fails.
 PYTHON_MODULE = "multiplexer"
@@ -276,6 +296,8 @@ _NAME_REASON = ("names a multiplexer outside its helper; build the command with 
 _KIND_REASON = ("names a multiplexer kind outside the first argument of a helper call ("
                 + ", ".join(HELPER_CALLS) + ")")
 _RENAME_REASON = "renames a name the multiplexer helpers export; import it under its own name"
+SOCKET_REASON = ("passes -S to a multiplexer; the helpers accept only -L with a generated name, and no "
+                 "ALLOWLIST entry allows this")
 
 
 def _line_number(source: str, offset: int) -> int:
@@ -331,6 +353,59 @@ def renamed_lines(path: str, source: str) -> set[int]:
             for offset, text, pattern in imports for match in pattern.finditer(text)}
 
 
+def _call_extent(source: str, start: int) -> int:
+    """The offset just past the `)` that closes the call whose `(` ends at `start`; quoted text
+    is skipped, and the end of `source` when the call does not close."""
+    depth, index = 1, start
+    while index < len(source) and depth:
+        character = source[index]
+        if character in "\"'":
+            index += 1
+            while index < len(source) and source[index] != character and source[index] != "\n":
+                index += 2 if source[index] == "\\" else 1
+        elif character == "(":
+            depth += 1
+        elif character == ")":
+            depth -= 1
+        index += 1
+    return index
+
+
+def _shell_commands(source: str) -> list[tuple[int, str]]:
+    """Each shell command in `source` with the offset it starts at: lines continued by a
+    trailing `\\` or a PowerShell backtick are joined, then split at `;`, `&&`, `||`, `|` and `&`."""
+    commands = []
+    start = 0
+    for match in re.finditer(r"(?<![\\`])\n", source + "\n"):
+        logical, cursor = source[start:match.start()], start
+        for separator in _COMMAND_END.finditer(logical):
+            commands.append((cursor, source[cursor:start + separator.start()]))
+            cursor = start + separator.end()
+        commands.append((cursor, source[cursor:match.start()]))
+        start = match.end()
+    return commands
+
+
+def socket_lines(path: str, source: str) -> set[int]:
+    """The lines of `source`, read as `path`, that pass `-S` to a multiplexer."""
+    if path.endswith((".py", ".rs")):
+        found = set()
+        for call in _CALL_START.finditer(source):
+            end = _call_extent(source, call.end())
+            found |= {_line_number(source, match.start()) for match in _CODE_SOCKET.finditer(source, call.end(), end)}
+        if path.endswith(".rs"):
+            found |= {_line_number(source, match.start()) for match in _RUST_SOCKET.finditer(source)}
+        return found
+    if not (path.endswith(SHELL_SUFFIXES) or is_workflow(path)):
+        return set()
+    found = set()
+    for offset, command in _shell_commands(source):
+        name = NAME.search(command)
+        if name and _SHELL_SOCKET.search(command, name.end()):
+            found.add(_line_number(source, offset + name.start()))
+    return found
+
+
 def flagged_lines(path: str, source: str) -> dict[int, str]:
     """Each line of `source`, read as `path`, that names a multiplexer, with the reason."""
     allowed = helper_kind_spans(path, source)
@@ -357,15 +432,18 @@ def scan_file(path: str, source: str, allowlist: tuple[Allowed, ...] = ALLOWLIST
         return []
     entries = {entry.text: entry for entry in allowlist if entry.path == path}
     lines = source.split("\n")
-    findings = []
+    sockets = socket_lines(path, source)
+    findings = [Finding(path, number, SOCKET_REASON) for number in sorted(sockets)]
     for number, reason in sorted(flagged_lines(path, source).items()):
+        if number in sockets:
+            continue
         entry = entries.get(lines[number - 1].strip())
         if entry is not None:
             if used is not None:
                 used.add(entry)
             continue
         findings.append(Finding(path, number, reason))
-    return findings
+    return sorted(findings, key=lambda finding: finding.line)
 
 
 def in_scope(path: str) -> bool:

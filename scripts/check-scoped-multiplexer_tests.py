@@ -169,6 +169,64 @@ class RuleTests(unittest.TestCase):
         self.assertFalse(scoped_multiplexer.in_scope(".github/dependabot.yml"))
 
 
+# Spelled in parts, so the fixtures below hold no socket flag in a helper call of this file's own text.
+SOCKET_FLAG, SOCKET_VARIANT = "-" + "S", "Soc" + "ket"
+
+
+def socket_flagged(path: str, source: str) -> list[int]:
+    """The line numbers the checker flags in `source`, read as `path`, for an `-S` socket."""
+    return [finding.line for finding in scoped_multiplexer.scan_file(path, source, ())
+            if finding.reason == scoped_multiplexer.SOCKET_REASON]
+
+
+class SocketTests(unittest.TestCase):
+    """`-S` is refused next to a multiplexer: the helpers accept only `-L <generated name>`."""
+
+    def test_an_s_argument_in_a_python_helper_call(self):
+        for source in (f'multiplexer.multiplexer_argv(Kind.{TMUX_CONST}, ("{SOCKET_FLAG}", path), "ls")\n',
+                       f'multiplexer_argv(Kind.{TMUX_CONST}, server, "{SOCKET_FLAG}", path)\n',
+                       f"multiplexer_argv(Kind.{RMUX_CONST}, server, '{SOCKET_FLAG}/tmp/private')\n",
+                       f"multiplexer_version_argv(Kind.{TMUX_CONST}, '{SOCKET_FLAG}')\n"):
+            self.assertEqual(socket_flagged("scripts/x.py", source), [1], source)
+        spread = f'argv = multiplexer.multiplexer_argv(\n    Kind.{TMUX_CONST},\n    ("{SOCKET_FLAG}", path),\n)\n'
+        self.assertEqual(socket_flagged("scripts/x.py", spread), [3])
+
+    def test_an_s_argument_in_a_rust_helper_call(self):
+        for source in (f"multiplexer_command(Multiplexer::{TMUX_KIND}, &Server::{SOCKET_VARIANT}(path), [\"ls\"])\n",
+                       f'multiplexer_command(Multiplexer::{RMUX_KIND}, &server, ["{SOCKET_FLAG}", "/tmp/x"])\n',
+                       f'multiplexer_command(Multiplexer::{RMUX_KIND}, &server, ["{SOCKET_FLAG}/tmp/x"])\n'):
+            self.assertEqual(socket_flagged("crates/a/src/x.rs", source), [1], source)
+
+    def test_an_s_after_the_word_on_a_shell_command_line(self):
+        for path, line in (("scripts/x.sh", f"{TMUX_NAME} -S /tmp/x ls"),
+                           ("scripts/x.bash", f'"$HOME/bin/{RMUX_NAME}" -S"$sock" kill-server'),
+                           ("scripts/x.ps1", f"& {RMUX_NAME}.exe -uS C:\\s ls"),
+                           (".github/workflows/ci.yml", f"        run: {TMUX_NAME} -S /tmp/x -V")):
+            self.assertEqual(socket_flagged(path, line + "\n"), [1], line)
+        continued = f"{TMUX_NAME} -f /dev/null \\\n  -S /tmp/x ls\n"
+        self.assertEqual(socket_flagged("scripts/x.sh", continued), [1])
+        block = f"      - 'run': |\n          {RMUX_NAME} \\\n            -S /tmp/x ls\n"
+        self.assertEqual(socket_flagged(".github/workflows/ci.yml", block), [2])
+
+    def test_an_s_with_no_multiplexer_is_not_a_socket(self):
+        """The rule keys on the multiplexer word or a helper call, so other programs' `-S` pass."""
+        self.assertEqual(flagged("scripts/x.py", f'subprocess.run(["python3", "-I", "{SOCKET_FLAG}", script])\n'), [])
+        self.assertEqual(flagged("scripts/x.sh", "python -I -S x.py\nman -S 1 ls\n"), [])
+        self.assertEqual(flagged(".github/workflows/ci.yml", "        run: python -I -S x.py\n"), [])
+        self.assertEqual(socket_flagged("scripts/x.sh", f"man -S 1 {TMUX_NAME}\n"), [])
+        self.assertEqual(socket_flagged("scripts/x.sh", f"{TMUX_NAME} ls; sort -S 1M x\n"), [])
+        self.assertEqual(flagged("scripts/x.py", f'multiplexer_argv(Kind.{TMUX_CONST}, ("-L", name), "new", "-s", "x")\n'), [])
+        self.assertEqual(flagged("crates/a/src/x.rs", f'multiplexer_command(Multiplexer::{TMUX_KIND}, &server, ["ls"])\n'), [])
+
+    def test_the_allowlist_cannot_allow_an_s(self):
+        """An exact-line entry still allows the name on its line, but never the `-S` beside it."""
+        line = f"{TMUX_NAME} -S /tmp/x ls"
+        entry = Allowed("scripts/x.sh", line, "prose")
+        self.assertEqual(flagged("scripts/x.sh", line + "\n", (entry,)), [1])
+        python = f'multiplexer_argv(Kind.{TMUX_CONST}, ("{SOCKET_FLAG}", path))'
+        self.assertEqual(flagged("scripts/x.py", python + "\n", (Allowed("scripts/x.py", python, "prose"),)), [1])
+
+
 class AllowlistTests(unittest.TestCase):
     def test_an_entry_is_the_exact_stripped_line(self):
         """An entry allows the lines of its path whose stripped text is exactly its text, and nothing else (I2d)."""

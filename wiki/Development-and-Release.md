@@ -692,7 +692,7 @@ stops at that bound, the check is unresolved: `home-check.json` records
 
 The `scoped-multiplexer` step keeps tooling and tests away from your own tmux
 or rmux server. Every tmux or rmux command line comes from one helper per
-language, which puts the private server (`-L <name>` or `-S <path>`) first and
+language, which puts the private server, always `-L <name>`, first and
 refuses an empty, flag-looking or shell-metacharacter value, so `-L >log` or
 `-L -V` can never name it. The only command without a server is the version
 query, `-V`. In Python the helper is `scripts/multiplexer.py`
@@ -707,27 +707,14 @@ neither helper exports a program-name constant, so there is no bare name to
 pass to a process spawn. Rust's `Multiplexer::name()` gives the process name
 only to code that recognises a running multiplexer, such as a tab title.
 
-Both server flags are deny by default. An `-L` name matches
+The server is always a name, never a socket path. An `-L` name matches
 `^[A-Za-z0-9_-]+$` and is not `default` in any case, so a path such as
 `./default`, which tmux resolves to the default server's socket, is refused.
-An `-S` path is absolute on the host that runs it (`C:/x` is relative on
-macOS), has no `.` or `..` segment, and its last component is not `default` in
-any case. It is also refused when it reaches a real socket directory, checked
-by file identity, not spelling: the deepest existing ancestor of the path is
-resolved through links, and neither it nor any of its own ancestors may be the
-same file (device and inode) as a real socket directory. That covers a case
-variant on a case-insensitive volume, a socket nested at any depth, and a link
-into the directory. The check fails closed: a path that cannot be resolved
-(a link loop, a denied search, a file used as a folder, a dangling link) is
-refused. tmux builds the real socket directory from
-`$TMUX_TMPDIR` when it is set and non-empty, else `/tmp`, then `tmux-<uid>`.
-rmux 0.10.0 keeps its sockets in the matching `rmux-<uid>` directory (its man
-page: "the named socket below the rmux UID socket directory") and also reads
-`RMUX_TMPDIR`. Some newer builds use `$TMPDIR` instead. The helpers refuse
-every pairing of the bases `TMUX_TMPDIR`, `RMUX_TMPDIR` and `TMPDIR` (each when
-set and non-empty) and `/tmp` with `tmux-<uid>` and `rmux-<uid>`, each resolved
-through links (on macOS `/tmp` is a link to `/private/tmp`), so `-S` cannot
-reach any of the user's real servers, the default one included.
+Neither helper accepts `-S <path>`: Python refuses an `("-S", path)` server,
+and Rust's `Server` has only the `Name` form. A caller's own `-S`, alone,
+joined to a path or in an option cluster, is refused like a second `-L`. With
+no socket path there are no socket-directory rules: no path a caller gives (a
+link, a hard link, a mount) can reach another server's socket.
 
 Both helpers read the caller's arguments as tmux reads its argv. Option
 clusters run until the first word that is not one (or `--`), and that word is
@@ -757,8 +744,14 @@ removed `TMUX` and `RMUX` constants. Renaming on import fails too, even across
 whitespace and newlines: any `as` in `from multiplexer import`,
 `import multiplexer as`, and any `as` in a Rust `use` that reaches
 `multiplexer` or `multiplexer_command`. The helper modules and their own test
-files are exempt. The one exception is the named `ALLOWLIST` inside the
-checker, with entries of (path, the exact text of one line with its leading and
+files are exempt. `-S` is refused next to a multiplexer, because the helpers
+accept only `-L` with a generated name. In Python and Rust that means an `"-S"`
+or `"-S<path>"` argument or a `("-S", ...)` server inside a helper call, and
+Rust's `Server::Socket`. In shell, `.ps1` and workflow text it means `-S` after
+the word `tmux` or `rmux` in the same command, with continued lines joined.
+Another program's `-S`, such as `python -I -S` or `man -S 1`, is not flagged,
+and no allowlist entry can allow a socket line. The one exception is the named
+`ALLOWLIST` inside the checker, with entries of (path, the exact text of one line with its leading and
 trailing whitespace stripped, reason). They cover prose, messages, doc strings,
 recorded data and process-name test data. An entry allows only a line equal to
 its text, so anything added to an allowed line fails, and an entry that no
