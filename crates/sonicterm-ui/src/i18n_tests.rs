@@ -813,3 +813,18 @@ fn default_handlers_command_is_registered_and_translated() {
         .expect("keywords find the command");
     assert_eq!(palette.shortcut_hint_for_visible_index(index), None);
 }
+
+/// `exactly` serves the requested shipped locale even while `SONIC_LOCALE` names another one, so a
+/// test that pins its translator reads the same text on every developer machine.
+#[test]
+fn exactly_ignores_the_process_locale_override() {
+    for (requested, expected) in [("en", "en"), ("ja", "ja"), ("zh-CN", "zh-CN"), ("xx", "en")] {
+        let i18n = I18n::exactly(requested);
+        assert_eq!(i18n.locale(), expected, "{requested}");
+        assert_eq!(
+            i18n.translate("menu-file-new-tab"),
+            translator(expected).translate("menu-file-new-tab"),
+            "{requested}"
+        );
+    }
+}
