@@ -50,6 +50,10 @@ test-support = ["windows/Win32_System_JobObjects"]
 # Turns on `test-support` for this crate's own unit and integration tests.
 sonicterm-io = { workspace = true, features = ["test-support"] }
 
+# The argv echo child reads its controlling terminal with `tcgetpgrp` and `getpgrp`.
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
+
 # Spawns itself through `PtyHandle::spawn_command` and checks the exact argv, so it owns its main.
 [[test]]
 name = "argv_echo"

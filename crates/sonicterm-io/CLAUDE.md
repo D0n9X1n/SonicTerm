@@ -6,6 +6,7 @@ process information.
 
 ## Key files
 - `pty.rs` - PTY handle and platform process boundary, including `spawn_command`.
+- `pty_direct.rs` - Unix direct launches: own PTY pair, `execve`-only child, descriptor sweep.
 - `command_resolve.rs` - program resolution for direct command launches.
 - `foreground_proc.rs` - foreground command detection.
 - `proc_info.rs` - process metadata helpers.
@@ -82,11 +83,18 @@ cargo build -p sonicterm-io
   cross-platform.
 - Unix automatic shell selection is executable `$SHELL`, then the current
   user's executable passwd shell, then `/bin/sh`; explicit config still wins.
+  Executable means a regular file that passes `access(X_OK)` for this user.
 - `PtyHandle::spawn_command` runs a launcher's program with no shell. It
-  resolves the program itself (Unix: `PATH` absolute entries, `/` paths against
-  the launch cwd, a regular executable whose header is `#!` or native magic, so
-  libc's `ENOEXEC` shell retry never runs; Windows: `.exe`/`.com` only, batch
-  files refused) and hands `portable-pty` an absolute path. An invalid cwd is an
+  resolves the program itself (Unix: `PATH` absolute entries from one environment
+  snapshot, `/` paths against the launch cwd, a regular executable whose header is
+  `#!` naming an interpreter or native magic; Windows: `.exe`/`.com` only, batch
+  files refused). On Unix `pty_direct.rs` opens its own PTY pair and the child
+  calls `execve` alone from the last `pre_exec` step, so libc's `ENOEXEC` shell
+  retry never runs; the hook is syscalls only, marks inherited descriptors
+  close-on-exec and never closes one, and the parent holds no slave after the
+  spawn. The child finds them in its own table (Linux `close_range`, else its
+  `/proc/self/fd`, checked to be procfs and to list a pipe it just made; macOS its table size from `proc_pidinfo`), never from a bound
+  read before the fork, and refuses the launch when it cannot. Windows hands `portable-pty` an absolute path. An invalid cwd is an
   error, never a home-directory fallback, and a failure never starts a shell.
   Error text names only the program's file name; native error text is mapped.
 - The exit probe records the first observed `PaneExitStatus` (code, signal

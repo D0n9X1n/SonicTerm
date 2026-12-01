@@ -78,4 +78,54 @@ fn spawn_errors_are_sanitized() {
     ));
     let error = sanitize_spawn_error(std::ffi::OsStr::new("/secret/dir/tool"), &native);
     assert_eq!(error.to_string(), "cannot run tool: permission denied");
+    let reason = |error: anyhow::Error| {
+        sanitize_spawn_error(std::ffi::OsStr::new("/secret/dir/tool"), &error).to_string()
+    };
+    let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+    assert_eq!(
+        reason(missing.into()),
+        "cannot run tool: the program or its interpreter was not found"
+    );
+    assert_eq!(
+        reason(anyhow::anyhow!("/secret/dir/tool exploded")),
+        "cannot run tool: the operating system refused to start it",
+        "an error without a kind gets the generic reason and never its text"
+    );
+    #[cfg(unix)]
+    assert_eq!(
+        reason(std::io::Error::from_raw_os_error(libc::ENOEXEC).into()),
+        "cannot run tool: the system cannot run this file's format, and no shell is used"
+    );
+}
+
+/// A direct launch's terminal is resized through the handle, and the program reads the new size.
+#[cfg(unix)]
+#[test]
+fn a_direct_launch_resizes_through_the_handle() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let out = root.path().join("size");
+    let script = format!(
+        "while [ ! -e '{gate}' ]; do sleep 0.02; done; stty size > '{out}.partial' && mv '{out}.partial' '{out}'",
+        gate = root.path().join("gate").display(),
+        out = out.display(),
+    );
+    let spawn = CommandSpawn {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), script.into()],
+        cwd: root.path().into(),
+    };
+    let pty = PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default()).expect("spawn");
+    (pty.resize)(100, 30).expect("resize");
+    std::fs::write(root.path().join("gate"), b"").expect("open the gate");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let size = loop {
+        while pty.out_rx.try_recv().is_ok() {}
+        if let Ok(text) = std::fs::read_to_string(&out) {
+            // When: the record exists, the program finished its atomic rename.
+            break text;
+        }
+        assert!(std::time::Instant::now() < deadline, "the program wrote no size in time");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert_eq!(size.trim(), "30 100");
 }

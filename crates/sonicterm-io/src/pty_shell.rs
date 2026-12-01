@@ -40,22 +40,103 @@ pub fn shell_startup_args(shell_path: &str, opts: ShellSpawnOpts) -> Vec<String>
     }
 }
 
+/// A child environment the terminal rules write into: a shell's `CommandBuilder`, or a direct
+/// launch's [`ChildEnvironment`] snapshot.
+pub trait ChildEnv {
+    /// The value of `name`, if set.
+    fn get_env(&self, name: &str) -> Option<&std::ffi::OsStr>;
+    /// Set `name` to `value`, replacing any value it had.
+    fn set_env(&mut self, name: &str, value: &str);
+    /// Remove `name`.
+    fn remove_env(&mut self, name: &str);
+}
+
+impl ChildEnv for CommandBuilder {
+    fn get_env(&self, name: &str) -> Option<&std::ffi::OsStr> {
+        CommandBuilder::get_env(self, name)
+    }
+
+    fn set_env(&mut self, name: &str, value: &str) {
+        self.env(name, value);
+    }
+
+    fn remove_env(&mut self, name: &str) {
+        self.env_remove(name);
+    }
+}
+
+/// A direct launch's environment: one snapshot of SonicTerm's own, read once with
+/// `std::env::vars_os`, so a value that is not UTF-8 reaches the child byte for byte, with the
+/// terminal rules applied on top. Unix names are compared byte for byte, as `execve` reads them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChildEnvironment {
+    /// Name and value pairs in snapshot order; a set replaces in place, a new name appends.
+    pub(crate) vars: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+}
+
+impl ChildEnvironment {
+    /// The process environment now, one read.
+    #[must_use]
+    pub fn snapshot() -> Self {
+        Self { vars: std::env::vars_os().collect() }
+    }
+
+    /// The pairs to pass to the child, in order.
+    #[must_use]
+    pub fn vars(&self) -> &[(std::ffi::OsString, std::ffi::OsString)] {
+        &self.vars
+    }
+
+    /// Set `SHELL` from `shell` only when the snapshot has none, as a shell launch's environment
+    /// does: a value SonicTerm inherited, UTF-8 or not, wins, and `shell` is asked only then.
+    pub fn default_shell(&mut self, shell: impl FnOnce() -> String) {
+        // Without an inherited `SHELL`, the child still learns the account's shell.
+        if self.get_env("SHELL").is_none() {
+            self.set_env("SHELL", &shell());
+        }
+    }
+}
+
+impl ChildEnv for ChildEnvironment {
+    fn get_env(&self, name: &str) -> Option<&std::ffi::OsStr> {
+        self.vars.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_os_str())
+    }
+
+    fn set_env(&mut self, name: &str, value: &str) {
+        match self.vars.iter_mut().find(|(key, _)| key == name) {
+            Some((_, old)) => *old = value.into(),
+            None => self.vars.push((name.into(), value.into())),
+        }
+    }
+
+    fn remove_env(&mut self, name: &str) {
+        self.vars.retain(|(key, _)| key != name);
+    }
+}
+
+/// The shell a child's `SHELL` names when SonicTerm inherited none: the account's executable
+/// passwd shell, else `/bin/sh`. It reads no environment, so the snapshot stays the only one.
+#[cfg(unix)]
+pub(super) fn default_shell_for_env() -> String {
+    resolve_unix_default_shell_with(None, passwd_shell().as_deref(), unix_shell_is_executable)
+}
+
 #[cfg(target_os = "macos")]
-fn apply_terminal_locale_env(builder: &mut CommandBuilder) {
+fn apply_terminal_locale_env(builder: &mut impl ChildEnv) {
     let lc_all = builder.get_env("LC_ALL").and_then(|v| v.to_str());
     let lc_ctype = builder.get_env("LC_CTYPE").and_then(|v| v.to_str());
     let lang = builder.get_env("LANG").and_then(|v| v.to_str());
 
     if should_apply_utf8_locale_fallback(lc_all, lc_ctype, lang) {
         if is_empty_env(lang) {
-            builder.env("LANG", DEFAULT_LANG_UTF8_LOCALE);
+            builder.set_env("LANG", DEFAULT_LANG_UTF8_LOCALE);
         }
-        builder.env("LC_CTYPE", DEFAULT_LC_CTYPE_UTF8_LOCALE);
+        builder.set_env("LC_CTYPE", DEFAULT_LC_CTYPE_UTF8_LOCALE);
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn apply_terminal_locale_env(_builder: &mut CommandBuilder) {}
+fn apply_terminal_locale_env(_builder: &mut impl ChildEnv) {}
 
 /// Reports whether macOS needs a UTF-8 locale fallback without overriding `LC_ALL`.
 #[doc(hidden)]
@@ -300,12 +381,22 @@ fn resolve_unix_default_shell_with(
         .to_string()
 }
 
+/// Whether `path` is a regular file this process may execute: `access(X_OK)` for the real user,
+/// so a shell that only another user may run is passed over, as `exec` would refuse it.
 #[cfg(unix)]
 fn unix_shell_is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::ffi::OsStrExt;
 
-    std::fs::metadata(path)
-        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+    let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        // When: `CString` rejects an interior NUL in `path`, no exec could name it.
+        return false;
+    };
+    if !std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+        // When: `metadata` fails or is not a regular file, `path` cannot be a shell.
+        return false;
+    }
+    // SAFETY: `c_path` is a NUL-terminated string that outlives the call; `access` only reads it.
+    unsafe { libc::access(c_path.as_ptr(), libc::X_OK) == 0 }
 }
 
 /// The current account's passwd shell, when it is UTF-8.
@@ -474,22 +565,22 @@ pub const SHELL_TOKEN_ENV: &str = "SONICTERM_SHELL_TOKEN";
 /// identity is never overwritten by it. A [`SHELL_TOKEN_ENV`] inherited from SonicTerm's own
 /// environment, as when SonicTerm was started from another pane, is removed first, so a child
 /// holds a token only when `extra_env` gives it its own pane's.
-pub fn apply_extra_env(builder: &mut CommandBuilder, extra_env: &[(String, String)]) {
-    builder.env_remove(SHELL_TOKEN_ENV);
+pub fn apply_extra_env(builder: &mut impl ChildEnv, extra_env: &[(String, String)]) {
+    builder.remove_env(SHELL_TOKEN_ENV);
     for (name, value) in extra_env {
-        builder.env(name, value);
+        builder.set_env(name, value);
     }
 }
 
 /// Applies terminal capability, identity, and locale variables to a child command.
-pub fn apply_child_pty_env(builder: &mut CommandBuilder, term_program: &str) {
-    builder.env("TERM", "xterm-256color");
-    builder.env("COLORTERM", "truecolor");
+pub fn apply_child_pty_env(builder: &mut impl ChildEnv, term_program: &str) {
+    builder.set_env("TERM", "xterm-256color");
+    builder.set_env("COLORTERM", "truecolor");
     // Identify the terminal to programs that branch on TERM_PROGRAM
     // (e.g. Copilot CLI, shells, prompt frameworks). Mirrors iTerm2 /
     // WezTerm, which set TERM_PROGRAM + TERM_PROGRAM_VERSION.
-    builder.env("TERM_PROGRAM", term_program);
-    builder.env("TERM_PROGRAM_VERSION", term_program_version(term_program));
+    builder.set_env("TERM_PROGRAM", term_program);
+    builder.set_env("TERM_PROGRAM_VERSION", term_program_version(term_program));
     apply_terminal_locale_env(builder);
 }
 

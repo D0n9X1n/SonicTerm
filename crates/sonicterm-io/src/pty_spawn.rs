@@ -11,7 +11,17 @@ fn apply_child_cwd(builder: &mut CommandBuilder, explicit: Option<&Path>, home: 
 
 /// Map a native spawn failure to a fixed reason; `portable-pty`'s text names paths and is not forwarded.
 fn sanitize_spawn_error(program: &std::ffi::OsStr, error: &anyhow::Error) -> CommandSpawnError {
-    let reason = match error.downcast_ref::<std::io::Error>().map(std::io::Error::kind) {
+    let io_error = error.downcast_ref::<std::io::Error>();
+    #[cfg(unix)]
+    if io_error.and_then(std::io::Error::raw_os_error) == Some(libc::ENOEXEC) {
+        // When: `io_error` is `ENOEXEC`, the kernel refused the file's format; no shell is tried.
+        let reason = "the system cannot run this file's format, and no shell is used";
+        return CommandSpawnError::Spawn {
+            program: crate::command_resolve::display_name(program),
+            reason,
+        };
+    }
+    let reason = match io_error.map(std::io::Error::kind) {
         Some(std::io::ErrorKind::NotFound) => "the program or its interpreter was not found",
         Some(std::io::ErrorKind::PermissionDenied) => "permission denied",
         _ => "the operating system refused to start it",
@@ -90,21 +100,62 @@ impl PtyHandle {
         rows: u16,
         opts: &ShellSpawnOpts,
     ) -> std::result::Result<Self, CommandSpawnError> {
-        let path_var = crate::command_resolve::process_path_var();
+        #[cfg(unix)]
+        {
+            Self::spawn_command_unix(spawn, cols, rows, opts)
+        }
+        #[cfg(not(unix))]
+        {
+            let path_var = crate::command_resolve::process_path_var();
+            let resolved = crate::command_resolve::resolve_program(
+                &spawn.program,
+                &spawn.cwd,
+                path_var.as_deref(),
+            )?;
+            let mut builder = CommandBuilder::new(resolved.as_os_str());
+            for arg in &spawn.args {
+                builder.arg(arg);
+            }
+            builder.cwd(&spawn.cwd);
+            apply_child_pty_env(&mut builder, &opts.term_program);
+            apply_extra_env(&mut builder, &opts.extra_env);
+            let program_path = resolved.to_string_lossy().into_owned();
+            Self::spawn_built(builder, program_path, cols, rows, opts)
+                .map_err(|error| sanitize_spawn_error(&spawn.program, &error))
+        }
+    }
+
+    /// Unix: resolve against one environment snapshot's `PATH`, open SonicTerm's own PTY pair and
+    /// start the program with `execve` alone (`pty_direct`), so libc never retries it through
+    /// `/bin/sh`.
+    #[cfg(unix)]
+    fn spawn_command_unix(
+        spawn: &CommandSpawn,
+        cols: u16,
+        rows: u16,
+        opts: &ShellSpawnOpts,
+    ) -> std::result::Result<Self, CommandSpawnError> {
+        let mut env = ChildEnvironment::snapshot();
+        // The program is found on the same environment the child receives, read once.
+        let path_var = env.get_env("PATH").map(std::ffi::OsStr::to_os_string);
         let resolved = crate::command_resolve::resolve_program(
             &spawn.program,
             &spawn.cwd,
             path_var.as_deref(),
         )?;
-        let mut builder = CommandBuilder::new(resolved.as_os_str());
-        for arg in &spawn.args {
-            builder.arg(arg);
-        }
-        builder.cwd(&spawn.cwd);
-        apply_child_pty_env(&mut builder, &opts.term_program);
-        apply_extra_env(&mut builder, &opts.extra_env);
+        env.default_shell(pty_shell::default_shell_for_env);
+        apply_child_pty_env(&mut env, &opts.term_program);
+        apply_extra_env(&mut env, &opts.extra_env);
+        let failed = |error: std::io::Error| {
+            sanitize_spawn_error(&spawn.program, &anyhow::Error::new(error))
+        };
+        let plan = pty_direct::SweepPlan::current();
+        let pty = pty_direct::DirectPty::open(cols, rows).map_err(failed)?;
+        let child = pty_direct::spawn_direct(&pty, &resolved, &spawn.args, &spawn.cwd, &env, plan)
+            .map_err(failed)?;
+        let master: Box<dyn portable_pty::MasterPty + Send> = Box::new(pty.into_master());
         let program_path = resolved.to_string_lossy().into_owned();
-        Self::spawn_built(builder, program_path, cols, rows, opts)
+        Self::wire_native(master, Box::new(child), program_path, opts)
             .map_err(|error| sanitize_spawn_error(&spawn.program, &error))
     }
 
@@ -117,7 +168,6 @@ impl PtyHandle {
         rows: u16,
         opts: &ShellSpawnOpts,
     ) -> Result<Self> {
-        let diagnostic_timestamps = opts.diagnostic_timestamps;
         #[cfg(windows)]
         crate::conpty_runtime::ensure_ready()?;
         let pty_system = native_pty_system();
@@ -125,8 +175,18 @@ impl PtyHandle {
 
         let child = pair.slave.spawn_command(builder)?;
         drop(pair.slave);
+        Self::wire_native(pair.master, child, program_path, opts)
+    }
 
-        let master = pair.master;
+    /// Wire a started child and its PTY master: the reader, writer, resize and teardown; of
+    /// `opts`, only `diagnostic_timestamps` and `input_seen` are read here.
+    fn wire_native(
+        master: Box<dyn portable_pty::MasterPty + Send>,
+        child: Box<dyn Child + Send + Sync>,
+        program_path: String,
+        opts: &ShellSpawnOpts,
+    ) -> Result<Self> {
+        let diagnostic_timestamps = opts.diagnostic_timestamps;
         #[cfg(unix)]
         let unix_session_id = child.process_id();
         #[cfg(not(unix))]

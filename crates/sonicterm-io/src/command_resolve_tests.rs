@@ -147,6 +147,39 @@ mod unix {
         assert_eq!(resolved, second.join("tool"));
     }
 
+    /// A `#!` line that names no interpreter (bare, blank-only, or ended at once) is refused, since
+    /// the kernel would reject it with ENOEXEC; a named interpreter, even on an unended line, passes.
+    #[test]
+    fn a_shebang_without_an_interpreter_is_refused() {
+        let root = tempfile::tempdir().expect("tempdir");
+        for (name, body) in [
+            ("bare", b"#!".as_slice()),
+            ("newline", b"#!\n"),
+            ("blanks", b"#!  \t \necho hi\n"),
+            ("crlf", b"#!\r\n"),
+            ("comment", b"#! #comment\n"),
+            ("nul", b"#!\0/bin/sh\n"),
+            ("blank-only", b"#!   "),
+        ] {
+            let path = root.path().join(name);
+            write_file(&path, body, 0o755);
+            let error = resolve_program(path.as_os_str(), root.path(), None).unwrap_err();
+            assert!(
+                matches!(error, CommandSpawnError::NoInterpreterLine { .. }),
+                "{name}: {error:?}"
+            );
+        }
+        for (name, body) in [("spaced", b"#! /bin/sh\n".as_slice()), ("unended", b"#!/bin/sh")] {
+            let path = root.path().join(name);
+            write_file(&path, body, 0o755);
+            assert_eq!(
+                resolve_program(path.as_os_str(), root.path(), None).unwrap(),
+                path,
+                "{name}"
+            );
+        }
+    }
+
     /// Only `#!` and this platform's executable magic count as runnable headers.
     #[test]
     fn known_headers_are_shebang_and_native_magic() {
