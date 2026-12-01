@@ -373,8 +373,21 @@ impl App {
                     count += 1;
                 }
                 sonicterm_types::LaunchRequest::Terminal(launch) => {
-                    let tab_title =
-                        sonicterm_types::replace_control_characters(&launch.tab_title());
+                    let index = self.main_tabs().map_or(0, sonicterm_ui::tabs::TabBar::len);
+                    let tab_title = match (&launch.title, &launch.command) {
+                        (None, Some(command)) => {
+                            // An untitled direct launch is named as its first refresh names it, so
+                            // a program named like an index keeps its whole name when renumbered.
+                            sonicterm_ui::tab_title::format_tab_title_launched(
+                                index,
+                                None,
+                                None,
+                                None,
+                                Some(&command.program_file_name()),
+                            )
+                        }
+                        _ => sonicterm_types::replace_control_characters(&launch.tab_title()),
+                    };
                     if let Some(title) = launch.title.as_deref() {
                         // A launcher's title names the native window as well as the first tab.
                         self.set_main_window_name(&sonicterm_types::replace_control_characters(

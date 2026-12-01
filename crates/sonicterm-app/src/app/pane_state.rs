@@ -182,6 +182,9 @@ pub struct PaneState {
     pub(crate) guard_correlation: Option<super::guard_correlation::CorrelationOwner>,
     /// Keep this pane after its process exits, even on a clean exit (`--hold`).
     pub(crate) hold_on_exit: bool,
+    /// The file name of the program a direct launch started, which names the tab while nothing
+    /// better (a folder or an OSC title) is known; `None` for a shell.
+    pub(crate) launched_program: Option<String>,
     /// Whether this pane's exit was already handled, so its status line is written once.
     pub(crate) exit_reported: bool,
     /// Who created this pane: the user, or an agent session through the control server. It
@@ -399,6 +402,7 @@ impl PaneState {
             frame_counters: None,
             guard_correlation: None,
             hold_on_exit: false,
+            launched_program: None,
             exit_reported: false,
             creator: crate::app::mcp::agents::PaneOwner::User,
             program_status: sonicterm_vt::vt::StatusSummary::default(),

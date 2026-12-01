@@ -595,3 +595,44 @@ fn program_icons_list_every_glyph_the_mapping_returns() {
         assert!(listed.contains(&fallback), "fallback {fallback:?} is not listed");
     }
 }
+
+/// A direct launch's program names the body only when there is no OSC title, no folder and no
+/// multiplexer title, in place of `shell`; it names the icon until a foreground process is known.
+#[test]
+fn a_launched_program_is_the_last_fallback_before_shell() {
+    let launched = Some("sleep");
+    assert_eq!(format_tab_title_launched(0, None, None, None, launched), "#1 \u{F489} sleep");
+    assert_eq!(format_tab_title_launched(0, None, None, None, None), "#1 \u{F489} shell");
+    assert!(format_tab_title_launched(0, Some("/w/project"), None, None, launched)
+        .ends_with(" w/project"));
+    assert!(format_tab_title_launched(0, None, None, Some("own title"), launched)
+        .ends_with(" own title"));
+    // A blank name names nothing; a blank OSC title leaves the program's name in place.
+    assert!(format_tab_title_launched(0, None, None, None, Some("  ")).ends_with(" shell"));
+    assert!(format_tab_title_launched(0, None, None, Some(" "), launched).ends_with(" sleep"));
+    // The launched name gives the icon only until the foreground process is known.
+    assert_eq!(format_tab_title_launched(0, None, None, None, Some("nvim")), "#1 \u{E62B} nvim");
+    assert_eq!(
+        format_tab_title_launched(0, None, Some("zsh"), None, Some("nvim")),
+        "#1 \u{E84F} nvim"
+    );
+    // A program named like a multiplexer is not taken for one: its name is not a session title.
+    assert!(format_tab_title_launched(0, Some("/w/p"), None, None, Some("tmux")).ends_with(" w/p"));
+}
+
+/// `format_tab_title` is the launched form with no program, so existing callers and the perf
+/// harness, which builds against older trees, read exactly what they read before.
+#[test]
+fn format_tab_title_is_the_launched_form_without_a_program() {
+    for (cwd, process, raw) in [
+        (None, None, None),
+        (Some("/a/b"), Some("zsh"), None),
+        (None, Some("tmux"), Some("session")),
+        (None, None, Some("title")),
+    ] {
+        assert_eq!(
+            format_tab_title(4, cwd, process, raw),
+            format_tab_title_launched(4, cwd, process, raw, None)
+        );
+    }
+}
