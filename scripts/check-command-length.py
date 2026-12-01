@@ -20,13 +20,15 @@ from collections import Counter
 LIMIT = 30_000
 
 _RUNNING = re.compile(r"^\s*Running `(?P<command>.*)`\s*$")
+# Cargo colours its status words when CARGO_TERM_COLOR=always, as CI sets it.
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
 _CRATE = re.compile(r"--crate-name (\S+)")
 
 
 def commands(output: str) -> list[str]:
     """The compiler commands in Cargo's verbose `output`."""
     found = []
-    for line in output.splitlines():
+    for line in _ANSI.sub("", output).splitlines():
         match = _RUNNING.match(line)
         if match:
             found.append(match.group("command"))
@@ -67,7 +69,8 @@ def main(argv: list[str] | None = None) -> int:
         probe = f"sonicterm_command_length_probe=\"{time.time_ns()}\""
         cargo = [*cargo, *([] if "--" in cargo else ["--"]), "--cfg", probe,
                  "--check-cfg", "cfg(sonicterm_command_length_probe, values(any()))"]
-    run = subprocess.run([*cargo[:2], "-v", *cargo[2:]], capture_output=True, text=True, errors="replace")
+    run = subprocess.run([*cargo[:2], "-v", "--color", "never", *cargo[2:]], capture_output=True, text=True,
+                         errors="replace")
     output = run.stdout + run.stderr
     measured = commands(output)
     if run.returncode == 0 and not measured:

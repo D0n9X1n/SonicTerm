@@ -16,6 +16,11 @@ class CommandLengthTests(unittest.TestCase):
         output = "   Compiling a v1\n     Running `rustc --crate-name a src/lib.rs`\nwarning: x\n"
         self.assertEqual(check.commands(output), ["rustc --crate-name a src/lib.rs"])
 
+    def test_reads_a_running_line_cargo_coloured(self):
+        # CI sets CARGO_TERM_COLOR=always, so Cargo wraps the status word in ANSI escapes.
+        output = "\x1b[1m\x1b[92m     Running\x1b[0m `rustc --crate-name a src/lib.rs`\n"
+        self.assertEqual(check.commands(output), ["rustc --crate-name a src/lib.rs"])
+
     def test_a_command_over_the_limit_is_named_with_what_makes_it_long(self):
         long = "rustc --crate-name perf_scenarios " + " ".join(f"-L dependency=/t/build/p{number}/out" for number in range(40))
         problems = check.too_long(f"     Running `{long}`\n", limit=200)
@@ -32,4 +37,4 @@ class CommandLengthTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(verbosity=2)
