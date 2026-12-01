@@ -31,10 +31,11 @@ fn needs_you(summary: &StatusSummary) -> bool {
 
 /// Bound `summaries`, one batch's changes in stream order. Each run of neighbours with the same
 /// [`app_view`] keeps its last, the newest generation, so the batch's last summary always stays.
-/// Past [`MAX_BATCH_STATUSES`], the first and last stay with every needs-you entry and exit
-/// between them. When those edges alone exceed the cap, the newest ones stay, starting with an
-/// edge away from the first state, so the newest entry is still made and every needs-you change
-/// between two kept summaries happened in the stream.
+/// Past [`MAX_BATCH_STATUSES`], the first and last stay, and the newest needs-you entries and exits
+/// fill the cap exactly, the last counted once when it is itself an edge. The kept edges start
+/// with a move away from the first state, so every needs-you change between two kept summaries
+/// happened in the stream; when the newest fill would open on the first state's side, its oldest
+/// edge is dropped and the batch forwards one under the cap.
 pub(in crate::app) fn bound_statuses(summaries: Vec<StatusSummary>) -> Vec<KeptStatus> {
     let mut runs: Vec<StatusSummary> = Vec::new();
     for summary in summaries {
@@ -51,13 +52,15 @@ pub(in crate::app) fn bound_statuses(summaries: Vec<StatusSummary>) -> Vec<KeptS
     let edges: Vec<usize> = (1..=last)
         .filter(|&index| needs_you(&runs[index]) != needs_you(&runs[index - 1]))
         .collect();
-    let budget = MAX_BATCH_STATUSES - 2;
+    // The first state takes one slot; the last takes another only when it is not itself an edge.
+    let last_is_edge = edges.last() == Some(&last);
+    let budget = MAX_BATCH_STATUSES - 1 - usize::from(!last_is_edge);
     let mut from = edges.len().saturating_sub(budget);
     if from > 0
         && edges.get(from).is_some_and(|&index| needs_you(&runs[index]) == needs_you(&runs[0]))
     {
-        // The newest edges would open on the first state's side, so one more is dropped and the
-        // App never reads a needs-you change the stream did not make.
+        // The newest fill would open on the first state's side, so its oldest edge is dropped and
+        // the App never reads a needs-you change the stream did not make.
         from += 1;
     }
     let mut indices = vec![0];

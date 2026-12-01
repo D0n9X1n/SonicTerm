@@ -710,9 +710,16 @@ only to code that recognises a running multiplexer, such as a tab title.
 Both server flags are deny by default. An `-L` name matches
 `^[A-Za-z0-9_-]+$` and is not `default` in any case, so a path such as
 `./default`, which tmux resolves to the default server's socket, is refused.
-An `-S` path is absolute, has no `..` segment, and its last component is not
-`default` in any case. It is also refused when, with symbolic links resolved,
-it lies directly in a real socket directory: tmux builds that directory from
+An `-S` path is absolute on the host that runs it (`C:/x` is relative on
+macOS), has no `.` or `..` segment, and its last component is not `default` in
+any case. It is also refused when it reaches a real socket directory, checked
+by file identity, not spelling: the deepest existing ancestor of the path is
+resolved through links, and neither it nor any of its own ancestors may be the
+same file (device and inode) as a real socket directory. That covers a case
+variant on a case-insensitive volume, a socket nested at any depth, and a link
+into the directory. The check fails closed: a path that cannot be resolved
+(a link loop, a denied search, a file used as a folder, a dangling link) is
+refused. tmux builds the real socket directory from
 `$TMUX_TMPDIR` when it is set and non-empty, else `/tmp`, then `tmux-<uid>`.
 rmux 0.10.0 keeps its sockets in the matching `rmux-<uid>` directory (its man
 page: "the named socket below the rmux UID socket directory") and also reads

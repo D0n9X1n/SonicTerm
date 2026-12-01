@@ -238,3 +238,62 @@ fn a_flood_of_reports_still_marks_the_background_tab_as_needing_you() {
     let stored = app.registry.pane_mut(back).unwrap().program_status;
     assert_eq!(stored.top.map(|top| top.state), Some(sonicterm_vt::vt::StatusState::Done));
 }
+
+/// The generations of `summaries`, in order.
+fn generations(summaries: &[sonicterm_vt::vt::StatusSummary]) -> Vec<u64> {
+    summaries.iter().map(|summary| summary.generation).collect()
+}
+
+/// 66 alternating reports fill the cap exactly with the first state and the newest edges: the
+/// last state is itself an edge and is counted once, so generations 1 and 4 to 66 are forwarded.
+/// Keeping the oldest edges instead would forward 1 to 63 and 66, so this pins the newest.
+#[test]
+fn a_capped_batch_fills_the_cap_with_the_newest_needs_you_edges() {
+    let (_pane, handles) = pane_and_worker_handles();
+    let batch = program_batch(&handles, &alternating_reports(66));
+    let expected: Vec<u64> = std::iter::once(1).chain(4..=66).collect();
+    assert_eq!(generations(&program_statuses(&batch)), expected);
+    assert_eq!(expected.len(), 64, "exactly the cap");
+    let skipped = skipped_counts(&batch);
+    assert_eq!(skipped[1], 2, "generations 2 and 3 are flagged on generation 4");
+    assert_eq!(skipped.iter().sum::<u32>(), 2);
+    assert_eq!(handles.program_status_drops.get(), 2);
+}
+
+/// 64 alternating reports fit and are all forwarded unflagged. 65 do not: the newest 62 edges
+/// would open with generation 3, a blocked like the first, so it is dropped too (the app would
+/// read blocked then blocked and miss the exit and re-entry), and 63 states are forwarded.
+#[test]
+fn reports_at_and_just_over_the_cap_forward_all_or_the_newest_edges() {
+    let (_pane, handles) = pane_and_worker_handles();
+    let batch = program_batch(&handles, &alternating_reports(64));
+    assert_eq!(generations(&program_statuses(&batch)), (1..=64).collect::<Vec<u64>>());
+    assert!(skipped_counts(&batch).iter().all(|&count| count == 0));
+    assert_eq!(handles.program_status_drops.get(), 0);
+
+    let (_pane, handles) = pane_and_worker_handles();
+    let batch = program_batch(&handles, &alternating_reports(65));
+    let expected: Vec<u64> = std::iter::once(1).chain(4..=65).collect();
+    assert_eq!(generations(&program_statuses(&batch)), expected);
+    let skipped = skipped_counts(&batch);
+    assert_eq!(skipped[1], 2, "generations 2 and 3 are flagged on generation 4");
+    let dropped = u64::from(skipped.iter().sum::<u32>());
+    assert_eq!(dropped, 65 - expected.len() as u64, "every dropped state is flagged");
+    assert_eq!(handles.program_status_drops.get(), dropped);
+}
+
+/// 1,000 alternating reports: generation 1, then the newest 63, 938 to 1000. Generation 938 is a
+/// done, a move away from the first blocked, so no edge is dropped for the opening rule, and the
+/// 936 states between are flagged on it.
+#[test]
+fn a_thousand_reports_forward_the_first_and_the_newest_sixty_three() {
+    let (_pane, handles) = pane_and_worker_handles();
+    let batch = program_batch(&handles, &alternating_reports(1_000));
+    let expected: Vec<u64> = std::iter::once(1).chain(938..=1000).collect();
+    assert_eq!(generations(&program_statuses(&batch)), expected);
+    assert_eq!(expected.len(), 64, "exactly the cap");
+    let skipped = skipped_counts(&batch);
+    assert_eq!(skipped[1], 936, "the drops are flagged on the first kept edge");
+    assert_eq!(skipped.iter().sum::<u32>(), 936);
+    assert_eq!(handles.program_status_drops.get(), 936);
+}

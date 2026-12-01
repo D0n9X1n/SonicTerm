@@ -21,7 +21,7 @@
 //! Nothing here runs a command.
 
 use std::ffi::OsStr;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use sonicterm_types::multiplexer::Multiplexer;
@@ -50,8 +50,13 @@ pub(crate) enum MultiplexerCommandError {
     UnsafeName(String),
     /// The `-S` value is relative, has a `..` segment, or ends in `default`.
     UnsafeSocket(String),
-    /// The `-S` value, with links resolved, is inside a real server's socket directory.
+    /// The `-S` value reaches a real server's socket directory, by identity.
+    #[cfg_attr(not(unix), allow(dead_code))]
     RealServerSocket(String),
+    /// The `-S` value cannot be resolved (a link loop, a denied search, a file used as a
+    /// folder, a dangling link), so it is refused rather than accepted.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Unresolvable(String),
     /// A caller's argument is a later `-L` or `-S`, which would override the private server.
     LaterServerFlag(String),
     /// An option before the command is not one of tmux's known no-value options.
@@ -74,7 +79,7 @@ const DEFAULT_SERVER: &str = "default";
 const SOCKET_DIRECTORY_VARIABLES: [&str; 3] = ["TMUX_TMPDIR", "RMUX_TMPDIR", "TMPDIR"];
 
 /// The base of every socket directory when no variable moves it; on macOS a link to
-/// `/private/tmp`, which [`resolved`] follows.
+/// `/private/tmp`, which the identity check follows.
 const SOCKET_DIRECTORY_FALLBACK: &str = "/tmp";
 
 /// Every directory where a real tmux or rmux server of `uid` keeps its sockets, as tmux builds
@@ -96,39 +101,105 @@ pub(crate) fn real_socket_directories(
         .collect()
 }
 
-/// How many symbolic links [`resolved`] follows before it stops, as a loop guard.
-const MAX_LINKS: usize = 40;
-
-/// `path` with every symbolic link resolved, as Python's `os.path.realpath` does: the deepest
-/// existing ancestor is canonicalised and the rest appended, since the socket may not exist
-/// yet, and a dangling link is followed to its target.
-fn resolved(path: &Path) -> PathBuf {
-    let mut path = path.to_path_buf();
-    for _ in 0..MAX_LINKS {
-        if let Ok(real) = path.canonicalize() {
-            return real;
-        }
-        match std::fs::read_link(&path) {
-            Ok(target) => {
-                let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
-                path = parent.join(target);
-            }
-            Err(_) => break,
-        }
-    }
-    match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) if parent != path => resolved(parent).join(name),
-        _ => path,
-    }
+/// The (device, inode) pair of `path`, links followed.
+#[cfg(unix)]
+fn identity(path: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = std::fs::metadata(path)?;
+    Ok((metadata.dev(), metadata.ino()))
 }
 
-/// Whether the socket `path`, links resolved, is directly inside one of `directories`,
-/// resolved the same way.
-fn in_real_socket_directory(path: &Path, directories: &[PathBuf]) -> bool {
-    let socket = resolved(path);
-    socket
-        .parent()
-        .is_some_and(|parent| directories.iter().any(|directory| resolved(directory) == parent))
+/// Whether `error` says only that a path component does not exist.
+#[cfg(unix)]
+fn missing(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::NotFound
+}
+
+/// The identity of each of `directories` that exists, links followed. One that does not exist
+/// cannot be reached and is skipped; any other error refuses, so nothing fails open.
+#[cfg(unix)]
+fn protected_identities(
+    directories: &[PathBuf],
+) -> Result<Vec<(u64, u64)>, MultiplexerCommandError> {
+    let mut identities = Vec::new();
+    for directory in directories {
+        match identity(directory) {
+            Ok(found) => identities.push(found),
+            Err(error) if missing(&error) || error.raw_os_error() == Some(libc::ENOTDIR) => {}
+            Err(error) => {
+                return Err(MultiplexerCommandError::Unresolvable(format!(
+                    "{}: {error}",
+                    directory.display()
+                )));
+            }
+        }
+    }
+    Ok(identities)
+}
+
+/// Refuses the absolute socket `path` when it reaches a protected directory by identity, or when
+/// it cannot be resolved. The deepest existing ancestor is resolved strictly: a missing
+/// component is accepted only when nothing at all, not even a dangling link, is there, and
+/// every other error (a loop, a denied search, a file used as a folder) refuses. Then that
+/// resolved ancestor and each of its own ancestors must not be the same file as a protected
+/// directory, which covers a case variant on a case-insensitive volume, nesting and links.
+#[cfg(unix)]
+fn refuse_protected_socket(
+    path: &Path,
+    identities: &[(u64, u64)],
+) -> Result<(), MultiplexerCommandError> {
+    let shown = || path.to_string_lossy().into_owned();
+    let unresolvable = |error: std::io::Error| {
+        MultiplexerCommandError::Unresolvable(format!("{}: {error}", shown()))
+    };
+    for prefix in path.ancestors() {
+        let resolved = match prefix.canonicalize() {
+            Ok(resolved) => resolved,
+            Err(error) if missing(&error) => continue,
+            Err(error) => return Err(unresolvable(error)),
+        };
+        let remainder = path.strip_prefix(prefix).unwrap_or(Path::new(""));
+        if let Some(first) = remainder.components().next() {
+            match std::fs::symlink_metadata(resolved.join(first)) {
+                Err(error) if missing(&error) => {}
+                Err(error) => return Err(unresolvable(error)),
+                Ok(_) => {
+                    return Err(MultiplexerCommandError::Unresolvable(format!(
+                        "{}: {} does not resolve",
+                        shown(),
+                        first.as_os_str().to_string_lossy()
+                    )));
+                }
+            }
+        }
+        for ancestor in resolved.ancestors() {
+            if identities.contains(&identity(ancestor).map_err(unresolvable)?) {
+                return Err(MultiplexerCommandError::RealServerSocket(shown()));
+            }
+        }
+        return Ok(());
+    }
+    Err(MultiplexerCommandError::Unresolvable(shown()))
+}
+
+/// Refuses a socket of one of this user's real servers, with the socket directories read
+/// through `variable`.
+#[cfg(unix)]
+fn refuse_real_server_socket(
+    path: &Path,
+    variable: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<(), MultiplexerCommandError> {
+    let directories = real_socket_directories(variable, real_uid());
+    refuse_protected_socket(path, &protected_identities(&directories)?)
+}
+
+/// Without a uid (Windows) no socket directory is built from one, so only the syntax rules apply.
+#[cfg(not(unix))]
+fn refuse_real_server_socket(
+    _path: &Path,
+    _variable: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<(), MultiplexerCommandError> {
+    Ok(())
 }
 
 /// The current process's real user id, which tmux builds its socket directory from.
@@ -138,16 +209,10 @@ fn getuid() -> u32 {
     unsafe { libc::getuid() }
 }
 
-/// The real user id tmux builds its socket directory from; `None` where there is none.
+/// The real user id tmux builds its socket directory from.
 #[cfg(unix)]
-fn real_uid() -> Option<u32> {
-    Some(getuid())
-}
-
-/// The real user id tmux builds its socket directory from; `None` where there is none.
-#[cfg(not(unix))]
-fn real_uid() -> Option<u32> {
-    None
+fn real_uid() -> u32 {
+    getuid()
 }
 
 /// Refuses an `-L` name that is not a plain word or is the default server's name.
@@ -176,18 +241,20 @@ fn check_socket_in(
 ) -> Result<(), MultiplexerCommandError> {
     let unsafe_socket =
         || MultiplexerCommandError::UnsafeSocket(path.to_string_lossy().into_owned());
-    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+    if !path.is_absolute() {
         return Err(unsafe_socket());
     }
-    let last = path.file_name().map(|name| name.to_string_lossy());
-    if last.is_none_or(|name| name.eq_ignore_ascii_case(DEFAULT_SERVER)) {
+    // The raw segments, split on both separators: `Path::components` drops an inner `.`, so
+    // `<dir>/default/.` would otherwise read as a socket named `default`.
+    let text = path.to_string_lossy();
+    let segments: Vec<&str> = text.split(['/', '\\']).filter(|part| !part.is_empty()).collect();
+    if segments.iter().any(|part| *part == "." || *part == "..") {
         return Err(unsafe_socket());
     }
-    let directories = real_uid().map(|uid| real_socket_directories(variable, uid));
-    if directories.is_some_and(|directories| in_real_socket_directory(path, &directories)) {
-        return Err(MultiplexerCommandError::RealServerSocket(path.to_string_lossy().into_owned()));
+    if segments.last().is_none_or(|name| name.eq_ignore_ascii_case(DEFAULT_SERVER)) {
+        return Err(unsafe_socket());
     }
-    Ok(())
+    refuse_real_server_socket(path, variable)
 }
 
 /// `server` as its flag and value, after refusing a value that could be read as something else.

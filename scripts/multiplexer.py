@@ -38,7 +38,7 @@ from __future__ import annotations
 import enum
 import os
 import shutil
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import Path
 import re
 from typing import Union
 
@@ -83,23 +83,80 @@ def installed(kind: Kind) -> bool:
     return shutil.which(program(kind)) is not None
 
 
-def real_socket_directories(environ: "os._Environ[str] | dict[str, str]", uid: int | None) -> list[str]:
-    """Every directory where a real tmux or rmux server of `uid` keeps its sockets: each
-    non-empty `SOCKET_DIRECTORY_VARIABLES` value of `environ` (`TMUX_TMPDIR`, `RMUX_TMPDIR`,
-    `TMPDIR`), and `/tmp`, joined with
-    `tmux-<uid>` and `rmux-<uid>`, as tmux builds the path. None without a `uid` (Windows)."""
+def real_socket_directories(environ: "os._Environ[str] | dict[str, str]", uid: int | None) -> list[Path]:
+    """Every directory where a real tmux or rmux server of `uid` keeps its sockets, as spelled:
+    each non-empty `SOCKET_DIRECTORY_VARIABLES` value of `environ` (`TMUX_TMPDIR`, `RMUX_TMPDIR`,
+    `TMPDIR`), and `/tmp`, joined with `tmux-<uid>` and `rmux-<uid>`, as tmux builds the path.
+    None without a `uid` (Windows)."""
     if uid is None:
         return []
     bases = [environ[name] for name in SOCKET_DIRECTORY_VARIABLES if environ.get(name)]
     bases.append(SOCKET_DIRECTORY_FALLBACK)
-    return [os.path.join(base, f"{name}-{uid}") for base in bases for name in _PROGRAMS.values()]
+    return [Path(base) / f"{name}-{uid}" for base in bases for name in _PROGRAMS.values()]
 
 
-def in_real_socket_directory(path: str, directories: list[str]) -> bool:
-    """Whether the socket `path`, with every existing symbolic link resolved (the socket itself
-    may not exist yet), is inside one of `directories`, resolved the same way."""
-    parent = os.path.dirname(os.path.realpath(path))
-    return any(parent == os.path.realpath(directory) for directory in directories)
+def _identity(path: Path) -> tuple[int, int]:
+    """The (device, inode) pair of `path`, links followed."""
+    status = os.stat(path)
+    return status.st_dev, status.st_ino
+
+
+def protected_identities(directories: list[Path]) -> set[tuple[int, int]]:
+    """The (device, inode) of each of `directories` that exists, links followed. One that does
+    not exist cannot be reached and is skipped; any other error refuses, so nothing fails open."""
+    identities = set()
+    for directory in directories:
+        try:
+            identities.add(_identity(directory))
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as error:
+            raise ValueError(f"cannot read the socket directory {directory}: {error}") from error
+    return identities
+
+
+def refuse_protected_socket(path: Path, identities: set[tuple[int, int]]) -> None:
+    """Refuse the absolute socket `path` when it reaches a protected directory by identity, or
+    when it cannot be resolved. The deepest existing ancestor is resolved strictly; a missing
+    component is accepted only when nothing at all, not even a dangling link, is there, and
+    every other error (a loop, a denied search, a file used as a folder) refuses. Then that
+    resolved ancestor and each of its own ancestors must not be the same file as a protected
+    directory, which covers a case variant on a case-insensitive volume, nesting and links."""
+    shown = os.fspath(path)
+    for prefix in (path, *path.parents):
+        try:
+            resolved = prefix.resolve(strict=True)
+        except FileNotFoundError:
+            continue
+        except (OSError, RuntimeError) as error:
+            raise ValueError(f"-S {shown!r} cannot be resolved: {error}") from error
+        remainder = path.relative_to(prefix).parts
+        if remainder:
+            try:
+                os.lstat(resolved / remainder[0])
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                raise ValueError(f"-S {shown!r} cannot be resolved: {error}") from error
+            else:
+                raise ValueError(f"-S {shown!r} passes through {remainder[0]!r}, which does not resolve")
+        for ancestor in (resolved, *resolved.parents):
+            try:
+                identity = _identity(ancestor)
+            except OSError as error:
+                raise ValueError(f"-S {shown!r} cannot be resolved: {error}") from error
+            if identity in identities:
+                raise ValueError(f"-S {shown!r} is in a real server's socket directory, {ancestor}")
+        return
+    raise ValueError(f"-S {shown!r} has no ancestor that resolves")
+
+
+def _absolute(text: str) -> bool:
+    """Whether `text` is absolute on this host: rooted at `/` on POSIX, and with a drive or a
+    share as well as a root on Windows, so `C:/x` is relative on macOS."""
+    if os.name == "nt":
+        return bool(os.path.splitdrive(text)[0]) and os.path.isabs(text)
+    return text.startswith("/") and os.path.isabs(text)
 
 
 def without_multiplexer_variables(environ: "os._Environ[str] | dict[str, str]") -> dict[str, str]:
@@ -138,16 +195,17 @@ def server_arguments(server: tuple[str, PathText],
         if text.lower() == DEFAULT_SERVER:
             raise ValueError(f"-L {text!r} names the default server")
     else:
-        if not (PurePosixPath(text).is_absolute() or PureWindowsPath(text).is_absolute()):
-            raise ValueError(f"an -S path is absolute, not {text!r}")
+        if not _absolute(text):
+            raise ValueError(f"an -S path is absolute on this host, not {text!r}")
         parts = [part for part in re.split(r"[\\/]", text) if part]
-        if ".." in parts:
-            raise ValueError(f"an -S path has no .. segment: {text!r}")
+        if "." in parts or ".." in parts:
+            raise ValueError(f"an -S path has no . or .. segment: {text!r}")
         if not parts or parts[-1].lower() == DEFAULT_SERVER:
             raise ValueError(f"-S {text!r} names the default server's socket")
-        directories = real_socket_directories(os.environ if environ is None else environ, _uid())
-        if in_real_socket_directory(text, directories):
-            raise ValueError(f"-S {text!r} is in a real server's socket directory")
+        uid = _uid()
+        if uid is not None:
+            directories = real_socket_directories(os.environ if environ is None else environ, uid)
+            refuse_protected_socket(Path(text), protected_identities(directories))
     return [flag, text]
 
 
