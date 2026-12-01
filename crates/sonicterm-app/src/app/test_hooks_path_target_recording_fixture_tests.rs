@@ -230,11 +230,12 @@ fn primary_screen_hard_wrapped_urls_join_and_listings_do_not() {
 #[test]
 #[ignore = "re-records from the installed tmux and rmux"]
 fn url_wrap_recordings_match_live_multiplexers() {
-    let installed = |binary: &str| {
-        crate::app::multiplexer_command::multiplexer_version_command(binary)
-            .is_ok_and(|mut version| version.output().is_ok_and(|output| output.status.success()))
+    let installed = |kind| {
+        crate::app::multiplexer_command::multiplexer_version_command(kind)
+            .output()
+            .is_ok_and(|output| output.status.success())
     };
-    if !sonicterm_types::multiplexer::PROGRAMS.into_iter().all(installed) {
+    if !sonicterm_types::multiplexer::Multiplexer::ALL.into_iter().all(installed) {
         // When: either multiplexer is missing, there is nothing live to compare against.
         eprintln!("skipped: tmux and rmux must both be installed");
         return;

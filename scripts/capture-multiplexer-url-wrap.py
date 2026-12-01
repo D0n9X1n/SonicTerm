@@ -37,7 +37,6 @@ import os
 from pathlib import Path
 import select
 import shlex
-import shutil
 import struct
 import subprocess
 import sys
@@ -59,7 +58,8 @@ CLAUDE_BULLET = "⏺ "
 CLAUDE_INDENT = "  "
 PAREN_PREFIX = "See ("
 PAREN_SUFFIX = ") for details"
-MULTIPLEXERS = multiplexer.PROGRAMS
+# Each multiplexer by its command-line choice, the lowercase kind name; the helper maps a kind to its program.
+MULTIPLEXERS = {kind.name.lower(): kind for kind in multiplexer.Kind}
 # Case name -> (layout, drawn in the right pane of a split, columns left blank before the edge).
 CASES = {
     "plain-full": ("plain", False, 0),
@@ -114,11 +114,11 @@ def visible_fragments(case: str) -> list[str]:
     return program_lines(case)
 
 
-def multiplexer_commands(binary: str, socket_name: str, case: str) -> tuple[list[list[str]], list[str], int]:
+def multiplexer_commands(kind: multiplexer.Kind, socket_name: str, case: str) -> tuple[list[list[str]], list[str], int]:
     """Setup commands to run first, the client command line to record, and the outer width.
 
-    `multiplexer.TMUX` runs a `;`-chained command line, so one client both builds and shows the
-    session. `multiplexer.RMUX` runs only the first command of such a chain, so its session is
+    `multiplexer.Kind.TMUX` runs a `;`-chained command line, so one client both builds and shows the
+    session. `multiplexer.Kind.RMUX` runs only the first command of such a chain, so its session is
     built detached (created at the recording size, status line off, split) and the recorded
     client attaches. Each full argv is built by the helper, never extended after it.
     """
@@ -127,10 +127,10 @@ def multiplexer_commands(binary: str, socket_name: str, case: str) -> tuple[list
     server = ("-L", socket_name)
 
     def argv(*args: str) -> list[str]:
-        return multiplexer.multiplexer_argv(binary, server, *args, no_config=True)
+        return multiplexer.multiplexer_argv(kind, server, *args, no_config=True)
 
     columns = SPLIT_COLUMNS if split else FULL_COLUMNS
-    if multiplexer.program_name(binary) == multiplexer.TMUX:
+    if kind is multiplexer.Kind.TMUX:
         if split:
             client = argv(
                 "new-session", "/bin/sh", "-c", "sleep 60", ";",
@@ -159,8 +159,7 @@ def clean_environment() -> dict[str, str]:
     a fixed terminal type and locale."""
     if not PRIVATE_HOME:
         raise RuntimeError("the private home is not set")
-    environment = {name: value for name, value in os.environ.items()
-                   if not name.startswith(multiplexer.VARIABLE_PREFIXES)}
+    environment = multiplexer.without_multiplexer_variables(os.environ)
     environment.update(TERM="xterm-256color", LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8",
                        HOME=PRIVATE_HOME, XDG_CONFIG_HOME=os.path.join(PRIVATE_HOME, ".config"))
     return environment
@@ -185,10 +184,10 @@ def reap(process: subprocess.Popen) -> None:
         print(f"client {process.pid} did not exit", file=sys.stderr)
 
 
-def record(binary: str, case: str) -> tuple[bytes, list[str]]:
+def record(kind: multiplexer.Kind, case: str) -> tuple[bytes, list[str]]:
     """Run one case and return the recorded bytes and any fragments missing from them."""
     socket_name = f"sonic-url-wrap-{os.getpid()}-{case}"
-    setup, argv, columns = multiplexer_commands(binary, socket_name, case)
+    setup, argv, columns = multiplexer_commands(kind, socket_name, case)
     expected = [fragment.encode() for fragment in visible_fragments(case)]
     recorded = bytearray()
     controller = None
@@ -221,11 +220,11 @@ def record(binary: str, case: str) -> tuple[bytes, list[str]]:
                 break
             if not refreshed and complete_at is None and time.monotonic() - started >= REFRESH_AFTER_S:
                 # A slow first draw is retried once by asking the server to redraw the client.
-                run_bounded(multiplexer.multiplexer_argv(binary, ("-L", socket_name), "refresh-client", no_config=True))
+                run_bounded(multiplexer.multiplexer_argv(kind, ("-L", socket_name), "refresh-client", no_config=True))
                 refreshed = True
     finally:
         # The stop, like every command, names the private server, so only that one ends.
-        run_bounded(multiplexer.multiplexer_argv(binary, ("-L", socket_name), "kill-server", no_config=True))
+        run_bounded(multiplexer.multiplexer_argv(kind, ("-L", socket_name), "kill-server", no_config=True))
         if process is not None:
             reap(process)
         if controller is not None:
@@ -246,21 +245,22 @@ def record_all() -> int:
     """Record the requested cases with the private home set."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT)
-    parser.add_argument("--multiplexer", choices=MULTIPLEXERS + ("both",), default="both")
+    parser.add_argument("--multiplexer", choices=(*MULTIPLEXERS, "both"), default="both")
     parser.add_argument("--case", choices=tuple(CASES) + ("all",), default="all")
     arguments = parser.parse_args()
-    binaries = MULTIPLEXERS if arguments.multiplexer == "both" else (arguments.multiplexer,)
+    names = tuple(MULTIPLEXERS) if arguments.multiplexer == "both" else (arguments.multiplexer,)
     cases = tuple(CASES) if arguments.case == "all" else (arguments.case,)
     arguments.output_dir.mkdir(parents=True, exist_ok=True)
     failures = 0
-    for binary in binaries:
-        if shutil.which(binary) is None:
-            print(f"{binary}: not installed", file=sys.stderr)
+    for name in names:
+        kind = MULTIPLEXERS[name]
+        if not multiplexer.installed(kind):
+            print(f"{name}: not installed", file=sys.stderr)
             failures += 1
             continue
         for case in cases:
-            recorded, missing = record(binary, case)
-            destination = arguments.output_dir / f"{binary}-{case}.bin"
+            recorded, missing = record(kind, case)
+            destination = arguments.output_dir / f"{name}-{case}.bin"
             destination.write_bytes(recorded)
             if missing:
                 failures += 1

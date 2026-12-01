@@ -1,39 +1,44 @@
 #!/usr/bin/env python3
-"""Fail on any multiplexer program name written in first-party code outside its helper modules.
+"""Fail on any multiplexer program name or kind written in first-party code outside its helper modules.
 
 A multiplexer started without `-L <name>` or `-S <path>` talks to the default server of the user
 running it, and a server kill there ends every session they have. So every command line comes
 from one helper per language, which puts the private server first and refuses anything that
-could name another: `scripts/multiplexer.py` for Python, and for Rust the names in
+could name another: `scripts/multiplexer.py` for Python, and for Rust the kinds in
 `crates/sonicterm-types/src/multiplexer.rs` with sonicterm-app's test-only
-`multiplexer_command.rs`. Callers import the helper's `TMUX` or `RMUX` constant and pass it only
-to the helper.
+`multiplexer_command.rs`. A caller names the multiplexer by its kind (`Kind` in Python,
+`Multiplexer` in Rust) and passes it only to the helper, which maps it to the program.
 
-This check is deny by default and reads no call forms. A name is one of the words in
-`multiplexer.PROGRAMS`, matched as a whole word in any case: letters, digits and `_` may not touch
-it, so a path, `.exe`, a hyphenated word and a quoted literal all match, and `TMUX_PANE` does not.
-Every occurrence fails, in code, strings, comments and prose alike, in:
+This check is deny by default. A name is one of the lowercase `multiplexer.Kind` member names,
+matched as a whole word in any case: letters, digits and `_` may not touch it, so a path,
+`.exe`, a hyphenated word, a quoted literal and an identifier spelled that way all match, and
+`TMUX_PANE` does not. Every occurrence fails, in code, strings, comments and prose alike, in:
 
 - tracked `.py`, `.rs`, `.sh`, `.bash` and `.ps1` files, except the vendored trees the Rust
   comment gate skips (`rust_comment_model.py`'s `EXCLUDED_PREFIXES`, with its authored files
   inside them kept);
-- every `run:` value of a tracked `.github/workflows/*.yml` or `*.yaml` file: the rest of its
-  line, and each following line indented past the `run` key (a `|` or `>` block, or a
-  continued scalar). Other keys are data.
+- the whole text of every tracked `.github/workflows/*.yml` or `*.yaml` file, so a `run` key
+  however it is spelled or quoted, and every other key, is read.
 
-Not scanned: the helper modules and their own test files (`HELPER_MODULES`). In `.py` and `.rs`
-files the helper's constant names, the names written in capitals as a bare identifier, are not
-a match; quoted, after `/` or `\\`, or followed by `.exe`, they are. Renaming one on import, in
-a `use` or a Python `import`, fails too, so the constant keeps the one name review and search
-follow to the helper.
+Not scanned: the helper modules and their own test files (`HELPER_MODULES`). The one form that
+passes is a kind as the first argument of a helper call (`HELPER_CALLS`): in Python
+`multiplexer_argv(Kind.<NAME>, ...)`, with any module prefix or as `kind=`, and in Rust
+`multiplexer_command(Multiplexer::<Name>, ...)`, with any path prefix; the call may span lines.
+A kind anywhere else, bound to a variable, compared, or passed to anything else, fails, and so
+does any identifier spelled as a name, such as the removed name constants. A rename on import
+fails too, across whitespace and newlines: any `as` in `from multiplexer import`, `import
+multiplexer as`, and any `as` in a Rust `use` whose path reaches `RUST_MODULES`, so review and
+search follow every use to the helper.
 
-The one exception is `ALLOWLIST` below: entries of (path, a stable substring of the line, the
-reason), for prose, messages, doc strings and recorded data. An entry allows every flagged line
-of its path that holds its substring. There is no allow comment. An entry whose path is scanned
-but that allows no line is a finding too, so the list cannot go stale.
+The one exception is `ALLOWLIST` below: entries of (path, the exact text of one line with its
+leading and trailing whitespace stripped, the reason), for prose, messages, doc strings, recorded
+data and process-name matching. An entry allows only lines of its path equal to its text, so
+anything added to an allowed line fails. There is no allow comment. An entry whose path is
+scanned but that allows no line is a finding too, so the list cannot go stale.
 
-Limits: a name spelled indirectly (escapes, concatenation, `chr`) is not seen, nor is the
-helper's constant passed to something other than the helper; review catches those.
+Limits: a name spelled indirectly (escapes, concatenation, `chr`) is not seen, nor is a kind
+reached without its name (`Kind["..."]`, iterating `Kind` or `Multiplexer::ALL`) and passed on;
+review catches those.
 
 Each finding prints as `path:line reason`. Exits 1 on findings, 2 when the tracked-file list or
 a file cannot be read, so an incomplete scan never passes.
@@ -42,6 +47,7 @@ a file cannot be read, so an incomplete scan never passes.
 from __future__ import annotations
 
 import argparse
+import ast
 from dataclasses import dataclass
 from pathlib import Path
 import re
@@ -56,8 +62,6 @@ GIT_TIMEOUT_S = 60
 CODE_SUFFIXES = (".py", ".rs", ".sh", ".bash", ".ps1")
 WORKFLOW_PREFIX = ".github/workflows/"
 WORKFLOW_SUFFIXES = (".yml", ".yaml")
-# Languages whose identifiers are case-sensitive, so the helper's capitalised constant is a name.
-CONSTANT_SUFFIXES = (".py", ".rs")
 HELPER_MODULES = frozenset({
     "scripts/multiplexer.py",
     "scripts/multiplexer_tests.py",
@@ -66,68 +70,195 @@ HELPER_MODULES = frozenset({
     "crates/sonicterm-types/src/multiplexer.rs",
     "crates/sonicterm-types/src/multiplexer_tests.rs",
 })
-NAME = re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(map(re.escape, multiplexer.PROGRAMS)) + r")(?![A-Za-z0-9_])",
+# The program names, one per kind, so this file writes none.
+WORDS = tuple(kind.name.lower() for kind in multiplexer.Kind)
+NAME = re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(map(re.escape, WORDS)) + r")(?![A-Za-z0-9_])",
                   re.IGNORECASE)
-_CONSTANTS = frozenset(name.upper() for name in multiplexer.PROGRAMS)
-_RENAMED = re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(sorted(_CONSTANTS | {"PROGRAMS"})) + r")\s+as\s")
-_YAML_RUN = re.compile(r"^(\s*(?:-\s+)?)run:(.*)$")
+# The calls a kind may be the first argument of.
+HELPER_CALLS = ("multiplexer_argv", "multiplexer_version_argv", "multiplexer_command", "multiplexer_version_command")
+_CALL = r"(?<![A-Za-z0-9_])(?:" + "|".join(HELPER_CALLS) + r")\s*\(\s*"
+_PYTHON_KIND = re.compile(_CALL + r"(?:kind\s*=\s*)?(?:[A-Za-z_][A-Za-z0-9_]*\s*\.\s*)*Kind\s*\.\s*(?P<kind>"
+                          + "|".join(word.upper() for word in WORDS) + r")\s*[,)]")
+_RUST_KIND = re.compile(_CALL + r"(?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)*Multiplexer\s*::\s*(?P<kind>"
+                        + "|".join(word.capitalize() for word in WORDS) + r")\s*[,)]")
+_KIND_PREFIX = re.compile(r"(?:Kind\s*\.|Multiplexer\s*::)\s*$")
+# The helper modules a caller imports: Python's `multiplexer`, Rust's `multiplexer` (the kinds)
+# and `multiplexer_command`. Any rename in an import that reaches one of them fails.
+PYTHON_MODULE = "multiplexer"
+RUST_MODULES = ("multiplexer", "multiplexer_command")
+_RUST_USE = re.compile(r"(?<![A-Za-z0-9_])use\s[^;]*;")
+_RUST_HELPER_PATH = re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(RUST_MODULES) + r")\s*::")
+_RENAMED = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*\s+as\s+[A-Za-z_]")
+_PYTHON_MODULE_RENAMED = re.compile(r"(?<![A-Za-z0-9_.])(?:[A-Za-z_][A-Za-z0-9_]*\s*\.\s*)*" + PYTHON_MODULE
+                                    + r"\s+as\s+[A-Za-z_]")
 
 
 @dataclass(frozen=True)
 class Allowed:
-    """A named exception: every flagged line of `path` that holds `text` is allowed, for `reason`."""
+    """A named exception: every flagged line of `path` whose stripped text is exactly `text` is
+    allowed, for `reason`."""
 
     path: str
     text: str
     reason: str
 
 
-# The allowed lines are written with the helper's constants, so this file names no multiplexer itself.
-TMUX_NAME, RMUX_NAME = multiplexer.TMUX, multiplexer.RMUX
+# The allowed lines are written with these, so this file names no multiplexer itself: each
+# name, in capitals as the removed constant and the Python kind spell it, and capitalised as the
+# Rust kind does.
+TMUX_NAME, RMUX_NAME = WORDS
+TMUX_CONST, RMUX_CONST = TMUX_NAME.upper(), RMUX_NAME.upper()
+TMUX_KIND, RMUX_KIND = TMUX_NAME.capitalize(), RMUX_NAME.capitalize()
 _APP = "crates/sonicterm-app/src/app/"
 _FIXTURE = _APP + "test_hooks_path_target_recording_fixture.rs"
 _FIXTURE_TESTS = _APP + "test_hooks_path_target_recording_fixture_tests.rs"
 _DRAWING = "doc comment: how that multiplexer draws panes, wraps or links, which the code reproduces"
 _RECORDING = "recording data: the multiplexer a committed recording came from, named in its case id"
 _URL = "recorded URL text, mirrored byte for byte between the capture script and the Rust fixture"
+_RERECORD = "doc comments, the ignore reason and the skip message of the test that re-records from both"
+_PROCESS = "test data: a process table row named by the kind's process name, which starts nothing"
+_CAPTURE_DOC = "doc string: how each kind's client builds its session"
 
+# Each entry is the exact text of one line, stripped of leading and trailing whitespace.
 ALLOWLIST: tuple[Allowed, ...] = (
-    Allowed(_APP + "event_loop_tests.rs", f"explicit {RMUX_NAME} application passthrough",
+    Allowed(_APP + "event_loop_tests.rs",
+            f"/// Each language file names both requirements for explicit {RMUX_NAME} application passthrough.",
             f"doc comment: the locale strings name {RMUX_NAME}'s passthrough setting"),
-    Allowed(_APP + "memory_report.rs", f"a daemonized {TMUX_NAME} server",
+    Allowed(_APP + "memory_report.rs",
+            f"\"  A process that left its shell's tree (a daemonized {TMUX_NAME} server, for example) is not listed;\",",
             "user-facing report text: an example of a process outside the shell's tree"),
-    Allowed(_APP + "memory_report_tests.rs", f"a daemonized {TMUX_NAME} server", "golden copy of that report text"),
-    Allowed(_APP + "memory_report_tests.rs", f"- {TMUX_NAME} (101)", "golden report row: a child process's name"),
-    Allowed(_APP + "path_target.rs", f"measured in {TMUX_NAME} at", _DRAWING),
-    Allowed(_APP + "path_target.rs", f"that {TMUX_NAME}, {RMUX_NAME} and Zellij draw", _DRAWING),
-    Allowed(_APP + "path_target_activate_tests.rs", f"as {TMUX_NAME} draws it", _DRAWING),
-    Allowed(_APP + "path_target_activate_tests.rs", f"one {TMUX_NAME}-style id", _DRAWING),
-    Allowed(_APP + "path_target_activate_tests.rs", f"as {TMUX_NAME} does for the leftmost pane", _DRAWING),
-    Allowed(_APP + "path_target_activate_tests.rs", f"{RMUX_NAME} closes the link", _DRAWING),
-    Allowed(_APP + "path_target_osc8_tests.rs", f"{TMUX_NAME} redraws a wrapped line", _DRAWING),
-    Allowed(_APP + "path_target_osc8_tests.rs", f"without {TMUX_NAME} popup borders", _DRAWING),
-    Allowed(_APP + "path_target_pane_spans.rs", f"such as {TMUX_NAME} or {RMUX_NAME} can show", _DRAWING),
-    Allowed(_APP + "path_target_tests.rs", f"as {TMUX_NAME} does for a split", _DRAWING),
-    Allowed(_FIXTURE, "recorded_case!(\"", _RECORDING),
-    Allowed(_FIXTURE, f"Every committed recording, {TMUX_NAME} and {RMUX_NAME}", _RECORDING),
-    Allowed(_FIXTURE, f"as measured with Claude Code 2.1.306 in {TMUX_NAME}", _DRAWING),
-    Allowed(_FIXTURE, f"when its {TMUX_NAME} output was recorded", _RECORDING),
-    Allowed(_FIXTURE, f"as {TMUX_NAME} redraws Claude Code's reply", _DRAWING),
-    Allowed(_FIXTURE, "hard-wrapped-bare-urls-in-", _URL),
-    Allowed("scripts/capture-multiplexer-url-wrap.py", "hard-wrapped-bare-urls-in-", _URL),
-    Allowed(_FIXTURE_TESTS, f"{TMUX_NAME} and {RMUX_NAME}",
-            "doc comments, the ignore reason and the skip message of the test that re-records from both"),
-    Allowed(_FIXTURE_TESTS, f"full-width {TMUX_NAME} pane", _DRAWING),
-    Allowed(_FIXTURE_TESTS, f"through {TMUX_NAME} 3.8", _DRAWING),
-    Allowed(_FIXTURE_TESTS, f"right pane of a {TMUX_NAME} split", _DRAWING),
-    Allowed("crates/sonicterm-gpu/src/core_frame_identity.rs", f"(vim/nvim/less/{TMUX_NAME})",
+    Allowed(_APP + "memory_report_tests.rs",
+            f"name: sonicterm_types::multiplexer::Multiplexer::{TMUX_KIND}.name().to_string(),",
+            _PROCESS),
+    Allowed(_APP + "memory_report_tests.rs",
+            f"- {TMUX_NAME} (101)                  12.0 MB",
+            "golden report row: a child process's name"),
+    Allowed(_APP + "memory_report_tests.rs",
+            f"A process that left its shell's tree (a daemonized {TMUX_NAME} server, for example) is not listed;",
+            "golden copy of that report text"),
+    Allowed(_APP + "path_target.rs",
+            f"/// rows itself. Claude Code 2.1.306, measured in {TMUX_NAME} at 64, 80, 103 and 120 columns, ends every",
+            _DRAWING),
+    Allowed(_APP + "path_target.rs",
+            f"/// Vertical box-drawing glyphs that {TMUX_NAME}, {RMUX_NAME} and Zellij draw down the column between two panes.",
+            _DRAWING),
+    Allowed(_APP + "path_target_activate_tests.rs",
+            f"// A 21-column alternate screen split at column 10, as {TMUX_NAME} draws it: the left pane is columns",
+            _DRAWING),
+    Allowed(_APP + "path_target_activate_tests.rs",
+            f"// The right pane keeps one {TMUX_NAME}-style id and reopens it after each cursor move.",
+            _DRAWING),
+    Allowed(_APP + "path_target_activate_tests.rs",
+            f"// The left pane uses an anonymous link and moves with CR LF, as {TMUX_NAME} does for the leftmost pane.",
+            _DRAWING),
+    Allowed(_APP + "path_target_activate_tests.rs",
+            f"// {RMUX_NAME} closes the link before each cursor move; Zellij reopens it without closing.",
+            _DRAWING),
+    Allowed(_APP + "path_target_osc8_tests.rs",
+            f"/// {TMUX_NAME} redraws a wrapped line row by row with CR LF on the alternate screen, recording no soft",
+            _DRAWING),
+    Allowed(_APP + "path_target_osc8_tests.rs",
+            f"/// without {TMUX_NAME} popup borders around the pane.",
+            _DRAWING),
+    Allowed(_APP + "path_target_pane_spans.rs",
+            f"/// On the alternate screen a full-screen program such as {TMUX_NAME} or {RMUX_NAME} can show several panes while",
+            _DRAWING),
+    Allowed(_APP + "path_target_tests.rs",
+            f"/// Draw a vertical pane border down one 1-based column on every row, as {TMUX_NAME} does for a split.",
+            _DRAWING),
+    Allowed(_APP + "privilege_tests.rs",
+            f"name: sonicterm_types::multiplexer::Multiplexer::{RMUX_KIND}.name().into(),",
+            _PROCESS),
+    Allowed(_APP + "tab_state_tests.rs", f'for name in ["zsh", Multiplexer::{TMUX_KIND}.name()] {{', _PROCESS),
+    Allowed(_APP + "tab_state_tests.rs",
+            f"pane.launched_program = Some(Multiplexer::{TMUX_KIND}.name().into());",
+            _PROCESS),
+    Allowed(_FIXTURE, f"/// Every committed recording, {TMUX_NAME} and {RMUX_NAME}.", _RECORDING),
+    Allowed(_FIXTURE, f'recorded_case!("{TMUX_NAME}-plain-full", Plain, false, 0),', _RECORDING),
+    Allowed(_FIXTURE, f'recorded_case!("{TMUX_NAME}-plain-split", Plain, true, 0),', _RECORDING),
+    Allowed(_FIXTURE, f'recorded_case!("{TMUX_NAME}-claude-edge-full", Claude, false, 0),', _RECORDING),
+    Allowed(_FIXTURE, f'recorded_case!("{TMUX_NAME}-claude-edge-split", Claude, true, 0),', _RECORDING),
+    Allowed(_FIXTURE, f'recorded_case!("{TMUX_NAME}-claude-margin1-full", Claude, false, 1),', _RECORDING),
+    Allowed(_FIXTURE, f'recorded_case!("{TMUX_NAME}-claude-margin2-full", Claude, false, 2),', _RECORDING),
+    Allowed(_FIXTURE, f'recorded_case!("{TMUX_NAME}-claude-margin3-full", Claude, false, 3),', _RECORDING),
+    Allowed(_FIXTURE, f'recorded_case!("{TMUX_NAME}-paren-full", Paren, false, 0),', _RECORDING),
+    Allowed(_FIXTURE, f'recorded_case!("{RMUX_NAME}-plain-full", Plain, false, 0),', _RECORDING),
+    Allowed(_FIXTURE, f'recorded_case!("{RMUX_NAME}-plain-split", Plain, true, 0),', _RECORDING),
+    Allowed(_FIXTURE, f'recorded_case!("{RMUX_NAME}-claude-edge-full", Claude, false, 0),', _RECORDING),
+    Allowed(_FIXTURE, f'recorded_case!("{RMUX_NAME}-claude-edge-split", Claude, true, 0),', _RECORDING),
+    Allowed(_FIXTURE, f'recorded_case!("{RMUX_NAME}-claude-margin1-full", Claude, false, 1),', _RECORDING),
+    Allowed(_FIXTURE, f'recorded_case!("{RMUX_NAME}-claude-margin2-full", Claude, false, 2),', _RECORDING),
+    Allowed(_FIXTURE, f'recorded_case!("{RMUX_NAME}-claude-margin3-full", Claude, false, 3),', _RECORDING),
+    Allowed(_FIXTURE, f'recorded_case!("{RMUX_NAME}-paren-full", Paren, false, 0),', _RECORDING),
+    Allowed(_FIXTURE, f"/// rows indented two, as measured with Claude Code 2.1.306 in {TMUX_NAME}.", _DRAWING),
+    Allowed(_FIXTURE,
+            f"/// The URL Claude Code was asked to print when its {TMUX_NAME} output was recorded.",
+            _RECORDING),
+    Allowed(_FIXTURE,
+            f'pub(super) const CLAUDE_OSC8_URL: &str = "https://github.com/D0n9X1n/SonicTerm/issues/1669#hard-wrapped-bare-urls-in-{TMUX_NAME}-and-{RMUX_NAME}-are-joined-across-rows-when-a-program-breaks-them?from=claude-code&case=multiplexer-panes";',
+            _URL),
+    Allowed(_FIXTURE,
+            f"/// One wrapped OSC 8 link as {TMUX_NAME} redraws Claude Code's reply when the client has the",
+            _DRAWING),
+    Allowed(_FIXTURE_TESTS,
+            f"/// recorded, the bracketed hard wrap, and Claude Code's own edge-exact break in {TMUX_NAME} and {RMUX_NAME},",
+            _RERECORD),
+    Allowed(_FIXTURE_TESTS, f"/// to nothing, in {TMUX_NAME} and {RMUX_NAME}.", _RERECORD),
+    Allowed(_FIXTURE_TESTS,
+            f"/// Re-records every case from the installed {TMUX_NAME} and {RMUX_NAME} and checks the rows that show the URL",
+            _RERECORD),
+    Allowed(_FIXTURE_TESTS, f'#[ignore = "re-records from the installed {TMUX_NAME} and {RMUX_NAME}"]', _RERECORD),
+    Allowed(_FIXTURE_TESTS,
+            f'eprintln!("skipped: {TMUX_NAME} and {RMUX_NAME} must both be installed");',
+            _RERECORD),
+    Allowed(_FIXTURE_TESTS,
+            f"/// Claude Code's OSC 8 link, wrapped at the right edge of a full-width {TMUX_NAME} pane with a",
+            _DRAWING),
+    Allowed(_FIXTURE_TESTS,
+            f"/// Synthetic equivalent of a recording of the real CLI through {TMUX_NAME} 3.8 with `hyperlinks`.",
+            _DRAWING),
+    Allowed(_FIXTURE_TESTS,
+            f"/// The same link in the right pane of a {TMUX_NAME} split (border in column 52, pane from column 53)",
+            _DRAWING),
+    Allowed("crates/sonicterm-gpu/src/core_frame_identity.rs",
+            f"/// WRONG for an alternate-screen app (vim/nvim/less/{TMUX_NAME}). Those apps",
             "doc comment: examples of alternate-screen programs"),
-    Allowed("crates/sonicterm-ui/src/tab_title.rs", f"{RMUX_NAME}/{TMUX_NAME}/screen/herdr sessions",
+    Allowed("crates/sonicterm-logging/src/process_report_tests.rs",
+            f"(20, (Multiplexer::{TMUX_KIND}.name(), 200, vec![21], 2_000)),",
+            _PROCESS),
+    Allowed("crates/sonicterm-ui/src/tab_title.rs",
+            f"//! OSC 0/2 titles take priority for {RMUX_NAME}/{TMUX_NAME}/screen/herdr sessions; other processes",
             "module doc: which programs' titles take priority"),
-    Allowed("crates/sonicterm-ui/src/tab_title_tests.rs", f"\"{RMUX_NAME} / {TMUX_NAME} / herdr\"",
+    Allowed("crates/sonicterm-ui/src/tab_title_tests.rs",
+            f"const {TMUX_CONST}: &str = Multiplexer::{TMUX_KIND}.name();",
+            "test data: the process names the tab-title tests match, taken from the kind"),
+    Allowed("crates/sonicterm-ui/src/tab_title_tests.rs",
+            f"const {RMUX_CONST}: &str = Multiplexer::{RMUX_KIND}.name();",
+            "test data: the process names the tab-title tests match, taken from the kind"),
+    Allowed("crates/sonicterm-ui/src/tab_title_tests.rs",
+            f'application: "{RMUX_NAME} / {TMUX_NAME} / herdr",',
             "test data: the icon table's human-readable application label"),
-    Allowed("crates/sonicterm-ui/src/tab_title_tests.rs", f"\"{RMUX_NAME}-helper\"",
+    Allowed("crates/sonicterm-ui/src/tab_title_tests.rs",
+            f'aliases: &[{RMUX_CONST}, {TMUX_CONST}, "herdr"],',
+            "test data: the process names the icon table matches"),
+    Allowed("crates/sonicterm-ui/src/tab_title_tests.rs",
+            f'for process in [{RMUX_CONST}, &{RMUX_CONST}.to_uppercase(), {TMUX_CONST}, "screen", "herdr"] {{',
+            "test data: process names that must match a multiplexer, in any case"),
+    Allowed("crates/sonicterm-ui/src/tab_title_tests.rs",
+            f'for process in ["zsh", "{RMUX_NAME}-helper", &format!("/bin/{{{RMUX_CONST}}}"), "herdr-core"] {{',
             "test data: a process name that must not match a multiplexer"),
+    Allowed("scripts/capture-multiplexer-url-wrap.py",
+            f'"https://github.com/D0n9X1n/SonicTerm/issues/1669#hard-wrapped-bare-urls-in-{TMUX_NAME}-and-{RMUX_NAME}-"',
+            _URL),
+    Allowed("scripts/capture-multiplexer-url-wrap.py",
+            f"`multiplexer.Kind.{TMUX_CONST}` runs a `;`-chained command line, so one client both builds and shows the",
+            _CAPTURE_DOC),
+    Allowed("scripts/capture-multiplexer-url-wrap.py",
+            f"session. `multiplexer.Kind.{RMUX_CONST}` runs only the first command of such a chain, so its session is",
+            _CAPTURE_DOC),
+    Allowed("scripts/capture-multiplexer-url-wrap.py",
+            f"if kind is multiplexer.Kind.{TMUX_CONST}:",
+            "process-free comparison: the capture script picks its session layout by kind"),
 )
 
 
@@ -140,55 +271,82 @@ class Finding:
     reason: str
 
 
-def is_constant_name(path: str, line: str, match: re.Match[str]) -> bool:
-    """Whether `match` is the helper's capitalised constant used as a bare identifier in a
-    case-sensitive language, rather than a program name."""
-    if not path.endswith(CONSTANT_SUFFIXES) or match.group(0) not in _CONSTANTS:
-        return False
-    before = line[match.start() - 1] if match.start() else ""
-    after = line[match.end():]
-    return before not in "\"'/\\" and not after.startswith(("\"", "'")) and not after.lower().startswith(".exe")
+_NAME_REASON = ("names a multiplexer outside its helper; build the command with the helper, or add a "
+                "reasoned ALLOWLIST entry")
+_KIND_REASON = ("names a multiplexer kind outside the first argument of a helper call ("
+                + ", ".join(HELPER_CALLS) + ")")
+_RENAME_REASON = "renames a name the multiplexer helpers export; import it under its own name"
 
 
-def names_a_multiplexer(path: str, line: str) -> bool:
-    """Whether `line` of `path` writes a multiplexer program name."""
-    if path.endswith(CONSTANT_SUFFIXES) and _RENAMED.search(line):
-        return True
-    return any(not is_constant_name(path, line, match) for match in NAME.finditer(line))
+def _line_number(source: str, offset: int) -> int:
+    return source.count("\n", 0, offset) + 1
 
 
-def _indent(line: str) -> int:
-    return len(line) - len(line.lstrip(" \t"))
+def helper_kind_spans(path: str, source: str) -> set[tuple[int, int]]:
+    """The spans of the kind words in `source` that are the first argument of a helper call."""
+    if path.endswith(".py"):
+        pattern = _PYTHON_KIND
+    elif path.endswith(".rs"):
+        pattern = _RUST_KIND
+    else:
+        return set()
+    return {match.span("kind") for match in pattern.finditer(source)}
 
 
-def workflow_run_lines(source: str) -> list[tuple[int, str]]:
-    """Each line of a `run:` value in the workflow `source`, with its 1-based number: the rest of
-    the `run:` line and every following blank line or line indented past the `run` key."""
-    lines = source.splitlines()
-    found: list[tuple[int, str]] = []
-    index = 0
-    while index < len(lines):
-        match = _YAML_RUN.match(lines[index])
-        index += 1
-        if not match:
+def _python_imports(source: str) -> list[tuple[int, str, re.Pattern[str]]]:
+    """Each Python import that reaches the helper module in `source`, as its start offset, its
+    text and the pattern of a rename in it: any name in `from multiplexer import`, the module
+    itself in `import`. The whole source, read as one such `from` import, when it does not parse."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return [(0, source, _RENAMED)]
+    starts = [0]
+    for line in source.split("\n"):
+        starts.append(starts[-1] + len(line) + 1)
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[-1] == PYTHON_MODULE:
+            pattern = _RENAMED
+        elif isinstance(node, ast.Import):
+            pattern = _PYTHON_MODULE_RENAMED
+        else:
             continue
-        key_column = len(match.group(1))
-        found.append((index, match.group(2)))
-        while index < len(lines) and (not lines[index].strip() or _indent(lines[index]) > key_column):
-            found.append((index + 1, lines[index]))
-            index += 1
+        first, last = starts[node.lineno - 1], starts[node.end_lineno or node.lineno] - 1
+        found.append((first, source[first:last], pattern))
     return found
+
+
+def renamed_lines(path: str, source: str) -> set[int]:
+    """The lines of `source` where a Python import or a Rust `use`, which may span lines, renames
+    something the helpers export; each is the line of the renamed name."""
+    if path.endswith(".py"):
+        imports = _python_imports(source)
+    elif path.endswith(".rs"):
+        imports = [(match.start(), match.group(0), _RENAMED) for match in _RUST_USE.finditer(source)
+                   if _RUST_HELPER_PATH.search(match.group(0))]
+    else:
+        return set()
+    return {_line_number(source, offset + match.start())
+            for offset, text, pattern in imports for match in pattern.finditer(text)}
+
+
+def flagged_lines(path: str, source: str) -> dict[int, str]:
+    """Each line of `source`, read as `path`, that names a multiplexer, with the reason."""
+    allowed = helper_kind_spans(path, source)
+    flagged: dict[int, str] = {}
+    for match in NAME.finditer(source):
+        if match.span() in allowed:
+            continue
+        kind = path.endswith((".py", ".rs")) and _KIND_PREFIX.search(source[max(0, match.start() - 64):match.start()])
+        flagged.setdefault(_line_number(source, match.start()), _KIND_REASON if kind else _NAME_REASON)
+    for number in renamed_lines(path, source):
+        flagged.setdefault(number, _RENAME_REASON)
+    return flagged
 
 
 def is_workflow(path: str) -> bool:
     return path.startswith(WORKFLOW_PREFIX) and path.endswith(WORKFLOW_SUFFIXES)
-
-
-def scanned_lines(path: str, source: str) -> list[tuple[int, str]]:
-    """The numbered lines of `path` this check reads."""
-    if is_workflow(path):
-        return workflow_run_lines(source)
-    return list(enumerate(source.splitlines(), 1))
 
 
 def scan_file(path: str, source: str, allowlist: tuple[Allowed, ...] = ALLOWLIST,
@@ -197,18 +355,16 @@ def scan_file(path: str, source: str, allowlist: tuple[Allowed, ...] = ALLOWLIST
     allowlist entry allows; each entry that allows one is added to `used`."""
     if path in HELPER_MODULES:
         return []
-    entries = [entry for entry in allowlist if entry.path == path]
+    entries = {entry.text: entry for entry in allowlist if entry.path == path}
+    lines = source.split("\n")
     findings = []
-    for number, line in scanned_lines(path, source):
-        if not names_a_multiplexer(path, line):
-            continue
-        allowing = [entry for entry in entries if entry.text in line]
-        if allowing:
+    for number, reason in sorted(flagged_lines(path, source).items()):
+        entry = entries.get(lines[number - 1].strip())
+        if entry is not None:
             if used is not None:
-                used.update(allowing)
+                used.add(entry)
             continue
-        findings.append(Finding(path, number, "names a multiplexer outside its helper; build the command "
-                                              "with the helper, or add a reasoned ALLOWLIST entry"))
+        findings.append(Finding(path, number, reason))
     return findings
 
 

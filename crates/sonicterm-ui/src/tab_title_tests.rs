@@ -1,5 +1,10 @@
 use super::*;
-use sonicterm_types::multiplexer::{RMUX, TMUX};
+use sonicterm_types::multiplexer::Multiplexer;
+
+/// The process name of the first multiplexer kind.
+const TMUX: &str = Multiplexer::Tmux.name();
+/// The process name of the second multiplexer kind.
+const RMUX: &str = Multiplexer::Rmux.name();
 
 struct ProcessFamily {
     category: &'static str,

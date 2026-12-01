@@ -2,15 +2,23 @@
 
 A tmux or rmux started without `-L <name>` or `-S <path>` talks to the default server of the
 user running it, and a server kill there ends every session they have. So every argv here names
-its server first: `multiplexer_argv(program, ("-L", name), *args)` gives
-`[program, "-L", name, *args]`. The only argv without a server is the version query,
-`multiplexer_version_argv(program)`, `[program, "-V"]`, which starts no server.
+its server first: `multiplexer_argv(Kind.TMUX, ("-L", name), *args)` gives
+`[<tmux>, "-L", name, *args]`. The only argv without a server is the version query,
+`multiplexer_version_argv(kind)`, `[<program>, "-V"]`, which starts no server.
 
-`program` is exactly `tmux` or `rmux`, or a path whose last component is one of them, in any
-case, with or without `.exe`. A server value is refused when it is empty, starts with `-`, or
-holds whitespace, a NUL or a shell metacharacter (`<>|&;` backtick `$()`), so `-L >log` or
-`-L -V` can never name the server, and `-L default` (any case) is refused because it names the
-default server.
+A caller names the multiplexer by its `Kind`, never by its program name: the kind maps to the
+program here and nowhere else, so no caller holds a bare program name it could pass to
+`subprocess` itself.
+
+A server value is refused when it is empty, starts with `-`, or holds whitespace, a NUL or a
+shell metacharacter (`<>|&;` backtick `$()`), so `-L >log` or `-L -V` can never name the server.
+Both flags are then deny by default:
+
+- an `-L` name matches `^[A-Za-z0-9_-]+$` and is not `default` in any case (tmux resolves
+  `-L ./default` to the default server's socket, so a name is never a path);
+- an `-S` path is absolute, has no `..` segment, its last component is not `default` in any
+  case, and, after resolving symbolic links, it is not inside a real socket directory
+  (`real_socket_directories`), where every socket is a server the user reaches by `-L` name.
 
 `args` is read as tmux reads its own argv. Option clusters (`-uv`) run until the first word that
 is not one, or until `--`; that word is the command. Before it, only the letters in
@@ -22,48 +30,96 @@ equal to `-L` or `-S` or starting with either is refused. Refusals raise `ValueE
 here starts a process.
 
 `scripts/check-scoped-multiplexer.py` treats this module as the only place a tmux or rmux
-program name may be written as a string literal.
+program name may be written.
 """
 
 from __future__ import annotations
 
+import enum
 import os
+import shutil
+from pathlib import PurePosixPath, PureWindowsPath
 import re
 from typing import Union
 
-TMUX = "tmux"
-RMUX = "rmux"
-PROGRAMS = (TMUX, RMUX)
-# Prefixes of the variables a multiplexer sets for the programs inside it; a client started from
-# inside one would otherwise talk to that server.
-VARIABLE_PREFIXES = ("TMUX", "RMUX")
+
+
+class Kind(enum.Enum):
+    """A multiplexer, named without its program name; only this module maps it to one."""
+
+    TMUX = enum.auto()
+    RMUX = enum.auto()
+
+
+_PROGRAMS = {Kind.TMUX: "tmux", Kind.RMUX: "rmux"}
 SERVER_FLAGS = ("-L", "-S")
 # tmux's global option letters that take no value; every other letter before the command is refused.
 OPTION_LETTERS = frozenset("2CDlNuvV")
 # tmux's own socket name for the default server, refused as a `-L` value in any case.
 DEFAULT_SERVER = "default"
-_PROGRAM = re.compile(r"(?:tmux|rmux)(?:\.exe)?", re.IGNORECASE)
+# The variables that move tmux's and rmux's socket directory off `/tmp`. tmux reads
+# `TMUX_TMPDIR`; rmux 0.10.0 reads `RMUX_TMPDIR` and `TMUX_TMPDIR` (its man page: "-L: the named
+# socket below the rmux UID socket directory"); some newer builds use `TMPDIR`. Each non-empty
+# one, and `/tmp` (on macOS a link to `/private/tmp`), is a candidate base.
+SOCKET_DIRECTORY_VARIABLES = ("TMUX_TMPDIR", "RMUX_TMPDIR", "TMPDIR")
+SOCKET_DIRECTORY_FALLBACK = "/tmp"
 # Whitespace, NUL and the shell metacharacters a server value may not hold.
 _REFUSED = re.compile(r"[\s\x00<>|&;`$()]")
+# The whole of an -L name: a plain word, so it can never be a path such as `./default`.
+_NAME = re.compile(r"[A-Za-z0-9_-]+")
 
 PathText = Union[str, "os.PathLike[str]"]
 
 
-def program_name(program: PathText) -> str:
-    """`program`'s multiplexer, `tmux` or `rmux`, read from its last path component in any case
-    with or without `.exe`; `ValueError` when it names neither."""
-    text = os.fspath(program)
-    if not isinstance(text, str) or "\x00" in text:
-        raise ValueError(f"not a multiplexer program: {text!r}")
-    last = re.split(r"[\\/]", text)[-1]
-    if not _PROGRAM.fullmatch(last):
-        raise ValueError(f"not a multiplexer program: {text!r}")
-    return last.lower().removesuffix(".exe")
+def program(kind: Kind) -> str:
+    """The program `kind` runs; `ValueError` when `kind` is not a `Kind`."""
+    if not isinstance(kind, Kind):
+        raise ValueError(f"a multiplexer is a multiplexer.Kind, not {kind!r}")
+    return _PROGRAMS[kind]
 
 
-def server_arguments(server: tuple[str, PathText]) -> list[str]:
+def installed(kind: Kind) -> bool:
+    """Whether `kind`'s program is on `PATH`; nothing is run."""
+    return shutil.which(program(kind)) is not None
+
+
+def real_socket_directories(environ: "os._Environ[str] | dict[str, str]", uid: int | None) -> list[str]:
+    """Every directory where a real tmux or rmux server of `uid` keeps its sockets: each
+    non-empty `SOCKET_DIRECTORY_VARIABLES` value of `environ` (`TMUX_TMPDIR`, `RMUX_TMPDIR`,
+    `TMPDIR`), and `/tmp`, joined with
+    `tmux-<uid>` and `rmux-<uid>`, as tmux builds the path. None without a `uid` (Windows)."""
+    if uid is None:
+        return []
+    bases = [environ[name] for name in SOCKET_DIRECTORY_VARIABLES if environ.get(name)]
+    bases.append(SOCKET_DIRECTORY_FALLBACK)
+    return [os.path.join(base, f"{name}-{uid}") for base in bases for name in _PROGRAMS.values()]
+
+
+def in_real_socket_directory(path: str, directories: list[str]) -> bool:
+    """Whether the socket `path`, with every existing symbolic link resolved (the socket itself
+    may not exist yet), is inside one of `directories`, resolved the same way."""
+    parent = os.path.dirname(os.path.realpath(path))
+    return any(parent == os.path.realpath(directory) for directory in directories)
+
+
+def without_multiplexer_variables(environ: "os._Environ[str] | dict[str, str]") -> dict[str, str]:
+    """`environ` without the variables a multiplexer sets for the programs inside it (every name
+    starting with a program name in capitals, such as `TMUX` or `TMUX_PANE`), so a client started
+    from inside one does not talk to that server."""
+    prefixes = tuple(name.upper() for name in _PROGRAMS.values())
+    return {name: value for name, value in environ.items() if not name.startswith(prefixes)}
+
+
+def _uid() -> int | None:
+    getuid = getattr(os, "getuid", None)
+    return getuid() if getuid else None
+
+
+def server_arguments(server: tuple[str, PathText],
+                     environ: "os._Environ[str] | dict[str, str] | None" = None) -> list[str]:
     """`server`, `("-L", name)` or `("-S", path)`, as the two arguments that name it, after
-    refusing a flag that is neither and a value that could be read as something else."""
+    refusing a flag that is neither and a value that could be read as something else. The real
+    socket directories are read from `environ`, this process's environment when it is `None`."""
     if not isinstance(server, tuple) or len(server) != 2:
         raise ValueError(f"a server is ('-L', name) or ('-S', path), not {server!r}")
     flag, value = server
@@ -76,8 +132,22 @@ def server_arguments(server: tuple[str, PathText]) -> list[str]:
         raise ValueError(f"{flag} value looks like a flag: {text!r}")
     if _REFUSED.search(text):
         raise ValueError(f"{flag} value holds whitespace, NUL or a shell metacharacter: {text!r}")
-    if flag == "-L" and text.lower() == DEFAULT_SERVER:
-        raise ValueError(f"-L {text!r} names the default server")
+    if flag == "-L":
+        if not _NAME.fullmatch(text):
+            raise ValueError(f"an -L name is letters, digits, _ and - only, not {text!r}")
+        if text.lower() == DEFAULT_SERVER:
+            raise ValueError(f"-L {text!r} names the default server")
+    else:
+        if not (PurePosixPath(text).is_absolute() or PureWindowsPath(text).is_absolute()):
+            raise ValueError(f"an -S path is absolute, not {text!r}")
+        parts = [part for part in re.split(r"[\\/]", text) if part]
+        if ".." in parts:
+            raise ValueError(f"an -S path has no .. segment: {text!r}")
+        if not parts or parts[-1].lower() == DEFAULT_SERVER:
+            raise ValueError(f"-S {text!r} names the default server's socket")
+        directories = real_socket_directories(os.environ if environ is None else environ, _uid())
+        if in_real_socket_directory(text, directories):
+            raise ValueError(f"-S {text!r} is in a real server's socket directory")
     return [flag, text]
 
 
@@ -110,19 +180,18 @@ def refuse_server_flags(args: tuple[str, ...]) -> None:
 NO_CONFIG = ("-f", "/dev/null")
 
 
-def multiplexer_argv(program: PathText, server: tuple[str, PathText], *args: str,
+def multiplexer_argv(kind: Kind, server: tuple[str, PathText], *args: str,
                      no_config: bool = False) -> list[str]:
-    """`[program, flag, value, *args]`: a command line for the private server `server`. With
+    """`[program, flag, value, *args]`: a command line for `kind` and its private server `server`. With
     `no_config`, `-f /dev/null` follows the server, so neither the user's nor the system-wide
     configuration is read; a caller's own `-f` is refused either way."""
-    program_name(program)
+    name = program(kind)
     if not isinstance(no_config, bool):
         raise ValueError(f"no_config is True or False, not {no_config!r}")
     refuse_server_flags(args)
-    return [os.fspath(program), *server_arguments(server), *(NO_CONFIG if no_config else ()), *args]
+    return [name, *server_arguments(server), *(NO_CONFIG if no_config else ()), *args]
 
 
-def multiplexer_version_argv(program: PathText) -> list[str]:
-    """`[program, "-V"]`: the version query, which starts no server."""
-    program_name(program)
-    return [os.fspath(program), "-V"]
+def multiplexer_version_argv(kind: Kind) -> list[str]:
+    """`[program, "-V"]`: `kind`'s version query, which starts no server."""
+    return [program(kind), "-V"]

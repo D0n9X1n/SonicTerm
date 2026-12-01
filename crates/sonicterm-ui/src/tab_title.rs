@@ -11,7 +11,7 @@
 //! OSC 0/2 titles take priority for rmux/tmux/screen/herdr sessions; other processes
 //! use them only when no CWD is available. User title overrides live in the tab state.
 
-use sonicterm_types::multiplexer::{RMUX, TMUX};
+use sonicterm_types::multiplexer::Multiplexer;
 
 /// Wezterm's "fancy mode" vertical separator drawn between tabs.
 /// U+2502 BOX DRAWINGS LIGHT VERTICAL, followed by a single space of
@@ -70,7 +70,8 @@ pub fn format_tab_title_launched(
 
     let raw_title = raw_title.map(str::trim).filter(|trimmed| !trimmed.is_empty());
     let multiplexer = process.is_some_and(|name| {
-        [RMUX, TMUX, "screen", "herdr"].iter().any(|mux| name.eq_ignore_ascii_case(mux))
+        Multiplexer::from_name(name).is_some()
+            || ["screen", "herdr"].iter().any(|mux| name.eq_ignore_ascii_case(mux))
     });
     let body = if let Some(title) = raw_title.filter(|_| multiplexer) {
         title.to_string()
@@ -167,6 +168,10 @@ fn icon_for_process(process: Option<&str>, has_cwd: bool) -> char {
     if let Some(process_name) = process {
         // When: `process` reports a name, try its command-specific glyph before cwd and shell fallbacks.
 
+        // When: `process_name` is a multiplexer in any case, it shares herdr's split-pane glyph.
+        if Multiplexer::from_name(process_name).is_some() {
+            return '\u{F0574}'; // md-view-quilt: a split-pane layout
+        }
         // When: `process_name` is lowercased, each known command maps to its own Nerd Font glyph; unlisted
         // names fall through to the cwd and terminal glyphs below.
         match process_name.to_ascii_lowercase().as_str() {
@@ -187,7 +192,7 @@ fn icon_for_process(process: Option<&str>, has_cwd: bool) -> char {
             "emacs" | "emacsclient" => return '\u{E7CF}', // dev-emacs
             "nano" => return '\u{E838}',                  // dev-nano
             "ssh" | "mosh" => return '\u{F08C0}',         // md-ssh
-            RMUX | TMUX | "herdr" => return '\u{F0574}',  // md-view-quilt: a split-pane layout
+            "herdr" => return '\u{F0574}',                // md-view-quilt: a split-pane layout
             "screen" => return '\u{EB4C}',                // cod-screen-full
             "git" | "lazygit" | "tig" => return '\u{F1D3}', // fa-git
             "gh" | "hub" => return '\u{F470}',            // oct-logo-github

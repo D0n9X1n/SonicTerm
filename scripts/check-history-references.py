@@ -86,6 +86,8 @@ ALLOWED = (
             "checks compare them, so they are data, not a reason"),
     Allowed("scripts/capture-multiplexer-url-wrap.py", r"SonicTerm/issues/1669#hard-wrapped",
             "the long URL the multiplexer captures print; the recorded url-wrap fixtures hold these exact bytes"),
+    Allowed("scripts/check-scoped-multiplexer.py", r"SonicTerm/issues/1669#hard-wrapped",
+            "the multiplexer allowlist quotes the recorded url-wrap URL line by line, so it is the same data"),
     Allowed("CLAUDE.md", r"run\s+42970532300 took|fixes #1892", "the rule's own example of a citation to avoid"),
     Allowed("wiki/Development-and-Release.md", r"`#1234`, `issue 1234`", "the step's own example of what it flags"),
     Allowed("wiki/Development-and-Release-zh-CN.md", r"`#1234`、`issue 1234`", "the step's own example of what it flags"),

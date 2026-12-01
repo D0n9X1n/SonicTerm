@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use super::*;
-use sonicterm_types::multiplexer::TMUX;
+use sonicterm_types::multiplexer::Multiplexer;
 
 /// Environment variable that turns the ignored helper test into a long-lived child process.
 const HELPER_ENV: &str = "SONICTERM_PROCESS_REPORT_HELPER";
@@ -67,7 +67,7 @@ impl ProcessTable for FakeTable {
 fn sample_table() -> FakeTable {
     FakeTable::new(HashMap::from([
         (10, ("zsh", 100, vec![30, 20], 1_000)),
-        (20, (TMUX, 200, vec![21], 2_000)),
+        (20, (Multiplexer::Tmux.name(), 200, vec![21], 2_000)),
         (21, ("vim", 210, vec![], 3_000)),
         (30, ("claude", 300, vec![], 4_000)),
     ]))

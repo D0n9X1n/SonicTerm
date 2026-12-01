@@ -1,25 +1,41 @@
-//! The names of the terminal multiplexers SonicTerm recognises, written once.
+//! The terminal multiplexers SonicTerm recognises, named by kind.
 //!
-//! These are the only `tmux` and `rmux` string literals in first-party Rust, so code that
-//! names a multiplexer (a tab title, an icon, a test's process table) reads them here, and
+//! A caller names a multiplexer as [`Multiplexer::Tmux`] or [`Multiplexer::Rmux`], never by a
+//! program-name string, so there is no exported name constant to hand to a process spawn. The
+//! kind's [`Multiplexer::name`] is its program and process name, written only here, for code
+//! that recognises a running multiplexer (a tab title, an icon, a test's process table), and
 //! `scripts/check-scoped-multiplexer.py` can flag every other literal. Nothing here starts a
-//! process: the test-only command builder in sonicterm-app names the private server first.
+//! process: the test-only command builder in sonicterm-app maps the kind to its program and
+//! names the private server first.
 
-/// The tmux program name.
-pub const TMUX: &str = "tmux";
-/// The rmux program name.
-pub const RMUX: &str = "rmux";
-/// Both multiplexer program names.
-pub const PROGRAMS: [&str; 2] = [TMUX, RMUX];
+/// A terminal multiplexer, named without its program-name string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Multiplexer {
+    /// tmux.
+    Tmux,
+    /// rmux.
+    Rmux,
+}
 
-/// `program`'s multiplexer, read from its last path component (`/` or `\`) in any case, with
-/// or without `.exe`; `None` when it names neither.
-#[must_use]
-pub fn program_name(program: &str) -> Option<&'static str> {
-    let last = program.rsplit(['/', '\\']).next().unwrap_or(program);
-    let lower = last.to_ascii_lowercase();
-    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
-    PROGRAMS.into_iter().find(|name| *name == stem)
+impl Multiplexer {
+    /// Both multiplexers.
+    pub const ALL: [Self; 2] = [Self::Tmux, Self::Rmux];
+
+    /// The program and process name of this multiplexer, in lowercase.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Tmux => "tmux",
+            Self::Rmux => "rmux",
+        }
+    }
+
+    /// The multiplexer whose process name is exactly `name` in any case; `None` for a path, a
+    /// suffix such as `.exe`, a longer name or another program.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name().eq_ignore_ascii_case(name))
+    }
 }
 
 #[cfg(test)]

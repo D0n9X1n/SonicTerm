@@ -12,7 +12,7 @@ fn shell_integration_title_refresh_preserves_mux_and_manual_titles() {
     pane.fg_proc_cache = Some((
         now,
         Some(sonicterm_io::proc_info::ForegroundProcess {
-            name: sonicterm_types::multiplexer::RMUX.into(),
+            name: sonicterm_types::multiplexer::Multiplexer::Rmux.name().into(),
             privileged: false,
         }),
     ));
