@@ -212,7 +212,10 @@ connected, each terminal window keeps its exposed segments, the announcement tex
 at most one queued announcement per segment, the last text each segment said, and
 the request targets of the exposed segments, all bounded by the segment count. It
 keeps no formatted copy of the strip and no record of tab marks: the tab bar counts
-each mark a tab newly gets, and the window keeps only the count it last read. That
+each mark a tab newly gets, and the window keeps only the count it last read. Each
+tab itself keeps three fixed-size stamps of when it last newly got each kind of mark,
+which a visit does not clear; a connect summary still owed keeps only the stamp
+current at the connection, and reads those stamps when it is said. That
 model is charged as `AccessibilityTree` to the window's owner as allocated storage,
 hash tables through the shared table estimate; when the reader disconnects the
 model is freed and the charge ends, as it does when the window closes. accesskit's

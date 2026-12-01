@@ -64,4 +64,17 @@ fn the_name_band_is_a_pressable_button() {
     let node = &tree.nodes.iter().find(|(id, _)| *id == NAME_BAND_NODE).unwrap().1;
     assert_eq!(node.role(), Role::Label);
     assert!(!node.supports_action(AccessAction::Click));
+    // AccessKit names a label from its value, so the inert band's name is its value too.
+    assert_eq!(node.value(), Some("Window: #1 Work"));
+}
+
+/// An About row is a label, which AccessKit names from its value, so its value is the whole row
+/// a reader hears (`Theme: Work`), not only the part after the colon.
+#[test]
+fn an_about_row_is_named_by_its_whole_spoken_text() {
+    let rows = vec![("Theme".to_owned(), "Work".to_owned())];
+    let tree = build_about_tree("About SonicTerm", &rows, "[ Copy ]");
+    let row = tree.nodes.iter().find(|(_, node)| node.role() == Role::Label).unwrap();
+    assert_eq!(row.1.value(), Some("Theme: Work"));
+    assert_eq!(row.1.label(), Some("Theme: Work"));
 }

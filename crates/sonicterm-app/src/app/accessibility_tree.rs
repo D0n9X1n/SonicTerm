@@ -78,6 +78,15 @@ pub(super) fn rect(left: f32, top: f32, width: f32, height: f32) -> Rect {
     }
 }
 
+/// Name `node` with `text`. AccessKit names a `Role::Label` from its value on every platform, so a
+/// label keeps its text there as well; any other role is named by its label alone.
+fn set_name(node: &mut Node, text: String) {
+    if node.role() == Role::Label {
+        node.set_value(text.clone());
+    }
+    node.set_label(text);
+}
+
 /// Build a full tree: the window, the status line group with its segments (all live off), and
 /// the announcement node, which is never hidden and never removed.
 pub(crate) fn build_tree(inputs: &TreeInputs<'_>) -> TreeUpdate {
@@ -93,7 +102,7 @@ pub(crate) fn build_tree(inputs: &TreeInputs<'_>) -> TreeUpdate {
             let role =
                 if segment.role == AccessibleRole::Button { Role::Button } else { Role::Label };
             let mut node = Node::new(role);
-            node.set_label(segment.name.clone());
+            set_name(&mut node, segment.name.clone());
             node.set_live(Live::Off);
             node.set_bounds(rect(
                 segment.left_px,
@@ -113,7 +122,8 @@ pub(crate) fn build_tree(inputs: &TreeInputs<'_>) -> TreeUpdate {
         children.push(STRIP_NODE);
     }
     let mut announcement = Node::new(Role::Label);
-    announcement.set_label(
+    set_name(
+        &mut announcement,
         inputs.announcement.as_ref().map(|announced| announced.text.clone()).unwrap_or_default(),
     );
     announcement.set_description(inputs.announcements_label.clone());
@@ -126,7 +136,7 @@ pub(crate) fn build_tree(inputs: &TreeInputs<'_>) -> TreeUpdate {
         // The name band is a button when its click does something, as a segment is; with
         // `click = "none"` it is a label.
         let mut node = Node::new(if *clickable { Role::Button } else { Role::Label });
-        node.set_label(name.clone());
+        set_name(&mut node, name.clone());
         node.set_bounds(*bounds);
         if *clickable {
             node.add_action(AccessAction::Click);
@@ -169,8 +179,7 @@ pub(crate) fn build_about_tree(title: &str, rows: &[(String, String)], copy: &st
     let mut children = Vec::with_capacity(rows.len() + 1);
     for (index, (label, value)) in rows.iter().enumerate() {
         let mut node = Node::new(Role::Label);
-        node.set_label(format!("{label}: {value}"));
-        node.set_value(value.clone());
+        set_name(&mut node, format!("{label}: {value}"));
         node.add_action(AccessAction::Focus);
         children.push(about_row_node(index));
         nodes.push((about_row_node(index), node));

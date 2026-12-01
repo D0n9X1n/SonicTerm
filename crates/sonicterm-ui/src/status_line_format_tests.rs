@@ -720,3 +720,30 @@ fn font_scale_uses_the_unrounded_sizes() {
     assert_eq!(shown(&view, StatusSegmentId::Font).unwrap(), "Scale: 107%");
     assert_eq!(FontInput::from_sizes(13.0, 0.0).scale_percent, None, "no scale of a zero size");
 }
+
+/// The connect summary names the tabs already marked as the alerts segment does, with an
+/// introduction so it never reads like a single new alert: the first four with their sources,
+/// then how many more, then other windows; nothing marked says nothing. Every locale has the text.
+#[test]
+fn the_connect_summary_lists_the_marked_tabs_with_their_sources() {
+    use crate::tabs::TabMarks;
+    let i18n = translator("en");
+    let bell = TabMarks { bell: true, ..Default::default() };
+    let notify = TabMarks { notify: true, ..Default::default() };
+    assert_eq!(spoken_alerts_summary(&AlertsInput::default(), &i18n), None);
+    let two = AlertsInput { tabs: vec![(2, bell), (5, notify)], other_windows: 0 };
+    assert_eq!(
+        spoken_alerts_summary(&two, &i18n).as_deref(),
+        Some("Tabs already marked: tab 2: bell. tab 5: notification")
+    );
+    let six = AlertsInput { tabs: (1..=6).map(|tab| (tab, bell)).collect(), other_windows: 2 };
+    let said = spoken_alerts_summary(&six, &i18n).expect("marked tabs");
+    assert!(said.contains("tab 4: bell") && !said.contains("tab 5"), "{said}");
+    assert!(said.contains("2 more marked tabs") && said.ends_with("2 other windows with alerts"));
+    let elsewhere = AlertsInput { tabs: Vec::new(), other_windows: 1 };
+    assert!(spoken_alerts_summary(&elsewhere, &i18n).is_some(), "marks in other windows count");
+    for locale in ["ja", "zh-CN"] {
+        let said = spoken_alerts_summary(&six, &translator(locale)).expect("marked tabs");
+        assert!(!said.contains("status-spoken"), "{locale}: {said}");
+    }
+}

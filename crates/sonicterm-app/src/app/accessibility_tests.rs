@@ -124,6 +124,8 @@ pub(super) fn ring_after_marks(
     }
     let start = Instant::now();
     activate(&mut app, window_id, start);
+    // The next dispatch says the connect summary of the tabs already marked; the ring comes after.
+    let _ = app.flush_accessibility(start + Duration::from_millis(1));
     app.registry.windows.get_mut(&window_id).unwrap().tabs.mark(rings, |marks| marks.bell = true);
     let _ = app.flush_accessibility(start + Duration::from_secs(1));
     announced(&app, window_id).map(|said| said.text).unwrap_or_default()

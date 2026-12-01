@@ -253,6 +253,8 @@ fn an_assertive_announcement_is_never_overwritten_by_a_polite_one() {
     let (mut app, window_id) = app_with_window();
     let start = Instant::now();
     activate(&mut app, window_id, start);
+    // The update after the first tree finishes the connection, so what follows is ordinary.
+    let _ = app.flush_accessibility(start + Duration::from_millis(1));
     let _ = app.sync_status_line(start);
     // Tab 2 is active in the seeded window, and an active tab takes no mark.
     app.registry.windows.get_mut(&window_id).unwrap().tabs.mark(0, |marks| marks.bell = true);
@@ -488,4 +490,29 @@ fn the_retained_model_is_charged_to_the_window_owner_and_stays_bounded() {
     assert!(state.announced.len() <= StatusSegmentId::ALL.len());
     app.handle_accessibility_request(window_id, AccessibilityRequest::Deactivated);
     assert_eq!(charged(&app), 0, "nothing is retained for a disconnected reader");
+}
+
+/// AccessKit names a `Role::Label` from its value on every platform (`label_comes_from_value`), so
+/// a label node whose text is only in `label` has no name: a screen reader reads nothing and the
+/// live announcement node is never spoken. Every label node in the tree carries its text as its
+/// value, the announcement included, and the value follows each delivered announcement.
+#[test]
+fn every_label_node_is_named_by_its_value() {
+    let (mut app, window_id) = app_with_tabs(&["first", "second", "third"]);
+    present(
+        &mut app,
+        window_id,
+        &[(StatusSegmentId::Mem, 0.0, true), (StatusSegmentId::Scroll, 100.0, false)],
+    );
+    let start = Instant::now();
+    activate(&mut app, window_id, start);
+    app.registry.windows.get_mut(&window_id).unwrap().tabs.mark(0, |marks| marks.bell = true);
+    let _ = app.flush_accessibility(start + Duration::from_secs(1));
+    let tree = last_tree(&app, window_id);
+    let spoken = announced(&app, window_id).expect("the new mark is announced").text;
+    let announcement = node(&tree, ANNOUNCEMENT_NODE).unwrap();
+    assert_eq!(announcement.value(), Some(spoken.as_str()));
+    for (id, label) in tree.nodes.iter().filter(|(_, node)| node.role() == Role::Label) {
+        assert_eq!(label.value(), label.label(), "{id:?}");
+    }
 }
