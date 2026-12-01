@@ -17,7 +17,7 @@ class CommandLengthTests(unittest.TestCase):
         self.assertEqual(check.commands(output), ["rustc --crate-name a src/lib.rs"])
 
     def test_a_command_over_the_limit_is_named_with_what_makes_it_long(self):
-        long = "rustc --crate-name perf_scenarios " + " ".join(f"-L dependency=/t/build/p{n}/out" for n in range(40))
+        long = "rustc --crate-name perf_scenarios " + " ".join(f"-L dependency=/t/build/p{number}/out" for number in range(40))
         problems = check.too_long(f"     Running `{long}`\n", limit=200)
         self.assertEqual(len(problems), 1)
         self.assertTrue(problems[0].startswith("perf_scenarios: "), problems[0])
