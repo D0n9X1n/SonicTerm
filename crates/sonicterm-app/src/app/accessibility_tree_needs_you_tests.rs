@@ -288,6 +288,8 @@ fn an_unheard_needs_you_follows_its_tab_to_another_window() {
     assert_eq!(heard(&app, first), None, "window A no longer holds the tab");
 }
 
+/// A needs-you heard in window A stays heard when its tab moves to window B: B's reader is not told
+/// again.
 #[test]
 fn a_heard_needs_you_is_not_repeated_after_its_tab_moves() {
     let (mut app, first, second, start) = two_heard_windows();
@@ -576,6 +578,8 @@ fn a_queued_alert_whose_mark_is_no_longer_newest_is_not_said() {
     assert_eq!(access(&app, window_id).delivered_count(), delivered, "{said:?}");
 }
 
+/// A needs-you let go when its source is left out of `sources` is not said when the source is
+/// listed again.
 #[test]
 fn a_request_left_out_and_listed_again_is_not_replayed() {
     let (mut app, window_id, pane, start) = heard_window();
@@ -603,6 +607,8 @@ fn a_waiting_alert_keeps_its_place_ahead_of_newer_news() {
     assert_eq!(said.first().map(String::as_str), Some("Alerts tab 3: bell"), "{said:?}");
 }
 
+/// Closing the tab of the newest mark lets go of older marks only: a mark made after the close is
+/// said.
 #[test]
 fn a_newer_request_after_closing_the_newest_marks_tab_is_still_said() {
     let (mut app, window_id) = app_with_tabs(&["one", "two", "three"]);

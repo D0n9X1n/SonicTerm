@@ -488,7 +488,7 @@ fn command_badge_role_capture_and_wait_fold_preserve_due_order() {
         assert!(poll < capture && capture < render);
     }
     let source = concat!(include_str!("event_loop.rs"), "\n", include_str!("event_loop_wait.rs"));
-    let about = source.split_once("pub(in crate::app) fn do_about_to_wait(").unwrap().1;
+    let about = source.split_once("pub(in crate::app) fn fold_due_work(").unwrap().1;
     let fold = about.find("self.refresh_frame_due_work_at(now)").unwrap();
     let arm = about.find("self.redraw_due = due").unwrap();
     assert!(fold < arm, "the real event loop must preserve captured elapsed deadlines");

@@ -52,9 +52,13 @@ use super::{
     InputPhase, Outcome, ScanEvent, Scanner, LINE_PREFIX, PTY_COLS as COLS, PTY_ROWS as ROWS,
 };
 use crate::pty::{CommandSpawn, PtyHandle, ShellSpawnOpts};
+use crate::self_spawn::SelfSpawnedPty;
 
 /// Selects the role; absent means the outer test.
 const ROLE_ENV: &str = "SONICTERM_CONPTY_FIXTURE_ROLE";
+/// How long a host waits for its child to exit after the scan, inside [`REPORT_MARGIN`].
+const CHILD_EXIT_WAIT: Duration = Duration::from_secs(5);
+
 /// A directory already staged by `setup-windows-conpty.py --destination`; absent stages one.
 const RUNTIME_DIR_ENV: &str = "SONICTERM_CONPTY_FIXTURE_RUNTIME_DIR";
 /// Makes a missing packaged runtime fail startup instead of falling back (`conpty_runtime`).
@@ -157,7 +161,7 @@ fn run_host<E: Engine>(role: &str, test_name: &str, cases: &[Case], mut engine: 
         extra_env: vec![(ROLE_ENV.to_owned(), "child".to_owned())],
         ..ShellSpawnOpts::default()
     };
-    let spawned = PtyHandle::spawn_command(&spawn, COLS, ROWS, &opts);
+    let spawned = SelfSpawnedPty::spawn_command(&spawn, COLS, ROWS, &opts);
     let module_loaded =
         // SAFETY: the name is a live NUL-terminated wide string; this only queries a loaded module.
         unsafe { GetModuleHandleW(&HSTRING::from("conpty.dll")) }.is_ok();
@@ -172,7 +176,13 @@ fn run_host<E: Engine>(role: &str, test_name: &str, cases: &[Case], mut engine: 
         selected.unwrap_or_default(),
     );
     let (closed, scan_end) = match spawned {
-        Ok(pty) => drive(&pty, cases, &mut engine, loop_budget),
+        Ok(pty) => {
+            let scanned = drive(&pty, cases, &mut engine, loop_budget);
+            // The child returns once it has written `DONE`; waiting for that before the drop lets
+            // it finish its exit work. On an expired scan the drop ends it, inside the margin.
+            pty.end(CHILD_EXIT_WAIT);
+            scanned
+        }
         Err(error) => {
             // The launch failed, so every row is inconclusive; the error names no payload.
             println!(
@@ -192,7 +202,7 @@ fn run_host<E: Engine>(role: &str, test_name: &str, cases: &[Case], mut engine: 
 
 /// Scan the child's output until `DONE` or the deadline [`CaseClock`] puts in force; return each
 /// section's evidence that closed in time and why the scan ended. A chunk's time is when the
-/// host received it from the PTY reader. Dropping `pty` afterwards kills and reaps the child.
+/// host received it from the PTY reader. The caller waits for the child's exit, then drops `pty`.
 fn drive<E: Engine>(
     pty: &PtyHandle,
     cases: &[Case],

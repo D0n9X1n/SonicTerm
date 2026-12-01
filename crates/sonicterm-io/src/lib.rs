@@ -19,6 +19,11 @@ pub mod pty;
 pub mod pty_backend_feasibility;
 mod reply_spill_pool;
 mod reply_spool;
+// The one way a test runs a test binary under a PTY; see the module docs.
+#[cfg(any(test, feature = "test-support"))]
+pub mod self_spawn;
+#[cfg(test)]
+mod source_scan;
 
 pub use reply_spill_pool::{SpillPool, PROCESS_SPILL_BUDGET_BYTES};
 pub use reply_spool::{

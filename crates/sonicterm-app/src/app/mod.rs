@@ -581,6 +581,9 @@ pub struct App {
     /// Translation bundle. Rebuilt when the user picks a new locale in
     /// the preferences "Language" dropdown.
     pub(super) i18n: sonicterm_ui::i18n::I18n,
+    /// Whether every translator this app builds serves exactly the configured locale, ignoring
+    /// `SONIC_LOCALE` and the OS: on in test builds, off in a shipping one.
+    pub(super) locale_pinned: bool,
     /// Optional platform hook that takes a serialized tab payload and
     /// hands it off to the OS-level drag-and-drop system
     /// (`NSPasteboard` on macOS, OLE `DoDragDrop` on Windows). When
@@ -745,6 +748,8 @@ mod native_window_title_tests;
 #[cfg(all(test, any(windows, unix)))]
 mod pty_test_support;
 
+#[cfg(test)]
+mod multiplexer_command;
 #[cfg(test)]
 mod source_scan_support;
 #[cfg(test)]

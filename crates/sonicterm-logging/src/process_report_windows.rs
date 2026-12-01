@@ -176,14 +176,16 @@ pub(super) fn table(cancel: &AtomicBool) -> Option<Table> {
 /// Private commit and its peak, the figures Task Manager's Commit size column reflects.
 pub(super) fn footprint() -> ProcessFootprint {
     let counters = crate::process_memory::windows_counters();
+    let current = counters.map_or(MemoryMetric::Unsupported, |counters| {
+        MemoryMetric::Bytes(counters.PrivateUsage as u64)
+    });
+    let peak = counters.map_or(MemoryMetric::Unsupported, |counters| {
+        MemoryMetric::Bytes(counters.PeakPagefileUsage as u64)
+    });
     ProcessFootprint {
-        current: counters.map_or(MemoryMetric::Unsupported, |counters| {
-            MemoryMetric::Bytes(counters.PrivateUsage as u64)
-        }),
+        current,
         current_label: "private committed",
-        peak: counters.map_or(MemoryMetric::Unsupported, |counters| {
-            MemoryMetric::Bytes(counters.PeakPagefileUsage as u64)
-        }),
+        peak: super::peak_at_least_current(peak, current),
         peak_label: "peak commit",
     }
 }

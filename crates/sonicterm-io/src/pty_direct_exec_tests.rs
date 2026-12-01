@@ -68,6 +68,8 @@ fn c_path(path: &std::path::Path) -> CString {
     c_string(path.as_os_str()).expect("a path without NUL")
 }
 
+/// A descriptor listing entry counts only when its whole name, up to the NUL, is decimal digits
+/// that fit a `c_int`.
 #[test]
 fn a_listing_entry_names_a_descriptor_only_by_its_digits() {
     assert_eq!(descriptor_number(b"12"), Some(12));
@@ -97,6 +99,7 @@ fn record(name: &[u8], length: Option<u16>) -> Vec<u8> {
     bytes
 }
 
+/// Every record of a directory listing buffer is visited, in order.
 #[test]
 fn each_record_of_a_listing_is_read_in_order() {
     let mut records = record(b".", None);
@@ -107,6 +110,8 @@ fn each_record_of_a_listing_is_read_in_order() {
     assert_eq!(names, [None, Some(5), Some(42)]);
 }
 
+/// A zero-length record ends the listing, a record running past the buffer is read up to its end,
+/// and a piece shorter than a header holds nothing.
 #[test]
 fn a_malformed_or_cut_record_stops_the_reading() {
     let mut records = record(b"5", None);
@@ -125,6 +130,8 @@ fn a_malformed_or_cut_record_stops_the_reading() {
     assert!(none.is_empty(), "a piece shorter than a header holds no record");
 }
 
+/// A listing that cannot be opened or read reports itself incomplete, so the caller falls back to
+/// the bounded loop.
 #[test]
 fn a_listing_that_cannot_be_opened_or_read_is_incomplete() {
     let missing = c"/nonexistent-sonicterm-descriptor-listing";
@@ -135,6 +142,7 @@ fn a_listing_that_cannot_be_opened_or_read_is_incomplete() {
     assert!(!close_listed(&c_path(root.path()), &mut [0; 1]), "an unreadable listing");
 }
 
+/// A listing read to its end whose entries name no descriptor closes nothing.
 #[test]
 fn a_listing_without_numbered_entries_closes_nothing() {
     let root = tempfile::tempdir().expect("tempdir");
@@ -152,32 +160,20 @@ fn a_listing_without_numbered_entries_closes_nothing() {
     }
 }
 
+/// The program's environment is exactly the one it is given, in order and byte for byte, and an
+/// interior NUL is refused.
 #[test]
-fn the_fallback_bound_is_the_kernels_not_the_open_files_limit() {
-    let bound = ListingRoom::new().bound;
-    let cap = libc::c_int::try_from(kernel_cap()).unwrap_or(libc::c_int::MAX);
-    assert_eq!(bound, cap, "read from the kernel only");
-    assert!(bound > 1024 && bound <= 1 << 20, "{bound}");
-}
-
-#[test]
-fn the_environment_keeps_the_builders_values_and_drops_what_it_removed() {
-    let snapshot = vec![
-        (OsString::from("KEPT"), OsString::from("snapshot")),
-        (OsString::from("GONE"), OsString::from("snapshot")),
+fn the_environment_is_exactly_the_one_given() {
+    use std::os::unix::ffi::OsStringExt;
+    let env = vec![
+        (OsString::from("FIRST"), OsString::from("1")),
+        (OsString::from("RAW"), OsString::from_vec(b"a\xffb".to_vec())),
     ];
-    let mut builder = CommandBuilder::new("/bin/true");
-    builder.env_clear();
-    builder.env("KEPT", "builder");
-    builder.env("ADDED", "new");
-    let entries = environment(&snapshot, &builder).expect("entries");
+    let entries = environment(&env).expect("entries");
     let entries: Vec<&[u8]> = entries.iter().map(|entry| entry.as_bytes()).collect();
-    assert!(entries.contains(&&b"KEPT=builder"[..]), "{entries:?}");
-    assert!(entries.contains(&&b"ADDED=new"[..]), "{entries:?}");
-    assert!(!entries.iter().any(|entry| entry.starts_with(b"GONE=")), "{entries:?}");
-    assert!(entries.iter().any(|entry| entry.starts_with(b"SHELL=")), "{entries:?}");
-    builder.env("BAD", "a\0b");
-    assert!(environment(&snapshot, &builder).is_err(), "an interior NUL is refused");
+    assert_eq!(entries, [&b"FIRST=1"[..], &b"RAW=a\xffb"[..]]);
+    let bad = vec![(OsString::from("BAD"), OsString::from("a\0b"))];
+    assert!(environment(&bad).is_err(), "an interior NUL is refused");
     assert!(c_string(OsStr::new("a\0b")).is_err());
     let strings = [c_string(OsStr::new("one")).expect("one")];
     let array = pointers(&strings);
@@ -186,8 +182,9 @@ fn the_environment_keeps_the_builders_values_and_drops_what_it_removed() {
 }
 
 /// The child's closing steps, each run in this fixture process: a listing closes what it names
-/// unless it closes on exec, the bounded loop closes what a failed listing missed, the real
-/// listing does as well, and the whole step leaves nothing inheritable.
+/// unless it closes on exec, a listing that cannot be read whole is not trusted and closes
+/// nothing, the real listing names what it should, and the whole step leaves nothing
+/// inheritable.
 #[test]
 #[ignore = "child fixture for the_child_closes_every_inheritable_descriptor"]
 fn closing_fixture() {
@@ -206,13 +203,10 @@ fn closing_fixture() {
     assert!(!is_open(inheritable), "a listed inheritable descriptor closes");
     assert!(is_open(kept), "a descriptor that closes on exec stays");
     let inheritable = copy_at(raw, high_fd(), false);
-    close_below(inheritable + 1);
-    assert!(!is_open(inheritable), "the loop closes below its bound");
-    assert!(is_open(kept));
-    let inheritable = copy_at(raw, high_fd(), false);
-    close_without_range(&mut ListingRoom::with_records(1));
-    assert!(!is_open(inheritable), "a failed listing falls back to the loop");
-    let inheritable = copy_at(raw, high_fd(), false);
+    let mut starved = ListingRoom::with_records(1);
+    starved.fail.list = true;
+    assert!(!close_without_range(&mut starved), "a listing too small to read is not trusted");
+    assert!(is_open(inheritable), "and nothing is closed by a guess");
     close_without_range(&mut ListingRoom::new());
     assert!(!is_open(inheritable), "this process's own listing names it");
     let inheritable = copy_at(raw, high_fd(), false);
@@ -221,6 +215,8 @@ fn closing_fixture() {
     assert!(is_open(kept));
 }
 
+/// In a fixture process, a direct launch's child closes every inheritable descriptor and keeps
+/// those that close on exec.
 #[test]
 fn the_child_closes_every_inheritable_descriptor() {
     let (passed, output) = run_fixture("closing_fixture");
@@ -279,6 +275,7 @@ fn setup_exec_fixture() {
     std::mem::forget(pair);
 }
 
+/// Each failing step of the child's setup is reported by name, run in fixture processes.
 #[test]
 fn the_child_setup_reports_where_it_stopped() {
     for fixture in ["setup_failure_fixture", "setup_exec_fixture"] {
@@ -358,8 +355,10 @@ fn a_master_without_a_name_is_refused_off_linux() {
     assert!(open_terminal(&master).is_err(), "no name, no terminal");
 }
 
-/// Both open-files limits lowered below an inheritable descriptor, and every listing starved: the
-/// last-resort loop, bounded by the kernel's maximum and not the limits, still closes it.
+/// Both open-files limits lowered below an inheritable descriptor: the listings name it all the
+/// same, so it closes; with every way of finding descriptors failed (Linux: `close_range`, the
+/// listing; macOS: the descriptor list, the listing), nothing is closed or marked close-on-exec,
+/// so fd 128 is still inheritable, and the step reports that it could not close them.
 #[test]
 #[ignore = "child fixture for a_descriptor_above_both_lowered_limits_is_closed"]
 fn both_limits_lowered_fixture() {
@@ -376,13 +375,19 @@ fn both_limits_lowered_fixture() {
         // SAFETY: `setrlimit` lowers only this fixture process's limits.
         unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const lowered) };
     assert_eq!(set, 0, "both limits lowered to 64");
-    let mut starved = ListingRoom::with_records(1);
-    #[cfg(target_os = "macos")]
-    starved.open.truncate(1);
-    close_without_range(&mut starved);
-    assert!(!is_open(128), "the descriptor above both limits is closed");
+    let mut failed = ListingRoom::new();
+    failed.fail = Failures { range: true, list: true, listing: true };
+    assert!(!close_inheritable(&mut failed), "every way failed: refused");
+    // Open is not enough: a step that marked it close-on-exec would also close it at `execve`,
+    // so it must still be inheritable, proving no way of finding descriptors ran.
+    assert!(is_open(128), "nothing was closed by a guess");
+    assert!(!closes_on_exec(128), "fd 128 is still inheritable: nothing marked it either");
+    assert!(close_inheritable(&mut ListingRoom::new()), "a listing was read whole");
+    assert!(!is_open(128) || closes_on_exec(128), "the descriptor above both limits goes");
 }
 
+/// With both the soft and hard open-files limits lowered, a descriptor above them is still closed
+/// in the child.
 #[test]
 fn a_descriptor_above_both_lowered_limits_is_closed() {
     let (passed, output) = run_fixture("both_limits_lowered_fixture");
@@ -408,6 +413,7 @@ fn open_list_fixture() {
     assert!(is_open(kept), "a descriptor that closes on exec stays");
 }
 
+/// macOS: the child closes what the process's own descriptor list names, run in a fixture process.
 #[cfg(target_os = "macos")]
 #[test]
 fn the_open_descriptor_list_closes_what_it_names() {

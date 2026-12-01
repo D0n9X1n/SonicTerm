@@ -3,7 +3,8 @@
 
 Each case starts the multiplexer in a pseudo-terminal of fixed size, with a private `-L`
 socket and `-f /dev/null`, lets a program inside print a long URL, and saves exactly what
-the multiplexer drew. The path-detection unit tests in sonicterm-app replay these
+the multiplexer drew. Every command line comes from `multiplexer.py`, which puts the private
+`-L` server first. The path-detection unit tests in sonicterm-app replay these
 recordings, so the layout constants here are mirrored in `path_target_tests.rs`.
 
 Cases, for each multiplexer:
@@ -41,6 +42,8 @@ import sys
 import termios
 import time
 
+import multiplexer
+
 URL = (
     "https://github.com/D0n9X1n/SonicTerm/issues/1669#hard-wrapped-bare-urls-in-tmux-and-rmux-"
     "are-joined-across-rows-when-a-program-breaks-them?from=claude-code&case=multiplexer-panes"
@@ -53,7 +56,7 @@ CLAUDE_BULLET = "⏺ "
 CLAUDE_INDENT = "  "
 PAREN_PREFIX = "See ("
 PAREN_SUFFIX = ") for details"
-MULTIPLEXERS = ("tmux", "rmux")
+MULTIPLEXERS = multiplexer.PROGRAMS
 # Case name -> (layout, drawn in the right pane of a split, columns left blank before the edge).
 CASES = {
     "plain-full": ("plain", False, 0),
@@ -117,9 +120,9 @@ def multiplexer_commands(binary: str, socket_name: str, case: str) -> tuple[list
     """
     _, split, _ = CASES[case]
     inner = "printf '%s\\n' " + " ".join(shlex.quote(line) for line in program_lines(case)) + "; sleep 60"
-    base = [binary, "-L", socket_name, "-f", "/dev/null"]
+    base = multiplexer.multiplexer_argv(binary, ("-L", socket_name), "-f", "/dev/null")
     columns = SPLIT_COLUMNS if split else FULL_COLUMNS
-    if binary == "tmux":
+    if multiplexer.program_name(binary) == multiplexer.TMUX:
         if split:
             client = base + [
                 "new-session", "/bin/sh", "-c", "sleep 60", ";",
@@ -141,7 +144,8 @@ def multiplexer_commands(binary: str, socket_name: str, case: str) -> tuple[list
 
 def clean_environment() -> dict[str, str]:
     """This process's environment without multiplexer variables, with a fixed terminal type and locale."""
-    environment = {name: value for name, value in os.environ.items() if not name.startswith(("TMUX", "RMUX"))}
+    environment = {name: value for name, value in os.environ.items()
+                   if not name.startswith(multiplexer.VARIABLE_PREFIXES)}
     environment.update(TERM="xterm-256color", LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8")
     return environment
 
@@ -168,7 +172,6 @@ def reap(process: subprocess.Popen) -> None:
 def record(binary: str, case: str) -> tuple[bytes, list[str]]:
     """Run one case and return the recorded bytes and any fragments missing from them."""
     socket_name = f"sonic-url-wrap-{os.getpid()}-{case}"
-    base = [binary, "-L", socket_name]
     setup, argv, columns = multiplexer_commands(binary, socket_name, case)
     expected = [fragment.encode() for fragment in visible_fragments(case)]
     recorded = bytearray()
@@ -202,10 +205,11 @@ def record(binary: str, case: str) -> tuple[bytes, list[str]]:
                 break
             if not refreshed and complete_at is None and time.monotonic() - started >= REFRESH_AFTER_S:
                 # A slow first draw is retried once by asking the server to redraw the client.
-                run_bounded(base + ["refresh-client"])
+                run_bounded(multiplexer.multiplexer_argv(binary, ("-L", socket_name), "refresh-client"))
                 refreshed = True
     finally:
-        run_bounded(base + ["kill-server"])
+        # The stop, like every command, names the private server, so only that one ends.
+        run_bounded(multiplexer.multiplexer_argv(binary, ("-L", socket_name), "kill-server"))
         if process is not None:
             reap(process)
         if controller is not None:

@@ -408,8 +408,9 @@ Later tabs keep their rules: the active pane's OSC 7 directory, else `$HOME`.
   directory.
 - The target must be a regular file that passes `access(X_OK)` and starts with
   `#!` or the platform's native executable magic (ELF on Linux, Mach-O on macOS).
-  libc's `execvp` retries a file the kernel rejects with `ENOEXEC` through
-  `/bin/sh`; refusing such a file first keeps that shell path from running.
+  On Unix the program is started with `execve` alone, never `execvp`, so a file the
+  kernel rejects with `ENOEXEC` fails to start and is never retried through
+  `/bin/sh`; checking the header first only gives a clearer error.
 - The working directory must exist when the program starts; it never falls back
   to `$HOME`.
 - A failure opens the tab, writes the reason into its own grid, shows a

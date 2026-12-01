@@ -271,16 +271,14 @@ pub fn refresh_active_tab_title(
         .fg_proc_cache
         .as_ref()
         .and_then(|(_, process)| process.as_ref().map(|process| process.name.clone()));
-    // Until the foreground process is known, a direct launch's program names the tab: its icon,
-    // and the body when there is neither an OSC title nor a folder, in place of `shell`.
-    let launched = pane.launched_program.clone().filter(|_| foreground.is_none());
-    let raw_title = osc_title.or_else(|| launched.clone());
-    let proc_name = foreground.or(launched);
-    let auto_title = sonicterm_ui::tab_title::format_tab_title(
+    // A direct launch's program names the tab when nothing better is known: the body when there
+    // is no OSC title and no folder, in place of `shell`, and the icon until a process is known.
+    let auto_title = sonicterm_ui::tab_title::format_tab_title_launched(
         tab_idx,
         cwd.as_deref(),
-        proc_name.as_deref(),
-        raw_title.as_deref(),
+        foreground.as_deref(),
+        osc_title.as_deref(),
+        pane.launched_program.as_deref(),
     );
     // The active pane's OSC 1 name names the label only; a blank one names nothing.
     let icon_title = parser.icon_title().map(str::trim).filter(|name| !name.is_empty());

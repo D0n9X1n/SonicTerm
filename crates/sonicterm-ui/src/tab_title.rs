@@ -11,6 +11,8 @@
 //! OSC 0/2 titles take priority for rmux/tmux/screen/herdr sessions; other processes
 //! use them only when no CWD is available. User title overrides live in the tab state.
 
+use sonicterm_types::multiplexer::{RMUX, TMUX};
+
 /// Wezterm's "fancy mode" vertical separator drawn between tabs.
 /// U+2502 BOX DRAWINGS LIGHT VERTICAL, followed by a single space of
 /// padding (~6–8px at typical monospace cell widths) to keep the
@@ -45,12 +47,30 @@ pub fn format_tab_title(
     process: Option<&str>,
     raw_title: Option<&str>,
 ) -> String {
+    format_tab_title_launched(index, cwd, process, raw_title, None)
+}
+
+/// As [`format_tab_title`], for a tab whose program was launched directly: `launched`, its file
+/// name, names the body only when there is no OSC title, no folder and nothing else to show, in
+/// place of `shell`, and the icon while no foreground process is known. It is never taken for an
+/// OSC title, so a folder still wins over it.
+#[must_use]
+pub fn format_tab_title_launched(
+    index: usize,
+    cwd: Option<&str>,
+    process: Option<&str>,
+    raw_title: Option<&str>,
+    launched: Option<&str>,
+) -> String {
+    // The program's file name exactly as launched: spaces are part of a Unix file name.
+    let launched = launched.filter(|name| !name.is_empty());
+    let process = process.or(launched);
     let tab_number = index + 1;
     let icon = icon_for_process(process, cwd.is_some());
 
     let raw_title = raw_title.map(str::trim).filter(|trimmed| !trimmed.is_empty());
     let multiplexer = process.is_some_and(|name| {
-        ["rmux", "tmux", "screen", "herdr"].iter().any(|mux| name.eq_ignore_ascii_case(mux))
+        [RMUX, TMUX, "screen", "herdr"].iter().any(|mux| name.eq_ignore_ascii_case(mux))
     });
     let body = if let Some(title) = raw_title.filter(|_| multiplexer) {
         title.to_string()
@@ -60,8 +80,12 @@ pub fn format_tab_title(
     } else if let Some(osc_title) = raw_title {
         // When: `cwd` is absent but `raw_title` has text, the OSC title names the session.
         osc_title.to_string()
+    } else if let Some(program) = launched {
+        // When: neither `cwd` nor `raw_title` is set, a direct launch is named by its program.
+        program.to_string()
     } else {
-        // When: neither `cwd` nor `raw_title` is set, the body falls back to a bare shell label.
+        // When: neither `cwd`, `raw_title` nor a launched program is set, the body falls back to a
+        // bare shell label.
         "shell".to_string()
     };
 
@@ -163,7 +187,7 @@ fn icon_for_process(process: Option<&str>, has_cwd: bool) -> char {
             "emacs" | "emacsclient" => return '\u{E7CF}', // dev-emacs
             "nano" => return '\u{E838}',                  // dev-nano
             "ssh" | "mosh" => return '\u{F08C0}',         // md-ssh
-            "rmux" | "tmux" | "herdr" => return '\u{F0574}', // md-view-quilt: a split-pane layout
+            RMUX | TMUX | "herdr" => return '\u{F0574}',  // md-view-quilt: a split-pane layout
             "screen" => return '\u{EB4C}',                // cod-screen-full
             "git" | "lazygit" | "tig" => return '\u{F1D3}', // fa-git
             "gh" | "hub" => return '\u{F470}',            // oct-logo-github

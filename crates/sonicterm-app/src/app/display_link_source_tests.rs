@@ -34,11 +34,13 @@ fn display_link_sources_keep_their_contracts() {
 
     let event_loop =
         code_of(concat!(include_str!("event_loop.rs"), "\n", include_str!("event_loop_wait.rs")));
+    let fold = body_of(&event_loop, "pub(in crate::app) fn fold_due_work(");
+    let collect = fold.find("refresh_frame_due_work_at(").expect("deadlines are collected");
+    let sync = fold.find("sync_display_links(").expect("links are reconciled");
+    let arm = fold.find("self.redraw_due = due").expect("the wake is armed");
+    assert!(collect < sync && sync < arm, "{fold}");
     let wait = body_of(&event_loop, "pub(in crate::app) fn do_about_to_wait(");
-    let collect = wait.find("refresh_frame_due_work_at(").expect("deadlines are collected");
-    let sync = wait.find("sync_display_links(").expect("links are reconciled");
-    let arm = wait.find("set_control_flow(").expect("the wake is armed");
-    assert!(collect < sync && sync < arm, "{wait}");
+    assert!(wait.contains("match self.fold_due_work()"), "the loop waits for the fold: {wait}");
 
     let redraw = code_of(REDRAW_SOURCES);
     let occlusion = body_of(&redraw, "fn observe_native_occlusion(");

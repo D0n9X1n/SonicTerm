@@ -123,12 +123,7 @@ pub(super) fn footprint() -> ProcessFootprint {
 fn footprint_from_status(status: Option<&str>) -> ProcessFootprint {
     let field = |name| status.map_or(MemoryMetric::Unsupported, |text| status_field(text, name));
     let current = field("VmRSS:");
-    let peak = match (field("VmHWM:"), &current) {
-        (MemoryMetric::Bytes(peak), MemoryMetric::Bytes(resident)) => {
-            MemoryMetric::Bytes(peak.max(*resident))
-        }
-        (peak, _) => peak,
-    };
+    let peak = super::peak_at_least_current(field("VmHWM:"), current);
     ProcessFootprint { current, current_label: "resident (RSS)", peak, peak_label: "peak RSS" }
 }
 

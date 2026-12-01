@@ -90,6 +90,18 @@ class FrontApplicationTests(unittest.TestCase):
                 self.assertEqual(reading.kind, "failed")
                 self.assertTrue(reading.detail)
 
+    def test_the_long_pid_lookup_form_names_the_front_application(self):
+        # Captured from `lsappinfo info -only pid` with a SonicTerm build in front: its bundle ID is
+        # NULL and the pid prints as `pid = <n>` among the record's other fields, not `"pid"=<n>`.
+        asn = "ASN:0x0-0xad12d08:"
+        captured = ("[ NULL ]  [ NULL ]  \n    bundleID=[ NULL ] \n    bundle path=[ NULL ] \n"
+                    "    executable path=[ NULL ] \n    pid = 21873 !cgsConnection !signalled "
+                    "type=[ NULL ]  flavor=[ NULL ]  Version=[ NULL ]  Arch=!!none \n\n")
+        reading, lookups = self.classify(command(FRONT_ARGV, asn + "\n"),
+                                         command(("lsappinfo", "info", "-only", "pid", asn), captured))
+        self.assertEqual((reading.kind, reading.pid), ("app", 21873))
+        self.assertEqual(lookups, [asn])
+
     def test_a_failed_pid_lookup_fails_the_sample(self):
         # The lookup must exit 0 and print exactly one positive pid.
         asn_record = command(FRONT_ARGV, "ASN:0x0-0x6ba4b9e:\n")
@@ -97,7 +109,13 @@ class FrontApplicationTests(unittest.TestCase):
                        command(("lsappinfo",), '"pid"=55181\n', exit_code=1),
                        command(("lsappinfo",), "", exit_code=None, timed_out=True),
                        command(("lsappinfo",), '"pid"=0\n'),
-                       command(("lsappinfo",), '"pid"=[ NULL ]\n')):
+                       command(("lsappinfo",), '"pid"=[ NULL ]\n'),
+                       # The long form must name one positive pid, alone in its field.
+                       command(("lsappinfo",), "bundleID=[ NULL ] \n    pid = 0 !signalled\n"),
+                       command(("lsappinfo",), "bundleID=[ NULL ] \n    pid = [ NULL ]\n"),
+                       command(("lsappinfo",), "    pid = 12 \n    pid = 13 \n"),
+                       command(("lsappinfo",), "    ppid = 12 \n"),
+                       command(("lsappinfo",), "    pid = 12x\n")):
             with self.subTest(lookup=lookup):
                 reading, _lookups = self.classify(asn_record, lookup)
                 self.assertEqual(reading.kind, "failed")

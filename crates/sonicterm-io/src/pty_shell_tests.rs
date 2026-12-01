@@ -194,6 +194,36 @@ fn unix_default_shell_rejects_non_executable_candidates() {
     );
 }
 
+/// The `SHELL` fallback asks the system whether this user may execute the file: a file the
+/// caller owns with mode 0001 (execute for others only) is refused and gives /bin/sh, and a 0700
+/// file is accepted. Root may execute any file with an execute bit, so it is skipped there.
+#[cfg(unix)]
+#[test]
+fn unix_shell_executable_check_asks_access_for_this_user() {
+    use std::os::unix::fs::PermissionsExt;
+    let effective =
+        // SAFETY: `geteuid` only reads this process's effective user id.
+        unsafe { libc::geteuid() };
+    if effective == 0 {
+        // When: `effective == 0`, root passes X_OK for any execute bit, so there is nothing to tell apart.
+        eprintln!("skipped: running as root");
+        return;
+    }
+    let root = tempfile::tempdir().expect("tempdir");
+    let others_only = root.path().join("others-only");
+    let owner = root.path().join("owner");
+    for (path, mode) in [(&others_only, 0o001), (&owner, 0o700)] {
+        std::fs::write(path, "#!/bin/sh\n").expect("write");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+    }
+    assert!(!unix_shell_is_executable(&others_only), "mode 0001 is not executable by its owner");
+    let refused =
+        resolve_unix_default_shell_with(others_only.to_str(), None, unix_shell_is_executable);
+    assert_eq!(refused, "/bin/sh", "the refused SHELL falls back to /bin/sh");
+    assert!(unix_shell_is_executable(&owner), "mode 0700 is executable by its owner");
+    assert!(!unix_shell_is_executable(root.path()), "a directory is no shell");
+}
+
 #[cfg(target_os = "windows")]
 #[test]
 fn windows_default_shell_prefers_registered_pwsh_before_store_and_legacy() {
@@ -456,4 +486,94 @@ fn powershell_integration_marks_commands_under_conpty() {
     let kinds: String = markers.iter().map(|marker| &marker[..1]).collect();
     assert!(kinds.contains("ABDAB"), "the cancelled line's D follows no C: {kinds}");
     assert!(text.contains("token-[]"), "the shell's environment kept the token: {text}");
+}
+
+/// A home that is not UTF-8 is kept byte for byte, and an empty one is no home.
+#[cfg(unix)]
+#[test]
+fn a_passwd_home_keeps_bytes_that_are_not_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let home = home_from_bytes(b"/home/caf\xe9".to_vec()).expect("a non-empty home");
+    assert_eq!(home.as_os_str().as_bytes(), b"/home/caf\xe9");
+    assert_eq!(home_from_bytes(Vec::new()), None);
+}
+
+/// The passwd read keeps a home that is not UTF-8 byte for byte: a record whose `pw_dir` ends in
+/// 0xff comes out of the field read, and so of the home lookup, unchanged.
+#[cfg(unix)]
+#[test]
+fn the_passwd_read_keeps_a_home_that_is_not_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let mut dir = *b"/home/caf\xff\0";
+    let mut record: libc::passwd =
+        // SAFETY: zeroed `passwd` is a valid value with every pointer null.
+        unsafe { std::mem::zeroed() };
+    record.pw_dir = dir.as_mut_ptr().cast();
+    let read =
+        // SAFETY: `pw_dir` points to the NUL-terminated `dir`, alive for the call; the rest is null.
+        unsafe { record_field(&record, &|record: &libc::passwd| record.pw_dir) };
+    assert_eq!(read.as_deref(), Some(&b"/home/caf\xff"[..]));
+    let home = read.and_then(home_from_bytes).expect("a home");
+    assert_eq!(home.as_os_str().as_bytes(), b"/home/caf\xff");
+    let none =
+        // SAFETY: every field of `record` but `pw_dir` is null.
+        unsafe { record_field(&record, &|record: &libc::passwd| record.pw_shell) };
+    assert_eq!(none, None, "a null field is no value");
+}
+
+/// A lookup standing in for `getpwuid_r`: it copies `dir` and `shell` into the caller's buffer
+/// and points the record at them, after first asking for more room once.
+#[cfg(unix)]
+fn fake_lookup(
+    dir: &'static [u8],
+    shell: &'static [u8],
+) -> impl Fn(&mut PasswdRead<'_>) -> libc::c_int {
+    let asked = std::cell::Cell::new(false);
+    move |read: &mut PasswdRead<'_>| {
+        if !asked.replace(true) {
+            // When: this is the first call, the buffer is reported too small, as a large record does.
+            return libc::ERANGE;
+        }
+        let needed = dir.len() + shell.len() + 2;
+        let buffer = &mut read.buffer[..needed];
+        buffer[..dir.len()].copy_from_slice(dir);
+        buffer[dir.len()] = 0;
+        buffer[dir.len() + 1..needed - 1].copy_from_slice(shell);
+        buffer[needed - 1] = 0;
+        let start = buffer.as_mut_ptr();
+        read.record.pw_dir = start.cast();
+        let shell_start =
+            // SAFETY: `dir.len() + 1` is inside the `needed` bytes of `buffer`.
+            unsafe { start.add(dir.len() + 1) };
+        read.record.pw_shell = shell_start.cast();
+        *read.result = std::ptr::from_mut(read.record);
+        0
+    }
+}
+
+/// Through the real lookup path, retry included, a home that is not UTF-8 comes back byte for
+/// byte, and a failed lookup gives no home.
+#[cfg(unix)]
+#[test]
+fn the_passwd_lookup_returns_a_home_that_is_not_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let home = passwd_home_from(fake_lookup(b"/home/caf\xff", b"/bin/zsh")).expect("a home");
+    assert_eq!(home.as_os_str().as_bytes(), b"/home/caf\xff");
+    assert_eq!(passwd_home_from(|_: &mut PasswdRead<'_>| libc::EIO), None, "a failed lookup");
+    assert_eq!(passwd_home_from(|_: &mut PasswdRead<'_>| 0), None, "no record found");
+}
+
+/// The passwd shell a direct launch's `SHELL` falls back to is the record's path exactly, a
+/// trailing space included, when it runs, and `/bin/sh` when it does not, as portable-pty gives.
+#[cfg(unix)]
+#[test]
+fn the_shell_fallback_keeps_the_passwd_path_exactly() {
+    let named = |path: &Path| path == Path::new("/opt/odd shell ");
+    let exact = passwd_default_shell_from(Some("/opt/odd shell ".into()), named);
+    assert_eq!(exact, "/opt/odd shell ");
+    assert_eq!(passwd_default_shell_from(Some("/opt/odd shell".into()), named), "/bin/sh");
+    assert_eq!(passwd_default_shell_from(None, named), "/bin/sh");
+    let shell =
+        passwd_field(fake_lookup(b"/home/me", b"/opt/odd shell "), |record| record.pw_shell);
+    assert_eq!(shell.as_deref(), Some(&b"/opt/odd shell "[..]), "the lookup keeps the space");
 }

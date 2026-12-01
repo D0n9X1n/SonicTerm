@@ -4,6 +4,7 @@ use sonicterm_ui::selection::Selection;
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::*;
 
@@ -569,4 +570,84 @@ fn a_redirected_new_tab_focuses_the_window_it_opened_in() {
     app.testing.test_focus_requests.borrow_mut().clear();
     assert!(app.run_action_for_window(&Action::ToggleTabBar, report_id));
     assert!(app.testing.test_focus_requests.borrow().is_empty(), "no tab, no focus change");
+}
+
+/// The report window's notification text, if one shows.
+fn report_hint(app: &App, report_id: WindowId) -> Option<String> {
+    app.registry.windows[&report_id].notification.as_ref().map(|bubble| bubble.message.clone())
+}
+
+/// A tab opened from a report window whose terminal window shows no focus edge within 2 s gets a
+/// visible hint in the report, once; a focus edge in time shows none.
+#[test]
+fn a_redirected_tab_whose_window_never_takes_focus_shows_a_hint() {
+    let hint =
+        "The new tab opened in the terminal window, which could not come forward: switch to \
+                it to type there";
+    let (mut app, _, report_id) = app_with_report();
+    let main = app.registry.main_window_id.expect("main window");
+    let start = Instant::now();
+    assert!(app.run_action_for_window(&Action::NewTab, report_id));
+    // The wait fold's own step: it arms a wake for the deadline, shows the hint once it passes,
+    // and then waits for nothing.
+    let wake = app.focus_hint_wake(start).expect("waits for focus");
+    let deadline = wake.deadline;
+    assert!(deadline > start + Duration::from_millis(1900), "about 2 s: {:?}", deadline - start);
+    assert!(app
+        .focus_hint_wake(deadline - Duration::from_millis(1))
+        .is_some_and(|due| due.deadline == deadline));
+    assert_eq!(report_hint(&app, report_id), None, "no hint before the wait ends");
+    assert!(app.focus_hint_wake(start + Duration::from_secs(3)).is_none());
+    assert_eq!(report_hint(&app, report_id).as_deref(), Some(hint));
+    app.registry.windows.get_mut(&report_id).unwrap().notification = None;
+    assert!(app.focus_hint_wake(start + Duration::from_secs(9)).is_none());
+    assert_eq!(report_hint(&app, report_id), None, "said once");
+    // A focus edge in time: no hint.
+    assert!(app.run_action_for_window(&Action::NewTab, report_id));
+    app.handle_window_focus_changed(report_id, false);
+    app.handle_window_focus_changed(main, true);
+    assert!(app.focus_hint_wake(start + Duration::from_secs(60)).is_none());
+    assert_eq!(report_hint(&app, report_id), None, "focus came");
+}
+
+/// The wait fold runs the hint step: with a tab redirected from the report and no focus edge,
+/// the fold the event loop runs on every pass arms a wake about 2 s out, and the pass at that
+/// time shows the hint, so a hint can never be left armed with no wake.
+#[test]
+fn the_wait_fold_runs_the_report_hint_step() {
+    use crate::app::redraw::redraw_dispatch_tests::{fake_now, set_fake_now};
+    use crate::app::redraw::DueCause;
+    let (mut app, _, report_id) = app_with_report();
+    let start = Instant::now();
+    set_fake_now(start);
+    app.__test_set_dispatch_clock(fake_now);
+    assert!(app.run_action_for_window(&Action::NewTab, report_id));
+    let wake = app.fold_due_work().expect("the fold arms a wake");
+    let hint_wake = app
+        .redraw_due
+        .iter()
+        .filter(|due| due.cause == DueCause::StatusLine)
+        .map(|due| due.deadline)
+        .find(|deadline| *deadline > start + Duration::from_millis(1900))
+        .expect("the hint's wake, about 2 s out, is armed");
+    assert!(wake <= hint_wake, "the loop wakes by then");
+    assert_eq!(report_hint(&app, report_id), None, "no hint before the wait ends");
+    set_fake_now(hint_wake);
+    app.fold_due_work();
+    let hint = report_hint(&app, report_id).expect("the fold's pass at that time showed it");
+    assert!(!hint.is_empty());
+}
+
+/// Memory Usage and About each keep their own wait: with a tab redirected from both and no focus
+/// edge, each report shows its hint.
+#[test]
+fn each_report_window_gets_its_own_hint() {
+    let (mut app, _, memory) = app_with_report();
+    let about = app.__test_open_about_window();
+    let start = Instant::now();
+    assert!(app.run_action_for_window(&Action::NewTab, memory));
+    assert!(app.run_action_for_window(&Action::NewTab, about));
+    assert!(app.focus_hint_wake(start + Duration::from_secs(3)).is_none());
+    assert!(report_hint(&app, memory).is_some(), "Memory Usage shows its hint");
+    assert!(report_hint(&app, about).is_some(), "About shows its hint");
 }

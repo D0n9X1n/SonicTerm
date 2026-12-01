@@ -288,7 +288,7 @@ impl App {
         if new_cfg.locale != self.config.locale {
             // The same translator construction and `set_locale` use, so a reload follows the
             // same rules, the test pin included.
-            self.i18n = super::locale::translator(&new_cfg.locale);
+            self.i18n = super::locale::select_translator(&new_cfg.locale, self.locale_pinned);
             self.interaction.palette_pointer_capture = None;
             self.interaction.command_palette.set_locale(&self.i18n);
             tracing::info!(locale = %self.i18n.locale(), "live-reload: locale");

@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use sonicterm_io::pty::{CommandSpawn, PtyHandle, ShellSpawnOpts};
+use sonicterm_io::self_spawn::SelfSpawnedPty;
 
 const CHILD_FLAG: &str = "--argv-echo-child";
 
@@ -47,6 +48,11 @@ fn run_child(args: &[OsString]) {
     let partial = out.with_extension("partial");
     std::fs::write(&partial, text).expect("write argv record");
     std::fs::rename(&partial, &out).expect("publish argv record");
+    // Exit work after the record, as an instrumented build writes its coverage profile at exit:
+    // the parent must not end this process before it gets here.
+    let done = out.with_extension("exited");
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::write(done, b"exited").expect("write the exit marker");
 }
 
 /// The arguments whose exact delivery the launch contract promises.
@@ -91,7 +97,7 @@ fn run_parent() {
         args,
         cwd: root.path().to_path_buf(),
     };
-    let pty = PtyHandle::spawn_command(&spawn, 120, 30, &ShellSpawnOpts::default())
+    let pty = SelfSpawnedPty::spawn_command(&spawn, 120, 30, &ShellSpawnOpts::default())
         .expect("spawn argv echo child");
     #[cfg(windows)]
     {
@@ -99,7 +105,13 @@ fn run_parent() {
         let _ = pty.send_input_nonblocking(b"\x1b[1;1R".to_vec());
     }
     let record = wait_for_record(&pty, &out);
-    drop(pty);
+    // The child exits on its own once it has written the record; the helper waits for that before
+    // the drop, so an instrumented child finishes writing its coverage profile.
+    pty.finish(Duration::from_secs(20));
+    assert!(
+        out.with_extension("exited").exists(),
+        "the child finished its own exit work before the PTY was dropped"
+    );
     let mut lines = record.lines();
     // argv[0] is the program as resolved, as the launch ran it.
     let program_line = lines.next().expect("argv[0] line");

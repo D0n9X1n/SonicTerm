@@ -393,6 +393,18 @@ gestures. See [Platform Integration](Platform-Integration).
   `sonicterm-ui` alone, so macOS-only code in other crates has no floor, and a
   file floor misses a loss smaller than the 1.0 percentage point tolerance, such
   as one macOS arm of `command_label.rs`.
+- A test binary built for coverage writes its profile as it exits, so a test
+  that drops the PTY of a child it started from its own executable while that
+  child is still exiting leaves a cut-short profile and fails the merge. Every
+  such test goes through `sonicterm_io::self_spawn::SelfSpawnedPty`, which waits
+  up to a bound for the child to exit on its own before the drop and fails the
+  test if it does not. A test that hands the PTY to the app waits on the
+  `PtyExitWait` it gets back. `every_self_spawn_goes_through_the_helper` scans
+  the workspace and fails on any other self-spawn under a PTY. It exempts only
+  two Windows functions that end their child on purpose and are outside
+  coverage, each named with its reason. LLVM's continuous mode (`%c`) is not
+  used: on macOS the counters section is not page-aligned, and the runtime says
+  so.
 - `cargo deny --locked check` enforces the advisory, license, ban, and source
   policy in `deny.toml`, in the `linux-core` job and in the local gate, for every
   target. A green audit does not mean the ignored advisories are gone: each

@@ -21,7 +21,10 @@ FRONT_COMMAND_TIMEOUT_S = 5
 # (`ASN:0x0-0x6ba4b9e:`). The macos-14 runner prints the low half without it (`ASN:0x0-c00c:`) and
 # finds no application when that spelling is looked up, so the lookup spells both halves with `0x`.
 _FRONT_ASN = re.compile(r"ASN:0x([0-9A-Fa-f]+)-(?:0x)?([0-9A-Fa-f]+):")
+# The lookup's pid: `"pid"=<n>` alone, or, for an application with no bundle ID (a SonicTerm
+# build, say), the long record whose own line holds a `pid = <n>` field among others.
 _FRONT_PID = re.compile(r'"pid"=([0-9]+)')
+_FRONT_PID_FIELD = re.compile(r"(?:^|\s)pid = ([0-9]+)(?=\s|$)")
 _NULL_ASN_PREFIX = "ASN:0x0-0x0"
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 
@@ -84,6 +87,16 @@ def is_null_front(text: str) -> bool:
     return bool(rest) and rest[0] not in _HEX_DIGITS
 
 
+def front_pid(text: str) -> int | None:
+    """The one positive pid a pid lookup printed, in either form; `None` for anything else."""
+    text = text.strip()
+    short = _FRONT_PID.fullmatch(text)
+    pids = [short[1]] if short else _FRONT_PID_FIELD.findall(text)
+    if len(pids) != 1 or int(pids[0]) <= 0:
+        return None
+    return int(pids[0])
+
+
 def classify_front(front: CommandRecord, lookup: Callable[[str], CommandRecord]) -> FrontReading:
     """Classify one front sample; anything but a null form or a resolved ASN is a failed sample.
 
@@ -107,10 +120,10 @@ def classify_front(front: CommandRecord, lookup: Callable[[str], CommandRecord])
     failure = _command_failure(pid_record)
     if failure:
         return FrontReading("failed", None, failure, records)
-    match = _FRONT_PID.fullmatch(pid_record.stdout.strip())
-    if not match or int(match[1]) <= 0:
+    pid = front_pid(pid_record.stdout)
+    if pid is None:
         return FrontReading("failed", None, f"unparseable pid lookup {pid_record.stdout.strip()!r}", records)
-    return FrontReading("app", int(match[1]), "", records)
+    return FrontReading("app", pid, "", records)
 
 
 @dataclass(frozen=True)

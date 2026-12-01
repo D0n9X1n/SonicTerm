@@ -271,8 +271,10 @@ agent that reports blocked or error over OSC 7501 (see [Usage](Usage)): first to
 another waiting split of the active tab, then to the later tabs, wrapping, then
 to such a tab of another terminal window, in the order the windows opened, and
 it never stays on the active pane. For another window it asks the platform to
-bring that window forward; the platform may refuse (on Wayland a program cannot take focus,
-and a minimized window is not raised), and then focus stays where it was. It runs
+bring that window forward, restoring it first if it is minimized; the platform may
+refuse (on Wayland a program cannot take focus), and then focus stays where it was
+and the window asks for your attention instead (a bouncing Dock icon on macOS, a
+flashing taskbar button on Windows, an urgency hint on Linux). It runs
 only from a key, a palette entry or a click you made in SonicTerm, so SonicTerm is
 already the active app; an agent's MCP `focus_pane` never brings a window forward.
 Inside the tab, the split whose agent is waiting becomes the active pane, and a
@@ -304,7 +306,11 @@ window. The report window handles those keys itself, so they never become
 global bindings, and an open search field, IME composition or READONLY mode
 receives them first. Copy, search, scrolling, font size and the command palette
 work there as in any window; close-tab and close-pane close the report; new tab,
-new window, config and theme actions run in the main terminal window; paste,
+new window, config and theme actions run in the main terminal window, and a tab
+opened that way takes keyboard focus as `focus_next_needs_you` does; if that
+window has not taken focus within 2 seconds, the report shows "The new tab opened
+in the terminal window, which could not come forward: switch to it to type there";
+paste,
 splits, tab switching and broadcast do nothing.
 
 Parameterized actions use inline TOML tables:
@@ -376,6 +382,14 @@ from the Finder or the Dock on macOS inherits launchd's short `PATH`
 example. On Windows, run a `.cmd` or `.bat` shim through `cmd`, for example
 `argv = ["cmd", "/c", "mux-agent.cmd", "board"]`. READONLY refuses the action
 because it creates a pane.
+
+On macOS and Linux the program inherits no descriptor of SonicTerm's but the
+terminal on 0-2. Before it starts, the new process closes the others: through
+`close_range` on Linux 5.11 and later, else the process's own descriptor list on
+macOS, else the `/proc/self/fd` (Linux) or `/dev/fd` (macOS) listing. If none of
+these works, the program does not run, and the tab says "cannot close inherited
+descriptors safely on this system": a launch error rather than a program that
+could hold a file, socket or pipe of SonicTerm's.
 
 ![SonicTerm after one key press: a new tab named Watch runs a build watcher directly, with no shell](https://raw.githubusercontent.com/D0n9X1n/SonicTerm/main/assets/screenshots/run-in-new-tab.png)
 

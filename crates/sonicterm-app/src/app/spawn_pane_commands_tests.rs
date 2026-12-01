@@ -831,7 +831,8 @@ fn a_batch_of_notifications_is_one_event_with_a_count() {
 #[test]
 fn conpty_child_program_oscs_reach_the_pane() {
     use crate::app::pty_test_support::isolated;
-    use sonicterm_io::pty::{CommandSpawn, PtyHandle, ShellSpawnOpts};
+    use sonicterm_io::pty::{CommandSpawn, ShellSpawnOpts};
+    use sonicterm_io::self_spawn::SelfSpawnedPty;
     use sonicterm_vt::vt::{ProgressReport, ProgressState};
     let name = std::thread::current().name().expect("named unit test").to_owned();
     if std::env::var(PROGRAM_OSC_CHILD).is_ok_and(|value| value == name) {
@@ -851,7 +852,7 @@ fn conpty_child_program_oscs_reach_the_pane() {
             .into(),
         cwd: std::env::temp_dir(),
     };
-    let pty = PtyHandle::spawn_command(&spawn, 120, 40, &ShellSpawnOpts::default())
+    let pty = SelfSpawnedPty::spawn_command(&spawn, 120, 40, &ShellSpawnOpts::default())
         .expect("spawn the ConPTY child");
     let (_pane, handles) = pane_and_worker_handles();
     let replies = pty.reply_sender();
@@ -896,6 +897,8 @@ fn conpty_child_program_oscs_reach_the_pane() {
         ci_seen || notices.len() == 1,
         "the OSC 777 title arrives unless coalesced: {notices:?}"
     );
+    // The child ends once it has written the sequences; the helper waits for that before the drop.
+    pty.finish(deadline.saturating_duration_since(Instant::now()));
 }
 
 /// A batch's first notification is the first one with text left after sanitizing: a zero-width

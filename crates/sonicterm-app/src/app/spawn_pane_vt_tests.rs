@@ -796,7 +796,8 @@ fn terminal_line(
 #[test]
 fn an_all_unknown_kitty_color_reply_reaches_the_pty_child_intact() {
     use crate::app::pty_test_support::isolated;
-    use sonicterm_io::pty::{CommandSpawn, PtyHandle, ShellSpawnOpts};
+    use sonicterm_io::pty::{CommandSpawn, ShellSpawnOpts};
+    use sonicterm_io::self_spawn::SelfSpawnedPty;
     let name = std::thread::current().name().expect("named unit test").to_owned();
     if std::env::var(REPLY_READER_CHILD).is_ok_and(|value| value == name) {
         // This process is the PTY child: it reads the reply and reports it.
@@ -815,7 +816,7 @@ fn an_all_unknown_kitty_color_reply_reaches_the_pty_child_intact() {
             .into(),
         cwd: std::env::temp_dir(),
     };
-    let pty = PtyHandle::spawn_command(&spawn, 120, 40, &ShellSpawnOpts::default())
+    let pty = SelfSpawnedPty::spawn_command(&spawn, 120, 40, &ShellSpawnOpts::default())
         .expect("spawn the reader");
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut output = Vec::new();
@@ -847,15 +848,7 @@ fn an_all_unknown_kitty_color_reply_reaches_the_pty_child_intact() {
         format!("GOT {} {:016x}", reply.len(), fnv1a(reply)),
         "the child read the reply"
     );
-    // The child is an instrumented test binary under coverage: dropping the PTY while it is still
-    // exiting stops it mid-way through writing its profile, which llvm-profdata then refuses to
-    // merge. So the child must end on its own, and cleanly, before `pty` drops.
-    let probe = pty.child_exit_probe();
-    while !probe.has_exited().expect("observe the reader's exit") {
-        assert!(Instant::now() < deadline, "the reader did not exit before the deadline");
-        // Draining keeps the child's last writes from blocking on a full terminal.
-        while pty.out_rx.try_recv().is_ok() {}
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert_eq!(probe.exit_status(), Some(sonicterm_io::pty::PaneExitStatus::Code(0)));
+    // The reader ends on its own once it has reported; the helper waits for that before the drop.
+    let status = pty.finish(deadline.saturating_duration_since(Instant::now()));
+    assert_eq!(status, Some(sonicterm_io::pty::PaneExitStatus::Code(0)));
 }

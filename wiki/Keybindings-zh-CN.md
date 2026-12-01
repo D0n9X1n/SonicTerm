@@ -224,8 +224,8 @@ super+ctrl+alt+shift+key
 允许，因为它只移动焦点。它跳到通过 OSC 7501 报告阻塞或出错的代理（见[用法](Usage-zh-CN)）：
 先跳到当前标签页中另一个正在等待的分屏，再跳到之后的标签页并循环，然后按窗口打开的顺序跳到
 另一个终端窗口中这样的标签页，从不停留在当前窗格。跳到另一个窗口时，它请求平台把该窗口带到
-前面；平台可能拒绝（在 Wayland
-上程序不能自行取得焦点，最小化的窗口也不会被恢复），此时焦点留在原处。它只由你在 SonicTerm 中按下的键、
+前面，窗口已最小化时先将其恢复；平台可能拒绝（在 Wayland 上程序不能自行取得焦点），此时焦点留在原处，
+窗口改为请求你的注意（macOS 上 Dock 图标跳动，Windows 上任务栏按钮闪烁，Linux 上发出紧急提示）。它只由你在 SonicTerm 中按下的键、
 选择的命令面板项或点击触发，此时 SonicTerm 已是活动应用；代理通过 MCP 调用的 `focus_pane`
 从不把窗口带到前面。在该标签页内，代理正在等待的分屏会成为活动窗格，遮住它的缩放会被取消。
 没有任何窗口中的代理处于阻塞或出错时，改为跟随响铃和通知标记，这是运行 tmux 或 rmux 的标签页
@@ -246,7 +246,9 @@ super+ctrl+alt+shift+key
 `Cmd+Shift+C`、Windows 和 Linux 上 `Alt+Shift+C` 复制整份报告，`R` 重新采样，`Esc` 关闭
 窗口。这些按键由报告窗口自身处理，不会成为全局绑定；已打开的搜索框、输入法组字或 READONLY
 模式会优先接收它们。复制、搜索、滚动、字号与命令面板在报告窗口中照常可用；关闭标签页和
-关闭 pane 会关闭报告；新建标签页、新建窗口、配置与主题 action 在主终端窗口中执行；粘贴、
+关闭 pane 会关闭报告；新建标签页、新建窗口、配置与主题 action 在主终端窗口中执行，这样打开的标签页会像
+`focus_next_needs_you` 一样取得键盘焦点；该窗口 2 秒内仍未取得焦点时，报告窗口显示
+“新标签页已在终端窗口中打开，但无法将该窗口带到前面：切换到该窗口即可在其中输入”；粘贴、
 分屏、切换标签页与广播不起作用。
 
 带参数的 action 使用 inline TOML table：
@@ -309,6 +311,12 @@ action = { run_in_new_tab = { argv = ["/opt/homebrew/bin/mux-agent", "board"], c
 示例那样给出程序的绝对路径。在 Windows 上，`.cmd` 或 `.bat` 包装脚本需要通过 `cmd` 运行，
 例如 `argv = ["cmd", "/c", "mux-agent.cmd", "board"]`。READONLY 会拒绝该 action，因为它会
 创建窗格。
+
+在 macOS 和 Linux 上，程序除 0-2 上的终端外不继承 SonicTerm 的任何描述符。新进程在程序启动前
+关闭其余描述符：Linux 5.11 及以上用 `close_range`，否则 macOS 上用进程自己的描述符列表，再
+否则用 `/proc/self/fd`（Linux）或 `/dev/fd`（macOS）的列表。这些方式都不可用时程序不会运行，
+标签页显示 "cannot close inherited descriptors safely on this system"：宁可启动失败，也不让
+程序持有 SonicTerm 的文件、套接字或管道。
 
 ![按下一个键后的 SonicTerm：名为 Watch 的新标签页直接运行一个构建监视程序，不经过 shell](https://raw.githubusercontent.com/D0n9X1n/SonicTerm/main/assets/screenshots/run-in-new-tab.png)
 

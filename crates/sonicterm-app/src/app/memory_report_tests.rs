@@ -154,7 +154,7 @@ fn fixture() -> MemoryReport {
                     ChildProcess {
                         pid: 101,
                         depth: 1,
-                        name: "tmux".to_string(),
+                        name: sonicterm_types::multiplexer::TMUX.to_string(),
                         memory: MemoryMetric::Bytes(12 * MIB as u64),
                     },
                 ],

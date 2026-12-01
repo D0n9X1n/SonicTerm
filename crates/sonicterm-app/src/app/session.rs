@@ -83,7 +83,8 @@ impl App {
         // frame (hot-reload updates them later via apply_new_config).
         sonicterm_ui::tabbar_view::set_min_tab_width(config.tab_min_width);
         sonicterm_ui::tabbar_view::set_max_tab_width(config.tab_max_width);
-        let i18n = super::locale::translator(&config.locale);
+        let locale_pinned = super::locale::pin_locale_by_default();
+        let i18n = super::locale::select_translator(&config.locale, locale_pinned);
         let mut command_palette = CommandPalette::new();
         command_palette.set_keymap(&keymap, &i18n);
         let configured_font_size = config.font.size;
@@ -222,6 +223,7 @@ impl App {
             pending_redraw_windows: HashSet::new(),
             redraw_due: Vec::new(),
             i18n,
+            locale_pinned,
             os_drag_sink: None,
             default_handlers: default_handlers::DefaultHandlersState::default(),
             tab_bar_visible: true,

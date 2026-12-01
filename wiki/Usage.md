@@ -176,7 +176,10 @@ are never part of the selectable query.
 
 Each tab is labelled `#N`, an icon for its foreground process, and a body: a
 multiplexer's (tmux, screen, rmux, herdr) OSC 0/2 title, else the last two parts of
-the shell's OSC 7 working directory, else a program's OSC 0/2 title, else `shell`.
+the shell's OSC 7 working directory, else a program's OSC 0/2 title, else, for a
+program run directly in the tab (`-e`, `run_in_new_tab`, an agent's new tab), that
+program's file name, else `shell`. A tab an agent opens in the background is named
+this way at once.
 A program can name the tab with OSC 1, as oh-my-zsh and fish do at every prompt: a
 nonempty `OSC 1 ; name` replaces the body, an empty or bare OSC 1 clears it, OSC 0
 clears it while setting the title, OSC 2 leaves it, and RIS clears it; a name of only

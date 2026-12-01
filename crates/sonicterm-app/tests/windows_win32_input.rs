@@ -14,7 +14,8 @@ use sonicterm_cfg::{
     keymap::{Keymap, Meta},
     theme::Theme,
 };
-use sonicterm_io::pty::{PtyHandle, PtyOutputChunk, PtyReplySender};
+use sonicterm_io::pty::{PtyOutputChunk, PtyReplySender};
+use sonicterm_io::self_spawn::{PtyExitWait, SelfSpawnedPty};
 use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
     UI::{
@@ -168,6 +169,8 @@ struct Session {
     window: Arc<Window>,
     logical_id: WindowId,
     pane: u64,
+    /// The helper's exit, waited for before the App drops its PTY.
+    child_exit: Option<PtyExitWait>,
     output: Receiver<PtyOutputChunk>,
     replies: Receiver<Vec<u8>>,
     reply_sender: PtyReplySender,
@@ -207,11 +210,15 @@ impl Session {
         );
         let (pane, replies) = app.__test_seed_tab_with_reply("console-child");
         let logical_id = app.__test_main_window_id().ok_or("missing seeded main window")?;
-        let pty = PtyHandle::spawn_with_args(env!("CARGO_BIN_EXE_win32_input_helper"), &[], 80, 24)
-            .map_err(|error| format!("ConPTY helper spawn failed: {error}"))?;
+        let (pty, child_exit) =
+            SelfSpawnedPty::spawn_with_args(env!("CARGO_BIN_EXE_win32_input_helper"), &[], 80, 24)
+                .map_err(|error| format!("ConPTY helper spawn failed: {error}"))?
+                .hand_over();
         let output = pty.out_rx.clone();
         let reply_sender = pty.reply_sender();
         if !app.__test_set_pane_pty(pane, Some(pty)) {
+            // When: the App refused the PTY and dropped it, which ended the helper.
+            child_exit.wait(Duration::from_secs(5));
             return Err("failed to attach real PTY to seeded pane".into());
         }
         let now = Instant::now();
@@ -220,6 +227,7 @@ impl Session {
             window,
             logical_id,
             pane,
+            child_exit: Some(child_exit),
             output,
             replies,
             reply_sender,
@@ -432,7 +440,17 @@ impl Probe {
                 eprintln!("child transcript: {:?}", session.transcript);
             }
         }
-        self.outcome = Some(result);
+        // The helper returns after its last record; wait for that before the App drops its PTY.
+        // On a failed run it may still be reading, and the drop ends it.
+        let exited = self
+            .session
+            .as_mut()
+            .and_then(|session| session.child_exit.take())
+            .is_some_and(|wait| wait.wait(Duration::from_secs(5)));
+        self.outcome = Some(match result {
+            Ok(()) if !exited => Err("the helper did not exit after its last record".into()),
+            other => other,
+        });
         // Dropping App owns PTY cancellation and child teardown before the native window is released.
         self.session.take();
         active.exit();

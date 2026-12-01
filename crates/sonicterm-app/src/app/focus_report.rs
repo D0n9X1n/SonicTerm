@@ -27,6 +27,21 @@ pub(crate) struct FocusReportState {
     /// The pending jump while no reader may say it (A9, A10): a reader that connects before it is
     /// delivered says it. It waits for no one, so it reports no wake (rule 18).
     pub(super) parked: Option<super::accessibility::QueuedJump>,
+    /// Tabs opened from report windows into terminal windows that were asked to take focus, one
+    /// per report window: unless the terminal window's focus arrives by the deadline, that report
+    /// shows a hint.
+    pub(super) awaiting_redirect: Vec<AwaitedRedirect>,
+}
+
+/// A redirected tab whose terminal window was asked to take keyboard focus.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AwaitedRedirect {
+    /// The report window the key was pressed in, where the hint shows.
+    pub(super) report: WindowId,
+    /// The terminal window the tab opened in.
+    pub(super) target: WindowId,
+    /// When the hint shows if focus has not arrived.
+    pub(super) deadline: std::time::Instant,
 }
 
 /// A jump into another window, announced only once that window gains native focus.
@@ -68,6 +83,8 @@ impl App {
             }
             self.focus_report.keyboard_window = Some(win_id);
             self.confirm_awaited_jump(win_id);
+            // A redirected tab's window took focus, so no hint is needed for it.
+            self.focus_report.awaiting_redirect.retain(|wait| wait.target != win_id);
         } else if previous == Some(win_id) {
             // When: previous is win_id, its blur leaves no SonicTerm window focused.
             self.focus_report.keyboard_window = None;
@@ -151,6 +168,54 @@ impl App {
             }
         }
         None
+    }
+
+    /// After a tab opened from report window `report` in `target`, which was asked to take focus:
+    /// wait up to [`JUMP_FOCUS_WAIT`] for its focus before the report shows a hint.
+    pub(super) fn await_redirect_focus(&mut self, report: WindowId, target: WindowId) {
+        let deadline = (self.dispatch_clock)() + JUMP_FOCUS_WAIT;
+        // A newer tab from the same report replaces its wait; another report's wait is kept.
+        self.focus_report.awaiting_redirect.retain(|wait| wait.report != report);
+        self.focus_report.awaiting_redirect.push(AwaitedRedirect { report, target, deadline });
+    }
+
+    /// Show, once, the hint for each redirected tab whose window's focus did not come by its
+    /// deadline; returns when to look again while one still waits.
+    pub(super) fn sync_redirect_focus_hint(
+        &mut self,
+        now: std::time::Instant,
+    ) -> Option<std::time::Instant> {
+        let (due, waiting): (Vec<AwaitedRedirect>, Vec<AwaitedRedirect>) =
+            self.focus_report.awaiting_redirect.iter().partition(|wait| now >= wait.deadline);
+        self.focus_report.awaiting_redirect = waiting;
+        let open: Vec<WindowId> = due
+            .iter()
+            .map(|wait| wait.report)
+            .filter(|report| self.registry.windows.contains_key(report))
+            .collect();
+        for report in open {
+            let message = self.i18n.translate("report-redirect-not-focused");
+            self.show_notification_for_kind(
+                super::FrontmostKind::Child(report),
+                sonicterm_ui::overlays::NotificationLevel::Info,
+                message,
+            );
+        }
+        self.focus_report.awaiting_redirect.iter().map(|wait| wait.deadline).min()
+    }
+
+    /// The wait fold's report-hint step at `now`: the hints due are shown, and the wake for the
+    /// next one still waiting is returned.
+    pub(in crate::app) fn focus_hint_wake(
+        &mut self,
+        now: std::time::Instant,
+    ) -> Option<super::redraw::DueWork> {
+        // A redirected tab's window may still take focus; wake to show the hint if it does not.
+        self.sync_redirect_focus_hint(now).map(|deadline| super::redraw::DueWork {
+            owner: None,
+            cause: super::redraw::DueCause::StatusLine,
+            deadline,
+        })
     }
 
     /// The window the platform last reported focused.

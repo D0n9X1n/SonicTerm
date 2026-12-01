@@ -185,9 +185,11 @@ class TableTests(unittest.TestCase):
         )
 
     def test_supply_chain_combined_suite_keeps_a_bounded_tooling_deadline(self):
-        # The combined suites exceed the old deadline on Windows; retain all tests within the documented tooling cap.
+        # Its 15 suites take 84-96 s on CI and 190-276 s on a desktop also running other builds
+        # (load 12-13), where the old 300 s budget timed out: the budget is more than twice the
+        # slowest loaded run, so ordinary parallel load cannot fail it, and still bounds a hang.
         step = next(step for step in gate_catalog.STEPS if step.id == "workflow-supply-chain")
-        self.assertEqual(step.timeout_s, 300)
+        self.assertEqual(step.timeout_s, 600)
         self.assertEqual(step.argv, ("bash", "scripts/check-workflow-supply-chain.sh"))
         self.assertEqual(step.windows_policy, gate_model.WindowsPolicy.STRICT)
 

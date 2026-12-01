@@ -161,7 +161,7 @@ fn no_redraw_path_builds_a_tree() {
     .contains("accessibility("));
     assert!(body(
         concat!(include_str!("event_loop.rs"), "\n", include_str!("event_loop_wait.rs")),
-        "pub(in crate::app) fn do_about_to_wait("
+        "pub(in crate::app) fn fold_due_work("
     )
     .contains("self.flush_accessibility(now)"));
 }

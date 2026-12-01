@@ -689,6 +689,36 @@ stops at 200,000 entries or 32 levels. When a target is unreadable or the walk
 stops at that bound, the check is unresolved: `home-check.json` records
 `"unresolved": true`, and the run is invalid, or the smoke fails.
 
+The `scoped-multiplexer` step keeps tooling and tests away from your own tmux
+or rmux server. Every tmux or rmux command line comes from one helper per
+language, which puts the private server (`-L <name>` or `-S <path>`) first and
+refuses an empty, flag-looking or shell-metacharacter value, so `-L >log` or
+`-L -V` can never name it. The only command without a server is the version
+query, `-V`. In Python the helper is `scripts/multiplexer.py`
+(`multiplexer_argv(program, ("-L", name), *args)` and
+`multiplexer_version_argv(program)`). In Rust the program names live in
+`sonicterm_types::multiplexer`, and sonicterm-app's tests build commands with
+the test-only `multiplexer_command(program, &Server)` and
+`multiplexer_version_command(program)`. No tracked shell, PowerShell or
+workflow file starts a multiplexer, so there is no shell helper.
+
+`scripts/check-scoped-multiplexer.py` reads structure, not text, in every
+tracked script, workflow, Python file and Rust source under `scripts/`,
+`.github/` and each crate's `src/`, `tests/`, `examples/` and `benches/`. In
+Python (read with `ast`) it flags a process call (`subprocess.*`, `os.exec*`,
+`os.spawn*`, `os.system`, `Popen`) whose program is tmux or rmux, and any
+string whose whole value is such a name. In Rust it skips comments and flags
+`Command::new` with such a name and any string literal that is only a name. In
+shell, workflow `run:` values and PowerShell it flags a tmux or rmux word in
+command position: the first word, after a separator, substitution, keyword,
+assignment or wrapper such as `env` or `sudo`, and in PowerShell after `&` or
+as `Start-Process`'s program. A comment never continues onto the next line.
+Prose is never a finding: comments, docstrings, a longer string holding the
+word, and a word in argument position. There is no allow comment. The only
+exemptions are the two helpers' own files. Findings print as `path:line
+reason`; the step exits 1 on a finding and 2 when a file cannot be read or
+parsed. It runs the helper's and the checker's contract tests first.
+
 ### Reading the table
 
 The script prints the pull-request table, one row per scenario and metric, with

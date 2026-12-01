@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Refuse a tmux or rmux call in tracked tooling or tests without its own `-L` or `-S` server: one
-# that names neither reaches the user's default server, and its `kill-server` ends every session
-# they have. The checker's contract tests run first, so a pattern regression cannot pass the scan.
+# Refuse any tmux or rmux started from tracked tooling or tests other than through its helper,
+# which names the private server first: a call that names no server reaches the user's default
+# one, and killing that server ends every session they have. The checker reads structure
+# (Python ast, Rust literals, shell command position), so prose is never a finding. The
+# helper's and the checker's contract tests run first, so a regression cannot pass the scan.
 
 set -euo pipefail
 
@@ -17,6 +19,7 @@ fi
 
 (
   cd "$ROOT/scripts"
+  "$PY" multiplexer_tests.py
   "$PY" check-scoped-multiplexer_tests.py
 )
 "$PY" "$ROOT/scripts/check-scoped-multiplexer.py" --root "$ROOT"

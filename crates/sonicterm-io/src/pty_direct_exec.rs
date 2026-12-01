@@ -8,14 +8,13 @@
 use std::ffi::{CString, OsStr, OsString};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 
-use portable_pty::{Child, CommandBuilder, MasterPty};
+use portable_pty::{Child, MasterPty};
 
-/// Run `program` with `args` (argv[0] is `program` as resolved), the environment `builder` holds
+/// Run `program` with `args` (argv[0] is `program` as resolved), exactly the environment `env`
 /// and working folder `cwd`, as the session leader of the PTY whose master is `master`. Returns the
 /// child, or the `execve` error without having run anything else.
 pub(super) fn spawn_direct(
@@ -23,8 +22,7 @@ pub(super) fn spawn_direct(
     program: &Path,
     args: &[OsString],
     cwd: &Path,
-    env_snapshot: &[(OsString, OsString)],
-    builder: &CommandBuilder,
+    env: &[(OsString, OsString)],
 ) -> anyhow::Result<Box<dyn Child + Send + Sync>> {
     #[cfg(test)]
     AT_START.with_borrow(|hook| hook.as_ref().map(|hook| hook()));
@@ -34,12 +32,16 @@ pub(super) fn spawn_direct(
     for arg in args {
         argv.push(c_string(arg)?);
     }
-    let envp = environment(env_snapshot, builder)?;
+    let envp = environment(env)?;
     // Built before the fork: the child only reads these pointer arrays.
     let argv_ptrs = pointers(&argv);
     let envp_ptrs = pointers(&envp);
-    // Room for the child's descriptor listing and the fallback bound, made before the fork.
+    // Room for the child's descriptor listing, made before the fork.
     let mut room = ListingRoom::new();
+    #[cfg(test)]
+    {
+        room.fail = FAILURES.get();
+    }
     let mut command = std::process::Command::new(program);
     command
         .current_dir(cwd)
@@ -162,7 +164,11 @@ unsafe fn child_setup(
     // Every descriptor but the terminal on 0-2 goes, whenever it was opened, so the program
     // inherits nothing the app holds; std's exec-error pipe is close-on-exec and stays to report
     // a failure.
-    close_inheritable(room);
+    if !close_inheritable(room) {
+        // When: `close_inheritable` found no way to list descriptors, one could survive unseen,
+        // so nothing runs; the parent reads `REFUSED_ERRNO` as `UNSAFE_DESCRIPTORS`.
+        return io::Error::from_raw_os_error(REFUSED_ERRNO);
+    }
     // SAFETY: `argv` and `envp` are null-terminated arrays of live NUL-terminated strings.
     unsafe {
         libc::execve(argv.first(), argv.as_ptr(), envp.as_ptr());
@@ -178,24 +184,47 @@ pub(super) struct ListingRoom {
     /// descriptors open before the fork with headroom for more.
     #[cfg(target_os = "macos")]
     open: Vec<libc::proc_fdinfo>,
-    /// The last-resort loop's bound: see [`fallback_bound`].
-    bound: libc::c_int,
+    /// Tests: which ways of finding descriptors to treat as failed.
+    #[cfg(test)]
+    pub(super) fail: Failures,
 }
 
+/// Tests: the ways of finding this process's descriptors a test makes fail, to reach the refusal.
+#[cfg(test)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Failures {
+    /// `close_range` (Linux); elsewhere there is none, so it is failed already.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "no close_range here"))]
+    pub(crate) range: bool,
+    /// The process's own descriptor list (macOS); elsewhere there is none.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "no descriptor list here"))]
+    pub(crate) list: bool,
+    /// The descriptor directory listing.
+    pub(crate) listing: bool,
+}
+
+/// Why a direct launch is refused when no way of finding its descriptors works.
+pub(super) const UNSAFE_DESCRIPTORS: &str =
+    "cannot close inherited descriptors safely on this system";
+
+/// The errno the child reports for that refusal. The steps before it fail with `setsid`'s and
+/// `ioctl`'s own errors, and `execve` does not document it.
+pub(super) const REFUSED_ERRNO: libc::c_int = libc::ENOTSUP;
+
 impl ListingRoom {
-    /// Room to read one listing in pieces, the macOS descriptor list, and the fallback bound.
+    /// Room to read one listing in pieces and the macOS descriptor list.
     pub(super) fn new() -> Self {
         Self::with_records(64 * 1024)
     }
 
-    /// Room for `bytes` of listing records at a time, the macOS descriptor list, and the
-    /// fallback bound.
+    /// Room for `bytes` of listing records at a time and the macOS descriptor list.
     fn with_records(bytes: usize) -> Self {
         Self {
             records: vec![0; bytes],
             #[cfg(target_os = "macos")]
             open: vec![libc::proc_fdinfo { proc_fd: 0, proc_fdtype: 0 }; open_count_headroom()],
-            bound: fallback_bound(),
+            #[cfg(test)]
+            fail: Failures::default(),
         }
     }
 }
@@ -213,79 +242,63 @@ fn open_count_headroom() -> usize {
     open * 2 + 256
 }
 
-/// The last-resort loop's bound, for when the child can list its descriptors no other way: the
-/// kernel's per-process maximum (`kern.maxfilesperproc` on macOS), at most 2^20. It never reads
-/// the open-files limit: a lowered limit, soft or hard, leaves descriptors above it open.
-fn fallback_bound() -> libc::c_int {
-    libc::c_int::try_from(kernel_cap()).unwrap_or(libc::c_int::MAX)
-}
-
-/// macOS: the kernel's per-process descriptor maximum, at most 2^20.
-#[cfg(target_os = "macos")]
-fn kernel_cap() -> libc::rlim_t {
-    let mut per_process: libc::c_int = 0;
-    let mut size = std::mem::size_of::<libc::c_int>();
-    let asked =
-        // SAFETY: `sysctlbyname` writes at most `size` bytes into `per_process`.
-        unsafe {
-            libc::sysctlbyname(
-                c"kern.maxfilesperproc".as_ptr(),
-                (&raw mut per_process).cast(),
-                &raw mut size,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-    let read = (asked == 0).then(|| libc::rlim_t::try_from(per_process).ok()).flatten();
-    read.filter(|cap| *cap > 0).map_or(1 << 20, |cap| cap.min(1 << 20))
-}
-
-/// Other Unix: 2^20, the cap no listing-less loop goes past.
-#[cfg(not(target_os = "macos"))]
-fn kernel_cap() -> libc::rlim_t {
-    1 << 20
-}
-
 /// In the forked child: close every descriptor from 3 that lacks close-on-exec, so the program
 /// inherits none, at least as main's portable-pty spawn does. std's exec-error pipe is
 /// close-on-exec and stays to report a failure; the rest with close-on-exec close at `execve`.
 /// Uses only async-signal-safe calls on memory allocated before the fork.
-pub(super) fn close_inheritable(room: &mut ListingRoom) {
+pub(super) fn close_inheritable(room: &mut ListingRoom) -> bool {
     #[cfg(target_os = "linux")]
     {
         // Linux 5.11 and later mark every descriptor from 3 close-on-exec in one call, through
         // the raw syscall, which needs no libc symbol and so builds on GNU and musl alike.
-        let marked =
-            // SAFETY: `close_range` only changes this child's own descriptor flags.
-            unsafe {
-                libc::syscall(
-                    libc::SYS_close_range,
-                    3 as libc::c_uint,
-                    libc::c_uint::MAX,
-                    CLOSE_RANGE_CLOEXEC,
-                )
-            };
+        // A test's failed `close_range` never makes the call, so no descriptor is marked behind
+        // the refusal it proves.
+        #[cfg(test)]
+        let marked = (!room.fail.range).then(mark_from_three).unwrap_or(-1);
+        #[cfg(not(test))]
+        let marked = mark_from_three();
         if marked == 0 {
             // When: `marked == 0`, every descriptor from 3 now closes at `execve`.
-            return;
+            return true;
         }
     }
-    close_without_range(room);
+    close_without_range(room)
 }
 
-/// Without `close_range`: close what the descriptor listing names, else every descriptor up to
-/// the fallback bound.
-fn close_without_range(room: &mut ListingRoom) {
+/// Linux: mark every descriptor from 3 close-on-exec with `close_range`; 0 on success.
+#[cfg(target_os = "linux")]
+fn mark_from_three() -> libc::c_long {
+    // SAFETY: `close_range` only changes this child's own descriptor flags.
+    unsafe {
+        libc::syscall(
+            libc::SYS_close_range,
+            3 as libc::c_uint,
+            libc::c_uint::MAX,
+            CLOSE_RANGE_CLOEXEC,
+        )
+    }
+}
+
+/// Without `close_range`: close what this process's descriptor list or listing names. Returns
+/// whether one of them was read whole; when neither was, no descriptor is known to be closed.
+fn close_without_range(room: &mut ListingRoom) -> bool {
     #[cfg(target_os = "macos")]
-    if close_open_list(&mut room.open) {
-        // When: `close_open_list` read the whole descriptor list, every open one is handled.
-        return;
+    {
+        #[cfg(test)]
+        let listed = !room.fail.list && close_open_list(&mut room.open);
+        #[cfg(not(test))]
+        let listed = close_open_list(&mut room.open);
+        if listed {
+            // When: `listed`, the whole descriptor list was read and every open one handled.
+            return true;
+        }
     }
-    if close_listed(LISTING, &mut room.records) {
-        // When: `close_listed` read the whole listing, every listed descriptor is handled.
-        return;
-    }
-    close_below(room.bound);
+    #[cfg(test)]
+    let listing =
+        if room.fail.listing { c"/nonexistent-sonicterm-descriptor-listing" } else { LISTING };
+    #[cfg(not(test))]
+    let listing = LISTING;
+    close_listed(listing, &mut room.records)
 }
 
 /// macOS: list this process's open descriptors with `proc_pidinfo(PROC_PIDLISTFDS)` into
@@ -318,13 +331,6 @@ fn close_open_list(open: &mut [libc::proc_fdinfo]) -> bool {
         }
     }
     true
-}
-
-/// Close every descriptor from 3 below `bound` that lacks close-on-exec.
-fn close_below(bound: libc::c_int) {
-    for fd in 3..bound {
-        close_if_inheritable(fd);
-    }
 }
 
 /// This process's descriptor listing.
@@ -463,31 +469,12 @@ fn descriptor_number(name: &[u8]) -> Option<libc::c_int> {
     })
 }
 
-/// `KEY=VALUE` entries for the program, byte for byte as `builder` holds them: the environment
-/// snapshot the builder was seeded with, `env_snapshot`, with the launch's changes, and `SHELL` as
-/// portable-pty sets it for a spawn. A key or value that is not UTF-8 is kept as it is.
-fn environment(
-    env_snapshot: &[(OsString, OsString)],
-    builder: &CommandBuilder,
-) -> io::Result<Vec<CString>> {
-    // Every key the builder may hold: the snapshot it was seeded with, and those the launch set
-    // since (UTF-8, as the launch's own variables are). Values come from the builder.
-    let mut keys: Vec<OsString> = env_snapshot.iter().map(|(key, _)| key.clone()).collect();
-    keys.extend(builder.iter_extra_env_as_str().map(|(key, _)| OsString::from(key)));
-    keys.push(OsString::from("SHELL"));
-    keys.sort();
-    keys.dedup();
-    let mut entries = Vec::with_capacity(keys.len());
-    for key in keys {
-        let value = match builder.get_env(&key) {
-            Some(value) => value.to_owned(),
-            None if key == "SHELL" => OsString::from(builder.get_shell()),
-            None => {
-                // When: `get_env` finds no `key`, the builder removed it, so it is not passed on.
-                continue;
-            }
-        };
-        let mut entry = key.into_vec();
+/// `KEY=VALUE` entries for the program, byte for byte as `env` holds them, in order. A key or value
+/// that is not UTF-8 is kept as it is; an interior NUL is refused.
+fn environment(env: &[(OsString, OsString)]) -> io::Result<Vec<CString>> {
+    let mut entries = Vec::with_capacity(env.len());
+    for (key, value) in env {
+        let mut entry = key.as_bytes().to_vec();
         entry.push(b'=');
         entry.extend_from_slice(value.as_bytes());
         entries
@@ -498,13 +485,16 @@ fn environment(
 
 #[cfg(test)]
 thread_local! {
-    /// A test's action as a direct launch starts, after its builder copied the environment.
+    /// A test's action as a direct launch starts, after its environment was built.
     pub(crate) static AT_START: std::cell::RefCell<Option<Box<dyn Fn()>>> =
         const { std::cell::RefCell::new(None) };
     /// A test's action just before the fork, after everything the child uses is prepared, to
     /// open a descriptor there as another thread could.
     pub(crate) static BEFORE_FORK: std::cell::RefCell<Option<Box<dyn Fn()>>> =
         const { std::cell::RefCell::new(None) };
+    /// The ways of finding descriptors a test makes fail for the next direct launch.
+    pub(crate) static FAILURES: std::cell::Cell<Failures> =
+        const { std::cell::Cell::new(Failures { range: false, list: false, listing: false }) };
 }
 
 /// A NUL-terminated copy of `text`; an interior NUL cannot name a program, argument or variable.

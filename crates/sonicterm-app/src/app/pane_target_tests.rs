@@ -64,6 +64,41 @@ fn a_new_tab_is_appended_without_activation() {
     assert!(window.tabs.tabs()[2].title.contains("dev server"));
 }
 
+/// An untitled new tab is named by the program it runs from the start, while it is still in the
+/// background and gets no refresh, so the user can tell it apart in the tab bar.
+#[test]
+fn an_untitled_new_tab_is_named_by_its_program_at_once() {
+    let (mut app, anchor, _active) = app_with_background_anchor();
+    let launch = AgentLaunch { argv: vec!["/usr/bin/true".into()], ..AgentLaunch::default() };
+    let created = app.create_pane_at(anchor, Placement::Tab, launch).expect("tab created");
+    let window = app.main().expect("main");
+    let index =
+        window.tab_states.iter().position(|tab| tab.active_pane == created.pane_id).unwrap();
+    let title = &window.tabs.tabs()[index].title;
+    assert_ne!(window.tabs.active_index(), index, "it stays in the background");
+    assert!(title.ends_with(" true"), "named by its program, not blank: {title:?}");
+}
+
+/// A blank title from the agent is no title: the background tab is still named by its program,
+/// never left blank.
+#[test]
+fn a_blank_title_names_the_new_tab_by_its_program() {
+    for blank in ["", "   "] {
+        let (mut app, anchor, _active) = app_with_background_anchor();
+        let launch = AgentLaunch {
+            argv: vec!["/usr/bin/true".into()],
+            title: Some(blank.into()),
+            ..AgentLaunch::default()
+        };
+        let created = app.create_pane_at(anchor, Placement::Tab, launch).expect("tab created");
+        let window = app.main().expect("main");
+        let index =
+            window.tab_states.iter().position(|tab| tab.active_pane == created.pane_id).unwrap();
+        let title = &window.tabs.tabs()[index].title;
+        assert!(title.ends_with(" true"), "{blank:?} gave {title:?}");
+    }
+}
+
 /// A split beside a pane in a torn-out child window lands in that child, not the main window.
 #[test]
 fn a_split_beside_a_torn_out_pane_stays_in_its_window() {

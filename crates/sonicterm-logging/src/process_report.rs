@@ -55,6 +55,18 @@ pub fn sample_footprint() -> ProcessFootprint {
     platform::footprint()
 }
 
+/// `peak` reported for a figure now at `current`, raised to `current` when it reads below it: the
+/// kernel updates a footprint and its peak separately, so one query can return a peak that lags
+/// the figure it bounds. A missing peak stays missing.
+pub(crate) fn peak_at_least_current(peak: MemoryMetric, current: MemoryMetric) -> MemoryMetric {
+    match (peak, current) {
+        (MemoryMetric::Bytes(peak), MemoryMetric::Bytes(current)) => {
+            MemoryMetric::Bytes(peak.max(current))
+        }
+        (peak, _) => peak,
+    }
+}
+
 /// The current local wall-clock time, formatted for a report header (`2026-10-17 12:22:23 -07:00`).
 #[must_use]
 pub fn local_timestamp() -> String {

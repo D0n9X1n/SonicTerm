@@ -40,22 +40,46 @@ pub fn shell_startup_args(shell_path: &str, opts: ShellSpawnOpts) -> Vec<String>
     }
 }
 
+/// A child's environment as the launch builds it: portable-pty's builder for a shell, or the one
+/// snapshot a direct launch keeps.
+pub(super) trait ChildEnv {
+    /// The value of `name`, if set; read only by Unix launches and the macOS locale fallback.
+    #[cfg_attr(windows, allow(dead_code))]
+    fn value(&self, name: &str) -> Option<&std::ffi::OsStr>;
+    /// Set `name` to `value`.
+    fn set(&mut self, name: &str, value: &str);
+    /// Remove `name`.
+    fn remove(&mut self, name: &str);
+}
+
+impl ChildEnv for CommandBuilder {
+    fn value(&self, name: &str) -> Option<&std::ffi::OsStr> {
+        self.get_env(name)
+    }
+    fn set(&mut self, name: &str, value: &str) {
+        self.env(name, value);
+    }
+    fn remove(&mut self, name: &str) {
+        self.env_remove(name);
+    }
+}
+
 #[cfg(target_os = "macos")]
-fn apply_terminal_locale_env(builder: &mut CommandBuilder) {
-    let lc_all = builder.get_env("LC_ALL").and_then(|v| v.to_str());
-    let lc_ctype = builder.get_env("LC_CTYPE").and_then(|v| v.to_str());
-    let lang = builder.get_env("LANG").and_then(|v| v.to_str());
+fn apply_terminal_locale_env(env: &mut impl ChildEnv) {
+    let lc_all = env.value("LC_ALL").and_then(|v| v.to_str());
+    let lc_ctype = env.value("LC_CTYPE").and_then(|v| v.to_str());
+    let lang = env.value("LANG").and_then(|v| v.to_str());
 
     if should_apply_utf8_locale_fallback(lc_all, lc_ctype, lang) {
         if is_empty_env(lang) {
-            builder.env("LANG", DEFAULT_LANG_UTF8_LOCALE);
+            env.set("LANG", DEFAULT_LANG_UTF8_LOCALE);
         }
-        builder.env("LC_CTYPE", DEFAULT_LC_CTYPE_UTF8_LOCALE);
+        env.set("LC_CTYPE", DEFAULT_LC_CTYPE_UTF8_LOCALE);
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn apply_terminal_locale_env(_builder: &mut CommandBuilder) {}
+fn apply_terminal_locale_env(_env: &mut impl ChildEnv) {}
 
 /// Reports whether macOS needs a UTF-8 locale fallback without overriding `LC_ALL`.
 #[doc(hidden)]
@@ -300,17 +324,31 @@ fn resolve_unix_default_shell_with(
         .to_string()
 }
 
+/// Whether `path` is a file this process's user may execute, as the system decides it with
+/// `access(path, X_OK)`: an execute bit for someone else (mode 0001 on the caller's own file)
+/// does not count.
 #[cfg(unix)]
 fn unix_shell_is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::ffi::OsStrExt;
 
-    std::fs::metadata(path)
-        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+    if !std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+        // When: `path` is missing or not a regular file, it is no shell to run.
+        return false;
+    }
+    let Ok(text) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        // When: `path` holds a NUL, no C path can name it.
+        return false;
+    };
+    let allowed =
+        // SAFETY: `access` only reads the NUL-terminated `text`, which lives through the call.
+        unsafe { libc::access(text.as_ptr(), libc::X_OK) };
+    allowed == 0
 }
 
 #[cfg(unix)]
 fn passwd_shell() -> Option<String> {
-    passwd_field(|record| record.pw_shell)
+    passwd_field(getpwuid_r_current, |record| record.pw_shell)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
 }
 
 /// The current account's home directory from its passwd record, for when `HOME` is unset or
@@ -318,14 +356,55 @@ fn passwd_shell() -> Option<String> {
 #[cfg(unix)]
 #[must_use]
 pub fn passwd_home() -> Option<PathBuf> {
-    passwd_field(|record| record.pw_dir).filter(|home| !home.is_empty()).map(PathBuf::from)
+    passwd_home_from(getpwuid_r_current)
 }
 
-/// One string field of the current account's passwd record, chosen by `field`.
+/// The home directory `lookup`'s passwd record names, as [`passwd_home`] reads it.
 #[cfg(unix)]
-fn passwd_field(field: impl Fn(&libc::passwd) -> *mut libc::c_char) -> Option<String> {
-    use std::ffi::CStr;
+fn passwd_home_from(lookup: impl Fn(&mut PasswdRead<'_>) -> libc::c_int) -> Option<PathBuf> {
+    passwd_field(lookup, |record| record.pw_dir).and_then(home_from_bytes)
+}
 
+/// The storage one passwd lookup fills: the record, the buffer its strings point into, and the
+/// result pointer, as `getpwuid_r` takes them.
+#[cfg(unix)]
+struct PasswdRead<'a> {
+    record: &'a mut libc::passwd,
+    buffer: &'a mut [u8],
+    result: &'a mut *mut libc::passwd,
+}
+
+/// The real lookup: `getpwuid_r` for the current real user id.
+#[cfg(unix)]
+fn getpwuid_r_current(read: &mut PasswdRead<'_>) -> libc::c_int {
+    // SAFETY: `record`, `buffer` and `result` stay writable for the call, and `buffer.len()` is
+    // the buffer's size; `getuid` supplies the current real user id.
+    unsafe {
+        libc::getpwuid_r(
+            libc::getuid(),
+            read.record,
+            read.buffer.as_mut_ptr().cast(),
+            read.buffer.len(),
+            read.result,
+        )
+    }
+}
+
+/// A passwd home field as a path, byte for byte (a Unix path need not be UTF-8); `None` when empty.
+#[cfg(unix)]
+fn home_from_bytes(home: Vec<u8>) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    (!home.is_empty()).then(|| PathBuf::from(std::ffi::OsString::from_vec(home)))
+}
+
+/// One field of the passwd record `lookup` fills (the current account's, in the app), chosen by
+/// `field`, as its raw bytes. `lookup` must leave every field it sets null or pointing to a
+/// NUL-terminated string in the buffer, as `getpwuid_r` does.
+#[cfg(unix)]
+fn passwd_field(
+    lookup: impl Fn(&mut PasswdRead<'_>) -> libc::c_int,
+    field: impl Fn(&libc::passwd) -> *mut libc::c_char,
+) -> Option<Vec<u8>> {
     let mut capacity = 16 * 1024;
     loop {
         let mut record: libc::passwd =
@@ -333,34 +412,47 @@ fn passwd_field(field: impl Fn(&libc::passwd) -> *mut libc::c_char) -> Option<St
             unsafe { std::mem::zeroed() };
         let mut result = std::ptr::null_mut();
         let mut buffer = vec![0u8; capacity];
-        let status =
-            // SAFETY: `record`, `buffer`, and `result` remain writable for this call; `getuid` supplies the current real user id.
-            unsafe {
-                libc::getpwuid_r(
-                    libc::getuid(),
-                    &mut record,
-                    buffer.as_mut_ptr().cast(),
-                    buffer.len(),
-                    &mut result,
-                )
-            };
+        let status = lookup(&mut PasswdRead {
+            record: &mut record,
+            buffer: &mut buffer,
+            result: &mut result,
+        });
         if status == libc::ERANGE && capacity < 1024 * 1024 {
             // When: `status` is `ERANGE`, retry with bounded larger storage instead of reading a partial record.
             capacity *= 2;
             continue;
         }
-        let value = field(&record);
-        if status != 0 || result.is_null() || value.is_null() {
-            // When: lookup `status`, `result`, or the chosen field is invalid, no trustworthy passwd value is available.
+        if status != 0 || result.is_null() {
+            // When: lookup `status` or `result` is invalid, no trustworthy passwd value is available.
             return None;
         }
-        return
-            // SAFETY: successful `getpwuid_r` stores NUL-terminated field pointers into the live `buffer`.
-            unsafe { CStr::from_ptr(value) }
-                .to_str()
-                .ok()
-                .map(str::to_string);
+        let value =
+            // SAFETY: a successful lookup filled `record` with field pointers into `buffer`.
+            unsafe { record_field(&record, &field) };
+        return value;
     }
+}
+
+/// The field of `record` that `field` chooses, as its raw bytes; `None` for a null field.
+///
+/// # Safety
+/// Every pointer `field` can return from `record` is null or points to a NUL-terminated string
+/// that outlives this call.
+#[cfg(unix)]
+// SAFETY: the caller upholds the contract above; the one dereference inside states its own.
+unsafe fn record_field(
+    record: &libc::passwd,
+    field: &impl Fn(&libc::passwd) -> *mut libc::c_char,
+) -> Option<Vec<u8>> {
+    let value = field(record);
+    if value.is_null() {
+        // When: `value` is null, the record has no such field.
+        return None;
+    }
+    let text =
+        // SAFETY: the caller guarantees `value` is a live NUL-terminated string.
+        unsafe { std::ffi::CStr::from_ptr(value) };
+    Some(text.to_bytes().to_vec())
 }
 
 #[cfg(unix)]
@@ -468,22 +560,49 @@ pub const SHELL_TOKEN_ENV: &str = "SONICTERM_SHELL_TOKEN";
 /// environment, as when SonicTerm was started from another pane, is removed first, so a child
 /// holds a token only when `extra_env` gives it its own pane's.
 pub fn apply_extra_env(builder: &mut CommandBuilder, extra_env: &[(String, String)]) {
-    builder.env_remove(SHELL_TOKEN_ENV);
+    extra_env_into(builder, extra_env);
+}
+
+/// [`apply_extra_env`] on any child environment.
+pub(super) fn extra_env_into(env: &mut impl ChildEnv, extra_env: &[(String, String)]) {
+    env.remove(SHELL_TOKEN_ENV);
     for (name, value) in extra_env {
-        builder.env(name, value);
+        env.set(name, value);
     }
 }
 
 /// Applies terminal capability, identity, and locale variables to a child command.
 pub fn apply_child_pty_env(builder: &mut CommandBuilder, term_program: &str) {
-    builder.env("TERM", "xterm-256color");
-    builder.env("COLORTERM", "truecolor");
+    child_pty_env_into(builder, term_program);
+}
+
+/// [`apply_child_pty_env`] on any child environment.
+pub(super) fn child_pty_env_into(env: &mut impl ChildEnv, term_program: &str) {
+    env.set("TERM", "xterm-256color");
+    env.set("COLORTERM", "truecolor");
     // Identify the terminal to programs that branch on TERM_PROGRAM
     // (e.g. Copilot CLI, shells, prompt frameworks). Mirrors iTerm2 /
     // WezTerm, which set TERM_PROGRAM + TERM_PROGRAM_VERSION.
-    builder.env("TERM_PROGRAM", term_program);
-    builder.env("TERM_PROGRAM_VERSION", term_program_version(term_program));
-    apply_terminal_locale_env(builder);
+    env.set("TERM_PROGRAM", term_program);
+    env.set("TERM_PROGRAM_VERSION", term_program_version(term_program));
+    apply_terminal_locale_env(env);
+}
+
+/// The shell a direct launch's `SHELL` names when the snapshot has none, as portable-pty sets it
+/// for a spawn: the passwd shell if it runs, else `/bin/sh`. It reads no environment.
+#[cfg(unix)]
+pub(super) fn passwd_default_shell() -> String {
+    passwd_default_shell_from(passwd_shell(), unix_shell_is_executable)
+}
+
+/// `passwd_shell` exactly as the record has it, untrimmed, when it runs, else `/bin/sh`: the
+/// path portable-pty's own fallback gives.
+#[cfg(unix)]
+fn passwd_default_shell_from(
+    passwd_shell: Option<String>,
+    executable: impl Fn(&Path) -> bool,
+) -> String {
+    passwd_shell.filter(|shell| executable(Path::new(shell))).unwrap_or_else(|| "/bin/sh".into())
 }
 
 #[cfg(test)]

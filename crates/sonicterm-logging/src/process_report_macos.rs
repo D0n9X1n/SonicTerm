@@ -120,13 +120,15 @@ pub(super) fn table(_cancel: &AtomicBool) -> Option<Table> {
 /// Physical footprint and its lifetime peak, the figures Activity Monitor shows as Memory.
 pub(super) fn footprint() -> ProcessFootprint {
     let info = rusage(std::process::id());
+    let current =
+        info.map_or(MemoryMetric::Unsupported, |info| MemoryMetric::Bytes(info.ri_phys_footprint));
+    let peak = info.map_or(MemoryMetric::Unsupported, |info| {
+        MemoryMetric::Bytes(info.ri_lifetime_max_phys_footprint)
+    });
     ProcessFootprint {
-        current: info
-            .map_or(MemoryMetric::Unsupported, |info| MemoryMetric::Bytes(info.ri_phys_footprint)),
+        current,
         current_label: "physical footprint",
-        peak: info.map_or(MemoryMetric::Unsupported, |info| {
-            MemoryMetric::Bytes(info.ri_lifetime_max_phys_footprint)
-        }),
+        peak: super::peak_at_least_current(peak, current),
         peak_label: "lifetime peak footprint",
     }
 }

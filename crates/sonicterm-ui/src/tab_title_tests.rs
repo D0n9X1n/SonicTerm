@@ -1,4 +1,5 @@
 use super::*;
+use sonicterm_types::multiplexer::{RMUX, TMUX};
 
 struct ProcessFamily {
     category: &'static str,
@@ -103,7 +104,7 @@ const PROCESS_FAMILIES: &[ProcessFamily] = &[
     ProcessFamily {
         category: "Remote / mux",
         application: "rmux / tmux / herdr",
-        aliases: &["rmux", "tmux", "herdr"],
+        aliases: &[RMUX, TMUX, "herdr"],
         icon: '\u{f0574}',
         glyph: "md-view-quilt",
     },
@@ -458,7 +459,7 @@ fn cwd_takes_precedence_and_is_reduced_to_two_components() {
 // Multiplexer titles identify the selected session/window even when its shell reports a CWD.
 #[test]
 fn multiplexer_titles_take_precedence_over_cwd() {
-    for process in ["rmux", "RMUX", "tmux", "screen", "herdr"] {
+    for process in [RMUX, &RMUX.to_uppercase(), TMUX, "screen", "herdr"] {
         let title = format_tab_title(
             0,
             Some("/work/project"),
@@ -469,7 +470,7 @@ fn multiplexer_titles_take_precedence_over_cwd() {
         assert!(format_tab_title(0, Some("/work/project"), Some(process), Some(" "))
             .ends_with("work/project"));
     }
-    for process in ["zsh", "rmux-helper", "/bin/rmux", "herdr-core"] {
+    for process in ["zsh", "rmux-helper", &format!("/bin/{RMUX}"), "herdr-core"] {
         assert!(format_tab_title(0, Some("/work/project"), Some(process), Some("session"))
             .ends_with("work/project"));
     }
@@ -594,4 +595,16 @@ fn program_icons_list_every_glyph_the_mapping_returns() {
     for fallback in [icon_for_process(None, true), icon_for_process(None, false)] {
         assert!(listed.contains(&fallback), "fallback {fallback:?} is not listed");
     }
+}
+
+/// A launched program's file name is shown exactly, spaces included: an all-space or space-padded
+/// Unix file name is still that program, never the bare `shell` label.
+#[test]
+fn a_launched_name_keeps_its_spaces() {
+    for name in ["   ", " watch ", "two words"] {
+        let title = format_tab_title_launched(0, None, None, None, Some(name));
+        assert!(title.ends_with(&format!(" {name}")), "{title:?} for {name:?}");
+        assert!(!title.ends_with("shell"), "{title:?}");
+    }
+    assert!(format_tab_title_launched(0, None, None, None, Some("")).ends_with("shell"));
 }

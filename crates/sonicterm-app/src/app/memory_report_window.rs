@@ -621,6 +621,7 @@ impl App {
                     // A tab opened there: that window takes keyboard focus, so the next keystroke
                     // reaches the new tab instead of the report.
                     self.request_window_focus(target);
+                    self.await_redirect_focus(report_id, target);
                 }
                 Some(handled)
             }

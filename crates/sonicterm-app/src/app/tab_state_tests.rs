@@ -6,6 +6,7 @@ use sonicterm_io::proc_info::ForegroundProcess;
 use sonicterm_ui::{tab_title::format_tab_title, tabs::TabBar};
 
 use super::*;
+use sonicterm_types::multiplexer::TMUX;
 
 /// A one-tab bar with no custom title, and a pane whose parser has consumed `output`.
 fn single_tab(output: &[u8]) -> (TabBar, PaneState, Arc<Mutex<Parser>>) {
@@ -74,7 +75,7 @@ const TITLE_FIXTURES: [&[u8]; 4] = [
 #[test]
 fn without_osc1_the_label_and_caption_are_unchanged() {
     for output in TITLE_FIXTURES {
-        for name in ["zsh", "tmux"] {
+        for name in ["zsh", TMUX] {
             let (mut tabs, mut pane, parser) = single_tab(output);
             cache(&mut pane, name);
             refresh_active_tab_title(&mut tabs, 0, &pane, &parser.lock(), 0);
@@ -159,10 +160,22 @@ fn a_direct_launch_is_named_by_its_program_until_something_better_is_known() {
     let tab = tabs.active().expect("one tab");
     assert_eq!(tab.title, format_tab_title(0, None, Some("sleep"), Some("sleep")));
     assert!(!tab.title.ends_with("shell"), "{:?}", tab.title);
-    // The foreground process, once known, names it as it would any tab.
-    cache(&mut pane, "vim");
-    refresh_active_tab_title(&mut tabs, 0, &pane, &parser.lock(), 0);
-    assert_eq!(tabs.active().unwrap().title, format_tab_title(0, None, Some("vim"), None));
+    // A foreground process, once known, picks the icon; the program is still the body, in place of
+    // `shell`, whether the process is the program itself or another.
+    for foreground in ["sleep", "vim"] {
+        cache(&mut pane, foreground);
+        refresh_active_tab_title(&mut tabs, 0, &pane, &parser.lock(), 0);
+        let title = &tabs.active().unwrap().title;
+        let expected = sonicterm_ui::tab_title::format_tab_title_launched(
+            0,
+            None,
+            Some(foreground),
+            None,
+            Some("sleep"),
+        );
+        assert_eq!(title, &expected);
+        assert!(title.ends_with(" sleep"), "{title:?}");
+    }
     // An index-like file name is kept whole.
     let (mut tabs, mut pane, parser) = single_tab(b"");
     pane.launched_program = Some("#7 watch".into());
@@ -170,4 +183,20 @@ fn a_direct_launch_is_named_by_its_program_until_something_better_is_known() {
     tabs.recompute_all_titles();
     let title = &tabs.active().unwrap().title;
     assert!(title.starts_with("#1 ") && title.ends_with("#7 watch"), "{title:?}");
+}
+
+/// A blank OSC title names nothing, so a direct launch is still named by its program; and the
+/// program is never taken for an OSC title, so a folder still names the body, even for a program
+/// called like a multiplexer, whose OSC title would otherwise win.
+#[test]
+fn a_direct_launchs_program_is_the_last_fallback_never_a_title() {
+    let (mut tabs, mut pane, parser) = single_tab(b"\x1b]2;   \x07");
+    pane.launched_program = Some("sleep".into());
+    refresh_active_tab_title(&mut tabs, 0, &pane, &parser.lock(), 0);
+    assert!(tabs.active().unwrap().title.ends_with(" sleep"), "{:?}", tabs.active().unwrap().title);
+    let (mut tabs, mut pane, parser) = single_tab(b"\x1b]7;file://localhost/work/project\x07");
+    pane.launched_program = Some(TMUX.into());
+    refresh_active_tab_title(&mut tabs, 0, &pane, &parser.lock(), 0);
+    let title = &tabs.active().unwrap().title;
+    assert!(title.ends_with("work/project"), "the folder, not the program name: {title:?}");
 }
