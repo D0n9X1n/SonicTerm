@@ -99,3 +99,47 @@ fn a_later_server_flag_is_refused() {
         multiplexer_command(TMUX, &server, ["split-window", "-l", "3", "-s"]).expect("ok");
     assert_eq!(argv(&ordinary), [TMUX, "-L", "x", "split-window", "-l", "3", "-s"]);
 }
+
+/// tmux reads `-uLqa-two` as `-u` plus `-L qa-two` and `-2uS/tmp/x` as `-2 -u -S /tmp/x`, so a
+/// cluster holding `L` or `S` before the command is refused, as is a second `-L`.
+#[test]
+fn a_server_letter_in_an_option_cluster_is_refused() {
+    let server = Server::Name("qa-one".into());
+    for args in [&["-uLqa-two", "list-sessions"][..], &["-2uS/tmp/x", "ls"], &["-Lx", "-Ly"]] {
+        let refused = multiplexer_command(TMUX, &server, args);
+        assert!(matches!(refused, Err(MultiplexerCommandError::LaterServerFlag(_))), "{args:?}");
+    }
+}
+
+/// `-f file`, `-c` and any letter outside the known no-value set are refused before the
+/// command.
+#[test]
+fn a_value_taking_or_unknown_option_is_refused() {
+    let server = Server::Name("x".into());
+    for args in [&["-f", "file", "ls"][..], &["-ffile"], &["-c", "true"], &["-x", "ls"], &["-uq"]] {
+        let refused = multiplexer_command(TMUX, &server, args);
+        assert!(matches!(refused, Err(MultiplexerCommandError::UnknownOption(_))), "{args:?}");
+    }
+}
+
+/// After the command word, a word equal to or starting with `-L` or `-S` is refused.
+#[test]
+fn a_server_flag_after_the_command_is_refused() {
+    let server = Server::Name("x".into());
+    for args in [&["ls", "-S", "x"][..], &["ls", "-Lother"], &["--", "ls", "-L", "y"]] {
+        let refused = multiplexer_command(TMUX, &server, args);
+        assert!(matches!(refused, Err(MultiplexerCommandError::LaterServerFlag(_))), "{args:?}");
+    }
+}
+
+/// Known no-value options, clustered or not, stay accepted before the command, and command
+/// flags such as `-f` and `-t` stay accepted after it.
+#[test]
+fn known_options_before_the_command_stay_accepted() {
+    let server = Server::Name("qa-one".into());
+    let known = multiplexer_command(TMUX, &server, ["-u", "-2N", "list-sessions"]).expect("ok");
+    assert_eq!(argv(&known), [TMUX, "-L", "qa-one", "-u", "-2N", "list-sessions"]);
+    let flags = multiplexer_command(TMUX, &server, ["display", "-p", "-t", "=s:", "-F", "#{x}"])
+        .expect("ok");
+    assert_eq!(argv(&flags), [TMUX, "-L", "qa-one", "display", "-p", "-t", "=s:", "-F", "#{x}"]);
+}

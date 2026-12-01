@@ -38,6 +38,7 @@ python3 scripts/local-gate.py
 | `perf-scenarios-frame-texture-clippy` | `cargo clippy --locked -p sonicterm-app --example perf_scenarios --features perf-frame-texture -- -D warnings` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-checks`, `linux-core` |
 | `perf-scenarios-echo-trace-clippy` | `cargo clippy --locked -p sonicterm-app --example perf_scenarios --features perf-echo-trace -- -D warnings` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-checks`, `linux-core` |
 | `perf-scenarios-harness-api-clippy` | `python3 scripts/harness-target.py --cfgs perf_atlas_retry_api,perf_s10_attribution_api,perf_completeness_api,perf_dispatch_timeline_api,perf_echo_timeline_api,perf_guard_spans_api,perf_taskbar_progress_api -- cargo clippy --locked -p sonicterm-app --example perf_scenarios --all-targets --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim -- -D warnings` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-checks`, `linux-core` |
+| `command-length` | `python3 scripts/check-command-length.py -- cargo rustc --locked -p sonicterm-app --example perf_scenarios --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim --profile check -- --emit=metadata` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-checks`, `linux-core` |
 | `perf-scenarios-harness-api-echo-trace-clippy` | `python3 scripts/harness-target.py --cfgs perf_atlas_retry_api,perf_s10_attribution_api,perf_completeness_api,perf_dispatch_timeline_api,perf_echo_timeline_api,perf_guard_spans_api,perf_taskbar_progress_api -- cargo clippy --locked -p sonicterm-app --example perf_scenarios --all-targets --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim,perf-echo-trace -- -D warnings` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-checks`, `linux-core` |
 | `doc` | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-checks`, `linux-core` |
 | `doc-resource-features` | `RUSTDOCFLAGS="-D warnings" cargo doc -p sonicterm-resource --all-features --no-deps` | macOS, Windows, Linux | `local` | `rust` | `linux-core` |
@@ -698,26 +699,35 @@ query, `-V`. In Python the helper is `scripts/multiplexer.py`
 (`multiplexer_argv(program, ("-L", name), *args)` and
 `multiplexer_version_argv(program)`). In Rust the program names live in
 `sonicterm_types::multiplexer`, and sonicterm-app's tests build commands with
-the test-only `multiplexer_command(program, &Server)` and
-`multiplexer_version_command(program)`. No tracked shell, PowerShell or
-workflow file starts a multiplexer, so there is no shell helper.
+the test-only `multiplexer_command(program, &Server, args)` and
+`multiplexer_version_command(program)`. Callers import the helper's `TMUX` or
+`RMUX` constant and pass it only to the helper.
 
-`scripts/check-scoped-multiplexer.py` reads structure, not text, in every
-tracked script, workflow, Python file and Rust source under `scripts/`,
-`.github/` and each crate's `src/`, `tests/`, `examples/` and `benches/`. In
-Python (read with `ast`) it flags a process call (`subprocess.*`, `os.exec*`,
-`os.spawn*`, `os.system`, `Popen`) whose program is tmux or rmux, and any
-string whose whole value is such a name. In Rust it skips comments and flags
-`Command::new` with such a name and any string literal that is only a name. In
-shell, workflow `run:` values and PowerShell it flags a tmux or rmux word in
-command position: the first word, after a separator, substitution, keyword,
-assignment or wrapper such as `env` or `sudo`, and in PowerShell after `&` or
-as `Start-Process`'s program. A comment never continues onto the next line.
-Prose is never a finding: comments, docstrings, a longer string holding the
-word, and a word in argument position. There is no allow comment. The only
-exemptions are the two helpers' own files. Findings print as `path:line
-reason`; the step exits 1 on a finding and 2 when a file cannot be read or
-parsed. It runs the helper's and the checker's contract tests first.
+Both helpers read the caller's arguments as tmux reads its argv. Option
+clusters run until the first word that is not one (or `--`), and that word is
+the command. Before the command only the no-value options `-2 -C -D -l -N -u
+-v -V` are accepted, alone or clustered. A cluster holding `L` or `S` is
+refused, because tmux reads `-uLqa-two` as `-u` plus a second `-L qa-two`,
+which selects another server. A caller's `-f` and any other letter are refused
+too, so the inserted server is the only option that takes a value; the Python
+helper's `no_config=True` also inserts `-f /dev/null` right after it, so
+neither the user's nor the system-wide configuration is read. From the command on, a
+word equal to `-L` or `-S`, or starting with either, is refused.
+
+`scripts/check-scoped-multiplexer.py` is deny by default and reads no call
+forms. Any occurrence of the word `tmux` or `rmux`, in any case, as a whole
+word (a path, `.exe` and a hyphenated word count, `TMUX_PANE` does not), fails
+in code, strings, comments and prose alike. The scan covers every tracked
+`.py`, `.rs`, `.sh`, `.bash` and `.ps1` file, and every `run:` value in
+`.github/workflows/*.yml`, but not the vendored trees. In Python and Rust the
+helper's bare `TMUX` or `RMUX` constant is not the word; renaming it on import
+(`as`) fails. The helper modules and their own test files are exempt. The one
+exception is the named `ALLOWLIST` inside the checker: entries of (path, a
+stable substring of the line, reason) for prose, messages, doc strings and
+recorded data, and an entry that no longer allows any line is a finding. There
+is no allow comment. Markdown and the wiki are not scanned. Findings print as
+`path:line reason`; the step exits 1 on a finding and 2 when a file cannot be
+read. It runs the helper's and the checker's contract tests first.
 
 ### Reading the table
 

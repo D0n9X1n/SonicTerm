@@ -10,8 +10,16 @@ its server first: `multiplexer_argv(program, ("-L", name), *args)` gives
 case, with or without `.exe`. A server value is refused when it is empty, starts with `-`, or
 holds whitespace, a NUL or a shell metacharacter (`<>|&;` backtick `$()`), so `-L >log` or
 `-L -V` can never name the server, and `-L default` (any case) is refused because it names the
-default server. A later `-L` or `-S` in `args`, alone, joined (`-Sfoo`) or after `--`, is
-refused too, since tmux reads the last one and `-S` overrides `-L`. Refusals raise `ValueError`; nothing here starts a process.
+default server.
+
+`args` is read as tmux reads its own argv. Option clusters (`-uv`) run until the first word that
+is not one, or until `--`; that word is the command. Before it, only the letters in
+`OPTION_LETTERS` are accepted, all of which take no value: a cluster holding `L` or `S`
+(`-uLother`, which tmux reads as `-u -L other`), `-f`, `-c`, `-T` or any unknown letter is
+refused, so the inserted server (and `-f /dev/null` when the caller asks for `no_config`) is the
+only value-taking option. From the command on, a word
+equal to `-L` or `-S` or starting with either is refused. Refusals raise `ValueError`; nothing
+here starts a process.
 
 `scripts/check-scoped-multiplexer.py` treats this module as the only place a tmux or rmux
 program name may be written as a string literal.
@@ -30,6 +38,8 @@ PROGRAMS = (TMUX, RMUX)
 # inside one would otherwise talk to that server.
 VARIABLE_PREFIXES = ("TMUX", "RMUX")
 SERVER_FLAGS = ("-L", "-S")
+# tmux's global option letters that take no value; every other letter before the command is refused.
+OPTION_LETTERS = frozenset("2CDlNuvV")
 # tmux's own socket name for the default server, refused as a `-L` value in any case.
 DEFAULT_SERVER = "default"
 _PROGRAM = re.compile(r"(?:tmux|rmux)(?:\.exe)?", re.IGNORECASE)
@@ -72,21 +82,44 @@ def server_arguments(server: tuple[str, PathText]) -> list[str]:
 
 
 def refuse_server_flags(args: tuple[str, ...]) -> None:
-    """Refuse a later `-L` or `-S` among `args`, alone or joined to its value, before or after
-    `--`: tmux reads the last one, and `-S` overrides `-L`, so the private server would no
-    longer be the one named."""
+    """Read `args` as tmux reads its argv and refuse anything that could name another server:
+    before the command, an option cluster holding `L` or `S` or any letter outside
+    `OPTION_LETTERS`; from the command on, a word equal to or starting with `-L` or `-S`."""
+    command = False
     for arg in args:
         if not isinstance(arg, str):
             raise ValueError(f"an argument is a string, not {arg!r}")
+        if not command:
+            if arg == "--":
+                command = True
+                continue
+            if arg.startswith("-") and arg != "-":
+                letters = arg[1:]
+                if "L" in letters or "S" in letters:
+                    raise ValueError(f"a later server flag would override the private server: {arg!r}")
+                unknown = sorted(set(letters) - OPTION_LETTERS)
+                if unknown:
+                    raise ValueError(f"an option before the command is not a known no-value tmux option: {arg!r}")
+                continue
+            command = True
         if arg.startswith(SERVER_FLAGS):
             raise ValueError(f"a later server flag would override the private server: {arg!r}")
 
 
-def multiplexer_argv(program: PathText, server: tuple[str, PathText], *args: str) -> list[str]:
-    """`[program, flag, value, *args]`: a command line for the private server `server`."""
+# The one configuration file the helper itself may name: none at all.
+NO_CONFIG = ("-f", "/dev/null")
+
+
+def multiplexer_argv(program: PathText, server: tuple[str, PathText], *args: str,
+                     no_config: bool = False) -> list[str]:
+    """`[program, flag, value, *args]`: a command line for the private server `server`. With
+    `no_config`, `-f /dev/null` follows the server, so neither the user's nor the system-wide
+    configuration is read; a caller's own `-f` is refused either way."""
     program_name(program)
+    if not isinstance(no_config, bool):
+        raise ValueError(f"no_config is True or False, not {no_config!r}")
     refuse_server_flags(args)
-    return [os.fspath(program), *server_arguments(server), *args]
+    return [os.fspath(program), *server_arguments(server), *(NO_CONFIG if no_config else ()), *args]
 
 
 def multiplexer_version_argv(program: PathText) -> list[str]:

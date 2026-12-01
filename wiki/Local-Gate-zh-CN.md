@@ -554,6 +554,16 @@ bless 运行会重写该表、以十六进制打印每个变化的栅格，并�
 覆盖面积。如果不同 host 在抗锯齿 texel 上不一致，请报告逐 texel
 差异；由维护者选择有文档记录的容差或按平台分开的表。
 
+## 编译器命令长度
+
+Windows 拒绝超过 32,767 个字符的命令行（os error 206）。Cargo 会把这么长的编译器命令改用
+`@argfile` 重试，但只有 Cargo 直接启动的程序会读取该文件。因此启用 cfg 的 harness lint 把
+`RUSTC_WORKSPACE_WRAPPER` 设为当前工具链自身的 `clippy-driver`（来自 `rustc --print sysroot`），
+而不是 `PATH` 上的 rustup 代理，因为代理会再次以内联的全部参数启动真正的 driver。`command-length`
+（`scripts/check-command-length.py`）重新构建 workspace 中最长的编译器命令，即启用全部 harness API
+功能的 `perf_scenarios` 示例，从 Cargo 的详细输出中读取它，超过 30,000 个字符即失败，并写明占用
+长度的参数。每个依赖都会增加一条 `-L dependency=`，所以命令长度随依赖图增长。
+
 ## 源文件大小与工具模块
 
 `source-size` 还检查 Rust 测试文件是否按所有者命名，并具有受测试条件约束的 `#[path]` 声明。

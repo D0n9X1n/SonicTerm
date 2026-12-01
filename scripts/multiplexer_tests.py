@@ -85,6 +85,56 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(multiplexer.multiplexer_argv(TMUX, ("-L", "x"), "split-window", "-l", "3", "-s"),
                          [TMUX, "-L", "x", "split-window", "-l", "3", "-s"])
 
+    def test_a_server_letter_in_an_option_cluster_is_refused(self):
+        """tmux reads `-uLqa-two` as `-u` plus `-L qa-two`, and `-2uS/tmp/x` as `-2 -u -S /tmp/x`,
+        so a cluster holding L or S before the command is refused."""
+        for args in (("-uLqa-two", "list-sessions"), ("-2uS/tmp/x", "ls"), ("-Lx", "-Ly"), ("-vL", "y")):
+            with self.assertRaises(ValueError, msg=repr(args)):
+                multiplexer.multiplexer_argv(TMUX, ("-L", "qa-one"), *args)
+
+    def test_a_value_taking_or_unknown_option_is_refused(self):
+        """`-f file`, `-c`, `-T` and any letter outside the known no-value set are refused before the command."""
+        for args in (("-f", "file", "ls"), ("-ffile",), ("-c", "true"), ("-T", "RGB"), ("-x", "ls"), ("-uq", "ls")):
+            with self.assertRaises(ValueError, msg=repr(args)):
+                multiplexer.multiplexer_argv(TMUX, ("-L", "x"), *args)
+
+    def test_a_server_flag_after_the_command_is_refused(self):
+        """After the command word, a word equal to or starting with -L or -S is refused."""
+        for args in (("ls", "-S", "x"), ("ls", "-Lother"), ("new-session", "-d", "-Sfoo"), ("--", "ls", "-L", "y")):
+            with self.assertRaises(ValueError, msg=repr(args)):
+                multiplexer.multiplexer_argv(TMUX, ("-L", "x"), *args)
+
+    def test_known_options_before_the_command_stay_accepted(self):
+        """Known no-value options, clustered or not, and command flags such as -f or -t stay accepted."""
+        self.assertEqual(multiplexer.multiplexer_argv(TMUX, ("-L", "qa-one"), "-u", "-2N", "list-sessions"),
+                         [TMUX, "-L", "qa-one", "-u", "-2N", "list-sessions"])
+        self.assertEqual(multiplexer.multiplexer_argv(TMUX, ("-L", "x"), "display", "-p", "-t", "=s:", "-F", "#{x}"),
+                         [TMUX, "-L", "x", "display", "-p", "-t", "=s:", "-F", "#{x}"])
+        self.assertEqual(multiplexer.multiplexer_argv(TMUX, ("-L", "x"), "-l", "--", "ls"),
+                         [TMUX, "-L", "x", "-l", "--", "ls"])
+
+    def test_no_config_inserts_dev_null_after_the_server(self):
+        """`no_config=True` puts `-f /dev/null` right after the server and before the caller's
+        arguments; without it no `-f` is inserted."""
+        self.assertEqual(multiplexer.multiplexer_argv(TMUX, ("-L", "qa-one"), "ls", no_config=True),
+                         [TMUX, "-L", "qa-one", "-f", "/dev/null", "ls"])
+        self.assertEqual(multiplexer.multiplexer_argv(RMUX, ("-S", "/private/tmp/s"), no_config=True),
+                         [RMUX, "-S", "/private/tmp/s", "-f", "/dev/null"])
+        self.assertEqual(multiplexer.multiplexer_argv(TMUX, ("-L", "x"), "ls"), [TMUX, "-L", "x", "ls"])
+
+    def test_a_caller_config_is_refused_with_or_without_no_config(self):
+        """A caller's own `-f`, separate or joined, is refused whether or not the helper inserts one."""
+        for no_config in (False, True):
+            for args in (("-f", "x", "ls"), ("-fx", "ls"), ("-uf", "x")):
+                with self.assertRaises(ValueError, msg=(no_config, args)):
+                    multiplexer.multiplexer_argv(TMUX, ("-L", "x"), *args, no_config=no_config)
+
+    def test_no_config_is_a_boolean(self):
+        """A truthy value that is not `True`, such as a path, is refused rather than read as yes."""
+        for value in ("/etc/tmux.conf", 1, None):
+            with self.assertRaises(ValueError, msg=repr(value)):
+                multiplexer.multiplexer_argv(TMUX, ("-L", "x"), "ls", no_config=value)
+
     def test_a_path_value_is_accepted(self):
         """A path object names an `-S` server as its text."""
         self.assertEqual(multiplexer.server_arguments(("-S", PurePosixPath("/private/tmp/s"))),

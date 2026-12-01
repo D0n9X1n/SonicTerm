@@ -3,6 +3,7 @@
 from __future__ import annotations
 from pathlib import Path
 import re
+import sys
 import textwrap
 import unittest
 from unittest import mock
@@ -186,7 +187,7 @@ class HarnessFlagTests(unittest.TestCase):
                           for plan in lint[1:]}, {("perf_scenarios", False), ("perf_scenarios", True),
                                                  ("perf_scenarios_alloc", False)})
         self.assertIn("--test", lint[2].argv)
-        self.assertEqual(lint[2].env, (("RUSTC_WORKSPACE_WRAPPER", "clippy-driver"),))
+        self.assertEqual(lint[2].env, (("RUSTC_WORKSPACE_WRAPPER", gate_harness.CLIPPY_DRIVER),))
         self.assertNotIn("RUSTFLAGS=", gate_harness.command_text(test))
         self.assertIn("harness-target.py", gate_harness.command_text(test))
 
@@ -200,6 +201,32 @@ class HarnessFlagTests(unittest.TestCase):
         self.assertIn(step, gate_cli.select_steps("macos"))
         self.assertNotIn(step, gate_cli.select_steps("windows"))
         self.assertNotIn(step, gate_cli.select_steps("linux"))
+
+    def test_the_lint_wrapper_is_the_toolchains_own_clippy_driver(self):
+        # A rustup proxy as the wrapper restarts the real driver with every argument inline, past
+        # Cargo's @argfile retry, so a long -L list fails with Windows os error 206.
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            suffix = ".exe" if sys.platform == "win32" else ""
+            driver = Path(root) / "bin" / f"clippy-driver{suffix}"
+            driver.parent.mkdir()
+            driver.write_text("")
+            ran = []
+
+            def run(argv, **kwargs):
+                ran.append(argv)
+                return mock.Mock(stdout=f"{root}\n")
+
+            step = gate_model.Step("lint-target-1", ("cargo", "rustc"), ("windows",), 60, "local", (), (),
+                                   env=(("RUSTC_WORKSPACE_WRAPPER", "clippy-driver"),))
+            resolved = gate_harness.with_toolchain_clippy_driver(step, {}, run)
+            self.assertEqual(dict(resolved.env)["RUSTC_WORKSPACE_WRAPPER"], str(driver))
+            self.assertEqual(ran, [["rustc", "--print", "sysroot"]])
+            plain = gate_model.Step("lint-target-0", ("cargo", "clippy"), ("windows",), 60, "local", (), ())
+            self.assertIs(gate_harness.with_toolchain_clippy_driver(plain, {}, run), plain)
+            driver.unlink()
+            with self.assertRaisesRegex(ValueError, "no clippy-driver"):
+                gate_harness.with_toolchain_clippy_driver(step, {}, run)
 
     def test_cfg_on_lint_preserves_every_consuming_target_cfg_pair(self):
         # --all-targets previously covered both roots and all seven API cfgs. Check the consumer

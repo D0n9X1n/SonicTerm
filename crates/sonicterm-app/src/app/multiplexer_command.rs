@@ -5,8 +5,11 @@
 //! built here names its private server first, and a server value that could be read as
 //! something else (empty, flag-looking, or holding whitespace, a NUL or a shell metacharacter)
 //! is refused, as is `-L default` in any case, which names the default server. The caller's
-//! arguments are given here too, and a later `-L` or `-S` among them (alone, joined to its
-//! value, or after `--`) is refused, since tmux reads the last one and `-S` overrides `-L`.
+//! arguments are given here too and read as tmux reads its argv: option clusters run until the
+//! first word that is not one (or `--`), and that word is the command. Before it, only the
+//! no-value letters in `OPTION_LETTERS` are accepted, so a cluster holding `L` or `S`
+//! (`-uLother` is `-u -L other` to tmux), `-f` or any unknown letter is refused. From the
+//! command on, a word equal to or starting with `-L` or `-S` is refused.
 //! The only command without a server is the version query, which starts none.
 //! Nothing here runs a command.
 
@@ -40,7 +43,13 @@ pub(crate) enum MultiplexerCommandError {
     DefaultServer,
     /// A caller's argument is a later `-L` or `-S`, which would override the private server.
     LaterServerFlag(String),
+    /// An option before the command is not one of tmux's known no-value options.
+    UnknownOption(String),
 }
+
+/// tmux's global option letters that take no value; every other letter before the command is
+/// refused.
+const OPTION_LETTERS: &[char] = &['2', 'C', 'D', 'l', 'N', 'u', 'v', 'V'];
 
 /// Shell metacharacters a server value may not hold.
 const REFUSED_CHARACTERS: &[char] = &['<', '>', '|', '&', ';', '`', '$', '(', ')', '\0'];
@@ -81,6 +90,38 @@ fn server_arguments(server: &Server) -> Result<(&'static str, &OsStr), Multiplex
     Ok((flag, value))
 }
 
+/// Reads `args` as tmux reads its argv and refuses anything that could name another server:
+/// before the command, an option cluster holding `L` or `S` or any letter outside
+/// `OPTION_LETTERS`; from the command on, a word equal to or starting with `-L` or `-S`.
+fn refuse_server_flags<'a>(
+    args: impl Iterator<Item = &'a OsStr>,
+) -> Result<(), MultiplexerCommandError> {
+    let mut command = false;
+    for arg in args {
+        let text = arg.to_string_lossy();
+        if !command {
+            if text == "--" {
+                command = true;
+                continue;
+            }
+            if let Some(letters) = text.strip_prefix('-').filter(|letters| !letters.is_empty()) {
+                if letters.contains(['L', 'S']) {
+                    return Err(MultiplexerCommandError::LaterServerFlag(text.into_owned()));
+                }
+                if !letters.chars().all(|letter| OPTION_LETTERS.contains(&letter)) {
+                    return Err(MultiplexerCommandError::UnknownOption(text.into_owned()));
+                }
+                continue;
+            }
+            command = true;
+        }
+        if text.starts_with("-L") || text.starts_with("-S") {
+            return Err(MultiplexerCommandError::LaterServerFlag(text.into_owned()));
+        }
+    }
+    Ok(())
+}
+
 /// A command for `program` with its private `server` as the first two arguments, then `args`,
 /// none of which may be a later `-L` or `-S`.
 pub(crate) fn multiplexer_command<I, A>(
@@ -95,12 +136,7 @@ where
     let program = checked_program(program.as_ref())?;
     let (flag, value) = server_arguments(server)?;
     let args: Vec<A> = args.into_iter().collect();
-    for arg in &args {
-        let text = arg.as_ref().to_string_lossy();
-        if text.starts_with("-L") || text.starts_with("-S") {
-            return Err(MultiplexerCommandError::LaterServerFlag(text.into_owned()));
-        }
-    }
+    refuse_server_flags(args.iter().map(AsRef::as_ref))?;
     let mut command = Command::new(program);
     command.arg(flag).arg(value).args(args);
     Ok(command)

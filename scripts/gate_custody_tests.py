@@ -379,7 +379,7 @@ class CustodyPolicyTests(unittest.TestCase):
                          {"clippy", "app-library-clippy", "perf-scenarios-counters-clippy", "perf-scenarios-frame-texture-clippy",
                           "perf-scenarios-echo-trace-clippy", "perf-scenarios-harness-api-clippy",
                           "perf-scenarios-harness-api-echo-trace-clippy", "doc",
-                          "doc-resource-features", "release-windows", "windows-perf-build"})
+                          "doc-resource-features", "release-windows", "windows-perf-build", "command-length"})
         self.assertEqual(gate_test_fixture.python_step("mixed", "pass").windows_policy, gate_model.WindowsPolicy.STRICT)
 
     def test_every_compile_only_step_may_pass_after_a_forced_cleanup(self):

@@ -124,7 +124,7 @@ _COMPILE_ONLY_STEPS = frozenset(("clippy", "app-library-clippy", "perf-scenarios
                                  "perf-scenarios-echo-trace-clippy", "perf-scenarios-harness-api-clippy",
                                  "perf-scenarios-harness-api-echo-trace-clippy", "doc",
                                  "doc-resource-features", "release-windows", "windows-perf-build",
-                                 "check-previous-release"))
+                                 "check-previous-release", "command-length"))
 
 
 @dataclass(frozen=True)

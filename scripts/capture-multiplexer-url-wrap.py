@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Record the bytes tmux and rmux write to their outer terminal for a long, wrapping URL.
+"""Record the bytes each multiplexer writes to its outer terminal for a long, wrapping URL.
 
 Each case starts the multiplexer in a pseudo-terminal of fixed size, with a private `-L`
-socket and `-f /dev/null`, lets a program inside print a long URL, and saves exactly what
-the multiplexer drew. Every command line comes from `multiplexer.py`, which puts the private
-`-L` server first. The path-detection unit tests in sonicterm-app replay these
+socket, `-f /dev/null` (so neither the user's nor the system-wide configuration is read) and
+a private, empty `HOME` as a second guard, lets a program inside print a long URL, and saves
+exactly what the multiplexer drew. Every full command line comes from
+`multiplexer.multiplexer_argv(..., no_config=True)`, which puts the private `-L` server and
+`-f /dev/null` first and refuses a caller's `-f` and any later server flag. The path-detection unit tests in sonicterm-app replay these
 recordings, so the layout constants here are mirrored in `path_target_tests.rs`.
 
 Cases, for each multiplexer:
@@ -39,6 +41,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import termios
 import time
 
@@ -114,39 +117,52 @@ def visible_fragments(case: str) -> list[str]:
 def multiplexer_commands(binary: str, socket_name: str, case: str) -> tuple[list[list[str]], list[str], int]:
     """Setup commands to run first, the client command line to record, and the outer width.
 
-    tmux runs a `;`-chained command line, so one client both builds and shows the session.
-    rmux runs only the first command of such a chain, so its session is built detached
-    (created at the recording size, status line off, split) and the recorded client attaches.
+    `multiplexer.TMUX` runs a `;`-chained command line, so one client both builds and shows the
+    session. `multiplexer.RMUX` runs only the first command of such a chain, so its session is
+    built detached (created at the recording size, status line off, split) and the recorded
+    client attaches. Each full argv is built by the helper, never extended after it.
     """
     _, split, _ = CASES[case]
     inner = "printf '%s\\n' " + " ".join(shlex.quote(line) for line in program_lines(case)) + "; sleep 60"
-    base = multiplexer.multiplexer_argv(binary, ("-L", socket_name), "-f", "/dev/null")
+    server = ("-L", socket_name)
+
+    def argv(*args: str) -> list[str]:
+        return multiplexer.multiplexer_argv(binary, server, *args, no_config=True)
+
     columns = SPLIT_COLUMNS if split else FULL_COLUMNS
     if multiplexer.program_name(binary) == multiplexer.TMUX:
         if split:
-            client = base + [
+            client = argv(
                 "new-session", "/bin/sh", "-c", "sleep 60", ";",
                 "set", "-g", "status", "off", ";",
                 "split-window", "-h", "-l", str(RIGHT_PANE_COLUMNS), "/bin/sh", "-c", inner,
-            ]
+            )
         else:
-            client = base + ["new-session", "/bin/sh", "-c", inner, ";", "set", "-g", "status", "off"]
+            client = argv("new-session", "/bin/sh", "-c", inner, ";", "set", "-g", "status", "off")
         return [], client, columns
-    first_program = ["/bin/sh", "-c", "sleep 60"] if split else ["/bin/sh", "-c", inner]
+    first_program = ("/bin/sh", "-c", "sleep 60") if split else ("/bin/sh", "-c", inner)
     setup = [
-        base + ["new-session", "-d", "-x", str(columns), "-y", str(SCREEN_ROWS)] + first_program,
-        base + ["set", "-g", "status", "off"],
+        argv("new-session", "-d", "-x", str(columns), "-y", str(SCREEN_ROWS), *first_program),
+        argv("set", "-g", "status", "off"),
     ]
     if split:
-        setup.append(base + ["split-window", "-h", "-l", str(RIGHT_PANE_COLUMNS), "/bin/sh", "-c", inner])
-    return setup, base + ["attach-session"], columns
+        setup.append(argv("split-window", "-h", "-l", str(RIGHT_PANE_COLUMNS), "/bin/sh", "-c", inner))
+    return setup, argv("attach-session"), columns
+
+
+# The private, empty home every multiplexer runs with, set by `main`, so it reads no user configuration.
+PRIVATE_HOME = ""
 
 
 def clean_environment() -> dict[str, str]:
-    """This process's environment without multiplexer variables, with a fixed terminal type and locale."""
+    """This process's environment without multiplexer variables, with a private empty home and
+    a fixed terminal type and locale."""
+    if not PRIVATE_HOME:
+        raise RuntimeError("the private home is not set")
     environment = {name: value for name, value in os.environ.items()
                    if not name.startswith(multiplexer.VARIABLE_PREFIXES)}
-    environment.update(TERM="xterm-256color", LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8")
+    environment.update(TERM="xterm-256color", LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8",
+                       HOME=PRIVATE_HOME, XDG_CONFIG_HOME=os.path.join(PRIVATE_HOME, ".config"))
     return environment
 
 
@@ -205,11 +221,11 @@ def record(binary: str, case: str) -> tuple[bytes, list[str]]:
                 break
             if not refreshed and complete_at is None and time.monotonic() - started >= REFRESH_AFTER_S:
                 # A slow first draw is retried once by asking the server to redraw the client.
-                run_bounded(multiplexer.multiplexer_argv(binary, ("-L", socket_name), "refresh-client"))
+                run_bounded(multiplexer.multiplexer_argv(binary, ("-L", socket_name), "refresh-client", no_config=True))
                 refreshed = True
     finally:
         # The stop, like every command, names the private server, so only that one ends.
-        run_bounded(multiplexer.multiplexer_argv(binary, ("-L", socket_name), "kill-server"))
+        run_bounded(multiplexer.multiplexer_argv(binary, ("-L", socket_name), "kill-server", no_config=True))
         if process is not None:
             reap(process)
         if controller is not None:
@@ -220,6 +236,14 @@ def record(binary: str, case: str) -> tuple[bytes, list[str]]:
 
 def main() -> int:
     """Record the requested cases and report any recording that lacks the URL."""
+    global PRIVATE_HOME
+    with tempfile.TemporaryDirectory(prefix="sonic-url-wrap-home-") as home:
+        PRIVATE_HOME = home
+        return record_all()
+
+
+def record_all() -> int:
+    """Record the requested cases with the private home set."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--multiplexer", choices=MULTIPLEXERS + ("both",), default="both")

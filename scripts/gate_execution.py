@@ -199,6 +199,8 @@ def _run_harness_step(step, index, root, log_dir, environ, output_limit_bytes):
             plans = list(gate_harness.target_compile_steps(step))
             if step.argv[1] == "clippy" and environ.get("RUSTC_WORKSPACE_WRAPPER"):
                 raise ValueError("target lint cannot replace an inherited workspace compiler wrapper")
+            if step.argv[1] == "clippy":
+                plans = [gate_harness.with_toolchain_clippy_driver(plan, environ) for plan in plans]
             execution_root = root
             with tempfile.TemporaryDirectory(prefix="harness-phases-", dir=log_dir) as directory:
                 phase_logs = Path(directory)

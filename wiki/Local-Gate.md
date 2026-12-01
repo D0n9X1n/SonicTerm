@@ -806,6 +806,18 @@ Braille dot positions, and Powerline coverage. If hosts disagree on
 anti-aliased texels, report the per-texel deltas; the maintainer chooses a
 documented tolerance or per-platform tables.
 
+## Compiler command length
+
+Windows refuses a command line over 32,767 characters (os error 206). Cargo retries a
+compiler command that long through an `@argfile`, but only the program Cargo starts reads
+that file. So the cfg-on harness lints set `RUSTC_WORKSPACE_WRAPPER` to the active
+toolchain's own `clippy-driver` (from `rustc --print sysroot`), never the rustup proxy on
+`PATH`, which would start the real driver again with every argument inline. `command-length`
+(`scripts/check-command-length.py`) rebuilds the workspace's longest compiler command, the
+`perf_scenarios` example with every harness API feature, reads it from Cargo's verbose
+output, and fails above 30,000 characters, naming the flags that take the room. Each
+dependency adds one `-L dependency=` entry, so the command grows with the dependency graph.
+
 ## Source size and tooling modules
 
 `source-size` also enforces owner-named Rust test files and their test-gated `#[path]` declarations.

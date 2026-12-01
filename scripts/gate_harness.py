@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 from dataclasses import dataclass, replace
+from pathlib import Path
 import re
 import sys
 from typing import Iterable, Mapping, Sequence, TextIO
@@ -183,6 +184,42 @@ def target_launch_argv(step: gate_model.Step, *, display: bool = False) -> tuple
 # The target launcher registers only plans derived from this process's canonical catalog.
 _TARGET_COMPILE_STEPS: list[gate_model.Step] = []
 # Both roots include the API-gated modules; alloc_main has test=false in Cargo.toml.
+# The wrapper Cargo runs for each cfg-on lint target. The bare name is resolved later, to the
+# toolchain's own driver (see `with_toolchain_clippy_driver`).
+CLIPPY_DRIVER = "clippy-driver"
+
+
+def toolchain_clippy_driver(environ: Mapping[str, str], run=None) -> str:
+    """The active toolchain's own `clippy-driver`, not the rustup proxy found on PATH.
+
+    Cargo retries a compiler command that is too long for the OS (Windows: 32,767 characters)
+    through an `@argfile`, but only for the program it starts. A rustup proxy as the wrapper is
+    that program: it then starts the real driver with every argument inline, and fails with
+    os error 206 once a target's `-L dependency=` list grows. The toolchain's own driver reads
+    the argfile itself.
+    """
+    import subprocess
+    run = run or subprocess.run
+    sysroot = run(["rustc", "--print", "sysroot"], capture_output=True, text=True, check=True,
+                  env=dict(environ)).stdout.strip()
+    if not sysroot:
+        raise ValueError("rustc printed no sysroot")
+    suffix = ".exe" if sys.platform == "win32" else ""
+    driver = Path(sysroot) / "bin" / f"{CLIPPY_DRIVER}{suffix}"
+    if not driver.is_file():
+        raise ValueError(f"the toolchain has no {CLIPPY_DRIVER}: {driver}")
+    return str(driver)
+
+
+def with_toolchain_clippy_driver(plan: gate_model.Step, environ: Mapping[str, str], run=None) -> gate_model.Step:
+    """`plan` with a bare `clippy-driver` wrapper replaced by the toolchain's own driver."""
+    env = dict(plan.env)
+    if env.get("RUSTC_WORKSPACE_WRAPPER") != CLIPPY_DRIVER:
+        return plan
+    env["RUSTC_WORKSPACE_WRAPPER"] = toolchain_clippy_driver(environ, run)
+    return replace(plan, env=tuple(env.items()))
+
+
 HARNESS_LINT_TARGETS = (("perf_scenarios", False), ("perf_scenarios", True), ("perf_scenarios_alloc", False))
 
 
@@ -235,7 +272,7 @@ def target_compile_steps(original: gate_model.Step) -> tuple[gate_model.Step, ..
                                 *(["--emit=metadata"] if operation == "check" else [])]))
     steps = tuple(gate_model.Step(f"{original.id}-target-{number}", argv, original.hosts, original.timeout_s,
                        original.evidence, original.prerequisites, (),
-                       env=(("RUSTC_WORKSPACE_WRAPPER", "clippy-driver"),) if operation == "clippy" and number else (),
+                       env=(("RUSTC_WORKSPACE_WRAPPER", CLIPPY_DRIVER),) if operation == "clippy" and number else (),
                        windows_policy=gate_model.WindowsPolicy.COMPILE_ONLY) for number, argv in enumerate(plans))
     _TARGET_COMPILE_STEPS.extend(steps)
     return steps

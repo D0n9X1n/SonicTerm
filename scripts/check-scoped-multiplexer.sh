@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Refuse any tmux or rmux started from tracked tooling or tests other than through its helper,
-# which names the private server first: a call that names no server reaches the user's default
-# one, and killing that server ends every session they have. The checker reads structure
-# (Python ast, Rust literals, shell command position), so prose is never a finding. The
-# helper's and the checker's contract tests run first, so a regression cannot pass the scan.
+# Fail on any multiplexer program name written in tracked code outside its helper modules: a
+# multiplexer that names no private server reaches the user's default one, and killing that
+# server ends every session they have. The checker is deny by default, reads no call forms, and
+# allows only the reasoned entries in its own ALLOWLIST. The helper's and the checker's contract
+# tests run first, so a regression cannot pass the scan.
 
 set -euo pipefail
 
