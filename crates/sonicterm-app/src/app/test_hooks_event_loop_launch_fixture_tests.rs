@@ -495,6 +495,41 @@ fn a_queued_terminal_launch_reaches_spawn_pane_exactly() {
     assert_eq!(app.drain_launch_requests(), 0, "the launch drains exactly once");
 }
 
+/// An untitled direct launch's tab is named as its first refresh would name it, at creation: a
+/// program named like a tab index (`#7 watch`) keeps its whole name even when a second launch
+/// drained in the same batch renumbers the tabs before any redraw.
+#[cfg(unix)]
+#[test]
+fn an_index_like_program_name_survives_a_batch_of_launches() {
+    use sonicterm_types::{CommandLaunch, LaunchRequest, TerminalLaunch};
+
+    let _guard =
+        crate::launch_queue::TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _ = crate::launch_queue::drain();
+    let root = tempfile::tempdir().unwrap();
+    let program = root.path().join("#7 watch");
+    std::fs::write(&program, b"#!/bin/sh\nexit 0\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let launch = |program: std::ffi::OsString| TerminalLaunch {
+        command: Some(CommandLaunch { program, args: Vec::new() }),
+        cwd: Some(root.path().to_path_buf()),
+        ..TerminalLaunch::default()
+    };
+    let requests = vec![
+        LaunchRequest::Terminal(launch(program.into_os_string())),
+        LaunchRequest::Terminal(launch("/bin/sh".into())),
+    ];
+    assert!(!crate::launch_queue::push_requests(requests));
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    app.__test_synthetic_main();
+    app.seed_initial_tabs();
+    let main = app.main().unwrap();
+    assert_eq!(main.tabs.len(), 2);
+    let first = &main.tabs.tabs()[0].title;
+    assert!(first.starts_with("#1 ") && first.ends_with(" #7 watch"), "{first}");
+}
+
 /// A command that cannot start opens its tab with the reason in the grid and starts no shell.
 #[cfg(unix)]
 #[test]

@@ -147,3 +147,33 @@ fn the_label_follows_the_active_panes_osc1() {
         assert!(title.ends_with(body), "{title:?} ends with {body:?}");
     }
 }
+
+/// A pane started by a direct launch keeps its program's name on the first refresh instead of
+/// becoming `shell`, and a folder or an OSC title the program reports still wins over it.
+#[test]
+fn a_direct_launch_keeps_its_program_name_until_it_reports_better() {
+    let (mut tabs, mut pane, parser) = single_tab(b"");
+    pane.launched_program = Some("sleep".into());
+    refresh_active_tab_title(&mut tabs, 0, &pane, &parser.lock(), 0);
+    assert_eq!(tabs.active().map(|tab| tab.title.as_str()), Some("#1 \u{F489} sleep"));
+    cache(&mut pane, "sleep");
+    refresh_active_tab_title(&mut tabs, 0, &pane, &parser.lock(), 0);
+    assert_eq!(tabs.active().map(|tab| tab.title.as_str()), Some("#1 \u{F489} sleep"));
+    parser.lock().advance(b"\x1b]7;file://localhost/work/project\x07");
+    refresh_active_tab_title(&mut tabs, 0, &pane, &parser.lock(), 0);
+    assert!(tabs.active().is_some_and(|tab| tab.title.ends_with(" work/project")));
+}
+
+/// A program file named like a tab index (`#7 watch`) keeps its whole name when the tabs are
+/// renumbered: the automatic title carries it as the body, after the `#N` prefix and icon.
+#[test]
+fn a_launched_name_like_an_index_survives_renumbering() {
+    let (mut tabs, mut pane, parser) = single_tab(b"");
+    tabs.push(Tab::new("second"));
+    tabs.activate(0);
+    pane.launched_program = Some("#7 watch".into());
+    refresh_active_tab_title(&mut tabs, 0, &pane, &parser.lock(), 0);
+    tabs.recompute_all_titles();
+    assert!(tabs.tabs()[0].title.ends_with(" #7 watch"), "{}", tabs.tabs()[0].title);
+    assert!(tabs.tabs()[0].title.starts_with("#1 "), "{}", tabs.tabs()[0].title);
+}

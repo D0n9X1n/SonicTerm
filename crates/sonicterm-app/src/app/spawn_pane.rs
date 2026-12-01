@@ -700,6 +700,8 @@ impl App {
         };
         let mut state = PaneState::new_with_media_pool(parser, pty, &self.inline_media_pool);
         state.hold_on_exit = launch.hold;
+        state.launched_program =
+            launch.command.as_ref().map(sonicterm_types::CommandLaunch::program_file_name);
         self.reserve_pane_teardown(&mut state);
         let mut frame_counters = frame_counters;
         state.guard_correlation = self.attach_guard_correlation(pane_id, &mut frame_counters);

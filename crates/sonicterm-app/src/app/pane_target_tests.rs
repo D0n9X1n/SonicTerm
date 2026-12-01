@@ -226,3 +226,24 @@ fn a_hidden_child_tab_helper_is_owned_at_once() {
         "the helper is registered like the panes already there"
     );
 }
+
+/// A background tab an agent opens without a title, or with a blank one, is named at once by
+/// the program it runs, as its first refresh would name it; only the active tab refreshes, so it
+/// would otherwise stay blank until the user visits it.
+#[test]
+fn an_untitled_background_tab_is_named_by_its_program_at_once() {
+    for title in [None, Some("   ".to_string())] {
+        let (mut app, anchor, _active) = app_with_background_anchor();
+        let program = std::env::current_exe().expect("test executable").join("tool-name");
+        let launch = AgentLaunch {
+            argv: vec![program.into_os_string()],
+            title: title.clone(),
+            ..AgentLaunch::default()
+        };
+        let created = app.create_pane_at(anchor, Placement::Tab, launch).expect("tab created");
+        let window = app.main().expect("main");
+        let index = window.tab_states.iter().position(|tab| tab.active_pane == created.pane_id);
+        let tab = &window.tabs.tabs()[index.expect("the helper's tab")];
+        assert!(tab.title.ends_with(" tool-name"), "{title:?}: {}", tab.title);
+    }
+}
