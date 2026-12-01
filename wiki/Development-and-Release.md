@@ -38,7 +38,7 @@ python3 scripts/local-gate.py
 | `perf-scenarios-frame-texture-clippy` | `cargo clippy --locked -p sonicterm-app --example perf_scenarios --features perf-frame-texture -- -D warnings` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-checks`, `linux-core` |
 | `perf-scenarios-echo-trace-clippy` | `cargo clippy --locked -p sonicterm-app --example perf_scenarios --features perf-echo-trace -- -D warnings` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-checks`, `linux-core` |
 | `perf-scenarios-harness-api-clippy` | `python3 scripts/harness-target.py --cfgs perf_atlas_retry_api,perf_s10_attribution_api,perf_completeness_api,perf_dispatch_timeline_api,perf_echo_timeline_api,perf_guard_spans_api,perf_taskbar_progress_api -- cargo clippy --locked -p sonicterm-app --example perf_scenarios --all-targets --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim -- -D warnings` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-checks`, `linux-core` |
-| `command-length` | `python3 scripts/check-command-length.py -- cargo rustc --locked -p sonicterm-app --example perf_scenarios --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim --profile check -- --emit=metadata` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-checks`, `linux-core` |
+| `command-length` | `python3 scripts/check-command-length.py --harness-lints` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-checks`, `linux-core` |
 | `perf-scenarios-harness-api-echo-trace-clippy` | `python3 scripts/harness-target.py --cfgs perf_atlas_retry_api,perf_s10_attribution_api,perf_completeness_api,perf_dispatch_timeline_api,perf_echo_timeline_api,perf_guard_spans_api,perf_taskbar_progress_api -- cargo clippy --locked -p sonicterm-app --example perf_scenarios --all-targets --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim,perf-echo-trace -- -D warnings` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-checks`, `linux-core` |
 | `doc` | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-checks`, `linux-core` |
 | `doc-resource-features` | `RUSTDOCFLAGS="-D warnings" cargo doc -p sonicterm-resource --all-features --no-deps` | macOS, Windows, Linux | `local` | `rust` | `linux-core` |
@@ -696,12 +696,31 @@ language, which puts the private server (`-L <name>` or `-S <path>`) first and
 refuses an empty, flag-looking or shell-metacharacter value, so `-L >log` or
 `-L -V` can never name it. The only command without a server is the version
 query, `-V`. In Python the helper is `scripts/multiplexer.py`
-(`multiplexer_argv(program, ("-L", name), *args)` and
-`multiplexer_version_argv(program)`). In Rust the program names live in
-`sonicterm_types::multiplexer`, and sonicterm-app's tests build commands with
-the test-only `multiplexer_command(program, &Server, args)` and
-`multiplexer_version_command(program)`. Callers import the helper's `TMUX` or
-`RMUX` constant and pass it only to the helper.
+(`multiplexer_argv(Kind.TMUX, ("-L", name), *args)` and
+`multiplexer_version_argv(kind)`). In Rust the kinds are
+`sonicterm_types::multiplexer::Multiplexer::{Tmux, Rmux}`, and sonicterm-app's
+tests build commands with the test-only
+`multiplexer_command(Multiplexer::Tmux, &Server, args)` and
+`multiplexer_version_command(kind)`. A caller names the multiplexer by its
+kind, never by its program name: the helper maps the kind to the program, and
+neither helper exports a program-name constant, so there is no bare name to
+pass to a process spawn. Rust's `Multiplexer::name()` gives the process name
+only to code that recognises a running multiplexer, such as a tab title.
+
+Both server flags are deny by default. An `-L` name matches
+`^[A-Za-z0-9_-]+$` and is not `default` in any case, so a path such as
+`./default`, which tmux resolves to the default server's socket, is refused.
+An `-S` path is absolute, has no `..` segment, and its last component is not
+`default` in any case. It is also refused when, with symbolic links resolved,
+it lies directly in a real socket directory: tmux builds that directory from
+`$TMUX_TMPDIR` when it is set and non-empty, else `/tmp`, then `tmux-<uid>`.
+rmux 0.10.0 keeps its sockets in the matching `rmux-<uid>` directory (its man
+page: "the named socket below the rmux UID socket directory") and also reads
+`RMUX_TMPDIR`. Some newer builds use `$TMPDIR` instead. The helpers refuse
+every pairing of the bases `TMUX_TMPDIR`, `RMUX_TMPDIR` and `TMPDIR` (each when
+set and non-empty) and `/tmp` with `tmux-<uid>` and `rmux-<uid>`, each resolved
+through links (on macOS `/tmp` is a link to `/private/tmp`), so `-S` cannot
+reach any of the user's real servers, the default one included.
 
 Both helpers read the caller's arguments as tmux reads its argv. Option
 clusters run until the first word that is not one (or `--`), and that word is
@@ -714,20 +733,36 @@ helper's `no_config=True` also inserts `-f /dev/null` right after it, so
 neither the user's nor the system-wide configuration is read. From the command on, a
 word equal to `-L` or `-S`, or starting with either, is refused.
 
-`scripts/check-scoped-multiplexer.py` is deny by default and reads no call
-forms. Any occurrence of the word `tmux` or `rmux`, in any case, as a whole
-word (a path, `.exe` and a hyphenated word count, `TMUX_PANE` does not), fails
-in code, strings, comments and prose alike. The scan covers every tracked
-`.py`, `.rs`, `.sh`, `.bash` and `.ps1` file, and every `run:` value in
-`.github/workflows/*.yml`, but not the vendored trees. In Python and Rust the
-helper's bare `TMUX` or `RMUX` constant is not the word; renaming it on import
-(`as`) fails. The helper modules and their own test files are exempt. The one
-exception is the named `ALLOWLIST` inside the checker: entries of (path, a
-stable substring of the line, reason) for prose, messages, doc strings and
-recorded data, and an entry that no longer allows any line is a finding. There
-is no allow comment. Markdown and the wiki are not scanned. Findings print as
-`path:line reason`; the step exits 1 on a finding and 2 when a file cannot be
-read. It runs the helper's and the checker's contract tests first.
+`scripts/check-scoped-multiplexer.py` is deny by default. Any occurrence of
+the word `tmux` or `rmux`, in any case, as a whole word (a path, `.exe`, a
+hyphenated word and an identifier spelled that way count, `TMUX_PANE` does
+not), fails in code, strings, comments and prose alike. The scan covers every
+tracked `.py`, `.rs`, `.sh`, `.bash` and `.ps1` file and the whole text of every
+`.github/workflows/*.yml` file, so a `run` key is read however it is quoted
+(`run:`, `'run':`, `"run":`) and every other key is read too. The vendored
+trees are not scanned. A kind (`Kind.TMUX` in Python, `Multiplexer::Tmux` in
+Rust) passes only as the first argument of a helper call (`multiplexer_argv`,
+`multiplexer_version_argv`, `multiplexer_command`,
+`multiplexer_version_command`), even when the call spans lines. A kind
+anywhere else fails: bound to a variable, compared, or passed to `executable=`
+or any other call. So does any identifier spelled as a name, such as the
+removed `TMUX` and `RMUX` constants. Renaming on import fails too, even across
+whitespace and newlines: any `as` in `from multiplexer import`,
+`import multiplexer as`, and any `as` in a Rust `use` that reaches
+`multiplexer` or `multiplexer_command`. The helper modules and their own test
+files are exempt. The one exception is the named `ALLOWLIST` inside the
+checker, with entries of (path, the exact text of one line with its leading and
+trailing whitespace stripped, reason). They cover prose, messages, doc strings,
+recorded data and process-name test data. An entry allows only a line equal to
+its text, so anything added to an allowed line fails, and an entry that no
+longer allows any line is a finding. There is no allow comment. Markdown and
+the wiki are not scanned. Findings print as `path:line reason`; the step exits
+1 on a finding and 2 when a file cannot be read. It runs the helper's and the
+checker's contract tests first. Those tests also read
+`scripts/capture-multiplexer-url-wrap.py` with Python `ast`, without running
+it: every argv it passes to `run_bounded` or `subprocess` must be the direct
+result of one `multiplexer_argv(...)` call, never extended, concatenated or
+built elsewhere.
 
 ### Reading the table
 

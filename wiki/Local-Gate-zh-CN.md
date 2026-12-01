@@ -559,10 +559,14 @@ bless 运行会重写该表、以十六进制打印每个变化的栅格，并�
 Windows 拒绝超过 32,767 个字符的命令行（os error 206）。Cargo 会把这么长的编译器命令改用
 `@argfile` 重试，但只有 Cargo 直接启动的程序会读取该文件。因此启用 cfg 的 harness lint 把
 `RUSTC_WORKSPACE_WRAPPER` 设为当前工具链自身的 `clippy-driver`（来自 `rustc --print sysroot`），
-而不是 `PATH` 上的 rustup 代理，因为代理会再次以内联的全部参数启动真正的 driver。`command-length`
-（`scripts/check-command-length.py`）重新构建 workspace 中最长的编译器命令，即启用全部 harness API
-功能的 `perf_scenarios` 示例，从 Cargo 的详细输出中读取它，超过 30,000 个字符即失败，并写明占用
-长度的参数。每个依赖都会增加一条 `-L dependency=`，所以命令长度随依赖图增长。
+而不是 `PATH` 上的 rustup 代理，因为代理会再次以内联的全部参数启动真正的 driver。自 Cargo 1.100 的
+build-dir 布局起，每个依赖都会增加自己的一条 `-L dependency=`，因此这些命令在 Windows 上超过
+30,000 个字符，依赖上述 argfile 路径。`command-length`（`scripts/check-command-length.py --harness-lints`）
+用两种方式证明这条路径：以强制使用 argfile 的 Cargo 运行 gate 中每个启用 cfg 的 harness lint 计划（包括
+每个 harness API 步骤、echo-trace 变体和测试模式），真正 driver 前的记录 wrapper 必须看到 `@file`
+参数，否则该步骤失败；并让工具链自身的 `rustc` 和 `clippy-driver` 各自不经 Cargo，从生成的超过 40,000
+个字符的 argfile 编译一个简单 crate。它打印每条命令的长度，超过 30,000 时发出警告。它是每个 job 的
+最后一步，因此不会掩盖 lint 和测试结果。
 
 ## 源文件大小与工具模块
 

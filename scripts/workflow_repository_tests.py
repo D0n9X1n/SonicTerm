@@ -554,13 +554,10 @@ jobs:
             self.assertEqual(run_lines(workflow, feature_lint), len(lint_jobs))
             self.assertEqual(run_lines(job_body("macos-smoke"), feature_lint), 0)
             self.assertEqual(run_lines(job_body("macos-core"), feature_test), 0)
-            # The plain lint and test in their three jobs each, plus the cfg runs that compile this set, plus
-            # the command-length check, which measures the cfg-on harness build of the counters set.
+            # The plain lint and test in their three jobs each, plus the cfg runs that compile this set.
             cfg_runs = sum(len(step.ci_jobs) for step in cfg_steps
                            if f"--features {feature}" in gate.command_text(step))
-            length = next(step for step in gate.STEPS if step.id == "command-length")
-            length_runs = len(length.ci_jobs) if f"--features {feature} " in gate.command_text(length) + " " else 0
-            self.assertEqual(workflow.count(f"--features {feature}"), 6 + cfg_runs + length_runs)
+            self.assertEqual(workflow.count(f"--features {feature}"), 6 + cfg_runs)
 
     def test_workspace_tests_cover_unit_and_integration_targets_once(self):
         script = (workflow_test_fixture._HERE.parent / "scripts" / "check-workspace-crates.sh").read_text(

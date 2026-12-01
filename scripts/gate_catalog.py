@@ -84,12 +84,10 @@ STEPS = (
           "--features", "perf-counters,perf-hook-checkpoint-memory,perf-hook-trim", "--", "-D", "warnings"),
          gate_model.HOSTS, 900, "local", ("rust", "native"), _CORE_CHECKS, windows_policy=gate_model.WindowsPolicy.COMPILE_ONLY,
          harness_cfgs=gate_harness.HARNESS_API_CFG_NAMES),
-    # The longest compiler command the workspace builds, the harness example with every API cfg, stays under
-    # 30,000 characters, so it never depends on Cargo's argfile retry on Windows (os error 206 at 32,767).
+    # The cfg-on harness lints' compiler commands pass 30,000 characters on Windows (Cargo 1.100's layout), so
+    # they rely on Cargo's argfile retry; this proves the real driver receives and reads an @file.
     gate_model.Step("command-length",
-         ("python3", "scripts/check-command-length.py", "--", "cargo", "rustc", "--locked", "-p", "sonicterm-app",
-          "--example", "perf_scenarios", "--features", "perf-counters,perf-hook-checkpoint-memory,perf-hook-trim",
-          "--profile", "check", "--", "--emit=metadata"),
+         ("python3", "scripts/check-command-length.py", "--harness-lints"),
          gate_model.HOSTS, 900, "local", ("rust", "native"), _CORE_CHECKS, windows_policy=gate_model.WindowsPolicy.COMPILE_ONLY),
     # The same lint with perf-echo-trace as well: the S2 echo timeline's adapter needs both the feature and its
     # cfg, so only this step compiles it; the two steps above compile its cfg-off sides.

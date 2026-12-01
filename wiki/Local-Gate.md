@@ -812,11 +812,16 @@ Windows refuses a command line over 32,767 characters (os error 206). Cargo retr
 compiler command that long through an `@argfile`, but only the program Cargo starts reads
 that file. So the cfg-on harness lints set `RUSTC_WORKSPACE_WRAPPER` to the active
 toolchain's own `clippy-driver` (from `rustc --print sysroot`), never the rustup proxy on
-`PATH`, which would start the real driver again with every argument inline. `command-length`
-(`scripts/check-command-length.py`) rebuilds the workspace's longest compiler command, the
-`perf_scenarios` example with every harness API feature, reads it from Cargo's verbose
-output, and fails above 30,000 characters, naming the flags that take the room. Each
-dependency adds one `-L dependency=` entry, so the command grows with the dependency graph.
+`PATH`, which would start the real driver again with every argument inline. Since Cargo
+1.100's build-dir layout, each dependency adds its own `-L dependency=` entry, so these
+commands are over 30,000 characters on Windows and depend on that argfile path.
+`command-length` (`scripts/check-command-length.py --harness-lints`) proves the path two ways.
+It runs every cfg-on harness lint plan the gate runs (each harness API step, the echo-trace
+variant and test mode included) with Cargo forced to use an argfile, and a recording wrapper
+in front of the real driver must see an `@file` argument, else the step fails. It also has the
+toolchain's own `rustc` and `clippy-driver` each compile a trivial crate from a generated
+argfile of over 40,000 characters, without Cargo. It prints every command's length and warns
+above 30,000. It is each job's last step, so it never hides the lint and test results.
 
 ## Source size and tooling modules
 

@@ -36,7 +36,7 @@ python3 scripts/local-gate.py
 | `perf-scenarios-frame-texture-clippy` | `cargo clippy --locked -p sonicterm-app --example perf_scenarios --features perf-frame-texture -- -D warnings` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-checks`、`linux-core` |
 | `perf-scenarios-echo-trace-clippy` | `cargo clippy --locked -p sonicterm-app --example perf_scenarios --features perf-echo-trace -- -D warnings` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-checks`、`linux-core` |
 | `perf-scenarios-harness-api-clippy` | `python3 scripts/harness-target.py --cfgs perf_atlas_retry_api,perf_s10_attribution_api,perf_completeness_api,perf_dispatch_timeline_api,perf_echo_timeline_api,perf_guard_spans_api,perf_taskbar_progress_api -- cargo clippy --locked -p sonicterm-app --example perf_scenarios --all-targets --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim -- -D warnings` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-checks`、`linux-core` |
-| `command-length` | `python3 scripts/check-command-length.py -- cargo rustc --locked -p sonicterm-app --example perf_scenarios --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim --profile check -- --emit=metadata` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-checks`、`linux-core` |
+| `command-length` | `python3 scripts/check-command-length.py --harness-lints` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-checks`、`linux-core` |
 | `perf-scenarios-harness-api-echo-trace-clippy` | `python3 scripts/harness-target.py --cfgs perf_atlas_retry_api,perf_s10_attribution_api,perf_completeness_api,perf_dispatch_timeline_api,perf_echo_timeline_api,perf_guard_spans_api,perf_taskbar_progress_api -- cargo clippy --locked -p sonicterm-app --example perf_scenarios --all-targets --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim,perf-echo-trace -- -D warnings` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-checks`、`linux-core` |
 | `doc` | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-checks`、`linux-core` |
 | `doc-resource-features` | `RUSTDOCFLAGS="-D warnings" cargo doc -p sonicterm-resource --all-features --no-deps` | macOS、Windows、Linux | `local` | `rust` | `linux-core` |
@@ -466,10 +466,21 @@ shell 是自己会话的首进程，进程组终止无法触及它；锚进程�
 每种语言唯一的一个辅助函数：它把私有服务（`-L <name>` 或 `-S <path>`）放在最前面，并拒绝空值、
 形似选项的值或含 shell 元字符的值，因此 `-L >log` 或 `-L -V` 永远不会成为服务名。唯一不带服务的命令
 是版本查询 `-V`。Python 的辅助模块是 `scripts/multiplexer.py`
-（`multiplexer_argv(program, ("-L", name), *args)` 与 `multiplexer_version_argv(program)`）。Rust 中
-程序名定义在 `sonicterm_types::multiplexer`，sonicterm-app 的测试用仅测试可用的
-`multiplexer_command(program, &Server, args)` 与 `multiplexer_version_command(program)` 构造命令。调用方
-导入辅助模块的 `TMUX` 或 `RMUX` 常量，并且只把它交给辅助函数。
+（`multiplexer_argv(Kind.TMUX, ("-L", name), *args)` 与 `multiplexer_version_argv(kind)`）。Rust 中
+种类定义为 `sonicterm_types::multiplexer::Multiplexer::{Tmux, Rmux}`，sonicterm-app 的测试用仅测试可用的
+`multiplexer_command(Multiplexer::Tmux, &Server, args)` 与 `multiplexer_version_command(kind)` 构造命令。
+调用方按种类指定多路复用器，从不使用程序名：由辅助函数把种类映射为程序，两个辅助模块都不导出程序名常量，
+因此不存在可以直接交给进程启动的裸程序名。Rust 的 `Multiplexer::name()` 只把进程名提供给识别正在运行的
+多路复用器的代码，例如标签页标题。
+
+两个服务选项都默认拒绝。`-L` 名称必须匹配 `^[A-Za-z0-9_-]+$`，且不分大小写都不能是 `default`，因此像
+`./default` 这样的路径（tmux 会把它解析为默认服务的套接字）会被拒绝。`-S` 路径必须是绝对路径、不含 `..`
+段，最后一段不分大小写都不能是 `default`。解析符号链接之后，若它直接位于真实的套接字目录中，同样会被拒绝：
+tmux 在 `$TMUX_TMPDIR` 已设置且非空时以它为基础，否则用 `/tmp`，再接上 `tmux-<uid>`。rmux 0.10.0 把套接字放在
+对应的 `rmux-<uid>` 目录中（其 man 手册写道：“the named socket below the rmux UID socket directory”），并且也读取
+`RMUX_TMPDIR`。一些较新的版本改用 `$TMPDIR`。辅助函数拒绝基础目录 `TMUX_TMPDIR`、`RMUX_TMPDIR` 与 `TMPDIR`
+（各自仅在已设置且非空时）以及 `/tmp`，与 `tmux-<uid>`、`rmux-<uid>` 的每一种组合，每个路径都先解析符号链接
+（在 macOS 上 `/tmp` 是指向 `/private/tmp` 的链接），因此 `-S` 无法触及用户的任何真实服务，包括默认服务。
 
 两个辅助函数都按 tmux 读取自身 argv 的方式读取调用方的参数。选项簇一直持续到第一个不是选项的单词（或
 `--`），这个单词就是命令。命令之前只接受不带值的选项 `-2 -C -D -l -N -u -v -V`，可单独也可成簇。含有 `L`
@@ -478,15 +489,24 @@ shell 是自己会话的首进程，进程组终止无法触及它；锚进程�
 `no_config=True` 还会紧接其后插入 `-f /dev/null`，这样既不读取用户配置，也不读取系统级配置。从命令开始，等于 `-L` 或 `-S`、或以
 二者之一开头的单词都会被拒绝。
 
-`scripts/check-scoped-multiplexer.py` 默认拒绝，不再解析任何调用形式。单词 `tmux` 或 `rmux` 只要以完整
-单词出现（不分大小写；路径、`.exe` 与带连字符的单词都算，`TMUX_PANE` 不算），无论在代码、字符串、注释
-还是说明文字中都判为失败。扫描范围是每个受跟踪的 `.py`、`.rs`、`.sh`、`.bash` 与 `.ps1` 文件，以及
-`.github/workflows/*.yml` 中的每个 `run:` 值，但不含 vendored 目录。在 Python 与 Rust 中，辅助模块裸写的
-`TMUX` 或 `RMUX` 常量不算这个单词；导入时用 `as` 改名则判为失败。辅助模块及其自身的测试文件不受检查。
-唯一的例外是检查器内部具名的 `ALLOWLIST`：每项为（路径、该行中稳定的子串、理由），用于说明文字、消息、
-文档字符串与录制数据；不再放行任何一行的条目本身就是一个问题。不存在允许注释。Markdown 与 wiki 不在
-扫描范围内。问题以 `path:line reason` 输出；有问题时该步骤退出码为 1，文件无法读取时为 2。它会先运行
-辅助函数与检查器的契约测试。
+`scripts/check-scoped-multiplexer.py` 默认拒绝。单词 `tmux` 或 `rmux` 只要以完整单词出现（不分大小写；
+路径、`.exe`、带连字符的单词以及这样拼写的标识符都算，`TMUX_PANE` 不算），无论在代码、字符串、注释还是
+说明文字中都判为失败。扫描范围是每个受跟踪的 `.py`、`.rs`、`.sh`、`.bash` 与 `.ps1` 文件，以及每个
+`.github/workflows/*.yml` 文件的全文，因此无论 `run` 键如何加引号（`run:`、`'run':`、`"run":`）都会被读取，
+其他键也同样被读取。vendored 目录不在扫描范围内。kind（Python 中的 `Kind.TMUX`，Rust 中的
+`Multiplexer::Tmux`）只有作为辅助函数调用（`multiplexer_argv`、`multiplexer_version_argv`、
+`multiplexer_command`、`multiplexer_version_command`）的第一个参数时才放行，调用跨行也一样。kind 出现在
+其他任何位置都判为失败：赋给变量、用于比较、传给 `executable=` 或其他任何调用都不行。任何拼写成这个单词
+的标识符同样判为失败，例如已删除的 `TMUX` 与 `RMUX` 常量。导入时改名也判为失败，即使跨越空白与换行：
+`from multiplexer import` 中的任何 `as`、`import multiplexer as`，以及路径到达 `multiplexer` 或
+`multiplexer_command` 的 Rust `use` 中的任何 `as`。辅助模块及其自身的测试文件不受检查。唯一的例外是检查器
+内部具名的 `ALLOWLIST`，每项为（路径、去掉首尾空白后某一行的完整文本、理由），用于说明文字、消息、文档
+字符串、录制数据以及进程名测试数据。条目只放行与其文本完全相同的行，因此在已放行的行上添加任何内容都会
+判为失败；不再放行任何一行的条目本身就是一个问题。不存在允许注释。Markdown 与 wiki 不在扫描范围内。问题
+以 `path:line reason` 输出；有问题时该步骤退出码为 1，文件无法读取时为 2。它会先运行辅助函数与检查器的
+契约测试。这些测试还会用 Python `ast` 读取 `scripts/capture-multiplexer-url-wrap.py`，但不运行它：它传给
+`run_bounded` 或 `subprocess` 的每个 argv 都必须直接来自一次 `multiplexer_argv(...)` 调用，不得在别处扩展、
+拼接或构造。
 
 ### 读取对比表
 
