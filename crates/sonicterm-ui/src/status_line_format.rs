@@ -473,26 +473,7 @@ pub(super) fn format_alerts(
     let mut spoken: Vec<String> = alerts
         .tabs
         .iter()
-        .map(|(number, marks)| {
-            let mut sources = Vec::new();
-            if marks.bell {
-                sources.push(env.i18n.translate("status-spoken-alert-bell"));
-            }
-            if marks.notify {
-                sources.push(env.i18n.translate("status-spoken-alert-notify"));
-            }
-            if let Some(secs) = marks.finished_secs {
-                let duration = format_duration(secs);
-                sources.push(
-                    env.i18n
-                        .t_args("status-spoken-alert-finished", Some(&[("duration", &duration)])),
-                );
-            }
-            env.i18n.t_args(
-                "status-spoken-alert-tab",
-                Some(&[("tab", &number.to_string()), ("sources", &sources.join(", "))]),
-            )
-        })
+        .map(|(number, marks)| spoken_alert_tab(*number, marks, env.i18n))
         .collect();
     if alerts.other_windows > 0 {
         spoken.push(env.i18n.t_args("status-spoken-alert-windows", Some(&[("count", &count)])));
@@ -502,6 +483,51 @@ pub(super) fn format_alerts(
         default_click: true,
         ..FormattedSegment::plain(parts, spoken.join(". "))
     })
+}
+
+/// One marked tab as it is spoken: `tab 3: bell, finished after 2m`.
+fn spoken_alert_tab(number: usize, marks: &crate::tabs::TabMarks, i18n: &I18n) -> String {
+    let mut sources = Vec::new();
+    if marks.bell {
+        sources.push(i18n.translate("status-spoken-alert-bell"));
+    }
+    if marks.notify {
+        sources.push(i18n.translate("status-spoken-alert-notify"));
+    }
+    if let Some(secs) = marks.finished_secs {
+        let duration = format_duration(secs);
+        sources.push(i18n.t_args("status-spoken-alert-finished", Some(&[("duration", &duration)])));
+    }
+    i18n.t_args(
+        "status-spoken-alert-tab",
+        Some(&[("tab", &number.to_string()), ("sources", &sources.join(", "))]),
+    )
+}
+
+/// What a screen reader hears when it connects while tabs are already marked: an introduction,
+/// the first tabs the alerts segment lists with their sources, `+N more` for the rest, and the
+/// other windows with marks. `None` when nothing anywhere is marked.
+#[must_use]
+pub fn spoken_alerts_summary(alerts: &AlertsInput, i18n: &I18n) -> Option<String> {
+    if alerts.tabs.is_empty() && alerts.other_windows == 0 {
+        // When: `alerts` lists no tab and no other window, there is nothing waiting to say.
+        return None;
+    }
+    let mut parts: Vec<String> = alerts
+        .tabs
+        .iter()
+        .take(ALERT_TABS_SHOWN)
+        .map(|(number, marks)| spoken_alert_tab(*number, marks, i18n))
+        .collect();
+    if alerts.tabs.len() > ALERT_TABS_SHOWN {
+        let more = (alerts.tabs.len() - ALERT_TABS_SHOWN).to_string();
+        parts.push(i18n.t_args("status-spoken-alert-more", Some(&[("count", &more)])));
+    }
+    if alerts.other_windows > 0 {
+        let count = alerts.other_windows.to_string();
+        parts.push(i18n.t_args("status-spoken-alert-windows", Some(&[("count", &count)])));
+    }
+    Some(format!("{} {}", i18n.translate("status-spoken-alerts-waiting"), parts.join(". ")))
 }
 
 /// The glyphs segment: distinct characters drawn as boxes because no font SonicTerm can find

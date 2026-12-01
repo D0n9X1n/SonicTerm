@@ -65,36 +65,6 @@ impl CommandStatus {
     }
 }
 
-/// Which kind of mark a tab newly got.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum MarkKind {
-    /// A program rang the bell.
-    Bell,
-    /// A program posted a notification.
-    Notify,
-    /// A command finished after this many seconds, recorded when the tab got the mark.
-    Finished(u64),
-}
-
-/// Why a tab needs the user, set while it is not the active tab and cleared when it is visited.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub struct TabMarks {
-    /// A program rang the bell.
-    pub bell: bool,
-    /// A program posted a notification.
-    pub notify: bool,
-    /// A command that ran this many seconds finished.
-    pub finished_secs: Option<u64>,
-}
-
-impl TabMarks {
-    /// Whether any source marked the tab.
-    #[must_use]
-    pub fn is_marked(&self) -> bool {
-        self.bell || self.notify || self.finished_secs.is_some()
-    }
-}
-
 /// The program-status marker a tab draws before its title: the most urgent OSC 7501 record of
 /// its panes. ASCII, so it needs no symbol font; idle draws nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -157,6 +127,8 @@ pub struct Tab {
     pub command: CommandStatus,
     /// Why this tab needs the user; travels with the tab when it moves to another window.
     pub marks: TabMarks,
+    /// When the tab last newly got each kind of mark, which a visit does not clear; travels with it.
+    pub mark_stamps: MarkStamps,
     /// Path or scheme-like icon hint ("github", "chrome", "bilibili", ...).
     /// The render layer maps this to a glyph/asset.
     pub icon_hint: Option<String>,
@@ -185,6 +157,7 @@ impl Tab {
             status: None,
             command: CommandStatus::default(),
             marks: TabMarks::default(),
+            mark_stamps: MarkStamps::default(),
             icon_hint: None,
             measured: None,
             laid_out: None,
@@ -737,6 +710,7 @@ impl TabBar {
         };
         if let Some(kind) = newly {
             let id = tab.id;
+            tab.mark_stamps.record(before, after);
             self.mark_seq += 1;
             self.last_mark = Some((id, kind));
         }
@@ -940,6 +914,10 @@ impl TabBar {
         Some(tab)
     }
 }
+
+#[path = "tabs_marks.rs"]
+mod tabs_marks;
+pub use tabs_marks::{MarkKind, MarkStamps, TabMarks};
 
 #[path = "tabs_title.rs"]
 mod tabs_title;

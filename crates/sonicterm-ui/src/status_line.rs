@@ -968,6 +968,7 @@ mod status_line_tests;
 
 #[path = "status_line_format.rs"]
 mod status_line_format;
+pub use status_line_format::spoken_alerts_summary;
 use status_line_format::*;
 
 #[path = "status_line_links.rs"]

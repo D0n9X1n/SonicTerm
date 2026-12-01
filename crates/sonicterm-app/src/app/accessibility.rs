@@ -272,6 +272,8 @@ pub(crate) struct WindowAccessibility {
     seen_mark: u64,
     /// A connection reached a warm spare: its first flush as a terminal window takes the baseline.
     baseline_pending: bool,
+    /// Where this connection's summary of already-marked tabs stands.
+    connect_summary: connect::ConnectSummary,
     /// The ledger charge of this model, under the window's owner.
     charges: HashMap<ResourceClass, sonicterm_resource::CommittedReservation>,
     /// Every update this window sent, for tests that read the built tree.
@@ -605,67 +607,6 @@ impl App {
         wake
     }
 
-    /// Send About window `window_id`'s tree while a reader is connected and its rows changed.
-    fn flush_about_accessibility(&mut self, window_id: WindowId) {
-        let title = self
-            .registry
-            .windows
-            .get(&window_id)
-            .map(|window| window.custom_window_name.clone())
-            .unwrap_or_default();
-        let Some((rows, copy)) = self
-            .reports
-            .about
-            .view
-            .as_ref()
-            .map(|view| (view.accessible.clone(), view.button_label.clone()))
-        else {
-            // When: view is None, About shows nothing yet, so there is no tree to send.
-            return;
-        };
-        let Some(state) = self.accessibility.get_mut(&window_id).filter(|state| state.active)
-        else {
-            // When: no reader is connected (`active` is false), no tree is built.
-            return;
-        };
-        let mut hasher = DefaultHasher::new();
-        (&title, &rows, &copy).hash(&mut hasher);
-        let hash = hasher.finish();
-        if state.sent_hash == Some(hash) {
-            // When: sent_hash matches, the reader already has these rows.
-            return;
-        }
-        state.sent_hash = Some(hash);
-        state.send(build_about_tree(&title, &rows, &copy));
-    }
-
-    /// Answer a request to About window `window_id`: a connection sends its tree on the next flush,
-    /// and a press on Copy copies; its rows are text, so nothing else runs.
-    fn handle_about_accessibility_request(
-        &mut self,
-        window_id: WindowId,
-        request: AccessibilityRequest,
-    ) {
-        match request {
-            AccessibilityRequest::InitialTree | AccessibilityRequest::Deactivated => {
-                // A reader connected or left: the next flush sends a full tree, or none.
-                if let Some(state) = self.accessibility.get_mut(&window_id) {
-                    state.active = request == AccessibilityRequest::InitialTree;
-                    state.sent_hash = None;
-                }
-            }
-            AccessibilityRequest::Click { node, .. } if node == ABOUT_COPY_NODE.0 => {
-                // When: the press is on the Copy node, copy as the button does.
-                let _ = self.copy_about();
-            }
-            AccessibilityRequest::Click { .. }
-            | AccessibilityRequest::Focus { .. }
-            | AccessibilityRequest::Other => {
-                // When: the request names a row or another action, the rows are text and run nothing.
-            }
-        }
-    }
-
     /// Bring `window_id` up to date: end strip focus that no longer points at a presented segment
     /// of the same tab, and while an assistive technology is connected queue and deliver
     /// announcements from the current inputs, and send a full tree when what it reads changed.
@@ -749,7 +690,8 @@ impl App {
                 .and_then(|(tab, kind)| self.mark_phrase(window_id, tab, kind));
             if let Some(phrase) = phrase {
                 // The newest mark since the last flush; its `alerts` entry replaces one still
-                // waiting, so at most one alert is pending.
+                // waiting, so at most one alert is pending. While a connect summary is still to
+                // come, the summary says it instead.
                 due.push((StatusSegmentId::Alerts, phrase, false));
             }
         }
@@ -773,6 +715,12 @@ impl App {
         let announcements_label = self.i18n.translate("status-accessible-announcements");
         let caption = self.accessible_caption(window_id);
         let name_band = self.accessible_name_band(window_id);
+        // The summary is read only on the flush that says it.
+        let summary = self
+            .accessibility
+            .get(&window_id)
+            .and_then(|state| state.connect_summary.summary_since())
+            .and_then(|since| self.connect_summary_text(window_id, since));
         let state = self.accessibility.get_mut(&window_id)?;
         state.health = severity;
         state.health_text = health_text;
@@ -780,11 +728,24 @@ impl App {
         state.baseline_pending = false;
         // A reload that stopped announcing a segment drops its pending transition and deadline.
         state.queue.retain(|pending| settings.announce.contains(&pending.id));
+        let folds = state.connect_summary.folds_marks();
         for (id, text, assertive) in due {
+            if id == StatusSegmentId::Alerts && folds {
+                // When: `folds`, a connect summary is still to come and says this mark.
+                continue;
+            }
             state.queue_transition(&settings, id, text, assertive, now);
         }
-        state.deliver_due(&settings, now);
-        let wake = state.next_wake(&settings);
+        // The announcement node says one thing per update: the first tree after a connection is
+        // silent, the update after it is the summary's, and queued transitions wait for the one
+        // after that.
+        let announces = settings.announce.contains(&StatusSegmentId::Alerts);
+        let held = state.summary_holds_update(summary.as_deref(), announces);
+        let summary_wake = state.advance_connect_summary(summary, announces, now);
+        if !held {
+            state.deliver_due(&settings, now);
+        }
+        let wake = [state.next_wake(&settings), summary_wake].into_iter().flatten().min();
         let restructured = state.structure != structure;
         if restructured {
             state.structure = structure;
@@ -886,8 +847,12 @@ mod accessibility_tests;
 mod tree;
 pub(crate) use tree::{build_about_tree, build_tree, segment_node};
 use tree::{health_state, rect, segment_for_node};
+#[path = "accessibility_about.rs"]
+mod about;
 #[path = "accessibility_actions.rs"]
 mod actions;
+#[path = "accessibility_connect.rs"]
+mod connect;
 
 impl App {
     /// Act on what an assistive technology asked of `window_id`'s adapter.
@@ -913,6 +878,8 @@ impl App {
                 tracing::info!(?window_id, "assistive technology connected");
                 state.active = true;
                 state.sent_hash = None;
+                // The marks already there are said after the first tree, never in it.
+                state.connect_summary = connect::ConnectSummary::owed();
                 // A warm spare has no inputs yet: its first flush as a terminal window takes them.
                 state.baseline_pending = baseline.is_none();
                 if let Some((health, health_text, mark_seq)) = baseline {
@@ -940,6 +907,7 @@ impl App {
                     state.health_text = None;
                     state.last_delivery = None;
                     state.baseline_pending = false;
+                    state.connect_summary = connect::ConnectSummary::Idle;
                     // Nothing is retained for a disconnected reader, so its ledger charge ends.
                     state.charges.clear();
                 }

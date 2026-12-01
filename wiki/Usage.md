@@ -417,7 +417,15 @@ reload or resize came between; otherwise it is dropped.
 The tree's segments are the ones the last presented frame drew; their names come
 from the current values, so memory and CPU stay current while the window is
 covered. Health warnings and new tab alerts are announced, even while the strip
-is off; what is already wrong when a screen reader connects is not announced. A
+is off; health that is already wrong when a screen reader connects is not
+announced. When a reader connects while tabs are marked, the update after its
+first tree says them once ("Tabs already marked", the first four with what
+marked them, then how many more, then other windows), outside the alerts
+interval, so a new mark right after is said at once; every mark that lands before
+that update is part of it, merged into its tab's entry, even when you visit the
+tab first. The summary is said when the window's adapter
+activates; on macOS and Windows the adapter never reports a reader leaving, so a
+reader that reconnects to a window it already read does not hear it again. A
 segment announces at most once per `announce_min_interval_ms`, and a change
 inside that interval waits and is said when it ends, errors first; a later change
 replaces it, so only the current state is said, and a reload that removes a
