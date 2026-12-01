@@ -316,10 +316,42 @@ fn a_fallback_that_hears_another_windows_mark_leaves_no_wake() {
     assert_eq!(wake, None, "nothing waits once the fallback heard the mark");
 }
 
-/// A9 and A10: a jump pressed while no reader listens stays the pending jump, and who says it
-/// is decided at delivery, so a reader that connects before then says it.
+/// A9, A10 and rule 9a (amended): a jump pressed while no reader listens stays the pending jump,
+/// and who says it is decided at delivery, so a reader that connects before then says it. The
+/// flush that builds the first tree says nothing; after it the reader hears the jump first, then
+/// the connect summary of the rest (rule 15).
 #[test]
 fn a_jump_pressed_without_a_reader_is_said_by_one_that_connects() {
+    let mut app = plain_app();
+    app.i18n = sonicterm_ui::i18n::I18n::exactly("en");
+    let start = Instant::now();
+    set_fake_now(start);
+    app.__test_set_dispatch_clock(fake_now);
+    let window_id = focused_window(&mut app, &["front", "agent", "bell"]);
+    let _ = app.sync_status_line(start);
+    let pane = pane_of(&app, window_id, 1);
+    report(&mut app, pane, BLOCKED);
+    app.registry.windows.get_mut(&window_id).unwrap().tabs.mark(2, |marks| marks.bell = true);
+    let _ = app.flush_accessibility(start);
+    assert!(app.run_action_for_window(&Action::FocusNextNeedsYou, window_id));
+    app.handle_accessibility_request(window_id, AccessibilityRequest::InitialTree);
+    app.after_dispatch();
+    let first_tree = delivered(&app, window_id);
+    let _ = app.flush_accessibility(start);
+    assert_eq!(delivered(&app, window_id), first_tree, "nothing is said in the first tree");
+    let heard = heard_for_a_minute(&mut app, &[window_id], start);
+    assert_eq!(
+        words(&heard, 0),
+        ["Alerts tab 2: needs you", "Alerts: tab 3: bell"],
+        "the jump, then the summary of the rest: {heard:?}"
+    );
+}
+
+/// Rule 9a, A10 and A11: a jump pressed while no reader listens, then a reader connects before
+/// the next flush. That flush sends the first tree, which a reader takes in without a live
+/// change, so nothing is said in it: the jump waits for the delivery after it and is heard then.
+#[test]
+fn a_jump_due_at_the_first_tree_is_said_after_it() {
     let mut app = plain_app();
     app.i18n = sonicterm_ui::i18n::I18n::exactly("en");
     let start = Instant::now();
@@ -333,7 +365,42 @@ fn a_jump_pressed_without_a_reader_is_said_by_one_that_connects() {
     assert!(app.run_action_for_window(&Action::FocusNextNeedsYou, window_id));
     app.handle_accessibility_request(window_id, AccessibilityRequest::InitialTree);
     app.after_dispatch();
+    let before = delivered(&app, window_id);
+    let _ = app.flush_accessibility(start);
+    assert_eq!(delivered(&app, window_id), before, "nothing is said in the first tree");
     let heard = heard_for_a_minute(&mut app, &[window_id], start);
+    assert_eq!(words(&heard, 0), ["Alerts tab 2: needs you"], "{heard:?}");
+}
+
+/// Rule 11, rule 12 and A10: a cross-window jump confirmed by focus waits in the pressed window,
+/// whose reader the alerts interval holds back. Closing the pressed window does not take the
+/// jump's tab out of the window it named, so the jump stays, and a reader that connects to that
+/// window before delivery says it.
+#[test]
+fn closing_the_pressed_window_leaves_a_confirmed_jump_to_the_target_reader() {
+    let (mut app, first, second, start) = two_windows(&["front", "bell"], &["x", "agent"]);
+    app.handle_accessibility_request(second, AccessibilityRequest::Deactivated);
+    app.registry.windows.get_mut(&second).unwrap().tabs.activate(1);
+    let pane = pane_of(&app, second, 1);
+    report(&mut app, pane, BLOCKED);
+    app.registry.windows.get_mut(&first).unwrap().tabs.mark(1, |marks| marks.bell = true);
+    app.after_dispatch();
+    let rung = start + Duration::from_secs(1);
+    set_fake_now(rung);
+    let _ = app.flush_accessibility(rung);
+    assert_eq!(app.accessibility[&first].announced_text().as_deref(), Some("Alerts tab 2: bell"));
+    set_fake_now(rung + Duration::from_millis(100));
+    assert!(app.run_action_for_window(&Action::FocusNextNeedsYou, first));
+    app.handle_window_focus_changed(first, false);
+    app.handle_window_focus_changed(second, true);
+    app.after_dispatch();
+    let held = delivered(&app, first);
+    let _ = app.flush_accessibility(rung + Duration::from_millis(200));
+    assert_eq!(delivered(&app, first), held, "the alerts interval holds the jump back");
+    assert!(app.close_child_window(first));
+    app.handle_accessibility_request(second, AccessibilityRequest::InitialTree);
+    app.after_dispatch();
+    let heard = heard_for_a_minute(&mut app, &[second], rung);
     assert_eq!(words(&heard, 0), ["Alerts tab 2: needs you"], "{heard:?}");
 }
 
@@ -426,4 +493,40 @@ fn a_cross_window_jump_no_reader_will_say_reports_no_wake() {
     assert!(app.run_action_for_window(&Action::FocusNextNeedsYou, first));
     app.after_dispatch();
     assert_eq!(app.flush_accessibility(start + Duration::from_millis(100)), None);
+}
+
+/// Rule 2 and S1: a visible pane's worker parses a blocked report and then a done for the same
+/// record before the App handles the first summary. The blocked summary is judged on its own, so
+/// the tab newly needs the user and gets a needs-you mark; the later done is then judged on its
+/// own and, seen as it arrives, marks nothing.
+#[test]
+fn a_blocked_report_queued_before_a_done_still_makes_its_needs_you_mark() {
+    let mut app = plain_app();
+    let window_id = focused_window(&mut app, &["agent"]);
+    let pane_id = pane_of(&app, window_id, 0);
+    let queued: Vec<sonicterm_vt::vt::StatusSummary> = [BLOCKED, b"\x1b]7501;state=done\x07"]
+        .iter()
+        .map(|bytes| {
+            let pane = app.registry.pane_mut(pane_id).expect("live pane");
+            let events = pane.parser.lock().advance(bytes);
+            events
+                .into_iter()
+                .rev()
+                .find_map(|event| match event {
+                    sonicterm_vt::vt::VtEvent::ProgramStatus(summary) => Some(summary),
+                    _ => None,
+                })
+                .expect("a summary")
+        })
+        .collect();
+    app.note_program_status(pane_id, queued[0]);
+    let newest = app.registry.windows[&window_id].tabs.newest_unheard_mark();
+    assert_eq!(
+        newest.map(|(_, _, kind)| kind),
+        Some(sonicterm_ui::tabs::MarkKind::NeedsYou),
+        "the blocked report makes a needs-you mark"
+    );
+    assert_eq!(markers(&mut app, window_id)[0], Some(sonicterm_ui::tabs::StatusMarker::Blocked));
+    app.note_program_status(pane_id, queued[1]);
+    assert_eq!(markers(&mut app, window_id)[0], None, "a done seen as it arrives marks nothing");
 }

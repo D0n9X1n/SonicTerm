@@ -58,6 +58,10 @@ pub(crate) struct AlertSlots {
     pub(crate) waiting_stamp: u64,
     /// The connect summary waiting to be said, from the reader's connection.
     pub(crate) summary: Option<SummaryWait>,
+    /// Set from the reader's connection until the flush that sends its first tree is over. A
+    /// reader takes that tree in without a live change, so nothing is said in it: the summary and
+    /// a jump due then wait for the flush after it (rule 9a).
+    pub(crate) first_tree: bool,
 }
 
 /// A reader's connect summary: every unheard mark the window holds, said once after the first
@@ -68,9 +72,6 @@ pub(crate) struct SummaryWait {
     pub(crate) since: Instant,
     /// Its place among waits that began at the same instant.
     pub(crate) stamp: u64,
-    /// Set until the flush that follows the connection is over: the summary is never in the
-    /// first tree.
-    pub(crate) held: bool,
 }
 
 /// Which waiting announcement is delivered.
@@ -267,24 +268,25 @@ impl App {
             }
         }
         self.start_alert_wait(window_id, now);
-        let waiting = self.oldest_waiting_mark(window_id).is_some();
-        if let Some(state) = self.accessibility.get_mut(&window_id).filter(|_| !waiting) {
-            // No unheard mark waits any more, so the alert slot's wait ends.
-            state.alerts.waiting_since = None;
-        }
     }
 
-    /// Start `window_id`'s alert wait at `now` unless it already waits: the dispatch that made its
-    /// first waiting mark starts it, and a later flush keeps that start (rule 15).
+    /// Start `window_id`'s alert wait at `now` unless it already waits, or end it once no unheard
+    /// news mark waits: the dispatch that made its first waiting mark starts it, a later flush
+    /// keeps that start, and a mark made after the wait ended starts a fresh one (rules 15 and 16,
+    /// A19).
     pub(super) fn start_alert_wait(&mut self, window_id: WindowId, now: Instant) {
         let oldest = self.oldest_waiting_mark(window_id);
         let Some(state) = self.accessibility.get_mut(&window_id) else {
             // When: `accessibility` has no `window_id` entry, there are no slots.
             return;
         };
-        if oldest.is_some() && state.alerts.waiting_since.is_none() {
-            // A new wait takes its place when it begins here, after any wait already begun, even
-            // for a mark made earlier in another window (rules 15 and 16).
+        if oldest.is_none() {
+            // No unheard news mark waits any more, so the alert slot's wait ends and a later mark
+            // starts a fresh one (A19).
+            state.alerts.waiting_since = None;
+        } else if state.alerts.waiting_since.is_none() {
+            // When: no `waiting_since` yet, a new wait begins here, after any wait already begun,
+            // even for a mark made earlier in another window (rules 15 and 16).
             state.alerts.waiting_since = Some(now);
             state.alerts.waiting_stamp = sonicterm_ui::tabs::next_wait_stamp();
         }
@@ -364,11 +366,9 @@ impl App {
         settings: &ResolvedAccessibility,
         now: Instant,
     ) -> Option<Instant> {
-        let held = self
-            .accessibility
-            .get(&window_id)
-            .and_then(|state| state.alerts.summary)
-            .is_some_and(|summary| summary.held);
+        // Nothing is said in the first tree (rule 9a): what is due waits for the flush after it,
+        // ranked as usual, so a jump comes before the summary.
+        let held = self.accessibility.get(&window_id).is_some_and(|state| state.alerts.first_tree);
         // One that says nothing, an echo heard unsaid (A4), leaves the delivery to the next ready
         // one (rule 15); each is tried at most once.
         let mut tried: Vec<Due> = Vec::new();
@@ -376,7 +376,7 @@ impl App {
             let next = self
                 .candidates(window_id, settings, now)
                 .into_iter()
-                .filter(|(_, at, due)| *at <= now && !(held && *due == Due::Summary))
+                .filter(|(_, at, _)| *at <= now && !held)
                 .filter(|(_, _, due)| !tried.contains(due))
                 .min_by_key(|(rank, _, _)| *rank);
             let Some((_, _, due)) = next else {
@@ -392,11 +392,9 @@ impl App {
             }
             tried.push(due);
         }
-        if let Some(summary) =
-            self.accessibility.get_mut(&window_id).and_then(|state| state.alerts.summary.as_mut())
-        {
-            // The flush that followed the connection is over; the summary may be said next.
-            summary.held = false;
+        if let Some(state) = self.accessibility.get_mut(&window_id) {
+            // The flush that sent the first tree is over; what waited may be said next.
+            state.alerts.first_tree = false;
         }
         self.candidates(window_id, settings, now).into_iter().map(|(_, at, _)| at).min()
     }
@@ -623,6 +621,16 @@ impl App {
     pub(super) fn rehome_waiting_jump(&mut self) {
         let jump = self.accessibility.values_mut().find_map(|state| state.alerts.jump.take());
         if let Some(jump) = jump.or_else(|| self.focus_report.parked.take()) {
+            self.place_waiting_jump(jump);
+        }
+    }
+
+    /// Forget `window_id`'s accessibility state as the window closes. A jump its reader was to
+    /// say goes to the other window that may say it, as when the reader leaves (A10); it is
+    /// dropped only once its tab leaves the window it named (rule 12).
+    pub(in crate::app) fn forget_window_accessibility(&mut self, window_id: WindowId) {
+        let jump = self.accessibility.remove(&window_id).and_then(|state| state.alerts.jump);
+        if let Some(jump) = jump {
             self.place_waiting_jump(jump);
         }
     }

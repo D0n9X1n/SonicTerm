@@ -765,8 +765,14 @@ impl App {
             .registry
             .window_of_pane(pane_id)
             .is_some_and(|window_id| self.visible(window_id, Some(pane_id)));
-        if stored && seen {
-            // A done the user is looking at is seen as it arrives, so it marks nothing.
+        // This report is judged against the state the previous one left (rule 2), before an
+        // acknowledgment below stores the parser's newer state, which may already hold a later
+        // queued report.
+        self.record_needs_you();
+        if stored && seen && summary.unseen {
+            // A done the user is looking at is seen as it arrives, so it marks nothing (S1). Only
+            // a report that holds a done or error acknowledges, so a later queued done is judged
+            // on its own event.
             if let Some(pane) = self.registry.pane_mut(pane_id) {
                 pane.acknowledge_done_status();
             }
@@ -774,6 +780,7 @@ impl App {
         if stored {
             self.redraw_window_of_pane(pane_id);
         }
+        // The acknowledgment may have stored a newer state that a later queued report brought.
         self.record_needs_you();
     }
 
@@ -924,5 +931,5 @@ mod program_state_status_tests;
 mod program_state_needs_you_tests;
 
 #[cfg(test)]
-#[path = "cycle2_marks_tests.rs"]
-mod cycle2_marks_tests;
+#[path = "program_state_marks_tests.rs"]
+mod program_state_marks_tests;

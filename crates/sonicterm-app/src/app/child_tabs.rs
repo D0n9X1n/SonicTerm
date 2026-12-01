@@ -41,7 +41,7 @@ impl App {
         self.reap_call_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Some(child) = self.registry.windows.get(&win_id) {
             if child.tabs.is_empty() {
-                self.accessibility.remove(&win_id);
+                self.forget_window_accessibility(win_id);
                 if let Some(mut removed) = self.registry.remove_window(win_id) {
                     self.retire_window_counters(win_id, &mut removed);
                     for pane in removed.panes.detach_all() {

@@ -407,5 +407,5 @@ mod accessibility_tree_late_binding_tests;
 mod accessibility_tree_review_tests;
 
 #[cfg(test)]
-#[path = "cycle2_order_tests.rs"]
-mod cycle2_order_tests;
+#[path = "accessibility_tree_order_tests.rs"]
+mod accessibility_tree_order_tests;

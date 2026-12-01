@@ -455,7 +455,9 @@ from the current values, so memory and CPU stay current while the window is
 covered. Health warnings and new tab alerts are announced, even while the strip
 is off; what is already wrong when a screen reader connects is not announced. The
 unheard marks its window holds when it connects are said once, as
-one summary after the first tree, oldest mark first: the first four as "tab N:
+one summary, oldest mark first. Nothing is said in the first tree: a jump waiting
+then is said first after it, hearing its tab's mark of its kind, and then the
+summary names the rest: the first four as "tab N:
 kind" under their numbers then, and "+K" for the rest, for example "Alerts: tab 2:
 bell, tab 5: needs you, tab 3: notification, tab 7: finished after 10s +6". Marks
 made before it is said join it; with no unheard mark, nothing is said. Saying it hears every mark it names. It happens on every

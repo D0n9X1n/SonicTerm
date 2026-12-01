@@ -264,7 +264,7 @@ impl App {
         if let Some(previous_id) = self.registry.main_window_id.take() {
             self.cancel_window_rename(previous_id);
             self.cancel_tab_edit(previous_id);
-            self.accessibility.remove(&previous_id);
+            self.forget_window_accessibility(previous_id);
             if let Some(mut previous) = self.registry.remove_window(previous_id) {
                 self.retire_window_counters(previous_id, &mut previous);
                 for pane in previous.panes.detach_all() {

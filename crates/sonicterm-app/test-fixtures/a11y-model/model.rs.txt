@@ -142,10 +142,13 @@
 /// - **B2. Summary format.** `"Alerts: "`, then the first four entries joined by `", "`, then `" +K"` when K
 ///   more remain. Each entry is `"tab N: <kind>"`, with N the tab's number when said and `<kind>` worded as
 ///   for alerts. K counts entries, not marks. Saying it hears every unheard mark the window holds.
-/// - **B3. "After the first tree."** The summary is never said in the flush that follows the connect event.
-///   It can be said at any later flush (same clock or later), subject to spacing. `wake` reports the
-///   spacing time. "Never at the same instant as the connect" is read as "never in the same delivery",
-///   not as "never at the same millisecond".
+/// - **B3. "Nothing is said in the first tree" (amended, PM, final review finding 1).** The flush that
+///   follows the connect event builds the window's first tree, and that window says nothing in it: the
+///   connect summary and a jump due then both wait. They can be said at any later flush (same clock or
+///   later), subject to spacing, ranked as rule 15 ranks them, so the jump comes first and hears its tab's
+///   mark of its kind, then the summary names the rest. `wake` reports the spacing time. "Never at the
+///   same instant as the connect" is read as "never in the same delivery", not as "never at the same
+///   millisecond".
 /// - **B4. Summary ranking.** It sits in rule 15's "oldest waiting" pool, with the connect as its start.
 ///   While it is pending, individual alerts are held, because their marks fold in.
 /// - **B5. Summary timing.** It sets spacing. It does not touch the interval and does not set the last
@@ -299,8 +302,9 @@ struct Window {
     alert_since: Option<u64>,
     /// Pending connect summary, with the connect's stamp (rule 9a).
     summary_since: Option<u64>,
-    /// True until the flush that follows the connect is over (rule 9a, B3).
-    summary_held: bool,
+    /// True until the flush that follows the connect, the first tree, is over: nothing is said in it
+    /// (rule 9a, B3).
+    first_tree_held: bool,
     health_now: HealthState,
     health_base: HealthState,
     health_since: Option<u64>,
@@ -406,7 +410,7 @@ impl Model {
                 last_words: None,
                 alert_since: None,
                 summary_since: None,
-                summary_held: false,
+                first_tree_held: false,
                 health_now: (None, false),
                 health_base: (None, false),
                 health_since: None,
@@ -529,7 +533,7 @@ impl Model {
         wnd.reader = false;
         wnd.alert_since = None;
         wnd.summary_since = None;
-        wnd.summary_held = false;
+        wnd.first_tree_held = false;
         wnd.health_since = None;
         if self.focus == Some(win) {
             self.focus = None;
@@ -915,7 +919,7 @@ impl Model {
                         wnd.health_since = None;
                         wnd.alert_since = None;
                         wnd.summary_since = Some(stamp);
-                        wnd.summary_held = true;
+                        wnd.first_tree_held = true;
                     }
                 } else {
                     // A3: a disconnect drops what was waiting; last words and timing stay.
@@ -924,7 +928,7 @@ impl Model {
                     wnd.health_since = None;
                     wnd.alert_since = None;
                     wnd.summary_since = None;
-                    wnd.summary_held = false;
+                    wnd.first_tree_held = false;
                 }
             }
             Event::Sources { bell, notify, finished, needs_you } => {
@@ -1092,7 +1096,8 @@ impl Model {
         self.refresh_waits();
         let mut out = Vec::new();
         for win in 0..self.windows.len() {
-            if !self.has_reader(win) || self.now < self.spacing_ready_at(win) {
+            // RULE 9a (B3): nothing is said in the first tree; what is due waits for the next flush.
+            if !self.has_reader(win) || self.now < self.spacing_ready_at(win) || self.windows[win].first_tree_held {
                 continue;
             }
             let interval_ok = self.now >= self.alert_ready_at(win);
@@ -1117,7 +1122,7 @@ impl Model {
             if let (Some(since), true) = (wnd.health_since, health_ok) {
                 pool.push((since, Pick::Health));
             }
-            if let (Some(since), false) = (wnd.summary_since, wnd.summary_held) {
+            if let Some(since) = wnd.summary_since {
                 pool.push((since, Pick::Summary));
             }
             if interval_ok {
@@ -1141,7 +1146,7 @@ impl Model {
         }
         // RULE 9a (B3): the flush that follows the connect is over.
         for wnd in self.windows.iter_mut() {
-            wnd.summary_held = false;
+            wnd.first_tree_held = false;
         }
         self.refresh_waits();
         out

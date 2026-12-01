@@ -208,3 +208,31 @@ fn a_health_change_of_text_at_the_same_severity_is_said() {
     let heard = heard_for_a_minute(&mut app, &[first], told);
     assert_eq!(words(&heard, 0), ["Error: Health Theme line 7"], "{heard:?}");
 }
+
+/// Rules 15 and 16, A19: a bell, then that tab closes, then a polite health warning, then a bell
+/// on another tab, each dispatched, all before one flush. The alert waits only while an unheard
+/// mark it would say exists, so the close ends the first bell's wait and the second bell starts
+/// a fresh one, after the warning: the older warning is said first.
+#[test]
+fn a_bell_after_its_tab_closed_waits_behind_an_older_warning() {
+    use crate::app::redraw::redraw_dispatch_tests::{fake_now, set_fake_now};
+    let (mut app, first, _, start) = windows(&["front", "one", "two"], &["x"], (true, false));
+    announce_alerts_and_health(&mut app, start);
+    app.__test_set_dispatch_clock(fake_now);
+    set_fake_now(start + Duration::from_secs(1));
+    let _ = app.flush_accessibility(start + Duration::from_secs(1));
+    set_fake_now(start + Duration::from_secs(2));
+    ring(&mut app, first, 1);
+    app.after_dispatch();
+    set_fake_now(start + Duration::from_secs(3));
+    assert!(app.close_tab_at_in_child(first, 1));
+    app.after_dispatch();
+    set_fake_now(start + Duration::from_secs(4));
+    app.status_line.render_override = Some(sonicterm_ui::status_line::RenderHealth::SoftwareForced);
+    app.after_dispatch();
+    set_fake_now(start + Duration::from_secs(5));
+    ring(&mut app, first, 1);
+    app.after_dispatch();
+    let _ = app.flush_accessibility(start + Duration::from_secs(6));
+    assert_eq!(said(&app, first).as_deref(), Some("Warning: Health Render software (forced)"));
+}

@@ -898,8 +898,8 @@ impl App {
                 state.alerts.summary = Some(alerts::SummaryWait {
                     since: (self.dispatch_clock)(),
                     stamp: sonicterm_ui::tabs::next_wait_stamp(),
-                    held: true,
                 });
+                state.alerts.first_tree = true;
             }
             AccessibilityRequest::Deactivated => {
                 // A jump this reader was to say goes to the other window that may say it (A10).
