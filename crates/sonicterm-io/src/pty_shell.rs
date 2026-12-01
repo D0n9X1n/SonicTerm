@@ -308,8 +308,31 @@ fn unix_shell_is_executable(path: &Path) -> bool {
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
+/// The current account's passwd shell, when it is UTF-8.
 #[cfg(unix)]
 fn passwd_shell() -> Option<String> {
+    passwd_field(|record| record.pw_shell).and_then(|bytes| String::from_utf8(bytes).ok())
+}
+
+/// The current account's home directory from its passwd record, for when `HOME` is unset or
+/// empty. Byte for byte, since a Unix path need not be UTF-8; `None` without a record or home.
+#[cfg(unix)]
+#[must_use]
+pub fn passwd_home() -> Option<std::path::PathBuf> {
+    passwd_field(|record| record.pw_dir).and_then(home_from_bytes)
+}
+
+/// A passwd home field as a path; `None` when it is empty.
+#[cfg(unix)]
+fn home_from_bytes(home: Vec<u8>) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    (!home.is_empty()).then(|| std::path::PathBuf::from(std::ffi::OsString::from_vec(home)))
+}
+
+/// One field of the current account's passwd record, chosen by `field`, as its raw bytes; `None`
+/// when the lookup fails or the field is null.
+#[cfg(unix)]
+fn passwd_field(field: fn(&libc::passwd) -> *mut libc::c_char) -> Option<Vec<u8>> {
     use std::ffi::CStr;
 
     let mut capacity = 16 * 1024;
@@ -335,16 +358,15 @@ fn passwd_shell() -> Option<String> {
             capacity *= 2;
             continue;
         }
-        if status != 0 || result.is_null() || record.pw_shell.is_null() {
-            // When: lookup `status`, `result`, or `pw_shell` is invalid, no trustworthy passwd shell is available.
+        let value = field(&record);
+        if status != 0 || result.is_null() || value.is_null() {
+            // When: lookup `status`, `result`, or the chosen `value` is invalid, no trustworthy passwd field is available.
             return None;
         }
-        return
-            // SAFETY: successful `getpwuid_r` stores a NUL-terminated `pw_shell` pointer into the live `buffer`.
-            unsafe { CStr::from_ptr(record.pw_shell) }
-                .to_str()
-                .ok()
-                .map(str::to_string);
+        return Some(
+            // SAFETY: successful `getpwuid_r` stores a NUL-terminated field pointer into the live `buffer`.
+            unsafe { CStr::from_ptr(value) }.to_bytes().to_vec(),
+        );
     }
 }
 

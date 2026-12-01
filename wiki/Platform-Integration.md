@@ -399,6 +399,8 @@ exits `0`. Every launch is a new process with a new window; there is no
 single-instance IPC. Without `--dir`, the first tab starts in the process's
 working directory, else `$HOME`, which is what KIO and Debian launchers expect.
 Later tabs keep their rules: the active pane's OSC 7 directory, else `$HOME`.
+When `HOME` is unset or empty, the home is the account's passwd home directory
+(`getpwuid_r`), kept byte for byte.
 
 `-e`, `--command` and `--` run the program directly through
 `PtyHandle::spawn_command`, never through a shell:

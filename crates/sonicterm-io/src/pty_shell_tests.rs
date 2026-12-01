@@ -457,3 +457,24 @@ fn powershell_integration_marks_commands_under_conpty() {
     assert!(kinds.contains("ABDAB"), "the cancelled line's D follows no C: {kinds}");
     assert!(text.contains("token-[]"), "the shell's environment kept the token: {text}");
 }
+
+/// The passwd home is kept byte for byte, so a non-UTF-8 home still names its folder, and an
+/// empty field names none.
+#[cfg(unix)]
+#[test]
+fn a_passwd_home_keeps_its_bytes_and_an_empty_one_is_none() {
+    use std::os::unix::ffi::OsStrExt;
+    let raw = b"/home/caf\xe9".to_vec();
+    let home = home_from_bytes(raw.clone()).expect("a nonempty home");
+    assert_eq!(home.as_os_str().as_bytes(), raw.as_slice());
+    assert_eq!(home_from_bytes(Vec::new()), None);
+}
+
+/// The account running the tests has a passwd home, and it is the directory `getpwuid_r` names
+/// whatever `HOME` says.
+#[cfg(unix)]
+#[test]
+fn the_current_account_has_a_passwd_home() {
+    let home = passwd_home().expect("the test account has a passwd home");
+    assert!(home.is_absolute(), "{home:?}");
+}
