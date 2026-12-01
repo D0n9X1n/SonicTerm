@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use sonicterm_io::pty::{CommandSpawn, PtyHandle, ShellSpawnOpts};
+use sonicterm_io::self_spawn::SelfSpawnedPty;
 
 const CHILD_FLAG: &str = "--argv-echo-child";
 
@@ -96,7 +97,7 @@ fn run_parent() {
         args,
         cwd: root.path().to_path_buf(),
     };
-    let pty = PtyHandle::spawn_command(&spawn, 120, 30, &ShellSpawnOpts::default())
+    let pty = SelfSpawnedPty::spawn_command(&spawn, 120, 30, &ShellSpawnOpts::default())
         .expect("spawn argv echo child");
     #[cfg(windows)]
     {
@@ -104,11 +105,9 @@ fn run_parent() {
         let _ = pty.send_input_nonblocking(b"\x1b[1;1R".to_vec());
     }
     let record = wait_for_record(&pty, &out);
-    // The child exits on its own once it has written the record. Wait for that before dropping the
-    // PTY: the drop ends the child, and an instrumented child still writing its coverage profile at
-    // exit would leave the file cut short, failing the coverage merge.
-    wait_for_exit(&pty);
-    drop(pty);
+    // The child exits on its own once it has written the record; the helper waits for that before
+    // the drop, so an instrumented child finishes writing its coverage profile.
+    pty.finish(Duration::from_secs(20));
     assert!(
         out.with_extension("exited").exists(),
         "the child finished its own exit work before the PTY was dropped"
@@ -142,21 +141,6 @@ fn wait_for_record(pty: &PtyHandle, out: &Path) -> String {
             return text;
         }
         assert!(Instant::now() < deadline, "the argv echo child wrote no record in time");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-/// Wait, within a fixed bound, for the child to exit by itself, draining PTY output meanwhile.
-fn wait_for_exit(pty: &PtyHandle) {
-    let probe = pty.child_exit_probe();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        while pty.out_rx.try_recv().is_ok() {}
-        if probe.has_exited().expect("probe the child") {
-            // When: the probe saw the child exit, it finished writing everything it writes at exit.
-            return;
-        }
-        assert!(Instant::now() < deadline, "the argv echo child did not exit in time");
         std::thread::sleep(Duration::from_millis(20));
     }
 }

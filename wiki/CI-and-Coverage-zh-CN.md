@@ -265,6 +265,13 @@ Unicode 文件交付、精确目标身份及清理；它们不合成或验证物
   设置逐文件下限。CI 只在 macOS 15 arm64 runner 上强制执行这些下限，且只能根据经过验证的 `macos-core`
   记录修改。该运行只对 `sonicterm-ui` 插桩，因此其它 crate 中的 macOS 专用代码没有下限；文件下限也无法发现
   小于 1.0 个百分点容差的损失，例如 `command_label.rs` 的单个 macOS 分支。
+- 为 coverage 构建的 test binary 在退出时写入 profile。若测试以自身可执行文件启动子进程，
+  并在子进程仍在退出时 drop 其 PTY，profile 会被截断，合并随之失败。所有这类测试都经过
+  `sonicterm_io::self_spawn::SelfSpawnedPty`：它在 drop 前有界地等待子进程自行退出，超时则令测试失败。
+  把 PTY 交给 app 的测试，要等待随之返回的 `PtyExitWait`。`every_self_spawn_goes_through_the_helper`
+  扫描整个 workspace，发现其它在 PTY 下启动自身的测试即失败；只豁免两个有意结束子进程、且不在
+  coverage 内的 Windows 函数，并逐一写明原因。不使用 LLVM 的连续模式（`%c`）：在 macOS 上 counters
+  段没有按页对齐，运行时会报告这一点。
 - `cargo deny --locked check` 在 `linux-core` job 与本地 gate 中，对所有 target 执行 `deny.toml`
   中的 advisory、license、ban 与 source policy。审计通过不代表被忽略的 advisory 已消失：每个
   `ignore` 条目都写明其依赖路径、上游 issue，以及可将其移除的版本。

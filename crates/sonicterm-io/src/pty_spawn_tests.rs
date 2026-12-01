@@ -1,4 +1,7 @@
 use super::*;
+#[cfg(unix)]
+use crate::self_spawn::SelfSpawnedPty;
+use crate::source_scan::code_only;
 
 #[test]
 fn explicit_child_cwd_overrides_home() {
@@ -295,13 +298,14 @@ fn detached_direct_launch_fixture() {
         .into(),
         cwd: root.path().to_path_buf(),
     };
-    let pty = PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default()).expect("runs");
+    let pty =
+        SelfSpawnedPty::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default()).expect("runs");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while !out.exists() && std::time::Instant::now() < deadline {
         while pty.out_rx.try_recv().is_ok() {}
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    wait_for_child_exit(&pty);
+    pty.finish(std::time::Duration::from_secs(20));
     assert!(out.with_extension("exited").exists(), "the probe finished its exit work first");
     let facts = std::fs::read_to_string(&out).expect("the probe wrote its facts");
     assert_eq!(facts, "ctty fg", "the child's controlling terminal is the PTY");
@@ -723,13 +727,13 @@ fn direct_launch_variables_fixture() {
         extra_env: vec![("SONICTERM_PANE_ID".to_owned(), "42".to_owned())],
         ..ShellSpawnOpts::default()
     };
-    let pty = PtyHandle::spawn_command(&spawn, 80, 24, &opts).expect("runs");
+    let pty = SelfSpawnedPty::spawn_command(&spawn, 80, 24, &opts).expect("runs");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while !out.exists() && std::time::Instant::now() < deadline {
         while pty.out_rx.try_recv().is_ok() {}
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    wait_for_child_exit(&pty);
+    pty.finish(std::time::Duration::from_secs(20));
     assert!(out.with_extension("exited").exists(), "the dump finished its exit work first");
     let got = std::fs::read_to_string(&out).expect("written");
     let value = |name: &str| {
@@ -785,86 +789,6 @@ fn environment_dump_fixture() {
 fn write_exit_marker(out: &std::path::Path) {
     std::thread::sleep(std::time::Duration::from_millis(300));
     std::fs::write(out.with_extension("exited"), b"exited").expect("write the exit marker");
-}
-
-/// Wait until the PTY's child has exited, draining its output, so dropping the PTY never ends a
-/// child that is still finishing its exit work (an instrumented test binary writes its coverage
-/// profile then).
-#[cfg(unix)]
-fn wait_for_child_exit(pty: &PtyHandle) {
-    let probe = pty.child_exit_probe();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    loop {
-        while pty.out_rx.try_recv().is_ok() {}
-        if probe.has_exited().expect("probe the child") {
-            // When: the probe saw the child exit, it finished everything it does at exit.
-            return;
-        }
-        assert!(std::time::Instant::now() < deadline, "the test-binary child did not exit in time");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-}
-
-/// `source` with comments, string literals and char literals blanked to spaces, so only code can
-/// name a call; nested block comments and raw strings are skipped whole, and a lifetime is code.
-fn code_only(source: &str) -> String {
-    let chars: Vec<char> = source.chars().collect();
-    let mut out = String::with_capacity(source.len());
-    let mut index = 0;
-    let blank = |out: &mut String, from: &[char]| {
-        out.extend(from.iter().map(|&c| if c == '\n' { '\n' } else { ' ' }));
-    };
-    while index < chars.len() {
-        let rest = &chars[index..];
-        let ident_before =
-            index > 0 && (chars[index - 1].is_alphanumeric() || chars[index - 1] == '_');
-        let end = if rest.starts_with(&['/', '/']) {
-            rest.iter().position(|&c| c == '\n').unwrap_or(rest.len())
-        } else if rest.starts_with(&['/', '*']) {
-            let (mut depth, mut at) = (1, 2);
-            while at < rest.len() && depth > 0 {
-                if rest[at..].starts_with(&['/', '*']) {
-                    (depth, at) = (depth + 1, at + 2);
-                } else if rest[at..].starts_with(&['*', '/']) {
-                    (depth, at) = (depth - 1, at + 2);
-                } else {
-                    at += 1;
-                }
-            }
-            at
-        } else if !ident_before && (rest.starts_with(&['r', '#']) || rest.starts_with(&['r', '"']))
-        {
-            let hashes = rest[1..].iter().take_while(|&&c| c == '#').count();
-            let mut closing = vec!['"'];
-            closing.extend(std::iter::repeat_n('#', hashes));
-            let open = 2 + hashes;
-            (open..rest.len())
-                .find(|&at| rest[at..].starts_with(&closing))
-                .map_or(rest.len(), |at| at + closing.len())
-        } else if rest[0] == '"' {
-            let mut at = 1;
-            while at < rest.len() && rest[at] != '"' {
-                at += if rest[at] == '\\' { 2 } else { 1 };
-            }
-            at + 1
-        } else if rest[0] == '\'' && rest.get(1) == Some(&'\\') {
-            (3..rest.len()).find(|&at| rest[at] == '\'').map_or(rest.len(), |at| at + 1)
-        } else if rest[0] == '\'' && rest.get(2) == Some(&'\'') {
-            3
-        } else {
-            0
-        };
-        if end == 0 {
-            // When: no comment or literal starts here, the character is code.
-            out.push(rest[0]);
-            index += 1;
-        } else {
-            let end = end.min(rest.len());
-            blank(&mut out, &rest[..end]);
-            index += end;
-        }
-    }
-    out
 }
 
 /// The item that starts at `head` in `code`, through its matching closing brace.
