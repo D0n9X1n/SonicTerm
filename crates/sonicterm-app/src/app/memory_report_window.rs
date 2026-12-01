@@ -556,6 +556,27 @@ impl App {
         }
     }
 
+    /// Ask the platform to give `window_id` keyboard focus: restore it first when it is minimized,
+    /// since macOS and Windows focus no minimized window, then focus it, and ask for attention, which
+    /// is all a Wayland client may do (the compositor alone moves focus there). Unit tests without a
+    /// native window record the request instead.
+    fn focus_native_window(&self, window_id: WindowId) {
+        #[cfg(test)]
+        self.testing.test_focus_requests.borrow_mut().push(window_id);
+        let Some(window) =
+            self.registry.windows.get(&window_id).and_then(|state| state.window.as_ref())
+        else {
+            // When: `window_id` has no native `window` (a headless test), there is nothing to focus.
+            return;
+        };
+        // A minimized window is restored before it is focused.
+        if window.is_minimized() == Some(true) {
+            window.set_minimized(false);
+        }
+        window.focus_window();
+        window.request_user_attention(Some(winit::window::UserAttentionType::Informational));
+    }
+
     /// The terminal window an action redirected from the report runs in.
     ///
     /// The visible main window first, then the lowest-id terminal child, then a hidden main.
@@ -606,11 +627,21 @@ impl App {
             }
             ReportRoute::Consume => Some(true),
             ReportRoute::Redirect => {
-                // Run in the redirect target, or consume the action when no terminal window exists.
-                let handled = self
-                    .memory_report_redirect_target()
-                    .map(|target| self.run_action_for_window(action, target));
-                Some(handled.unwrap_or(true))
+                // When: `route` is Redirect, the action runs in the redirect target's window.
+                let Some(target) = self.memory_report_redirect_target() else {
+                    // When: `memory_report_redirect_target` finds no terminal window, the action is consumed.
+                    return Some(true);
+                };
+                let tab_count =
+                    |app: &Self| app.registry.windows.get(&target).map(|window| window.tabs.len());
+                let before = tab_count(self);
+                let handled = self.run_action_for_window(action, target);
+                if tab_count(self) > before {
+                    // A tab opened there: that window takes keyboard focus, so the next keystroke
+                    // reaches the new tab instead of the report.
+                    self.focus_native_window(target);
+                }
+                Some(handled)
             }
         }
     }

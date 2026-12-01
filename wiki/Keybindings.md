@@ -273,7 +273,10 @@ global bindings, and an open search field, IME composition or READONLY mode
 receives them first. Copy, search, scrolling, font size and the command palette
 work there as in any window; close-tab and close-pane close the report; new tab,
 new window, config and theme actions run in the main terminal window; paste,
-splits, tab switching and broadcast do nothing.
+splits, tab switching and broadcast do nothing. A tab opened that way asks for
+keyboard focus for its window, restoring it when minimized, so the next key
+reaches the new tab; on Wayland the compositor decides, and the window asks for
+attention instead.
 
 Parameterized actions use inline TOML tables:
 

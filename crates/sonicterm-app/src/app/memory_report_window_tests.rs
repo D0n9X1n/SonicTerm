@@ -132,6 +132,29 @@ fn report_actions_redirect_or_are_consumed() {
     assert!(app.run_action(&Action::Scroll(ScrollAction::PageUp)));
 }
 
+/// A tab opened from the Memory Usage or About window takes keyboard focus with its window, so
+/// the next keystroke reaches the new tab, not the report; a redirected action that opens no tab
+/// (a theme reload) moves no focus, and a refused one (READONLY destination) neither.
+#[test]
+fn a_tab_opened_from_a_report_window_focuses_its_window() {
+    let (mut app, _, report_id) = app_with_report();
+    let about_id = app.__test_open_about_window();
+    let main = app.registry.main_window_id.expect("main window");
+    for source in [report_id, about_id] {
+        app.testing.test_focus_requests.borrow_mut().clear();
+        assert!(app.run_action_for_window(&Action::NewTab, source));
+        assert_eq!(*app.testing.test_focus_requests.borrow(), [main], "{source:?}");
+        app.testing.test_focus_requests.borrow_mut().clear();
+        assert!(app.run_action_for_window(&Action::ToggleTabBar, source));
+        assert!(app.testing.test_focus_requests.borrow().is_empty(), "no tab, no focus");
+    }
+    app.registry.frontmost_window = app.registry.main_window_id;
+    assert!(app.run_action(&Action::EnterCopyMode));
+    app.testing.test_focus_requests.borrow_mut().clear();
+    assert!(app.run_action_for_window(&Action::NewTab, report_id));
+    assert!(app.testing.test_focus_requests.borrow().is_empty(), "a refused tab moves no focus");
+}
+
 /// Contract: closing the report window never quits, and leaves the terminal window untouched.
 #[test]
 fn closing_the_report_never_quits() {
