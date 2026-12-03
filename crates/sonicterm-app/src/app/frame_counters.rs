@@ -327,6 +327,8 @@ pub(crate) struct AppFrameCounters {
     pub(crate) correlation: super::guard_correlation::GuardCorrelation,
     /// URL and path hover work on the event-loop thread.
     pub(crate) hover: HoverCounters,
+    /// Event-loop search edit, revision refresh and presentation measurements.
+    pub(in crate::app) search: app::SearchCounters,
     /// Status line samples, timer wakes and strip-only redraw requests.
     pub(crate) status_line: StatusLineCounters,
     /// The main window's startup step times.
@@ -447,6 +449,7 @@ impl AppFrameCounters {
             next_s10_arming: 1,
             correlation: super::guard_correlation::GuardCorrelation::new(),
             hover: HoverCounters::default(),
+            search: app::SearchCounters::default(),
             status_line: StatusLineCounters::default(),
             startup: StartupSpans::default(),
         }
@@ -799,19 +802,27 @@ pub(crate) fn request_native_redraw(window: &winit::window::Window) {
 pub(crate) fn lock_counted<'parser, Value>(
     parser: &'parser Mutex<Value>,
     clock: &mut impl FnMut() -> Instant,
+    site: Option<&mut Option<(Instant, Instant)>>,
 ) -> MutexGuard<'parser, Value> {
-    if !COUNTING.with(Cell::get) {
-        // When: `COUNTING` is false, no counting dispatch is open; no clock is read, nothing written.
+    let counting = COUNTING.with(Cell::get);
+    if !counting && site.is_none() {
+        // When: neither the dispatch nor the site counts, take only the parser lock.
         return parser.lock();
     }
     let before_lock = clock();
     let guard = parser.lock();
-    let wait_us = micros_between(before_lock, clock());
-    TALLY.with(|cell| {
-        let mut tally = cell.borrow_mut();
-        tally.wait.record_us(wait_us);
-        tally.locks += 1;
-    });
+    let acquired = clock();
+    if let Some(site) = site {
+        // The edit site reuses the lock boundary, excluding the dispatch tally from its wait.
+        *site = Some((before_lock, acquired));
+    }
+    if counting {
+        TALLY.with(|cell| {
+            let mut tally = cell.borrow_mut();
+            tally.wait.record_us(micros_between(before_lock, acquired));
+            tally.locks += 1;
+        });
+    }
     guard
 }
 
@@ -950,5 +961,6 @@ impl super::App {
 #[path = "frame_counters_app.rs"]
 mod app;
 pub(crate) use app::for_each_shown_pane;
+pub(in crate::app) use app::{note_search_present, search_lock_parser, SearchStage};
 
 impl std::error::Error for FrameCountersTooLate {}

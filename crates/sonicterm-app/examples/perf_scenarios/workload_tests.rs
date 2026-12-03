@@ -274,6 +274,8 @@ pub(super) const ROLE_SCRIPT_PINS: &[(&str, &str)] = &[
     ("S7 default short", "075f538393f42e86b87f4f1a7ebb8f951c3b298391eeaad895185b28678392b9"),
     ("S8 default full", "e903a64e0a7210ead6832a47af0d3206309cfcf92700a2c95d72e42817f1bcdc"),
     ("S8 default short", "afe9d2b6a1e2606892cfce766935e15327c34fbc63e45eda25ef180ccd70219e"),
+    ("S8 history full", "5c30be57b420f0581d3aa263d002d658dd24a7eae29f79ede624e0911a1f214d"),
+    ("S8 history short", "785b65e7397cd349b8fc43848af0c69b5f030833a45cda246ff0cc0135b0b478"),
     ("S9 default full", "e8b589db3e6877ac295220e3349d750a00226f6684dcf95aee80be0321725814"),
     ("S9 default short", "6276da9704628cdabacc26f25ca655d3f7fd67bcf1637111cc6d6c68d38f4232"),
 ];
@@ -315,6 +317,10 @@ pub(super) const FIXTURE_PINS: &[(&str, &str)] = &[
         "5ced320f01d3e8aa0c77f067e7c1966e07098a8dc142ed9ee3a37627ccf1b4cf",
     ),
     ("scrollback.txt 960000", "80f85648d2537805c9ea6b138a622d3055972d18904232b35380473a8d4dd8a0"),
+    (
+        "search-history.txt 83968",
+        "4fd9fc4e3009725fbd840c9ed525155296f2f6b0a23799c2897209e3dfcf8f05",
+    ),
     ("search.txt 17500", "3b7beea9b0581d1dcb96b3d10a1c3d879b7189051c1c1aff3b4d3a5187b62eba"),
 ];
 
@@ -598,6 +604,9 @@ impl FakeHost {
 }
 
 impl ProgramHost for FakeHost {
+    fn search_trigger(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
     fn now_unix_s(&self) -> u64 {
         let slept: Duration = self.sleeps.iter().sum();
         FAKE_START_S + slept.as_secs()
@@ -677,6 +686,7 @@ pub(super) fn expected_role_output(plan: &Plan, role: usize) -> Vec<u8> {
         Workload::Flood { lines, .. } => {
             [b"y\n".repeat(lines as usize), file_bytes("bulk.txt")].concat()
         }
+        Workload::SearchHistory => file_bytes("search-history.txt"),
         Workload::PrintThenShell(fixture) | Workload::PrintThenSleep(fixture) => {
             file_bytes(fixture_file_name(fixture))
         }
@@ -686,6 +696,10 @@ pub(super) fn expected_role_output(plan: &Plan, role: usize) -> Vec<u8> {
     };
     expected.extend(body);
     expected.extend(format!("{}\n", sentinel_line(role, NONCE)).bytes());
+    if plan.roles[role] == Workload::SearchHistory {
+        // Unlike a one-shot print, the role emits two distinct bursts after its history sentinel.
+        expected.extend(b"batch-a\nbatch-b\nbatch-c\nbatch-d\n~s12!one\nbatch-a\nbatch-b\nbatch-c\nbatch-d\n~s12!two\n");
+    }
     expected
 }
 

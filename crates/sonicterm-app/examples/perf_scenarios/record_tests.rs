@@ -108,6 +108,7 @@ pub(super) fn partial_result(status: Status) -> RunResult {
             updates: None,
             s10_attribution: None,
             kitty_receipt: None,
+            search_receipt: None,
             guard_correlation: None,
             guard_correlation_transport_ns: None,
         }],
@@ -274,6 +275,7 @@ pub(super) fn measured_result() -> RunResult {
         updates: None,
         s10_attribution: None,
         kitty_receipt: None,
+        search_receipt: None,
         guard_correlation: None,
         guard_correlation_transport_ns: None,
     });

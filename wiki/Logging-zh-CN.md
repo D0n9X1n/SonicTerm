@@ -415,6 +415,14 @@ backing scale，因为 `old_inner` 已按该比例报告；其他平台使用保
 | `frame_dispatch_failed_ns` | 次数（ns） | 从第一个解析器守卫到释放的累计时间，覆盖取得守卫但未到达渲染器的收集（争用、同步输出保持、协调失败、无渲染器），自成一个总体 |
 | `frame_dispatches_failed` | 次数 | 这些失败的收集次数 |
 | `ui_parser_wait` | 微秒直方图 | 每次这类加锁的等待 |
+| `search_edit_parser_wait`、`search_edit_parser_hold` | 微秒直方图 | 分别是搜索处理器从尝试锁定活动窗格的解析器到取得锁，以及从取得锁到释放锁的时间 |
+| `search_edit_dispatch` | 微秒直方图 | 取得该锁的按键或文本提交处理从入口到请求重绘的耗时；包含等待和持锁，不包含呈现 |
+| `search_edit_prepare`、`search_edit_apply`、`search_redraw_prepare` | 微秒直方图 | 依次为输入前准备旧查询、应用输入并重新定位焦点、在重绘已持有的守卫内准备当前查询（不含取锁等待） |
+| `search_edit_prepare_refreshes`、`search_redraw_prepare_refreshes` | 次数 | 因修订或标识变化而刷新的准备次数；命中缓存不算刷新，而刷新也可能不扫描任何行 |
+| `search_edit_prepare_full_scans`、`search_edit_prepare_rows_scanned`；`search_edit_apply_full_scans`、`search_edit_apply_rows_scanned`；`search_redraw_prepare_full_scans`、`search_redraw_prepare_rows_scanned` | 次数 | 各阶段实际遍历行的全历史扫描次数和扫描总行数；行数包含增量刷新 |
+| `search_query_edits` | 次数 | 应用输入时更换匹配器（查询文本、大小写或正则模式）的次数；变为空查询或无效正则也计入，只移动光标不计入 |
+| `search_edits_after_refresh` | 次数 | 同一次分发内先刷新旧查询再改变匹配器的编辑次数；从 `search_query_edits` 中减去此数得到仅编辑的次数，从 `search_edit_prepare_refreshes` 中减去此数得到仅刷新的次数 |
+| `search_edit_to_present` | 毫秒直方图 | 从编辑处理入口到首次呈现该窗格当前搜索结果与输入框后渲染器返回的时间；不代表请求重绘、重放缓存帧或显示器扫描输出的时刻 |
 | `fg_probe_calls`、`fg_probe_panes` | 次数 | 已退役的事件循环探测；始终为 0，保留下来，使与旧 base 的对比显示这部分工作降到 0 |
 | `fg_probe` | 微秒直方图 | 已退役的事件循环探测耗时；始终为空，为同一对比保留 |
 | `fg_worker_probes` | 次数 | 前台探测 worker 的批次 |
@@ -431,6 +439,12 @@ backing scale，因为 `old_inner` 已按该比例报告；其他平台使用保
 这些数据来自 `sonicterm-fg-probe` worker 线程；事件循环线程从不探测。每个批次为其所有窗格做一次
 进程表快照。在 macOS 上，它在快照前后各读取一次每个窗格的启动令牌，令牌变化的窗格会被丢弃。计数器关闭时，worker 每个
 被探测的窗格只读一次时钟，不记录任何内容。Linux 与其它平台不捕获进程身份，不启动 worker，报告为零。
+
+三个搜索阶段既记录扫描，也记录没有扫描工作的检查。例如，静止时编辑可以直接复用旧匹配，只对新查询扫描一次。
+输出修订可能只需在重绘时或编辑前重新扫描变化的行。标签页中最新一次尚未呈现的编辑会取代先前的编辑；
+关闭或重新打开搜索不会产生呈现样本。绕过解析器的纯选择命令不在这些加锁点直方图的范围内。
+这些是应用侧计数和分桶边界（不是精确的 p95 或最大值），与 VT 工作线程的锁直方图区分。
+仅启用帧计数器时才采集，不记录查询文本、终端内容或路径。
 
 ### VT 字段
 

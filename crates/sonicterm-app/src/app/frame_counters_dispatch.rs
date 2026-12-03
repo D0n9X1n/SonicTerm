@@ -103,7 +103,7 @@ pub(super) fn pending_native_requests() -> u64 {
 /// Lock a pane parser on the event-loop thread, timing the wait inside a counting dispatch.
 /// Outside one it is exactly `lock()`.
 pub(crate) fn lock_parser<Value>(parser: &Mutex<Value>) -> MutexGuard<'_, Value> {
-    lock_counted(parser, &mut Instant::now)
+    lock_counted(parser, &mut Instant::now, None)
 }
 
 /// [`lock_parser`] bounded by `wait`: `None` when the parser stayed busy that long, so an

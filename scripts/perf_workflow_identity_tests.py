@@ -432,6 +432,15 @@ class ShardProfileTests(unittest.TestCase):
                          if perf_workflow_fixture.PLATFORM_ONLY.get(label, platform_name) == platform_name}
                 self.assertEqual(set(self.labels("release", platform_name)), set(self.labels("full", platform_name)) | extra)
 
+    def test_search_history_has_paired_timed_and_counter_evidence_on_both_hosts(self):
+        # The default workload stays intact; the same overlay must exercise the added fixture in full CI.
+        for platform_name in perf_shards.PLATFORMS:
+            partitions = self.profiles["full"].partitions[platform_name]
+            owners = [part for part in partitions if "S8/history" in part.variants]
+            self.assertEqual(len(owners), 1)
+            self.assertEqual(set(perf_shards.permitted_datasets(owners[0], "S8/history")), {"timed", "counters"})
+            self.assertIn("S8/default", self.labels("full", platform_name))
+
     def test_laps_run_only_where_declared(self):
         # Only S9 runs the laps set, in full and release and never in core; a partition passes laps flags exactly
         # when it declares laps (the loader refuses laps for a variant the partition does not run).

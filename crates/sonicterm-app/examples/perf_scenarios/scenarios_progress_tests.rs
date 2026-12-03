@@ -86,6 +86,21 @@ fn park_progress_rejects_a_stationary_tail() {
         .contains("no detection"));
 }
 
+/// Both hosts run the same real-PTY seed and distinguish an edit from output and their combination.
+#[test]
+fn search_history_has_the_same_ordered_cases_on_both_hosts() {
+    for short in [false, true] {
+        let history = plan_for("S8", "history", short, Host::Posix).expect("history variant");
+        let windows = plan_for("S8", "history", short, Host::Windows).unwrap();
+        assert_eq!(history.steps, windows.steps);
+        assert_eq!(history.roles, windows.roles);
+        assert_eq!(
+            phase_names(&history),
+            ["print", "prime", "edit-only", "revision-only", "reprime", "revision-edit", "idle"]
+        );
+    }
+}
+
 #[test]
 fn scrollback_search_and_text_plans_print_before_their_measured_phase() {
     // S7 wheels through its retained history; S8 opens search with `e`; S9 holds emoji and CJK.
@@ -241,10 +256,7 @@ fn image_release_variant_waits_for_media_free_holds_and_reshows() {
 
 #[test]
 fn run_caps_list_only_where_a_scenario_declares_them() {
-    // `--list` carries `run_caps` only for S1, S2, S6, S11 and S12: S1/atlas-retry at 2, S2/flood at 2
-    // (it rebalances the PR budget; a release comparison runs it in full), S2/glide at 1, S6/rest at 2,
-    // S11/release at 1, the Windows presenter variants and S11/kitty-placeholders at 2, and both
-    // status-line variants at 1.
+    // A cap applies only to its named short variant and to every selected dataset. Release runs stay uncapped.
     assert_eq!(find("S1").unwrap().run_caps, [("atlas-retry", 2), ("status-line", 1)]);
     assert_eq!(find("S12").unwrap().run_caps, [("status-line", 1)]);
     assert_eq!(find("S6").unwrap().run_caps, [("rest", 2)]);
@@ -268,6 +280,8 @@ fn run_caps_list_only_where_a_scenario_declares_them() {
             assert_eq!(entry["run_caps"], serde_json::json!({"rest": 2}));
         } else if entry["id"] == "S12" {
             assert_eq!(entry["run_caps"], serde_json::json!({"status-line": 1}));
+        } else if entry["id"] == "S8" {
+            assert_eq!(entry["run_caps"], serde_json::json!({"history": 2}));
         } else if entry["id"] == "S7" {
             assert_eq!(entry["run_caps"], serde_json::json!({"default": 3}));
         } else if entry["id"] == "S13" {

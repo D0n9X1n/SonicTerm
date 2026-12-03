@@ -96,6 +96,21 @@ class CounterTableTests(unittest.TestCase):
         self.assertIn(["S2/default", "workload", "renderer.row_cache_hits (count)", "10 (10–10)", "12 (12–12)",
                        "+20.0%"], rows)
 
+    def test_search_work_distinguishes_an_unsupported_base_from_zero_old_query_rows(self):
+        # A skipped old-query pass is a measured zero; a ref without search instrumentation is not.
+        head = counters_side({"app.search_edit_parser_hold_us": ([0, 0, 0, 0, 0, 0, 1], 6000)})
+        base = counters_side({})
+        for side in (base, head):
+            side.outcomes[0].result["phases"][0]["name"] = "revision-edit"
+        old = base.outcomes[0].result["phases"][0]["frame_counters"]["app"]
+        for name in list(old):
+            if name.startswith("search_"):
+                del old[name]
+        rows, _omitted = perf_counter_rows.counter_rows("S8/history", base, head)
+        reports = {row[2]: row[3:] for row in rows}
+        self.assertEqual(reports["app.search_edit_prepare_rows_scanned (count)"], ["n/a", "0 (0–0)", "n/a"])
+        self.assertIn("p95 >5000 us, max >5000 us", reports["app.search_edit_parser_hold_us (us)"][1])
+
     def test_a_head_only_set_is_never_compared(self):
         # Without base counters every base and change cell is n/a; a head without valid runs has a status row only.
         self.assertIn("Change", perf_fallback_rows.COUNTERS_HEADER)

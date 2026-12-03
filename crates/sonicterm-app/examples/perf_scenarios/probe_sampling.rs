@@ -96,6 +96,7 @@ impl PhaseMeter {
             updates: self.updates,
             s10_attribution: None,
             kitty_receipt: None,
+            search_receipt: None,
             guard_correlation: None,
             guard_correlation_transport_ns: None,
         }
@@ -206,6 +207,7 @@ impl Probe {
             forced_delivery_problem: None,
             attribution: None,
             kitty_receipt: None,
+            search_trial: None,
             role_panes: Vec::new(),
             park_entry: None,
             exited_panes: Vec::new(),
@@ -307,6 +309,9 @@ impl Probe {
             }
             self.image.present.observe_frames(frames_after, ended);
             self.observe_barrier_frame(ended);
+            if kind == Dispatch::Redraw && self.search_trial.is_some() {
+                self.observe_search_present(ended, frames_after);
+            }
         }
         if let Some(meter) = self.meter.as_mut() {
             // The adapter's own readings feed the phase's counts and presentation trace.
@@ -492,6 +497,9 @@ impl Probe {
             return crate::transition::Completion::default();
         };
         let reached = match endpoint {
+            scenarios::Endpoint::CorrectSearchPresented => {
+                self.search_trial.as_ref().and_then(|trial| trial.presented)
+            }
             scenarios::Endpoint::SentinelParsed => {
                 crate::transition::latest_sentinel(&self.sentinel_seen, &self.sentinel_roles)
             }

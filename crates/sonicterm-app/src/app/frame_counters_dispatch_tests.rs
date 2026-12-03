@@ -12,10 +12,10 @@ fn lock_parser_outside_a_counting_dispatch_is_exactly_lock() {
         clock_reads += 1;
         Instant::now()
     };
-    assert_eq!(*lock_counted(&parser, &mut clock), 7);
+    assert_eq!(*lock_counted(&parser, &mut clock, None), 7);
     {
         let _scope = DispatchScope::enter(None);
-        assert_eq!(*lock_counted(&parser, &mut clock), 7);
+        assert_eq!(*lock_counted(&parser, &mut clock, None), 7);
     }
     assert_eq!(clock_reads, 0);
     assert_eq!(current_tally(), (0, 0));
@@ -33,13 +33,33 @@ fn a_counting_dispatch_times_each_lock_and_drains_into_its_app() {
     let mut clock = || ticks.next().expect("four clock reads");
     {
         let _scope = DispatchScope::enter(Some(Arc::clone(&totals)));
-        drop(lock_counted(&parser, &mut clock));
-        drop(lock_counted(&parser, &mut clock));
+        drop(lock_counted(&parser, &mut clock, None));
+        drop(lock_counted(&parser, &mut clock, None));
         assert_eq!(totals.locks.load(Ordering::Relaxed), 0, "drained only at dispatch end");
     }
     let waits = totals.wait.snapshot();
     assert_eq!((totals.locks.load(Ordering::Relaxed), waits.count(), waits.sum_us()), (2, 2, 23));
     assert_eq!(current_tally(), (0, 0), "the thread-local is empty after the drain");
+}
+
+/// The search site reuses the actual acquisition reads even outside a winit dispatch. The
+/// event-loop aggregate counts that same interval once when admitted, and nothing otherwise.
+#[test]
+fn search_lock_site_shares_dispatch_wait_boundaries() {
+    let parser = Mutex::new(());
+    let start = Instant::now();
+    let acquired = after_us(start, 37);
+    let totals = Arc::new(DispatchTotals::default());
+    for sink in [None, Some(totals.clone())] {
+        let _scope = DispatchScope::enter(sink);
+        let mut ticks = [start, acquired].into_iter();
+        let mut lock_times = None;
+        drop(lock_counted(&parser, &mut || ticks.next().unwrap(), Some(&mut lock_times)));
+        assert_eq!(lock_times, Some((start, acquired)));
+        assert!(ticks.next().is_none());
+    }
+    let waits = totals.wait.snapshot();
+    assert_eq!((waits.count(), waits.sum_us()), (1, 37));
 }
 
 #[test]

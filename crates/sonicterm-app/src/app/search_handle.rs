@@ -16,6 +16,7 @@ use sonicterm_cfg::theme::Theme;
 use sonicterm_grid::grid::Grid;
 use sonicterm_io::pty::PtyHandle;
 use sonicterm_ui::pane::PaneTree;
+use sonicterm_ui::search::SearchState;
 use sonicterm_ui::selection::Selection;
 use sonicterm_ui::tabbar_view::{TabBarLayout, TabHit};
 use sonicterm_ui::tabs::{Tab, TabBar};
@@ -27,6 +28,7 @@ use winit::{
     window::{CursorIcon, Window, WindowAttributes, WindowId},
 };
 
+use super::frame_counters::{search_lock_parser, SearchStage};
 use super::{
     key_encoding::{encode_key, encode_logical, key_event_to_string, key_name},
     mark_all_panes_dirty, next_pane_id, pick_prompt_target, resize_all_panes, shell_quote_posix,
@@ -37,36 +39,11 @@ use super::{
 impl App {
     /// Apply committed text to the source window's search without changing its viewed rows.
     pub(super) fn search_handle_ime_commit(&mut self, win_id: WindowId, text: &str) -> bool {
-        let Some(window) = self.registry.windows.get_mut(&win_id) else {
-            // When: win_id is gone, search input cannot select another window.
-            return false;
-        };
-        let tab_index = window.tabs.active_index();
-        let Some(tab) = window.tab_states.get_mut(tab_index) else {
-            // When: tab_states has no active entry, there is no search owner.
-            return false;
-        };
-        let Some(mut search) = tab.search.take() else {
-            // When: search is absent, the commit belongs to another input owner.
-            return false;
-        };
-        let pane_id = tab.active_pane;
-        let Some(pane) = window.panes.get(&pane_id) else {
-            // When: pane_id is missing, retain the open search rather than losing its query.
-            tab.search = Some(search);
-            return false;
-        };
-        let parser_arc = pane.parser.clone();
-        let grid_guard = crate::app::frame_counters::lock_parser(&parser_arc);
-        let grid = grid_guard.grid();
-        let view_top = pane.resolved_view_top(grid);
-        prepare_search(&mut search, pane_id, grid, view_top);
-        search.input_str(text, grid);
-        anchor_unfocused_search(&mut search, view_top);
-        drop(grid_guard);
-        tab.search = Some(search);
-        window.request_window_redraw();
-        true
+        self.dispatch_search_edit(win_id, |search, grid, view_top| {
+            search.input_str(text, grid);
+            anchor_unfocused_search(search, view_top);
+            (true, true, None)
+        })
     }
 
     /// Apply a selection-only field command to the source window's search without rescanning.
@@ -133,6 +110,18 @@ impl App {
         edit: Option<sonicterm_ui::text_edit::TextEdit>,
         text: Option<&str>,
     ) -> bool {
+        self.dispatch_search_edit(win_id, |search, grid, view_top| {
+            apply_search_key(search, grid, key, mods, edit, text, view_top)
+        })
+    }
+
+    /// Prepare the old query, then apply input under the same guard; only navigation may move the viewport.
+    fn dispatch_search_edit(
+        &mut self,
+        win_id: WindowId,
+        apply: impl FnOnce(&mut SearchState, &Grid, u64) -> (bool, bool, Option<Option<u64>>),
+    ) -> bool {
+        let started = self.frame_clock_start();
         let Some(window) = self.registry.windows.get_mut(&win_id) else {
             // When: win_id is gone, search input cannot select another window.
             return false;
@@ -142,48 +131,88 @@ impl App {
             // When: tab_states has no active entry, there is no search owner.
             return false;
         };
-        let Some(mut search) = tab.search.take() else {
+        let Some(search) = tab.search.as_mut() else {
             // When: search is absent, the key belongs to another input owner.
             return false;
         };
         let pane_id = tab.active_pane;
         let Some(pane) = window.panes.get(&pane_id) else {
             // When: pane_id is missing, retain the open search rather than losing its query.
-            tab.search = Some(search);
             return false;
         };
-        let parser_arc = pane.parser.clone();
-        let grid_guard = crate::app::frame_counters::lock_parser(&parser_arc);
-        let grid = grid_guard.grid();
+        let mut counters = self.frame_counters.as_mut().map(|app| &mut app.search);
+        let mut lock_times = None;
+        let guard = search_lock_parser(&pane.parser, counters.as_ref().map(|_| &mut lock_times));
+        let grid = guard.grid();
         let view_top = pane.resolved_view_top(grid);
-        let at = ViewportBaseline::of(grid);
-        prepare_search(&mut search, pane_id, grid, view_top);
-        let (handled, keep_search, requested_view_top) =
-            apply_search_key(&mut search, grid, key, mods, edit, text, view_top);
-        drop(grid_guard);
-        if keep_search {
-            tab.search = Some(search);
+        let refreshed = prepare_measured(
+            search,
+            pane_id,
+            grid,
+            view_top,
+            counters.as_deref_mut().map(|site| &mut site.edit_prepare),
+        );
+        let ((handled, keep_search, requested_view_top), edited) = SearchStage::measure(
+            counters.as_deref_mut().map(|site| &mut site.edit_apply),
+            search,
+            |search| apply(search, grid, view_top),
+        );
+        let viewport_change = requested_view_top.map(|target| (ViewportBaseline::of(grid), target));
+        drop(guard);
+        let released = started.map(|_| Instant::now());
+        if !keep_search {
+            // Closing the field discards any unpresented edit.
+            tab.search = None;
+            if started.is_some() {
+                tab.pending_search_edit = None;
+            }
+        } else if let Some(started) = started.filter(|_| edited) {
+            // When: edited is true and started exists, only this latest query can reach the renderer.
+            tab.pending_search_edit = Some((pane_id, started));
         }
-        if let Some(view_top) = requested_view_top {
+        if let Some((at, view_top)) = viewport_change {
             if let Some(pane) = window.panes.get_mut(&pane_id) {
                 pane.set_viewport_top_at(at, view_top);
             }
             mark_all_panes_dirty(&window.panes);
         }
         window.request_window_redraw();
+        if let (Some(site), Some(started), Some(lock_times), Some(released)) =
+            (counters, started, lock_times, released)
+        {
+            site.finish_dispatch(started, lock_times, released, edited, refreshed);
+        }
         handled
     }
 }
 
-pub(super) fn prepare_search(
+/// Account only for work inside the already-acquired parser guard, including a zero-work cache check.
+pub(super) fn prepare_measured(
+    search: &mut SearchState,
+    pane_id: u64,
+    grid: &Grid,
+    view_top: u64,
+    mut stage: Option<&mut SearchStage>,
+) -> bool {
+    let (refreshed, _) = SearchStage::measure(stage.as_deref_mut(), search, |search| {
+        prepare_search(search, pane_id, grid, view_top)
+    });
+    if let Some(stage) = stage {
+        stage.refreshes += u64::from(refreshed);
+    }
+    refreshed
+}
+
+fn prepare_search(
     search: &mut sonicterm_ui::search::SearchState,
     pane_id: u64,
     grid: &Grid,
     view_top: u64,
-) {
+) -> bool {
     search.bind_pane(pane_id);
-    search.maybe_refresh_for_revision(grid);
+    let refreshed = search.maybe_refresh_for_revision(grid);
     anchor_unfocused_search(search, view_top);
+    refreshed
 }
 
 fn anchor_unfocused_search(search: &mut sonicterm_ui::search::SearchState, view_top: u64) {

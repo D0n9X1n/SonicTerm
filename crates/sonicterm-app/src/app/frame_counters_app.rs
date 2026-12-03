@@ -1,6 +1,9 @@
 //! App-owned counter admission, window dispatch and gated wake accounting.
 
+use sonicterm_ui::search::SearchState;
+
 use super::*;
+use crate::app::TabState;
 
 impl super::super::App {
     /// Turn this App's frame counters on whatever the log filter says. Only an App that has
@@ -222,5 +225,166 @@ pub(super) fn for_each_leaf(tree: &sonicterm_ui::pane::PaneTree, visit: &mut imp
             for_each_leaf(first, visit);
             for_each_leaf(second, visit);
         }
+    }
+}
+
+/// One preparation or apply site. A revision can refresh without visiting any rows.
+#[derive(Debug)]
+pub(in crate::app) struct SearchStage {
+    duration: Histogram,
+    full_scans: u64,
+    rows_scanned: u64,
+    /// Preparation calls that refreshed the grid identity or revision, even if they visited no rows.
+    pub(in crate::app) refreshes: u64,
+}
+
+impl Default for SearchStage {
+    fn default() -> Self {
+        Self {
+            duration: Histogram::new(HistogramUnit::Micros),
+            full_scans: 0,
+            rows_scanned: 0,
+            refreshes: 0,
+        }
+    }
+}
+
+impl SearchStage {
+    /// Measure only `operation`, returning whether its matcher changed (including to an empty/invalid one).
+    pub(in crate::app) fn measure<Result>(
+        stage: Option<&mut Self>,
+        search: &mut SearchState,
+        operation: impl FnOnce(&mut SearchState) -> Result,
+    ) -> (Result, bool) {
+        let Some(stage) = stage else {
+            // When: stage is absent, skip both clock reads and the work snapshots.
+            return (operation(search), false);
+        };
+        let before = search.work();
+        let started = Instant::now();
+        let result = operation(search);
+        let ended = Instant::now();
+        let after = search.work();
+        stage.duration.record_us(micros_between(started, ended));
+        stage.full_scans += after.full_scans.wrapping_sub(before.full_scans);
+        stage.rows_scanned += after.rows_scanned.wrapping_sub(before.rows_scanned);
+        (result, before.matcher_builds != after.matcher_builds)
+    }
+}
+
+/// Cumulative measurements shared by key/IME edits and both redraw roles.
+#[derive(Debug)]
+pub(in crate::app) struct SearchCounters {
+    parser_wait: Histogram,
+    parser_hold: Histogram,
+    dispatch: Histogram,
+    to_present: Histogram,
+    query_edits: u64,
+    refreshed_edits: u64,
+    /// Old-query work after parser acquisition but before applying input.
+    pub(in crate::app) edit_prepare: SearchStage,
+    /// Input, including any query or mode change and its new search.
+    pub(in crate::app) edit_apply: SearchStage,
+    /// Work inside the frame's existing guard, with no search-site acquisition.
+    pub(in crate::app) redraw_prepare: SearchStage,
+}
+
+impl Default for SearchCounters {
+    fn default() -> Self {
+        Self {
+            parser_wait: Histogram::new(HistogramUnit::Micros),
+            parser_hold: Histogram::new(HistogramUnit::Micros),
+            dispatch: Histogram::new(HistogramUnit::Micros),
+            to_present: Histogram::new(HistogramUnit::Millis),
+            query_edits: 0,
+            refreshed_edits: 0,
+            edit_prepare: Default::default(),
+            edit_apply: Default::default(),
+            redraw_prepare: Default::default(),
+        }
+    }
+}
+
+/// Take the ordinary counted lock; a counting search site shares its actual wait boundaries.
+pub(in crate::app) fn search_lock_parser<'parser, Value>(
+    parser: &'parser Mutex<Value>,
+    site: Option<&mut Option<(Instant, Instant)>>,
+) -> MutexGuard<'parser, Value> {
+    lock_counted(parser, &mut Instant::now, site)
+}
+
+impl SearchCounters {
+    /// Close the lock interval at release, and the whole handler after it requests the redraw.
+    pub(in crate::app) fn finish_dispatch(
+        &mut self,
+        started: Instant,
+        (before_lock, acquired): (Instant, Instant),
+        released: Instant,
+        edited: bool,
+        refreshed: bool,
+    ) {
+        let finished = Instant::now();
+        self.parser_wait.record_us(micros_between(before_lock, acquired));
+        self.parser_hold.record_us(micros_between(acquired, released));
+        self.dispatch.record_us(micros_between(started, finished));
+        self.query_edits += u64::from(edited);
+        self.refreshed_edits += u64::from(edited && refreshed);
+    }
+
+    /// Publish supported empty fields as zeros, so snapshots distinguish no work from missing evidence.
+    pub(super) fn append_to(&self, record: &mut CounterRecord) {
+        for (name, value) in [
+            ("search_query_edits", self.query_edits),
+            ("search_edits_after_refresh", self.refreshed_edits),
+            ("search_edit_prepare_refreshes", self.edit_prepare.refreshes),
+            ("search_edit_prepare_full_scans", self.edit_prepare.full_scans),
+            ("search_edit_prepare_rows_scanned", self.edit_prepare.rows_scanned),
+            ("search_edit_apply_full_scans", self.edit_apply.full_scans),
+            ("search_edit_apply_rows_scanned", self.edit_apply.rows_scanned),
+            ("search_redraw_prepare_refreshes", self.redraw_prepare.refreshes),
+            ("search_redraw_prepare_full_scans", self.redraw_prepare.full_scans),
+            ("search_redraw_prepare_rows_scanned", self.redraw_prepare.rows_scanned),
+        ] {
+            record.push_count(name, value);
+        }
+        for (name, histogram) in [
+            ("search_edit_parser_wait", &self.parser_wait),
+            ("search_edit_parser_hold", &self.parser_hold),
+            ("search_edit_dispatch", &self.dispatch),
+            ("search_edit_prepare", &self.edit_prepare.duration),
+            ("search_edit_apply", &self.edit_apply.duration),
+            ("search_redraw_prepare", &self.redraw_prepare.duration),
+            ("search_edit_to_present", &self.to_present),
+        ] {
+            record.push_histogram(name, histogram.clone());
+        }
+    }
+}
+
+/// Complete the latest edit only when the renderer presented this pane's current search result.
+/// `visible` verifies its field geometry on that frame; no clock or query digest is polled.
+pub(in crate::app) fn note_search_present(
+    counters: Option<&mut AppFrameCounters>,
+    tab: Option<&mut TabState>,
+    pane_id: u64,
+    fresh_frame: bool,
+    returned_at: Option<Instant>,
+    visible: impl FnOnce(&SearchState) -> bool,
+) {
+    let (Some(counters), Some(tab), Some(ended)) = (counters, tab, returned_at) else {
+        // When: counters, tab or returned_at is absent, no timed search frame can finish.
+        return;
+    };
+    let Some((edited_pane, started)) = tab.pending_search_edit else {
+        // When: pending_search_edit is empty, do not inspect the renderer's field.
+        return;
+    };
+    if edited_pane != pane_id {
+        // Another pane's grid cannot present a result for the edited pane.
+        tab.pending_search_edit = None;
+    } else if fresh_frame && tab.search.as_ref().is_some_and(visible) {
+        // When: fresh_frame contains the visible search field, consume its observation only once.
+        counters.search.to_present.record_us(micros_between(started, ended));
+        tab.pending_search_edit = None;
     }
 }

@@ -378,6 +378,7 @@ impl AppFrameCounters {
         ] {
             record.push_histogram(name, histogram);
         }
+        self.search.append_to(&mut record);
         record
     }
 }

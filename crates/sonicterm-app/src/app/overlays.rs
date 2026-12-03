@@ -229,6 +229,10 @@ impl App {
         if let Some(window) = self.main_mut() {
             if let Some(tab_state) = window.tab_states.get_mut(tab_index) {
                 tab_state.search = Some(search);
+                if tab_state.pending_search_edit.is_some() {
+                    // A reopened field must not complete the previous search's pending edit.
+                    tab_state.pending_search_edit = None;
+                }
             }
         }
         if let Some(main_window) = self.main_window() {
@@ -259,6 +263,10 @@ impl App {
         }
         if let Some(tab_state) = child.tab_states.get_mut(tab_index) {
             tab_state.search = Some(search);
+            if tab_state.pending_search_edit.is_some() {
+                // A reopened field must not complete the previous search's pending edit.
+                tab_state.pending_search_edit = None;
+            }
         }
         child.request_window_redraw();
         true

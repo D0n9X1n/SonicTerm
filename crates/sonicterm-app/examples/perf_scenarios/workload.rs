@@ -58,6 +58,10 @@ const BLOCK_BYTES: usize = 1 << 20;
 const BULK_LINE_BYTES: usize = 128;
 /// The bulk fixture's file name below `workload/fixtures/`.
 const BULK_FILE_NAME: &str = "bulk.txt";
+/// Seed rows stay below the retained-cell budget at the search fixture's 80-column width.
+pub(crate) const SEARCH_ROWS: usize = 2_048;
+/// Each pulse ends with a distinct marker, so the oracle can distinguish parsed output from an echo.
+pub(crate) const SEARCH_PULSES: [&str; 2] = ["~s12!one", "~s12!two"];
 /// The URL S6/rest prints on its first row.
 pub(crate) const REST_URL: &str = "https://example.com/sonicterm/rest";
 /// The file S6/rest creates below `workload/` and prints the absolute path of on its second row.
@@ -210,8 +214,28 @@ fn workload_lines(workload: Workload, role: usize, nonce: &str, bound_s: u64) ->
             );
             [vec!["frame=0".to_owned(), play], finish, shell].concat()
         }
+        Workload::SearchHistory => [
+            vec![cat(fixture_file_name(Fixture::SearchHistory))],
+            finish,
+            search_pulse_lines(),
+            vec![format!("exec sleep {bound_s}")],
+        ]
+        .concat(),
         Workload::RestStream => [rest_fixture_lines(), finish, rest_region_lines()].concat(),
     }
+}
+
+/// The role blocks for one input line per burst; it never polls or prints shell command text.
+fn search_pulse_lines() -> Vec<String> {
+    SEARCH_PULSES
+        .iter()
+        .flat_map(|marker| {
+            [
+                "IFS= read -r trigger || exit 1".to_owned(),
+                format!("printf '%s\\n' batch-a batch-b batch-c batch-d '{marker}'"),
+            ]
+        })
+        .collect()
 }
 
 /// S6/rest's fixture: clear the screen, create the rest target, print the URL and the target's
@@ -334,6 +358,8 @@ pub(crate) enum ProgramStep {
     RestFixture,
     /// S6/rest's stream: set the scroll region, then print a `date` line every 10 ms forever.
     RestRegion,
+    /// Wait for each trigger and emit its distinct, bounded search fixture burst.
+    SearchPulses,
 }
 
 /// The steps a pane's program performs for `workload`, in the order the role script runs them.
@@ -355,6 +381,13 @@ pub(crate) fn program_steps(workload: Workload) -> Vec<ProgramStep> {
             vec![Cat(fixture_file_name(fixture)), Sentinel, Done, SleepBound]
         }
         Workload::Frames { count, .. } => vec![ProgramStep::Frames(count), Sentinel, Done, Shell],
+        Workload::SearchHistory => vec![
+            Cat(fixture_file_name(Fixture::SearchHistory)),
+            Sentinel,
+            Done,
+            ProgramStep::SearchPulses,
+            SleepBound,
+        ],
         Workload::RestStream => {
             vec![ProgramStep::RestFixture, Sentinel, Done, ProgramStep::RestRegion]
         }
@@ -389,6 +422,7 @@ pub(crate) fn posix_lines(
         ProgramStep::ExitAfterGo => vec!["exit 1".to_owned()],
         ProgramStep::RestFixture => rest_fixture_lines(),
         ProgramStep::RestRegion => rest_region_lines(),
+        ProgramStep::SearchPulses => search_pulse_lines(),
     }
 }
 

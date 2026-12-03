@@ -689,6 +689,7 @@ Counters overhead 表只覆盖 S2 与 S3，在计时对比表的指标上比较 
 | `S6/flood` | 在 S3 的输出洪流期间进行 S6 的指针扫动。 |
 | `S6/selection-drag` | 在一屏静态密集文本上反复按下、在网格上移动并释放，持续 10 秒，只在网格区域内进行。 |
 | `S6/rest` | 角色打印一个 URL 和它创建的一个文件的绝对路径，然后在从这些行下方开始的滚动区域（DECSTBM）内持续输出 `date` 行。指针先在路径行上停留，经过 1 秒 `warmup` 与 10 秒 `rest` 阶段，使悬停所依赖的行保持不变而其他行持续输出；再在一行持续输出的行上停留 10 秒 `tail` 阶段。每个停留阶段只有在固定内容显示于实时主屏幕、且指针解析到该阶段自己的单元格时才开始（`warmup` 与 `rest` 为路径单元格，`tail` 为滚动区域内的单元格）。每个阶段都必须呈现帧并看到输出行前进，同时其屏幕、视口与固定内容行保持为开始时的状态；固定内容行被重绘（即使文字相同）会使本次运行无效。`tail` 指向的行必须发生变化。开启计数器时，`rest` 必须命中悬停缓存，并且在预热之后不运行检测、不提交 probe；`tail` 必须运行过检测。悬停计数器是 App 计数器，更早的 base 没有它们，因此对比给出 head 一侧的计数器证据和两侧的耗时与 CPU 对比，而不是检测次数的前后差值。 |
+| `S8/history` | 两个平台的 `full` 配置都用 head 的 harness 运行两侧的计时组和计数器组；短运行每侧每组最多两次。`release` 也运行计时组。密集匹配、仅编辑一次的 `S8/default` 仍单独测量。 |
 | `S10/sync` | S10 的重绘流，每一帧都包在 `ESC[?2026h` … `ESC[?2026l` 之间。 |
 | `S1/gdi`、`S5/gdi`、`S11/gdi` | 仅 Windows：该场景使用 `[appearance].software_render_mode = "force"`，通过 GDI 呈现。 |
 | `S1/wgpu`、`S5/wgpu`、`S11/wgpu` | 仅 Windows：该场景使用 `software_render_mode = "off"`，通过 wgpu 呈现且不降级。 |
@@ -703,8 +704,12 @@ Counters overhead 表只覆盖 S2 与 S3，在计时对比表的指标上比较 
 | `S11/kitty-placeholders` | 仅在 macOS 上运行，每侧两次短运行。`print`：一个窗格传输 128 张 8×8 kitty 图像，每张虚拟放置四次，并以每段四个单元格的 Unicode 占位符绘制这 512 个放置，每行 24 段、共 22 行，因此连同周围各行都能放进 125×30 的网格，即 macOS 主机可能将该窗口限制到的最小尺寸（所有命令都静默）。`typing`：在这些行下方输入 50 个字符，因此每个输入帧都解码这些行，并对 512 个放置解析每一段。`cap`：一条 shell 命令为每张图像添加第 5 到第 8 个放置，填满窗格的 1,024 放置上限，再发一个被上限拒绝的放置。在 `print` 与 `cap` 结束时，运行记录 `kitty_receipt`（图像数、放置数、已解析的段数，以及放置是否恰好是计划中的组合）；除非依次为 128、512、512 与 128、1,024、512 且都恰好匹配，否则该运行无效。在为 kitty 存储计时的 head 上，计数器组的 `kitty_store_hold` 还必须在 `print` 中计到 640 条命令、在 `cap` 中计到 513 条（含被拒绝的那条）。`kitty_store_hold` 只存在于带有这项插桩的 head；更早的 base 以 `cap` 的时长与 CPU 进行比较。 |
 | `S11/burst`、`S11/burst-text` | 仅用于 release 对比，仅在 macOS 上运行。`burst` 在一个窗格中打印十张约 2.2 MiB 的 OSC 1337 内联 PNG，每张之后是 100 行编号文本；第一张宽 2,048 像素，超过 1,024 像素的渲染上限，因此其解码还会缩放。`burst-text` 只打印同样的文本行。计数器组报告 `media_decode_dus` 和解码计数；其 print 阶段与 `burst-text` 的比较主要反映载荷大小（约 29.8 MB 对 80 KB），因此解码代价从 `media_decode_dus` 读取。解码留在该窗格的 VT 工作线程上，从而保持图像与文本的流顺序。超过上限的图像在那里进行 Lanczos3 缩放，期间只有该窗格不解析文本；代价随源图像素数增长。十次尝试的最近秩 p95 就是最慢的那一次，因此总由那张超尺寸图像决定。 |
 
+`S8/history` 请求 80×24 单元格的窗口，保留由固定种子生成的 2,048 行 PTY 历史。`edit-only` 在无输出时向预置查询追加文本；`revision-only` 触发固定的五行输出，不编辑查询。重新预置同一查询后，`revision-edit` 等到第二批输出的末尾标记已解析、重绘尚未刷新原查询时，再追加与 `edit-only` 相同的文本。这里测的是有限的输出批次，不是连续洪流。每个用例最多等待五秒：只有主窗口新呈现了一帧，画面中的搜索框与查询及「当前/总数」相符，并且匹配的行列范围、顺序及选中项均符合预期，才算完成。缺少正确结果则该次运行无效。
+
+`edit to first correct present` 从 IME 提交开始计时；只刷新、不编辑的用例从 PTY 触发时开始计时，因此包含输出传输。阶段完成时间还包含准备工作；`revision-edit` 的阶段时间也包含编辑前等待输出的时间。表中列出毫秒数、样本数、各次运行的范围以及**两侧**的全量扫描次数和扫描行数。计数器分开记录获取解析器锁的等待时间、持锁时间、原查询准备、新查询应用，以及在重绘已持有的锁内进行的准备；p95 和最大值是直方图的桶界，并附事件数。base 不支持的计数器显示 `n/a`，不算作零。搜索回执只含计数、帧序号和相对耗时；对比报告另列呈现器、硬件和两侧 SHA。
+
 pull request 性能流水线在 macOS 和 Windows 上按名称运行 `S2/flood`、`S6/flood`、
-`S6/selection-drag`、`S6/rest`、`S1/atlas-retry`、`S1/status-line`、`S12/status-line` 和 `S13/sustained-4`：`full` 与 `release` 配置运行全部这些变体，`core` 运行 `S2/flood`、`S6/rest` 与 `S13/sustained-4`；各配置见 [CI 能测量什么](#ci-能测量什么)。
+`S6/selection-drag`、`S6/rest`、`S1/atlas-retry`、`S1/status-line`、`S8/history`、`S12/status-line` 和 `S13/sustained-4`：`full` 与 `release` 配置运行全部这些变体，`core` 运行 `S2/flood`、`S6/rest` 与 `S13/sustained-4`；各配置见 [CI 能测量什么](#ci-能测量什么)。
 
 每个场景的最终内存检查点都至少在 GO（harness 让各负载开始运行的时刻）之后 60 秒（使用 `--short` 时为
 5 秒，smoke 即如此）。多数场景以一段至少持续到那时的空闲期结束；S4 与 S5 则结束于 60 秒的输出流阶段，此时
@@ -841,7 +846,7 @@ harness API cfg 关闭而被声明为两侧都不可用的诊断，它不运行�
 变体都在 harness 目录中，每个配置在每个平台上各运行一次；`release` 包含 `full`，`full` 包含 `core`；lap 组只在声明处运行；每个变体都有可运行的组（S1/atlas-retry 只运行计数器组，因此其分区必须给它该组）。
 
 在 `--short` 下，`S7` 每侧上限 3 次，`S2/flood` 上限 2 次，`S11/release`、`S1/status-line`、`S12/status-line`、`S13/default`
-与 `S13/sustained-4` 上限 1 次，`S11/gdi`、`S11/wgpu`、`S1/atlas-retry` 与 `S6/rest` 上限 2 次。这些上限只为让 pull request
+与 `S13/sustained-4` 上限 1 次，`S11/gdi`、`S11/wgpu`、`S1/atlas-retry`、`S6/rest` 与 `S8/history` 上限 2 次。这些上限只为让 pull request
 配置保持在预算内：release 对比完整运行每个变体。
 带 `perf-frame-texture` 时，S11 的 `end` 检查点记录 `frame_texture_bytes`：head 在 GDI 下为 4 B，未声明该 feature 的 base
 为 `n/a`。S9 与 S12 的 `end` 检查点记录渲染器的字形完整性：每次呈现 `Full` 帧时，渲染器保存一份证书，包含该帧的场景

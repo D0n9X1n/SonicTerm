@@ -23,7 +23,7 @@
       "laps_runs": 2,
       "partitions": {
         "macOS": [
-          {"name": "full-1", "variants": ["S1/status-line", "S4", "S5", "S6/rest", "S7", "S8", "S12"]},
+          {"name": "full-1", "variants": ["S1/status-line", "S4", "S5", "S6/rest", "S7", "S8", "S8/history", "S12"]},
           {"name": "full-2", "variants": ["S1", "S1/atlas-retry", "S2", "S2/flood", "S2/glide", "S3", "S6", "S10/sync",
                                           "S12/status-line"]},
           {"name": "full-3", "variants": ["S6/flood", "S6/selection-drag", "S9", "S10", "S11", "S11/release",
@@ -33,7 +33,7 @@
           {"name": "full-1", "variants": ["S1", "S6", "S6/rest", "S7", "S11/gdi", "S12", "S12/status-line"]},
           {"name": "full-2", "variants": ["S1/atlas-retry", "S1/status-line", "S2", "S2/flood", "S3", "S6/flood",
                                           "S6/selection-drag", "S10/sync", "S11"]},
-          {"name": "full-3", "variants": ["S4", "S5", "S8", "S9", "S10", "S11/release", "S11/wgpu", "S13",
+          {"name": "full-3", "variants": ["S4", "S5", "S8", "S8/history", "S9", "S10", "S11/release", "S11/wgpu", "S13",
                                           "S13/sustained-4"], "laps": ["S9"]}
         ]
       }
@@ -51,7 +51,7 @@
           {"name": "release-2", "variants": ["S1", "S2/flood", "S2/glide", "S3/resize", "S11", "S11/kitty-placeholders",
                                              "S13", "S13/sustained-4"],
            "counters": ["S1", "S2/flood", "S13", "S13/sustained-4"]},
-          {"name": "release-3", "variants": ["S1/status-line", "S2", "S5", "S6/flood", "S8", "S10/sync", "S11/burst",
+          {"name": "release-3", "variants": ["S1/status-line", "S2", "S5", "S6/flood", "S8", "S8/history", "S10/sync", "S11/burst",
                                              "S11/burst-text", "S12/status-line"],
            "counters": ["S2", "S10/sync"]},
           {"name": "release-4", "variants": ["S1/atlas-retry", "S2/spawn", "S3", "S6/selection-drag", "S6/rest", "S10",
@@ -59,7 +59,7 @@
            "counters": ["S1/atlas-retry", "S3", "S6/rest", "S10", "S12"]}
         ],
         "Windows": [
-          {"name": "release-1", "variants": ["S2/flood", "S6/selection-drag", "S8", "S9", "S13/wide-8", "S13/wide-16",
+          {"name": "release-1", "variants": ["S2/flood", "S6/selection-drag", "S8", "S8/history", "S9", "S13/wide-8", "S13/wide-16",
                                              "S13/wide-32"],
            "laps": ["S9"], "counters": ["S2/flood", "S13/wide-8", "S13/wide-16", "S13/wide-32"]},
           {"name": "release-2", "variants": ["S6/flood", "S6/rest", "S7", "S10/sync", "S11/wgpu", "S13", "S13/sustained-4"],

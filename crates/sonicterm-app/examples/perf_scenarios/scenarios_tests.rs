@@ -64,6 +64,7 @@ pub(super) fn seconds_after_go(plan: &Plan, drivers: bool) -> u64 {
             PhaseEnd::DriverDone if drivers => elapsed_ms += driver_ms(plan, phase.driver),
             PhaseEnd::HoldFrom { hold_ms, .. } => elapsed_ms += hold_ms,
             PhaseEnd::DriverDone
+            | PhaseEnd::SearchPresented(_)
             | PhaseEnd::Sentinels(_)
             | PhaseEnd::ImageRegistered(_)
             | PhaseEnd::MediaFree
@@ -250,6 +251,7 @@ pub(super) fn idle_and_streaming_plans_hold_for_their_named_durations() {
         // S1/status-line keeps 10,000 rows so its linked history passes the byte budget, S3/resize
         // keeps them for its resizes to pass over, and S3/history asks for more than the budget holds.
         let long = plan.scenario == "S7"
+            || (plan.scenario == "S8" && plan.variant == "history")
             || (plan.scenario == "S1" && plan.variant == "status-line")
             || (plan.scenario == "S3" && plan.variant == "resize");
         let expected_rows = if plan.scenario == "S3" && plan.variant == "history" {
@@ -436,6 +438,13 @@ pub(super) const PHASE_KINDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("S8/default", "idle", "hold", None),
     ("S8/default", "print", "transition", Some("sentinel-parsed")),
     ("S8/default", "search", "hold", None),
+    ("S8/history", "idle", "hold", None),
+    ("S8/history", "print", "transition", Some("sentinel-parsed")),
+    ("S8/history", "prime", "transition", Some("correct-search-presented")),
+    ("S8/history", "edit-only", "transition", Some("correct-search-presented")),
+    ("S8/history", "revision-only", "transition", Some("correct-search-presented")),
+    ("S8/history", "reprime", "transition", Some("correct-search-presented")),
+    ("S8/history", "revision-edit", "transition", Some("correct-search-presented")),
     ("S9/default", "hold", "hold", None),
     ("S9/default", "idle", "hold", None),
     ("S9/default", "print", "transition", Some("sentinel-parsed")),

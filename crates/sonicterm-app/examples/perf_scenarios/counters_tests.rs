@@ -128,6 +128,23 @@ pub(super) const CONTRACT: &[(&str, &[&str])] = &[
             "hover_rows_read",
             "path_probes_submitted",
             "quick_select_rows_scanned",
+            "search_query_edits",
+            "search_edit_prepare_full_scans",
+            "search_edit_prepare_rows_scanned",
+            "search_edit_prepare_refreshes",
+            "search_edit_apply_full_scans",
+            "search_edit_apply_rows_scanned",
+            "search_redraw_prepare_full_scans",
+            "search_redraw_prepare_rows_scanned",
+            "search_redraw_prepare_refreshes",
+            "search_edits_after_refresh",
+            "search_edit_parser_wait_us",
+            "search_edit_parser_hold_us",
+            "search_edit_dispatch_us",
+            "search_edit_prepare_us",
+            "search_edit_apply_us",
+            "search_redraw_prepare_us",
+            "search_edit_to_present_ms",
             "status_line_samples",
             "status_line_wakes",
             "status_line_redraws",
@@ -275,14 +292,10 @@ pub(super) fn every_contract_field_serializes_present_and_zero_with_the_right_hi
             assert_eq!(histogram["sum_us"], json!(0), "{name}");
         }
     }
-    // Every field ending in _ms, _us or _dus is a histogram; the names above with those suffixes
-    // are exactly the nineteen contract histograms (the retired event-loop fg_probe_us beside the
-    // worker's fg_worker_probe_us, the renderer's atlas_growth_to_present_ms, the window's
-    // per-collection parser_lock_wait_us, the workers' media_decode_dus and the event loop's
-    // resize_hold_us, the event loop's pane_create_ms and the workers' kitty_store_hold_us);
-    // row_cache_invalidate_us is a plain sum.
+    // Histogram bucket counts include both the search-site distributions and independent VT worker times.
+    // Integer sums such as row_cache_invalidate_us must not be interpreted as distributions.
     let histograms = FIELDS.iter().filter(|field| matches!(field.kind, FieldKind::Histogram(_)));
-    assert_eq!(histograms.count(), 19);
+    assert_eq!(histograms.count(), 26);
 }
 
 #[test]

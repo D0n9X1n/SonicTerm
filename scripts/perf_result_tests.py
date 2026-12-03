@@ -41,6 +41,30 @@ class ResultSchemaTests(unittest.TestCase):
         # The documented schema, with extra keys tolerated, has no problem.
         self.assertEqual(perf_result_schema.validate_result({**valid_result(), "scenario": "S1"}, perf_memory_tests.HARNESS_HASH, 0), [])
 
+    def test_search_history_requires_exact_per_case_presentation_evidence_on_either_ref(self):
+        # Correct counts with a stale sequence, a missing case or unbounded/raw fields cannot certify a run.
+        counts = {"prime": 3, "edit-only": 2, "revision-only": 3, "reprime": 4, "revision-edit": 4}
+        phases = [dict(name=name, kind="transition", start_unix_s=1, end_unix_s=2,
+                       endpoint="correct-search-presented", completion_ms=10,
+                       first_present_seq=index, last_present_seq=index, search_receipt={
+                           "present_seq": index, "retained_rows": 2040, "matches": matches, "rows_scanned": 2048,
+                           "full_scans": 1, "stimulus_to_present_ms": 4})
+                  for index, (name, matches) in enumerate(counts.items(), 1)]
+        check = lambda: perf_result_schema.validate_result(valid_result(phases=phases), perf_memory_tests.HARNESS_HASH,
+                                                            0, scope=("S8", "history"), partial_counters=True)
+        self.assertEqual(check(), [])
+        for field, invalid in (("matches", 3), ("present_seq", 2), ("stimulus_to_present_ms", 11), ("text", "private")):
+            with self.subTest(field=field):
+                receipt = phases[-1]["search_receipt"]
+                saved = receipt.copy()
+                receipt[field] = invalid
+                problems = check()
+                self.assertTrue(problems)
+                self.assertNotIn("private", str(problems))
+                phases[-1]["search_receipt"] = saved
+        phases.pop()
+        self.assertTrue(check())
+
     def test_unmanaged_result_or_another_harness_fails(self):
         # A standalone run or a result from another harness can never enter a comparison.
         for overrides in ({"managed": False}, {"managed": None}, {"harness_hash": "cd" * 32}):

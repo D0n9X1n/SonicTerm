@@ -296,6 +296,28 @@ pub(crate) fn plan_for(id: &str, variant: &str, short: bool, host: Host) -> Opti
                 end,
             ],
         ),
+        ("S8", "history") => {
+            use super::SearchCase::{Edit, Prime, Reprime, Revision, RevisionEdit};
+            let search = |name, case| {
+                Step::Phase(timed(name, PhaseKind::Transition, PhaseEnd::SearchPresented(case)))
+            };
+            (
+                vec![Workload::SearchHistory],
+                vec![],
+                vec![
+                    print(vec![0]),
+                    Step::Act(Act::OpenSearch),
+                    search("prime", Prime),
+                    search("edit-only", Edit),
+                    search("revision-only", Revision),
+                    Step::Act(Act::OpenSearch),
+                    search("reprime", Reprime),
+                    search("revision-edit", RevisionEdit),
+                    idle,
+                    end,
+                ],
+            )
+        }
         ("S8", _) => {
             let enter = vec![Act::OpenSearch, Act::Commit("e")];
             let search = entered("search", PhaseKind::Hold, enter, PhaseEnd::Hold(hold(10_000)));
@@ -528,25 +550,25 @@ pub(crate) fn plan_for(id: &str, variant: &str, short: bool, host: Host) -> Opti
         variant,
         short,
         timeout_s: if short { spec.short_timeout_s } else { spec.timeout_s },
-        // Only S7 asks for more history than the default; the per-pane cell budget clamps it.
-        // S1/status-line's linked history needs room to pass the byte budget below the row limit.
-        // S3/history asks for far more than the budget holds, so the budget alone bounds it, and
-        // S3/resize asks for 10,000 rows for every resize to pass over; the budget clamps it too.
+        // Search retains its full seeded fixture; wheel, linked, and resize workloads ask for
+        // deeper history. The cell/byte budget still limits every pane independently.
         scrollback_rows: if spec.id == "S3" && variant == "history" {
             100_000
         } else if spec.id == "S7"
+            || (spec.id == "S8" && variant == "history")
             || (spec.id == "S1" && variant == "status-line")
             || (spec.id == "S3" && variant == "resize")
         {
             10_000
         } else {
-            // When: the plan is neither S7 nor S1/status-line, the default history is enough.
+            // When: the plan does not exercise deep history, the default row limit is enough.
             1_000
         },
         // S1 and S12 carry the status line comparisons; every variant of theirs but atlas-retry,
         // whose fixture fills 70 rows, requests a grid below the macOS runner's screen clamp with
         // the strip on, so both refs measure the same grid and the presenter variants stay alike.
         window_rows: match spec.id {
+            "S8" if variant == "history" => Some(24),
             "S1" | "S12" if variant != "atlas-retry" => Some(STRIP_SAFE_ROWS),
             // S13 stacks two or four full-width panes, so the window is that many panes tall.
             "S13" => Some(match s13_wide_rows(variant) {
@@ -555,7 +577,11 @@ pub(crate) fn plan_for(id: &str, variant: &str, short: bool, host: Host) -> Opti
             }),
             _ => None,
         },
-        window_cols: (spec.id == "S13").then_some(S13_WINDOW_COLS),
+        window_cols: match (spec.id, variant) {
+            ("S8", "history") => Some(80),
+            ("S13", _) => Some(S13_WINDOW_COLS),
+            _ => None,
+        },
         focused: true,
         roles,
         setup,

@@ -309,6 +309,19 @@ class StrictBaseTests(CompareHarness, unittest.TestCase):
 
     STRICT = ("--require-base",)
 
+    def test_search_history_plans_the_same_overlay_for_base_and_head_in_both_sets(self):
+        # The base fixture has no harness of its own. Its overlaid binary must get this variant, not S8/default.
+        listing = {"schema_version": 1, "scenarios": [{"id": "S8", "variants": ["default", "history"],
+                   "title": "search", "timeout_s": 300, "short_timeout_s": 240, "run_caps": {"history": 2}}]}
+        code, _gate, _calls, plans, _work, _out = self.compare(
+            scenarios=("S8/history",), listing=listing, options=(*self.STRICT, "--counters", "--short"),
+            base_manifest=perf_counter_schema_tests.BASE_COUNTERS_MANIFEST,
+            head_manifest=perf_counter_schema_tests.COUNTERS_MANIFEST)
+        self.assertEqual(code, perf_settings.EXIT_PASS)
+        self.assertCountEqual([(plan.side, plan.variant, plan.counters) for plan in plans],
+                              [(side, "history", counters) for side in ("base", "head") for counters in (False, True)])
+        self.assertEqual(len({plan.harness_hash for plan in plans}), 1)
+
     def test_a_base_build_failure_raises_like_the_heads(self):
         # Under --require-base the base's compiler error ends the comparison before any run.
         with self.assertRaisesRegex(ValueError, "the base cannot build perf_scenarios: error\\[E0599\\]"):

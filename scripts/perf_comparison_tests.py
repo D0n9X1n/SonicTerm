@@ -39,6 +39,19 @@ def row_for(rows, metric):
 
 
 class ComparisonTableTests(unittest.TestCase):
+    def test_search_rows_use_verified_stimulus_time_not_phase_or_first_dispatch(self):
+        # One accepted stimulus per run: the delayed revision-edit starts at the real edit, after the burst.
+        def side(milliseconds, rows):
+            outcome = timed_outcome([])
+            outcome.result["phases"][0].update(name="revision-edit", kind="transition", completion_ms=40,
+                first_present_ms=1, search_receipt={"stimulus_to_present_ms": milliseconds, "rows_scanned": rows,
+                    "full_scans": 1, "matches": 4, "retained_rows": 2048, "present_seq": 3})
+            return perf_metrics.SideRuns([outcome])
+        report = perf_comparison_rows.comparison_rows("S8/history (runs 2 of 5)", side(20, 2059), side(10, 2050))
+        self.assertEqual(row_for(report, "revision-edit edit to first correct present (ms)")[2:],
+                         ["20.00 (20.00–20.00), 1/1 runs", "10.00 (10.00–10.00), 1/1 runs", "-50.0%"])
+        self.assertIn("2059.00", row_for(report, "revision-edit search rows scanned (rows)")[2])
+
     def test_presented_frames_per_update_divides_by_each_runs_recorded_updates(self):
         # S10's stream phase records the updates its workload played. The row divides each run's presented
         # frames by that run's own count, never a constant: runs of 300 and 1,200 updates give 0.5 and 1.0.

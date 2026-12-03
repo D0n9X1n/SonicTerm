@@ -307,6 +307,8 @@ pub struct TabState {
     pub tree: super::tab_tree::TabTree,
     pub active_pane: u64,
     pub search: Option<SearchState>,
+    /// Latest counted edit awaiting this tab's first presented result on the edited pane.
+    pub(super) pending_search_edit: Option<(u64, std::time::Instant)>,
     pub command: CommandStatus,
 }
 
@@ -317,7 +319,13 @@ impl TabState {
     /// freshly created tab reports nothing running until its shell says so.
     #[doc(hidden)]
     pub fn new(tree: PaneTree, active_pane: u64) -> Self {
-        Self { tree: tree.into(), active_pane, search: None, command: CommandStatus::Idle }
+        Self {
+            tree: tree.into(),
+            active_pane,
+            search: None,
+            pending_search_edit: None,
+            command: CommandStatus::Idle,
+        }
     }
 }
 

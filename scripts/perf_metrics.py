@@ -143,6 +143,12 @@ def run_metrics(outcome: perf_outcomes.RunOutcome) -> dict[tuple[str, str, str],
                 metrics[(f"{name} CPU", "s", "run")] = phase["cpu_user_s"] + phase["cpu_system_s"]
             continue
         if kind == "transition":
+            receipt = phase.get("search_receipt")
+            if isinstance(receipt, dict) and name in ("edit-only", "revision-only", "revision-edit"):
+                origin = "PTY trigger" if name == "revision-only" else "edit"
+                metrics[(f"{name} {origin} to first correct present", "ms", "search")] = receipt["stimulus_to_present_ms"]
+                metrics[(f"{name} search rows scanned", "rows", "search")] = receipt["rows_scanned"]
+                metrics[(f"{name} search full scans", "count", "search")] = receipt["full_scans"]
             # A transition ends at its endpoint, so a rate or an interval percentile over it means nothing; its
             # completion has its own per-run rows (transition_rows), and these are its presentation counts.
             if perf_latency_schema._is_number(phase.get("first_present_ms")):
@@ -302,8 +308,8 @@ def _rows(label: str, base: SideRuns, head: SideRuns, extract: Callable[[perf_ou
                 figures.append(None)
                 continue
             cell = f"{summary.median:.2f} ({summary.minimum:.2f}–{summary.maximum:.2f})"
-            # A footprint can fail without failing its run, so its cell says how many runs have it.
-            if kind == "footprint" or summary.runs < len(side.outcomes):
+            # A footprint can fail independently. Search has exactly one certified stimulus per valid case/run.
+            if kind in ("footprint", "search") or summary.runs < len(side.outcomes):
                 cell += f", {summary.runs}/{len(side.outcomes)} runs"
             partial = sum(isinstance(value, PartialValue) for value in numbers)
             if partial:
