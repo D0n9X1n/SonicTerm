@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use semver::Version;
 use serde::Deserialize;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,30 +40,40 @@ pub fn check_latest_release(current: &str) -> UpdateCheckResult {
     latest_release_from_json(current, &body).unwrap_or(UpdateCheckResult::Unavailable)
 }
 
-/// Parse release JSON and classify the newest non-draft, non-prerelease tag against `current`.
+/// Compare the first stable release in list order with `current`; malformed versions are unavailable.
+/// With a valid `current`, an unreadable list or no eligible release yields `None`.
 pub fn latest_release_from_json(current: &str, body: &str) -> Option<UpdateCheckResult> {
+    let Some(current) = parse_version(current) else {
+        // When: `current` is malformed, no release can establish that the install is up to date.
+        return Some(UpdateCheckResult::Unavailable);
+    };
     let releases: Vec<GithubRelease> = serde_json::from_str(body).ok()?;
-    let latest = releases.into_iter().find(|release| !release.draft && !release.prerelease)?;
-    if version_is_newer(current, &latest.tag_name) {
-        Some(UpdateCheckResult::Newer { tag: latest.tag_name, url: latest.html_url })
-    } else {
-        // When: `candidate` is not newer than `current`, report the installed version as current.
-        Some(UpdateCheckResult::UpToDate)
+    for release in releases.into_iter().filter(|release| !release.draft && !release.prerelease) {
+        let Some(candidate) = parse_version(&release.tag_name) else {
+            // When: `tag_name` is malformed, a later release cannot stand in for this candidate.
+            return Some(UpdateCheckResult::Unavailable);
+        };
+        if !candidate.pre.is_empty() {
+            // When: `candidate` is a prerelease, skip it even if GitHub marked it stable.
+            continue;
+        }
+        return Some(if candidate.cmp_precedence(&current).is_gt() {
+            UpdateCheckResult::Newer { tag: release.tag_name, url: release.html_url }
+        } else {
+            // When: `candidate` has equal or lower precedence, a different build is not an update.
+            UpdateCheckResult::UpToDate
+        });
     }
+    None
 }
 
-/// Return whether both semantic versions parse and `candidate` is greater than `current`.
+/// Return whether both versions parse and `candidate` has higher SemVer precedence than `current`.
 pub fn version_is_newer(current: &str, candidate: &str) -> bool {
     parse_version(candidate)
         .zip(parse_version(current))
-        .is_some_and(|(candidate, current)| candidate > current)
+        .is_some_and(|(candidate, current)| candidate.cmp_precedence(&current).is_gt())
 }
 
-fn parse_version(raw: &str) -> Option<(u64, u64, u64)> {
-    let raw = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
-    let mut parts = raw.split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    let patch = parts.next()?.parse().ok()?;
-    Some((major, minor, patch))
+fn parse_version(raw: &str) -> Option<Version> {
+    Version::parse(raw.strip_prefix('v').unwrap_or(raw)).ok()
 }

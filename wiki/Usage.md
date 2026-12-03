@@ -78,6 +78,14 @@ for the same commit. A build outside a checkout can set `SONICTERM_BUILD_COMMIT`
 `SONICTERM_BUILD_DATE`, and `SOURCE_DATE_EPOCH` sets the date; when neither is known
 the version row shows the version alone.
 
+Choose **Check for Updates** in the command palette to compare your installed version
+with the first stable release in GitHub's release list. The check skips drafts,
+releases marked as prereleases, and prerelease tags such as `v1.2.3-rc.1` even if
+marked stable. It compares semantic versions: `v1.2.3` is newer than `1.2.3-rc.1`,
+but a difference in `+build` metadata alone is not an update. If the installed
+version or the first otherwise eligible tag is malformed, the notification says
+`Unable to check updates`, not `SonicTerm is up to date`. Nothing is installed.
+
 Search **Memory Usage** (or `memory`, `ram`, `footprint`) and press Enter to open
 a report of where SonicTerm's memory goes: OS figures, each renderer and pane,
 threads, and each pane shell's processes. Select any lines and copy them, or

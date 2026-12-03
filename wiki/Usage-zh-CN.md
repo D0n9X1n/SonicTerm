@@ -62,6 +62,12 @@ Linux package 面向 x86_64，并保证最多需要 glibc 2.35 ABI。`.deb` 会�
 上标记相同日期。不在检出中的构建可设置 `SONICTERM_BUILD_COMMIT` 和 `SONICTERM_BUILD_DATE`，
 `SOURCE_DATE_EPOCH` 可设置日期；两者都未知时，版本行只显示版本号。
 
+在命令面板选择 **检查更新**，即可将已安装的版本与 GitHub 发布列表中的第一个稳定版比较。
+检查会跳过草稿和标为预发布的版本；`v1.2.3-rc.1` 这样的预发布标签即使标为稳定版也会跳过。
+检查按语义化版本规则比较：`v1.2.3` 比 `1.2.3-rc.1` 新，但只有 `+build` 构建元数据不同时不算更新。
+如果已安装的版本号或第一个未被跳过的标签格式无效，通知会显示“Unable to check updates”（无法检查更新），
+而非“SonicTerm is up to date”（已是最新版本）。这项操作不会安装更新。
+
 搜索 **内存占用**（或 `memory`、`ram`、`footprint`）后按 Enter，可打开一份说明 SonicTerm
 内存去向的报告：操作系统数值、每个渲染器与窗格、线程，以及每个窗格 shell 的进程。
 可以选择任意行复制，或在 macOS 上按 `Cmd+Shift+C`、在 Windows 和 Linux 上按
