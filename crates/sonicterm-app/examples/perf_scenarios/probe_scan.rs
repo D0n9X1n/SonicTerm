@@ -284,6 +284,7 @@ impl Probe {
         let mut record = meter.finish(counters_end, completion);
         record.s10_attribution = self.attribution.take();
         record.kitty_receipt = self.kitty_receipt.take();
+        record.search_receipt = self.search_trial.take().and_then(|trial| trial.receipt);
         self.phases.push(record);
         self.guard_window = Some((started, counters_end_at));
     }

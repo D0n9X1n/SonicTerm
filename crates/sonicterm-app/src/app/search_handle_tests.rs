@@ -258,3 +258,156 @@ fn multi_character_key_event_rescans_search_history_once() {
     assert_eq!(search.matches.len(), 7);
     assert_eq!(search.work().full_scans, 1);
 }
+
+/// The paste action enters the production edit site; dispatch alone cannot produce a visible result.
+#[test]
+fn search_edit_dispatch_is_recorded_without_claiming_a_presentation() {
+    let mut app = App::new(Default::default(), Default::default(), Default::default());
+    app.force_frame_counters_on().unwrap();
+    app.__test_seed_tab("main");
+    let owner = app.__test_main_window_id().unwrap();
+    assert!(app.run_action_for_window(&Action::OpenSearch, owner));
+    app.__test_set_memory_clipboard("needle");
+    assert!(app.run_action_for_window(&Action::PasteFromClipboard, owner));
+    assert_eq!(app.__test_search_query_cursor(Some(owner)), Some(("needle", 6)));
+    let record = app.frame_counters_snapshot().unwrap().app;
+    assert_eq!(record.count("search_query_edits"), Some(1));
+    assert_eq!(record.count("search_edit_prepare_full_scans"), Some(0));
+    assert_eq!(record.count("search_edit_apply_full_scans"), Some(1));
+    for name in [
+        "search_edit_parser_wait",
+        "search_edit_parser_hold",
+        "search_edit_dispatch",
+        "search_edit_prepare",
+        "search_edit_apply",
+    ] {
+        assert_eq!(record.histogram_count(name), Some(1), "{name}");
+    }
+    assert_eq!(record.histogram_count("search_edit_to_present"), Some(0));
+}
+
+/// The same retained history visits one changed row before a refinement, not two full histories.
+/// A later revision at redraw is a separate site; neither redraw nor caret motion acquires an edit sample for a new query.
+#[test]
+fn search_counters_separate_old_new_and_redraw_scan_work() {
+    use sonicterm_ui::text_edit::TextEdit;
+    let mut app = App::new(Default::default(), Default::default(), Default::default());
+    app.force_frame_counters_on().unwrap();
+    let pane = app.__test_seed_tab("main");
+    let owner = app.__test_main_window_id().unwrap();
+    assert!(app.__test_advance_pane_parser(pane, &b"needle\r\n".repeat(256)));
+    assert!(app.run_action_for_window(&Action::OpenSearch, owner));
+    assert!(app.search_handle_ime_commit(owner, "need"));
+    let before = app.frame_counters_snapshot().unwrap().app;
+    let history_rows = before.count("search_edit_apply_rows_scanned").unwrap();
+    assert_eq!(history_rows, 257);
+
+    // The IME refinement reuses a current grid; a key refinement sees one newly written row first.
+    assert!(app.search_handle_ime_commit(owner, "l"));
+    assert!(app.__test_advance_pane_parser(pane, b"needle"));
+    let key = Key::Character("e".into());
+    assert!(app.search_handle_key_parts(owner, &key, ModifiersState::empty(), None, Some("e")));
+    let record = app.frame_counters_snapshot().unwrap().app.delta_since(&before);
+    assert_eq!(record.count("search_query_edits"), Some(2));
+    assert_eq!(record.count("search_edits_after_refresh"), Some(1));
+    assert_eq!(record.count("search_edit_prepare_refreshes"), Some(1));
+    assert_eq!(record.count("search_edit_prepare_full_scans"), Some(0));
+    assert_eq!(record.count("search_edit_prepare_rows_scanned"), Some(1));
+    assert_eq!(record.count("search_edit_apply_full_scans"), Some(2));
+    assert_eq!(record.count("search_edit_apply_rows_scanned"), Some(2 * history_rows));
+
+    let before = app.frame_counters_snapshot().unwrap().app;
+    assert!(app.__test_advance_pane_parser(pane, b"\rabsent"));
+    let parser = app.pane_by_id(pane).unwrap().parser.clone();
+    let guard = parser.lock();
+    let tab = &mut app.registry.windows.get_mut(&owner).unwrap().tab_states[0];
+    let search = tab.search.as_mut().unwrap();
+    let focused = search.current_match();
+    let stage = &mut app.frame_counters.as_mut().unwrap().search.redraw_prepare;
+    assert!(prepare_measured(search, pane, guard.grid(), 0, Some(stage)));
+    assert_eq!(search.matches.len(), 256);
+    assert_eq!(search.current_match(), focused);
+    drop(guard);
+    let key = Key::Named(NamedKey::ArrowLeft);
+    assert!(app.search_handle_key_parts(
+        owner,
+        &key,
+        ModifiersState::empty(),
+        Some(TextEdit::MoveBackward),
+        None
+    ));
+    let record = app.frame_counters_snapshot().unwrap().app.delta_since(&before);
+    assert_eq!(record.count("search_redraw_prepare_refreshes"), Some(1));
+    assert_eq!(record.count("search_redraw_prepare_full_scans"), Some(0));
+    assert_eq!(record.count("search_redraw_prepare_rows_scanned"), Some(1));
+    assert_eq!(record.count("search_edit_prepare_rows_scanned"), Some(0));
+    assert_eq!(record.count("search_edit_apply_rows_scanned"), Some(0));
+    assert_eq!(record.count("search_query_edits"), Some(0));
+    assert_eq!(
+        record.histogram_count("search_edit_parser_wait"),
+        Some(1),
+        "only the key took an edit lock"
+    );
+}
+
+/// Only the latest edit on the rendered pane may complete, once, on a fresh frame with a matching field.
+#[test]
+fn pending_search_edit_only_completes_on_its_first_visible_result() {
+    let mut app = App::new(Default::default(), Default::default(), Default::default());
+    app.force_frame_counters_on().unwrap();
+    let pane = app.__test_seed_tab("main");
+    let owner = app.__test_main_window_id().unwrap();
+    assert!(app.run_action_for_window(&Action::OpenSearch, owner));
+    assert!(app.search_handle_ime_commit(owner, "need"));
+    assert!(app.search_handle_ime_commit(owner, "le"));
+    let tab = &mut app.registry.windows.get_mut(&owner).unwrap().tab_states[0];
+    let (edited_pane, started) = tab.pending_search_edit.unwrap();
+    assert_eq!(edited_pane, pane);
+    let ended = started + Duration::from_millis(17);
+    for (fresh, visible) in [(false, true), (true, false), (true, true), (true, true)] {
+        crate::app::frame_counters::note_search_present(
+            app.frame_counters.as_mut(),
+            Some(tab),
+            pane,
+            fresh,
+            Some(ended),
+            |search| {
+                assert_eq!(search.query, "needle");
+                visible
+            },
+        );
+    }
+    let record = app.frame_counters_snapshot().unwrap().app;
+    assert_eq!(record.count("search_query_edits"), Some(2));
+    assert_eq!(record.histogram_count("search_edit_to_present"), Some(1));
+    assert_eq!(record.histogram_sum_us("search_edit_to_present"), Some(17_000));
+
+    // Escape and reopening discard the old sample; a frame from another pane cannot consume it.
+    assert!(app.search_handle_ime_commit(owner, "x"));
+    assert!(app.run_action_for_window(&Action::OpenSearch, owner));
+    assert!(app.registry.windows[&owner].tab_states[0].pending_search_edit.is_none());
+    assert!(app.search_handle_ime_commit(owner, "x"));
+    let tab = &mut app.registry.windows.get_mut(&owner).unwrap().tab_states[0];
+    crate::app::frame_counters::note_search_present(
+        app.frame_counters.as_mut(),
+        Some(tab),
+        pane + 1,
+        true,
+        Some(ended),
+        |_| panic!("wrong pane"),
+    );
+    assert!(tab.pending_search_edit.is_none());
+    assert!(app.search_handle_ime_commit(owner, "y"));
+    assert!(app.search_handle_key_parts(
+        owner,
+        &Key::Named(NamedKey::Escape),
+        ModifiersState::empty(),
+        None,
+        None
+    ));
+    assert!(app.registry.windows[&owner].tab_states[0].pending_search_edit.is_none());
+    assert_eq!(
+        app.frame_counters_snapshot().unwrap().app.histogram_count("search_edit_to_present"),
+        Some(1)
+    );
+}

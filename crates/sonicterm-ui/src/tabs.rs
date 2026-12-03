@@ -66,29 +66,28 @@ impl CommandStatus {
 }
 
 /// The program-status marker a tab draws before its title: the most urgent OSC 7501 record of
-/// its panes. ASCII, so it needs no symbol font; idle draws nothing.
+/// its panes. The bundled symbol font supplies four distinct shapes; idle draws nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StatusMarker {
-    /// A program waits for the user: `[!]`.
+    /// The program needs user input.
     Blocked,
-    /// A program failed: `[x]`.
+    /// The program failed.
     Error,
-    /// A program finished: `[done]`.
+    /// The program finished.
     Done,
-    /// A program is working, with its percentage when it gave one: `[NN%]` or `[...]`.
-    Working(Option<u8>),
+    /// The program is working, independently of any reported percentage.
+    Working,
 }
 
 impl StatusMarker {
-    /// The text drawn before the title, its trailing space included.
+    /// Octicon drawn in the semantic status slot, independent of title or progress text.
     #[must_use]
-    pub fn prefix(self) -> Cow<'static, str> {
+    pub const fn glyph(self) -> char {
         match self {
-            Self::Blocked => Cow::Borrowed("[!] "),
-            Self::Error => Cow::Borrowed("[x] "),
-            Self::Done => Cow::Borrowed("[done] "),
-            Self::Working(Some(percent)) => Cow::Owned(format!("[{percent}%] ")),
-            Self::Working(None) => Cow::Borrowed("[...] "),
+            Self::Blocked => '\u{F442}', // oct-comment-discussion
+            Self::Error => '\u{F52F}',   // oct-x-circle
+            Self::Done => '\u{F49E}',    // oct-check-circle
+            Self::Working => '\u{F4E3}', // oct-hourglass
         }
     }
 }
@@ -208,7 +207,7 @@ pub struct TabContent<'a> {
     /// Whether an agent created a pane in the tab; the renderer draws a vector marker before the
     /// text and reserves its width, as for the privilege badge.
     pub agent: bool,
-    /// The program-status marker, drawn as an ASCII prefix after the alert mark.
+    /// The program-status glyph, drawn after the alert mark and before the command badge.
     pub status: Option<StatusMarker>,
 }
 
@@ -227,20 +226,40 @@ impl<'a> TabContent<'a> {
         }
     }
 
-    /// The text drawn after the privilege marker: the alert mark, the status marker and the
-    /// badge, each when shown, then the title.
+    /// Byte offset of the generated status glyph in the display text, never a lookalike in the title.
+    #[must_use]
+    pub fn status_slot(&self) -> Option<(usize, StatusMarker)> {
+        self.status.map(|marker| (self.alert_prefix().len(), marker))
+    }
+
+    fn alert_prefix(&self) -> &'static str {
+        if self.marked {
+            "● "
+        } else {
+            // When: self.marked is false and the tab has no alert prefix, its status slot starts at byte zero.
+            ""
+        }
+    }
+
+    /// The text drawn after the vector markers: alert, program status, command badge and title.
     #[must_use]
     pub fn display_text(&self) -> Cow<'a, str> {
-        let mark = if self.marked { "\u{25CF} " } else { "" };
-        let status = self.status.map(StatusMarker::prefix).unwrap_or_default();
-        match self.badge {
-            Some(badge) => Cow::Owned(format!("{mark}{status}{badge} {}", self.title)),
-            None if self.marked || self.status.is_some() => {
-                Cow::Owned(format!("{mark}{status}{}", self.title))
-            }
-            // No badge, mark or status: the title is drawn as it is.
-            None => Cow::Borrowed(self.title),
+        if !self.marked && self.status.is_none() && self.badge.is_none() {
+            // When: marked, status and badge add nothing, borrow the title without allocating.
+            return Cow::Borrowed(self.title);
         }
+        let mut text = String::with_capacity(self.title.len() + 16);
+        text.push_str(self.alert_prefix());
+        if let Some(marker) = self.status {
+            text.push(marker.glyph());
+            text.push(' ');
+        }
+        if let Some(badge) = self.badge {
+            text.push_str(badge);
+            text.push(' ');
+        }
+        text.push_str(self.title);
+        Cow::Owned(text)
     }
 
     /// Identity of this content, so an unchanged tab is not measured again.

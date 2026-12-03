@@ -86,6 +86,10 @@ impl Probe {
         };
         match arrival {
             Arrival::Redraw => {
+                if is_main && self.defer_search_redraw() {
+                    // When: this redraw precedes the final marker, do not consume the revision before its edit.
+                    return;
+                }
                 // An output event the worker suppressed still shows in the grid by the redraw that draws it.
                 self.note_first_output();
                 let kind = if is_main { Dispatch::Redraw } else { Dispatch::Native };
@@ -130,7 +134,10 @@ impl Probe {
         if self.stage == Stage::Done {
             return;
         }
-        if matches!(event, UserEvent::PaneOutput { .. }) {
+        let pane_output = matches!(event, UserEvent::PaneOutput { .. });
+        let search_output = matches!(&event, UserEvent::PaneOutput { pane_id, .. }
+            if self.role_panes.first() == Some(pane_id) && self.search_trial.is_some());
+        if pane_output {
             // A batch was published; a role's first one after GO is the phase's output diagnostic.
             self.note_first_output();
         }
@@ -171,6 +178,10 @@ impl Probe {
         self.forward(event_loop, Dispatch::Native, invocation, |app, active| {
             app.user_event(active, event)
         });
+        if search_output {
+            // When: search_output was acknowledged, every coalesced flush is visible; a later flush posts a new event.
+            self.wait_for_search_pulse(event_loop);
+        }
     }
 }
 

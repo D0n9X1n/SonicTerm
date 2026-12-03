@@ -3,6 +3,63 @@
 
 use serde_json::{json, Value};
 
+/// A listed pane always carries its position and ownership, even when the parser probe returns
+/// early. Live fields are optional; a budgeted live field can instead be present as `null`.
+fn listed_pane_schema() -> Value {
+    let status = json!({
+        "type": "object", "required": ["state", "kind", "progress"],
+        "properties": {
+            "state": { "enum": ["idle", "working", "done", "blocked", "error"] },
+            "kind": { "enum": ["permission", "question", "auth", null] },
+            "progress": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 },
+            "id": { "type": "string" }, "app": { "type": "string" },
+            "title": { "type": "string" }, "msg": { "type": "string" },
+        },
+    });
+    let variable = json!({
+        "type": "object", "required": ["name", "value"],
+        "properties": { "name": { "type": "string" }, "value": { "type": "string" } },
+    });
+    let budget = json!({ "enum": ["budget"] });
+    let omitted = json!({
+        "type": "object", "additionalProperties": { "type": "string" },
+        "properties": {
+            "tab_title": { "enum": ["unreadable", "budget"] },
+            "title": budget, "icon_title": budget, "cwd": budget,
+            "user_vars": budget, "program_status": budget,
+        },
+    });
+    json!({
+        "type": "object",
+        "required": [
+            "pane_id", "window_index", "tab_index", "active", "readonly", "agent_owned", "tab_title", "owner"
+        ],
+        "properties": {
+            "pane_id": { "type": "string" },
+            "window_index": { "type": ["integer", "null"], "minimum": 0 },
+            "tab_index": { "type": ["integer", "null"], "minimum": 0 },
+            "active": { "type": ["boolean", "null"] },
+            "readonly": { "type": ["boolean", "null"] },
+            "agent_owned": { "type": "boolean" },
+            "owner": { "enum": ["user", "you", "other_agent", "orphaned"] },
+            "tab_title": { "type": ["string", "null"] },
+            "title": { "type": ["string", "null"] },
+            "icon_title": { "type": ["string", "null"] },
+            "cwd": { "type": ["string", "null"] },
+            "cols": { "type": "integer", "minimum": 0 },
+            "rows": { "type": "integer", "minimum": 0 },
+            "alt_screen": { "type": "boolean" },
+            "exited": { "type": "boolean" },
+            "shell_integration": { "type": "boolean" },
+            "shell_integration_state": { "enum": ["verified", "unverified", "none"] },
+            "user_vars": { "type": ["array", "null"], "items": variable },
+            "program_state": { "enum": ["idle", "working", "done", "blocked", "error", null] },
+            "program_status": { "type": ["array", "null"], "items": status },
+            "omitted": omitted, "busy": { "enum": [true] }, "details": { "enum": ["skipped"] },
+        },
+    })
+}
+
 /// The tools this server offers, for `tools/list`.
 pub(crate) fn tool_list() -> Value {
     let pane_id = json!({ "type": "string", "description": "A pane id from list_panes." });
@@ -36,7 +93,7 @@ pub(crate) fn tool_list() -> Value {
                     "read": { "enum": ["agent", "any"] },
                     "partial": { "type": "boolean" },
                     "truncated_panes": { "type": "integer", "minimum": 0 },
-                    "panes": { "type": "array", "items": { "type": "object" } },
+                    "panes": { "type": "array", "items": listed_pane_schema() },
                     "error": { "type": "string" },
                     "message": { "type": "string" },
                 },

@@ -338,6 +338,26 @@ fails the entire native fallback request without returning partial candidates;
 the caller reports failure and continues its remaining configured locators.
 Successful requests return candidates deduplicated in first-encounter order.
 
+At `render_timing=debug`, `body shape attempt` reports once per renderer attempt, including
+attempts that do not present. `body_runs` counts only body style runs that reached shaping
+after a row-cache miss, not replays, fast ASCII or chrome. `unique_keys` and `repeat_runs`
+compare the run text, bold and italic within that attempt, regardless of color or position.
+Only 256 keyed 64-bit fingerprints are retained; collisions are possible. Once full, known
+repeats still count and each unknown observation adds to `untracked_runs`. These are not
+cache hit rates. No text, fingerprints or font paths are logged by this diagnostic.
+
+`native_calls` / `native_ns` measure the HarfBuzz shape calls themselves. `cold_opens` /
+`cold_open_ns` measure attempts to populate empty shaper face slots, including failures,
+not warm lookups. These two intervals do not overlap; both include work from **any**
+synchronous shaper use inside the attempt, not just the counted body runs. Neither includes
+background discovery or accounts for all inclusive shaping time. `applied` marks the first
+attempt carrying a fallback generation change. A separate `fallback generation clear`
+event reports `glyph_entries` and `quad_entries` immediately before those caches are
+cleared, with the same `notice_id` and `generation` fields; entries cleared are not rows
+subsequently rebuilt. Disabled diagnostics perform no extra hashing, allocation or clock
+reads. Use laps logs for attribution, not shipping latency: observation hashes each eligible
+run and takes a clock pair per measured native operation.
+
 Raw shaping text and collections use the explicit `sonicterm_font::payload`
 TRACE target. Opt-in sinks can record them; crash history cannot. Safe fallback
 errors retain stage and size/count diagnostics rather than the affected text.

@@ -415,6 +415,56 @@ fn multi_character_key_text_rescans_once() {
     assert_eq!(per_char.work().full_scans, 3);
 }
 
+/// The same retained history separates work on the old matcher from work on its replacement.
+/// A full independent scan checks the result order; revision-only and caret-only retain focus.
+#[test]
+fn seeded_history_separates_revision_edit_and_caret_work() {
+    let lines: Vec<_> = (0..256)
+        .map(|row| match row % 4 {
+            0 => "NEEDLE needle",
+            1 => "need",
+            _ => "other",
+        })
+        .collect();
+    for (revise, edit) in [(false, true), (true, false), (true, true), (false, false)] {
+        let mut grid = grid_with_lines(20, 4, &lines);
+        assert_eq!(grid.scrollback_len(), 252);
+        let mut search = SearchState::new();
+        search.bind_pane(7);
+        search.set_query("need", &grid);
+        search.anchor_to_viewport(12);
+        let focus = search.current_match().unwrap();
+        assert_eq!((focus.row, focus.col_start), (12, 0));
+        if revise {
+            grid.carriage_return();
+            write_text(&mut grid, "needle");
+        }
+        let before = search.work();
+        assert_eq!(search.maybe_refresh_for_revision(&grid), revise);
+        let prepared = search.work();
+        assert_eq!(prepared.full_scans - before.full_scans, 0);
+        assert_eq!(prepared.rows_scanned - before.rows_scanned, u64::from(revise));
+        assert_eq!(search.current_match(), Some(focus));
+        if edit {
+            search.input_str("le", &grid);
+            assert_eq!(search.current, None);
+            search.anchor_to_viewport(12);
+        } else {
+            search.apply_text_edit(TextEdit::MoveBackward, &grid);
+            assert_eq!(search.current_match(), Some(focus));
+        }
+        let applied = search.work();
+        assert_eq!(applied.full_scans - prepared.full_scans, u64::from(edit));
+        assert_eq!(applied.rows_scanned - prepared.rows_scanned, if edit { 256 } else { 0 });
+        assert_eq!(
+            search.matches,
+            find_in_grid(&grid, if edit { "needle" } else { "need" }, false)
+        );
+        assert_eq!(search.current_match().unwrap().row, 12);
+        assert_eq!(search.requested_scroll_row, None);
+    }
+}
+
 /// Streaming refresh stays equal to a full rescan through edits, scrolls, eviction, and clears.
 #[test]
 fn incremental_refresh_matches_a_full_rescan_while_streaming() {

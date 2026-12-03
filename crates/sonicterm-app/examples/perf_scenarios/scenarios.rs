@@ -65,7 +65,7 @@ pub(crate) const SCENARIOS: &[ScenarioSpec] = &[
     // rate, so `--short` cannot shorten it; 3 short runs a side keep a `perf-full` comparison inside
     // its budget, and the `core` profile leaves it out. A release comparison runs it uncapped.
     capped(spec("S7", "scrollback wheel", &["default"], 420, 360), &[("default", 3)]),
-    spec("S8", "search", &["default"], 300, 240),
+    capped(spec("S8", "search", &["default", "history"], 300, 240), &[("history", 2)]),
     spec("S9", "emoji and CJK text", &["default"], 300, 240),
     spec("S10", "full-screen redraw", &["default", "sync"], 300, 240),
     capped(
@@ -215,6 +215,8 @@ pub(crate) enum Workload {
     /// absolute path, the sentinel on row 4, then stream `date` lines forever inside a scroll region
     /// that starts below the fixture rows, so the hovered rows never change.
     RestStream,
+    /// A seeded history followed by two requested, bounded PTY bursts.
+    SearchHistory,
 }
 
 /// How a plan's config sets `[appearance].software_render_mode`.
@@ -251,6 +253,8 @@ pub(crate) enum Fixture {
     DenseScreen,
     /// One screen of words heavy in `e`, for search highlighting.
     SearchText,
+    /// Seeded numbered lines with three independently positioned search hits.
+    SearchHistory,
     /// 12,000 numbered lines for scrollback.
     ScrollbackLines,
     /// 1,000 numbered lines, then one dense screen.
@@ -586,6 +590,8 @@ pub(crate) enum PhaseEnd {
     ImageRegistered(usize),
     /// When the driver finishes.
     DriverDone,
+    /// A real main-window present whose field and ordered search matches agree with the fixture.
+    SearchPresented(SearchCase),
     /// The media-free barrier: the first frame presented after the phase's entry act, within 5 s.
     MediaFree,
     /// The reshow barrier: the first frame presented after the entry act whose image atlas holds an
@@ -593,6 +599,17 @@ pub(crate) enum PhaseEnd {
     Reshow,
     /// `hold_ms` after the end of the earlier phase `anchor`, however late this phase starts.
     HoldFrom { anchor: &'static str, hold_ms: u64 },
+}
+
+/// One ordered step on the same history; the two output steps each release a single PTY burst.
+#[cfg(any(target_os = "macos", windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SearchCase {
+    Prime,
+    Reprime,
+    Edit,
+    Revision,
+    RevisionEdit,
 }
 
 /// Which checkpoint's memory reading becomes fresh only `delay_ms` after `anchor` phase ended.
@@ -638,6 +655,8 @@ impl PhaseKind {
 pub(crate) enum Endpoint {
     /// The latest first-observed completion sentinel among the required roles.
     SentinelParsed,
+    /// A fresh, correct search badge and ordered result set after the phase stimulus.
+    CorrectSearchPresented,
     /// The end of the first presenting dispatch after the image registration was observed.
     ImageRegisteredThenPresented,
     /// The first frame presented after the phase's entry act.
@@ -653,6 +672,7 @@ impl Endpoint {
     /// The endpoint's name in `result.json`.
     pub(crate) fn name(self) -> &'static str {
         match self {
+            Self::CorrectSearchPresented => "correct-search-presented",
             Self::SentinelParsed => "sentinel-parsed",
             Self::ImageRegisteredThenPresented => "image-registered-then-presented",
             Self::FirstPresentAfterEntry => "first-present-after-entry",
@@ -697,6 +717,9 @@ impl PhaseSpec {
             (PhaseKind::Transition, PhaseEnd::Sentinels(_)) => Some(Endpoint::SentinelParsed),
             (PhaseKind::Transition, PhaseEnd::ImageRegistered(_)) => {
                 Some(Endpoint::ImageRegisteredThenPresented)
+            }
+            (PhaseKind::Transition, PhaseEnd::SearchPresented(_)) => {
+                Some(Endpoint::CorrectSearchPresented)
             }
             (PhaseKind::Transition, PhaseEnd::MediaFree) => Some(Endpoint::FirstPresentAfterEntry),
             (PhaseKind::Transition, PhaseEnd::Reshow) => Some(Endpoint::FirstPresentWithImage),

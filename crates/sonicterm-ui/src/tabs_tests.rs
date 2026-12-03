@@ -790,18 +790,17 @@ fn insert_inactive_keeps_the_active_tab_and_renumbers() {
     assert_eq!(bar.tabs[0].id, helper);
 }
 
-/// The program-status marker is separate chrome: an ASCII prefix in the drawn text, never part of
+/// The program-status marker is separate chrome: a single Octicon in the drawn text, never part of
 /// the title, set on any tab by index, reporting whether it changed.
 #[test]
 fn the_status_marker_prefixes_the_drawn_text_not_the_title() {
     let mut bar = marked_bar(2);
     let now = Instant::now();
     for (marker, prefix) in [
-        (StatusMarker::Blocked, "[!] "),
-        (StatusMarker::Error, "[x] "),
-        (StatusMarker::Done, "[done] "),
-        (StatusMarker::Working(Some(42)), "[42%] "),
-        (StatusMarker::Working(None), "[...] "),
+        (StatusMarker::Blocked, "\u{F442} "),
+        (StatusMarker::Error, "\u{F52F} "),
+        (StatusMarker::Done, "\u{F49E} "),
+        (StatusMarker::Working, "\u{F4E3} "),
     ] {
         assert!(bar.set_status_marker(1, Some(marker)), "{marker:?}");
         assert!(!bar.set_status_marker(1, Some(marker)), "an unchanged marker reports no change");
@@ -811,8 +810,12 @@ fn the_status_marker_prefixes_the_drawn_text_not_the_title() {
     }
     bar.mark(1, |marks| marks.bell = true);
     let both = TabContent::of(&bar.tabs()[1], now, false, false);
-    assert_eq!(both.display_text(), "\u{25CF} [...] #2 tab");
+    assert_eq!(both.display_text(), "\u{25CF} \u{F4E3} #2 tab");
+    assert_eq!(both.status_slot(), Some(("● ".len(), StatusMarker::Working)));
     assert!(bar.set_status_marker(1, None));
+    let idle = TabContent::of(&bar.tabs()[1], now, true, false);
+    assert_eq!(idle.display_text(), "#2 tab");
+    assert_eq!(idle.status_slot(), None);
     assert!(!bar.set_status_marker(9, Some(StatusMarker::Done)), "a missing tab has no marker");
 }
 

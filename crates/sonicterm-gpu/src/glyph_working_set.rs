@@ -19,6 +19,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
+use sonicterm_render_model::boundary::ui::tabs::StatusMarker;
 use sonicterm_text::glyph_atlas::{FitOutcome, GlyphAtlas, GlyphInfo, ATLAS_DIM};
 use sonicterm_text::start_size_inputs::{FailedFace, RasterFailure};
 use sonicterm_types::{GlyphKey, GlyphRasterVariant};
@@ -246,7 +247,7 @@ const STRIP_STYLES: [(bool, bool); 2] = [(false, false), (true, false)];
 ///   character in text and emoji presentation, in the four style faces, shaped and as ASCII
 ///   fast-path keys;
 /// - tab titles (`TabTitle`, body + 1): printable ASCII, `…`, the chrome symbols, every program
-///   icon a title can carry (`tab_title::PROGRAM_ICONS`) and the titles;
+///   icon a title can carry (`tab_title::PROGRAM_ICONS`), the program-status glyphs and the titles;
 /// - palette footer (`PaletteFooter`, max(body − 1, 1)): printable ASCII, `…` and the chrome
 ///   symbols.
 pub fn measure_glyph_working_set(
@@ -296,6 +297,10 @@ fn measure_with_stacks(
     tab_text.push_str(CHROME_SYMBOLS);
     // Every icon a tab title can carry, not only those the fixture's processes would select.
     tab_text.extend(sonicterm_render_model::boundary::ui::tab_title::PROGRAM_ICONS);
+    tab_text.extend(
+        [StatusMarker::Working, StatusMarker::Blocked, StatusMarker::Error, StatusMarker::Done]
+            .map(StatusMarker::glyph),
+    );
     tab_text.push_str(&chrome_texts.concat());
     let mut footer_text = printable_ascii();
     footer_text.push('…');

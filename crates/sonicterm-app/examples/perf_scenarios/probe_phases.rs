@@ -345,6 +345,9 @@ impl Probe {
                 return;
             }
         }
+        if let PhaseEnd::SearchPresented(case) = phase.end {
+            self.begin_search_trial(event_loop, case);
+        }
         let driver = self.start_driver(event_loop, phase);
         if self.stage != Stage::Done {
             self.driver = driver;
@@ -466,6 +469,9 @@ impl Probe {
             PhaseEnd::Hold(_) | PhaseEnd::AfterGo(_) => {
                 self.phase_deadline(phase).is_some_and(|deadline| now >= deadline)
             }
+            PhaseEnd::SearchPresented(_) => {
+                self.search_trial.as_ref().is_some_and(|trial| trial.presented.is_some())
+            }
             PhaseEnd::Sentinels(roles) => {
                 roles.iter().all(|role| self.sentinel_seen[*role].is_some())
             }
@@ -529,6 +535,7 @@ impl Probe {
                 };
                 barrier_phase_deadline(&phase.end, self.barrier.as_ref(), started, anchor)
             }
+            PhaseEnd::SearchPresented(_) => self.search_trial.as_ref().map(|trial| trial.deadline),
             PhaseEnd::Sentinels(_) | PhaseEnd::DriverDone => None,
         }
     }
@@ -596,6 +603,10 @@ impl Probe {
 impl Probe {
     /// The invalid reason when `phase`'s barrier has expired at `now`, else `None`.
     pub(super) fn expired_barrier_reason(&self, phase: &PhaseSpec, now: Instant) -> Option<String> {
+        if let Some(trial) = &self.search_trial {
+            return (trial.presented.is_none() && now >= trial.deadline)
+                .then(|| format!("{}: no verified search presentation within 5 s", phase.name));
+        }
         let barrier = self.barrier?;
         (barrier.progress(now) == BarrierProgress::Expired)
             .then(|| waits::barrier_expired_reason(phase.name, barrier.wait()))

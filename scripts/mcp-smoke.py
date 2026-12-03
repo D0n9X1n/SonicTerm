@@ -84,6 +84,7 @@ def emit(text):
 
 while True:
     emit(MARK.format("A"))
+    emit("\\x1b]7501;id=job:state=blocked:kind=question:progress=30\\x07")
     emit("$ ")
     emit(MARK.format("B"))
     line = sys.stdin.readline()
@@ -492,6 +493,41 @@ def start_virtual_display(environment: dict[str, str], scratch: Path, owned: Own
     report(f"started Xvfb on {environment['DISPLAY']}")
 
 
+def check_schema(schema: dict, value: object, location: str = "structuredContent") -> None:
+    """Check the JSON Schema keywords list_panes advertises, without logging pane data."""
+    unsupported = schema.keys() - {"type", "enum", "minimum", "maximum", "required", "properties",
+                                   "additionalProperties", "items", "description"}
+    if unsupported:
+        raise SmokeFailure("tools/list", f"{location}: unchecked schema keywords {sorted(unsupported)}")
+    allowed = schema.get("type", [])
+    if isinstance(allowed, str):
+        allowed = [allowed]
+    kind = {dict: "object", list: "array", str: "string", bool: "boolean", int: "integer",
+            type(None): "null"}.get(type(value), "number")
+    if isinstance(value, float) and value.is_integer():
+        kind = "integer"
+    if allowed and kind not in allowed:
+        raise SmokeFailure("list_panes", f"{location}: {kind} does not match type {allowed}")
+    if "enum" in schema and not any(type(item) is type(value) and item == value for item in schema["enum"]):
+        raise SmokeFailure("list_panes", f"{location}: value outside enum")
+    if kind == "integer" and not schema.get("minimum", value) <= value <= schema.get("maximum", value):
+        raise SmokeFailure("list_panes", f"{location}: integer out of range")
+    if isinstance(value, dict):
+        for field in schema.get("required", []):
+            if field not in value:
+                raise SmokeFailure("list_panes", f"{location}: missing {field}")
+        properties = schema.get("properties", {})
+        for field, member in value.items():
+            child = properties.get(field, schema.get("additionalProperties", True))
+            if child is False:
+                raise SmokeFailure("list_panes", f"{location}: unexpected field")
+            if child is not True:
+                check_schema(child, member, f"{location}.{field}")
+    if isinstance(value, list) and "items" in schema:
+        for index, item in enumerate(value):
+            check_schema(schema["items"], item, f"{location}[{index}]")
+
+
 def first_pane(listing: Mapping[str, object]) -> str | None:
     """The active pane's id from a list_panes result, else the first pane's, else None."""
     panes = listing.get("panes")
@@ -586,12 +622,23 @@ def run_enabled(args: argparse.Namespace, host: str, scratch: Path, base: Mappin
     bridge.notify("notifications/initialized")
     report(f"[1/6] initialize ok (protocol {PROTOCOL_VERSION}, through the discovered endpoint)")
 
+    step = "tools/list"
+    discovery = bridge.request(step, step, {})
+    catalog = discovery.get("result")
+    if not isinstance(catalog, dict) or not isinstance(catalog.get("tools"), list):
+        raise SmokeFailure(step, "no tools array")
+    schema = next((tool.get("outputSchema") for tool in catalog["tools"]
+                   if isinstance(tool, dict) and tool.get("name") == "list_panes"), None)
+    if not isinstance(schema, dict):
+        raise SmokeFailure(step, "list_panes has no outputSchema")
+
     step = "list_panes"
     anchor: str | None = None
     wait = Deadline(deadline.bound(PANES_READY_TIMEOUT_S))
     listing: dict[str, object] = {}
     while anchor is None:
         listing = bridge.tool(step, "list_panes", {})
+        check_schema(schema, listing)
         anchor = first_pane(listing)
         if anchor is None:
             if wait.expired():
@@ -622,6 +669,12 @@ def run_enabled(args: argparse.Namespace, host: str, scratch: Path, base: Mappin
             if wait.expired():
                 raise SmokeFailure(step, "read_pane tail has no 'ready' line", read)
             time.sleep(0.2)
+        # This held helper never sends OSC 7501. Check its actual empty status, not the user's shell.
+        listing = bridge.tool("list_panes", "list_panes", {})
+        check_schema(schema, listing)
+        pane = next((pane for pane in listing["panes"] if pane["pane_id"] == exiting), {})
+        if "program_state" not in pane or pane["program_state"] is not None or pane.get("program_status") != []:
+            raise SmokeFailure("list_panes", "the quiet helper did not list null program_state and empty program_status")
         report(f"[3/6] create_pane {exiting} exited with code {EXITING_HELPER_CODE}; its tail holds 'ready'")
 
         step = "interrupt"
@@ -648,6 +701,24 @@ def run_enabled(args: argparse.Namespace, host: str, scratch: Path, base: Mappin
         helpers.append(shell)
         prompt = bridge.tool(step, "wait_for", {"pane_id": shell, "regex": r"^\$", "timeout_ms": 20000}, 20000)
         expect_equal(step, "reason", prompt.get("reason"), "matched", prompt)
+        listing = bridge.tool("list_panes", "list_panes", {})
+        check_schema(schema, listing)
+        pane = next((pane for pane in listing["panes"] if pane["pane_id"] == shell), {})
+        # Mutate only this decoded reply, never the pane. System ConPTY drops OSC 7501; packaged
+        # ConPTY and Unix deliver it, so their negative control changes one real record's progress.
+        if host != "windows" or (args.app.parent / "conpty").is_dir():
+            record = {"state": "blocked", "kind": "question", "progress": 30}
+            if pane.get("program_state") != "blocked" or pane.get("program_status") != [record]:
+                raise SmokeFailure("list_panes", "expected the fake shell's typed-only status")
+            pane["program_status"][0]["progress"] = "30"
+        else:
+            pane["program_status"] = "not a list"
+        try:
+            check_schema(schema, listing)
+        except SmokeFailure:
+            pass
+        else:
+            raise SmokeFailure("tools/list", "list_panes outputSchema accepted a wrong status type")
         # The prompt text precedes its B mark, so a refusal that says the prompt is not marked yet is retried.
         wait = Deadline(deadline.bound(10.0))
         while True:

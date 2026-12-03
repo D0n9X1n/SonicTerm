@@ -529,7 +529,7 @@ impl<Inner: Rasterizer + ?Sized> Rasterizer for CountingRasterizer<'_, Inner> {
 /// attempt inside it. Fields drop in declaration order, so the attempt folds into the collector
 /// before the collector closes into the renderer's sink.
 pub(crate) struct RenderScope {
-    _attempt: AttemptScope,
+    attempt: AttemptScope,
     _collect: CollectGuard,
 }
 

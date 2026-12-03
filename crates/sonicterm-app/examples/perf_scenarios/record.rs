@@ -660,6 +660,8 @@ pub(crate) struct PhaseRecord {
     /// resolved runs the pane held. Absent for every other phase.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) kitty_receipt: Option<crate::kitty_receipt::KittyReceipt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) search_receipt: Option<SearchReceipt>,
     /// The phase's guard-correlation transport, written once its endpoints are latched; absent when no
     /// transport ran (a killed run), which perf-compare reads as incomplete.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -957,8 +959,8 @@ mod grid;
 pub(crate) use grid::prompt_identity;
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) use grid::{
-    armed_token, bulk_tail_mismatch, park_entry_problem, park_snapshot, planned_rows,
-    retained_text, row_count_mismatch, snapshot_identity_changed,
+    armed_token, bulk_tail_mismatch, line_row_on_screen, park_entry_problem, park_snapshot,
+    planned_rows, retained_text, row_count_mismatch, snapshot_identity_changed,
 };
 pub(crate) use grid::{
     echo_target, line_row_near_cursor, missing_wide_tokens, prompt_origin, protocol_rows,
@@ -980,7 +982,7 @@ pub(crate) use result::completeness_api_disabled;
 #[cfg(perf_completeness_api)]
 pub(crate) use result::completeness_from_checkpoint;
 pub(crate) use result::{
-    presenter_blocked, presenter_record_for, takes_completeness, write_progress,
+    presenter_blocked, presenter_record_for, takes_completeness, write_progress, SearchReceipt,
 };
 
 #[path = "record_slow_dispatch.rs"]

@@ -32,6 +32,8 @@ pub(crate) trait ProgramHost {
     {
         wait_for(self, marker)
     }
+    /// Consume one trigger line from the actual PTY; test hosts supply the trigger directly.
+    fn search_trigger(&mut self) -> std::io::Result<()>;
     /// Runs the idle shell at the fixed prompt and waits for it to exit.
     fn run_shell(&mut self) -> std::io::Result<()>;
 }
@@ -246,6 +248,16 @@ pub(super) fn run_step(
                     .map_err(|error| format!("pause after a date line: {error}"))?;
             }
         }
+        ProgramStep::SearchPulses => {
+            for marker in SEARCH_PULSES {
+                host.search_trigger()
+                    .map_err(|error| format!("read search burst trigger: {error}"))?;
+                write!(out, "batch-a\nbatch-b\nbatch-c\nbatch-d\n{marker}\n")
+                    .and_then(|()| out.flush())
+                    .map_err(|error| format!("write search burst: {error}"))?;
+            }
+            Ok(())
+        }
         ProgramStep::SleepBound => {
             host.sleep(run.bound).map_err(|error| format!("sleep out the bound: {error}"))
         }
@@ -305,6 +317,15 @@ impl ProgramHost for NativeHost {
                 .map_err(|error| format!("wait for GO on {}: {error}", marker.display())),
             None => wait_for(self, marker),
         }
+    }
+
+    fn search_trigger(&mut self) -> std::io::Result<()> {
+        let mut trigger = String::new();
+        if std::io::stdin().read_line(&mut trigger)? == 0 {
+            // When: stdin reaches EOF, there can be no next trigger and no burst to measure.
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(())
     }
 
     /// `cmd.exe /d`, skipping AutoRun commands, at `PROMPT=perf$$$S`, on the inherited console.

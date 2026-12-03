@@ -584,6 +584,7 @@ fn draw_title(
         crate::chrome_text::fail_chrome_shape_after_for_test(successes);
     }
     let placement = TitlePlacement {
+        marker: None,
         color: ChromeColor::WHITE,
         raster_px: 15.0,
         origin: (0.0, 20.0),
@@ -676,6 +677,7 @@ fn a_fresh_title_that_shaped_reports_nothing() {
     assert!(matches!(draw, TitleDraw::Fresh(_)), "reuse off draws a fresh fit");
     let drawn = cache.drawn(&draw);
     let placement = TitlePlacement {
+        marker: None,
         color: ChromeColor::WHITE,
         raster_px: 15.0,
         origin: (0.0, 20.0),
@@ -685,4 +687,81 @@ fn a_fresh_title_that_shaped_reports_nothing() {
     let layout = layout_title(&stack, &mut raster, &mut atlas, &drawn, placement);
     assert!(!layout.glyphs.is_empty(), "the title draws");
     assert!(scope.finish().is_empty(), "and nothing is reported");
+}
+
+/// The renderer tints the generated slot, never a lookalike later in the title. Fresh, cached and
+/// retried fits use the same byte cluster; a cut that replaces that slot with an ellipsis is neutral.
+#[test]
+fn only_the_generated_status_glyph_takes_the_marker_tint() {
+    use sonicterm_render_model::boundary::ui::tabs::StatusMarker;
+    let _lock = font_lock();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let stack = FontStack::try_new_with_font_dirs_for_test(
+        &[("Rec Mono St.Helens", false), ("Symbols Nerd Font Mono", true)],
+        vec![root.join("../sonicterm-font/test-fonts/rec-mono"), root.join("../../assets/fonts")],
+        15.0,
+        72,
+        1.0,
+    )
+    .unwrap();
+    let marker = StatusMarker::Working;
+    let icon = marker.glyph();
+    // The fixture covers ×; like the optional alert dot it puts a multibyte mark before the slot.
+    let text = format!("× {icon} {icon} abcdefghijklmnopqrstuvwxyz");
+    stack.shape_text(&text).unwrap();
+    let mut raster = stack.clone();
+    let mut atlas = GlyphAtlas::new(512, 512);
+    let mut cache = TitleCache::default();
+    let mut draw_colors = |width: f32,
+                           tint: ChromeColor,
+                           slot: Option<(usize, StatusMarker, ChromeColor)>,
+                           retry: bool| {
+        if retry {
+            crate::chrome_text::fail_chrome_shape_after_for_test(2);
+        }
+        let draw = cache.prepare(0, &probe(&text, width, 0), &stack, true);
+        crate::chrome_text::disarm_chrome_shape_failure_for_test();
+        let drawn = cache.drawn(&draw);
+        if retry {
+            assert!(matches!(drawn.outcome, TitleOutcome::CutRetryPending));
+        }
+        let layout = layout_title(
+            &stack,
+            &mut raster,
+            &mut atlas,
+            &drawn,
+            TitlePlacement {
+                color: ChromeColor::WHITE,
+                marker: slot,
+                raster_px: 15.0,
+                origin: (0.0, 20.0),
+                screen: (500.0, 80.0),
+                clip: None,
+            },
+        );
+        assert!(
+            layout.missing_boxes.is_empty(),
+            "the shipped fonts must resolve the title and icon"
+        );
+        let rgba = crate::color::chrome_color_to_linear_rgba(tint);
+        let count = layout.glyphs.iter().filter(|glyph| glyph.color == rgba).count();
+        (drawn.text.to_owned(), count)
+    };
+    let offset = "× ".len();
+    let blue = ChromeColor::rgb(40, 100, 220);
+    let green = ChromeColor::rgb(40, 170, 80);
+    for tint in [blue, green] {
+        let (drawn, count) = draw_colors(500.0, tint, Some((offset, marker, tint)), false);
+        assert_eq!(drawn, text);
+        assert_eq!(count, 1, "only the semantic icon takes the current theme's color");
+    }
+    let (cut, count) = draw_colors(105.0, blue, Some((offset, marker, blue)), true);
+    assert!(cut.starts_with(&format!("× {icon}")) && cut.ends_with('…'));
+    assert_eq!(count, 1);
+    let plain = format!("× {icon}");
+    let width: f32 = shape_title(&stack, "× …", 15.0).unwrap().advances().map(|(_, px)| px).sum();
+    let (cut, count) = draw_colors(width, blue, Some((offset, marker, blue)), false);
+    assert!(!cut.starts_with(&plain) && cut.ends_with('…'));
+    assert_eq!(count, 0, "an ellipsis in the marker's byte slot is still title text");
+    assert_eq!(draw_colors(500.0, blue, None, false).1, 0);
 }

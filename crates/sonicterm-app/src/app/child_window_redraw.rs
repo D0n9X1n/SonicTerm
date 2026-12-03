@@ -231,7 +231,13 @@ impl App {
                 let grid = frame.guards[active_pos].1.grid();
                 let view_top =
                     GpuRenderer::resolved_view_top_abs_legacy(grid, frame_viewports.active);
-                super::search_handle::prepare_search(search, active_id, grid, view_top);
+                super::search_handle::prepare_measured(
+                    search,
+                    active_id,
+                    grid,
+                    view_top,
+                    self.frame_counters.as_mut().map(|app| &mut app.search.redraw_prepare),
+                );
             }
             let search =
                 child.tab_states.get(tab_idx).and_then(|tab_state| tab_state.search.as_ref());
@@ -378,6 +384,17 @@ impl App {
                 if let (Some(dispatch), Some(returned_at)) = (dispatch, returned_at) {
                     dispatch.rendered_at(returned_at);
                 }
+                super::frame_counters::note_search_present(
+                    self.frame_counters.as_mut(),
+                    child.tab_states.get_mut(tab_idx),
+                    active_id,
+                    matches!(outcome, sonicterm_gpu::core::PresentOutcome::Presented),
+                    returned_at,
+                    |search| {
+                        !(palette_here && self.interaction.command_palette.is_open())
+                            && r.search_field_caret_rect(search, child.ime.preedit()).is_some()
+                    },
+                );
                 // The frame now holds no guard and no timing; release it before the sources it borrowed.
                 drop(frame);
                 // Keep the new widths only if this frame reached the screen, so hit-testing

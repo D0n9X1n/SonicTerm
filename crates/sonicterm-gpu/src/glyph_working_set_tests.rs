@@ -410,6 +410,9 @@ fn the_tab_title_set_holds_every_program_icon_at_both_scales() {
     let _lock = crate::lib_tests::TRACKED_FONT_STACK_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Include the packaged symbol face: a clean host need not have any Nerd Font installed.
+    let mut font_dirs = rec_mono_fonts();
+    font_dirs.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts"));
     for dpi in [72, 144] {
         let set = measure_glyph_working_set(
             &["ls"],
@@ -417,7 +420,7 @@ fn the_tab_title_set_holds_every_program_icon_at_both_scales() {
             "Rec Mono St.Helens",
             14.0,
             dpi,
-            &rec_mono_fonts(),
+            &font_dirs,
         )
         .expect("the Rec Mono fixture family loads");
         let tab_title_real = |icon: char| {
@@ -427,6 +430,13 @@ fn the_tab_title_set_holds_every_program_icon_at_both_scales() {
                     && key.glyph_id != 0
             })
         };
+        for icon in ['\u{F4E3}', '\u{F442}', '\u{F52F}', '\u{F49E}'] {
+            assert!(
+                tab_title_real(icon),
+                "program-status glyph U+{:X} at {dpi} dpi",
+                u32::from(icon)
+            );
+        }
         assert!(tab_title_real('\u{F489}'), "the generic shell icon at {dpi} dpi");
         let absent: Vec<char> = sonicterm_render_model::boundary::ui::tab_title::PROGRAM_ICONS
             .iter()

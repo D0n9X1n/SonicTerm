@@ -188,6 +188,12 @@ pub(super) fn prepare_frame_fonts<Key, Preedit>(
         _ => FontChange::Initial,
     };
     *applied = Some(current);
+    if change == FontChange::Generation {
+        // Sample before clearing; debug! evaluates neither cache length when the event is disabled.
+        tracing::debug!(target: "render_timing", notice_id = current.0, generation = current.1,
+            glyph_entries = targets.row_glyph_cache.len(), quad_entries = targets.line_quad_cache.len(),
+            "fallback generation clear");
+    }
     targets.row_glyph_cache.invalidate_all();
     targets.line_quad_cache.invalidate_all();
     *targets.style_rev = targets.style_rev.wrapping_add(1);

@@ -175,3 +175,19 @@ fn shaping_history_never_changes_a_runs_glyphs() {
         assert_eq!(glyphs(&used, "E\u{302}"), fresh, "E + U+0302 with {configured} configured");
     }
 }
+
+// A fresh face opens once but shapes twice: observe the actual operations, not load_fallback hits.
+#[test]
+fn body_shape_diagnostic_separates_native_calls_from_cold_opens() {
+    use crate::shaper::BodyShapeAttempt;
+    let subscriber = tracing_subscriber::fmt()
+        .with_env_filter("render_timing=debug")
+        .with_writer(std::io::sink)
+        .finish();
+    let shaper = shaper_with(&[bundled_font_handle()], 1);
+    sonicterm_logging::test_capture::with_default(subscriber, || {
+        let _attempt = BodyShapeAttempt::enter(7, 1, false);
+        assert_eq!(glyphs(&shaper, "abc"), glyphs(&shaper, "abc"));
+        assert_eq!(super::super::body_diagnostics::operation_counts(), (2, 1));
+    });
+}

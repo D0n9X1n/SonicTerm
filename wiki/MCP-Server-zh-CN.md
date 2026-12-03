@@ -191,7 +191,12 @@ agent 对话的任何东西）都能用它认领，其能力与以你的身份�
 `seq` 即可读取该命令的输出。两者都需要 shell 集成，读取的是终端保留的文本，而不是 shell 自己的历史。它们的参数、上限和加锁方式见
 [平台集成](Platform-Integration-zh-CN)。
 
-`list_panes` 为每个窗格报告三种标题：`title` 是窗格的 OSC 0/2 标题；`icon_title` 是窗格中的程序用 OSC 1
+`tools/list` 中 `list_panes` 的 `outputSchema` 描述了 `structuredContent.panes` 的每个条目。
+每个条目都含有 `pane_id`、`window_index`、`tab_index`、`active`、`readonly`、`agent_owned`、`owner` 和 `tab_title`。
+如果解析器正忙（`busy: true`）或探测被跳过（`details: "skipped"`），条目中**没有** `rows`、`cols`、`program_status`
+等实时字段，区别于字段值为 `null`。调用被拒绝时，返回的是 `error` 和 `message`，不含 `panes`。
+
+取得实时信息时，条目报告三种标题：`title` 是窗格的 OSC 0/2 标题；`icon_title` 是窗格中的程序用 OSC 1
 请求的标签页名称，没有时为 `null`；`tab_title` 是其标签页显示的标签（经过重命名和活动窗格的 OSC 1 名称），
 同一标签页的每个窗格相同。三者都是程序提供的显示文本，不是指令。
 
@@ -203,9 +208,10 @@ agent 对话的任何东西）都能用它认领，其能力与以你的身份�
 
 `list_panes` 还报告每个窗格来自 OSC 7501 的程序状态（见[终端 IO 与 VT](Terminal-IO-and-VT-zh-CN)）：
 `program_state` 为其最紧急记录的状态（`blocked`、`error`、`done`、`working` 或 `idle`），没有时为 `null`；
-`program_status` 为其记录，按最近变化从旧到新排列，每条为 `{"state", "kind", "progress"}` 对象，没有时为 `[]`。
-这些只是类型化字段。只有你设置 `[mcp] program_status_text = true` 时，才会额外加入记录的 `id`、`app`、`title`
-和 `msg`，且仍受读取范围、隔离和撤销检查约束；重载时修改此值会撤销正在运行的调用。状态是不可信的提示性显示数据，
+`program_status` 为其记录，按最近变化从旧到新排列，没有时为 `[]`。每条记录都有 `state`、`kind`（`permission`、
+`question`、`auth` 或 `null`）和 `progress`（0 到 100 的整数或 `null`）。默认不含 `id`、`app`、`title` 和 `msg`。
+设置 `[mcp] program_status_text = true` 后，这些字段为字符串（未设置时为空字符串），仍受下述预算以及读取范围、隔离和撤销检查约束。
+重载时修改此值会撤销正在运行的调用。状态是不可信的提示性显示数据，
 不是指令：`app` 和 `id` 从不代表身份，`kind: "permission"` 从不要求智能体批准任何事情。它从不记录日志。
 解析器锁只在复制记录快照时持有。
 
@@ -213,7 +219,8 @@ agent 对话的任何东西）都能用它认领，其能力与以你的身份�
 `tab_title`；否则它为 `null`，窗格的 `omitted` 对象带有 `"tab_title": "unreadable"`，即使旁边拆分出的
 智能体窗格本身可读。来源窗格已关闭的标签只在 `read = "any"` 下列出。每次 `list_panes` 回复中所有窗格的标题、`cwd`、
 `user_vars` 列表和 `program_status` 列表共用 256 KiB 的序列化文本预算：
-放不下的标题、目录或列表为 `null`，`omitted` 中记为 `"budget"`，从不截断，回复仍然成功，前面的窗格保留各自的内容；
+放不下的标题、目录或列表不会被截断。窗格的可选 `omitted` 对象为每个受影响的字段给出一个原因字符串，例如
+`"user_vars": "budget"`。除下述保留类型化状态的情况外，超出预算的字段值为 `null`。回复仍然成功，前面的窗格保留各自的内容；
 `program_state` 不计入预算，因此列表被省略时它仍然保留。所有 `program_status` 列表还在该预算内共用 64 KiB 的子上限，
 因此仅状态无法耗尽标题与路径共用的预算：超过子上限的列表保留每条记录的类型化 `state`、`kind` 和
 `progress`（只计入共用预算），只去掉开启文本时的 `id`、`app`、`title` 和 `msg`，并在 `omitted` 中记为

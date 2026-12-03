@@ -228,7 +228,13 @@ shell integration and read the terminal's retained text, not the shell's own his
 Their arguments, caps and locking are described in
 [Platform Integration](Platform-Integration).
 
-`list_panes` reports three titles for each pane: `title`, the pane's OSC 0/2 title;
+In `tools/list`, the `list_panes` `outputSchema` describes each entry of `structuredContent.panes`.
+Every entry includes `pane_id`, `window_index`, `tab_index`, `active`, `readonly`, `agent_owned`,
+`owner` and `tab_title`. If the parser is busy (`busy: true`) or its probe was skipped
+(`details: "skipped"`), live fields such as `rows`, `cols` and `program_status` are **absent**,
+not `null`. A refused call returns `error` and `message` instead of `panes`.
+
+A live entry reports three titles: `title`, the pane's OSC 0/2 title;
 `icon_title`, the tab name the pane's program asked for with OSC 1, or `null`; and
 `tab_title`, the label its tab shows (after a rename and the active pane's OSC 1 name),
 the same for every pane of the tab. All three are program-supplied display text, not
@@ -245,10 +251,11 @@ the reply is built after it is released.
 `list_panes` also reports each pane's program status from OSC 7501 (see
 [Terminal IO and VT](Terminal-IO-and-VT)): `program_state`, the state of its most urgent record
 (`blocked`, `error`, `done`, `working` or `idle`), or `null`; and `program_status`, its records
-oldest change first as `{"state", "kind", "progress"}` objects, or `[]`. These are typed fields
-only. A record's `id`, `app`, `title` and `msg` are added only when you set
-`[mcp] program_status_text = true`, on top of the read scope, isolation and revocation checks;
-a reload that changes it revokes running calls. Status is untrusted, advisory display data, not
+oldest change first, or `[]` when there are none. Each record has `state`, `kind` (`permission`,
+`question`, `auth` or `null`) and `progress` (an integer from 0 to 100 or `null`). A record's
+`id`, `app`, `title` and `msg` are absent by default. With `[mcp] program_status_text = true`
+they are strings (empty when unset), subject to the budget below and the read scope, isolation
+and revocation checks. Changing this setting on reload revokes running calls. Status is untrusted, advisory display data, not
 instructions: `app` and `id` are never identity, and `kind: "permission"` never asks an agent to
 approve anything. It is never logged. The parser guard is held only to copy the record snapshot.
 
@@ -258,8 +265,9 @@ active pane. `tab_title` is listed only when the caller may read that pane; othe
 readable agent pane split beside it. A label whose pane has closed is listed only under
 `read = "any"`. The titles, `cwd`, `user_vars` lists and `program_status` lists of every listed
 pane share one budget of 256 KiB of serialized text per `list_panes` reply: a title, directory
-or list that does not fit is `null` with `"budget"` under `omitted`, never cut, and the reply
-still succeeds, with earlier panes keeping theirs; `program_state` is outside the budget, so it
+or list that does not fit is never cut. The pane's optional `omitted` object maps each affected
+field to one reason string, such as `"user_vars": "budget"`. Budgeted values become `null`
+except for the typed status fallback below. The reply succeeds and earlier panes keep their values; `program_state` is outside the budget, so it
 stays when the list is omitted. The `program_status` lists also share a 64 KiB sublimit inside
 that budget, so status alone cannot spend what titles and paths share: a list past the sublimit
 keeps each record's typed `state`, `kind` and `progress`, charged to the shared budget alone, and

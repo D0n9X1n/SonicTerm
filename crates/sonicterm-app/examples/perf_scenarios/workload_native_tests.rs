@@ -53,7 +53,7 @@ pub(super) fn run_steps_plays_each_fixture_in_order() {
             assert!(out == expected, "{key} role {role} bytes differ");
             let finished = plan.roles[role] != Workload::IdleShell;
             assert_eq!(dir.join(format!("done/{role}")).exists(), finished, "{key} role {role}");
-            if let Workload::PrintThenSleep(_) = plan.roles[role] {
+            if matches!(plan.roles[role], Workload::PrintThenSleep(_) | Workload::SearchHistory) {
                 let bound = Duration::from_secs(plan.timeout_s + ANCHOR_MARGIN_S);
                 assert_eq!(host.sleeps.last(), Some(&bound), "{key} role {role} sleeps the bound");
                 assert_eq!(host.shells, 0);

@@ -85,7 +85,7 @@ pub struct SearchState {
 /// diagnostics can bound rescan cost without timing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SearchWork {
-    /// Whole-history scans: query, mode, or case changes and identity resets.
+    /// Whole-history passes that visited rows; empty queries and invalid regexes do not count.
     pub full_scans: u64,
     /// Rows scanned by full and incremental scans together.
     pub rows_scanned: u64,

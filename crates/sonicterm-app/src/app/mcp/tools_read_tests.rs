@@ -267,6 +267,45 @@ fn the_tool_list_names_the_read_tools() {
     assert_eq!(search["inputSchema"]["required"], json!(["pane_id", "regex"]));
 }
 
+/// The listed item declares every field the live producer supplies and requires no live field
+/// of a skipped probe. A refused listing fits the same output schema without a `panes` array.
+#[test]
+fn list_panes_declares_live_fields_without_requiring_them_on_a_missed_probe() {
+    let entry = test_entry(20, 4, 100);
+    let mut budget = ReplyBudget::new();
+    let live = pane_summary(&entry, Instant::now() + LIST_BUDGET, &mut budget, true);
+    let skipped = pane_summary(&entry, Instant::now(), &mut budget, true);
+    let list = crate::app::mcp::tool_schemas::tool_list();
+    let tools = list["tools"].as_array().unwrap();
+    let output = &tools.iter().find(|tool| tool["name"] == "list_panes").unwrap()["outputSchema"];
+    let item = &output["properties"]["panes"]["items"];
+    for key in live.as_object().unwrap().keys() {
+        assert!(item["properties"].get(key).is_some(), "undeclared field: {key}");
+    }
+    for field in item["required"].as_array().expect("required pane metadata") {
+        let key = field.as_str().unwrap();
+        // list_panes adds owner after the probe, including on a busy or skipped pane.
+        assert!(key == "owner" || skipped.get(key).is_some(), "missing on skipped pane: {key}");
+    }
+    assert!(item["properties"]["owner"].is_object());
+    let record = &item["properties"]["program_status"]["items"];
+    for key in ["id", "app", "title", "msg"] {
+        assert_eq!(record["properties"][key]["type"], "string", "{key}");
+    }
+    let shared = McpShared::new(McpControl::Agent, None);
+    let admitted = scope(&shared);
+    shared.stop();
+    let result = list_panes(&shared, &Caller::default(), &admitted);
+    let refusal = result["structuredContent"].as_object().unwrap();
+    assert_eq!(result["isError"], true);
+    for (field, value) in refusal {
+        assert!(value.is_string() && output["properties"][field]["type"] == "string");
+    }
+    if let Some(required) = output["required"].as_array() {
+        assert!(required.iter().all(|field| refusal.contains_key(field.as_str().unwrap())));
+    }
+}
+
 /// `read_pane` in `history` mode pages back by passing each result's `first_row` as the next
 /// `before_row`, and reports `at_start` once the oldest retained row is reached.
 #[test]
@@ -409,6 +448,11 @@ fn a_busy_list_stops_probing_after_its_budget() {
     assert!(elapsed < PARSER_WAIT * 40 / 2, "the list took {elapsed:?}");
     assert!(panes.iter().any(|pane| pane["details"] == "skipped"), "no pane was skipped");
     assert!(panes.iter().all(|pane| pane["details"] == "skipped" || pane["busy"] == true));
+    // A missed probe omits live fields entirely, unlike a successful probe with no status.
+    for pane in panes {
+        assert!(pane["pane_id"].is_string());
+        assert!(pane.get("program_state").is_none() && pane.get("program_status").is_none());
+    }
 }
 
 /// `read_pane` and `list_panes` report the observed shell state beside the existing boolean:
@@ -432,6 +476,35 @@ fn reads_report_the_shell_integration_state() {
         pane_summary(&listed, Instant::now() + LIST_BUDGET, &mut ReplyBudget::new(), false);
     assert_eq!(summary["shell_integration_state"], "unverified");
     assert_eq!(summary["shell_integration"], true, "the boolean keeps its meaning");
+}
+
+/// On a live pane, no status differs from an idle record; the root record has empty opted-in
+/// strings, not nulls. Exhausting the shared budget omits its whole list but preserves the state.
+#[test]
+fn list_panes_distinguishes_absent_status_from_an_idle_or_budgeted_record() {
+    let entry = test_entry(20, 4, 100);
+    let mut budget = ReplyBudget::new();
+    let summary =
+        |budget: &mut ReplyBudget| pane_summary(&entry, Instant::now() + LIST_BUDGET, budget, true);
+    let empty = summary(&mut budget);
+    assert_eq!(empty.get("program_state"), Some(&Value::Null));
+    assert_eq!(empty["program_status"], json!([]));
+    entry.parser.lock().advance(b"\x1b]7501;state=idle\x07");
+    let idle = summary(&mut budget);
+    assert_eq!(
+        idle["program_status"],
+        json!([{
+            "state": "idle", "kind": null, "progress": null, "id": "", "app": "", "title": "", "msg": ""
+        }])
+    );
+    // Fill a fresh reply's shared budget exactly, counting the two JSON string quotes.
+    let mut spent = ReplyBudget::new();
+    let text = "t".repeat(crate::app::mcp::reply_budget::REPLY_TEXT_BUDGET_BYTES - 2);
+    spent.place(&mut json!({}), "title", json!(text));
+    let partial = summary(&mut spent);
+    assert_eq!(partial["program_state"], "idle");
+    assert_eq!(partial.get("program_status"), Some(&Value::Null));
+    assert_eq!(partial["omitted"]["program_status"], "budget");
 }
 
 /// `list_panes` reports both panes of a split under the tab's one displayed label (`tab_title`,

@@ -373,6 +373,23 @@ pub(super) fn fixture_bytes(fixture: Fixture) -> Vec<u8> {
     match fixture {
         Fixture::DenseScreen => screen_lines(&mut SeededRng::new(DENSE_SEED), WORDS, &mut text),
         Fixture::SearchText => screen_lines(&mut SeededRng::new(SEARCH_SEED), E_WORDS, &mut text),
+        Fixture::SearchHistory => {
+            let mut rng = SeededRng::new(SEARCH_SEED);
+            for index in 0..SEARCH_ROWS {
+                // Only these prefixes contain the query; the seeded body uses lowercase words.
+                let prefix = if index == 0 {
+                    "~s0 "
+                } else if index == SEARCH_ROWS / 2 {
+                    "~s12 "
+                } else if index + 1 == SEARCH_ROWS {
+                    "~s1 "
+                } else {
+                    ""
+                };
+                text.push_str(&word_line(&mut rng, WORDS, prefix, 40));
+                text.push('\n');
+            }
+        }
         Fixture::ScrollbackLines => {
             numbered_lines(&mut SeededRng::new(SCROLLBACK_SEED), 12_000, &mut text);
         }
@@ -579,6 +596,10 @@ pub(crate) fn fixtures(plan: &Plan) -> Vec<FixtureFile> {
             | Workload::SustainedFlood
             | Workload::ExitAfterGo
             | Workload::RestStream => {}
+            Workload::SearchHistory => files.push(FixtureFile {
+                relative_path: fixture_file_name(Fixture::SearchHistory).to_owned(),
+                body: FixtureBody::Bytes(fixture_bytes(Fixture::SearchHistory)),
+            }),
             Workload::Flood { bulk_bytes, .. } => files.push(bulk_fixture(bulk_bytes)),
             Workload::PrintThenShell(fixture) | Workload::PrintThenSleep(fixture) => {
                 let relative_path = fixture_file_name(fixture).to_owned();
@@ -600,6 +621,7 @@ pub(super) fn fixture_file_name(fixture: Fixture) -> &'static str {
     match fixture {
         Fixture::DenseScreen => "dense.txt",
         Fixture::SearchText => "search.txt",
+        Fixture::SearchHistory => "search-history.txt",
         Fixture::ScrollbackLines => "scrollback.txt",
         Fixture::HistoryScreen => "history.txt",
         Fixture::EmojiCjk => "emoji-cjk.txt",

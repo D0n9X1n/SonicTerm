@@ -551,6 +551,8 @@ struct Probe {
     attribution: Option<attribution::Attribution>,
     /// S11/kitty-placeholders' receipt for the phase ending now, taken into its record.
     kitty_receipt: Option<crate::kitty_receipt::KittyReceipt>,
+    /// An armed history-search stimulus; otherwise no oracle reads the pane or renderer.
+    search_trial: Option<search::SearchTrial>,
     role_panes: Vec<u64>,
     /// S6/rest: role 0's pane as the parked phase started, for its progress check.
     park_entry: Option<crate::record::ParkSnapshot>,
@@ -858,6 +860,8 @@ mod phases;
 mod sampling;
 #[path = "probe_scan.rs"]
 mod scan;
+#[path = "probe_search.rs"]
+mod search;
 use occlusion::barrier_phase_deadline;
 #[path = "probe_api.rs"]
 mod api;

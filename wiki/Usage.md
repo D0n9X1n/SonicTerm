@@ -78,6 +78,14 @@ for the same commit. A build outside a checkout can set `SONICTERM_BUILD_COMMIT`
 `SONICTERM_BUILD_DATE`, and `SOURCE_DATE_EPOCH` sets the date; when neither is known
 the version row shows the version alone.
 
+Choose **Check for Updates** in the command palette to compare your installed version
+with the first stable release in GitHub's release list. The check skips drafts,
+releases marked as prereleases, and prerelease tags such as `v1.2.3-rc.1` even if
+marked stable. It compares semantic versions: `v1.2.3` is newer than `1.2.3-rc.1`,
+but a difference in `+build` metadata alone is not an update. If the installed
+version or the first otherwise eligible tag is malformed, the notification says
+`Unable to check updates`, not `SonicTerm is up to date`. Nothing is installed.
+
 Search **Memory Usage** (or `memory`, `ram`, `footprint`) and press Enter to open
 a report of where SonicTerm's memory goes: OS figures, each renderer and pane,
 threads, and each pane shell's processes. Select any lines and copy them, or
@@ -192,15 +200,25 @@ difference from kitty and Ghostty, which ignore OSC 1.
 ### Program status marker
 
 A program can report what it is doing with OSC 7501, as Claude Code does (see
-[Terminal IO and VT](Terminal-IO-and-VT)). The most urgent report of a tab's panes shows as an
-ASCII marker before the tab's text: `[!]` blocked (waiting for you), `[x]` error, `[done]` done,
-`[NN%]` working with a percentage and `[...]` working without one; idle shows nothing. Ties go
-to the most recently changed report. The marker is separate from the title, so it never changes
-the tab name, the window title or a rename, and it updates for a background tab or an inactive
-split too. Working, blocked and idle reports end at the next shell prompt or when the program
-exits; done and error stay until you focus that pane or type into it. The marker is a hint only:
-it never switches tabs, focuses a window, types or notifies. It uses ASCII rather than kitty's
-symbol glyphs, so it needs no symbol font.
+[Terminal IO and VT](Terminal-IO-and-VT)). The most urgent report from any pane in the tab appears before the title:
+
+| State | Tab indicator |
+| --- | --- |
+| Working | Blue hourglass, with or without reported progress. Even 100% is still working until the program reports done. |
+| Blocked (waiting for you) | Amber discussion bubbles |
+| Error | Red circled cross |
+| Done | Green circled check |
+| Idle or no report | No indicator or extra space |
+
+Only the indicator uses the theme’s corresponding ANSI color; the title, process icon and any
+custom tab color stay unchanged. These are Octicons: the tab font supplies them when available,
+otherwise the bundled Symbols Nerd Font Mono can supply them. Percentages are not drawn in the
+tab; agents can still read the reported progress through [MCP](MCP-Server).
+
+Ties go to the most recently changed report. The indicator updates for a background tab or an
+inactive split, without changing the tab name or window title. Working, blocked and idle reports
+end at the next shell prompt or when the program exits; done and error stay until you focus that
+pane or type into it. The indicator never switches tabs, focuses a window, types or notifies.
 
 ### Window names and numbers
 

@@ -171,11 +171,18 @@ FRAME_COUNTER_FIELDS = {
              # Full status line passes (0 while the strip is hidden and unheard) and the main window's
              # startup step times from the wgpu adapter to its first pane; a base older shows n/a.
              "status_line_full_passes", "startup_window_ns", "startup_adapter_install_ns", "startup_renderer_ns",
-             "startup_load_checks_ns", "startup_pane_spawn_ns"),
+             "startup_load_checks_ns", "startup_pane_spawn_ns",
+             "search_query_edits", "search_edit_prepare_full_scans", "search_edit_prepare_rows_scanned",
+             "search_edit_prepare_refreshes", "search_edit_apply_full_scans", "search_edit_apply_rows_scanned",
+             "search_redraw_prepare_full_scans", "search_redraw_prepare_rows_scanned", "search_redraw_prepare_refreshes",
+             "search_edits_after_refresh"),
             # fg_probe_* is the retired event-loop probe, a real 0 on a head that probes on the worker;
             # pane_create_ms times each pane created after startup, a base older than it shows n/a.
             ("about_to_wait_ms", "user_event_ms", "new_events_ms", "pane_create_ms", "ui_parser_wait_us",
-             "fg_probe_us", "fg_worker_probe_us")),
+             "fg_probe_us", "fg_worker_probe_us",
+             "search_edit_parser_wait_us", "search_edit_parser_hold_us", "search_edit_dispatch_us",
+             "search_edit_prepare_us", "search_edit_apply_us", "search_redraw_prepare_us",
+             "search_edit_to_present_ms")),
     "vt": (("parse_bytes", "batches", "flushes", "flushes_untargeted", "flushes_coalesced", "flushes_suppressed",
             # sync_timeouts counts synchronized updates released at the 150 ms bound; a base older than it shows n/a.
             "sync_timeouts",
@@ -368,7 +375,7 @@ def atlas_recovery_problem(data: Mapping) -> str | None:
 # them. An endpoint not reached is missing as expired (the deadline passed) or incomplete.
 PHASE_KINDS = ("sustained", "transition", "hold")
 TRANSITION_ENDPOINTS = ("sentinel-parsed", "image-registered-then-presented", "first-present-after-entry",
-                        "first-present-with-image", "first-present-then-about-to-wait")
+                        "first-present-with-image", "first-present-then-about-to-wait", "correct-search-presented")
 NO_PRESENTATION = "no-presentation"
 PRESENT_FIELDS = ("first_present_ms", "last_present_ms", "first_present_seq", "last_present_seq")
 
@@ -416,6 +423,34 @@ def _phase_duration_problems(phase: dict) -> list[str]:
     if perf_latency_schema._is_number(start) and perf_latency_schema._is_number(end) and not (math.isfinite(start) and math.isfinite(end) and end >= start):
         problems.append(f"phase {name!r} ends before it starts: {start!r} to {end!r} (phase-kinds harness)")
     return problems
+
+
+# Expected match totals in the ordered fixture cases, including the preparatory terms.
+SEARCH_MATCHES = {"prime": 3, "edit-only": 2, "revision-only": 3, "reprime": 4, "revision-edit": 4}
+_SEARCH_COUNTS = {"full_scans", "rows_scanned", "matches", "retained_rows", "present_seq"}
+
+
+def search_receipt_problem(phases: Sequence[dict]) -> str | None:
+    """Require every ordered case and a fresh presentation in its own phase; never echo receipt content."""
+    cases = [phase for phase in phases if "search_receipt" in phase or phase.get("name") in tuple(SEARCH_MATCHES)]
+    if [phase.get("name") for phase in cases] != list(SEARCH_MATCHES):
+        return "search history did not certify the five ordered stimuli"
+    previous_seq = 0
+    for phase in cases:
+        name, receipt = phase["name"], phase.get("search_receipt")
+        if (phase.get("kind") != "transition" or phase.get("endpoint") != "correct-search-presented"
+                or not isinstance(receipt, dict) or set(receipt) != _SEARCH_COUNTS | {"stimulus_to_present_ms"}
+                or not all(_count_ok(receipt[key]) for key in _SEARCH_COUNTS)
+                or not _finite_non_negative(receipt["stimulus_to_present_ms"])
+                or not _finite_non_negative(phase.get("completion_ms"))
+                or receipt["stimulus_to_present_ms"] > min(5000, phase["completion_ms"])
+                or receipt["matches"] != SEARCH_MATCHES[name] or receipt["retained_rows"] < 1024
+                or not all(_count_ok(phase.get(key)) for key in ("first_present_seq", "last_present_seq"))
+                or not phase["first_present_seq"] <= receipt["present_seq"] <= phase["last_present_seq"]
+                or receipt["present_seq"] <= previous_seq):
+            return f"search history {name} has no valid bounded presentation receipt"
+        previous_seq = receipt["present_seq"]
+    return None
 
 
 def phase_kind_problems(phases: Sequence[dict]) -> list[str]:
@@ -521,6 +556,9 @@ def validate_result(data: object, harness_hash: str, process_exit_code: int | No
                             for problem in frame_counter_problems(phase.get("frame_counters"), partial_counters))
         elif "frame_counters" in phase:
             problems.append(f"phase {name!r} carries frame_counters, but the gate is {state!r}")
+    if status == "valid" and (scope or (data.get("scenario"), data.get("variant"))) == ("S8", "history"):
+        if problem := search_receipt_problem(phases):
+            problems.append(problem)
     if phase_kinds == 1:
         # When: the harness classifies its phases, each phase's kind, endpoint and presentation trace is validated.
         problems.extend(phase_kind_problems(phases))

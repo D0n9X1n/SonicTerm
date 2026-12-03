@@ -2,6 +2,19 @@
 
 use super::*;
 
+/// One oracle-certified main-window search present; contains counts and offsets only.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub(crate) struct SearchReceipt {
+    /// IME dispatch to the correct present, or PTY trigger to that present in the revision-only case.
+    pub(crate) stimulus_to_present_ms: f64,
+    pub(crate) full_scans: u64,
+    pub(crate) rows_scanned: u64,
+    pub(crate) matches: usize,
+    pub(crate) retained_rows: u32,
+    /// The main renderer’s successful-frame sequence, not a dispatch or redraw-request counter.
+    pub(crate) present_seq: u64,
+}
+
 impl CompletenessRecord {
     /// A certified reading; only the cfg-on mapping and the tests build one.
     #[cfg(any(test, perf_completeness_api))]

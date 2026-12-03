@@ -742,7 +742,13 @@ impl App {
                     let grid = frame.guards[active_pos].1.grid();
                     let view_top =
                         GpuRenderer::resolved_view_top_abs_legacy(grid, frame_viewports.active);
-                    super::search_handle::prepare_search(search, active_id, grid, view_top);
+                    super::search_handle::prepare_measured(
+                        search,
+                        active_id,
+                        grid,
+                        view_top,
+                        self.frame_counters.as_mut().map(|app| &mut app.search.redraw_prepare),
+                    );
                 }
                 let search =
                     tab_states_mref.get(tab_idx).and_then(|tab_state| tab_state.search.as_ref());
@@ -874,6 +880,18 @@ impl App {
                         .then_some(&self.interaction.command_palette),
                     search,
                     preedit,
+                );
+                super::frame_counters::note_search_present(
+                    self.frame_counters.as_mut(),
+                    tab_states_mref.get_mut(tab_idx),
+                    active_id,
+                    matches!(frame_completion, Some(super::redraw::FrameSettlement::Presented)),
+                    returned_at,
+                    |_| {
+                        matches!(field_ime, super::overlays::FieldImeAnchor::Field(_))
+                            && !(self.interaction.palette_attached_window.is_none()
+                                && self.interaction.command_palette.is_open())
+                    },
                 );
                 (cursor_copy, cursor_rect_copy, field_ime)
             };

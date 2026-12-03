@@ -519,6 +519,14 @@ coalesced flushes.
 | `frame_dispatch_failed_ns` | count (ns) | summed time from the first parser guard to the release, over collections that took a guard but never reached the renderer (contention, a synchronized-output hold, a reconcile failure, no renderer); their own population |
 | `frame_dispatches_failed` | count | those failed collections |
 | `ui_parser_wait` | µs histogram | the wait for each of those locks |
+| `search_edit_parser_wait`, `search_edit_parser_hold` | µs histograms | from just before the search handler locks the active pane's parser to acquisition, and from acquisition through release, respectively |
+| `search_edit_dispatch` | µs histogram | the key or committed-text handler that took that lock, through its redraw request; includes wait and hold, not presentation |
+| `search_edit_prepare`, `search_edit_apply`, `search_redraw_prepare` | µs histograms | respectively: prepare the old query before input; apply input and refocus; prepare the current query inside an already-held redraw guard (no acquisition wait) |
+| `search_edit_prepare_refreshes`, `search_redraw_prepare_refreshes` | count | preparations that refreshed for revision or identity; a cache hit is not a refresh, and even a refresh can visit zero rows |
+| `search_edit_prepare_full_scans`, `search_edit_prepare_rows_scanned`; `search_edit_apply_full_scans`, `search_edit_apply_rows_scanned`; `search_redraw_prepare_full_scans`, `search_redraw_prepare_rows_scanned` | count | whole-history passes visiting rows and total rows visited in each stage; rows include incremental refreshes |
+| `search_query_edits` | count | apply stages that changed the matcher (query, case or regex mode), including changes to an empty query or invalid regex; caret-only input does not count |
+| `search_edits_after_refresh` | count | effective edits whose own prepare stage refreshed the old query; subtract from `search_query_edits` for edit-only dispatches, or from `search_edit_prepare_refreshes` for refresh-only dispatches |
+| `search_edit_to_present` | ms histogram | from edit-handler entry to renderer return for the first fresh presentation of the edited pane's current search result and field; not a redraw request, cached reblit or display scan-out time |
 | `fg_probe_calls`, `fg_probe_panes` | count | retired event-loop probes; always 0, kept so a comparison against an older base shows that work falling to 0 |
 | `fg_probe` | µs histogram | retired event-loop probe durations; always empty, kept for the same comparison |
 | `fg_worker_probes` | count | foreground-probe worker batches |
@@ -538,6 +546,15 @@ reads each pane's start token before the snapshot and again after, and drops a p
 whose token changed. With the gate off
 the worker reads the clock once per probed pane and records nothing. Linux and other
 platforms capture no process identity, start no worker, and report zeros.
+
+The three search stages record zero-work checks as well as scans. For example, an edit
+at rest can reuse the old matches and scan once for the new query. An output revision
+can rescan only changed rows, either during redraw or just before the edit. The latest
+unpresented edit in a tab replaces its predecessor; closing or replacing the search does
+not create a presentation sample. Pure selection commands that bypass the parser are
+outside these lock-site histograms. These are app-side counts and bucket bounds (not
+exact p95/max), separate from the VT worker's lock histograms. The frame-counter gate
+controls collection; no query, terminal content or path is logged.
 
 ### VT fields
 

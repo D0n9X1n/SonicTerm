@@ -652,17 +652,25 @@ pub(super) fn tab_status_marker(
 ) -> Option<sonicterm_ui::tabs::StatusMarker> {
     use sonicterm_ui::tabs::StatusMarker;
     use sonicterm_vt::vt::StatusState;
-    let top = leaves
-        .iter()
-        .filter_map(|pane_id| panes.get(pane_id)?.program_status.top)
-        .max_by_key(|top| (top.state.urgency(), top.changed_at))?;
+    let top = top_tab_status(leaves, panes)?;
     match top.state {
         StatusState::Blocked => Some(StatusMarker::Blocked),
         StatusState::Error => Some(StatusMarker::Error),
         StatusState::Done => Some(StatusMarker::Done),
-        StatusState::Working => Some(StatusMarker::Working(top.progress)),
+        StatusState::Working => Some(StatusMarker::Working),
         StatusState::Idle => None,
     }
+}
+
+/// Winning pane report before projection to the tab, including its raw progress.
+fn top_tab_status(
+    leaves: &[u64],
+    panes: &HashMap<u64, super::PaneState>,
+) -> Option<sonicterm_vt::vt::StatusTop> {
+    leaves
+        .iter()
+        .filter_map(|pane_id| panes.get(pane_id)?.program_status.top)
+        .max_by_key(|top| (top.state.urgency(), top.changed_at))
 }
 
 impl super::PaneState {
