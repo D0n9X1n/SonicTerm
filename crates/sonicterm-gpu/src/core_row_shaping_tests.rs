@@ -781,3 +781,37 @@ fn snapped_col_at_matches_the_edge_vector_scan() {
         }
     }
 }
+
+// On real row emission, fast ASCII and replays contribute nothing; a color-only miss repeats its run.
+#[test]
+fn body_shape_diagnostic_only_observes_runs_that_reach_body_shaping() {
+    let captured = GlyphLogCapture::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_env_filter("render_timing=debug")
+        .with_ansi(false)
+        .without_time()
+        .with_writer(captured.clone())
+        .finish();
+    let mut grid = text_grid(2, &["AB", "é", "é", "è"]);
+    grid.goto(2, 0);
+    grid.put_char('é', Color::Rgb(15, 20, 25), Color::Default, CellFlags::empty());
+    let mut rig = GlyphRig::new(false);
+    rig.begin(&grid);
+    sonicterm_logging::test_capture::with_default(subscriber, || {
+        let _attempt = sonicterm_engine::BodyShapeAttempt::enter(7, 1, true);
+        for slot in 0..4 {
+            assert!(!rig.emit(&grid, 0, slot).replayed);
+        }
+        assert!(rig.emit(&grid, 0, 1).replayed);
+    });
+    let output = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    let mut lines = output.lines().filter(|line| line.contains("body shape attempt"));
+    let line = lines.next().expect("one summary");
+    for field in
+        ["body_runs=3", "unique_keys=2", "repeat_runs=1", "untracked_runs=0", "applied=true"]
+    {
+        assert!(line.contains(field), "{line}");
+    }
+    assert!(lines.next().is_none());
+    assert!(!line.contains('é') && !line.contains('è'));
+}

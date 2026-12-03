@@ -556,3 +556,30 @@ fn an_unresolved_only_wake_needs_no_face_frame() {
     assert!(!unresolved_moved(Some(&stack), notice.id(), &mut seen), "already acknowledged");
     assert!(!unresolved_moved(Some(&stack), notice.id() + 1, &mut seen), "a replaced notice");
 }
+
+// Only a generation change samples live entries: neither setup nor the repeated token clears again.
+#[test]
+fn body_shape_diagnostic_counts_live_rows_before_generation_clear() {
+    let mut targets = fresh_targets();
+    let captured = super::super::core_tests::GlyphLogCapture::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_env_filter("render_timing=debug")
+        .with_ansi(false)
+        .without_time()
+        .with_writer(captured.clone())
+        .finish();
+    sonicterm_logging::test_capture::with_default(subscriber, || {
+        targets.prepare(0);
+        seed_caches(&mut targets);
+        targets.prepare(1);
+        targets.prepare(1);
+        assert!(targets.rows.is_empty());
+    });
+    let output = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    let mut lines = output.lines().filter(|line| line.contains("fallback generation clear"));
+    let line = lines.next().expect("generation clear");
+    for field in ["notice_id=7", "generation=1", "glyph_entries=1", "quad_entries=1"] {
+        assert!(line.contains(field), "{line}");
+    }
+    assert!(lines.next().is_none());
+}

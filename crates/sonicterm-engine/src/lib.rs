@@ -16,6 +16,8 @@ pub use fontstack::{
 };
 /// Installed monospace font families from the platform locator; slow, so it runs on a worker thread.
 pub use sonicterm_font::catalog::installed_monospace_families;
+/// Opt-in numeric diagnostics around a renderer's synchronous font work.
+pub use sonicterm_font::shaper::BodyShapeAttempt;
 /// The fallback notice's unresolved set, as a renderer reads it from [`FontStack::fallback_notice`].
 pub use sonicterm_font::UnresolvedSnapshot;
 

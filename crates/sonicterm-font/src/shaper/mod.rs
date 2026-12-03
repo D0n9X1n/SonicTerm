@@ -3,6 +3,8 @@ use crate::units::PixelLength;
 use crate::{Direction, Presentation};
 use std::ops::Range;
 
+mod body_diagnostics;
+pub use body_diagnostics::BodyShapeAttempt;
 pub mod harfbuzz;
 
 /// Holds information about a shaped glyph

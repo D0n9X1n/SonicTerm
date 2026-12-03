@@ -395,7 +395,7 @@ fn the_attempt_and_the_owed_apply_are_wired_through_the_production_entry_points(
     // attribution test drives; here only their use by the real entry points is pinned.
     let releasing = body("render_releasing");
     assert!(releasing
-        .starts_with("{let_scope=crate::frame_stats::RenderScope::enter(self.frame_sink.as_ref(),&mutself.unattributed_apply,);"));
+        .starts_with("{letscope=crate::frame_stats::RenderScope::enter(self.frame_sink.as_ref(),&mutself.unattributed_apply,);"));
     assert!(
         !releasing.contains("AttemptScope::enter") && !releasing.contains("CollectGuard::enter")
     );

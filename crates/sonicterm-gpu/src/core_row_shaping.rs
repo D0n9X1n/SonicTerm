@@ -170,6 +170,7 @@ impl GpuRenderer {
             return true;
         }
 
+        sonicterm_engine::BodyShapeAttempt::observe(&text, style.bold, style.italic);
         let shaped_text = crate::frame_stats::shape_request(|| {
             stack.shape_text_for_frame(&text, style.bold, style.italic)
         });

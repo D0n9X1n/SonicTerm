@@ -211,6 +211,7 @@ impl HarfbuzzShaper {
                 if opt_pair.is_none() {
                     // When: `opt_pair.is_none()` is true, load and cache the
                     // requested fallback before returning its mutable borrow.
+                    let _cold = super::body_diagnostics::Operation::Cold.start();
                     let handle = &self.handles[font_idx];
                     log::trace!(target: "sonicterm_font::payload","shaper wants {} {:?}", font_idx, handle);
                     let face = self.lib.face_from_locator(&handle.handle)?;
@@ -356,7 +357,10 @@ impl HarfbuzzShaper {
 
                     let mut font = pair.font.borrow_mut();
                     shaped_any = pair.shaped_any;
-                    font.shape(&mut buf, pair.features.as_slice());
+                    {
+                        let _native = super::body_diagnostics::Operation::Native.start();
+                        font.shape(&mut buf, pair.features.as_slice());
+                    }
                     log::trace!(target: "sonicterm_font::payload",
                         "shaped font_idx={} {:?} presentation={presentation:?} as: {}",
                         font_idx,

@@ -148,9 +148,14 @@ impl GpuRenderer {
         hovered_url_cells: Option<sonicterm_render_model::inputs::HoveredUrlCells>,
         link_preview: Option<&sonicterm_render_model::inputs::LinkPreview>,
     ) -> FrameOutcome {
-        let _scope = crate::frame_stats::RenderScope::enter(
+        let scope = crate::frame_stats::RenderScope::enter(
             self.frame_sink.as_ref(),
             &mut self.unattributed_apply,
+        );
+        let _body_shape = sonicterm_engine::BodyShapeAttempt::enter(
+            fonts.notice_id(),
+            fonts.generation(),
+            scope.applied(),
         );
         self.debug_assert_prepared(fonts);
         let frame_start = Instant::now();

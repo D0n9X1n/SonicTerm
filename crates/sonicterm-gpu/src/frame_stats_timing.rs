@@ -35,12 +35,17 @@ pub(super) fn note_raster_call(drawn: bool) {
 }
 
 impl RenderScope {
+    /// Whether this render call consumed the renderer's owed fallback generation, even without counters.
+    pub(crate) fn applied(&self) -> bool {
+        self.attempt.applied
+    }
+
     /// Open the scopes for a renderer whose sink is `sink`, taking its owed fallback apply, so
     /// exactly one attempt carries each apply however often the frame's token is reused.
     pub(crate) fn enter(sink: Option<&FrameStatsSink>, owed_apply: &mut bool) -> Self {
         let collect = CollectGuard::enter(sink);
         let attempt = AttemptScope::enter(std::mem::take(owed_apply));
-        Self { _attempt: attempt, _collect: collect }
+        Self { attempt, _collect: collect }
     }
 }
 
