@@ -47,7 +47,7 @@ mod chrome_text_tests;
 /// `width_px` / `height_px` are the raster-px bounding box (origin
 /// inclusive) of the laid-out text — useful for centering / right-align
 /// callers that need to know where the run ended.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ChromeTextLayout {
     /// One `GlyphInstance` per visible chrome glyph, in left-to-right
     /// order. Already in screen-px NDC via the supplied `(sw, sh)`.
@@ -749,6 +749,22 @@ pub fn layout_view(
     clip: Option<ChromeClip>,
     raster_variant: GlyphRasterVariant,
 ) -> ChromeTextLayout {
+    layout_view_tinted(run, wt_raster, atlas, color, None, origin, screen, clip, raster_variant)
+}
+
+/// Paint one optional source cluster with its own tint without splitting or reshaping the run.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn layout_view_tinted(
+    run: ChromeRunView<'_>,
+    wt_raster: &mut impl Rasterizer,
+    atlas: &mut GlyphAtlas,
+    color: ChromeColor,
+    cluster_tint: Option<(usize, ChromeColor)>,
+    origin: (f32, f32),
+    screen: (f32, f32),
+    clip: Option<ChromeClip>,
+    raster_variant: GlyphRasterVariant,
+) -> ChromeTextLayout {
     let mut out = ChromeTextLayout {
         glyphs: Vec::new(),
         width_px: 0.0,
@@ -763,11 +779,9 @@ pub fn layout_view(
     }
     let attrs = run.attrs;
     let scale = run.scale;
-    let rgba = chrome_color_to_linear_rgba(color);
-    // Apply the requested alpha. `chrome_color_to_linear_rgba` returns `a = 1.0`, so
-    // dimmed chrome (the drag-chip ghost) multiplies its reduced `color.a` through for
-    // the premultiplied blend the pipeline expects.
-    let alpha = color.a() as f32 / 255.0;
+    let ink = |tint: ChromeColor| (chrome_color_to_linear_rgba(tint), f32::from(tint.a()) / 255.0);
+    let title_ink = ink(color);
+    let marker_ink = cluster_tint.map(|(offset, tint)| (offset, ink(tint)));
 
     // The pen is fractional and driven by the shaped advances (matches the grid path and
     // preserves ligature widths); only each glyph's draw origin is snapped.
@@ -790,6 +804,12 @@ pub fn layout_view(
             note_missing_chrome(glyph.lead_ch);
             pen_x += advance;
             continue;
+        };
+        // Match the source cluster, not its glyph ID or emitted index: clipping, tofu and a
+        // lookalike later in a user title must not shift the semantic tint to another glyph.
+        let (rgba, alpha) = match marker_ink {
+            Some((offset, ink)) if glyph.cluster == offset => ink,
+            _ => title_ink,
         };
         if info.missing {
             // When: info.missing marks a character no face resolved, an outline box one

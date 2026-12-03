@@ -600,9 +600,8 @@ fn tab_bar_hash_ignores_the_running_seconds_of_an_unbadged_tab() {
     assert_ne!(early, tab_bar_hash_with_limits(&tabs, at(6), 240.0, 320.0), "inactive badge");
 }
 
-/// A program-status marker is drawn in the tab text, so a status-only change is part of the tab
-/// hash: `[10%]` to `[20%]` measures the same width, and while widths are held a marker change
-/// keeps the laid-out geometry, yet each repaints the retained strip.
+/// Progress reports keep the working glyph, width and strip hash; another state must repaint
+/// even when a drag holds the width and both icons have the same advance.
 #[test]
 fn a_status_only_change_invalidates_the_retained_tab_strip() {
     use sonicterm_render_model::boundary::ui::tabs::{StatusMarker, Tab};
@@ -610,18 +609,33 @@ fn a_status_only_change_invalidates_the_retained_tab_strip() {
     let mut tabs = TabBar::new();
     tabs.push(Tab::new("zsh"));
     tabs.push(Tab::new("vim"));
-    assert!(tabs.set_status_marker(1, Some(StatusMarker::Working(Some(10)))));
+    assert!(tabs.set_status_marker(1, Some(StatusMarker::Working)));
     tabs.refresh_content_widths(now, false, 1, false, ten_px_per_char);
-    let (ten, ten_width) = (tab_bar_hash(&tabs, now), tabs.tabs()[1].content_width_px());
-
-    assert!(tabs.set_status_marker(1, Some(StatusMarker::Working(Some(20)))));
-    tabs.refresh_content_widths(now, false, 1, false, ten_px_per_char);
-    assert_eq!(tabs.tabs()[1].content_width_px(), ten_width, "same measured width");
-    let twenty = tab_bar_hash(&tabs, now);
-    assert_ne!(twenty, ten, "a progress change must repaint the strip");
-
+    let key = tab_bar_hash(&tabs, now);
+    let width = tabs.tabs()[1].content_width_px();
+    assert!(!tabs.set_status_marker(1, Some(StatusMarker::Working)));
+    assert_eq!(tabs.refresh_content_widths(now, false, 1, false, ten_px_per_char).measured, 0);
+    assert_eq!(tab_bar_hash(&tabs, now), key);
     assert!(tabs.set_status_marker(1, Some(StatusMarker::Blocked)));
     tabs.refresh_content_widths(now, false, 1, true, ten_px_per_char);
-    assert_eq!(tabs.tabs()[1].content_width_px(), ten_width, "held width");
-    assert_ne!(tab_bar_hash(&tabs, now), twenty, "a held marker change must repaint the strip");
+    assert_eq!(tabs.tabs()[1].content_width_px(), width);
+    assert_ne!(tab_bar_hash(&tabs, now), key);
+}
+
+/// Program status follows the theme's ANSI role, not the active-tab accent or a user's custom title color.
+#[test]
+fn status_markers_use_their_own_theme_slots() {
+    use super::super::assemble_tabs::status_color;
+    use sonicterm_render_model::boundary::ui::tabs::StatusMarker;
+    let mut theme = Theme::default();
+    for (marker, hex) in [
+        (StatusMarker::Working, &theme.colors.ansi.blue),
+        (StatusMarker::Blocked, &theme.colors.ansi.yellow),
+        (StatusMarker::Error, &theme.colors.ansi.red),
+        (StatusMarker::Done, &theme.colors.ansi.green),
+    ] {
+        assert_eq!(status_color(marker, &theme), hex_to_chrome_color(&hex.0));
+    }
+    theme.colors.ansi.blue.0 = "#123456".to_owned();
+    assert_eq!(status_color(StatusMarker::Working, &theme), ChromeColor::rgb(0x12, 0x34, 0x56));
 }

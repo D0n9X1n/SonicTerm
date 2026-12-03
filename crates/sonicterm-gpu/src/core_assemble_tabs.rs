@@ -161,6 +161,16 @@ impl GpuRenderer {
                         &mut self.glyph_atlas,
                         &title,
                         crate::chrome_cache::TitlePlacement {
+                            marker: content.status_slot().map(|(offset, marker)| {
+                                (
+                                    offset,
+                                    marker,
+                                    scale_chrome_text_alpha(
+                                        status_color(marker, theme),
+                                        badge_alpha,
+                                    ),
+                                )
+                            }),
                             color,
                             raster_px: tab_raster_px,
                             origin: title_origin,
@@ -197,4 +207,20 @@ fn emit_tab_markers(
     if let Some(marker) = placement.agent_rect {
         emit_agent_marker_quads(quads, marker, palette.accent_purple, alpha, surface);
     }
+}
+
+/// Theme ink for the program-status glyph, independent of the tab's own title color.
+pub(super) fn status_color(
+    marker: sonicterm_render_model::boundary::ui::tabs::StatusMarker,
+    theme: &Theme,
+) -> ChromeColor {
+    use sonicterm_render_model::boundary::ui::tabs::StatusMarker;
+    let palette = &theme.colors.ansi;
+    let ink = match marker {
+        StatusMarker::Working => &palette.blue,
+        StatusMarker::Blocked => &palette.yellow,
+        StatusMarker::Error => &palette.red,
+        StatusMarker::Done => &palette.green,
+    };
+    hex_to_chrome_color(&ink.0)
 }

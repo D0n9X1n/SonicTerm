@@ -9,7 +9,9 @@
 
 use sonicterm_engine::FontStack;
 use sonicterm_render_model::boundary::cfg::theme::{Palette, Theme};
-use sonicterm_render_model::boundary::ui::tabs::{fit_title_to_width, TITLE_FIT_TOLERANCE_PX};
+use sonicterm_render_model::boundary::ui::tabs::{
+    fit_title_to_width, StatusMarker, TITLE_FIT_TOLERANCE_PX,
+};
 use sonicterm_render_model::boundary::ui::ui_tokens::UiPalette;
 
 #[cfg(test)]
@@ -270,7 +272,9 @@ pub(crate) struct DrawnTitle<'title> {
 /// em), the baseline origin, the surface and the tab's text clip, all in raster pixels.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TitlePlacement {
-    /// Monochrome glyph color.
+    /// Byte offset, glyph identity and independent tint of the generated program-status slot.
+    pub(crate) marker: Option<(usize, StatusMarker, ChromeColor)>,
+    /// Monochrome title color.
     pub(crate) color: ChromeColor,
     /// The tab font's raster size, which is also its native em.
     pub(crate) raster_px: f32,
@@ -296,34 +300,37 @@ pub(crate) fn layout_title(
         // The whole title never shaped, so nothing draws and its visible characters are missing.
         crate::chrome_text::note_unshaped_chrome(text);
     }
-    match title.view {
-        // The fit kept or made its run, so it draws without shaping again.
-        Some(view) => crate::chrome_text::layout_view(
-            view,
-            rasterizer,
-            atlas,
-            placement.color,
-            placement.origin,
-            placement.screen,
-            placement.clip,
-            GlyphRasterVariant::TabTitle,
-        ),
-        // The final cut did not shape, so the text shapes at draw time as before.
-        None => crate::chrome_text::layout_with_raster_variant(
-            stack,
-            rasterizer,
-            atlas,
-            title.text,
-            placement.color,
-            ChromeAttrs::default(),
-            placement.raster_px,
-            placement.raster_px,
-            placement.origin,
-            placement.screen,
-            placement.clip,
-            GlyphRasterVariant::TabTitle,
-        ),
-    }
+    // A fitted title is an original prefix plus an optional ellipsis. At the cut boundary the
+    // byte offset alone would tint that ellipsis, so verify the generated character survived.
+    let tint = placement.marker.and_then(|(offset, marker, color)| {
+        title.text.get(offset..)?.starts_with(marker.glyph()).then_some((offset, color))
+    });
+    let retry;
+    let view = match title.view {
+        Some(view) => Some(view),
+        None if !title.text.is_empty() => {
+            // A nonempty cut did not shape while fitting; retry it for drawing.
+            retry = shape_title(stack, title.text, placement.raster_px);
+            retry.as_ref().map(ChromeShapedRun::view)
+        }
+        None => None,
+    };
+    let Some(view) = view else {
+        // When: no shaped view is available, only the visible text of a failed retry is missing.
+        crate::chrome_text::note_unshaped_chrome(title.text);
+        return ChromeTextLayout::default();
+    };
+    crate::chrome_text::layout_view_tinted(
+        view,
+        rasterizer,
+        atlas,
+        placement.color,
+        tint,
+        placement.origin,
+        placement.screen,
+        placement.clip,
+        GlyphRasterVariant::TabTitle,
+    )
 }
 
 /// Tab titles kept by tab position: a fixed table of [`TITLE_SLOTS`] slots, allocated on the

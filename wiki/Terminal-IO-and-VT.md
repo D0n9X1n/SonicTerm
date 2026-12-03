@@ -1174,8 +1174,8 @@ URI to 8 KiB and client id to 1 KiB.
   report logs a fixed reason code, rate-limited, never its text; ids, apps, titles and messages
   are untrusted display data, never evaluated. Status is advisory: it never focuses, types or
   notifies. Agents read it through `list_panes` on [MCP Server](MCP-Server). Intentional
-  differences from kitty: 32 records per pane instead of 256; an ASCII tab marker instead of
-  symbol glyphs, without a pane count or a title template; a record without `app` does not
+  differences from kitty: 32 records per pane instead of 256; a colored Octicon in the tab, without
+  a percentage, pane count or title template; a record without `app` does not
   inherit its ancestor's; kitty's private `process-exited` body is an invalid report; focus and
   a typed key stand for kitty's "seen by the user". Ghostty's library parses the protocol and its
   app ignores it; WezTerm has none.

@@ -77,13 +77,23 @@ fn urgency_then_last_change_ranks_a_tabs_panes() {
     app.__test_split_active_right();
     let main = app.registry.main_window_id.expect("main window");
     let second = app.registry.windows[&main].tab_states[0].active_pane;
-    feed(&mut app, first, "\x1b]7501;state=working:progress=10\x07");
+    // Ties have the same visible hourglass; inspect the winning raw report to distinguish panes.
+    let progress = |app: &App| {
+        top_tab_status(&[first, second], &app.registry.windows[&main].panes).unwrap().progress
+    };
+    feed(&mut app, first, "\x1b]7501;state=working\x07");
+    assert_eq!(progress(&app), None);
+    assert_eq!(markers(&mut app, main), vec![Some(StatusMarker::Working)]);
+    feed(&mut app, first, "\x1b]7501;state=working:progress=0\x07");
+    assert_eq!(progress(&app), Some(0));
+    assert_eq!(markers(&mut app, main), vec![Some(StatusMarker::Working)]);
     feed(&mut app, second, "\x1b]7501;state=working:progress=20\x07");
-    assert_eq!(markers(&mut app, main), vec![Some(StatusMarker::Working(Some(20)))]);
-    feed(&mut app, first, "\x1b]7501;state=working:progress=10\x07");
-    assert_eq!(markers(&mut app, main), vec![Some(StatusMarker::Working(Some(20)))]);
-    feed(&mut app, first, "\x1b]7501;state=working:progress=30\x07");
-    assert_eq!(markers(&mut app, main), vec![Some(StatusMarker::Working(Some(30)))]);
+    assert_eq!(progress(&app), Some(20));
+    feed(&mut app, first, "\x1b]7501;state=working:progress=0\x07");
+    assert_eq!(progress(&app), Some(20));
+    feed(&mut app, first, "\x1b]7501;state=working:progress=100\x07");
+    assert_eq!(progress(&app), Some(100));
+    assert_eq!(markers(&mut app, main), vec![Some(StatusMarker::Working)]);
     feed(&mut app, second, "\x1b]7501;state=done\x07");
     assert_eq!(markers(&mut app, main), vec![Some(StatusMarker::Done)]);
     feed(&mut app, first, "\x1b]7501;state=error\x07");
