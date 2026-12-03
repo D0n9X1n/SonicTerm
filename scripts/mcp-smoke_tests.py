@@ -67,7 +67,9 @@ class FakeShellTests(unittest.TestCase):
                                        capture_output=True, timeout=30)
         self.assertEqual(completed.returncode, 0, completed.stderr)
         output = completed.stdout.decode("utf-8")
-        prompt = smoke.OSC_PROMPT_START + "$ " + smoke.OSC_INPUT_START
+        # The status must follow A (which clears transient records) and precede the visible prompt.
+        status = "\x1b]7501;id=job:state=blocked:kind=question:progress=30\x07"
+        prompt = smoke.OSC_PROMPT_START + status + "$ " + smoke.OSC_INPUT_START
         self.assertEqual(output, prompt + smoke.OSC_OUTPUT_START + "\x1b]133;D;5\x07" + prompt)
 
     def test_fake_shell_source_compiles(self):
@@ -196,6 +198,25 @@ class TimeoutTests(unittest.TestCase):
 
 
 class ListingTests(unittest.TestCase):
+    def test_schema_checks_nested_values_without_requiring_optional_fields(self):
+        # JSON booleans are not integer percentages; arrays may be empty or budgeted to null.
+        record = {"type": "object", "required": ["progress"], "properties": {
+            "progress": {"type": ["integer", "null"], "minimum": 0, "maximum": 100},
+            "kind": {"enum": ["permission", None]}, "msg": {"type": "string"}}}
+        schema = {"type": ["array", "null"], "items": record}
+        for valid in (None, [], [{"progress": 0}], [{"progress": 100, "extra": True}],
+                      [{"progress": None, "kind": None, "msg": ""}]):
+            smoke.check_schema(schema, valid)
+        for invalid in ([{}], [{"progress": "30"}], [{"progress": True}], [{"progress": 101}],
+                        [{"progress": -1}], [{"progress": 0, "kind": "other"}], [{"progress": 0, "msg": None}]):
+            with self.subTest(invalid=invalid), self.assertRaises(smoke.SmokeFailure):
+                smoke.check_schema(schema, invalid)
+        # An omission map admits future field names, but each still has exactly one reason string.
+        omitted = {"type": "object", "additionalProperties": {"type": "string"}}
+        smoke.check_schema(omitted, {"new_field": "budget"})
+        with self.assertRaises(smoke.SmokeFailure):
+            smoke.check_schema(omitted, {"new_field": ["budget"]})
+
     def test_anchor_is_the_active_pane_else_the_first(self):
         # The helpers anchor on the pane the user is looking at when list_panes marks one active.
         listing = {"panes": [{"pane_id": "1", "active": False}, {"pane_id": "2", "active": True}]}
