@@ -55,8 +55,8 @@ class ShardLoaderTests(unittest.TestCase):
         # The lighter variants share the other jobs so the repeated sustained pair keeps its budget.
         expected = {
             "macOS": [
-                ("S1", "S2", "S2/flood", "S3", "S6/rest", "S9", "S11", "S12"),
-                ("S10/sync", "S13", "S13/sustained-4"),
+                ("S1", "S2", "S2/flood", "S3", "S6/rest", "S9", "S12"),
+                ("S10/sync", "S11", "S13", "S13/sustained-4"),
             ],
             "Windows": [
                 ("S1", "S2", "S3", "S9"),
