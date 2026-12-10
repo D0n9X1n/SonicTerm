@@ -228,6 +228,7 @@ impl Probe {
             phase_ends: Vec::new(),
             scan: ScanThrottle::new(SCAN_INTERVAL),
             driver: DriverState::None,
+            s13_turn_spent: false,
             open_sample: None,
             samples: Vec::new(),
             checkpoints: Vec::new(),
@@ -257,6 +258,8 @@ impl Probe {
             counter_error: None,
             #[cfg(test)]
             test_readings: None,
+            #[cfg(test)]
+            test_frames: None,
             #[cfg(test)]
             test_take: None,
         }

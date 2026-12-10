@@ -188,13 +188,44 @@ impl Probe {
 impl Probe {
     /// The body of the `new_events` callback.
     pub(super) fn new_events_turn(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        self.new_events_service(
+            event_loop,
+            ActiveEventLoop::exiting,
+            Instant::now,
+            |app, active| app.new_events(active, cause),
+            |probe, active| probe.inject_typing(active),
+        );
+    }
+
+    /// Forward `new_events` through `dispatch`, then type S13's due character through `inject` before the
+    /// turn's redraw, as native input precedes it. Generic over the loop, with `exiting`, `clock` and
+    /// `inject` passed in, so tests drive this same body headless.
+    pub(super) fn new_events_service<EventLoopRef: ?Sized>(
+        &mut self,
+        event_loop: &EventLoopRef,
+        exiting: impl FnOnce(&EventLoopRef) -> bool,
+        clock: impl FnOnce() -> Instant,
+        dispatch: impl FnOnce(&mut App, &EventLoopRef),
+        inject: impl FnOnce(&mut Self, &EventLoopRef),
+    ) {
         if self.stage == Stage::Done {
             return;
         }
+        // Only `new_events` starts an outer turn, so only it returns S13's one character for the turn.
+        self.s13_turn_spent = false;
+        // Read before the forward: a prompt its scan finds, or a sample open at entry, is not typed early.
+        let ready = self.s13_ready();
         let invocation = Invocation::of(InvocationKind::NewEvents, None, false);
-        self.forward(event_loop, Dispatch::Harness, invocation, |app, active| {
-            app.new_events(active, cause)
-        });
+        self.forward(event_loop, Dispatch::Harness, invocation, dispatch);
+        let Some(ready) = ready else {
+            // When: nothing was ready at entry; `about_to_wait` types as before.
+            return;
+        };
+        // Read after the App's turn, so a deadline that turn reached counts and a later one does not.
+        let now = clock();
+        if self.early_typing_admits(ready, now, exiting(event_loop)) {
+            inject(self, event_loop);
+        }
     }
 }
 
@@ -290,6 +321,10 @@ pub(super) fn classify(event: &WindowEvent, is_main: bool) -> Route {
         _ => Route::Forward,
     }
 }
+
+#[cfg(test)]
+#[path = "probe_callbacks_tests.rs"]
+mod probe_callbacks_tests;
 
 /// The App's `ControlFlow`, shortened to the probe's next wake so neither starves the other.
 pub(super) fn merge_control_flow(app_flow: ControlFlow, probe: Option<Instant>) -> ControlFlow {

@@ -439,9 +439,16 @@ impl Probe {
 }
 
 impl Probe {
+    /// Whether the driver's next input, or the end of its settle, is due at `now`.
+    pub(super) fn driver_due_by(&self, now: Instant) -> bool {
+        self.driver_due().is_some_and(|due| now >= due)
+    }
+}
+
+impl Probe {
     /// Inject at most one due input, so a late wake catches up one input per pass.
     pub(super) fn drive(&mut self, event_loop: &ActiveEventLoop, now: Instant) {
-        if self.driver_due().is_none_or(|due| now < due) {
+        if !self.driver_due_by(now) {
             return;
         }
         match self.driver {
@@ -518,10 +525,85 @@ impl Probe {
 impl Probe {
     /// Type the next character: the previous sample closes and this character's sample opens.
     pub(super) fn inject_typing(&mut self, event_loop: &ActiveEventLoop) {
-        if let Some(character) = self.open_typing_sample(Instant::now) {
-            self.window_input(event_loop, WindowEvent::Ime(Ime::Commit(character.to_string())));
+        if self.type_next(event_loop, Instant::now, |probe, active, character| {
+            probe.window_input(active, WindowEvent::Ime(Ime::Commit(character.to_string())));
+        }) {
             self.spawn_after_typing(event_loop);
         }
+    }
+
+    /// Open the next character's sample, reading the injection instant from `clock`, and hand the
+    /// character to `commit`; whether a character was typed. Generic over the loop so tests run it headless.
+    pub(super) fn type_next<EventLoopRef: ?Sized>(
+        &mut self,
+        event_loop: &EventLoopRef,
+        clock: impl FnOnce() -> Instant,
+        commit: impl FnOnce(&mut Self, &EventLoopRef, char),
+    ) -> bool {
+        // S13 types at most one character per outer loop turn, across `new_events` and `about_to_wait`.
+        let budgeted = self.plan.scenario == "S13";
+        if budgeted && self.s13_turn_spent {
+            // When: this turn already typed S13's character, the next waits for the next turn's `new_events`.
+            return false;
+        }
+        let Some(character) = self.open_typing_sample(clock) else {
+            // When: typing is done or the prompt is not yet found, nothing is typed or spent.
+            return false;
+        };
+        self.s13_turn_spent = budgeted;
+        commit(self, event_loop, character);
+        true
+    }
+}
+
+impl Probe {
+    /// S13's typing state when `new_events` may type early: the current step's own spreading typing phase
+    /// and meter, its role's pane active, characters left, its prompt found and no sample open; else `None`.
+    pub(super) fn s13_ready(&self) -> Option<S13Ready> {
+        let Stage::Steps(step) = self.stage else {
+            return None;
+        };
+        if self.plan.scenario != "S13" || self.open_sample.is_some() {
+            // When: another scenario, or an open sample whose credit the turn's frame may still give.
+            return None;
+        }
+        let phase = self.current_phase()?;
+        let meter = self.meter.as_ref()?;
+        let (Driver::Typing { role, .. }, DriverState::Typing(typing)) =
+            (phase.driver, &self.driver)
+        else {
+            return None;
+        };
+        if meter.name != phase.name || typing.role != role || !typing.spread_phase {
+            // When: the meter or driver is not this step's own spreading typing, as a stale one would be.
+            return None;
+        }
+        let role_pane = self.role_panes.get(role).copied();
+        if typing.typed >= typing.chars
+            || role_pane != Some(typing.pane)
+            || self.active_pane() != Some(typing.pane)
+        {
+            // When: typing is finished, or its role's pane is not the active one, so a commit would type elsewhere.
+            return None;
+        }
+        let phase_started = meter.started;
+        Some(S13Ready {
+            step,
+            phase_started,
+            pane: typing.pane,
+            origin: typing.origin?,
+            first_at: typing.first_at?,
+            typed: typing.typed,
+        })
+    }
+
+    /// Whether `new_events` may type S13's character at `now`, read after its forward: the loop is not
+    /// exiting, the run's deadline is not reached, the character is due and the typing state still equals `ready`.
+    pub(super) fn early_typing_admits(&self, ready: S13Ready, now: Instant, exiting: bool) -> bool {
+        !exiting
+            && now < self.run_deadline
+            && self.driver_due_by(now)
+            && self.s13_ready() == Some(ready)
     }
 
     /// S2/spawn: after every `spawn_every`th character, open a tab through the production action
