@@ -2,6 +2,33 @@
 
 use super::*;
 
+/// The helper table pins every measured fixture, tile bound, packing figure, and actual checkout provenance.
+#[test]
+fn helper_rows_match_the_complete_measured_table() {
+    let expected = [
+        helper_row("macos", 1, "S9", 1024, [20, 20], 218414, "job 148959701999 line 2926"),
+        helper_row("macos", 1, "S12", 1024, [19, 17], 186534, "job 148959701999 line 2927"),
+        helper_row("macos", 2, "S9", 2048, [38, 33], 801216, "job 148959701999 line 2931"),
+        helper_row("macos", 2, "S12", 2048, [38, 33], 720362, "job 148959701999 line 2932"),
+        helper_row("windows", 1, "S9", 1024, [16, 15], 214600, "job 148959976594 line 1080"),
+        helper_row("windows", 1, "S12", 1024, [16, 15], 192700, "job 148959976594 line 1081"),
+        helper_row("windows", 2, "S9", 2048, [30, 30], 764919, "job 148959976594 line 1085"),
+        helper_row("windows", 2, "S12", 2048, [30, 30], 684223, "job 148959976594 line 1086"),
+    ];
+    let measured: Vec<_> =
+        START_SIZE_INPUTS.iter().copied().filter(|row| row.source == InputSource::Helper).collect();
+    assert_eq!(measured, expected);
+    for row in measured {
+        assert_eq!(row.incomplete_glyphs, 0);
+        assert_eq!(row.provenance.run_id, 48_490_428_705);
+        assert_eq!(row.provenance.attempt, 1);
+        assert_eq!(row.provenance.measured_sha, "084f14dee04baa2daaa7e7319a32eb4d5a746736");
+        assert_eq!(row.provenance.side, "pull_request");
+        assert_eq!(row.provenance.pull_request, Some(2003));
+        assert_eq!(row.provenance.set, "working-set-step");
+    }
+}
+
 /// The local-gate steps whose Windows test run executed the real-renderer coverage test and printed
 /// its rows, in the order CI ran them.
 const REAL_RENDERER_RUNS: [&str; 6] = [
@@ -15,8 +42,8 @@ const REAL_RENDERER_RUNS: [&str; 6] = [
 
 /// Every recorded row keeps its provenance: perf-end rows come from the comparison's base side at
 /// scale 1 with a timed, laps or counters set and an attempt directory naming its `end` checkpoint;
-/// helper rows come from the working-set step of the pull-request run on the head that changed the
-/// working set; real-renderer rows come from the push run, from one of the six named test runs,
+/// helper rows come from the working-set step of the recorded pull-request checkout;
+/// real-renderer rows come from the push run, from one of the six named test runs,
 /// each of which appears. Each source's rows come from one run, attempt and commit, and no two
 /// rows share an identity.
 #[test]

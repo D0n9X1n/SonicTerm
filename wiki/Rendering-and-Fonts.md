@@ -755,8 +755,10 @@ copied from. `check_provenance` (run by `every_recorded_row_keeps_its_provenance
 holds every row of one source to one run, attempt and commit, and refuses rows
 mixed from two runs. Perf-end rows come from a Performance comparison's base
 side. Helper and Windows real-renderer rows come either from a `push` CI run on
-`main` or from a `pull_request` CI run on the exact head commit that changes the
-working set; a `pull_request` row names its pull request and no other row does.
+`main` or from a `pull_request` CI run for the change to the working set.
+Record the actual checked-out commit, including a PR merge ref, and verify that
+its tree corresponds to the reviewed change; a `pull_request` row names its pull
+request and no other row does.
 The working-set step compares each live helper measurement with its row
 exactly, so a change that moves a helper's fit, largest tile or tofu count fails
 until the rows are re-recorded. The rows are bound to the runner image they were

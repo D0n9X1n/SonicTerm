@@ -543,7 +543,8 @@ CPU `GlyphAtlas` 是正方形 BGRA8 纹理，按需增长到最大 2048×2048（
 以及复制它的 CI 作业与日志行。`check_provenance`（由 `every_recorded_row_keeps_its_provenance` 运行）
 要求同一来源的所有行来自同一次运行、同一次尝试和同一个提交，并拒绝混合两次运行的行。perf 结束行来自
 性能比较的 base 侧。辅助程序行和 Windows 真实渲染器行来自 `main` 上的 `push` CI 运行，或来自改变工作集
-的确切头提交上的 `pull_request` CI 运行；`pull_request` 行写明其拉取请求，其他行都不写。工作集步骤把每个
+的 `pull_request` CI 运行。记录实际检出的提交，包括 PR 合并引用，并验证其树对应已审阅的改动；
+`pull_request` 行写明其拉取请求，其他行都不写。工作集步骤把每个
 实时辅助程序测量与其记录行精确比较，因此改变辅助程序适配结果、最大图块或豆腐块数量的改动会一直失败，
 直到重新记录这些行。这些行绑定到录制时的运行器镜像（`sonicterm-text` 的 `recording_image.rs` 中的 `RECORDING_IMAGES`：每个平台的镜像、`ImageVersion` 和 `RUNNER_ARCH`）。主机的 `ImageVersion` 相同，且 `RUNNER_ARCH` 在不区分大小写时相同，即视为在该镜像上；不比较 `ImageOS`。在该镜像上以及任何 CI 运行器（`GITHUB_ACTIONS=true`）上，比较都是精确的。在 CI 上，差异会使该步骤失败，提示“re-record the helper rows on <host image>”并给出录制镜像；在其他镜像上行完全相同时，该步骤通过，并把镜像不一致作为说明打印。不在 CI 上时，其他镜像上的差异作为提示打印。完整性（`incomplete_glyphs` 为 0）、没有未批准的光栅化失败，以及实时 fit 不超过 `helper_bound` 的上限（缩放 1 下为起始尺寸，缩放 2 下为最大尺寸），
 在任何主机上都是必需的。重新录制时也要更新录制镜像。重新记录时，让 CI 在改变工作集的头提交上运行，然后把每条

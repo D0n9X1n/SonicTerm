@@ -20,17 +20,17 @@ pub struct RecordingImage {
 pub const RECORDING_IMAGES: &[RecordingImage] = &[
     RecordingImage {
         platform: "macos",
-        image: "macos-14-arm64",
-        version: "20260831.0302.1",
-        arch: "ARM64",
-        job: 121_555_774_360,
+        image: "macos-15",
+        version: "20260824.0482.1",
+        arch: "X64",
+        job: 148_959_701_999,
     },
     RecordingImage {
         platform: "windows",
         image: "windows-2025-vs2026",
-        version: "20261021.278.1",
+        version: "20261129.326.1",
         arch: "X64",
-        job: 121_556_063_193,
+        job: 148_959_976_594,
     },
 ];
 
