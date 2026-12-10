@@ -51,6 +51,25 @@ class ShardLoaderTests(unittest.TestCase):
         for profile in profiles.values():
             self.assertEqual(tuple(profile.partitions), perf_shards.PLATFORMS)
 
+    def test_core_keeps_sustained_replication_beside_its_comparison_variant(self):
+        # The lighter variants share the other jobs so the repeated sustained pair keeps its budget.
+        expected = {
+            "macOS": [
+                ("S1", "S2", "S2/flood", "S3", "S6/rest", "S9", "S11", "S12"),
+                ("S10/sync", "S13", "S13/sustained-4"),
+            ],
+            "Windows": [
+                ("S1", "S2", "S3", "S9"),
+                ("S2/flood", "S6/rest", "S10/sync", "S11", "S12"),
+                ("S13", "S13/sustained-4"),
+            ],
+        }
+        profile = perf_shards.load_profiles()["core"]
+        for platform_name, variants in expected.items():
+            with self.subTest(platform=platform_name):
+                self.assertEqual([partition.variants for partition in profile.partitions[platform_name]], variants)
+        self.assertEqual((profile.runs, profile.counters_runs, profile.laps_runs), (5, 1, None))
+
     def test_a_valid_document_reads_its_sampling_and_partitions(self):
         profiles = self.load(minimal_document())
         self.assertEqual((profiles["full"].runs, profiles["full"].counters_runs, profiles["full"].laps_runs), (5, 2, 2))

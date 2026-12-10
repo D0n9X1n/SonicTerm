@@ -88,9 +88,9 @@ pub(crate) const SCENARIOS: &[ScenarioSpec] = &[
         spec("S12", "covered window", &["default", "status-line"], 480, 360),
         &[("status-line", 1)],
     ),
-    // S13 types into an idle pane beside one that floods without pause: `default` is two side by
-    // side, `sustained-4` a 2x2 grid with one flooding. One short run a side per variant keeps the
-    // PR budget; a short run types 300 characters, so a two-run counters set holds 600 samples.
+    // S13 stacks two (`default`) or four (`sustained-4`) full-width panes, with one flooding.
+    // Two short sustained-4 runs expose between-process variation; the other layouts keep one.
+    // Each set takes its requested count up to that cap; a short run types 300 characters.
     // `wide-8`, `wide-16` and `wide-32` are equal 4x2, 4x4 and 4x8 grids, one pane flooding; the
     // performance workflow runs them only for a release tag, so they cost the PR pipeline nothing.
     capped(
@@ -101,7 +101,7 @@ pub(crate) const SCENARIOS: &[ScenarioSpec] = &[
             300,
             240,
         ),
-        &[("default", 1), ("sustained-4", 1), ("wide-8", 1), ("wide-16", 1), ("wide-32", 1)],
+        &[("default", 1), ("sustained-4", 2), ("wide-8", 1), ("wide-16", 1), ("wide-32", 1)],
     ),
 ];
 

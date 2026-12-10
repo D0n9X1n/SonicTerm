@@ -260,6 +260,11 @@ fn run_caps_list_only_where_a_scenario_declares_them() {
     assert_eq!(find("S1").unwrap().run_caps, [("atlas-retry", 2), ("status-line", 1)]);
     assert_eq!(find("S12").unwrap().run_caps, [("status-line", 1)]);
     assert_eq!(find("S6").unwrap().run_caps, [("rest", 2)]);
+    // Sustained four-pane timing repeats across processes; the other S13 layouts keep their caps.
+    assert_eq!(
+        find("S13").unwrap().run_caps,
+        [("default", 1), ("sustained-4", 2), ("wide-8", 1), ("wide-16", 1), ("wide-32", 1)]
+    );
     assert_eq!(find("S2").unwrap().variants, ["default", "flood", "spawn", "glide"]);
     assert_eq!(find("S2").unwrap().run_caps, [("flood", 2), ("glide", 1)]);
     assert_eq!(
@@ -286,7 +291,7 @@ fn run_caps_list_only_where_a_scenario_declares_them() {
             assert_eq!(entry["run_caps"], serde_json::json!({"default": 3}));
         } else if entry["id"] == "S13" {
             let caps = serde_json::json!({
-                "default": 1, "sustained-4": 1, "wide-8": 1, "wide-16": 1, "wide-32": 1,
+                "default": 1, "sustained-4": 2, "wide-8": 1, "wide-16": 1, "wide-32": 1,
             });
             assert_eq!(entry["run_caps"], caps);
         } else if entry["id"] == "S11" {

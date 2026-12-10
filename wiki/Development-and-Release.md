@@ -1278,10 +1278,13 @@ declared, and every variant has a set it may run (S1/atlas-retry runs only the
 counters set, so its partition must give it one).
 
 Under `--short`, `S7` is capped at 3 runs per side, `S2/flood` at 2,
-`S11/release`, `S1/status-line`, `S12/status-line`, `S13/default` and
-`S13/sustained-4` at 1, and `S11/gdi`, `S11/wgpu`, `S1/atlas-retry`,
-`S6/rest` and `S8/history` at 2. The caps only keep a pull-request profile within its budget: a
-release comparison runs every variant in full. With `perf-frame-texture`, S11's
+`S11/release`, `S1/status-line`, `S12/status-line` and `S13/default` at 1,
+and `S13/sustained-4`, `S11/gdi`, `S11/wgpu`, `S1/atlas-retry`,
+`S6/rest` and `S8/history` at 2. Each set takes min(requested, cap):
+`S13/sustained-4` gets two timed runs and one counters run per side in `core`,
+and two of each in `full`. Its repeated timed processes expose a per-run range,
+not a confidence guarantee. The caps keep a pull-request profile within its budget;
+a release comparison runs every variant in full. With `perf-frame-texture`, S11's
 `end` checkpoint records `frame_texture_bytes`: 4 B under GDI on the head, `n/a`
 on a base without the feature. S9's and S12's `end` checkpoints record the
 renderer's glyph completeness: at each presented `Full` frame the renderer stores
