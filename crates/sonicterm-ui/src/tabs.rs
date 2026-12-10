@@ -119,8 +119,6 @@ pub struct Tab {
     pub custom_color: Option<String>,
     /// Whether this tab's current Windows foreground process requires a privilege warning.
     pub foreground_privileged: bool,
-    /// Whether any pane in this tab was created by an agent; such a tab draws the agent marker.
-    pub agent: bool,
     /// The most urgent program status of the tab's panes; separate from the title.
     pub status: Option<StatusMarker>,
     pub command: CommandStatus,
@@ -152,7 +150,6 @@ impl Tab {
             custom_title: None,
             custom_color: None,
             foreground_privileged: false,
-            agent: false,
             status: None,
             command: CommandStatus::default(),
             marks: TabMarks::default(),
@@ -202,12 +199,7 @@ pub struct TabContent<'a> {
     pub title: &'a str,
     /// Whether the privilege marker is drawn before the text.
     pub privileged: bool,
-    /// Whether the tab carries an alert mark, drawn as `●` before the text.
-    pub marked: bool,
-    /// Whether an agent created a pane in the tab; the renderer draws a vector marker before the
-    /// text and reserves its width, as for the privilege badge.
-    pub agent: bool,
-    /// The program-status glyph, drawn after the alert mark and before the command badge.
+    /// The program-status glyph, drawn before the command badge.
     pub status: Option<StatusMarker>,
 }
 
@@ -220,8 +212,6 @@ impl<'a> TabContent<'a> {
             badge: tab.command.clone().badge(now, is_active),
             title: &tab.title,
             privileged: process_privileged || tab.foreground_privileged,
-            marked: !is_active && tab.marks.is_marked(),
-            agent: tab.agent,
             status: tab.status,
         }
     }
@@ -229,27 +219,17 @@ impl<'a> TabContent<'a> {
     /// Byte offset of the generated status glyph in the display text, never a lookalike in the title.
     #[must_use]
     pub fn status_slot(&self) -> Option<(usize, StatusMarker)> {
-        self.status.map(|marker| (self.alert_prefix().len(), marker))
+        self.status.map(|marker| (0, marker))
     }
 
-    fn alert_prefix(&self) -> &'static str {
-        if self.marked {
-            "● "
-        } else {
-            // When: self.marked is false and the tab has no alert prefix, its status slot starts at byte zero.
-            ""
-        }
-    }
-
-    /// The text drawn after the vector markers: alert, program status, command badge and title.
+    /// The text drawn after the privilege marker: program status, command badge and title.
     #[must_use]
     pub fn display_text(&self) -> Cow<'a, str> {
-        if !self.marked && self.status.is_none() && self.badge.is_none() {
-            // When: marked, status and badge add nothing, borrow the title without allocating.
+        if self.status.is_none() && self.badge.is_none() {
+            // When: status and badge add nothing, borrow the title without allocating.
             return Cow::Borrowed(self.title);
         }
         let mut text = String::with_capacity(self.title.len() + 16);
-        text.push_str(self.alert_prefix());
         if let Some(marker) = self.status {
             text.push(marker.glyph());
             text.push(' ');
@@ -438,17 +418,6 @@ impl TabBar {
         }
         tab.foreground_privileged = privileged;
         true
-    }
-
-    /// Show or clear the agent marker on tab `index`; returns whether it changed.
-    pub fn set_agent(&mut self, index: usize, agent: bool) -> bool {
-        let Some(tab) = self.tabs.get_mut(index) else {
-            // When: `index` addresses no tab, there is no marker to set.
-            return false;
-        };
-        let changed = tab.agent != agent;
-        tab.agent = agent;
-        changed
     }
 
     /// Show or clear the program-status marker on tab `index`; returns whether it changed.

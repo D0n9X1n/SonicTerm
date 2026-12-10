@@ -201,10 +201,9 @@ fn main_and_child_render_paths_forward_the_same_process_privilege_snapshot() {
     }
 }
 
-/// A tab holding an agent's pane gets the marker on every platform, and loses it as soon as no
-/// agent pane remains in it, without touching its title.
+/// Agent ownership remains on panes, but never changes tab content identity, width, or privilege presentation.
 #[test]
-fn agent_markers_follow_the_panes_each_frame() {
+fn agent_ownership_does_not_change_tab_presentation() {
     let now = Instant::now();
     let pane = || PaneState::new(Arc::new(Mutex::new(Parser::new(Grid::new(80, 24)))), None);
     let mut helper = pane();
@@ -219,12 +218,19 @@ fn agent_markers_follow_the_panes_each_frame() {
     tabs.push(sonicterm_ui::tabs::Tab::new("#1 user"));
     tabs.push(sonicterm_ui::tabs::Tab::new("#2 user"));
 
-    assert!(refresh_window_tab_privileges(&mut tabs, &tab_states, &mut panes, None, now));
-    assert!(!tabs.tabs()[0].agent);
-    assert!(tabs.tabs()[1].agent, "a split holding the agent's pane marks its tab");
+    let before = sonicterm_ui::tabs::TabContent::of(&tabs.tabs()[1], now, false, false).key();
+    assert!(!refresh_window_tab_privileges(&mut tabs, &tab_states, &mut panes, None, now));
+    assert_eq!(
+        sonicterm_ui::tabs::TabContent::of(&tabs.tabs()[1], now, false, false).key(),
+        before
+    );
+    assert!(panes[&21].creator.is_agent());
     assert_eq!(tabs.tabs()[1].title, "#2 user");
 
     panes.remove_for_test(&21);
-    assert!(refresh_window_tab_privileges(&mut tabs, &tab_states, &mut panes, None, now));
-    assert!(!tabs.tabs()[1].agent, "the marker goes with the last agent pane");
+    assert!(!refresh_window_tab_privileges(&mut tabs, &tab_states, &mut panes, None, now));
+    assert_eq!(
+        sonicterm_ui::tabs::TabContent::of(&tabs.tabs()[1], now, false, false).key(),
+        before
+    );
 }

@@ -35,7 +35,7 @@ fn feed(app: &mut App, pane_id: u64, bytes: &str) {
 /// Refresh `window`'s tab markers as a frame does and return them in tab order.
 fn markers(app: &mut App, window: WindowId) -> Vec<Option<StatusMarker>> {
     let state = app.registry.windows.get_mut(&window).expect("window");
-    crate::app::privilege::refresh_window_agent_tabs(
+    crate::app::privilege::refresh_window_program_status(
         &mut state.tabs,
         &state.tab_states,
         &state.panes,

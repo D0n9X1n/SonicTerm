@@ -3,6 +3,34 @@
 use super::super::core_tests::*;
 use super::*;
 
+/// Semantic alert marks do not alter tab chrome hashes or widths; the Done check keeps its green role at byte zero.
+#[test]
+fn alert_mark_only_change_keeps_geometry_hash_and_done_color() {
+    use sonicterm_render_model::boundary::ui::tabs::{StatusMarker, Tab};
+    let mut tabs = TabBar::new();
+    tabs.push(Tab::new("active"));
+    tabs.push(Tab::new("● literal user title"));
+    tabs.activate(0);
+    tabs.set_status_marker(1, Some(StatusMarker::Done));
+    let now = Instant::now();
+    tabs.refresh_content_widths(now, false, 1, false, ten_px_per_char);
+    let hash = tab_bar_hash(&tabs, now);
+    let width = tabs.tabs()[1].content_width_px();
+    tabs.mark(1, |marks| marks.bell = true);
+    assert_eq!(tab_bar_hash(&tabs, now), hash);
+    assert_eq!(tabs.refresh_content_widths(now, false, 1, false, ten_px_per_char).measured, 0);
+    assert_eq!(tabs.tabs()[1].content_width_px(), width);
+    let content = TabContent::of(&tabs.tabs()[1], now, false, false);
+    assert_eq!(content.status_slot(), Some((0, StatusMarker::Done)));
+    assert_eq!(content.display_text(), "\u{f49e} ● literal user title");
+    let theme = Theme::default();
+    assert_eq!(
+        super::super::assemble_tabs::status_color(StatusMarker::Done, &theme),
+        hex_to_chrome_color(&theme.colors.ansi.green.0)
+    );
+    assert!(tabs.tabs()[1].marks.is_marked());
+}
+
 #[test]
 fn unfocused_window_dims_the_active_panel_marker_rather_than_hiding_it() {
     // The accent answers "which tab is active", which is true of the window
@@ -244,18 +272,14 @@ fn foreground_privilege_change_invalidates_tab_chrome() {
 #[test]
 fn privilege_badge_reserves_title_width_without_leaving_the_title_rect() {
     let rect = TabTitleRect { x: 20.0, y: 4.0, w: 180.0, h: 36.0 };
-    let reserve = privilege_marker_reserve_px(TabMarkers { privileged: true, agent: false }, 1.0);
+    let reserve = privilege_marker_reserve_px(TabMarkers { privileged: true }, 1.0);
     let ordinary_placement = tab_title_block_placement(rect, 92.0, TabMarkers::default(), 1.0);
-    let placement =
-        tab_title_block_placement(rect, 92.0, TabMarkers { privileged: true, agent: false }, 1.0);
+    let placement = tab_title_block_placement(rect, 92.0, TabMarkers { privileged: true }, 1.0);
     let badge = placement.badge_rect.expect("privileged title has a badge");
 
     assert_eq!(privilege_marker_reserve_px(TabMarkers::default(), 1.0), 0.0);
     assert_eq!(reserve, PRIVILEGE_BADGE_SIZE_PX + PRIVILEGE_BADGE_GAP_PX);
-    assert_eq!(
-        privilege_marker_reserve_px(TabMarkers { privileged: true, agent: false }, 2.0),
-        reserve * 2.0
-    );
+    assert_eq!(privilege_marker_reserve_px(TabMarkers { privileged: true }, 2.0), reserve * 2.0);
     assert_eq!(ordinary_placement.badge_rect, None);
     assert_eq!(ordinary_placement.text_x, 64.0);
     assert_eq!(ordinary_placement.text_clip, rect);
@@ -266,52 +290,9 @@ fn privilege_badge_reserves_title_width_without_leaving_the_title_rect() {
     assert!(placement.text_clip.x >= badge.x + badge.w);
     assert!(placement.text_clip.x + placement.text_clip.w <= rect.x + rect.w);
     // A title as wide as the rect less the reserve fits beside the marker unclipped.
-    let snug = tab_title_block_placement(
-        rect,
-        rect.w - reserve,
-        TabMarkers { privileged: true, agent: false },
-        1.0,
-    );
+    let snug =
+        tab_title_block_placement(rect, rect.w - reserve, TabMarkers { privileged: true }, 1.0);
     assert!(snug.text_clip.w >= rect.w - reserve - 0.001);
-}
-
-/// The agent marker follows the lock badge, both inside the title rect and before the text, and
-/// each marker reserves one badge and one gap.
-#[test]
-fn the_agent_marker_follows_the_lock_badge_before_the_text() {
-    let rect = TabTitleRect { x: 20.0, y: 4.0, w: 220.0, h: 36.0 };
-    let both = TabMarkers { privileged: true, agent: true };
-    let agent_only = TabMarkers { privileged: false, agent: true };
-    let one = PRIVILEGE_BADGE_SIZE_PX + PRIVILEGE_BADGE_GAP_PX;
-    assert_eq!(privilege_marker_reserve_px(agent_only, 1.0), one);
-    assert_eq!(privilege_marker_reserve_px(both, 1.0), 2.0 * one);
-
-    let placement = tab_title_block_placement(rect, 80.0, both, 1.0);
-    let badge = placement.badge_rect.expect("the lock badge is drawn");
-    let agent = placement.agent_rect.expect("the agent marker is drawn");
-    assert!(agent.x >= badge.x + badge.w, "the agent marker sits after the lock");
-    assert!(placement.text_x >= agent.x + agent.w, "the text starts after both markers");
-    assert!(agent.x + agent.w <= rect.x + rect.w && agent.y + agent.h <= rect.y + rect.h);
-
-    let alone = tab_title_block_placement(rect, 80.0, agent_only, 1.0);
-    assert_eq!(alone.badge_rect, None);
-    assert!(alone.agent_rect.is_some());
-    // The agent marker is vector chrome: three rounded quads, none of them glyphs.
-    let mut quads = Vec::new();
-    emit_agent_marker_quads(&mut quads, agent, [0.5, 0.3, 0.9, 1.0], 1.0, (800.0, 600.0));
-    assert_eq!(quads.len(), 3);
-}
-
-/// Marking a tab as an agent's changes the tab-bar hash, so a held bar repaints with the marker.
-#[test]
-fn the_agent_marker_invalidates_the_tab_bar() {
-    let mut ordinary = TabBar::new();
-    ordinary.push(sonicterm_render_model::boundary::ui::tabs::Tab::new("#1 shell"));
-    let mut agent = TabBar::new();
-    agent.push(sonicterm_render_model::boundary::ui::tabs::Tab::new("#1 shell"));
-    assert!(agent.set_agent(0, true));
-    let now = Instant::now();
-    assert_ne!(tab_bar_hash(&ordinary, now), tab_bar_hash(&agent, now));
 }
 
 /// A tab's stored width is the marker reserve plus the drawn width of its badge and title, so
@@ -331,7 +312,7 @@ fn tab_content_width_is_the_marker_reserve_plus_the_drawn_badge_and_title() {
             let drawn = drawn_tab_title_px(&stack, &content.display_text(), 15.0);
             let measured = tab_content_width_px(Some(&stack), &content, 15.0, 1.0)
                 .expect("the tracked font shapes every title");
-            let reserve = privilege_marker_reserve_px(TabMarkers { privileged, agent: false }, 1.0);
+            let reserve = privilege_marker_reserve_px(TabMarkers { privileged }, 1.0);
             assert!(
                 (measured - reserve - drawn).abs() < 0.01,
                 "{:?}: measured {measured}, drawn {drawn}, reserve {reserve}",
@@ -354,7 +335,7 @@ fn tab_content_width_is_the_marker_reserve_plus_the_drawn_badge_and_title() {
     let no_font = TabContent { privileged: true, ..expired };
     assert_eq!(
         tab_content_width_px(None, &no_font, 15.0, 1.0),
-        Some(privilege_marker_reserve_px(TabMarkers { privileged: true, agent: false }, 1.0))
+        Some(privilege_marker_reserve_px(TabMarkers { privileged: true }, 1.0))
     );
 }
 
