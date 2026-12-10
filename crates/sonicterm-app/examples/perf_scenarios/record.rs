@@ -298,6 +298,8 @@ impl Serialize for Split {
 pub(crate) struct LatencySample {
     /// Injection time in Unix seconds.
     pub(crate) inject_unix_s: f64,
+    /// S13 injection offset from the active phase start, in ms; absent for other scenarios or no phase.
+    pub(crate) inject_phase_ms: Option<f64>,
     /// Injection to the end of the presenting dispatch, in ms; `None` when unattributed.
     pub(crate) latency_ms: Option<f64>,
     /// [`CREDITED`] or an [`UnattributedReason`] name.
@@ -316,26 +318,6 @@ pub(crate) struct LatencySample {
 /// A sample whose close has not recorded its dispatch timeline: every probe close path records one, so
 /// this value in `result.json` means a close path was missed.
 pub(crate) const TIMELINE_NOT_TAKEN: &str = "not-taken";
-
-impl Serialize for LatencySample {
-    fn serialize<Format: Serializer>(
-        &self,
-        serializer: Format,
-    ) -> Result<Format::Ok, Format::Error> {
-        // `attributed` is derived from `latency_ms`, so a reader need not infer it.
-        let mut fields = serializer.serialize_struct("LatencySample", 8)?;
-        fields.serialize_field("inject_unix_s", &self.inject_unix_s)?;
-        fields.serialize_field("latency_ms", &self.latency_ms)?;
-        fields.serialize_field("attributed", &self.latency_ms.is_some())?;
-        fields.serialize_field("reason", self.reason)?;
-        fields.serialize_field("split", &self.split)?;
-        fields.serialize_field("split_reason", self.split_reason)?;
-        fields.serialize_field("dispatch_timeline", self.dispatch_timeline)?;
-        let timeline = self.echo_timeline.map(crate::timeline::TimelineSample::to_json);
-        fields.serialize_field("echo_timeline", &timeline)?;
-        fields.end()
-    }
-}
 
 /// The `latency` object: every sample, the attributed count, the total and the coverage, and the
 /// split schema with its count, its reasons over credited samples and its coverage.

@@ -12,9 +12,8 @@ impl Probe {
         match phase.driver {
             Driver::None => DriverState::None,
             Driver::Typing { role, chars, per_second, settle_ms, spawn_every } => {
-                let active = self.active_pane();
-                let Some(pane) =
-                    self.role_panes.get(role).copied().filter(|pane| Some(*pane) == active)
+                let Some(typing) =
+                    self.typing_driver(role, chars, per_second, settle_ms, spawn_every)
                 else {
                     // When: the role's pane is not active, an Ime::Commit would type into another pane.
                     self.invalidate(
@@ -23,20 +22,7 @@ impl Probe {
                     );
                     return DriverState::None;
                 };
-                DriverState::Typing(Typing {
-                    role,
-                    pane,
-                    chars,
-                    spawn_every,
-                    interval: Duration::from_secs(1) / per_second.max(1),
-                    settle: Duration::from_millis(settle_ms),
-                    origin: None,
-                    identity: RowIdentity::default(),
-                    cols: 0,
-                    first_at: None,
-                    typed: 0,
-                    done_at: None,
-                })
+                DriverState::Typing(typing)
             }
             Driver::Sweep { hertz } => {
                 let Some((lanes, left, right)) = self.sweep_geometry() else {
@@ -162,6 +148,36 @@ impl Probe {
                 })
             }
         }
+    }
+}
+
+impl Probe {
+    /// Build the typing state only when its role owns the active pane, using the plan's scenario policy.
+    fn typing_driver(
+        &self,
+        role: usize,
+        chars: u32,
+        per_second: u32,
+        settle_ms: u64,
+        spawn_every: u32,
+    ) -> Option<Typing> {
+        let active = self.active_pane();
+        let pane = self.role_panes.get(role).copied().filter(|pane| Some(*pane) == active)?;
+        Some(Typing {
+            role,
+            pane,
+            chars,
+            spawn_every,
+            spread_phase: self.plan.scenario == "S13",
+            interval: Duration::from_secs(1) / per_second.max(1),
+            settle: Duration::from_millis(settle_ms),
+            origin: None,
+            identity: RowIdentity::default(),
+            cols: 0,
+            first_at: None,
+            typed: 0,
+            done_at: None,
+        })
     }
 }
 
@@ -556,6 +572,11 @@ impl Probe {
             &mut self.timeline_storage,
         );
         let injected = clock();
+        let inject_phase_ms = self
+            .meter
+            .as_ref()
+            .filter(|_| self.plan.scenario == "S13")
+            .map(|meter| ms_between(meter.started, injected));
         if let (true, DriverState::Typing(typing)) = (last, &mut self.driver) {
             // When: this is the last character, typing is done once it is injected.
             typing.done_at = Some(injected);
@@ -568,8 +589,16 @@ impl Probe {
             ArmState::OutOfScope
         };
         let inject_unix_s = unix_now();
-        self.open_sample =
-            Some(OpenSample { pane, target, injected, inject_unix_s, arm, identity, timeline });
+        self.open_sample = Some(OpenSample {
+            pane,
+            target,
+            injected,
+            inject_unix_s,
+            inject_phase_ms,
+            arm,
+            identity,
+            timeline,
+        });
         Some(target.character)
     }
 }

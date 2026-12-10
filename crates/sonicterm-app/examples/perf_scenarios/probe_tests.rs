@@ -644,6 +644,7 @@ pub(super) fn typing_probe(scenario: &'static str, variant: &'static str) -> (Pr
         pane,
         chars: 3,
         spawn_every: 0,
+        spread_phase: scenario == "S13",
         interval: Duration::from_millis(100),
         settle: Duration::from_millis(100),
         origin: Some((0, 0)),

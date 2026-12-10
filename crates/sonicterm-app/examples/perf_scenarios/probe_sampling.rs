@@ -142,7 +142,10 @@ impl Typing {
     pub(super) fn next_due(&self) -> Option<Instant> {
         let first_at = self.first_at?;
         if self.typed < self.chars {
-            Some(first_at + self.interval * self.typed)
+            // 23 is coprime to 53, so each run of 53 inputs takes every 0..=52 ms offset once; the
+            // offset is anchored per input, never accumulated, so typing ends at most 52 ms late.
+            let offset_ms = if self.spread_phase { (u64::from(self.typed) * 23) % 53 } else { 0 };
+            Some(first_at + self.interval * self.typed + Duration::from_millis(offset_ms))
         } else {
             self.done_at.map(|at| at + self.settle)
         }
@@ -362,7 +365,7 @@ impl Probe {
                     let dispatch_timeline =
                         sample.timeline.close(&mut self.app, &mut self.timeline_storage);
                     let changed = snapshot_identity_changed(observation, sample.identity);
-                    let credited = LatencySample::credited(
+                    let mut credited = LatencySample::credited(
                         sample.inject_unix_s,
                         sample.injected,
                         ended,
@@ -370,6 +373,7 @@ impl Probe {
                         changed,
                     )
                     .with_dispatch_timeline(dispatch_timeline.as_str());
+                    credited.inject_phase_ms = sample.inject_phase_ms;
                     // The credited forward bounds the dispatch pair the timeline binds.
                     let context = Credited {
                         injected: sample.injected,
@@ -416,10 +420,10 @@ impl Probe {
             }
             // Every close takes the sample's dispatch timeline and records what it came to.
             let timeline = sample.timeline.close(&mut self.app, &mut self.timeline_storage);
-            self.samples.push(
-                LatencySample::uncredited(sample.inject_unix_s, reason.as_str())
-                    .with_dispatch_timeline(timeline.as_str()),
-            );
+            let mut closed = LatencySample::uncredited(sample.inject_unix_s, reason.as_str())
+                .with_dispatch_timeline(timeline.as_str());
+            closed.inject_phase_ms = sample.inject_phase_ms;
+            self.samples.push(closed);
         }
     }
 }

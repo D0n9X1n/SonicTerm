@@ -3,6 +3,293 @@
 use super::super::probe_tests::*;
 use super::*;
 
+/// S13 deadlines spread across presentation phases instead of repeating the same 100 ms phase.
+#[test]
+fn s13_typing_deadlines_include_the_anchored_phase_offset() {
+    let (mut probe, _) = typing_probe("S13", "default");
+    let DriverState::Typing(typing) = &mut probe.driver else { panic!("typing fixture") };
+    let first = typing.first_at.unwrap();
+    typing.typed = 1;
+    assert_eq!(typing.next_due(), Some(first + Duration::from_millis(123)));
+}
+
+/// Each 53-input cycle visits every bounded offset once; counts, anchored catch-up and settle deadlines stay exact.
+#[test]
+fn s13_schedule_has_bounded_monotonic_offsets_and_preserves_completion() {
+    for count in [300, 600] {
+        let (mut probe, _) = typing_probe("S13", "default");
+        let DriverState::Typing(typing) = &mut probe.driver else { unreachable!() };
+        let first = typing.first_at.unwrap();
+        typing.chars = count;
+        typing.settle = Duration::from_secs(2);
+        let mut offsets = std::collections::BTreeSet::new();
+        let mut previous = None;
+        for typed in 0..count {
+            typing.typed = typed;
+            let due = typing.next_due().unwrap();
+            let offset = due.duration_since(first + typing.interval * typed).as_millis();
+            assert_eq!(offset, u128::from((u64::from(typed) * 23) % 53));
+            assert!(offset <= 52);
+            if typed < 53 {
+                offsets.insert(offset);
+            }
+            if let Some(previous) = previous {
+                assert!(matches!(due.duration_since(previous).as_millis(), 70 | 123));
+            }
+            assert_eq!(typing.next_due(), Some(due), "reading a deadline does not advance it");
+            previous = Some(due);
+        }
+        assert_eq!(offsets, (0..53_u128).collect());
+        let last = previous.unwrap();
+        assert!(
+            last.duration_since(first + typing.interval * (count - 1)) <= Duration::from_millis(52)
+        );
+        typing.typed = count;
+        typing.done_at = Some(last + Duration::from_millis(250));
+        assert_eq!(typing.next_due(), Some(last + Duration::from_millis(2_250)));
+        typing.chars = u32::MAX;
+        typing.typed = u32::MAX - 1;
+        let offset = Duration::from_millis((u64::from(typing.typed) * 23) % 53);
+        assert_eq!(typing.next_due(), Some(first + typing.interval * typing.typed + offset));
+    }
+}
+
+/// The presentation oracle is deterministic: integer 100 ms deadlines alias 60 Hz, while phase-spread samples cover the cycle.
+#[test]
+fn s13_phase_spread_preserves_service_changes_and_whole_frame_delays() {
+    fn median(mut values: Vec<f64>) -> f64 {
+        values.sort_by(f64::total_cmp);
+        (values[values.len() / 2 - 1] + values[values.len() / 2]) * 0.5
+    }
+    let (mut probe, _) = typing_probe("S13", "default");
+    let DriverState::Typing(typing) = &mut probe.driver else { unreachable!() };
+    let first = typing.first_at.unwrap();
+    for count in [300, 600] {
+        typing.chars = count;
+        let offsets: Vec<_> = (0..count)
+            .map(|typed| {
+                typing.typed = typed;
+                typing.next_due().unwrap().duration_since(first).as_secs_f64() * 1_000.0
+            })
+            .collect();
+        for period_ms in [1_000.0 / 60.0, 1_000.0 / 120.0, 1_000.0 / 144.0, 1_000.0 / 30.0, 26.84] {
+            for initial_phase in [0.0, 0.125, 0.3, 0.5, 0.875] {
+                let latency = |at_ms: f64, service_ms: f64| {
+                    ((at_ms + service_ms) / period_ms - 1e-10).ceil() * period_ms - at_ms
+                };
+                let times: Vec<_> =
+                    offsets.iter().map(|offset| offset + initial_phase * period_ms).collect();
+                let mut bins = [0usize; 8];
+                for time in &times {
+                    bins[((time.rem_euclid(period_ms) / period_ms * 8.0) as usize).min(7)] += 1;
+                }
+                assert!(
+                    bins.iter().filter(|&&count| count > 0).count() >= 6,
+                    "{period_ms} {bins:?}"
+                );
+                assert!(*bins.iter().max().unwrap() as f64 / f64::from(count) <= 0.35, "{bins:?}");
+                let base = median(times.iter().map(|&at| latency(at, 2.0)).collect());
+                let slower = median(times.iter().map(|&at| latency(at, 5.0)).collect());
+                // At 30 Hz, the 0–52 ms offsets repeat some frame phases, so their uneven weights widen the median tolerance.
+                let tolerance_ms = if period_ms > 30.0 { 2.0 } else { 1.0 };
+                assert!(
+                    (slower - base - 3.0).abs() <= tolerance_ms,
+                    "period={period_ms} phase={initial_phase} delta={}",
+                    slower - base
+                );
+                let one_frame_later =
+                    median(times.iter().map(|&at| latency(at, 2.0) + period_ms).collect());
+                assert!((one_frame_later - base - period_ms).abs() < 1e-8);
+            }
+        }
+        let period_ms = 1_000.0 / 60.0;
+        let fixed_latency = |phase_ms: f64, service_ms: f64| {
+            median(
+                (0..count)
+                    .map(|typed| {
+                        let at = f64::from(typed) * 100.0 + phase_ms;
+                        ((at + service_ms) / period_ms - 1e-10).ceil() * period_ms - at
+                    })
+                    .collect(),
+            )
+        };
+        assert!((fixed_latency(0.0, 2.0) - fixed_latency(8.0, 2.0)).abs() > 7.9);
+        // Both services finish before the next frame, hiding the added work at a fixed input phase.
+        assert!((fixed_latency(0.0, 5.0) - fixed_latency(0.0, 2.0)).abs() < 1e-8);
+    }
+}
+
+/// The recorded injection offset uses the active meter's origin and survives a next-input close.
+#[test]
+fn s13_injection_phase_uses_the_active_meter_origin() {
+    let (mut probe, _) = typing_probe("S13", "default");
+    let meter =
+        PhaseMeter::start("typing", scenarios::PhaseKind::Sustained, None, false, None, None);
+    let phase_start = meter.started;
+    probe.meter = Some(meter);
+    assert_eq!(probe.open_typing_sample(|| phase_start + Duration::from_millis(37)), Some('a'));
+    assert_eq!(probe.open_typing_sample(|| phase_start + Duration::from_millis(160)), Some('b'));
+    let sample = serde_json::to_value(probe.samples[0]).unwrap();
+    assert_eq!(sample.get("inject_phase_ms"), Some(&serde_json::json!(37.0)));
+}
+
+/// Averaging a deterministic grid of initial phases preserves sub-millisecond service changes instead of hiding them in a frame.
+#[test]
+fn s13_small_service_changes_remain_visible_across_initial_phases() {
+    let (mut probe, _) = typing_probe("S13", "default");
+    let DriverState::Typing(typing) = &mut probe.driver else { unreachable!() };
+    typing.chars = 300;
+    let first = typing.first_at.unwrap();
+    let times: Vec<_> = (0..typing.chars)
+        .map(|typed| {
+            typing.typed = typed;
+            typing.next_due().unwrap().duration_since(first).as_secs_f64() * 1_000.0
+        })
+        .collect();
+    let offsets: std::collections::BTreeSet<_> = times
+        .iter()
+        .enumerate()
+        .map(|(index, time)| (time - index as f64 * 100.0).round() as u64)
+        .collect();
+    assert_eq!(offsets.len(), 53, "the service oracle must use the phase-spread schedule");
+    for period_ms in [1_000.0 / 60.0, 1_000.0 / 120.0, 1_000.0 / 30.0, 1_000.0 / 144.0, 26.84] {
+        for extra_ms in [0.22, 0.5, 1.65] {
+            let mut total_delta = 0.0;
+            for initial_phase in 0..64 {
+                for offset in &times {
+                    let at = offset + f64::from(initial_phase) * period_ms / 64.0;
+                    let frame = |service_ms: f64| ((at + service_ms) / period_ms - 1e-10).ceil();
+                    total_delta += (frame(2.0 + extra_ms) - frame(2.0)) * period_ms;
+                }
+            }
+            let observed = total_delta / (64.0 * times.len() as f64);
+            // One cell of the initial-phase grid bounds the quantization error in this deterministic average.
+            assert!((observed - extra_ms).abs() <= period_ms / 64.0);
+            assert!(observed > 0.0, "{period_ms} ms period lost {extra_ms} ms service change");
+        }
+    }
+}
+
+/// Credited and every uncredited dispatch keep the injection's meter offset, not the close time or a later meter.
+#[test]
+fn s13_every_dispatch_close_retains_the_original_injection_phase() {
+    let read = |present, revision| EchoSnapshot::Read {
+        present,
+        revision,
+        identity: RowIdentity::default(),
+    };
+    for (before, after, reason) in [
+        (read(true, 1), read(true, 1), "credited"),
+        (EchoSnapshot::Busy, read(true, 1), "lock-busy"),
+        (read(false, 1), read(true, 1), "echo-during-frame"),
+        (read(true, 1), read(true, 2), "revision-changed"),
+    ] {
+        let (mut probe, _) = typing_probe("S13", "default");
+        let meter =
+            PhaseMeter::start("typing", scenarios::PhaseKind::Sustained, None, false, None, None);
+        let phase_start = meter.started;
+        probe.meter = Some(meter);
+        probe.open_typing_sample(|| phase_start + Duration::from_millis(37));
+        probe.meter.as_mut().unwrap().started = phase_start + Duration::from_millis(10);
+        probe.attribute(
+            &DispatchObservation { before, after, advanced: true },
+            phase_start + Duration::from_millis(40),
+            phase_start + Duration::from_millis(45),
+        );
+        let sample = probe.samples[0];
+        assert_eq!(sample.reason, reason);
+        assert_eq!(sample.inject_phase_ms, Some(37.0));
+        if reason == "credited" {
+            assert_eq!(sample.latency_ms, Some(8.0));
+        }
+    }
+}
+
+/// Phase finalization closes outstanding samples on the same origin as first/last-present evidence; other scenarios omit it.
+#[test]
+fn s13_phase_end_uses_the_present_trace_origin_and_other_scenarios_omit_it() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (mut probe, _) = typing_probe("S13", "default");
+    probe.scratch = scratch.path().to_path_buf();
+    let phase = probe
+        .plan
+        .steps
+        .iter()
+        .find_map(|step| match step {
+            Step::Phase(phase) if phase.name == "typing" => Some(phase.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let mut meter =
+        PhaseMeter::start("typing", scenarios::PhaseKind::Sustained, None, false, None, None);
+    let start = meter.started;
+    meter.observe_dispatch(
+        Dispatch::Redraw,
+        start + Duration::from_millis(39),
+        start + Duration::from_millis(40),
+        (0, 1),
+        None,
+    );
+    meter.observe_dispatch(
+        Dispatch::Redraw,
+        start + Duration::from_millis(49),
+        start + Duration::from_millis(50),
+        (1, 2),
+        None,
+    );
+    probe.meter = Some(meter);
+    probe.open_typing_sample(|| start + Duration::from_millis(37));
+    assert_eq!(probe.finalize_phase(&phase), None);
+    assert_eq!(probe.samples[0].reason, "no-candidate");
+    assert_eq!(probe.samples[0].inject_phase_ms, Some(37.0));
+    assert_eq!(
+        (probe.phases[0].first_present_ms, probe.phases[0].last_present_ms),
+        (Some(40.0), Some(50.0))
+    );
+    for (scenario, active_phase) in [("S2", true), ("S13", false)] {
+        let (mut probe, _) = typing_probe(scenario, "default");
+        if active_phase {
+            probe.meter = Some(PhaseMeter::start(
+                "typing",
+                scenarios::PhaseKind::Sustained,
+                None,
+                false,
+                None,
+                None,
+            ));
+        }
+        probe.open_typing_sample(Instant::now);
+        probe.close_sample(UnattributedReason::NoCandidate);
+        assert_eq!(probe.samples[0].inject_phase_ms, None);
+        assert!(serde_json::to_value(probe.samples[0]).unwrap().get("inject_phase_ms").is_none());
+    }
+}
+
+/// A late wake still opens only one sample per call and never shifts the first-injection schedule.
+#[test]
+fn s13_and_other_typing_keep_one_input_per_turn_and_anchored_catchup() {
+    for scenario in ["S13", "S2"] {
+        let (mut probe, _) = typing_probe(scenario, "default");
+        let DriverState::Typing(typing) = &probe.driver else { unreachable!() };
+        let first = typing.first_at.unwrap();
+        let late = first + Duration::from_secs(10);
+        assert_eq!(probe.open_typing_sample(|| late), Some('a'));
+        let DriverState::Typing(typing) = &probe.driver else { unreachable!() };
+        assert_eq!(typing.typed, 1);
+        assert_eq!(typing.first_at, Some(first));
+        assert_eq!(
+            typing.next_due(),
+            Some(first + Duration::from_millis(if scenario == "S13" { 123 } else { 100 }))
+        );
+        assert_eq!(probe.open_typing_sample(|| late), Some('b'));
+        assert_eq!(probe.open_typing_sample(|| late), Some('c'));
+        assert_eq!(probe.open_typing_sample(|| panic!("completed input reads no clock")), None);
+        let DriverState::Typing(typing) = &probe.driver else { unreachable!() };
+        assert_eq!(typing.typed, 3);
+        assert_eq!(typing.next_due(), Some(late + typing.settle));
+    }
+}
+
 /// The production demand sequence, through the `AtlasRetryDriver` methods `Probe` calls, repeated while
 /// the barrier is unmet: Arm, `take_request` consumes the request, the forwarded `RequestRedraw` is
 /// observed with zero attempts, then the `RedrawRequested` frame with one. The request callback never

@@ -3,6 +3,55 @@
 use super::super::probe_tests::*;
 use super::*;
 
+/// The production typing setup enables spreading for every S13 plan, never another scenario or a wrong active pane.
+#[test]
+fn s13_typing_setup_selects_every_variant_without_changing_the_plan() {
+    for variant in ["default", "sustained-4", "wide-8", "wide-16", "wide-32"] {
+        for short in [false, true] {
+            let (mut probe, pane) = typing_probe("S13", variant);
+            let plan = scenarios::plan_for("S13", variant, short, Host::Posix).unwrap();
+            let phase = plan
+                .steps
+                .iter()
+                .find_map(|step| match step {
+                    Step::Phase(phase) if matches!(phase.driver, Driver::Typing { .. }) => {
+                        Some(phase)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let Driver::Typing { role, chars, per_second, settle_ms, spawn_every } = phase.driver
+            else {
+                unreachable!()
+            };
+            probe.role_panes = vec![pane; role + 1];
+            let mut typing =
+                probe.typing_driver(role, chars, per_second, settle_ms, spawn_every).unwrap();
+            assert_eq!(typing.chars, if short { 300 } else { 600 });
+            assert_eq!(typing.interval, Duration::from_millis(100));
+            assert_eq!(typing.settle, Duration::from_secs(2));
+            assert_eq!(typing.spawn_every, 0);
+            let first = Instant::now();
+            typing.first_at = Some(first);
+            typing.typed = 1;
+            assert_eq!(typing.next_due(), Some(first + Duration::from_millis(123)), "{variant}");
+            probe.role_panes[role] = u64::MAX;
+            assert!(probe.typing_driver(role, chars, per_second, settle_ms, spawn_every).is_none());
+        }
+    }
+    for scenario in ["S1", "S2", "S11", "S12"] {
+        let (mut probe, pane) = typing_probe(scenario, "default");
+        probe.role_panes = vec![pane];
+        let mut typing = probe.typing_driver(0, 3, 10, 2_000, 0).unwrap();
+        let first = Instant::now();
+        typing.first_at = Some(first);
+        typing.typed = 1;
+        assert_eq!(typing.next_due(), Some(first + Duration::from_millis(100)), "{scenario}");
+    }
+    assert!(method("start_driver")
+        .contains("self.typing_driver(role, chars, per_second, settle_ms, spawn_every)"));
+}
+
 #[test]
 fn startup_records_the_presenter_on_every_host() {
     // macOS results need the presenter to show whether a run stayed on the hardware path.

@@ -304,6 +304,8 @@ struct Typing {
     chars: u32,
     /// Opens a tab after every this many characters; 0 never does.
     spawn_every: u32,
+    /// S13 alone spreads injection deadlines over presentation phases without accumulating delay.
+    spread_phase: bool,
     interval: Duration,
     settle: Duration,
     /// Where typing starts, once the prompt is in the grid.
@@ -407,6 +409,8 @@ struct OpenSample {
     target: EchoTarget,
     injected: Instant,
     inject_unix_s: f64,
+    /// S13 injection offset from the active phase meter's start, in milliseconds.
+    inject_phase_ms: Option<f64>,
     /// How the sample's echo watch was armed; an armed token is taken at every close.
     arm: ArmState,
     /// The row identity the sample was armed with.
