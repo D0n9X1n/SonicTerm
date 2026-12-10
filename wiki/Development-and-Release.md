@@ -1248,7 +1248,7 @@ with nothing runnable never passes.
 
 | Profile | When | Compares | Partitions | Runs | Release profile | Time |
 | --- | --- | --- | --- | --- | --- | --- |
-| `core` | a pull request labelled `perf`, when the label is added and on every push while it is set | the merge base with the head | 2 macOS, 2 Windows | `--short --runs 5 --counters --counters-runs 1`, no laps | LTO off, 16 codegen units, for both refs | within 25 minutes of the run's creation, queue included |
+| `core` | a pull request labelled `perf`, when the label is added and on every push while it is set | the merge base with the head | 2 macOS, 3 Windows | `--short --runs 5 --counters --counters-runs 1`, no laps | LTO off, 16 codegen units, for both refs | within 25 minutes of the run's creation, queue included |
 | `full` | a pull request labelled `perf-full`, on the same events | the merge base with the head | 3 macOS, 3 Windows | `--short --runs 5 --counters --counters-runs 2`, S9's laps with `--laps-runs 2` | LTO off, 16 codegen units, for both refs | within 45 minutes of the run's creation, queue included |
 | `release` | a pushed `v*` tag | the previous release tag with the tag | 4 macOS, 4 Windows | full length, `--runs 3`, `--counters-scenario <listed variants> --counters-runs 2`, S9's laps with `--laps-runs 2` | the shipping profile | may take hours; each job stays under GitHub's 6-hour limit |
 

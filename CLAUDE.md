@@ -411,7 +411,7 @@ a reproduction.
     ⊇ `core`, laps run only where declared, every variant has a set it may run,
     and variants one report reads together share a partition.
   - **PR pipeline (`perf` label, `core` profile):** must finish within
-    25 minutes of the run's creation, queue time included. Two macOS and two
+    25 minutes of the run's creation, queue time included. Two macOS and three
     Windows partitions compare the merge base with the head on the reviewed core
     variants (S1, S2, S2/flood, S3, S6/rest, S9, S10/sync, S11, S12, S13,
     S13/sustained-4) using `--short --runs 5 --counters --counters-runs 1`, no

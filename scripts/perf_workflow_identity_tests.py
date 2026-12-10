@@ -406,12 +406,12 @@ class ShardProfileTests(unittest.TestCase):
                 self.assertLessEqual(core, full)
                 self.assertLessEqual(full, release)
 
-    def test_core_is_the_reviewed_set_in_two_partitions_a_platform(self):
-        # The pull-request default keeps the reviewed core variants, with S13/sustained-4 for the contention verdict.
-        for platform_name in perf_shards.PLATFORMS:
+    def test_core_is_the_reviewed_set_in_two_macos_and_three_windows_partitions(self):
+        # The pull-request default keeps every reviewed core variant across two macOS and three Windows partitions.
+        for platform_name, partition_count in (("macOS", 2), ("Windows", 3)):
             with self.subTest(platform=platform_name):
                 self.assertEqual(sorted(self.labels("core", platform_name)), sorted(perf_workflow_fixture.CORE_VARIANTS))
-                self.assertEqual(len(self.profiles["core"].partitions[platform_name]), 2)
+                self.assertEqual(len(self.profiles["core"].partitions[platform_name]), partition_count)
 
     def test_full_runs_every_pull_request_variant_in_three_partitions_a_platform(self):
         # Every catalogue variant the platform measures, except the release-only ones and those no profile compares.

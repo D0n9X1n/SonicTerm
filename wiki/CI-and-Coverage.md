@@ -256,7 +256,7 @@ Overlapping main runs can still race to save an immutable key.
 
 Each perf profile's partitions are listed in `scripts/perf-shards.json` and run
 every variant of the profile exactly once per platform, balanced from measured
-per-variant times so that no partition sets the critical path: two macOS and two
+per-variant times so that no partition sets the critical path: two macOS and three
 Windows partitions for `core`, three each for `full`, and four each for `release`,
 balanced from measured release times to about three hours a job, well under
 GitHub's 6-hour job limit. Every comparison job builds both refs itself, so a partition never waits
