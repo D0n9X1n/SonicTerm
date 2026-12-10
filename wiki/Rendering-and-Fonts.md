@@ -134,14 +134,27 @@ automatic titles. The icon lookup below uses only the executable identity.
 
 When the OS supplies a foreground executable, `normalize_proc_name` takes its
 basename across `/` and `\\`, removes one login-shell `-` prefix and one
-case-insensitive `.exe` suffix, and lowercases it. The UI then performs an exact
-lookup; it does not parse arguments, terminal output, or window titles. An
-unknown process uses the folder glyph U+F07B when a working directory is known,
-and the terminal glyph U+F489 otherwise.
+case-insensitive `.exe` suffix, and applies ASCII lowercase. The UI then performs
+an exact alias lookup; it does not parse arguments, terminal output, or window
+titles. Unknown processes use the folder glyph U+F07B when a working directory
+is known, and the terminal glyph U+F120 otherwise.
 
-Foreground-process probing is implemented on macOS and Windows. Linux and other
-platforms without a probe report no process name, so the title uses the working-
-directory folder glyph or the terminal fallback.
+On macOS, the probe reads the tty's foreground process group from process
+metadata. When the shell owns that group, it names the shell. Otherwise it
+prefers the deepest foreground-group descendant whose stdout reaches that tty,
+then stdin, then group membership alone. Permission-restricted descriptors remain
+eligible in their tier. This keeps piped helpers from replacing the interactive
+program's icon. Missing tty metadata uses the deepest-descendant fallback.
+Windows uses its deepest-leaf process probe. Linux has no foreground probe;
+a direct launch can still use its launched program's icon, otherwise it uses the
+folder or terminal fallback.
+
+The built-in table below applies without config entries. `[tab_icons]` holds only
+user overrides; an exact executable override wins over its family-key override.
+See [Configuration](Configuration#tab_icons) for validation and reload behavior.
+A CLI whose executable is `node` or `python` keeps that runtime's icon; the probe
+does not infer a script's product name. Short executable names can be shared by
+unrelated programs, so their mapping can be overridden.
 
 When the SonicTerm process itself has elevated operating-system privilege, every
 tab also shows a separate, non-animated lock badge. Windows derives that global
@@ -184,67 +197,97 @@ application-switcher, or package icons.
 These are Private Use Area codepoints supplied by the bundled Symbols Nerd Font
 Mono:
 
-| Application | Exact aliases | Bundled glyph identity | Codepoint |
+| Family key | Exact executable aliases | Bundled glyph | Codepoint |
 | --- | --- | --- | --- |
-| Claude Code | `claude`, `claude-code` | `md-creation` | U+F0674 |
-| GitHub Copilot CLI | `copilot`, `github-copilot`, `github-copilot-cli` | `oct-copilot` | U+F4B8 |
-| Zsh | `zsh` | `dev-ohmyzsh` | U+E84F |
-| Bash | `bash` | `dev-bash` | U+E760 |
-| Fish | `fish` | `fa-fish` | U+EE41 |
-| POSIX shell | `sh`, `dash` | `seti-shell` | U+E691 |
-| PowerShell | `pwsh`, `powershell` | `cod-terminal-powershell` | U+EBC7 |
-| Command Prompt | `cmd` | `cod-terminal-cmd` | U+EBC4 |
-| Vim / Neovim | `nvim`, `vim`, `vi`, `nvi` | `custom-vim` | U+E62B |
-| Visual Studio Code | `code`, `code-insiders`, `codium`, `vscodium` | `dev-vscode` | U+E8DA |
-| Emacs | `emacs`, `emacsclient` | `dev-emacs` | U+E7CF |
-| Nano | `nano` | `dev-nano` | U+E838 |
-| SSH / Mosh | `ssh`, `mosh` | `md-ssh` | U+F08C0 |
-| rmux / tmux / herdr | `rmux`, `tmux`, `herdr` | `md-view-quilt` | U+F0574 |
-| GNU Screen | `screen` | `cod-screen-full` | U+EB4C |
-| Git | `git`, `lazygit`, `tig` | `fa-git` | U+F1D3 |
-| GitHub CLI | `gh`, `hub` | `oct-logo-github` | U+F470 |
-| GitLab CLI | `glab` | `dev-gitlab` | U+E7EB |
-| Rust | `cargo`, `rustc`, `rust-analyzer` | `md-language-rust` | U+F1617 |
-| Python | `python`, `python3`, `ipython`, `pip`, `pip3` | `md-language-python` | U+F0320 |
-| Go | `go`, `gofmt`, `gopls` | `dev-go` | U+E724 |
-| Java | `java`, `javac` | `dev-java` | U+E738 |
-| Maven | `mvn`, `mvnw` | `dev-maven` | U+E82C |
-| Gradle | `gradle`, `gradlew` | `dev-gradle` | U+E7F2 |
-| Ruby | `ruby`, `irb`, `bundle`, `bundler`, `gem`, `rails` | `dev-ruby` | U+E739 |
-| PHP | `php`, `php-fpm` | `dev-php` | U+E73D |
-| Composer | `composer` | `dev-composer` | U+E783 |
-| Lua | `lua`, `luajit` | `dev-lua` | U+E826 |
-| Swift | `swift`, `swiftc` | `dev-swift` | U+E755 |
-| Zig | `zig` | `dev-zig` | U+E8EF |
-| .NET | `dotnet` | `dev-dotnet` | U+E77F |
-| Node.js | `node`, `nodejs` | `dev-nodejs` | U+E719 |
-| npm | `npm`, `npx` | `dev-npm` | U+E71E |
-| pnpm | `pnpm` | `dev-pnpm` | U+E865 |
-| Yarn | `yarn`, `yarnpkg` | `dev-yarn` | U+E8EC |
-| Deno | `deno` | `dev-denojs` | U+E7C0 |
-| Bun | `bun` | `dev-bun` | U+E76F |
-| Docker | `docker`, `docker-compose` | `dev-docker` | U+E7B0 |
-| Podman | `podman` | `dev-podman` | U+E866 |
-| Make | `make`, `gmake` | `md-hammer-wrench` | U+F1323 |
-| CMake | `cmake` | `dev-cmake` | U+E794 |
-| Ninja | `ninja` | `md-ninja` | U+F0774 |
-| Kubernetes | `kubectl`, `k9s`, `minikube` | `dev-kubernetes` | U+E81D |
-| Helm | `helm` | `dev-helm` | U+E7FB |
-| Terraform / OpenTofu | `terraform`, `tofu`, `opentofu` | `dev-terraform` | U+E8BD |
-| Ansible | `ansible`, `ansible-playbook` | `dev-ansible` | U+E723 |
-| Pulumi | `pulumi` | `dev-pulumi` | U+E873 |
-| AWS CLI | `aws` | `dev-aws` | U+E7AD |
-| Azure CLI | `az`, `azure` | `dev-azure` | U+E754 |
-| Google Cloud CLI | `gcloud` | `dev-googlecloud` | U+E7F1 |
-| Cloudflare | `cloudflared`, `wrangler` | `dev-cloudflare` | U+E792 |
-| Vercel | `vercel` | `dev-vercel` | U+E8D3 |
-| Netlify | `netlify` | `dev-netlify` | U+E83C |
-| PostgreSQL | `psql`, `postgres`, `postmaster` | `dev-postgresql` | U+E76E |
-| MySQL | `mysql`, `mysqld` | `dev-mysql` | U+E704 |
-| MariaDB | `mariadb`, `mariadbd` | `dev-mariadb` | U+E828 |
-| Redis | `redis-cli`, `redis-server`, `redis-sentinel` | `dev-redis` | U+E76D |
-| SQLite | `sqlite`, `sqlite3` | `dev-sqlite` | U+E7C4 |
-| MongoDB | `mongo`, `mongod`, `mongosh` | `dev-mongodb` | U+E7A4 |
+| `default` | Fallback only | `fa-terminal` | U+F120 |
+| `folder` | Fallback only | `fa-folder` | U+F07B |
+| `claude` | `claude`, `claude-code` | `cod-claude` | U+EC82 |
+| `codex` | `codex` | `cod-openai` | U+EC81 |
+| `copilot` | `copilot`, `github-copilot`, `github-copilot-cli` | `cod-copilot` | U+EC1E |
+| `gemini` | `gemini` | `md-star_four_points` | U+F0AE2 |
+| `cursor` | `cursor-agent`, `cursor` | `cod-cursor` | U+EC5C |
+| `devin` | `devin` | `cod-robot` | U+EC20 |
+| `agy` | `agy` | `md-orbit` | U+F0018 |
+| `cline` | `cline` | `md-console_line` | U+F07B7 |
+| `omp` | `omp` | `cod-layers` | U+EBD2 |
+| `mastracode` | `mastracode` | `md-matrix` | U+F0628 |
+| `opencode` | `opencode` | `fa-codepen` | U+F1CB |
+| `pi` | `pi` | `md-pi` | U+F03FF |
+| `kimi` | `kimi` | `md-alpha_k_box` | U+F0B12 |
+| `kiro` | `kiro`, `kiro-cli` | `cod-wand` | U+EBCF |
+| `droid` | `droid` | `md-android` | U+F0032 |
+| `amp` | `amp` | `md-flash` | U+F0241 |
+| `grok` | `grok` | `cod-lightbulb` | U+EA61 |
+| `hermes` | `hermes` | `md-feather` | U+F06D3 |
+| `kilo` | `kilo`, `kilocode` | `md-gauge` | U+F029A |
+| `qodercli` | `qodercli` | `md-qrcode` | U+F0432 |
+| `qwen` | `qwen` | `fa-cubes` | U+F1B3 |
+| `letta` | `letta` | `md-cube_outline` | U+F01A7 |
+| `maki` | `maki` | `cod-compass` | U+EBD5 |
+| `muse` | `muse` | `cod-music` | U+EC1B |
+| `zsh` | `zsh` | `dev-ohmyzsh` | U+E84F |
+| `bash` | `bash` | `dev-bash` | U+E760 |
+| `fish` | `fish` | `fa-fish` | U+EE41 |
+| `sh` | `sh`, `dash` | `cod-terminal` | U+EA85 |
+| `pwsh` | `pwsh`, `powershell` | `cod-terminal_powershell` | U+EBC7 |
+| `cmd` | `cmd` | `cod-terminal_cmd` | U+EBC4 |
+| `vim` | `vim`, `vi`, `nvi` | `custom-vim` | U+E62B |
+| `neovim` | `nvim` | `custom-neovim` | U+E6AE |
+| `vscode` | `code`, `code-insiders`, `codium`, `vscodium` | `dev-vscode` | U+E8DA |
+| `emacs` | `emacs`, `emacsclient` | `dev-emacs` | U+E7CF |
+| `nano` | `nano` | `dev-nano` | U+E838 |
+| `ssh` | `ssh`, `mosh` | `md-ssh` | U+F08C0 |
+| `tmux` | `tmux` | `cod-terminal_tmux` | U+EBC8 |
+| `rmux` | `rmux`, `herdr` | `md-view_quilt` | U+F0574 |
+| `screen` | `screen` | `cod-screen_full` | U+EB4C |
+| `git` | `git`, `lazygit`, `tig` | `fa-git` | U+F1D3 |
+| `github` | `gh`, `hub` | `oct-logo_github` | U+F470 |
+| `gitlab` | `glab` | `dev-gitlab` | U+E7EB |
+| `rust` | `cargo`, `rustc`, `rust-analyzer` | `md-language_rust` | U+F1617 |
+| `python` | `python`, `python3`, `ipython`, `pip`, `pip3` | `md-language_python` | U+F0320 |
+| `go` | `go`, `gofmt`, `gopls` | `dev-go` | U+E724 |
+| `java` | `java`, `javac` | `dev-java` | U+E738 |
+| `maven` | `mvn`, `mvnw` | `dev-maven` | U+E82C |
+| `gradle` | `gradle`, `gradlew` | `dev-gradle` | U+E7F2 |
+| `ruby` | `ruby`, `irb`, `bundle`, `bundler`, `gem`, `rails` | `dev-ruby` | U+E739 |
+| `php` | `php`, `php-fpm` | `dev-php` | U+E73D |
+| `composer` | `composer` | `dev-composer` | U+E783 |
+| `lua` | `lua`, `luajit` | `dev-lua` | U+E826 |
+| `swift` | `swift`, `swiftc` | `dev-swift` | U+E755 |
+| `zig` | `zig` | `dev-zig` | U+E8EF |
+| `dotnet` | `dotnet` | `dev-dotnet` | U+E77F |
+| `node` | `node`, `nodejs` | `dev-nodejs` | U+E719 |
+| `npm` | `npm`, `npx` | `dev-npm` | U+E71E |
+| `pnpm` | `pnpm` | `dev-pnpm` | U+E865 |
+| `yarn` | `yarn`, `yarnpkg` | `dev-yarn` | U+E8EC |
+| `deno` | `deno` | `dev-denojs` | U+E7C0 |
+| `bun` | `bun` | `dev-bun` | U+E76F |
+| `make` | `make`, `gmake` | `md-hammer_wrench` | U+F1323 |
+| `cmake` | `cmake` | `dev-cmake` | U+E794 |
+| `ninja` | `ninja` | `md-ninja` | U+F0774 |
+| `docker` | `docker`, `docker-compose` | `dev-docker` | U+E7B0 |
+| `podman` | `podman` | `dev-podman` | U+E866 |
+| `kubernetes` | `kubectl`, `k9s`, `minikube` | `dev-kubernetes` | U+E81D |
+| `helm` | `helm` | `dev-helm` | U+E7FB |
+| `terraform` | `terraform`, `tofu`, `opentofu` | `dev-terraform` | U+E8BD |
+| `ansible` | `ansible`, `ansible-playbook` | `dev-ansible` | U+E723 |
+| `pulumi` | `pulumi` | `dev-pulumi` | U+E873 |
+| `aws` | `aws` | `dev-amazonwebservices` | U+E7AD |
+| `azure` | `az`, `azure` | `dev-azure` | U+E754 |
+| `gcloud` | `gcloud` | `dev-googlecloud` | U+E7F1 |
+| `cloudflare` | `cloudflared`, `wrangler` | `dev-cloudflare` | U+E792 |
+| `vercel` | `vercel` | `dev-vercel` | U+E8D3 |
+| `netlify` | `netlify` | `dev-netlify` | U+E83C |
+| `postgres` | `psql`, `postgres`, `postmaster` | `dev-postgresql` | U+E76E |
+| `mysql` | `mysql`, `mysqld` | `dev-mysql` | U+E704 |
+| `mariadb` | `mariadb`, `mariadbd` | `dev-mariadb` | U+E828 |
+| `redis` | `redis-cli`, `redis-server`, `redis-sentinel` | `dev-redis` | U+E76D |
+| `sqlite` | `sqlite`, `sqlite3` | `dev-sqlite` | U+E7C4 |
+| `mongodb` | `mongo`, `mongod`, `mongosh` | `dev-mongodb` | U+E7A4 |
+| `monitor` | `top`, `htop`, `btop` | `md-chart_areaspline` | U+F0127 |
+| `pager` | `less`, `more`, `man` | `md-book_open` | U+F00BD |
+| `homebrew` | `brew` | `dev-homebrew` | U+E7FD |
+| `nix` | `nix`, `nix-shell` | `md-nix` | U+F1105 |
 
 ### Shaping and fallback
 

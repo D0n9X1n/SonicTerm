@@ -1,5 +1,32 @@
 use super::*;
 
+/// Direct-launch filenames normalize once for icon lookup while their displayed body stays verbatim.
+#[test]
+fn direct_launch_normalizes_filename_once_without_renormalizing_foreground() {
+    assert_eq!(
+        format_tab_title_launched(0, None, None, None, Some(r"C:\Tools\-NVIM.EXE")),
+        "#1 \u{e6ae} C:\\Tools\\-NVIM.EXE"
+    );
+    assert_eq!(
+        format_tab_title_launched(0, None, Some("-zsh"), None, Some("NVIM.EXE")),
+        "#1 \u{f120} NVIM.EXE"
+    );
+}
+
+/// The tab formatter uses the approved distinct AI, editor, multiplexer, and terminal fallback glyphs.
+#[test]
+fn approved_tab_icons_reach_formatted_titles() {
+    for (process, glyph) in [
+        ("claude", '\u{ec82}'),
+        ("copilot", '\u{ec1e}'),
+        ("nvim", '\u{e6ae}'),
+        ("tmux", '\u{ebc8}'),
+        ("unknown", '\u{f120}'),
+    ] {
+        assert_eq!(format_tab_title(0, None, Some(process), None), format!("#1 {glyph} shell"));
+    }
+}
+
 struct ProcessFamily {
     category: &'static str,
     application: &'static str,
@@ -13,15 +40,15 @@ const PROCESS_FAMILIES: &[ProcessFamily] = &[
         category: "AI",
         application: "Claude Code",
         aliases: &["claude", "claude-code"],
-        icon: '\u{f0674}',
-        glyph: "md-creation",
+        icon: '\u{ec82}',
+        glyph: "custom-claude",
     },
     ProcessFamily {
         category: "AI",
         application: "GitHub Copilot CLI",
         aliases: &["copilot", "github-copilot", "github-copilot-cli"],
-        icon: '\u{f4b8}',
-        glyph: "oct-copilot",
+        icon: '\u{ec1e}',
+        glyph: "custom-copilot",
     },
     ProcessFamily {
         category: "Shell",
@@ -48,7 +75,7 @@ const PROCESS_FAMILIES: &[ProcessFamily] = &[
         category: "Shell",
         application: "POSIX shell",
         aliases: &["sh", "dash"],
-        icon: '\u{e691}',
+        icon: '\u{ea85}',
         glyph: "seti-shell",
     },
     ProcessFamily {
@@ -68,7 +95,7 @@ const PROCESS_FAMILIES: &[ProcessFamily] = &[
     ProcessFamily {
         category: "Editor",
         application: "Vim / Neovim",
-        aliases: &["nvim", "vim", "vi", "nvi"],
+        aliases: &["vim", "vi", "nvi"],
         icon: '\u{e62b}',
         glyph: "custom-vim",
     },
@@ -103,7 +130,7 @@ const PROCESS_FAMILIES: &[ProcessFamily] = &[
     ProcessFamily {
         category: "Remote / mux",
         application: "rmux / tmux / herdr",
-        aliases: &["rmux", "tmux", "herdr"],
+        aliases: &["rmux", "herdr"],
         icon: '\u{f0574}',
         glyph: "md-view-quilt",
     },
@@ -452,7 +479,7 @@ fn cwd_takes_precedence_and_is_reduced_to_two_components() {
     let title =
         format_tab_title(2, Some("/Users/alice/project/"), Some("NVIM"), Some("ignored raw title"));
 
-    assert_eq!(title, "#3 \u{e62b} alice/project");
+    assert_eq!(title, "#3 \u{e6ae} alice/project");
 }
 
 // Multiplexer titles identify the selected session/window even when its shell reports a CWD.
@@ -486,9 +513,9 @@ fn cwd_reduction_handles_root_single_and_repeated_separators() {
 
 #[test]
 fn raw_titles_are_trimmed_and_blank_titles_fall_back_to_shell() {
-    assert_eq!(format_tab_title(0, None, None, Some("  build log  ")), "#1 \u{f489} build log");
-    assert_eq!(format_tab_title(0, None, None, Some(" \t\n ")), "#1 \u{f489} shell");
-    assert_eq!(format_tab_title(0, None, None, None), "#1 \u{f489} shell");
+    assert_eq!(format_tab_title(0, None, None, Some("  build log  ")), "#1 \u{f120} build log");
+    assert_eq!(format_tab_title(0, None, None, Some(" \t\n ")), "#1 \u{f120} shell");
+    assert_eq!(format_tab_title(0, None, None, None), "#1 \u{f120} shell");
 }
 
 #[test]
@@ -497,7 +524,7 @@ fn unknown_processes_use_context_sensitive_fallback_icons() {
         format_tab_title(0, Some("/work/tree"), Some("tool"), None),
         "#1 \u{f07b} work/tree"
     );
-    assert_eq!(format_tab_title(0, None, Some("tool"), Some("remote")), "#1 \u{f489} remote");
+    assert_eq!(format_tab_title(0, None, Some("tool"), Some("remote")), "#1 \u{f120} remote");
 }
 
 #[test]
@@ -523,11 +550,11 @@ fn claude_and_copilot_are_distinct_non_generic_icons() {
     let claude = icon_for_process(Some("claude"), false);
     let copilot = icon_for_process(Some("copilot"), false);
 
-    assert_eq!(claude, '\u{f0674}');
-    assert_eq!(copilot, '\u{f4b8}');
+    assert_eq!(claude, '\u{ec82}');
+    assert_eq!(copilot, '\u{ec1e}');
     assert_ne!(claude, copilot);
-    assert!(!['\u{f07b}', '\u{f489}'].contains(&claude));
-    assert!(!['\u{f07b}', '\u{f489}'].contains(&copilot));
+    assert!(!['\u{f07b}', '\u{f120}'].contains(&claude));
+    assert!(!['\u{f07b}', '\u{f120}'].contains(&copilot));
 }
 
 #[test]
@@ -545,55 +572,20 @@ fn corrected_families_do_not_use_stale_bundled_glyphs() {
 
 #[test]
 fn process_matching_is_exact_and_does_not_parse_paths_arguments_or_titles() {
-    assert_eq!(icon_for_process(Some("/usr/bin/node"), false), '\u{f489}');
-    assert_eq!(icon_for_process(Some("node --version"), false), '\u{f489}');
-    assert_eq!(icon_for_process(Some("node.exe"), false), '\u{f489}');
-    assert_eq!(format_tab_title(0, None, Some("unknown"), Some("node")), "#1 \u{f489} node");
+    assert_eq!(icon_for_process(Some("/usr/bin/node"), false), '\u{f120}');
+    assert_eq!(icon_for_process(Some("node --version"), false), '\u{f120}');
+    assert_eq!(icon_for_process(Some("node.exe"), false), '\u{f120}');
+    assert_eq!(format_tab_title(0, None, Some("unknown"), Some("node")), "#1 \u{f120} node");
 }
 
-/// Every `'\u{…}'` literal inside `icon_for_process` in `source`, the text of `tab_title.rs`.
-fn mapped_icons(source: &str) -> std::collections::BTreeSet<char> {
-    // A CRLF checkout ends the mapping with "\r\n}\r\n"; normalize so the LF delimiter matches.
-    let source = source.replace("\r\n", "\n");
-    let start = source.find("fn icon_for_process(").expect("the mapping");
-    let end = start + source[start..].find("\n}\n").expect("the mapping's end");
-    source[start..end]
-        .split("'\\u{")
-        .skip(1)
-        .map(|rest| {
-            let hex = rest.split('}').next().expect("a closing brace");
-            char::from_u32(u32::from_str_radix(hex, 16).expect("hex")).expect("a scalar value")
-        })
-        .collect()
-}
-
-/// The icon scan reads the same glyphs from an LF and a CRLF checkout of `tab_title.rs`, so a
-/// Windows checkout with CRLF line endings finds the mapping's end instead of panicking.
+/// The public working set equals the typed builtin table and contains no duplicate glyphs.
 #[test]
-fn program_icon_scan_is_independent_of_line_endings() {
-    let lf_source = include_str!("tab_title.rs").replace("\r\n", "\n");
-    let crlf_source = lf_source.replace('\n', "\r\n");
-    let from_lf = mapped_icons(&lf_source);
-    assert!(!from_lf.is_empty(), "the LF scan finds the mapping's icons");
-    assert_eq!(mapped_icons(&crlf_source), from_lf);
-}
-
-/// Every glyph `icon_for_process` can return is listed in `PROGRAM_ICONS`, which the glyph
-/// working-set helper measures in the tab-title strike: each `'\u{…}'` literal in the mapping's
-/// source, every approved family's icon and both fallbacks. A new match arm whose glyph is not
-/// listed fails here instead of leaving a resident tab-title tile the helper never measured.
-#[test]
-fn program_icons_list_every_glyph_the_mapping_returns() {
-    let mapped = mapped_icons(include_str!("tab_title.rs"));
+fn program_icons_list_every_builtin_glyph_once() {
+    let mapped: std::collections::BTreeSet<char> =
+        crate::tab_icons::BUILTIN_ICONS.iter().map(|family| family.glyph).collect();
     let listed: std::collections::BTreeSet<char> = PROGRAM_ICONS.iter().copied().collect();
-    assert_eq!(listed.len(), PROGRAM_ICONS.len(), "no icon is listed twice");
-    assert_eq!(mapped, listed, "the mapping's glyphs and PROGRAM_ICONS differ");
-    for family in PROCESS_FAMILIES {
-        assert!(listed.contains(&family.icon), "{} is not listed", family.glyph);
-    }
-    for fallback in [icon_for_process(None, true), icon_for_process(None, false)] {
-        assert!(listed.contains(&fallback), "fallback {fallback:?} is not listed");
-    }
+    assert_eq!(listed.len(), PROGRAM_ICONS.len());
+    assert_eq!(mapped, listed);
 }
 
 /// A direct launch's program names the body only when there is no OSC title, no folder and no
@@ -601,8 +593,8 @@ fn program_icons_list_every_glyph_the_mapping_returns() {
 #[test]
 fn a_launched_program_is_the_last_fallback_before_shell() {
     let launched = Some("sleep");
-    assert_eq!(format_tab_title_launched(0, None, None, None, launched), "#1 \u{F489} sleep");
-    assert_eq!(format_tab_title_launched(0, None, None, None, None), "#1 \u{F489} shell");
+    assert_eq!(format_tab_title_launched(0, None, None, None, launched), "#1 \u{F120} sleep");
+    assert_eq!(format_tab_title_launched(0, None, None, None, None), "#1 \u{F120} shell");
     assert!(format_tab_title_launched(0, Some("/w/project"), None, None, launched)
         .ends_with(" w/project"));
     assert!(format_tab_title_launched(0, None, None, Some("own title"), launched)
@@ -611,7 +603,7 @@ fn a_launched_program_is_the_last_fallback_before_shell() {
     assert!(format_tab_title_launched(0, None, None, None, Some("  ")).ends_with(" shell"));
     assert!(format_tab_title_launched(0, None, None, Some(" "), launched).ends_with(" sleep"));
     // The launched name gives the icon only until the foreground process is known.
-    assert_eq!(format_tab_title_launched(0, None, None, None, Some("nvim")), "#1 \u{E62B} nvim");
+    assert_eq!(format_tab_title_launched(0, None, None, None, Some("nvim")), "#1 \u{E6AE} nvim");
     assert_eq!(
         format_tab_title_launched(0, None, Some("zsh"), None, Some("nvim")),
         "#1 \u{E84F} nvim"

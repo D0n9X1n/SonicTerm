@@ -62,7 +62,8 @@ pub fn format_tab_title_launched(
 ) -> String {
     let launched = launched.map(str::trim).filter(|name| !name.is_empty());
     let tab_number = index + 1;
-    let icon = icon_for_process(process.or(launched), cwd.is_some());
+    let launched_key = launched.map(sonicterm_types::normalize_proc_name);
+    let icon = icon_for_process(process.or(launched_key.as_deref()), cwd.is_some());
 
     let raw_title = raw_title.map(str::trim).filter(|trimmed| !trimmed.is_empty());
     let multiplexer = process.is_some_and(|name| {
@@ -87,162 +88,11 @@ pub fn format_tab_title_launched(
     format!("#{tab_number} {icon} {body}")
 }
 
-/// Every glyph [`format_tab_title`] can put in a title's icon slot: each process family's Nerd
-/// Font icon, the folder fallback and the generic terminal fallback. The glyph working-set helper
-/// measures these in the tab-title strike, so a tab's icon is never a tile it did not count; a
-/// unit test pins this list to the mapping's literals.
-pub const PROGRAM_ICONS: &[char] = &[
-    '\u{F0674}',
-    '\u{F4B8}',
-    '\u{E84F}',
-    '\u{E760}',
-    '\u{EE41}',
-    '\u{E691}',
-    '\u{EBC7}',
-    '\u{EBC4}',
-    '\u{E62B}',
-    '\u{E8DA}',
-    '\u{E7CF}',
-    '\u{E838}',
-    '\u{F08C0}',
-    '\u{F0574}',
-    '\u{EB4C}',
-    '\u{F1D3}',
-    '\u{F470}',
-    '\u{E7EB}',
-    '\u{F1617}',
-    '\u{F0320}',
-    '\u{E724}',
-    '\u{E738}',
-    '\u{E82C}',
-    '\u{E7F2}',
-    '\u{E739}',
-    '\u{E73D}',
-    '\u{E783}',
-    '\u{E826}',
-    '\u{E755}',
-    '\u{E8EF}',
-    '\u{E77F}',
-    '\u{E719}',
-    '\u{E71E}',
-    '\u{E865}',
-    '\u{E8EC}',
-    '\u{E7C0}',
-    '\u{E76F}',
-    '\u{E7B0}',
-    '\u{E866}',
-    '\u{F1323}',
-    '\u{E794}',
-    '\u{F0774}',
-    '\u{E81D}',
-    '\u{E7FB}',
-    '\u{E8BD}',
-    '\u{E723}',
-    '\u{E873}',
-    '\u{E7AD}',
-    '\u{E754}',
-    '\u{E7F1}',
-    '\u{E792}',
-    '\u{E8D3}',
-    '\u{E83C}',
-    '\u{E76E}',
-    '\u{E704}',
-    '\u{E828}',
-    '\u{E76D}',
-    '\u{E7C4}',
-    '\u{E7A4}',
-    '\u{F07B}',
-    '\u{F489}',
-];
+pub use crate::tab_icons::PROGRAM_ICONS;
 
-/// Pick the Nerd Font glyph for a process name. Returns the folder icon
-/// when `has_cwd` is true and the process is unknown / absent. Returns a
-/// terminal icon when neither is known.
+/// Choose an executable icon from one immutable policy snapshot.
 fn icon_for_process(process: Option<&str>, has_cwd: bool) -> char {
-    if let Some(process_name) = process {
-        // When: `process` reports a name, try its command-specific glyph before cwd and shell fallbacks.
-
-        // When: `process_name` is lowercased, each known command maps to its own Nerd Font glyph; unlisted
-        // names fall through to the cwd and terminal glyphs below.
-        match process_name.to_ascii_lowercase().as_str() {
-            "claude" | "claude-code" => return '\u{F0674}', // md-creation
-            "copilot" | "github-copilot" | "github-copilot-cli" => {
-                return '\u{F4B8}'; // oct-copilot
-            }
-            "zsh" => return '\u{E84F}',                 // dev-ohmyzsh
-            "bash" => return '\u{E760}',                // dev-bash
-            "fish" => return '\u{EE41}',                // fa-fish
-            "sh" | "dash" => return '\u{E691}',         // seti-shell
-            "pwsh" | "powershell" => return '\u{EBC7}', // cod-terminal-powershell
-            "cmd" => return '\u{EBC4}',                 // cod-terminal-cmd
-            "nvim" | "vim" | "vi" | "nvi" => return '\u{E62B}', // custom-vim
-            "code" | "code-insiders" | "codium" | "vscodium" => {
-                return '\u{E8DA}'; // dev-vscode
-            }
-            "emacs" | "emacsclient" => return '\u{E7CF}', // dev-emacs
-            "nano" => return '\u{E838}',                  // dev-nano
-            "ssh" | "mosh" => return '\u{F08C0}',         // md-ssh
-            "rmux" | "tmux" | "herdr" => return '\u{F0574}', // md-view-quilt: a split-pane layout
-            "screen" => return '\u{EB4C}',                // cod-screen-full
-            "git" | "lazygit" | "tig" => return '\u{F1D3}', // fa-git
-            "gh" | "hub" => return '\u{F470}',            // oct-logo-github
-            "glab" => return '\u{E7EB}',                  // dev-gitlab
-            "cargo" | "rustc" | "rust-analyzer" => return '\u{F1617}', // md-language-rust
-            "python" | "python3" | "ipython" | "pip" | "pip3" => {
-                return '\u{F0320}'; // md-language-python
-            }
-            "go" | "gofmt" | "gopls" => return '\u{E724}', // dev-go
-            "java" | "javac" => return '\u{E738}',         // dev-java
-            "mvn" | "mvnw" => return '\u{E82C}',           // dev-maven
-            "gradle" | "gradlew" => return '\u{E7F2}',     // dev-gradle
-            "ruby" | "irb" | "bundle" | "bundler" | "gem" | "rails" => {
-                return '\u{E739}'; // dev-ruby
-            }
-            "php" | "php-fpm" => return '\u{E73D}', // dev-php
-            "composer" => return '\u{E783}',        // dev-composer
-            "lua" | "luajit" => return '\u{E826}',  // dev-lua
-            "swift" | "swiftc" => return '\u{E755}', // dev-swift
-            "zig" => return '\u{E8EF}',             // dev-zig
-            "dotnet" => return '\u{E77F}',          // dev-dotnet
-            "node" | "nodejs" => return '\u{E719}', // dev-nodejs
-            "npm" | "npx" => return '\u{E71E}',     // dev-npm
-            "pnpm" => return '\u{E865}',            // dev-pnpm
-            "yarn" | "yarnpkg" => return '\u{E8EC}', // dev-yarn
-            "deno" => return '\u{E7C0}',            // dev-denojs
-            "bun" => return '\u{E76F}',             // dev-bun
-            "docker" | "docker-compose" => return '\u{E7B0}', // dev-docker
-            "podman" => return '\u{E866}',          // dev-podman
-            "make" | "gmake" => return '\u{F1323}', // md-hammer-wrench
-            "cmake" => return '\u{E794}',           // dev-cmake
-            "ninja" => return '\u{F0774}',          // md-ninja
-            "kubectl" | "k9s" | "minikube" => return '\u{E81D}', // dev-kubernetes
-            "helm" => return '\u{E7FB}',            // dev-helm
-            "terraform" | "tofu" | "opentofu" => return '\u{E8BD}', // dev-terraform
-            "ansible" | "ansible-playbook" => return '\u{E723}', // dev-ansible
-            "pulumi" => return '\u{E873}',          // dev-pulumi
-            "aws" => return '\u{E7AD}',             // dev-aws
-            "az" | "azure" => return '\u{E754}',    // dev-azure
-            "gcloud" => return '\u{E7F1}',          // dev-googlecloud
-            "cloudflared" | "wrangler" => return '\u{E792}', // dev-cloudflare
-            "vercel" => return '\u{E8D3}',          // dev-vercel
-            "netlify" => return '\u{E83C}',         // dev-netlify
-            "psql" | "postgres" | "postmaster" => return '\u{E76E}', // dev-postgresql
-            "mysql" | "mysqld" => return '\u{E704}', // dev-mysql
-            "mariadb" | "mariadbd" => return '\u{E828}', // dev-mariadb
-            "redis-cli" | "redis-server" | "redis-sentinel" => {
-                return '\u{E76D}'; // dev-redis
-            }
-            "sqlite" | "sqlite3" => return '\u{E7C4}', // dev-sqlite
-            "mongo" | "mongod" | "mongosh" => return '\u{E7A4}', // dev-mongodb
-            _ => {}
-        }
-    }
-    if has_cwd {
-        '\u{F07B}' // fa-folder
-    } else {
-        // When: `has_cwd` is false, no process or directory is known, so the generic glyph shows.
-        '\u{F489}' // oct-terminal — generic shell fallback
-    }
+    crate::tab_icons::tab_icon_policy().icon_for_process(process, has_cwd)
 }
 
 /// Take the trailing two components of a cwd, separated by `/`. Trailing

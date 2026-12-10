@@ -451,6 +451,62 @@ fn clear_shape_cache_clears_and_redraws_every_window_with_a_renderer() {
     }
 }
 
+/// Queue draining marks only untitled direct launches as generated; explicit titles and shell launches remain raw.
+#[test]
+fn queued_launches_seed_only_generated_direct_title_provenance() {
+    use sonicterm_types::{CommandLaunch, LaunchRequest, TerminalLaunch};
+
+    let _guard =
+        crate::launch_queue::TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _ = crate::launch_queue::drain();
+    sonicterm_ui::tab_icons::with_scoped_tab_icons(|| {
+        // A path beneath the executable cannot launch, so every branch runs without a child process.
+        let unavailable = std::env::current_exe().unwrap().join("unavailable-program");
+        let command = CommandLaunch { program: unavailable.clone().into(), args: Vec::new() };
+        let supplied_title = "#2 \u{ec82} literal";
+        let requests = vec![
+            LaunchRequest::Terminal(TerminalLaunch {
+                command: Some(command.clone()),
+                ..TerminalLaunch::default()
+            }),
+            LaunchRequest::Terminal(TerminalLaunch {
+                command: Some(command),
+                title: Some(supplied_title.to_owned()),
+                ..TerminalLaunch::default()
+            }),
+            LaunchRequest::Terminal(TerminalLaunch::default()),
+        ];
+        assert!(!crate::launch_queue::push_requests(requests));
+        let mut config = Config::default();
+        config.terminal.shell = Some(unavailable.to_string_lossy().into_owned());
+        let mut app = App::new(Theme::default(), config, Keymap::default());
+        app.__test_synthetic_main();
+        app.seed_initial_tabs();
+
+        let main = app.main().unwrap();
+        assert_eq!(main.tabs.len(), 3);
+        assert_eq!(main.tabs.active_index(), 2);
+        let tabs = main.tabs.tabs();
+        assert_eq!(tabs[0].label_source_pane, Some(main.tab_states[0].active_pane));
+        assert_eq!(
+            tabs[0].auto_title,
+            sonicterm_ui::tab_title::format_tab_title_launched(
+                0,
+                None,
+                None,
+                None,
+                Some("unavailable-program")
+            )
+        );
+        assert_eq!(tabs[1].label_source_pane, None);
+        assert_eq!(tabs[1].title, supplied_title);
+        assert_eq!(tabs[2].label_source_pane, None);
+        assert_eq!(tabs[2].title, "shell");
+        assert!(main.panes.values().all(|pane| pane.pty.is_none()));
+        assert_eq!(app.drain_launch_requests(), 0, "all three requests drain exactly once");
+    });
+}
+
 /// A queued terminal launch reaches `spawn_pane` as exactly that command, cwd, title and hold,
 /// names the tab and the native window, and drains once.
 #[cfg(unix)]

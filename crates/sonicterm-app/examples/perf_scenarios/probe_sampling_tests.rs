@@ -48,7 +48,7 @@ fn a_zero_attempt_none_between_qualifying_results_resets_without_rearming() {
     let start = Instant::now();
     let mut driver = barred_driver(start);
     assert!(driver.take_request());
-    let title = "#1 \u{F489} shell";
+    let title = "#1 \u{F120} shell";
     let first = retry_reading(title, Some(applied(start, 200, Some("sleep"))));
     let now = start + Duration::from_millis(210);
     assert_eq!(driver.observe(Some(one_frame()), &first, now), Some(Arm::Redraw));
@@ -163,7 +163,7 @@ fn the_probe_barrier_expects_the_apps_title_and_refuses_a_custom_one() {
         Probe::new(app, plan, request, PathBuf::from("unused"), now + Duration::from_secs(3600));
     let barrier = probe.atlas_retry_barrier("sleep", Some(now));
     assert_eq!(barrier.final_at, Some(now));
-    assert_eq!(barrier.expected_title.as_deref(), Some("#1 \u{F489} shell"));
+    assert_eq!(barrier.expected_title.as_deref(), Some("#1 \u{F120} shell"));
     assert_eq!(barrier.fixture_problem, None);
     probe.app.main_mut().expect("seeded main").tabs.set_active_custom_title("manual");
     let barrier = probe.atlas_retry_barrier("sleep", Some(now));

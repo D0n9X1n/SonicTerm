@@ -1,6 +1,47 @@
 use super::*;
 use std::time::{Duration, Instant};
 use unicode_width::UnicodeWidthChar;
+
+/// Indexed generated updates preserve activation, stored widths, custom bodies, and unrelated tab state.
+#[test]
+fn indexed_generated_titles_update_inactive_tabs_without_activation_or_measurement() {
+    let mut bar = marked_bar(2);
+    let now = Instant::now();
+    let id = bar.tabs()[1].id;
+    bar.set_custom_title(id, "mine");
+    bar.set_status_marker(1, Some(StatusMarker::Done));
+    bar.mark(1, |marks| marks.bell = true);
+    bar.refresh_content_widths(now, false, 1, false, column_width);
+    let widths = bar.laid_out_widths();
+    let activation = bar.activation;
+    bar.set_titles(1, "#2 \u{ec82} work".into(), Some("OSC name".into()), 42);
+    assert_eq!(bar.active_index(), 0);
+    assert_eq!(bar.activation, activation);
+    assert_eq!(bar.laid_out_widths(), widths);
+    let tab = &bar.tabs()[1];
+    assert_eq!(tab.title, "#2 \u{ec82} mine");
+    assert_eq!(tab.icon_title.as_deref(), Some("OSC name"));
+    assert_eq!(tab.label_source_pane, Some(42));
+    assert_eq!(tab.status, Some(StatusMarker::Done));
+    assert!(tab.marks.bell);
+}
+
+/// Raw setters revoke generated provenance even when their bytes equal the previously generated title.
+#[test]
+fn raw_title_setters_clear_generated_ownership_without_changing_text() {
+    let mut bar = TabBar::new();
+    let id = bar.push(Tab::new("placeholder"));
+    let title = "#1 \u{ec82} work".to_owned();
+    bar.set_active_titles(title.clone(), None, 42);
+    bar.set_active_title(title.clone());
+    assert_eq!(bar.active().unwrap().label_source_pane, None);
+    assert_eq!(bar.active().unwrap().title, title);
+    bar.set_active_titles(title.clone(), None, 42);
+    bar.set_title(id, title.clone());
+    assert_eq!(bar.active().unwrap().label_source_pane, None);
+    assert_eq!(bar.active().unwrap().title, title);
+}
+
 /// Alerts remain semantic state, but do not add a dot, change measured content, or move the Done status slot.
 #[test]
 fn alert_marks_do_not_change_title_width_or_done_status_offset() {

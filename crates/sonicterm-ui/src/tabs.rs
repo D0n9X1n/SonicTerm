@@ -113,7 +113,7 @@ pub struct Tab {
     /// The active pane's OSC 1 name, which replaces the label's body under a user rename.
     pub icon_title: Option<String>,
     /// The pane whose title, directory, process and OSC 1 name the label was last built from;
-    /// `None` until a refresh names one.
+    /// `None` for raw titles; `Some` identifies formatter-owned text eligible for icon reload.
     pub label_source_pane: Option<u64>,
     pub custom_title: Option<String>,
     pub custom_color: Option<String>,
@@ -339,6 +339,7 @@ impl TabBar {
     /// Replace the automatic title of the tab with `id`. No-op if not found.
     pub fn set_title(&mut self, id: TabId, title: impl Into<String>) {
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.label_source_pane = None;
             tab.set_auto_title(title.into());
         }
     }
@@ -346,6 +347,7 @@ impl TabBar {
     /// Replace the automatic title of the currently-active tab. No-op if empty.
     pub fn set_active_title(&mut self, title: impl Into<String>) {
         if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.label_source_pane = None;
             tab.set_auto_title(title.into());
         }
     }
@@ -358,7 +360,18 @@ impl TabBar {
         icon_title: Option<String>,
         source_pane: u64,
     ) {
-        if let Some(tab) = self.tabs.get_mut(self.active) {
+        self.set_titles(self.active, title, icon_title, source_pane);
+    }
+
+    /// Replace one generated title and its OSC 1 body without activating or measuring the tab.
+    pub fn set_titles(
+        &mut self,
+        index: usize,
+        title: String,
+        icon_title: Option<String>,
+        source_pane: u64,
+    ) {
+        if let Some(tab) = self.tabs.get_mut(index) {
             tab.icon_title = icon_title;
             tab.label_source_pane = Some(source_pane);
             tab.set_auto_title(title);

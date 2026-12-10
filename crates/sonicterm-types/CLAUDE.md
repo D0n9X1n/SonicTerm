@@ -10,6 +10,7 @@ window/clipboard/PTY boundaries, and the legacy painter compatibility seam.
 - `action.rs`, `mod_key.rs`, `window_key.rs` - input/action contracts.
 - `open_script.rs`, `launch_request.rs` - launch contracts: script drafts, terminal and
   direct-command launches, and the typed pane exit status.
+- `process_name.rs` - executable-name normalization shared by process probes and tab-icon overrides.
 - `traits/` - window, clipboard, and PTY seams plus legacy painter compatibility types.
 - `lib.rs` - crate-level exports.
 

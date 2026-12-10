@@ -37,6 +37,8 @@ pub(crate) struct NativeTitleState {
     tab_title: Option<String>,
     /// The active tab's custom title the applied title was composed from.
     custom_title: Option<String>,
+    /// Whether the automatic title is formatter-owned rather than literal user text.
+    generated_title: bool,
     /// The title last handed to the native window; `None` before the first write.
     applied: Option<String>,
     /// When `applied` was written.
@@ -63,6 +65,7 @@ impl NativeTitleState {
             && self.tab_id == tab.map(|tab| tab.id)
             && self.tab_title.as_deref() == tab.map(|tab| tab.auto_title.as_str())
             && self.custom_title.as_deref() == tab.and_then(|tab| tab.custom_title.as_deref())
+            && self.generated_title == tab.is_some_and(|tab| tab.label_source_pane.is_some())
     }
 
     /// Record the inputs a title is now composed from.
@@ -71,6 +74,7 @@ impl NativeTitleState {
         self.tab_id = tab.map(|tab| tab.id);
         self.tab_title = tab.map(|tab| tab.auto_title.clone());
         self.custom_title = tab.and_then(|tab| tab.custom_title.clone());
+        self.generated_title = tab.is_some_and(|tab| tab.label_source_pane.is_some());
     }
 
     /// When a throttled title is due, if one waits.
@@ -90,7 +94,12 @@ pub(super) fn tab_display_body(tab: &Tab) -> &str {
         return custom;
     }
     // The caption reads the automatic title, so a program's OSC 1 tab name never reaches it.
-    formatted_body(&tab.auto_title).unwrap_or(&tab.auto_title)
+    if tab.label_source_pane.is_some() {
+        formatted_body(&tab.auto_title).unwrap_or(&tab.auto_title)
+    } else {
+        // When: label_source_pane is absent, even formatted-looking text belongs to the user or launcher.
+        &tab.auto_title
+    }
 }
 
 /// The body of a title the tab formatter produced, `#<digits> <icon> <body>`, where the icon is
@@ -104,7 +113,7 @@ fn formatted_body(title: &str) -> Option<&str> {
     }
     let mut after_index = rest[digits..].strip_prefix(' ')?.chars();
     let icon = after_index.next()?;
-    if !sonicterm_ui::tab_title::PROGRAM_ICONS.contains(&icon) {
+    if !sonicterm_ui::tab_icons::tab_icon_policy().contains_glyph(icon) {
         // When: icon is not a formatter glyph, the text after `#N` is a user's own words.
         return None;
     }

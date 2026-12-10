@@ -9,7 +9,8 @@ process information.
 - `pty_direct.rs` - Unix direct launches: own PTY pair, `execve`-only child, descriptor sweep.
 - `command_resolve.rs` - program resolution for direct command launches.
 - `foreground_proc.rs` - foreground command detection.
-- `proc_info.rs` - process metadata helpers.
+- `proc_info.rs` - process metadata helpers and the shared name-normalizer re-export.
+- `proc_info_macos.rs`, `fg_select.rs` - exact-size macOS metadata/descriptor reads and pure foreground selection.
 - `lib.rs` - public exports.
 - `conpty_fixture.rs`, `conpty_fixture_windows.rs`, `conpty_fixture_clock.rs` - the F-ConPTY
   real-pseudoconsole protocol fixture (sentinel scanner, outcomes, packaged/system hosts, and the

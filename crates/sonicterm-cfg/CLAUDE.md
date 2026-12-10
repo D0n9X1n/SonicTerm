@@ -9,6 +9,7 @@ and target safety. This crate is the only place that should parse
 - `config.rs` - user config schema, defaults, load/fallback behavior; private siblings
   `config_persist.rs`, `config_status_save.rs`, and `config_template.rs` own atomic persistence,
   comment-preserving status-list edits, and the starter template.
+- `tab_icons.rs` - raw icon override validation, normalized-key collision checks, and per-entry warnings.
 - `theme.rs` - theme schema and named/path loading.
 - `keymap.rs` - keymap schema and action binding resolution.
 - `assets.rs` - bundled and user asset directory lookup.

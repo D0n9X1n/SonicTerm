@@ -114,11 +114,14 @@ Android 和非 macOS Unix 目标启用；`config`、`freetype`、`harfbuzz` 是�
 ### `sonicterm-types`
 
 **职责：** 供整个 workspace 共用的轻量契约，包括单元格、几何、颜色（含窗格程序设置的颜色覆盖）、操作、
-修饰键、字形/窗口/超链接标识、shell 引用、粘贴编码、资源类型和后端 trait。
+修饰键、字形/窗口/超链接标识、shell 引用、粘贴编码、可执行文件名规范化、资源类型和后端 trait。
 
 **第一方依赖：** 无。
 
-**阅读：** `src/{cell,action,glyph_key,geom,resource}.rs`、`src/traits/`。
+**阅读：** `src/{cell,action,glyph_key,geom,process_name,resource}.rs`、`src/traits/`。
+
+`normalize_proc_name` 为进程探测和标签页图标覆盖生成同一个 key：按两种路径分隔符取文件名，
+去掉一个登录 shell 前缀，按 ASCII 转为小写，再去掉一个 `.exe` 后缀。IO crate 重新导出此函数。
 
 ### `sonicterm-resource`
 
@@ -187,7 +190,10 @@ grant 可以接纳。接纳关闭后，不再走这条正常重试路径。
 
 **第一方依赖：** `sonicterm-types`。
 
-**阅读：** `src/{pty,proc_info,foreground_proc}.rs`。
+**阅读：** `src/{pty,proc_info,proc_info_macos,fg_select,foreground_proc}.rs`。
+
+`fg_select` 根据保序的批量快照对 macOS 前台候选排序；`proc_info_macos` 负责精确大小的原生
+元数据读取和 tty 描述符读取。纯选择器也会在其它平台的测试中编译。
 
 ## 配置、界面与帧数据
 
@@ -215,6 +221,8 @@ grant 可以接纳。接纳关闭后，不再走这条正常重试路径。
 `config.rs` 保留配置结构与加载 API；私有同级文件 `config_persist.rs`、
 `config_status_save.rs` 和 `config_template.rs` 分别负责原子保存、保留注释的状态栏列表编辑
 和初始配置模板。公开配置路径保持不变。
+`tab_icons.rs` 把原始 `[tab_icons]` 条目解析为校验后的用户覆盖和逐条警告。
+配置往返保存时保留原始条目；默认配置不含图标覆盖。
 
 ### `sonicterm-ui`
 

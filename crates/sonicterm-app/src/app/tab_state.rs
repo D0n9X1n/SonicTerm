@@ -263,6 +263,17 @@ pub fn refresh_active_tab_title(
     parser: &Parser,
     tab_idx: usize,
 ) -> Option<String> {
+    refresh_tab_title(tabs, tab_idx, pane_id, pane, parser)
+}
+
+/// Refresh the indexed tab from its own active pane without activating or measuring it.
+pub(super) fn refresh_tab_title(
+    tabs: &mut sonicterm_ui::tabs::TabBar,
+    tab_idx: usize,
+    pane_id: u64,
+    pane: &PaneState,
+    parser: &Parser,
+) -> Option<String> {
     let cwd = parser.cwd().map(str::to_string);
     let raw_title = parser.title().map(str::to_string);
     tabs.set_foreground_privileged(tab_idx, cached_foreground_privileged(pane));
@@ -281,8 +292,8 @@ pub fn refresh_active_tab_title(
     );
     // The active pane's OSC 1 name names the label only; a blank one names nothing.
     let icon_title = parser.icon_title().map(str::trim).filter(|name| !name.is_empty());
-    let Some(tab) = tabs.active() else {
-        // When: tabs has no active tab, there is no label to refresh.
+    let Some(tab) = tabs.tabs().get(tab_idx) else {
+        // When: tab_idx addresses no tab, there is no label to refresh.
         return None;
     };
     if tab.auto_title == auto_title
@@ -294,8 +305,8 @@ pub fn refresh_active_tab_title(
         return None;
     }
     let shown = tab.title.clone();
-    tabs.set_active_titles(auto_title, icon_title.map(str::to_string), pane_id);
-    let title = tabs.active().map(|tab| tab.title.clone())?;
+    tabs.set_titles(tab_idx, auto_title, icon_title.map(str::to_string), pane_id);
+    let title = tabs.tabs().get(tab_idx).map(|tab| tab.title.clone())?;
     (title != shown).then_some(title)
 }
 

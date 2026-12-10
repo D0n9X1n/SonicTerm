@@ -7,6 +7,32 @@ use sonicterm_ui::pane::Rect;
 
 use super::*;
 
+/// An untitled inactive launch records generated ownership so reload can replace its icon without visiting it.
+#[test]
+fn generated_inactive_launch_records_its_source_pane() {
+    let (mut app, anchor, _) = app_with_background_anchor();
+    let created = app.create_pane_at(anchor, Placement::Tab, AgentLaunch::default()).unwrap();
+    let window = app.main().unwrap();
+    assert_eq!(window.tabs.active_index(), 1);
+    assert_eq!(window.tabs.tabs()[2].label_source_pane, Some(created.pane_id));
+}
+
+/// A supplied title that resembles formatter output remains raw rather than becoming reload-owned text.
+#[test]
+fn formatted_looking_supplied_launch_title_remains_raw() {
+    let (mut app, anchor, _) = app_with_background_anchor();
+    let title = "#3 \u{e84f} literal".to_owned();
+    app.create_pane_at(
+        anchor,
+        Placement::Tab,
+        AgentLaunch { title: Some(title.clone()), ..Default::default() },
+    )
+    .unwrap();
+    let tab = &app.main().unwrap().tabs.tabs()[2];
+    assert_eq!(tab.label_source_pane, None);
+    assert_eq!(crate::app::native_title::tab_display_body(tab), title);
+}
+
 /// An app whose configured shell is a path below the test executable, so no shell launches and
 /// no user profile is read; panes are installed without a PTY.
 fn app_with_unavailable_shell() -> App {

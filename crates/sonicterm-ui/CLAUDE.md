@@ -7,6 +7,7 @@ scrollbar, broadcast UI, and shared UI tokens.
 
 ## Key files
 - `tabs.rs`, `tabbar_view.rs`, `tab_spans.rs`, `tab_title.rs` - tab UI.
+- `tab_icons.rs` - built-in executable glyphs and immutable process-wide override snapshots; tests use scoped thread-local policies.
 - `command_palette.rs`, `command_label.rs` - command UI; private `command_palette_modes.rs`,
   `command_palette_presentation.rs`, and `command_palette_actions.rs` hold typed modes, cached
   localized phrases, and the canonical action catalog without moving palette ownership.

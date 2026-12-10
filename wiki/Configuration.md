@@ -40,6 +40,40 @@ top-level unknown keys but loses comments, formatting, and nested unknown keys.
 | `tab_min_width` | `240` | Minimum width of one tab in logical pixels, so a short title such as `A` still gets a comfortable tab while the bar has room. It wins over a smaller `tab_max_width`, and the font/scale-derived readable minimum wins over it. When the tabs do not fit, they shrink below it, down to the readable minimum, before the bar shows an overflow selector, so it never moves the overflow threshold. Non-finite or non-positive values are ignored. |
 | `tab_max_width` | `320` | Maximum width of one tab in logical pixels. Each tab sizes to its content, measured in the tab font: the `#N` index and process icon, the privilege marker, the title, and the command-status badge while it is shown. That width is clamped between `tab_min_width` and this maximum; a larger `tab_min_width` wins over a smaller maximum, and the font/scale-derived readable minimum wins over both. A title is cut, with `…` at a grapheme boundary, only when its tab reaches this maximum or the bar is full. When the tabs do not fit, the widest tabs shrink first to one common width, which may go below `tab_min_width` down to the readable minimum, so short titles stay whole; when even the readable minimum does not fit, the bar shows an active-tab segment and an overflow selector, and extremely narrow windows relax the minimum to retain both hit zones. While a tab is pressed or dragged, or the pointer rests on the bar, a changed title, badge, privilege marker or program-status marker keeps the current tab widths; they update once no tab is pressed or dragged and the pointer leaves the bar. A config written by an earlier version still sets `tab_max_width = 240` and keeps that cap, so every tab is then 240 wide while the bar has room; remove the line or raise it to use the new default. Non-finite or non-positive values are ignored. Width-policy changes invalidate retained tab chrome even when terminal content is idle. |
 
+#### `[tab_icons]`
+
+Defaults live in code; this table is empty unless you override an icon. The starter
+config includes only commented examples. See the [built-in mapping](Rendering-and-Fonts#tab-title-process-icons).
+
+```toml
+[tab_icons]
+claude = ""
+nvim = ""
+```
+
+Keys are exact executable names or built-in family keys. Both path separators
+reduce to the basename; one login-shell `-` and one `.exe` suffix are removed,
+and ASCII letters become lowercase. A process-name override wins over its family
+key; otherwise the built-in icon applies. `folder` and `default` override the
+known-directory and generic-terminal fallbacks. For example, `python` covers the
+Python family, while `pip` can override only that executable.
+
+Each value must contain one Unicode scalar. Empty or multi-scalar strings,
+non-string values, whitespace, controls, ASCII letters/digits, `#`, `/` and `~`
+are rejected. An empty normalized key is rejected. When several keys normalize
+to the same name, all those entries are rejected. Each rejected entry emits a
+warning; valid entries and unrelated settings still load. A non-table value for
+`tab_icons` is a config parse error. Raw entries, including rejected ones, survive
+config serialization.
+
+Use **Reload Config** after editing the table. Once a tab's label has been
+generated, it refreshes even while inactive. Unformatted restored or newly opened
+tabs retain their text until their first normal title refresh. Removing an
+override restores its default.
+Raw launch titles, manual names, OSC 1 bodies and report-window titles are
+preserved. Widths still follow the normal hover/drag hold until the bar is
+released. Invalid entries are reported at startup and on reload.
+
 #### `[font]`
 
 | Key | Default | Behavior |

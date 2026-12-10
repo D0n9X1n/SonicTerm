@@ -47,13 +47,12 @@ fn the_harnesss_expected_title_equals_the_apps_for_both_final_names() {
     }
 }
 
-/// The failure Stage 1 recorded: a cached `bash` sample draws the E760 icon, and the later `sleep` sample
-/// replaces it with F489. The real `sh` mapping stays E691.
+/// Cached foreground samples select the shell-specific glyph or the generic terminal fallback.
 #[test]
 fn a_shell_then_sleep_cached_sample_changes_the_tab_icon() {
     let (mut tabs, mut pane, parser) = single_tab(b"");
     for (name, title) in
-        [("bash", "#1 \u{E760} shell"), ("sleep", "#1 \u{F489} shell"), ("sh", "#1 \u{E691} shell")]
+        [("bash", "#1 \u{E760} shell"), ("sleep", "#1 \u{F120} shell"), ("sh", "#1 \u{EA85} shell")]
     {
         cache(&mut pane, name);
         refresh_active_tab_title(&mut tabs, 0, &pane, &parser.lock(), 0);
@@ -84,6 +83,7 @@ fn without_osc1_the_label_and_caption_are_unchanged() {
             assert_eq!(tab.title, expected, "{name} {output:?}: label");
             let mut plain = Tab::new(expected.clone());
             plain.auto_title = expected;
+            plain.label_source_pane = Some(0);
             assert_eq!(
                 super::super::native_title::tab_display_body(tab),
                 super::super::native_title::tab_display_body(&plain),
@@ -155,10 +155,10 @@ fn a_direct_launch_keeps_its_program_name_until_it_reports_better() {
     let (mut tabs, mut pane, parser) = single_tab(b"");
     pane.launched_program = Some("sleep".into());
     refresh_active_tab_title(&mut tabs, 0, &pane, &parser.lock(), 0);
-    assert_eq!(tabs.active().map(|tab| tab.title.as_str()), Some("#1 \u{F489} sleep"));
+    assert_eq!(tabs.active().map(|tab| tab.title.as_str()), Some("#1 \u{F120} sleep"));
     cache(&mut pane, "sleep");
     refresh_active_tab_title(&mut tabs, 0, &pane, &parser.lock(), 0);
-    assert_eq!(tabs.active().map(|tab| tab.title.as_str()), Some("#1 \u{F489} sleep"));
+    assert_eq!(tabs.active().map(|tab| tab.title.as_str()), Some("#1 \u{F120} sleep"));
     parser.lock().advance(b"\x1b]7;file://localhost/work/project\x07");
     refresh_active_tab_title(&mut tabs, 0, &pane, &parser.lock(), 0);
     assert!(tabs.active().is_some_and(|tab| tab.title.ends_with(" work/project")));

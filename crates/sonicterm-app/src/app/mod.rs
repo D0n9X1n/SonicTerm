@@ -363,6 +363,7 @@ mod splitter_input;
 mod sync_clock;
 mod sync_frame;
 mod tab_gesture;
+mod tab_icon_reload;
 mod tab_state;
 pub use tab_state::{refresh_active_tab_title, TabState};
 pub mod tab_transfer;

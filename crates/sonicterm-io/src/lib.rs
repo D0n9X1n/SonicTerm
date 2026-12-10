@@ -10,6 +10,8 @@ pub mod command_resolve;
 pub mod conpty_fixture;
 #[cfg(windows)]
 mod conpty_runtime;
+#[cfg(any(target_os = "macos", test))]
+mod fg_select;
 #[cfg(windows)]
 pub mod foreground_proc;
 pub mod proc_info;

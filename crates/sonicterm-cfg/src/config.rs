@@ -50,6 +50,9 @@ pub struct Config {
     /// The local agent control server; see [`McpConfig`].
     #[serde(default)]
     pub mcp: McpConfig,
+    /// Raw executable-to-icon overrides, preserved even when individual entries fail validation.
+    #[serde(default, skip_serializing_if = "toml::Table::is_empty")]
+    pub tab_icons: toml::Table,
     /// Deprecated compatibility key for the former tab close `×` button.
     /// The button is no longer drawn, so this value currently has no visual
     /// effect. It remains deserializable so older config files keep loading.
@@ -582,6 +585,7 @@ impl Default for Config {
             appearance: AppearanceConfig::default(),
             render: RenderConfig::default(),
             mcp: McpConfig::default(),
+            tab_icons: toml::Table::new(),
             tab_close_button_color: None,
             tab_min_width: default_tab_min_width(),
             tab_max_width: default_tab_max_width(),
@@ -788,6 +792,7 @@ impl Config {
         match Self::load_strict(path) {
             Ok(cfg) => {
                 warnings.extend(cfg.status_line.unknown_keys_warning());
+                warnings.extend(crate::tab_icons::resolve_tab_icons(&cfg.tab_icons).1);
                 cfg
             }
             Err(error) => {
@@ -810,6 +815,7 @@ impl Config {
         match Self::load_strict(path) {
             Ok(cfg) => {
                 warnings.extend(cfg.status_line.unknown_keys_warning());
+                warnings.extend(crate::tab_icons::resolve_tab_icons(&cfg.tab_icons).1);
                 (cfg, None)
             }
             Err(error) => {

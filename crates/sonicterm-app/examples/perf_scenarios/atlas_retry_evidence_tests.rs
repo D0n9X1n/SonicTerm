@@ -7,7 +7,7 @@ use super::*;
 /// printable ASCII reads as its code point.
 #[test]
 fn escaped_text_is_one_ascii_line() {
-    assert_eq!(escape_text("#1 \u{E691} \"sh\"\\\n"), r#"#1 \u{e691} \"sh\"\\\u{a}"#);
+    assert_eq!(escape_text("#1 \u{EA85} \"sh\"\\\n"), r#"#1 \u{ea85} \"sh\"\\\u{a}"#);
     assert_eq!(escape_text("plain shell"), "plain shell");
 }
 
@@ -29,7 +29,7 @@ fn the_settle_log_separates_the_apps_cached_sample_from_the_harness_lookup() {
         event: "failure",
         observation: "before",
         settled_title: Some("#1 \u{E760} shell".to_owned()),
-        read_title: Some("#1 \u{F489} shell".to_owned()),
+        read_title: Some("#1 \u{F120} shell".to_owned()),
         app_cached: Some(CachedForeground {
             process: Some("sleep".to_owned()),
             sampled_rel_ms: 2_310,
@@ -50,7 +50,7 @@ fn the_settle_log_separates_the_apps_cached_sample_from_the_harness_lookup() {
     assert_eq!(
         evidence.line(),
         concat!(
-            r##"event=failure observation=before settled_title="#1 \u{e760} shell" read_title="#1 \u{f489} shell" "##,
+            r##"event=failure observation=before settled_title="#1 \u{e760} shell" read_title="#1 \u{f120} shell" "##,
             r#"app_cached_process="sleep" app_cached_sampled_rel_ms=2310 leader_pid=501 anchor_pid=502 "#,
             "tab_title_prepares=3 fg_worker_probes=2 fg_results_stale=0 settle_ms=n/a ",
             r#"harness_lookup_process="sleep" harness_lookup_rel_ms=2400 "#,
@@ -563,7 +563,7 @@ fn a_title_change_after_settling_ends_the_run_on_either_side() {
         let progress = machine.observe(Some(Counts::default()), &reading, now);
         let Progress::Invalid(reason) = progress else { panic!("{side}: {progress:?}") };
         assert!(
-            reason.ends_with(r##"title changed from "sonicterm" to "#1 \u{f489} shell""##),
+            reason.ends_with(r##"title changed from "sonicterm" to "#1 \u{f120} shell""##),
             "{side}: {reason}"
         );
         assert_eq!(machine.rejection().map(|rejection| rejection.side), Some(side));
@@ -572,8 +572,8 @@ fn a_title_change_after_settling_ends_the_run_on_either_side() {
 
 /// The observed failure, replayed: the pre-T cache is the shell, cached as `bash` with title E760, over
 /// many steady frames; then T; then one qualifying result still naming `bash`; then a second naming
-/// `sleep` with title F489. It settles on F489 and reaches `Done`. Without the barrier it settled on
-/// E760 and failed at the first F489 reading.
+/// `sleep` with title F120. It settles on F120 and reaches `Done`. Without the barrier it settled on
+/// E760 and failed at the first F120 reading.
 #[test]
 fn a_stale_shell_title_does_not_settle_before_the_final_process_is_applied() {
     let start = Instant::now();
