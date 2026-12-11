@@ -11,9 +11,37 @@ use super::*;
 use crate::app::native_title_font::title_font_draws;
 use crate::app::App;
 
-/// A tab whose displayed title is `title` and which carries no custom title.
+/// Identical formatted-looking bytes are stripped only when the tab records generated ownership.
+#[test]
+fn raw_and_generated_identical_titles_have_distinct_native_bodies() {
+    let title = format!("#1 {} work/tree", sonicterm_ui::tab_title::PROGRAM_ICONS[0]);
+    let raw = Tab::new(title.clone());
+    let mut generated = raw.clone();
+    generated.label_source_pane = Some(42);
+    assert_eq!(tab_display_body(&raw), title);
+    assert_eq!(tab_display_body(&generated), "work/tree");
+}
+
+/// Native caption memoization includes provenance, so equal bytes can transition between generated and literal text.
+#[test]
+fn caption_input_cache_invalidates_when_only_provenance_changes() {
+    let title = format!("#1 {} work/tree", sonicterm_ui::tab_title::PROGRAM_ICONS[0]);
+    let mut tab = Tab::new(title);
+    let mut state = NativeTitleState::default();
+    state.remember_inputs("", Some(&tab));
+    assert!(state.composed_from("", Some(&tab)));
+    tab.label_source_pane = Some(42);
+    assert!(!state.composed_from("", Some(&tab)));
+    state.remember_inputs("", Some(&tab));
+    tab.label_source_pane = None;
+    assert!(!state.composed_from("", Some(&tab)));
+}
+
+/// A formatter-owned tab whose displayed title is `title` and which carries no custom title.
 fn tab(title: &str) -> Tab {
-    Tab::new(title)
+    let mut tab = Tab::new(title);
+    tab.label_source_pane = Some(42);
+    tab
 }
 
 /// An app whose synthetic main window holds one tab per entry of `titles`, the last one active,

@@ -644,6 +644,7 @@ pub(super) fn typing_probe(scenario: &'static str, variant: &'static str) -> (Pr
         pane,
         chars: 3,
         spawn_every: 0,
+        spread_phase: scenario == "S13",
         interval: Duration::from_millis(100),
         settle: Duration::from_millis(100),
         origin: Some((0, 0)),
@@ -705,14 +706,14 @@ pub(super) fn applied(
 }
 
 /// A driver settling from `start`, its final process `sleep` observed at `start + 100 ms`, expecting
-/// the F489 title: the barrier the driver tests run against.
+/// the F120 title: the barrier the driver tests run against.
 pub(super) fn barred_driver(start: Instant) -> AtlasRetryDriver {
     let mut driver =
         AtlasRetryDriver::new(start, atlas_retry::FinalLookup::new("sleep".to_owned()));
     driver.machine.set_barrier(atlas_retry::Barrier {
         final_at: Some(start + Duration::from_millis(100)),
         final_name: "sleep".to_owned(),
-        expected_title: Some("#1 \u{F489} shell".to_owned()),
+        expected_title: Some("#1 \u{F120} shell".to_owned()),
         fixture_problem: None,
     });
     driver

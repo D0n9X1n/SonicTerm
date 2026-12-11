@@ -7,8 +7,8 @@ name: Performance comparison
 #
 # scripts/perf-shards.json holds three profiles, each a list of partitions per platform; each partition is one
 # comparison job:
-# - `core`: a pull request labelled `perf` (when the label is added, and on every push while it is set). Two
-#   partitions a platform run the reviewed core variants with `--short` runs (every hold 5 s, smaller floods),
+# - `core`: a pull request labelled `perf` (when the label is added, and on every push while it is set). Two macOS
+#   and three Windows partitions run the reviewed core variants with `--short` runs (every hold 5 s, smaller floods),
 #   five timed runs and one counters run a side, on a release profile without LTO that both refs share. It
 #   must finish within 25 minutes of the run's creation, queue time included.
 # - `full`: a pull request labelled `perf-full`. Three partitions a platform run every pull-request variant

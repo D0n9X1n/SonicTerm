@@ -81,6 +81,10 @@ impl App {
         // Seed the process-global tab width limits from config before any tab
         // bar is laid out, so configured values take effect on the very first
         // frame (hot-reload updates them later via apply_new_config).
+        let (icons, _) = sonicterm_cfg::tab_icons::resolve_tab_icons(&config.tab_icons);
+        sonicterm_ui::tab_icons::set_tab_icon_policy(sonicterm_ui::tab_icons::TabIconPolicy::new(
+            icons,
+        ));
         sonicterm_ui::tabbar_view::set_min_tab_width(config.tab_min_width);
         sonicterm_ui::tabbar_view::set_max_tab_width(config.tab_max_width);
         let i18n = super::locale::app_translator(&config.locale);

@@ -3,9 +3,9 @@
 //! Used by the tab-title renderer to pick a Nerd Font icon based on what's
 //! actually running in the pane right now (zsh vs nvim vs ssh vs cargo).
 //!
-//! macOS uses `libproc`; Windows snapshots the native process table. Both
-//! walk to the deepest shell descendant so `nvim foo` reports `nvim`, not the
-//! waiting shell. Other platforms return no foreground-process name.
+//! macOS ranks terminal-facing foreground-group descendants from one native snapshot,
+//! falling back to the ordered deepest walk when metadata is unavailable. Windows
+//! walks the deepest shell descendant. Other platforms return no foreground-process name.
 
 /// Foreground process identity and privilege presentation state.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,57 +93,11 @@ pub fn foreground_process(pid: u32) -> Option<String> {
     foreground_process_info(pid).map(|process| process.name)
 }
 
-/// Normalize a process name reported by the OS into a stable exact-match key.
-///
-/// Both POSIX and Windows paths reduce to their basename. One login-shell `-`
-/// prefix and one case-insensitive `.exe` suffix are removed before matching.
-pub fn normalize_proc_name(raw: &str) -> String {
-    let basename = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
-    let basename = basename.strip_prefix('-').unwrap_or(basename);
-    let lowercase = basename.to_ascii_lowercase();
-    lowercase.strip_suffix(".exe").unwrap_or(&lowercase).to_string()
-}
+pub use sonicterm_types::normalize_proc_name;
 
 #[cfg(target_os = "macos")]
-mod macos {
-    use libproc::libproc::bsd_info::BSDInfo;
-    use libproc::libproc::proc_pid::{pidinfo, pidpath};
-    use libproc::processes::{pids_by_type, ProcFilter};
-
-    use super::normalize_proc_name;
-
-    pub fn foreground_process(pid: u32) -> Option<String> {
-        foreground_processes(&[pid]).pop().flatten()
-    }
-
-    /// The deepest descendant's name for each of `pids`, from one process-table snapshot: one
-    /// `pidinfo` per process however many panes ask, then one indexed walk per pid.
-    pub fn foreground_processes(pids: &[u32]) -> Vec<Option<String>> {
-        let Ok(all) = pids_by_type(ProcFilter::All) else {
-            // When: `pids_by_type` fails, no pane can be resolved from this batch.
-            return pids.iter().map(|_| None).collect();
-        };
-        // `(child_pid, parent_pid)` pairs, skipping entries we can't introspect (restricted, gone).
-        let mut entries: Vec<(u32, u32)> = Vec::with_capacity(all.len());
-        for candidate_pid in all {
-            if candidate_pid == 0 {
-                // When: `candidate_pid` is the macOS kernel task, never a descendant of a user shell.
-                continue;
-            }
-            if let Ok(info) = pidinfo::<BSDInfo>(candidate_pid as i32, 0) {
-                entries.push((candidate_pid, info.pbi_ppid));
-            }
-        }
-        let children = super::children_by_parent(&entries);
-        pids.iter()
-            .map(|&pid| {
-                let deepest = super::deepest_in(pid, &children);
-                let path = pidpath(deepest as i32).ok()?;
-                Some(normalize_proc_name(&path))
-            })
-            .collect()
-    }
-}
+#[path = "proc_info_macos.rs"]
+mod macos;
 
 /// The deepest descendant of `root` in `links`, a list of `(child, parent)` pid pairs, or `root`
 /// itself when it has none. A process snapshot is not atomic, so pid reuse can link pids in a

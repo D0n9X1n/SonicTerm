@@ -2,6 +2,30 @@
 
 use super::*;
 
+impl Serialize for LatencySample {
+    fn serialize<Format: Serializer>(
+        &self,
+        serializer: Format,
+    ) -> Result<Format::Ok, Format::Error> {
+        // `attributed` is derived from `latency_ms`, so a reader need not infer it.
+        let mut fields = serializer
+            .serialize_struct("LatencySample", 8 + usize::from(self.inject_phase_ms.is_some()))?;
+        fields.serialize_field("inject_unix_s", &self.inject_unix_s)?;
+        fields.serialize_field("latency_ms", &self.latency_ms)?;
+        fields.serialize_field("attributed", &self.latency_ms.is_some())?;
+        fields.serialize_field("reason", self.reason)?;
+        fields.serialize_field("split", &self.split)?;
+        fields.serialize_field("split_reason", self.split_reason)?;
+        fields.serialize_field("dispatch_timeline", self.dispatch_timeline)?;
+        let timeline = self.echo_timeline.map(crate::timeline::TimelineSample::to_json);
+        fields.serialize_field("echo_timeline", &timeline)?;
+        if let Some(inject_phase_ms) = self.inject_phase_ms {
+            fields.serialize_field("inject_phase_ms", &inject_phase_ms)?;
+        }
+        fields.end()
+    }
+}
+
 /// Settle an open sample from one dispatch.
 ///
 /// The candidate is the first dispatch that presents with the echo already in the grid before
@@ -152,6 +176,7 @@ impl LatencySample {
     pub(crate) fn uncredited(inject_unix_s: f64, reason: &'static str) -> Self {
         Self {
             inject_unix_s,
+            inject_phase_ms: None,
             latency_ms: None,
             reason,
             split: None,
@@ -202,6 +227,7 @@ impl LatencySample {
         );
         Self {
             inject_unix_s,
+            inject_phase_ms: None,
             latency_ms: Some(latency_ms),
             reason: CREDITED,
             split,

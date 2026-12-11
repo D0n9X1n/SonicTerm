@@ -123,11 +123,15 @@ Compatibility traits need not drive production, and this is not an unsafe-call a
 **Role:** dependency-light contracts shared across the workspace: cells,
 geometry, colors (including the color overrides a pane's program sets), actions, modifier
 keys, glyph/window/hyperlink identifiers,
-shell quoting, paste encoding, resource types, and backend traits.
+shell quoting, paste encoding, executable-name normalization, resource types, and backend traits.
 
 **First-party dependencies:** none.
 
-**Read:** `src/{cell,action,glyph_key,geom,resource}.rs`, `src/traits/`.
+**Read:** `src/{cell,action,glyph_key,geom,process_name,resource}.rs`, `src/traits/`.
+
+`normalize_proc_name` gives process probes and tab-icon overrides the same key: a
+basename across both path separators, one login-shell prefix removed, ASCII
+lowercase, and one `.exe` suffix removed. The IO crate re-exports this helper.
 
 ### `sonicterm-resource`
 
@@ -208,7 +212,11 @@ from actual worker exit and joins.
 
 **First-party dependencies:** `sonicterm-types`.
 
-**Read:** `src/{pty,proc_info,foreground_proc}.rs`.
+**Read:** `src/{pty,proc_info,proc_info_macos,fg_select,foreground_proc}.rs`.
+
+`fg_select` ranks macOS foreground candidates over an ordered batch snapshot;
+`proc_info_macos` owns exact-size native metadata and tty-descriptor reads. The
+pure selector is also compiled for tests on other hosts.
 
 ## Configuration, UI, and frame data
 
@@ -237,6 +245,9 @@ asset lookup, typed URI/path detection, and safe URI-open policy.
 `config.rs` keeps the schema and loading API; private siblings `config_persist.rs`,
 `config_status_save.rs`, and `config_template.rs` own atomic persistence,
 comment-preserving status-list edits, and the starter template. Public config paths stay unchanged.
+`tab_icons.rs` resolves raw `[tab_icons]` entries into validated user overrides and
+per-entry warnings. Raw entries remain available for config round trips; default
+config contains no icon overrides.
 
 ### `sonicterm-ui`
 

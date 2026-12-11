@@ -5,6 +5,12 @@ use std::collections::HashSet;
 
 use crate::{Cell, CellFlags, Color, GlyphKey, GlyphRasterVariant};
 
+/// The public facade exposes the same executable normalization used by configuration and process probes.
+#[test]
+fn exports_shared_process_name_normalization() {
+    assert_eq!(crate::normalize_proc_name(r"C:\Tools\-CUSTOM.EXE"), "custom");
+}
+
 #[test]
 fn exports_core_cell_contracts() {
     let cell = Cell::plain('A', Color::Rgb(1, 2, 3), Color::Default, CellFlags::BOLD);

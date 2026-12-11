@@ -40,6 +40,40 @@ top-level unknown keys but loses comments, formatting, and nested unknown keys.
 | `tab_min_width` | `240` | Minimum width of one tab in logical pixels, so a short title such as `A` still gets a comfortable tab while the bar has room. It wins over a smaller `tab_max_width`, and the font/scale-derived readable minimum wins over it. When the tabs do not fit, they shrink below it, down to the readable minimum, before the bar shows an overflow selector, so it never moves the overflow threshold. Non-finite or non-positive values are ignored. |
 | `tab_max_width` | `320` | Maximum width of one tab in logical pixels. Each tab sizes to its content, measured in the tab font: the `#N` index and process icon, the privilege marker, the title, and the command-status badge while it is shown. That width is clamped between `tab_min_width` and this maximum; a larger `tab_min_width` wins over a smaller maximum, and the font/scale-derived readable minimum wins over both. A title is cut, with `…` at a grapheme boundary, only when its tab reaches this maximum or the bar is full. When the tabs do not fit, the widest tabs shrink first to one common width, which may go below `tab_min_width` down to the readable minimum, so short titles stay whole; when even the readable minimum does not fit, the bar shows an active-tab segment and an overflow selector, and extremely narrow windows relax the minimum to retain both hit zones. While a tab is pressed or dragged, or the pointer rests on the bar, a changed title, badge, privilege marker or program-status marker keeps the current tab widths; they update once no tab is pressed or dragged and the pointer leaves the bar. A config written by an earlier version still sets `tab_max_width = 240` and keeps that cap, so every tab is then 240 wide while the bar has room; remove the line or raise it to use the new default. Non-finite or non-positive values are ignored. Width-policy changes invalidate retained tab chrome even when terminal content is idle. |
 
+#### `[tab_icons]`
+
+Defaults live in code; this table is empty unless you override an icon. The starter
+config includes only commented examples. See the [built-in mapping](Rendering-and-Fonts#tab-title-process-icons).
+
+```toml
+[tab_icons]
+claude = ""
+nvim = ""
+```
+
+Keys are exact executable names or built-in family keys. Both path separators
+reduce to the basename; one login-shell `-` and one `.exe` suffix are removed,
+and ASCII letters become lowercase. A process-name override wins over its family
+key; otherwise the built-in icon applies. `folder` and `default` override the
+known-directory and generic-terminal fallbacks. For example, `python` covers the
+Python family, while `pip` can override only that executable.
+
+Each value must contain one Unicode scalar. Empty or multi-scalar strings,
+non-string values, whitespace, controls, ASCII letters/digits, `#`, `/` and `~`
+are rejected. An empty normalized key is rejected. When several keys normalize
+to the same name, all those entries are rejected. Each rejected entry emits a
+warning; valid entries and unrelated settings still load. A non-table value for
+`tab_icons` is a config parse error. Raw entries, including rejected ones, survive
+config serialization.
+
+Use **Reload Config** after editing the table. Once a tab's label has been
+generated, it refreshes even while inactive. Unformatted restored or newly opened
+tabs retain their text until their first normal title refresh. Removing an
+override restores its default.
+Raw launch titles, manual names, OSC 1 bodies and report-window titles are
+preserved. Widths still follow the normal hover/drag hold until the bar is
+released. Invalid entries are reported at startup and on reload.
+
 #### `[font]`
 
 | Key | Default | Behavior |
@@ -195,7 +229,7 @@ Every segment except `mem` and `window` shows only while it has something to say
 
 | Segment | Shows | Default priority | Default click |
 | --- | --- | --- | --- |
-| `alerts` | `Alerts: #2 #3`, the numbers of this window's tabs that need you, in tab order: a bell rang there, or a command that ran at least `min_secs` finished there (OSC 133 shell integration), while the tab was not active. More than four read `#2 #3 #5 #6 +2`; marks in other windows add `+1 window`. A marked tab also shows `●` before its title in the tab bar. Visiting the tab clears its mark, and a bell or command end that happened while you were looking at the tab never marks it later. The spoken value names each source ("bell", "finished after 2m14s"); it never says a program is waiting for input. The `notify` source is accepted but marks nothing until SonicTerm parses program notifications; ConEmu OSC 9 subcommands such as `9;4` progress are never notifications. Kept when the window is narrow. | 990 | Goes to the next marked tab after the active one, wrapping, then to the next window with marks. |
+| `alerts` | `Alerts: #2 #3`, the numbers of this window's tabs that need you, in tab order: a bell rang there, or a command that ran at least `min_secs` finished there (OSC 133 shell integration), while the tab was not active. More than four read `#2 #3 #5 #6 +2`; marks in other windows add `+1 window`. Alert marks add no dot to the tab title; program-status icons remain independent. Visiting the tab clears its mark, and a bell or command end that happened while you were looking at the tab never marks it later. The spoken value names each source ("bell", "finished after 2m14s"); it never says a program is waiting for input. The `notify` source is accepted but marks nothing until SonicTerm parses program notifications; ConEmu OSC 9 subcommands such as `9;4` progress are never notifications. Kept when the window is narrow. | 990 | Goes to the next marked tab after the active one, wrapping, then to the next window with marks. |
 | `clip` | For `hold_secs` after a program sent OSC 52 clipboard requests, what SonicTerm did with the last one and which tab sent it: `Clip: 2.10 KB by #2` (written), `Clip: ✗ failed by #2` (the native clipboard refused the write), `Clip: ⚠ write denied by #2` (`[terminal] osc52 = "deny"`), `Clip: ⚠ read refused by #2` (`osc52_read = "deny"`; no clipboard contents are sent), `Clip: ⚠ waiting for you by #2` (a read or an `osc52 = "ask"` write waits for its consent page; shown until it is answered, past `hold_secs`), or, dim, `refused (selection p)`, `refused (too large)` (over `clipboard_write_limit_bytes` decoded), `refused (invalid)` (malformed Base64) or `refused (busy)` (the clipboard staging budget, the 8 pending program writes, or the consent tickets are full). `×N` counts the requests the hold covers. The source reads `by another window` or `by a closed tab` when the tab is not in this window. It never shows clipboard text and does not claim the clipboard still holds what was written. Inside tmux the source is the tab running tmux. Refusals are logged at debug, at most one line per pane per second. | 760 | Goes to the source tab in its window. |
 | `cpu` | `CPU: 14%`, SonicTerm's own CPU use (user plus system time of every thread; child processes excluded) over the last `update_interval_ms`. `core` makes 100% one busy core, as Activity Monitor's `% CPU` and `top`'s `%CPU` show it; `total` makes 100% every logical core, as Task Manager's `CPU` column shows it. It appears at `min_percent` and hides only after `hold_samples` consecutive samples below `min_percent × hide_ratio`. The first sample after enabling or waking shows nothing. The strip's own redraws are part of what it measures. Only in `diagnostics`. | 380 | Opens the Memory Usage report. |
 | `frame` | `Frame: 4.1 ms · GPU`: the mean CPU-side time, from the start of collection to settlement, of the content frames this window presented in the last interval, and the presenter (`GPU`, `GPU (software)` for wgpu on a CPU adapter, or `GDI`, only on Windows). It is not GPU completion time. A frame counts only when it settled a change other than the strip or the cursor blink, so a blinking cursor in an idle shell reads as idle; a strip-only attempt that has to retry does not count, and a content attempt that retries counts once. The frame rate is in the spoken value. It never requests a frame to measure. With `always` an idle window reads `idle · GPU`. Only in `diagnostics`. | 360 | None. |

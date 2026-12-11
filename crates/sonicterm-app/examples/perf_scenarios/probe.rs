@@ -304,6 +304,8 @@ struct Typing {
     chars: u32,
     /// Opens a tab after every this many characters; 0 never does.
     spawn_every: u32,
+    /// S13 alone spreads injection deadlines over presentation phases without accumulating delay.
+    spread_phase: bool,
     interval: Duration,
     settle: Duration,
     /// Where typing starts, once the prompt is in the grid.
@@ -314,6 +316,17 @@ struct Typing {
     first_at: Option<Instant>,
     typed: u32,
     done_at: Option<Instant>,
+}
+
+/// S13 typing as `new_events` reads it before and after the App's turn; an early injection needs both equal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct S13Ready {
+    step: usize,
+    phase_started: Instant,
+    pane: u64,
+    origin: (u64, u16),
+    first_at: Instant,
+    typed: u32,
 }
 
 /// S6 hover sweep across the tab bar and the grid.
@@ -407,6 +420,8 @@ struct OpenSample {
     target: EchoTarget,
     injected: Instant,
     inject_unix_s: f64,
+    /// S13 injection offset from the active phase meter's start, in milliseconds.
+    inject_phase_ms: Option<f64>,
     /// How the sample's echo watch was armed; an armed token is taken at every close.
     arm: ArmState,
     /// The row identity the sample was armed with.
@@ -579,6 +594,8 @@ struct Probe {
     phase_ends: Vec<(&'static str, Instant, f64)>,
     scan: ScanThrottle,
     driver: DriverState,
+    /// S13: whether this outer loop turn already typed its one character; only `new_events` clears it.
+    s13_turn_spent: bool,
     open_sample: Option<OpenSample>,
     samples: Vec<LatencySample>,
     checkpoints: Vec<CheckpointRecord>,
@@ -625,6 +642,9 @@ struct Probe {
     /// Tests: the presented-frame count and image atlas reading that stand in for the main renderer.
     #[cfg(test)]
     test_readings: Option<(u64, ResourceAmount)>,
+    /// Tests: a presented-frame count a dispatch closure can advance, read by `frame_count` before `test_readings`.
+    #[cfg(test)]
+    test_frames: Option<std::rc::Rc<std::cell::Cell<u64>>>,
     /// Tests: the echo outcome and timeline the next credited sample's takes return, in place of the App's.
     #[cfg(test)]
     test_take: Option<(EchoOutcome, TimelineTake)>,

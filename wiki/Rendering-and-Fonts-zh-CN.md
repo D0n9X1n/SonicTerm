@@ -102,12 +102,20 @@ Symbols Nerd Font Mono，且不会把它安装到系统。
 非空原始 OSC 标题。其它进程保持 CWD 优先的自动标题。下表的图标查找只使用可执行文件身份。
 
 操作系统提供前台可执行文件后，`normalize_proc_name` 会按 `/` 和 `\\` 取文件名，去掉
-一个登录 shell 的 `-` 前缀和一个不区分大小写的 `.exe` 后缀，再转为小写。界面随后只做
-精确匹配，不解析参数、终端输出或窗口标题。未知进程在已有工作目录时使用文件夹字形
-U+F07B，否则使用终端字形 U+F489。
+一个登录 shell 的 `-` 前缀和一个不区分大小写的 `.exe` 后缀，再按 ASCII 转为小写。界面随后只做
+精确别名匹配，不解析参数、终端输出或窗口标题。未知进程在已有工作目录时使用文件夹字形
+U+F07B，否则使用终端字形 U+F120。
 
-前台进程探测只在 macOS 和 Windows 实现。Linux 与其它没有探测实现的平台不会返回
-进程名，因此标签页使用工作目录的文件夹字形或终端回退字形。
+macOS 探测从进程元数据读取 tty 的前台进程组。shell 拥有该组时，直接显示 shell；否则优先选择
+stdout 连接该 tty 的最深前台组后代，再考虑 stdin，最后只按组成员关系选择。因权限无法读取的
+描述符仍可参与对应层级的选择。这避免管道辅助进程替代交互程序的图标。tty 元数据缺失时，
+回退到最深后代。Windows 使用最深叶进程探测。Linux 没有前台探测；直接启动程序时仍可使用
+该程序的图标，否则使用文件夹或终端回退。
+
+下方内置表无需配置条目即可生效。`[tab_icons]` 只保存用户覆盖；精确可执行文件名的覆盖优先于
+其分类 key 的覆盖。校验和重载行为见[配置](Configuration-zh-CN#tab_icons)。可执行文件为 `node`
+或 `python` 的 CLI 保留对应运行时的图标，探测不会推断脚本的产品名。不同程序可能使用相同的短
+可执行文件名，可通过覆盖修改其映射。
 
 当 SonicTerm 进程本身拥有提升的操作系统权限时，每个标签页还会显示一个独立且不动画的
 锁形警告标记。Windows 从当前进程 token 读取这个全局状态；macOS 和 Linux 以有效用户 ID
@@ -120,11 +128,11 @@ U+F07B，否则使用终端字形 U+F489。
 控制权回到普通 shell；子进程退出会立即清除进程名和警告。结果未变化的探测不会重绘，空闲标签页
 也不会轮询。
 
-含有 agent 通过控制服务器创建的窗格的标签页，会在文本前绘制 agent 标记：一个使用主题紫色强调色、
-内含圆环的圆角方块，由四边形绘制；与特权徽标同时出现时位于徽标之后。它与徽标一样在标签页测量宽度中
-预留一个徽标宽度和一个间距，因此会使标签页变宽；与其他内容变化一样，指针按住标签栏时会延后生效。它每帧从窗格读取，所以拆分、关闭或转移标签页都不会留下过期标记，标签页标题也从不被修改。
+agent 创建和用户创建的窗格使用同一个前台程序图标。标签页标题没有单独的归属圆环或提醒圆点，
+也不为它们预留额外宽度。程序状态字形（包括绿色的完成勾选）、命令徽章和特权锁保持不变。
+提醒状态、导航、状态栏提醒和屏幕阅读器播报独立于这些装饰。
 
-该标记由四边形组成的矢量界面元素绘制，不是字体字形或标题字符。背景使用主题 ANSI danger
+特权徽标由四边形组成的矢量界面元素绘制，不是字体字形或标题字符。背景使用主题 ANSI danger
 红色，锁形则按线性光对比度选择黑色或白色，因此活动、非活动、悬停、自定义颜色、浅色、
 深色和高对比度标签页都保持同样的警告样式。拖动源标签页时，整个标记采用通常的源透明度。
 
@@ -136,67 +144,97 @@ U+F07B，否则使用终端字形 U+F489。
 
 以下是内置 Symbols Nerd Font Mono 提供的私用区码点：
 
-| 应用 | 精确别名 | 内置字形名称 | 码点 |
+| 分类 key | 精确可执行文件别名 | 内置字形 | 码点 |
 | --- | --- | --- | --- |
-| Claude Code | `claude`, `claude-code` | `md-creation` | U+F0674 |
-| GitHub Copilot CLI | `copilot`, `github-copilot`, `github-copilot-cli` | `oct-copilot` | U+F4B8 |
-| Zsh | `zsh` | `dev-ohmyzsh` | U+E84F |
-| Bash | `bash` | `dev-bash` | U+E760 |
-| Fish | `fish` | `fa-fish` | U+EE41 |
-| POSIX shell | `sh`, `dash` | `seti-shell` | U+E691 |
-| PowerShell | `pwsh`, `powershell` | `cod-terminal-powershell` | U+EBC7 |
-| Command Prompt | `cmd` | `cod-terminal-cmd` | U+EBC4 |
-| Vim / Neovim | `nvim`, `vim`, `vi`, `nvi` | `custom-vim` | U+E62B |
-| Visual Studio Code | `code`, `code-insiders`, `codium`, `vscodium` | `dev-vscode` | U+E8DA |
-| Emacs | `emacs`, `emacsclient` | `dev-emacs` | U+E7CF |
-| Nano | `nano` | `dev-nano` | U+E838 |
-| SSH / Mosh | `ssh`, `mosh` | `md-ssh` | U+F08C0 |
-| rmux / tmux / herdr | `rmux`, `tmux`, `herdr` | `md-view-quilt` | U+F0574 |
-| GNU Screen | `screen` | `cod-screen-full` | U+EB4C |
-| Git | `git`, `lazygit`, `tig` | `fa-git` | U+F1D3 |
-| GitHub CLI | `gh`, `hub` | `oct-logo-github` | U+F470 |
-| GitLab CLI | `glab` | `dev-gitlab` | U+E7EB |
-| Rust | `cargo`, `rustc`, `rust-analyzer` | `md-language-rust` | U+F1617 |
-| Python | `python`, `python3`, `ipython`, `pip`, `pip3` | `md-language-python` | U+F0320 |
-| Go | `go`, `gofmt`, `gopls` | `dev-go` | U+E724 |
-| Java | `java`, `javac` | `dev-java` | U+E738 |
-| Maven | `mvn`, `mvnw` | `dev-maven` | U+E82C |
-| Gradle | `gradle`, `gradlew` | `dev-gradle` | U+E7F2 |
-| Ruby | `ruby`, `irb`, `bundle`, `bundler`, `gem`, `rails` | `dev-ruby` | U+E739 |
-| PHP | `php`, `php-fpm` | `dev-php` | U+E73D |
-| Composer | `composer` | `dev-composer` | U+E783 |
-| Lua | `lua`, `luajit` | `dev-lua` | U+E826 |
-| Swift | `swift`, `swiftc` | `dev-swift` | U+E755 |
-| Zig | `zig` | `dev-zig` | U+E8EF |
-| .NET | `dotnet` | `dev-dotnet` | U+E77F |
-| Node.js | `node`, `nodejs` | `dev-nodejs` | U+E719 |
-| npm | `npm`, `npx` | `dev-npm` | U+E71E |
-| pnpm | `pnpm` | `dev-pnpm` | U+E865 |
-| Yarn | `yarn`, `yarnpkg` | `dev-yarn` | U+E8EC |
-| Deno | `deno` | `dev-denojs` | U+E7C0 |
-| Bun | `bun` | `dev-bun` | U+E76F |
-| Docker | `docker`, `docker-compose` | `dev-docker` | U+E7B0 |
-| Podman | `podman` | `dev-podman` | U+E866 |
-| Make | `make`, `gmake` | `md-hammer-wrench` | U+F1323 |
-| CMake | `cmake` | `dev-cmake` | U+E794 |
-| Ninja | `ninja` | `md-ninja` | U+F0774 |
-| Kubernetes | `kubectl`, `k9s`, `minikube` | `dev-kubernetes` | U+E81D |
-| Helm | `helm` | `dev-helm` | U+E7FB |
-| Terraform / OpenTofu | `terraform`, `tofu`, `opentofu` | `dev-terraform` | U+E8BD |
-| Ansible | `ansible`, `ansible-playbook` | `dev-ansible` | U+E723 |
-| Pulumi | `pulumi` | `dev-pulumi` | U+E873 |
-| AWS CLI | `aws` | `dev-aws` | U+E7AD |
-| Azure CLI | `az`, `azure` | `dev-azure` | U+E754 |
-| Google Cloud CLI | `gcloud` | `dev-googlecloud` | U+E7F1 |
-| Cloudflare | `cloudflared`, `wrangler` | `dev-cloudflare` | U+E792 |
-| Vercel | `vercel` | `dev-vercel` | U+E8D3 |
-| Netlify | `netlify` | `dev-netlify` | U+E83C |
-| PostgreSQL | `psql`, `postgres`, `postmaster` | `dev-postgresql` | U+E76E |
-| MySQL | `mysql`, `mysqld` | `dev-mysql` | U+E704 |
-| MariaDB | `mariadb`, `mariadbd` | `dev-mariadb` | U+E828 |
-| Redis | `redis-cli`, `redis-server`, `redis-sentinel` | `dev-redis` | U+E76D |
-| SQLite | `sqlite`, `sqlite3` | `dev-sqlite` | U+E7C4 |
-| MongoDB | `mongo`, `mongod`, `mongosh` | `dev-mongodb` | U+E7A4 |
+| `default` | 仅回退 | `fa-terminal` | U+F120 |
+| `folder` | 仅回退 | `fa-folder` | U+F07B |
+| `claude` | `claude`, `claude-code` | `cod-claude` | U+EC82 |
+| `codex` | `codex` | `cod-openai` | U+EC81 |
+| `copilot` | `copilot`, `github-copilot`, `github-copilot-cli` | `cod-copilot` | U+EC1E |
+| `gemini` | `gemini` | `md-star_four_points` | U+F0AE2 |
+| `cursor` | `cursor-agent`, `cursor` | `cod-cursor` | U+EC5C |
+| `devin` | `devin` | `cod-robot` | U+EC20 |
+| `agy` | `agy` | `md-orbit` | U+F0018 |
+| `cline` | `cline` | `md-console_line` | U+F07B7 |
+| `omp` | `omp` | `cod-layers` | U+EBD2 |
+| `mastracode` | `mastracode` | `md-matrix` | U+F0628 |
+| `opencode` | `opencode` | `fa-codepen` | U+F1CB |
+| `pi` | `pi` | `md-pi` | U+F03FF |
+| `kimi` | `kimi` | `md-alpha_k_box` | U+F0B12 |
+| `kiro` | `kiro`, `kiro-cli` | `cod-wand` | U+EBCF |
+| `droid` | `droid` | `md-android` | U+F0032 |
+| `amp` | `amp` | `md-flash` | U+F0241 |
+| `grok` | `grok` | `cod-lightbulb` | U+EA61 |
+| `hermes` | `hermes` | `md-feather` | U+F06D3 |
+| `kilo` | `kilo`, `kilocode` | `md-gauge` | U+F029A |
+| `qodercli` | `qodercli` | `md-qrcode` | U+F0432 |
+| `qwen` | `qwen` | `fa-cubes` | U+F1B3 |
+| `letta` | `letta` | `md-cube_outline` | U+F01A7 |
+| `maki` | `maki` | `cod-compass` | U+EBD5 |
+| `muse` | `muse` | `cod-music` | U+EC1B |
+| `zsh` | `zsh` | `dev-ohmyzsh` | U+E84F |
+| `bash` | `bash` | `dev-bash` | U+E760 |
+| `fish` | `fish` | `fa-fish` | U+EE41 |
+| `sh` | `sh`, `dash` | `cod-terminal` | U+EA85 |
+| `pwsh` | `pwsh`, `powershell` | `cod-terminal_powershell` | U+EBC7 |
+| `cmd` | `cmd` | `cod-terminal_cmd` | U+EBC4 |
+| `vim` | `vim`, `vi`, `nvi` | `custom-vim` | U+E62B |
+| `neovim` | `nvim` | `custom-neovim` | U+E6AE |
+| `vscode` | `code`, `code-insiders`, `codium`, `vscodium` | `dev-vscode` | U+E8DA |
+| `emacs` | `emacs`, `emacsclient` | `dev-emacs` | U+E7CF |
+| `nano` | `nano` | `dev-nano` | U+E838 |
+| `ssh` | `ssh`, `mosh` | `md-ssh` | U+F08C0 |
+| `tmux` | `tmux` | `cod-terminal_tmux` | U+EBC8 |
+| `rmux` | `rmux`, `herdr` | `md-view_quilt` | U+F0574 |
+| `screen` | `screen` | `cod-screen_full` | U+EB4C |
+| `git` | `git`, `lazygit`, `tig` | `fa-git` | U+F1D3 |
+| `github` | `gh`, `hub` | `oct-logo_github` | U+F470 |
+| `gitlab` | `glab` | `dev-gitlab` | U+E7EB |
+| `rust` | `cargo`, `rustc`, `rust-analyzer` | `md-language_rust` | U+F1617 |
+| `python` | `python`, `python3`, `ipython`, `pip`, `pip3` | `md-language_python` | U+F0320 |
+| `go` | `go`, `gofmt`, `gopls` | `dev-go` | U+E724 |
+| `java` | `java`, `javac` | `dev-java` | U+E738 |
+| `maven` | `mvn`, `mvnw` | `dev-maven` | U+E82C |
+| `gradle` | `gradle`, `gradlew` | `dev-gradle` | U+E7F2 |
+| `ruby` | `ruby`, `irb`, `bundle`, `bundler`, `gem`, `rails` | `dev-ruby` | U+E739 |
+| `php` | `php`, `php-fpm` | `dev-php` | U+E73D |
+| `composer` | `composer` | `dev-composer` | U+E783 |
+| `lua` | `lua`, `luajit` | `dev-lua` | U+E826 |
+| `swift` | `swift`, `swiftc` | `dev-swift` | U+E755 |
+| `zig` | `zig` | `dev-zig` | U+E8EF |
+| `dotnet` | `dotnet` | `dev-dotnet` | U+E77F |
+| `node` | `node`, `nodejs` | `dev-nodejs` | U+E719 |
+| `npm` | `npm`, `npx` | `dev-npm` | U+E71E |
+| `pnpm` | `pnpm` | `dev-pnpm` | U+E865 |
+| `yarn` | `yarn`, `yarnpkg` | `dev-yarn` | U+E8EC |
+| `deno` | `deno` | `dev-denojs` | U+E7C0 |
+| `bun` | `bun` | `dev-bun` | U+E76F |
+| `make` | `make`, `gmake` | `md-hammer_wrench` | U+F1323 |
+| `cmake` | `cmake` | `dev-cmake` | U+E794 |
+| `ninja` | `ninja` | `md-ninja` | U+F0774 |
+| `docker` | `docker`, `docker-compose` | `dev-docker` | U+E7B0 |
+| `podman` | `podman` | `dev-podman` | U+E866 |
+| `kubernetes` | `kubectl`, `k9s`, `minikube` | `dev-kubernetes` | U+E81D |
+| `helm` | `helm` | `dev-helm` | U+E7FB |
+| `terraform` | `terraform`, `tofu`, `opentofu` | `dev-terraform` | U+E8BD |
+| `ansible` | `ansible`, `ansible-playbook` | `dev-ansible` | U+E723 |
+| `pulumi` | `pulumi` | `dev-pulumi` | U+E873 |
+| `aws` | `aws` | `dev-amazonwebservices` | U+E7AD |
+| `azure` | `az`, `azure` | `dev-azure` | U+E754 |
+| `gcloud` | `gcloud` | `dev-googlecloud` | U+E7F1 |
+| `cloudflare` | `cloudflared`, `wrangler` | `dev-cloudflare` | U+E792 |
+| `vercel` | `vercel` | `dev-vercel` | U+E8D3 |
+| `netlify` | `netlify` | `dev-netlify` | U+E83C |
+| `postgres` | `psql`, `postgres`, `postmaster` | `dev-postgresql` | U+E76E |
+| `mysql` | `mysql`, `mysqld` | `dev-mysql` | U+E704 |
+| `mariadb` | `mariadb`, `mariadbd` | `dev-mariadb` | U+E828 |
+| `redis` | `redis-cli`, `redis-server`, `redis-sentinel` | `dev-redis` | U+E76D |
+| `sqlite` | `sqlite`, `sqlite3` | `dev-sqlite` | U+E7C4 |
+| `mongodb` | `mongo`, `mongod`, `mongosh` | `dev-mongodb` | U+E7A4 |
+| `monitor` | `top`, `htop`, `btop` | `md-chart_areaspline` | U+F0127 |
+| `pager` | `less`, `more`, `man` | `md-book_open` | U+F00BD |
+| `homebrew` | `brew` | `dev-homebrew` | U+E7FD |
+| `nix` | `nix`, `nix-shell` | `md-nix` | U+F1105 |
 
 ### 塑形与回退
 
@@ -505,7 +543,8 @@ CPU `GlyphAtlas` 是正方形 BGRA8 纹理，按需增长到最大 2048×2048（
 以及复制它的 CI 作业与日志行。`check_provenance`（由 `every_recorded_row_keeps_its_provenance` 运行）
 要求同一来源的所有行来自同一次运行、同一次尝试和同一个提交，并拒绝混合两次运行的行。perf 结束行来自
 性能比较的 base 侧。辅助程序行和 Windows 真实渲染器行来自 `main` 上的 `push` CI 运行，或来自改变工作集
-的确切头提交上的 `pull_request` CI 运行；`pull_request` 行写明其拉取请求，其他行都不写。工作集步骤把每个
+的 `pull_request` CI 运行。记录实际检出的提交，包括 PR 合并引用，并验证其树对应已审阅的改动；
+`pull_request` 行写明其拉取请求，其他行都不写。工作集步骤把每个
 实时辅助程序测量与其记录行精确比较，因此改变辅助程序适配结果、最大图块或豆腐块数量的改动会一直失败，
 直到重新记录这些行。这些行绑定到录制时的运行器镜像（`sonicterm-text` 的 `recording_image.rs` 中的 `RECORDING_IMAGES`：每个平台的镜像、`ImageVersion` 和 `RUNNER_ARCH`）。主机的 `ImageVersion` 相同，且 `RUNNER_ARCH` 在不区分大小写时相同，即视为在该镜像上；不比较 `ImageOS`。在该镜像上以及任何 CI 运行器（`GITHUB_ACTIONS=true`）上，比较都是精确的。在 CI 上，差异会使该步骤失败，提示“re-record the helper rows on <host image>”并给出录制镜像；在其他镜像上行完全相同时，该步骤通过，并把镜像不一致作为说明打印。不在 CI 上时，其他镜像上的差异作为提示打印。完整性（`incomplete_glyphs` 为 0）、没有未批准的光栅化失败，以及实时 fit 不超过 `helper_bound` 的上限（缩放 1 下为起始尺寸，缩放 2 下为最大尺寸），
 在任何主机上都是必需的。重新录制时也要更新录制镜像。重新记录时，让 CI 在改变工作集的头提交上运行，然后把每条

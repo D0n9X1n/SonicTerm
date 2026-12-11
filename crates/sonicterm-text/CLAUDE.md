@@ -66,8 +66,9 @@ cargo build -p sonicterm-text
   base side, 8 helper rows and 24 Windows real-renderer rows, kept apart by
   `source`. `check_provenance` holds each source's rows to one run, attempt and
   commit; helper and real-renderer rows come from a `push` run on `main` or a
-  `pull_request` run on the exact head that changed the working set, which
-  names its PR. To re-record, copy the `glyph_atlas_working_set` lines of one
+  `pull_request` run for the change to the working set, which names its PR.
+  Record the actual checkout SHA, including a PR merge ref, and verify its tree
+  corresponds to the reviewed change. To re-record, copy the `glyph_atlas_working_set` lines of one
   run with their job ids and log lines; the working-set step prints every row
   before it fails once, and its drift check is exact on the image the rows were recorded on
   (`recording_image::RECORDING_IMAGES`: runner image, `ImageVersion` and `RUNNER_ARCH` per

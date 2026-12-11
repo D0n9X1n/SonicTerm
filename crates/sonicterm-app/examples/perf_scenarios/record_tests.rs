@@ -34,6 +34,7 @@ pub(super) fn latency_json(samples: &[LatencySample]) -> Value {
 pub(super) fn credited_sample(inject_unix_s: f64, latency_ms: f64) -> LatencySample {
     LatencySample {
         inject_unix_s,
+        inject_phase_ms: None,
         latency_ms: Some(latency_ms),
         reason: CREDITED,
         split: None,

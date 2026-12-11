@@ -871,6 +871,18 @@ demand then resolves synchronously to no process. Dropping the App sets
 `shutdown`, clears the map and drops the wake sender, so a buffered wake exits
 without probing.
 
+The macOS snapshot retains each process's group and, when readable, its tty and
+foreground group. Restricted full BSD metadata falls back to the short BSD
+record for parent/group links only. The root wins when it owns the foreground
+group. Otherwise, reachable members of that group rank by terminal-facing stdout,
+then stdin, then group membership; permission-denied descriptors remain eligible
+in their descriptor tier. Within a tier, deeper processes win, then higher pids.
+Descriptor matching requires a character vnode on the root's valid tty device.
+All native records require exact returned sizes and checked pid conversions.
+Unavailable metadata uses the ordered deepest-descendant fallback; unreadable
+executable paths fall through the ranked candidates. Linux and Windows keep
+their own existing probe behavior.
+
 PTY resize is fallible and its cache is success-only. The callback holds the
 native call and the last applied `(cols, rows)` behind one lock, so native
 resizes are serialized and the cache records the last successful native call. A

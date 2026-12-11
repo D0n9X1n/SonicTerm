@@ -107,7 +107,7 @@ impl GpuRenderer {
                 let hovered = hover_tab_idx == t.idx as u32;
                 // The content the tab was measured with, so the drawn text matches its width.
                 let content = TabContent::of(tab, tab_now, active, process_privileged);
-                let markers = TabMarkers { privileged: content.privileged, agent: content.agent };
+                let markers = TabMarkers { privileged: content.privileged };
                 let text_px =
                     t.title_rect.w - privilege_marker_reserve_px(markers, self.scale_factor);
                 let badge_alpha = if source_tab_idx == Some(t.idx) { source_alpha } else { 1.0 };
@@ -192,8 +192,7 @@ impl GpuRenderer {
     }
 }
 
-/// Draw whichever vector markers `placement` holds: the lock badge in the danger colour and the
-/// agent marker in the accent colour.
+/// Draw the privilege lock in the danger colour, without ownership decoration.
 fn emit_tab_markers(
     quads: &mut Vec<QuadInstance>,
     placement: &TabTitleBlockPlacement,
@@ -203,9 +202,6 @@ fn emit_tab_markers(
 ) {
     if let Some(badge) = placement.badge_rect {
         emit_privilege_badge_quads(quads, badge, palette.danger, alpha, surface);
-    }
-    if let Some(marker) = placement.agent_rect {
-        emit_agent_marker_quads(quads, marker, palette.accent_purple, alpha, surface);
     }
 }
 

@@ -44,6 +44,11 @@ tab_min_width = {tab_min_width}
 # the tabs do not fit, the widest tabs shrink first. Default 320.
 tab_max_width = {tab_max_width}
 
+# Optional executable icon overrides; uncomment the table and entries to enable them.
+# [tab_icons]
+# nvim = ""
+# custom_tool = "\U000f0121"
+
 [font]
 # Font family and metrics. Unset, SonicTerm uses the platform's own monospace face:
 # Menlo on macOS, Cascadia Mono (or Consolas) on Windows, fontconfig's monospace on Linux.

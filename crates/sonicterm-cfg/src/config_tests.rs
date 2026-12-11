@@ -1,5 +1,141 @@
 use super::*;
 
+/// Icon entries are fail-soft, but a scalar or array cannot stand in for the raw override table.
+#[test]
+fn tab_icons_rejects_non_table_config_shapes() {
+    for value in ["\"icon\"", "42", "1.5", "true", "[]", "[{}]"] {
+        assert!(
+            toml::from_str::<Config>(&format!("tab_icons = {value}\n")).is_err(),
+            "non-table tab_icons accepted: {value}"
+        );
+    }
+}
+
+/// An omitted or empty override table stays absent in saved defaults and resolves to no overrides.
+#[test]
+fn tab_icons_default_table_is_empty_and_omitted_from_serialization() {
+    for config in [
+        Config::default(),
+        toml::from_str::<Config>("").unwrap(),
+        toml::from_str::<Config>("[tab_icons]\n").unwrap(),
+    ] {
+        assert!(config.tab_icons.is_empty());
+        let saved: toml::Table = toml::from_str(&config.to_toml().unwrap()).unwrap();
+        assert!(!saved.contains_key("tab_icons"));
+        let (icons, warnings) = crate::tab_icons::resolve_tab_icons(&config.tab_icons);
+        assert!(icons.is_empty());
+        assert!(warnings.is_empty());
+    }
+}
+
+/// Canonical saves preserve rejected raw values and keys; deriving icons never serializes warnings or normalized state.
+#[test]
+fn tab_icons_roundtrip_preserves_invalid_raw_entries_and_resolution_is_pure() {
+    let source = concat!(
+        "theme = 'dracula'\n",
+        "[terminal]\nscrollback = 4321\n",
+        "[tab_icons]\n",
+        "'C:\\Tools\\-CUSTOM.EXE' = '\u{f120}'\n",
+        "badnumber = 42\n",
+        "badbool = false\n",
+        "badarray = ['one', 'two']\n",
+        "badtable = { nested = true }\n",
+        "emptyglyph = ''\n",
+        "multiglyph = '\u{f120}\u{f121}'\n",
+        "forbidden = '#'\n",
+        "'-.EXE' = '\u{e0b0}'\n",
+        "'CARGO.EXE' = '\u{e0b1}'\n",
+        "cargo = 42\n",
+    );
+    let config: Config = toml::from_str(source).unwrap();
+    let source_table: toml::Table = toml::from_str(source).unwrap();
+    let raw = source_table["tab_icons"].as_table().unwrap();
+    assert_eq!(&config.tab_icons, raw);
+    assert!(!config.extra.contains_key("tab_icons"), "tab_icons is a recognized field");
+    let before = config.to_toml().unwrap();
+    let (icons, warnings) = crate::tab_icons::resolve_tab_icons(&config.tab_icons);
+    assert_eq!(icons, std::collections::BTreeMap::from([("custom".to_string(), '\u{f120}')]));
+    assert_eq!(warnings.len(), 10);
+    assert_eq!(config.to_toml().unwrap(), before);
+    let restored: Config = toml::from_str(&before).unwrap();
+    assert_eq!(&restored.tab_icons, raw);
+    assert_eq!(restored, config);
+    assert_eq!(restored.theme, "dracula");
+    assert_eq!(restored.terminal.scrollback, 4321);
+    assert_eq!(crate::tab_icons::resolve_tab_icons(&restored.tab_icons), (icons, warnings));
+}
+
+fn tab_icons_startup_config_file(test_label: &str) -> PathBuf {
+    use std::io::Write;
+
+    let nonce =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    // Parallel loader tests keep distinct paths even when the clock returns the same instant.
+    let path = std::env::temp_dir()
+        .join(format!("sonicterm-tab-icons-{test_label}-{}-{nonce}.toml", std::process::id()));
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
+    file.write_all(
+        concat!(
+            "theme = 'dracula'\n",
+            "[terminal]\nscrollback = 4321\n",
+            "[status_line.segment.mem]\ncolour = 'red'\n",
+            "[tab_icons]\n",
+            "good = '\u{e0b0}'\n",
+            "'CARGO.EXE' = '\u{e0b1}'\n",
+            "cargo = 42\n",
+            "emptyglyph = ''\n",
+            "badvalue = false\n",
+            "'' = '\u{e0b2}'\n",
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    path
+}
+
+fn assert_tab_icons_startup_warnings(config: &Config, warnings: &[String]) {
+    assert_eq!(config.theme, "dracula", "invalid icons must not replace unrelated config");
+    assert_eq!(config.terminal.scrollback, 4321);
+    assert_eq!(warnings.first().map(String::as_str), Some("earlier warning"));
+    assert_eq!(
+        warnings.len(),
+        7,
+        "five rejected icon entries, one status warning, and the caller's warning: {warnings:?}"
+    );
+    assert_eq!(warnings.iter().filter(|warning| warning.contains("tab_icons")).count(), 5);
+    assert_eq!(
+        warnings
+            .iter()
+            .filter(|warning| warning.contains("status_line.segment.mem.colour"))
+            .count(),
+        1
+    );
+    for raw_key in ["CARGO.EXE", "emptyglyph", "badvalue"] {
+        assert_eq!(warnings.iter().filter(|warning| warning.contains(raw_key)).count(), 1);
+    }
+}
+
+/// Startup collection appends one warning per rejected icon without losing prior diagnostics or settings.
+#[test]
+fn tab_icons_startup_collecting_warns_once_per_rejected_entry() {
+    let path = tab_icons_startup_config_file("collecting");
+    let mut warnings = vec!["earlier warning".to_string()];
+    let config = Config::load_or_default_collecting(&path, &mut warnings);
+    std::fs::remove_file(path).unwrap();
+    assert_tab_icons_startup_warnings(&config, &warnings);
+}
+
+/// Reporting startup distinguishes invalid entries from a fatal parse error and still appends their warnings.
+#[test]
+fn tab_icons_startup_reporting_warns_once_per_rejected_entry() {
+    let path = tab_icons_startup_config_file("reporting");
+    let mut warnings = vec!["earlier warning".to_string()];
+    let (config, error) = Config::load_or_default_reporting(&path, &mut warnings);
+    std::fs::remove_file(path).unwrap();
+    assert!(error.is_none(), "individual icon rejections are not config load failures");
+    assert_tab_icons_startup_warnings(&config, &warnings);
+}
+
 #[test]
 fn keypad_mode_defaults_auto_and_round_trips_supported_values() {
     // Existing configs retain negotiated keypad behavior; numeric input requires an explicit choice.

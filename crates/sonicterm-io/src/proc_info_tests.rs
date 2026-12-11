@@ -1,5 +1,34 @@
 use super::*;
 
+/// The IO compatibility path and the shared facade apply the same exact-name vectors on every host.
+#[test]
+fn shared_process_name_and_io_compatibility_path_agree() {
+    for raw in [
+        "/usr/local/bin/Claude",
+        r"C:\Program Files\Claude\Claude.EXE",
+        "/bin/-ZSH",
+        "--zsh",
+        "PowerShell.EXE",
+        "tool.exe.exe",
+        "NVIM",
+        "python3.12",
+        "archive.com",
+        "/opt/tools.v2/bin/Node.EXE",
+        r"C:\tools.v2\bin\Node.EXE",
+        r"C:\bin\node.exe --version",
+        r"C:\tools/mixed\-CUSTOM.EXE",
+        "ÉDITOR.EXE",
+        " tool ",
+        "",
+        "/usr/bin/",
+        r"C:\bin\",
+        "-",
+        "-.EXE",
+    ] {
+        assert_eq!(normalize_proc_name(raw), sonicterm_types::normalize_proc_name(raw), "{raw:?}");
+    }
+}
+
 #[test]
 fn normalizes_posix_and_windows_paths_to_the_same_key() {
     assert_eq!(normalize_proc_name("/usr/local/bin/Claude"), "claude");

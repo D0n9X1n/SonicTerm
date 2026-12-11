@@ -162,6 +162,7 @@ impl App {
         // captured before the reload over the theme and accessibility settings it applies.
         self.end_theme_preview();
         let new_cfg = Self::normalize_config(&self.configs.config_normalizer, new_cfg);
+        self.apply_tab_icon_policy(&new_cfg);
         self.fonts.configured_font_size = new_cfg.font.size;
         self.fonts.configured_font_family = new_cfg.font.family.clone();
         self.fonts.font_family_generation += 1;

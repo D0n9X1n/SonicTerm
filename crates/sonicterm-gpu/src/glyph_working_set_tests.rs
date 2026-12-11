@@ -403,7 +403,7 @@ fn a_resident_colour_tile_reports_its_alpha_census() {
 }
 
 /// A tab draws its program icon in the tab-title strike even when no fixture title holds it (the
-/// generic shell glyph U+F489 when a pane reports no process or directory), so the helper's set
+/// generic shell glyph U+F120 when a pane reports no process or directory), so the helper's set
 /// must hold every icon the tab-title mapping can return, as a real glyph at scale 1 and 2.
 #[test]
 fn the_tab_title_set_holds_every_program_icon_at_both_scales() {
@@ -437,7 +437,7 @@ fn the_tab_title_set_holds_every_program_icon_at_both_scales() {
                 u32::from(icon)
             );
         }
-        assert!(tab_title_real('\u{F489}'), "the generic shell icon at {dpi} dpi");
+        assert!(tab_title_real('\u{F120}'), "the generic shell icon at {dpi} dpi");
         let absent: Vec<char> = sonicterm_render_model::boundary::ui::tab_title::PROGRAM_ICONS
             .iter()
             .copied()

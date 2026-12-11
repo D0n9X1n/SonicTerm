@@ -58,6 +58,11 @@ impl Probe {
     /// The main renderer's presented frames so far.
     pub(super) fn frame_count(&self) -> u64 {
         #[cfg(test)]
+        if let Some(frames) = &self.test_frames {
+            // When: a test advances the count inside a dispatch, `forward` reads it before and after.
+            return frames.get();
+        }
+        #[cfg(test)]
         if let Some((frames, _)) = self.test_readings {
             // When: a test stands in for the renderer, its count is the reading.
             return frames;

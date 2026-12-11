@@ -374,6 +374,7 @@ impl App {
                 }
                 sonicterm_types::LaunchRequest::Terminal(launch) => {
                     let index = self.main_tabs().map_or(0, sonicterm_ui::tabs::TabBar::len);
+                    let generated = launch.title.is_none() && launch.command.is_some();
                     let tab_title = match (&launch.title, &launch.command) {
                         (None, Some(command)) => {
                             // An untitled direct launch is named as its first refresh names it, so
@@ -396,6 +397,16 @@ impl App {
                     }
                     let launch = super::pane_launch::PaneLaunch::for_terminal(launch);
                     self.new_tab_with_launch(tab_title, launch);
+                    if generated {
+                        if let Some(window) = self.main_mut() {
+                            if let Some(state) = window.tab_states.get(window.tabs.active_index()) {
+                                if let Some(tab) = window.tabs.active() {
+                                    let title = tab.auto_title.clone();
+                                    window.tabs.set_active_titles(title, None, state.active_pane);
+                                }
+                            }
+                        }
+                    }
                     count += 1;
                 }
                 sonicterm_types::LaunchRequest::Notice(message) => notices.push(message),

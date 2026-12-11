@@ -2,17 +2,18 @@
   "schema_version": 1,
   "profiles": {
     "core": {
-      "description": "A pull request labelled perf: the reviewed core variants in two partitions a platform, short runs.",
+      "description": "A pull request labelled perf: the reviewed core variants in two macOS and three Windows partitions, short runs.",
       "runs": 5,
       "counters_runs": 1,
       "partitions": {
         "macOS": [
-          {"name": "core-1", "variants": ["S1", "S2", "S2/flood", "S3", "S6/rest"]},
-          {"name": "core-2", "variants": ["S9", "S10/sync", "S11", "S12", "S13", "S13/sustained-4"]}
+          {"name": "core-1", "variants": ["S1", "S2", "S2/flood", "S3", "S6/rest", "S9", "S12"]},
+          {"name": "core-2", "variants": ["S10/sync", "S11", "S13", "S13/sustained-4"]}
         ],
         "Windows": [
-          {"name": "core-1", "variants": ["S1", "S2", "S2/flood", "S3", "S6/rest"]},
-          {"name": "core-2", "variants": ["S9", "S10/sync", "S11", "S12", "S13", "S13/sustained-4"]}
+          {"name": "core-1", "variants": ["S1", "S2", "S3", "S9"]},
+          {"name": "core-2", "variants": ["S2/flood", "S6/rest", "S10/sync", "S11", "S12"]},
+          {"name": "core-3", "variants": ["S13", "S13/sustained-4"]}
         ]
       }
     },

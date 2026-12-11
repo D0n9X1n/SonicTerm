@@ -130,9 +130,10 @@ read tools may see (see Read scope).
 | `"agent"` (default) | panes an agent created, plus opening a helper beside any pane |
 | `"any"` | every pane |
 
-A pane in a READONLY window is always refused, whatever the scope. A tab holding
-an agent's pane shows a purple ring marker before its title. A reload that
-changes `control` drops every request already queued.
+A pane in a READONLY window is always refused, whatever the scope. Agent-created
+panes use the same foreground-program tab icon as other panes, without a separate
+ownership marker. Ownership and permissions still come from the pane's creator,
+not its title or icon. A reload that changes `control` drops every request already queued.
 
 ## Read scope
 

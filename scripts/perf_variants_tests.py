@@ -91,6 +91,25 @@ class RunCapCompareTests(perf_driver_tests.CompareHarness, unittest.TestCase):
         self.assertEqual(self.per_side(plans), [1, 1])
         self.assertEqual(self.per_side(plans, counters=True), [1, 1])
 
+    def test_two_run_cap_keeps_abba_timing_and_each_counters_request(self):
+        # Two fresh timed runs expose a per-run range without increasing a one-run counters request.
+        listing = json.loads(json.dumps(CAPPED_LISTING))
+        listing["scenarios"][0]["run_caps"]["default"] = 2
+        for counters_runs in (1, 2):
+            with self.subTest(counters_runs=counters_runs):
+                code, _gate, _calls, plans, _work, out = self.compare(
+                    listing=listing, scenarios=("S4",),
+                    options=("--short", "--runs", "5", "--counters", "--counters-runs", str(counters_runs)),
+                    head_manifest=perf_counter_schema_tests.COUNTERS_MANIFEST,
+                    base_manifest=perf_counter_schema_tests.BASE_COUNTERS_MANIFEST)
+                self.assertEqual(code, perf_settings.EXIT_PASS)
+                self.assertEqual([plan.side for plan in plans if not plan.counters],
+                                 ["base", "head", "head", "base"])
+                self.assertEqual(self.per_side(plans, counters=True), [counters_runs, counters_runs])
+                document = (out / "comparison.md").read_text(encoding="utf-8")
+                self.assertIn("| S4/default (runs 2 of 5) | status | 2 valid runs | 2 valid runs |", document)
+                self.assertIn("S4/default timed 2 of 5 runs", document)
+
     def test_the_laps_and_alloc_sets_are_capped(self):
         # Every set of a capped variant takes the cap, laps and alloc included.
         code, _gate, _calls, plans, _work, _out = self.capped("--short", "--laps", "--alloc")

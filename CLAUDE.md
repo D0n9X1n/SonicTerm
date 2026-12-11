@@ -411,7 +411,7 @@ a reproduction.
     ⊇ `core`, laps run only where declared, every variant has a set it may run,
     and variants one report reads together share a partition.
   - **PR pipeline (`perf` label, `core` profile):** must finish within
-    25 minutes of the run's creation, queue time included. Two macOS and two
+    25 minutes of the run's creation, queue time included. Two macOS and three
     Windows partitions compare the merge base with the head on the reviewed core
     variants (S1, S2, S2/flood, S3, S6/rest, S9, S10/sync, S11, S12, S13,
     S13/sustained-4) using `--short --runs 5 --counters --counters-runs 1`, no
@@ -419,7 +419,7 @@ a reproduction.
     refs). Under `--short` a variant whose `--list` entry declares `run_caps`
     takes min(requested, cap) runs per side in every set (`S7` 3, `S2/flood` 2,
     `S1/atlas-retry` 2, `S6/rest` 2, `S8/history` 2, `S11/release` 1, `S1/status-line` 1,
-    `S12/status-line` 1, `S13/default` 1 and `S13/sustained-4` 1 on both
+    `S12/status-line` 1, `S13/default` 1 and `S13/sustained-4` 2 on both
     platforms, `S11/gdi` and `S11/wgpu` 2 on Windows, `S2/glide` 1 and
     `S11/kitty-placeholders` 2 on macOS), its rows read `(runs N of M)`, and
     release runs are uncapped. The counters set runs with the frame counters

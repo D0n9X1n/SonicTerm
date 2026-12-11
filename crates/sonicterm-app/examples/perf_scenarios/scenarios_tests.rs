@@ -80,8 +80,8 @@ pub(super) fn catalog_lists_thirteen_scenarios_with_their_variants() {
     let ids: Vec<_> = SCENARIOS.iter().map(|spec| spec.id).collect();
     let listed = ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "S12", "S13"];
     assert_eq!(ids, listed);
-    // S13's `default` is the two-pane sustained flood, `sustained-4` its 2x2 counterpart, and the
-    // wide layouts the release-only 4x2, 4x4 and 4x8 grids.
+    // S13's `default` stacks two full-width panes and `sustained-4` stacks four; the wide layouts
+    // are the release-only 4x2, 4x4 and 4x8 grids.
     assert_eq!(
         find("S13").unwrap().variants,
         ["default", "sustained-4", "wide-8", "wide-16", "wide-32"]

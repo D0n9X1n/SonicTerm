@@ -464,11 +464,11 @@ pub(super) fn a_missing_character_or_a_new_notice_after_settling_is_invalid() {
 pub(super) fn a_title_change_reason_names_both_titles() {
     let now = Instant::now();
     let mut machine = settled(now);
-    let retitled = around(Scene { title: "#1 \u{F489} shell".to_owned(), ..fixture_scene() });
+    let retitled = around(Scene { title: "#1 \u{F120} shell".to_owned(), ..fixture_scene() });
     let progress = machine.observe(Some(fitting(Frame::Retried)), &retitled, now);
     let Progress::Invalid(reason) = progress else { panic!("{progress:?}") };
     assert!(
-        reason.ends_with(r##"the scene's title changed from "sonicterm" to "#1 \u{f489} shell""##),
+        reason.ends_with(r##"the scene's title changed from "sonicterm" to "#1 \u{f120} shell""##),
         "{reason}"
     );
     let mut machine = settled(now);
@@ -493,7 +493,7 @@ pub(super) const FINAL_PROCESS: &str = "sleep";
 /// The title the stale shell sample gives: Stage 1 recorded the shell cached as `bash`, drawing E760.
 pub(super) const STALE_TITLE: &str = "#1 \u{E760} shell";
 /// The title once the final process is applied.
-pub(super) const FINAL_TITLE: &str = "#1 \u{F489} shell";
+pub(super) const FINAL_TITLE: &str = "#1 \u{F120} shell";
 
 /// The fixture scene titled `title`.
 pub(super) fn titled(title: &str) -> Scene {

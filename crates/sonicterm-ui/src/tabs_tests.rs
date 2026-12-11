@@ -2,6 +2,66 @@ use super::*;
 use std::time::{Duration, Instant};
 use unicode_width::UnicodeWidthChar;
 
+/// Indexed generated updates preserve activation, stored widths, custom bodies, and unrelated tab state.
+#[test]
+fn indexed_generated_titles_update_inactive_tabs_without_activation_or_measurement() {
+    let mut bar = marked_bar(2);
+    let now = Instant::now();
+    let id = bar.tabs()[1].id;
+    bar.set_custom_title(id, "mine");
+    bar.set_status_marker(1, Some(StatusMarker::Done));
+    bar.mark(1, |marks| marks.bell = true);
+    bar.refresh_content_widths(now, false, 1, false, column_width);
+    let widths = bar.laid_out_widths();
+    let activation = bar.activation;
+    bar.set_titles(1, "#2 \u{ec82} work".into(), Some("OSC name".into()), 42);
+    assert_eq!(bar.active_index(), 0);
+    assert_eq!(bar.activation, activation);
+    assert_eq!(bar.laid_out_widths(), widths);
+    let tab = &bar.tabs()[1];
+    assert_eq!(tab.title, "#2 \u{ec82} mine");
+    assert_eq!(tab.icon_title.as_deref(), Some("OSC name"));
+    assert_eq!(tab.label_source_pane, Some(42));
+    assert_eq!(tab.status, Some(StatusMarker::Done));
+    assert!(tab.marks.bell);
+}
+
+/// Raw setters revoke generated provenance even when their bytes equal the previously generated title.
+#[test]
+fn raw_title_setters_clear_generated_ownership_without_changing_text() {
+    let mut bar = TabBar::new();
+    let id = bar.push(Tab::new("placeholder"));
+    let title = "#1 \u{ec82} work".to_owned();
+    bar.set_active_titles(title.clone(), None, 42);
+    bar.set_active_title(title.clone());
+    assert_eq!(bar.active().unwrap().label_source_pane, None);
+    assert_eq!(bar.active().unwrap().title, title);
+    bar.set_active_titles(title.clone(), None, 42);
+    bar.set_title(id, title.clone());
+    assert_eq!(bar.active().unwrap().label_source_pane, None);
+    assert_eq!(bar.active().unwrap().title, title);
+}
+
+/// Alerts remain semantic state, but do not add a dot, change measured content, or move the Done status slot.
+#[test]
+fn alert_marks_do_not_change_title_width_or_done_status_offset() {
+    let mut bar = marked_bar(2);
+    let now = Instant::now();
+    bar.set_status_marker(1, Some(StatusMarker::Done));
+    bar.set_foreground_privileged(1, true);
+    bar.refresh_content_widths(now, false, 1, false, column_width);
+    let before = TabContent::of(&bar.tabs()[1], now, false, false).display_text().into_owned();
+    let width = bar.tabs()[1].content_width_px();
+    bar.mark(1, |marks| marks.bell = true);
+    let content = TabContent::of(&bar.tabs()[1], now, false, false);
+    assert_eq!(content.display_text(), before);
+    assert_eq!(content.status_slot(), Some((0, StatusMarker::Done)));
+    assert!(content.privileged);
+    assert!(bar.tabs()[1].marks.is_marked());
+    assert_eq!(bar.refresh_content_widths(now, false, 1, false, column_width).measured, 0);
+    assert_eq!(bar.tabs()[1].content_width_px(), width);
+}
+
 #[test]
 fn empty_rename_reverts_to_auto_title() {
     let mut bar = TabBar::new();
@@ -702,55 +762,17 @@ fn activation_log_overflows_at_its_limit() {
     assert!(log.overflowed);
 }
 
-/// A marked inactive tab draws `●` before its text; the active tab never does.
+/// Marked inactive tabs keep their literal title and semantic mark without adding presentation text.
 #[test]
-fn marked_tab_content_draws_a_dot() {
+fn marked_tab_content_keeps_literal_dots_without_adding_a_prefix() {
     let mut bar = marked_bar(2);
+    let id = bar.tabs()[1].id;
+    bar.set_title(id, "● user title");
     bar.mark(1, |marks| marks.bell = true);
     let now = Instant::now();
-    let content = TabContent::of(&bar.tabs()[1], now, false, false);
-    assert!(content.marked);
-    assert_eq!(content.display_text(), "\u{25CF} #2 tab");
-    assert!(!TabContent::of(&bar.tabs()[1], now, true, false).marked);
-}
-
-/// An agent tab carries the flag the renderer draws its vector marker from; the marker is not
-/// text, so neither the displayed text nor the tab's title changes.
-#[test]
-fn agent_tab_content_carries_the_marker_flag_not_text() {
-    let mut bar = marked_bar(2);
-    assert!(bar.set_agent(1, true));
-    assert!(!bar.set_agent(1, true), "an unchanged marker reports no change");
-    assert!(!bar.set_agent(9, true), "a missing tab has no marker");
-    let now = Instant::now();
-    let content = TabContent::of(&bar.tabs()[1], now, false, false);
-    assert!(content.agent);
-    assert_eq!(content.display_text(), "#2 tab");
-    bar.mark(1, |marks| marks.bell = true);
-    let both = TabContent::of(&bar.tabs()[1], now, false, false);
-    assert_eq!(both.display_text(), "\u{25CF} #2 tab");
-    assert_eq!(bar.tabs()[1].title, "#2 tab");
-}
-
-/// A measurer that reserves room for the marker widens the tab, and a marker that appears while
-/// the bar is held waits for release like any other content change.
-#[test]
-fn the_agent_marker_is_measured_and_held_like_other_content() {
-    // The renderer reserves one badge and one gap per marker; 24 px stands in for that here.
-    let column_width = |content: &TabContent<'_>| {
-        column_width(content).map(|width_px| width_px + if content.agent { 24.0 } else { 0.0 })
-    };
-    let now = Instant::now();
-    let mut bar = TabBar::new();
-    bar.push(Tab::new("zsh"));
-    bar.refresh_content_widths(now, false, 1, false, column_width);
-    let plain = bar.tabs()[0].content_width_px().unwrap();
-    bar.set_agent(0, true);
-    let held = bar.refresh_content_widths(now, false, 1, true, column_width);
-    assert_eq!(held, ContentWidthRefresh { measured: 1, applied: 0, held: 1 });
-    assert_eq!(bar.tabs()[0].content_width_px(), Some(plain), "a held bar keeps its width");
-    bar.refresh_content_widths(now, false, 1, false, column_width);
-    assert!(bar.tabs()[0].content_width_px().unwrap() > plain);
+    assert_eq!(TabContent::of(&bar.tabs()[1], now, false, false).display_text(), "● user title");
+    assert_eq!(TabContent::of(&bar.tabs()[1], now, true, false).display_text(), "● user title");
+    assert!(bar.tabs()[1].marks.bell);
 }
 
 /// Each newly set mark is recorded where it is set, with its tab and kind and a sequence number, so
@@ -810,8 +832,8 @@ fn the_status_marker_prefixes_the_drawn_text_not_the_title() {
     }
     bar.mark(1, |marks| marks.bell = true);
     let both = TabContent::of(&bar.tabs()[1], now, false, false);
-    assert_eq!(both.display_text(), "\u{25CF} \u{F4E3} #2 tab");
-    assert_eq!(both.status_slot(), Some(("● ".len(), StatusMarker::Working)));
+    assert_eq!(both.display_text(), "\u{F4E3} #2 tab");
+    assert_eq!(both.status_slot(), Some((0, StatusMarker::Working)));
     assert!(bar.set_status_marker(1, None));
     let idle = TabContent::of(&bar.tabs()[1], now, true, false);
     assert_eq!(idle.display_text(), "#2 tab");

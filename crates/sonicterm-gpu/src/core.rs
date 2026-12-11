@@ -740,7 +740,6 @@ use row_geometry::terminal_vertical_ink_pad;
 
 #[path = "core_tab_geometry.rs"]
 mod tab_geometry;
-use tab_geometry::emit_agent_marker_quads;
 use tab_geometry::emit_privilege_badge_quads;
 pub use tab_geometry::emit_tab_bar_quads;
 pub(crate) use tab_geometry::hovered_tab_at;

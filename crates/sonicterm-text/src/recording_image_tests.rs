@@ -1,6 +1,30 @@
 use super::*;
 use crate::start_size_inputs::{InputSource, START_SIZE_INPUTS};
 
+/// Recording-image identities name the jobs that supplied each platform's complete helper measurements.
+#[test]
+fn recording_images_match_the_measured_helper_jobs() {
+    assert_eq!(
+        RECORDING_IMAGES,
+        &[
+            RecordingImage {
+                platform: "macos",
+                image: "macos-15",
+                version: "20260824.0482.1",
+                arch: "X64",
+                job: 148_959_701_999,
+            },
+            RecordingImage {
+                platform: "windows",
+                image: "windows-2025-vs2026",
+                version: "20261129.326.1",
+                arch: "X64",
+                job: 148_959_976_594,
+            },
+        ]
+    );
+}
+
 /// A CI-shaped host on `version` and `arch`.
 fn host(version: Option<&str>, arch: Option<&str>, on_ci: bool) -> HostImage {
     HostImage {
@@ -30,7 +54,9 @@ fn every_helper_platform_names_its_recording_image() {
 fn the_host_image_decides_how_drift_is_treated() {
     let mac = RECORDING_IMAGES.iter().find(|image| image.platform == "macos").unwrap();
     for on_ci in [true, false] {
-        let recorded = drift_policy("macos", &host(Some(mac.version), Some("arm64"), on_ci));
+        let lowercase_arch = mac.arch.to_ascii_lowercase();
+        let recorded =
+            drift_policy("macos", &host(Some(mac.version), Some(&lowercase_arch), on_ci));
         assert_eq!(recorded, DriftPolicy::Exact);
         assert_eq!(recorded.note(), None);
         assert_eq!(recorded.judge(None), DriftVerdict::Holds);
@@ -50,7 +76,7 @@ fn the_host_image_decides_how_drift_is_treated() {
     let differing = other_ci.judge(Some("recorded [20, 20], live [19, 17]"));
     assert!(
         matches!(&differing, DriftVerdict::Fails(reason)
-            if reason.starts_with("re-record the helper rows on macos14 20990101.1 ARM64")
+            if reason.starts_with(&format!("re-record the helper rows on macos14 20990101.1 {}", mac.arch))
                 && reason.contains(mac.image)
                 && reason.contains("live [19, 17]")),
         "{differing:?}"

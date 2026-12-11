@@ -3,6 +3,20 @@
 use super::super::record_tests::*;
 use super::*;
 
+/// Phase evidence is additive only when present; absent evidence preserves the exact eight-field sample encoding.
+#[test]
+fn latency_phase_evidence_is_optional_without_changing_existing_json_bytes() {
+    let mut sample = LatencySample::uncredited(1.25, "no-candidate");
+    let legacy = r#"{"inject_unix_s":1.25,"latency_ms":null,"attributed":false,"reason":"no-candidate","split":null,"split_reason":"not-credited","dispatch_timeline":"not-taken","echo_timeline":null}"#;
+    assert_eq!(serde_json::to_string(&sample).unwrap(), legacy);
+    sample.inject_phase_ms = Some(37.5);
+    let value = serde_json::to_value(sample).unwrap();
+    assert_eq!(value.as_object().unwrap().len(), 9);
+    assert_eq!(value["inject_phase_ms"], 37.5);
+    sample.inject_phase_ms = None;
+    assert_eq!(serde_json::to_string(&sample).unwrap(), legacy);
+}
+
 #[test]
 fn a_failed_foreground_lock_is_noted() {
     // A failed LockSetForegroundWindow is not fatal: the run goes on, and its notes name the call
