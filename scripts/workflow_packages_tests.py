@@ -44,6 +44,18 @@ class MacPackageGateTests(unittest.TestCase):
                 with self.subTest(job=job_name, artifact=name):
                     self.assertIn(f"-{arch}-", name)
 
+    def test_intel_native_setup_keeps_installed_formulae(self):
+        # Upgrading Cairo can pull in a Python build that conflicts with the runner's Python.
+        # Both Intel jobs must still install missing formulae and propagate install failures.
+        for workflow, job_name in (("ci.yml", "macos-smoke"), ("release.yml", "build-mac-x86_64")):
+            with self.subTest(workflow=workflow):
+                job = workflow_test_fixture.job_block(workflow, job_name)
+                steps = re.split(r"(?m)^      - ", job)[1:]
+                step, = (step for step in steps if step.startswith("name: Install native dependencies\n"))
+                self.assertIn('        env:\n          HOMEBREW_NO_INSTALL_UPGRADE: "1"\n', step)
+                self.assertIn("        run: brew install cairo pkg-config", step.splitlines())
+                self.assertNotIn("continue-on-error:", step)
+
     def test_ci_smoke_validates_the_packaged_dmg_after_the_raw_binary_smoke(self):
         # The raw smoke proves the build tree runs where Homebrew's Cairo is on
         # the loader path; only the relocated, signed .dmg proves what ships.
