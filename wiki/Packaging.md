@@ -69,8 +69,14 @@ dylib, so macOS 15.0 to 15.3, which lack its renderer, still launch;
 `scripts/check-macos-weak-hvf.py` fails CI and release packaging when that load
 is strong or missing. Check `LSMinimumSystemVersion` and
 `Resources/native-libraries.json` for the artifact's actual requirement. Official
-release packages are assembled on their architecture-specific CI runners. The
-Apple Silicon CI and release jobs run `scripts/setup-macos-native.py` instead
+release packages are assembled on their architecture-specific CI runners.
+
+On Intel, the CI and release jobs set `HOMEBREW_NO_INSTALL_UPGRADE=1` only for
+`brew install cairo pkg-config`. Homebrew installs missing packages without
+upgrading those already on the runner. This avoids pulling in a Python build
+that can conflict with the runner's Python when Cairo is upgraded.
+
+The Apple Silicon CI and release jobs run `scripts/setup-macos-native.py` instead
 of `brew install cairo`, so the linked Cairo stays within the 15.0 floor whatever
 Homebrew's current bottles declare. It downloads the macOS 14 (`arm64_sonoma`) bottles of
 Cairo 1.18.4 and its runtime libraries pinned in

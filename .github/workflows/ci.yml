@@ -419,6 +419,9 @@ jobs:
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.runner == 'macos-15-intel' }}
 
       - name: Install native dependencies
+        # A Cairo upgrade can pull in a Python build that conflicts with the Intel runner's Python.
+        env:
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
         run: brew install cairo pkg-config
 
       - name: Build macOS native selection fixture

@@ -58,6 +58,11 @@ dylib 的部署目标中的最大值。正式 Apple Silicon 与 Intel 安装包�
 `/usr/lib/libhvf.dylib`（FreeType 用它渲染苹方），因此缺少其渲染器的 macOS 15.0 至 15.3 仍能启动；
 该加载为强加载或缺失时，`scripts/check-macos-weak-hvf.py` 会让 CI 和发布打包失败。请检查 `LSMinimumSystemVersion` 和
 `Resources/native-libraries.json` 获取产物的实际要求。正式发布包由对应架构的 CI runner 组装。
+
+在 Intel 上，CI 和发布任务只在执行 `brew install cairo pkg-config` 时设置
+`HOMEBREW_NO_INSTALL_UPGRADE=1`。Homebrew 会安装缺少的软件包，不升级 runner 上已有的包。
+这样可以避免升级 Cairo 时引入与 runner 自带的 Python 冲突的 Python 版本。
+
 Apple Silicon 的 CI 和发布 job 运行 `scripts/setup-macos-native.py` 而不是 `brew install cairo`，
 因此无论 Homebrew 当前 bottle 声明什么版本，链接的 Cairo 都不超过 15.0 下限。该脚本下载
 `scripts/macos-native-bottles.json` 中固定的 Cairo 1.18.4 及其运行时库的 macOS 14（`arm64_sonoma`）

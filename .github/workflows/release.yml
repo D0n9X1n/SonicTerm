@@ -84,6 +84,9 @@ jobs:
           targets: x86_64-apple-darwin
 
       - name: Install native dependencies
+        # A Cairo upgrade can pull in a Python build that conflicts with the Intel runner's Python.
+        env:
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
         run: brew install cairo pkg-config
 
       - name: Build x86_64
