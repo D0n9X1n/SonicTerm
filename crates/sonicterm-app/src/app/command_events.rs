@@ -1,11 +1,80 @@
 //! Shell-integration command events: bounded per-pane queues, tab status polling, and
 //! long-command notifications.
 
+use std::sync::atomic::{AtomicBool, AtomicUsize};
+
 use sonicterm_grid::grid::CmdlineText;
 use sonicterm_vt::vt::SectionCommands;
 
 use super::desktop_notify::DesktopNotice;
 use super::*;
+
+/// One contribution to the desktop's pending count, shared by a pane and its VT
+/// worker. The command queue mutex serializes both transitions. A worker publishes
+/// before its output generation; the event loop clears only after draining the queue.
+#[derive(Debug)]
+pub(super) struct CommandPending {
+    pending: AtomicBool,
+    total: Arc<AtomicUsize>,
+}
+
+impl CommandPending {
+    /// Multiple batches before a drain still contribute only one pending pane.
+    pub(super) fn publish(&self) {
+        if !self.pending.swap(true, Ordering::SeqCst) {
+            self.total.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn clear(&self) {
+        if self.pending.swap(false, Ordering::SeqCst) {
+            self.total.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+// Lifecycle: dropping CommandPending calls clear to release the final contribution,
+// even when the VT worker publishes after its pane has retired.
+impl Drop for CommandPending {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+impl RuntimeServices {
+    /// Direct App callers can write the public queue without going through a worker.
+    pub(super) fn commands_may_be_pending(&self) -> bool {
+        self.pending_commands.as_ref().is_none_or(|total| total.load(Ordering::SeqCst) != 0)
+    }
+}
+
+impl App {
+    /// Opt in before spawning panes, only when the desktop shell owns every queue writer.
+    pub(crate) fn track_worker_commands(&mut self) {
+        self.services.pending_commands.get_or_insert_with(Arc::default);
+    }
+
+    /// Attach the desktop count before the pane's worker clones its queue handles.
+    pub(super) fn command_signal(&self) -> Option<Arc<CommandPending>> {
+        self.services.pending_commands.as_ref().map(|total| {
+            Arc::new(CommandPending { pending: AtomicBool::new(false), total: Arc::clone(total) })
+        })
+    }
+}
+
+/// Publish the command text, bounded tail and pending bit as one queue transaction.
+pub(super) fn queue_worker_commands(
+    queue: &mut CommandQueue,
+    signal: Option<&CommandPending>,
+    events: Vec<PaneCommandEvent>,
+    section: SectionCommands,
+) {
+    track_cmdline(queue, &events, section);
+    super::append_bounded_command_events(queue, events);
+    if let Some(signal) = signal {
+        signal.publish();
+    }
+}
 
 /// Append parsed command events, bounding both the entries kept and the
 /// memory the queue holds.
@@ -38,10 +107,13 @@ pub(super) fn append_bounded_command_events(
 impl App {
     /// Refresh every main-window tab's command status from its panes.
     ///
-    /// Every tab is polled, not just the active one, so a background tab's
-    /// badge reflects work that finished while it was hidden.
+    /// Include background tabs so their badges reflect work finished while hidden.
     #[doc(hidden)]
     pub fn poll_command_events_for_all_tabs(&mut self) {
+        if !self.services.commands_may_be_pending() {
+            // When: commands_may_be_pending is false, no desktop pane has a queue to drain.
+            return;
+        }
         let tab_count = self.main_tab_states().map(|tab_states| tab_states.len()).unwrap_or(0);
         for tab_idx in 0..tab_count {
             self.poll_command_events_for_tab(tab_idx);
@@ -96,21 +168,36 @@ pub fn poll_command_events_for_tab_state(
         // the drained events and the panes are left holding them.
         return false;
     };
-    let pane_ids = tab_state.tree.leaves();
     let mut events = Vec::new();
-    for pane_id in pane_ids {
-        if let Some(pane) = panes.get_mut(&pane_id) {
-            let mut queue = pane.command_events.lock();
-            if std::mem::take(&mut queue.overflowed) {
-                // The queue overflowed: the lost events' state is unknown, so the retained tail starts fresh.
-                pane.command_state.reset();
-            }
-            for event in queue.iter() {
-                pane.command_state.apply(event);
-            }
-            events.extend(drain_paired(&mut queue));
+    tab_state.tree.for_each_leaf(&mut |pane_id| {
+        let Some(pane) = panes.get_mut(&pane_id) else {
+            // When: pane_id has left the window, this tab cannot drain its queue.
+            return;
+        };
+        if pane
+            .command_pending
+            .as_ref()
+            .is_some_and(|signal| !signal.pending.load(Ordering::SeqCst))
+        {
+            // When: pending is clear, a later worker append publishes before its own output wake.
+            return;
         }
-    }
+        #[cfg(test)]
+        command_events_tests::QUEUE_LOCKS.with(|count| count.set(count.get() + 1));
+        let mut queue = pane.command_events.lock();
+        if std::mem::take(&mut queue.overflowed) {
+            // The queue overflowed: the lost events' state is unknown, so the retained tail starts fresh.
+            pane.command_state.reset();
+        }
+        for event in queue.iter() {
+            pane.command_state.apply(event);
+        }
+        events.extend(drain_paired(&mut queue));
+        if let Some(signal) = &pane.command_pending {
+            // Clear under the queue lock so a concurrent append cannot lose its contribution.
+            signal.clear();
+        }
+    });
     if events.is_empty() {
         // When: no pane produced `events`, so the existing status and badge
         // already describe the tab and republishing would only churn.

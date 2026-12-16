@@ -526,6 +526,17 @@ impl App {
             // When: no window has `id`, there is no tab bar to maintain.
             return false;
         };
+        if !self.services.commands_may_be_pending() {
+            // When: commands_may_be_pending is false, only expiry can change the status hash.
+            // Done and Idle hash differently even after the badge itself has disappeared.
+            let expired = window.tabs.tabs().iter().any(
+                |tab| matches!(tab.command, CommandStatus::Done { until, .. } if now >= until),
+            );
+            if expired {
+                window.tabs.clear_expired_command_badges(now);
+            }
+            return expired;
+        }
         let before = command_chrome(&window.tabs, now);
         let marked = super::poll_command_events_for_child_window(window, &self.config);
         window.tabs.clear_expired_command_badges(now);

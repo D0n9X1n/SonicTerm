@@ -6,6 +6,8 @@ use super::*;
 
 /// Background services the App starts, polls and stops: probes, MCP, the reaper, GPU recovery.
 pub(in crate::app) struct RuntimeServices {
+    /// Desktop-only count of pane queues with pending command markers, across all windows.
+    pub(in crate::app) pending_commands: Option<Arc<std::sync::atomic::AtomicUsize>>,
     /// Foreground-process probes: demand, the worker and its latest-value result map.
     pub(in crate::app) fg_probes: Arc<fg_probe::ForegroundProbes>,
     /// Activity and warning wakes for the foreground-process schedule; only Windows arms them.

@@ -154,6 +154,8 @@ impl ShellRunner {
             self.config_normalizer,
             crate::app::GuardRecording::TotalsOnly,
         );
+        // The shell owns this App exclusively, including any panes the startup payload opens.
+        app.track_worker_commands();
         app.set_process_privilege(self.process_privilege);
         if let Some(recorder) = self.breadcrumb_recorder {
             app.set_breadcrumb_recorder(recorder);

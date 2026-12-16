@@ -69,7 +69,10 @@ impl App {
         // the forbidden unconditional heartbeat redraw).
         self.pending_redraw_windows.remove(&win_id);
         child.tabs.clear_expired_command_badges(Instant::now());
-        let _ = poll_command_events_for_child_window(child, config);
+        if self.services.commands_may_be_pending() {
+            // When: commands_may_be_pending, drain markers before drawing even if no badge expired.
+            let _ = poll_command_events_for_child_window(child, config);
+        }
         crate::app::refresh_window_tab_privileges(
             &mut child.tabs,
             &child.tab_states,

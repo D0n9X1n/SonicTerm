@@ -148,6 +148,7 @@ impl App {
                 broadcast: BroadcastState::Off,
             },
             services: RuntimeServices {
+                pending_commands: None,
                 fg_probes,
                 foreground_schedule: fg_probe::ForegroundSchedule::default(),
                 mcp_server: None,

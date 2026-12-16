@@ -1,6 +1,4 @@
-//! Extracted from `app/mod.rs` from the monolithic app module.
-//! `App`'s referenced fields are `pub(super)`; this submodule lives in
-//! the same `app` module tree, so direct field access works.
+//! Pane launch and VT worker publication.
 
 #![allow(unused_imports)]
 
@@ -249,6 +247,7 @@ pub(in crate::app) struct PaneVtHandles {
     parser: Arc<Mutex<Parser>>,
     redraw_target: Arc<Mutex<Option<WindowId>>>,
     command_events: Arc<Mutex<super::CommandQueue>>,
+    command_pending: Option<Arc<super::command_events::CommandPending>>,
     cursor_visible: Arc<AtomicBool>,
     cursor_steady: Arc<AtomicBool>,
     keyboard_input: Arc<AtomicU64>,
@@ -297,6 +296,7 @@ impl PaneVtHandles {
             parser: pane.parser.clone(),
             redraw_target: pane.redraw_target.clone(),
             command_events: pane.command_events.clone(),
+            command_pending: pane.command_pending.clone(),
             cursor_visible: pane.cursor_visible.clone(),
             cursor_steady: pane.cursor_steady.clone(),
             keyboard_input: pane.keyboard_input.clone(),
@@ -699,6 +699,7 @@ impl App {
             Err(()) => None,
         };
         let mut state = PaneState::new_with_media_pool(parser, pty, &self.inline_media_pool);
+        state.command_pending = self.command_signal();
         state.hold_on_exit = launch.hold;
         state.launched_program =
             launch.command.as_ref().map(sonicterm_types::CommandLaunch::program_file_name);
@@ -971,13 +972,12 @@ fn process_pane_vt_batch_with<Bytes, Decode, Emit, Now, Send>(
         }
 
         if !command_side_effects.is_empty() {
-            let mut queue = handles.command_events.lock();
-            super::command_events::track_cmdline(
-                &mut queue,
-                &command_side_effects,
+            super::command_events::queue_worker_commands(
+                &mut handles.command_events.lock(),
+                handles.command_pending.as_deref(),
+                command_side_effects,
                 section_commands,
             );
-            super::append_bounded_command_events(&mut queue, command_side_effects);
         }
         if reply_batch.len() + replies.len() + kitty_replies.len() > 32 * 1024 {
             // Flush before appending a complete dispatch that would exceed the batch bound; never split a reply.

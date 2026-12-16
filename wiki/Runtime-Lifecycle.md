@@ -354,6 +354,14 @@ runs that owner's command maintenance even when hidden or stopped, then marks
 Output only when its visible output advanced, or Chrome when only command chrome
 changed. Transfer changes the shared target without replacing the generation.
 
+Desktop shells track pending command queues across all windows. A worker marks
+its pane under the queue lock before publishing output. A drain clears the mark
+under the same lock. The mark moves with the pane; the last owner releases any
+undrained mark on retirement. With no pending queues, output service and redraw
+skip the queue sweep. Otherwise they lock only marked queues in tab and leaf
+order. A directly constructed `App` still polls every queue because callers can
+write to the public queues themselves.
+
 Each window owns cause generations, input immediacy, its raw monitor period,
 last actual present, and suppression state. The public `last_render: Instant`
 is the last-attempt clock. On hardware, streaming is paced from `stream_clock`,

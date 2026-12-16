@@ -236,7 +236,9 @@ requests a `Chrome` frame instead. Otherwise it requests nothing, so output in a
 background tab costs no frame: it stays in its pane's grid and output generation,
 and switching to that tab dirties every pane and draws the latest content.
 `RequestRedraw`, which harnesses and tests send, still requests an `Output` frame
-unconditionally.
+unconditionally. When no desktop pane has queued command markers, the event loop
+skips command queue locks and tab status snapshots. It still checks for expired
+badges, since a completed command can return to idle without further output.
 
 StructuralInvalid consumes the captured attempt's causes and parks the window.
 Parked windows contribute no frame, retry, pacing, cursor, scrollbar, notification,

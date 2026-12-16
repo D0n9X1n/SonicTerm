@@ -160,6 +160,7 @@ impl App {
         super::shell_token::arm_shell_token(&parser, &mut shell_opts, launch);
         let pty = self.spawn_launch_pty(pane_id, &parser, launch, cols, rows, &shell_opts).ok();
         let mut pane_state = PaneState::new_with_media_pool(parser, pty, &self.inline_media_pool);
+        pane_state.command_pending = self.command_signal();
         pane_state.hold_on_exit = launch.hold;
         pane_state.launched_program =
             launch.command.as_ref().map(sonicterm_types::CommandLaunch::program_file_name);
