@@ -390,6 +390,39 @@ fn the_real_adapter_streams_the_apps_buffers_without_copying() {
         },
     };
     let run = binding(NONCE, Some("hh"), 0, "startup");
+    // Exercise the real V1 adapter with one wide collection. Each pane contributes a distinct
+    // span under the same collection ID, even though all guards share a release timestamp.
+    let mut wide = take_of(32);
+    wide.taken_at_ns = Some(950);
+    wide.panes = (1..=32)
+        .map(|pane_id| {
+            let mut pane = take_of(1).panes.pop().unwrap();
+            pane.pane_id = pane_id;
+            pane.losses.clear();
+            pane.records[0].before_lock_ns = 200;
+            pane.records[0].locked_at_ns = 300;
+            pane
+        })
+        .collect();
+    wide.spans.collections_issued = 1;
+    wide.spans.next_collection_seq = 2;
+    for span in &mut wide.spans.spans {
+        span.pane_id = span.collection_seq;
+        span.collection_seq = 1;
+        span.acquired_ns = 200 + span.pane_id;
+        span.released_ns = 300;
+    }
+    let (bytes, _, _) = stream_to(Vec::new(), &run, &wide).unwrap();
+    let document: Value = serde_json::from_slice(&bytes).unwrap();
+    let spans = document["spans"]["spans"].as_array().unwrap();
+    assert_eq!(spans.len(), 32);
+    for (index, span) in spans.iter().enumerate() {
+        assert_eq!(span["pane_id"], index + 1);
+        assert_eq!(span["pane_id"], document["panes"][index]["pane_id"]);
+        assert_eq!(span["collection_seq"], 1);
+        assert_eq!(span["acquired_ns"], 201 + index);
+        assert_eq!(span["released_ns"], 300);
+    }
     for count in [10_u64, 20_000] {
         let take = take_of(count);
         let (streamed, allocations) = crate::test_allocator::allocations_during(|| {

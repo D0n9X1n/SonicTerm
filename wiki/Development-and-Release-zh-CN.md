@@ -660,7 +660,8 @@ PR 与 Change。
   因为启动增长和已关闭窗口使两者之间的不等式什么也证明不了。单元格给出最差的结论：`mismatch in N of M runs`，
   其次 `inconclusive in N of M runs`，否则 `consistent`。只在 head 上运行的计数器组在 base 一侧显示 `n/a`。
 
-Counters overhead 表只覆盖 S2 与 S3，在计时对比表的指标上比较 head 的计数器运行与它的计时运行。这两组
+Counters overhead 表覆盖同时具备两组运行的 S2、S3 和 S13 变体，按计时对比表的指标比较 head 的计数器运行与
+它的计时运行。这些行不参与 S13 争用判定。这两组
 先后运行而不是交错运行，因此其中的小变化可能来自两组之间的漂移，而不是来自计数器。
 
 计数器组及两张表在 macOS 与 Windows 上都会运行。Windows runner 通过 GDI 呈现，因此其帧计入

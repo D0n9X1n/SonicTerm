@@ -944,7 +944,7 @@ reads. A section that unwinds is abandoned after its parser guard drops, so the
 log mutex is never taken while a parser guard is held. Each counting collection
 issues a collection identity before its first parser acquisition and notes each guard as
 it is acquired. The custody's single release read ends both the custody total and
-every span of that collection; past 16 guards one hull covers the rest. Every
+every span of that collection; past 32 guards one hull covers the rest. Every
 buffer is allocated before recording and again before each take, so recording
 never allocates. A record that does not fit is counted, a located one adds a loss
 interval, and nothing is overwritten. Section, collection and take sequences stop

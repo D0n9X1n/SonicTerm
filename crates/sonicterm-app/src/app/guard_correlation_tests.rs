@@ -367,18 +367,44 @@ fn spans_count_open_collections_and_store_overflow() {
     assert!(!spans_accounted(&omitted), "a span omitted from a multi-pane collection is caught");
 }
 
-/// T9b: beyond 16 guards one conservative hull covers the overflow; a failed overflow read makes it
+/// One collection must retain the identities and clock reads of every pane in the widest layout.
+#[test]
+fn wide_collections_keep_each_guard_until_the_shared_release() {
+    epoch();
+    for count in [1_u64, 16, 17, 32] {
+        let store = Rc::new(RefCell::new(SpanStore::starting_at(1)));
+        let mut collection = SpanCollection::open(&store);
+        with_clock(stepping(100, 10), || {
+            for pane_id in 1..=count {
+                collection.note_guard(pane_id);
+            }
+        });
+        collection.close(Some(10_000));
+        let batch = take_spans(&store);
+        assert_eq!(batch.spans.len(), count as usize);
+        assert!(spans_accounted(&batch) && batch.losses.is_empty());
+        for (index, span) in batch.spans.iter().enumerate() {
+            assert_eq!((span.collection_seq, span.pane_id), (1, index as u64 + 1));
+            assert_eq!((span.acquired_ns, span.released_ns), (100 + index as u64 * 10, 10_000));
+        }
+    }
+}
+
+/// Beyond the inline limit one conservative hull covers the overflow; a failed overflow read makes it
 /// unlocated; a partial failure and an unwind close through the custody the same way.
 #[test]
-fn guards_past_sixteen_become_one_hull() {
+fn guards_past_inline_capacity_become_one_hull() {
     epoch();
-    for guards in [17_usize, 20] {
+    for guards in [INLINE_GUARDS + 1, INLINE_GUARDS + 4] {
         let store: SharedSpanStore = Rc::new(RefCell::new(SpanStore::starting_at(1)));
         with_clock(stepping(100, 10), || collect(&store, guards, Some(10_000)));
         let batch = take_spans(&store);
         assert_eq!(batch.spans.len(), INLINE_GUARDS);
         assert_eq!(batch.spans_dropped_located, guards as u64 - INLINE_GUARDS as u64);
-        assert_eq!(batch.losses, vec![LossIntervalV1 { from_ns: 100 + 16 * 10, to_ns: 10_000 }]);
+        assert_eq!(
+            batch.losses,
+            vec![LossIntervalV1 { from_ns: 100 + INLINE_GUARDS as u64 * 10, to_ns: 10_000 }]
+        );
         assert!(spans_accounted(&batch));
     }
     let store: SharedSpanStore = Rc::new(RefCell::new(SpanStore::starting_at(1)));
@@ -386,34 +412,37 @@ fn guards_past_sixteen_become_one_hull() {
     with_clock(
         move || {
             reads += 1;
-            if reads == 18 {
+            if reads == INLINE_GUARDS as u64 + 2 {
                 before_epoch()
             } else {
                 at(reads * 10)
             }
         },
-        || collect(&store, 18, Some(10_000)),
+        || collect(&store, INLINE_GUARDS + 2, Some(10_000)),
     );
     let batch = take_spans(&store);
-    assert_eq!((batch.spans.len(), batch.spans_dropped_unlocated, batch.loss_events), (16, 2, 0));
+    assert_eq!(
+        (batch.spans.len(), batch.spans_dropped_unlocated, batch.loss_events),
+        (INLINE_GUARDS, 2, 0)
+    );
     for unwind in [false, true] {
         let store: SharedSpanStore = Rc::new(RefCell::new(SpanStore::starting_at(1)));
         let totals = Arc::new(CustodyTotals::default());
         let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
             let (custody, _dispatch) = start_at(&totals, epoch());
             let mut custody = custody.with_spans(Some(SpanCollection::open(&store)));
-            for _ in 0..18 {
+            for _ in 0..INLINE_GUARDS + 2 {
                 custody.note_guard(4);
             }
             if unwind {
-                panic!("the collection unwinds after 18 guards");
+                panic!("the collection unwinds during overflow");
             }
         }));
         assert_eq!(outcome.is_err(), unwind);
         let batch = take_spans(&store);
         assert_eq!(
             (batch.spans.len(), batch.spans_dropped_located, batch.open_collections),
-            (16, 2, 0)
+            (INLINE_GUARDS, 2, 0)
         );
         assert_eq!(
             totals.custodies.load(Ordering::Relaxed),
@@ -515,8 +544,8 @@ fn the_epoch_is_set_once_and_shared() {
     assert!(epoch_ns(Instant::now()).is_some(), "a gate-on read converts as located");
 }
 
-/// T11: section recording to and past capacity, loss merging, abandonment, custody for 1, 16, 17 and 20
-/// guards, the span store to and past capacity with overflow hulls and loss merging, recording after a take
+/// T11: section recording to and past capacity, loss merging, abandonment, custody through inline
+/// overflow, the span store to and past capacity with overflow hulls and loss merging, recording after a take
 /// and a worker thread's sections allocate nothing; inside a log's locked swap nothing is allocated; a whole
 /// take allocates exactly its replacements and its transfer vectors.
 #[test]
@@ -536,7 +565,7 @@ fn recording_never_allocates() {
     for _ in 0..=ABANDONED_CAPACITY {
         drop(log.register());
     }
-    for guards in [1_usize, 16, 17, 20] {
+    for guards in [1_usize, 16, 17, 32, INLINE_GUARDS + 1, INLINE_GUARDS + 4] {
         let (custody, dispatch) = start_at(&totals, epoch());
         let mut custody = custody.with_spans(Some(SpanCollection::open(&store)));
         for _ in 0..guards {
@@ -554,7 +583,7 @@ fn recording_never_allocates() {
     for _ in 0..SPAN_CAPACITY / INLINE_GUARDS + LOSS_CAPACITY * 2 {
         collect(&span_store, INLINE_GUARDS, Some(u64::MAX / 2));
     }
-    for guards in [17_usize, 20] {
+    for guards in [INLINE_GUARDS + 1, INLINE_GUARDS + 4] {
         collect(&span_store, guards, Some(u64::MAX / 2));
     }
     assert_eq!(counter.count(), 0, "span recording to and past capacity allocated");
@@ -640,7 +669,7 @@ fn record_and_metadata_sizes() {
          custody {custody} B"
     );
     assert!(log_meta <= 256 && store_meta <= 192, "log {log_meta}, store {store_meta}");
-    // The inline guards dominate: 16 × 24 B, with the store handle, the identity and the overflow summary.
-    assert!(collection <= 16 * 24 + 64, "collection {collection}");
+    // The inline guards dominate: one 24 B slot each, with the store handle, the identity and the overflow summary.
+    assert!(collection <= 32 * 24 + 64, "collection {collection}");
     assert!(custody <= collection + 32, "custody {custody}");
 }

@@ -12,8 +12,8 @@ import perf_timeline_schema
 COUNTERS_HEAD_ONLY = "n/a: the base does not declare perf-counters, so counters run on the head only"
 OVERHEAD_HEADER = ("| Scenario | Metric (unit) | Counters off | Counters on | Change |\n"
                    "| --- | --- | --- | --- | --- |\n")
-# The scenarios whose timed metrics would show the counters' own cost: typing and the output flood.
-OVERHEAD_SCENARIOS = ("S2", "S3")
+# Compare typing and flooding both alone and together in the split-pane layouts.
+OVERHEAD_SCENARIOS = ("S2", "S3", "S13")
 OVERHEAD_NOTE = "counters-on vs counters-off on the head; sequential sets, not interleaved"
 COUNTERS_UNSUPPORTED = ("counters: head does not support them (its sonicterm-app declares no perf-counters "
                         "feature), so the counters set was skipped")

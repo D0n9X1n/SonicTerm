@@ -1023,8 +1023,9 @@ head, one row per variant that ran the counters set, phase and non-zero counter;
   verdict, `mismatch in N of M runs`, then `inconclusive in N of M runs`, else
   `consistent`. A head-only counters set reads `n/a` on the base.
 
-The Counters overhead table, for S2 and S3 only, compares the head's counters
-runs with its timed runs on the timed table's metrics. The two sets run one
+The Counters overhead table covers S2, S3 and S13 variants with both sets. It
+compares the head's counters runs with its timed runs on the timed table's metrics.
+These rows do not enter the S13 contention verdict. The two sets run one
 after the other, not interleaved, so a small change there can come from drift
 between the sets rather than from the counters.
 

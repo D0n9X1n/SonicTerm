@@ -211,7 +211,28 @@ class CompareDriverTests(CompareHarness, unittest.TestCase):
         self.assertIn("counters: head does not support them", self.printed)
         self.assertIn("counters: head does not support them", (out / "comparison.md").read_text(encoding="utf-8"))
 
-    def test_the_overhead_table_covers_s2_and_s3_only(self):
+    def test_contention_overhead_uses_only_the_two_head_populations(self):
+        # The head has one timed run and two counters runs; the base lacks counters. An
+        # overhead row must still name both head populations, separate from the verdict.
+        listing = {"schema_version": 1, "scenarios": [
+            {"id": "S13", "variants": ["default"], "title": "Contention", "timeout_s": 120, "short_timeout_s": 30}]}
+        for enabled in (True, False):
+            options = ("--counters", "--counters-runs", "2") if enabled else ()
+            code, _gate, _calls, plans, _work, out = self.compare(
+                options=options, head_manifest=perf_counter_schema_tests.COUNTERS_MANIFEST,
+                listing=listing, scenarios=("S13",))
+            self.assertEqual(code, 0)
+            document = (out / "comparison.md").read_text(encoding="utf-8")
+            if not enabled:
+                self.assertNotIn("### Counters overhead", document)
+                continue
+            self.assertEqual([plan.side for plan in plans if plan.counters], ["head", "head"])
+            self.assertIn("### Counters overhead (S2, S3 and S13)", document)
+            overhead = document.split("### Counters overhead", 1)[1].split("###", 1)[0]
+            self.assertIn("| S13/default | status | 1 valid run | 2 valid runs |", overhead)
+            self.assertNotIn("| Verdict |", overhead)
+
+    def test_the_overhead_table_includes_typing_but_not_startup(self):
         # The head's counters runs against its timed runs, for S2 here and never for S1.
         listing = {"schema_version": 1, "scenarios": perf_build_tests.LIST_JSON["scenarios"] + [
             {"id": "S2", "variants": ["default"], "title": "Typing", "timeout_s": 120, "short_timeout_s": 30}]}

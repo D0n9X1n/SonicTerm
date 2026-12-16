@@ -25,8 +25,9 @@ pub(crate) const ABANDONED_CAPACITY: usize = 64;
 pub(crate) const LOSS_CAPACITY: usize = 64;
 /// UI guard spans the span store holds between takes.
 pub(crate) const SPAN_CAPACITY: usize = 16_384;
-/// Guards a collection records individually; later ones are summarized by one conservative hull.
-pub(crate) const INLINE_GUARDS: usize = 16;
+/// Keep the widest measured layout inline without allocating under a parser guard.
+/// Later guards are summarized by one conservative hull.
+pub(crate) const INLINE_GUARDS: usize = 32;
 
 /// One published worker section: the D2.1a reads before `lock()` and after it returned.
 #[repr(C)]

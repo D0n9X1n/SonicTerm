@@ -132,6 +132,29 @@ class GuardCorrelationTests(unittest.TestCase):
         self.assertEqual(joined, perf_guard_schema.guard_correlation_verdicts(*args))
         return report
 
+    def test_wide_collection_joins_by_pane_and_fails_closed_on_loss_or_reuse(self):
+        # A shared release time does not merge panes. Every pane contributes its own 5 ns.
+        take = guard_run(1)[0]
+        batch = take["spans"]
+        record = take["panes"][0]["records"][0]
+        span = batch["spans"][0]
+        take["panes"] = [guard_pane(pane_id, 1, 2, records=[dict(record)]) for pane_id in range(1, 33)]
+        batch.update(spans=[dict(span, pane_id=pane_id) for pane_id in range(1, 33)], spans_issued=32)
+        verdict = self.verdicts([take])[0]
+        self.assertEqual((verdict["verdict"], verdict["observed_overlap_ns"], verdict["observed_overlapping_spans"]),
+                         ("complete", 160, 32))
+        removed = batch["spans"].pop()
+        batch.update(spans_dropped_located=1, loss_events=1,
+                     losses=[dict(from_ns=removed["acquired_ns"], to_ns=removed["released_ns"])])
+        lost = self.verdicts([take])[0]
+        self.assertEqual(lost["verdict"], "incomplete")
+        self.assertNotIn("observed_overlap_ns", lost)
+        batch.update(spans_dropped_located=0, loss_events=0, losses=[])
+        batch["spans"].append(dict(span))
+        duplicate = self.verdicts([take])[0]
+        self.assertEqual(duplicate["verdict"], "incomplete")
+        self.assertIn("not unique", " ".join(duplicate["reasons"]))
+
     def test_typing_windows_keep_the_phase_incomplete_and_cover_only_proven_time(self):
         # The carried worker record is intact. The second interval loses a record and
         # the rest are idle, so only the first second has justified overlap evidence.
