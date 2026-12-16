@@ -233,6 +233,27 @@ fn every_pointer_move_and_leave_is_recorded_before_any_handler() {
 }
 
 #[test]
+fn failed_remeasurement_keeps_both_windows_hit_and_drop_geometry() {
+    // A failed draw on one window must neither move its hit targets nor discard the
+    // pending measurement; the next successful draw can apply it without reshaping.
+    let (mut app, main, child) = two_windows();
+    for window in [main, child] {
+        move_pointer(&mut app, window, ON_CONTENT);
+        remeasure(&mut app, window);
+        let drawn = app.registry.windows[&window].tabs.laid_out_widths();
+        let hit_rects = tab_rects(&pointer_layout(&app, window));
+        retitle(&mut app, window, 0, "running a much wider command");
+        remeasure(&mut app, window);
+        assert_ne!(tab_rects(&drawn_layout(&app, window)), hit_rects);
+        let tabs = &mut app.registry.windows.get_mut(&window).unwrap().tabs;
+        settle_tab_widths(tabs, drawn, &PresentOutcome::AtlasRetry);
+        assert!(tabs.has_held_content_widths());
+        assert_eq!(tab_rects(&pointer_layout(&app, window)), hit_rects);
+        assert_pointer_matches_drawing(&app, window);
+    }
+}
+
+#[test]
 fn a_frame_that_does_not_present_keeps_the_drawn_widths() {
     // A redraw lays a changed title out before it draws. If its frame does not present, the
     // screen still shows the old bar, so clicks and drops keep resolving against it; the
