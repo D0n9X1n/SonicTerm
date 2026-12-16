@@ -33,6 +33,20 @@ pub(crate) fn run(allocation_counter: Option<fn() -> u64>) -> ExitCode {
             }
         }
     }
+    // The short frame role sets the selector on its child alone. Normal harness commands
+    // always have arguments and must never enter playback through the inherited environment.
+    #[cfg(target_os = "macos")]
+    if args.is_empty() {
+        if let Some(variant) = std::env::var_os(crate::workload::playback::SELECTOR) {
+            return match crate::workload::playback::run(variant.to_str().unwrap_or_default()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("perf_scenarios: S10 playback failed: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+    }
     // ConPTY starts each pane's configured shell, this binary, with no arguments and the
     // probe's scratch variable inherited; that process is a role program, not the harness.
     #[cfg(windows)]

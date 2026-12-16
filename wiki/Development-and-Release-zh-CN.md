@@ -748,6 +748,12 @@ pull request 性能流水线在 macOS 和 Windows 上按名称运行 `S2/flood`�
 中间检查点。shell 负载来自 harness 在 scratch 目录中生成的脚本。生成的内容，例如回滚文本、密集搜索文本、
 emoji 与 CJK 行、TUI 重绘流与 Sixel 图像，来自带哈希的 fixture，因此两侧收到相同的字节。
 
+在 macOS 上，`S10` 和 `S10/sync` 的短运行每条流只启动一个写入进程。GO 后，角色脚本通过 scratch 目录内的符号链接
+无参数运行自己的 harness，仅为该命令设置 `SONICTERM_PERF_S10_PLAYER`，值为 `default` 或 `sync`。
+写入进程逐一核对 300 个帧文件与生成的字节，每帧写出并刷新后等待 16 毫秒，最后一帧也不例外。脚本只在成功时
+输出哨兵。启动和背压仍计入耗时。省去逐帧启动进程会改变输入速率，因此两侧必须使用相同的 harness 进行对比。
+macOS 的完整运行仍使用 1,200 帧的 shell 循环。
+
 在 Windows 上没有 shell 脚本运行负载。harness 二进制就是每个 pane 的程序：ConPTY 不带参数启动它，并把
 `SONICTERM_PERF_SCRATCH` 设为该次运行的 scratch 目录，它从那里的 `program.json` 读取角色的步骤。这些步骤
 重现角色脚本的输出：来自同一 fixture 的 `yes` 与 `cat`、C locale 格式的 UTC `date` 行，以及相同的帧。

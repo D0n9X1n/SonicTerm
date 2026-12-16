@@ -387,11 +387,8 @@ pub(super) fn scratch_config_loads_strictly_with_pinned_values() {
         [("S1", false, LogLevel::Info, 1_000, 40), ("S7", true, LogLevel::Debug, 10_000, 70)]
     {
         let path = dir.join("sonicterm.toml");
-        std::fs::write(
-            &path,
-            config_toml(&plan(scenario, "default", false).unwrap(), scratch, laps),
-        )
-        .unwrap();
+        let config_text = config_toml(&plan(scenario, "default", false).unwrap(), scratch, laps);
+        std::fs::write(&path, config_text).unwrap();
         let config = sonicterm_cfg::config::Config::load_strict(&path).unwrap();
         assert_eq!((config.window.cols, config.window.rows), (250, rows));
         assert_eq!((config.font.family.as_str(), config.font.size), (FONT_FAMILY, 13.0));
@@ -445,14 +442,13 @@ pub(super) fn a_laps_run_without_counters_keeps_render_timing_and_drops_frame_co
 
 #[test]
 pub(super) fn program_steps_mirror_posix_workload_lines() {
-    // Pin both sides of the wide typing exception. All other roles mirror the script.
+    // Pin wide typing separately. Short macOS playback replaces only the frame loop, not completion.
     for plan in all_plans() {
         let bound_s = plan.timeout_s + ANCHOR_MARGIN_S;
         for (role, workload) in plan.roles.iter().enumerate() {
-            let mirrored: Vec<String> = program_steps(*workload)
-                .iter()
-                .flat_map(|step| posix_lines(step, role, NONCE, bound_s))
-                .collect();
+            let steps = program_steps(*workload);
+            let lines = |step| posix_lines(step, role, NONCE, bound_s);
+            let mirrored: Vec<_> = steps.iter().flat_map(lines).collect();
             let expected = workload_lines(&plan, role, NONCE, bound_s);
             if plan.scenario == "S13" && plan.variant.starts_with("wide-") && role == 1 {
                 assert_eq!(mirrored, ["export PS1='perf$ '", "exec /bin/zsh -f"]);
@@ -460,6 +456,8 @@ pub(super) fn program_steps_mirror_posix_workload_lines() {
                     expected,
                     ["stty raw -echo min 1 time 0 && printf 'perf$ ' && exec /bin/cat -u"]
                 );
+            } else if cfg!(target_os = "macos") && plan.short && plan.scenario == "S10" {
+                assert_eq!(&mirrored[2..], &expected[1..]);
             } else {
                 assert_eq!(mirrored, expected, "{} role {role}", plan_key(&plan));
             }

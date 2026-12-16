@@ -219,8 +219,18 @@ fn workload_lines(plan: &Plan, role: usize, nonce: &str, bound_s: u64) -> Vec<St
             let sleep = vec![format!("exec sleep {bound_s}")];
             [vec![cat(fixture_file_name(fixture))], finish, sleep].concat()
         }
+        #[cfg(target_os = "macos")]
+        Workload::Frames { .. } if playback::enabled(plan) => {
+            // The shell waits for the child in its own session. Failed playback must not emit DONE.
+            let play = format!(
+                r#"{}={} "$scratch/workload/s10-player" || exit 1"#,
+                playback::SELECTOR,
+                plan.variant
+            );
+            [vec![play], finish, shell].concat()
+        }
         Workload::Frames { count, .. } => {
-            // `sleep 0.016` paces about 60 frames a second; process start-up makes it a little slower.
+            // The shell requests a 16 ms pause in addition to file and process startup costs.
             let play = format!(
                 "while [ \"$frame\" -lt {count} ]; do cat \"$scratch/workload/fixtures/frames/$frame\"; sleep 0.016; frame=$((frame + 1)); done"
             );
@@ -408,7 +418,7 @@ pub(crate) fn program_steps(workload: Workload) -> Vec<ProgramStep> {
 
 /// The role-script lines `step` stands for, written apart from `workload_lines` on purpose.
 ///
-/// Tests require parity except for the wide typing role, where both programs are pinned separately.
+/// Tests pin wide typing and short macOS frame playback separately from the common steps.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn posix_lines(
     step: &ProgramStep,
@@ -601,6 +611,10 @@ impl RowRunWorkload {
 #[cfg(test)]
 #[path = "workload_tests.rs"]
 mod workload_tests;
+
+#[cfg(target_os = "macos")]
+#[path = "workload_playback.rs"]
+pub(crate) mod playback;
 
 #[cfg(test)]
 #[path = "glyph_oracle.rs"]

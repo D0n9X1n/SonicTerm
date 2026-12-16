@@ -52,8 +52,17 @@ fn every_role_script_is_pinned() {
         .iter()
         .map(|plan| (plan_key(plan), sha256_hex(role_script(plan, SCRATCH, NONCE).as_bytes())))
         .collect();
-    let expected: BTreeMap<String, String> =
+    let mut expected: BTreeMap<String, String> =
         ROLE_SCRIPT_PINS.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect();
+    // Only the short macOS scripts delegate playback. Keep the common pins for every other host.
+    if cfg!(target_os = "macos") {
+        for (variant, digest) in [
+            ("default", "618b80abc5b0bb4b1eadbb3dad64c6925a779e8c8bebb0e644b498a12411ebc7"),
+            ("sync", "04b0ee2c3ba8cbcbf3cbd137bb27f3da63264bc54bfed05b1258e5d70700531f"),
+        ] {
+            *expected.get_mut(&format!("S10 {variant} short")).unwrap() = digest.to_owned();
+        }
+    }
     assert_eq!(actual, expected, "ROLE_SCRIPT_PINS:\n{}", render_pins(&actual));
 }
 

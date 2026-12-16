@@ -376,6 +376,9 @@ pub(super) fn write_role_program(
     scratch: &Path,
     nonce: &str,
 ) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    workload::playback::install(plan, scratch)
+        .map_err(|error| format!("prepare S10 player: {error}"))?;
     let script_path = scratch.join("workload/role.sh");
     std::fs::write(&script_path, workload::role_script(plan, &request.scratch, nonce))
         .map_err(|error| format!("write role.sh: {error}"))?;
