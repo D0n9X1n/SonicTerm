@@ -104,7 +104,12 @@ impl Probe {
             let workload = self.plan.roles[role];
             let found = self
                 .role_grid(role, |grid| {
-                    sentinel_row(grid, sentinel, workload, scenarios::BUILD_HOST)
+                    sentinel_row(grid, sentinel, workload, scenarios::BUILD_HOST).filter(|row| {
+                        // Prime must anchor after the final seed eviction, not just after its text.
+                        self.plan.scenario != "S8"
+                            || self.plan.variant != "dense-stream"
+                            || search::marker_line_complete(grid, *row)
+                    })
                 })
                 .flatten();
             if let Some(row) = found {

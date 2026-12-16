@@ -99,6 +99,89 @@ fn dense_search_uses_the_recorded_live_grid() {
     }
 }
 
+/// A sentinel on the bottom row precedes the eviction caused by its newline. Only dense
+/// history needs that eviction before prime; sparse search keeps its text-only boundary.
+#[test]
+fn dense_prime_waits_for_the_sentinel_scroll() {
+    for variant in ["history", "dense-stream"] {
+        let (mut probe, pane) = super::super::probe_tests::typing_probe("S8", variant);
+        probe.role_panes.push(pane);
+        probe.sentinel_roles.push(0);
+        probe.sentinels.push(workload::sentinel_line(0, "test"));
+        let parser = Arc::clone(&probe.role_pane(0).unwrap().parser);
+        parser.lock().grid_mut().set_scrollback_limit(1024);
+        let mut seed = b"~s1 dense\r\n".repeat(2048);
+        seed.extend_from_slice(probe.sentinels[0].as_bytes());
+        assert!(probe.app.__test_advance_pane_parser(pane, &seed));
+        let before = parser.lock().grid().scrollback_evicted();
+        let mut search = SearchState::new();
+        search.set_query("~s", parser.lock().grid());
+        search.anchor_to_viewport(1024);
+        assert_eq!(search.current, Some(1024));
+        for suffix in [b"".as_slice(), b"\r"] {
+            assert!(probe.app.__test_advance_pane_parser(pane, suffix));
+            probe.run_scan(Instant::now());
+            assert_eq!(probe.sentinel_seen[0].is_some(), variant == "history");
+            assert_eq!(probe.sentinel_rows[0].is_some(), variant == "history");
+        }
+        assert!(probe.app.__test_advance_pane_parser(pane, b"\n"));
+        probe.run_scan(Instant::now());
+        assert!(probe.sentinel_seen[0].is_some());
+        assert_eq!(probe.sentinel_rows[0], Some(2048));
+        let held = parser.lock();
+        let grid = held.grid();
+        assert_eq!(grid.scrollback_evicted(), before + 1);
+        // A query primed on the text alone follows its hit into history on the final scroll.
+        search.maybe_refresh_for_revision(grid);
+        assert_eq!(search.current, Some(1023));
+        search.anchor_to_viewport(grid.scrollback_len() as u64);
+        assert_eq!(search.current, Some(1024));
+    }
+}
+
+/// An unfinished pulse is not an absent pulse: hiding it could certify the preceding case.
+/// The withheld redraw must survive both partial reads until the final scroll permits the edit.
+#[test]
+fn dense_pulses_require_cursor_progress_for_receipts_and_edit_admission() {
+    let (mut probe, pane) = super::super::probe_tests::typing_probe("S8", "dense-stream");
+    probe.role_panes.push(pane);
+    let parser = Arc::clone(&probe.role_pane(0).unwrap().parser);
+    parser.lock().grid_mut().set_scrollback_limit(1024);
+    assert!(probe.app.__test_advance_pane_parser(pane, &b"~s1 dense\r\n".repeat(2048)));
+    assert!(probe.app.run_action(&Action::OpenSearch));
+    for (index, marker) in workload::SEARCH_PULSES.iter().enumerate() {
+        let before = parser.lock().grid().scrollback_evicted();
+        if index == 1 {
+            probe.search_trial = Some(SearchTrial {
+                case: SearchCase::RevisionEdit,
+                before: probe.main_search().unwrap().work(),
+                dense: Some(DenseStart { evicted: before, focus: None }),
+                stimulus: None,
+                redraw_withheld: false,
+                deadline: Instant::now() + Duration::from_secs(5),
+                presented: None,
+                receipt: None,
+            });
+            assert!(probe.defer_search_redraw());
+        }
+        for part in [marker.as_bytes(), b"\r"] {
+            assert!(probe.app.__test_advance_pane_parser(pane, part));
+            if index == 1 {
+                assert_eq!(probe.ready_search_edit(), Ok(None));
+            }
+            let held = parser.lock();
+            assert!(search_pulses(held.grid(), false).unwrap()[index].is_some());
+            assert_eq!(search_pulses(held.grid(), true), None);
+        }
+        assert!(probe.app.__test_advance_pane_parser(pane, b"\n"));
+        assert_eq!(parser.lock().grid().scrollback_evicted(), before + 1);
+        let pulses = search_pulses(parser.lock().grid(), true).unwrap();
+        assert!(pulses[..=index].iter().all(Option::is_some));
+    }
+    assert_eq!(probe.ready_search_edit(), Ok(Some(true)));
+    assert!(probe.search_trial.as_ref().unwrap().receipt.is_none());
+}
+
 /// Feed the complete role stream through a real parser. The absolute sentinel stays fixed
 /// while every marker and the selected match move relative to the retained history.
 #[test]
@@ -115,7 +198,10 @@ fn dense_search_verifies_the_five_steps_against_parsed_output() {
         let mut seed = b"~s1 dense\r\n".repeat(2048);
         seed.extend_from_slice(b"PERF_DONE 0 test\r\n");
         assert!(probe.app.__test_advance_pane_parser(pane, &seed));
-        let sentinel = line_row_on_screen(parser.lock().grid(), "PERF_DONE").unwrap();
+        probe.sentinels.push(workload::sentinel_line(0, "test"));
+        probe.sentinel_roles.push(0);
+        probe.run_scan(Instant::now());
+        let sentinel = probe.sentinel_rows[0].expect("the full sentinel line arrived");
         let mut search = SearchState::new();
         for case in [Prime, Edit, Revision, Reprime, RevisionEdit] {
             let before = DenseStart {
@@ -139,8 +225,7 @@ fn dense_search_verifies_the_five_steps_against_parsed_output() {
                 search.anchor_to_viewport(grid.scrollback_len() as u64);
             }
             let evicted = grid.scrollback_evicted();
-            let pulses = workload::SEARCH_PULSES
-                .map(|marker| line_row_on_screen(grid, marker).map(|row| row - evicted));
+            let pulses = search_pulses(grid, true).expect("each visible pulse line is complete");
             assert_eq!(
                 search.matches,
                 sonicterm_ui::search::find_in_grid(grid, &search.query, false)

@@ -40,6 +40,25 @@ fn dense_grid_matches(grid: &Grid, startup: Option<(u16, u16)>, viewport: Option
         && viewport.is_none()
 }
 
+/// A dense marker's newline can arrive separately and evict one more row. Compare the
+/// marker and cursor in retained coordinates while the same parser guard covers both.
+pub(super) fn marker_line_complete(grid: &Grid, lifetime_row: u64) -> bool {
+    lifetime_row
+        .checked_sub(grid.scrollback_evicted())
+        .is_some_and(|row| row < grid.cursor_absolute_row())
+}
+
+/// An unfinished marker invalidates the whole observation. Treating it as missing could
+/// hide an unexpected pulse from the exact match check.
+fn search_pulses(grid: &Grid, dense: bool) -> Option<[Option<u64>; 2]> {
+    let rows = workload::SEARCH_PULSES.map(|marker| line_row_on_screen(grid, marker));
+    if dense && rows.iter().flatten().any(|row| !marker_line_complete(grid, *row)) {
+        // When: dense rows can still shift, a presentation cannot certify the final focus.
+        return None;
+    }
+    Some(rows.map(|row| row.and_then(|row| row.checked_sub(grid.scrollback_evicted()))))
+}
+
 /// Capture the reference point before a stimulus, never after an output acknowledgement.
 struct DenseStart {
     evicted: u64,
@@ -216,7 +235,11 @@ impl Probe {
             return Err("revision-edit marker missed its phase bound");
         }
         let grid = parser.grid();
-        if line_row_on_screen(grid, workload::SEARCH_PULSES[1]).is_none() {
+        let Some(row) = line_row_on_screen(grid, workload::SEARCH_PULSES[1]) else {
+            return Ok(None);
+        };
+        if trial.dense.is_some() && !marker_line_complete(grid, row) {
+            // When: the marker's newline is still pending, its output wake must precede the edit.
             return Ok(None);
         }
         if self.main_search().is_none_or(|search| search.last_revision == grid.revision()) {
@@ -257,10 +280,9 @@ impl Probe {
             if grid.revision() != search.last_revision {
                 return false;
             }
-            let pulses = workload::SEARCH_PULSES.map(|marker| {
-                line_row_on_screen(grid, marker)
-                    .and_then(|row| row.checked_sub(grid.scrollback_evicted()))
-            });
+            let Some(pulses) = search_pulses(grid, trial.dense.is_some()) else {
+                return false;
+            };
             let retained = grid.scrollback_len();
             if let Some(dense) = &trial.dense {
                 if self.active_pane() != self.role_panes.first().copied()
