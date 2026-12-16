@@ -839,7 +839,9 @@ harness API cfg 关闭而被声明为两侧都不可用的诊断，它不运行�
 `full` 运行每个 pull request 变体：目录中除仅限发布的变体，以及任何配置都不对比的 S1/gdi、S1/wgpu、S1/role-exit、S5/gdi
 与 S5/wgpu 之外的全部变体；S2/glide 与 S11/kitty-placeholders 只在 macOS 上运行，S11/gdi 与 S11/wgpu 只在 Windows 上运行。
 `release` 再加上仅限发布的变体：两个平台上 S13 的宽布局，以及 macOS 上的 `S2/spawn`、`S3/history`、`S3/resize`、
-`S11/burst` 与 `S11/burst-text`。release 只为 S1、S1/atlas-retry、S2、S2/flood、S3、S6/rest、S10、S10/sync、S12 与每个 S13 变体（在测量它们的平台上）运行计数器组：每个分区的 `counters` 列表成为 `--counters-scenario`，其他变体只运行计时组。它在每个平台上的四个分区各按实测的各变体发布时长控制在约三小时。`scripts/perf-shards.json` 列出每个分区的变体，按实测的各变体时长均衡。同一报告一起读取的
+`S11/burst` 与 `S11/burst-text`。release 在两个平台上只为 S1、S1/atlas-retry、S2、S2/flood、S3、S6/rest、S10、S10/sync、S12 与每个 S13 变体运行计数器组，
+在 macOS 上还为 `S2/spawn`、`S3/resize` 和 `S11/burst` 运行计数器组，分别测量窗格创建、调整大小时的持锁时间和图像解码。
+`S11/burst-text` 仅作为计时对照。每个分区的 `counters` 列表成为 `--counters-scenario`。它在每个平台上的四个分区各按实测的各变体发布时长控制在约三小时。`scripts/perf-shards.json` 列出每个分区的变体，按实测的各变体时长均衡。同一报告一起读取的
 变体共用一个分区：S13 与 S13/sustained-4（争用结论）、S13 的三个宽布局（其扩展规则），以及 S11/burst 与 S11/burst-text。
 在 `full` 与 `release` 中，包含 S9 的分区还运行它的 lap 组，每个平台的对比表给出各自的 `fallback_receive` 结论。裸场景 ID
 只选择其默认变体，因此每个变体都按名称列出。`scripts/perf_workflow_identity_tests.py` 直接在该文件上检查这些规则：每个

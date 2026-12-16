@@ -1260,9 +1260,11 @@ S2/glide and S11/kitty-placeholders run only on macOS, S11/gdi and S11/wgpu only
 on Windows. `release` adds the release-only variants: S13's wide layouts on both
 platforms, and on macOS `S2/spawn`, `S3/history`, `S3/resize`, `S11/burst` and
 `S11/burst-text`. A release runs the counters set only for S1, S1/atlas-retry,
-S2, S2/flood, S3, S6/rest, S10, S10/sync, S12 and every S13 variant, where the
-platform measures them: each partition's `counters` list becomes
-`--counters-scenario`, and every other variant runs its timed set alone. Its four
+S2, S2/flood, S3, S6/rest, S10, S10/sync, S12 and every S13 variant on both
+platforms, plus `S2/spawn`, `S3/resize` and `S11/burst` on macOS. These three
+measure pane creation, resize lock holds and image decoding. `S11/burst-text`
+is a timed control only. Each partition's `counters` list becomes
+`--counters-scenario`. Its four
 partitions a platform are each sized to about three hours from measured
 per-variant release times. `scripts/perf-shards.json` lists each partition's variants,
 balanced from measured per-variant times. Variants one report reads together

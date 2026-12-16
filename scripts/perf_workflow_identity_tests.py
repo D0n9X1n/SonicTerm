@@ -495,6 +495,21 @@ class ShardProfileTests(unittest.TestCase):
                 expected = set(perf_workflow_fixture.RELEASE_COUNTERS) & set(self.labels("release", platform_name))
                 self.assertEqual(counted, expected)
 
+    def test_release_matrix_passes_the_selected_counters_to_the_driver(self):
+        # Each partition must emit the reviewed subset, not an unrestricted --counters
+        # or a filter that drops a timed workload. Only the image side needs decode counters.
+        release = self.profiles["release"]
+        for platform_name in perf_shards.PLATFORMS:
+            matrix = perf_shards.matrix(release, platform_name)
+            for entry, partition in zip(matrix, release.partitions[platform_name], strict=True):
+                selected = [variant for variant in partition.variants
+                            if perf_shards.variant_label(variant) in perf_workflow_fixture.RELEASE_COUNTERS]
+                expected = ["--scenario", *partition.variants, "--runs", "3",
+                            "--counters-scenario", *selected, "--counters-runs", "2"]
+                if "S9" in partition.variants:
+                    expected += ["--laps-scenario", "S9", "--laps-runs", "2"]
+                self.assertEqual(entry["selection"].split(), expected, (platform_name, partition.name))
+
     def test_release_samples_three_timed_and_two_counters_runs_in_four_partitions_a_platform(self):
         # Four partitions a platform, each sized from measured release times to about half GitHub's job limit.
         release = self.profiles["release"]

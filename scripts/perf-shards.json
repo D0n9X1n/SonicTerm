@@ -51,13 +51,13 @@
            "laps": ["S9"], "counters": ["S13/wide-8", "S13/wide-16", "S13/wide-32"]},
           {"name": "release-2", "variants": ["S1", "S2/flood", "S2/glide", "S3/resize", "S11", "S11/kitty-placeholders",
                                              "S13", "S13/sustained-4"],
-           "counters": ["S1", "S2/flood", "S13", "S13/sustained-4"]},
+           "counters": ["S1", "S2/flood", "S3/resize", "S13", "S13/sustained-4"]},
           {"name": "release-3", "variants": ["S1/status-line", "S2", "S5", "S6/flood", "S8", "S8/history", "S10/sync", "S11/burst",
                                              "S11/burst-text", "S12/status-line"],
-           "counters": ["S2", "S10/sync"]},
+           "counters": ["S2", "S10/sync", "S11/burst"]},
           {"name": "release-4", "variants": ["S1/atlas-retry", "S2/spawn", "S3", "S6/selection-drag", "S6/rest", "S10",
                                              "S11/release", "S12"],
-           "counters": ["S1/atlas-retry", "S3", "S6/rest", "S10", "S12"]}
+           "counters": ["S1/atlas-retry", "S2/spawn", "S3", "S6/rest", "S10", "S12"]}
         ],
         "Windows": [
           {"name": "release-1", "variants": ["S2/flood", "S6/selection-drag", "S8", "S8/history", "S9", "S13/wide-8", "S13/wide-16",

@@ -440,7 +440,8 @@ a reproduction.
     using full-length runs and the shipping release profile: three timed runs a
     side, S9's laps set, and two counters runs a side only for the variants whose
     counters a release reads (S1, S1/atlas-retry, S2, S2/flood, S3, S6/rest,
-    S10, S10/sync, S12 and every S13 variant, where the platform measures them),
+    S10, S10/sync, S12 and every S13 variant on both platforms, plus
+    S2/spawn, S3/resize and S11/burst on macOS),
     which each partition's `counters` list passes as `--counters-scenario`.
     Selecting a counters-only variant (S1/atlas-retry) without the counters set
     is refused at planning time. Every job must stay under GitHub's 6-hour job
