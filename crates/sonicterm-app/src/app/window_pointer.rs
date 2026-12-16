@@ -191,46 +191,11 @@ impl App {
                 }
             }
 
-            // scrollbar drag takes priority over
-            // selection extension while a thumb is held. Match
-            // CLAUDE.md §4 — keep this branch fast; no parser
-            // lock is needed (geometry was snapshotted at press).
-            if let Some((pane_id, new_view_top)) = self.scrollbar_drag_apply(cursor_x, cursor_y) {
-                // When: scrollbar_drag_apply returns pane_id and new_view_top, update that viewport.
-
-                // Resolve `live_top` for the dragged pane (not
-                // necessarily the active one — keep the gesture
-                // pinned to the press pane even if focus shifted).
-                let live_top_opt = self.main().and_then(|window| {
-                    window.panes.get(&pane_id).and_then(|pane| {
-                        pane.parser.try_lock().map(|parser| {
-                            let grid = parser.grid();
-                            let at = super::viewport_anchor::ViewportBaseline::of(grid);
-                            (grid.scrollback_len() as u64, at)
-                        })
-                    })
-                });
-                if let Some((live_top, at)) = live_top_opt {
-                    // The parser snapshot clamps the dragged viewport against live output.
-                    if let Some(window) = self.main_mut() {
-                        if let Some(pane) = window.panes.get_mut(&pane_id) {
-                            let top = if new_view_top >= live_top {
-                                // Reaching current output resumes following the live bottom.
-                                None
-                            } else {
-                                // When: new_view_top is below live_top, retain its absolute history position.
-                                Some(new_view_top)
-                            };
-                            pane.set_viewport_top_at(at, top);
-                        }
-                        // The viewport is pane identity; no row dirt.
-                        if let Some(native_window) = window.window.as_ref() {
-                            crate::app::frame_counters::request_native_redraw(native_window);
-                        }
-                    }
-                }
-                // drag also counts as scrollbar activity.
-                self.mark_scrollbar_active(pane_id);
+            let mode = self.config.appearance.scrollbar;
+            if self.main_mut().is_some_and(|window| {
+                window.move_thumb(sonicterm_ui::scrollbar::Point::new(cursor_x, cursor_y), mode)
+            }) {
+                // When: move_thumb consumed the motion, the held bar takes priority over selection.
                 return;
             }
             // Local selection motion resolves against the press pane's rendered
@@ -531,7 +496,8 @@ impl App {
                 {
                     let cursor = self.main().map(|window| window.cursor_pos).unwrap_or((0.0, 0.0));
                     let (cursor_x, cursor_y) = (cursor.0 as f32, cursor.1 as f32);
-                    match self.scrollbar_hit_at(cursor_x, cursor_y) {
+                    let mut binding = None;
+                    match self.scrollbar_hit_at(cursor_x, cursor_y, &mut binding) {
                         crate::app::scrollbar_input::HitOutcome::Miss => {
                             // When: HitOutcome::Miss leaves the press for pane selection routing.
                         }
@@ -540,6 +506,7 @@ impl App {
                             let mode = self.config.appearance.scrollbar;
                             if let Some(window) = self.main_mut() {
                                 window.begin_scrollbar_drag(state, mode, std::time::Instant::now());
+                                window.thumb_binding = binding;
                                 // Suppress the residual selection-drag
                                 // path: mouse_down stays true (so
                                 // CursorMoved routes here) but no

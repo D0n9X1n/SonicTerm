@@ -340,6 +340,7 @@ impl App {
                         });
                 secondary_release = window.take_secondary_release();
                 // Focus loss ends the drag's hold, so the bar's fade can start.
+                window.thumb_binding = None;
                 window.end_scrollbar_drag(
                     self.config.appearance.scrollbar,
                     std::time::Instant::now(),

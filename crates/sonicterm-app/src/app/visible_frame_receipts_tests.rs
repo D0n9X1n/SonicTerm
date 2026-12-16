@@ -551,3 +551,226 @@ fn scrolled_view_row_receipts_clear_only_drawn_live_rows_at_the_next_collection(
         }
     }
 }
+
+/// A real press-pane drag with a fixed 100-row travel and 100 px of available track.
+fn thumb_fixture(child: bool) -> (App, WindowId, u64) {
+    use crate::app::scrollbar_input::ScrollbarDragState;
+    use sonicterm_cfg::config::ScrollbarMode;
+    use sonicterm_ui::scrollbar::{Rect as BarRect, ScrollbarGeometry};
+    let (mut app, owner, _, pane_id, _) = fixture(child, false);
+    let window = app.registry.windows.get_mut(&owner).unwrap();
+    let pane = &window.panes[&pane_id];
+    let mut parser = pane.parser.lock();
+    for _ in 0..100 {
+        parser.grid_mut().scroll_up(1);
+    }
+    assert_eq!(parser.grid().scrollback_len(), 100);
+    let geometry = ScrollbarGeometry {
+        track_rect: BarRect::new(190.0, 0.0, 8.0, 120.0),
+        thumb_rect: BarRect::new(190.0, 100.0, 8.0, 20.0),
+    };
+    let drag = ScrollbarDragState {
+        pane_id,
+        geometry,
+        press_y: 100.0,
+        grab_offset: 0.0,
+        viewport_rows: 3,
+        total_rows: 103,
+    };
+    let binding =
+        crate::app::scrollbar_input::ThumbBinding::capture(window, pane_id, parser.grid());
+    drop(parser);
+    window.mouse_down = true;
+    window.begin_scrollbar_drag(drag, ScrollbarMode::Auto, Instant::now());
+    window.thumb_binding = binding;
+    (app, owner, pane_id)
+}
+
+/// Both native cursor routes must remain nonblocking, even when the final motion is followed
+/// by release while a parser is still held. The holder has a deadline to detect a blocking read.
+fn busy_thumb_release(child: bool) {
+    use sonicterm_cfg::config::ScrollbarMode;
+    use std::sync::mpsc;
+    let (mut app, owner, pane_id) = thumb_fixture(child);
+    let parser = app.registry.windows[&owner].panes[&pane_id].parser.clone();
+    let (ready, acquired) = mpsc::channel();
+    let (release, done) = mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let _guard = parser.lock();
+        ready.send(()).unwrap();
+        done.recv_timeout(Duration::from_secs(3)).is_ok()
+    });
+    acquired.recv().unwrap();
+    for position in [15.0, 40.0] {
+        let point = winit::dpi::PhysicalPosition::new(191.0, position);
+        if child {
+            assert!(app.handle_child_cursor_moved_chrome(owner, &point));
+        } else {
+            app.handle_main_cursor_moved(point);
+        }
+    }
+    let window = app.registry.windows.get_mut(&owner).unwrap();
+    window.end_scrollbar_drag(ScrollbarMode::Auto, Instant::now());
+    window.mouse_down = false;
+    let _ = release.send(());
+    assert!(holder.join().unwrap(), "motion waited for the press pane");
+    let frame = thumb_frame(&mut app, owner, child);
+    assert_eq!(frame.active, Some(40));
+    assert_eq!(frame.of(pane_id), Some(40));
+    assert_eq!(app.registry.windows[&owner].panes[&pane_id].viewport_top_abs, Some(40));
+}
+
+/// Use the same post-sync reconciliation helper as both production frame adapters.
+fn thumb_frame(app: &mut App, owner: WindowId, child: bool) -> FrameViewports {
+    let captured = sources(app, owner, child).unwrap();
+    let mut frame = captured.try_collect(|| ()).ok().unwrap();
+    captured
+        .reconcile_and_apply_receipts(
+            app.registry.windows.get_mut(&owner).unwrap(),
+            &mut frame.guards,
+        )
+        .unwrap()
+}
+
+#[test]
+fn main_busy_thumb_keeps_the_last_position_after_release() {
+    // Missing the final parser probe must not leave the main window at its starting position.
+    busy_thumb_release(false);
+}
+
+#[test]
+fn child_busy_thumb_keeps_the_last_position_after_release() {
+    // The child must finish motion dispatch while the worker still holds the parser.
+    busy_thumb_release(true);
+}
+
+/// Move with the actual press geometry. The caller can hold the parser on this thread because
+/// the shared motion helper is probe-only; the adapter tests above bound any blocking regression.
+fn move_thumb_to(window: &mut WindowState, target: u16) {
+    let point = sonicterm_ui::scrollbar::Point::new(191.0, f32::from(target));
+    assert!(window.move_thumb(point, sonicterm_cfg::config::ScrollbarMode::Auto));
+}
+
+#[test]
+fn busy_and_immediate_thumb_moves_supersede_each_other_in_order() {
+    // Applying a queued target in a frame must not cancel the remainder of the same drag.
+    // Conversely a successful motion before the frame must discard the queued target.
+    for child in [false, true] {
+        let (mut app, owner, pane) = thumb_fixture(child);
+        let parser = Arc::clone(&app.registry.windows[&owner].panes[&pane].parser);
+        let held = parser.lock();
+        move_thumb_to(app.registry.windows.get_mut(&owner).unwrap(), 10);
+        drop(held);
+        move_thumb_to(app.registry.windows.get_mut(&owner).unwrap(), 25);
+        assert_eq!(thumb_frame(&mut app, owner, child).active, Some(25));
+        let held = parser.lock();
+        move_thumb_to(app.registry.windows.get_mut(&owner).unwrap(), 60);
+        drop(held);
+        assert_eq!(thumb_frame(&mut app, owner, child).active, Some(60));
+        move_thumb_to(app.registry.windows.get_mut(&owner).unwrap(), 100);
+        assert_eq!(thumb_frame(&mut app, owner, child).active, None);
+    }
+}
+
+#[test]
+fn thumb_survives_eviction_and_commits_only_once_after_release() {
+    // Eviction rebases a pin but does not represent a new user command. A later deliberate
+    // move is measured against the current live top, not a stale history length.
+    for child in [false, true] {
+        let (mut app, owner, pane) = thumb_fixture(child);
+        let parser = Arc::clone(&app.registry.windows[&owner].panes[&pane].parser);
+        move_thumb_to(app.registry.windows.get_mut(&owner).unwrap(), 60);
+        parser.lock().grid_mut().set_scrollback_limit(90);
+        assert_eq!(thumb_frame(&mut app, owner, child).active, Some(50));
+        let held = parser.lock();
+        let state = app.registry.windows.get_mut(&owner).unwrap();
+        move_thumb_to(state, 75);
+        state.end_scrollbar_drag(sonicterm_cfg::config::ScrollbarMode::Auto, Instant::now());
+        drop(held);
+        assert_eq!(thumb_frame(&mut app, owner, child).active, Some(75));
+        assert!(app.registry.windows[&owner].thumb_binding.is_none());
+        parser.lock().grid_mut().set_scrollback_limit(80);
+        assert_eq!(thumb_frame(&mut app, owner, child).active, Some(65));
+    }
+}
+
+#[test]
+fn newer_viewport_commands_and_stale_owners_cancel_pending_thumbs() {
+    // A same-position repin, direct compatibility write, tab round trip, transfer, replaced
+    // parser, screen or size invalidates the intent. No subsequent motion may revive it.
+    for child in [false, true] {
+        for action in
+            ["repin", "release", "legacy", "tabs", "transfer", "parser", "screen", "size", "blur"]
+        {
+            let (mut app, owner, pane) = thumb_fixture(child);
+            let parser = Arc::clone(&app.registry.windows[&owner].panes[&pane].parser);
+            let held = parser.lock();
+            let state = app.registry.windows.get_mut(&owner).unwrap();
+            move_thumb_to(state, 40);
+            drop(held);
+            match action {
+                "repin" => state.panes.get_mut(&pane).unwrap().pin_viewport_top(None),
+                "release" => {
+                    state.panes.get_mut(&pane).unwrap().release_viewport();
+                }
+                "legacy" => state.panes.get_mut(&pane).unwrap().viewport_top_abs = Some(30),
+                "tabs" => {
+                    state.tabs.activate(1);
+                    state.tabs.activate(0);
+                }
+                "transfer" => {
+                    let detached = state.panes.detach(pane).unwrap();
+                    assert!(state.panes.attach(detached).is_ok());
+                }
+                "parser" => {
+                    let mut grid = Grid::new(20, 3);
+                    for _ in 0..100 {
+                        grid.scroll_up(1);
+                    }
+                    state.panes.get_mut(&pane).unwrap().parser =
+                        Arc::new(Mutex::new(Parser::new(grid)));
+                }
+                "screen" => {
+                    let mut guard = parser.lock();
+                    guard.grid_mut().enter_alt_screen();
+                    guard.grid_mut().leave_alt_screen();
+                }
+                "size" => parser.lock().resize(22, 3),
+                "blur" => app.handle_window_focus_changed(owner, false),
+                _ => unreachable!(),
+            }
+            let frame = thumb_frame(&mut app, owner, child);
+            assert_ne!(frame.active, Some(40), "{action}");
+            let state = app.registry.windows.get_mut(&owner).unwrap();
+            assert!(state.thumb_binding.is_none(), "{action}");
+            let _ = state.move_thumb(
+                sonicterm_ui::scrollbar::Point::new(191.0, 55.0),
+                sonicterm_cfg::config::ScrollbarMode::Auto,
+            );
+            assert_ne!(state.panes[&pane].viewport_top_abs, Some(55), "{action}");
+        }
+    }
+}
+
+#[test]
+fn press_time_legacy_projection_is_adopted_but_a_revert_supersedes_it() {
+    // A compatibility projection can precede its first reconciliation. Refresh the binding
+    // after adoption, but cancel when a direct write reverts it before the frame.
+    for revert in [false, true] {
+        let (mut app, owner, pane) = thumb_fixture(false);
+        let state = app.registry.windows.get_mut(&owner).unwrap();
+        state.panes.get_mut(&pane).unwrap().viewport_top_abs = Some(22);
+        let parser = Arc::clone(&state.panes[&pane].parser);
+        let held = parser.lock();
+        state.thumb_binding =
+            crate::app::scrollbar_input::ThumbBinding::capture(state, pane, held.grid());
+        if revert {
+            state.panes.get_mut(&pane).unwrap().viewport_top_abs = None;
+        }
+        drop(held);
+        let _ = thumb_frame(&mut app, owner, false);
+        move_thumb_to(app.registry.windows.get_mut(&owner).unwrap(), 40);
+        let expected = if revert { None } else { Some(40) };
+        assert_eq!(thumb_frame(&mut app, owner, false).active, expected);
+    }
+}

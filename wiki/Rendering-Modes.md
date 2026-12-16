@@ -157,6 +157,11 @@ first fade step after a target change is capped at one 60 Hz frame, so a late
 wake still fades over several frames. The wgpu surface uses `Fifo`,
 opaque compositing, and desired maximum frame latency 1.
 
+Dragging a scrollbar never waits for a parser. If a motion misses the lock, the
+window keeps one target and requests a frame. The same contention retry as for
+other frames applies; no extra timer runs. The active and per-pane projections
+both reflect the target in the frame that applies it.
+
 The hidden warm-renderer pool defaults to one. A configured value of `0`
 disables it. Hardware honors targets through 5; degradation caps every nonzero
 target at 1.

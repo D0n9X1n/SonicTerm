@@ -842,9 +842,13 @@ application cursor bit 4); pane construction and the parser test hooks store it
 too. One `Relaxed` store keeps the five bits coherent. No freshness bound is
 needed, because pointer events and mode changes are already unordered: a move
 during a parse routes with the last completed parse's modes. The main and child
-motion, wheel and press routes read only that byte. Parser locks remain only for
-the child scrollbar-drag viewport baseline, `LocalScrollback` wheel scrolling and
-grid resize.
+motion, wheel and press routes read that byte for protocol selection. Local
+scrollback wheel input and grid resize still take the parser lock. Scrollbar
+motion only probes it. A busy thumb's last position is committed under the next
+coherent frame's guards after viewport reconciliation, before receipt application.
+The press pane, parser, tab activation, owner epoch, grid instance, screen, size
+and viewport writes must still match. Eviction alone rebases the projection;
+a deliberate new pin or release supersedes the pending target.
 
 Each pane has one `output_outstanding` token, an `Arc<AtomicBool>` its VT worker
 shares, which travels with the pane across transfers. A targeted flush swaps it to

@@ -870,6 +870,7 @@ impl App {
             // a global drag-cancel should leave no gesture half-held on any
             // window, mirroring the focus-loss cleanup.
             // A cancelled drag no longer holds the bar, so its fade can start.
+            window.thumb_binding = None;
             window.end_scrollbar_drag(self.config.appearance.scrollbar, std::time::Instant::now());
             window.splitter_drag = None;
             // Clear the renderer's persistent

@@ -1416,6 +1416,11 @@ source window without locking hidden tabs to mark them dirty. Reading or
 searching text still requires the target pane's parser. A refused terminal
 key does not clear the selection or release a pinned viewport.
 
+In both main and child windows, a scrollbar drag uses the geometry at press.
+If the parser is busy, only the latest target is kept, even after mouse release.
+The target is an absolute row, clamped against live history when applied. A new
+drag, focus loss or cancellation discards it. Wheel deltas are handled separately.
+
 `MouseTracking` has one current value; modes do not form a stack:
 
 | DEC mode | `MouseTracking` | Reports |

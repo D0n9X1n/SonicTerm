@@ -108,6 +108,8 @@ impl AnchorMode {
 /// be told apart from the anchor's own rebase.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct ViewportAnchor {
+    /// Deliberate viewport writes supersede missed thumb motions; a history rebase does not.
+    writes: u64,
     /// The active screen's viewport policy.
     mode: AnchorMode,
     /// Screen `mode` was last resolved against; `None` before first use.
@@ -119,6 +121,10 @@ pub(crate) struct ViewportAnchor {
 }
 
 impl ViewportAnchor {
+    pub(in crate::app) fn write_generation(&self) -> u64 {
+        self.writes
+    }
+
     /// Rebase against `now`, write the projection into `field`, and return it.
     ///
     /// A `field` value that differs from the last projection was written by
@@ -134,6 +140,7 @@ impl ViewportAnchor {
         if *field != self.projection {
             // An external writer assigned `field`; pin that request at the current eviction
             // count instead of rebasing it.
+            self.writes = self.writes.saturating_add(1);
             self.mode = AnchorMode::at(*field, now.evicted);
         }
         self.rebase(now);
@@ -155,6 +162,7 @@ impl ViewportAnchor {
     /// replaces any suspended primary pin; one on the alternate screen leaves
     /// the suspended pin for the return to primary.
     pub(crate) fn set(&mut self, field: &mut Option<u64>, top: Option<u64>, at: ViewportBaseline) {
+        self.writes = self.writes.saturating_add(1);
         self.follow_screen(at);
         self.mode = AnchorMode::at(top, at.evicted);
         if !at.screen.is_alt {
@@ -169,6 +177,7 @@ impl ViewportAnchor {
     /// Submitting input returns the whole pane to its live output, so a
     /// primary pin suspended behind the alternate screen is dropped as well.
     pub(crate) fn release(&mut self, field: &mut Option<u64>) -> bool {
+        self.writes = self.writes.saturating_add(1);
         let moved = field.is_some();
         self.mode = AnchorMode::FollowTail;
         self.suspended_primary = None;

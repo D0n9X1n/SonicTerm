@@ -213,6 +213,8 @@ pub struct WindowState {
     /// thumb mouse-down and the matching release; cursor moves while
     /// set route to the scrollbar instead of extending a selection.
     pub scrollbar_drag: Option<scrollbar_input::ScrollbarDragState>,
+    /// The last busy thumb target can outlive the pointer capture until a frame applies it.
+    pub(in crate::app) thumb_binding: Option<scrollbar_input::ThumbBinding>,
     /// Active split-pane divider drag. While set, cursor moves resize the
     /// captured split ratio instead of extending text selection.
     pub splitter_drag: Option<SplitterDragState>,

@@ -406,7 +406,6 @@ pub(super) const PANE_PARSER_LOCKS: &[(&str, usize)] = &[
     ("app/about_window.rs", 3),
     ("app/child_tabs.rs", 1),
     ("app/child_window.rs", 2),
-    ("app/child_window_pointer.rs", 1),
     ("app/config_apply.rs", 1),
     ("app/keymap_dispatch/explicit_source.rs", 1),
     // The report pane's theme seed at creation, and the report feed that replaces its text.

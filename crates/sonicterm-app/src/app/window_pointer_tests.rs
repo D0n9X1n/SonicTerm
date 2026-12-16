@@ -272,9 +272,8 @@ fn pointer_modes_read_while_the_parser_is_held_by_another_thread() {
     holder.join().unwrap();
 }
 
-/// Every main and child pointer route reads the published byte: the blocking profile
-/// helper is gone, and the only parser lock left in the child pointer file is the
-/// scrollbar-drag viewport baseline, which needs grid state the byte does not carry.
+/// Both pointer routes read the published mode byte. Only the shared nonblocking thumb
+/// probe needs the live grid; no motion handler may block on the parser.
 #[test]
 fn pointer_routes_read_published_modes_without_a_parser_lock() {
     let main = include_str!("window_pointer.rs").replace("\r\n", "\n");
@@ -291,9 +290,7 @@ fn pointer_routes_read_published_modes_without_a_parser_lock() {
         !event.contains("fn parser_mouse_profile"),
         "the blocking profile helper must stay deleted"
     );
-    for (name, source, lock_count) in
-        [("window_pointer.rs", &main, 0), ("child_window_pointer.rs", &child, 1)]
-    {
+    for (name, source) in [("window_pointer.rs", &main), ("child_window_pointer.rs", &child)] {
         assert!(
             !source.contains("parser_mouse_profile"),
             "{name} still reads modes under the parser"
@@ -303,10 +300,12 @@ fn pointer_routes_read_published_modes_without_a_parser_lock() {
             3,
             "{name}: motion, wheel and press"
         );
-        assert_eq!(source.matches("lock_parser(").count(), lock_count, "{name} parser locks");
+        assert_eq!(source.matches("lock_parser(").count(), 0, "{name} parser locks");
+        assert!(source.contains(".move_thumb("), "{name} must share the thumb path");
     }
-    let retained = child.find("lock_parser(").unwrap();
-    assert!(child[retained..retained + 200].contains("ViewportBaseline::of"));
+    let thumb = include_str!("scrollbar_input_thumb.rs");
+    assert!(thumb.contains("parser.try_lock()"));
+    assert!(!thumb.contains("lock_parser(") && !thumb.contains(".lock()"));
 }
 
 /// Hold `parser` on another thread until the returned sender fires or three seconds pass.

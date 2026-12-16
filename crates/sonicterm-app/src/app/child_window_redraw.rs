@@ -142,10 +142,6 @@ impl App {
             drop(sources);
             return;
         }
-        self.refresh_target_hover_from_parsers(
-            win_id,
-            frame.guards.iter().map(|(id, parser, _)| (*id, &**parser)),
-        );
         let counts_selection = self.counts_selection();
         let Some(child) = self.registry.windows.get_mut(&win_id) else {
             // When: windows no longer contains win_id, discard its collected frame instead of presenting retained hover.
@@ -168,6 +164,13 @@ impl App {
                 return;
             }
         };
+        // Hover uses the same viewport as the rendered cells, including deferred thumb motion.
+        self.refresh_target_hover_from_parsers(
+            win_id,
+            frame.guards.iter().map(|(id, parser, _)| (*id, &**parser)),
+        );
+        let child =
+            self.registry.windows.get_mut(&win_id).expect("the collected child remains registered");
         child.coherent_frame_collected();
         let mut palette_for_render = palette_here.then_some(&mut self.interaction.command_palette);
         if let Some(timing) = timing.as_mut() {

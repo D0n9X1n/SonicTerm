@@ -38,7 +38,9 @@ impl VisibleFrameSources {
         window: &mut WindowState,
         guards: &mut ParserGuards<'_>,
     ) -> Result<FrameViewports, FrameUnavailable> {
-        let viewports = self.reconcile_viewports(&mut window.panes, guards)?;
+        window.validate_thumb();
+        let mut viewports = self.reconcile_viewports(&mut window.panes, guards)?;
+        window.finish_thumb_frame(guards, self.active_id(), &mut viewports);
         let pending = std::mem::take(&mut window.pending_receipts);
         let dropped = pending.iter().filter(|ticket| !apply_ticket(ticket, guards)).count();
         if dropped > 0 {
