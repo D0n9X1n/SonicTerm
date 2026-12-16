@@ -256,6 +256,8 @@ pub(super) fn idle_and_streaming_plans_hold_for_their_named_durations() {
             || (plan.scenario == "S3" && plan.variant == "resize");
         let expected_rows = if plan.scenario == "S3" && plan.variant == "history" {
             100_000
+        } else if plan.scenario == "S8" && plan.variant == "dense-stream" {
+            1_024
         } else if long {
             10_000
         } else {
@@ -438,6 +440,13 @@ pub(super) const PHASE_KINDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("S8/default", "idle", "hold", None),
     ("S8/default", "print", "transition", Some("sentinel-parsed")),
     ("S8/default", "search", "hold", None),
+    ("S8/dense-stream", "idle", "hold", None),
+    ("S8/dense-stream", "print", "transition", Some("sentinel-parsed")),
+    ("S8/dense-stream", "prime", "transition", Some("correct-search-presented")),
+    ("S8/dense-stream", "edit-only", "transition", Some("correct-search-presented")),
+    ("S8/dense-stream", "revision-only", "transition", Some("correct-search-presented")),
+    ("S8/dense-stream", "reprime", "transition", Some("correct-search-presented")),
+    ("S8/dense-stream", "revision-edit", "transition", Some("correct-search-presented")),
     ("S8/history", "idle", "hold", None),
     ("S8/history", "print", "transition", Some("sentinel-parsed")),
     ("S8/history", "prime", "transition", Some("correct-search-presented")),

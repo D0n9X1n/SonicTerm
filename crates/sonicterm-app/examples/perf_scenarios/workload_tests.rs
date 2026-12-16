@@ -274,6 +274,8 @@ pub(super) const ROLE_SCRIPT_PINS: &[(&str, &str)] = &[
     ("S7 default short", "075f538393f42e86b87f4f1a7ebb8f951c3b298391eeaad895185b28678392b9"),
     ("S8 default full", "e903a64e0a7210ead6832a47af0d3206309cfcf92700a2c95d72e42817f1bcdc"),
     ("S8 default short", "afe9d2b6a1e2606892cfce766935e15327c34fbc63e45eda25ef180ccd70219e"),
+    ("S8 dense-stream full", "3ebe45660df0a589eebca03f80925baa6e78002470ed9f9eb42fe0f0fbc08263"),
+    ("S8 dense-stream short", "a7a5ab14846e9ae541f0d5cab7c347a9402492850f48feda32381edf88bb684a"),
     ("S8 history full", "5c30be57b420f0581d3aa263d002d658dd24a7eae29f79ede624e0911a1f214d"),
     ("S8 history short", "785b65e7397cd349b8fc43848af0c69b5f030833a45cda246ff0cc0135b0b478"),
     ("S9 default full", "e8b589db3e6877ac295220e3349d750a00226f6684dcf95aee80be0321725814"),
@@ -318,6 +320,10 @@ pub(super) const FIXTURE_PINS: &[(&str, &str)] = &[
     ),
     ("scrollback.txt 960000", "80f85648d2537805c9ea6b138a622d3055972d18904232b35380473a8d4dd8a0"),
     (
+        "search-history.txt 20480",
+        "ea00033b3ef907e0367bee58db8bd888921806a9cc4ed43898a4d4cdaf1c594b",
+    ),
+    (
         "search-history.txt 83968",
         "4fd9fc4e3009725fbd840c9ed525155296f2f6b0a23799c2897209e3dfcf8f05",
     ),
@@ -336,13 +342,20 @@ pub(super) fn plan_key(plan: &crate::scenarios::Plan) -> String {
 pub(super) fn fixture_sets() -> &'static BTreeMap<String, Vec<FixtureFile>> {
     static SETS: OnceLock<BTreeMap<String, Vec<FixtureFile>>> = OnceLock::new();
     SETS.get_or_init(|| {
-        let mut sets = BTreeMap::new();
+        let mut sets: BTreeMap<String, Vec<FixtureFile>> = BTreeMap::new();
         for plan in all_plans().into_iter().chain(all_plans_on(Host::Windows)) {
             let (frames, singles): (Vec<_>, Vec<_>) = fixtures(&plan)
                 .into_iter()
                 .partition(|fixture| fixture.relative_path.starts_with("frames/"));
             for fixture in singles {
                 let key = format!("{} {}", fixture.relative_path, fixture.byte_len());
+                // A shared filename and length must not silently hide a different payload.
+                if let Some(prior) = sets.get(&key) {
+                    assert_eq!(
+                        fixture_sha256(prior),
+                        fixture_sha256(std::slice::from_ref(&fixture))
+                    );
+                }
                 sets.entry(key).or_insert_with(|| vec![fixture]);
             }
             for role in &plan.roles {

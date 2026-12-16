@@ -296,7 +296,7 @@ pub(crate) fn plan_for(id: &str, variant: &str, short: bool, host: Host) -> Opti
                 end,
             ],
         ),
-        ("S8", "history") => {
+        ("S8", "history" | "dense-stream") => {
             use super::SearchCase::{Edit, Prime, Reprime, Revision, RevisionEdit};
             let search = |name, case| {
                 Step::Phase(timed(name, PhaseKind::Transition, PhaseEnd::SearchPresented(case)))
@@ -550,10 +550,13 @@ pub(crate) fn plan_for(id: &str, variant: &str, short: bool, host: Host) -> Opti
         variant,
         short,
         timeout_s: if short { spec.short_timeout_s } else { spec.timeout_s },
-        // Search retains its full seeded fixture; wheel, linked, and resize workloads ask for
+        // Sparse search retains its full seed; wheel, linked, and resize workloads ask for
         // deeper history. The cell/byte budget still limits every pane independently.
         scrollback_rows: if spec.id == "S3" && variant == "history" {
             100_000
+        } else if spec.id == "S8" && variant == "dense-stream" {
+            // When: dense-stream seeds twice the history limit, each trigger must evict rows.
+            1_024
         } else if spec.id == "S7"
             || (spec.id == "S8" && variant == "history")
             || (spec.id == "S1" && variant == "status-line")
@@ -568,7 +571,7 @@ pub(crate) fn plan_for(id: &str, variant: &str, short: bool, host: Host) -> Opti
         // whose fixture fills 70 rows, requests a grid below the macOS runner's screen clamp with
         // the strip on, so both refs measure the same grid and the presenter variants stay alike.
         window_rows: match spec.id {
-            "S8" if variant == "history" => Some(24),
+            "S8" if matches!(variant, "history" | "dense-stream") => Some(24),
             "S1" | "S12" if variant != "atlas-retry" => Some(STRIP_SAFE_ROWS),
             // S13 stacks two or four full-width panes, so the window is that many panes tall.
             "S13" => Some(match s13_wide_rows(variant) {
@@ -578,7 +581,7 @@ pub(crate) fn plan_for(id: &str, variant: &str, short: bool, host: Host) -> Opti
             _ => None,
         },
         window_cols: match (spec.id, variant) {
-            ("S8", "history") => Some(80),
+            ("S8", "history" | "dense-stream") => Some(80),
             ("S13", _) => Some(S13_WINDOW_COLS),
             _ => None,
         },

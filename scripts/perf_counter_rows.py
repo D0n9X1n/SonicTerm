@@ -191,7 +191,8 @@ def counter_rows(label: str, base: perf_metrics.SideRuns, head: perf_metrics.Sid
                          for side, phases in zip(sides, per_side)]
                 shown_zero = hover_active and section == "app" and field_name in perf_result_schema.HOVER_COUNTER_FIELDS
                 # Search phases show real zero old-query work separately from an unsupported base field.
-                shown_zero |= (label.partition(" ")[0] == "S8/history" and phase_name in ("edit-only", "revision-only", "revision-edit")
+                shown_zero |= (label.partition(" ")[0] in ("S8/history", "S8/dense-stream")
+                               and phase_name in ("edit-only", "revision-only", "revision-edit")
                                and section == "app" and field_name.startswith("search_"))
                 if not shown_zero and not any(active for _text, _figure, active in cells):
                     omitted += 1

@@ -1084,7 +1084,7 @@ display with its refresh rate and scale.
 | `S6/flood` | S6's pointer sweep during an S3 flood. |
 | `S6/selection-drag` | On a screen of static dense text, a repeated press, move across the grid, and release for 10 s, inside the grid area only. |
 | `S6/rest` | The role prints a URL and the absolute path of a file it creates, then streams `date` lines inside a scroll region (DECSTBM) that starts below those rows. The pointer rests on the path row for a 1 s `warmup` and a 10 s `rest` phase, so the hovered rows stay unchanged while other rows stream, then on a streaming row for a 10 s `tail` phase. Each parked phase starts only when the fixture is displayed on the live primary screen and the pointer resolves to its own cell (a path cell for `warmup` and `rest`, a streaming-region cell for `tail`). Each must present frames and see the streamed rows advance while its screen, viewport and fixture rows stay the ones it started on; a repaint of a fixture row, even with the same text, makes the run invalid. `tail`'s pointed row must change. With counters on, `rest` must hit the hover cache and run no detection and submit no probe after warm-up, and `tail` must run detections. The hover counters are App counters a base older than them lacks, so the comparison gives head-side counter evidence and a both-sides timing and CPU comparison, not a before/after detection delta. |
-| `S8/history` | On both hosts, `full` runs the head harness on both refs with timed and counters sets, capped at two short runs per side and set; `release` also runs the timed set. The dense single-edit `S8/default` stays separate. |
+| `S8/history`, `S8/dense-stream` | On both hosts, `full` runs the head harness on both refs with timed and counters sets, capped at two short runs per side and set; `release` also runs the timed set. The dense single-edit `S8/default` stays separate. |
 | `S10/sync` | S10's redraw streams with each frame wrapped in `ESC[?2026h` … `ESC[?2026l`. |
 | `S1/gdi`, `S5/gdi`, `S11/gdi` | Windows only: the scenario with `[appearance].software_render_mode = "force"`, presenting through GDI. |
 | `S1/wgpu`, `S5/wgpu`, `S11/wgpu` | Windows only: the scenario with `software_render_mode = "off"`, presenting through wgpu without degrading. |
@@ -1101,10 +1101,12 @@ display with its refresh rate and scale.
 
 `S8/history` requests 80×24 cells and retains a seeded 2,048-line PTY fixture. `edit-only` extends a primed query at rest. `revision-only` releases a fixed five-line output burst without editing. After re-priming the same starting query, `revision-edit` commits the same extension when the second burst’s terminal marker has been parsed but before a redraw can refresh the old query. These are bounded bursts, not a continuous flood. Each case waits at most five seconds for a fresh main-window present whose painted search field matches the query and current/total badge and whose ordered row/column spans and selected match agree with the fixture. A missing result invalidates the run.
 
+`S8/dense-stream` uses the same cases and requested size, but each of the 2,048 seed lines starts with one match and history holds 1,024 rows. Both output bursts must evict rows. The active pane must follow live output on the primary screen at the actual startup grid size. The native grid can differ from the request; the two refs must agree. A revision alone keeps focus on the same text as its row moves. An edit selects the first live match. Each receipt adds the eviction delta, remaining seed matches and matches visited for rebasing. The table separates evictions and rebase work from matcher visits. See [Logging](Logging) for stamp checks.
+
 The `edit to first correct present` rows start at the IME commit; the revision-only row starts at the PTY trigger, so it includes output delivery. Phase completion also includes setup and, for `revision-edit`, waiting for output before the edit. The table shows milliseconds, sample counts and per-run ranges, plus full scans and rows scanned on **both** refs. Counters separate parser acquisition wait, lock hold, old-query preparation, new-query application, and preparation under the redraw’s existing guard; p95/max are histogram bounds with event counts. A missing base counter is `n/a`, not zero. Search receipts contain only counts, a frame sequence and relative elapsed time. The comparison records presenter, hardware and compared SHAs separately.
 
 The pull-request perf pipeline runs `S2/flood`, `S6/flood`, `S6/selection-drag`,
-`S6/rest`, `S1/atlas-retry`, `S1/status-line`, `S8/history`, `S12/status-line` and `S13/sustained-4` by name on macOS and Windows: the `full` and `release` profiles run every one, and `core` runs `S2/flood`, `S6/rest` and `S13/sustained-4`; [What CI measures](#what-ci-measures) describes the profiles.
+`S6/rest`, `S1/atlas-retry`, `S1/status-line`, `S8/history`, `S8/dense-stream`, `S12/status-line` and `S13/sustained-4` by name on macOS and Windows: the `full` and `release` profiles run every one, and `core` runs `S2/flood`, `S6/rest` and `S13/sustained-4`; [What CI measures](#what-ci-measures) describes the profiles.
 
 Every scenario's final memory checkpoint comes at least 60 s after GO, when the
 harness releases the workloads (5 s with `--short`, which the smoke uses). Most
@@ -1312,7 +1314,7 @@ counters set, so its partition must give it one).
 Under `--short`, `S7` is capped at 3 runs per side, `S2/flood` at 2,
 `S11/release`, `S1/status-line`, `S12/status-line` and `S13/default` at 1,
 and `S13/sustained-4`, `S11/gdi`, `S11/wgpu`, `S1/atlas-retry`,
-`S6/rest` and `S8/history` at 2. Each set takes min(requested, cap):
+`S6/rest`, `S8/history` and `S8/dense-stream` at 2. Each set takes min(requested, cap):
 `S13/sustained-4` gets two timed runs and one counters run per side in `core`,
 and two of each in `full`. Its repeated timed processes expose a per-run range,
 not a confidence guarantee. The caps keep a pull-request profile within its budget;

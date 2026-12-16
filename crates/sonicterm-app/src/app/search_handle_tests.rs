@@ -339,6 +339,8 @@ fn search_counters_separate_old_new_and_redraw_scan_work() {
     let record = app.frame_counters_snapshot().unwrap().app.delta_since(&before);
     assert_eq!(record.count("search_redraw_prepare_refreshes"), Some(1));
     assert_eq!(record.count("search_redraw_prepare_full_scans"), Some(0));
+    assert_eq!(record.count("search_redraw_prepare_stamp_checks"), Some(history_rows));
+    assert_eq!(record.count("search_redraw_prepare_rebased_matches"), Some(0));
     assert_eq!(record.count("search_redraw_prepare_rows_scanned"), Some(1));
     assert_eq!(record.count("search_edit_prepare_rows_scanned"), Some(0));
     assert_eq!(record.count("search_edit_apply_rows_scanned"), Some(0));
@@ -348,6 +350,42 @@ fn search_counters_separate_old_new_and_redraw_scan_work() {
         Some(1),
         "only the key took an edit lock"
     );
+}
+
+/// A pending revision and the following edit share one parser acquisition. The old query
+/// shifts every surviving match while the new query anchors at the still-live viewport.
+#[test]
+fn dense_search_dispatch_tracks_evictions_and_keeps_the_viewport() {
+    let mut app = App::new(Default::default(), Default::default(), Default::default());
+    app.force_frame_counters_on().unwrap();
+    let pane = app.__test_seed_tab("main");
+    let owner = app.__test_main_window_id().unwrap();
+    let parser = app.pane_by_id(pane).unwrap().parser.clone();
+    parser.lock().grid_mut().set_scrollback_limit(64);
+    assert!(app.__test_advance_pane_parser(pane, &b"needle\r\n".repeat(128)));
+    assert!(app.run_action_for_window(&Action::OpenSearch, owner));
+    assert!(app.search_handle_ime_commit(owner, "n"));
+    for suffix in ["e", "e", "d", "l", "e"] {
+        let before = app.frame_counters_snapshot().unwrap().app;
+        let evicted = parser.lock().grid().scrollback_evicted();
+        assert!(app.__test_advance_pane_parser(pane, b"needle\r\n"));
+        assert!(app.search_handle_ime_commit(owner, suffix));
+        let record = app.frame_counters_snapshot().unwrap().app.delta_since(&before);
+        let window = &app.registry.windows[&owner];
+        let search = window.tab_states[0].search.as_ref().unwrap();
+        let guard = parser.lock();
+        let grid = guard.grid();
+        assert_eq!(grid.scrollback_evicted(), evicted + 1);
+        let full = sonicterm_ui::search::find_in_grid(grid, &search.query, false);
+        assert_eq!(search.matches, full);
+        assert_eq!(search.current_match(), Some(full[64]));
+        assert_eq!(window.panes[&pane].resolved_view_top(grid), 64);
+        assert_eq!(window.panes[&pane].viewport_top_abs, None);
+        assert_eq!(record.histogram_count("search_edit_parser_hold"), Some(1));
+        assert_eq!(record.count("search_edit_prepare_stamp_checks"), Some(88));
+        assert_eq!(record.count("search_edit_prepare_rebased_matches"), Some(87));
+        assert_eq!(record.count("search_redraw_prepare_stamp_checks"), Some(0));
+    }
 }
 
 /// Only the latest edit on the rendered pane may complete, once, on a fresh frame with a matching field.

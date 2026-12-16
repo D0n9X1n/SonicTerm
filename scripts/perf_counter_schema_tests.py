@@ -39,6 +39,8 @@ COUNTER_CONTRACT = {
              "search_query_edits", "search_edit_prepare_full_scans", "search_edit_prepare_rows_scanned",
              "search_edit_prepare_refreshes", "search_edit_apply_full_scans", "search_edit_apply_rows_scanned",
              "search_redraw_prepare_full_scans", "search_redraw_prepare_rows_scanned", "search_redraw_prepare_refreshes",
+             "search_edit_prepare_stamp_checks", "search_edit_prepare_rebased_matches",
+             "search_redraw_prepare_stamp_checks", "search_redraw_prepare_rebased_matches",
              "search_edits_after_refresh"),
             ("about_to_wait_ms", "user_event_ms", "new_events_ms", "pane_create_ms", "ui_parser_wait_us",
              "fg_probe_us", "fg_worker_probe_us",

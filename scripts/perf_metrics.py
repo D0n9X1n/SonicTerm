@@ -149,6 +149,9 @@ def run_metrics(outcome: perf_outcomes.RunOutcome) -> dict[tuple[str, str, str],
                 metrics[(f"{name} {origin} to first correct present", "ms", "search")] = receipt["stimulus_to_present_ms"]
                 metrics[(f"{name} search rows scanned", "rows", "search")] = receipt["rows_scanned"]
                 metrics[(f"{name} search full scans", "count", "search")] = receipt["full_scans"]
+                if "evicted_rows" in receipt and "rebased_matches" in receipt:
+                    metrics[(f"{name} search evicted rows", "rows", "search")] = receipt["evicted_rows"]
+                    metrics[(f"{name} search rebased matches", "count", "search")] = receipt["rebased_matches"]
             # A transition ends at its endpoint, so a rate or an interval percentile over it means nothing; its
             # completion has its own per-run rows (transition_rows), and these are its presentation counts.
             if perf_latency_schema._is_number(phase.get("first_present_ms")):

@@ -65,7 +65,10 @@ pub(crate) const SCENARIOS: &[ScenarioSpec] = &[
     // rate, so `--short` cannot shorten it; 3 short runs a side keep a `perf-full` comparison inside
     // its budget, and the `core` profile leaves it out. A release comparison runs it uncapped.
     capped(spec("S7", "scrollback wheel", &["default"], 420, 360), &[("default", 3)]),
-    capped(spec("S8", "search", &["default", "history"], 300, 240), &[("history", 2)]),
+    capped(
+        spec("S8", "search", &["default", "history", "dense-stream"], 300, 240),
+        &[("history", 2), ("dense-stream", 2)],
+    ),
     spec("S9", "emoji and CJK text", &["default"], 300, 240),
     spec("S10", "full-screen redraw", &["default", "sync"], 300, 240),
     capped(

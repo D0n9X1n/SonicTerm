@@ -65,6 +65,38 @@ class ResultSchemaTests(unittest.TestCase):
         phases.pop()
         self.assertTrue(check())
 
+    def test_dense_search_requires_two_evictions_and_exact_match_progress(self):
+        # A marker adds one match per burst; all evicted rows belonged to the dense seed.
+        phases = []
+        for index, (name, seeds, removed, markers) in enumerate([
+                ("prime", 1046, 0, 0), ("edit-only", 1046, 0, 0), ("revision-only", 1040, 6, 1),
+                ("reprime", 1040, 0, 1), ("revision-edit", 1034, 6, 2)], 1):
+            receipt = dict(present_seq=index, retained_rows=1024, matches=seeds + markers, rows_scanned=1048,
+                           full_scans=1, stimulus_to_present_ms=4, evicted_rows=removed, seed_matches=seeds,
+                           rebased_matches=seeds + removed + markers - 1 if removed else 0)
+            phases.append(dict(name=name, kind="transition", start_unix_s=1, end_unix_s=2,
+                               endpoint="correct-search-presented", completion_ms=10,
+                               first_present_seq=index, last_present_seq=index, search_receipt=receipt))
+        for partial in (False, True):
+            def problems(grid=None):
+                result = valid_result(phases=phases, grid={"cols": 80, "rows": 24} if grid is None else grid)
+                return perf_result_schema.validate_result(result, perf_memory_tests.HARNESS_HASH,
+                                                          0, scope=("S8", "dense-stream"), partial_counters=partial)
+            self.assertEqual(problems(), [])
+            # A receipt cannot place the sentinel beyond the recorded screen or omit its height.
+            for grid in ([], {}, {"cols": 90, "rows": 20}, {"cols": 102, "rows": True}):
+                self.assertTrue(problems(grid), grid)
+            for index, key, bad in [(0, "retained_rows", 1023), (1, "evicted_rows", 1), (2, "evicted_rows", 0),
+                                    (2, "evicted_rows", 5), (3, "seed_matches", 1039), (4, "matches", 1035),
+                                    (4, "present_seq", 4), (4, "rebased_matches", True), (4, "evicted_rows", 0)]:
+                trial = phases[index]["search_receipt"]
+                original, trial[key] = trial[key], bad
+                self.assertTrue(problems(), (index, key))
+                trial[key] = original
+            final = phases.pop()
+            self.assertTrue(problems())
+            phases.append(final)
+
     def test_unmanaged_result_or_another_harness_fails(self):
         # A standalone run or a result from another harness can never enter a comparison.
         for overrides in ({"managed": False}, {"managed": None}, {"harness_hash": "cd" * 32}):

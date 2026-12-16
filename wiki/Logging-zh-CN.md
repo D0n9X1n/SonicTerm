@@ -424,6 +424,8 @@ backing scale，因为 `old_inner` 已按该比例报告；其他平台使用保
 | `search_edit_prepare`、`search_edit_apply`、`search_redraw_prepare` | 微秒直方图 | 依次为输入前准备旧查询、应用输入并重新定位焦点、在重绘已持有的守卫内准备当前查询（不含取锁等待） |
 | `search_edit_prepare_refreshes`、`search_redraw_prepare_refreshes` | 次数 | 因修订或标识变化而刷新的准备次数；命中缓存不算刷新，而刷新也可能不扫描任何行 |
 | `search_edit_prepare_full_scans`、`search_edit_prepare_rows_scanned`；`search_edit_apply_full_scans`、`search_edit_apply_rows_scanned`；`search_redraw_prepare_full_scans`、`search_redraw_prepare_rows_scanned` | 次数 | 各阶段实际遍历行的全历史扫描次数和扫描总行数；行数包含增量刷新 |
+| `search_edit_prepare_stamp_checks`、`search_redraw_prepare_stamp_checks` | 次数 | 编辑或重绘前增量准备时检查的行戳数，包括匹配器未扫描的行 |
+| `search_edit_prepare_rebased_matches`、`search_redraw_prepare_rebased_matches` | 次数 | 历史行淘汰后为调整行号而遍历的匹配项数，包括随历史行一起删除的匹配项 |
 | `search_query_edits` | 次数 | 应用输入时更换匹配器（查询文本、大小写或正则模式）的次数；变为空查询或无效正则也计入，只移动光标不计入 |
 | `search_edits_after_refresh` | 次数 | 同一次分发内先刷新旧查询再改变匹配器的编辑次数；从 `search_query_edits` 中减去此数得到仅编辑的次数，从 `search_edit_prepare_refreshes` 中减去此数得到仅刷新的次数 |
 | `search_edit_to_present` | 毫秒直方图 | 从编辑处理入口到首次呈现该窗格当前搜索结果与输入框后渲染器返回的时间；不代表请求重绘、重放缓存帧或显示器扫描输出的时刻 |

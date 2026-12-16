@@ -441,6 +441,15 @@ class ShardProfileTests(unittest.TestCase):
             self.assertEqual(set(perf_shards.permitted_datasets(owners[0], "S8/history")), {"timed", "counters"})
             self.assertIn("S8/default", self.labels("full", platform_name))
 
+            self.assertIn("S8/dense-stream", owners[0].variants)
+            self.assertEqual(set(perf_shards.permitted_datasets(owners[0], "S8/dense-stream")), {"timed", "counters"})
+            self.assertNotIn("S8/dense-stream", self.labels("core", platform_name))
+            release = self.profiles["release"].partitions[platform_name]
+            paired = [part for part in release if "S8/history" in part.variants]
+            self.assertEqual(len(paired), 1)
+            self.assertIn("S8/dense-stream", paired[0].variants)
+            self.assertEqual(set(perf_shards.permitted_datasets(paired[0], "S8/dense-stream")), {"timed"})
+
     def test_laps_run_only_where_declared(self):
         # Only S9 runs the laps set, in full and release and never in core; a partition passes laps flags exactly
         # when it declares laps (the loader refuses laps for a variant the partition does not run).

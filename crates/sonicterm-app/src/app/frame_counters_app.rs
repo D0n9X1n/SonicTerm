@@ -238,6 +238,8 @@ pub(in crate::app) struct SearchStage {
     duration: Histogram,
     full_scans: u64,
     rows_scanned: u64,
+    stamp_checks: u64,
+    rebased_matches: u64,
     /// Preparation calls that refreshed the grid identity or revision, even if they visited no rows.
     pub(in crate::app) refreshes: u64,
 }
@@ -248,6 +250,8 @@ impl Default for SearchStage {
             duration: Histogram::new(HistogramUnit::Micros),
             full_scans: 0,
             rows_scanned: 0,
+            stamp_checks: 0,
+            rebased_matches: 0,
             refreshes: 0,
         }
     }
@@ -265,6 +269,7 @@ impl SearchStage {
             return (operation(search), false);
         };
         let before = search.work();
+        let checks_before = search.stamp_checks();
         let started = Instant::now();
         let result = operation(search);
         let ended = Instant::now();
@@ -272,6 +277,8 @@ impl SearchStage {
         stage.duration.record_us(micros_between(started, ended));
         stage.full_scans += after.full_scans.wrapping_sub(before.full_scans);
         stage.rows_scanned += after.rows_scanned.wrapping_sub(before.rows_scanned);
+        stage.stamp_checks += search.stamp_checks().wrapping_sub(checks_before);
+        stage.rebased_matches += after.rebased_matches.wrapping_sub(before.rebased_matches);
         (result, before.matcher_builds != after.matcher_builds)
     }
 }
@@ -342,11 +349,15 @@ impl SearchCounters {
             ("search_edits_after_refresh", self.refreshed_edits),
             ("search_edit_prepare_refreshes", self.edit_prepare.refreshes),
             ("search_edit_prepare_full_scans", self.edit_prepare.full_scans),
+            ("search_edit_prepare_stamp_checks", self.edit_prepare.stamp_checks),
+            ("search_edit_prepare_rebased_matches", self.edit_prepare.rebased_matches),
             ("search_edit_prepare_rows_scanned", self.edit_prepare.rows_scanned),
             ("search_edit_apply_full_scans", self.edit_apply.full_scans),
             ("search_edit_apply_rows_scanned", self.edit_apply.rows_scanned),
             ("search_redraw_prepare_refreshes", self.redraw_prepare.refreshes),
             ("search_redraw_prepare_full_scans", self.redraw_prepare.full_scans),
+            ("search_redraw_prepare_stamp_checks", self.redraw_prepare.stamp_checks),
+            ("search_redraw_prepare_rebased_matches", self.redraw_prepare.rebased_matches),
             ("search_redraw_prepare_rows_scanned", self.redraw_prepare.rows_scanned),
         ] {
             record.push_count(name, value);

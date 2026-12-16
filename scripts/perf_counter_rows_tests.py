@@ -111,6 +111,12 @@ class CounterTableTests(unittest.TestCase):
         self.assertEqual(reports["app.search_edit_prepare_rows_scanned (count)"], ["n/a", "0 (0–0)", "n/a"])
         self.assertIn("p95 >5000 us, max >5000 us", reports["app.search_edit_parser_hold_us (us)"][1])
 
+        # Capped dense labels still distinguish a supported zero from missing base fields.
+        rows, _omitted = perf_counter_rows.counter_rows("S8/dense-stream (runs 2 of 5)", base, head)
+        reports = {row[2]: row[3:] for row in rows}
+        for field in ("stamp_checks", "rebased_matches"):
+            self.assertEqual(reports[f"app.search_edit_prepare_{field} (count)"], ["n/a", "0 (0–0)", "n/a"])
+
     def test_a_head_only_set_is_never_compared(self):
         # Without base counters every base and change cell is n/a; a head without valid runs has a status row only.
         self.assertIn("Change", perf_fallback_rows.COUNTERS_HEADER)

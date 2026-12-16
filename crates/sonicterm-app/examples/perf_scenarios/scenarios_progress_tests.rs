@@ -86,6 +86,22 @@ fn park_progress_rejects_a_stationary_tail() {
         .contains("no detection"));
 }
 
+/// The same ordered stimuli must run with a history smaller than the seed on both hosts.
+#[test]
+fn dense_search_forces_eviction_without_changing_the_sparse_control() {
+    assert_eq!(find("S8").unwrap().run_caps, [("history", 2), ("dense-stream", 2)]);
+    for short in [false, true] {
+        for host in [Host::Posix, Host::Windows] {
+            let dense = plan_for("S8", "dense-stream", short, host).unwrap();
+            let sparse = plan_for("S8", "history", short, host).unwrap();
+            assert_eq!(dense.steps, sparse.steps);
+            assert_eq!(dense.roles, sparse.roles);
+            assert_eq!((dense.window_cols, dense.window_rows), (Some(80), Some(24)));
+            assert_eq!((dense.scrollback_rows, sparse.scrollback_rows), (1_024, 10_000));
+        }
+    }
+}
+
 /// Both hosts run the same real-PTY seed and distinguish an edit from output and their combination.
 #[test]
 fn search_history_has_the_same_ordered_cases_on_both_hosts() {
@@ -286,7 +302,8 @@ fn run_caps_list_only_where_a_scenario_declares_them() {
         } else if entry["id"] == "S12" {
             assert_eq!(entry["run_caps"], serde_json::json!({"status-line": 1}));
         } else if entry["id"] == "S8" {
-            assert_eq!(entry["run_caps"], serde_json::json!({"history": 2}));
+            // Both history fixtures cap each short set, not the single-screen control.
+            assert_eq!(entry["run_caps"], serde_json::json!({"history": 2, "dense-stream": 2}));
         } else if entry["id"] == "S7" {
             assert_eq!(entry["run_caps"], serde_json::json!({"default": 3}));
         } else if entry["id"] == "S13" {
