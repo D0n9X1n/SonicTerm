@@ -7,6 +7,7 @@ from typing import Callable, Iterable, Mapping, NamedTuple, Sequence
 import perf_attribution_schema
 import perf_guard_schema
 import perf_latency_schema
+import perf_linux_validation
 import perf_settings
 import perf_timeline_schema
 
@@ -573,6 +574,10 @@ def validate_result(data: object, harness_hash: str, process_exit_code: int | No
                             for problem in frame_counter_problems(phase.get("frame_counters"), partial_counters))
         elif "frame_counters" in phase:
             problems.append(f"phase {name!r} carries frame_counters, but the gate is {state!r}")
+    if platform_name == "linux" and status == "valid":
+        # Reject malformed receipts before the capability checks convert their numeric fields to floats.
+        if linux_problems := perf_linux_validation.result_problems(data, scope):
+            return problems + linux_problems
     subject = scope or (data.get("scenario"), data.get("variant"))
     if status == "valid" and subject in (("S8", "history"), ("S8", "dense-stream")):
         if problem := search_receipt_problem(phases, dense=subject[1] == "dense-stream", grid=data.get("grid")):

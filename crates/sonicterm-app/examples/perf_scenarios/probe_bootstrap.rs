@@ -90,6 +90,16 @@ impl Watchdog {
 
 /// Measure one scenario in a new scratch directory; returns the process exit code.
 pub(crate) fn run(request: &RunArgs, allocation_counter: Option<fn() -> u64>) -> u8 {
+    #[cfg(target_os = "linux")]
+    if let Err(reason) = linux::admit(request, allocation_counter) {
+        // When: the driver cannot establish ownership, refuse before creating scratch or starting logging.
+        eprintln!("perf_scenarios: refused: {reason}");
+        return REFUSED;
+    }
+    if cfg!(all(target_os = "linux", test)) {
+        // When: admission regresses in a headless test, fail before touching scratch or the desktop.
+        panic!("Linux unit test passed native preflight");
+    }
     // The right to lock lasts only until user input arrives, so the lock comes before anything else;
     // the guard is dropped as `run` returns, on every path.
     #[cfg(windows)]
@@ -136,13 +146,18 @@ pub(crate) fn run(request: &RunArgs, allocation_counter: Option<fn() -> u64>) ->
     }
     let run_deadline = started + Duration::from_secs(plan.timeout_s);
     let watchdog = Watchdog::arm(run_deadline);
-    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    #[cfg_attr(windows, allow(unused_mut))]
     let mut builder = EventLoop::<UserEvent>::with_user_event();
     #[cfg(target_os = "macos")]
     {
         use winit::platform::macos::EventLoopBuilderExtMacOS;
         // Launch must not activate the app, so the user's front application keeps focus.
         builder.with_activate_ignoring_other_apps(false);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        builder.with_x11();
     }
     let event_loop = match builder.build() {
         Ok(event_loop) => event_loop,
@@ -175,6 +190,8 @@ pub(crate) fn run(request: &RunArgs, allocation_counter: Option<fn() -> u64>) ->
         install_counting_taskbar_progress(&mut app);
     }
     let mut probe = Probe {
+        #[cfg(target_os = "linux")]
+        linux: Some(linux::Linux::default()),
         sentinels,
         allocation_counter,
         meter: Some(meter),
@@ -194,18 +211,31 @@ pub(crate) fn run(request: &RunArgs, allocation_counter: Option<fn() -> u64>) ->
         meter.counters_start = baseline;
     }
     if let Err(error) = event_loop.run_app(&mut probe) {
+        #[cfg(target_os = "linux")]
+        probe.finalize_run(Status::Invalid, Some(format!("the event loop failed: {error}")));
+        #[cfg(not(target_os = "linux"))]
         probe
             .outcome
             .get_or_insert((Status::Invalid, Some(format!("the event loop failed: {error}"))));
+    }
+    #[cfg(target_os = "linux")]
+    if probe.outcome.is_none() {
+        // When: the native loop returned without an exit callback, close the measured interval before teardown.
+        probe.finalize_run(Status::Invalid, Some("event loop ended before completion".into()));
     }
     // Every exit path after the App exists tears its sessions down; the group kill ends the anchors.
     let settled = probe.app.finish_session();
     let result = probe.result(settled);
     let status = result.status;
+    #[cfg(any(target_os = "linux", all(test, unix)))]
+    let document = probe.result_document(&result);
+    #[cfg(not(any(target_os = "linux", all(test, unix))))]
     let document = result.to_json();
     let text = serde_json::to_string_pretty(&document).unwrap_or_else(|_| document.to_string());
     if let Err(error) = write_atomic(&probe.scratch.join("result.json"), text.as_bytes()) {
         eprintln!("perf_scenarios: cannot write result.json: {error}");
+        #[cfg(target_os = "linux")]
+        return Status::Invalid.exit_code();
     }
     tracing::info!(target: LOG_TARGET, status = status.as_str(), settled, "perf_scenarios result written");
     println!(
@@ -275,7 +305,13 @@ pub(super) fn prepare_scratch(
         std::fs::create_dir_all(scratch.join(dir))
             .map_err(|error| format!("create {dir}: {error}"))?;
     }
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
+    for role in 0..plan.roles.len() {
+        let marker = scratch.join(format!("go/{role}"));
+        linux::make_fifo(&marker)
+            .map_err(|error| format!("mkfifo {}: {error}", marker.display()))?;
+    }
+    #[cfg(target_os = "macos")]
     for role in 0..plan.roles.len() {
         // Each role script blocks reading its GO FIFO, so GO releases it at once, with no poll.
         let marker = scratch.join(format!("go/{role}"));
@@ -311,7 +347,7 @@ pub(super) fn prepare_scratch(
     Ok(Prepared { config, logging, nonce })
 }
 
-/// The scratch config on macOS: the generated role script is every pane's shell.
+/// The scratch config on POSIX: the generated role script is every pane's shell.
 #[cfg(unix)]
 pub(super) fn scratch_config_text(plan: &Plan, request: &RunArgs) -> Result<String, String> {
     Ok(workload::config_toml(plan, &request.scratch, request.laps))
@@ -332,7 +368,7 @@ pub(super) fn scratch_config_text(plan: &Plan, request: &RunArgs) -> Result<Stri
     Ok(workload::config_toml_with_shell(plan, &harness, request.laps))
 }
 
-/// Write `workload/role.sh`, the shell every pane runs on macOS, and make it executable.
+/// Write `workload/role.sh`, the shell every pane runs on POSIX, and make it executable.
 #[cfg(unix)]
 pub(super) fn write_role_program(
     plan: &Plan,

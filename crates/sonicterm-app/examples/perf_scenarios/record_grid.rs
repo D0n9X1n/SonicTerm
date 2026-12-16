@@ -58,7 +58,7 @@ pub(crate) fn snapshot_echo(grid: &Grid, target: &EchoTarget) -> EchoSnapshot {
 
 /// Whether either snapshot of a dispatch read a row identity other than `armed`; the harness's own
 /// check, which catches a change the worker never saw (an event-loop resize, for one).
-#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), allow(dead_code))]
 pub(crate) fn snapshot_identity_changed(
     observation: &DispatchObservation,
     armed: RowIdentity,
@@ -69,7 +69,7 @@ pub(crate) fn snapshot_identity_changed(
 }
 
 /// The arm token's number when the sample was armed; never invented otherwise.
-#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), allow(dead_code))]
 pub(crate) fn armed_token(arm: ArmState) -> Option<u64> {
     match arm {
         ArmState::Armed(token) => Some(echo_api::token_number(token)),
@@ -271,7 +271,7 @@ pub(crate) fn row_count_mismatch(
 
 /// The lifetime-absolute row where the logical line ending on `last` starts, walking up across
 /// soft wraps; `None` when any of its rows has left the retained history.
-pub(super) fn logical_line_start(grid: &Grid, last: u64) -> Option<u64> {
+pub(crate) fn logical_line_start(grid: &Grid, last: u64) -> Option<u64> {
     let evicted = grid.scrollback_evicted();
     let mut first = last;
     loop {

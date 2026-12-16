@@ -1,6 +1,7 @@
 """Perf signals: a cancelled comparison still writes its partial report."""
 
 from __future__ import annotations
+from contextlib import contextmanager, nullcontext
 import signal
 import threading
 from types import FrameType
@@ -63,3 +64,20 @@ class StopSignals:
             # A handler installed outside Python reads None and cannot be reinstalled; the default stands in for it.
             signal.signal(signal_number, previous if previous is not None else signal.SIG_DFL)
         self._previous.clear()
+
+
+@contextmanager
+def defer_stops():
+    """Keep cancellation on the driver's recorder until the attempt's evidence is safe."""
+    # Reuse the installed handler rather than hiding signals from the driver's stop reason and next-run check.
+    active = getattr(signal.getsignal(signal.SIGINT), "__self__", None)
+    reuse = isinstance(active, StopSignals) and threading.current_thread() is threading.main_thread()
+    with nullcontext(active) if reuse else StopSignals() as recorder:
+        held = recorder.holding
+        recorder.hold()
+        try:
+            yield
+        finally:
+            recorder.holding = held
+        if not held:
+            recorder.check()

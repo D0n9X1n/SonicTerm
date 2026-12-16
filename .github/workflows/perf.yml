@@ -1,7 +1,7 @@
 name: Performance comparison
 
 # The before/after table every performance pull request carries is measured here, on GitHub-hosted
-# macOS and Windows runners, not on a developer's machine: a desk is in use, and its input, focus changes
+# macOS, Windows and Linux runners, not on a developer's machine: a desk is in use, and its input, focus changes
 # and load invalidate runs or widen the noise. A local run only shows that the tooling works. The hosted
 # Windows runner has no GPU, so its table measures the software-rendering path.
 #
@@ -23,8 +23,8 @@ name: Performance comparison
 # a comparison job that starts late never re-resolves a moving base. Each comparison job builds both refs itself
 # and runs them interleaved on its own runner, each from its own worktree, so a comparison never crosses
 # runners. Every comparison passes `--require-base`, so a base that cannot build, list or fill its runs fails the
-# job. `perf-result` passes only when the plan and both comparison jobs succeeded. A first release resolves no
-# base, so every job succeeds without comparing.
+# job. `perf-result` requires the plan and both matrices. Only `full` also runs the independent Linux job,
+# within the same 45 minutes. A first release resolves no base, so the result passes without comparing.
 #
 # Only an eligible run publishes the check `Performance comparison result`. An ineligible run (another label
 # on a perf pull request) skips every job; GitHub never evaluates a skipped job's `name:`, so its result check
@@ -337,6 +337,77 @@ jobs:
           name: perf-comparison-${{ github.event.pull_request.number || github.ref_name }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ matrix.platform }}-${{ matrix.partition }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/perf-comparison
+          if-no-files-found: warn
+
+  # The fixed software comparison reports independently. It counts towards elapsed time, not the aggregate.
+  compare-linux:
+    name: Linux before/after comparison (full-software)
+    needs: plan
+    if: needs.plan.outputs.profile == 'full' && needs.plan.outputs.base != ''
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+          fetch-depth: 0
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config python3 \
+            libcairo2-dev libfontconfig1-dev libwayland-dev libx11-dev \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-0 \
+            mesa-vulkan-drivers libvulkan1 xvfb x11-utils openbox xdotool zsh fonts-dejavu-core
+          dpkg-query -W >"$RUNNER_TEMP/packages.txt"
+
+      - name: Relax the release profile for a pull request
+        if: github.event_name == 'pull_request'
+        run: |
+          {
+            echo "CARGO_PROFILE_RELEASE_LTO=off"
+            echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16"
+          } >>"$GITHUB_ENV"
+
+      - name: Compare the base and the head
+        env:
+          BASE_SHA: ${{ needs.plan.outputs.base }}
+          HEAD_SHA: ${{ needs.plan.outputs.head }}
+          PERF_JOB_NAME: Linux before/after comparison (full-software)
+          PERF_SHARD: full-software
+        run: |
+          python3 scripts/perf-compare.py --base "$BASE_SHA" --head "$HEAD_SHA" --require-base \
+            --short --runs 2 --scenario S2 S3 S7 --out "$RUNNER_TEMP/perf-comparison"
+
+      - name: Publish the table in the job summary
+        if: always()
+        run: |
+          table="$RUNNER_TEMP/perf-comparison/comparison.md"
+          if [ -f "$table" ]; then
+            cat "$table" >>"$GITHUB_STEP_SUMMARY"
+          else
+            echo "No comparison.md: the comparison stopped before writing it; see the step log." >>"$GITHUB_STEP_SUMMARY"
+          fi
+          # The driver requires an empty output directory at startup.
+          if [ -f "$RUNNER_TEMP/packages.txt" ]; then
+            mkdir -p "$RUNNER_TEMP/perf-comparison"
+            mv "$RUNNER_TEMP/packages.txt" "$RUNNER_TEMP/perf-comparison/"
+          fi
+
+      - name: Upload the comparison evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: perf-comparison-${{ github.event.pull_request.number }}-${{ needs.plan.outputs.head }}-Linux-full-software-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/perf-comparison
           if-no-files-found: warn
 
   # The one check to read: no checkout and no action, so nothing from the pull request's tree decides it. It

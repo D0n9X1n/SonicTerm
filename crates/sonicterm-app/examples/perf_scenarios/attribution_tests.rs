@@ -88,7 +88,7 @@ fn the_recorded_cfg_is_the_builds_own() {
 
 /// With the cfg on, the adapter calls the App's real attribution API, which arms nothing for a pane it
 /// does not hold; the cfg-off stub would answer `Disabled` without calling the App.
-#[cfg(all(perf_s10_attribution_api, any(target_os = "macos", windows)))]
+#[cfg(all(perf_s10_attribution_api, any(target_os = "macos", target_os = "linux", windows)))]
 #[test]
 fn the_cfg_on_adapter_calls_the_apps_attribution_api() {
     use sonicterm_app::app::App;

@@ -66,7 +66,7 @@ pub(crate) struct Counts {
 impl Counts {
     /// The counts that moved from `before` to `self`; the atlas dimension is `self`'s.
     // Only the macOS/Windows probe takes these deltas; elsewhere this module builds for its tests alone.
-    #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), allow(dead_code))]
     pub(crate) fn since(self, before: Counts) -> Counts {
         Counts {
             attempts: self.attempts.saturating_sub(before.attempts),
@@ -743,5 +743,5 @@ mod evidence;
 pub(crate) use evidence::{
     distinct_keys, escape_text, fixture_text, records_problem, recovery_json, scene_problem,
 };
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub(crate) use evidence::{failure_observation, read_session, relative_ms, settle_observation};

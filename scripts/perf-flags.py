@@ -19,6 +19,8 @@ import sys
 from types import SimpleNamespace
 
 import perf_compare as compare
+import perf_linux_focus
+import perf_linux_validation
 
 FLAG_METRICS_VERSION = compare.FLAG_METRICS_VERSION
 # The flag-metric definitions this script implements; a run declaring any other version cannot be read by its rules.
@@ -30,7 +32,9 @@ EXIT_NOT_COMPARABLE = 2
 SHARED_IDENTITY = ("run_id", "head_sha", "base_sha", "harness_hash", "flag_metrics_version", "capabilities",
                    "guard_api")
 # result.json's validator names hosts by sys.platform; run identities name them as the decision does.
-VALIDATOR_PLATFORMS = {"macos": "darwin", "windows": "win32"}
+VALIDATOR_PLATFORMS = {"macos": "darwin", "windows": "win32", "linux": "linux"}
+LINUX_COMPANIONS = ("linux-focus.json", "cleanup.json", "scratch/linux-window.json", "scratch/linux-go.json",
+                    "scratch/linux-end.json")
 # The files that make up one attempt's evidence; duplicates must agree on every one of them.
 EVIDENCE_FILES = (compare.CLASSIFICATION_FILE, "outcome.json", "scratch/result.json")
 ATTEMPT_DIRECTORY = re.compile(r"(\d+)-(base|head)")
@@ -192,7 +196,7 @@ def _contained_file(artifact: Path, path: Path) -> Path:
     return path
 
 
-def _set_evidence(artifact: Path, label: str, dataset: str) -> dict[str, dict]:
+def _set_evidence(artifact: Path, label: str, dataset: str, *, linux: bool = False) -> dict[str, dict]:
     """Every physical attempt of one set: its directory name mapped to the raw bytes of each evidence file it has
     (None for an absent one). Each attempt must be a real directory inside the artifact with a final
     classification; an alias, an escape or an unreadable file is refused."""
@@ -203,11 +207,13 @@ def _set_evidence(artifact: Path, label: str, dataset: str) -> dict[str, dict]:
         children = sorted(set_dir.iterdir()) if set_dir.exists() else []
     except OSError as error:
         raise NotComparable(f"{set_dir}: {error}") from error
-    for child in children:
+    for index, child in enumerate(children, 1):
+        if linux and not child.name.startswith(f"{index:02d}-"):
+            raise NotComparable(f"{child}: Linux attempts must be numbered once in order across both sides")
         if not child.is_dir() or not ATTEMPT_DIRECTORY.fullmatch(child.name):
             raise NotComparable(f"{child}: not an attempt directory of {label} {dataset}")
         files = {}
-        for name in EVIDENCE_FILES:
+        for name in EVIDENCE_FILES + (LINUX_COMPANIONS if linux else ()):
             path = child / name
             if path.exists() or path.is_symlink():
                 try:
@@ -315,6 +321,62 @@ def _accepted_result(where: str, identity: dict, label: str, dataset: str, side_
     return result
 
 
+def _linux_display(artifacts: list[tuple[Path, dict]]) -> dict:
+    """A single Linux shard owns the whole inventory. A failed latest attempt replaces even omitted sets."""
+    latest = max(identity["run_attempt"] for _, identity in artifacts)
+    expected = {(f"{scenario}/default", "timed") for scenario in perf_linux_validation.MEASURED}
+    copies = {}
+    for artifact, identity in artifacts:
+        attempt, settings = identity["run_attempt"], identity["settings"]
+        entries = identity["sets"]
+        keys = {(entry["label"], entry["dataset"]) for entry in entries}
+        if not compare._is_int(identity["schema_version"]) or not settings["short"] or settings["counters"] \
+                or not keys <= expected:
+            raise NotComparable(f"{artifact}: Linux requires a short timed S2/S3/S7 comparison")
+        if attempt == latest and (keys != expected or any(entry[side]["status"] or len(entry[side]["accepted"]) != 2
+                                                         for entry in entries for side in SIDE_NAMES)):
+            raise NotComparable(f"{artifact}: incomplete Linux inventory, need two accepted runs per side of every set")
+        path = artifact / "linux-display.json"
+        try:
+            raw = _contained_file(artifact, path).read_bytes() if path.exists() or path.is_symlink() else None
+        except OSError as error:
+            raise NotComparable(f"{path}: {error}") from error
+        if copies.setdefault(attempt, (entries, raw)) != (entries, raw):
+            raise NotComparable(f"{artifact}: Linux attempt {attempt} has two copies that disagree")
+    display = _parsed("linux-display.json", copies[latest][1])
+    if not (isinstance(display, dict) and isinstance(display.get("display"), str)
+            and re.fullmatch(r":[0-9]+", display["display"]) and isinstance(display.get("icd"), str)
+            and all(compare._is_int(display.get(key)) and display[key] > 0 for key in ("xvfb_pid", "wm_pid"))
+            and display["xvfb_pid"] != display["wm_pid"] and display.get("settled") is True
+            and display.get("problems") == [] and isinstance(display.get("versions"), dict) and display["versions"]
+            and all(key.strip() and isinstance(value, str) and value.strip() for key, value in display["versions"].items())):
+        raise NotComparable("linux-display.json: invalid or unsettled owned display")
+    return display
+
+
+def _linux_attempt(where: Path, files: dict, result: dict, display: dict, reference: compare.DisplayReference) -> None:
+    """Rejudge the measured interval, not the verdict claimed by the artifact."""
+    def read(name):
+        return _parsed(str(where / name), files[name])
+
+    outcome, receipt = read("outcome.json"), result["linux"]
+    if outcome.get("status") != "PASS" or read(compare.CLASSIFICATION_FILE).get("reasons") != [] \
+            or any(outcome.get(key) != [] for key in ("focus_problems", "watcher_problems", "schema_problems", "reasons")):
+        raise NotComparable(f"{where}: conflicting Linux classification or outcome")
+    if result["harness_pid"] in (display["wm_pid"], display["xvfb_pid"]):
+        raise NotComparable(f"{where}: Linux harness_pid belongs to the owned display")
+    samples = read("linux-focus.json")
+    verdict = perf_linux_focus.judge_x11(samples.get("samples") if isinstance(samples, dict) else None,
+                                         receipt["window"], receipt["go_ns"], receipt["end_ns"])
+    problems = perf_linux_validation.attempt_problems(result, outcome, verdict, read("cleanup.json"), display["icd"])
+    problems.extend(perf_linux_focus.companion_problems(where / "scratch", receipt, display["display"]))
+    if problems:
+        raise NotComparable(f"{where}: {'; '.join(problems)}")
+    difference = reference.linux_difference(result, outcome["renderer"], display["icd"])
+    if difference:
+        raise NotComparable(f"{where}: Linux {difference} differs across accepted attempts")
+
+
 @dataclass
 class Evidence:
     """One run's validated evidence: its shared identity, its settings per platform, and each set's final accepted
@@ -337,7 +399,9 @@ def load_evidence(root: Path) -> Evidence:
     identity_paths = sorted(Path(root).rglob(compare.RUN_IDENTITY_FILE))
     if not identity_paths:
         raise NotComparable(f"{root}: no {compare.RUN_IDENTITY_FILE}")
-    identities = [(path.parent, _identity(path)) for path in identity_paths]
+    display_roots = {path.parent for path in Path(root).rglob("linux-display.json")}
+    identities = [(path.parent, _identity(_contained_file(path.parent, path) if path.parent in display_roots else path))
+                  for path in identity_paths]
     shared = {key: identities[0][1][key] for key in SHARED_IDENTITY}
     loaded = Evidence(Path(root), shared)
     for path, identity in identities:
@@ -347,6 +411,14 @@ def load_evidence(root: Path) -> Evidence:
         settings = loaded.settings.setdefault(identity["platform"], identity["settings"])
         if settings != identity["settings"]:
             raise NotComparable(f"{path}: {identity['platform']} settings differ from the run's other artifacts")
+    linux = [(artifact, identity) for artifact, identity in identities if identity["platform"] == "linux"]
+    # An interrupted Linux attempt may leave only a display record. Its missing identity cannot authorize
+    # falling back to an earlier attempt or interpreting Linux evidence under a different platform's rules.
+    for artifact in display_roots.difference(dict(linux)):
+        raise NotComparable(f"{artifact}/linux-display.json: no matching Linux run identity")
+    display = _linux_display(linux) if linux else None
+    reference = compare.DisplayReference()
+    windows = set()
     # (platform, label, dataset) -> run_attempt -> (artifact, entry, evidence); every set an artifact lists counts,
     # accepted runs or not, so a rerun's empty inventory replaces the attempt before it.
     inventories: dict[tuple, dict] = {}
@@ -357,7 +429,7 @@ def load_evidence(root: Path) -> Evidence:
             raise NotComparable(f"{artifact}: sets on disk without an inventory entry: {', '.join(unlisted)}")
         for entry in identity["sets"]:
             key = (identity["platform"], entry["label"], entry["dataset"])
-            evidence = _set_evidence(artifact, entry["label"], entry["dataset"])
+            evidence = _set_evidence(artifact, entry["label"], entry["dataset"], linux=identity["platform"] == "linux")
             _reconciled(f"{artifact.name} {entry['label']} {entry['dataset']}", entry, evidence)
             attempts = inventories.setdefault(key, {})
             earlier = attempts.get(identity["run_attempt"])
@@ -375,6 +447,21 @@ def load_evidence(root: Path) -> Evidence:
                                                        dataset, side_name, evidence[name]))
                                for name in entry[side_name]["accepted"]]
                    for side_name in SIDE_NAMES}
+        if platform == "linux":
+            grid = results["base"][0][1]["grid"]
+            for runs in results.values():
+                for name, result in runs:
+                    where = artifact / "runs" / label.replace("/", "-", 1) / dataset / name
+                    _linux_attempt(where, evidence[name], result, display, reference)
+                    if result["grid"] != grid:
+                        raise NotComparable(f"{where}: Linux grid differs within the pair")
+                    # X may recycle window numbers between launches. The same PID, XID and time interval
+                    # together identify one measured attempt, never two independent observations.
+                    receipt = result["linux"]
+                    window = (result["harness_pid"], receipt["window"]["xid"], receipt["go_ns"], receipt["end_ns"])
+                    if window in windows:
+                        raise NotComparable(f"{where}: duplicate Linux measurement window")
+                    windows.add(window)
         loaded.sets[(platform, label, dataset)] = SimpleNamespace(artifact=artifact, identity=identity, entry=entry,
                                                                   evidence=evidence, results=results)
     return loaded

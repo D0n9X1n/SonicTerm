@@ -188,13 +188,13 @@ pub(crate) const ECHO_TIMELINE_SCHEMA: u32 = 1;
 pub(crate) const GUARD_CORRELATION_SCHEMA: u32 = 1;
 
 /// The catalog entry for `id`, if the harness knows it.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) fn find(id: &str) -> Option<&'static ScenarioSpec> {
     SCENARIOS.iter().find(|scenario| scenario.id == id)
 }
 
 /// What one role's shell runs after GO.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Workload {
     /// `exec /bin/zsh -f` at the fixed prompt; no sentinel.
@@ -223,7 +223,7 @@ pub(crate) enum Workload {
 }
 
 /// How a plan's config sets `[appearance].software_render_mode`.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Presentation {
     /// The config leaves the mode at its default.
@@ -235,7 +235,7 @@ pub(crate) enum Presentation {
 }
 
 /// The host a plan is built for; tests pin both hosts' plans on every OS.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Host {
     /// macOS, and every other host that runs the POSIX role script.
@@ -245,11 +245,11 @@ pub(crate) enum Host {
 }
 
 /// The host this binary was built for.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const BUILD_HOST: Host = if cfg!(windows) { Host::Windows } else { Host::Posix };
 
 /// A deterministic fixture generated into `workload/fixtures/`.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Fixture {
     /// One screen of dense words, sized to the configured 250 × 70 grid.
@@ -285,7 +285,7 @@ pub(crate) enum Fixture {
 }
 
 /// A production action that opens the next role's pane or arranges tabs before GO.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SetupAction {
     /// `Action::NewTab`; opens the next role.
@@ -302,7 +302,7 @@ pub(crate) enum SetupAction {
 }
 
 /// A synthetic action the probe performs at a phase's start or between phases.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Act {
     /// Deliver `WindowEvent::Focused(false)`.
@@ -323,7 +323,7 @@ pub(crate) enum Act {
 }
 
 /// One step of a plan after GO.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
     /// A measured phase.
@@ -335,7 +335,7 @@ pub(crate) enum Step {
 }
 
 /// What injects synthetic input during a phase.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Driver {
     /// No input.
@@ -363,7 +363,7 @@ pub(crate) enum Driver {
 }
 
 /// The text one commit step sends.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CommitText {
     /// This text as it is.
@@ -373,7 +373,7 @@ pub(crate) enum CommitText {
 }
 
 /// One commit, `after_ms` after its phase started.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CommitStep {
     /// Milliseconds after the phase starts.
@@ -386,7 +386,7 @@ pub(crate) struct CommitStep {
 /// and 70 printed 100 ms apart, inside the 250 ms taskbar interval, so 70 reaches the surface on the
 /// interval's trailing edge; then an OSC 9 and an OSC 777 notification in one write, then the clear.
 /// The set, the burst, the notifications and the clear are 300 ms or more apart.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const PROGRAM_POSIX_STEPS: &[CommitStep] = &[
     CommitStep { after_ms: 0, text: CommitText::Literal("\u{15}printf '\\033]9;4;1;40\\007'\r") },
     CommitStep {
@@ -407,25 +407,25 @@ pub(crate) const PROGRAM_POSIX_STEPS: &[CommitStep] = &[
 /// How long `program` settles after its last step: past the held-input watch that step's keystroke
 /// arms (`held_after_ms`, 1500 ms by default) with a quarter interval to spare, so the watch wakes
 /// inside `program` and never adds a sampleless wake to the `accessibility` hold that follows.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const PROGRAM_SETTLE_MS: u64 = 2_000;
 
 /// S12/status-line's `program` on a Windows role, whose `cmd` cannot print ESC: Enter only, so the
 /// phase still runs and holds the strip to its contract with no program output.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const PROGRAM_WINDOWS_STEPS: &[CommitStep] =
     &[CommitStep { after_ms: 0, text: CommitText::Literal("\r") }];
 
 /// S1/status-line's `glyphs` on a POSIX role: clear the line and print U+0378, which no font
 /// covers, with `printf`, so the line editor's locale never decides what is drawn.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const GLYPHS_POSIX_STEPS: &[CommitStep] =
     &[CommitStep { after_ms: 0, text: CommitText::Literal("\u{15}printf '\\315\\270\\n'\r") }];
 
 /// S11/kitty-placeholders' `cap`: one shell line that adds placements 5 to 8 of every image (the
 /// pane's 1,024 cap with the 512 drawn ones) and then one past the cap, which the store refuses.
 /// Every command is quiet, so nothing is written back to the shell.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const KITTY_CAP_STEPS: &[CommitStep] = &[CommitStep {
     after_ms: 0,
     text: CommitText::Literal(
@@ -434,14 +434,14 @@ pub(crate) const KITTY_CAP_STEPS: &[CommitStep] = &[CommitStep {
 }];
 
 /// S1/status-line's `glyphs` on a Windows role: the character itself, which `cmd` echoes.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const GLYPHS_WINDOWS_STEPS: &[CommitStep] =
     &[CommitStep { after_ms: 0, text: CommitText::Literal("\u{378}\r") }];
 
 /// S1/status-line's `held` on a POSIX role: clear the line, stall the reader in raw mode for 1 s,
 /// then paste 256 KiB, far past any PTY input buffer, so the writer blocks behind it until `head`
 /// drains it. The scratch config sets `held_after_ms = 250`, so the block crosses it.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const HELD_POSIX_STEPS: &[CommitStep] = &[
     CommitStep {
         after_ms: 0,
@@ -453,27 +453,27 @@ pub(crate) const HELD_POSIX_STEPS: &[CommitStep] = &[
 ];
 
 /// S1/status-line's `held` on a Windows role, whose shell has no raw mode to stall: Enter only.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const HELD_WINDOWS_STEPS: &[CommitStep] =
     &[CommitStep { after_ms: 0, text: CommitText::Literal("\r") }];
 
 /// The grid row S6/rest prints the rest target's absolute path on; its pointer rests here.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const REST_PATH_ROW: u16 = 1;
 /// The first grid row of S6/rest's streaming scroll region, 1-based as DECSTBM takes it: rows
 /// 0 to 4 (the fixture, a blank row and the sentinel) stay fixed above it.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const REST_REGION_TOP: u16 = 6;
 /// The grid row S6/rest's `tail` phase rests on, inside the streaming region and inside the
 /// smallest runner grid ([`SMALLEST_RUNNER_ROWS`]).
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const REST_TAIL_ROW: u16 = 20;
 /// Rows of the smallest grid a perf runner opens: the macOS 15 runner's harness window is 30 rows.
 #[cfg(test)]
 pub(crate) const SMALLEST_RUNNER_ROWS: u16 = 30;
 
 /// The hover counter deltas over one parked phase, read only while counters are on.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct HoverDeltas {
     pub(crate) detections: u64,
@@ -482,15 +482,15 @@ pub(crate) struct HoverDeltas {
 }
 
 /// The status line's sampling interval the scratch config leaves at its default, in ms.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const STATUS_LINE_INTERVAL_MS: u64 = 2_000;
 
 /// Cells one selection count may read; `sonicterm_ui::selection::SELECTION_EXTENT_MAX_CELLS`.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const SEL_CELLS_PER_COUNT: u64 = 200_000;
 
 /// Status line counter deltas over one phase.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct StatusLineDeltas {
     /// Memory samples taken.
@@ -514,7 +514,7 @@ pub(crate) struct StatusLineDeltas {
 }
 
 /// Program-reported change counts over one phase, from the App's counters.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ProgramDeltas {
     /// `OSC 9;4` progress changes the App received.
@@ -530,7 +530,7 @@ pub(crate) struct ProgramDeltas {
 }
 
 /// One value the counting progress surface received during the phase.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Delivered {
     /// Milliseconds after the phase's first delivery.
@@ -542,12 +542,12 @@ pub(crate) struct Delivered {
 /// Frames one committed step may present beyond the counted work: the typed line's echo, the
 /// command's output (the burst prints twice, 100 ms apart) and the next prompt, each of which can
 /// land in its own frame. Cursor blink is off in a status-line run, so it adds none.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const PRESENTS_PER_STEP: u64 = 6;
 
 /// The taskbar interval as the harness measures it: both delivery times are read after their
 /// dispatch began, so a held value can land a few ms short of the App's 250 ms.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 const DELIVERY_INTERVAL_MIN_MS: u64 = 240;
 
 /// Whether `program` synced once per change and redrew nothing else, or why not: no strip redraw
@@ -561,11 +561,11 @@ const DELIVERY_INTERVAL_MIN_MS: u64 = 240;
 /// with no value repeated, reordered or stale, and no two deliveries closer than the interval.
 /// Presents `accessibility` allows beyond its strip redraws: the `program` toast expiring inside the
 /// hold, and one frame already in flight when the hold began.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const ACCESSIBILITY_PRESENT_SLACK: u64 = 2;
 
 /// What one parked S6/rest phase observed between its start and its end.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ParkEvidence {
     pub(crate) presented_frames: u64,
@@ -580,7 +580,7 @@ pub(crate) struct ParkEvidence {
 }
 
 /// When a phase ends.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PhaseEnd {
     /// This many ms after the phase starts.
@@ -605,7 +605,7 @@ pub(crate) enum PhaseEnd {
 }
 
 /// One ordered step on the same history; the two output steps each release a single PTY burst.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SearchCase {
     Prime,
@@ -616,7 +616,7 @@ pub(crate) enum SearchCase {
 }
 
 /// Which checkpoint's memory reading becomes fresh only `delay_ms` after `anchor` phase ended.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FreshAfter {
     /// The checkpoint label it applies to.
@@ -629,7 +629,7 @@ pub(crate) struct FreshAfter {
 
 /// How a phase is reported: a sustained workload, a finite transition to an endpoint, or a hold.
 /// Set explicitly by each phase's scenario contract, never derived from how the phase ends.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PhaseKind {
     /// A paced or driven workload, reported with rates and intervals.
@@ -640,7 +640,7 @@ pub(crate) enum PhaseKind {
     Hold,
 }
 
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 impl PhaseKind {
     /// The kind's name in `result.json`.
     pub(crate) fn name(self) -> &'static str {
@@ -653,7 +653,7 @@ impl PhaseKind {
 }
 
 /// The event a transition's completion is measured to.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Endpoint {
     /// The latest first-observed completion sentinel among the required roles.
@@ -670,7 +670,7 @@ pub(crate) enum Endpoint {
     FirstPresentThenAboutToWait,
 }
 
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 impl Endpoint {
     /// The endpoint's name in `result.json`.
     pub(crate) fn name(self) -> &'static str {
@@ -686,13 +686,13 @@ impl Endpoint {
 }
 
 /// The startup phase, created by the probe rather than a plan: a transition to the warm-pool barrier.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const STARTUP_KIND: PhaseKind = PhaseKind::Transition;
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const STARTUP_ENDPOINT: Endpoint = Endpoint::FirstPresentThenAboutToWait;
 
 /// One measured phase.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PhaseSpec {
     /// Phase name in `result.json`.
@@ -712,7 +712,7 @@ pub(crate) struct PhaseSpec {
     pub(crate) updates: Option<u32>,
 }
 
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 impl PhaseSpec {
     /// A transition's endpoint, from how it ends; None for a hold or sustained phase.
     pub(crate) fn endpoint(&self) -> Option<Endpoint> {
@@ -732,7 +732,7 @@ impl PhaseSpec {
 }
 
 /// One scenario variant's complete plan: each role's workload, setup before GO, and steps after.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 #[derive(Clone, Debug)]
 pub(crate) struct Plan {
     /// Scenario id.
@@ -771,7 +771,7 @@ pub(crate) struct Plan {
     pub(crate) cursor_glide: bool,
 }
 
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 impl Plan {
     /// Whether a role prints the linked history, the only fixture that passes the byte budget and
     /// so shows `History: trimmed`; `print`'s trim check applies only to such a plan.
@@ -781,7 +781,7 @@ impl Plan {
 }
 
 /// A phase of `kind` with no driver, no entry actions and no throughput figure.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 fn timed(name: &'static str, kind: PhaseKind, end: PhaseEnd) -> PhaseSpec {
     PhaseSpec {
         name,
@@ -795,13 +795,13 @@ fn timed(name: &'static str, kind: PhaseKind, end: PhaseEnd) -> PhaseSpec {
 }
 
 /// A phase whose input comes from `driver`.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 fn driven(name: &'static str, kind: PhaseKind, driver: Driver, end: PhaseEnd) -> PhaseSpec {
     PhaseSpec { driver, ..timed(name, kind, end) }
 }
 
 /// A phase that runs `enter` as it starts.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 fn entered(name: &'static str, kind: PhaseKind, enter: Vec<Act>, end: PhaseEnd) -> PhaseSpec {
     PhaseSpec { enter, ..timed(name, kind, end) }
 }
@@ -809,11 +809,11 @@ fn entered(name: &'static str, kind: PhaseKind, enter: Vec<Act>, end: PhaseEnd) 
 /// How long S7's `settle` phase runs with no input after `scroll`, in ms: the
 /// 600 ms scrollbar idle window, its 300 ms fade-out and a margin. `--short`
 /// keeps it, because a shorter window would not reach the fade.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const SETTLE_MS: u64 = 1_500;
 
 /// The plan for `id` and `variant` on this build's host, or `None` when the catalog does not list them.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) fn plan(id: &str, variant: &str, short: bool) -> Option<Plan> {
     plan_for(id, variant, short, BUILD_HOST)
 }
@@ -821,11 +821,11 @@ pub(crate) fn plan(id: &str, variant: &str, short: bool) -> Option<Plan> {
 /// Grid rows the S1 and S12 status line comparisons request. The macOS runner clamps the window to
 /// its screen at 43 rows, so a 70-row request lost the strip's row only on a ref that draws it. At
 /// 13 pt the strip is under 1.4 rows, so 40 rows plus the strip fit unclamped on both refs.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const STRIP_SAFE_ROWS: u16 = 40;
 
 /// The name `result.json` gives the short S12 plan's covered-window trim experiment.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const TRIM_EXPERIMENT: &str = "s12-short-trim";
 
 #[cfg(test)]
@@ -834,17 +834,17 @@ mod scenarios_tests;
 
 #[path = "scenarios_plan.rs"]
 mod plan;
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) use plan::plan_for;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub(crate) use plan::s13_wide_rows;
 #[cfg(test)]
 pub(crate) use plan::{all_plans, all_plans_on};
 #[path = "scenarios_progress.rs"]
 mod progress;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub(crate) use progress::park_progress;
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) use progress::{
     accessibility_phase_presents, program_phase_progress, status_line_posix_progress,
     status_line_progress,

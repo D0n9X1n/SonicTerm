@@ -423,7 +423,7 @@ pub(super) const ATLAS_RETRY_CALLS: &[&str] = &[
 
 /// The gate of the App's S10 attribution API: the harness-only cfg perf-compare sets on both sides or neither.
 pub(super) const ATTRIBUTION_GATE: &str =
-    "#[cfg(all(perf_s10_attribution_api, any(target_os = \"macos\", windows)))]";
+    "#[cfg(all(perf_s10_attribution_api, any(target_os = \"macos\", target_os = \"linux\", windows)))]";
 
 /// The App API the harness may name only behind the attribution cfg: the watch methods and the parser
 /// read the baseline depends on, which a tree before the API does not have.

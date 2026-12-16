@@ -5,7 +5,7 @@
 //! `#[cfg(perf_s10_attribution_api)]`. perf-compare passes that cfg to both sides only when both
 //! trees define the API, so the overlaid harness also builds on a tree that predates it; that build
 //! compiles the no-call fallback below, which reads attribution `unavailable`.
-#![cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+#![cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), allow(dead_code))]
 
 use serde::Serialize;
 
@@ -125,7 +125,7 @@ pub(crate) fn armed(
 }
 
 /// The App's attribution API, called only in a build with the cfg.
-#[cfg(all(perf_s10_attribution_api, any(target_os = "macos", windows)))]
+#[cfg(all(perf_s10_attribution_api, any(target_os = "macos", target_os = "linux", windows)))]
 pub(crate) mod api {
     use sonicterm_app::app::App;
 
@@ -160,7 +160,7 @@ pub(crate) mod api {
 }
 
 /// Without the cfg the App is never called: nothing is read or armed, and attribution is unavailable.
-#[cfg(all(not(perf_s10_attribution_api), any(target_os = "macos", windows)))]
+#[cfg(all(not(perf_s10_attribution_api), any(target_os = "macos", target_os = "linux", windows)))]
 pub(crate) mod api {
     use sonicterm_app::app::App;
 

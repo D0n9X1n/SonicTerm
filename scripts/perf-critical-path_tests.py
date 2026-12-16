@@ -38,6 +38,7 @@ SHA = "c" * 40
 PRODUCER = "macOS perf binaries (base and head)"
 PLAN = "Plan the comparison"
 RESULT = "Performance comparison result"
+LINUX = "Linux before/after comparison (full-software)"
 
 
 def stamp(offset_s):
@@ -623,6 +624,100 @@ class CurrentLayoutTests(unittest.TestCase):
         # Only a missing artifact is tolerated; one whose timing.json names another attempt is refused.
         with self.assertRaisesRegex(accounting.AccountingError, "timing.json"):
             PathAccountingTests.evidence_run(PathAccountingTests(), timing_overrides={"run_attempt": "2"})
+
+
+class LinuxComparisonTests(unittest.TestCase):
+    """The independent Linux job shares the plan and the elapsed budget, not the result's dependency chain."""
+
+    def test_later_terminal_wins_and_ties_favor_result(self):
+        # Linux can finish during the result's queue or after it runs; neither changes the result's readiness.
+        windows = "Windows before/after comparison (full-1)"
+        for finish, terminal in ((95, RESULT), (110, RESULT), (2701, LINUX)):
+            with self.subTest(finish=finish):
+                rows = [job(PLAN, 5, 8, 20), job(windows, 20, 24, 90), job(LINUX, 22, 30, finish),
+                        job(RESULT, 90, 100, 110)]
+                record = synthetic(rows, max(finish, 110) + 1)
+                record["attempts"]["1"]["run_started_at"] = stamp(5)
+                report = accounting.account(record, no_timing)
+                attempt = report.attempts[0]
+                self.assertEqual(attempt.critical.names, [PLAN, LINUX] if terminal == LINUX else [PLAN, windows, RESULT])
+                self.assertFalse(any(LINUX in path.names and RESULT in path.names for path in attempt.paths))
+                self.assertEqual(attempt.jobs[RESULT].runner_queue_s, 10)
+                self.assertEqual(attempt.jobs[LINUX].runner_queue_s, 8)
+                self.assertEqual(attempt.tail_s, 1)
+                self.assertEqual(report.budget.elapsed_s, 5 + attempt.critical.total_s + 1)
+                self.assertEqual(accounting.report_budget_s(record, "core"), 1500)
+                self.assertEqual(accounting.report_budget_s(record, "full"), 2700)
+
+    def test_without_result_the_last_executed_shard_can_finish_after_linux(self):
+        # A rerun can omit the aggregate. A longer matrix job is elapsed work, not a tail after Linux.
+        windows = "Windows before/after comparison (full-1)"
+        rows = [job(PLAN, 0, 1, 20), job(LINUX, 20, 22, 300), job(windows, 20, 25, 1800)]
+        report = accounting.account(synthetic(rows, 1801), no_timing)
+        attempt = report.attempts[0]
+        self.assertEqual(attempt.critical.names, [PLAN, windows])
+        self.assertEqual((attempt.critical.total_s, attempt.tail_s), (1800, 1))
+        self.assertIn("finished 1500 s before the terminal job", accounting.render(report))
+
+    def test_skipped_linux_is_off_the_graph_and_no_other_linux_shard_is_valid(self):
+        # The fixed name alone is recognized. Skips have no clock and cannot count as an executed terminal.
+        rows = [job(PLAN, 0, 1, 5), job(RESULT, 5, 6, 10), {"name": LINUX, "conclusion": "skipped"}]
+        attempt = accounting.account(synthetic(rows, 11), no_timing).attempts[0]
+        self.assertEqual(attempt.critical.names, [PLAN, RESULT])
+        self.assertNotIn(LINUX, attempt.jobs)
+        self.assertEqual(accounting.needs_of(LINUX, "new-design"), ("plan",))
+        with self.assertRaisesRegex(accounting.AccountingError, "unknown job"):
+            accounting.needs_of("Linux before/after comparison (full-1)", "new-design")
+
+    def test_rerunning_either_terminal_does_not_reexecute_the_other(self):
+        # Inherited jobs retain their timestamps, but only this attempt's executed jobs contribute to its paths.
+        for rerun, inherited in ((LINUX, RESULT), (RESULT, LINUX)):
+            with self.subTest(rerun=rerun):
+                rows = [job(PLAN, 0, 2, 10), job(inherited, 10, 12, 50), job(rerun, 10, 15, 40, conclusion="failure")]
+                record = synthetic(rows, 51)
+                record["attempts"]["2"] = {"run_started_at": stamp(60), "updated_at": stamp(101)}
+                record["jobs"]["2"] = [dict(row, run_attempt=2, created_at=stamp(61)) for row in rows[:2]]
+                record["jobs"]["2"].append(job(rerun, 61, 65, 100, attempt=2))
+                report = accounting.account(record, no_timing)
+                self.assertEqual(report.attempts[1].critical.names, [rerun])
+                self.assertEqual(report.attempts[1].jobs[rerun].runner_queue_s, 4)
+                self.assertEqual(report.budget.elapsed_s, 101)
+
+    def test_linux_timing_is_bound_even_when_the_result_finishes_later(self):
+        # The off-path step still needs its own attempt's unique artifact, exact identity and in-step marks.
+        evidence = f"perf-comparison-1-{SHA}-Linux-full-software-1"
+        timing = {"run_id": str(RUN_ID), "run_attempt": "1", "job": LINUX, "shard": "full-software",
+                  "marks": {mark: ORIGIN_S + offset for mark, offset in (
+                      ("start", 12), ("listed", 20), ("measure_start", 22), ("measure_end", 49), ("report_written", 50))}}
+        compare = step("Compare the base and the head", 10, 50, 1)
+        rows = [job(LINUX, 0, 5, 55, steps=[compare]), job(RESULT, 0, 35, 60)]
+        record = synthetic(rows, 61, [artifact(evidence, 51)], {evidence: timing})
+        report = accounting.account(record, record["timing"].get)
+        self.assertEqual(report.attempts[0].jobs[LINUX].compare["scenarios"], 27)
+        for override in ({"run_attempt": "2"}, {"shard": "full-1"}, {"job": RESULT},
+                         {"marks": dict(timing["marks"], start=ORIGIN_S)}):
+            with self.subTest(override=override), self.assertRaisesRegex(accounting.AccountingError, "timing.json"):
+                accounting.account(record, {evidence: dict(timing, **override)}.get)
+        record["artifacts"].append(artifact(evidence, 52))
+        with self.assertRaisesRegex(accounting.AccountingError, "2 evidence artifacts"):
+            accounting.account(record, no_timing)
+        rows[0]["steps"].append(step("Compare the base and the head", 51, 53, 2))
+        with self.assertRaisesRegex(accounting.AccountingError, "2 compare steps"):
+            accounting.account(record, no_timing)
+
+    def test_linux_only_attempt_with_missing_evidence_keeps_the_compare_time(self):
+        # A stopped Linux run cannot be a historical comparison, even without a result row or artifact.
+        row = job(LINUX, 0, 2, 30, steps=[step("Compare the base and the head", 5, 25, 1)])
+        report = accounting.account(synthetic([row], 31), no_timing)
+        part = report.attempts[0].jobs[LINUX]
+        self.assertEqual(part.classes["compare"], 20)
+        self.assertIn("scenario split unavailable", part.compare_note)
+
+    def test_duplicate_linux_rows_cannot_silently_replace_a_terminal(self):
+        # Indexing two jobs under one fixed name would lose one job's times.
+        rows = [job(RESULT, 0, 1, 10), job(LINUX, 0, 2, 30), job(LINUX, 0, 3, 20)]
+        with self.assertRaisesRegex(accounting.AccountingError, "duplicate.*Linux"):
+            accounting.account(synthetic(rows, 31), no_timing)
 
 
 class CommandLineTests(unittest.TestCase):

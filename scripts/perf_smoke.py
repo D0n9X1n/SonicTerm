@@ -258,12 +258,15 @@ def replay_retried(evidence: Path) -> bool:
                for path in evidence.rglob("*") if path.is_file())
 
 
-def smoke_main(environ: Mapping[str, str], runner: Callable[[Path], tuple[int, list[str]]] | None = None) -> int:
+def smoke_main(environ: Mapping[str, str] = os.environ, runner: Callable[[Path], tuple[int, list[str]]] | None = None) -> int:
     """The perf smoke step: export the evidence directory, run the smoke, and keep the evidence on failure.
 
     A pass also keeps it when a delivery replay was retried, and exports REPLAY_RETRIED_ENV so CI uploads every
     attempt's record, text and log; only an unretried pass removes the evidence.
     """
+    if sys.platform == "linux":
+        print("[perf-smoke] --smoke is unsupported on Linux", file=sys.stderr)
+        return perf_report.EXIT_USAGE
     if sys.platform not in perf_report.RUN_PLATFORMS:
         print("[perf-smoke] BLOCKED: the harness runs only on macOS and Windows", flush=True)
         return perf_settings.EXIT_BLOCKED

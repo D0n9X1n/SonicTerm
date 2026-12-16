@@ -19,7 +19,8 @@ ELIGIBILITY = ("github.event_name == 'push' || ((contains(github.event.pull_requ
                "contains(github.event.pull_request.labels.*.name, 'perf-full')) && "
                "(github.event.action != 'labeled' || github.event.label.name == 'perf' || "
                "github.event.label.name == 'perf-full'))")
-PERF_JOBS = ("plan", "compare-macos", "compare-windows", "perf-result")
+PERF_JOBS = ("plan", "compare-macos", "compare-windows", "compare-linux", "perf-result")
+# Only these matrix jobs feed the aggregate; the fixed Linux comparison reports independently.
 COMPARISON_JOBS = ("compare-macos", "compare-windows")
 # Each comparison job's platform, its fixed runner and the plan output its matrix reads.
 COMPARISON_PLATFORMS = {"compare-macos": "macOS", "compare-windows": "Windows"}

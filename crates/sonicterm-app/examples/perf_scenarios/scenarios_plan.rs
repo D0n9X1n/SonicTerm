@@ -2,7 +2,7 @@
 
 #[cfg(test)]
 use super::SCENARIOS;
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 use super::{
     driven, entered, find, timed, Act, Driver, Fixture, FreshAfter, Host, PhaseEnd, PhaseKind,
     PhaseSpec, Plan, Presentation, SetupAction, Step, Workload, GLYPHS_POSIX_STEPS,
@@ -10,28 +10,28 @@ use super::{
     PROGRAM_POSIX_STEPS, PROGRAM_SETTLE_MS, PROGRAM_WINDOWS_STEPS, REST_PATH_ROW, REST_TAIL_ROW,
     SETTLE_MS, STRIP_SAFE_ROWS, TRIM_EXPERIMENT,
 };
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 use sonicterm_cfg::keymap::Direction;
 
 /// Columns of every S13 window and so of every S13 pane, which spans the window's width. A host may
 /// size the window differently (a macOS host gave 135 columns and 17 or 34 rows), but both variants
 /// then scale alike, so every pane still matches: 135x8 in both there. The comparison checks it.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const S13_WINDOW_COLS: u16 = 120;
 /// Rows each S13 pane requests; the window stacks two (`default`) or four (`sustained-4`) of them,
 /// so the 40-row 4-pane window stays below the macOS runner's 43-row screen clamp.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const S13_PANE_ROWS: u16 = 10;
 /// Rows each pane of an S13 wide layout requests: the 8-row grid stays at 40 rows, below the
 /// macOS runner's 43-row clamp, so every layout gets the geometry it asks for.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const S13_WIDE_PANE_ROWS: u16 = 5;
 /// Columns of every S13 wide layout; each pane gets a quarter of the window's width.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const S13_WIDE_COLUMNS: usize = 4;
 
 /// The rows of S13's wide `variant`, or `None` for the stacked variants.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) fn s13_wide_rows(variant: &str) -> Option<usize> {
     match variant {
         "wide-8" => Some(2),
@@ -42,7 +42,7 @@ pub(crate) fn s13_wide_rows(variant: &str) -> Option<usize> {
 }
 
 /// The plan for `id` and `variant` on `host`, or `None` when the catalog does not list them.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) fn plan_for(id: &str, variant: &str, short: bool, host: Host) -> Option<Plan> {
     let spec = find(id)?;
     let variant = *spec.variants.iter().find(|listed| **listed == variant)?;
@@ -630,6 +630,6 @@ pub(crate) fn all_plans_on(host: Host) -> Vec<Plan> {
 #[path = "scenarios_plan_tests.rs"]
 mod scenarios_plan_tests;
 
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 #[path = "scenarios_plan_grid.rs"]
 mod grid;

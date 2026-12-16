@@ -37,6 +37,14 @@ def valid_result(**overrides):
 
 
 class ResultSchemaTests(unittest.TestCase):
+    def test_linux_valid_requires_receipts_but_invalid_and_timeout_can_be_partial(self):
+        # Early exits cannot always record a window or GO. Do not turn their evidence into a valid sample.
+        for state, code in (("invalid", 3), ("timeout", 4), ("valid", 0)):
+            result = valid_result(status=state, exit_code=code, scenario="S3", variant="default")
+            problems = perf_result_schema.validate_result(result, perf_memory_tests.HARNESS_HASH, code,
+                                                          platform_name="linux")
+            self.assertEqual(bool(problems), state == "valid")
+
     def test_valid_result_passes(self):
         # The documented schema, with extra keys tolerated, has no problem.
         self.assertEqual(perf_result_schema.validate_result({**valid_result(), "scenario": "S1"}, perf_memory_tests.HARNESS_HASH, 0), [])

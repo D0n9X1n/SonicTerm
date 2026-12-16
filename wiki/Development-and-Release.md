@@ -138,20 +138,20 @@ reruns the accessibility and About suites under `SONIC_LOCALE` unset, `ja` and
 ## Comparing performance
 
 `scripts/perf-compare.py` measures two revisions with the same scenario harness
-on one macOS or Windows host and prints a before/after table. Every performance pull
+on one host and prints a before/after table. Every performance pull
 request posts that table, measured on its merge base and head; an estimate never
 substitutes for it. The table is measured in CI, by the `Performance comparison`
 workflow on a GitHub-hosted runner ([What CI measures](#what-ci-measures)), never
 on a developer's Mac: a desk is in use, and its input, focus changes and load
 invalidate runs or widen the noise. A local run only shows that the tooling
-builds and works. Scenarios run on macOS and Windows; Linux builds the harness,
-which prints `NOT_EXERCISED` there. CI's Windows table measures the
+builds and works. Linux runs only the hosted `perf-full` comparison below,
+never a local timing run or a launch on a user's desktop. CI's Windows table measures the
 software-rendering path; numbers for a hardware GPU come from a local
 comparison ([Windows comparisons](#windows-comparisons)).
 
 ### Running a comparison
 
-Run it from the repository root:
+On macOS or Windows, run it from the repository root:
 
 ```sh
 python3 scripts/perf-compare.py --base <ref> --head <ref> --scenario <ID|ID/variant|all>... --runs 5
@@ -664,7 +664,7 @@ not checked, and the reference takes a field it lacked from a later run. A
 mismatch makes the run invalid, and the run is retried; the reason names both
 displays and the fields that differ.
 
-`perf-compare.py` judges focus from outside the measured process, sampling the
+On macOS, `perf-compare.py` judges focus from outside the measured process, sampling the
 front application with `lsappinfo`. A run in which the harness became the front
 application while another application was front is invalid, and so is a run
 with a failed sample. Activation is not theft on a host with no front
@@ -969,8 +969,14 @@ the columns Scenario, Metric (unit), Baseline, PR, and Change.
   through a symbolic link, and a healthy side accepts exactly its attempts
   classified valid. Each accepted attempt needs a valid, exit-0 outcome of its
   scenario and variant and a `result.json` that passes perf-compare's own result
-  validator under the recorded capabilities. An identity written before
-  `guard_correlation_schema` existed decodes with only that capability, and
+  validator under the recorded capabilities. For Linux, `perf-flags.py` requires
+  the latest Linux attempt alone to supply all three timed sets, two accepted
+  runs per side. It checks `linux-display.json` and rechecks each run's
+  `linux-focus.json`, `cleanup.json` and `scratch/linux-{window,go,end}.json`
+  against `scratch/result.json` and `outcome.json`. Missing or conflicting
+  evidence, reused measurement windows or a mismatched renderer fail validation.
+  An identity written before `guard_correlation_schema` existed decodes with
+  only that capability, and
   `guard_api`, read as null; an unknown or malformed capability is still refused.
   Under a declared guard contract, the identity must record `guard_api`, and each
   accepted result's phase statuses must be the one availability class that cfg
@@ -1188,7 +1194,7 @@ perf_scenarios --run <ID> [--variant <name>] [--short] --capture-delivery <scrat
 - It drives the real `App` with synthetic input only. Typing is `Ime::Commit`,
   which skips the keymap and key encoding, so S2 measures neither; pointer and
   wheel events are synthetic; tabs, splits, and search open through
-  `App::run_action`. The window floats above other windows without taking
+  `App::run_action`. On macOS and Windows the window floats above others without taking
   keyboard focus, and any physical input to it, an unrequested occlusion, or
   focus theft invalidates a run. On Windows a pointer at rest under the opening
   window is not input; any pointer movement is.
@@ -1201,21 +1207,46 @@ perf_scenarios --run <ID> [--variant <name>] [--short] --capture-delivery <scrat
 | 4 | harness timeout |
 | 5 | blocked: the run cannot measure what it names, such as a scenario this tree does not support, or on Windows a presenter its variant did not get, or a delivery check that failed; the table prints `blocked` |
 
-On Linux the harness prints `NOT_EXERCISED`. A second example,
-`perf_scenarios_alloc`, runs the same scenarios under a counting global
+On macOS and Windows a second example, `perf_scenarios_alloc`, runs the same
+scenarios under a counting global
 allocator and reports allocations per frame. An allocator is fixed when a binary
 is built, so timed runs never use it: they use `perf_scenarios`, which, like
 every shipping binary, declares no global allocator.
 
+**Hosted Linux only.** The native POSIX harness accepts only managed, short
+`S2/default`, `S3/default` and `S7/default` timing runs with the harness hash.
+The driver requires full base and head SHAs and
+`--require-base --short --runs 2 --scenario S2 S3 S7`. Unsupported run modes
+(including `--smoke` and `--check-previous-release`) exit 2; unavailable host
+or display prerequisites exit 3. Rust refuses unsupported runs with exit 2
+before startup. There is no substitute workload.
+
+- Both sides must use the same Mesa lavapipe software adapter (Vulkan on CPU,
+  not GDI or hardware) on a private scale-1 X11 display with Xvfb and Openbox.
+  Config and logs stay separate; `HOME` is unchanged. Both session and display
+  cleanup must settle.
+- Before GO the main window must have native focus and pass `has_focus()`.
+  Any focus loss invalidates the run. At least one external X11 sample must
+  fall wholly inside the monotonic GO-to-end interval. Every overlapping sample
+  must identify the exact focused main window XID and harness PID, even on CI.
+- Only fresh presentations in the measured phases count, never startup, idle
+  or settling frames. S2 reconciles 200 `typing` samples with at least one
+  attributed echo. S3 checks `flood` delivery: the exact wrapped row count
+  between ready and sentinel, 5,642,880 bytes and the retained output tail.
+  S7 must present `print`, then show retained history and return to live output
+  in that order during `scroll`, with a presentation sequence for each.
+
 ### What CI measures
 
 The `Performance comparison` workflow (`.github/workflows/perf.yml`) runs one
-job graph for three profiles, which `scripts/perf-shards.json` defines:
+job graph for three profiles. `scripts/perf-shards.json` defines the macOS and
+Windows matrices; the Linux job is fixed in the workflow:
 
 ```mermaid
 flowchart LR
   plan["plan<br/>Plan the comparison"] -->|"base, head, length, matrices"| macos["compare-macos<br/>one job per partition, each builds"]
   plan -->|"base, head, length, matrices"| windows["compare-windows<br/>one job per partition, each builds"]
+  plan -->|"full PR with base: base, head"| linux["compare-linux<br/>one full-software job"]
   plan --> result["perf-result<br/>Performance comparison result"]
   macos --> result
   windows --> result
@@ -1228,7 +1259,7 @@ flowchart LR
   tag's previous release tag with the tag, at full length. A tag chooses the
   `release` profile, a pull request carrying `perf-full` chooses `full`, and any
   other eligible pull request `core`. `python3 scripts/perf_shards.py <profile>`
-  checks the whole partition file and prints each platform's matrix; a file
+  checks the whole partition file and prints both matrices; a file
   that breaks a rule fails the plan, so no runner builds anything.
 - Each `compare-macos` (`macos-15`) and `compare-windows` (`windows-latest`) job
   is one partition, named `<platform> before/after comparison (<partition>)`. It
@@ -1238,18 +1269,25 @@ flowchart LR
   interleaved on its own runner, each from its own worktree, with
   `--require-base`. Windows installs Cairo from vcpkg, restoring CI's cache
   without writing it, and runs the same bash steps under Git Bash.
-- `perf-result` needs the plan and both comparison jobs and runs with
+- `compare-linux` (`Linux before/after comparison (full-software)`,
+  `ubuntu-latest`) needs only `plan`. It runs only for a `perf-full` pull request
+  with a base, never for `core` or a tag. It uses the exact planned SHAs, overlays
+  the head harness on the base and builds both examples on each side. Only
+  `perf_scenarios` runs, in ABBA order (base, head, head, base). No allocation, counter or laps runs.
+  Check this job's SUCCESS separately on the same head. Its measurements are
+  informational; `perf-result` neither waits for it nor proves it passed.
+- `perf-result` needs only `plan`, `compare-macos` and `compare-windows`. It runs with
   `always()` under the same eligibility, which it reads itself, so a skipped
   plan never lets it pass. It checks out nothing and uses no action: one inline
-  step passes only when the plan and both comparison jobs succeeded. Only an
+  step passes only when all three dependencies succeeded. Only an
   eligible run names it `Performance comparison result`. An ineligible run, such
   as another label added to a `perf` pull request, skips every job. GitHub never
   evaluates a skipped job's `name:`, so its result check shows the raw name
   expression (which quotes both `Performance comparison result` and
   `Performance comparison result (not run)`), never the real name.
 - A first release has no earlier tag: the plan resolves no base but still emits
-  the release matrices, each comparison job skips its comparison, summary and
-  evidence, and all four jobs succeed.
+  the release matrices. Their jobs skip comparison, summary and evidence but
+  succeed, as do the plan and result. Linux is skipped.
 
 Eligible runs of one pull request, or one tag, share a workflow-level
 concurrency group. A newer eligible pull-request run cancels the older run
@@ -1282,13 +1320,13 @@ diagnostic declared unavailable on both sides because its harness API cfg is
 off, which runs nothing. Any other blocked side still fails, and a selection
 with nothing runnable never passes.
 
-| Profile | When | Compares | Partitions | Runs | Release profile | Time |
+| Profile | When | Compares | Comparison jobs | Runs | Release profile | Time |
 | --- | --- | --- | --- | --- | --- | --- |
 | `core` | a pull request labelled `perf`, when the label is added and on every push while it is set | the merge base with the head | 2 macOS, 3 Windows | `--short --runs 5 --counters --counters-runs 1`, no laps | LTO off, 16 codegen units, for both refs | within 25 minutes of the run's creation, queue included |
-| `full` | a pull request labelled `perf-full`, on the same events | the merge base with the head | 3 macOS, 3 Windows | `--short --runs 5 --counters --counters-runs 2`, S9's laps with `--laps-runs 2` | LTO off, 16 codegen units, for both refs | within 45 minutes of the run's creation, queue included |
+| `full` | a pull request labelled `perf-full`, on the same events | the merge base with the head | 3 macOS, 3 Windows, 1 Linux (`full-software` with base) | macOS/Windows: `--short --runs 5 --counters --counters-runs 2`, S9's laps with `--laps-runs 2`; Linux: `--short --runs 2 --scenario S2 S3 S7` | LTO off, 16 codegen units, for both refs | within 45 minutes of the run's creation, queue included |
 | `release` | a pushed `v*` tag | the previous release tag with the tag | 4 macOS, 4 Windows | full length, `--runs 3`, `--counters-scenario <listed variants> --counters-runs 2`, S9's laps with `--laps-runs 2` | the shipping profile | may take hours; each job stays under GitHub's 6-hour limit |
 
-`core` runs the reviewed core variants on both platforms: S1, S2, S2/flood, S3,
+In the macOS and Windows matrices, `core` runs the reviewed core variants: S1, S2, S2/flood, S3,
 S6/rest, S9, S10/sync, S11, S12, S13 and S13/sustained-4. `full` runs every
 pull-request variant: the catalogue's variants except the release-only ones and
 S1/gdi, S1/wgpu, S1/role-exit, S5/gdi and S5/wgpu, which no profile compares;
@@ -1342,7 +1380,7 @@ run's attempt directory, measured SHA, side, platform, fixture, set and scale)
 and lists them in `comparison.md`. These are perf-end rows only; helper and
 real-renderer rows come from the working-set test. The combined gate steps
 `perf-scenarios-harness-api-clippy` and `perf-scenarios-harness-api-tests` lint
-and test the harness with this cfg on, together with every other entry. Every
+and test the harness with this cfg on, together with every other entry. On macOS and Windows, every
 profile adds the counters set, on the head and on a base that declares
 `perf-counters`: `core` takes one counters run per scenario and side (a short
 S13 run types 300 characters, above the contention verdict's 200-sample floor),
@@ -1380,7 +1418,11 @@ note; a `timing.json` that disagrees with the run still stops the report. An
 older run without it is read in historical mode: each job's evidence is the
 same-name artifact created inside its window, and its compare step stays one
 class. `--profile core|full|release` chooses the budget; a tag push defaults to
-`release`, which has none, and a pull request to `core`.
+`release`, which has none, and a pull request to `core`. Pass `--profile full`
+for `perf-full`. Of the jobs executed in an attempt, the later of `perf-result`
+and `compare-linux` determines the critical path (ties favor `perf-result`).
+Linux queue time counts even though the aggregate does not wait for Linux.
+A skipped Linux job adds no time.
 `--ci-run <id>` adds the macOS jobs' concurrency across the perf and CI runs, as
 evidence of contention, not of a quota. It exits 0 within budget, 1 over it,
 and 2 when the rows do not reconcile. The author runs it for a pull request's
@@ -1402,9 +1444,8 @@ job builds the harness and runs `python scripts/perf-compare.py --smoke`: the
 same three cases, S1 `wgpu`, S1 `role-exit`, and an S10/sync delivery replay
 ([Windows](Local-Gate#windows)). The hosted runner renders on a software
 adapter, so this checks the tooling, the wgpu presenter and role-exit handling,
-never timing. Linux CI builds the harness without running a scenario, and
-every platform runs
-`scripts/perf-compare_tests.py` and `scripts/perf-critical-path_tests.py`
+never timing. Linux has no scenario smoke. Every platform runs
+`scripts/perf-compare_tests.py`, `scripts/perf-flags_tests.py` and `scripts/perf-critical-path_tests.py`
 through `check-workflow-supply-chain.sh`.
 [Local Gate](Local-Gate#performance-scenario-smoke) has the smoke's failure
 rules.

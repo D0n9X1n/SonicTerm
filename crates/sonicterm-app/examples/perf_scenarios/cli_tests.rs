@@ -92,6 +92,28 @@ fn malformed_run_is_refused_before_anything_is_created() {
     assert!(!std::path::Path::new("relative-scratch").exists());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_refuses_before_scratch_for_unsupported_requests_and_missing_host() {
+    // Use a valid fresh path. Unit-test admission has no hosted credentials or display, even on CI.
+    let root = tempfile::tempdir().unwrap();
+    let scratch = root.path().join("never-created");
+    let name = scratch.to_str().unwrap();
+    let hash = "af".repeat(32);
+    let supported = args(&["--run", "S2", "--managed", "--short", "--harness-hash", &hash, name]);
+    let mut unsupported = supported.clone();
+    unsupported[1] = "S1".into();
+    for command in [unsupported, supported] {
+        let request = parse_run(&command[1..]).unwrap();
+        check_scratch(name, &std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        assert_eq!(run_code(&command, None), 2);
+        assert!(!scratch.try_exists().unwrap());
+        // Exercise native preflight even if inherited logging controls caused an earlier CLI refusal.
+        assert_eq!(crate::probe::run(&request, None), 2);
+        assert!(!scratch.try_exists().unwrap());
+    }
+}
+
 #[test]
 fn scratch_must_be_a_new_absolute_directory_under_the_temp_root() {
     // A reused or outside directory could mix runs or write where the harness must not.

@@ -1,6 +1,6 @@
 //! Scenario progress requirements for status, program and parked input.
 
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 use super::{
     Delivered, ParkEvidence, ProgramDeltas, StatusLineDeltas, ACCESSIBILITY_PRESENT_SLACK,
     DELIVERY_INTERVAL_MIN_MS, PRESENTS_PER_STEP, SEL_CELLS_PER_COUNT, STATUS_LINE_INTERVAL_MS,
@@ -26,7 +26,7 @@ use super::{
 /// sample or that appearance, never again after the fallback worker's publication.
 /// `accessibility` holds with every terminal window's adapter installed and dormant and no
 /// assistive technology: it keeps the idle cadence and redraw bound and builds no tree.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) fn status_line_progress(
     phase: &str,
     hold_ms: u64,
@@ -104,7 +104,7 @@ pub(crate) fn status_line_progress(
 
 /// `accessibility` holds with every adapter dormant: every present, from any path, is one the strip
 /// asked for or the slack allows. `presented` is `None` for a base whose App predates the counter.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) fn accessibility_phase_presents(
     redraws: u64,
     presented: Option<u64>,
@@ -124,7 +124,7 @@ pub(crate) fn accessibility_phase_presents(
     Ok(())
 }
 
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) fn program_phase_progress(
     strip: StatusLineDeltas,
     program: Option<ProgramDeltas>,
@@ -207,7 +207,7 @@ pub(crate) fn program_phase_progress(
 }
 
 /// Why the counting surface's record breaks `program`'s delivery contract, if it does.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(super) fn delivered_sequence_problem(delivered: &[Delivered]) -> Option<String> {
     let values: Vec<Option<u8>> = delivered.iter().map(|delivery| delivery.percent).collect();
     let allowed = [
@@ -233,7 +233,7 @@ pub(super) fn delivered_sequence_problem(delivered: &[Delivered]) -> Option<Stri
 
 /// The checks that hold only where the role shell is POSIX: there the 256 KiB paste in `held` blocks
 /// the writer, so `Input: held` appears exactly once, and `printf` draws U+0378, so `Glyphs:` does.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) fn status_line_posix_progress(
     phase: &str,
     deltas: StatusLineDeltas,
@@ -259,7 +259,7 @@ pub(crate) fn status_line_posix_progress(
 /// unchanged rows, so with counters on it must hit the hover cache and run no detection and
 /// submit no probe after warm-up. `tail` rests on streaming rows, so its pointed row must change
 /// and, with counters on, it must report detections: the cache misses there by design.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) fn park_progress(phase: &str, evidence: &ParkEvidence) -> Result<(), String> {
     if evidence.presented_frames == 0 {
         // When: no frame presented, the phase measured nothing the pointer could rest over.

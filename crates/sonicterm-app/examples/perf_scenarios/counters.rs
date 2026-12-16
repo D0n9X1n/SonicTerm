@@ -500,9 +500,9 @@ mod counters_tests;
 
 #[path = "counters_api.rs"]
 mod api;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub(crate) use api::atlas_reading;
-#[cfg(all(feature = "perf-counters", any(target_os = "macos", windows)))]
+#[cfg(all(feature = "perf-counters", any(target_os = "macos", target_os = "linux", windows)))]
 pub(crate) use api::gate_on;
 #[cfg(feature = "perf-counters")]
 pub(crate) use api::{enable, snapshot_totals};

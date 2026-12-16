@@ -174,7 +174,7 @@ def finalize_report(args: argparse.Namespace, out: Path, progress: ComparisonPro
 
 
 def _compare(args: argparse.Namespace, gate, out: Path, work: Path, worktrees: perf_worktrees.Worktrees,
-             host_run: Callable) -> int:
+             host_run: Callable, *, linux_environ: Mapping[str, str] | None = None) -> int:
     """Run the comparison's steps under the stop signals, so every exit path leaves comparison.md.
 
     comparison.md reads `preparing` with the step in flight from the start; a failed step, a stop or a cancel
@@ -186,7 +186,7 @@ def _compare(args: argparse.Namespace, gate, out: Path, work: Path, worktrees: p
         try:
             progress.on_step = lambda step: write_preparing(args, out, step)
             progress.on_step(progress.step)
-            return _compare_steps(args, gate, out, work, worktrees, host_run, progress)
+            return _compare_steps(args, gate, out, work, worktrees, host_run, progress, linux_environ=linux_environ)
         except BaseException as error:
             # From here a later signal is only recorded, so a second one cannot cut the partial report short.
             progress.signals.hold()
@@ -200,16 +200,23 @@ def _compare(args: argparse.Namespace, gate, out: Path, work: Path, worktrees: p
 
 
 def _compare_steps(args: argparse.Namespace, gate, out: Path, work: Path, worktrees: perf_worktrees.Worktrees,
-                   host_run: Callable, progress: ComparisonProgress) -> int:
+                   host_run: Callable, progress: ComparisonProgress, *, linux_environ: Mapping[str, str] | None = None) -> int:
     """Build both refs with the head's harness, run every selected set and write comparison.md.
 
     compare_main owns the worktrees' removal, which runs whatever this raises.
     """
     marks = {"start": time.time()}
     runs = args.runs or perf_settings.DEFAULT_RUNS
+    linux = linux_environ is not None
+    if linux and (not args.require_base or not args.short or args.runs != 2 or args.scenario != ["S2", "S3", "S7"]
+                  or args.alloc or args.laps or args.laps_scenario or args.counters or args.counters_scenario):
+        raise ValueError("Linux requires --require-base --short --runs 2 --scenario S2 S3 S7 without extra sets")
     shas, trees, digest = prepare_trees(args, worktrees, host_run)
+    if linux and (shas["base"], shas["head"]) != (args.base, args.head):
+        raise ValueError("Linux must compare the exact planned base and head SHAs")
     progress.advance("building and listing both refs")
-    examples = (perf_settings.HARNESS_EXAMPLE,) + ((perf_settings.ALLOC_EXAMPLE,) if args.alloc else ())
+    # Linux verifies both example roots compile, but only --alloc adds an allocation set.
+    examples = (perf_settings.HARNESS_EXAMPLE,) + ((perf_settings.ALLOC_EXAMPLE,) if args.alloc or linux else ())
     # A tree builds every harness with the perf features it declares, and only with those.
     features = {side: perf_harness_sources.tree_features(trees[side]) for side in perf_settings.SIDES}
     supports = {side: perf_harness_sources.COUNTERS_FEATURE in features[side] for side in perf_settings.SIDES}
@@ -223,12 +230,19 @@ def _compare_steps(args: argparse.Namespace, gate, out: Path, work: Path, worktr
     if args.require_base:
         # The base must load and list too, so a binary that cannot start fails before anything is measured.
         index += 1
-        perf_smoke.list_scenarios(gate, builds["base"][perf_settings.HARNESS_EXAMPLE], out, index)
+        base_scenarios = perf_smoke.list_scenarios(gate, builds["base"][perf_settings.HARNESS_EXAMPLE], out, index)
+        if linux and base_scenarios != scenarios:
+            raise ValueError("Linux base and head scenario catalogues differ")
     marks["listed"] = time.time()
     progress.advance("selecting the variants and reading the host")
     by_id = {scenario.id: scenario for scenario in scenarios}
     selected = perf_scenarios.select_scenarios(args.scenario or ["all"], scenarios)
+    if linux and any(perf_scenarios.capped_runs(by_id[name], variant, runs, args.short) < runs for name, variant in selected):
+        raise ValueError("Linux short run cap would reduce the required two runs per side")
     host = perf_smoke.production_host(gate)
+    if linux_environ is not None:
+        # Only the measured processes and their observer use the owned display, never the parent process.
+        host.environ = linux_environ
     # Only these variants run the laps set; every selected one with --laps, none without a laps selection.
     laps_selection = (perf_scenarios.select_laps_scenarios(args.laps_scenario, scenarios, selected) if args.laps_scenario
                       else selected if args.laps else [])
@@ -265,7 +279,9 @@ def _compare_steps(args: argparse.Namespace, gate, out: Path, work: Path, worktr
                 f"tree{'s lack' if len(lacking) > 1 else ' lacks'} its App and renderer methods")
     marks["measure_start"] = time.time()
     # The host's figures, read once before measuring, so every report, even one written after a stop, names the host.
-    if sys.platform == "win32":
+    if linux_environ is not None:
+        host_outputs = perf_host_info.linux_host_outputs(linux_environ)
+    elif sys.platform == "win32":
         host_outputs = perf_host_info.windows_host_outputs(host_run)
     else:
         host_outputs = {}
@@ -369,7 +385,9 @@ def _compare_steps(args: argparse.Namespace, gate, out: Path, work: Path, worktr
                              "reading is inconclusive and shows the snapshot's and its phases' sums.")
             # A run whose frame counts contradict its recorded presenter is named, never passed silently.
             counters_text += "".join(f" Presenter mismatch: {note}." for note in presenter_notes)
-        if sys.platform == "win32":
+        if linux:
+            host_lines = perf_host_info.host_block_linux(host_outputs, display.monitor, perf_build_policy.comparison_renderer(results))
+        elif sys.platform == "win32":
             host_lines = perf_host_info.host_block_windows(host_outputs, display.monitor, perf_build_policy.comparison_renderer(results))
         else:
             host_lines = perf_host_info.host_block(host_outputs, display.monitor)
@@ -389,7 +407,9 @@ def _compare_steps(args: argparse.Namespace, gate, out: Path, work: Path, worktr
                    f"- Harness hash (both trees): `{digest}`", f"- Command: `{perf_build_policy.comparison_command(args)}`",
                    f"- Run length: {'short (--short: every hold 5 s, smaller floods)' if args.short else 'full'}",
                    f"- Release profile overrides (both refs): {perf_build_policy.release_profile_overrides(os.environ)}",
-                   builds_line(args, work), f"- Runs: `{' '.join(run_template)}`",
+                   builds_line(args, work),
+                   *([f"- Also built on both refs, not run: `{perf_settings.ALLOC_EXAMPLE}`"] if linux else []),
+                   f"- Runs: `{' '.join(run_template)}`",
                    f"- Built with `--features {perf_harness_sources.COUNTERS_FEATURE}`: "
                    f"{', '.join(side for side in perf_settings.SIDES if supports[side]) or 'neither ref'}",
                    f"- Built with `--features {perf_harness_sources.FRAME_TEXTURE_FEATURE}`: "

@@ -50,6 +50,15 @@ class DisplayReference:
     """
 
     monitor: dict | None = None
+    linux_identity: dict | None = None
+
+    def linux_difference(self, result: dict, renderer: dict, icd: str) -> str | None:
+        """Bind all Linux sets to one display and software renderer, excluding per-process IDs."""
+        identity = dict(display=result["linux"]["window"]["display"], monitor=result["monitor"],
+                        presenter=result["presenter"], renderer=renderer_identity(renderer), icd=icd)
+        if self.linux_identity is None:
+            self.linux_identity = identity
+        return next((key for key in identity if identity[key] != self.linux_identity[key]), None)
 
     def learn(self, measured: Mapping | None) -> None:
         """Adopt a passing run's display, filling in only the fields the reference did not know yet."""
@@ -215,6 +224,9 @@ def run_set(label: str, plans: Mapping[str, perf_outcomes.RunPlan], base_blocked
                                          f"{perf_font_diagnostics.describe_renderer(reference_renderer)}"]
             elif presenter is not None and reference_presenter is not None and presenter != reference_presenter:
                 kind, why = "presenter", [f"presenter {presenter} differs from the pair's {reference_presenter}"]
+            elif outcome.platform == "linux" and (difference := display.linux_difference(
+                    outcome.result, outcome.renderer, outcome.linux_icd)):
+                kind, why = "display", [f"Linux {difference} differs from the comparison's first accepted run"]
             else:
                 # Only a run that passed every check sets the grid, adapter and presenter or teaches the display.
                 if reference_grid is None:

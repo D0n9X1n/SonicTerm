@@ -126,16 +126,17 @@ fixture 只读取注释与 docstring，因为其中的字符串是测试数据�
 
 ## 性能对比
 
-`scripts/perf-compare.py` 在同一台 macOS 或 Windows 主机上用同一个场景 harness 测量两个版本，并输出前后
+`scripts/perf-compare.py` 在同一台主机上用同一个场景 harness 测量两个版本，并输出前后
 对比表。每个性能 pull request 都贴出这张表，数据取自其 merge base 与 head 的实测，不能用估算代替。
 这张表在 CI 中由 `Performance comparison` 工作流在 GitHub 托管的 runner 上测量（见[CI 能测量什么](#ci-能测量什么)），
 从不在开发者的 Mac 上测量：桌面主机正在被使用，其输入、焦点变化与负载会使运行无效或放大噪声。本地运行只说明
 工具能够构建并正常工作。
-场景在 macOS 与 Windows 上运行；Linux 只构建 harness，harness 在那里输出 `NOT_EXERCISED`。CI 的 Windows 对比表测量软件渲染路径；硬件 GPU 的数字来自本地对比（见[Windows 对比](#windows-对比)）。
+Linux 只运行下述托管的 `perf-full` 对比，不在本地计时，也不在用户桌面上启动。
+CI 的 Windows 对比表测量软件渲染路径；硬件 GPU 的数字来自本地对比（见[Windows 对比](#windows-对比)）。
 
 ### 运行对比
 
-在仓库根目录运行：
+在 macOS 或 Windows 上，从仓库根目录运行：
 
 ```sh
 python3 scripts/perf-compare.py --base <ref> --head <ref> --scenario <ID|ID/variant|all>... --runs 5
@@ -442,7 +443,7 @@ harness 报告显示其窗口的显示器：名称、刷新率与缩放，不包
 每个字段上与对比的参考显示器一致；任一方为 null 的字段不检查，参考显示器缺少的字段取自之后的运行。
 不一致会使该次运行无效并重试；原因会列出两个显示器以及不同的字段。
 
-`perf-compare.py` 在被测进程之外判断焦点，用 `lsappinfo` 采样前台应用。另一个应用在前台时
+在 macOS 上，`perf-compare.py` 在被测进程之外判断焦点，用 `lsappinfo` 采样前台应用。另一个应用在前台时
 harness 成为前台应用，该次运行即无效；采样失败的运行同样无效。在没有前台应用的主机上，激活不算抢占。
 在 GitHub 托管的 runner 上（`GITHUB_ACTIONS=true` 且 `RUNNER_ENVIRONMENT=github-hosted`）没有用户持有焦点，
 因此那里的 smoke 与对比都只记录这次激活，采样失败仍会使运行失败（[本地 gate](Local-Gate-zh-CN#性能场景-smoke)）。
@@ -629,7 +630,11 @@ PR 与 Change。
   目录都需要其清单条目（在任何运行之前就被阻止的组可以没有目录），且每组的清单都必须与磁盘上的尝试一致：
   每个尝试都是真实目录并带有本侧的最终分类，任何证据文件都不经由符号链接到达，健康的一侧恰好接受其分类为
   valid 的尝试。每个已接受的尝试都需要其场景与变体的 valid、退出码为 0 的结果，以及在所记录能力下通过
-  perf-compare 自身结果校验的 `result.json`。在 `guard_correlation_schema` 出现之前写出的身份照常解码，只有该能力与
+  perf-compare 自身结果校验的 `result.json`。对 Linux，`perf-flags.py` 要求最新一次 Linux attempt 独立提供全部三个
+  计时组，每组每侧两次有效运行。它检查 `linux-display.json`，并对照 `scratch/result.json` 与 `outcome.json`
+  复核每次运行的 `linux-focus.json`、`cleanup.json` 及 `scratch/linux-{window,go,end}.json`。证据缺失或冲突、
+  重复使用测量时间窗或渲染器不匹配都会导致校验失败。
+  在 `guard_correlation_schema` 出现之前写出的身份照常解码，只有该能力与
   `guard_api` 读作 null；未知或格式错误的能力仍被拒绝。在声明了守卫契约时，身份必须记录 `guard_api`，且每个已接受
   结果的阶段状态必须属于该 cfg 决定与结果计数器门控所允许的同一可用性类别，规则与实时连接相同；真正关闭 cfg 的运行
   读作 `unavailable` 时会被接受。同一次运行的每个产物都必须记录相同的 `guard_api`，在解码之后、合并重复尝试之前比较，
@@ -784,7 +789,7 @@ perf_scenarios --run <ID> [--variant <name>] [--short] --capture-delivery <scrat
 - harness 拒绝继承的 `NO_COLOR` 或 `RUST_LOG`，在打开任何窗口之前以退出码 2 退出：`NO_COLOR`
   会改变终端颜色，`RUST_LOG` 会替换配置的日志级别。
 - 它只用合成输入驱动真实的 `App`。输入文字是 `Ime::Commit`，跳过 keymap 与按键编码，因此 S2
-  两者都不测量；指针与滚轮事件是合成的；标签页、分屏与搜索通过 `App::run_action` 打开。窗口浮在
+  两者都不测量；指针与滚轮事件是合成的；标签页、分屏与搜索通过 `App::run_action` 打开。在 macOS 与 Windows 上，窗口浮在
   其它窗口之上但不获取键盘焦点；对它的任何物理输入、未请求的遮挡或焦点抢占都会使运行无效。
   在 Windows 上，窗口打开时静止在其下方的指针不算输入；任何指针移动都算。
 
@@ -796,19 +801,35 @@ perf_scenarios --run <ID> [--variant <name>] [--short] --capture-delivery <scrat
 | 4 | harness 超时 |
 | 5 | blocked：该次运行无法测量它所指的内容，例如当前树不支持该场景，或在 Windows 上没有得到其变体要求的呈现器、交付检查未通过；对比表输出 `blocked` |
 
-在 Linux 上，harness 输出 `NOT_EXERCISED`。第二个 example `perf_scenarios_alloc` 在计数全局
-分配器下运行相同场景，报告每帧分配次数。分配器在构建二进制时就已确定，因此计时运行从不使用它：
+在 macOS 与 Windows 上，第二个 example `perf_scenarios_alloc` 在计数全局分配器下运行相同场景，
+报告每帧分配次数。分配器在构建二进制时就已确定，因此计时运行从不使用它：
 计时运行使用 `perf_scenarios`，它与每个发布二进制一样不声明全局分配器。
+
+**仅限托管的 Linux。** 原生 POSIX harness 只接受带 harness 哈希的受管短计时运行，限 `S2/default`、
+`S3/default` 和 `S7/default`。驱动要求完整的 base 与 head SHA，并传入
+`--require-base --short --runs 2 --scenario S2 S3 S7`。不支持的运行模式（包括 `--smoke` 与
+`--check-previous-release`）退出码为 2；主机或显示环境预检不通过时为 3。Rust 在启动前拒绝不支持的运行，
+退出码为 2。不改用其它负载。
+
+- 两侧必须在同一套隔离的 X11 显示环境中使用相同的 Mesa lavapipe 软件适配器（在 CPU 上运行 Vulkan，
+  不是 GDI 或硬件 GPU）。使用 Xvfb 与 Openbox，缩放为 1。配置与日志分别隔离，`HOME` 不变。会话与显示环境都必须清理完毕。
+- GO 前，主窗口必须获得原生焦点并通过 `has_focus()` 检查。任何焦点丢失都会使运行无效。按单调时钟计算，
+  至少一个外部 X11 样本必须完整落在 GO 到结束之间。即使在 CI 上，每个与该区间重叠的样本也必须准确匹配
+  焦点所在的主窗口 XID 与 harness PID。
+- 只认可测量阶段新呈现的帧，不计启动、空闲或等待稳定时的帧。S2 核对 `typing` 的 200 个样本，至少一次回显必须能归因。
+  S3 核对 `flood` 的交付：就绪行与哨兵行之间折行后的确切行数、5,642,880 字节及保留的输出末尾。
+  S7 必须先呈现 `print`，再在 `scroll` 阶段依次呈现保留的历史和实时输出，两者各有呈现序号。
 
 ### CI 能测量什么
 
-`Performance comparison` 工作流（`.github/workflows/perf.yml`）用一张 job 图运行三个配置，它们由
-`scripts/perf-shards.json` 定义：
+`Performance comparison` 工作流（`.github/workflows/perf.yml`）用一张 job 图运行三个配置。
+`scripts/perf-shards.json` 定义 macOS 与 Windows 矩阵，Linux job 固定在工作流中：
 
 ```mermaid
 flowchart LR
   plan["plan<br/>Plan the comparison"] -->|"base、head、时长、矩阵"| macos["compare-macos<br/>每个分区一个 job，各自构建"]
   plan -->|"base、head、时长、矩阵"| windows["compare-windows<br/>每个分区一个 job，各自构建"]
+  plan -->|"有 base 的 full PR：base、head"| linux["compare-linux<br/>一个 full-software job"]
   plan --> result["perf-result<br/>Performance comparison result"]
   macos --> result
   windows --> result
@@ -818,19 +839,24 @@ flowchart LR
   `perf-full` 标签、且事件不是另加一个标签的 pull request。它只解析一次 base 与 head SHA：pull request 用其 merge base
   与 head，短运行；tag 用上一个 release tag 与该 tag，完整时长。tag 选择 `release` 配置，带 `perf-full` 的 pull request
   选择 `full`，其他符合条件的 pull request 选择 `core`。`python3 scripts/perf_shards.py <profile>` 检查整个分区文件并输出
-  每个平台的矩阵；违反任何规则的文件会让 plan 失败，因此没有 runner 会构建任何东西。
+  这两个矩阵；违反任何规则的文件会让 plan 失败，因此没有 runner 会构建任何东西。
 - 每个 `compare-macos`（`macos-15`）与 `compare-windows`（`windows-latest`）job 是一个分区，名为
   `<platform> before/after comparison (<partition>)`。它需要 plan，并从 plan 的输出读取 SHA、运行时长与分区，因此晚开始的
   job 从不重新解析一个已移动的 base。它通过 gate 已审核的构建步骤自行构建两个 ref，并在自己的 runner 上交错运行它们，
   每个 ref 从自己的 worktree 运行，并传入 `--require-base`。Windows 从 vcpkg 安装 Cairo，只恢复 CI 的缓存而不写入，
   并在 Git Bash 下运行同样的 bash 步骤。
-- `perf-result` 需要 plan 与两个对比 job，在同样的触发条件下以 `always()` 运行，并自己读取该条件，因此被跳过的 plan
-  从不能让它通过。它不 checkout，也不使用任何 action：只有一个内联步骤，仅当 plan 与两个对比 job 都成功时才通过。只有
+- `compare-linux`（`Linux before/after comparison (full-software)`，`ubuntu-latest`）只依赖 `plan`。
+  仅带 `perf-full` 标签且有 base 的 pull request 运行它，`core` 与 tag 都不运行。它使用 plan 给出的确切 SHA，
+  把 head 的 harness 覆盖到 base，两侧都构建两个 example，只按 ABBA 顺序（base、head、head、base）交错运行 `perf_scenarios`。
+  不运行分配、计数器或 lap 组。须在同一 head 上单独检查此 job 是否为 SUCCESS。测量值仅供参考，
+  `perf-result` 不等待它，也不能证明它通过。
+- `perf-result` 只依赖 `plan`、`compare-macos` 与 `compare-windows`，在同样的触发条件下以 `always()` 运行，并自己读取该条件，因此被跳过的 plan
+  从不能让它通过。它不 checkout，也不使用任何 action：只有一个内联步骤，仅当这三个依赖都成功时才通过。只有
   符合条件的运行把它命名为 `Performance comparison result`；不符合条件的运行（例如给带 `perf` 标签的 pull request 再加一个
   标签）会跳过每个 job。GitHub 从不求值被跳过 job 的 `name:`，因此它的结果检查显示原始的名称表达式（其中同时引用
   `Performance comparison result` 与 `Performance comparison result (not run)`），从不显示真正的名称。
-- 首个 release 没有更早的 tag：plan 不解析出 base，但仍输出 release 矩阵，每个对比 job 跳过其对比、summary 与证据，
-  四个 job 全部成功。
+- 首个 release 没有更早的 tag：plan 不解析出 base，但仍输出 release 矩阵。矩阵 job 跳过对比、summary 与证据，
+  和 plan 与结果 job 一样成功。Linux job 被跳过。
 
 同一 pull request（或同一 tag）的符合条件的运行共用一个工作流级 concurrency group。较新的符合条件的 pull request 运行会
 整个取消较旧的运行；较旧运行的结果 job 仍以 `always()` 运行并失败，因此被取代的运行从不显示为成功。给带 `perf` 的
@@ -851,13 +877,13 @@ job 完成。被取代、被取消或被跳过的运行从不算作成功。
 harness API cfg 关闭而被声明为两侧都不可用的诊断，它不运行任何内容。其他任何被阻止的一侧仍会失败，没有可运行内容的选择
 也永远不会通过。
 
-| 配置 | 时机 | 对比 | 分区 | 运行 | Release profile | 时长 |
+| 配置 | 时机 | 对比 | 对比 job | 运行 | Release profile | 时长 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `core` | 带 `perf` 标签的 pull request：加上该标签时，以及标签存在期间的每次 push | merge base 与 head | 2 个 macOS、3 个 Windows | `--short --runs 5 --counters --counters-runs 1`，无 lap | 两个 ref 都关闭 LTO、使用 16 个 codegen unit | 从运行创建起 25 分钟内，包含排队时间 |
-| `full` | 带 `perf-full` 标签的 pull request，事件相同 | merge base 与 head | 3 个 macOS、3 个 Windows | `--short --runs 5 --counters --counters-runs 2`，S9 的 lap 组用 `--laps-runs 2` | 两个 ref 都关闭 LTO、使用 16 个 codegen unit | 从运行创建起 45 分钟内，包含排队时间 |
+| `full` | 带 `perf-full` 标签的 pull request，事件相同 | merge base 与 head | 3 个 macOS、3 个 Windows、1 个 Linux（有 base 时运行 `full-software`） | macOS/Windows：`--short --runs 5 --counters --counters-runs 2`，S9 的 lap 组用 `--laps-runs 2`；Linux：`--short --runs 2 --scenario S2 S3 S7` | 两个 ref 都关闭 LTO、使用 16 个 codegen unit | 从运行创建起 45 分钟内，包含排队时间 |
 | `release` | 推送的 `v*` tag | 上一个 release tag 与该 tag | 4 个 macOS、4 个 Windows | 完整时长，`--runs 3`，`--counters-scenario <所列变体> --counters-runs 2`，S9 的 lap 组用 `--laps-runs 2` | 发布用的 profile | 可能数小时；每个 job 保持在 GitHub 的 6 小时上限之内 |
 
-`core` 在两个平台上运行经审阅的核心变体：S1、S2、S2/flood、S3、S6/rest、S9、S10/sync、S11、S12、S13 与 S13/sustained-4。
+在 macOS 与 Windows 矩阵中，`core` 运行经审阅的核心变体：S1、S2、S2/flood、S3、S6/rest、S9、S10/sync、S11、S12、S13 与 S13/sustained-4。
 `full` 运行每个 pull request 变体：目录中除仅限发布的变体，以及任何配置都不对比的 S1/gdi、S1/wgpu、S1/role-exit、S5/gdi
 与 S5/wgpu 之外的全部变体；S2/glide 与 S11/kitty-placeholders 只在 macOS 上运行，S11/gdi 与 S11/wgpu 只在 Windows 上运行。
 `release` 再加上仅限发布的变体：两个平台上 S13 的宽布局，以及 macOS 上的 `S2/spawn`、`S3/history`、`S3/resize`、
@@ -881,7 +907,7 @@ harness API cfg 关闭而被声明为两侧都不可用的诊断，它不运行�
 `api-disabled`。证书在每个构建中都会保存：每次成功呈现都会投影其帧键的场景，每个 `Full` 帧都会构建两个字符集合。perf-compare 为每次 S9/S12
 运行的每一侧在 `completeness.json` 中写一行（运行 ID 与 `GITHUB_RUN_ATTEMPT`、该运行的尝试目录、所测 SHA、侧、平台、fixture、组与缩放），
 并在 `comparison.md` 中列出。这些只是 perf 结束行；helper 行与真实渲染器行来自工作集测试。合并的关卡步骤 `perf-scenarios-harness-api-clippy` 与
-`perf-scenarios-harness-api-tests` 在开启该 cfg（以及其他每一项）时对 harness 做 lint 与测试。每个配置都会运行计数器组，在 head 上，
+`perf-scenarios-harness-api-tests` 在开启该 cfg（以及其他每一项）时对 harness 做 lint 与测试。在 macOS 与 Windows 上，每个配置都会运行计数器组，在 head 上，
 以及在声明 `perf-counters` 的 base 上：`core` 每个场景、每一侧运行一次计数器运行（一次短 S13 运行输入 300 个字符，高于争用结论的
 200 个样本下限），`full` 运行两次，release 为其读取计数器的变体运行两次（一次完整时长的 S13 运行输入 600 个字符，因此结论的下限仍成立）。Windows runner 没有 GPU，也没有
 用户会话：其对比表测量软件渲染路径，前台变化在那里只被记录，不被判定。
@@ -902,6 +928,8 @@ needs 链拆成兄弟等待、创建等待、runner 排队与运行时间类别�
 中途停止而 artifact 中没有 `timing.json` 的 job，其 compare 步骤保持为一个类别并附注说明；与运行不符的 `timing.json` 仍会
 终止报告。没有它的旧运行按历史模式读取：每个 job 的证据是在其时间窗口内创建的同名 artifact，其 compare 步骤保持为一个类别。
 `--profile core|full|release` 选择预算；tag 推送默认为没有预算的 `release`，pull request 默认为 `core`。
+对 `perf-full` 传入 `--profile full`。在本次 attempt 实际执行的 job 中，`perf-result` 与 `compare-linux` 中较晚结束的 job
+决定关键路径（同时结束时取 `perf-result`）。汇总不等待 Linux，但 Linux 排队时间仍计入预算。跳过的 Linux job 不计时。
 `--ci-run <id>` 额外输出 perf 与 CI 两次运行中 macOS job 的并发情况，作为争用的证据，而不是配额的证据。它在预算内退出码为 0，
 超出为 1，job 行无法对上时为 2。由作者为 pull request 的证据运行它；工作流不会运行它。
 
@@ -913,7 +941,8 @@ needs 链拆成兄弟等待、创建等待、runner 排队与运行时间类别�
 因此通过只说明工具可用，从不说明某项改动更快。在 Windows 上，`windows-tests-runtime` job 构建 harness 并运行
 `python scripts/perf-compare.py --smoke`：同样的三个用例、S1 `wgpu`、S1 `role-exit`，以及一次 S10/sync
 交付回放（见[Windows](Local-Gate-zh-CN#windows)）。托管 runner 使用软件适配器渲染，因此这只检查工具、
-wgpu 呈现器与角色退出处理，从不检查计时。Linux CI 只构建 harness 而不运行场景，每个平台都通过 `check-workflow-supply-chain.sh` 运行 `scripts/perf-compare_tests.py` 与
+wgpu 呈现器与角色退出处理，从不检查计时。Linux 没有场景 smoke。每个平台都通过 `check-workflow-supply-chain.sh`
+运行 `scripts/perf-compare_tests.py`、`scripts/perf-flags_tests.py` 与
 `scripts/perf-critical-path_tests.py`。
 smoke 的失败规则见[本地 gate](Local-Gate-zh-CN#性能场景-smoke)。
 

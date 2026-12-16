@@ -47,6 +47,9 @@ from perf_focus_tests import (
     reading,
     FocusTheftTests,
 )
+from perf_linux_display_tests import LinuxDisplayTests
+from perf_linux_focus_tests import LinuxFocusTests
+from perf_linux_validation_tests import LinuxValidationTests
 from perf_processes_tests import (
     FakeProcess,
     FakeTable,

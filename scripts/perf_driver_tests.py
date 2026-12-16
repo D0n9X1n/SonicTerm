@@ -21,9 +21,12 @@ import perf_execution
 import perf_focus_tests
 import perf_harness_sources
 import perf_home_tests
+import perf_host_info
 import perf_host_tests
 import perf_inventory
+import perf_linux_validation_tests
 import perf_metrics
+import perf_outcomes
 import perf_outcomes_tests
 import perf_scenarios
 import perf_sets
@@ -44,7 +47,7 @@ class CompareHarness:
                 head_manifest=perf_home_tests.HEAD_MANIFEST, listing=None, scenarios=("S1",), base_manifest=perf_home_tests.BASE_MANIFEST,
                 logging_api=("base", "head"), build_status="PASS", list_fail=(), base_run=None,
                 head_build="PASS", hook_trees=(), head_run=None,
-                trim_trees=(), counters_run=None, api_trees=("base", "head")):
+                trim_trees=(), counters_run=None, api_trees=("base", "head"), linux_environ=None, base_listing=None):
         """Drive the comparison with fake git, Cargo and runs; return the exit code, gate, git calls and paths.
 
         A counters run answers with the gate on; what the comparison printed is kept in `self.printed`.
@@ -72,7 +75,8 @@ class CompareHarness:
             if tuple(argv) == ("cargo", "-V"):
                 return perf_focus_tests.command(argv, "cargo 1.99.0 (abcdef 2026-09-01)\n")
             if tuple(argv[:2]) == ("git", "rev-parse"):
-                return perf_focus_tests.command(argv, self.SHAS[argv[-1].split("^")[0]] + "\n")
+                ref = argv[-1].split("^")[0]
+                return perf_focus_tests.command(argv, self.SHAS.get(ref, ref) + "\n")
             if tuple(argv[:3]) == ("git", "worktree", "add"):
                 tree = Path(argv[-2])
                 manifest = head_manifest if tree.name == "head" else base_manifest
@@ -112,6 +116,8 @@ class CompareHarness:
             # A listing step's argv[0] is the binary, whose path names its side.
             if any(f"/{side}/" in step.argv[0].replace(os.sep, "/") for side in list_fail):
                 return "FAIL", 1, "dyld: Library not loaded: libcairo.2.dylib\n"
+            if base_listing is not None and "/base/" in step.argv[0].replace(os.sep, "/"):
+                return "PASS", 0, json.dumps(base_listing) + "\n"
             return "PASS", 0, json.dumps(listing or perf_build_tests.LIST_JSON) + "\n"
         gate = perf_watcher_tests.FakeGate(answer)
         args = perf_arguments.parse_args(["--base", "main", "--head", "HEAD", "--scenario", *scenarios, "--runs", "1",
@@ -121,8 +127,15 @@ class CompareHarness:
         self.out, self.plans = out, plans
         monitor = {"name": "Built-in Display", "refresh_rate_millihertz": 60000, "scale_factor": 2.0}
 
+        collaborators = None
+        if linux_environ is not None:
+            collaborators = perf_outcomes.Host(gate, None, host_run, root / "home", root, set(), {}, platform="linux")
+
         def fake_run(plan, host, evidence):
             plans.append(plan)
+            if linux_environ is not None:
+                self.assertEqual(host.environ, linux_environ)
+                self.assertEqual(os.environ.get("DISPLAY"), ":unowned")
             # When: a test supplies counters runs, they answer every counters plan of either side.
             if counters_run is not None and getattr(plan, "counters", False):
                 return counters_run(plan)
@@ -136,11 +149,12 @@ class CompareHarness:
         printed = io.StringIO()
         # An installed Linux package's assets would win over the worktree's, so this host has none.
         with mock.patch.object(perf_scenarios, "LINUX_SHARED_ASSETS", root / "no-installed-assets"), \
-                mock.patch.object(perf_smoke, "production_host", return_value=None), \
+                mock.patch.object(perf_smoke, "production_host", return_value=collaborators), \
                 mock.patch.object(perf_execution, "execute_run", side_effect=fake_run), \
                 mock.patch.dict(os.environ, environ or {}), \
                 contextlib.redirect_stdout(printed):
-            code = perf_driver._compare(args, gate, out, work, perf_worktrees.Worktrees(host_run, work), host_run)
+            context = {"linux_environ": linux_environ} if linux_environ is not None else {}
+            code = perf_driver._compare(args, gate, out, work, perf_worktrees.Worktrees(host_run, work), host_run, **context)
         self.printed = printed.getvalue()
         return code, gate, git_calls, plans, work, out
 
@@ -329,6 +343,127 @@ class StrictBaseTests(CompareHarness, unittest.TestCase):
     """`--require-base`: a CI comparison whose base cannot build, list or measure fails instead of passing."""
 
     STRICT = ("--require-base",)
+
+    LINUX_OPTIONS = ("--require-base", "--short", "--runs", "2")
+    LINUX_SCENARIOS = ("S2", "S3", "S7")
+
+    def linux_listing(self):
+        """The short comparison selects defaults even when the catalogue advertises other variants."""
+        return {"schema_version": 1, "capabilities": {"latency_split_schema": 1, "phase_kinds": 1},
+                "scenarios": [dict(id=name, title=name, variants=["default", "other"], timeout_s=120,
+                                   short_timeout_s=30, run_caps={"default": 2, "other": 1}) for name in self.LINUX_SCENARIOS]}
+
+    def compare_linux(self, options=LINUX_OPTIONS, scenarios=LINUX_SCENARIOS, listing=None,
+                      head_run=perf_linux_validation_tests.linux_outcome, **changes):
+        """Inject a private display distinct from the process's, with valid CPU-rendered Linux receipts."""
+        environ = dict(DISPLAY=":unowned", CARGO_PROFILE_RELEASE_LTO="off", CARGO_PROFILE_RELEASE_CODEGEN_UNITS="16",
+                       GITHUB_RUN_ID="77", GITHUB_RUN_ATTEMPT="2", PERF_SHARD="full-software",
+                       PERF_JOB_NAME="Linux before/after comparison (full-software)", HOSTNAME="private-runner-name")
+        linux_environ = dict(environ, DISPLAY=":91", VK_ICD_FILENAMES=perf_linux_validation_tests.ICD,
+                             SONICTERM_PERF_X11_DISPLAY=":91", WINIT_X11_SCALE_FACTOR="1", PRIVATE_VALUE="not-for-report")
+        with mock.patch.object(perf_driver.sys, "platform", "linux"):
+            return self.compare(options=("--base", self.SHAS["main"], "--head", self.SHAS["HEAD"], *options),
+                                scenarios=scenarios, listing=listing or self.linux_listing(), environ=environ,
+                                linux_environ=linux_environ, base_run=perf_linux_validation_tests.linux_outcome,
+                                head_run=head_run, **changes)
+
+    def test_linux_builds_both_examples_but_measures_only_the_three_default_pairs(self):
+        # Both roots must compile under each ref's own target. Only the normal binary gets the timed ABBA runs.
+        code, gate, calls, plans, work, out = self.compare_linux(
+            base_manifest=perf_counter_schema_tests.BASE_COUNTERS_MANIFEST,
+            head_manifest=perf_counter_schema_tests.COUNTERS_MANIFEST)
+        self.assertEqual(code, perf_settings.EXIT_PASS)
+        self.assertEqual([step.id for step in gate.steps], ["build-head-perf_scenarios", "build-head-perf_scenarios_alloc",
+                         "build-base-perf_scenarios", "build-base-perf_scenarios_alloc", "list-scenarios", "list-scenarios"])
+        for index, side in enumerate(("head", "head", "base", "base")):
+            self.assertEqual(gate.roots[index], work / side)
+            self.assertEqual(gate.environs[index]["CARGO_TARGET_DIR"], str(work / f"target-{side}"))
+            self.assertEqual(gate.environs[index]["CARGO_PROFILE_RELEASE_LTO"], "off")
+            self.assertEqual(gate.environs[index]["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"], "16")
+            self.assertIn("--release", gate.steps[index].argv)
+            self.assertIn("perf-counters", gate.steps[index].argv)
+            self.assertEqual(tuple(gate.steps[index].harness_cfgs), ("perf_atlas_retry_api",))
+        self.assertFalse(set(calls).intersection(perf_worktrees.HOST_COMMANDS.values()))
+        self.assertEqual([(plan.scenario.id, plan.side) for plan in plans],
+                         [(name, side) for name in self.LINUX_SCENARIOS for side in ("base", "head", "head", "base")])
+        for plan in plans:
+            self.assertEqual((plan.variant, plan.short, plan.laps, plan.counters), ("default", True, False, False))
+            self.assertEqual(plan.binary, Path(f"/{plan.side}/perf_scenarios"))
+            self.assertEqual(plan.harness_hash, perf_harness_sources.tree_harness_hash(work / plan.side))
+        identity = json.loads((out / perf_inventory.RUN_IDENTITY_FILE).read_text(encoding="utf-8"))
+        self.assertEqual((identity["base_sha"], identity["head_sha"]), (self.SHAS["main"], self.SHAS["HEAD"]))
+        self.assertEqual({plan.harness_hash for plan in plans}, {identity["harness_hash"]})
+        self.assertIs(identity["guard_api"], False)
+        self.assertEqual(identity["capabilities"]["phase_kinds"], 1)
+        self.assertEqual([(entry["label"], entry["dataset"]) for entry in identity["sets"]],
+                         [(f"{name}/default", "timed") for name in self.LINUX_SCENARIOS])
+        for entry in identity["sets"]:
+            self.assertEqual(entry["base"]["accepted"], ["01-base", "04-base"])
+            self.assertEqual(entry["head"]["accepted"], ["02-head", "03-head"])
+        timing = json.loads((out / "timing.json").read_text(encoding="utf-8"))
+        self.assertEqual((timing["run_id"], timing["run_attempt"], timing["shard"]), ("77", "2", "full-software"))
+        document = (out / "comparison.md").read_text(encoding="utf-8")
+        for text in ("private X11/Xvfb :91", "screen, unknown Hz, scale 1", "llvmpipe", "software-only", "informational",
+                     "linux-display.json", "perf_scenarios_alloc"):
+            self.assertIn(text, document)
+        for text in (":unowned", "not-for-report", "private-runner-name", "Low Power Mode"):
+            self.assertNotIn(text, document)
+
+    def test_linux_rejects_incomplete_or_different_catalogues_before_any_attempt(self):
+        # A base must build and list the same harness contract; even identical low caps cannot shrink the pair.
+        changed = self.linux_listing()
+        changed["capabilities"].pop("phase_kinds")
+        missing = self.linux_listing()
+        missing["scenarios"][1]["variants"] = ["other"]
+        missing["scenarios"][1].pop("run_caps")
+        capped = self.linux_listing()
+        capped["scenarios"][2]["run_caps"]["default"] = 1
+        for changes, reason in ((dict(base_build="FAIL"), "base cannot build"), (dict(list_fail=("base",)), "--list"),
+                                (dict(base_listing=changed), "catalogues differ"), (dict(base_listing=missing), "catalogues differ"),
+                                (dict(listing=missing), "unknown scenario"), (dict(listing=capped), "cap")):
+            with self.subTest(reason=reason):
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.compare_linux(**changes)
+                self.assertEqual(self.plans, [])
+                self.assertIn("Stopped comparison", (self.out / "comparison.md").read_text(encoding="utf-8"))
+
+    def test_linux_rejects_nonstandard_sets_and_variants(self):
+        # The explicit Linux context cannot fall back to a smaller sample, a lenient base or extra sets.
+        for options in (("--short", "--runs", "2"), ("--require-base", "--runs", "2"), ("--require-base", "--short"),
+                        *(self.LINUX_OPTIONS + (flag,) for flag in ("--alloc", "--counters", "--laps"))):
+            with self.subTest(options=options), self.assertRaisesRegex(ValueError, "Linux"):
+                self.compare_linux(options=options)
+        with self.assertRaisesRegex(ValueError, "Linux"):
+            self.compare_linux(scenarios=("S2/other", "S3", "S7"))
+        with self.assertRaisesRegex(ValueError, "Linux"):
+            self.compare_linux(options=(*self.LINUX_OPTIONS, "--base", "main"))
+
+    def test_linux_host_reads_only_display_and_machine_facts_without_a_hostname(self):
+        # Read fresh system facts for each comparison, never the node name or the entire environment.
+        files = {Path("/etc/os-release"): 'PRETTY_NAME="Ubuntu Linux"\n',
+                 Path("/proc/cpuinfo"): "model name\t: Test CPU\n", Path("/proc/meminfo"): "MemTotal: 8388608 kB\n"}
+        environ = {"DISPLAY": ":91", "HOSTNAME": "private-name", "OTHER": "unrelated"}
+        with mock.patch.object(Path, "read_text", autospec=True, side_effect=lambda source, **kwargs: files[source]):
+            outputs = perf_host_info.linux_host_outputs(environ)
+        self.assertEqual(outputs, {"os": "Ubuntu Linux", "cpu": "Test CPU", "memory": "8 GiB", "display": ":91"})
+        text = "\n".join(perf_host_info.host_block_linux(outputs, None, None))
+        for fact in ("Ubuntu Linux", "Test CPU", "8 GiB", "private X11/Xvfb :91"):
+            self.assertIn(fact, text)
+        with mock.patch.object(Path, "read_text", side_effect=OSError):
+            unavailable = perf_host_info.linux_host_outputs({"DISPLAY": ":93"})
+        self.assertEqual(unavailable, {"os": "unavailable", "cpu": "unavailable", "memory": "unavailable", "display": ":93"})
+
+    def test_linux_stop_keeps_accepted_attempts_and_marks_unreached_variants(self):
+        # A cleanup failure in S3 stops before S7, without dropping the completed S2 inventory.
+        with self.assertRaisesRegex(perf_sets.StopComparison, "S3/default timed head: cleanup"):
+            self.compare_linux(head_run=on_scenario("S3", perf_smoke_tests.outcome_of("survivor"),
+                                                   perf_linux_validation_tests.linux_outcome))
+        identity = json.loads((self.out / perf_inventory.RUN_IDENTITY_FILE).read_text(encoding="utf-8"))
+        self.assertEqual(identity["sets"][0]["head"]["accepted"], ["02-head", "03-head"])
+        document = (self.out / "comparison.md").read_text(encoding="utf-8")
+        self.assertIn("S7/default: not measured", document)
+        self.assertIn("linux-display.json", document)
+        self.assertFalse((self.out / "timing.json").exists())
 
     def test_search_history_plans_the_same_overlay_for_base_and_head_in_both_sets(self):
         # The base fixture has no harness of its own. Its overlaid binary must get this variant, not S8/default.

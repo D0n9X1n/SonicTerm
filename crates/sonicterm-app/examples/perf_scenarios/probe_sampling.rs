@@ -238,6 +238,8 @@ impl Probe {
             throughput: None,
             uncover_ms: None,
             scrollback_rows_retained: None,
+            #[cfg(any(target_os = "linux", all(test, unix)))]
+            linux: None,
             native_focus_dropped: 0,
             native_pointer: waits::NativePointer::default(),
             synthetic_occlusion: false,
@@ -315,6 +317,10 @@ impl Probe {
             }
             self.image.present.observe_frames(frames_after, ended);
             self.observe_barrier_frame(ended);
+            #[cfg(any(target_os = "linux", all(test, unix)))]
+            if kind == Dispatch::Redraw && self.linux.is_some() {
+                self.linux_present(frames_after);
+            }
             if kind == Dispatch::Redraw && self.search_trial.is_some() {
                 self.observe_search_present(ended, frames_after);
             }

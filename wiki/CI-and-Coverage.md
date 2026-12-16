@@ -25,15 +25,19 @@ that fails only from a runner's load or timing is not one.
 not a required job. A pull request labelled `perf` gets the `core` profile, a
 quick before/after table within 25 minutes of the run's creation, queue
 included; one labelled `perf-full` gets every pull-request variant within 45
-minutes; each release tag gets the full comparison. All run on GitHub-hosted
-macOS and Windows runners, with the frame-counter set and its tables on both.
-One `plan` job resolves the base and head once and emits each platform's
-partitions from `scripts/perf-shards.json`; every comparison job builds both refs
-itself and measures them on its own runner. Every comparison passes
-`--require-base`, so a base that cannot build or measure fails its job. The
-last job checks out nothing and passes only when the plan and both comparison
-jobs succeeded. Only an eligible run names it `Performance
-comparison result`; an ineligible run's skipped result shows its unevaluated
+minutes; each release tag gets the release comparison. All three profiles run
+on GitHub-hosted macOS and Windows runners, with frame counters on both.
+`plan` resolves the base and head once and emits the two matrices from
+`scripts/perf-shards.json`. Each comparison builds both refs on its own runner
+and passes `--require-base`, so a base that cannot build or measure fails its job.
+
+Only a `perf-full` pull request with a base adds `compare-linux`, a fixed
+`Linux before/after comparison (full-software)` job on `ubuntu-latest`.
+It takes two short timed runs per side for default S2, S3 and S7 on Mesa
+lavapipe (Vulkan on CPU). Its numbers are informational; check its SUCCESS
+separately. `perf-result` checks out nothing and depends only on `plan`,
+`compare-macos` and `compare-windows`. All three must succeed. Only an
+eligible run names it `Performance comparison result`; an ineligible run's skipped result shows its unevaluated
 name expression, never the real name. Merge evidence is that job's SUCCESS in the exact
 eligible run on the exact head, read by run id, never by check name alone; a
 superseded run is never counted as success. [Development and
@@ -254,7 +258,7 @@ other macOS and Linux cache policies are unchanged. Compiler/environment hashing
 enabled; a static-check archive can no longer occupy the test-codegen cache key.
 Overlapping main runs can still race to save an immutable key.
 
-Each perf profile's partitions are listed in `scripts/perf-shards.json` and run
+Each profile's macOS and Windows partitions are listed in `scripts/perf-shards.json` and run
 every variant of the profile exactly once per platform, balanced from measured
 per-variant times so that no partition sets the critical path: two macOS and three
 Windows partitions for `core`, three each for `full`, and four each for `release`,
@@ -263,7 +267,8 @@ GitHub's 6-hour job limit. Every comparison job builds both refs itself, so a pa
 for another job's binaries. This repository runs at most five macOS jobs at once,
 and CI holds two (core gates, which also runs the aarch64 smoke, and the Intel
 smoke) for most of a perf run. The 25-minute `core` and 45-minute `perf-full`
-budgets include queues; exact-head CI timing, not local estimates, verifies the
+budgets include queues. The latter runs until the later of `perf-result` and
+`compare-linux`. Exact-head CI timing, not local estimates, verifies the
 remaining margin. A release takes three timed runs a side, and two counters runs
 a side only for the variants whose counters it reads.
 

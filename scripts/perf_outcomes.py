@@ -11,6 +11,7 @@ from typing import Callable, Iterable, Mapping, NamedTuple, Sequence
 
 import perf_attribution_schema
 import perf_latency_schema
+import perf_linux_validation
 import perf_processes
 import perf_sessions
 import perf_settings
@@ -127,12 +128,14 @@ class RunOutcome:
     deadline_exit_code: int = SIGKILL_EXIT_CODE
     # The host's sys.platform; Windows table rows and pair checks key off it.
     platform: str = "darwin"
-    # The wgpu adapter the App logged, as parse_adapter_line reads it; None off Windows or when none was logged.
+    # The wgpu adapter the App logged on Windows or Linux, as parse_adapter_line reads it.
     renderer: dict | None = None
     # A laps run's font operations; None for other runs or when the run left no logs directory.
     fallback_log: FallbackLog | None = None
     # A counters run's `sonic::perf_present` lines; empty for other runs.
     present_lines: list[PresentLine] = field(default_factory=list)
+    # The single ICD forced in the Linux harness environment, not the analysis host's selection.
+    linux_icd: str | None = None
 
 
 UNSETTLED_TEARDOWN = "finish_session did not settle, so the run fails before any retry"
@@ -183,6 +186,8 @@ def _fatal_outcome(outcome: RunOutcome) -> tuple[str, list[str]] | None:
     if not outcome.cleanup.passed:
         survivors = [f"pid {member.pid} ({member.command})" for member in outcome.cleanup.survivors]
         cleanup += outcome.cleanup.problems + ([f"survivors: {', '.join(survivors)}"] if survivors else [])
+    if outcome.platform == "linux" and (outcome.cleanup.settled is not True or outcome.cleanup.survivors):
+        cleanup.append("Linux cleanup did not prove all sessions settled without survivors")
     if outcome.status in STOPPED_WAITS:
         # A deadline or Ctrl-C ends run_step's wait without a final group count, so its leftover 0 is no measurement.
         cleanup.append(f"{STOPPED_WAITS[outcome.status]} ({outcome.step_detail or 'no detail'}), {UNCOUNTED_STOP}")
@@ -265,7 +270,8 @@ def classify_outcome(outcome: RunOutcome) -> tuple[str, list[str]]:
         return "session", list(outcome.watcher_problems)
     if outcome.home:
         return "home", [f"write under the SonicTerm home: {violation}" for violation in outcome.home]
-    if outcome.focus.problems:
+    # A Linux harness can exit before GO; lack of an interval must not mask its invalidation or timeout.
+    if outcome.focus.problems and (outcome.platform != "linux" or code == perf_settings.HARNESS_VALID):
         return "focus", list(outcome.focus.problems)
     if outcome.font_errors:
         return "font", [f"the App could not load the configured primary font, so it rendered another one: "
@@ -298,6 +304,15 @@ def classify_outcome(outcome: RunOutcome) -> tuple[str, list[str]]:
         if blocked:
             # When: the run could not measure its variant's presenter, it is not exercised, not invalid.
             return "blocked", [blocked]
+        if outcome.platform == "linux":
+            # Bind the actual outcome to this plan before the set learns its display and adapter.
+            if problems := perf_linux_validation.result_problems(result, (plan.scenario.id, plan.variant)):
+                return "schema", problems
+            record = {"harness_pid": outcome.harness_pid, "renderer": outcome.renderer}
+            problems = perf_linux_validation.attempt_problems(result, record, outcome.focus, asdict(outcome.cleanup),
+                                                              outcome.linux_icd)
+            if problems:
+                return ("focus" if outcome.focus.theft or outcome.focus.failed else "adapter"), problems
         if outcome.platform == "win32" and outcome.renderer is None:
             # When: only the App's adapter line proves which adapter drew a Windows run, so without it no pair holds.
             return "adapter", ["the App logged no `wgpu adapter selected` or `wgpu adapter reused` line, "

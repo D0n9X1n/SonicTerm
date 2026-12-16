@@ -193,6 +193,14 @@ impl Probe {
             // The first sighting is kept; a row's lifetime number never changes once printed.
             self.ready_rows[role].get_or_insert(row);
         }
+        #[cfg(any(target_os = "linux", all(test, unix)))]
+        if let Some(state) = &self.linux {
+            let focused = self.app.main_window().is_some_and(|window| window.has_focus());
+            if !state.ready(focused) {
+                // When: READY precedes native focus, stay on the bounded setup poll rather than release GO.
+                return;
+            }
+        }
         self.stage = Stage::Steps(0);
     }
 }
@@ -255,6 +263,19 @@ impl Probe {
                         self.stage = Stage::Steps(index);
                         return;
                     }
+                    #[cfg(any(target_os = "linux", all(test, unix)))]
+                    match self.linux_wait(phase, Instant::now()) {
+                        Ok(true) => {
+                            // When: the endpoint preceded its frame, wait without advancing to idle or settle.
+                            self.stage = Stage::Steps(index);
+                            return;
+                        }
+                        Err(reason) => {
+                            self.invalidate(event_loop, reason);
+                            return;
+                        }
+                        Ok(false) => {}
+                    }
                     self.end_phase(event_loop, phase);
                     if self.stage == Stage::Done {
                         // When: the phase's delivery check ended the run, no later step runs.
@@ -293,6 +314,8 @@ impl Probe {
                 return;
             }
         }
+        #[cfg(any(target_os = "linux", all(test, unix)))]
+        self.linux_phase_start(phase);
         let releasing = self.go_at.is_none();
         let awaits_output = releasing
             && matches!(phase.kind, scenarios::PhaseKind::Transition)
@@ -375,7 +398,12 @@ impl Probe {
             return;
         }
         if let Some(reason) = self.finalize_phase(phase) {
-            // When: ConPTY did not deliver what the role printed, the phase measured something else.
+            #[cfg(any(target_os = "linux", all(test, unix)))]
+            if self.linux.is_some() {
+                // When: Linux delivery failed, the measured run is invalid rather than blocked by ConPTY.
+                self.invalidate(event_loop, reason);
+                return;
+            }
             self.finish(event_loop, Status::Blocked, Some(reason));
         }
     }
@@ -429,6 +457,13 @@ impl Probe {
             if self.plan.scrollback_rows > 1_000 && self.scrollback_rows_retained.is_none() {
                 self.scrollback_rows_retained =
                     self.sentinel_roles.first().and_then(|role| self.retained_history(*role));
+            }
+        }
+        #[cfg(any(target_os = "linux", all(test, unix)))]
+        if phase.name == "flood" {
+            if let Some(reason) = self.linux_flood() {
+                // When: retained rows differ, preserve the failed receipt for finalization before clearing roles.
+                return Some(reason);
             }
         }
         if let Some(reason) = self.delivery_blocked() {

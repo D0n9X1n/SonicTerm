@@ -14,6 +14,8 @@ import sys
 import tempfile
 import unittest
 
+import perf_linux_validation_tests as linux
+
 HERE = Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location("perf_flags", HERE / "perf-flags.py")
 try:
@@ -146,6 +148,182 @@ class PerfFlagsTests(unittest.TestCase):
         checks = flags.load_run(tree.root).checks
         return [(check.base_samples, check.head_samples, check.head_value)
                 for key, check in checks.items() if key[4] == "completion"]
+
+    def linux_artifact(self, tree, attempt=1):
+        """One Linux shard. X may reuse a window number, but each process has its own identity."""
+        artifact = tree.artifact(f"linux-{attempt}", platform="linux", attempt=attempt)
+        write_json(artifact / "linux-display.json", dict(display=":91", xvfb_pid=101, wm_pid=102, icd=linux.ICD,
+                                                          versions={"xvfb": "1.2"}, settled=True, problems=[]))
+        for scenario_index, scenario in enumerate(("S2", "S3", "S7")):
+            for index, side in enumerate(("base", "head", "head", "base"), 1):
+                pid = 200 + scenario_index * 10 + index
+                result = linux.linux_result(scenario, pid=pid)
+                result["harness_hash"] = HARNESS
+                outcome = dict(harness_pid=pid, renderer=linux.RENDERER, status="PASS", reasons=[], focus_problems=[],
+                               watcher_problems=[], schema_problems=[])
+                directory = tree.run(artifact, scenario, "default", index, side, result["phases"],
+                                     outcome_fields=outcome, result_fields=result)
+                window = result["linux"]["window"]
+                write_json(directory / "scratch/linux-window.json", window)
+                for mark in ("go", "end"):
+                    write_json(directory / f"scratch/linux-{mark}.json", dict(pid=pid, xid=window["xid"],
+                               monotonic_ns=result["linux"][mark + "_ns"]))
+                sample = dict(start_ns=110, end_ns=140, pid=pid, xid=window["xid"], error=None)
+                write_json(directory / "linux-focus.json", {"samples": [sample]})
+                write_json(directory / "cleanup.json", dict(settled=True, survivors=[], problems=[]))
+        return artifact
+
+    def test_linux_only_loads_complete_evidence_and_replays_each_companion(self):
+        # Every accepted run needs each independent record, without imposing any on macOS or Windows.
+        artifact = self.linux_artifact(self.first)
+        for platform in ("macos", "windows"):
+            self.late_image(self.first, self.first.artifact(platform, platform=platform))
+        self.assertEqual(set(flags.load_run(self.first.root).settings), {"macos", "windows", "linux"})
+        directory = artifact / "runs/S3-default/timed/01-base"
+        for record in [artifact / "linux-display.json", *(directory / name for name in (
+                "linux-focus.json", "cleanup.json", "scratch/linux-window.json", "scratch/linux-go.json",
+                "scratch/linux-end.json", "outcome.json", "classification.json", "scratch/result.json"))]:
+            saved = record.read_bytes()
+            for invalid in (None, b"[]", b"{"):
+                with self.subTest(record=record.name, invalid=invalid):
+                    if invalid is None:
+                        record.unlink()
+                    else:
+                        record.write_bytes(invalid)
+                    with self.assertRaises(flags.NotComparable):
+                        flags.load_evidence(self.first.root)
+                record.write_bytes(saved)
+        self.assertEqual(flags.VALIDATOR_PLATFORMS.get("linux"), "linux")
+
+    def test_linux_rejects_contradictory_companions_and_reused_attempts(self):
+        # Even a self-declared valid classification cannot override a mismatched process, display or receipt.
+        artifact = self.linux_artifact(self.first)
+        directory = artifact / "runs/S3-default/timed/01-base"
+        sample = dict(start_ns=110, end_ns=140, pid=211, xid=456, error=None)
+        for name, changes in (
+                ("linux-display.json", (dict(display=":92"), dict(xvfb_pid=True), dict(wm_pid=101), dict(icd="bad"),
+                                        dict(versions={}), dict(versions={"xvfb": 1}), dict(settled=1), dict(problems=["exit"]))),
+                ("linux-focus.json", (dict(samples=[]), dict(samples=[dict(sample, start_ns=90)]),
+                                      dict(samples=[dict(sample, xid=455)]), dict(samples=[dict(sample, pid=212)]),
+                                      dict(samples=[sample, dict(sample, start_ns=80, end_ns=101, error="failed")]),
+                                      dict(samples=[sample, dict(sample, start_ns=499, end_ns=510, xid=455)]))),
+                ("cleanup.json", (dict(survivors=[123]), dict(settled=False), dict(problems=["failed"]))),
+                ("scratch/linux-window.json", (dict(display=":90"), dict(pid=212), dict(xid=456.0))),
+                ("scratch/linux-go.json", (dict(pid=212), dict(xid=455), dict(monotonic_ns=100.0))),
+                ("scratch/linux-end.json", (dict(pid=212), dict(xid=455), dict(monotonic_ns=499))),
+                ("outcome.json", (dict(harness_pid=212), dict(renderer=None), dict(renderer=dict(linux.RENDERER, driver="Mesa")),
+                                  dict(status="FAIL"), dict(focus_problems=["focus"]), dict(watcher_problems=["session"]),
+                                  dict(schema_problems=["bad"]), dict(reasons=["invalid"]))),
+                ("classification.json", (dict(reasons=["focus"]),)),
+                ("scratch/result.json", (dict(harness_pid=212), dict(grid=dict(cols=81, rows=25)),
+                                         dict(presenter=dict(linux.linux_result()["presenter"], software_render_mode="off")),
+                                         dict(monitor=dict(name="other", scale_factor=1, refresh_rate_millihertz=None))))):
+            record = (artifact if name == "linux-display.json" else directory) / name
+            saved = json.loads(record.read_bytes())
+            for change in changes:
+                with self.subTest(name=name, change=change):
+                    write_json(record, {**saved, **change})
+                    with self.assertRaises(flags.NotComparable):
+                        flags.load_evidence(self.first.root)
+            write_json(record, saved)
+        shutil.copytree(directory, directory.parent / "04-base", dirs_exist_ok=True)
+        with self.assertRaises(flags.NotComparable):
+            flags.load_evidence(self.first.root)
+
+    def test_linux_rerun_needs_its_own_identity_and_cannot_hide_under_another_platform(self):
+        # A failed rerun can leave a display receipt but no inventory. Do not revive the successful first run.
+        self.linux_artifact(self.first)
+        rerun = self.linux_artifact(self.first, attempt=2)
+        self.assertTrue(all(found.artifact == rerun for found in flags.load_evidence(self.first.root).sets.values()))
+        for platform in ("macos", "windows", "Linux", None):
+            with self.subTest(platform=platform):
+                if platform is None:
+                    (rerun / "run-identity.json").unlink()
+                else:
+                    self.first.identities[rerun]["platform"] = platform
+                    self.first.save(rerun)
+                with self.assertRaises(flags.NotComparable):
+                    flags.load_evidence(self.first.root)
+
+    def test_linux_attempt_numbers_are_unique_and_a_display_process_is_not_the_harness(self):
+        # A set numbers attempts across sides. Neither the display server nor its WM can be the measured harness.
+        artifact = self.linux_artifact(self.first)
+        record = artifact / "linux-display.json"
+        display = json.loads(record.read_bytes())
+        write_json(record, dict(display, wm_pid=201))
+        with self.subTest(reason="pid"), self.assertRaises(flags.NotComparable):
+            flags.load_evidence(self.first.root)
+        write_json(record, display)
+        directory = artifact / "runs/S2-default/timed"
+        (directory / "02-head").rename(directory / "01-head")
+        self.first.identities[artifact]["sets"][0]["head"]["accepted"][0] = "01-head"
+        self.first.save(artifact)
+        with self.subTest(reason="number"), self.assertRaises(flags.NotComparable):
+            flags.load_evidence(self.first.root)
+
+    def test_linux_evidence_binds_the_identity_and_attempt_files_without_aliases(self):
+        # An identity link cannot borrow another shard's trusted labels. Scratch inputs must also be regular files.
+        artifact = self.linux_artifact(self.first)
+        directory = artifact / "runs/S2-default/timed/01-base"
+        for record in (artifact / "run-identity.json", artifact / "linux-display.json", directory / "linux-focus.json",
+                       directory / "cleanup.json", directory / "scratch/linux-go.json"):
+            with self.subTest(record=record.name):
+                target = record.rename(record.with_suffix(".copy"))
+                try:
+                    record.symlink_to(target)
+                except OSError as error:
+                    self.skipTest(f"symbolic links unavailable: {error}")
+                try:
+                    with self.assertRaises(flags.NotComparable):
+                        flags.load_evidence(self.first.root)
+                finally:
+                    record.unlink()
+                    target.rename(record)
+
+    def test_linux_duplicate_copies_must_match_even_when_individually_valid(self):
+        # Byte differences in newly required companions count even if they decode to the same object.
+        artifact = self.linux_artifact(self.first)
+        copy = shutil.copytree(artifact, self.first.root / "copy")
+        self.assertEqual(len(flags.load_evidence(self.first.root).sets), 3)
+        directory = copy / "runs/S7-default/timed/02-head"
+        for record in [copy / "linux-display.json", *(directory / name for name in (
+                "linux-focus.json", "cleanup.json", "scratch/linux-window.json", "scratch/linux-go.json",
+                "scratch/linux-end.json"))]:
+            saved = record.read_bytes()
+            with self.subTest(record=record.name):
+                record.write_bytes(saved + b" ")
+                with self.assertRaises(flags.NotComparable):
+                    flags.load_evidence(self.first.root)
+            record.write_bytes(saved)
+
+    def test_latest_linux_inventory_must_be_complete_without_borrowing_earlier_runs(self):
+        # One shard owns all three timed sets. A partial rerun must not inherit missing sets or accepted runs.
+        self.linux_artifact(self.first)
+        for issue in ("missing", "blocked", "short", "counters", "extra", "one", "empty", "schema"):
+            with self.subTest(issue=issue):
+                artifact = self.linux_artifact(self.first, attempt=2)
+                identity = self.first.identities[artifact]
+                if issue == "missing":
+                    identity["sets"].pop()
+                    shutil.rmtree(artifact / "runs/S7-default")
+                elif issue == "blocked":
+                    identity["sets"][0]["head"] = dict(status="failed", accepted=[])
+                elif issue in ("short", "counters"):
+                    identity["settings"] = dict(SETTINGS, **{issue: issue == "counters"})
+                elif issue == "extra":
+                    self.first.entry(artifact, "S2/default", "laps")
+                elif issue == "one":
+                    identity["sets"][0]["head"]["accepted"].pop()
+                    shutil.rmtree(artifact / "runs/S2-default/timed/03-head")
+                elif issue == "schema":
+                    identity["schema_version"] = True
+                else:
+                    identity["sets"].clear()
+                    shutil.rmtree(artifact / "runs")
+                self.first.save(artifact)
+                with self.assertRaises(flags.NotComparable):
+                    flags.load_evidence(self.first.root)
+            shutil.rmtree(artifact)
 
     def test_flags_split_into_both_runs_one_run_and_missing_evidence(self):
         # A flag in both runs, a flag in one run whose other run checked it unflagged, and a flag whose other run

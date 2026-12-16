@@ -616,7 +616,7 @@ pub(crate) use fixtures::kitty_placeholders;
 #[cfg(test)]
 use fixtures::*;
 pub(crate) use fixtures::{fixtures, FixtureBody, FixtureFile, SeededRng};
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) use fixtures::{KITTY_DRAWN_PLACEMENTS, KITTY_IMAGES, KITTY_PLACEMENT_CAP};
 #[cfg(test)]
 use native::ProgramHost;

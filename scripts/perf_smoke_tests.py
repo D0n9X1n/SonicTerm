@@ -263,8 +263,11 @@ class SmokeTests(unittest.TestCase):
                     perf.shutil.rmtree(evidence)
 
     def test_a_host_that_cannot_run_the_smoke_is_blocked(self):
-        # The harness and lsappinfo exist only on macOS, so another host exits 3, never 0.
-        with mock.patch.object(perf.sys, "platform", "linux"), contextlib.redirect_stdout(io.StringIO()):
+        # Linux supports comparisons only, including for callers bypassing the CLI parser.
+        with mock.patch.object(perf.sys, "platform", "linux"), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(perf_smoke.smoke_main({}, lambda evidence: self.fail("ran")), 2)
+            self.assertEqual(perf_smoke.smoke_main(), 2)
+        with mock.patch.object(perf.sys, "platform", "freebsd"), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(perf_smoke.smoke_main({}, lambda evidence: self.fail("ran")), 3)
 
     def test_gate_problem_ignores_leader_watches_on_windows(self):
