@@ -1,6 +1,26 @@
 use super::*;
 use sonicterm_types::{Cell, CellFlags, Color};
 
+/// The stamp ceiling is conservative after draining a prefix and exact after a full row pass.
+/// A donor line can carry a much newer stamp than the receiving grid's current sequence.
+#[test]
+fn imported_stamp_ceiling_tracks_push_drain_and_row_updates() {
+    let mut donor = row(4, 'a', 0);
+    donor.set_content_seq(100);
+    let mut history = History::from_rows(VecDeque::from([donor.clone()]));
+    assert_eq!(history.stamp_ceiling(), 100);
+    history.push_back(row(4, 'b', 0));
+    drop(history.drain_front(1));
+    assert!(history.stamp_ceiling() >= history.get(0).unwrap().content_seq());
+    history.update_each(|line| {
+        line.set_content_seq(3);
+        true
+    });
+    assert_eq!(history.stamp_ceiling(), 3);
+    history.push_back(donor);
+    assert_eq!(history.stamp_ceiling(), 100);
+}
+
 /// A row of `width` cells, every `link_every`th carrying a rare-attribute box (0 for none).
 fn row(width: usize, glyph: char, link_every: usize) -> Line {
     let cells = (0..width)

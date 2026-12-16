@@ -327,6 +327,19 @@ fn stale_press_after_resize_tab_switch_or_scroll_skips() {
     assert_eq!(take_log(&app), b"", "scroll");
 }
 
+/// Returning to the press cell, even with repeated motion there, cannot revive a prompt click.
+#[test]
+fn dragging_away_and_back_keeps_prompt_click_cancelled() {
+    let (mut app, pane_id) = app_with(prompt_with_input("", "abc def").as_bytes());
+    press(&mut app, pane_id, (0, 3), ModifiersState::empty());
+    let state = app.main_mut().unwrap();
+    assert!(state.extend_local_selection_to_cell((0, 5)));
+    assert!(state.extend_local_selection_to_cell((0, 3)));
+    let _ = state.extend_local_selection_to_cell((0, 3));
+    release(&mut app);
+    assert!(take_log(&app).is_empty());
+}
+
 /// A drag that leaves a selection, a double click's word selection, and a link-chord click never
 /// move the cursor; selection and links keep precedence.
 #[test]

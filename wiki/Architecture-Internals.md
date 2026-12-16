@@ -201,6 +201,13 @@ correctness, not only speed.
   any key change while an overlay is active in the old or new key, the degraded
   path and the first frame damage the whole surface; a class change on an
   alternate-screen pane damages that pane.
+- A local drag reuses its last selection only after checking the press pane,
+  tab, screen, grid size and eviction state. The grid incarnation, content
+  sequence, viewport, cursor, mode and committed selection must still match.
+  An edit beside a selected word can change its boundary. Leaving the pressed
+  cell cancels a prompt click even when the pointer comes back. Revalidation
+  checks only retained rows in the selection for newer stamps, then compares
+  the selected cells and interior wrap marks if needed.
 - Narrow damage relies on assembling every primitive that meets it, drawn in
   order under the scissor. `Noop` (an unchanged key, revision-only dirt all
   scrolled out of view, or a changed key with empty damage and no dirty live row)

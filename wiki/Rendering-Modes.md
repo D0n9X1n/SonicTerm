@@ -480,7 +480,9 @@ revision change with no dirty live row and no other damage, such as one from
 `set_autowrap`, also plans `Noop` on both paths.
 
 Cursor, focus, tab-band, selection and scrollbar changes damage only their own
-areas ([Rendering and Fonts](Rendering-and-Fonts)). That narrow damage takes
+areas ([Rendering and Fonts](Rendering-and-Fonts)). Selection damage compares
+both ordered lists of visible highlight rectangles in one pass. A row appears
+once if its highlight was added, removed, moved or resized. That narrow damage takes
 effect only where the wgpu retained path draws: macOS, and Windows or Linux
 through wgpu. The degraded path repaints the whole surface for any of these
 changes, and the Windows GDI presenter composes the whole frame without reading

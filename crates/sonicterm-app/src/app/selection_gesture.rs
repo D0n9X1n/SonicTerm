@@ -23,9 +23,21 @@ use std::time::Instant;
 use super::prompt_click::PromptPress;
 use super::{selection_gesture, WindowState, MULTI_CLICK_MS};
 
+/// One successfully applied motion. The grid key includes both incarnation and content
+/// sequence because edits outside a word can change its boundaries without moving the pointer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DragMemo {
+    key: (u64, u64),
+    view_top: u64,
+    cursor: (u64, u16),
+    mode: SelectMode,
+    selection: Selection,
+}
+
 /// Press-time identity of a local selection gesture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SelectionAnchor {
+    last_drag: Option<DragMemo>,
     /// Pane that received the press.
     pane_id: u64,
     /// Tab that owned the press pane.
@@ -108,6 +120,7 @@ fn capture_press(
         return None;
     }
     let anchor = SelectionAnchor {
+        last_drag: None,
         pane_id,
         tab_id: tab.0,
         tab_activation: tab.1,
@@ -141,6 +154,8 @@ fn drag_selection(
     cursor: (u64, u16),
     mode: SelectMode,
 ) -> Selection {
+    #[cfg(test)]
+    selection_gesture_tests::REBUILDS.set(selection_gesture_tests::REBUILDS.get() + 1);
     let bind = |selection: Selection| {
         selection.with_content_state(
             anchor.pane_id,
@@ -325,9 +340,8 @@ impl WindowState {
         };
         let row = viewport_cell.0.min(grid.rows.saturating_sub(1));
         let col = viewport_cell.1.min(grid.cols.saturating_sub(1));
-        let cursor = (pane.resolved_view_top(grid) + u64::from(row), col);
-        let replacement = drag_selection(grid, rebased, cursor, self.select_mode);
-        drop(parser);
+        let view_top = pane.resolved_view_top(grid);
+        let cursor = (view_top + u64::from(row), col);
         // A pointer that left the pressed cell makes the gesture a drag, never a prompt click.
         if cursor != rebased.cell {
             if let Some(gesture) = self.pointer_gesture.as_mut() {
@@ -343,10 +357,35 @@ impl WindowState {
             // When: `replaces` is false, the selection was cleared or an anchored one holds.
             return false;
         }
+        let key = grid.selection_content_key();
+        if rebased == anchor
+            && self.select_anchor == rebased.cell
+            && anchor.last_drag.is_some_and(|last| {
+                key == Some(last.key)
+                    && last.view_top == view_top
+                    && last.cursor == cursor
+                    && last.mode == self.select_mode
+                    && last.selection.pane_id == Some(anchor.pane_id)
+                    && last.selection.content_seq == grid.content_seq()
+                    && self.selection == Some(last.selection)
+            })
+        {
+            // When: last_drag still matches the live grid and committed highlight, no repaint is owed.
+            return false;
+        }
+        let replacement = drag_selection(grid, rebased, cursor, self.select_mode);
+        drop(parser);
+        let last_drag = key.map(|key| DragMemo {
+            key,
+            view_top,
+            cursor,
+            mode: self.select_mode,
+            selection: replacement,
+        });
         self.selection = Some(replacement);
         self.select_anchor = rebased.cell;
         if let Some(gesture) = self.pointer_gesture.as_mut() {
-            gesture.anchor = Some(rebased);
+            gesture.anchor = Some(SelectionAnchor { last_drag, ..rebased });
         }
         true
     }

@@ -389,6 +389,61 @@ fn scrollbar_fade_damages_exactly_the_drawn_track() {
     assert_eq!(plan.mode, RenderMode::Noop);
 }
 
+thread_local! {
+    pub(super) static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Compare against the symmetric set difference of the actual drawn rectangles, including
+/// reversed endpoints, empty spans, offscreen ranges and both ends crossing the viewport.
+#[test]
+fn ordered_selection_damage_matches_the_drawn_set_difference() {
+    let mut choices = vec![None, Some(Selection::new(5, 1))];
+    for first in [0, 5, 7, 12, 20] {
+        for last in [1, 5, 10, 12, 22] {
+            let mut selection = Selection::new(first, 2);
+            selection.extend(last, 7);
+            choices.push(Some(selection));
+        }
+    }
+    let rectangles = |selection: Option<&Selection>| {
+        selection
+            .map(|selected| {
+                crate::core::selection_quad_rects(selected, 5, 8, 10, 0.0, 0.0, 1.0, 1.0, &[])
+            })
+            .unwrap_or_default()
+    };
+    for before in &choices {
+        for after in &choices {
+            let first = rectangles(before.as_ref());
+            let second = rectangles(after.as_ref());
+            let mut expected: Vec<_> = first
+                .iter()
+                .filter(|rect| !second.contains(rect))
+                .chain(second.iter().filter(|rect| !first.contains(rect)))
+                .map(|rect| rect.1 as u16)
+                .collect();
+            expected.sort_unstable();
+            expected.dedup();
+            assert_eq!(
+                changed_selection_slots(before.as_ref(), after.as_ref(), 5, 8, 10),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn large_selection_damage_is_linear_in_visible_slots() {
+    // All middle rows coincide. The final row changes width but must only be emitted once.
+    let mut before = Selection::new(0, 0);
+    before.extend(511, 3);
+    let mut after = before;
+    after.extend(511, 4);
+    STEPS.set(0);
+    assert_eq!(changed_selection_slots(Some(&before), Some(&after), 0, 512, 80), [511]);
+    assert!((1..=1024).contains(&STEPS.get()), "{} comparisons", STEPS.get());
+}
+
 /// Extending a selection by one row damages only the rows whose selection quads differ: the
 /// old and new end rows, never the unchanged middle rows, and needs no grid dirt.
 #[test]

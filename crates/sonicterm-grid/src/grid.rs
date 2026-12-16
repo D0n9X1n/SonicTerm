@@ -217,9 +217,29 @@ impl FromIterator<usize> for RowSet {
     }
 }
 
+// Grid-local stamps restart on construction. Zero disables reuse if identities run out.
+static NEXT_GRID_IDENTITY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+// Ordering: Relaxed suffices because next issues unique identities and publishes no grid data.
+fn issue_grid_identity(next: &std::sync::atomic::AtomicU64) -> u64 {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut current = next.load(Relaxed);
+    while let Some(following) = current.checked_add(1) {
+        match next.compare_exchange_weak(current, following, Relaxed, Relaxed) {
+            Ok(_) => {
+                // When: compare_exchange_weak reserves current for this grid, no peer can reuse it.
+                return current;
+            }
+            Err(observed) => current = observed,
+        }
+    }
+    0
+}
+
 /// Terminal grid with scrollback.
 #[derive(Debug)]
 pub struct Grid {
+    identity: u64,
     /// Number of columns in the visible region.
     pub cols: u16,
     /// Number of rows in the visible region.
@@ -329,6 +349,20 @@ pub struct Grid {
 }
 
 impl Grid {
+    /// Key for repeated selection work on one grid, only while its counters can still advance.
+    /// The caller must also validate the gesture's screen, dimensions and eviction baseline.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn selection_content_key(&self) -> Option<(u64, u64)> {
+        (self.identity != 0
+            && self.content_seq < MAX_LINE_CONTENT_SEQ
+            && self.scrollback.stamp_ceiling() <= self.content_seq
+            && self.screen_epoch != u64::MAX
+            && self.size_generation != u64::MAX
+            && self.scrollback_evicted != u64::MAX)
+            .then_some((self.identity, self.content_seq))
+    }
+
     /// Create a new grid with the given column/row count and default settings.
     pub fn new(cols: u16, rows: u16) -> Self {
         let (cols, rows) = bounded_grid_size(u64::from(cols), u64::from(rows));
@@ -336,6 +370,7 @@ impl Grid {
         let scrollback_limit = bounded_scrollback_rows(cols, rows, scrollback_requested_limit);
         let visible = (0..rows).map(|_| make_row(cols)).collect();
         Self {
+            identity: issue_grid_identity(&NEXT_GRID_IDENTITY),
             cols,
             rows,
             visible,

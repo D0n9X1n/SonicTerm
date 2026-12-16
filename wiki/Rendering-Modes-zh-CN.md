@@ -342,6 +342,7 @@ wgpu 的 Validation、OutOfMemory 或 Internal 错误，或者设备丢失，都
 也没有其他损伤的修订号变化（例如 `set_autowrap` 引起的）在两条路径上同样规划为 `Noop`。
 
 光标、焦点、标签栏带、选区和滚动条的变化只损伤各自的区域（见[渲染与字体](Rendering-and-Fonts-zh-CN)）。
+选区损伤通过一次遍历比较两份按行排列的可见高亮矩形列表。高亮新增、移除、移动或改变尺寸时，该行只计一次。
 这种窄损伤只在 wgpu 保留路径绘制时生效：macOS，以及通过 wgpu 绘制的 Windows 或 Linux。降级路径
 对这些变化都重绘整个表面，Windows GDI 呈现器合成整帧，不读取损伤区域。
 
