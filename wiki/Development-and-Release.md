@@ -1424,10 +1424,18 @@ older run without it is read in historical mode: each job's evidence is the
 same-name artifact created inside its window, and its compare step stays one
 class. `--profile core|full|release` chooses the budget; a tag push defaults to
 `release`, which has none, and a pull request to `core`. Pass `--profile full`
-for `perf-full`. Of the jobs executed in an attempt, the later of `perf-result`
-and `compare-linux` determines the critical path (ties favor `perf-result`).
-Linux queue time counts even though the aggregate does not wait for Linux.
-A skipped Linux job adds no time.
+for `perf-full`. The last job to finish in an attempt determines the critical
+path (ties favor `perf-result`). Linux queue time counts even though the
+aggregate does not wait for Linux. A skipped Linux job adds no time.
+
+In the current layout, the report counts a comparison cancelled before runner
+assignment as queue time from the later of job creation and dependency readiness
+through cancellation, with zero runtime. It requires a completed cancellation,
+integer runner ID zero, an empty runner name and step list, and identical creation
+and start timestamps. The job stays on the dependency graph but adds no running
+macOS job to the concurrency view. A matching artifact for that attempt stops
+the report. The budget includes the final attempt’s `updated_at` tail after the
+last job. A timing result never establishes that the workflow succeeded.
 `--ci-run <id>` adds the macOS jobs' concurrency across the perf and CI runs, as
 evidence of contention, not of a quota. It exits 0 within budget, 1 over it,
 and 2 when the rows do not reconcile. The author runs it for a pull request's

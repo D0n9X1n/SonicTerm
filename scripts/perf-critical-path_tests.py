@@ -626,6 +626,105 @@ class CurrentLayoutTests(unittest.TestCase):
             PathAccountingTests.evidence_run(PathAccountingTests(), timing_overrides={"run_attempt": "2"})
 
 
+class UnassignedComparisonTests(unittest.TestCase):
+    """A cancelled comparison can have a clock interval but no runner, steps or timing evidence."""
+
+    mac = "macOS before/after comparison (full-1)"
+
+    def unassigned(self, name, created, finished):
+        """GitHub stamps the apparent start at creation even though no runner acquired the job."""
+        return dict(job(name, created, created, finished, runner=0, steps=[], conclusion="cancelled"), runner_name="")
+
+    def test_cancelled_wait_stays_on_the_path_without_inventing_execution(self):
+        # Creation can precede readiness. Only the interval after the plan finishes is runner wait.
+        waiting = self.unassigned(self.mac, 4, 90)
+        rows = [job(PLAN, 0, 1, 10), waiting, job(RESULT, 90, 92, 100, conclusion="failure")]
+        record = synthetic(rows, 101)
+        original = copy.deepcopy(record)
+        report = accounting.account(record, no_timing)
+        self.assertEqual(record, original)
+        attempt = report.attempts[0]
+        self.assertEqual(attempt.critical.names, [PLAN, self.mac, RESULT])
+        part = segment(attempt.critical, self.mac)
+        self.assertEqual((part.creation_wait_s, part.runner_queue_s, part.runtime_s), (0, 80, 0))
+        self.assertEqual((part.classes, part.compare), ({}, None))
+        self.assertIn("cancelled before runner assignment", accounting.render(report))
+        self.assertEqual(attempt.critical.total_s + attempt.tail_s, report.budget.elapsed_s)
+        self.assertEqual(accounting.macos_timeline([record]), [])
+
+    def test_retry_binds_only_its_own_timing_and_keeps_the_first_wait(self):
+        # The plan is inherited, not rerun. The assigned retry alone occupies a macOS runner.
+        plan = job(PLAN, 0, 1, 10)
+        record = synthetic([plan, self.unassigned(self.mac, 12, 90), job(RESULT, 90, 92, 100, conclusion="failure")], 101)
+        record["attempts"]["2"] = {"run_started_at": stamp(110), "updated_at": stamp(211)}
+        compare = step(accounting.COMPARE_STEP, 130, 190, 1)
+        record["jobs"]["2"] = [dict(plan, run_attempt=2, created_at=stamp(111)),
+                               job(self.mac, 112, 120, 200, attempt=2, steps=[compare]),
+                               job(RESULT, 200, 201, 210, attempt=2)]
+        evidence = f"perf-comparison-1-{SHA}-macOS-full-1-2"
+        record["artifacts"].append(artifact(evidence, 195))
+        timing = {"run_id": str(RUN_ID), "run_attempt": "2", "job": self.mac, "shard": "full-1",
+                  "marks": {mark: ORIGIN_S + offset for mark, offset in zip(accounting.TIMING_MARKS, (130, 132, 135, 185, 190))}}
+        report = accounting.account(record, {evidence: timing}.__getitem__)
+        first, retry = report.attempts
+        self.assertEqual(first.jobs[self.mac].runner_queue_s, 78)
+        self.assertEqual(retry.critical.names, [self.mac, RESULT])
+        self.assertEqual(retry.jobs[self.mac].compare["scenarios"], 50)
+        self.assertEqual((report.budget.elapsed_s, report.budget.rerun_waits_s), (211, [9]))
+        self.assertEqual([moment - ORIGIN_S for moment, _, _ in accounting.macos_timeline([record])], [120, 200])
+
+    def test_inherited_wait_never_occupies_a_runner(self):
+        # An inherited row has a new creation time; only the original row can prove nonassignment.
+        waiting = self.unassigned(self.mac, 0, 90)
+        record = synthetic([waiting, job(RESULT, 90, 92, 100, conclusion="failure")], 101)
+        record["attempts"]["2"] = {"run_started_at": stamp(110), "updated_at": stamp(150)}
+        record["jobs"]["2"] = [dict(waiting, run_attempt=2, created_at=stamp(111)),
+                               job(RESULT, 112, 115, 149, attempt=2, conclusion="failure")]
+        report = accounting.account(record, no_timing)
+        self.assertNotIn(self.mac, report.attempts[1].jobs)
+        record["jobs"] = dict(reversed(record["jobs"].items()))
+        self.assertEqual(accounting.macos_timeline([record]), [])
+
+    def test_unassigned_independent_job_keeps_its_note_off_the_path(self):
+        # Linux need not be a dependency of the aggregate for its queue interval to matter.
+        rows = [job(PLAN, 0, 1, 10), self.unassigned(LINUX, 15, 35), job(RESULT, 10, 11, 40)]
+        attempt = accounting.account(synthetic(rows, 41), no_timing).attempts[0]
+        self.assertEqual(attempt.critical.names, [PLAN, RESULT])
+        part = attempt.jobs[LINUX]
+        self.assertEqual((part.creation_wait_s, part.runner_queue_s, part.runtime_s), (5, 20, 0))
+        self.assertIn("cancelled before runner assignment", part.compare_note)
+
+    def test_ambiguous_rows_and_contradictory_artifacts_still_fail(self):
+        # Falsy IDs, incomplete metadata and an actual setup step are not evidence of nonexecution.
+        waiting = self.unassigned(self.mac, 10, 90)
+        for change in ({"runner_id": False}, {"runner_id": 0.0}, {"runner_id": 12}, {"runner_name": "assigned"},
+                       {"status": "queued"}, {"conclusion": "success"}, {"conclusion": "failure"},
+                       {"steps": None}, {"steps": [step("Set up job", 10, 11, 1)]}, {"started_at": stamp(11)}):
+            with self.subTest(change=change), self.assertRaises(accounting.AccountingError):
+                accounting.account(synthetic([dict(waiting, **change), job(RESULT, 90, 92, 100)], 101), no_timing)
+        for key in ("steps", "runner_name", "runner_id"):
+            incomplete = waiting.copy()
+            del incomplete[key]
+            with self.subTest(key=key), self.assertRaises(accounting.AccountingError):
+                accounting.account(synthetic([incomplete, job(RESULT, 90, 92, 100)], 101), no_timing)
+        with self.assertRaisesRegex(accounting.AccountingError, "artifact"):
+            accounting.account(synthetic([waiting], 91, [artifact(f"perf-comparison-1-{SHA}-macOS-full-1-1", 89)]), no_timing)
+        # A historical job still needs its window-bound evidence; a cancellation cannot predate a need.
+        with self.assertRaisesRegex(accounting.AccountingError, "artifacts"):
+            accounting.account(synthetic([waiting], 91), no_timing)
+        with self.assertRaisesRegex(accounting.AccountingError, "runner_queue"):
+            accounting.account(synthetic([job(PLAN, 0, 1, 95), waiting, job(RESULT, 95, 96, 100)], 101), no_timing)
+
+    def test_exit_code_measures_the_budget_not_workflow_success(self):
+        # Cancellation cannot reset the clock or silently convert an over-budget run to a pass.
+        for elapsed, expected in ((2700, 0), (2701, 1)):
+            record = synthetic([self.unassigned(self.mac, 0, 2690), job(RESULT, 2690, 2691, 2700, conclusion="failure")], elapsed)
+            output = io.StringIO()
+            with mock.patch.object(accounting, "fetch_record", return_value=record), contextlib.redirect_stdout(output):
+                self.assertEqual(accounting.main(["--run", str(RUN_ID), "--profile", "full"]), expected)
+            self.assertIn("cancelled before runner assignment", output.getvalue())
+
+
 class LinuxComparisonTests(unittest.TestCase):
     """The independent Linux job shares the plan and the elapsed budget, not the result's dependency chain."""
 

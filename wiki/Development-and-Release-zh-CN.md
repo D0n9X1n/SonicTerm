@@ -932,8 +932,14 @@ needs 链拆成兄弟等待、创建等待、runner 排队与运行时间类别�
 中途停止而 artifact 中没有 `timing.json` 的 job，其 compare 步骤保持为一个类别并附注说明；与运行不符的 `timing.json` 仍会
 终止报告。没有它的旧运行按历史模式读取：每个 job 的证据是在其时间窗口内创建的同名 artifact，其 compare 步骤保持为一个类别。
 `--profile core|full|release` 选择预算；tag 推送默认为没有预算的 `release`，pull request 默认为 `core`。
-对 `perf-full` 传入 `--profile full`。在本次 attempt 实际执行的 job 中，`perf-result` 与 `compare-linux` 中较晚结束的 job
-决定关键路径（同时结束时取 `perf-result`）。汇总不等待 Linux，但 Linux 排队时间仍计入预算。跳过的 Linux job 不计时。
+对 `perf-full` 传入 `--profile full`。本次 attempt 最后结束的 job 决定关键路径（同时结束时优先取 `perf-result`）。
+汇总不等待 Linux，但 Linux 排队时间仍计入预算。跳过的 Linux job 不计时。
+
+在当前布局中，若对比 job 在分配 runner 前取消，报告把从 job 创建与依赖就绪两者中较晚的时刻到取消的时间计入排队，
+运行时间为零。只有状态为已完成、结论为已取消、runner ID 为整数零、runner 名称与步骤列表均为空、创建与开始时间戳
+相同的 job 才按此处理。该 job 保留在依赖图中，但不增加并发视图中正在运行的 macOS job 数量。如果该次 attempt 有与之
+匹配的 artifact，报告会停止。预算包含最后一个 job 结束到最后一次 attempt 的 `updated_at` 之间的尾段时间。
+计时结果不代表工作流成功。
 `--ci-run <id>` 额外输出 perf 与 CI 两次运行中 macOS job 的并发情况，作为争用的证据，而不是配额的证据。它在预算内退出码为 0，
 超出为 1，job 行无法对上时为 2。由作者为 pull request 的证据运行它；工作流不会运行它。
 
