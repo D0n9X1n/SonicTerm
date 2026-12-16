@@ -2,6 +2,65 @@ use super::*;
 use crate::{shell_quote_posix, shell_quote_powershell, ShellDialect};
 use std::path::PathBuf;
 
+thread_local! {
+    pub(super) static SCALARS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static BULK_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn text_admission_matches_a_scalar_oracle_at_the_byte_limit() {
+    // Vary scalar widths, boundaries, embedded protocol-looking text and line endings. The
+    // oracle deliberately encodes one character at a time independently of the slice copier.
+    let pieces = ["", "a", "日", "é", "🦀", "\u{301}", "\r\n", "\0", "\x1b[201~"];
+    for first in pieces {
+        for second in pieces {
+            let text = format!("{first}{second}{first}");
+            for bracketed in [false, true] {
+                let mut oracle = Vec::new();
+                if bracketed {
+                    oracle.extend_from_slice(b"\x1b[200~");
+                }
+                for scalar in text.chars() {
+                    oracle.extend_from_slice(scalar.encode_utf8(&mut [0; 4]).as_bytes());
+                }
+                if bracketed {
+                    oracle.extend_from_slice(b"\x1b[201~");
+                }
+                assert_encoding(
+                    &UserPayload::Text(text.clone()),
+                    target(ShellDialect::Cmd, bracketed),
+                    &oracle,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn text_uses_no_scalar_callbacks_and_copies_only_admitted_bytes() {
+    // Count both preflight and output callbacks. A quoted path is the positive control for
+    // the scalar counter; even large refusals must not copy an admitted prefix.
+    let payload = UserPayload::Text("a日🦀".repeat(32768));
+    for bracketed in [false, true] {
+        let destination = target(ShellDialect::Posix, bracketed);
+        let needed = 262144 + if bracketed { 12 } else { 0 };
+        SCALARS.set(0);
+        BULK_BYTES.set(0);
+        let output = encode_payload(&payload, destination, needed).unwrap();
+        assert_eq!(output.len(), needed);
+        assert_eq!((SCALARS.get(), BULK_BYTES.get()), (0, needed));
+        BULK_BYTES.set(0);
+        assert_eq!(
+            encode_payload(&payload, destination, needed - 1),
+            Err(PasteRefusal::TooLarge { needed })
+        );
+        assert_eq!((SCALARS.get(), BULK_BYTES.get()), (0, 0));
+        let path = encode_payload(&paths(&["file name"]), destination, 128).unwrap();
+        assert_eq!(SCALARS.get(), 2 * path.len());
+        assert_eq!(BULK_BYTES.get(), 0);
+    }
+}
+
 fn target(dialect: ShellDialect, bracketed: bool) -> PasteTarget {
     PasteTarget { bracketed, dialect }
 }
@@ -209,6 +268,9 @@ fn exact_byte_limit_includes_multibyte_quote_doubling_and_guards() {
 #[test]
 fn checked_encoded_length_saturates_overflow_without_wrapping() {
     // Synthetic length terms reach the arithmetic boundary without allocating an impossible payload.
+    assert_eq!(text_len(usize::MAX, false), Ok(usize::MAX));
+    assert_eq!(text_len(usize::MAX - 12, true), Ok(usize::MAX));
+    assert_eq!(text_len(usize::MAX - 11, true), Err(PasteRefusal::TooLarge { needed: usize::MAX }));
     assert_eq!(checked_add_len(usize::MAX - 2, 1), Ok(usize::MAX - 1));
     assert_eq!(checked_add_len(usize::MAX - 1, 1), Ok(usize::MAX));
     assert_eq!(

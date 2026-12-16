@@ -59,10 +59,27 @@ pub fn encode_payload(
         return Err(PasteRefusal::TooLarge { needed });
     }
     let mut output = Vec::with_capacity(needed);
-    emit_payload(payload, target, |character| {
-        let mut utf8 = [0; 4];
-        output.extend_from_slice(character.encode_utf8(&mut utf8).as_bytes());
-    });
+    match payload {
+        UserPayload::Text(text) => {
+            // Clipboard text is already UTF-8. Copy it verbatim, even when it contains controls.
+            if target.bracketed {
+                output.extend_from_slice(PASTE_START.as_bytes());
+            }
+            output.extend_from_slice(text.as_bytes());
+            if target.bracketed {
+                output.extend_from_slice(PASTE_END.as_bytes());
+            }
+            #[cfg(test)]
+            paste_encoding_tests::BULK_BYTES
+                .set(paste_encoding_tests::BULK_BYTES.get() + output.len());
+        }
+        UserPayload::Paths(paths) => emit_paths(paths, target, |character| {
+            #[cfg(test)]
+            paste_encoding_tests::SCALARS.set(paste_encoding_tests::SCALARS.get() + 1);
+            let mut utf8 = [0; 4];
+            output.extend_from_slice(character.encode_utf8(&mut utf8).as_bytes());
+        }),
+    }
     debug_assert_eq!(output.len(), needed);
     Ok(output)
 }
@@ -72,32 +89,48 @@ fn checked_add_len(total: usize, additional: usize) -> Result<usize, PasteRefusa
 }
 
 fn encoded_len(payload: &UserPayload, target: PasteTarget) -> Result<usize, PasteRefusal> {
-    if let UserPayload::Paths(paths) = payload {
-        // When: `payload` holds native Paths, validate the complete list before any shell syntax is emitted.
-        for path in paths {
-            let value = path.to_str().ok_or(PasteRefusal::NonUnicodePath)?;
-            if value.chars().any(char::is_control) {
-                // When: any path carries terminal controls, reject the entire list before measuring or quoting a prefix.
-                return Err(PasteRefusal::ControlCharacter);
-            }
-            if target.dialect == ShellDialect::Cmd && value.contains(['"', '%', '!']) {
-                // When: cmd would reinterpret a quote or expansion in `value`, no quoted prefix can make the list safe.
-                return Err(PasteRefusal::CmdUnsafeCharacter);
-            }
+    let paths = match payload {
+        UserPayload::Text(text) => {
+            // When: Text has no shell quoting, its UTF-8 byte length needs only the destination's guards.
+            return text_len(text.len(), target.bracketed);
+        }
+        UserPayload::Paths(paths) => paths,
+    };
+    // Validate the complete list before measuring or quoting a prefix.
+    for path in paths {
+        let value = path.to_str().ok_or(PasteRefusal::NonUnicodePath)?;
+        if value.chars().any(char::is_control) {
+            // When: any path carries terminal controls, reject the entire list before measuring or quoting a prefix.
+            return Err(PasteRefusal::ControlCharacter);
+        }
+        if target.dialect == ShellDialect::Cmd && value.contains(['"', '%', '!']) {
+            // When: cmd would reinterpret a quote or expansion in `value`, no quoted prefix can make the list safe.
+            return Err(PasteRefusal::CmdUnsafeCharacter);
         }
     }
     let mut needed = Ok(0);
-    emit_payload(payload, target, |character| {
+    emit_paths(paths, target, |character| {
+        #[cfg(test)]
+        paste_encoding_tests::SCALARS.set(paste_encoding_tests::SCALARS.get() + 1);
         needed = needed.and_then(|total| checked_add_len(total, character.len_utf8()));
     });
     needed
 }
 
-// Both sizing and encoding traverse this exact stream after whole-list validation;
-// borrowing UserPayload prevents native paths from changing between the two passes.
-fn emit_payload(payload: &UserPayload, target: PasteTarget, mut emit: impl FnMut(char)) {
-    if matches!(payload, UserPayload::Paths(paths) if paths.is_empty()) {
-        // When: `matches!` identifies an empty path payload, suppress guards so a missing drop produces no terminal input.
+fn text_len(bytes: usize, bracketed: bool) -> Result<usize, PasteRefusal> {
+    let guards = if bracketed {
+        PASTE_START.len() + PASTE_END.len()
+    } else {
+        // When: bracketed is off, a destination can accept text up to the full transport limit.
+        0
+    };
+    checked_add_len(bytes, guards)
+}
+
+// Sizing and encoding traverse the same borrowed paths after whole-list validation.
+fn emit_paths(paths: &[PathBuf], target: PasteTarget, mut emit: impl FnMut(char)) {
+    if paths.is_empty() {
+        // When: paths is empty, suppress guards so a missing drop produces no terminal input.
         return;
     }
     if target.bracketed {
@@ -105,31 +138,22 @@ fn emit_payload(payload: &UserPayload, target: PasteTarget, mut emit: impl FnMut
             emit(character);
         }
     }
-    match payload {
-        UserPayload::Text(text) => {
-            for character in text.chars() {
-                emit(character);
-            }
+    for (index, path) in paths.iter().enumerate() {
+        if index != 0 {
+            emit(' ');
         }
-        UserPayload::Paths(paths) => {
-            for (index, path) in paths.iter().enumerate() {
-                if index != 0 {
-                    emit(' ');
+        let value = path.to_str().expect("native paths were validated before encoding");
+        match target.dialect {
+            ShellDialect::Posix | ShellDialect::Unknown => {
+                write_shell_quote_posix(value, &mut emit)
+            }
+            ShellDialect::PowerShell => write_shell_quote_powershell(value, &mut emit),
+            ShellDialect::Cmd => {
+                emit('"');
+                for character in value.chars() {
+                    emit(character);
                 }
-                let value = path.to_str().expect("native paths were validated before encoding");
-                match target.dialect {
-                    ShellDialect::Posix | ShellDialect::Unknown => {
-                        write_shell_quote_posix(value, &mut emit);
-                    }
-                    ShellDialect::PowerShell => write_shell_quote_powershell(value, &mut emit),
-                    ShellDialect::Cmd => {
-                        emit('"');
-                        for character in value.chars() {
-                            emit(character);
-                        }
-                        emit('"');
-                    }
-                }
+                emit('"');
             }
         }
     }

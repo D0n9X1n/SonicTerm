@@ -381,6 +381,10 @@ impl App {
 mod misc_tests;
 
 #[cfg(test)]
+#[path = "misc_paste_work_tests.rs"]
+mod misc_paste_work_tests;
+
+#[cfg(test)]
 #[path = "misc_quick_select_tests.rs"]
 mod misc_quick_select_tests;
 
