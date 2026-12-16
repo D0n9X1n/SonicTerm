@@ -6,7 +6,7 @@
 //! comparison read the same bytes without any fixture file being stored in the repository.
 //!
 //! On Windows there is no `/bin/sh`, so the harness binary itself is every pane's shell:
-//! `run_program` performs the same protocol and the same workload steps as the script.
+//! `run_program` follows the same protocol but keeps the shell for wide S13 typing.
 
 use std::io::Write;
 use std::path::Path;
@@ -168,9 +168,9 @@ pub(crate) fn role_script(plan: &Plan, scratch: &str, nonce: &str) -> String {
         script.push_str(&line);
         script.push('\n');
     }
-    for (role, workload) in plan.roles.iter().enumerate() {
+    for role in 0..plan.roles.len() {
         script.push_str(&format!("{role})\n"));
-        for line in workload_lines(*workload, role, nonce, bound_s) {
+        for line in workload_lines(plan, role, nonce, bound_s) {
             script.push_str("    ");
             script.push_str(&line);
             script.push('\n');
@@ -182,9 +182,21 @@ pub(crate) fn role_script(plan: &Plan, scratch: &str, nonce: &str) -> String {
     script
 }
 
-/// The shell lines that run `workload` as `role` after GO.
+/// The shell lines that run `plan`'s `role` after GO.
 #[cfg(any(unix, test))]
-fn workload_lines(workload: Workload, role: usize, nonce: &str, bound_s: u64) -> Vec<String> {
+fn workload_lines(plan: &Plan, role: usize, nonce: &str, bound_s: u64) -> Vec<String> {
+    let workload = plan.roles[role];
+    // When: zsh folds a long command in a narrow S13 pane, its redraw moves the echo off the predicted cell.
+    if plan.scenario == "S13"
+        && crate::scenarios::s13_wide_rows(plan.variant).is_some()
+        && role == 1
+        && workload == Workload::IdleShell
+    {
+        // The prompt admits typing only after raw mode succeeds. Only cat echoes each byte.
+        return vec![format!(
+            "stty raw -echo min 1 time 0 && printf '{PROMPT}' && exec /bin/cat -u"
+        )];
+    }
     let shell = vec![format!("export PS1='{PROMPT}'"), "exec /bin/zsh -f".to_owned()];
     let finish = vec![
         format!("printf '{}\\n'", sentinel_line(role, nonce)),
@@ -396,7 +408,7 @@ pub(crate) fn program_steps(workload: Workload) -> Vec<ProgramStep> {
 
 /// The role-script lines `step` stands for, written apart from `workload_lines` on purpose.
 ///
-/// A test requires the two to agree for every plan, so either one drifting fails it.
+/// Tests require parity except for the wide typing role, where both programs are pinned separately.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn posix_lines(
     step: &ProgramStep,

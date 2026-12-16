@@ -53,6 +53,42 @@ fn s13_typing_setup_selects_every_variant_without_changing_the_plan() {
 }
 
 #[test]
+fn wide_linear_echo_needs_the_current_cell_and_a_present_for_every_key() {
+    // Exercise the real prompt scan and sample lifecycle through repeated symbols and
+    // scrolls. A presentation before the byte or a parse without a presentation cannot win.
+    let (mut probe, pane) = typing_probe("S13", "wide-16");
+    let main = sonicterm_app::app::synthetic_main_window_id();
+    probe.role_panes = vec![u64::MAX, pane];
+    probe.role_pane(1).unwrap().parser.lock().resize(29, 3);
+    probe.app.__test_publish_pane_output(main, pane, b"READY 1\r\nperf$ ");
+    probe.driver = DriverState::Typing(probe.typing_driver(1, 600, 10, 2_000, 0).unwrap());
+    probe.run_scan(Instant::now());
+    let identity = probe.role_grid(1, prompt_identity).unwrap();
+    for index in 0..600 {
+        probe.s13_turn_spent = false;
+        assert!(probe.type_next(&(), Instant::now, |probe, _, character| {
+            credit_now(probe);
+            assert_eq!(probe.samples.len(), index, "premature credit at {index}");
+            probe.app.__test_publish_pane_output(main, pane, &[character as u8]);
+        }));
+        let seen = probe.echo_snapshot();
+        assert!(
+            matches!(seen, EchoSnapshot::Read { present: true, identity: current, .. } if current == identity)
+        );
+        let now = Instant::now();
+        probe.attribute(
+            &DispatchObservation { before: seen, after: seen, advanced: false },
+            now,
+            now,
+        );
+        assert_eq!(probe.samples.len(), index);
+        credit_now(&mut probe);
+        assert_eq!(probe.samples[index].reason, crate::record::CREDITED);
+    }
+    assert_eq!(probe.samples.len(), 600);
+}
+
+#[test]
 fn startup_records_the_presenter_on_every_host() {
     // macOS results need the presenter to show whether a run stayed on the hardware path.
     let source = concat!(

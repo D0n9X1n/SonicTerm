@@ -28,6 +28,24 @@ fn idle_role_script_is_pinned_line_for_line() {
 }
 
 #[test]
+fn only_the_wide_typing_role_uses_linear_echo() {
+    // A narrow editor can fold a long command. Only its typing pane needs raw input, and
+    // the prompt must not admit injections if stty failed. Windows keeps its shell.
+    for variant in ["wide-8", "wide-16", "wide-32"] {
+        for short in [false, true] {
+            let posix = plan_for("S13", variant, short, Host::Posix).unwrap();
+            let script = role_script(&posix, SCRATCH, NONCE);
+            let echo = "stty raw -echo min 1 time 0 && printf 'perf$ ' && exec /bin/cat -u";
+            assert!(script.contains(&format!("\n1)\n    {echo}\n    ;;\n")), "{variant}");
+            assert_eq!(script.matches("stty").count(), 1);
+            assert_eq!(script.matches("exec /bin/zsh -f").count(), posix.roles.len() - 2);
+            let windows = plan_for("S13", variant, short, Host::Windows).unwrap();
+            assert_eq!(program_steps(windows.roles[1]), [ProgramStep::Shell]);
+        }
+    }
+}
+
+#[test]
 fn every_role_script_is_pinned() {
     // A changed script changes what a scenario measures, so every plan's script is pinned.
     let actual: BTreeMap<String, String> = all_plans()

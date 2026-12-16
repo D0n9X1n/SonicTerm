@@ -234,12 +234,12 @@ pub(super) const ROLE_SCRIPT_PINS: &[(&str, &str)] = &[
     ("S13 default short", "b75d489e2b988e6baba4c76ce2daf92482ba65dace86b4b34b365bd63c47a868"),
     ("S13 sustained-4 full", "e55d0298c25c376d418ea07fa2c01c198a0a1bb22f13e2b9c65f7a69f9c5c866"),
     ("S13 sustained-4 short", "08699d8b061104e92ef78a6700441388fb86d6f552d2b0c848913efc996ec0bb"),
-    ("S13 wide-16 full", "17485db4898efe32b160c1bcb19115742599468390e1723c492e71f4a9bc7737"),
-    ("S13 wide-16 short", "fbdedc42b39e79a82cb16e7c898af0cc17519a494c1d4d4038402fb8fd678fc9"),
-    ("S13 wide-32 full", "eb2988c849267e83aeabd74dd91e7f65049bb961949c733f59cda5f7b5d637b5"),
-    ("S13 wide-32 short", "732cbc635fd2e79c8eb3fae5c1d299c3b277925c2219287f203665f00bd138a5"),
-    ("S13 wide-8 full", "a9bc577a491d856541906e59bcde576435ab888ab8bb7e4ed2709ba3726c1583"),
-    ("S13 wide-8 short", "2e3ce7f0863f8337b1cdf5c40ebc377d36f4cc09e9db528d13e36226571b2797"),
+    ("S13 wide-16 full", "22547cf4ff6f2f8495a68020b20d17b46fd7370dceec636985a83a29c1905c62"),
+    ("S13 wide-16 short", "8ee69d64bab5fa34269801a338210a47a0fc3154878eb0aaf33c3e2eb84e5d8e"),
+    ("S13 wide-32 full", "7038eb7679987272aebb1b581d9226b6fec2505096446d69e8e0e4550ee0c8b1"),
+    ("S13 wide-32 short", "1bad650dbd5082821f3762a497aecb76288d565502796ed886d309b24bc108fc"),
+    ("S13 wide-8 full", "5d0e49b77173fc1444e786f6bd7da6f7e6d3a907b4d3b32fa897187258fdcf31"),
+    ("S13 wide-8 short", "61cc2eb5c1f63edd79f1921002e53788cc6e6e371a0291884fbb65da8f3e2636"),
     ("S2 default full", "b8794652682021a93564b1a2821feb8336f918626dde0156749fc8245abf8864"),
     ("S2 default short", "0a29f4e7229a367ab9f687772abb28d8120420f2bcad9592f26e7cbd7a5accba"),
     ("S2 flood full", "c80b829c203c03d8a7bd02df240c39996c067ae4b80f88b02ad6576712eb477f"),
@@ -432,7 +432,7 @@ pub(super) fn a_laps_run_without_counters_keeps_render_timing_and_drops_frame_co
 
 #[test]
 pub(super) fn program_steps_mirror_posix_workload_lines() {
-    // The Windows program performs these steps, so they must be exactly what the POSIX script runs.
+    // Pin both sides of the wide typing exception. All other roles mirror the script.
     for plan in all_plans() {
         let bound_s = plan.timeout_s + ANCHOR_MARGIN_S;
         for (role, workload) in plan.roles.iter().enumerate() {
@@ -440,8 +440,16 @@ pub(super) fn program_steps_mirror_posix_workload_lines() {
                 .iter()
                 .flat_map(|step| posix_lines(step, role, NONCE, bound_s))
                 .collect();
-            let expected = workload_lines(*workload, role, NONCE, bound_s);
-            assert_eq!(mirrored, expected, "{} role {role}", plan_key(&plan));
+            let expected = workload_lines(&plan, role, NONCE, bound_s);
+            if plan.scenario == "S13" && plan.variant.starts_with("wide-") && role == 1 {
+                assert_eq!(mirrored, ["export PS1='perf$ '", "exec /bin/zsh -f"]);
+                assert_eq!(
+                    expected,
+                    ["stty raw -echo min 1 time 0 && printf 'perf$ ' && exec /bin/cat -u"]
+                );
+            } else {
+                assert_eq!(mirrored, expected, "{} role {role}", plan_key(&plan));
+            }
         }
     }
 }
