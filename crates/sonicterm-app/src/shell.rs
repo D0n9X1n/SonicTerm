@@ -152,6 +152,7 @@ impl ShellRunner {
             self.keymap,
             proxy,
             self.config_normalizer,
+            crate::app::GuardRecording::TotalsOnly,
         );
         app.set_process_privilege(self.process_privilege);
         if let Some(recorder) = self.breadcrumb_recorder {

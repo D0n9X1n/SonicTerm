@@ -932,8 +932,10 @@ histogram. With counters off, neither token is created; what remains is the
 and no allocation. These are totals per phase; they do not attribute a
 worker's wait to a particular frame.
 
-With counters on, the App also keeps raw guard-correlation records for an offline
-join, in `guard_correlation.rs`. Each pane's VT worker registers its section in
+Desktop shells collect these totals without retaining raw records. An `App`
+constructed directly with counters enabled, or a caller that forces counters on
+before the first window or pane, also records raw guard data for an offline join
+in `guard_correlation.rs`. In this mode each pane's VT worker registers its section in
 that pane's log before the `before_lock` read, outside the parser-guard scope,
 and publishes it with the section counters' own `before_lock` and `locked_at`
 reads. A section that unwinds is abandoned after its parser guard drops, so the
@@ -947,8 +949,8 @@ interval, and nothing is overwritten. Section, collection and take sequences sto
 at `u64::MAX`, and a refusal issues no identity. Every time counts from one
 process-wide clock epoch, set on first use; a time that cannot be converted is
 counted as unlocated. `App::take_guard_correlation_v1` swaps each log under its
-own mutex and never takes a parser lock. It returns `GateOff` without counters,
-and prunes a closed log once it is drained with nothing pending. The App
+own mutex and never takes a parser lock. It returns `GateOff` without raw recording,
+even if totals are enabled, and prunes a closed log once it is drained with nothing pending. The App
 correlates nothing itself.
 
 `PtyHandle::into_teardown` publishes closing and transfers the owned payload

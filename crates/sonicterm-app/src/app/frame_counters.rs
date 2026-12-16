@@ -323,8 +323,8 @@ pub(crate) struct AppFrameCounters {
     pub(crate) s10_watches: std::collections::HashMap<u64, super::perf_present::S10Watch>,
     /// The arming id the next S10 watch takes; starts at 1, so 0 never names an arming.
     pub(crate) next_s10_arming: u64,
-    /// Raw guard-correlation records: every pane's section log, the UI span store and the take sequence.
-    pub(crate) correlation: super::guard_correlation::GuardCorrelation,
+    /// Raw logs and spans need a consumer that drains them; aggregate counters are independent.
+    pub(crate) correlation: Option<super::guard_correlation::GuardCorrelation>,
     /// URL and path hover work on the event-loop thread.
     pub(crate) hover: HoverCounters,
     /// Event-loop search edit, revision refresh and presentation measurements.
@@ -422,8 +422,12 @@ pub(crate) enum DispatchKind {
 }
 
 impl AppFrameCounters {
-    /// Builds zeroed counters, as the gate does when it is on; app-module tests enable counting with it.
+    /// Explicit counter consumers can take the records collected from the first pane.
     pub(super) fn new() -> Self {
+        Self::with_recording(super::GuardRecording::WithRecords)
+    }
+
+    fn with_recording(recording: super::GuardRecording) -> Self {
         // Both activation paths build the counters here, so the run clock's epoch is set no later than now.
         epoch_in(constructor_epoch_cell());
         Self {
@@ -447,7 +451,8 @@ impl AppFrameCounters {
             closing: None,
             s10_watches: std::collections::HashMap::new(),
             next_s10_arming: 1,
-            correlation: super::guard_correlation::GuardCorrelation::new(),
+            correlation: matches!(recording, super::GuardRecording::WithRecords)
+                .then(super::guard_correlation::GuardCorrelation::new),
             hover: HoverCounters::default(),
             search: app::SearchCounters::default(),
             status_line: StatusLineCounters::default(),
@@ -477,8 +482,9 @@ impl AppFrameCounters {
     }
 
     /// The counters for a new App: on only when the `frame_counters` target admits DEBUG.
-    pub(crate) fn from_tracing() -> Option<Self> {
-        tracing::enabled!(target: "frame_counters", tracing::Level::DEBUG).then(Self::new)
+    pub(crate) fn from_tracing(recording: super::GuardRecording) -> Option<Self> {
+        tracing::enabled!(target: "frame_counters", tracing::Level::DEBUG)
+            .then(|| Self::with_recording(recording))
     }
 }
 

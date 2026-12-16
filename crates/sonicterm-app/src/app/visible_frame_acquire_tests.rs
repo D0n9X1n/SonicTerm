@@ -345,6 +345,38 @@ fn production_sources_record_spans_into_the_apps_take() {
     }
 }
 
+/// Both desktop window roles measure custody even though neither has a reader for raw spans.
+#[test]
+fn desktop_debug_collects_guard_totals_without_spans() {
+    use crate::app::guard_correlation::{GuardCorrelationTakeV1, RECORDER_ALLOCATIONS};
+    use tracing_subscriber::{layer::SubscriberExt, EnvFilter, Registry};
+    for child in [false, true] {
+        let (mut app, window, _, _, _) = fixture(child, false);
+        let before = RECORDER_ALLOCATIONS.with(std::cell::Cell::get);
+        let subscriber = Registry::default().with(EnvFilter::new("warn,frame_counters=debug"));
+        // Use the desktop counter policy with the fixture's two-pane geometry.
+        let desktop = sonicterm_logging::test_capture::with_default(subscriber, || {
+            crate::shell::WindowsShell::new(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            )
+            .into_app_for_test()
+        });
+        app.frame_counters = desktop.frame_counters;
+        let collected = sources(&mut app, window, child).ok().unwrap();
+        let totals = collected.counted.as_ref().expect("desktop counts custody");
+        assert!(collected.spans.is_none(), "child={child}");
+        let held = collected.try_collect(|| {}).ok().unwrap();
+        drop(held.guards);
+        drop(held.custody);
+        held.dispatch.unwrap().rendered();
+        assert_eq!(custody_counts(totals), (1, 1, 0));
+        assert!(matches!(app.take_guard_correlation_v1(), GuardCorrelationTakeV1::GateOff));
+        assert_eq!(RECORDER_ALLOCATIONS.with(std::cell::Cell::get), before);
+    }
+}
+
 /// The gate-off counterpart: an App without counters gives its sources no span store, and building, collecting
 /// and taking read no correlation clock and allocate no recording buffer; the take answers GateOff.
 #[test]

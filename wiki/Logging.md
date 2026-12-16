@@ -411,6 +411,12 @@ before that App creates its first window or pane; the App refuses afterwards.
 Forced counters count, and their lines appear only where the filter admits
 `frame_counters`.
 
+Desktop debug logging keeps totals and histograms, not raw parser sections or
+frame guard spans. A direct `App` with counters enabled also keeps raw records.
+Forcing counters on before the first window or pane enables raw recording even
+if totals are already on. `App::take_guard_correlation_v1` returns `GateOff`
+when raw recording is off. See [Memory](Memory) for buffer lifetimes.
+
 With the counters off, each instrumented path makes one check and stops there:
 no clock read, no atomic or thread-local write, and no allocation. With them on,
 the App allocates once its VT statistics, its dispatch totals, one line state per

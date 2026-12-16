@@ -1,6 +1,6 @@
 //! Raw guard-correlation records for the frame counters.
 //!
-//! While the counter gate is on, each pane's VT worker records every parser section it is about to lock
+//! While raw recording is on, each pane's VT worker records every parser section it is about to lock
 //! into a bounded per-pane log, and the event loop records each parser guard a counting frame holds into
 //! a bounded span store. Nothing is correlated here: [`super::App::take_guard_correlation_v1`] moves the
 //! completed records out, with every loss, refusal and still-pending section, for an offline join.
@@ -94,7 +94,7 @@ const _: () = assert!(std::mem::size_of::<LossIntervalV1>() == 16);
 /// What [`super::App::take_guard_correlation_v1`] found.
 #[derive(Debug)]
 pub enum GuardCorrelationTakeV1 {
-    /// The counter gate is off, so nothing is recorded.
+    /// Raw recording is off, even if the desktop is collecting aggregate counters.
     GateOff,
     /// The take sequence is exhausted; nothing was transferred.
     TakeExhausted,
@@ -828,8 +828,8 @@ impl super::App {
     /// for a worker's O(1) register/publish/abandon step (publish may also merge the 64-entry loss list).
     #[doc(hidden)]
     pub fn take_guard_correlation_v1(&mut self) -> GuardCorrelationTakeV1 {
-        match self.frame_counters.as_mut() {
-            Some(counters) => counters.correlation.take(),
+        match self.frame_counters.as_mut().and_then(|counters| counters.correlation.as_mut()) {
+            Some(correlation) => correlation.take(),
             None => GuardCorrelationTakeV1::GateOff,
         }
     }
@@ -841,9 +841,9 @@ impl super::App {
         pane_id: u64,
         counters: &mut Option<super::frame_counters::PaneFrameCounters>,
     ) -> Option<CorrelationOwner> {
-        let app = self.frame_counters.as_ref()?;
+        let correlation = self.frame_counters.as_ref()?.correlation.as_ref()?;
         let pane = counters.as_mut()?;
-        let (log, owner) = app.correlation.attach(pane_id);
+        let (log, owner) = correlation.attach(pane_id);
         pane.sections = Some(log);
         Some(owner)
     }

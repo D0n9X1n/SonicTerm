@@ -58,6 +58,7 @@ impl App {
             keymap,
             event_loop_proxy,
             identity_config_normalizer(),
+            GuardRecording::WithRecords,
         )
     }
 
@@ -68,6 +69,7 @@ impl App {
         keymap: Keymap,
         event_loop_proxy: Option<EventLoopProxy<UserEvent>>,
         config_normalizer: ConfigNormalizer,
+        recording: GuardRecording,
     ) -> Self {
         let config = Self::normalize_config(&config_normalizer, config);
         // The process staging is sized once by the first config; each App then sets the limit new
@@ -207,7 +209,7 @@ impl App {
             pending_exit: false,
             governor,
             session_finished: None,
-            frame_counters: super::frame_counters::AppFrameCounters::from_tracing(),
+            frame_counters: super::frame_counters::AppFrameCounters::from_tracing(recording),
             dispatch_redraws: super::redraw::DispatchRedraws::default(),
             pending_caption_close: Vec::new(),
             accessibility: Default::default(),

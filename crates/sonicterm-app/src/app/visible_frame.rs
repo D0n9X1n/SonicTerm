@@ -492,7 +492,8 @@ impl App {
         sources.spans = self
             .frame_counters
             .as_ref()
-            .map(|counters| std::rc::Rc::clone(&counters.correlation.spans));
+            .and_then(|counters| counters.correlation.as_ref())
+            .map(|correlation| std::rc::Rc::clone(&correlation.spans));
         Ok(sources)
     }
 

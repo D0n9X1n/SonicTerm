@@ -379,8 +379,11 @@ Outside the pane seams, the App's foreground-probe map holds at most one entry a
 one stored result per live pane, released with the pane, and at most one worker
 thread, reported as `live_fg_probe_workers`.
 
-With frame counters on, guard correlation holds an estimated 789,248 B per pane
-log: 32,768 section records (768 KiB), 64 abandoned entries and 64 loss
+Desktop debug logging collects frame totals without allocating raw guard logs
+or a span store. Thus closing a pane leaves no raw trace buffers in the desktop
+app. Direct `App` consumers with counters enabled, including the performance
+harness, retain records until they take them. In that mode guard correlation
+holds an estimated 789,248 B per pane log: 32,768 section records (768 KiB), 64 abandoned entries and 64 loss
 intervals, plus 256 B for the log itself inside its `Arc` (pane id, mutex and
 state, measured on 64-bit macOS). Each App holds an estimated 525,464 B span
 store: 16,384 spans (512 KiB), 64 loss intervals and 152 B for the store inside
@@ -729,4 +732,4 @@ aggregate understates the session.
 | Parser capture limits | `crates/sonicterm-vt/src/vt.rs`, `crates/sonicterm-vt/src/vt/staging.rs` |
 | PTY queue limits | `crates/sonicterm-io/src/pty.rs` |
 | Renderer retention and allocator report | `crates/sonicterm-gpu/src/core.rs` |
-| Guard-correlation records (frame counters only) | `crates/sonicterm-app/src/app/guard_correlation.rs` |
+| Guard-correlation records (raw recording only) | `crates/sonicterm-app/src/app/guard_correlation.rs` |

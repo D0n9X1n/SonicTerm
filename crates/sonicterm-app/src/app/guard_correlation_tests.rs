@@ -11,6 +11,65 @@ use crate::app::frame_counters::{clock_epoch, epoch_in, AppFrameCounters};
 use crate::app::guard_custody::{start_at, CustodyTotals, GuardCustody};
 use crate::lib_tests::CountAllocations;
 
+/// Exercise the shared shell startup path without a native window or process-wide tracing setup.
+fn debug_desktop() -> crate::app::App {
+    use tracing_subscriber::{layer::SubscriberExt, EnvFilter, Registry};
+    let subscriber = Registry::default().with(EnvFilter::new("warn,frame_counters=debug"));
+    sonicterm_logging::test_capture::with_default(subscriber, || {
+        crate::shell::LinuxShell::new(Default::default(), Default::default(), Default::default())
+            .into_app_for_test()
+    })
+}
+
+/// Counters survive pane retirement, but a desktop with no trace reader must never allocate
+/// recording buffers, even temporarily during startup or while publishing the pane's output.
+#[test]
+fn desktop_debug_counts_retired_panes_without_raw_buffers() {
+    let before = RECORDER_ALLOCATIONS.with(Cell::get);
+    let mut app = debug_desktop();
+    for _ in 0..100 {
+        let pane = app.__test_seed_counting_tab("churn");
+        let window = app.__test_main_window_id().unwrap();
+        assert_eq!(app.__test_publish_pane_output(window, pane, b"a"), [window]);
+        app.__test_invoke_close_active_pane();
+        assert!(app.main_panes().unwrap().is_empty());
+    }
+    let totals = app.frame_counters_snapshot().unwrap();
+    assert_eq!(totals.app.count("parse_bytes"), Some(100));
+    assert_eq!(totals.app.count("parser_sections"), Some(100));
+    assert_eq!(app.force_frame_counters_on(), Err(crate::app::FrameCountersTooLate));
+    assert_eq!(RECORDER_ALLOCATIONS.with(Cell::get) - before, 0);
+    assert!(matches!(app.take_guard_correlation_v1(), GuardCorrelationTakeV1::GateOff));
+}
+
+/// Direct consumers keep tracing-enabled records. Explicit opt-in before the first pane must
+/// also upgrade a counting desktop without replacing its accumulated statistics.
+#[test]
+fn direct_and_forced_consumers_keep_raw_evidence() {
+    use tracing_subscriber::{layer::SubscriberExt, EnvFilter, Registry};
+    let subscriber = Registry::default().with(EnvFilter::new("warn,frame_counters=debug"));
+    let direct = sonicterm_logging::test_capture::with_default(subscriber, || {
+        crate::app::App::new(Default::default(), Default::default(), Default::default())
+    });
+    let mut forced = debug_desktop();
+    let original = Arc::clone(&forced.frame_counters.as_ref().unwrap().vt);
+    forced.force_frame_counters_on().unwrap();
+    assert!(Arc::ptr_eq(&original, &forced.frame_counters.as_ref().unwrap().vt));
+    for mut app in [direct, forced] {
+        let pane = app.__test_seed_counting_tab("record");
+        let window = app.__test_main_window_id().unwrap();
+        assert_eq!(app.__test_publish_pane_output(window, pane, b"a"), [window]);
+        app.__test_invoke_close_active_pane();
+        let GuardCorrelationTakeV1::Taken(batch) = app.take_guard_correlation_v1() else {
+            panic!("the consumer must receive the retired pane's log");
+        };
+        assert_eq!(batch.panes.len(), 1);
+        assert_eq!(batch.panes[0].pane_id, pane);
+        assert!(batch.panes[0].closed);
+        assert_eq!(batch.panes[0].records.len(), 1);
+    }
+}
+
 /// The run clock's epoch, set before a test reads any correlation time.
 fn epoch() -> Instant {
     clock_epoch()

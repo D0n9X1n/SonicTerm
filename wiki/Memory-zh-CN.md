@@ -277,7 +277,9 @@ OSC 52 剪贴板读取在系统读取开始之前，先从自己的 64 MiB 应�
 在窗格接缝之外，App 的前台探测映射对每个存活窗格最多保存一个条目和一个结果，随窗格一起释放；
 worker 线程最多一个，以 `live_fg_probe_workers` 报告。
 
-开启帧计数器时，守卫关联每个窗格日志估计占用 789,248 B：32,768 条分段记录（768 KiB）、64 个放弃条目和
+桌面程序开启调试日志时只收集帧统计总量，不分配原始守卫日志或跨度存储，关闭窗格后不会留下原始跟踪缓冲区。
+直接构造 `App` 并启用计数器的调用方（包括性能测试程序）会保留记录直到提取。
+在此模式下，守卫关联的每个窗格日志估计占用 789,248 B：32,768 条分段记录（768 KiB）、64 个放弃条目和
 64 个丢失区间，另加日志本身在其 `Arc` 中的 256 B（窗格 id、互斥锁与状态，在 64 位 macOS 上测得）。
 每个 App 持有一个估计 525,464 B 的跨度存储：16,384 个跨度（512 KiB）、64 个丢失区间，以及存储在其 `Rc`
 中的 152 B（含 `RefCell` 借用状态）。估计值不含注册表向量的容量、每个窗格保留的句柄以及分配器开销。
@@ -548,4 +550,4 @@ grep 'memory::reclaimed' ~/.sonicterm/logs/sonicterm.log*
 | 解析器捕获上限 | `crates/sonicterm-vt/src/vt.rs`、`crates/sonicterm-vt/src/vt/staging.rs` |
 | PTY 队列上限 | `crates/sonicterm-io/src/pty.rs` |
 | 渲染器保留量与分配器报告 | `crates/sonicterm-gpu/src/core.rs` |
-| 守卫关联记录（仅帧计数器） | `crates/sonicterm-app/src/app/guard_correlation.rs` |
+| 守卫关联记录（仅在启用原始记录时） | `crates/sonicterm-app/src/app/guard_correlation.rs` |

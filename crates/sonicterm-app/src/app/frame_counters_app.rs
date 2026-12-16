@@ -6,7 +6,7 @@ use super::*;
 use crate::app::TabState;
 
 impl super::super::App {
-    /// Turn this App's frame counters on whatever the log filter says. Only an App that has
+    /// Enable frame totals and raw guard recording regardless of the log filter. Only an App that has
     /// created no window, pane or renderer accepts it, so no reader ever sees the gate change.
     ///
     /// # Errors
@@ -18,7 +18,11 @@ impl super::super::App {
             // When: `frame_counters_sealed` is set, a window or pane exists and may have read the gate.
             return Err(FrameCountersTooLate);
         }
-        self.frame_counters.get_or_insert_with(AppFrameCounters::new);
+        // An explicit consumer also needs raw records when desktop tracing already enabled totals.
+        let counters = self.frame_counters.get_or_insert_with(AppFrameCounters::new);
+        counters
+            .correlation
+            .get_or_insert_with(crate::app::guard_correlation::GuardCorrelation::new);
         Ok(())
     }
 
