@@ -430,8 +430,10 @@ after the source, with its guards, is dropped, so a PTY write can land between a
 presentation. The renderer clears no grid dirt. A presented frame returns one metadata
 `AckReceipt` per acknowledged pane: its index, pane id, revision, dirty generation, size
 generation, screen epoch, and rows. The window keeps them as its pending set. At its next
-successful collection, after viewport reconciliation and before planning, a receipt applies
-only when the same parser is held and the grid's size generation and screen epoch still match.
+successful collection, after viewport reconciliation and before planning, the window
+checks the pane id at the saved index. If the slot is absent or the id differs, it searches
+the held guards by pane id. A receipt applies only when the same parser is held and the
+grid's size generation and screen epoch still match.
 It then clears the receipt's rows that were last dirtied at or before the receipt's dirty
 generation, and keeps every row dirtied after assembly: each dirty row records the generation
 that set it. A resize or a screen switch renumbers the rows, so such a receipt is dropped, its

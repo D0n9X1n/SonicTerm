@@ -3,6 +3,62 @@
 use super::super::visible_frame_tests::*;
 use super::*;
 
+thread_local! {
+    pub(super) static ID_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn stable_receipts_check_one_identity_each_even_for_a_sparse_set() {
+    // Build tickets before locking. A receipt's index is its pane slot, not its
+    // ordinal in the subset that presented, and this work runs under all guards.
+    for count in [32_usize, 4, 1] {
+        let panes: Vec<_> =
+            (0..count).map(|_| Arc::new(Mutex::new(Parser::new(Grid::new(8, 3))))).collect();
+        let tickets: Vec<_> = panes
+            .iter()
+            .enumerate()
+            .map(|(index, parser)| {
+                let mut ticket = ticket_for(index as u64 + 10, parser);
+                ticket.receipt.index = index;
+                ticket
+            })
+            .collect();
+        let rect = Rect::new(0.0, 0.0, 80.0, 60.0);
+        let mut guards: ParserGuards<'_> = panes
+            .iter()
+            .enumerate()
+            .map(|(index, parser)| (index as u64 + 10, parser.lock(), rect))
+            .collect();
+        ID_CHECKS.set(0);
+        for ticket in &tickets {
+            assert!(apply_ticket(ticket, &mut guards));
+        }
+        let all = ID_CHECKS.replace(0);
+        assert!(apply_ticket(tickets.last().unwrap(), &mut guards));
+        assert_eq!((all, ID_CHECKS.get()), (count, 1), "{count} panes");
+    }
+}
+
+#[test]
+fn moved_receipts_follow_the_parser_not_the_slot() {
+    // A transferred pane disappears from its old owner. Reordering or shrinking the
+    // receiving layout must not apply the ticket to a neighbour with the same shape.
+    let target = Arc::new(Mutex::new(Parser::new(Grid::new(8, 3))));
+    let other = Arc::new(Mutex::new(Parser::new(Grid::new(8, 3))));
+    let rect = Rect::new(0.0, 0.0, 80.0, 60.0);
+    for index in [0, usize::MAX] {
+        target.lock().grid_mut().mark_all_dirty();
+        let mut ticket = ticket_for(7, &target);
+        ticket.receipt.index = index;
+        let mut guards = vec![(8, other.lock(), rect)];
+        assert!(!apply_ticket(&ticket, &mut guards));
+        guards.push((7, target.lock(), rect));
+        assert!(apply_ticket(&ticket, &mut guards));
+        assert_eq!(guards[1].1.grid().dirty_count(), 0);
+        assert!(guards[0].1.grid().dirty_count() > 0);
+    }
+}
+
 /// The ticket rule on bare grids: a ticket applies only through the guard of its own pane and parser,
 /// and only while size generation and screen epoch match. It clears the rows the frame drew and keeps
 /// every row dirtied after assembly: a parse keeps the row it wrote, `mark_all_dirty` keeps every row.
