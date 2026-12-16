@@ -300,6 +300,9 @@ pub struct TabBar {
     /// `(tab_min_width, tab_max_width)` in logical pixels, as the last
     /// `refresh_content_widths` pass laid the bar out with them; `None` until then.
     laid_out_limits: Option<(f32, f32)>,
+    /// Invalidated by mark edits, visits and topology changes. The mark sequence alone misses
+    /// removals, changed durations and renumbering. Empty summaries need no backing allocation.
+    current_marks: std::sync::OnceLock<Vec<(usize, TabMarks)>>,
     /// Bumped by each mark a tab newly gets.
     mark_seq: u64,
     /// The tab and kind of the newest mark.
@@ -683,6 +686,7 @@ impl TabBar {
         // A visited tab no longer needs the user.
         let active = self.active;
         if let Some(tab) = self.tabs.get_mut(active) {
+            self.current_marks.take();
             tab.marks = TabMarks::default();
         }
     }
@@ -703,6 +707,8 @@ impl TabBar {
             // When: no tab has index, there is nothing to mark.
             return false;
         };
+        // The callback may unwind after a partial edit, so invalidate before calling it.
+        self.current_marks.take();
         let before = tab.marks;
         update(&mut tab.marks);
         let after = tab.marks;
@@ -744,6 +750,7 @@ impl TabBar {
     pub fn push(&mut self, tab: Tab) -> TabId {
         let before = self.active_id();
         let id = tab.id;
+        self.current_marks.take();
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
         self.note_activation(before);
@@ -792,6 +799,7 @@ impl TabBar {
         let before = self.active_id();
         let idx = index.min(self.tabs.len());
         let id = tab.id;
+        self.current_marks.take();
         self.tabs.insert(idx, tab);
         self.active = idx;
         self.note_activation(before);
@@ -806,6 +814,7 @@ impl TabBar {
         let had_tabs = !self.tabs.is_empty();
         let idx = index.min(self.tabs.len());
         let id = tab.id;
+        self.current_marks.take();
         self.tabs.insert(idx, tab);
         // The active tab keeps its identity: an insert at or before its slot moves it right.
         self.active += usize::from(had_tabs && idx <= self.active);
@@ -819,6 +828,7 @@ impl TabBar {
     pub fn close(&mut self, id: TabId) {
         let before = self.active_id();
         if let Some(pos) = self.tabs.iter().position(|candidate| candidate.id == id) {
+            self.current_marks.take();
             self.tabs.remove(pos);
             // Three cases for adjusting `active` after removing `pos`:
             //  - pos < active: every index above `pos` shifts down by 1,
@@ -896,6 +906,7 @@ impl TabBar {
             // there is no move to make and the drag is ignored.
             return;
         }
+        self.current_marks.take();
         let moved = self.tabs.remove(from);
         self.tabs.insert(to, moved);
         self.active = if self.active == from {
@@ -922,6 +933,7 @@ impl TabBar {
     pub fn detach(&mut self, id: TabId) -> Option<Tab> {
         let before = self.active_id();
         let pos = self.tabs.iter().position(|candidate| candidate.id == id)?;
+        self.current_marks.take();
         let tab = self.tabs.remove(pos);
         if pos < self.active {
             self.active -= 1;

@@ -3,6 +3,138 @@
 use super::super::status_line_tests::*;
 use super::*;
 
+/// The recording strips run real sync but draw no views, isolating mark projection from the
+/// owned local input each rendered view needs. Compare the same windows at a fixed instant.
+#[test]
+fn unchanged_alerts_add_no_allocations_to_strip_sync() {
+    let mut readings = Vec::new();
+    for (visible, listed, listening) in
+        [(true, true, false), (true, false, false), (false, true, true), (true, false, true)]
+    {
+        let mut app = app_with_strip(visible);
+        app.config.status_line.left = Some(Vec::new());
+        app.config.status_line.center = Some(Vec::new());
+        app.config.status_line.right =
+            Some(if listed { vec![StatusSegmentId::Alerts] } else { Vec::new() });
+        let [main, child] = seed_recorded_windows(&mut app);
+        if listening {
+            let mut reader = crate::app::accessibility::WindowAccessibility::default();
+            reader.active = true;
+            app.accessibility.insert(main, reader);
+        }
+        for window in app.registry.windows.values_mut() {
+            for _ in 0..100 {
+                window.tabs.push(sonicterm_ui::tabs::Tab::new("quiet"));
+            }
+            window.tabs.activate(0);
+        }
+        let now = Instant::now();
+        let measure = |app: &mut App| {
+            let wake = app.sync_status_line(now);
+            let counter = crate::lib_tests::CountAllocations::start();
+            let repeated = app.sync_status_line(now);
+            let allocations = counter.count();
+            drop(counter);
+            assert_eq!(repeated, wake);
+            (wake, allocations)
+        };
+        let (wake, quiet) = measure(&mut app);
+        assert_eq!(
+            app.registry.windows[&main].alert_settings.is_some(),
+            visible && listed || listening
+        );
+        assert_eq!(app.registry.windows[&child].alert_settings.is_some(), visible && listed);
+        for window in app.registry.windows.values_mut() {
+            for index in 1..100 {
+                window.tabs.mark(index, |marks| marks.bell = true);
+            }
+        }
+        if !(visible && listed) {
+            // Even the first sync after a mutation must skip the visual projection. Listening
+            // enables recording, but accessible inputs are read independently on request.
+            let counter = crate::lib_tests::CountAllocations::start();
+            let _ = app.sync_status_line(now);
+            assert_eq!(counter.count(), quiet);
+        }
+        let (marked_wake, marked) = measure(&mut app);
+        assert_eq!(marked_wake, wake);
+        readings.push((visible, listed, listening, quiet, marked));
+    }
+    eprintln!(
+        "strip sync (visible, listed, listening, unmarked allocs, marked allocs): {readings:?}"
+    );
+    assert!(readings.iter().all(|(_, _, _, quiet, marked)| quiet == marked), "{readings:?}");
+}
+
+/// Compare both consumers to a fresh walk, including when the local window is the only one
+/// without marks. A reader may request fresh inputs between two visual syncs.
+fn check_alert_inputs(app: &App) {
+    let windows = &app.registry.windows;
+    let marked = marked_window_count(windows);
+    for (window_id, window) in windows.iter() {
+        let expected = AlertsInput {
+            tabs: window
+                .tabs
+                .tabs()
+                .iter()
+                .enumerate()
+                .filter(|(_, tab)| tab.marks.is_marked())
+                .map(|(index, tab)| (index + 1, tab.marks))
+                .collect(),
+            other_windows: windows
+                .iter()
+                .filter(|(other, candidate)| {
+                    *other != window_id
+                        && candidate.tabs.tabs().iter().any(|tab| tab.marks.is_marked())
+                })
+                .count(),
+        };
+        assert_eq!(alert_input(window, marked), expected);
+        let mut inputs = app.accessible_inputs(*window_id).unwrap();
+        assert_eq!(inputs.alerts, expected);
+        let ids = [StatusSegmentId::Alerts];
+        let actual = app.accessible_view(&ids, &inputs);
+        inputs.alerts = expected;
+        assert_eq!(actual, app.accessible_view(&ids, &inputs));
+    }
+}
+
+#[test]
+fn strip_and_reader_track_current_marks_across_windows_without_a_new_stamp() {
+    // The renderer stand-ins skip view building. Exercise the same projection as the drawn
+    // strip directly, and the real reader path while hidden and after a config change.
+    let mut app = app_with_strip(true);
+    let [main, child] = seed_recorded_windows(&mut app);
+    let now = Instant::now();
+    let _ = app.sync_status_line(now);
+    for window in app.registry.windows.values_mut() {
+        for _ in 0..3 {
+            window.tabs.push(sonicterm_ui::tabs::Tab::new("work"));
+        }
+        window.tabs.activate(0);
+        window.tabs.mark(1, |marks| marks.finished_secs = Some(8));
+    }
+    check_alert_inputs(&app);
+    let tabs = &mut app.registry.windows.get_mut(&main).unwrap().tabs;
+    tabs.mark(1, |marks| marks.finished_secs = Some(12));
+    tabs.reorder(1, 2);
+    check_alert_inputs(&app);
+    app.toggle_status_line();
+    let tabs = &mut app.registry.windows.get_mut(&main).unwrap().tabs;
+    let moved = tabs.detach(tabs.tabs()[2].id).unwrap();
+    let moved_id = moved.id;
+    app.registry.windows.get_mut(&child).unwrap().tabs.insert_inactive(0, moved);
+    check_alert_inputs(&app);
+    app.registry.windows.get_mut(&child).unwrap().tabs.close(moved_id);
+    check_alert_inputs(&app);
+    app.registry.windows.get_mut(&child).unwrap().tabs.activate(1);
+    check_alert_inputs(&app);
+    app.config.status_line.right = Some(Vec::new());
+    app.toggle_status_line();
+    app.registry.windows.get_mut(&main).unwrap().tabs.mark(1, |marks| marks.notify = true);
+    check_alert_inputs(&app);
+}
+
 #[test]
 fn reload_failure_keeps_the_parse_error_line_only_when_named() {
     // `Config: ✗ line 12` needs the line from the TOML error; an error without one shows no line.

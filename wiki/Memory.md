@@ -212,6 +212,12 @@ One pane report contains nine disjoint seams:
 `total_bytes` is their sum. `largest_seam` names the largest part. A
 `session retention` line sums the same fields across sampled panes.
 
+Each tab bar caches its current alert list on demand, with one entry per marked
+tab in display order and no heap allocation for an empty list. A mark edit, visit
+or tab layout change (insert, move or remove) drops the list. A visible strip that
+lists alerts counts marked windows once per pass. Strip and reader inputs copy
+only their own window's list. The cache belongs to the tab bar, not the reader.
+
 The status line's accessibility state is not a pane seam. While a screen reader is
 connected, each terminal window keeps its exposed segments, the announcement text,
 at most one queued announcement per segment, the last text each segment said, and

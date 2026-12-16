@@ -394,17 +394,19 @@ pub(crate) fn classify_render(
     }
 }
 
-/// How this window's frames are rendered.
-/// The tabs of `window` that carry a mark, numbered from 1.
-pub(super) fn marked_tabs(window: &WindowState) -> Vec<(usize, sonicterm_ui::tabs::TabMarks)> {
-    window
-        .tabs
-        .tabs()
-        .iter()
-        .enumerate()
-        .filter(|(_, tab)| tab.marks.is_marked())
-        .map(|(index, tab)| (index + 1, tab.marks))
-        .collect()
+/// Count each window once, regardless of how many of its tabs are marked.
+pub(super) fn marked_window_count(windows: &crate::app::WindowMap) -> usize {
+    windows.values().filter(|window| !window.tabs.current_marks().is_empty()).count()
+}
+
+/// Copy only the local list. `marked_windows` includes this window and is valid until the next
+/// tab or mark mutation; the strip pass changes neither while building its inputs.
+pub(super) fn alert_input(window: &WindowState, marked_windows: usize) -> AlertsInput {
+    let tabs = window.tabs.current_marks();
+    AlertsInput {
+        tabs: tabs.to_vec(),
+        other_windows: marked_windows - usize::from(!tabs.is_empty()),
+    }
 }
 
 /// `window`'s health: reload failures, how it renders, and whether it waits on GPU recovery.

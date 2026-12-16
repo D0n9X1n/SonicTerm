@@ -42,6 +42,26 @@ impl TabMarks {
     }
 }
 
+impl super::TabBar {
+    /// Current marks in display order, paired with one-based tab numbers for the strip and reader.
+    /// Unlike reconnect summaries, a visit removes the tab from this list.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn current_marks(&self) -> &[(usize, TabMarks)] {
+        self.current_marks.get_or_init(|| {
+            self.tabs
+                .iter()
+                .enumerate()
+                .filter_map(|(index, tab)| {
+                    #[cfg(test)]
+                    tabs_marks_tests::VISITS.set(tabs_marks_tests::VISITS.get() + 1);
+                    tab.marks.is_marked().then_some((index + 1, tab.marks))
+                })
+                .collect()
+        })
+    }
+}
+
 /// Source of mark stamps: process-wide and increasing, so a stamp a tab recorded in one window
 /// compares with one read in another after the tab moves.
 static NEXT_MARK_STAMP: AtomicU64 = AtomicU64::new(1);
