@@ -268,7 +268,11 @@ or null without overflow. Only complete V1 intervals ending strictly before
 any cutoff qualify. An attempt or retained release crossing
 either edge excludes the interval. The report counts failed attempts overlapping
 a same-pane worker interval of at least 2 ms through the pre-unlock read, and
-lists uncertain overlaps separately. Shorter upper bounds are not retained.
+lists uncertain overlaps separately. Within the confirmed long overlaps,
+`long_covering_deadline` counts probes for which one such worker had already
+locked at probe start and had not yet begun unlocking at the shared deadline.
+It uses the remaining budget, not the time at which the wait returned.
+Shorter upper bounds are not retained.
 The probes can alter scheduling. These observations do not assign a cause,
 change any verdict or measure the base. See [Logging](Logging).
 

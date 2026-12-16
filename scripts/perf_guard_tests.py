@@ -178,9 +178,25 @@ class GuardCorrelationTests(unittest.TestCase):
 
         result = join(binding, worker, missed)
         self.assertEqual(result["windows"][0]["long_overlaps"], 1)
+        self.assertEqual(result["windows"][0]["long_covering_deadline"], 1)
+        # A long hold can end before the deadline, start after the probe, or touch both
+        # bounds exactly. Compare the pre-unlock clock, never the delayed timeout return.
+        locked = typing["panes"][0]["records"][0]["locked_at_ns"]
+        for probe, deadline, kind, expected in (
+                (locked, locked + 2_000_000, 2, 1),
+                (start + 1_001_000, start + 3_000_000, 3, 1),
+                (start + 1_001_000, start + 3_000_001, 2, 0),
+                (locked - 1, start + 2_000_000, 3, 0),
+                (locked + 1, start + 2_000_000, 1, 1),
+                (locked + 1, locked, 0, 0)):
+            attempt = dict(missed, records=[[2, 7, probe, deadline, start + 5_000_000, kind]])
+            window = join(binding, worker, attempt)["windows"][0]
+            self.assertEqual(window["long_overlaps"], int(kind != 0))
+            self.assertEqual(window["long_covering_deadline"], expected)
         unsure = dict(worker, records=[[2, start + 2000, start + 3_100_000]])
         window = join(binding, unsure, missed)["windows"][0]
         self.assertEqual((window["long_overlaps"], window["uncertain_overlaps"]), (0, 1))
+        self.assertEqual(window["long_covering_deadline"], 0)
         for invalid in (dict(worker, pid=23), dict(worker, checked=2), dict(worker, dropped=1),
                         dict(worker, records=[[2, start + 3_000_000, start]]), dict(worker, checked=True)):
             self.assertEqual(join(binding, invalid, missed)["status"], "unavailable")
@@ -192,6 +208,7 @@ class GuardCorrelationTests(unittest.TestCase):
             crossed = join(binding, worker, dict(missed, records=[]))["windows"][0]
             self.assertEqual(crossed["status"], "incomplete")
             self.assertNotIn("long_overlaps", crossed)
+            self.assertNotIn("long_covering_deadline", crossed)
 
     def test_worker_capacity_loss_only_allows_intervals_strictly_before_every_cutoff(self):
         # Each worker fills its candidate buffer at a different boundary. Even a window ending

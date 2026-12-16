@@ -108,7 +108,7 @@ def _read(take: dict, digest: str, lines: Iterable[str]) -> tuple[list, list, in
                          and pane in panes, "invalid miss identity")
                 _require(subtype < len(_KINDS) and start <= end and deadline <= end
                          and (start >= deadline if subtype == 0 else start < deadline), "invalid attempt bounds")
-                misses.append((pane, start, end, subtype))
+                misses.append((pane, start, deadline, end, subtype))
                 previous = seq
         else:
             raise ValueError("unknown release record")
@@ -131,12 +131,12 @@ def _window(window: dict, holds: list, misses: list, cutoff: int | None) -> dict
 
     # Check incoming as well as outgoing edges before filtering by acquisition time.
     if any(crosses(locked, after) for _, locked, _, after in holds) or any(
-            crosses(start, end) for _, start, end, _ in misses):
+            crosses(start, end) for _, start, _, end, _ in misses):
         return dict(bounds, status="incomplete", reason="release or attempt crosses an edge")
     attempts = {kind: 0 for kind in _KINDS}
-    long_overlaps = uncertain_overlaps = 0
+    long_overlaps = uncertain_overlaps = long_covering_deadline = 0
     local = [entry for entry in holds if left <= entry[1] < right]
-    for pane, start, end, subtype in misses:
+    for pane, start, deadline, end, subtype in misses:
         if not left <= start < right:
             continue
         attempts[_KINDS[subtype]] += 1
@@ -149,12 +149,15 @@ def _window(window: dict, holds: list, misses: list, cutoff: int | None) -> dict
                 continue
             if before - locked >= _BUDGET_NS and before > start:
                 long_overlaps += 1
+                # Same-pane sections are sequential. Only the first overlapping long section
+                # can cover the start; the probe may have less than the full collection budget.
+                long_covering_deadline += int(locked <= start and before >= deadline)
                 break
             possible = True
         else:
             uncertain_overlaps += int(possible)
     return dict(bounds, status="observed", attempts=attempts, candidates=len(local), long_overlaps=long_overlaps,
-                uncertain_overlaps=uncertain_overlaps)
+                long_covering_deadline=long_covering_deadline, uncertain_overlaps=uncertain_overlaps)
 
 
 def release_report(take: dict, report: dict, digest: str, lines: Iterable[str]) -> dict:

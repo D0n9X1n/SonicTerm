@@ -706,7 +706,9 @@ keeps its first 128 candidates without overwriting them. An unreadable clock
 counts as a drop but not a check; a candidate beyond capacity counts as both.
 This lets the reader distinguish a known lost suffix from an unknown gap. A binding
 row identifies the written sidecar. The upper bound can include time when the
-worker was not scheduled. See [Development and release](Development-and-Release).
+worker was not scheduled. Only the pre-unlock read can show that a worker still
+held the parser at the deadline. A skipped probe has no wait interval.
+See [Development and release](Development-and-Release).
 
 Every event-loop-thread lock of a pane's parser goes through one `lock_parser`
 helper. Inside a dispatch of an App whose counters are on, it reads the clock
