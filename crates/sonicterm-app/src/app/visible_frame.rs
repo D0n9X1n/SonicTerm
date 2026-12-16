@@ -255,7 +255,8 @@ impl VisibleFrameSources {
     }
 
     /// [`Self::try_collect`] with an explicit parser acquisition and budget, the seam its tests drive.
-    // Lock order: parser then images; test observations borrow image_visits then image_clones briefly.
+    // Lock order: parser then images or a brief UI store borrow on a miss. Tests also borrow
+    // image_visits then image_clones briefly.
     pub(super) fn try_collect_with<S>(
         &self,
         acquire: &impl ParserAcquire,
@@ -291,15 +292,32 @@ impl VisibleFrameSources {
             super::guard_custody::GuardCustody,
             super::guard_custody::DispatchClock,
         )> = None;
+        #[cfg(feature = "perf-counters")]
+        let sequence = collection.as_ref().and_then(|current| current.sequence());
         let mut guards = Vec::with_capacity(self.entries.len());
         for (index, entry) in self.entries.iter().enumerate() {
             let parser = match acquire_parser(acquire, entry.id, &entry.parser, deadline) {
                 Ok(parser) => parser,
-                Err(kind) => {
-                    // When: a parser is contended, the earlier guards are released, then their custody closes.
+                Err(failure) => {
+                    // When: a parser is contended, retain the observation before releasing earlier guards.
+                    // Only the opt-in timeout case needs one extra clock read.
+                    #[cfg(feature = "perf-counters")]
+                    if let Some(store) = &self.spans {
+                        if let Some(misses) = store.borrow_mut().misses.as_mut() {
+                            let end = failure.end.unwrap_or_else(|| acquire.now());
+                            misses.note(
+                                sequence,
+                                entry.id,
+                                failure.start,
+                                deadline,
+                                end,
+                                failure.subtype,
+                            );
+                        }
+                    }
                     drop(guards);
                     drop(timing);
-                    note(waited_us(), Some((index, kind)));
+                    note(waited_us(), Some((index, failure.kind)));
                     return Err(FrameUnavailable::Contended { pane_id: entry.id, images: false });
                 }
             };

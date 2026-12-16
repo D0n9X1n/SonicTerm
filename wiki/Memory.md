@@ -404,7 +404,13 @@ allocates a replacement set before it swaps, so the taken buffers and their
 replacements coexist until the caller drops the transfer. A closed pane's log is
 freed once a take has pruned it and its worker has dropped its handle. A counting
 collection keeps 32 individual guard slots and an overflow summary on the stack
-(824 B in total on 64-bit macOS). None of it is charged
+(824 B in total on 64-bit macOS). A `perf-counters` build adds one optional
+pointer to each log and the span store (264 B and 160 B of metadata respectively).
+Opted-in S13 release diagnostics preallocate up to 128 triples of 64-bit numbers
+for each of at most 32 panes, plus 256 six-word UI rows: 108 KiB of record slots
+per set. A take can hold two sets plus metadata and temporary JSON. The first
+three takes each write at most 32 worker lines, one UI line and one binding line.
+None of it is charged
 to a ledger owner or reported in a memory sample. With counters off, no recording
 buffer is allocated and no correlation clock or lock is taken, but the `Option`
 fields and the larger custody and source types still cost their layout. The

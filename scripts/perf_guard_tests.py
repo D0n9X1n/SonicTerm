@@ -155,6 +155,44 @@ class GuardCorrelationTests(unittest.TestCase):
         self.assertEqual(duplicate["verdict"], "incomplete")
         self.assertIn("not unique", " ".join(duplicate["reasons"]))
 
+    def test_release_bounds_reject_crossings_loss_and_unbound_records(self):
+        # One miss intersects a definite long hold. V1 alone cannot see an unlock crossing an
+        # edge, so vary only these extra clocks, then vary the identity and accounting fields.
+        import perf_guard_release
+        takes = typing_takes()
+        report = self.windows(takes)
+        typing = takes[1]
+        start = typing["window"]["start_ns"]
+        common = dict(schema=1, pid=4242, take_seq=2, taken_at_ns=typing["taken_at_ns"])
+        binding = dict(common, kind="binding", phase_index=1, phase_name="typing", run_nonce=typing["run_nonce"],
+                       harness_hash=typing["harness_hash"], sha256="ab" * 32)
+        worker = dict(common, kind="worker", pane_id=7, checked=1, dropped=0,
+                      records=[[2, start + 3_000_000, start + 3_100_000]])
+        missed = dict(common, kind="ui", dropped=0, records=[[2, 7, start + 100, start + 2_000_100, start + 2_000_200, 2]])
+        typing["spans"]["spans"] = []
+        typing["spans"]["spans_issued"] = 0
+
+        def join(*rows):
+            return perf_guard_release.release_report(typing, report, binding["sha256"],
+                [f" WARN sonic::perf_release: release_bounds {json.dumps(row)}" for row in rows])
+
+        result = join(binding, worker, missed)
+        self.assertEqual(result["windows"][0]["long_overlaps"], 1)
+        unsure = dict(worker, records=[[2, start + 2000, start + 3_100_000]])
+        window = join(binding, unsure, missed)["windows"][0]
+        self.assertEqual((window["long_overlaps"], window["uncertain_overlaps"]), (0, 1))
+        for invalid in (dict(worker, pid=23), dict(worker, checked=2), dict(worker, dropped=1),
+                        dict(worker, records=[[2, start + 3_000_000, start]]), dict(worker, checked=True)):
+            self.assertEqual(join(binding, invalid, missed)["status"], "unavailable")
+        for rows in ((binding, worker), (binding, worker, missed, missed),
+                     (dict(binding, sha256="cd" * 32), worker, missed), (binding, worker, dict(missed, dropped=1))):
+            self.assertEqual(join(*rows)["status"], "unavailable")
+        for left in (start + 1000, start - 999_000_000):
+            report["windows"][0].update(start_ns=left, end_ns=left + 1_000_000_000)
+            crossed = join(binding, worker, dict(missed, records=[]))["windows"][0]
+            self.assertEqual(crossed["status"], "incomplete")
+            self.assertNotIn("long_overlaps", crossed)
+
     def test_typing_windows_keep_the_phase_incomplete_and_cover_only_proven_time(self):
         # The carried worker record is intact. The second interval loses a record and
         # the rest are idle, so only the first second has justified overlap evidence.

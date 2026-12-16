@@ -265,9 +265,13 @@ def harness_argv(binary: Path, scenario_id: str, variant: str, harness_hash: str
             "--harness-hash", harness_hash, str(scratch))
 
 
+RELEASE_BOUNDS_ENV = "SONICTERM_PERF_RELEASE_BOUNDS"
+
+
 def harness_environment(base: Mapping[str, str]) -> dict[str, str]:
-    """Return a run's environment: NO_COLOR and RUST_LOG are dropped; HOME and the rest are kept."""
-    return {key: value for key, value in base.items() if key not in ("NO_COLOR", "RUST_LOG")}
+    """Keep HOME but never inherit diagnostic opt-in, including Windows case aliases."""
+    return {key: value for key, value in base.items()
+            if key not in ("NO_COLOR", "RUST_LOG") and key.upper() != RELEASE_BOUNDS_ENV}
 
 
 def new_scratch_path(temp_root: Path, scenario_id: str, variant: str) -> Path:

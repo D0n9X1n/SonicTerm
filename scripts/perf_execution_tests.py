@@ -146,7 +146,7 @@ class ExecuteRunTests(unittest.TestCase):
     def test_only_valid_bound_contention_counters_write_typing_windows(self):
         # The diagnostic is separate from the original join. A later broken take or a
         # failed run invalidates this extra evidence, not the comparison's outcome rules.
-        for case in ("valid", "other", "timed", "invalid", "broken", "unbound"):
+        for case in ("valid", "other", "timed", "invalid", "broken", "unbound", "base", "smoke", "missing"):
             with self.subTest(case=case):
                 staging = Path(self.temporary.name) / case
                 takes = perf_guard_tests.typing_takes()
@@ -159,6 +159,17 @@ class ExecuteRunTests(unittest.TestCase):
                 phases = perf_guard_tests.guard_phases(staging, takes)
                 self.scratch_files = {field["file"]: (staging / field["file"]).read_bytes()
                                       for phase in phases for field in [phase["guard_correlation"]]}
+                if case == "valid":
+                    # The App and harness log independently. Bind their single typing take to the
+                    # digest of this very V1 file, not to a phase number alone.
+                    common = dict(schema=1, pid=4242, take_seq=2, taken_at_ns=takes[1]["taken_at_ns"])
+                    records = [dict(common, kind="binding", phase_index=1, phase_name="typing",
+                                    run_nonce=perf_timeline_tests.GUARD_NONCE, harness_hash=perf_timeline_tests.GUARD_HASH,
+                                    sha256=phases[1]["guard_correlation"]["sha256"]),
+                               dict(common, kind="worker", pane_id=7, checked=1, dropped=0, records=[]),
+                               dict(common, kind="ui", dropped=0, records=[])]
+                    self.scratch_files["logs/release.log"] = "".join(
+                        f" WARN sonic::perf_release: release_bounds {json.dumps(row)}\n" for row in records).encode()
                 counted = case != "timed"
                 body = perf_counter_schema_tests.counters_result() if counted else perf_result_tests.valid_result()
                 body["latency"] = {"samples": [{"latency_ms": 1, "inject_phase_ms": 40}],
@@ -172,11 +183,12 @@ class ExecuteRunTests(unittest.TestCase):
                 self.table = perf_processes_tests.FakeTable(perf_processes_tests.leader(), perf_processes_tests.anchor(),
                                                             perf_watcher_tests.harness_process())
                 gate = perf_watcher_tests.FakeGate(lambda step: self.fake_harness(step, False))
-                host = perf_outcomes.Host(gate, self.table, self.front_run, self.home, self.temp_root, set(), {"HOME": "/h"},
+                host = perf_outcomes.Host(gate, self.table, self.front_run, self.home, self.temp_root, set(), {"HOME": "/h", "SonicTerm_Perf_Release_Bounds": "1"},
                                          clock=lambda: perf_processes_tests.LAUNCH_UNIX_S)
                 scenario = dataclasses.replace(perf_watcher_tests.IDLE_SCENARIO, id="S2" if case == "other" else "S13")
-                plan = perf_outcomes.RunPlan(scenario, "default", "head", Path("/b/perf_scenarios"), perf_timeline_tests.GUARD_HASH,
-                                             source_root=self.source_root, counters=counted, guard_correlation_schema=1, guard_api=True)
+                side = "base" if case == "base" else "head"
+                plan = perf_outcomes.RunPlan(scenario, "default", side, Path("/b/perf_scenarios"), perf_timeline_tests.GUARD_HASH,
+                                             source_root=self.source_root, smoke=case == "smoke", counters=counted, guard_correlation_schema=1, guard_api=True)
                 evidence = staging / "evidence"
                 with contextlib.redirect_stdout(io.StringIO()):
                     outcome = perf_execution.execute_run(plan, host, evidence)
@@ -185,9 +197,22 @@ class ExecuteRunTests(unittest.TestCase):
                                                                         "take" if counted else "gate_off")
                 self.assertEqual(json.loads((evidence / "guard-correlation-join.json").read_bytes()), original)
                 extra = evidence / "guard-typing-windows.json"
-                self.assertEqual(extra.exists(), case == "valid")
+                self.assertEqual(extra.exists(), case in ("valid", "missing", "base", "smoke"))
                 if extra.exists():
                     self.assertEqual(json.loads(extra.read_bytes())["covered_ns"], 1_000_000_000)
+                self.assertNotIn("SonicTerm_Perf_Release_Bounds", gate.environs[0])
+                armed = case not in ("base", "other", "timed", "smoke")
+                self.assertEqual(gate.environs[0].get("SONICTERM_PERF_RELEASE_BOUNDS"), "1" if armed else None)
+                bounds = evidence / "guard-release-bounds.json"
+                self.assertEqual(bounds.exists(), case in ("valid", "missing"))
+                if bounds.exists():
+                    result = json.loads(bounds.read_bytes())
+                    self.assertEqual(result["status"], "observed" if case == "valid" else "unavailable")
+
+    def test_shared_harness_environment_removes_inherited_release_diagnostics(self):
+        # Smoke and delivery use this common path without the comparison driver's opt-in.
+        for marker in ("SONICTERM_PERF_RELEASE_BOUNDS", "sonicterm_perf_release_bounds"):
+            self.assertEqual(perf_scenarios.harness_environment({marker: "1", "HOME": "/h"}), {"HOME": "/h"})
 
     def front_run(self, argv, timeout_s):
         """Answer lsappinfo: no front application, or each sample's front pid in turn; None fails the lookup."""

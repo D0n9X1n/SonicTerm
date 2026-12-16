@@ -295,6 +295,53 @@ impl Drop for CheckpointRun {
 /// production serializer and the `memory` log lines the App's hook emitted, under the build's key.
 pub(super) const CHECKPOINT_FIXTURE: &str = "../../scripts/perf-compare_checkpoint_fixture.json";
 
+/// The harness's Info filter admits the diagnostic binding only at WARN. Missing or failed
+/// transports must not bind unrelated App rows to a phase.
+#[cfg(all(feature = "perf-counters", perf_guard_spans_api))]
+#[test]
+fn release_binding_reaches_the_info_profile_only_for_written_takes() {
+    use crate::guard_transport::{Binding, GuardCorrelationField, TransportStatus, Window};
+    let sink = LogSink::default();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_env_filter(sonicterm_logging::filter_for_level(sonicterm_logging::LogLevel::Info))
+        .with_writer(sink.clone())
+        .finish();
+    let binding = Binding {
+        run_nonce: "0123456789abcdef0123456789abcdef",
+        harness_hash: Some("hash"),
+        pid: 11,
+        phase_index: 1,
+        phase_name: "typing",
+        window: Window::default(),
+    };
+    let mut field = GuardCorrelationField {
+        status: TransportStatus::Written,
+        file: Some("typing".into()),
+        take_seq: Some(2),
+        bytes: Some(12),
+        sha256: Some("ab".repeat(32)),
+        window: binding.window.into(),
+    };
+    sonicterm_logging::test_capture::with_default(subscriber, || {
+        sampling::release_binding(&binding, &field, Some(100));
+        field.status = TransportStatus::WriteFailed;
+        sampling::release_binding(&binding, &field, Some(100));
+        field.status = TransportStatus::Written;
+        field.take_seq = Some(4);
+        sampling::release_binding(&binding, &field, Some(100));
+    });
+    let text = String::from_utf8(sink.0.lock().clone()).unwrap();
+    assert_eq!(text.lines().count(), 1);
+    let (_, body) = text.split_once("sonic::perf_release: release_bounds ").unwrap();
+    let row: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(row["sha256"], "ab".repeat(32));
+    assert_eq!(row["run_nonce"], binding.run_nonce);
+    assert_eq!(row["taken_at_ns"], 100);
+    assert_eq!(row["take_seq"], 2);
+}
+
 /// A `tracing` writer that keeps everything written to it, so a test can read the log lines the
 /// production format layer produced.
 #[derive(Clone, Default)]

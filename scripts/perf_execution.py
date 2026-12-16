@@ -11,6 +11,7 @@ import threading
 
 import perf_focus
 import perf_font_diagnostics
+import perf_guard_release
 import perf_guard_schema
 import perf_home
 import perf_memory
@@ -111,7 +112,12 @@ def execute_run(plan: perf_outcomes.RunPlan, host: perf_outcomes.Host, evidence:
                           perf_scenarios.run_timeout_s(plan.scenario, plan.smoke, plan.short), "local", (), ())
     try:
         # The cwd is the tree that built the binary, so the App loads that tree's fonts; logs stay in the evidence.
-        step_result = host.gate.run_step(step, 1, plan.source_root, evidence, perf_scenarios.harness_environment(host.environ))
+        environment = perf_scenarios.harness_environment(host.environ)
+        release_bounds = (plan.scenario.id == "S13" and plan.side == "head" and plan.counters
+                          and plan.guard_api is True and not plan.smoke)
+        if release_bounds:
+            environment[perf_scenarios.RELEASE_BOUNDS_ENV] = "1"
+        step_result = host.gate.run_step(step, 1, plan.source_root, evidence, environment)
     finally:
         stop.set()
         for thread in threads:
@@ -179,13 +185,15 @@ def execute_run(plan: perf_outcomes.RunPlan, host: perf_outcomes.Host, evidence:
                                          scope=(plan.scenario.id, plan.variant))
             data = parsed if isinstance(parsed, dict) else None
     typing_windows = {} if plan.counters and plan.scenario.id == "S13" else None
+    typing_take = {} if release_bounds else None
     phases = data.get("phases") if data is not None else None
     if isinstance(phases, list) and (plan.guard_correlation_schema is not None or any(
             isinstance(phase, dict) and "guard_correlation" in phase for phase in phases)):
         # When: the harness declares the contract or wrote a field, every finalized phase gets a verdict.
         availability = perf_guard_schema.guard_availability(plan.guard_api, perf_result_schema.frame_counter_state(data))
         verdicts = perf_guard_schema.guard_correlation_verdicts(phases, kept, plan.harness_hash, availability,
-                                                               typing_windows=typing_windows, latency=data.get("latency"))
+                                                               typing_windows=typing_windows, latency=data.get("latency"),
+                                                               typing_take=typing_take)
         perf_outcomes._write_json(evidence / "guard-correlation-join.json", verdicts)
         for verdict in verdicts:
             print(perf_guard_schema.format_guard_verdict(verdict), flush=True)
@@ -212,6 +220,11 @@ def execute_run(plan: perf_outcomes.RunPlan, host: perf_outcomes.Host, evidence:
     kind, reasons = perf_outcomes.classify_outcome(outcome)
     if kind == "valid" and typing_windows:
         perf_outcomes._write_json(evidence / "guard-typing-windows.json", typing_windows)
+        if typing_take:
+            digest = phases[typing_take["phase_index"]]["guard_correlation"]["sha256"]
+            bounds = perf_guard_release.release_report(typing_take, typing_windows, digest,
+                                                       perf_memory._log_lines(kept / "logs"))
+            perf_outcomes._write_json(evidence / "guard-release-bounds.json", bounds)
     cleanup_record = {
         "settled": cleanup.settled, "signalled": cleanup.signalled, "problems": cleanup.problems,
         "survivors": [asdict(member) for member in cleanup.survivors],

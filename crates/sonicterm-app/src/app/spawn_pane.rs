@@ -774,11 +774,10 @@ fn process_pane_vt_batch_with<Bytes, Decode, Emit, Now, Send>(
     loop {
         // Registered before before_lock and outside the parser-guard scope: a section that unwinds is
         // abandoned after its guard drops. Lock order: a parser guard is never held while a log mutex is taken.
-        let registration = counters
+        let mut registration = counters
             .and_then(|counters| counters.sections.as_deref())
             .and_then(|log| log.register());
-        // Gate on: one clock read before lock(), three under the guard (four when a new sync epoch opens);
-        // an armed echo watch reads the target cell around the parse and may lock its slot, all before the guard drops.
+        // The optional unlock bounds are separate from the four scalar timestamps.
         let before_lock = counters.map(|_| now());
         let (result, section, section_commands, clipboard_open, clipboard_inbox, kitty_inbox) = {
             let mut parser = handles.parser.lock();
@@ -828,9 +827,7 @@ fn process_pane_vt_batch_with<Bytes, Decode, Emit, Now, Send>(
                 .iter()
                 .any(|event| matches!(event, VtEvent::KittyClipboard { .. }))
                 .then(|| parser.kitty_clipboard_inbox().clone());
-            // A fair release hands the parser to a selected parked waiter, such as a frame collection,
-            // before this worker can relock. On unwind the guard still drops through ordinary RAII release.
-            MutexGuard::unlock_fair(parser);
+            output::release_parser(parser, &mut registration, &mut now);
             (
                 result,
                 (locked_at, parsed_at, released_at),

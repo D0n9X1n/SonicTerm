@@ -941,7 +941,10 @@ in `guard_correlation.rs`. In this mode each pane's VT worker registers its sect
 that pane's log before the `before_lock` read, outside the parser-guard scope,
 and publishes it with the section counters' own `before_lock` and `locked_at`
 reads. A section that unwinds is abandoned after its parser guard drops, so the
-log mutex is never taken while a parser guard is held. Each counting collection
+log mutex is never taken while a parser guard is held. Optional S13 release
+bounds share the section identity and swap under that same mutex. The UI keeps
+failed acquisition intervals in its own span store. Both are logged after the
+take, separately from V1. See [Logging](Logging). Each counting collection
 issues a collection identity before its first parser acquisition and notes each guard as
 it is acquired. The custody's single release read ends both the custody total and
 every span of that collection; past 32 guards one hull covers the rest. Every

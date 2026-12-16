@@ -442,6 +442,47 @@ fn every_visible_parser_waits_against_one_absolute_collection_deadline() {
     );
 }
 
+/// Failure subtypes retain the actual pane and collection identity, including the case where
+/// the first pane consumes the budget and the second must not be probed.
+#[cfg(feature = "perf-counters")]
+#[test]
+fn failed_acquisitions_keep_distinct_release_bound_clocks() {
+    let (mut app, window, left, right, _) = fixture(false, false);
+    let correlation = crate::app::guard_correlation::GuardCorrelation::with_release_bounds(true);
+    let mut sources = sources(&mut app, window, false).ok().unwrap();
+    sources.spans = Some(correlation.spans.clone());
+    sources.counted = Some(Arc::default());
+    let budget = COLLECTION_LOCK_BUDGET;
+    for (index, outcome) in [
+        ScriptedOutcome::Free,
+        ScriptedOutcome::BusyThroughout { wait: budget },
+        ScriptedOutcome::BusyThroughout { wait: budget },
+        ScriptedOutcome::BusyThenFree { wait: budget },
+        ScriptedOutcome::FreeLate { late: budget },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let acquire = ScriptedAcquire::new(&[(left, ScriptedOutcome::Free), (right, outcome)]);
+        if index == 1 {
+            acquire.hook_advance.set(budget);
+        }
+        let limit = if index == 0 { Duration::ZERO } else { budget };
+        let pane = if index == 0 { left } else { right };
+        assert_eq!(
+            sources.try_collect_with(&acquire, limit, || ()).err(),
+            Some(FrameUnavailable::Contended { pane_id: pane, images: false })
+        );
+        let store = correlation.spans.borrow();
+        let rows = &store.misses.as_ref().unwrap().records;
+        assert_eq!(rows.len(), index + 1);
+        let [seq, observed, start, deadline, end, kind] = rows[index];
+        assert_eq!((seq, observed, kind), (index as u64 + 1, pane, index.min(3) as u64));
+        assert_eq!(end, deadline);
+        assert_eq!(deadline - start, limit.as_nanos() as u64);
+    }
+}
+
 /// A parser still busy at the deadline is a miss: every guard already taken is released, and no
 /// acquisition is attempted for a later pane once the deadline is observed to have passed.
 #[test]

@@ -668,7 +668,9 @@ fn record_and_metadata_sizes() {
         "guard-correlation metadata: log {log_meta} B, store {store_meta} B, collection {collection} B, \
          custody {custody} B"
     );
-    assert!(log_meta <= 256 && store_meta <= 192, "log {log_meta}, store {store_meta}");
+    // A counters build adds one optional pointer per log and per store, even when unarmed.
+    let log_limit = 256 + usize::from(cfg!(feature = "perf-counters")) * size_of::<usize>();
+    assert!(log_meta <= log_limit && store_meta <= 192, "log {log_meta}, store {store_meta}");
     // The inline guards dominate: one 24 B slot each, with the store handle, the identity and the overflow summary.
     assert!(collection <= 32 * 24 + 64, "collection {collection}");
     assert!(custody <= collection + 32, "custody {custody}");

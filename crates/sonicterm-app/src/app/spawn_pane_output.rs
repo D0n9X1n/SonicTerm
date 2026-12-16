@@ -288,6 +288,25 @@ pub(super) fn publish_sync_output(
     handles.sync_word.store(sync_word_of(state), Ordering::Release);
 }
 
+/// A fair unlock hands the parser to a selected parked waiter before this worker can relock.
+/// On unwind RAII still releases the parser before the section registration is abandoned.
+pub(super) fn release_parser(
+    parser: MutexGuard<'_, Parser>,
+    _registration: &mut Option<crate::app::guard_correlation::SectionRegistration<'_>>,
+    _now: &mut impl FnMut() -> Instant,
+) {
+    #[cfg(feature = "perf-counters")]
+    let armed = _registration.as_mut().filter(|section| section.armed);
+    #[cfg(feature = "perf-counters")]
+    let before = armed.as_ref().map(|_| _now());
+    MutexGuard::unlock_fair(parser);
+    #[cfg(feature = "perf-counters")]
+    if let (Some(section), Some(before)) = (armed, before) {
+        // Do not publish under the parser guard. The log mutex is taken later, with V1.
+        section.bounds = Some((before, _now()));
+    }
+}
+
 #[cfg(test)]
 #[path = "spawn_pane_output_tests.rs"]
 mod spawn_pane_output_tests;

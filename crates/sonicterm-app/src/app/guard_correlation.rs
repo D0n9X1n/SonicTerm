@@ -15,6 +15,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+#[cfg(feature = "perf-counters")]
+use super::guard_release::{Misses, Worker, MAX_PANES};
 use parking_lot::Mutex;
 
 /// Published sections one pane log holds between takes.
@@ -318,6 +320,8 @@ impl LossList {
 /// One pane log's state; every field is read and written under its mutex.
 #[derive(Debug)]
 pub(crate) struct LogState {
+    #[cfg(feature = "perf-counters")]
+    release: Option<Box<Worker>>,
     records: Vec<SectionRecordV1>,
     pending: Option<PendingSectionV1>,
     abandoned: Vec<AbandonedSectionV1>,
@@ -352,6 +356,10 @@ pub(crate) struct SectionRegistration<'log> {
     log: &'log PaneSectionLog,
     section_seq: u64,
     published: bool,
+    #[cfg(feature = "perf-counters")]
+    pub(super) armed: bool,
+    #[cfg(feature = "perf-counters")]
+    pub(super) bounds: Option<(Instant, Instant)>,
 }
 
 /// The buffers one log takes in exchange for its own, allocated before its mutex is taken.
@@ -385,6 +393,8 @@ impl PaneSectionLog {
     pub(crate) fn starting_at(pane_id: u64, next_section_seq: u64) -> Self {
         let buffers = LogBuffers::new();
         let state = LogState {
+            #[cfg(feature = "perf-counters")]
+            release: None,
             records: buffers.records,
             pending: None,
             abandoned: buffers.abandoned,
@@ -434,7 +444,15 @@ impl PaneSectionLog {
             return None;
         };
         state.pending = Some(PendingSectionV1 { section_seq, registered_ns: at });
-        Some(SectionRegistration { log: self, section_seq, published: false })
+        Some(SectionRegistration {
+            log: self,
+            section_seq,
+            published: false,
+            #[cfg(feature = "perf-counters")]
+            armed: state.release.is_some(),
+            #[cfg(feature = "perf-counters")]
+            bounds: None,
+        })
     }
 
     /// Mark the log closed: it keeps everything it holds and refuses later registrations.
@@ -442,12 +460,33 @@ impl PaneSectionLog {
         self.state.lock().closed = true;
     }
 
+    /// Test fixtures that inspect V1 alone install no release recorder.
+    #[cfg(test)]
+    pub(crate) fn take(&self, buffers: LogBuffers) -> (PaneSectionsV1, bool) {
+        self.take_with_bounds(
+            buffers,
+            #[cfg(feature = "perf-counters")]
+            &mut None,
+        )
+    }
+
     /// Exchange the log's buffers for `buffers` and return its transfer, and whether it may be pruned:
     /// closed, with nothing pending, so no later record can arrive.
-    pub(crate) fn take(&self, buffers: LogBuffers) -> (PaneSectionsV1, bool) {
+    fn take_with_bounds(
+        &self,
+        buffers: LogBuffers,
+        #[cfg(feature = "perf-counters")] release: &mut Option<Box<Worker>>,
+    ) -> (PaneSectionsV1, bool) {
         let mut state = self.state.lock();
         #[cfg(test)]
         run_probe(&TAKE_LOCKED_PROBE);
+        // Swap both datasets in one critical section so a racing publication cannot change takes.
+        #[cfg(feature = "perf-counters")]
+        let armed = state.release.is_some();
+        #[cfg(feature = "perf-counters")]
+        if armed {
+            std::mem::swap(&mut state.release, release);
+        }
         let records = std::mem::replace(&mut state.records, buffers.records);
         let abandoned = std::mem::replace(&mut state.abandoned, buffers.abandoned);
         let (losses, loss_events, losses_merged) = state.losses.take(buffers.losses);
@@ -479,6 +518,12 @@ impl PaneSectionLog {
         let prunable = state.closed && pending.is_none();
         #[cfg(test)]
         run_probe(&TAKE_LOCKED_PROBE);
+        drop(state);
+        #[cfg(feature = "perf-counters")]
+        if !armed {
+            // Never enroll a pane past the lifetime cap when a closed pane is pruned.
+            *release = None;
+        }
         (taken, prunable)
     }
 }
@@ -501,6 +546,10 @@ impl SectionRegistration<'_> {
         if state.records.len() < SECTION_CAPACITY {
             let record =
                 SectionRecordV1 { section_seq: self.section_seq, before_lock_ns, locked_at_ns };
+            #[cfg(feature = "perf-counters")]
+            if let Some(release) = state.release.as_mut() {
+                release.note(self.section_seq, locked_at_ns, self.bounds);
+            }
             state.records.push(record);
         } else {
             // When: records.len() reached SECTION_CAPACITY, the section is a located drop and a loss.
@@ -562,6 +611,8 @@ impl Drop for CorrelationOwner {
 /// The App's UI span store; only the event loop touches it.
 #[derive(Debug)]
 pub(crate) struct SpanStore {
+    #[cfg(feature = "perf-counters")]
+    pub(super) misses: Option<Box<Misses>>,
     spans: Vec<SpanRecordV1>,
     spans_issued: u64,
     spans_dropped_located: u64,
@@ -584,6 +635,8 @@ impl SpanStore {
         #[cfg(test)]
         note_recorder_allocation();
         Self {
+            #[cfg(feature = "perf-counters")]
+            misses: None,
             spans: Vec::with_capacity(SPAN_CAPACITY),
             spans_issued: 0,
             spans_dropped_located: 0,
@@ -658,6 +711,12 @@ impl SpanCollection {
             overflow_unlocated: false,
             closed: false,
         }
+    }
+
+    /// Keep the collection identity even after the first guard moves this collection to custody.
+    #[cfg(feature = "perf-counters")]
+    pub(super) fn sequence(&self) -> Option<u64> {
+        self.collection_seq
     }
 
     /// Note one guard acquired on `pane_id`, read once after its `try_lock` succeeded.
@@ -753,6 +812,8 @@ pub(crate) struct GuardCorrelation {
     logs: RefCell<Vec<Arc<PaneSectionLog>>>,
     /// The UI span store, shared with each counting collection.
     pub(crate) spans: SharedSpanStore,
+    #[cfg(feature = "perf-counters")]
+    release_panes: std::cell::Cell<usize>,
     next_take_seq: u64,
     takes_exhausted: bool,
 }
@@ -760,9 +821,25 @@ pub(crate) struct GuardCorrelation {
 impl GuardCorrelation {
     /// An empty correlation whose first take, collection and section identities are 1.
     pub(crate) fn new() -> Self {
+        #[cfg(feature = "perf-counters")]
+        let enabled = super::guard_release::enabled();
+        #[cfg(not(feature = "perf-counters"))]
+        let enabled = false;
+        Self::with_release_bounds(enabled)
+    }
+
+    /// Build a recorder without changing the process environment in tests.
+    pub(crate) fn with_release_bounds(_enabled: bool) -> Self {
+        let spans = Rc::new(RefCell::new(SpanStore::starting_at(1)));
+        #[cfg(feature = "perf-counters")]
+        if _enabled {
+            spans.borrow_mut().misses = Some(Misses::new());
+        }
         Self {
             logs: RefCell::new(Vec::new()),
-            spans: Rc::new(RefCell::new(SpanStore::starting_at(1))),
+            spans,
+            #[cfg(feature = "perf-counters")]
+            release_panes: std::cell::Cell::new(0),
             next_take_seq: 1,
             takes_exhausted: false,
         }
@@ -770,7 +847,18 @@ impl GuardCorrelation {
 
     /// Register a section log for `pane_id` and return its owner, whose drop closes it.
     pub(crate) fn attach(&self, pane_id: u64) -> (Arc<PaneSectionLog>, CorrelationOwner) {
-        self.attach_log(Arc::new(PaneSectionLog::new(pane_id)))
+        let log = PaneSectionLog::new(pane_id);
+        #[cfg(feature = "perf-counters")]
+        let log = {
+            let mut log = log;
+            // Bound lifetime admissions, including closed panes whose worker still owns a handle.
+            if self.spans.borrow().misses.is_some() && self.release_panes.get() < MAX_PANES {
+                log.state.get_mut().release = Some(Worker::new());
+                self.release_panes.set(self.release_panes.get() + 1);
+            }
+            log
+        };
+        self.attach_log(Arc::new(log))
     }
 
     /// Register `log` and return its owner.
@@ -803,15 +891,42 @@ impl GuardCorrelation {
         };
         let taken_at_ns = epoch_ns(correlation_clock());
         let mut prunable = Vec::with_capacity(log_count);
+        #[cfg(feature = "perf-counters")]
+        let mut misses = self.spans.borrow_mut().misses.take();
+        #[cfg(feature = "perf-counters")]
+        let mut workers = Vec::new();
         for log in self.logs.borrow().iter() {
             let buffers = replacements.pop().unwrap_or_else(LogBuffers::new);
-            let (pane, prune) = log.take(buffers);
+            #[cfg(feature = "perf-counters")]
+            let mut release =
+                (misses.is_some() && take_seq < 3 && panes.len() < MAX_PANES).then(Worker::new);
+            let (pane, prune) = log.take_with_bounds(
+                buffers,
+                #[cfg(feature = "perf-counters")]
+                &mut release,
+            );
+            #[cfg(feature = "perf-counters")]
+            if let Some(worker) = release {
+                workers.push((pane.pane_id, worker));
+            }
             panes.push(pane);
             prunable.push(prune);
         }
         let mut prune_flags = prunable.into_iter();
         self.logs.borrow_mut().retain(|_| !prune_flags.next().unwrap_or(false));
         let spans = self.spans.borrow_mut().take(span_buffers.0, span_buffers.1);
+        // V1 and the extension are fully detached before any formatting or I/O. Only startup,
+        // typing and tail are instrumented, even if a caller continues to take records.
+        #[cfg(feature = "perf-counters")]
+        if let Some(missed) = misses.take() {
+            if take_seq < 3 {
+                self.spans.borrow_mut().misses = Some(Misses::new());
+            }
+            for (pane_id, worker) in workers {
+                worker.emit(take_seq, taken_at_ns, pane_id);
+            }
+            missed.emit(take_seq, taken_at_ns);
+        }
         GuardCorrelationTakeV1::Taken(GuardCorrelationV1 {
             clock_epoch: super::frame_counters::clock_epoch(),
             take_seq,

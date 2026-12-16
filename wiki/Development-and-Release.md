@@ -254,6 +254,19 @@ outside the intervals checked. The overlap measures worker waits against UI
 spans, not worker hold times or the cause of a missed frame. It never changes
 the whole-phase result or the contention verdict.
 
+The comparison driver strips inherited `SONICTERM_PERF_RELEASE_BOUNDS` and
+sets it to `1` only for head S13 counters runs with the guard API, never for
+smoke, timed or base runs. For a valid run with a bound typing report it writes
+`guard-release-bounds.json` separately. It checks the process, take sequence,
+take clock, phase, nonce, harness hash and V1 digest. Missing, duplicate,
+unreadable or dropped diagnostic records make the observation unavailable.
+Only complete V1 intervals qualify. An attempt or retained release crossing
+either edge excludes the interval. The report counts failed attempts overlapping
+a same-pane worker interval of at least 2 ms through the pre-unlock read, and
+lists uncertain overlaps separately. Shorter upper bounds are not retained.
+The probes can alter scheduling. These observations do not assign a cause,
+change any verdict or measure the base. See [Logging](Logging).
+
 The harness also calls App and renderer methods that older trees lack. Each
 such call sits behind a harness API cfg, one entry of `HARNESS_API_CFGS` in
 `scripts/gate_harness.py`. There are seven entries: `perf_atlas_retry_api`, for the

@@ -202,6 +202,13 @@ start ≤ end ≤ `taken_at_ns`；提取时间必须已知且递增；被延续�
 重叠值衡量工作线程等待与 UI 守卫跨度的交集，不代表工作线程持锁时间，也不能说明错过一帧的原因。
 它不改变整个阶段的结果或争用判定。
 
+比较驱动会移除继承的 `SONICTERM_PERF_RELEASE_BOUNDS`，只在具备守卫 API 的 head 侧 S13 计数器运行中将其设为 `1`，
+不在冒烟、计时或 base 运行中启用。有效运行有绑定的输入报告时，另写 `guard-release-bounds.json`。
+它核对进程、提取序号、提取时间、阶段、随机标识、harness 哈希和 V1 摘要。诊断记录缺失、重复、不可读或被丢弃时，
+观测不可用。只有完整的 V1 区间才符合条件。若尝试或保留的释放时间段跨过任一边界，该区间也会被排除。
+报告统计与同一窗格的工作线程从取锁读数到解锁前读数已达 2 毫秒的时间段重叠的失败尝试，另列不确定的重叠。
+上界小于 2 毫秒的记录不保留。探针可能改变调度。这些观测不判定原因、不改变任何结论，也不测量 base。详见[日志](Logging-zh-CN)。
+
 harness 还会调用较旧的树所没有的 App 与渲染器方法。每个这样的调用都位于一个 harness API cfg 之后，即
 `scripts/gate_harness.py` 中 `HARNESS_API_CFGS` 的一项。共有七项：`perf_atlas_retry_api`，对应 S1/atlas-retry
 驱动所需的四个方法；`perf_s10_attribution_api`，对应 App 的两个 S10 归属监视方法（`arm_s10_attribution` 与

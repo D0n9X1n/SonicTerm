@@ -573,7 +573,7 @@ or whose worker finishes after it, still adds to it.
 | `parser_lock_wait` | µs histogram | the VT worker's wait for a pane's parser lock |
 | `parser_lock_wait_ns` | count (ns) | the same waits summed in nanoseconds, over every section |
 | `parser_sections` | count | parser sections recorded, the count `parser_lock_wait_ns` sums over |
-| `parser_lock_hold` | µs histogram | how long the worker held that lock |
+| `parser_lock_hold` | µs histogram | from the worker's acquisition read to the scalar sample before clipboard handling, not to unlock |
 | `parse` | µs histogram | parsing under the lock |
 | `parse_bytes` | bytes | bytes parsed |
 | `batches` | count | nonempty output batches; a batch that takes the lock several times counts once, and each acquisition is recorded in the histograms |
@@ -687,12 +687,21 @@ bound N.
 
 ### Measurement boundaries
 
-Around each lock of a pane's parser, the VT worker reads the clock four times:
-before `lock()`, as it returns, after parsing, and after the keyboard-snapshot
-store, before the guard drops. The wait is the first interval, the parse the
-second, and the hold runs from the second read to the fourth. The last three reads
-happen under the lock and lengthen the hold slightly; that is the enabled cost.
-Every subtraction and counter update waits until the guard has dropped.
+The VT worker uses four clock reads for each parser section's scalar counters:
+before `lock()`, as it returns, after parsing and after publishing input and sync
+state. The wait is the first interval, the parse the second, and the hold runs
+from the second read to the fourth. The fourth read precedes clipboard handling
+and fair unlock. Three reads occur under the lock; updates follow release.
+
+Opted-in S13 counters runs also read the clock immediately before and after
+`unlock_fair`. At each of the first three takes, `sonic::perf_release` writes
+`release_bounds` JSON at WARN after the buffers are detached. Worker rows count
+checked V1 records and list section IDs and both bounds when the upper duration
+reaches 2 ms. UI rows list failed collection and pane IDs, probe start, deadline,
+observed end and kind (0 skipped, 1 expired after probe, 2 timed out, 3 acquired
+late). A timeout needs an extra clock read. Both rows include drops. A binding
+row identifies the written sidecar. The upper bound can include time when the
+worker was not scheduled. See [Development and release](Development-and-Release).
 
 Every event-loop-thread lock of a pane's parser goes through one `lock_parser`
 helper. Inside a dispatch of an App whose counters are on, it reads the clock

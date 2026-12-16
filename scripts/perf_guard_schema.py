@@ -565,7 +565,7 @@ def _typing_windows(sidecar: dict, latency: object) -> dict:
 
 def guard_correlation_verdicts(phases: Sequence[object], root: Path, expected_hash: str | None,
                                availability: str | None = None, *, typing_windows: dict | None = None,
-                               latency: object = None) -> list[dict]:
+                               latency: object = None, typing_take: dict | None = None) -> list[dict]:
     """Each phase's guard-correlation verdict: `complete` with its overlap, `incomplete` with reasons, or `n/a`.
 
     Takes are validated in phase order as one chain: a missing, truncated, mismatched, misbound,
@@ -640,6 +640,8 @@ def guard_correlation_verdicts(phases: Sequence[object], root: Path, expected_ha
             verdict.pop(key, None)
     # The optional report reuses only validated takes. A later break or a run-wide
     # override rules it out even if the typing phase itself passed every check.
+    if typing_take is not None:
+        typing_take.clear()
     if typing_windows is not None:
         typing_windows.clear()
         if (availability == "take" and expected_hash and not (broken or run_problem or unbound)
@@ -653,6 +655,9 @@ def guard_correlation_verdicts(phases: Sequence[object], root: Path, expected_ha
                           for index, take in enumerate(takes))
             if len(matching) == 1 and ordered:
                 typing_windows.update(_typing_windows(matching[0], latency))
+                if typing_windows and typing_take is not None:
+                    # Share the already validated V1 records, not another copy read from disk.
+                    typing_take.update(matching[0])
     return verdicts
 
 
