@@ -222,8 +222,15 @@ exposure. No counter measures it; Metal System Trace in Instruments shows it.
 
 Output events are serviced per pane. A VT worker keeps at most one `PaneOutput`
 outstanding for each pane. The event loop acknowledges it in the window that holds
-the pane now, runs that window's command maintenance, and requests an `Output`
-frame only when the window's active tab, or its zoomed pane, has unseen output.
+the pane now, runs that window's command maintenance, and marks `Output` only
+when the window's active tab, or its zoomed pane, has unseen output.
+If only output is pending and streaming is already deferred, another ordinary
+flush to the same owner can share its scheduled frame. The armed deadline must
+still match that window's future timer deadline or live display-link fallback.
+The flush advances the pending generation without moving the deadline or asking
+for another native redraw. Input, changed chrome, transfers, synchronized updates
+and unpresented resets on the sending pane, retries and forced frames keep the
+normal request path.
 When only a tab's command badge or its frame-key command status changed, it
 requests a `Chrome` frame instead. Otherwise it requests nothing, so output in a
 background tab costs no frame: it stays in its pane's grid and output generation,

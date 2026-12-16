@@ -378,6 +378,37 @@ fn a_stale_tokens_check_is_discarded() {
     );
 }
 
+#[test]
+fn a_paced_flush_records_no_request_distinct_from_an_in_flight_mark() {
+    // The readiness check and flood entry belong to the service, not to its native ask.
+    for in_flight in [false, true] {
+        let (mut app, main, _, base, pane_id) = watched_owners();
+        let snapshot = app.snapshot_window_redraw_at(main, base).unwrap();
+        app.finish_window_redraw(
+            main,
+            &snapshot,
+            crate::app::redraw::FrameSettlement::Presented,
+            base,
+        );
+        publish_output(&app, main);
+        app.mark_window_redraw(main, RedrawCause::Output);
+        assert!(!redraw_at(&mut app, main, at_ms(base, 1)));
+        app.redraw_due = app.frame_due_work_at(fake_now());
+        app.registry.windows.get_mut(&main).unwrap().redraw.request_in_flight = in_flight;
+        let token = armed(arm_on_both_clocks(&mut app, pane_id));
+        publish_output(&app, main);
+        service(&mut app, main, pane_id);
+        let timeline = take_timeline(&mut app, pane_id, token);
+        let outcome = if in_flight {
+            OutputCheckOutcomeV1::MarkedInFlight
+        } else {
+            OutputCheckOutcomeV1::None
+        };
+        assert_eq!(checks(&timeline), [(2, outcome)]);
+        assert_eq!(timeline.flood_services, [FloodServiceV1 { loop_seq: 1, pane_id }]);
+    }
+}
+
 /// The Pane-output service records the watched pane's generation with its Output request outcome;
 /// a check may precede the publication (`ready_before_publication`).
 #[test]

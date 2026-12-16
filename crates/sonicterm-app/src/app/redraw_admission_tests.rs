@@ -3,6 +3,49 @@
 use super::super::redraw_tests::*;
 use super::*;
 
+#[test]
+fn streaming_timer_coalesces_only_before_its_original_wake() {
+    // A timer-paced owner, including a software window, must show the trailing flush
+    // without another output event. Continuous service cannot move its original floor.
+    use crate::app::output_event::OutputEvent;
+    use crate::app::redraw::redraw_dispatch_tests::{at_ms, paced_owners, test_base};
+    use crate::app::window_state::window_redraw_requests;
+    for software in [false, true] {
+        for child_owner in [false, true] {
+            let base = test_base();
+            let (mut app, main, child) = paced_owners(base);
+            let owner = if child_owner { child } else { main };
+            app.set_software_render_degrade(software);
+            let first = app.snapshot_window_redraw_at(owner, base).unwrap();
+            app.finish_window_redraw(owner, &first, FrameSettlement::Presented, base);
+            let pane_id = app.registry.windows[&owner].tab_states[0].active_pane;
+            let event = OutputEvent::Pane { window_id: owner, pane_id };
+            let deadline = at_ms(base, if software { 25 } else { 10 });
+            let before = window_redraw_requests();
+            for millis in 1..10 {
+                let now = at_ms(base, millis);
+                assert_eq!(app.__test_publish_pane_output(owner, pane_id, b"t"), [owner]);
+                app.service_output_event(event, now);
+                assert_eq!(window_redraw_requests() - before, 1, "flush {millis}");
+                if millis == 1 {
+                    assert!(!app.begin_window_redraw(owner, now));
+                }
+                app.redraw_due = app.refresh_frame_due_work_at(now);
+                assert!(app.redraw_due.iter().any(|work| work.owner == Some(owner)
+                    && work.cause == DueCause::Frame
+                    && work.deadline == deadline));
+            }
+            app.service_redraw_due(deadline);
+            assert_eq!(window_redraw_requests() - before, 2);
+            assert!(app.begin_window_redraw(owner, deadline));
+            let presented = app.snapshot_window_redraw_at(owner, deadline).unwrap();
+            app.finish_window_redraw(owner, &presented, FrameSettlement::Presented, deadline);
+            assert!(!app.registry.windows[&owner].visible_output_advanced());
+            assert!(!app.registry.windows[&owner].redraw.has_pending());
+        }
+    }
+}
+
 /// A due child cannot wake main or a later child; maintenance ties never suppress a coincident repaint.
 #[test]
 fn typed_due_service_wakes_only_due_owners_and_keeps_maintenance_ties() {

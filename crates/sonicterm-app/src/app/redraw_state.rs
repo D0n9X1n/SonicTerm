@@ -43,6 +43,21 @@ impl WindowRedrawState {
         self.pending[cause as usize] != self.observed[cause as usize]
     }
 
+    /// A pane flush can share a streaming wake only if output is already the sole
+    /// unsettled cause. In particular, it must not consume input's immediate attempt.
+    pub(in crate::app) fn streaming_output_only(&self) -> bool {
+        self.deferred
+            && self.deferred_rule == Some(super::super::frame_counters::DeferRule::Streaming)
+            && !self.request_in_flight
+            && !self.timeout_pending
+            && self.sync_stretch_start.is_none()
+            && !self.link_permit_valid()
+            && self.cause_pending(RedrawCause::Output)
+            && (0..CAUSES).all(|index| {
+                index == RedrawCause::Output as usize || self.pending[index] == self.observed[index]
+            })
+    }
+
     /// Whether a synchronized-output hold keeps this window's frame back; the link does not run.
     ///
     /// The winning `Sync` rule alone decides, not `deferred`: an early wake that clears `deferred`

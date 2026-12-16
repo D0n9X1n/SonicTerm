@@ -158,6 +158,25 @@ fn an_ordered_sample_decomposes_exactly_to_the_credited_end() {
     assert_eq!((value["token"].clone(), value["window"].clone()), (json!(11), json!(7)));
 }
 
+#[test]
+fn a_paced_output_check_before_the_tick_is_still_a_readiness_observation() {
+    // Publication precedes the service. The already scheduled tick, not that service,
+    // asks for the dispatch that presents the echo.
+    let (mut record, credited) = fixture();
+    record.events[1] =
+        timed(600, EventKind::Check { loop_seq: 1, generation: 5, outcome: CheckOutcome::None });
+    record.events[2] = timed(
+        650,
+        EventKind::Tick { loop_seq: 2, identity: Some(TickId { tick_seq: 1, generation: 7 }) },
+    );
+    record.flood[0] = (1, 3);
+    let sample = analyzed(record, &credited);
+    assert_eq!(sample.ordering, Some(OrderingStatus::Ordered));
+    let ready = sample.readiness.unwrap();
+    assert_eq!((ready.site, ready.outcome), (Some(Site::OutputService), CheckOutcome::None));
+    assert_eq!(sample.admission, Some(Admission::Permit));
+}
+
 /// Every ordering status from injected instants: publication inside the dispatch, readiness after
 /// entry (valid context, `split_only`, never `clock-order`), readiness before publication, a missing
 /// readiness check, and existing split reasons.

@@ -104,6 +104,48 @@ fn link_counts(app: &App, id: WindowId) -> (u64, u64, u64) {
     (counters.display_link_ticks, counters.display_link_admissions, counters.display_link_fallbacks)
 }
 
+#[test]
+fn streaming_flushes_keep_one_tick_or_fallback_and_present_the_last_generation() {
+    // Each flush must release its token even when no new native ask is needed.
+    // Stop publishing before the wake: the last generation must still reach a frame.
+    use crate::app::output_event::OutputEvent;
+    for child in [false, true] {
+        for tick in [false, true] {
+            let (mut app, owner, log, base) = linked_owner(child);
+            complete_at(&mut app, owner, base, FrameSettlement::Presented);
+            let pane_id = app.registry.windows[&owner].tab_states[0].active_pane;
+            assert!(!admit_output(&mut app, owner, at_ms(base, 1)));
+            let deadline = at_ms(base, 20);
+            assert_eq!(about_to_wait(&mut app, owner, at_ms(base, 1)), [deadline]);
+            let before = requests();
+            let output = redraw_of(&app, owner).cause_generation(RedrawCause::Output);
+            for millis in 2..=15 {
+                let now = at_ms(base, millis);
+                assert_eq!(app.__test_publish_pane_output(owner, pane_id, b"x"), [owner]);
+                app.service_output_event(OutputEvent::Pane { window_id: owner, pane_id }, now);
+                assert_eq!(requests(), before, "extra ask at {millis} ms");
+                assert_eq!(about_to_wait(&mut app, owner, now), [deadline]);
+            }
+            assert_eq!(redraw_of(&app, owner).cause_generation(RedrawCause::Output), output + 14);
+            assert!(log.borrow().running);
+            let wake = if tick { at_ms(base, 16) } else { deadline };
+            if tick {
+                set_fake_now(wake);
+                fire(&mut app, owner);
+            } else {
+                assert!(about_to_wait(&mut app, owner, wake).is_empty());
+            }
+            assert_eq!(requests(), before + 1);
+            assert!(admit_at(&mut app, owner, wake));
+            complete_at(&mut app, owner, wake, FrameSettlement::Presented);
+            assert!(!app.registry.windows[&owner].visible_output_advanced());
+            assert!(!redraw_of(&app, owner).has_pending());
+            assert!(about_to_wait(&mut app, owner, wake).is_empty());
+            assert!(!log.borrow().running);
+        }
+    }
+}
+
 /// A busy visible parser on the owner's active pane.
 fn busy_parser(app: &App, id: WindowId) -> FrameUnavailable {
     let window = &app.registry.windows[&id];
