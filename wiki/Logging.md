@@ -699,7 +699,10 @@ Opted-in S13 counters runs also read the clock immediately before and after
 checked V1 records and list section IDs and both bounds when the upper duration
 reaches 2 ms. UI rows list failed collection and pane IDs, probe start, deadline,
 observed end and kind (0 skipped, 1 expired after probe, 2 timed out, 3 acquired
-late). A timeout needs an extra clock read. Both rows include drops. A binding
+late). A timeout needs an extra clock read. Both rows include drops. Each worker
+keeps its first 128 candidates without overwriting them. An unreadable clock
+counts as a drop but not a check; a candidate beyond capacity counts as both.
+This lets the reader distinguish a known lost suffix from an unknown gap. A binding
 row identifies the written sidecar. The upper bound can include time when the
 worker was not scheduled. See [Development and release](Development-and-Release).
 

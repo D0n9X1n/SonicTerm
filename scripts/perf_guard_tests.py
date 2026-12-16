@@ -193,6 +193,59 @@ class GuardCorrelationTests(unittest.TestCase):
             self.assertEqual(crossed["status"], "incomplete")
             self.assertNotIn("long_overlaps", crossed)
 
+    def test_worker_capacity_loss_only_allows_intervals_strictly_before_every_cutoff(self):
+        # Each worker fills its candidate buffer at a different boundary. Even a window ending
+        # exactly at the earlier acquisition is excluded. The two later sections account for loss.
+        import perf_guard_release
+        typing = typing_takes()[1]
+        start = typing["window"]["start_ns"]
+        second = 1_000_000_000
+        common = dict(schema=1, pid=4242, take_seq=2, taken_at_ns=typing["taken_at_ns"])
+        binding = dict(common, kind="binding", phase_index=1, phase_name="typing", run_nonce=typing["run_nonce"],
+                       harness_hash=typing["harness_hash"], sha256="ab" * 32)
+        missed = dict(common, kind="ui", dropped=0, records=[])
+        report = dict(duration_ns=3 * second, windows=[dict(start_ns=start + index * second,
+                      end_ns=start + (index + 1) * second, verdict="complete") for index in range(3)])
+        typing["panes"] = []
+
+        def overflow(pane, cutoff):
+            clocks = [start + index * 5_000_000 for index in range(1, 128)]
+            clocks.extend([cutoff, cutoff + 5_000_000, cutoff + 10_000_000])
+            sections = [dict(section_seq=seq, before_lock_ns=clock - 1, locked_at_ns=clock)
+                        for seq, clock in enumerate(clocks, 1)]
+            typing["panes"].append(guard_pane(pane, 1, 131, records=sections))
+            return dict(common, kind="worker", pane_id=pane, checked=130, dropped=2,
+                        records=[[seq, clock + 2_000_000, clock + 3_000_000]
+                                 for seq, clock in enumerate(clocks[:128], 1)])
+
+        early = overflow(7, start + 2 * second)
+        late = overflow(8, start + 3 * second)
+
+        def join(worker, attempts=missed):
+            lines = [f" WARN sonic::perf_release: release_bounds {json.dumps(row)}"
+                     for row in (binding, worker, late, attempts)]
+            return perf_guard_release.release_report(typing, report, binding["sha256"], lines)
+
+        result = join(early)
+        self.assertEqual(result["status"], "observed")
+        self.assertEqual((result["worker_dropped"], result["worker_cutoff_ns"]), (4, start + 2 * second))
+        self.assertEqual(result["covered_ns"], second)
+        first, *excluded = result["windows"]
+        self.assertEqual(first["candidates"], 254)
+        for window in excluded:
+            self.assertEqual(window["status"], "incomplete")
+            self.assertNotIn("long_overlaps", window)
+        # A missing clock fails checked accounting even if the candidate buffer is full. A
+        # retained release after the next lock attempt cannot belong to this sequential worker.
+        conflicting = copy.deepcopy(early)
+        conflicting["records"][0][2] = start + 10_000_000
+        for invalid in (dict(early, checked=129), dict(early, dropped=3), dict(early, dropped=True),
+                        dict(early, records=early["records"][:-1]), conflicting):
+            self.assertEqual(join(invalid)["status"], "unavailable")
+        self.assertEqual(join(early, dict(missed, dropped=1))["status"], "unavailable")
+        report["windows"][0].update(verdict="incomplete", reason="V1 loss")
+        self.assertEqual(join(early)["covered_ns"], 0)
+
     def test_typing_windows_keep_the_phase_incomplete_and_cover_only_proven_time(self):
         # The carried worker record is intact. The second interval loses a record and
         # the rest are idle, so only the first second has justified overlap evidence.

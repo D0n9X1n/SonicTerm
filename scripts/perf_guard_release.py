@@ -27,14 +27,41 @@ def _unsigned(value: object) -> bool:
 
 def _rows(row: dict, width: int, limit: int) -> list:
     records = row.get("records")
-    _require(_unsigned(row.get("dropped")) and row["dropped"] == 0, "missing or dropped records")
+    _require(_unsigned(row.get("dropped")), "invalid drop count")
     _require(isinstance(records, list) and len(records) <= limit, "record limit")
     for record in records:
         _require(isinstance(record, list) and len(record) == width and all(map(_unsigned, record)), "bad record")
     return records
 
 
-def _read(take: dict, digest: str, lines: Iterable[str]) -> tuple[list, list]:
+def _worker(row: dict, sections: list, holds: list) -> int | None:
+    # An unreadable release increments dropped but not checked. Only complete accounting
+    # against the retained V1 sections can distinguish capacity overflow from a bad clock.
+    _require(_unsigned(row["checked"]) and row["checked"] == len(sections), "unaccounted worker sections")
+    records = _rows(row, 3, 128)
+    positions = {record["section_seq"]: index for index, record in enumerate(sections)}
+    _require(all(earlier["section_seq"] < later["section_seq"] for earlier, later in zip(sections, sections[1:])),
+             "out-of-order worker sections")
+    previous = 0
+    for seq, before, after in records:
+        _require(seq in positions and seq > previous, "unknown or repeated section")
+        index = positions[seq]
+        locked = sections[index]["locked_at_ns"]
+        _require(locked <= before <= after and after - locked >= _BUDGET_NS, "invalid release bounds")
+        if index + 1 < len(sections):
+            _require(after <= sections[index + 1]["before_lock_ns"], "release after next attempt")
+        holds.append((row["pane_id"], locked, before, after))
+        previous = seq
+    if not row["dropped"]:
+        return None
+    # The worker never overwrites a candidate. All capacity drops must fit after its last
+    # retained candidate, whose acquisition is a conservative lower bound on the lost suffix.
+    _require(len(records) == 128 and row["dropped"] <= len(sections) - positions[previous] - 1,
+             "unexplained worker loss")
+    return sections[positions[previous]]["locked_at_ns"]
+
+
+def _read(take: dict, digest: str, lines: Iterable[str]) -> tuple[list, list, int, int | None]:
     # Only the harness knows the sidecar digest and run nonce. Its binding and the App's
     # detached rows must name the same process, transfer and epoch-relative take clock.
     common = dict(schema=1, pid=take["clock"]["pid"], take_seq=take["take_seq"], taken_at_ns=take["taken_at_ns"])
@@ -45,6 +72,8 @@ def _read(take: dict, digest: str, lines: Iterable[str]) -> tuple[list, list]:
     seen = set()
     holds = []
     misses = []
+    cutoffs = []
+    dropped = 0
     count = 0
     for line in lines:
         if _MARKER not in line:
@@ -64,18 +93,13 @@ def _read(take: dict, digest: str, lines: Iterable[str]) -> tuple[list, list]:
             _require(set(row) == set(common) | {"kind", "pane_id", "checked", "dropped", "records"}, "worker fields")
             identity = row["pane_id"]
             _require(_unsigned(identity) and identity in panes and identity not in seen, "unknown or duplicate pane")
-            sections = panes[identity]["records"]
-            _require(_unsigned(row["checked"]) and row["checked"] == len(sections), "unaccounted worker sections")
-            clocks = {record["section_seq"]: record["locked_at_ns"] for record in sections}
-            previous = 0
-            for seq, before, after in _rows(row, 3, 128):
-                _require(seq in clocks and seq > previous, "unknown or repeated section")
-                locked = clocks[seq]
-                _require(locked <= before <= after and after - locked >= _BUDGET_NS, "invalid release bounds")
-                holds.append((identity, locked, before, after))
-                previous = seq
+            cutoff = _worker(row, panes[identity]["records"], holds)
+            if cutoff is not None:
+                cutoffs.append(cutoff)
+                dropped += row["dropped"]
         elif kind == "ui":
             _require(set(row) == set(common) | {"kind", "dropped", "records"}, "UI fields")
+            _require(row["dropped"] == 0, "dropped UI records")
             identity = kind
             previous = 0
             batch = take["spans"]
@@ -91,14 +115,16 @@ def _read(take: dict, digest: str, lines: Iterable[str]) -> tuple[list, list]:
         _require(identity not in seen, "duplicate release row")
         seen.add(identity)
     _require(seen == set(panes) | {"binding", "ui"}, "missing release rows")
-    return holds, misses
+    return holds, misses, dropped, min(cutoffs, default=None)
 
 
-def _window(window: dict, holds: list, misses: list) -> dict:
+def _window(window: dict, holds: list, misses: list, cutoff: int | None) -> dict:
     left, right = window["start_ns"], window["end_ns"]
     bounds = dict(start_ns=left, end_ns=right)
     if window["verdict"] != "complete":
         return dict(bounds, status="incomplete", reason=window["reason"])
+    if cutoff is not None and right >= cutoff:
+        return dict(bounds, status="incomplete", reason="worker candidate capacity reached")
 
     def crosses(start: int, end: int) -> bool:
         return start < left <= end or start <= right < end
@@ -134,12 +160,13 @@ def _window(window: dict, holds: list, misses: list) -> dict:
 def release_report(take: dict, report: dict, digest: str, lines: Iterable[str]) -> dict:
     """Only positive overlap is evidence. A missing row, a gap or no match never assigns a cause."""
     try:
-        holds, misses = _read(take, digest, lines)
-        windows = [_window(window, holds, misses) for window in report["windows"]]
+        holds, misses, dropped, cutoff = _read(take, digest, lines)
+        windows = [_window(window, holds, misses, cutoff) for window in report["windows"]]
     except (ValueError, KeyError, TypeError, RecursionError, OSError) as error:
         return {"schema": 1, "status": "unavailable", "reason": str(error) if type(error) is ValueError else "invalid log"}
     covered = sum(window["end_ns"] - window["start_ns"] for window in windows if window["status"] == "observed")
     return dict(schema=1, status="observed" if covered else "incomplete", run_nonce=take["run_nonce"],
                 harness_hash=take["harness_hash"], take_seq=take["take_seq"], phase_index=take["phase_index"],
                 sha256=digest, covered_ns=covered, duration_ns=report["duration_ns"], windows=windows,
+                worker_dropped=dropped, worker_cutoff_ns=cutoff,
                 scope="Only retained worker candidates reaching 2 ms at the upper bound; overlap is not causation.")

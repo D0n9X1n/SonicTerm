@@ -258,9 +258,14 @@ The comparison driver strips inherited `SONICTERM_PERF_RELEASE_BOUNDS` and
 sets it to `1` only for head S13 counters runs with the guard API, never for
 smoke, timed or base runs. For a valid run with a bound typing report it writes
 `guard-release-bounds.json` separately. It checks the process, take sequence,
-take clock, phase, nonce, harness hash and V1 digest. Missing, duplicate,
-unreadable or dropped diagnostic records make the observation unavailable.
-Only complete V1 intervals qualify. An attempt or retained release crossing
+take clock, phase, nonce, harness hash and V1 digest. Missing, duplicate or
+unreadable records, UI drops and unexplained worker losses make the observation
+unavailable. A full worker buffer can prove a prefix only if every retained V1
+section was checked and enough sections follow the last candidate to account
+for every drop. `worker_dropped` sums those drops. `worker_cutoff_ns` is the
+earliest acquisition of a last retained candidate among overflowing workers,
+or null without overflow. Only complete V1 intervals ending strictly before
+any cutoff qualify. An attempt or retained release crossing
 either edge excludes the interval. The report counts failed attempts overlapping
 a same-pane worker interval of at least 2 ms through the pre-unlock read, and
 lists uncertain overlaps separately. Shorter upper bounds are not retained.
