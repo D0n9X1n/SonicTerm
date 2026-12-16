@@ -195,6 +195,13 @@ start ≤ end ≤ `taken_at_ns`；提取时间必须已知且递增；被延续�
 观测重叠（纳秒、分段数与跨度数）；不完整的窗口打印原因而不给出数字，不可用的窗口打印 `n/a`。每次运行的判定保存为
 `guard-correlation-join.json`。
 
+有效的 S13 计数器运行还会写入 `guard-typing-windows.json`，前提是所有提取均通过同一条绑定链的验证、
+只有一个 `typing` 阶段、边界已知且输入时间偏移有序。从输入开始，最多检查八个完整的一秒区间。
+每个区间必须通过相同的丢失和边界检查，严格在区间内部有输入，且同一窗格既有工作线程记录又有 UI 守卫跨度。
+被拒绝的区间只给出第一个原因，不给出重叠值。`covered_ns` 只统计完整区间，`unexamined_ns` 统计检查范围以外的尾段。
+重叠值衡量工作线程等待与 UI 守卫跨度的交集，不代表工作线程持锁时间，也不能说明错过一帧的原因。
+它不改变整个阶段的结果或争用判定。
+
 harness 还会调用较旧的树所没有的 App 与渲染器方法。每个这样的调用都位于一个 harness API cfg 之后，即
 `scripts/gate_harness.py` 中 `HARNESS_API_CFGS` 的一项。共有七项：`perf_atlas_retry_api`，对应 S1/atlas-retry
 驱动所需的四个方法；`perf_s10_attribution_api`，对应 App 的两个 S10 归属监视方法（`arm_s10_attribution` 与

@@ -143,6 +143,52 @@ class ExecuteRunTests(unittest.TestCase):
         self.assertTrue(any("lacks ['pending']" in reason for reason in verdicts[1]["reasons"]), verdicts[1])
         self.assertIn("guard correlation flood: incomplete", printed.getvalue())
 
+    def test_only_valid_bound_contention_counters_write_typing_windows(self):
+        # The diagnostic is separate from the original join. A later broken take or a
+        # failed run invalidates this extra evidence, not the comparison's outcome rules.
+        for case in ("valid", "other", "timed", "invalid", "broken", "unbound"):
+            with self.subTest(case=case):
+                staging = Path(self.temporary.name) / case
+                takes = perf_guard_tests.typing_takes()
+                if case in ("broken", "unbound"):
+                    tail = perf_guard_tests.guard_run(3)[2]
+                    tail["harness_hash"] = None if case == "unbound" else perf_timeline_tests.GUARD_HASH
+                    if case == "broken":
+                        tail["panes"][0].pop("pending")
+                    takes.append(tail)
+                phases = perf_guard_tests.guard_phases(staging, takes)
+                self.scratch_files = {field["file"]: (staging / field["file"]).read_bytes()
+                                      for phase in phases for field in [phase["guard_correlation"]]}
+                counted = case != "timed"
+                body = perf_counter_schema_tests.counters_result() if counted else perf_result_tests.valid_result()
+                body["latency"] = {"samples": [{"latency_ms": 1, "inject_phase_ms": 40}],
+                                   "attributed": 1, "total": 1, "coverage": 1.0}
+                if not counted:
+                    for phase in phases:
+                        phase["guard_correlation"] = perf_guard_tests.guard_status("gate_off")
+                body["phases"] = [dict(body["phases"][0], **phase, guard_correlation_transport_ns=10) for phase in phases]
+                self.result_body = body
+                self.font_error = case == "invalid"
+                self.table = perf_processes_tests.FakeTable(perf_processes_tests.leader(), perf_processes_tests.anchor(),
+                                                            perf_watcher_tests.harness_process())
+                gate = perf_watcher_tests.FakeGate(lambda step: self.fake_harness(step, False))
+                host = perf_outcomes.Host(gate, self.table, self.front_run, self.home, self.temp_root, set(), {"HOME": "/h"},
+                                         clock=lambda: perf_processes_tests.LAUNCH_UNIX_S)
+                scenario = dataclasses.replace(perf_watcher_tests.IDLE_SCENARIO, id="S2" if case == "other" else "S13")
+                plan = perf_outcomes.RunPlan(scenario, "default", "head", Path("/b/perf_scenarios"), perf_timeline_tests.GUARD_HASH,
+                                             source_root=self.source_root, counters=counted, guard_correlation_schema=1, guard_api=True)
+                evidence = staging / "evidence"
+                with contextlib.redirect_stdout(io.StringIO()):
+                    outcome = perf_execution.execute_run(plan, host, evidence)
+                self.assertEqual(perf_outcomes.classify_outcome(outcome)[0], "font" if self.font_error else "valid")
+                original = perf_guard_schema.guard_correlation_verdicts(phases, staging, plan.harness_hash,
+                                                                        "take" if counted else "gate_off")
+                self.assertEqual(json.loads((evidence / "guard-correlation-join.json").read_bytes()), original)
+                extra = evidence / "guard-typing-windows.json"
+                self.assertEqual(extra.exists(), case == "valid")
+                if extra.exists():
+                    self.assertEqual(json.loads(extra.read_bytes())["covered_ns"], 1_000_000_000)
+
     def front_run(self, argv, timeout_s):
         """Answer lsappinfo: no front application, or each sample's front pid in turn; None fails the lookup."""
         if not self.front_pids:

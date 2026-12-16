@@ -243,6 +243,17 @@ worker waits with its UI guard spans (nanoseconds, sections and spans); an
 incomplete one prints its reasons and no number, and an unavailable one `n/a`.
 Each run's verdicts are kept as `guard-correlation-join.json`.
 
+Valid S13 counter runs also write `guard-typing-windows.json` when all takes
+validate as one bound chain, with one `typing` phase, known bounds and ordered
+injection offsets. It checks up to eight full one-second intervals from the
+start of typing. Each must pass the same loss and boundary checks, include an
+injection strictly inside and contain both a worker record and a UI span for
+the same pane. A rejected interval gives its first reason, not an overlap.
+`covered_ns` counts only complete intervals. `unexamined_ns` counts the tail
+outside the intervals checked. The overlap measures worker waits against UI
+spans, not worker hold times or the cause of a missed frame. It never changes
+the whole-phase result or the contention verdict.
+
 The harness also calls App and renderer methods that older trees lack. Each
 such call sits behind a harness API cfg, one entry of `HARNESS_API_CFGS` in
 `scripts/gate_harness.py`. There are seven entries: `perf_atlas_retry_api`, for the

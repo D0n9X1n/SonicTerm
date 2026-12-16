@@ -178,12 +178,14 @@ def execute_run(plan: perf_outcomes.RunPlan, host: perf_outcomes.Host, evidence:
                                          guard_correlation_schema=plan.guard_correlation_schema,
                                          scope=(plan.scenario.id, plan.variant))
             data = parsed if isinstance(parsed, dict) else None
+    typing_windows = {} if plan.counters and plan.scenario.id == "S13" else None
     phases = data.get("phases") if data is not None else None
     if isinstance(phases, list) and (plan.guard_correlation_schema is not None or any(
             isinstance(phase, dict) and "guard_correlation" in phase for phase in phases)):
         # When: the harness declares the contract or wrote a field, every finalized phase gets a verdict.
         availability = perf_guard_schema.guard_availability(plan.guard_api, perf_result_schema.frame_counter_state(data))
-        verdicts = perf_guard_schema.guard_correlation_verdicts(phases, kept, plan.harness_hash, availability)
+        verdicts = perf_guard_schema.guard_correlation_verdicts(phases, kept, plan.harness_hash, availability,
+                                                               typing_windows=typing_windows, latency=data.get("latency"))
         perf_outcomes._write_json(evidence / "guard-correlation-join.json", verdicts)
         for verdict in verdicts:
             print(perf_guard_schema.format_guard_verdict(verdict), flush=True)
@@ -208,6 +210,8 @@ def execute_run(plan: perf_outcomes.RunPlan, host: perf_outcomes.Host, evidence:
                          fallback_log=perf_font_diagnostics.read_fallback_log(kept / "logs") if plan.laps else None,
                          present_lines=perf_memory.read_present_lines(kept / "logs") if plan.counters else [])
     kind, reasons = perf_outcomes.classify_outcome(outcome)
+    if kind == "valid" and typing_windows:
+        perf_outcomes._write_json(evidence / "guard-typing-windows.json", typing_windows)
     cleanup_record = {
         "settled": cleanup.settled, "signalled": cleanup.signalled, "problems": cleanup.problems,
         "survivors": [asdict(member) for member in cleanup.survivors],
