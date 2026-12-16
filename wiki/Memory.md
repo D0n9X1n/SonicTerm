@@ -41,6 +41,11 @@ and production panes charge `InlineMediaPool::process_default()`, which is what
 makes those limits process-wide. Tests that need a capture admitted, or that
 measure admission or budgets, inject private pools instead of sharing a lock.
 
+After any resize, iTerm2 and kitty images reuse owned RGBA8 storage to
+premultiply alpha and reorder the channels to BGRA in place. Other pixel formats
+first convert to RGBA8. The final shared slice still allocates; it holds only
+the rendered pixels, not trailing bytes from the decoder.
+
 Crash-history payloads retain exact-sized owned strings rather than spare
 string capacity. Fixed record metadata is separately bounded by record count;
 backtraces, the chained panic hook, and allocations inside arbitrary producer

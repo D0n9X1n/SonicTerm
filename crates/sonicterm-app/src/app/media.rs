@@ -113,23 +113,22 @@ fn rgba_to_retained_bgra(mut image: image::DynamicImage) -> Option<(u32, u32, Ve
             image::imageops::FilterType::Lanczos3,
         );
     }
-    let image = image.to_rgba8();
-    let (width, height) = image.dimensions();
+    let (width, height) = (image.width(), image.height());
     if width == 0 || height == 0 {
         // When: width or height decodes to zero there is no pixel data to
         // retain, so the image is dropped rather than stored as an empty buffer.
         return None;
     }
 
-    let mut bgra = Vec::with_capacity(width as usize * height as usize * 4);
-    for px in image.pixels() {
-        let [red, green, blue, alpha_byte] = px.0;
+    // Move owned RGBA8 storage. ImageBuffer permits trailing bytes, but only the
+    // rendered pixels belong in the shared slice and its retention charge.
+    let mut bgra = image.into_rgba8().into_raw();
+    bgra.truncate(width as usize * height as usize * 4);
+    for pixel in bgra.as_chunks_mut::<4>().0 {
+        let [red, green, blue, alpha_byte] = *pixel;
         let alpha = u16::from(alpha_byte);
         let premul = |channel: u8| ((u16::from(channel) * alpha + 127) / 255) as u8;
-        bgra.push(premul(blue));
-        bgra.push(premul(green));
-        bgra.push(premul(red));
-        bgra.push(alpha_byte);
+        *pixel = [premul(blue), premul(green), premul(red), alpha_byte];
     }
 
     Some((width, height, bgra))

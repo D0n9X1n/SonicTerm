@@ -14,6 +14,66 @@ fn image(id: u64, bytes: usize) -> InlineImage {
 }
 
 #[test]
+fn owned_rgba_conversion_reuses_storage_and_excludes_trailing_bytes() {
+    // Count only conversion, not fixture construction or the final Arc. ImageBuffer
+    // permits extra storage, but neither padding nor a trailing pixel is retained.
+    let bytes = vec![200, 100, 13, 128, 1, 127, 255, 1, 99, 98, 97, 96, 95];
+    let original = bytes.as_ptr();
+    let source = image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(2, 1, bytes).unwrap());
+    let counter = crate::lib_tests::CountAllocations::start();
+    let (width, height, converted) = rgba_to_retained_bgra(source).unwrap();
+    let allocations = counter.count();
+    drop(counter);
+    assert_eq!((width, height), (2, 1));
+    assert_eq!(converted, [7, 50, 100, 128, 1, 0, 0, 1]);
+    assert_eq!(allocations, 0, "owned RGBA8 conversion must reuse its pixel buffer");
+    assert_eq!(converted.as_ptr(), original);
+}
+
+/// Independent floating-point oracle: the divisor is odd, so no product lands on a tie.
+fn expected_bgra(source: &image::RgbaImage) -> Vec<u8> {
+    source
+        .pixels()
+        .flat_map(|pixel| {
+            let [red, green, blue, alpha] = pixel.0;
+            let scale = |channel| (f64::from(channel) * f64::from(alpha) / 255.0).round() as u8;
+            [scale(blue), scale(green), scale(red), alpha]
+        })
+        .collect()
+}
+
+#[test]
+fn png_conversion_preserves_every_alpha_and_rounds_to_nearest() {
+    // Both PNG routes must retain identical premultiplied pixels at every opacity.
+    let source =
+        image::RgbaImage::from_fn(256, 1, |column, _| image::Rgba([199, 42, 13, column as u8]));
+    let expected = expected_bgra(&source);
+    let mut png = std::io::Cursor::new(Vec::new());
+    source.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    for protocol in [MediaProtocol::Kitty, MediaProtocol::Iterm2File] {
+        let decoded = decode_inline_image(&base64_media_event(protocol, png.get_ref())).unwrap();
+        assert_eq!((decoded.width, decoded.height), (256, 1));
+        assert_eq!(decoded.bgra.as_ref(), expected.as_slice());
+    }
+}
+
+#[test]
+fn conversion_resizes_before_quantizing_and_rejects_empty_images() {
+    // A nonuniform 16-bit strip distinguishes filtering at source precision from
+    // rounding the channels to bytes before the Lanczos pass.
+    let strip = image::ImageBuffer::from_fn(2048, 1, |column, _| {
+        image::Rgba([(column * 47) as u16, 31_900, 57_777, (column * 29) as u16])
+    });
+    let source = image::DynamicImage::ImageRgba16(strip);
+    let filtered = source.resize(1024, 1024, image::imageops::FilterType::Lanczos3).to_rgba8();
+    let expected = expected_bgra(&filtered);
+    assert_eq!(rgba_to_retained_bgra(source), Some((1024, 1, expected)));
+    for (width, height) in [(0, 1), (1, 0)] {
+        assert!(rgba_to_retained_bgra(image::DynamicImage::new_rgba8(width, height)).is_none());
+    }
+}
+
+#[test]
 fn decode_dimensions_reject_image_bombs() {
     // The pixel budget bounds the decode allocation; the side cap only stops
     // degenerate shapes, so a tall image inside the budget is admitted.

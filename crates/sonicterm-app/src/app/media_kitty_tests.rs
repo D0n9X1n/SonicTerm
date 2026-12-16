@@ -53,6 +53,10 @@ fn raw_rgb_and_rgba_decode_to_premultiplied_bgra() {
     let (_, _, bgra) =
         decode_kitty_pixels(&event("f=32,s=1,v=1", &[200, 100, 0, 0])).expect("rgba");
     assert_eq!(bgra, vec![0, 0, 0, 0], "zero alpha premultiplies to zero");
+    // A fractional pixel next to an opaque one checks both rounding and channel order.
+    let raw = [200, 100, 13, 128, 10, 20, 30, 255];
+    let (_, _, bgra) = decode_kitty_pixels(&event("f=32,s=2,v=1", &raw)).unwrap();
+    assert_eq!(bgra, [7, 50, 100, 128, 30, 20, 10, 255]);
 }
 
 #[test]
