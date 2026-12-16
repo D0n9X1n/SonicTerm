@@ -371,6 +371,10 @@ flowchart TD
 按 ABBA 顺序交替运行，直到每侧都达到要求的有效运行次数。每次运行都是一个新的 harness 进程，使用新的
 scratch 目录，以 `--managed` 启动，并以本侧的 worktree 为工作目录，因此 App 加载的是该 ref 的已跟踪字体。
 
+在所有平台上，Git 都以 LF 换行符检出 `crates/sonicterm-app/examples/perf_scenarios/` 下的 Rust 文件。
+哈希计算使用文件的原始字节，只有清单中的两个条目会将 CRLF 统一为 LF。若同一次运行的产物中
+harness 哈希不一致，`perf-flags.py` 会拒绝合并这些产物。
+
 以 `perf-hook-checkpoint-memory` 构建的 harness 会在每个检查点取一次内存样本，并标注检查点的序号、标签与
 尝试次数。没有窗格因锁被占用而跳过时，样本即完整。不完整的样本每 50 毫秒重试一次，自首次起 500 毫秒内最多
 十次；每次重试前都会先检查时限，因此迟到的轮次不会取样。无论是否受管，检查点只有在其 footprint（受管运行）

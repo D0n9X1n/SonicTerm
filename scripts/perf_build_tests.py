@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest import mock
 
+import gate_test_fixture
 import perf_harness_sources
 import perf_home_tests
 import perf_memory_tests
@@ -78,6 +80,32 @@ class HarnessHashTests(unittest.TestCase):
             (two / "main.rs").write_bytes(files["main.rs"])
             (two / "main.rs").rename(two / "main2.rs")
             self.assertNotEqual(digest, perf_harness_sources.harness_hash(two, perf_home_tests.HARNESS_TABLES))
+
+    def test_harness_checkout_bytes_match_across_autocrlf_modes(self):
+        # A workflow's shards must hash the same source bytes. The sibling proves Git really
+        # converts line endings, so a checkout that silently reuses the original files fails.
+        harness = perf_settings.HARNESS_DIRECTORY
+        control = "crates/sonicterm-app/examples/control.rs"
+        sources = {f"{harness}/main.rs": b"fn main() {}\n", f"{harness}/nested/record.rs": b"struct Record;\n"}
+        # Inherited repository or index overrides must never redirect fixture writes.
+        environ = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+        environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1")
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.dict(os.environ, environ, clear=True):
+            root = self.tree(temporary, {**sources, control: b"fn main() {}\n",
+                                         ".gitattributes": (perf_settings.ROOT / ".gitattributes").read_bytes(),
+                                         perf_settings.APP_MANIFEST: perf_home_tests.HEAD_MANIFEST.encode()})
+            git = gate_test_fixture.git
+            git(root, "init", "-q")
+            git(root, "-c", "core.autocrlf=false", "add", "--", ".gitattributes", "crates")
+            for mode, ending in (("false", b"\n"), ("true", b"\r\n")):
+                git(root, "-c", f"core.autocrlf={mode}", "checkout-index", "--all", f"--prefix={mode}/")
+                self.assertEqual((root / mode / control).read_bytes(), b"fn main() {}" + ending)
+                for relative, expected in sources.items():
+                    self.assertEqual((root / mode / relative).read_bytes(), expected)
+            digest = perf_harness_sources.tree_harness_hash(root / "false")
+            self.assertEqual(digest, perf_harness_sources.tree_harness_hash(root / "true"))
+            (root / "true" / harness / "main.rs").write_bytes(b"fn main() { }\n")
+            self.assertNotEqual(digest, perf_harness_sources.tree_harness_hash(root / "true"))
 
     def test_path_and_content_boundaries_cannot_collide(self):
         # Length prefixes keep `ab` + `c` apart from `a` + `bc`.

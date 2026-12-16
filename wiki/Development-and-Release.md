@@ -543,6 +543,11 @@ has the requested valid runs. Every run is one fresh harness process in a new
 scratch directory, started with `--managed` and with its side's worktree as its
 working directory, so the App loads that ref's tracked fonts.
 
+Git checks out Rust files under `crates/sonicterm-app/examples/perf_scenarios/`
+with LF line endings on every platform. The hash covers the exact file bytes;
+only the two manifest entries normalize CRLF to LF. `perf-flags.py` refuses to
+combine artifacts from one run if their harness hashes differ.
+
 A harness built with `perf-hook-checkpoint-memory` takes a memory sample at each
 checkpoint, tagged with the checkpoint's index, label and attempt. A sample is
 complete when no pane was skipped as contended. A partial sample is retried every
