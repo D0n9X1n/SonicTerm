@@ -479,6 +479,10 @@ read-only or the view scrolled back. A
 revision change with no dirty live row and no other damage, such as one from
 `set_autowrap`, also plans `Noop` on both paths.
 
+Copy mode, quick-select hints, search and viewport changes are part of the
+frame key. A cursor move in copy mode or a change of search match can trigger
+a repaint without marking terminal rows dirty.
+
 Cursor, focus, tab-band, selection and scrollbar changes damage only their own
 areas ([Rendering and Fonts](Rendering-and-Fonts)). Selection damage compares
 both ordered lists of visible highlight rectangles in one pass. A row appears

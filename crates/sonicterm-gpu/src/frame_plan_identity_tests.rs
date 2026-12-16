@@ -353,6 +353,63 @@ fn window_identity_mutations_require_full_repaint() {
     }
 }
 
+/// Moving the current match without scrolling, entering copy mode and clearing a highlight
+/// must each repaint a clean grid on both retained and degraded render paths.
+#[test]
+fn navigation_and_selection_changes_repaint_without_grid_dirt() {
+    use sonicterm_render_model::boundary::{
+        grid::grid::{CellFlags, Color, Grid},
+        ui::search::SearchState,
+    };
+    let mut grid = Grid::new(8, 1);
+    for character in "ab ab".chars() {
+        grid.put_char(character, Color::Default, Color::Default, CellFlags::empty());
+    }
+    let mut search = SearchState::new();
+    search.set_query("ab", &grid);
+    search.anchor_to_viewport(0);
+    let first = search.presentation_hash(0, grid.rows);
+    search.next();
+    let second = search.presentation_hash(0, grid.rows);
+    assert_ne!(first, second);
+    for degraded in [false, true] {
+        for alternate in [false, true] {
+            let mut metadata = live_pane(7, 1);
+            if alternate {
+                metadata.is_alt = true;
+                metadata.scrollback_len = 0;
+            }
+            let row = metadata.scrollback_len + 1;
+            let mut selection = Selection::new(row, 0);
+            selection.extend(row, 2);
+
+            for change in 0..3 {
+                let mut before = facts(degraded);
+                let mut after = before.clone();
+                match change {
+                    0 => {
+                        before.window.search_hash = first;
+                        after.window.search_hash = second;
+                    }
+                    1 => {
+                        after.window.copy_mode =
+                            Some(CopyModeIdentity::from(&CopyModeState::new_at((2, 0))))
+                    }
+                    _ => before.window.selection = Some(selection),
+                }
+                let baseline = FramePlan::build(before, [metadata.clone()], None);
+                let plan = FramePlan::build(after, [metadata.clone()], Some(&baseline.key));
+                assert!(!plan.unchanged);
+                assert_ne!(plan.mode, RenderMode::Noop);
+                assert!(plan.damage.w > 0 && plan.damage.h > 0);
+                if degraded || change != 2 {
+                    assert_eq!(plan.mode, RenderMode::Full);
+                }
+            }
+        }
+    }
+}
+
 /// A search toggle that keeps the match count and focus but moves the highlight is not an unchanged frame.
 #[test]
 fn search_toggle_that_moves_the_highlight_is_not_an_unchanged_frame() {

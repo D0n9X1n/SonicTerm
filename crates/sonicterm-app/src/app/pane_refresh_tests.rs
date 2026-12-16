@@ -221,14 +221,16 @@ fn valid_alt_copy_clears_main_and_child_selection_after_writing_exact_text() {
         clear_pane_dirty(&app, window, pane);
         app.__test_set_memory_clipboard("unchanged");
 
+        // The frame key carries highlight removal. Check the source redraw directly;
+        // unchanged terminal rows must not be dirtied to force that frame.
+        let asks = crate::app::window_state::window_redraw_requests_for;
+        let before = asks(&app.registry.windows[&window]);
         app.copy_selection_for_kind(kind);
 
         assert_eq!(app.__test_memory_clipboard().as_deref(), Some("s"));
         assert!(app.registry.windows.get(&window).unwrap().selection.is_none());
-        assert!(
-            pane_dirty_count(&app, window, pane) > 0,
-            "{window:?} must repaint cleared highlight"
-        );
+        assert!(asks(&app.registry.windows[&window]) > before, "{window:?} must request repaint");
+        assert_eq!(pane_dirty_count(&app, window, pane), 0);
     }
 }
 
@@ -295,14 +297,16 @@ fn unrelated_alt_update_still_copies_then_clears_selection() {
         clear_pane_dirty(&app, window, pane);
         app.__test_set_memory_clipboard("unchanged");
 
+        // The frame key carries highlight removal. Check the source redraw directly;
+        // unchanged terminal rows must not be dirtied to force that frame.
+        let asks = crate::app::window_state::window_redraw_requests_for;
+        let before = asks(&app.registry.windows[&window]);
         app.copy_selection_for_kind(kind);
 
         assert_eq!(app.__test_memory_clipboard().as_deref(), Some("s"));
         assert!(app.registry.windows.get(&window).unwrap().selection.is_none());
-        assert!(
-            pane_dirty_count(&app, window, pane) > 0,
-            "{window:?} must repaint cleared highlight"
-        );
+        assert!(asks(&app.registry.windows[&window]) > before, "{window:?} must request repaint");
+        assert_eq!(pane_dirty_count(&app, window, pane), 0);
     }
 }
 

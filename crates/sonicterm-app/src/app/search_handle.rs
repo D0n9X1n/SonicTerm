@@ -31,7 +31,7 @@ use winit::{
 use super::frame_counters::{search_lock_parser, SearchStage};
 use super::{
     key_encoding::{encode_key, encode_logical, key_event_to_string, key_name},
-    mark_all_panes_dirty, next_pane_id, pick_prompt_target, resize_all_panes, shell_quote_posix,
+    next_pane_id, pick_prompt_target, resize_all_panes, shell_quote_posix,
     viewport_anchor::ViewportBaseline,
     with_integrated_titlebar, wrap_paste, App, PaneState, TabState, UserEvent, WindowState,
 };
@@ -174,7 +174,7 @@ impl App {
             if let Some(pane) = window.panes.get_mut(&pane_id) {
                 pane.set_viewport_top_at(at, view_top);
             }
-            mark_all_panes_dirty(&window.panes);
+            // The search hash and viewport identity both invalidate an otherwise clean frame.
         }
         window.request_window_redraw();
         if let (Some(site), Some(started), Some(lock_times), Some(released)) =

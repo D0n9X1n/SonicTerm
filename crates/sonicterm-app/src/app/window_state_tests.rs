@@ -277,7 +277,7 @@ fn tab_reorder_keeps_window_wide_dirt() {
 }
 
 /// The pointer files mark no window-wide dirt, and the remaining callers are exactly the
-/// once-per-state-change paths (config, theme, keyboard, search, redraw, window topology).
+/// structural paths (config, theme, redraw and window topology).
 /// Window focus is not one of them: it reaches the renderer as a damage class.
 #[test]
 fn window_wide_dirt_callers_inventory() {
@@ -313,7 +313,7 @@ fn window_wide_dirt_callers_inventory() {
                 "\n",
                 include_str!("misc_window_create.rs")
             ),
-            4,
+            0,
         ),
         (
             "redraw.rs",
@@ -328,7 +328,7 @@ fn window_wide_dirt_callers_inventory() {
             ),
             1,
         ),
-        ("search_handle.rs", include_str!("search_handle.rs"), 1),
+        ("search_handle.rs", include_str!("search_handle.rs"), 0),
         (
             "window_keyboard.rs",
             concat!(
@@ -336,8 +336,8 @@ fn window_wide_dirt_callers_inventory() {
                 "\n",
                 include_str!("window_keyboard_ime.rs")
             ),
-            // A key that clears the selection, a copy-mode key, and copy mode returned after a refused copy.
-            3,
+            // Selection, copy navigation and viewport motion are frame-key changes only.
+            0,
         ),
         ("window_state.rs", include_str!("window_state.rs"), 1),
     ] {

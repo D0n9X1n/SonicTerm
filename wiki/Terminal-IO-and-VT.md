@@ -1411,6 +1411,11 @@ broadcast protocol selection still apply.
 
 ### Mouse tracking and selection
 
+Copy navigation, quick select, selection clearing and search jumps update the
+source window without locking hidden tabs to mark them dirty. Reading or
+searching text still requires the target pane's parser. A refused terminal
+key does not clear the selection or release a pinned viewport.
+
 `MouseTracking` has one current value; modes do not form a stack:
 
 | DEC mode | `MouseTracking` | Reports |

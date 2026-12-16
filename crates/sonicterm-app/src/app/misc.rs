@@ -37,9 +37,9 @@ use super::viewport_anchor::ViewportBaseline;
 use super::{
     invalidate_selection_for_content,
     key_encoding::{encode_key, encode_logical, key_event_to_string, key_name},
-    mark_all_panes_dirty, next_pane_id, pick_prompt_target, resize_all_panes, shell_quote_posix,
-    window_dpi, with_integrated_titlebar, wrap_paste, App, FrontmostKind, PaneState, TabState,
-    UserEvent, WindowState,
+    next_pane_id, pick_prompt_target, resize_all_panes, shell_quote_posix, window_dpi,
+    with_integrated_titlebar, wrap_paste, App, FrontmostKind, PaneState, TabState, UserEvent,
+    WindowState,
 };
 
 impl App {
@@ -81,13 +81,13 @@ impl App {
             FrontmostKind::Child(id) => {
                 if let Some(child) = self.registry.windows.get_mut(&id) {
                     child.set_copy_mode(state);
-                    mark_all_panes_dirty(&child.panes);
+                    child.request_window_redraw();
                 }
             }
             FrontmostKind::Main | FrontmostKind::None | FrontmostKind::Other => {
                 self.copy_mode_set(state);
-                if let Some(panes) = self.main_panes() {
-                    mark_all_panes_dirty(panes);
+                if let Some(window) = self.main() {
+                    window.request_window_redraw();
                 }
             }
         }
@@ -125,7 +125,6 @@ impl App {
         };
         if let Some(window) = window_id.and_then(|id| self.registry.windows.get_mut(&id)) {
             window.copy_mode = Some(state);
-            mark_all_panes_dirty(&window.panes);
             window.request_window_redraw();
         }
     }
@@ -466,9 +465,8 @@ impl App {
             // while it is still the selection that was copied.
             if let Some(window) = app.registry.windows.get_mut(&window_id) {
                 if window.selection == Some(copied_selection) {
-                    // Clear the highlight and invalidate retained rows before requesting its frame.
+                    // The selection damage class covers the highlight even on a clean grid.
                     window.selection = None;
-                    mark_all_panes_dirty(&window.panes);
                     window.request_window_redraw();
                 }
             }

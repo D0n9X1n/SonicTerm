@@ -62,3 +62,112 @@ fn refused_copy_is_not_returned_over_a_newer_owner() {
     app.restore_copy_mode(window_id, pane_id + 1000, Some(state));
     assert!(app.registry.windows[&window_id].copy_mode.is_none(), "another pane gets nothing");
 }
+
+/// Keep a different tab busy until every visual operation completes. A blocking lookup causes
+/// the holder to time out and the test to fail, rather than deadlocking the test process.
+#[test]
+fn visual_input_never_waits_for_or_dirties_a_hidden_tab() {
+    use crate::app::frame_counters::{DispatchScope, DispatchTotals};
+    use sonicterm_ui::{search::SearchState, selection::Selection};
+    use std::sync::{atomic::Ordering, mpsc, Arc};
+    use std::time::Duration;
+    for child in [false, true] {
+        let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+        app.__test_set_memory_clipboard("unused");
+        let owner = if child {
+            app.__test_seed_child_window(&["hidden", "visible"])
+        } else {
+            app.__test_seed_tab("hidden");
+            app.__test_seed_tab("visible");
+            app.registry.main_window_id.unwrap()
+        };
+        let kind = app.kind_for(owner);
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        window.tabs.activate(1);
+        let active = window.tab_states[1].active_pane;
+        let hidden = window.tab_states[0].active_pane;
+        let peer = Arc::clone(&window.panes[&hidden].parser);
+        peer.lock().grid_mut().clear_dirty();
+        let parser = Arc::clone(&window.panes[&active].parser);
+        {
+            let mut guard = parser.lock();
+            guard.resize(30, 3);
+            guard.advance(b"needle\r\nsecond\r\nthird\r\nfourth\r\nfifth");
+            guard.grid_mut().clear_dirty();
+        }
+        let (ready, acquired) = mpsc::channel();
+        let (send, release) = mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _guard = peer.lock();
+            ready.send(()).unwrap();
+            release.recv_timeout(Duration::from_secs(3)).is_ok()
+        });
+        acquired.recv().unwrap();
+        let totals = Arc::new(DispatchTotals::default());
+        let scope = DispatchScope::enter(Some(Arc::clone(&totals)));
+        app.enter_copy_mode_for_kind(kind);
+        let start = app.registry.windows[&owner].copy_mode.as_ref().unwrap().cursor;
+        app.handle_window_copy_key(owner, &Key::Named(NamedKey::ArrowLeft));
+        let moved = app.registry.windows[&owner].copy_mode.as_ref().unwrap().cursor;
+        app.handle_window_copy_key(owner, &Key::Named(NamedKey::Escape));
+        app.enter_quick_select_for_kind(kind);
+        let quick = app.registry.windows[&owner].copy_mode.as_ref().unwrap().quick_select.is_some();
+        app.handle_window_copy_key(owner, &Key::Named(NamedKey::Escape));
+        let mut state = CopyModeState::new_at((0, 0));
+        state.start_select();
+        state.cursor = (2, 0);
+        app.registry.windows.get_mut(&owner).unwrap().copy_mode = Some(state.clone());
+        app.testing.test_clipboard_write_failure = true;
+        yank(&mut app, owner);
+        let restored = app.registry.windows[&owner].copy_mode.as_ref() == Some(&state);
+        app.testing.test_clipboard_write_failure = false;
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        window.copy_mode = None;
+        window.tab_states[1].search = Some(SearchState::new());
+        app.search_handle_ime_commit(owner, "needle");
+        app.search_handle_key_parts(
+            owner,
+            &Key::Named(NamedKey::Enter),
+            ModifiersState::empty(),
+            None,
+            None,
+        );
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        let jumped = window.panes[&active].viewport_top_abs;
+        window.tab_states[1].search = None;
+        // Copying an alternate-screen selection consumes its volatile highlight on success.
+        {
+            let mut guard = parser.lock();
+            guard.advance(b"\x1b[?1049h\x1b[Habc");
+            let grid = guard.grid_mut();
+            grid.clear_dirty();
+            let mut selected = Selection::new(0, 0);
+            selected.extend(0, 2);
+            window.selection = Some(
+                selected
+                    .with_content_state(
+                        active,
+                        grid.content_seq(),
+                        grid.is_alt(),
+                        grid.scrollback_evicted(),
+                    )
+                    .with_content_fingerprint(grid),
+            );
+        }
+        app.copy_selection_for_kind(kind);
+        drop(scope);
+        let _ = send.send(());
+        let completed = holder.join().unwrap();
+        let window = &app.registry.windows[&owner];
+        let locks = totals.locks.load(Ordering::Relaxed);
+        assert!(completed, "child={child}: waited on hidden parser, {locks} locks");
+        assert_ne!(start, moved);
+        assert!(restored && quick);
+        assert_eq!(jumped, Some(0));
+        assert!(window.selection.is_none());
+        assert_eq!(app.__test_memory_clipboard().as_deref(), Some("abc"));
+        assert_eq!(window.panes[&hidden].parser.lock().grid().dirty_count(), 0);
+        assert_eq!(parser.lock().grid().dirty_count(), 0);
+        assert!(locks <= 9, "child={child}: {locks} parser locks");
+    }
+}
