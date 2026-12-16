@@ -276,8 +276,8 @@ impl Probe {
         }
         let hold_ms = match phase.end {
             PhaseEnd::Hold(hold_ms) => hold_ms,
-            // `print` ends on its sentinel; its checks count appearances, not a cadence.
-            // `print` ends on its sentinel and `input` when its typing settles; neither checks a cadence.
+            // These phases have no sampling cadence to check. Strip sync can extend the
+            // `print` counter window, but the sentinel still marks completion.
             _ if matches!(phase.name, "print" | "input" | "glyphs" | "held" | "program") => 0,
             // When: the phase neither holds nor prints, it has no cadence to check.
             _ => return None,

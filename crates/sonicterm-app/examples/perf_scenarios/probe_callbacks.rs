@@ -290,6 +290,14 @@ impl Probe {
             self.invalidate(event_loop, "the App requested exit".to_owned());
             return;
         }
+        if self.current_phase().and_then(|phase| self.history_observation(phase)).is_some() {
+            // The strip can consume the frame's trim facts in this turn. Check once after sync
+            // rather than waiting for a redraw that an already settled window might never send.
+            self.advance(event_loop);
+            if self.stage == Stage::Done {
+                return;
+            }
+        }
         if self.stage == Stage::Startup && self.first_present {
             // The end of the first about_to_wait after a present is the warm-pool barrier; its instant
             // is latched before the startup meter finishes and the progress file is written.
