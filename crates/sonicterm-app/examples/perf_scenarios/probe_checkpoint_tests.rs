@@ -78,6 +78,58 @@ fn only_an_advanced_checkpoint_moves_the_plan_on() {
     assert!(!plan_moves_on(&CheckpointOutcome::Invalid("stopped".into())));
 }
 
+// The shared fixture feeds numeric comparisons in the Python reader. Linux samples do
+// not report resident memory, regardless of whether the checkpoint hook is enabled.
+const RESIDENT_FIELD: usize = 4;
+const RESIDENT_COUNT: &str = "process_resident_bytes:count";
+
+fn expected_memory_line(mut projection: Vec<String>, linux: bool) -> Vec<String> {
+    assert_eq!(projection[RESIDENT_FIELD], RESIDENT_COUNT, "invalid shared fixture");
+    if linux {
+        projection[RESIDENT_FIELD] = "process_resident_bytes:unsupported".into();
+    }
+    projection
+}
+
+fn can_record_fixture_line(projection: &[String], linux: bool) -> bool {
+    !linux && projection[RESIDENT_FIELD] == RESIDENT_COUNT
+}
+
+/// Only the expected resident shape varies by host. A missing reading, a malformed token or
+/// a changed checkpoint tag must still fail the full comparison, even on a Linux runner.
+#[test]
+fn checkpoint_resident_shape_is_specific_to_the_platform() {
+    let project = |resident: &str, attempt: u32| {
+        log_projection(
+            &format!("2026-01-01T00:00:00Z sample renderer_total_bytes=1 session_total_bytes=2 {resident} checkpoint_attempt={attempt}"),
+            "sample",
+        )
+    };
+    let numeric = "process_resident_bytes=42";
+    let unsupported = "process_resident_bytes=unsupported";
+    for (linux, valid, wrong_host) in [(false, numeric, unsupported), (true, unsupported, numeric)]
+    {
+        let expected = expected_memory_line(project(numeric, 1), linux);
+        assert_eq!(expected, project(valid, 1));
+        assert_ne!(expected, project(valid, 2));
+        for invalid in [wrong_host, "", "process_resident_bytes=unknown"] {
+            assert_ne!(expected, project(invalid, 1));
+        }
+    }
+}
+
+/// The shared golden feeds numeric memory comparisons. Check admission without enabling
+/// the environment switch that writes to the repository.
+#[test]
+fn checkpoint_regeneration_requires_a_numeric_resident_source() {
+    let numeric = log_projection("sample process_resident_bytes=42", "sample");
+    assert!(can_record_fixture_line(&numeric, false));
+    assert!(!can_record_fixture_line(&numeric, true));
+    for invalid in ["", "process_resident_bytes=unsupported", "process_resident_bytes=unknown"] {
+        assert!(!can_record_fixture_line(&log_projection(invalid, "sample"), false));
+    }
+}
+
 /// The golden checkpoint runs the comparison script reads come from this build's own code: the
 /// production checkpoint path, the App's hook (one pane held, so samples are partial), the
 /// production log format and the production `result.json` serializer. Each late-exhaustion case
@@ -85,10 +137,12 @@ fn only_an_advanced_checkpoint_moves_the_plan_on() {
 /// reports `checkpoint_memory = "unsupported"`. Every line written keeps what `parse_memory_line`
 /// needs (the script's own message marker, a UTC stamp, the required totals), and the comparison
 /// with the committed fixture includes that structure, so a renamed message or a dropped total
-/// fails here. `SONICTERM_WRITE_CHECKPOINT_FIXTURE=1` rewrites this build's half of the fixture;
-/// otherwise the committed fixture must match what the build produces.
+/// fails here. Setting `SONICTERM_WRITE_CHECKPOINT_FIXTURE` rewrites this build's half only
+/// on hosts that supply numeric resident readings; Linux verifies the fixture without writing it.
 #[test]
 fn the_checkpoint_fixture_matches_what_this_build_writes() {
+    let regenerate = std::env::var_os("SONICTERM_WRITE_CHECKPOINT_FIXTURE").is_some();
+    let linux = cfg!(target_os = "linux");
     let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(CHECKPOINT_FIXTURE);
     let build_key = crate::record::checkpoint_memory_support();
     let mut produced = serde_json::Map::new();
@@ -97,8 +151,15 @@ fn the_checkpoint_fixture_matches_what_this_build_writes() {
         assert_eq!(result["checkpoint_memory"], build_key, "{}", case.name);
         // Every line this build writes must be one the comparison's parser keeps.
         let marker = memory_marker();
+        assert!(!logs.is_empty(), "{}: missing periodic memory sample", case.name);
         for line in &logs {
             let projection = log_projection(line, &marker);
+            if regenerate {
+                assert!(
+                    can_record_fixture_line(&projection, linux),
+                    "regenerate the shared fixture on macOS or Windows with numeric resident memory"
+                );
+            }
             assert_eq!(
                 &projection[..4],
                 [
@@ -120,7 +181,7 @@ fn the_checkpoint_fixture_matches_what_this_build_writes() {
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
-    if std::env::var_os("SONICTERM_WRITE_CHECKPOINT_FIXTURE").is_some() {
+    if regenerate {
         fixture.insert(build_key.to_owned(), serde_json::Value::Object(produced));
         let text = serde_json::to_string_pretty(&fixture).expect("fixture serializes") + "\n";
         std::fs::write(&fixture_path, text).expect("fixture written");
@@ -154,6 +215,10 @@ fn the_checkpoint_fixture_matches_what_this_build_writes() {
                 .map(|line| log_projection(line.as_str().expect("line"), &marker))
                 .collect()
         };
-        assert_eq!(lines(&committed[name]), lines(run), "{name}: memory lines");
+        let expected_lines = lines(&committed[name])
+            .into_iter()
+            .map(|projection| expected_memory_line(projection, linux))
+            .collect::<Vec<_>>();
+        assert_eq!(expected_lines, lines(run), "{name}: memory lines");
     }
 }
