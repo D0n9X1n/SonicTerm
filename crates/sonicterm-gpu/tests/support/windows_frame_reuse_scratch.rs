@@ -51,7 +51,16 @@ pub(super) fn assembled_frames_reuse_scratch(active: &ActiveEventLoop) -> Result
 pub(super) fn measured_forced(
     renderer: &mut GpuRenderer,
     scene: &mut Scene,
+    device: &wgpu::Device,
 ) -> Result<ForcedFrame, String> {
+    // Retire outstanding submissions before counting. Otherwise a busy DX12 encoder pool can
+    // allocate fresh debug-marker storage inside the recovered frame despite identical scratch.
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(10)),
+        })
+        .map_err(|error| format!("retire submissions before measuring scratch: {error}"))?;
     let before = renderer.frame_stats();
     let atlas_before = renderer.retained_amounts().glyph_atlas.bytes;
     let resets_before = renderer.__test_glyph_atlas_resets();
@@ -99,11 +108,13 @@ pub(super) fn scratch_survives_failed_and_retried_frames(
     let oracle_settled = settle_fallback(&mut oracle, &mut oracle_scene)?;
     // The most allocations a steady forced frame of this unchanged scene makes, over three
     // steady frames; a frame that still refilled a cache is not a steady sample.
+    // Borrow the test readback's device once; no readback or poll belongs in the counted frame.
+    let device = candidate.__copy_retained_frame().ok_or("scratch readback is enabled")?.device;
     let mut steady_allocations = 0;
     let mut steady_samples = 0;
     let mut baseline_figures = Vec::new();
     for _ in 0..3 + RECOVERY_FRAMES {
-        let measured = measured_forced(&mut candidate, &mut scene)?;
+        let measured = measured_forced(&mut candidate, &mut scene, &device)?;
         baseline_figures.push(measured.figures.clone());
         if measured.steady {
             // When: `measured.steady` holds, the frame refilled nothing and is a baseline sample.
@@ -139,7 +150,7 @@ pub(super) fn scratch_survives_failed_and_retried_frames(
         let mut recovery = Vec::new();
         let mut recovered = None;
         for _ in 0..RECOVERY_FRAMES {
-            let measured = measured_forced(&mut candidate, &mut scene)?;
+            let measured = measured_forced(&mut candidate, &mut scene, &device)?;
             recovery.push(measured.figures.clone());
             check(
                 measured.scratch_bytes <= before,
