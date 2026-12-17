@@ -641,6 +641,23 @@ fn sync_timeouts_joins_the_app_record_after_flushes_suppressed() {
     assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{fields}");
 }
 
+/// A renderer supports the software work counters even on a frame where they are all zero.
+#[test]
+fn software_work_is_not_missing_from_a_counting_renderer() {
+    let record = WindowFrameCounters::default()
+        .record(Some(sonicterm_gpu::frame_stats::FrameStats::ZERO), 0);
+    for name in [
+        "software_clipped_frames",
+        "software_full_frames",
+        "software_clear_pixels",
+        "software_compose_pixels",
+        "software_blit_bytes",
+        "software_reblits",
+    ] {
+        assert_eq!(record.count(name), Some(0), "{name}");
+    }
+}
+
 #[test]
 fn partial_counters_join_the_renderer_record_after_full_frames() {
     // The harness and perf-compare read the partial-assembly counters by name, after full_frames.

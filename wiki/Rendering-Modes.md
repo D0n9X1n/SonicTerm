@@ -362,8 +362,18 @@ When degradation is active on Windows, `software_frame::SoftwareFrame` composes
 the same producer-built quads, text glyphs, color glyphs, and inline-image instances
 into a complete premultiplied BGRA buffer. The Windows-only `software_windows`
 bridge borrows the validated frame and presents it to the HWND with GDI
-`SetDIBitsToDevice`; retained GPU damage is not used as a second software
-presentation policy.
+`SetDIBitsToDevice`. The native transfer covers the whole frame, even when the
+CPU updates only a band of scanlines.
+
+For a single dirty row in one live primary pane, the CPU can clear and replay
+just the full-width band covering the planned strip, old and new row ink and
+cursor recolors, padded for pixel snapping. The clip limits writes, not texture
+coordinates. Every row is still assembled and the plan stays `Full`. The
+renderer requires a matching atlas, valid row records and a previously
+presented buffer of the same size. It repaints everything on uncertainty,
+including scrolls that move rows, selection changes, media, overlays, resize,
+font changes and presenter switches. A failed transfer invalidates the key so
+the next expose rebuilds the frame.
 
 CPU composition contains no native-window or GDI imports and forbids unsafe code.
 Frame composition compiles for Windows production and every host's unit tests; its shared
@@ -491,11 +501,10 @@ a repaint without marking terminal rows dirty.
 Cursor, focus, tab-band, selection and scrollbar changes damage only their own
 areas ([Rendering and Fonts](Rendering-and-Fonts)). Selection damage compares
 both ordered lists of visible highlight rectangles in one pass. A row appears
-once if its highlight was added, removed, moved or resized. That narrow damage takes
-effect only where the wgpu retained path draws: macOS, and Windows or Linux
-through wgpu. The degraded path repaints the whole surface for any of these
-changes, and the Windows GDI presenter composes the whole frame without reading
-damage.
+once if its highlight was added, removed, moved or resized. Only the accelerated wgpu path narrows assembly. Degraded plans retain
+whole-surface damage. Windows GDI can limit CPU writes for an eligible row edit
+with cursor movement, but selection, focus, tab and scrollbar changes still
+require full composition.
 
 ### Diagnostics
 

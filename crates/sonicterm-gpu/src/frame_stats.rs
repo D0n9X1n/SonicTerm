@@ -79,6 +79,18 @@ pub struct FrameStats {
     pub damage_waste_permille_sum: u64,
     /// Frames drawn while software rendering was degraded.
     pub software_frames: u64,
+    /// CPU compositions restricted to a proper subset of scanlines.
+    pub software_clipped_frames: u64,
+    /// CPU compositions covering every scanline.
+    pub software_full_frames: u64,
+    /// Background pixels cleared, including work before a failed transfer.
+    pub software_clear_pixels: u64,
+    /// Destination area replayed in painter order, not the sum of overlapping primitives.
+    pub software_compose_pixels: u64,
+    /// Full BGRA bytes submitted to the native bridge, including exposes.
+    pub software_blit_bytes: u64,
+    /// Cached transfers submitted without assembly or composition.
+    pub software_reblits: u64,
     /// Frames drawn on the GPU path.
     pub gpu_frames: u64,
     /// Row glyph cache lookups that hit.
@@ -168,6 +180,12 @@ impl FrameStats {
         damaged_frames: 0,
         damage_waste_permille_sum: 0,
         software_frames: 0,
+        software_clipped_frames: 0,
+        software_full_frames: 0,
+        software_clear_pixels: 0,
+        software_compose_pixels: 0,
+        software_blit_bytes: 0,
+        software_reblits: 0,
         gpu_frames: 0,
         row_cache_hits: 0,
         row_cache_misses: 0,
@@ -210,6 +228,12 @@ impl FrameStats {
         self.damaged_frames += other.damaged_frames;
         self.damage_waste_permille_sum += other.damage_waste_permille_sum;
         self.software_frames += other.software_frames;
+        self.software_clipped_frames += other.software_clipped_frames;
+        self.software_full_frames += other.software_full_frames;
+        self.software_clear_pixels += other.software_clear_pixels;
+        self.software_compose_pixels += other.software_compose_pixels;
+        self.software_blit_bytes += other.software_blit_bytes;
+        self.software_reblits += other.software_reblits;
         self.gpu_frames += other.gpu_frames;
         self.row_cache_hits += other.row_cache_hits;
         self.row_cache_misses += other.row_cache_misses;
@@ -578,6 +602,31 @@ pub(crate) struct GrowthEpisodes {
 /// Whole microseconds since `started`.
 fn micros_since(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX)
+}
+
+/// Count the contiguous destination area the background clear actually wrote.
+#[cfg(any(windows, test))]
+pub(crate) fn note_software_clear(width: u32, rows: u32) {
+    record(|stats| stats.software_clear_pixels += u64::from(width) * u64::from(rows));
+}
+
+/// Record the area available to all layers once, independent of overdraw and native transfer.
+#[cfg(any(windows, test))]
+pub(crate) fn note_software_composition(width: u32, rows: u32, clipped: bool) {
+    record(|stats| {
+        stats.software_compose_pixels += u64::from(width) * u64::from(rows);
+        stats.software_clipped_frames += u64::from(clipped);
+        stats.software_full_frames += u64::from(!clipped);
+    });
+}
+
+/// Record bytes offered to GDI, not the amount the window system ultimately copies.
+#[cfg(any(windows, test))]
+pub(crate) fn note_software_blit(bytes: usize, cached: bool) {
+    record(|stats| {
+        stats.software_blit_bytes += bytes as u64;
+        stats.software_reblits += u64::from(cached);
+    });
 }
 
 /// Whether a frame with software rendering degraded by `degrade` goes through the software

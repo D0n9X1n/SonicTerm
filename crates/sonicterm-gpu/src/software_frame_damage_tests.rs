@@ -1,0 +1,129 @@
+//! Compare every retained byte with a fresh composition, including pixels outside the write band.
+
+use super::software_frame_tests::*;
+use super::*;
+
+/// The changing quad crosses translucent layers and a vertically varying tile. Replaying more
+/// than the cleared rows double-blends the shoulders; rebasing the UV loses the tile's middle.
+#[test]
+fn software_frame_band_matches_fresh_pixels_after_every_edit_and_erase() {
+    let clear = [0.02, 0.1, 0.2, 0.5];
+    let mut atlas = GlyphAtlas::new(16, 16);
+    let tile = atlas
+        .get_or_insert(
+            GlyphKey::new('M', false, false),
+            &mut TileRasterizer(RasterTile {
+                width: 1,
+                height: 8,
+                offset_x: 0,
+                offset_y: 0,
+                advance: 1.0,
+                coverage: (0..8u8)
+                    .flat_map(|row| [row * 20, row * 8, 180 - row * 16, 200])
+                    .collect(),
+                is_color: false,
+                is_subpixel: true,
+            }),
+        )
+        .unwrap();
+    let glyph = GlyphInstance {
+        rect: px_to_ndc(3.0, 0.4999, 1.0, 8.0, 12.0, 10.0),
+        uv: tile.uv,
+        color: [0.4, 0.3, 0.2, 0.5],
+        flags: [0.0, 1.0, 0.0, 0.0],
+    };
+    let scaled = GlyphInstance { rect: px_to_ndc(2.5, -0.5, 5.0, 10.5, 12.0, 10.0), ..glyph };
+    let mut glyphs = vec![glyph, scaled];
+    // Distinct rows of each source make a reset to the top texel visible in both sampling modes.
+    for (character, colored, left) in [('C', true, 6.0), ('A', false, 9.0)] {
+        let coverage = (0..8u8).map(|row| row * 25).collect::<Vec<_>>();
+        let coverage = if colored {
+            coverage.into_iter().flat_map(|value| [value, 12, 7, 200]).collect()
+        } else {
+            coverage
+        };
+        let info = atlas
+            .get_or_insert(
+                GlyphKey::new(character, false, false),
+                &mut TileRasterizer(RasterTile {
+                    width: 1,
+                    height: 8,
+                    offset_x: 0,
+                    offset_y: 0,
+                    advance: 1.0,
+                    coverage,
+                    is_color: colored,
+                    is_subpixel: false,
+                }),
+            )
+            .unwrap();
+        for (offset, height) in [(0.0, 8.0), (1.0, 9.5)] {
+            glyphs.push(GlyphInstance {
+                rect: px_to_ndc(left + offset, 1.0, 1.0, height, 12.0, 10.0),
+                uv: info.uv,
+                flags: [if colored { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+                ..glyph
+            });
+        }
+    }
+    let image = ImageInstance { rect_px: [4.0, 0.5, 6.0, 9.0], uv: tile.uv, sample_uv: tile.uv };
+    let whole = px_to_ndc(0.0, 0.0, 12.0, 10.0, 12.0, 10.0);
+    let rounded = QuadInstance::rounded(whole, [0.1, 0.2, 0.0, 0.4], [12.0, 10.0], 4.0);
+    let line = QuadInstance::line(
+        whole,
+        [0.4, 0.0, 0.0, 0.5],
+        [12.0, 10.0],
+        [-5.0, -4.0],
+        [5.0, 4.0],
+        1.0,
+    );
+    for mode in [SubpixelAaMode::Off, SubpixelAaMode::Rgb, SubpixelAaMode::Bgr] {
+        let mut retained = SoftwareFrame::new(12, 10, clear).unwrap();
+        for (step, (edit, media)) in
+            [(false, true), (true, true), (false, true), (false, false), (true, false)]
+                .into_iter()
+                .enumerate()
+        {
+            let band = (step != 0 && step != 3).then_some(3..7);
+            let mut fresh = SoftwareFrame::new(12, 10, clear).unwrap();
+            retained.prepare_band(12, 10, clear, band.clone()).unwrap();
+            let mut base = vec![rounded];
+            if edit {
+                base.push(QuadInstance::sharp(
+                    px_to_ndc(1.0, 3.0, 10.0, 4.0, 12.0, 10.0),
+                    [0.0, 0.0, 0.7, 0.8],
+                ));
+            }
+            for frame in [&mut fresh, &mut retained] {
+                frame.replace_quads(&[QuadInstance::sharp(
+                    px_to_ndc(0.0, 0.0, 8.0, 10.0, 12.0, 10.0),
+                    [0.1, 0.2, 0.1, 0.4],
+                )]);
+                frame.draw_layers_with_subpixel_aa(
+                    &atlas,
+                    &atlas,
+                    mode,
+                    &base,
+                    if media { std::slice::from_ref(&image) } else { &[] },
+                    &glyphs,
+                    &[line],
+                    &[glyph],
+                );
+            }
+            assert_eq!(retained.pixels, fresh.pixels, "{mode:?} step {step}");
+            assert_eq!(retained.write_rows, band.unwrap_or(0..10));
+        }
+    }
+}
+
+/// A resize, restore, empty or out-of-range band must never leave pixels of the previous scene.
+#[test]
+fn software_frame_rejects_unusable_bands_by_repainting_all_rows() {
+    let mut retained = SoftwareFrame::new(6, 8, [1.0; 4]).unwrap();
+    for (height, band) in [(5, 1..3), (8, 1..3), (8, 4..4), (8, 4..9)] {
+        retained.pixels.fill(255);
+        retained.prepare_band(6, height, [0.0; 4], Some(band)).unwrap();
+        assert_eq!(retained.write_rows, 0..height);
+        assert!(retained.pixels.iter().all(|byte| *byte == 0));
+    }
+}

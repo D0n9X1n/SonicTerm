@@ -57,6 +57,22 @@ class FramingTests(unittest.TestCase):
                 smoke.tool_outcome(bad)
 
 
+class ConsoleInterruptTests(unittest.TestCase):
+    def test_windows_smoke_restores_interrupts_before_launch(self):
+        # A new process group can leave the smoke ignoring Ctrl+C. Exercise the CLI boundary
+        # without changing this test process's handler or starting any real pane.
+        from unittest import mock
+        calls = []
+        with (mock.patch.object(smoke, "host_name", return_value="windows"),
+              mock.patch.object(smoke, "restore_console_interrupts", create=True,
+                                side_effect=lambda: calls.append("restore")),
+              mock.patch.object(smoke, "run_builds"),
+              mock.patch.object(smoke, "run_enabled", side_effect=lambda *args: calls.append("launch")),
+              mock.patch.object(smoke, "run_disabled")):
+            self.assertEqual(smoke.main(["--app", sys.executable, "--bridge", sys.executable]), 0)
+        self.assertEqual(calls, ["restore", "launch"])
+
+
 class FakeShellTests(unittest.TestCase):
     def test_fake_shell_marks_each_region_and_reports_the_status(self):
         # run_command needs A, B before input, C after it and D;<status>; EOF must end the shell.

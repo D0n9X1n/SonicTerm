@@ -243,6 +243,9 @@ pub(super) struct FrameLayers<'a> {
     pub(super) first_frame: bool,
     /// The damage rectangle redrawn inside the retained frame.
     pub(super) damage: PixelRect,
+    /// Destination scanlines for CPU composition only; `None` repaints the full buffer.
+    #[cfg(windows)]
+    pub(super) software_rows: Option<std::ops::Range<u32>>,
     /// Whether the plan was partial: rows outside the damage were not assembled.
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub(super) partial: bool,
@@ -323,6 +326,11 @@ impl GpuRenderer {
         #[cfg(target_os = "windows")]
         if let Some(frame) = self.software_frame.as_ref() {
             self.present_calls = self.present_calls.saturating_add(1);
+            if std::mem::take(&mut self.fault_present_error) {
+                // Inject at the transfer boundary so the next expose must rebuild even with the same key.
+                anyhow::bail!("injected cached presentation failure");
+            }
+            crate::frame_stats::note_software_blit(frame.bgra_frame().pixels().len(), true);
             crate::software_windows::present_frame(frame, &self.window)?;
         }
         // A reblit submits nothing, so its entry reading is also its submission reading.
@@ -342,8 +350,7 @@ impl GpuRenderer {
         layers: &FrameLayers<'_>,
         timing: &mut FrameTiming,
     ) -> anyhow::Result<PresentOutcome> {
-        // The GDI presenter composes every batch into the whole frame and reads no damage; it is
-        // reached only when degraded, and degraded plans are never partial.
+        // A CPU band narrows writes, never assembly: full fallback needs every batch.
         debug_assert!(!layers.partial, "the software presenter received a partial frame");
         let before = self.device_errors.gate();
         let Some(frame_scope) = self.device_errors.enter_gpu_work("render.software") else {
@@ -355,17 +362,26 @@ impl GpuRenderer {
             crate::device_errors::submit_invalid_frame_command(&self.device, &self.queue, probe);
         }
         let bg_clear = [self.bg.r as f32, self.bg.g as f32, self.bg.b as f32, self.bg.a as f32];
-        if self.software_frame.is_none() {
-            // First degraded frame, or the buffer was released when the
-            // path last turned off.
-            self.software_frame = Some(crate::software_frame::SoftwareFrame::new(
+        // Take the only buffer out of circulation while mutating it. Any error or stopped
+        // device drops the candidate and leaves no key that could skip the next full rebuild.
+        self.last_frame_key = None;
+        let mut candidate = match self.software_frame.take() {
+            Some(mut retained) => {
+                retained.prepare_band(
+                    self.config.width,
+                    self.config.height,
+                    bg_clear,
+                    layers.software_rows.clone(),
+                )?;
+                retained
+            }
+            None => crate::software_frame::SoftwareFrame::new(
                 self.config.width,
                 self.config.height,
                 bg_clear,
-            )?);
-        }
-        let frame = self.software_frame.as_mut().expect("software frame initialized");
-        frame.prepare(self.config.width, self.config.height, bg_clear)?;
+            )?,
+        };
+        let frame = &mut candidate;
         frame.replace_quads(layers.batches.pane_fills);
         frame.draw_layers_with_subpixel_aa(
             &self.glyph_atlas,
@@ -386,6 +402,11 @@ impl GpuRenderer {
         }
         frame_scope.set_operation("render.present");
         self.present_calls = self.present_calls.saturating_add(1);
+        if std::mem::take(&mut self.fault_present_error) {
+            // Fail after composition to test that unpresented pixels never become the cached frame.
+            anyhow::bail!("injected software presentation failure");
+        }
+        crate::frame_stats::note_software_blit(frame.bgra_frame().pixels().len(), false);
         crate::software_windows::present_frame(frame, &self.window)?;
         lap(timing, "software_present");
         let outcome = decide_frame_outcome(before, after_submit, self.device_errors.gate());
@@ -394,6 +415,7 @@ impl GpuRenderer {
             // When: `acknowledges` is false, the plan stays dirty for a later frame.
             return Ok(self.rendering_unavailable());
         }
+        self.software_frame = Some(candidate);
         crate::frame_stats::note_attempt_presented();
         Ok(PresentOutcome::Presented)
     }

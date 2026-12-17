@@ -204,6 +204,9 @@ FRAME_COUNTER_FIELDS = {
                   # damage_waste_permille_sum is the union rect's share minus what its parts cover, over
                   # damaged_frames; a base older than it shows n/a.
                   "damage_waste_permille_sum", "software_frames",
+                  # CPU work is independent of full assembly. A base without these fields shows n/a.
+                  "software_clipped_frames", "software_full_frames", "software_clear_pixels",
+                  "software_compose_pixels", "software_blit_bytes", "software_reblits",
                   "gpu_frames", "row_cache_hits", "row_cache_misses", "shape_requests", "full_frames",
                   # Partial-assembly counters: presented partial frames, partial plans reassembled Full and
                   # cells hashed into row-cache keys; a base older than them shows n/a.

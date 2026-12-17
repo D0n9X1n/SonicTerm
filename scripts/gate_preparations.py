@@ -112,7 +112,7 @@ _PREPARATION_SCRIPTS = {
 
 # Only these canonical test steps may derive a compile-only phase from their unchanged Cargo selection.
 _DERIVED_TEST_PREPARATIONS = frozenset((
-    "pty-close-baseline", "windows-warp-allocator", "perf-scenarios-tests",
+    "pty-close-baseline", "windows-warp-allocator", "windows-conpty-forms", "perf-scenarios-tests",
     "perf-scenarios-counters-tests", "perf-scenarios-frame-texture-tests", "perf-scenarios-echo-trace-tests",
 ))
 

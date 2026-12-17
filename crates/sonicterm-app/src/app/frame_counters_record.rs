@@ -454,6 +454,12 @@ impl WindowFrameCounters {
                 // Union-rect waste in permille; damaged_frames is its denominator.
                 ("damage_waste_permille_sum", stats.damage_waste_permille_sum),
                 ("software_frames", stats.software_frames),
+                ("software_clipped_frames", stats.software_clipped_frames),
+                ("software_full_frames", stats.software_full_frames),
+                ("software_clear_pixels", stats.software_clear_pixels),
+                ("software_compose_pixels", stats.software_compose_pixels),
+                ("software_blit_bytes", stats.software_blit_bytes),
+                ("software_reblits", stats.software_reblits),
                 ("gpu_frames", stats.gpu_frames),
                 ("row_cache_hits", stats.row_cache_hits),
                 ("row_cache_misses", stats.row_cache_misses),

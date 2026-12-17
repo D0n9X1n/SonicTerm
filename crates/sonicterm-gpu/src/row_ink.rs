@@ -151,6 +151,42 @@ impl RowInkTable {
             .collect()
     }
 
+    /// Bound the one edited slot across both frames, including ink erased by the edit. The
+    /// single-pane full pass stages every slot in order. Any unexplained change fails closed.
+    #[cfg(any(windows, test))]
+    pub(crate) fn software_edit_ink(
+        &self,
+        pane_id: u64,
+        rows: u16,
+        view_top: u64,
+        dirty: u16,
+    ) -> Option<PixelRect> {
+        if self.staged.len() != usize::from(rows) {
+            // When: staged is incomplete, an omitted row could have changed outside the clip.
+            return None;
+        }
+        let mut bounds = None;
+        for (slot, &(key, current)) in (0..rows).zip(&self.staged) {
+            let previous = self.committed.get(&key)?;
+            if key != (pane_id, slot)
+                || current.abs_row != view_top.checked_add(u64::from(slot))?
+                || previous.abs_row != current.abs_row
+                || previous.content_seq.is_none()
+                || current.content_seq.is_none()
+            {
+                // When: the slot or its absolute row cannot be verified, repaint the entire frame.
+                return None;
+            }
+            if slot == dirty {
+                bounds = Some(union_non_empty(previous.rect, current.rect));
+            } else if *previous != current {
+                // When: current differs from previous on a clean slot, dirt alone cannot bound the edit.
+                return None;
+            }
+        }
+        bounds
+    }
+
     /// The committed record of `slot` of `pane_id` as it stands, whatever content it describes.
     pub(crate) fn committed_rect(&self, pane_id: u64, slot: u16) -> Option<PixelRect> {
         self.committed.get(&(pane_id, slot)).map(|ink| ink.rect)

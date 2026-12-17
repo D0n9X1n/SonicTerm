@@ -423,7 +423,9 @@ unattributed) was measured and rejected: on an idle developer Mac it fired in 8 
 The smoke's own app does not do this: its pane shells stay children of the live
 app until cleanup kills it.
 Readiness for the disabled run is a live child of the app from the tree walk,
-never the marker. On Windows each process starts
+never the marker. On Windows the smoke CLI restores Ctrl+C handling before it
+launches the app so the gate's new process group does not leave the sleeper
+ignoring interrupts. This does not change the parent process. Each process starts
 suspended, joins a kill-on-close Job Object (the gate runner's
 `windows-process-job.py`), then resumes; cleanup calls `TerminateJobObject` and
 requires `ActiveProcesses` to reach 0. Cleanup fails closed: an unreadable process

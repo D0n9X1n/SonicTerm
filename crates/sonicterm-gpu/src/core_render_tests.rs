@@ -160,8 +160,8 @@ fn a_partial_plan_reaching_unemitted_ink_is_reassembled_full() {
     assert!(orchestration.contains("Ok(Assembled::PartialFallback) =>"), "the fallback is caught");
 }
 
-/// The GDI presenter composes every batch into the whole frame and never reads damage, so it
-/// must never receive a partial frame; a debug assertion in `present_software_frame` pins it.
+/// The GDI presenter needs every batch for a full fallback even when CPU writes are clipped.
+/// A debug assertion in `present_software_frame` rejects partial assembly.
 #[test]
 fn the_software_presenter_asserts_it_never_receives_a_partial_frame() {
     let source = include_str!("present.rs").replace("\r\n", "\n");

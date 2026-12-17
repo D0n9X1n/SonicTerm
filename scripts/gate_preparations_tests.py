@@ -120,8 +120,8 @@ class WindowsPreparationTests(unittest.TestCase):
 
 
     def test_exact_preparation_selection_and_environment(self):
-        # PTY/WARP derive their flags; script phases reproduce target-dir fallback and doc-only flags.
-        for name in ("pty-close-baseline", "windows-warp-allocator"):
+        # Preserve both ConPTY targets and all harness flags when inserting the compile-only flag.
+        for name in ("pty-close-baseline", "windows-warp-allocator", "windows-conpty-forms"):
             step = next(step for step in gate_catalog.STEPS if step.id == name)
             actual = gate_preparations.windows_preparations(step, self.root, {})
             boundary = step.argv.index("--")

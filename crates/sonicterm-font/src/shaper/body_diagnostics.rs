@@ -16,6 +16,11 @@ struct Stats {
     untracked: u64,
     native: (u64, Duration),
     cold: (u64, Duration),
+    candidates: HashSet<u64>,
+    cold_repeats: u64,
+    cold_untracked: u64,
+    cold_failures: u64,
+    discovered_unloads: u64,
 }
 
 thread_local! {
@@ -89,7 +94,10 @@ impl Drop for BodyShapeAttempt {
                 applied = self.applied, body_runs = unique_keys + stats.repeats + stats.untracked,
                 unique_keys, repeat_runs = stats.repeats, untracked_runs = stats.untracked,
                 native_calls = stats.native.0, native_ns = stats.native.1.as_nanos() as u64,
-                cold_opens = stats.cold.0, cold_open_ns = stats.cold.1.as_nanos() as u64, "body shape attempt");
+                cold_opens = stats.cold.0, cold_open_ns = stats.cold.1.as_nanos() as u64,
+                cold_first = stats.candidates.len() as u64, cold_repeats = stats.cold_repeats,
+                cold_untracked = stats.cold_untracked, cold_failures = stats.cold_failures,
+                discovered_unloads = stats.discovered_unloads, "body shape attempt");
         }
     }
 }
@@ -97,7 +105,7 @@ impl Drop for BodyShapeAttempt {
 #[derive(Clone, Copy)]
 pub(super) enum Operation {
     Native,
-    Cold,
+    Cold { opened: bool },
 }
 
 impl Operation {
@@ -116,6 +124,63 @@ pub(super) struct OperationTimer {
     started: Instant,
 }
 
+impl OperationTimer {
+    /// Classify an empty slot before timing its fallible open. No attempt borrow survives the call.
+    pub(super) fn cold(
+        face: &crate::locator::FontDataHandle,
+        shaper: usize,
+        dpi: u32,
+    ) -> Option<Self> {
+        use crate::locator::FontDataSource;
+        if !TIMING.get() {
+            // When: TIMING is off, neither fingerprint the source nor read the clock.
+            return None;
+        }
+        ACTIVE.with_borrow_mut(|slot| {
+            let stats = slot.as_mut().expect("enabled attempt");
+            // Source hashing uses the full disk path or a name. Also distinguish same-named
+            // buffers without hashing bytes or keeping them alive. Addresses never leave this key.
+            let backing = match &face.source {
+                FontDataSource::OnDisk(_) => None,
+                FontDataSource::Memory { data, .. } => Some(data.as_ptr()),
+                FontDataSource::BuiltIn { data, .. } => Some(data.as_ptr()),
+            };
+            let key = stats.candidates.hasher().hash_one((
+                &face.source,
+                backing,
+                face.index,
+                face.variation,
+                shaper,
+                dpi,
+            ));
+            if stats.candidates.contains(&key) {
+                stats.cold_repeats += 1;
+            } else if stats.candidates.len() < KEY_LIMIT {
+                // When: candidates has space, retain only the attempt-keyed fingerprint.
+                stats.candidates.insert(key);
+            } else {
+                // When: KEY_LIMIT is reached, an unknown key is not necessarily a new candidate.
+                stats.cold_untracked += 1;
+            }
+        });
+        Some(Self { operation: Operation::Cold { opened: false }, started: Instant::now() })
+    }
+
+    /// Only an installed pair completes a cold open; early returns leave it failed.
+    pub(super) fn opened(&mut self) {
+        self.operation = Operation::Cold { opened: true };
+    }
+}
+
+/// Count a discovered pair actually removed, not a visit to an already empty slot.
+pub(super) fn note_discovered_unload() {
+    if TIMING.get() {
+        ACTIVE.with_borrow_mut(|slot| {
+            slot.as_mut().expect("enabled attempt").discovered_unloads += 1
+        });
+    }
+}
+
 // Lifecycle: OperationTimer records the native call or cold slot even when opening a face returns an error.
 impl Drop for OperationTimer {
     fn drop(&mut self) {
@@ -124,12 +189,30 @@ impl Drop for OperationTimer {
             let stats = slot.as_mut().expect("operation within its attempt");
             let totals = match self.operation {
                 Operation::Native => &mut stats.native,
-                Operation::Cold => &mut stats.cold,
+                Operation::Cold { opened } => {
+                    stats.cold_failures += u64::from(!opened);
+                    &mut stats.cold
+                }
             };
             totals.0 += 1;
             totals.1 += elapsed;
         });
     }
+}
+
+/// Read only totals so loader tests need no access to the candidate keys.
+#[cfg(test)]
+pub(super) fn candidate_counts() -> (u64, u64, u64, u64, u64) {
+    ACTIVE.with_borrow(|slot| {
+        let stats = slot.as_ref().unwrap();
+        (
+            stats.candidates.len() as u64,
+            stats.cold_repeats,
+            stats.cold_untracked,
+            stats.cold_failures,
+            stats.discovered_unloads,
+        )
+    })
 }
 
 #[cfg(test)]

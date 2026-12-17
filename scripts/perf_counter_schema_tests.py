@@ -55,6 +55,8 @@ COUNTER_CONTRACT = {
             "resize_hold_us", "kitty_store_hold_us")),
     "renderer": (("vertex_bytes", "index_bytes", "damage_permille_sum", "damaged_frames",
                   "damage_waste_permille_sum", "software_frames",
+                  "software_clipped_frames", "software_full_frames", "software_clear_pixels",
+                  "software_compose_pixels", "software_blit_bytes", "software_reblits",
                   "gpu_frames", "row_cache_hits", "row_cache_misses", "shape_requests", "full_frames",
                   "partial_frames", "partial_fallbacks", "row_cells_hashed",
                   # row_cache_invalidate_us is summed microseconds as a plain count, not a histogram.

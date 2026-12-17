@@ -211,6 +211,11 @@ impl GpuRenderer {
         let partial_possible =
             !force_full && !self.software_render_degrade && self.last_frame_key.is_some();
         let row_ink = &self.row_ink;
+        let previous = self.last_frame_key.as_ref();
+        // A key alone cannot satisfy an expose if a failed GDI transfer retired the buffer.
+        #[cfg(windows)]
+        let previous =
+            previous.filter(|_| !self.software_render_degrade || self.software_frame.is_some());
         let mut plan = FramePlan::build(
             FrameFacts {
                 window: WindowIdentity {
@@ -305,8 +310,14 @@ impl GpuRenderer {
                     Vec::new()
                 },
             }),
-            self.last_frame_key.as_ref(),
+            previous,
         );
+        #[cfg(windows)]
+        if plan.software_damage.is_some() && panes.iter().any(|pane| !pane.inline_images.is_empty())
+        {
+            // With inline images, placeholder placement can depend on unrelated rows.
+            plan.software_damage = None;
+        }
         self.last_emit_origins =
             plan.panes.iter().map(|pane| (pane.id, [pane.layout.x, pane.layout.y])).collect();
         self.last_pane_layout = plan

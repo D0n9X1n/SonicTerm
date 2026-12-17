@@ -397,7 +397,19 @@ event reports `glyph_entries` and `quad_entries` immediately before those caches
 cleared, with the same `notice_id` and `generation` fields; entries cleared are not rows
 subsequently rebuilt. Disabled diagnostics perform no extra hashing, allocation or clock
 reads. Use laps logs for attribution, not shipping latency: observation hashes each eligible
-run and takes a clock pair per measured native operation.
+run and cold candidate and takes a clock pair per measured native operation.
+
+For empty slots a separate set keeps up to 256 keyed 64-bit candidate fingerprints
+per attempt. The key includes the source (disk path or backing allocation), face
+index, variation, shaper instance and DPI. It distinguishes load contexts, not
+unique files across shapers. Address reuse and hash collisions can conflate
+candidates. The log emits neither addresses nor fingerprints. `cold_first` counts
+admitted candidates, `cold_repeats` counts known reopens even after saturation,
+and `cold_untracked` counts unknown attempts beyond the cap, not unique faces.
+Their sum is `cold_opens`, including the `cold_failures` subset. A warm hit is
+not an open. `discovered_unloads` counts discarded discovered faces, not failed
+opens. Repetition alone does not establish safe reuse; the diagnostic neither
+retains faces nor changes fallback order.
 
 Raw shaping text and collections use the explicit `sonicterm_font::payload`
 TRACE target. Opt-in sinks can record them; crash history cannot. Safe fallback
@@ -1086,8 +1098,9 @@ Some changes stay whole-surface or whole-pane:
   primary screen. A cursor move also dirties its old and new grid rows, and any dirty
   row damages the whole alternate-screen pane, so the frame of the move does; the glide
   frames that follow it do not;
-- the degraded path repaints the whole surface for any class change, and the
-  first frame is the whole surface.
+- degraded plans keep whole-surface damage. Windows GDI may restrict CPU writes
+  for a [single-row edit](Rendering-Modes#windows-cpu-presentation) even when
+  the cursor moves. The first frame always paints the whole surface.
 
 Classes changed in one frame union into the single damage rectangle, so a tab-band
 and a cursor change also repaint everything between them. The

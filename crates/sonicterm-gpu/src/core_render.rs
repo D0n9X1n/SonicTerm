@@ -232,8 +232,11 @@ impl GpuRenderer {
                         // When: `enter_gpu_work` refuses, keep the stopped exit before the focus-flash redraw.
                         return FrameOutcome::without_receipts(self.rendering_unavailable());
                     };
-                    self.present_unchanged_frame(before, reblit_scope)
-                        .unwrap_or_else(PresentOutcome::Failed)
+                    self.present_unchanged_frame(before, reblit_scope).unwrap_or_else(|error| {
+                        // Failed exposure must rebuild instead of repeatedly trusting the cached key.
+                        self.last_frame_key = None;
+                        PresentOutcome::Failed(error)
+                    })
                 } else {
                     // When: `before` is absent, no cached presenter is available for this unchanged plan.
                     PresentOutcome::Skipped(SkipReason::Unchanged)
@@ -277,6 +280,7 @@ impl GpuRenderer {
                 // When: `Layers` carries owned batches, present them; only a presented frame returns
                 // receipts. A presenter `Err` skips settlement, so it discards staged slot keys here.
                 return self.present_layers(*layers).unwrap_or_else(|error| {
+                    self.row_ink.begin_frame();
                     self.row_glyph_cache.discard_staged();
                     FrameOutcome::without_receipts(PresentOutcome::Failed(error))
                 });
@@ -317,8 +321,57 @@ impl GpuRenderer {
 }
 
 impl GpuRenderer {
+    /// Bound writes only after a complete assembly. A changed atlas, unresolved glyphs or
+    /// incomplete row history means the retained buffer cannot stand in for a fresh repaint.
+    #[cfg(windows)]
+    fn software_write_rows(&self, assembled: &AssembledLayers) -> Option<std::ops::Range<u32>> {
+        use crate::cursor::RecolorBounds;
+        let plan = &assembled.plan;
+        let mut damage = plan.software_damage?;
+        if !assembled.missing_chars.is_empty()
+            || !assembled.missing_chrome_chars.is_empty()
+            || !self.last_missing_chars.is_empty()
+            || !self.last_missing_chrome_chars.is_empty()
+            || self.last_tab_ink != assembled.tab_ink
+            || !matches!(
+                self.completeness_checkpoint(),
+                crate::completeness::CompletenessCheckpoint::Certified(_)
+            )
+        {
+            // When: missing_chars, changed tab_ink or an invalid completeness_checkpoint make clean rows uncertain, replay all pixels.
+            return None;
+        }
+        let pane = plan.panes.first()?;
+        let ink = self.row_ink.software_edit_ink(
+            pane.id,
+            pane.row_count,
+            pane.view_top_abs,
+            *pane.dirty_slots.first()?,
+        )?;
+        damage = crate::row_ink::union_non_empty(damage, ink);
+        for bounds in [self.last_recolor.bounds, assembled.recolor.bounds] {
+            match bounds {
+                RecolorBounds::Empty => {
+                    // When: bounds are Empty, the row strip alone covers the cursor.
+                }
+                RecolorBounds::Rect(rect) => damage = damage.union(rect),
+                RecolorBounds::Unbounded => {
+                    // When: bounds are Unbounded, ink could escape the cursor row, so repaint all pixels.
+                    return None;
+                }
+            }
+        }
+        // CPU glyphs round their origin after half-pixel stabilization. Include a scanline on
+        // either side of the outward-rounded ink so a snapped edge never escapes the clear.
+        let top = damage.y.saturating_sub(1).max(0) as u32;
+        let bottom = damage.bottom().saturating_add(1).min(plan.surface.bottom()) as u32;
+        (top < bottom && bottom - top < plan.surface.h).then_some(top..bottom)
+    }
+
     /// Hand assembled batches to the presenter; on `Presented`, finish the frame and return its receipts.
     pub(super) fn present_layers(&mut self, assembled: AssembledLayers) -> Result<FrameOutcome> {
+        #[cfg(windows)]
+        let software_rows = self.software_write_rows(&assembled);
         let AssembledLayers {
             surface_width,
             surface_height,
@@ -342,6 +395,8 @@ impl GpuRenderer {
             surface_height,
             first_frame: plan.first_frame,
             damage: plan.damage,
+            #[cfg(windows)]
+            software_rows,
             partial: plan.mode == RenderMode::Partial,
             subpixel_aa,
             batches: FrameBatches {
@@ -353,9 +408,9 @@ impl GpuRenderer {
                 overlay_glyphs: &batches.overlay_glyphs,
             },
         };
-        if std::mem::take(&mut self.fault_present_error) {
-            // When: `fault_present_error` is armed, the presenter call fails as a real `Err` would,
-            // and the frame's staged strip is discarded with it.
+        if !self.uses_windows_software_presenter() && std::mem::take(&mut self.fault_present_error)
+        {
+            // When: fault_present_error targets wgpu, fail before submission. GDI faults at the blit.
             self.status_line_layouts.settle(false);
             self.band_layouts.settle(false);
             return Err(anyhow!("injected presentation failure"));

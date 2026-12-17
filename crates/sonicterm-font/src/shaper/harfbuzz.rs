@@ -211,8 +211,13 @@ impl HarfbuzzShaper {
                 if opt_pair.is_none() {
                     // When: `opt_pair.is_none()` is true, load and cache the
                     // requested fallback before returning its mutable borrow.
-                    let _cold = super::body_diagnostics::Operation::Cold.start();
                     let handle = &self.handles[font_idx];
+                    // The handle array identifies this shaper's load configuration across slot unloads.
+                    let mut cold = super::body_diagnostics::OperationTimer::cold(
+                        &handle.handle,
+                        self.handles.as_ptr() as usize,
+                        dpi,
+                    );
                     log::trace!(target: "sonicterm_font::payload","shaper wants {} {:?}", font_idx, handle);
                     let face = self.lib.face_from_locator(&handle.handle)?;
 
@@ -255,6 +260,9 @@ impl HarfbuzzShaper {
                         features,
                         last_size_and_dpi: RefCell::new(None),
                     });
+                    if let Some(timer) = cold.as_mut() {
+                        timer.opened();
+                    }
                     #[cfg(test)]
                     FACES_OPENED.with(|count| count.set(count.get() + 1));
                 }
@@ -661,7 +669,9 @@ impl HarfbuzzShaper {
                         "Shaper didn't resolve glyphs from {:?}, so unload it",
                         self.handles[font_idx]
                     );
-                    opt_pair.borrow_mut().take();
+                    if opt_pair.borrow_mut().take().is_some() {
+                        super::body_diagnostics::note_discovered_unload();
+                    }
                 } else if let Some(pair) = &mut *opt_pair.borrow_mut() {
                     // When: opt_pair still holds a face that did resolve glyphs,
                     // so it is marked to survive this unload pass.

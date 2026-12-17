@@ -241,8 +241,15 @@ bundle 只记录事实，不记录路径。
 
 把 `level` 设为 `debug`，重启后复现问题。`render_timing` target 会记录网格遍历、
 覆盖层组装、字形上传、surface 获取、提交和呈现等帧阶段，并标明主窗口或子窗口、
-`mode=full` 和 `damaged_rows`。无操作帧会在完成帧计时输出前返回。GPU 局部损伤限制的是
-绘制裁剪区域，不是帧组装。没有单独的渲染计时开关。
+`mode=full` 或 `mode=partial` 和 `damaged_rows`。无操作帧会在完成帧计时输出前返回。
+GPU 局部计划可以缩小行组装范围。Windows GDI 即使只更新部分扫描行也仍用 `mode=full`。
+没有单独的渲染计时开关。
+
+`body shape attempt` 事件覆盖一次渲染尝试中塑形器的同步调用，包括度量请求和未呈现的尝试。
+启用 `render_timing=debug` 时，`cold_first`、`cold_repeats` 和 `cold_untracked` 按候选字体而非文本
+对 `cold_opens` 分类。`cold_failures` 是其中失败的次数；`discovered_unloads` 只统计实际卸载的未使用发现字体。
+每次尝试最多保留 256 个候选指纹，与正文段的上限分开计算。日志只输出统计值。身份和溢出规则见
+[渲染与字体](Rendering-and-Fonts-zh-CN)。
 
 每次运行完成的重绘都为其窗口写入一行：
 `[render_timing] window=<label> total=<ms>ms <lap>=<ms>ms ... tail=<ms>ms`。
@@ -495,6 +502,9 @@ VT 字段输出在 `window=app` 行上。它们是 App 范围的单一汇总，�
 | `damaged_frames` | 次数 | 记录了损伤区域的帧 |
 | `damage_waste_permille_sum` | 千分比 | 每帧合并矩形占表面的比例减去其各部分实际覆盖的比例之和；除以 `damaged_frames` 得到平均浪费 |
 | `software_frames` | 次数 | 软件呈现器绘制的帧，即启用软件渲染降级的 Windows |
+| `software_clipped_frames`、`software_full_frames` | 次数 | CPU 只合成连续扫描行或合成整个缓冲区的次数，包含传输失败前的工作，均不含缓存重显 |
+| `software_clear_pixels`、`software_compose_pixels` | 像素 | 分别为清除和重新合成的目标面积，每个阶段只计一次，不重复计算重叠图元；组装工作仍看 `row_cells_hashed` 和 `assembly` |
+| `software_blit_bytes`、`software_reblits` | 字节、次数 | 提交给 Windows 桥接层的完整 BGRA 字节数（含新帧和缓存帧），以及仅缓存重显的传输次数；不代表系统合成器的实际复制量 |
 | `gpu_frames` | 次数 | 通过 wgpu 绘制的帧，包括 macOS 与 Linux 上降级时的帧 |
 | `row_cache_hits` | 次数 | 命中的行字形缓存查询 |
 | `row_cache_misses` | 次数 | 未命中的行字形缓存查询 |

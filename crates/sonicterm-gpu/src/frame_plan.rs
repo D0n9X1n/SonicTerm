@@ -297,6 +297,9 @@ pub(crate) struct FramePlan {
     pub active_view_top_abs: u64,
     pub mode: RenderMode,
     pub damage: PixelRect,
+    /// Candidate CPU writes only. The full plan still emits and acknowledges every row.
+    #[cfg(any(windows, test))]
+    pub software_damage: Option<PixelRect>,
     pub damaged_rows: usize,
     pub first_frame: bool,
     pub unchanged: bool,
@@ -572,6 +575,29 @@ impl FramePlan {
             && composed.is_some_and(|damage| damage != surface)
             && panes.iter().all(records_complete);
         let mode = if partial { RenderMode::Partial } else { decided };
+        // Keep the pre-expansion strip separate from full assembly and surface damage. A scroll
+        // moving content between slots dirties multiple rows even at a fixed history length.
+        #[cfg(any(windows, test))]
+        let software_damage = composed.filter(|rect| {
+            facts.degraded
+                && mode == RenderMode::Full
+                && *rect != surface
+                && !change.full
+                && !change.focus
+                && !change.selection
+                && !change.scrollbar
+                && !change.tab_band
+                && !change.status_band
+                && !key.window.overlay_active
+                && key.window.copy_mode.is_none()
+                && key.window.selection.is_none()
+                && key.window.viewport_top_abs.is_none()
+                && key.window.hovered_url_cells.is_none()
+                && previous.is_some_and(|prior| prior.window.hovered_url_cells.is_none())
+                && matches!(panes.as_slice(), [pane] if !pane.is_alt && pane.is_active
+                    && pane.row_count > 1 && pane.dirty_slots.len() == 1
+                    && pane.view_top_abs == pane.scrollback_len && pane.full_clip.is_some())
+        });
         // A Full plan is one full frame for the counting renderer building it.
         crate::frame_stats::note_full_frame(mode == RenderMode::Full);
         let damage = if first_frame || (facts.degraded && mode == RenderMode::Full) {
@@ -618,6 +644,8 @@ impl FramePlan {
             active_view_top_abs,
             mode,
             damage,
+            #[cfg(any(windows, test))]
+            software_damage,
             damaged_rows,
             first_frame,
             unchanged,

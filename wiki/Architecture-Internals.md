@@ -366,8 +366,12 @@ correctness, not only speed.
   Effective per-pane scrollbar opacity is window chrome: its quantized
   pane identity participates in the frame key, and a bucket change damages the full
   surface.
-- A degraded wgpu frame with work repaints the full surface. Windows degraded
-  presentation also composes a full CPU surface. Degraded scrollbars snap and
+- A degraded wgpu frame with work repaints the full surface. Windows GDI keeps
+  full assembly, receipts and native transfers. For an eligible single-row edit,
+  the CPU write band includes both the committed and staged ink of the edited
+  slot. A missing stamp, changed clean record or unverified atlas forces full
+  composition. Only a successful present publishes the buffer for reuse; a failed
+  transfer clears the frame key. Degraded scrollbars snap and
   arm one idle-hide deadline; accelerated scrollbars request bounded fade frames.
 - `FramePlan` reports `RenderMode::Noop` for an unchanged key on either presenter,
   or a changed degraded key with no visible work. It does not rebuild or clear
