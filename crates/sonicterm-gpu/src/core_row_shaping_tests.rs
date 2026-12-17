@@ -812,6 +812,21 @@ fn body_shape_diagnostic_only_observes_runs_that_reach_body_shaping() {
     {
         assert!(line.contains(field), "{line}");
     }
+    // Candidate classes partition actual empty-slot attempts, not the text runs above.
+    let count = |field: &str| -> u64 {
+        line.split_whitespace()
+            .find_map(|part| part.strip_prefix(field))
+            .unwrap_or_else(|| panic!("missing {field} in {line}"))
+            .parse()
+            .unwrap()
+    };
+    assert_eq!(
+        count("cold_opens="),
+        count("cold_first=") + count("cold_repeats=") + count("cold_untracked=")
+    );
+    assert!(count("cold_failures=") <= count("cold_opens="));
+    let _ = count("discovered_unloads=");
     assert!(lines.next().is_none());
     assert!(!line.contains('é') && !line.contains('è'));
+    assert!(!line.contains(".ttf") && !line.contains("fingerprint") && !line.contains("0x"));
 }

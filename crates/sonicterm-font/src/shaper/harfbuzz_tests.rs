@@ -108,6 +108,48 @@ fn face_at(path: PathBuf) -> FontDataHandle {
     FontDataHandle { source: FontDataSource::OnDisk(path), ..bundled_font_handle() }
 }
 
+/// Exercise the actual loader: warm slots do not open, errors still count, and an unused
+/// discovered face unloads and reopens without changing glyph placement or missing clusters.
+#[test]
+fn body_shape_cold_attempts_count_reopens_and_failures_not_warm_slots() {
+    use super::super::body_diagnostics::{candidate_counts, operation_counts, BodyShapeAttempt};
+    let italic = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("test-fonts/rec-mono/RecMonoSt.Helens-Italic.ttf");
+    let handles = [bundled_font_handle(), face_at(italic)];
+    let shaper = shaper_with(&handles, 1);
+    let mut absent = shaper_with(&handles, 2);
+    absent.handles[0].handle.source = FontDataSource::OnDisk("missing-face.ttf".into());
+    let subscriber = tracing_subscriber::fmt()
+        .with_env_filter("render_timing=debug")
+        .with_writer(std::io::sink)
+        .finish();
+    let shape = |shaper: &HarfbuzzShaper, text: &str| {
+        let mut missing = Vec::new();
+        let glyphs = shaper
+            .shape(text, 12.0, 96, &mut missing, None, Direction::LeftToRight, None, None)
+            .unwrap();
+        (glyphs, missing)
+    };
+    let control = shaper_with(&handles, 1);
+    let samples = ["a😀", "一\u{35c}", "E\u{302}", "👩\u{200d}💻", "😀\u{fe0e}"];
+    let expected = samples.map(|text| shape(&control, text));
+    sonicterm_logging::test_capture::with_default(subscriber, || {
+        let _attempt = BodyShapeAttempt::enter(1, 1, true);
+        assert_eq!(shape(&shaper, samples[0]), expected[0]);
+        assert_eq!(shape(&shaper, samples[0]), expected[0]);
+        assert_eq!(candidate_counts(), (2, 1, 0, 0, 2));
+        assert!(shaper.load_fallback(0, 96).unwrap().is_some());
+        assert!(shaper.load_fallback(2, 96).unwrap().is_none());
+        assert_eq!(operation_counts().1, 3);
+        assert!(absent.load_fallback(0, 96).is_err());
+        assert!(absent.load_fallback(0, 96).is_err());
+        assert_eq!(candidate_counts(), (3, 2, 0, 2, 2));
+        for (text, oracle) in samples.into_iter().zip(expected) {
+            assert_eq!(shape(&shaper, text), oracle);
+        }
+    });
+}
+
 /// A shaper over `handles` whose first `configured` are the configured chain.
 fn shaper_with(handles: &[FontDataHandle], configured: usize) -> HarfbuzzShaper {
     let parsed: Vec<ParsedFont> =

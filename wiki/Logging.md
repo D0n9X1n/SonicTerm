@@ -300,9 +300,18 @@ silent; ordinary lock contention does not emit this structural warning.
 Set `level = "debug"`, restart, and reproduce the problem. The
 `render_timing` target records frame phases including grid walking, overlay
 assembly, glyph upload, surface acquisition, submission, and presentation. It
-identifies main or child renderers, `mode=full`, and `damaged_rows`. No-op frames
-return before completed-frame timing is emitted. Partial GPU damage limits the
-draw scissor, not frame assembly. There is no separate render-timing option.
+identifies main or child renderers, `mode=full` or `mode=partial`, and `damaged_rows`.
+No-op frames return before completed-frame timing is emitted. A partial GPU plan
+can narrow row assembly. A Windows GDI scanline update still uses `mode=full`.
+There is no separate render-timing option.
+
+The `body shape attempt` event covers synchronous shaper calls during one render
+attempt, including metrics and attempts that never present. At `render_timing=debug`,
+`cold_first`, `cold_repeats` and `cold_untracked` partition `cold_opens` by
+candidate, not by text. `cold_failures` is a subset of opens; `discovered_unloads`
+counts actual removals of unused discovered faces. The attempt keeps at most 256
+candidate fingerprints, separate from the run limit. Only totals are logged. See
+[Rendering and Fonts](Rendering-and-Fonts) for identity and overflow limits.
 
 Each redraw that runs to completion writes one line for its window:
 `[render_timing] window=<label> total=<ms>ms <lap>=<ms>ms ... tail=<ms>ms`.
