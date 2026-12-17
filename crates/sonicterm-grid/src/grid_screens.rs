@@ -25,6 +25,7 @@ impl Grid {
         let saved_cursor = self.cursor;
         self.cursor = Pos::default();
         let saved = Grid {
+            identity: issue_grid_identity(&NEXT_GRID_IDENTITY),
             cols,
             rows,
             visible: saved_visible,

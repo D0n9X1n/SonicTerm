@@ -10,6 +10,7 @@ use sonicterm_ui::search::{SearchState, SearchWork};
 pub(super) struct SearchTrial {
     case: SearchCase,
     before: SearchWork,
+    dense: Option<DenseStart>,
     stimulus: Option<Instant>,
     /// A native redraw the app did not consume while its output revision had to stay pending.
     redraw_withheld: bool,
@@ -18,22 +19,101 @@ pub(super) struct SearchTrial {
     pub(super) receipt: Option<SearchReceipt>,
 }
 
-/// Compute the expected coordinates independently of the search matcher. Only these three
-/// explicitly placed seed prefixes and the subsequently observed PTY markers contain the needle.
+/// The role prints the same two marker lines for either seed.
+fn search_target(case: SearchCase) -> (&'static str, usize) {
+    use SearchCase::{Edit, Prime, Reprime, Revision, RevisionEdit};
+    match case {
+        Prime => ("~s", 0),
+        Edit => ("~s1", 0),
+        Revision => ("~s1", 1),
+        Reprime => ("~s", 1),
+        RevisionEdit => ("~s1", 2),
+    }
+}
+
+/// Native sizing can change the requested dimensions. The pair compares startup grids;
+/// each receipt must still describe the same live primary viewport.
+fn dense_grid_matches(grid: &Grid, startup: Option<(u16, u16)>, viewport: Option<u64>) -> bool {
+    startup == Some((grid.cols, grid.rows))
+        && !grid.is_alt()
+        && grid.scrollback_len() == 1_024
+        && viewport.is_none()
+}
+
+/// A dense marker's newline can arrive separately and evict one more row. Compare the
+/// marker and cursor in retained coordinates while the same parser guard covers both.
+pub(super) fn marker_line_complete(grid: &Grid, lifetime_row: u64) -> bool {
+    lifetime_row
+        .checked_sub(grid.scrollback_evicted())
+        .is_some_and(|row| row < grid.cursor_absolute_row())
+}
+
+/// An unfinished marker invalidates the whole observation. Treating it as missing could
+/// hide an unexpected pulse from the exact match check.
+fn search_pulses(grid: &Grid, dense: bool) -> Option<[Option<u64>; 2]> {
+    let rows = workload::SEARCH_PULSES.map(|marker| line_row_on_screen(grid, marker));
+    if dense && rows.iter().flatten().any(|row| !marker_line_complete(grid, *row)) {
+        // When: dense rows can still shift, a presentation cannot certify the final focus.
+        return None;
+    }
+    Some(rows.map(|row| row.and_then(|row| row.checked_sub(grid.scrollback_evicted()))))
+}
+
+/// Capture the reference point before a stimulus, never after an output acknowledgement.
+struct DenseStart {
+    evicted: u64,
+    focus: Option<u32>,
+}
+
+impl DenseStart {
+    /// The seed fills history and the top of the live screen. Every retained seed row
+    /// starts with one match; only the two burst markers can match below the sentinel.
+    fn verify(
+        &self,
+        case: SearchCase,
+        search: &SearchState,
+        sentinel: u64,
+        evicted: u64,
+        pulses: [Option<u64>; 2],
+    ) -> Option<(u64, u64)> {
+        let (needle, count) = search_target(case);
+        let removed = evicted.checked_sub(self.evicted)?;
+        let seeds = sentinel.checked_sub(evicted)?;
+        let output = matches!(case, SearchCase::Revision | SearchCase::RevisionEdit);
+        if output != (removed > 0)
+            || search.scrollback_len != 1_024
+            || !(1_025..1_024 + u64::from(search.visible_rows)).contains(&seeds)
+            || seeds > workload::SEARCH_ROWS as u64
+            || search.query != needle
+            || search.cursor() != needle.len()
+            || search.selected_range().is_some()
+            || pulses[..count].iter().any(Option::is_none)
+            || pulses[count..].iter().any(Option::is_some)
+        {
+            return None;
+        }
+        let expected = (0..seeds).map(Some).chain(pulses.into_iter().take(count));
+        let exact = expected.eq(search.matches.iter().map(|hit| {
+            (hit.col_start == 0 && usize::from(hit.col_end) == needle.len())
+                .then_some(u64::from(hit.row))
+        }));
+        let focus = if case == SearchCase::Revision {
+            u64::from(self.focus?).checked_sub(removed)?
+        } else {
+            u64::from(search.scrollback_len)
+        };
+        (exact && search.current == Some(usize::try_from(focus).ok()?)).then_some((removed, seeds))
+    }
+}
+
+/// The sparse seed has just three possible matches before the first output trigger.
 fn correct_matches(
     case: SearchCase,
     search: &SearchState,
     seed: u64,
     pulses: [Option<u64>; 2],
 ) -> bool {
-    use SearchCase::{Edit, Prime, Reprime, Revision, RevisionEdit};
-    let (needle, pulse_count) = match case {
-        Prime => ("~s", 0),
-        Edit => ("~s1", 0),
-        Revision => ("~s1", 1),
-        Reprime => ("~s", 1),
-        RevisionEdit => ("~s1", 2),
-    };
+    let (needle, pulse_count) = search_target(case);
     if search.query != needle
         || search.cursor() != needle.len()
         || search.selected_range().is_some()
@@ -52,7 +132,7 @@ fn correct_matches(
     }));
     // Missing pulses must not compare equal to a malformed hit. Edits anchor to the first match
     // in the live viewport; a revision alone preserves the previously selected seed tail.
-    let selected = if case == Revision {
+    let selected = if case == SearchCase::Revision {
         search.matches.iter().position(|hit| u64::from(hit.row) == tail)
     } else {
         let first = search.matches.partition_point(|hit| hit.row < search.scrollback_len);
@@ -75,6 +155,18 @@ impl Probe {
             return;
         };
         let before = search.work();
+        let dense = if self.plan.variant == "dense-stream" {
+            let Some(evicted) = self.role_grid(0, Grid::scrollback_evicted) else {
+                self.invalidate(
+                    event_loop,
+                    "dense search needs the starting history identity".into(),
+                );
+                return;
+            };
+            Some(DenseStart { evicted, focus: search.current_match().map(|hit| hit.row) })
+        } else {
+            None
+        };
         if case == SearchCase::Prime {
             self.scrollback_rows_retained = self.retained_history(0);
         }
@@ -82,6 +174,7 @@ impl Probe {
         self.search_trial = Some(SearchTrial {
             case,
             before,
+            dense,
             stimulus: None,
             redraw_withheld: false,
             deadline: start + Duration::from_secs(5),
@@ -142,7 +235,11 @@ impl Probe {
             return Err("revision-edit marker missed its phase bound");
         }
         let grid = parser.grid();
-        if line_row_on_screen(grid, workload::SEARCH_PULSES[1]).is_none() {
+        let Some(row) = line_row_on_screen(grid, workload::SEARCH_PULSES[1]) else {
+            return Ok(None);
+        };
+        if trial.dense.is_some() && !marker_line_complete(grid, row) {
+            // When: the marker's newline is still pending, its output wake must precede the edit.
             return Ok(None);
         }
         if self.main_search().is_none_or(|search| search.last_revision == grid.revision()) {
@@ -178,19 +275,34 @@ impl Probe {
         }
         let Some(search) = self.main_search() else { return };
         let Some(sentinel) = self.sentinel_rows.first().copied().flatten() else { return };
+        let mut dense_counts = None;
         let correct = self.role_grid(0, |grid| {
+            if grid.revision() != search.last_revision {
+                return false;
+            }
+            let Some(pulses) = search_pulses(grid, trial.dense.is_some()) else {
+                return false;
+            };
+            let retained = grid.scrollback_len();
+            if let Some(dense) = &trial.dense {
+                if self.active_pane() != self.role_panes.first().copied()
+                    || search.visible_rows != grid.rows
+                    || !self.role_pane(0).is_some_and(|pane| {
+                        dense_grid_matches(grid, self.grid, pane.viewport_top_abs)
+                    })
+                {
+                    return false;
+                }
+                dense_counts =
+                    dense.verify(trial.case, search, sentinel, grid.scrollback_evicted(), pulses);
+                return dense_counts.is_some();
+            }
             let Some(seed) =
                 sentinel.checked_sub(workload::SEARCH_ROWS as u64 + grid.scrollback_evicted())
             else {
                 return false;
             };
-            let pulses = workload::SEARCH_PULSES.map(|marker| {
-                line_row_on_screen(grid, marker)
-                    .and_then(|row| row.checked_sub(grid.scrollback_evicted()))
-            });
-            let retained = grid.scrollback_len();
-            grid.revision() == search.last_revision
-                && retained >= workload::SEARCH_ROWS.saturating_sub(usize::from(grid.rows))
+            retained >= workload::SEARCH_ROWS.saturating_sub(usize::from(grid.rows))
                 && correct_matches(trial.case, search, seed, pulses)
         });
         if correct != Some(true)
@@ -208,6 +320,10 @@ impl Probe {
             rows_scanned: work.rows_scanned - trial.before.rows_scanned,
             matches: search.matches.len(),
             retained_rows: search.scrollback_len,
+            evicted_rows: dense_counts.map(|(removed, _)| removed),
+            seed_matches: dense_counts.map(|(_, seeds)| seeds),
+            rebased_matches: dense_counts
+                .map(|_| work.rebased_matches.wrapping_sub(trial.before.rebased_matches)),
             present_seq,
         };
         let trial = self.search_trial.as_mut().unwrap();

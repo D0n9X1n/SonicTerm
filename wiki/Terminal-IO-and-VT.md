@@ -44,6 +44,11 @@ at most 16 MiB. Oversize, full-queue, and disconnected-writer failures return a
 typed `PtyInputError` that carries the rejected bytes only so the caller can
 report their length; refused input is never retried.
 
+For text paste, each writable destination counts the UTF-8 bytes and its own
+optional bracketed-paste guards against the message limit before allocating the
+output buffer. Text bytes are copied unchanged, including line endings. File
+paths are validated and quoted separately for the destination shell.
+
 Each accepted user-input message gets an ordinal (modulo 2^20) under a short
 admission lock around the non-blocking send, so ordinal order is channel order.
 The writer counts a user-input message complete only after its flush succeeds
@@ -522,8 +527,10 @@ nothing. Grants, names and passwords never reach logs or `Debug` output.
 Paste events (DECSET 5522). A paste chooses its panes before it reads the clipboard: the source
 pane and the broadcast receivers the existing admission accepts. A pane whose program set mode
 5522 gets a paste event instead of its paste, unless `osc52_read = "deny"`, under which every pane
-gets the text. The VT worker publishes the mode with its reset count, so a paste never takes the
-parser lock. Only the other panes read the clipboard, so an offer holding only an image still
+gets the text. The VT worker publishes mode 5522 with its reset count, so selecting event
+recipients needs no parser lock. For an ordinary paste, each target's DECSET 2004 setting is
+read under a short parser lock. Encoding and queue admission run after the lock is released.
+Only the other panes read the clipboard, so an offer holding only an image still
 reaches a mode pane, and an open search and copied files route as before, for those panes only.
 Each mode pane gets its own event through the sensitive reply channel: `OK`, the type listing as
 one `DATA` packet with `mime=Lg==`, then `DONE`, each ST-terminated with no `id` and the same
@@ -1403,6 +1410,16 @@ rather than reusing an old generation. Local shortcuts, READONLY, and per-target
 broadcast protocol selection still apply.
 
 ### Mouse tracking and selection
+
+Copy navigation, quick select, selection clearing and search jumps update the
+source window without locking hidden tabs to mark them dirty. Reading or
+searching text still requires the target pane's parser. A refused terminal
+key does not clear the selection or release a pinned viewport.
+
+In both main and child windows, a scrollbar drag uses the geometry at press.
+If the parser is busy, only the latest target is kept, even after mouse release.
+The target is an absolute row, clamped against live history when applied. A new
+drag, focus loss or cancellation discards it. Wheel deltas are handled separately.
 
 `MouseTracking` has one current value; modes do not form a stack:
 

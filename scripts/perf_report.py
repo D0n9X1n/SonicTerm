@@ -160,7 +160,7 @@ def comparison_document(rows: Sequence[Sequence[str]], lap_rows: Sequence[Sequen
         parts.append(f"### S13 multi-pane contention (counters runs)\n\n{perf_contention_verdict.NOTE}\n\n"
                      + perf_inventory.render_table(contention_rows, perf_contention_verdict.HEADER))
     if overhead_rows:
-        parts.append(f"### Counters overhead (S2 and S3)\n\n{perf_counter_rows.OVERHEAD_NOTE}.\n\n"
+        parts.append(f"### Counters overhead (S2, S3 and S13)\n\n{perf_counter_rows.OVERHEAD_NOTE}.\n\n"
                      + perf_inventory.render_table(overhead_rows, perf_counter_rows.OVERHEAD_HEADER))
     if alloc_rows:
         parts.append("### Allocations per frame (`--alloc` runs, never pooled with timed runs)\n\n"

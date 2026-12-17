@@ -148,6 +148,121 @@ fn a_pending_barrier_and_an_anchored_hold_set_the_phase_deadline() {
     );
 }
 
+/// Model a supported cumulative count, including shows that predate the measured print.
+fn history_totals(shows: u64) -> CounterTotals {
+    let mut totals = CounterTotals::unsupported();
+    totals
+        .add_record(&[Section::App], |name| {
+            if name == "status_line_history_shows" {
+                SourceValue::Count(shows)
+            } else {
+                SourceValue::Absent
+            }
+        })
+        .unwrap();
+    totals
+}
+
+/// Use the actual plan to distinguish the linked history from S12's plain print.
+fn strip_print(scenario: &'static str) -> (Probe, PhaseSpec) {
+    let (mut probe, _) = typing_probe(scenario, "status-line");
+    let (index, phase) = probe
+        .plan
+        .steps
+        .iter()
+        .enumerate()
+        .find_map(|(index, step)| match step {
+            Step::Phase(phase) if phase.name == "print" => Some((index, phase.clone())),
+            _ => None,
+        })
+        .expect("a print phase");
+    probe.stage = Stage::Steps(index);
+    probe.driver = DriverState::None;
+    probe.counters_mode = CountersMode::On;
+    probe.meter = Some(PhaseMeter::start(
+        phase.name,
+        phase.kind,
+        phase.endpoint(),
+        false,
+        Some(history_totals(7)),
+        None,
+    ));
+    probe.sentinel_roles = vec![0];
+    (probe, phase)
+}
+
+/// The sentinel timestamp fixes both completion and a single wake. A natural sync may
+/// supply the observation after parsing, but waiting cannot extend either deadline.
+#[test]
+fn linked_print_waits_for_history_without_moving_the_sentinel() {
+    let (mut probe, phase) = strip_print("S1");
+    let meter = probe.meter.as_ref().unwrap();
+    let seen = meter.started + Duration::from_millis(20);
+    let deadline = seen + Duration::from_secs(1);
+    assert_eq!(probe.phase_deadline(&phase), None);
+    probe.sentinel_seen[0] = Some(seen);
+    assert!(probe.phase_done(&phase, seen));
+    assert_eq!(probe.phase_deadline(&phase), Some(deadline));
+    assert_eq!(probe.next_deadline(seen), Some(deadline));
+    let (start, bound) = probe.history_observation(&phase).unwrap();
+    assert_eq!((start, bound), (7, deadline));
+    let before = bound - Duration::from_nanos(1);
+    assert_eq!(history_pending(start, Some(&history_totals(7)), bound, before), Ok(true));
+    assert_eq!(history_pending(start, Some(&history_totals(8)), bound, before), Ok(false));
+    assert_eq!(probe.completion_of(meter).elapsed_ms, Some(20.0));
+    probe.run_deadline = before;
+    assert_eq!(probe.next_deadline(seen), Some(before));
+}
+
+/// Only an unchanged supported counter can wait. A duplicate must reach the exact-once
+/// validator, and a missing, regressed or late reading cannot stand in for a zero.
+#[test]
+fn linked_print_rejects_invalid_and_late_observations() {
+    let now = Instant::now();
+    let deadline = now + Duration::from_secs(1);
+    assert_eq!(history_pending(7, Some(&history_totals(9)), deadline, now), Ok(false));
+    for current in [None, Some(CounterTotals::unsupported()), Some(history_totals(6))] {
+        assert!(history_pending(7, current.as_ref(), deadline, now).is_err());
+    }
+    for late in [deadline, deadline + Duration::from_nanos(1)] {
+        for shows in [7, 8] {
+            assert!(history_pending(7, Some(&history_totals(shows)), deadline, late).is_err());
+        }
+    }
+}
+
+/// Only the supported linked print owns a post-sentinel check. Older bases and timed
+/// runs must advance at the sentinel even if no further redraw is forthcoming.
+#[test]
+fn ordinary_prints_never_arm_the_history_wake() {
+    let (mut probe, phase) = strip_print("S1");
+    probe.sentinel_seen[0] = Some(Instant::now());
+    for mode in [CountersMode::Unsupported, CountersMode::Off] {
+        probe.counters_mode = mode;
+        assert_eq!(probe.history_observation(&phase), None);
+    }
+    probe.counters_mode = CountersMode::On;
+    probe.meter.as_mut().unwrap().counters_start = Some(CounterTotals::unsupported());
+    assert_eq!(probe.history_observation(&phase), None);
+    let (mut covered, phase) = strip_print("S12");
+    covered.sentinel_seen[0] = Some(Instant::now());
+    assert_eq!(covered.history_observation(&phase), None);
+    assert_eq!(covered.phase_deadline(&phase), None);
+}
+
+/// Native callback routing cannot run headlessly. Pin the continuation after the real
+/// App sync and before the next wake, not a second unconditional pass over every driver.
+#[test]
+fn a_linked_print_can_finish_in_the_turn_that_syncs_the_strip() {
+    let turn = method("about_to_wait_turn");
+    let after = turn.split_once("app.about_to_wait(active)").unwrap().1;
+    let before_sleep = after.split_once("self.next_deadline(").unwrap().0;
+    let gate = before_sleep.find("self.history_observation(phase)").expect("linked print gate");
+    assert!(gate < before_sleep.find("self.advance(event_loop)").expect("post-sync continuation"));
+    let steps = method("advance_steps");
+    assert!(steps.find("history_pending(").unwrap() < steps.find("self.end_phase(").unwrap());
+}
+
 #[test]
 fn the_end_checkpoint_carries_the_frame_texture_only_with_the_feature() {
     // With `perf-frame-texture` the `end` checkpoint reads width x height x 4 from the renderer's

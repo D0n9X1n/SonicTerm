@@ -234,12 +234,12 @@ pub(super) const ROLE_SCRIPT_PINS: &[(&str, &str)] = &[
     ("S13 default short", "b75d489e2b988e6baba4c76ce2daf92482ba65dace86b4b34b365bd63c47a868"),
     ("S13 sustained-4 full", "e55d0298c25c376d418ea07fa2c01c198a0a1bb22f13e2b9c65f7a69f9c5c866"),
     ("S13 sustained-4 short", "08699d8b061104e92ef78a6700441388fb86d6f552d2b0c848913efc996ec0bb"),
-    ("S13 wide-16 full", "17485db4898efe32b160c1bcb19115742599468390e1723c492e71f4a9bc7737"),
-    ("S13 wide-16 short", "fbdedc42b39e79a82cb16e7c898af0cc17519a494c1d4d4038402fb8fd678fc9"),
-    ("S13 wide-32 full", "eb2988c849267e83aeabd74dd91e7f65049bb961949c733f59cda5f7b5d637b5"),
-    ("S13 wide-32 short", "732cbc635fd2e79c8eb3fae5c1d299c3b277925c2219287f203665f00bd138a5"),
-    ("S13 wide-8 full", "a9bc577a491d856541906e59bcde576435ab888ab8bb7e4ed2709ba3726c1583"),
-    ("S13 wide-8 short", "2e3ce7f0863f8337b1cdf5c40ebc377d36f4cc09e9db528d13e36226571b2797"),
+    ("S13 wide-16 full", "22547cf4ff6f2f8495a68020b20d17b46fd7370dceec636985a83a29c1905c62"),
+    ("S13 wide-16 short", "8ee69d64bab5fa34269801a338210a47a0fc3154878eb0aaf33c3e2eb84e5d8e"),
+    ("S13 wide-32 full", "7038eb7679987272aebb1b581d9226b6fec2505096446d69e8e0e4550ee0c8b1"),
+    ("S13 wide-32 short", "1bad650dbd5082821f3762a497aecb76288d565502796ed886d309b24bc108fc"),
+    ("S13 wide-8 full", "5d0e49b77173fc1444e786f6bd7da6f7e6d3a907b4d3b32fa897187258fdcf31"),
+    ("S13 wide-8 short", "61cc2eb5c1f63edd79f1921002e53788cc6e6e371a0291884fbb65da8f3e2636"),
     ("S2 default full", "b8794652682021a93564b1a2821feb8336f918626dde0156749fc8245abf8864"),
     ("S2 default short", "0a29f4e7229a367ab9f687772abb28d8120420f2bcad9592f26e7cbd7a5accba"),
     ("S2 flood full", "c80b829c203c03d8a7bd02df240c39996c067ae4b80f88b02ad6576712eb477f"),
@@ -274,6 +274,8 @@ pub(super) const ROLE_SCRIPT_PINS: &[(&str, &str)] = &[
     ("S7 default short", "075f538393f42e86b87f4f1a7ebb8f951c3b298391eeaad895185b28678392b9"),
     ("S8 default full", "e903a64e0a7210ead6832a47af0d3206309cfcf92700a2c95d72e42817f1bcdc"),
     ("S8 default short", "afe9d2b6a1e2606892cfce766935e15327c34fbc63e45eda25ef180ccd70219e"),
+    ("S8 dense-stream full", "3ebe45660df0a589eebca03f80925baa6e78002470ed9f9eb42fe0f0fbc08263"),
+    ("S8 dense-stream short", "a7a5ab14846e9ae541f0d5cab7c347a9402492850f48feda32381edf88bb684a"),
     ("S8 history full", "5c30be57b420f0581d3aa263d002d658dd24a7eae29f79ede624e0911a1f214d"),
     ("S8 history short", "785b65e7397cd349b8fc43848af0c69b5f030833a45cda246ff0cc0135b0b478"),
     ("S9 default full", "e8b589db3e6877ac295220e3349d750a00226f6684dcf95aee80be0321725814"),
@@ -318,6 +320,10 @@ pub(super) const FIXTURE_PINS: &[(&str, &str)] = &[
     ),
     ("scrollback.txt 960000", "80f85648d2537805c9ea6b138a622d3055972d18904232b35380473a8d4dd8a0"),
     (
+        "search-history.txt 20480",
+        "ea00033b3ef907e0367bee58db8bd888921806a9cc4ed43898a4d4cdaf1c594b",
+    ),
+    (
         "search-history.txt 83968",
         "4fd9fc4e3009725fbd840c9ed525155296f2f6b0a23799c2897209e3dfcf8f05",
     ),
@@ -336,13 +342,20 @@ pub(super) fn plan_key(plan: &crate::scenarios::Plan) -> String {
 pub(super) fn fixture_sets() -> &'static BTreeMap<String, Vec<FixtureFile>> {
     static SETS: OnceLock<BTreeMap<String, Vec<FixtureFile>>> = OnceLock::new();
     SETS.get_or_init(|| {
-        let mut sets = BTreeMap::new();
+        let mut sets: BTreeMap<String, Vec<FixtureFile>> = BTreeMap::new();
         for plan in all_plans().into_iter().chain(all_plans_on(Host::Windows)) {
             let (frames, singles): (Vec<_>, Vec<_>) = fixtures(&plan)
                 .into_iter()
                 .partition(|fixture| fixture.relative_path.starts_with("frames/"));
             for fixture in singles {
                 let key = format!("{} {}", fixture.relative_path, fixture.byte_len());
+                // A shared filename and length must not silently hide a different payload.
+                if let Some(prior) = sets.get(&key) {
+                    assert_eq!(
+                        fixture_sha256(prior),
+                        fixture_sha256(std::slice::from_ref(&fixture))
+                    );
+                }
                 sets.entry(key).or_insert_with(|| vec![fixture]);
             }
             for role in &plan.roles {
@@ -374,11 +387,8 @@ pub(super) fn scratch_config_loads_strictly_with_pinned_values() {
         [("S1", false, LogLevel::Info, 1_000, 40), ("S7", true, LogLevel::Debug, 10_000, 70)]
     {
         let path = dir.join("sonicterm.toml");
-        std::fs::write(
-            &path,
-            config_toml(&plan(scenario, "default", false).unwrap(), scratch, laps),
-        )
-        .unwrap();
+        let config_text = config_toml(&plan(scenario, "default", false).unwrap(), scratch, laps);
+        std::fs::write(&path, config_text).unwrap();
         let config = sonicterm_cfg::config::Config::load_strict(&path).unwrap();
         assert_eq!((config.window.cols, config.window.rows), (250, rows));
         assert_eq!((config.font.family.as_str(), config.font.size), (FONT_FAMILY, 13.0));
@@ -432,16 +442,25 @@ pub(super) fn a_laps_run_without_counters_keeps_render_timing_and_drops_frame_co
 
 #[test]
 pub(super) fn program_steps_mirror_posix_workload_lines() {
-    // The Windows program performs these steps, so they must be exactly what the POSIX script runs.
+    // Pin wide typing separately. Short macOS playback replaces only the frame loop, not completion.
     for plan in all_plans() {
         let bound_s = plan.timeout_s + ANCHOR_MARGIN_S;
         for (role, workload) in plan.roles.iter().enumerate() {
-            let mirrored: Vec<String> = program_steps(*workload)
-                .iter()
-                .flat_map(|step| posix_lines(step, role, NONCE, bound_s))
-                .collect();
-            let expected = workload_lines(*workload, role, NONCE, bound_s);
-            assert_eq!(mirrored, expected, "{} role {role}", plan_key(&plan));
+            let steps = program_steps(*workload);
+            let lines = |step| posix_lines(step, role, NONCE, bound_s);
+            let mirrored: Vec<_> = steps.iter().flat_map(lines).collect();
+            let expected = workload_lines(&plan, role, NONCE, bound_s);
+            if plan.scenario == "S13" && plan.variant.starts_with("wide-") && role == 1 {
+                assert_eq!(mirrored, ["export PS1='perf$ '", "exec /bin/zsh -f"]);
+                assert_eq!(
+                    expected,
+                    ["stty raw -echo min 1 time 0 && printf 'perf$ ' && exec /bin/cat -u"]
+                );
+            } else if cfg!(target_os = "macos") && plan.short && plan.scenario == "S10" {
+                assert_eq!(&mirrored[2..], &expected[1..]);
+            } else {
+                assert_eq!(mirrored, expected, "{} role {role}", plan_key(&plan));
+            }
         }
     }
 }

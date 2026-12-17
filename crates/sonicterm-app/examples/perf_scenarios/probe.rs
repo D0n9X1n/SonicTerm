@@ -1,4 +1,4 @@
-//! The probe: an `ApplicationHandler` around the real `App`, on macOS and Windows.
+//! The probe: an `ApplicationHandler` around the real `App`, on desktop hosts.
 //!
 //! It forwards lifecycle, redraw and user events, records and drops the measurement window's
 //! native focus, refuses unexpected physical input before the App sees it, and injects synthetic
@@ -119,7 +119,7 @@ impl Dispatch {
 enum Arrival {
     Redraw,
     Focus,
-    /// Windows: a native pointer move at rest under the window, dropped and counted.
+    /// A native pointer move at rest under the window, dropped and counted.
     PointerRest,
     Occlusion(bool),
     Routed(Route),
@@ -605,8 +605,10 @@ struct Probe {
     throughput: Option<Throughput>,
     uncover_ms: Option<f64>,
     scrollback_rows_retained: Option<u64>,
+    #[cfg(any(target_os = "linux", all(test, unix)))]
+    linux: Option<linux::Linux>,
     native_focus_dropped: u64,
-    /// The last native pointer position and the at-rest moves dropped; Windows only drops any.
+    /// The last native pointer position and the at-rest moves dropped; shared by Windows and X11.
     native_pointer: waits::NativePointer,
     synthetic_occlusion: bool,
     /// What the trim hook reported when the window was covered.
@@ -852,6 +854,10 @@ impl Probe {
     }
 }
 
+#[cfg(any(target_os = "linux", all(test, unix)))]
+#[path = "probe_linux.rs"]
+mod linux;
+
 #[cfg(test)]
 #[path = "probe_tests.rs"]
 mod probe_tests;
@@ -861,9 +867,12 @@ mod callbacks;
 
 #[path = "probe_bootstrap.rs"]
 mod bootstrap;
+#[cfg(not(target_os = "linux"))]
 use bootstrap::cpu_times;
 pub(crate) use bootstrap::run;
 use bootstrap::{ms_between, unix_now, write_atomic, write_atomic_with};
+#[cfg(target_os = "linux")]
+use linux::cpu_times;
 
 #[path = "probe_checkpoint.rs"]
 mod checkpoint;

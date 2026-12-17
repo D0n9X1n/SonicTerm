@@ -42,7 +42,8 @@ impl App {
             .get(&win_id)
             .map(|child| (child.cursor_pos.0 as f32, child.cursor_pos.1 as f32))
             .unwrap_or((0.0, 0.0));
-        match self.scrollbar_hit_at_in_child(win_id, cursor_x, cursor_y) {
+        let mut binding = None;
+        match self.scrollbar_hit_at_in_child(win_id, cursor_x, cursor_y, &mut binding) {
             HitOutcome::Miss => {
                 // When: `HitOutcome::Miss` — the press was not on a
                 // scrollbar, so it falls through to the main match.
@@ -57,6 +58,7 @@ impl App {
                         self.config.appearance.scrollbar,
                         std::time::Instant::now(),
                     );
+                    child.thumb_binding = binding;
                     child.request_window_redraw();
                 }
                 return true;
@@ -166,23 +168,10 @@ impl App {
             let (cursor_x, cursor_y) = (position.x as f32, position.y as f32);
             if let Some(child) = self.registry.windows.get_mut(&win_id) {
                 child.cursor_pos = (position.x, position.y);
-            }
-            if let Some((pane_id, new_top)) =
-                self.scrollbar_drag_apply_in_child(win_id, cursor_x, cursor_y)
-            {
-                let (live_top, at) = self
-                    .registry
-                    .windows
-                    .get(&win_id)
-                    .and_then(|child| child.panes.get(&pane_id))
-                    .map(|pane| {
-                        let parser = crate::app::frame_counters::lock_parser(&pane.parser);
-                        let grid = parser.grid();
-                        let at = super::viewport_anchor::ViewportBaseline::of(grid);
-                        (grid.scrollback_len() as u64, at)
-                    })
-                    .unwrap_or((new_top, Default::default()));
-                self.set_child_pane_view_top(win_id, pane_id, new_top, live_top, at);
+                child.move_thumb(
+                    sonicterm_ui::scrollbar::Point::new(cursor_x, cursor_y),
+                    self.config.appearance.scrollbar,
+                );
             }
             return true;
         }

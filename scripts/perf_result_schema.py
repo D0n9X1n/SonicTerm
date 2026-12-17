@@ -7,6 +7,7 @@ from typing import Callable, Iterable, Mapping, NamedTuple, Sequence
 import perf_attribution_schema
 import perf_guard_schema
 import perf_latency_schema
+import perf_linux_validation
 import perf_settings
 import perf_timeline_schema
 
@@ -175,6 +176,8 @@ FRAME_COUNTER_FIELDS = {
              "search_query_edits", "search_edit_prepare_full_scans", "search_edit_prepare_rows_scanned",
              "search_edit_prepare_refreshes", "search_edit_apply_full_scans", "search_edit_apply_rows_scanned",
              "search_redraw_prepare_full_scans", "search_redraw_prepare_rows_scanned", "search_redraw_prepare_refreshes",
+             "search_edit_prepare_stamp_checks", "search_edit_prepare_rebased_matches",
+             "search_redraw_prepare_stamp_checks", "search_redraw_prepare_rebased_matches",
              "search_edits_after_refresh"),
             # fg_probe_* is the retired event-loop probe, a real 0 on a head that probes on the worker;
             # pane_create_ms times each pane created after startup, a base older than it shows n/a.
@@ -430,25 +433,40 @@ SEARCH_MATCHES = {"prime": 3, "edit-only": 2, "revision-only": 3, "reprime": 4, 
 _SEARCH_COUNTS = {"full_scans", "rows_scanned", "matches", "retained_rows", "present_seq"}
 
 
-def search_receipt_problem(phases: Sequence[dict]) -> str | None:
+def search_receipt_problem(phases: Sequence[dict], *, dense: bool = False, grid: object = None) -> str | None:
     """Require every ordered case and a fresh presentation in its own phase; never echo receipt content."""
     cases = [phase for phase in phases if "search_receipt" in phase or phase.get("name") in tuple(SEARCH_MATCHES)]
     if [phase.get("name") for phase in cases] != list(SEARCH_MATCHES):
         return "search history did not certify the five ordered stimuli"
     previous_seq = 0
+    height = grid.get("rows") if isinstance(grid, dict) else None
+    if dense and (not _count_ok(height) or not height or not _count_ok(grid.get("cols")) or not grid["cols"]):
+        return "dense search needs a recorded grid"
+    previous_seeds = None
+    counts = _SEARCH_COUNTS | {"evicted_rows", "seed_matches", "rebased_matches"} if dense else _SEARCH_COUNTS
     for phase in cases:
         name, receipt = phase["name"], phase.get("search_receipt")
         if (phase.get("kind") != "transition" or phase.get("endpoint") != "correct-search-presented"
-                or not isinstance(receipt, dict) or set(receipt) != _SEARCH_COUNTS | {"stimulus_to_present_ms"}
-                or not all(_count_ok(receipt[key]) for key in _SEARCH_COUNTS)
+                or not isinstance(receipt, dict) or set(receipt) != counts | {"stimulus_to_present_ms"}
+                or not all(_count_ok(receipt[key]) for key in counts)
                 or not _finite_non_negative(receipt["stimulus_to_present_ms"])
                 or not _finite_non_negative(phase.get("completion_ms"))
                 or receipt["stimulus_to_present_ms"] > min(5000, phase["completion_ms"])
-                or receipt["matches"] != SEARCH_MATCHES[name] or receipt["retained_rows"] < 1024
+                or (not dense and receipt["matches"] != SEARCH_MATCHES[name]) or receipt["retained_rows"] < 1024
                 or not all(_count_ok(phase.get(key)) for key in ("first_present_seq", "last_present_seq"))
                 or not phase["first_present_seq"] <= receipt["present_seq"] <= phase["last_present_seq"]
                 or receipt["present_seq"] <= previous_seq):
             return f"search history {name} has no valid bounded presentation receipt"
+        if dense:
+            # The first seed precedes the sentinel. Only the two burst markers add new matches.
+            seeds, removed = receipt["seed_matches"], receipt["evicted_rows"]
+            markers = {"prime": 0, "edit-only": 0, "revision-only": 1, "reprime": 1, "revision-edit": 2}[name]
+            if (receipt["retained_rows"] != 1024 or not 1024 < seeds < 1024 + height or seeds > 2048
+                    or (removed > 0) != (name in ("revision-only", "revision-edit"))
+                    or (previous_seeds is not None and seeds + removed != previous_seeds)
+                    or receipt["matches"] != seeds + markers):
+                return f"dense search {name} has inconsistent eviction or match counts"
+            previous_seeds = seeds
         previous_seq = receipt["present_seq"]
     return None
 
@@ -556,8 +574,13 @@ def validate_result(data: object, harness_hash: str, process_exit_code: int | No
                             for problem in frame_counter_problems(phase.get("frame_counters"), partial_counters))
         elif "frame_counters" in phase:
             problems.append(f"phase {name!r} carries frame_counters, but the gate is {state!r}")
-    if status == "valid" and (scope or (data.get("scenario"), data.get("variant"))) == ("S8", "history"):
-        if problem := search_receipt_problem(phases):
+    if platform_name == "linux" and status == "valid":
+        # Reject malformed receipts before the capability checks convert their numeric fields to floats.
+        if linux_problems := perf_linux_validation.result_problems(data, scope):
+            return problems + linux_problems
+    subject = scope or (data.get("scenario"), data.get("variant"))
+    if status == "valid" and subject in (("S8", "history"), ("S8", "dense-stream")):
+        if problem := search_receipt_problem(phases, dense=subject[1] == "dense-stream", grid=data.get("grid")):
             problems.append(problem)
     if phase_kinds == 1:
         # When: the harness classifies its phases, each phase's kind, endpoint and presentation trace is validated.

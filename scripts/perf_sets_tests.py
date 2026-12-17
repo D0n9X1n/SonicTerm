@@ -11,6 +11,7 @@ import unittest
 import perf_comparison_rows
 import perf_foreground_tests
 import perf_inventory
+import perf_linux_validation_tests as linux
 import perf_memory_tests
 import perf_metrics
 import perf_outcomes
@@ -43,6 +44,34 @@ class RunSetTests(unittest.TestCase):
         # What the comparison printed, for tests that check its run lines.
         self.printed = printed.getvalue()
         return result, calls
+
+    def test_linux_comparison_shares_adapter_presenter_and_display_across_sets(self):
+        # A different first run of the next variant must not seed an incompatible comparison.
+        reference = perf_sets.DisplayReference()
+
+        def measure(scenario, changes):
+            plans = {side: linux.linux_plan(scenario, side) for side in perf_settings.SIDES}
+
+            def run_case(plan, evidence):
+                outcome = linux.linux_outcome(plan)
+                if changes:
+                    changes.pop(0)(outcome)
+                return outcome
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                return perf_sets.run_set(f"{scenario}/default", plans, None, 1, run_case, Path("/e"), display=reference)
+
+        self.assertEqual(len(measure("S3", []).head.outcomes), 1)
+        for change in (lambda run: run.renderer.update(driver="Mesa 24"),
+                       lambda run: run.result["presenter"].update(software_render_mode="off"),
+                       lambda run: run.result["linux"]["window"].update(display=":92"),
+                       lambda run: setattr(run, "linux_icd", "/other/lvp_icd.json")):
+            with self.subTest(change=change):
+                result = measure("S2", [change])
+                self.assertNotEqual(result.attempts[0][2], "valid")
+                self.assertEqual(len(result.base.outcomes), 1)
+        result = measure("S7", [lambda run: run.renderer.update(event="reused")])
+        self.assertEqual(result.attempts[0][2], "valid")
 
     def test_a_run_line_names_a_suspected_occlusion(self):
         # A retried run's line names the harness's reason first, so the log says why the run was retried.

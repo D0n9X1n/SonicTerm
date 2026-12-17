@@ -11,6 +11,98 @@ fn bar_of(count: usize) -> TabBar {
     bar
 }
 
+thread_local! {
+    pub(super) static VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A fresh walk is the oracle for every invalidation, including changes that set no new stamp.
+fn check_summary(bar: &TabBar) {
+    let expected: Vec<_> = bar
+        .tabs()
+        .iter()
+        .enumerate()
+        .filter(|(_, tab)| tab.marks.is_marked())
+        .map(|(index, tab)| (index + 1, tab.marks))
+        .collect();
+    assert_eq!(bar.current_marks(), expected);
+}
+
+#[test]
+fn quiet_summary_reads_do_not_revisit_tabs_or_share_mutations_between_clones() {
+    // Warm both the empty and populated summaries; neither should scan on subsequent reads.
+    let mut bar = bar_of(100);
+    VISITS.set(0);
+    check_summary(&bar);
+    check_summary(&bar);
+    assert_eq!(VISITS.get(), 100);
+    bar.mark(99, |marks| marks.finished_secs = Some(4));
+    check_summary(&bar);
+    check_summary(&bar);
+    assert_eq!(VISITS.get(), 200);
+    let copy = bar.clone();
+    let stamp = bar.last_mark();
+    bar.mark(99, |marks| marks.finished_secs = Some(12));
+    check_summary(&bar);
+    bar.mark(99, |marks| marks.finished_secs = None);
+    check_summary(&bar);
+    assert_eq!(bar.last_mark(), stamp);
+    check_summary(&copy);
+    assert_eq!(copy.current_marks()[0].1.finished_secs, Some(4));
+}
+
+#[test]
+fn numbered_summary_tracks_moves_insertions_visits_and_closure() {
+    // A transferred tab can keep its marks on inactive insertion, but not on a visit.
+    let mut source = bar_of(5);
+    let mut target = bar_of(2);
+    source.mark(1, |marks| marks.bell = true);
+    source.mark(3, |marks| marks.notify = true);
+    target.mark(1, |marks| marks.finished_secs = Some(3));
+    check_summary(&source);
+    check_summary(&target);
+    source.reorder(1, 4);
+    check_summary(&source);
+    let moved = source.detach(source.tabs()[4].id).unwrap();
+    check_summary(&source);
+    target.insert_inactive(0, moved);
+    check_summary(&target);
+    target.prev();
+    check_summary(&target);
+    target.activate(2);
+    check_summary(&target);
+    source.insert(0, Tab::new("front"));
+    check_summary(&source);
+    source.close(source.tabs()[3].id);
+    check_summary(&source);
+    source.mark(1, |marks| marks.notify = true);
+    check_summary(&source);
+    source.next();
+    check_summary(&source);
+    // A pre-marked tab in an empty bar can be visited without a change of active id.
+    let mut empty = TabBar::new();
+    let mut marked = Tab::new("alone");
+    marked.marks.bell = true;
+    empty.insert_inactive(0, marked);
+    check_summary(&empty);
+    empty.activate(0);
+    check_summary(&empty);
+}
+
+#[test]
+fn unwinding_a_mark_callback_cannot_leave_a_stale_summary() {
+    // A callback may edit the tab and unwind before the mark stamp can advance.
+    let mut bar = bar_of(2);
+    check_summary(&bar);
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        bar.mark(1, |marks| {
+            marks.notify = true;
+            panic!("interrupted update");
+        });
+    }))
+    .is_err());
+    check_summary(&bar);
+}
+
 /// Each kind a tab newly gets is stamped where it is set, and a visit clears the marks but keeps
 /// the stamps, so a reader asking "what was marked since" hears every kind, even one already
 /// cleared, and a second notification, which marks nothing new, keeps its first stamp.

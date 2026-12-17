@@ -734,7 +734,7 @@ mod timeline_tests;
 
 /// The ordered fixture, for the probe's production-adapter test.
 #[cfg(test)]
-#[cfg_attr(not(any(target_os = "macos", windows)), allow(unused_imports))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), allow(unused_imports))]
 pub(crate) use timeline_tests::fixture_at;
 
 #[path = "timeline_validate.rs"]

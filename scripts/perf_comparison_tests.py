@@ -52,6 +52,14 @@ class ComparisonTableTests(unittest.TestCase):
                          ["20.00 (20.00–20.00), 1/1 runs", "10.00 (10.00–10.00), 1/1 runs", "-50.0%"])
         self.assertIn("2059.00", row_for(report, "revision-edit search rows scanned (rows)")[2])
 
+        # Dense receipts report counts on both refs, separate from matcher visits and time.
+        dense = side(10, 1055)
+        dense.outcomes[0].result["phases"][0]["search_receipt"].update(
+            evicted_rows=6, seed_matches=1034, rebased_matches=1041, matches=1036, retained_rows=1024)
+        rows = perf_comparison_rows.comparison_rows("S8/dense-stream", dense, dense)
+        self.assertIn("6.00", row_for(rows, "revision-edit search evicted rows (rows)")[2])
+        self.assertIn("1041.00", row_for(rows, "revision-edit search rebased matches (count)")[2])
+
     def test_presented_frames_per_update_divides_by_each_runs_recorded_updates(self):
         # S10's stream phase records the updates its workload played. The row divides each run's presented
         # frames by that run's own count, never a constant: runs of 300 and 1,200 updates give 0.5 and 1.0.

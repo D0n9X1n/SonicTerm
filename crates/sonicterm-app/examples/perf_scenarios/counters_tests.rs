@@ -130,11 +130,15 @@ pub(super) const CONTRACT: &[(&str, &[&str])] = &[
             "quick_select_rows_scanned",
             "search_query_edits",
             "search_edit_prepare_full_scans",
+            "search_edit_prepare_stamp_checks",
+            "search_edit_prepare_rebased_matches",
             "search_edit_prepare_rows_scanned",
             "search_edit_prepare_refreshes",
             "search_edit_apply_full_scans",
             "search_edit_apply_rows_scanned",
             "search_redraw_prepare_full_scans",
+            "search_redraw_prepare_stamp_checks",
+            "search_redraw_prepare_rebased_matches",
             "search_redraw_prepare_rows_scanned",
             "search_redraw_prepare_refreshes",
             "search_edits_after_refresh",
@@ -419,7 +423,7 @@ pub(super) const ATLAS_RETRY_CALLS: &[&str] = &[
 
 /// The gate of the App's S10 attribution API: the harness-only cfg perf-compare sets on both sides or neither.
 pub(super) const ATTRIBUTION_GATE: &str =
-    "#[cfg(all(perf_s10_attribution_api, any(target_os = \"macos\", windows)))]";
+    "#[cfg(all(perf_s10_attribution_api, any(target_os = \"macos\", target_os = \"linux\", windows)))]";
 
 /// The App API the harness may name only behind the attribution cfg: the watch methods and the parser
 /// read the baseline depends on, which a tree before the API does not have.

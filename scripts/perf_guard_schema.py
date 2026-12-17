@@ -514,8 +514,58 @@ def _guard_load(root: Path, field_value: dict) -> tuple[dict | None, str | None]
     return sidecar, None
 
 
+_SECOND_NS = 1_000_000_000
+_MAX_TYPING_WINDOWS = 8
+
+
+def _typing_windows(sidecar: dict, latency: object) -> dict:
+    """Check fixed intervals independently, without clipping records or selecting for overlap.
+
+    Injection offsets share the phase start, not the process epoch. Use them only to establish
+    typing activity, never as nanosecond endpoints or as evidence of presentation.
+    """
+    start, end = sidecar["window"]["start_ns"], sidecar["window"]["end_ns"]
+    samples = latency.get("samples") if isinstance(latency, dict) else None
+    if start is None or end is None or not isinstance(samples, list) or not samples:
+        return {}
+    stamps = [sample.get("inject_phase_ms") if isinstance(sample, dict) else None for sample in samples]
+    duration = end - start
+    if not all(perf_latency_schema._is_number(stamp) and 0 <= stamp <= duration / 1_000_000 for stamp in stamps):
+        return {}
+    if any(earlier > later for earlier, later in zip(stamps, stamps[1:])):
+        return {}
+    windows = []
+    covered = 0
+    for index in range(min(_MAX_TYPING_WINDOWS, duration // _SECOND_NS)):
+        left = start + index * _SECOND_NS
+        right = left + _SECOND_NS
+        bounds = {"start_ns": left, "end_ns": right}
+        candidate = dict(sidecar, window=bounds)
+        problems = guard_window_reasons(candidate)
+        injections = sum(index * 1000 < stamp < (index + 1) * 1000 for stamp in stamps)
+        if not injections:
+            problems.append("no interior injection")
+        # Activity in unrelated panes is not a valid zero-overlap measurement.
+        held = {span["pane_id"] for span in sidecar["spans"]["spans"]
+                if left <= span["acquired_ns"] and span["released_ns"] <= right}
+        if not any(pane["pane_id"] in held and any(left <= record["before_lock_ns"] and record["locked_at_ns"] <= right
+                                                   for record in pane["records"]) for pane in sidecar["panes"]):
+            problems.append("no pane has both worker records and UI spans")
+        if problems:
+            # Keep the diagnostic bounded even when many panes lose records at once.
+            windows.append(dict(bounds, verdict="incomplete", reason=problems[0]))
+        else:
+            windows.append(dict(bounds, verdict="complete", injections=injections, **guard_window_join(candidate)))
+            covered += _SECOND_NS
+    return {"schema": 1, "run_nonce": sidecar["run_nonce"], "harness_hash": sidecar["harness_hash"],
+            "phase_index": sidecar["phase_index"], "take_seq": sidecar["take_seq"], "phase_start_ns": start,
+            "duration_ns": duration, "covered_ns": covered, "unexamined_ns": duration - len(windows) * _SECOND_NS,
+            "windows": windows}
+
+
 def guard_correlation_verdicts(phases: Sequence[object], root: Path, expected_hash: str | None,
-                               availability: str | None = None) -> list[dict]:
+                               availability: str | None = None, *, typing_windows: dict | None = None,
+                               latency: object = None, typing_take: dict | None = None) -> list[dict]:
     """Each phase's guard-correlation verdict: `complete` with its overlap, `incomplete` with reasons, or `n/a`.
 
     Takes are validated in phase order as one chain: a missing, truncated, mismatched, misbound,
@@ -588,6 +638,26 @@ def guard_correlation_verdicts(phases: Sequence[object], root: Path, expected_ha
         verdict["reasons"].insert(0, override)
         for key in ("observed_overlap_ns", "observed_overlap_sections", "observed_overlapping_spans"):
             verdict.pop(key, None)
+    # The optional report reuses only validated takes. A later break or a run-wide
+    # override rules it out even if the typing phase itself passed every check.
+    if typing_take is not None:
+        typing_take.clear()
+    if typing_windows is not None:
+        typing_windows.clear()
+        if (availability == "take" and expected_hash and not (broken or run_problem or unbound)
+                and len(loaded) == len(phases)):
+            takes = [take for take, _ in loaded.values()]
+            matching = [take for take in takes if take["phase_name"] == "typing"]
+            # A window beginning before a previous drain may already have lost evidence
+            # to that take. Keep this stricter condition local to the extra report.
+            ordered = all(take["window"]["start_ns"] is not None and take["window"]["end_ns"] is not None
+                          and (not index or take["window"]["start_ns"] >= takes[index - 1]["taken_at_ns"])
+                          for index, take in enumerate(takes))
+            if len(matching) == 1 and ordered:
+                typing_windows.update(_typing_windows(matching[0], latency))
+                if typing_windows and typing_take is not None:
+                    # Share the already validated V1 records, not another copy read from disk.
+                    typing_take.update(matching[0])
     return verdicts
 
 

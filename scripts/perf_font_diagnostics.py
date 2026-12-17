@@ -190,6 +190,17 @@ def read_renderer(log_dir: Path) -> dict[str, object] | None:
     return (selected or adapters or [None])[0]
 
 
+def linux_lavapipe(renderer: object, icd: object) -> bool:
+    """Mesa can report llvmpipe for Vulkan too. Require the single forced lavapipe ICD, not just that name."""
+    return (isinstance(icd, str) and re.fullmatch(r"/[^:\n]*/lvp_icd(?:\.[\w-]+)?\.json", icd) is not None
+            and isinstance(renderer, dict) and renderer.get("event") in ADAPTER_EVENTS.values()
+            and renderer.get("backend") == "Vulkan" and renderer.get("device_type") == "Cpu"
+            and renderer.get("software_rendering") is True
+            and isinstance(renderer.get("name"), str) and isinstance(renderer.get("driver"), str)
+            and re.match(r"(?:llvmpipe|lavapipe)\b", renderer["name"], re.IGNORECASE) is not None
+            and re.match(r"(?:llvmpipe|lavapipe|Mesa)\b", renderer["driver"], re.IGNORECASE) is not None)
+
+
 def describe_renderer(renderer: Mapping | None) -> str:
     """Name an adapter as `<name> (<backend> <device type>, driver <driver>)`; none reads `unknown`."""
     if renderer is None:

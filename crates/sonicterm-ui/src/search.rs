@@ -79,6 +79,7 @@ pub struct SearchState {
     scanned: Option<ScanStamp>,
     /// Cumulative scan work, for diagnostics and deterministic tests.
     work: SearchWork,
+    stamp_checks: u64,
 }
 
 /// Cumulative search work since a [`SearchState`] was created, so tests and
@@ -414,6 +415,13 @@ impl SearchState {
         self.work
     }
 
+    /// Row stamps inspected by incremental scans, including rows the matcher skipped.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn stamp_checks(&self) -> u64 {
+        self.stamp_checks
+    }
+
     /// The matcher for the current query, mode, and case setting, reusing the
     /// cached one when none of them changed.
     fn take_matcher(&mut self) -> PreparedMatcher {
@@ -494,6 +502,9 @@ impl SearchState {
                 None => false,
             });
         }
+        // Both changed-row iterators below exhaust their store, testing one stamp per row.
+        // Count the inputs once, not the much smaller set of rows that pass the filters.
+        self.stamp_checks = self.stamp_checks.wrapping_add(total as u64);
         let seq = stamp.content_seq;
         let mut changed: Vec<usize> = grid
             .scrollback_rows_changed_since(seq)

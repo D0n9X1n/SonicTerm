@@ -1,11 +1,11 @@
-//! The command line both crate roots share: `--list` everywhere, `--run` on macOS and Windows,
+//! The command line both crate roots share: `--list` everywhere, `--run` on desktop hosts,
 //! and on Windows the role program a pane's shell runs and `--capture-delivery`, the untimed
 //! ConPTY replay of a scenario's delivery.
 
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 use std::ffi::OsStr;
 use std::ffi::OsString;
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -31,6 +31,20 @@ pub(crate) fn run(allocation_counter: Option<fn() -> u64>) -> ExitCode {
                 eprintln!("perf_scenarios: argument {arg:?} is not UTF-8");
                 return ExitCode::from(REFUSED);
             }
+        }
+    }
+    // The short frame role sets the selector on its child alone. Normal harness commands
+    // always have arguments and must never enter playback through the inherited environment.
+    #[cfg(target_os = "macos")]
+    if args.is_empty() {
+        if let Some(variant) = std::env::var_os(crate::workload::playback::SELECTOR) {
+            return match crate::workload::playback::run(variant.to_str().unwrap_or_default()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("perf_scenarios: S10 playback failed: {error}");
+                    ExitCode::FAILURE
+                }
+            };
         }
     }
     // ConPTY starts each pane's configured shell, this binary, with no arguments and the
@@ -68,20 +82,20 @@ fn run_code(args: &[String], allocation_counter: Option<fn() -> u64>) -> u8 {
     }
 }
 
-/// Off macOS and Windows a run exercises nothing and writes nothing.
-#[cfg(not(any(target_os = "macos", windows)))]
+/// Off supported desktop hosts a run exercises nothing and writes nothing.
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn run_scenario(args: &[String], _allocation_counter: Option<fn() -> u64>) -> u8 {
     if args.iter().any(|arg| arg == "--capture-delivery") {
         // When: a delivery replay is asked for, it needs ConPTY, so it is refused, not skipped.
         eprintln!("perf_scenarios: refused: --capture-delivery replays through ConPTY, so it runs only on Windows");
         return REFUSED;
     }
-    println!("NOT_EXERCISED: this opt-in example requires macOS or Windows");
+    println!("NOT_EXERCISED: this opt-in example requires macOS, Windows or managed Linux");
     0
 }
 
 /// Validate a run, refusing with exit 2 before any window opens, then measure it.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn run_scenario(args: &[String], allocation_counter: Option<fn() -> u64>) -> u8 {
     let checked = parse_run(args).and_then(|request| {
         check_environment(
@@ -111,8 +125,8 @@ fn capture_delivery(request: &RunArgs) -> u8 {
     crate::delivery::replay(request)
 }
 
-/// macOS never parses a capture request, since `parse_run` refuses one off Windows.
-#[cfg(target_os = "macos")]
+/// POSIX hosts never parse a capture request, since `parse_run` refuses one off Windows.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn capture_delivery(_request: &RunArgs) -> u8 {
     eprintln!("perf_scenarios: refused: --capture-delivery runs only on Windows");
     REFUSED
@@ -120,13 +134,13 @@ fn capture_delivery(_request: &RunArgs) -> u8 {
 
 /// Whether `host` runs `variant`: `gdi`, `wgpu` and `role-exit` run only on Windows, because on
 /// macOS a forced software mode only degrades pacing and the role script has no exiting program.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) fn variant_supported(variant: &str, host: scenarios::Host) -> bool {
     host == scenarios::Host::Windows || !matches!(variant, "gdi" | "wgpu" | "role-exit")
 }
 
 /// A validated `--run` request.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RunArgs {
     /// Scenario id from the catalog.
@@ -150,18 +164,18 @@ pub(crate) struct RunArgs {
 }
 
 /// The scenarios whose delivery `--capture-delivery` replays, as the comparison script lists them.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const DELIVERY_SCENARIOS: [&str; 4] = ["S3", "S9", "S10", "S11"];
 
 /// Parse the arguments after `--run` for this build's host.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 fn parse_run(args: &[String]) -> Result<RunArgs, String> {
     parse_run_on(args, scenarios::BUILD_HOST)
 }
 
 /// Refuse a capture request `host` cannot run, one with a measured run's flags, or one for a
 /// scenario whose delivery is not replayed.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 fn check_capture(request: &RunArgs, host: scenarios::Host) -> Result<(), String> {
     if host != scenarios::Host::Windows {
         return Err(
@@ -181,7 +195,7 @@ fn check_capture(request: &RunArgs, host: scenarios::Host) -> Result<(), String>
 
 /// Parse the arguments after `--run` for `host`: an id first, then flags and one scratch path in
 /// any order; `--capture-delivery <scratch>` names the scratch itself.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 fn parse_run_on(args: &[String], host: scenarios::Host) -> Result<RunArgs, String> {
     let mut rest = args.iter();
     let id = rest.next().ok_or("--run needs a scenario id")?;
@@ -250,7 +264,7 @@ fn parse_run_on(args: &[String], host: scenarios::Host) -> Result<RunArgs, Strin
     Ok(request)
 }
 
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 fn set_once<Item>(slot: &mut Option<Item>, value: Item, name: &str) -> Result<(), String> {
     if slot.replace(value).is_some() {
         // When: the option was already given, a second value would silently win.
@@ -259,7 +273,7 @@ fn set_once<Item>(slot: &mut Option<Item>, value: Item, name: &str) -> Result<()
     Ok(())
 }
 
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 fn set_flag(flag: &mut bool, name: &str) -> Result<(), String> {
     if std::mem::replace(flag, true) {
         // When: the flag was already set, the repeat is a typo worth refusing.
@@ -270,7 +284,7 @@ fn set_flag(flag: &mut bool, name: &str) -> Result<(), String> {
 
 /// Whether `text` holds a single quote or a control character, either of which ends a
 /// single-quoted shell string or a TOML literal string early.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 fn breaks_quoted_literal(text: &str) -> bool {
     text.chars().any(|character| character == '\'' || character.is_control())
 }
@@ -287,7 +301,7 @@ pub(crate) fn check_harness_shell(shell: &str) -> Result<(), String> {
 
 /// Refuse a scratch path that is not absolute, could break the generated shell script or TOML,
 /// is not under `temp_root` (the canonical OS temp directory), or already exists.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 fn check_scratch(scratch: &str, temp_root: &Path) -> Result<PathBuf, String> {
     let path = PathBuf::from(scratch);
     if !path.is_absolute() {
@@ -315,7 +329,7 @@ fn check_scratch(scratch: &str, temp_root: &Path) -> Result<PathBuf, String> {
 
 /// Refuse an inherited `NO_COLOR`, which changes rendering, or `RUST_LOG`, which replaces the
 /// configured log level.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 fn check_environment(no_color: Option<&OsStr>, rust_log: Option<&OsStr>) -> Result<(), String> {
     if no_color.is_some() {
         return Err("remove the inherited NO_COLOR; it changes terminal colors".to_owned());

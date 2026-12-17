@@ -325,6 +325,10 @@ backing scale，因为 `old_inner` 已按该比例报告；其他平台使用保
 但只能在该 App 创建第一个窗口或窗格之前；之后 App 会拒绝。强制开启的计数器照常计数，其日志行只在过滤器
 放行 `frame_counters` 时才会出现。
 
+桌面调试日志保留总量和直方图，不保留解析器分段或帧守卫跨度的原始记录。直接构造 `App` 并开启计数器时，
+还会保留原始记录。即使已经在统计总量，在创建首个窗口或窗格前强制开启计数器也会启用原始记录。
+未启用原始记录时，`App::take_guard_correlation_v1` 返回 `GateOff`。缓冲区的生命周期见[内存](Memory-zh-CN)。
+
 计数器关闭时，每条插桩路径只做一次检查就停止：不读时钟，不写原子量或线程局部变量，也不分配内存。
 开启时，App 一次性分配其 VT 统计、dispatch 汇总、每个窗口与 app 行各一个行状态，以及一个已关闭窗口
 记录；每个窗口分配其计数器，每个窗格分配一个 8 字节的待处理 flush 槽。除了每秒最多构建一行之外，
@@ -420,6 +424,8 @@ backing scale，因为 `old_inner` 已按该比例报告；其他平台使用保
 | `search_edit_prepare`、`search_edit_apply`、`search_redraw_prepare` | 微秒直方图 | 依次为输入前准备旧查询、应用输入并重新定位焦点、在重绘已持有的守卫内准备当前查询（不含取锁等待） |
 | `search_edit_prepare_refreshes`、`search_redraw_prepare_refreshes` | 次数 | 因修订或标识变化而刷新的准备次数；命中缓存不算刷新，而刷新也可能不扫描任何行 |
 | `search_edit_prepare_full_scans`、`search_edit_prepare_rows_scanned`；`search_edit_apply_full_scans`、`search_edit_apply_rows_scanned`；`search_redraw_prepare_full_scans`、`search_redraw_prepare_rows_scanned` | 次数 | 各阶段实际遍历行的全历史扫描次数和扫描总行数；行数包含增量刷新 |
+| `search_edit_prepare_stamp_checks`、`search_redraw_prepare_stamp_checks` | 次数 | 编辑或重绘前增量准备时检查的行戳数，包括匹配器未扫描的行 |
+| `search_edit_prepare_rebased_matches`、`search_redraw_prepare_rebased_matches` | 次数 | 历史行淘汰后为调整行号而遍历的匹配项数，包括随历史行一起删除的匹配项 |
 | `search_query_edits` | 次数 | 应用输入时更换匹配器（查询文本、大小写或正则模式）的次数；变为空查询或无效正则也计入，只移动光标不计入 |
 | `search_edits_after_refresh` | 次数 | 同一次分发内先刷新旧查询再改变匹配器的编辑次数；从 `search_query_edits` 中减去此数得到仅编辑的次数，从 `search_edit_prepare_refreshes` 中减去此数得到仅刷新的次数 |
 | `search_edit_to_present` | 毫秒直方图 | 从编辑处理入口到首次呈现该窗格当前搜索结果与输入框后渲染器返回的时间；不代表请求重绘、重放缓存帧或显示器扫描输出的时刻 |
@@ -456,7 +462,7 @@ VT 字段输出在 `window=app` 行上。它们是 App 范围的单一汇总，�
 | `parser_lock_wait` | 微秒直方图 | VT 工作线程等待窗格解析器锁的时间 |
 | `parser_lock_wait_ns` | 次数（ns） | 同样的等待以纳秒累计，覆盖每个分段 |
 | `parser_sections` | 次数 | 记录的解析分段数，即 `parser_lock_wait_ns` 所累计的次数 |
-| `parser_lock_hold` | 微秒直方图 | 工作线程持有该锁的时间 |
+| `parser_lock_hold` | 微秒直方图 | 从工作线程取得锁后的读数到处理剪贴板前的标量采样，不包括直到解锁的整个时段 |
 | `parse` | 微秒直方图 | 在锁内解析的时间 |
 | `parse_bytes` | 字节 | 解析的字节数 |
 | `batches` | 次数 | 非空输出批次；多次加锁的批次只计一次，每次加锁都记入直方图 |
@@ -554,9 +560,17 @@ VT 字段输出在 `window=app` 行上。它们是 App 范围的单一汇总，�
 
 ### 测量边界
 
-VT 工作线程在每次对窗格解析器加锁前后读四次时钟：`lock()` 之前、`lock()` 返回时、解析之后，以及在
-键盘快照写入之后、释放锁之前。等待是第一段间隔，解析是第二段，持有时间从第二次读数到第四次读数。后三次
-读数发生在锁内，会略微延长持有时间，这就是开启计数器的开销。所有减法与计数器更新都要等锁释放之后才进行。
+VT 工作线程为每个解析分段的标量计数器读取四次时钟：`lock()` 之前、`lock()` 返回时、解析之后以及发布输入和同步状态之后。
+等待是第一段间隔，解析是第二段，持有时间从第二次读数到第四次读数。第四次读数早于剪贴板处理和公平解锁。
+其中三次在锁内读取，释放后才更新计数器。
+
+选择启用诊断的 S13 计数器运行还会在 `unlock_fair` 紧前和紧后各读一次时钟。前三次提取中，缓冲区分离后，
+`sonic::perf_release` 以 WARN 级别写出 `release_bounds` JSON。工作线程行统计已检查的 V1 记录，并在时长上界达到
+2 毫秒时列出分段编号和两个时间边界。UI 行列出失败的收集编号、窗格编号、探测开始时间、截止时间、观测结束时间和
+类型（0 跳过，1 探测后过期，2 等待超时，3 取得锁过晚）。等待超时需额外读取一次时钟。两类行都包含丢弃数。
+每个工作线程保留最早的 128 个候选分段，不覆盖已有记录。时钟不可读时只计入丢弃数，不计入检查数；
+超出容量的候选分段同时计入两者。读取方据此区分末尾丢失与位置不明的缺口。
+绑定行标识写出的附属文件。上界可能包含工作线程未被调度的时间。只有解锁前的读数才能证明工作线程在截止时间仍持有解析器锁。跳过探测时没有等待区间。详见[开发与发布](Development-and-Release-zh-CN)。
 
 事件循环线程对窗格解析器的每次加锁都经过同一个 `lock_parser` 辅助函数。在计数器开启的 App 的分发
 过程中，它在 `lock()` 前后各读一次时钟，然后在持锁状态下向线程局部计数器加一次桶计数和一次总和，

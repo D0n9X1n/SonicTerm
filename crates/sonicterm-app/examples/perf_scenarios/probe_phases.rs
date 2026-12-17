@@ -193,11 +193,58 @@ impl Probe {
             // The first sighting is kept; a row's lifetime number never changes once printed.
             self.ready_rows[role].get_or_insert(row);
         }
+        #[cfg(any(target_os = "linux", all(test, unix)))]
+        if let Some(state) = &self.linux {
+            let focused = self.app.main_window().is_some_and(|window| window.has_focus());
+            if !state.ready(focused) {
+                // When: READY precedes native focus, stay on the bounded setup poll rather than release GO.
+                return;
+            }
+        }
         self.stage = Stage::Steps(0);
     }
 }
 
+fn history_shows(totals: &CounterTotals) -> Option<u64> {
+    match totals.get("status_line_history_shows") {
+        Some(crate::counters::FieldValue::Count(count)) => Some(*count),
+        _ => None,
+    }
+}
+
+/// A supported count must survive the observation window. Any increase proceeds to the
+/// full phase validator, which rejects duplicates and checks the redraw bound.
+fn history_pending(
+    start: u64,
+    current: Option<&CounterTotals>,
+    deadline: Instant,
+    now: Instant,
+) -> Result<bool, &'static str> {
+    if now >= deadline {
+        // When: the deadline arrives, even a late appearance cannot certify the print phase.
+        return Err("history indication not verified within one second of the print sentinel");
+    }
+    let count = current.and_then(history_shows).ok_or("lost history indication counter")?;
+    Ok(count.checked_sub(start).ok_or("history indication counter regressed")? == 0)
+}
+
 impl Probe {
+    /// Only a counting linked-history print can need another strip sync. The first sentinel
+    /// observation fixes the bound and remains the measured completion timestamp.
+    pub(super) fn history_observation(&self, phase: &PhaseSpec) -> Option<(u64, Instant)> {
+        if self.counters_mode != CountersMode::On
+            || phase.name != "print"
+            || !self.plan.status_line
+            || !self.plan.prints_linked_history()
+        {
+            // When: the plan has no measured history indication, the sentinel alone ends print.
+            return None;
+        }
+        let seen = self.sentinel_seen.first().copied().flatten()?;
+        let start = history_shows(self.meter.as_ref()?.counters_start.as_ref()?)?;
+        Some((start, (seen + Duration::from_secs(1)).min(self.run_deadline)))
+    }
+
     /// Run plan steps from `index` until one has to wait.
     pub(super) fn advance_steps(&mut self, event_loop: &ActiveEventLoop, mut index: usize) {
         let plan = Arc::clone(&self.plan);
@@ -255,6 +302,34 @@ impl Probe {
                         self.stage = Stage::Steps(index);
                         return;
                     }
+                    if let Some((start, deadline)) = self.history_observation(phase) {
+                        let current = self.counter_totals();
+                        match history_pending(start, current.as_ref(), deadline, Instant::now()) {
+                            Ok(true) => {
+                                // When: the history count is unchanged, keep the meter open through normal App sync.
+                                self.stage = Stage::Steps(index);
+                                return;
+                            }
+                            Err(reason) => {
+                                self.invalidate(event_loop, reason.into());
+                                return;
+                            }
+                            Ok(false) => {}
+                        }
+                    }
+                    #[cfg(any(target_os = "linux", all(test, unix)))]
+                    match self.linux_wait(phase, Instant::now()) {
+                        Ok(true) => {
+                            // When: the endpoint preceded its frame, wait without advancing to idle or settle.
+                            self.stage = Stage::Steps(index);
+                            return;
+                        }
+                        Err(reason) => {
+                            self.invalidate(event_loop, reason);
+                            return;
+                        }
+                        Ok(false) => {}
+                    }
                     self.end_phase(event_loop, phase);
                     if self.stage == Stage::Done {
                         // When: the phase's delivery check ended the run, no later step runs.
@@ -293,6 +368,8 @@ impl Probe {
                 return;
             }
         }
+        #[cfg(any(target_os = "linux", all(test, unix)))]
+        self.linux_phase_start(phase);
         let releasing = self.go_at.is_none();
         let awaits_output = releasing
             && matches!(phase.kind, scenarios::PhaseKind::Transition)
@@ -375,7 +452,12 @@ impl Probe {
             return;
         }
         if let Some(reason) = self.finalize_phase(phase) {
-            // When: ConPTY did not deliver what the role printed, the phase measured something else.
+            #[cfg(any(target_os = "linux", all(test, unix)))]
+            if self.linux.is_some() {
+                // When: Linux delivery failed, the measured run is invalid rather than blocked by ConPTY.
+                self.invalidate(event_loop, reason);
+                return;
+            }
             self.finish(event_loop, Status::Blocked, Some(reason));
         }
     }
@@ -429,6 +511,13 @@ impl Probe {
             if self.plan.scrollback_rows > 1_000 && self.scrollback_rows_retained.is_none() {
                 self.scrollback_rows_retained =
                     self.sentinel_roles.first().and_then(|role| self.retained_history(*role));
+            }
+        }
+        #[cfg(any(target_os = "linux", all(test, unix)))]
+        if phase.name == "flood" {
+            if let Some(reason) = self.linux_flood() {
+                // When: retained rows differ, preserve the failed receipt for finalization before clearing roles.
+                return Some(reason);
             }
         }
         if let Some(reason) = self.delivery_blocked() {
@@ -536,7 +625,8 @@ impl Probe {
                 barrier_phase_deadline(&phase.end, self.barrier.as_ref(), started, anchor)
             }
             PhaseEnd::SearchPresented(_) => self.search_trial.as_ref().map(|trial| trial.deadline),
-            PhaseEnd::Sentinels(_) | PhaseEnd::DriverDone => None,
+            PhaseEnd::Sentinels(_) => self.history_observation(phase).map(|(_, deadline)| deadline),
+            PhaseEnd::DriverDone => None,
         }
     }
 }

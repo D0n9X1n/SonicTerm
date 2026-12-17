@@ -195,11 +195,15 @@ pub(crate) const FIELDS: &[FieldSpec] = &[
     count(Section::App, "quick_select_rows_scanned"),
     count(Section::App, "search_query_edits"),
     count(Section::App, "search_edit_prepare_full_scans"),
+    count(Section::App, "search_edit_prepare_stamp_checks"),
+    count(Section::App, "search_edit_prepare_rebased_matches"),
     count(Section::App, "search_edit_prepare_rows_scanned"),
     count(Section::App, "search_edit_prepare_refreshes"),
     count(Section::App, "search_edit_apply_full_scans"),
     count(Section::App, "search_edit_apply_rows_scanned"),
     count(Section::App, "search_redraw_prepare_full_scans"),
+    count(Section::App, "search_redraw_prepare_stamp_checks"),
+    count(Section::App, "search_redraw_prepare_rebased_matches"),
     count(Section::App, "search_redraw_prepare_rows_scanned"),
     count(Section::App, "search_redraw_prepare_refreshes"),
     count(Section::App, "search_edits_after_refresh"),
@@ -496,9 +500,9 @@ mod counters_tests;
 
 #[path = "counters_api.rs"]
 mod api;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub(crate) use api::atlas_reading;
-#[cfg(all(feature = "perf-counters", any(target_os = "macos", windows)))]
+#[cfg(all(feature = "perf-counters", any(target_os = "macos", target_os = "linux", windows)))]
 pub(crate) use api::gate_on;
 #[cfg(feature = "perf-counters")]
 pub(crate) use api::{enable, snapshot_totals};

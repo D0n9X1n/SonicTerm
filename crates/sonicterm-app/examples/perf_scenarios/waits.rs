@@ -288,6 +288,17 @@ impl NativePointer {
         at_rest
     }
 
+    /// X11 supplies one unsolicited position on enter or focus. Never excuse a change of position.
+    #[cfg(any(target_os = "linux", all(test, unix)))]
+    pub(crate) fn startup_position(&mut self, position: (f64, f64)) -> bool {
+        if self.last.is_some_and(|last| last != position) {
+            return false;
+        }
+        self.last = Some(position);
+        self.rest_dropped += 1;
+        true
+    }
+
     /// Native moves dropped because the pointer was at rest.
     pub(crate) fn rest_dropped(&self) -> u64 {
         self.rest_dropped
@@ -434,7 +445,7 @@ impl FrameBarrier {
     }
 
     /// The barrier's bound. Only the probe reads it, so it is built where the probe is.
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub(crate) fn wait(&self) -> Duration {
         self.wait
     }

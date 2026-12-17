@@ -146,6 +146,13 @@ pub type KeymapLoader = Box<dyn Fn(&Path) -> Result<Keymap> + Send + 'static>;
 /// are the only invocation points.
 pub type ConfigNormalizer = Box<dyn Fn(Config) -> (Config, Vec<String>) + Send + 'static>;
 
+/// Only a caller that can drain the App's raw records should retain them beyond pane retirement.
+#[derive(Clone, Copy)]
+pub(crate) enum GuardRecording {
+    TotalsOnly,
+    WithRecords,
+}
+
 mod accessibility;
 pub use accessibility::AccessibilityRequest;
 pub use config_apply::StartupLoads;
@@ -200,6 +207,8 @@ mod font_catalog;
 mod font_state;
 mod frame_counters;
 mod guard_correlation;
+#[cfg(feature = "perf-counters")]
+mod guard_release;
 mod test_support_state;
 pub use guard_correlation::{
     AbandonedSectionV1, GuardCorrelationTakeV1, GuardCorrelationV1, LossIntervalV1, PaneSectionsV1,

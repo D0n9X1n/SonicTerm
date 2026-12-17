@@ -222,15 +222,25 @@ pub(super) fn changed_selection_slots(
             .map(|(left, top, width, _)| (top as u16, left.to_bits(), width.to_bits()))
             .collect()
     };
-    let (old_quads, new_quads) = (quads(before), quads(after));
-    let mut slots: Vec<u16> = old_quads
-        .iter()
-        .filter(|quad| !new_quads.contains(quad))
-        .chain(new_quads.iter().filter(|quad| !old_quads.contains(quad)))
-        .map(|quad| quad.0)
-        .collect();
-    slots.sort_unstable();
-    slots.dedup();
+    // Unit-height selection_quad_rects emits at most one quad per slot in ascending order.
+    // Advance each side once, comparing both geometry fields for a shared row.
+    let (previous, current) = (quads(before), quads(after));
+    let (mut left, mut right) = (previous.as_slice(), current.as_slice());
+    let mut slots = Vec::new();
+    while let (Some(first), Some(second)) = (left.first(), right.first()) {
+        #[cfg(test)]
+        frame_plan_damage_tests::STEPS.set(frame_plan_damage_tests::STEPS.get() + 1);
+        if first != second {
+            slots.push(first.0.min(second.0));
+        }
+        if first.0 <= second.0 {
+            left = &left[1..];
+        }
+        if second.0 <= first.0 {
+            right = &right[1..];
+        }
+    }
+    slots.extend(left.iter().chain(right).map(|quad| quad.0));
     slots
 }
 

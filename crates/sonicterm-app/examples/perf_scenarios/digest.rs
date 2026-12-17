@@ -2,7 +2,7 @@
 //! it is written, and [`sha256_hex`], its one-shot wrapper. Ungated, so every platform runs its tests.
 // The delivery replay (Windows) uses the wrapper and the guard-correlation sidecar (macOS, Windows) the stream;
 // a Linux build compiles neither caller.
-#![cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+#![cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), allow(dead_code))]
 
 /// FIPS 180-4 SHA-256 round constants.
 const ROUND_CONSTANTS: [u32; 64] = [

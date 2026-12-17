@@ -672,13 +672,18 @@ pub fn revalidate_selection(selection: &mut Selection, pane_id: u64, grid: &Grid
     }
 
     let ((first_row, _), (last_row, _)) = selection.normalized();
-    let live_top = grid.scrollback_len() as u64;
-    let intersects_changed_row = grid
-        .scrollback_rows_changed_since(selection.content_seq)
-        .chain(
-            grid.visible_rows_changed_since(selection.content_seq).map(|row| live_top + row as u64),
-        )
-        .any(|row| row >= first_row && row <= last_row);
+    if grid.selection_content_key().is_some_and(|(_, seq)| seq == selection.content_seq) {
+        // When: content_seq is current, no retained stamp is newer. This is not an identity check.
+        return false;
+    }
+    // Clip before walking: headless callers can supply endpoints beyond the retained grid.
+    let bottom = grid.scrollback_len() as u64 + u64::from(grid.rows);
+    let end = last_row.saturating_add(1).min(bottom);
+    let intersects_changed_row = (first_row..end).any(|row| {
+        #[cfg(test)]
+        selection_work_tests::VISITS.set(selection_work_tests::VISITS.get() + 1);
+        grid.row_content_seq_at_abs(row).is_some_and(|stamp| stamp > selection.content_seq)
+    });
     if !intersects_changed_row {
         // When: `intersects_changed_row` is false, avoid hashing untouched selected cells.
         return false;
@@ -695,6 +700,10 @@ pub fn revalidate_selection(selection: &mut Selection, pane_id: u64, grid: &Grid
 #[cfg(test)]
 #[path = "selection_tests.rs"]
 mod selection_tests;
+
+#[cfg(test)]
+#[path = "selection_work_tests.rs"]
+mod selection_work_tests;
 
 #[path = "selection_words.rs"]
 mod selection_words;

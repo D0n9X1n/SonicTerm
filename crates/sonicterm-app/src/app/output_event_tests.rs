@@ -68,6 +68,84 @@ fn present(app: &mut App, id: WindowId) {
     app.finish_window_redraw(id, &snapshot, FrameSettlement::Presented, Instant::now());
 }
 
+#[test]
+fn a_deferred_flush_requires_a_live_matching_wake_and_no_other_work() {
+    // Change one condition on a streaming-deferred child. A sibling's deadline, a
+    // stale one, or new policy work cannot stand in for this owner's next request.
+    use crate::app::redraw::redraw_dispatch_tests::{at_ms, paced_owners, test_base};
+    use crate::app::redraw::DueCause;
+    for case in [
+        "missing",
+        "sibling",
+        "stale",
+        "elapsed",
+        "input",
+        "topology",
+        "visibility",
+        "recovery",
+        "resize",
+        "surface",
+        "transfer",
+        "explicit",
+        "bell",
+        "reset",
+        "sync",
+        "retry",
+    ] {
+        let base = test_base();
+        let (mut app, main, child) = paced_owners(base);
+        let snapshot = app.snapshot_window_redraw_at(child, base).unwrap();
+        app.finish_window_redraw(child, &snapshot, FrameSettlement::Presented, base);
+        let active = tab_pane(&app, child, 0);
+        let hidden = tab_pane(&app, child, 1);
+        let mut event = OutputEvent::Pane { window_id: child, pane_id: active };
+        let early = at_ms(base, 1);
+        assert_eq!(app.__test_publish_pane_output(child, active, b"x"), [child]);
+        app.service_output_event(event, early);
+        assert!(!app.begin_window_redraw(child, early));
+        app.redraw_due = app.frame_due_work_at(early);
+        let wake = app
+            .redraw_due
+            .iter_mut()
+            .find(|work| work.owner == Some(child) && work.cause == DueCause::Frame)
+            .unwrap();
+        let mut now = at_ms(base, 2);
+        let window = app.registry.windows.get_mut(&child).unwrap();
+        match case {
+            "missing" => app.redraw_due.clear(),
+            "sibling" => wake.owner = Some(main),
+            "stale" => wake.deadline = at_ms(base, 11),
+            "elapsed" => now = wake.deadline,
+            "input" => window.mark_redraw(RedrawCause::Input),
+            "topology" => window.mark_redraw(RedrawCause::Topology),
+            "visibility" => window.invalidate_visibility_frame(),
+            "recovery" => window.mark_redraw(RedrawCause::DeviceRecovered),
+            "resize" => window.redraw.resize_pending = true,
+            "surface" => window.redraw.surface_recovery_pending = true,
+            "transfer" => event = OutputEvent::Pane { window_id: main, pane_id: active },
+            "explicit" => event = OutputEvent::Explicit(child),
+            "bell" => {
+                window.alert_settings = Some(sonicterm_cfg::status_line::AlertsSettings::default());
+                worker_batch(&app, child, hidden, b"\x07");
+                event = OutputEvent::Pane { window_id: child, pane_id: hidden };
+            }
+            "reset" => {
+                worker_batch(&app, child, active, b"\x1b[?2026htext\x1b[?2026l");
+            }
+            "sync" => {
+                worker_batch(&app, child, active, b"\x1b[?2026h");
+            }
+            "retry" => window.retry_not_before = Some(at_ms(base, 5)),
+            _ => unreachable!(),
+        }
+        let before = native_requests();
+        app.service_output_event(event, now);
+        assert_eq!(native_requests(), before + 1, "{case}");
+        assert!(app.registry.windows[&child].redraw.request_in_flight, "{case}");
+        assert!(!app.registry.windows[&main].redraw.request_in_flight);
+    }
+}
+
 /// A title change, a bell and a reply-only batch in the active tab each advance the visible
 /// generation, so servicing the pane's output event requests one frame for each.
 #[test]

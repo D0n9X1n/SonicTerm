@@ -11,6 +11,13 @@ pub(crate) struct SearchReceipt {
     pub(crate) rows_scanned: u64,
     pub(crate) matches: usize,
     pub(crate) retained_rows: u32,
+    // Only the eviction fixture extends the receipt; sparse receipts keep their exact keys.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) evicted_rows: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) seed_matches: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) rebased_matches: Option<u64>,
     /// The main renderer’s successful-frame sequence, not a dispatch or redraw-request counter.
     pub(crate) present_seq: u64,
 }

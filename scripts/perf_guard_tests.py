@@ -59,6 +59,21 @@ def guard_run(count: int) -> list[dict]:
     return sidecars
 
 
+def typing_takes() -> list[dict]:
+    """Ten seconds of typing. A worker record carried from startup overlaps a UI span by 5 ns;
+    the next section is lost in the second second, so the phase as a whole cannot be joined."""
+    startup, typing = guard_run(2)
+    startup["panes"][0].update(next_section_seq=3, pending={"section_seq": 2, "registered_ns": 1150})
+    typing["phase_name"] = "typing"
+    start = typing["window"]["start_ns"]
+    typing["window"]["end_ns"] = start + 10_000_000_000
+    typing["taken_at_ns"] = typing["window"]["end_ns"] + 100
+    typing["panes"][0].update(prev_next_section_seq=3, next_section_seq=4, carried_pending=2,
+                               issued_dropped_located=1, loss_events=1,
+                               losses=[{"from_ns": start + 1_100_000_000, "to_ns": start + 1_200_000_000}])
+    return [startup, typing]
+
+
 def guard_phases(root: Path, sidecars: list[dict]) -> list[dict]:
     """Write each sidecar under `root` as the harness does and return the phase records naming them."""
     (root / perf_guard_schema.GUARD_SIDECAR_DIR).mkdir(parents=True, exist_ok=True)
@@ -106,6 +121,209 @@ class GuardCorrelationTests(unittest.TestCase):
 
     def kinds(self, verdicts: list[dict]) -> list[str]:
         return [verdict["verdict"] for verdict in verdicts]
+
+    def windows(self, takes, stamps=(40.0, 1_200.0)):
+        # Compare the ordinary reader against the opt-in reader on identical bytes.
+        phases = guard_phases(self.root, takes)
+        args = (phases, self.root, perf_timeline_tests.GUARD_HASH, "take")
+        report = {}
+        latency = {"samples": [{"inject_phase_ms": stamp} for stamp in stamps]}
+        joined = perf_guard_schema.guard_correlation_verdicts(*args, typing_windows=report, latency=latency)
+        self.assertEqual(joined, perf_guard_schema.guard_correlation_verdicts(*args))
+        return report
+
+    def test_wide_collection_joins_by_pane_and_fails_closed_on_loss_or_reuse(self):
+        # A shared release time does not merge panes. Every pane contributes its own 5 ns.
+        take = guard_run(1)[0]
+        batch = take["spans"]
+        record = take["panes"][0]["records"][0]
+        span = batch["spans"][0]
+        take["panes"] = [guard_pane(pane_id, 1, 2, records=[dict(record)]) for pane_id in range(1, 33)]
+        batch.update(spans=[dict(span, pane_id=pane_id) for pane_id in range(1, 33)], spans_issued=32)
+        verdict = self.verdicts([take])[0]
+        self.assertEqual((verdict["verdict"], verdict["observed_overlap_ns"], verdict["observed_overlapping_spans"]),
+                         ("complete", 160, 32))
+        removed = batch["spans"].pop()
+        batch.update(spans_dropped_located=1, loss_events=1,
+                     losses=[dict(from_ns=removed["acquired_ns"], to_ns=removed["released_ns"])])
+        lost = self.verdicts([take])[0]
+        self.assertEqual(lost["verdict"], "incomplete")
+        self.assertNotIn("observed_overlap_ns", lost)
+        batch.update(spans_dropped_located=0, loss_events=0, losses=[])
+        batch["spans"].append(dict(span))
+        duplicate = self.verdicts([take])[0]
+        self.assertEqual(duplicate["verdict"], "incomplete")
+        self.assertIn("not unique", " ".join(duplicate["reasons"]))
+
+    def test_release_bounds_reject_crossings_loss_and_unbound_records(self):
+        # One miss intersects a definite long hold. V1 alone cannot see an unlock crossing an
+        # edge, so vary only these extra clocks, then vary the identity and accounting fields.
+        import perf_guard_release
+        takes = typing_takes()
+        report = self.windows(takes)
+        typing = takes[1]
+        start = typing["window"]["start_ns"]
+        common = dict(schema=1, pid=4242, take_seq=2, taken_at_ns=typing["taken_at_ns"])
+        binding = dict(common, kind="binding", phase_index=1, phase_name="typing", run_nonce=typing["run_nonce"],
+                       harness_hash=typing["harness_hash"], sha256="ab" * 32)
+        worker = dict(common, kind="worker", pane_id=7, checked=1, dropped=0,
+                      records=[[2, start + 3_000_000, start + 3_100_000]])
+        missed = dict(common, kind="ui", dropped=0, records=[[2, 7, start + 100, start + 2_000_100, start + 2_000_200, 2]])
+        typing["spans"]["spans"] = []
+        typing["spans"]["spans_issued"] = 0
+
+        def join(*rows):
+            return perf_guard_release.release_report(typing, report, binding["sha256"],
+                [f" WARN sonic::perf_release: release_bounds {json.dumps(row)}" for row in rows])
+
+        result = join(binding, worker, missed)
+        self.assertEqual(result["windows"][0]["long_overlaps"], 1)
+        self.assertEqual(result["windows"][0]["long_covering_deadline"], 1)
+        # A long hold can end before the deadline, start after the probe, or touch both
+        # bounds exactly. Compare the pre-unlock clock, never the delayed timeout return.
+        locked = typing["panes"][0]["records"][0]["locked_at_ns"]
+        for probe, deadline, kind, expected in (
+                (locked, locked + 2_000_000, 2, 1),
+                (start + 1_001_000, start + 3_000_000, 3, 1),
+                (start + 1_001_000, start + 3_000_001, 2, 0),
+                (locked - 1, start + 2_000_000, 3, 0),
+                (locked + 1, start + 2_000_000, 1, 1),
+                (locked + 1, locked, 0, 0)):
+            attempt = dict(missed, records=[[2, 7, probe, deadline, start + 5_000_000, kind]])
+            window = join(binding, worker, attempt)["windows"][0]
+            self.assertEqual(window["long_overlaps"], int(kind != 0))
+            self.assertEqual(window["long_covering_deadline"], expected)
+        unsure = dict(worker, records=[[2, start + 2000, start + 3_100_000]])
+        window = join(binding, unsure, missed)["windows"][0]
+        self.assertEqual((window["long_overlaps"], window["uncertain_overlaps"]), (0, 1))
+        self.assertEqual(window["long_covering_deadline"], 0)
+        for invalid in (dict(worker, pid=23), dict(worker, checked=2), dict(worker, dropped=1),
+                        dict(worker, records=[[2, start + 3_000_000, start]]), dict(worker, checked=True)):
+            self.assertEqual(join(binding, invalid, missed)["status"], "unavailable")
+        for rows in ((binding, worker), (binding, worker, missed, missed),
+                     (dict(binding, sha256="cd" * 32), worker, missed), (binding, worker, dict(missed, dropped=1))):
+            self.assertEqual(join(*rows)["status"], "unavailable")
+        for left in (start + 1000, start - 999_000_000):
+            report["windows"][0].update(start_ns=left, end_ns=left + 1_000_000_000)
+            crossed = join(binding, worker, dict(missed, records=[]))["windows"][0]
+            self.assertEqual(crossed["status"], "incomplete")
+            self.assertNotIn("long_overlaps", crossed)
+            self.assertNotIn("long_covering_deadline", crossed)
+
+    def test_worker_capacity_loss_only_allows_intervals_strictly_before_every_cutoff(self):
+        # Each worker fills its candidate buffer at a different boundary. Even a window ending
+        # exactly at the earlier acquisition is excluded. The two later sections account for loss.
+        import perf_guard_release
+        typing = typing_takes()[1]
+        start = typing["window"]["start_ns"]
+        second = 1_000_000_000
+        common = dict(schema=1, pid=4242, take_seq=2, taken_at_ns=typing["taken_at_ns"])
+        binding = dict(common, kind="binding", phase_index=1, phase_name="typing", run_nonce=typing["run_nonce"],
+                       harness_hash=typing["harness_hash"], sha256="ab" * 32)
+        missed = dict(common, kind="ui", dropped=0, records=[])
+        report = dict(duration_ns=3 * second, windows=[dict(start_ns=start + index * second,
+                      end_ns=start + (index + 1) * second, verdict="complete") for index in range(3)])
+        typing["panes"] = []
+
+        def overflow(pane, cutoff):
+            clocks = [start + index * 5_000_000 for index in range(1, 128)]
+            clocks.extend([cutoff, cutoff + 5_000_000, cutoff + 10_000_000])
+            sections = [dict(section_seq=seq, before_lock_ns=clock - 1, locked_at_ns=clock)
+                        for seq, clock in enumerate(clocks, 1)]
+            typing["panes"].append(guard_pane(pane, 1, 131, records=sections))
+            return dict(common, kind="worker", pane_id=pane, checked=130, dropped=2,
+                        records=[[seq, clock + 2_000_000, clock + 3_000_000]
+                                 for seq, clock in enumerate(clocks[:128], 1)])
+
+        early = overflow(7, start + 2 * second)
+        late = overflow(8, start + 3 * second)
+
+        def join(worker, attempts=missed):
+            lines = [f" WARN sonic::perf_release: release_bounds {json.dumps(row)}"
+                     for row in (binding, worker, late, attempts)]
+            return perf_guard_release.release_report(typing, report, binding["sha256"], lines)
+
+        result = join(early)
+        self.assertEqual(result["status"], "observed")
+        self.assertEqual((result["worker_dropped"], result["worker_cutoff_ns"]), (4, start + 2 * second))
+        self.assertEqual(result["covered_ns"], second)
+        first, *excluded = result["windows"]
+        self.assertEqual(first["candidates"], 254)
+        for window in excluded:
+            self.assertEqual(window["status"], "incomplete")
+            self.assertNotIn("long_overlaps", window)
+        # A missing clock fails checked accounting even if the candidate buffer is full. A
+        # retained release after the next lock attempt cannot belong to this sequential worker.
+        conflicting = copy.deepcopy(early)
+        conflicting["records"][0][2] = start + 10_000_000
+        for invalid in (dict(early, checked=129), dict(early, dropped=3), dict(early, dropped=True),
+                        dict(early, records=early["records"][:-1]), conflicting):
+            self.assertEqual(join(invalid)["status"], "unavailable")
+        self.assertEqual(join(early, dict(missed, dropped=1))["status"], "unavailable")
+        report["windows"][0].update(verdict="incomplete", reason="V1 loss")
+        self.assertEqual(join(early)["covered_ns"], 0)
+
+    def test_typing_windows_keep_the_phase_incomplete_and_cover_only_proven_time(self):
+        # The carried worker record is intact. The second interval loses a record and
+        # the rest are idle, so only the first second has justified overlap evidence.
+        takes = typing_takes()
+        report = self.windows(takes)
+        self.assertEqual(self.kinds(self.verdicts(takes)), ["incomplete", "incomplete"])
+        self.assertEqual((report["covered_ns"], report["unexamined_ns"]), (1_000_000_000, 2_000_000_000))
+        self.assertEqual(len(report["windows"]), 8)
+        first, second, *idle = report["windows"]
+        self.assertEqual((first["verdict"], first["observed_overlap_ns"], first["injections"]), ("complete", 5, 1))
+        self.assertIn("loss interval", second["reason"])
+        for rejected in [second, *idle]:
+            self.assertEqual(rejected["verdict"], "incomplete")
+            self.assertNotIn("observed_overlap_ns", rejected)
+
+    def test_typing_windows_reject_crossings_losses_refusal_and_unproven_activity(self):
+        # An interval cannot borrow an injection or partial hold across an edge. A loss
+        # exactly on an edge touches both windows, and an unlocated event rules out all.
+        edge = typing_takes()[1]["window"]["start_ns"] + 1_000_000_000
+        for case in ("edge loss", "crossing", "pending", "unknown", "refused", "no common pane", "no input"):
+            with self.subTest(case=case):
+                takes = typing_takes()
+                typing = takes[1]
+                pane = typing["panes"][0]
+                if case == "edge loss":
+                    pane["losses"][0]["from_ns"] = edge
+                elif case == "crossing":
+                    typing["spans"]["spans"][0]["released_ns"] = edge + 1
+                elif case == "pending":
+                    pane.update(next_section_seq=5, pending={"section_seq": 4, "registered_ns": edge})
+                elif case == "unknown":
+                    pane.update(next_section_seq=5, issued_dropped_unlocated=1)
+                elif case == "refused":
+                    pane.update(refused_closed=1, first_refusal_ns=edge)
+                elif case == "no common pane":
+                    typing["panes"].append(guard_pane(8, 1, 1))
+                    typing["spans"]["spans"][0]["pane_id"] = 8
+                report = self.windows(takes, (0, 1000) if case == "no input" else (40,))
+                self.assertEqual(report["covered_ns"], 0)
+                self.assertNotIn("observed_overlap_ns", report["windows"][0])
+
+    def test_typing_windows_need_unique_phase_and_bound_clocks(self):
+        # Ambiguous phases, unknown times and inconsistent carry identities cannot
+        # yield a standalone diagnostic even if the actual worker and UI spans look good.
+        for case in ("missing", "duplicate", "start", "carry", "hash", "stamp", "overlap"):
+            with self.subTest(case=case):
+                takes = typing_takes()
+                if case == "missing":
+                    takes[1]["phase_name"] = "other"
+                elif case == "duplicate":
+                    takes[0]["phase_name"] = "typing"
+                elif case == "start":
+                    takes[1]["window"]["start_ns"] = None
+                elif case == "carry":
+                    takes[1]["panes"][0]["carried_pending"] = None
+                elif case == "hash":
+                    takes[1]["harness_hash"] = None
+                elif case == "overlap":
+                    # The previous take could already have consumed records from this window.
+                    takes[1]["window"]["start_ns"] = takes[0]["taken_at_ns"] - 1
+                self.assertEqual(self.windows(takes, (True,) if case == "stamp" else (40,)), {})
 
     def test_overlap_at_each_end_containment_and_touching(self) -> None:
         # Partial overlap at either end, a span inside the wait and the wait inside a span; touching is 0.

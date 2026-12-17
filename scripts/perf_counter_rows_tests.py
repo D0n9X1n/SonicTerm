@@ -111,6 +111,12 @@ class CounterTableTests(unittest.TestCase):
         self.assertEqual(reports["app.search_edit_prepare_rows_scanned (count)"], ["n/a", "0 (0–0)", "n/a"])
         self.assertIn("p95 >5000 us, max >5000 us", reports["app.search_edit_parser_hold_us (us)"][1])
 
+        # Capped dense labels still distinguish a supported zero from missing base fields.
+        rows, _omitted = perf_counter_rows.counter_rows("S8/dense-stream (runs 2 of 5)", base, head)
+        reports = {row[2]: row[3:] for row in rows}
+        for field in ("stamp_checks", "rebased_matches"):
+            self.assertEqual(reports[f"app.search_edit_prepare_{field} (count)"], ["n/a", "0 (0–0)", "n/a"])
+
     def test_a_head_only_set_is_never_compared(self):
         # Without base counters every base and change cell is n/a; a head without valid runs has a status row only.
         self.assertIn("Change", perf_fallback_rows.COUNTERS_HEADER)
@@ -497,11 +503,13 @@ class CounterTableTests(unittest.TestCase):
         self.assertTrue(any("app.fg_probe_calls" in problem
                             for problem in perf_result_schema.validate_result(lacking, perf_memory_tests.HARNESS_HASH, 0, counters=True)))
 
-    def test_overhead_covers_s2_and_s3_only(self):
-        # Typing and the output flood are where the counters' own cost would show.
-        self.assertEqual([perf_counter_rows.overhead_applies(label) for label in ("S2/default", "S2/flood", "S3/default",
-                                                                     "S1/default", "S10/sync")],
-                         [True, True, True, False, False])
+    def test_overhead_covers_typing_flood_and_all_contention_layouts(self):
+        # Use exact scenario IDs, not prefix matching; wide layouts need the same overhead controls.
+        for label in ("S2/default", "S2/flood", "S3/default", "S13/default", "S13/sustained-4",
+                      "S13/wide-8", "S13/wide-16", "S13/wide-32"):
+            self.assertTrue(perf_counter_rows.overhead_applies(label), label)
+        for label in ("S1/default", "S10/sync", "S130/default"):
+            self.assertFalse(perf_counter_rows.overhead_applies(label), label)
 
     def test_the_document_carries_both_tables_after_the_timed_table(self):
         # Each table appears only when it has rows, with its note.

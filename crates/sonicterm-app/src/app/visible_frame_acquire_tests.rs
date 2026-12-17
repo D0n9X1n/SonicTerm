@@ -345,6 +345,38 @@ fn production_sources_record_spans_into_the_apps_take() {
     }
 }
 
+/// Both desktop window roles measure custody even though neither has a reader for raw spans.
+#[test]
+fn desktop_debug_collects_guard_totals_without_spans() {
+    use crate::app::guard_correlation::{GuardCorrelationTakeV1, RECORDER_ALLOCATIONS};
+    use tracing_subscriber::{layer::SubscriberExt, EnvFilter, Registry};
+    for child in [false, true] {
+        let (mut app, window, _, _, _) = fixture(child, false);
+        let before = RECORDER_ALLOCATIONS.with(std::cell::Cell::get);
+        let subscriber = Registry::default().with(EnvFilter::new("warn,frame_counters=debug"));
+        // Use the desktop counter policy with the fixture's two-pane geometry.
+        let desktop = sonicterm_logging::test_capture::with_default(subscriber, || {
+            crate::shell::WindowsShell::new(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            )
+            .into_app_for_test()
+        });
+        app.frame_counters = desktop.frame_counters;
+        let collected = sources(&mut app, window, child).ok().unwrap();
+        let totals = collected.counted.as_ref().expect("desktop counts custody");
+        assert!(collected.spans.is_none(), "child={child}");
+        let held = collected.try_collect(|| {}).ok().unwrap();
+        drop(held.guards);
+        drop(held.custody);
+        held.dispatch.unwrap().rendered();
+        assert_eq!(custody_counts(totals), (1, 1, 0));
+        assert!(matches!(app.take_guard_correlation_v1(), GuardCorrelationTakeV1::GateOff));
+        assert_eq!(RECORDER_ALLOCATIONS.with(std::cell::Cell::get), before);
+    }
+}
+
 /// The gate-off counterpart: an App without counters gives its sources no span store, and building, collecting
 /// and taking read no correlation clock and allocate no recording buffer; the take answers GateOff.
 #[test]
@@ -408,6 +440,47 @@ fn every_visible_parser_waits_against_one_absolute_collection_deadline() {
             },
         ]
     );
+}
+
+/// Failure subtypes retain the actual pane and collection identity, including the case where
+/// the first pane consumes the budget and the second must not be probed.
+#[cfg(feature = "perf-counters")]
+#[test]
+fn failed_acquisitions_keep_distinct_release_bound_clocks() {
+    let (mut app, window, left, right, _) = fixture(false, false);
+    let correlation = crate::app::guard_correlation::GuardCorrelation::with_release_bounds(true);
+    let mut sources = sources(&mut app, window, false).ok().unwrap();
+    sources.spans = Some(correlation.spans.clone());
+    sources.counted = Some(Arc::default());
+    let budget = COLLECTION_LOCK_BUDGET;
+    for (index, outcome) in [
+        ScriptedOutcome::Free,
+        ScriptedOutcome::BusyThroughout { wait: budget },
+        ScriptedOutcome::BusyThroughout { wait: budget },
+        ScriptedOutcome::BusyThenFree { wait: budget },
+        ScriptedOutcome::FreeLate { late: budget },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let acquire = ScriptedAcquire::new(&[(left, ScriptedOutcome::Free), (right, outcome)]);
+        if index == 1 {
+            acquire.hook_advance.set(budget);
+        }
+        let limit = if index == 0 { Duration::ZERO } else { budget };
+        let pane = if index == 0 { left } else { right };
+        assert_eq!(
+            sources.try_collect_with(&acquire, limit, || ()).err(),
+            Some(FrameUnavailable::Contended { pane_id: pane, images: false })
+        );
+        let store = correlation.spans.borrow();
+        let rows = &store.misses.as_ref().unwrap().records;
+        assert_eq!(rows.len(), index + 1);
+        let [seq, observed, start, deadline, end, kind] = rows[index];
+        assert_eq!((seq, observed, kind), (index as u64 + 1, pane, index.min(3) as u64));
+        assert_eq!(end, deadline);
+        assert_eq!(deadline - start, limit.as_nanos() as u64);
+    }
 }
 
 /// A parser still busy at the deadline is a miss: every guard already taken is released, and no

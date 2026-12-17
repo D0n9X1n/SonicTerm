@@ -755,6 +755,7 @@ impl App {
             notification: None,
             hidden: false,
             scrollbar_drag: None,
+            thumb_binding: None,
             splitter_drag: None,
             splitter_hover: None,
             scrollbar_vis: std::collections::HashMap::new(),

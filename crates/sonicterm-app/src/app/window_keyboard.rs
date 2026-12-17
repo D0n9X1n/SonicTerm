@@ -17,7 +17,7 @@ use super::window_event::{
     is_quit_chord, pointer_route_bytes, take_focus_loss_pointer_release, terminal_repeat_targets,
     PointerReportKind,
 };
-use super::{mark_all_panes_dirty, App, PtyInputSource};
+use super::{App, PtyInputSource};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WindowKeyOwner {
@@ -276,18 +276,16 @@ impl App {
             return;
         };
         window.pty_pressed_keys.insert(event.physical_key, delivered);
-        let mut dirty = false;
+        // Only accepted input changes the view. The source key dispatch requests a frame;
+        // viewport and selection identity carry this change without dirtying hidden grids.
         if event.logical_key == Key::Named(NamedKey::Enter) && !modifiers.shift_key() {
             if let Some(pane) = window.panes.get_mut(&active_pane) {
-                dirty |= pane.release_viewport();
+                pane.release_viewport();
             }
         }
         if !matches!(event.logical_key, Key::Named(key) if super::key_encoding::is_modifier_key(key))
         {
-            dirty |= window.selection.take().is_some();
-        }
-        if dirty {
-            mark_all_panes_dirty(&window.panes);
+            window.selection = None;
         }
     }
 
@@ -342,6 +340,7 @@ impl App {
                         });
                 secondary_release = window.take_secondary_release();
                 // Focus loss ends the drag's hold, so the bar's fade can start.
+                window.thumb_binding = None;
                 window.end_scrollbar_drag(
                     self.config.appearance.scrollbar,
                     std::time::Instant::now(),
@@ -494,7 +493,6 @@ impl App {
             window.copy_mode = Some(state);
             None
         };
-        mark_all_panes_dirty(&window.panes);
         if let Some(text) = copied_text {
             // When: copied_text is Some, parser and window borrows have ended before the shared
             // clipboard boundary; the result is noted once the clipboard has answered.
@@ -525,7 +523,6 @@ impl App {
             return;
         }
         window.copy_mode = Some(state);
-        mark_all_panes_dirty(&window.panes);
         window.request_window_redraw();
     }
 }

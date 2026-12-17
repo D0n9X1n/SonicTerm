@@ -29,6 +29,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = perf_arguments.parse_args(argv)
     if args.echo_attribution is not None:
         return perf_echo_loader.echo_attribution_main(args)
+    if sys.platform == "linux":
+        # Linux checks the complete request before any build or smoke setup.
+        return perf_cli.compare_main(args)
     if args.check_previous_release:
         return perf_cli.previous_release_main(args)
     if args.smoke:

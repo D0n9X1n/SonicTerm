@@ -157,6 +157,11 @@ first fade step after a target change is capped at one 60 Hz frame, so a late
 wake still fades over several frames. The wgpu surface uses `Fifo`,
 opaque compositing, and desired maximum frame latency 1.
 
+Dragging a scrollbar never waits for a parser. If a motion misses the lock, the
+window keeps one target and requests a frame. The same contention retry as for
+other frames applies; no extra timer runs. The active and per-pane projections
+both reflect the target in the frame that applies it.
+
 The hidden warm-renderer pool defaults to one. A configured value of `0`
 disables it. Hardware honors targets through 5; degradation caps every nonzero
 target at 1.
@@ -222,14 +227,23 @@ exposure. No counter measures it; Metal System Trace in Instruments shows it.
 
 Output events are serviced per pane. A VT worker keeps at most one `PaneOutput`
 outstanding for each pane. The event loop acknowledges it in the window that holds
-the pane now, runs that window's command maintenance, and requests an `Output`
-frame only when the window's active tab, or its zoomed pane, has unseen output.
+the pane now, runs that window's command maintenance, and marks `Output` only
+when the window's active tab, or its zoomed pane, has unseen output.
+If only output is pending and streaming is already deferred, another ordinary
+flush to the same owner can share its scheduled frame. The armed deadline must
+still match that window's future timer deadline or live display-link fallback.
+The flush advances the pending generation without moving the deadline or asking
+for another native redraw. Input, changed chrome, transfers, synchronized updates
+and unpresented resets on the sending pane, retries and forced frames keep the
+normal request path.
 When only a tab's command badge or its frame-key command status changed, it
 requests a `Chrome` frame instead. Otherwise it requests nothing, so output in a
 background tab costs no frame: it stays in its pane's grid and output generation,
 and switching to that tab dirties every pane and draws the latest content.
 `RequestRedraw`, which harnesses and tests send, still requests an `Output` frame
-unconditionally.
+unconditionally. When no desktop pane has queued command markers, the event loop
+skips command queue locks and tab status snapshots. It still checks for expired
+badges, since a completed command can return to idle without further output.
 
 StructuralInvalid consumes the captured attempt's causes and parks the window.
 Parked windows contribute no frame, retry, pacing, cursor, scrollbar, notification,
@@ -470,8 +484,14 @@ read-only or the view scrolled back. A
 revision change with no dirty live row and no other damage, such as one from
 `set_autowrap`, also plans `Noop` on both paths.
 
+Copy mode, quick-select hints, search and viewport changes are part of the
+frame key. A cursor move in copy mode or a change of search match can trigger
+a repaint without marking terminal rows dirty.
+
 Cursor, focus, tab-band, selection and scrollbar changes damage only their own
-areas ([Rendering and Fonts](Rendering-and-Fonts)). That narrow damage takes
+areas ([Rendering and Fonts](Rendering-and-Fonts)). Selection damage compares
+both ordered lists of visible highlight rectangles in one pass. A row appears
+once if its highlight was added, removed, moved or resized. That narrow damage takes
 effect only where the wgpu retained path draws: macOS, and Windows or Linux
 through wgpu. The degraded path repaints the whole surface for any of these
 changes, and the Windows GDI presenter composes the whole frame without reading

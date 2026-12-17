@@ -37,6 +37,37 @@ fn counting_worker_times_each_parser_section_from_four_clock_reads() {
     assert_eq!((stats.batches.load(Relaxed), stats.parse_bytes.load(Relaxed)), (1, 5));
 }
 
+/// Only an armed registration brackets fair unlock. The fifth read sees the held parser, the
+/// sixth sees it free, and the scalar still ends at the fourth read, before clipboard handling.
+#[cfg(feature = "perf-counters")]
+#[test]
+fn release_bounds_bracket_the_worker_unlock_without_extending_the_scalar() {
+    let stats = Arc::new(crate::app::frame_counters::VtFrameStats::default());
+    let (_pane, mut handles) = counting_worker_handles(&stats);
+    let correlation = crate::app::guard_correlation::GuardCorrelation::with_release_bounds(true);
+    let (log, _owner) = correlation.attach(7);
+    handles.frame_counters.as_mut().unwrap().sections = Some(log);
+    let mut reads = Vec::new();
+    let start = Instant::now();
+    let clock = || {
+        reads.push(handles.parser.is_locked());
+        start + Duration::from_millis(reads.len() as u64)
+    };
+    process_pane_vt_batch_with(
+        &handles,
+        b"hello",
+        None,
+        &mut None,
+        &mut SyncLatch::default(),
+        |_| None,
+        |_| {},
+        clock,
+        |_| {},
+    );
+    assert_eq!(reads, [false, true, true, true, true, false]);
+    assert_eq!(stats.parser_lock_hold.snapshot().sum_us(), 2_000);
+}
+
 /// With its App's gate off a worker reads no clock for a plain batch.
 #[test]
 fn worker_without_counters_reads_no_clock() {

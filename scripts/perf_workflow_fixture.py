@@ -19,7 +19,8 @@ ELIGIBILITY = ("github.event_name == 'push' || ((contains(github.event.pull_requ
                "contains(github.event.pull_request.labels.*.name, 'perf-full')) && "
                "(github.event.action != 'labeled' || github.event.label.name == 'perf' || "
                "github.event.label.name == 'perf-full'))")
-PERF_JOBS = ("plan", "compare-macos", "compare-windows", "perf-result")
+PERF_JOBS = ("plan", "compare-macos", "compare-windows", "compare-linux", "perf-result")
+# Only these matrix jobs feed the aggregate; the fixed Linux comparison reports independently.
 COMPARISON_JOBS = ("compare-macos", "compare-windows")
 # Each comparison job's platform, its fixed runner and the plan output its matrix reads.
 COMPARISON_PLATFORMS = {"compare-macos": "macOS", "compare-windows": "Windows"}
@@ -51,11 +52,11 @@ NOT_COMPARED = ("S1/gdi", "S1/wgpu", "S1/role-exit", "S5/gdi", "S5/wgpu")
 CORE_VARIANTS = ("S1/default", "S2/default", "S2/flood", "S3/default", "S6/rest", "S9/default", "S10/sync",
                  "S11/default", "S12/default", "S13/default", "S13/sustained-4")
 # The variants a release runs the counters set for, where a platform measures them: the counters-derived figures a
-# release reads (atlas recovery, echo and flood counters, S10's attribution, S12's covered window, S13's verdict and
-# scaling rule). Every other release variant runs its timed set only, and S9 its laps set too.
-RELEASE_COUNTERS = ("S1/default", "S1/atlas-retry", "S2/default", "S2/flood", "S3/default", "S6/rest", "S10/default",
-                    "S10/sync", "S12/default", "S13/default", "S13/sustained-4", "S13/wide-8", "S13/wide-16",
-                    "S13/wide-32")
+# release reads include pane creation, resize holds and burst image decoding on macOS.
+# S11/burst-text is a timed control only; S9 also runs its laps set.
+RELEASE_COUNTERS = ("S1/default", "S1/atlas-retry", "S2/default", "S2/flood", "S2/spawn", "S3/default", "S3/resize",
+                    "S6/rest", "S10/default", "S10/sync", "S11/burst", "S12/default", "S13/default", "S13/sustained-4",
+                    "S13/wide-8", "S13/wide-16", "S13/wide-32")
 # Variants one report reads together, so each group shares a partition: S13's contention verdict reads both two-
 # and four-pane runs, its scaling rule all three wide layouts, and S11/burst is read against S11/burst-text.
 SHARED_PARTITION = (("S13/default", "S13/sustained-4"), ("S13/wide-8", "S13/wide-16", "S13/wide-32"),

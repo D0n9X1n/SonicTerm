@@ -140,7 +140,7 @@ pub(crate) const SPLIT_REASONS: [&str; 22] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ArmState {
     /// The sample is outside `split_in_scope` (neither S2/default nor S2/flood); nothing was armed.
-    #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), allow(dead_code))]
     OutOfScope,
     /// This build has no `perf-echo-trace`; nothing was armed.
     // Built only by the fallback adapter, which exists only without perf-echo-trace.
@@ -506,13 +506,13 @@ pub(crate) mod echo_api {
     }
 
     /// Unreachable: no token exists.
-    #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), allow(dead_code))]
     pub(crate) fn token_number(token: EchoToken) -> u64 {
         match token {}
     }
 
     /// Unreachable: no token exists.
-    #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), allow(dead_code))]
     pub(crate) fn discard(_app: &mut App, _pane: u64, token: EchoToken) {
         match token {}
     }
@@ -937,9 +937,16 @@ mod record_tests;
 
 #[path = "record_grid.rs"]
 mod grid;
-#[cfg(any(target_os = "macos", windows, all(test, feature = "perf-echo-trace")))]
+#[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
+pub(crate) use grid::logical_line_start;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "linux",
+    windows,
+    all(test, feature = "perf-echo-trace")
+))]
 pub(crate) use grid::prompt_identity;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub(crate) use grid::{
     armed_token, bulk_tail_mismatch, line_row_on_screen, park_entry_problem, park_snapshot,
     planned_rows, retained_text, row_count_mismatch, snapshot_identity_changed,
@@ -951,10 +958,15 @@ pub(crate) use grid::{
 
 #[path = "record_latency.rs"]
 mod latency;
-#[cfg(any(target_os = "macos", windows, all(test, feature = "perf-echo-trace")))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "linux",
+    windows,
+    all(test, feature = "perf-echo-trace")
+))]
 pub(crate) use latency::echo_outcome;
 use latency::ns_to_ms;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub(crate) use latency::split_in_scope;
 pub(crate) use latency::{attribute_dispatch, duration_ns};
 #[path = "record_result.rs"]
@@ -973,7 +985,7 @@ mod slow_dispatch;
 #[cfg(any(windows, test))]
 pub(crate) use grid::foreground_lock_note;
 
-#[cfg(all(test, any(target_os = "macos", windows)))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux", windows)))]
 pub(crate) use result::checkpoint_memory_support;
 #[cfg(any(windows, test))]
 pub(crate) use result::filetime_seconds;

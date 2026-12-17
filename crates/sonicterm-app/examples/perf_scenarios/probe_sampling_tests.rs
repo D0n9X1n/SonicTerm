@@ -793,8 +793,7 @@ fn the_go_fifos_are_removed_when_the_run_ends() {
     // so nothing that later copies, archives or hashes the scratch meets a named pipe.
     let scratch = std::env::temp_dir().join(format!("sonicterm-go-fifos-{}", std::process::id()));
     std::fs::create_dir_all(scratch.join("go")).expect("go directory");
-    let made = std::process::Command::new("mkfifo").arg(scratch.join("go/0")).status();
-    assert!(made.is_ok_and(|status| status.success()), "mkfifo");
+    linux::make_fifo(&scratch.join("go/0")).expect("mkfifo");
     std::fs::write(scratch.join("go/1"), b"").expect("plain marker");
     drop(GoFifos { scratch: scratch.clone(), roles: 2 });
     assert!(std::fs::symlink_metadata(scratch.join("go/0")).is_err(), "the FIFO is removed");

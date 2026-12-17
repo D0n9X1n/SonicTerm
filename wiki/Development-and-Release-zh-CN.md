@@ -126,16 +126,17 @@ fixture 只读取注释与 docstring，因为其中的字符串是测试数据�
 
 ## 性能对比
 
-`scripts/perf-compare.py` 在同一台 macOS 或 Windows 主机上用同一个场景 harness 测量两个版本，并输出前后
+`scripts/perf-compare.py` 在同一台主机上用同一个场景 harness 测量两个版本，并输出前后
 对比表。每个性能 pull request 都贴出这张表，数据取自其 merge base 与 head 的实测，不能用估算代替。
 这张表在 CI 中由 `Performance comparison` 工作流在 GitHub 托管的 runner 上测量（见[CI 能测量什么](#ci-能测量什么)），
 从不在开发者的 Mac 上测量：桌面主机正在被使用，其输入、焦点变化与负载会使运行无效或放大噪声。本地运行只说明
 工具能够构建并正常工作。
-场景在 macOS 与 Windows 上运行；Linux 只构建 harness，harness 在那里输出 `NOT_EXERCISED`。CI 的 Windows 对比表测量软件渲染路径；硬件 GPU 的数字来自本地对比（见[Windows 对比](#windows-对比)）。
+Linux 只运行下述托管的 `perf-full` 对比，不在本地计时，也不在用户桌面上启动。
+CI 的 Windows 对比表测量软件渲染路径；硬件 GPU 的数字来自本地对比（见[Windows 对比](#windows-对比)）。
 
 ### 运行对比
 
-在仓库根目录运行：
+在 macOS 或 Windows 上，从仓库根目录运行：
 
 ```sh
 python3 scripts/perf-compare.py --base <ref> --head <ref> --scenario <ID|ID/variant|all>... --runs 5
@@ -194,6 +195,25 @@ start ≤ end ≤ `taken_at_ns`；提取时间必须已知且递增；被延续�
 待定、放弃、丢失、拒绝、耗尽、未关闭或跨越边界的内容（包括跨度），就不完整。完整的窗口报告每个窗格的工作线程等待与其 UI 守卫跨度的
 观测重叠（纳秒、分段数与跨度数）；不完整的窗口打印原因而不给出数字，不可用的窗口打印 `n/a`。每次运行的判定保存为
 `guard-correlation-join.json`。
+
+有效的 S13 计数器运行还会写入 `guard-typing-windows.json`，前提是所有提取均通过同一条绑定链的验证、
+只有一个 `typing` 阶段、边界已知且输入时间偏移有序。从输入开始，最多检查八个完整的一秒区间。
+每个区间必须通过相同的丢失和边界检查，严格在区间内部有输入，且同一窗格既有工作线程记录又有 UI 守卫跨度。
+被拒绝的区间只给出第一个原因，不给出重叠值。`covered_ns` 只统计完整区间，`unexamined_ns` 统计检查范围以外的尾段。
+重叠值衡量工作线程等待与 UI 守卫跨度的交集，不代表工作线程持锁时间，也不能说明错过一帧的原因。
+它不改变整个阶段的结果或争用判定。
+
+比较驱动会移除继承的 `SONICTERM_PERF_RELEASE_BOUNDS`，只在具备守卫 API 的 head 侧 S13 计数器运行中将其设为 `1`，
+不在冒烟、计时或 base 运行中启用。有效运行有绑定的输入报告时，另写 `guard-release-bounds.json`。
+它核对进程、提取序号、提取时间、阶段、随机标识、harness 哈希和 V1 摘要。诊断记录缺失、重复、不可读，
+或 UI 丢弃记录、工作线程的丢失原因不明时，观测不可用。工作线程缓冲区写满后，只有已检查所有保留的 V1 分段，
+且最后一个保留的候选分段之后还有足够的分段来解释全部丢弃数，才能验证前段区间。`worker_dropped` 汇总这些丢弃数。
+`worker_cutoff_ns` 取所有溢出工作线程各自最后一个保留候选分段的最早取锁时间；没有溢出时为 null。
+只有完整且结束时间严格早于截止时间（若有）的 V1 区间才符合条件。若尝试或保留的释放时间段跨过任一边界，该区间也会被排除。
+报告统计与同一窗格的工作线程从取锁读数到解锁前读数已达 2 毫秒的时间段重叠的失败尝试，另列不确定的重叠。
+在确认的长时间重叠中，`long_covering_deadline` 统计以下探测次数：同一个工作线程在探测开始时已持锁，
+到共享截止时间时仍未开始解锁。这里使用剩余预算，不以等待返回的时间为准。
+上界小于 2 毫秒的记录不保留。探针可能改变调度。这些观测不判定原因、不改变任何结论，也不测量 base。详见[日志](Logging-zh-CN)。
 
 harness 还会调用较旧的树所没有的 App 与渲染器方法。每个这样的调用都位于一个 harness API cfg 之后，即
 `scripts/gate_harness.py` 中 `HARNESS_API_CFGS` 的一项。共有七项：`perf_atlas_retry_api`，对应 S1/atlas-retry
@@ -351,6 +371,10 @@ flowchart TD
 按 ABBA 顺序交替运行，直到每侧都达到要求的有效运行次数。每次运行都是一个新的 harness 进程，使用新的
 scratch 目录，以 `--managed` 启动，并以本侧的 worktree 为工作目录，因此 App 加载的是该 ref 的已跟踪字体。
 
+在所有平台上，Git 都以 LF 换行符检出 `crates/sonicterm-app/examples/perf_scenarios/` 下的 Rust 文件。
+哈希计算使用文件的原始字节，只有清单中的两个条目会将 CRLF 统一为 LF。若同一次运行的产物中
+harness 哈希不一致，`perf-flags.py` 会拒绝合并这些产物。
+
 以 `perf-hook-checkpoint-memory` 构建的 harness 会在每个检查点取一次内存样本，并标注检查点的序号、标签与
 尝试次数。没有窗格因锁被占用而跳过时，样本即完整。不完整的样本每 50 毫秒重试一次，自首次起 500 毫秒内最多
 十次；每次重试前都会先检查时限，因此迟到的轮次不会取样。无论是否受管，检查点只有在其 footprint（受管运行）
@@ -423,7 +447,7 @@ harness 报告显示其窗口的显示器：名称、刷新率与缩放，不包
 每个字段上与对比的参考显示器一致；任一方为 null 的字段不检查，参考显示器缺少的字段取自之后的运行。
 不一致会使该次运行无效并重试；原因会列出两个显示器以及不同的字段。
 
-`perf-compare.py` 在被测进程之外判断焦点，用 `lsappinfo` 采样前台应用。另一个应用在前台时
+在 macOS 上，`perf-compare.py` 在被测进程之外判断焦点，用 `lsappinfo` 采样前台应用。另一个应用在前台时
 harness 成为前台应用，该次运行即无效；采样失败的运行同样无效。在没有前台应用的主机上，激活不算抢占。
 在 GitHub 托管的 runner 上（`GITHUB_ACTIONS=true` 且 `RUNNER_ENVIRONMENT=github-hosted`）没有用户持有焦点，
 因此那里的 smoke 与对比都只记录这次激活，采样失败仍会使运行失败（[本地 gate](Local-Gate-zh-CN#性能场景-smoke)）。
@@ -610,7 +634,11 @@ PR 与 Change。
   目录都需要其清单条目（在任何运行之前就被阻止的组可以没有目录），且每组的清单都必须与磁盘上的尝试一致：
   每个尝试都是真实目录并带有本侧的最终分类，任何证据文件都不经由符号链接到达，健康的一侧恰好接受其分类为
   valid 的尝试。每个已接受的尝试都需要其场景与变体的 valid、退出码为 0 的结果，以及在所记录能力下通过
-  perf-compare 自身结果校验的 `result.json`。在 `guard_correlation_schema` 出现之前写出的身份照常解码，只有该能力与
+  perf-compare 自身结果校验的 `result.json`。对 Linux，`perf-flags.py` 要求最新一次 Linux attempt 独立提供全部三个
+  计时组，每组每侧两次有效运行。它检查 `linux-display.json`，并对照 `scratch/result.json` 与 `outcome.json`
+  复核每次运行的 `linux-focus.json`、`cleanup.json` 及 `scratch/linux-{window,go,end}.json`。证据缺失或冲突、
+  重复使用测量时间窗或渲染器不匹配都会导致校验失败。
+  在 `guard_correlation_schema` 出现之前写出的身份照常解码，只有该能力与
   `guard_api` 读作 null；未知或格式错误的能力仍被拒绝。在声明了守卫契约时，身份必须记录 `guard_api`，且每个已接受
   结果的阶段状态必须属于该 cfg 决定与结果计数器门控所允许的同一可用性类别，规则与实时连接相同；真正关闭 cfg 的运行
   读作 `unavailable` 时会被接受。同一次运行的每个产物都必须记录相同的 `guard_api`，在解码之后、合并重复尝试之前比较，
@@ -653,7 +681,8 @@ PR 与 Change。
   因为启动增长和已关闭窗口使两者之间的不等式什么也证明不了。单元格给出最差的结论：`mismatch in N of M runs`，
   其次 `inconclusive in N of M runs`，否则 `consistent`。只在 head 上运行的计数器组在 base 一侧显示 `n/a`。
 
-Counters overhead 表只覆盖 S2 与 S3，在计时对比表的指标上比较 head 的计数器运行与它的计时运行。这两组
+Counters overhead 表覆盖同时具备两组运行的 S2、S3 和 S13 变体，按计时对比表的指标比较 head 的计数器运行与
+它的计时运行。这些行不参与 S13 争用判定。这两组
 先后运行而不是交错运行，因此其中的小变化可能来自两组之间的漂移，而不是来自计数器。
 
 计数器组及两张表在 macOS 与 Windows 上都会运行。Windows runner 通过 GDI 呈现，因此其帧计入
@@ -689,16 +718,16 @@ Counters overhead 表只覆盖 S2 与 S3，在计时对比表的指标上比较 
 | `S6/flood` | 在 S3 的输出洪流期间进行 S6 的指针扫动。 |
 | `S6/selection-drag` | 在一屏静态密集文本上反复按下、在网格上移动并释放，持续 10 秒，只在网格区域内进行。 |
 | `S6/rest` | 角色打印一个 URL 和它创建的一个文件的绝对路径，然后在从这些行下方开始的滚动区域（DECSTBM）内持续输出 `date` 行。指针先在路径行上停留，经过 1 秒 `warmup` 与 10 秒 `rest` 阶段，使悬停所依赖的行保持不变而其他行持续输出；再在一行持续输出的行上停留 10 秒 `tail` 阶段。每个停留阶段只有在固定内容显示于实时主屏幕、且指针解析到该阶段自己的单元格时才开始（`warmup` 与 `rest` 为路径单元格，`tail` 为滚动区域内的单元格）。每个阶段都必须呈现帧并看到输出行前进，同时其屏幕、视口与固定内容行保持为开始时的状态；固定内容行被重绘（即使文字相同）会使本次运行无效。`tail` 指向的行必须发生变化。开启计数器时，`rest` 必须命中悬停缓存，并且在预热之后不运行检测、不提交 probe；`tail` 必须运行过检测。悬停计数器是 App 计数器，更早的 base 没有它们，因此对比给出 head 一侧的计数器证据和两侧的耗时与 CPU 对比，而不是检测次数的前后差值。 |
-| `S8/history` | 两个平台的 `full` 配置都用 head 的 harness 运行两侧的计时组和计数器组；短运行每侧每组最多两次。`release` 也运行计时组。密集匹配、仅编辑一次的 `S8/default` 仍单独测量。 |
+| `S8/history`、`S8/dense-stream` | 两个平台的 `full` 配置都用 head 的 harness 运行两侧的计时组和计数器组；短运行每侧每组最多两次。`release` 也运行计时组。密集匹配、仅编辑一次的 `S8/default` 仍单独测量。 |
 | `S10/sync` | S10 的重绘流，每一帧都包在 `ESC[?2026h` … `ESC[?2026l` 之间。 |
 | `S1/gdi`、`S5/gdi`、`S11/gdi` | 仅 Windows：该场景使用 `[appearance].software_render_mode = "force"`，通过 GDI 呈现。 |
 | `S1/wgpu`、`S5/wgpu`、`S11/wgpu` | 仅 Windows：该场景使用 `software_render_mode = "off"`，通过 wgpu 呈现且不降级。 |
 | `S11/release` | 显示图像后切换到没有媒体的标签页，直到切换后第一帧呈现（上限 5 秒），从该帧起保持 65 秒（从不缩短），记录 `released` 检查点，其内存读数只采用该帧之后至少 30 秒的样本（`fresh_after_unix_s`），然后切换回来，直到呈现一个图像图集含有条目的帧（上限 10 秒）。 |
 | `S1/role-exit` | 仅 Windows：角色程序在 GO 之后立即以 1 退出，该次运行必须以无效结束；smoke 使用它。 |
 | `S1/atlas-retry` | 只在计数器组中运行：被选中却没有计数器组（没有 `--counters`，或 `--counters-scenario` 未包含它）时在命令行被拒绝，head 未声明 `perf-counters` 时在测量前被拒绝。70 行静态文本稳定后，运行 8 个恢复回合，每回合四个强制帧：A 重试一次注入的字形图集变更，B 是第一次呈现的恢复帧，C 与 D 重绘不变的画面。`result.json` 以 `atlas_recovery` 记录每帧的计数器增量，对比增加一张 "Atlas retry recovery" 表，在被接受的计数器运行上汇总每帧的行缓存未命中与命中、塑形请求和尝试次数。稳定后画面一旦变化，运行即判为无效，原因写明变化的字段及其稳定值与读取值（标题转义为 ASCII）；行文本变化则只写出第一个不同的行号。稳定还要等待 App 已应用两个前台进程样本：每个都给出进程名，且采样时间严格晚于观察到最终进程的时刻（Windows 上为看到哨兵行，macOS 上为 harness 自己的查询完成并给出 `sleep`），最新一个给出该进程名，读取到的标题等于该进程对应的标题。缺失或被清除的样本会使计数重新开始；屏障未满足时，尝试在 10 秒稳定上限处过期，原因写明未满足的条件；标签页带自定义标题时，尝试立即判为无效。harness 日志在稳定时和失败时各记一行 `atlas-retry evidence`，内容取自判定所依据的那次读取：比较的两个标题、与该次读取一同采集的 App 已应用前台进程样本、角色的 leader pid、标题与前台进程相关的累计计数器，以及 harness 自己的前台进程查询（单独标注，带有自己的时间），另外还有最终进程查询的次数与总耗时，以及观察到最终进程的时刻。 |
-| `S1/status-line`、`S12/status-line` | 该场景的默认计划，临时配置中加入 `[status_line] enabled = true`；`S1/status-line` 先运行 `print`：在列出 `history` 与 `size` 的情况下，把 5,000 行全宽、全部为 OSC 8 链接的行打印进 10,000 行的历史；链接单元格比普通单元格占用更多内存，因此字节预算会把历史截断到行数上限以下。启用计数器时，`History: trimmed` 必须恰好出现一次（`status_line_history_shows`），状态栏只能因采样或这次出现而重绘。`idle` 之后加入 `select`（拖动选中文本）与 `selected`（保持该选区；`--short` 下各 2 秒，否则各 10 秒）。启用计数器时，`select` 必须至少计数一次选区，且每次计数最多读取 200,000 个单元格（`status_line_sel_counts`、`status_line_sel_cells`），`selected` 不得再次计数。最后，`input` 以每秒 10 个字符向 shell 输入 10 个字符并静置 1 秒；启用计数器时，`Input: held` 不得出现（`status_line_held_shows`），状态栏只能因采样而重绘，因此键入安排的未完成写入检查不会呈现任何帧。随后 `glyphs` 清空当前行，在 POSIX 角色中用 `printf` 打印 U+0378（未分配，任何字体都不覆盖）；Windows 角色直接输入该字符。启用计数器时，`Glyphs:` 至多出现一次（POSIX 角色中恰好一次，`status_line_glyph_shows`），状态栏只能因采样或这次出现而重绘。随后 `held` 清空当前行，在 POSIX 角色中运行 `stty raw -echo; sleep 1; head -c 262144 >/dev/null; stty sane`，并在 0.3 秒后粘贴 256 KiB（临时配置设置 `held_after_ms = 250`），使写入端阻塞在停止读取的程序之后；启用计数器时，`Input: held` 必须恰好出现一次，并在 `head` 读完粘贴后隐藏。Windows 角色的 shell 无法停止读取，只按下 Enter；任何一侧都要求 `held` 至多出现一次。没有状态栏的 base 忽略该表，运行普通计划。`S12/status-line` 在 `uncovered` 之后以 `program` 结束：POSIX 角色先输出 `OSC 9;4` 设置为 40，再在 250 ms 任务栏间隔内以 100 ms 间隔连续输出 50 与 70，然后在一次写入中输出一条 OSC 9 与一条 OSC 777 通知，最后清除，各步之间至少间隔 300 ms，然后等待 0.7 s；Windows 角色的 `cmd` 无法输出 ESC，只按回车。开启计数器时，状态栏只能因采样重绘，每批通知最多一次提示重绘（`program_notify_events`、`program_toast_redraws`），每次进度变化最多一次显示位置投递（`program_progress_events`、`taskbar_progress_deliveries`）；在每种角色上，窗口呈现的帧数不超过状态栏重绘次数、状态栏采样次数与提示重绘次数之和，再加上每个提交步骤六帧（其回显、输出与提示符），状态栏运行的配置关闭光标闪烁；POSIX 角色上设置、连续变化与清除都必须到达 App，每批通知恰好重绘一次，且窗口呈现的帧数不少于提示重绘次数。开启 `perf_taskbar_progress_api` 时，计数显示位置的记录必须依次为 40、连续变化的最后值 70（PTY 把两者合并为一次读取时可以没有 50）、最后为清除，任意两次投递的间隔不小于该间隔，且值的个数等于 `taskbar_progress_deliveries`；关闭时该阶段照常运行，只是没有这些投递检查。App 没有程序计数器的一侧只检查状态栏。启用计数器时，每个保持阶段都依据 App 的 `status_line_samples`、`status_line_wakes` 与 `status_line_redraws` 检查状态栏的空闲约定：`idle` 与 `uncovered` 中每个 2 秒间隔最多一次采样再加一次，没有无采样的唤醒，状态栏重绘不超过采样次数加一；`uncovered` 至少采样一次；`covered` 在 App 收到 `Occluded(true)` 时最多一次采样和一次唤醒。违反约定时运行无效。App 没有状态栏计数器的一侧不做检查。 |
+| `S1/status-line`、`S12/status-line` | 该场景的默认计划，临时配置中加入 `[status_line] enabled = true`；`S1/status-line` 先运行 `print`：在列出 `history` 与 `size` 的情况下，把 5,000 行全宽、全部为 OSC 8 链接的行打印进 10,000 行的历史；链接单元格比普通单元格占用更多内存，因此字节预算会把历史截断到行数上限以下。哨兵标记 `print` 的完成时刻。如果支持并启用了历史计数器，探针从该时刻起最多等待 1 秒，让状态栏正常同步，不强制重绘，也不缩短 `idle`。状态栏状态中必须恰好出现一次 `History: trimmed`（`status_line_history_shows`）。状态栏重绘次数不得超过采样次数与出现次数之和加一。`idle` 之后加入 `select`（拖动选中文本）与 `selected`（保持该选区；`--short` 下各 2 秒，否则各 10 秒）。启用计数器时，`select` 必须至少计数一次选区，且每次计数最多读取 200,000 个单元格（`status_line_sel_counts`、`status_line_sel_cells`），`selected` 不得再次计数。最后，`input` 以每秒 10 个字符向 shell 输入 10 个字符并静置 1 秒；启用计数器时，`Input: held` 不得出现（`status_line_held_shows`），状态栏只能因采样而重绘，因此键入安排的未完成写入检查不会呈现任何帧。随后 `glyphs` 清空当前行，在 POSIX 角色中用 `printf` 打印 U+0378（未分配，任何字体都不覆盖）；Windows 角色直接输入该字符。启用计数器时，`Glyphs:` 至多出现一次（POSIX 角色中恰好一次，`status_line_glyph_shows`），状态栏只能因采样或这次出现而重绘。随后 `held` 清空当前行，在 POSIX 角色中运行 `stty raw -echo; sleep 1; head -c 262144 >/dev/null; stty sane`，并在 0.3 秒后粘贴 256 KiB（临时配置设置 `held_after_ms = 250`），使写入端阻塞在停止读取的程序之后；启用计数器时，`Input: held` 必须恰好出现一次，并在 `head` 读完粘贴后隐藏。Windows 角色的 shell 无法停止读取，只按下 Enter；任何一侧都要求 `held` 至多出现一次。没有状态栏的 base 忽略该表，运行普通计划。`S12/status-line` 在 `uncovered` 之后以 `program` 结束：POSIX 角色先输出 `OSC 9;4` 设置为 40，再在 250 ms 任务栏间隔内以 100 ms 间隔连续输出 50 与 70，然后在一次写入中输出一条 OSC 9 与一条 OSC 777 通知，最后清除，各步之间至少间隔 300 ms，然后等待 0.7 s；Windows 角色的 `cmd` 无法输出 ESC，只按回车。开启计数器时，状态栏只能因采样重绘，每批通知最多一次提示重绘（`program_notify_events`、`program_toast_redraws`），每次进度变化最多一次显示位置投递（`program_progress_events`、`taskbar_progress_deliveries`）；在每种角色上，窗口呈现的帧数不超过状态栏重绘次数、状态栏采样次数与提示重绘次数之和，再加上每个提交步骤六帧（其回显、输出与提示符），状态栏运行的配置关闭光标闪烁；POSIX 角色上设置、连续变化与清除都必须到达 App，每批通知恰好重绘一次，且窗口呈现的帧数不少于提示重绘次数。开启 `perf_taskbar_progress_api` 时，计数显示位置的记录必须依次为 40、连续变化的最后值 70（PTY 把两者合并为一次读取时可以没有 50）、最后为清除，任意两次投递的间隔不小于该间隔，且值的个数等于 `taskbar_progress_deliveries`；关闭时该阶段照常运行，只是没有这些投递检查。App 没有程序计数器的一侧只检查状态栏。启用计数器时，每个保持阶段都依据 App 的 `status_line_samples`、`status_line_wakes` 与 `status_line_redraws` 检查状态栏的空闲约定：`idle` 与 `uncovered` 中每个 2 秒间隔最多一次采样再加一次，没有无采样的唤醒，状态栏重绘不超过采样次数加一；`uncovered` 至少采样一次；`covered` 在 App 收到 `Occluded(true)` 时最多一次采样和一次唤醒。违反约定时运行无效。App 没有状态栏计数器的一侧不做检查。 |
 | `S13/default`、`S13/sustained-4` | 多窗格竞争：角色 0 运行 `SustainedFlood`（`exec yes`，或 Windows 程序中不暂停的 `y` 写入器），它从不休眠，因此其解析器在整个运行期间都忙碌。每个窗格都占满窗口宽度并上下堆叠：`default` 是该窗格位于一个空闲窗格之上、窗口高两个窗格；`sustained-4` 是四个等高的行、窗口高四个窗格（向下拆分，再拆分上下两半），因此窗格只在数量上不同。两者都以每秒 10 个字符向空闲的角色 1 输入 300 个字符（完整长度 600 个），然后保持 `tail` 5 秒（完整长度 10 秒），再空闲到 GO + 60 秒。包括宽布局在内的每个 S13 布局，都把第 n 个字符的截止时间在以首次注入为锚点的每秒 10 个字符网格上推迟 (23 × n mod 53) 毫秒：每连续 53 个字符恰好各经过一次 0 到 52 毫秒的偏移，相邻截止时间相隔 70 或 123 毫秒，输入最多晚结束 52 毫秒，因此注入分散到各个呈现相位，而不会在能整除 100 毫秒的帧周期中重复同一相位。其他场景保持原网格。S13 按输入顺序注入：截至 App 的 `new_events` 转发结束时已到期的字符在该轮的 `new_events` 中输入，早于该轮的重绘，与原生输入的顺序一致。本轮扫描才找到的提示符、轮次开始时仍未结束的样本，或稍后才到期的字符，仍由 `about_to_wait` 输入；S13 每个循环轮次最多输入一个字符，因此延迟的循环每轮只追赶一个字符。其他场景只在 `about_to_wait` 中输入。每个 S13 延迟样本还记录 `inject_phase_ms`：注入距 typing 阶段开始的毫秒数，与 `first_present_ms` 和 `last_present_ms` 同一原点，已计入与未计入的样本都记录；其他场景的样本不含该字段。`result.json` 的 `contention` 记录输入结束时每个角色窗格的实际网格，并针对 `typing` 与 `tail` 记录持续输出窗格自身的进展：harness 每 100 毫秒读取一次它的已滚动行数，最多等待解析器 2 毫秒，并记录从每个阶段开始到结束、没有任何前进读数的最长区间（未观测的开头或结尾、只有忙碌的读取以及停滞都计入）。对比的 S13 部分读取每个变体在 head 上的计数器运行；只有当每个变体都有至少 200 个样本、失败归因、`typing` 与 `tail` 中各至少 1 MiB 的 `vt.parse_bytes`、两个阶段都被观测且没有超过 1 秒无进展的区间，并且持续输出窗格与输入窗格的网格在每个方向上相差不超过一个单元（拆分的取整：17 行窗口中上下堆叠的窗格分别为 8 行与 7 行）时才给出结论。当 4 窗格的 p95 不超过 2 窗格 p95 的 10%，且 4 窗格变体中所有失败的帧收集（`contention_parser`、`contention_images` 与 `contention_budget_expired`）少于其帧收集次数（`parser_lock_wait_us` 的计数）的 1% 时为 `unchanged`，否则为 `not unchanged`。 |
-| `S13/wide-8`、`S13/wide-16`、`S13/wide-32` | 仅用于 release 对比（macOS smoke 也会打开 `wide-8`，作为功能检查）。每个 S13 布局的行还报告 `typing` 阶段 VT 的 `parser_lock_wait_us` 与 `parse_us` 的 p95（以桶上界表示），基线早于这些字段时为 `n/a`；二者都不参与判定。这里不采样溢出文件的磁盘占用：harness 也要在上一个 release 上构建，而那里没有溢出预算池；内存使用报告和 `pty queues` 日志行会给出它。与 `S13/default` 相同的洪泛、输入与阶段，但窗格排成四列宽、2、4 或 8 行高的等分网格，每个窗格 30 列 × 5 行，窗口 120 列（至多 40 行，低于 macOS runner 的高度限制），只用拆分和方向焦点移动构建，并以焦点停在角色 1 结束。S13 表格增加 `Scaling` 行：除非某个布局有 1% 或以上的收集失败，或其 p95 每翻倍增长超过 10%，否则为 `scales`；记录的窗格数不是 8、16 或 32、任一窗格与任一布局的其他窗格相差超过一格（主机可能以不同大小显示窗口，只要每个布局得到相同的窗格；某台 macOS 主机得到 31x3）、样本少于 200 或洪泛停止时给出 `no verdict`，因此翻倍的只有窗格数。结果只作报告，从不作为发布门禁。 |
+| `S13/wide-8`、`S13/wide-16`、`S13/wide-32` | 仅用于 release 对比（macOS smoke 也会打开 `wide-8`，作为功能检查）。每个 S13 布局的行还报告 `typing` 阶段 VT 的 `parser_lock_wait_us` 与 `parse_us` 的 p95（以桶上界表示），基线早于这些字段时为 `n/a`；二者都不参与判定。这里不采样溢出文件的磁盘占用：harness 也要在上一个 release 上构建，而那里没有溢出预算池；内存使用报告和 `pty queues` 日志行会给出它。在 macOS 上，角色 1 启用原始模式、关闭终端回显，打印 `perf$ ` 后运行 `/bin/cat -u`，让每个按键只在预期的单元格回显一次。shell 行编辑器可能折叠输入行，移动回显位置。对比双方都使用这个角色。这些延迟只能与同样使用原始模式回显的结果比较，不能与 shell 的结果比较。Windows 和堆叠布局使用 shell。洪泛、输入节奏与阶段和 `S13/default` 相同，但窗格排成四列宽、2、4 或 8 行高的等分网格，每个窗格 30 列 × 5 行，窗口 120 列（至多 40 行，低于 macOS runner 的高度限制），只用拆分和方向焦点移动构建，并以焦点停在角色 1 结束。S13 表格增加 `Scaling` 行：除非某个布局有 1% 或以上的收集失败，或其 p95 每翻倍增长超过 10%，否则为 `scales`；记录的窗格数不是 8、16 或 32、任一窗格与任一布局的其他窗格相差超过一格（主机可能以不同大小显示窗口，只要每个布局得到相同的窗格；某台 macOS 主机得到 31x3）、样本少于 200 或洪泛停止时给出 `no verdict`，因此翻倍的只有窗格数。结果只作报告，从不作为发布门禁。 |
 | `S3/history` | 仅用于 release 对比，仅在 macOS 上运行。S3 的输出洪流，`[terminal] scrollback = 100000`，超过每个窗格的单元格预算所能容纳的行数，因此只由预算限制历史，洪流期间每次预算裁剪都会运行。其结果记录 `scrollback_rows_retained`，即洪流结束时窗格保留的历史深度。 |
 | `S3/resize` | 仅用于 release 对比，仅在 macOS 上运行。S3 的输出洪流，`[terminal] scrollback = 10000`，由每个窗格的单元格预算限制（`scrollback_rows_retained` 记录保留的深度），之后是 `resize` 阶段：以 10 Hz 进行 20 次原生窗口尺寸调整，交替变窄 80 px 再恢复，每次都是窗口以 `Resized` 回应的真实 `request_inner_size`，因此每次网格尺寸调整都会遍历洪流留下的历史。计数器组以 `resize_hold_us` 报告每次调整的解析器锁持有时间。 |
 | `S11/kitty-placeholders` | 仅在 macOS 上运行，每侧两次短运行。`print`：一个窗格传输 128 张 8×8 kitty 图像，每张虚拟放置四次，并以每段四个单元格的 Unicode 占位符绘制这 512 个放置，每行 24 段、共 22 行，因此连同周围各行都能放进 125×30 的网格，即 macOS 主机可能将该窗口限制到的最小尺寸（所有命令都静默）。`typing`：在这些行下方输入 50 个字符，因此每个输入帧都解码这些行，并对 512 个放置解析每一段。`cap`：一条 shell 命令为每张图像添加第 5 到第 8 个放置，填满窗格的 1,024 放置上限，再发一个被上限拒绝的放置。在 `print` 与 `cap` 结束时，运行记录 `kitty_receipt`（图像数、放置数、已解析的段数，以及放置是否恰好是计划中的组合）；除非依次为 128、512、512 与 128、1,024、512 且都恰好匹配，否则该运行无效。在为 kitty 存储计时的 head 上，计数器组的 `kitty_store_hold` 还必须在 `print` 中计到 640 条命令、在 `cap` 中计到 513 条（含被拒绝的那条）。`kitty_store_hold` 只存在于带有这项插桩的 head；更早的 base 以 `cap` 的时长与 CPU 进行比较。 |
@@ -706,16 +735,24 @@ Counters overhead 表只覆盖 S2 与 S3，在计时对比表的指标上比较 
 
 `S8/history` 请求 80×24 单元格的窗口，保留由固定种子生成的 2,048 行 PTY 历史。`edit-only` 在无输出时向预置查询追加文本；`revision-only` 触发固定的五行输出，不编辑查询。重新预置同一查询后，`revision-edit` 等到第二批输出的末尾标记已解析、重绘尚未刷新原查询时，再追加与 `edit-only` 相同的文本。这里测的是有限的输出批次，不是连续洪流。每个用例最多等待五秒：只有主窗口新呈现了一帧，画面中的搜索框与查询及「当前/总数」相符，并且匹配的行列范围、顺序及选中项均符合预期，才算完成。缺少正确结果则该次运行无效。
 
+`S8/dense-stream` 使用相同的用例和请求尺寸，但 2,048 行初始文本每行开头都有一个匹配项，历史上限为 1,024 行。两批输出都必须淘汰历史行。探针会等待光标越过初始文本的结束标记行和每批输出的标记行。末尾的换行符可能单独到达，再淘汰一行，因此仅看到标记文本不能开始编辑或确认该批输出。活动窗格必须在主屏幕上跟随实时输出，并保持启动时的实际网格尺寸。原生网格可以与请求尺寸不同，但对比双方必须一致。只刷新时，焦点随行号移动，仍指向同一段文本。编辑后选中实时视口中的第一个匹配项。每次回执还记录本次淘汰行数、剩余初始匹配项数和重定位时遍历的匹配项数。表格将淘汰和重定位工作与匹配器扫描的行数分开列出。行戳检查见[日志](Logging-zh-CN)。
+
 `edit to first correct present` 从 IME 提交开始计时；只刷新、不编辑的用例从 PTY 触发时开始计时，因此包含输出传输。阶段完成时间还包含准备工作；`revision-edit` 的阶段时间也包含编辑前等待输出的时间。表中列出毫秒数、样本数、各次运行的范围以及**两侧**的全量扫描次数和扫描行数。计数器分开记录获取解析器锁的等待时间、持锁时间、原查询准备、新查询应用，以及在重绘已持有的锁内进行的准备；p95 和最大值是直方图的桶界，并附事件数。base 不支持的计数器显示 `n/a`，不算作零。搜索回执只含计数、帧序号和相对耗时；对比报告另列呈现器、硬件和两侧 SHA。
 
 pull request 性能流水线在 macOS 和 Windows 上按名称运行 `S2/flood`、`S6/flood`、
-`S6/selection-drag`、`S6/rest`、`S1/atlas-retry`、`S1/status-line`、`S8/history`、`S12/status-line` 和 `S13/sustained-4`：`full` 与 `release` 配置运行全部这些变体，`core` 运行 `S2/flood`、`S6/rest` 与 `S13/sustained-4`；各配置见 [CI 能测量什么](#ci-能测量什么)。
+`S6/selection-drag`、`S6/rest`、`S1/atlas-retry`、`S1/status-line`、`S8/history`、`S8/dense-stream`、`S12/status-line` 和 `S13/sustained-4`：`full` 与 `release` 配置运行全部这些变体，`core` 运行 `S2/flood`、`S6/rest` 与 `S13/sustained-4`；各配置见 [CI 能测量什么](#ci-能测量什么)。
 
 每个场景的最终内存检查点都至少在 GO（harness 让各负载开始运行的时刻）之后 60 秒（使用 `--short` 时为
 5 秒，smoke 即如此）。多数场景以一段至少持续到那时的空闲期结束；S4 与 S5 则结束于 60 秒的输出流阶段，此时
 `date` 循环仍在运行，S12 结束于取消遮挡后 10 秒的保持阶段。内存数据来自该最终检查点，以及 S11 与 S12 的
 中间检查点。shell 负载来自 harness 在 scratch 目录中生成的脚本。生成的内容，例如回滚文本、密集搜索文本、
 emoji 与 CJK 行、TUI 重绘流与 Sixel 图像，来自带哈希的 fixture，因此两侧收到相同的字节。
+
+在 macOS 上，`S10` 和 `S10/sync` 的短运行每条流只启动一个写入进程。GO 后，角色脚本通过 scratch 目录内的符号链接
+无参数运行自己的 harness，仅为该命令设置 `SONICTERM_PERF_S10_PLAYER`，值为 `default` 或 `sync`。
+写入进程逐一核对 300 个帧文件与生成的字节，每帧写出并刷新后等待 16 毫秒，最后一帧也不例外。脚本只在成功时
+输出哨兵。启动和背压仍计入耗时。省去逐帧启动进程会改变输入速率，因此两侧必须使用相同的 harness 进行对比。
+macOS 的完整运行仍使用 1,200 帧的 shell 循环。
 
 在 Windows 上没有 shell 脚本运行负载。harness 二进制就是每个 pane 的程序：ConPTY 不带参数启动它，并把
 `SONICTERM_PERF_SCRATCH` 设为该次运行的 scratch 目录，它从那里的 `program.json` 读取角色的步骤。这些步骤
@@ -762,7 +799,7 @@ perf_scenarios --run <ID> [--variant <name>] [--short] --capture-delivery <scrat
 - harness 拒绝继承的 `NO_COLOR` 或 `RUST_LOG`，在打开任何窗口之前以退出码 2 退出：`NO_COLOR`
   会改变终端颜色，`RUST_LOG` 会替换配置的日志级别。
 - 它只用合成输入驱动真实的 `App`。输入文字是 `Ime::Commit`，跳过 keymap 与按键编码，因此 S2
-  两者都不测量；指针与滚轮事件是合成的；标签页、分屏与搜索通过 `App::run_action` 打开。窗口浮在
+  两者都不测量；指针与滚轮事件是合成的；标签页、分屏与搜索通过 `App::run_action` 打开。在 macOS 与 Windows 上，窗口浮在
   其它窗口之上但不获取键盘焦点；对它的任何物理输入、未请求的遮挡或焦点抢占都会使运行无效。
   在 Windows 上，窗口打开时静止在其下方的指针不算输入；任何指针移动都算。
 
@@ -774,19 +811,35 @@ perf_scenarios --run <ID> [--variant <name>] [--short] --capture-delivery <scrat
 | 4 | harness 超时 |
 | 5 | blocked：该次运行无法测量它所指的内容，例如当前树不支持该场景，或在 Windows 上没有得到其变体要求的呈现器、交付检查未通过；对比表输出 `blocked` |
 
-在 Linux 上，harness 输出 `NOT_EXERCISED`。第二个 example `perf_scenarios_alloc` 在计数全局
-分配器下运行相同场景，报告每帧分配次数。分配器在构建二进制时就已确定，因此计时运行从不使用它：
+在 macOS 与 Windows 上，第二个 example `perf_scenarios_alloc` 在计数全局分配器下运行相同场景，
+报告每帧分配次数。分配器在构建二进制时就已确定，因此计时运行从不使用它：
 计时运行使用 `perf_scenarios`，它与每个发布二进制一样不声明全局分配器。
+
+**仅限托管的 Linux。** 原生 POSIX harness 只接受带 harness 哈希的受管短计时运行，限 `S2/default`、
+`S3/default` 和 `S7/default`。驱动要求完整的 base 与 head SHA，并传入
+`--require-base --short --runs 2 --scenario S2 S3 S7`。不支持的运行模式（包括 `--smoke` 与
+`--check-previous-release`）退出码为 2；主机或显示环境预检不通过时为 3。Rust 在启动前拒绝不支持的运行，
+退出码为 2。不改用其它负载。
+
+- 两侧必须在同一套隔离的 X11 显示环境中使用相同的 Mesa lavapipe 软件适配器（在 CPU 上运行 Vulkan，
+  不是 GDI 或硬件 GPU）。使用 Xvfb 与 Openbox，缩放为 1。配置与日志分别隔离，`HOME` 不变。会话与显示环境都必须清理完毕。
+- GO 前，主窗口必须获得原生焦点并通过 `has_focus()` 检查。任何焦点丢失都会使运行无效。按单调时钟计算，
+  至少一个外部 X11 样本必须完整落在 GO 到结束之间。即使在 CI 上，每个与该区间重叠的样本也必须准确匹配
+  焦点所在的主窗口 XID 与 harness PID。
+- 只认可测量阶段新呈现的帧，不计启动、空闲或等待稳定时的帧。S2 核对 `typing` 的 200 个样本，至少一次回显必须能归因。
+  S3 核对 `flood` 的交付：就绪行与哨兵行之间折行后的确切行数、5,642,880 字节及保留的输出末尾。
+  S7 必须先呈现 `print`，再在 `scroll` 阶段依次呈现保留的历史和实时输出，两者各有呈现序号。
 
 ### CI 能测量什么
 
-`Performance comparison` 工作流（`.github/workflows/perf.yml`）用一张 job 图运行三个配置，它们由
-`scripts/perf-shards.json` 定义：
+`Performance comparison` 工作流（`.github/workflows/perf.yml`）用一张 job 图运行三个配置。
+`scripts/perf-shards.json` 定义 macOS 与 Windows 矩阵，Linux job 固定在工作流中：
 
 ```mermaid
 flowchart LR
   plan["plan<br/>Plan the comparison"] -->|"base、head、时长、矩阵"| macos["compare-macos<br/>每个分区一个 job，各自构建"]
   plan -->|"base、head、时长、矩阵"| windows["compare-windows<br/>每个分区一个 job，各自构建"]
+  plan -->|"有 base 的 full PR：base、head"| linux["compare-linux<br/>一个 full-software job"]
   plan --> result["perf-result<br/>Performance comparison result"]
   macos --> result
   windows --> result
@@ -796,19 +849,24 @@ flowchart LR
   `perf-full` 标签、且事件不是另加一个标签的 pull request。它只解析一次 base 与 head SHA：pull request 用其 merge base
   与 head，短运行；tag 用上一个 release tag 与该 tag，完整时长。tag 选择 `release` 配置，带 `perf-full` 的 pull request
   选择 `full`，其他符合条件的 pull request 选择 `core`。`python3 scripts/perf_shards.py <profile>` 检查整个分区文件并输出
-  每个平台的矩阵；违反任何规则的文件会让 plan 失败，因此没有 runner 会构建任何东西。
+  这两个矩阵；违反任何规则的文件会让 plan 失败，因此没有 runner 会构建任何东西。
 - 每个 `compare-macos`（`macos-15`）与 `compare-windows`（`windows-latest`）job 是一个分区，名为
   `<platform> before/after comparison (<partition>)`。它需要 plan，并从 plan 的输出读取 SHA、运行时长与分区，因此晚开始的
   job 从不重新解析一个已移动的 base。它通过 gate 已审核的构建步骤自行构建两个 ref，并在自己的 runner 上交错运行它们，
   每个 ref 从自己的 worktree 运行，并传入 `--require-base`。Windows 从 vcpkg 安装 Cairo，只恢复 CI 的缓存而不写入，
   并在 Git Bash 下运行同样的 bash 步骤。
-- `perf-result` 需要 plan 与两个对比 job，在同样的触发条件下以 `always()` 运行，并自己读取该条件，因此被跳过的 plan
-  从不能让它通过。它不 checkout，也不使用任何 action：只有一个内联步骤，仅当 plan 与两个对比 job 都成功时才通过。只有
+- `compare-linux`（`Linux before/after comparison (full-software)`，`ubuntu-latest`）只依赖 `plan`。
+  仅带 `perf-full` 标签且有 base 的 pull request 运行它，`core` 与 tag 都不运行。它使用 plan 给出的确切 SHA，
+  把 head 的 harness 覆盖到 base，两侧都构建两个 example，只按 ABBA 顺序（base、head、head、base）交错运行 `perf_scenarios`。
+  不运行分配、计数器或 lap 组。须在同一 head 上单独检查此 job 是否为 SUCCESS。测量值仅供参考，
+  `perf-result` 不等待它，也不能证明它通过。
+- `perf-result` 只依赖 `plan`、`compare-macos` 与 `compare-windows`，在同样的触发条件下以 `always()` 运行，并自己读取该条件，因此被跳过的 plan
+  从不能让它通过。它不 checkout，也不使用任何 action：只有一个内联步骤，仅当这三个依赖都成功时才通过。只有
   符合条件的运行把它命名为 `Performance comparison result`；不符合条件的运行（例如给带 `perf` 标签的 pull request 再加一个
   标签）会跳过每个 job。GitHub 从不求值被跳过 job 的 `name:`，因此它的结果检查显示原始的名称表达式（其中同时引用
   `Performance comparison result` 与 `Performance comparison result (not run)`），从不显示真正的名称。
-- 首个 release 没有更早的 tag：plan 不解析出 base，但仍输出 release 矩阵，每个对比 job 跳过其对比、summary 与证据，
-  四个 job 全部成功。
+- 首个 release 没有更早的 tag：plan 不解析出 base，但仍输出 release 矩阵。矩阵 job 跳过对比、summary 与证据，
+  和 plan 与结果 job 一样成功。Linux job 被跳过。
 
 同一 pull request（或同一 tag）的符合条件的运行共用一个工作流级 concurrency group。较新的符合条件的 pull request 运行会
 整个取消较旧的运行；较旧运行的结果 job 仍以 `always()` 运行并失败，因此被取代的运行从不显示为成功。给带 `perf` 的
@@ -829,24 +887,26 @@ job 完成。被取代、被取消或被跳过的运行从不算作成功。
 harness API cfg 关闭而被声明为两侧都不可用的诊断，它不运行任何内容。其他任何被阻止的一侧仍会失败，没有可运行内容的选择
 也永远不会通过。
 
-| 配置 | 时机 | 对比 | 分区 | 运行 | Release profile | 时长 |
+| 配置 | 时机 | 对比 | 对比 job | 运行 | Release profile | 时长 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `core` | 带 `perf` 标签的 pull request：加上该标签时，以及标签存在期间的每次 push | merge base 与 head | 2 个 macOS、3 个 Windows | `--short --runs 5 --counters --counters-runs 1`，无 lap | 两个 ref 都关闭 LTO、使用 16 个 codegen unit | 从运行创建起 25 分钟内，包含排队时间 |
-| `full` | 带 `perf-full` 标签的 pull request，事件相同 | merge base 与 head | 3 个 macOS、3 个 Windows | `--short --runs 5 --counters --counters-runs 2`，S9 的 lap 组用 `--laps-runs 2` | 两个 ref 都关闭 LTO、使用 16 个 codegen unit | 从运行创建起 45 分钟内，包含排队时间 |
+| `full` | 带 `perf-full` 标签的 pull request，事件相同 | merge base 与 head | 3 个 macOS、3 个 Windows、1 个 Linux（有 base 时运行 `full-software`） | macOS/Windows：`--short --runs 5 --counters --counters-runs 2`，S9 的 lap 组用 `--laps-runs 2`；Linux：`--short --runs 2 --scenario S2 S3 S7` | 两个 ref 都关闭 LTO、使用 16 个 codegen unit | 从运行创建起 45 分钟内，包含排队时间 |
 | `release` | 推送的 `v*` tag | 上一个 release tag 与该 tag | 4 个 macOS、4 个 Windows | 完整时长，`--runs 3`，`--counters-scenario <所列变体> --counters-runs 2`，S9 的 lap 组用 `--laps-runs 2` | 发布用的 profile | 可能数小时；每个 job 保持在 GitHub 的 6 小时上限之内 |
 
-`core` 在两个平台上运行经审阅的核心变体：S1、S2、S2/flood、S3、S6/rest、S9、S10/sync、S11、S12、S13 与 S13/sustained-4。
+在 macOS 与 Windows 矩阵中，`core` 运行经审阅的核心变体：S1、S2、S2/flood、S3、S6/rest、S9、S10/sync、S11、S12、S13 与 S13/sustained-4。
 `full` 运行每个 pull request 变体：目录中除仅限发布的变体，以及任何配置都不对比的 S1/gdi、S1/wgpu、S1/role-exit、S5/gdi
 与 S5/wgpu 之外的全部变体；S2/glide 与 S11/kitty-placeholders 只在 macOS 上运行，S11/gdi 与 S11/wgpu 只在 Windows 上运行。
 `release` 再加上仅限发布的变体：两个平台上 S13 的宽布局，以及 macOS 上的 `S2/spawn`、`S3/history`、`S3/resize`、
-`S11/burst` 与 `S11/burst-text`。release 只为 S1、S1/atlas-retry、S2、S2/flood、S3、S6/rest、S10、S10/sync、S12 与每个 S13 变体（在测量它们的平台上）运行计数器组：每个分区的 `counters` 列表成为 `--counters-scenario`，其他变体只运行计时组。它在每个平台上的四个分区各按实测的各变体发布时长控制在约三小时。`scripts/perf-shards.json` 列出每个分区的变体，按实测的各变体时长均衡。同一报告一起读取的
+`S11/burst` 与 `S11/burst-text`。release 在两个平台上只为 S1、S1/atlas-retry、S2、S2/flood、S3、S6/rest、S10、S10/sync、S12 与每个 S13 变体运行计数器组，
+在 macOS 上还为 `S2/spawn`、`S3/resize` 和 `S11/burst` 运行计数器组，分别测量窗格创建、调整大小时的持锁时间和图像解码。
+`S11/burst-text` 仅作为计时对照。每个分区的 `counters` 列表成为 `--counters-scenario`。它在每个平台上的四个分区各按实测的各变体发布时长控制在约三小时。`scripts/perf-shards.json` 列出每个分区的变体，按实测的各变体时长均衡。同一报告一起读取的
 变体共用一个分区：S13 与 S13/sustained-4（争用结论）、S13 的三个宽布局（其扩展规则），以及 S11/burst 与 S11/burst-text。
 在 `full` 与 `release` 中，包含 S9 的分区还运行它的 lap 组，每个平台的对比表给出各自的 `fallback_receive` 结论。裸场景 ID
 只选择其默认变体，因此每个变体都按名称列出。`scripts/perf_workflow_identity_tests.py` 直接在该文件上检查这些规则：每个
 变体都在 harness 目录中，每个配置在每个平台上各运行一次；`release` 包含 `full`，`full` 包含 `core`；lap 组只在声明处运行；每个变体都有可运行的组（S1/atlas-retry 只运行计数器组，因此其分区必须给它该组）。
 
 在 `--short` 下，`S7` 每侧上限 3 次，`S2/flood` 上限 2 次，`S11/release`、`S1/status-line`、`S12/status-line` 与 `S13/default`
-上限 1 次，`S13/sustained-4`、`S11/gdi`、`S11/wgpu`、`S1/atlas-retry`、`S6/rest` 与 `S8/history` 上限 2 次。
+上限 1 次，`S13/sustained-4`、`S11/gdi`、`S11/wgpu`、`S1/atlas-retry`、`S6/rest`、`S8/history` 与 `S8/dense-stream` 上限 2 次。
 每个组取请求次数和上限中的较小值：`S13/sustained-4` 在 `core` 中每侧运行两次计时和一次计数器，在 `full` 中两组各运行两次。
 重复的计时进程给出逐次运行的范围，不保证统计置信度。这些上限让 pull request 配置保持在预算内；release 对比完整运行每个变体。
 带 `perf-frame-texture` 时，S11 的 `end` 检查点记录 `frame_texture_bytes`：head 在 GDI 下为 4 B，未声明该 feature 的 base
@@ -857,7 +917,7 @@ harness API cfg 关闭而被声明为两侧都不可用的诊断，它不运行�
 `api-disabled`。证书在每个构建中都会保存：每次成功呈现都会投影其帧键的场景，每个 `Full` 帧都会构建两个字符集合。perf-compare 为每次 S9/S12
 运行的每一侧在 `completeness.json` 中写一行（运行 ID 与 `GITHUB_RUN_ATTEMPT`、该运行的尝试目录、所测 SHA、侧、平台、fixture、组与缩放），
 并在 `comparison.md` 中列出。这些只是 perf 结束行；helper 行与真实渲染器行来自工作集测试。合并的关卡步骤 `perf-scenarios-harness-api-clippy` 与
-`perf-scenarios-harness-api-tests` 在开启该 cfg（以及其他每一项）时对 harness 做 lint 与测试。每个配置都会运行计数器组，在 head 上，
+`perf-scenarios-harness-api-tests` 在开启该 cfg（以及其他每一项）时对 harness 做 lint 与测试。在 macOS 与 Windows 上，每个配置都会运行计数器组，在 head 上，
 以及在声明 `perf-counters` 的 base 上：`core` 每个场景、每一侧运行一次计数器运行（一次短 S13 运行输入 300 个字符，高于争用结论的
 200 个样本下限），`full` 运行两次，release 为其读取计数器的变体运行两次（一次完整时长的 S13 运行输入 600 个字符，因此结论的下限仍成立）。Windows runner 没有 GPU，也没有
 用户会话：其对比表测量软件渲染路径，前台变化在那里只被记录，不被判定。
@@ -878,18 +938,27 @@ needs 链拆成兄弟等待、创建等待、runner 排队与运行时间类别�
 中途停止而 artifact 中没有 `timing.json` 的 job，其 compare 步骤保持为一个类别并附注说明；与运行不符的 `timing.json` 仍会
 终止报告。没有它的旧运行按历史模式读取：每个 job 的证据是在其时间窗口内创建的同名 artifact，其 compare 步骤保持为一个类别。
 `--profile core|full|release` 选择预算；tag 推送默认为没有预算的 `release`，pull request 默认为 `core`。
+对 `perf-full` 传入 `--profile full`。本次 attempt 最后结束的 job 决定关键路径（同时结束时优先取 `perf-result`）。
+汇总不等待 Linux，但 Linux 排队时间仍计入预算。跳过的 Linux job 不计时。
+
+在当前布局中，若对比 job 在分配 runner 前取消，报告把从 job 创建与依赖就绪两者中较晚的时刻到取消的时间计入排队，
+运行时间为零。只有状态为已完成、结论为已取消、runner ID 为整数零、runner 名称与步骤列表均为空、创建与开始时间戳
+相同的 job 才按此处理。该 job 保留在依赖图中，但不增加并发视图中正在运行的 macOS job 数量。如果该次 attempt 有与之
+匹配的 artifact，报告会停止。预算包含最后一个 job 结束到最后一次 attempt 的 `updated_at` 之间的尾段时间。
+计时结果不代表工作流成功。
 `--ci-run <id>` 额外输出 perf 与 CI 两次运行中 macOS job 的并发情况，作为争用的证据，而不是配额的证据。它在预算内退出码为 0，
 超出为 1，job 行无法对上时为 2。由作者为 pull request 的证据运行它；工作流不会运行它。
 
 `macos-perf-smoke` gate
 步骤在 `macos-core`（Apple Silicon）与 `macos-smoke`（Intel）中运行
 `python3 scripts/perf-compare.py --smoke`。它以 debug 构建
-当前树的 harness，以 `--short` 运行若干简短用例（S1、S3、会话一启动就像到达截止时间的运行那样被终止的 S1，以及 S13/wide-8，其回执必须表明八个窗格等大、洪泛在 `typing` 与 `tail` 中均有推进；见[本地 gate](Local-Gate-zh-CN)），只检查
+当前树的 harness，以 `--short` 运行若干简短用例（S1、S3、会话一启动就像到达截止时间的运行那样被终止的 S1，以及 S13/wide-8，其回执必须表明八个窗格等大、洪泛在 `typing` 与 `tail` 中均有推进，且 300 次输入中最后 100 次至少有一次回显能归因到显示帧；见[本地 gate](Local-Gate-zh-CN)），只检查
 该树的资源能否解析、结果 schema、焦点安全、`~/.sonicterm` 快照、App 是否加载了配置的主字体，以及清理后没有进程残留。它不断言任何耗时数值，
 因此通过只说明工具可用，从不说明某项改动更快。在 Windows 上，`windows-tests-runtime` job 构建 harness 并运行
 `python scripts/perf-compare.py --smoke`：同样的三个用例、S1 `wgpu`、S1 `role-exit`，以及一次 S10/sync
 交付回放（见[Windows](Local-Gate-zh-CN#windows)）。托管 runner 使用软件适配器渲染，因此这只检查工具、
-wgpu 呈现器与角色退出处理，从不检查计时。Linux CI 只构建 harness 而不运行场景，每个平台都通过 `check-workflow-supply-chain.sh` 运行 `scripts/perf-compare_tests.py` 与
+wgpu 呈现器与角色退出处理，从不检查计时。Linux 没有场景 smoke。每个平台都通过 `check-workflow-supply-chain.sh`
+运行 `scripts/perf-compare_tests.py`、`scripts/perf-flags_tests.py` 与
 `scripts/perf-critical-path_tests.py`。
 smoke 的失败规则见[本地 gate](Local-Gate-zh-CN#性能场景-smoke)。
 

@@ -28,14 +28,41 @@ fn idle_role_script_is_pinned_line_for_line() {
 }
 
 #[test]
+fn only_the_wide_typing_role_uses_linear_echo() {
+    // A narrow editor can fold a long command. Only its typing pane needs raw input, and
+    // the prompt must not admit injections if stty failed. Windows keeps its shell.
+    for variant in ["wide-8", "wide-16", "wide-32"] {
+        for short in [false, true] {
+            let posix = plan_for("S13", variant, short, Host::Posix).unwrap();
+            let script = role_script(&posix, SCRATCH, NONCE);
+            let echo = "stty raw -echo min 1 time 0 && printf 'perf$ ' && exec /bin/cat -u";
+            assert!(script.contains(&format!("\n1)\n    {echo}\n    ;;\n")), "{variant}");
+            assert_eq!(script.matches("stty").count(), 1);
+            assert_eq!(script.matches("exec /bin/zsh -f").count(), posix.roles.len() - 2);
+            let windows = plan_for("S13", variant, short, Host::Windows).unwrap();
+            assert_eq!(program_steps(windows.roles[1]), [ProgramStep::Shell]);
+        }
+    }
+}
+
+#[test]
 fn every_role_script_is_pinned() {
     // A changed script changes what a scenario measures, so every plan's script is pinned.
     let actual: BTreeMap<String, String> = all_plans()
         .iter()
         .map(|plan| (plan_key(plan), sha256_hex(role_script(plan, SCRATCH, NONCE).as_bytes())))
         .collect();
-    let expected: BTreeMap<String, String> =
+    let mut expected: BTreeMap<String, String> =
         ROLE_SCRIPT_PINS.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect();
+    // Only the short macOS scripts delegate playback. Keep the common pins for every other host.
+    if cfg!(target_os = "macos") {
+        for (variant, digest) in [
+            ("default", "618b80abc5b0bb4b1eadbb3dad64c6925a779e8c8bebb0e644b498a12411ebc7"),
+            ("sync", "04b0ee2c3ba8cbcbf3cbd137bb27f3da63264bc54bfed05b1258e5d70700531f"),
+        ] {
+            *expected.get_mut(&format!("S10 {variant} short")).unwrap() = digest.to_owned();
+        }
+    }
     assert_eq!(actual, expected, "ROLE_SCRIPT_PINS:\n{}", render_pins(&actual));
 }
 

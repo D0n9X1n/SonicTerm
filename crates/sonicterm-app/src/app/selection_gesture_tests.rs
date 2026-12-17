@@ -266,6 +266,92 @@ fn press_outside_the_held_grid_captures_nothing() {
     }
 }
 
+thread_local! {
+    pub(super) static REBUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Repeated motion over the same cell should do one build per distinct endpoint, even in
+/// reverse. Busy parsers retain the gesture, but replacement selections must not reuse it.
+#[test]
+fn repeated_motion_reuses_only_the_committed_selection() {
+    for child in [false, true] {
+        for clicks in 1..=3 {
+            let (mut app, window) = app_window(child);
+            let (_, pane) = split_window(&mut app, window);
+            let state = app.registry.windows.get_mut(&window).unwrap();
+            let parser = state.panes[&pane].parser.clone();
+            assert!(state.begin_local_selection(pane, (1, 3), clicks));
+            REBUILDS.set(0);
+            for endpoint in [(0, 2), (1, 7), (0, 2)] {
+                assert!(state.extend_local_selection_to_cell(endpoint));
+                let selected = state.selection.unwrap();
+                let expected = selected.as_text(parser.lock().grid());
+                let held = parser.lock();
+                assert!(!state.extend_local_selection_to_cell(endpoint));
+                drop(held);
+                for _ in 0..100 {
+                    let _ = state.extend_local_selection_to_cell(endpoint);
+                }
+                assert_eq!(state.selection, Some(selected));
+                assert_eq!(selected.as_text(parser.lock().grid()), expected);
+            }
+            assert_eq!(REBUILDS.get(), 3);
+            state.selection = Some(Selection::new(0, 0));
+            assert!(state.extend_local_selection_to_cell((0, 2)));
+            assert_eq!(REBUILDS.get(), 4);
+            assert!(!state.extend_local_selection_to_cell((0, 2)));
+        }
+    }
+}
+
+/// A changed viewport can resolve a different physical pointer cell to the same absolute
+/// cursor. Rebuild the memo for that view before suppressing subsequent repeats.
+#[test]
+fn a_scrolled_view_and_a_mode_change_each_refresh_the_memo() {
+    let (mut app, window) = app_window(false);
+    let (_, pane) = split_window(&mut app, window);
+    let state = app.registry.windows.get_mut(&window).unwrap();
+    let parser = state.panes[&pane].parser.clone();
+    parser.lock().advance(b"\r\nmore\r\nlast");
+    assert_eq!(parser.lock().grid().scrollback_len(), 1);
+    assert!(state.begin_local_selection(pane, (0, 0), 1));
+    assert!(state.extend_local_selection_to_cell((1, 2)));
+    state.panes.get_mut(&pane).unwrap().pin_viewport_top(Some(0));
+    assert!(state.extend_local_selection_to_cell((2, 2)));
+    assert!(!state.extend_local_selection_to_cell((2, 2)));
+    state.select_mode = SelectMode::Word;
+    assert!(state.extend_local_selection_to_cell((2, 2)));
+    assert!(state.selection.unwrap().anchored);
+    assert!(!state.extend_local_selection_to_cell((2, 2)));
+}
+
+/// A stationary word can expand after an adjacent edit, even before redraw invalidates it.
+/// Independent grids can have the same stamps, size and screen but entirely different text.
+#[test]
+fn stationary_drag_rebuilds_for_context_edits_and_equal_stamp_grid_replacement() {
+    let (mut app, window) = app_window(false);
+    let (_, pane) = split_window(&mut app, window);
+    let state = app.registry.windows.get_mut(&window).unwrap();
+    let parser = state.panes[&pane].parser.clone();
+    assert!(state.begin_local_selection(pane, (0, 1), 2));
+    assert!(state.extend_local_selection_to_cell((0, 3)));
+    parser.lock().advance(b"\x1b[1;6HX");
+    assert!(state.extend_local_selection_to_cell((0, 3)));
+    assert_eq!(state.selection.unwrap().as_text(parser.lock().grid()), "rightXone");
+    parser.lock().advance(b"\x1b[1;1HT");
+    assert!(state.extend_local_selection_to_cell((0, 3)));
+    assert_eq!(state.selection.unwrap().as_text(parser.lock().grid()), "TightXone");
+    let mut replacement = Grid::new(20, 3);
+    let seq = parser.lock().grid().content_seq();
+    for _ in 0..seq {
+        replacement.row_mut(0)[0].ch = 'Q';
+    }
+    assert_eq!(replacement.content_seq(), seq);
+    *parser.lock().grid_mut() = replacement;
+    assert!(state.extend_local_selection_to_cell((0, 3)));
+    assert_ne!(state.selection.unwrap().as_text(parser.lock().grid()), "TightXone");
+}
+
 #[test]
 fn cross_pane_drags_keep_the_press_pane_text_for_every_split_and_click_count() {
     // Horizontal, vertical, and nested splits at cell, word, and line granularity, in main and

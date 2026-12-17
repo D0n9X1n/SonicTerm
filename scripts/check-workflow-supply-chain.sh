@@ -39,6 +39,12 @@ fi
   "$ROOT/scripts/perf-critical-path_tests.py" \
   "$ROOT/scripts/perf-flags.py" \
   "$ROOT/scripts/perf-flags_tests.py" \
+  "$ROOT/scripts/perf_linux_display.py" \
+  "$ROOT/scripts/perf_linux_display_tests.py" \
+  "$ROOT/scripts/perf_linux_focus.py" \
+  "$ROOT/scripts/perf_linux_focus_tests.py" \
+  "$ROOT/scripts/perf_linux_validation.py" \
+  "$ROOT/scripts/perf_linux_validation_tests.py" \
   "$ROOT/scripts/install-pinned-tool_tests.py" \
   "$ROOT/scripts/setup-windows-conpty.py" \
   "$ROOT/scripts/setup-windows-conpty_tests.py"   "$ROOT/scripts/setup-macos-native.py"   "$ROOT/scripts/setup-macos-native_tests.py" \

@@ -95,7 +95,7 @@ class ResultIdentityTests(unittest.TestCase):
 
 @unittest.skipIf(*SKIP_WITHOUT_BASH)
 class ProfileStepTests(unittest.TestCase):
-    """Both comparison jobs relax the release profile the same way on a pull request, and not on a tag."""
+    """All comparison jobs relax the release profile the same way on a pull request, and not on a tag."""
 
     def test_every_comparison_job_sets_the_same_profile(self):
         # Byte-for-byte the same step, writing the same GITHUB_ENV on a pull request and nothing on a push; the
@@ -103,7 +103,9 @@ class ProfileStepTests(unittest.TestCase):
         workflow = perf_workflow_fixture.load_perf_workflow()
         steps = [perf_expression_fixture.job_step(workflow, job_id, perf_workflow_fixture.PROFILE_STEP)
                  for job_id in perf_workflow_fixture.COMPARISON_JOBS]
-        self.assertEqual(steps[1:], steps[:1])
+        self.assertEqual(steps[1], steps[0])
+        self.assertEqual(perf_expression_fixture.job_step(workflow, "compare-linux", perf_workflow_fixture.PROFILE_STEP),
+                         steps[0])
         self.assertFalse([step for step in workflow["jobs"]["plan"]["steps"]
                           if step.get("name") == perf_workflow_fixture.PROFILE_STEP])
         for event, expected in (("pull_request", {"CARGO_PROFILE_RELEASE_LTO": "off",
@@ -218,6 +220,54 @@ class ComparisonJobTests(unittest.TestCase):
                                                    "--counters", "--counters-runs", "1", *(["--short"] if short else []),
                                                    "--out", f"{result.root}/perf-comparison"])
 
+    def test_linux_is_one_full_only_job_bound_to_the_planned_commits(self):
+        # A full plan without a base still cannot compare; failed and skipped plans never start a runner.
+        workflow = perf_workflow_fixture.load_perf_workflow()
+        self.assertIn("compare-linux", workflow["jobs"])
+        job = workflow["jobs"]["compare-linux"]
+        self.assertEqual((job["name"], job["needs"], job["runs-on"]),
+                         ("Linux before/after comparison (full-software)", "plan", "ubuntu-latest"))
+        self.assertNotIn("strategy", job)
+        self.assertNotIn("continue-on-error", job)
+        self.assertFalse(any("continue-on-error" in step for step in job["steps"]))
+        for base, success in (("", True), ("base", False), ("base", True)):
+            context = {"needs": {"plan": {"outputs": {"profile": "full", "base": base}}}}
+            self.assertEqual(perf_expression_fixture.condition_holds(job["if"], context, success), bool(base and success))
+        checkout, rust = job["steps"][:2]
+        self.assertEqual(checkout["uses"], workflow["jobs"]["plan"]["steps"][0]["uses"])
+        self.assertEqual(checkout["with"], {"ref": "${{ needs.plan.outputs.head }}", "fetch-depth": "0"})
+        self.assertEqual(rust, workflow["jobs"]["compare-macos"]["steps"][1])
+        compare = perf_expression_fixture.job_step(workflow, "compare-linux", perf_workflow_fixture.COMPARE_STEP)
+        self.assertEqual(compare["env"], {"BASE_SHA": "${{ needs.plan.outputs.base }}", "HEAD_SHA": "${{ needs.plan.outputs.head }}",
+                                          "PERF_JOB_NAME": job["name"], "PERF_SHARD": "full-software"})
+        upload = perf_expression_fixture.job_step(workflow, "compare-linux", perf_workflow_fixture.EVIDENCE_STEP)
+        self.assertEqual(upload["with"]["name"], "perf-comparison-${{ github.event.pull_request.number }}-"
+                         "${{ needs.plan.outputs.head }}-Linux-full-software-${{ github.run_attempt }}")
+
+    @unittest.skipIf(*SKIP_WITHOUT_BASH)
+    def test_linux_installs_and_records_the_native_and_software_display_packages(self):
+        # Capture the install and the complete version inventory without running a package manager.
+        workflow = perf_workflow_fixture.load_perf_workflow()
+        self.assertIn("compare-linux", workflow["jobs"])
+        install = perf_expression_fixture.job_step(workflow, "compare-linux", "Install native dependencies")
+        packages = ("ca-certificates curl git build-essential pkg-config python3 libcairo2-dev libfontconfig1-dev "
+                    "libwayland-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-0 mesa-vulkan-drivers "
+                    "libvulkan1 xvfb x11-utils openbox xdotool zsh fonts-dejavu-core").split()
+        result = perf_workflow_tests.run_bash_step(install["run"], {}, fakes={
+            "sudo": perf_workflow_tests.RECORD_ARGV, "apt-get": perf_workflow_tests.UNEXPECTED_COMMAND,
+            "dpkg-query": perf_workflow_tests.RECORD_ARGV})
+        self.assertEqual(result.code, 0, result.stderr)
+        self.assertEqual(result.argv, ["apt-get", "update", "apt-get", "install", "-y", "--no-install-recommends",
+                                       *packages, "-W"])
+
+    def test_linux_helpers_and_tests_are_compiled_by_the_supply_chain_check(self):
+        # Inspect the compile list without importing the display or focus helpers on an unsupported host.
+        script = Path(__file__).with_name("check-workflow-supply-chain.sh").read_text(encoding="utf-8")
+        compile_list = script.split("-m py_compile", 1)[1].split("\n\n", 1)[0]
+        for topic in ("display", "focus", "validation"):
+            for suffix in ("", "_tests"):
+                self.assertIn(f'"$ROOT/scripts/perf_linux_{topic}{suffix}.py"', compile_list)
+
     def test_windows_legs_get_cairo_and_bash(self):
         # Windows builds need Cairo from vcpkg, restored from CI's cache and never written, and the shared step
         # scripts need bash; no job or step sets timeout-minutes.
@@ -281,7 +331,7 @@ class EvidenceArtifactTests(unittest.TestCase):
                          "runs/S1-default/timed/01-base/01-harness.log"):
                 (evidence / name).parent.mkdir(parents=True, exist_ok=True)
                 (evidence / name).write_text("x", encoding="utf-8")
-            for job_id in perf_workflow_fixture.COMPARISON_JOBS:
+            for job_id in (*perf_workflow_fixture.COMPARISON_JOBS, "compare-linux"):
                 patterns = self.upload_patterns(job_id)
                 archived = set()
                 for file in evidence.rglob("*"):
@@ -316,7 +366,7 @@ class ReleaseRefSelectionTests(unittest.TestCase):
         workflow = perf_workflow_fixture.load_perf_workflow()
         counts = {job_id: sum(step.get("name") == perf_workflow_fixture.REF_STEP for step in job["steps"])
                   for job_id, job in workflow["jobs"].items()}
-        self.assertEqual(counts, {"plan": 1, "compare-macos": 0, "compare-windows": 0, "perf-result": 0})
+        self.assertEqual(counts, {"plan": 1, "compare-macos": 0, "compare-windows": 0, "compare-linux": 0, "perf-result": 0})
 
     def run_step(self, mode, environ=None):
         """Run the step with a fake git (a tag push by default); return its exit code, outputs and summary."""
@@ -441,6 +491,15 @@ class ShardProfileTests(unittest.TestCase):
             self.assertEqual(set(perf_shards.permitted_datasets(owners[0], "S8/history")), {"timed", "counters"})
             self.assertIn("S8/default", self.labels("full", platform_name))
 
+            self.assertIn("S8/dense-stream", owners[0].variants)
+            self.assertEqual(set(perf_shards.permitted_datasets(owners[0], "S8/dense-stream")), {"timed", "counters"})
+            self.assertNotIn("S8/dense-stream", self.labels("core", platform_name))
+            release = self.profiles["release"].partitions[platform_name]
+            paired = [part for part in release if "S8/history" in part.variants]
+            self.assertEqual(len(paired), 1)
+            self.assertIn("S8/dense-stream", paired[0].variants)
+            self.assertEqual(set(perf_shards.permitted_datasets(paired[0], "S8/dense-stream")), {"timed"})
+
     def test_laps_run_only_where_declared(self):
         # Only S9 runs the laps set, in full and release and never in core; a partition passes laps flags exactly
         # when it declares laps (the loader refuses laps for a variant the partition does not run).
@@ -494,6 +553,21 @@ class ShardProfileTests(unittest.TestCase):
                            if "counters" in perf_shards.permitted_datasets(partition, variant)}
                 expected = set(perf_workflow_fixture.RELEASE_COUNTERS) & set(self.labels("release", platform_name))
                 self.assertEqual(counted, expected)
+
+    def test_release_matrix_passes_the_selected_counters_to_the_driver(self):
+        # Each partition must emit the reviewed subset, not an unrestricted --counters
+        # or a filter that drops a timed workload. Only the image side needs decode counters.
+        release = self.profiles["release"]
+        for platform_name in perf_shards.PLATFORMS:
+            matrix = perf_shards.matrix(release, platform_name)
+            for entry, partition in zip(matrix, release.partitions[platform_name], strict=True):
+                selected = [variant for variant in partition.variants
+                            if perf_shards.variant_label(variant) in perf_workflow_fixture.RELEASE_COUNTERS]
+                expected = ["--scenario", *partition.variants, "--runs", "3",
+                            "--counters-scenario", *selected, "--counters-runs", "2"]
+                if "S9" in partition.variants:
+                    expected += ["--laps-scenario", "S9", "--laps-runs", "2"]
+                self.assertEqual(entry["selection"].split(), expected, (platform_name, partition.name))
 
     def test_release_samples_three_timed_and_two_counters_runs_in_four_partitions_a_platform(self):
         # Four partitions a platform, each sized from measured release times to about half GitHub's job limit.

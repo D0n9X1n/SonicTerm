@@ -300,7 +300,10 @@ short redraw-target lock. It releases that lock and sends
 `UserEvent::PaneOutput { window_id, pane_id }`, unless that pane already has one
 outstanding. The winit thread acknowledges the pane in the window that holds it
 now and requests a frame only when that window shows new output or changed
-command chrome. An event for a pane no window holds is ignored.
+command chrome. An ordinary output flush can share the same window's deferred
+streaming frame when its exact future wake is still armed. The output stays
+pending, but the flush makes no new native request and does not push the wake
+back. An event for a pane no window holds is ignored.
 
 The perf harness splits S2/default's keystroke latency at this boundary. With the
 counter gate on, an armed echo watch records the parse section in which the typed

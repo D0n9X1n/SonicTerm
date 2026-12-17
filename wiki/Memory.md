@@ -41,6 +41,11 @@ and production panes charge `InlineMediaPool::process_default()`, which is what
 makes those limits process-wide. Tests that need a capture admitted, or that
 measure admission or budgets, inject private pools instead of sharing a lock.
 
+After any resize, iTerm2 and kitty images reuse owned RGBA8 storage to
+premultiply alpha and reorder the channels to BGRA in place. Other pixel formats
+first convert to RGBA8. The final shared slice still allocates; it holds only
+the rendered pixels, not trailing bytes from the decoder.
+
 Crash-history payloads retain exact-sized owned strings rather than spare
 string capacity. Fixed record metadata is separately bounded by record count;
 backtraces, the chained panic hook, and allocations inside arbitrary producer
@@ -206,6 +211,12 @@ One pane report contains nine disjoint seams:
 
 `total_bytes` is their sum. `largest_seam` names the largest part. A
 `session retention` line sums the same fields across sampled panes.
+
+Each tab bar caches its current alert list on demand, with one entry per marked
+tab in display order and no heap allocation for an empty list. A mark edit, visit
+or tab layout change (insert, move or remove) drops the list. A visible strip that
+lists alerts counts marked windows once per pass. Strip and reader inputs copy
+only their own window's list. The cache belongs to the tab bar, not the reader.
 
 The status line's accessibility state is not a pane seam. While a screen reader is
 connected, each terminal window keeps its exposed segments, the announcement text,
@@ -379,8 +390,11 @@ Outside the pane seams, the App's foreground-probe map holds at most one entry a
 one stored result per live pane, released with the pane, and at most one worker
 thread, reported as `live_fg_probe_workers`.
 
-With frame counters on, guard correlation holds an estimated 789,248 B per pane
-log: 32,768 section records (768 KiB), 64 abandoned entries and 64 loss
+Desktop debug logging collects frame totals without allocating raw guard logs
+or a span store. Thus closing a pane leaves no raw trace buffers in the desktop
+app. Direct `App` consumers with counters enabled, including the performance
+harness, retain records until they take them. In that mode guard correlation
+holds an estimated 789,248 B per pane log: 32,768 section records (768 KiB), 64 abandoned entries and 64 loss
 intervals, plus 256 B for the log itself inside its `Arc` (pane id, mutex and
 state, measured on 64-bit macOS). Each App holds an estimated 525,464 B span
 store: 16,384 spans (512 KiB), 64 loss intervals and 152 B for the store inside
@@ -389,7 +403,14 @@ vector's capacity, the handles each pane keeps, and allocator overhead. A take
 allocates a replacement set before it swaps, so the taken buffers and their
 replacements coexist until the caller drops the transfer. A closed pane's log is
 freed once a take has pruned it and its worker has dropped its handle. A counting
-collection keeps its 440 B of span bookkeeping on the stack. None of it is charged
+collection keeps 32 individual guard slots and an overflow summary on the stack
+(824 B in total on 64-bit macOS). A `perf-counters` build adds one optional
+pointer to each log and the span store (264 B and 160 B of metadata respectively).
+Opted-in S13 release diagnostics preallocate up to 128 triples of 64-bit numbers
+for each of at most 32 panes, plus 256 six-word UI rows: 108 KiB of record slots
+per set. A take can hold two sets plus metadata and temporary JSON. The first
+three takes each write at most 32 worker lines, one UI line and one binding line.
+None of it is charged
 to a ledger owner or reported in a memory sample. With counters off, no recording
 buffer is allocated and no correlation clock or lock is taken, but the `Option`
 fields and the larger custody and source types still cost their layout. The
@@ -729,4 +750,4 @@ aggregate understates the session.
 | Parser capture limits | `crates/sonicterm-vt/src/vt.rs`, `crates/sonicterm-vt/src/vt/staging.rs` |
 | PTY queue limits | `crates/sonicterm-io/src/pty.rs` |
 | Renderer retention and allocator report | `crates/sonicterm-gpu/src/core.rs` |
-| Guard-correlation records (frame counters only) | `crates/sonicterm-app/src/app/guard_correlation.rs` |
+| Guard-correlation records (raw recording only) | `crates/sonicterm-app/src/app/guard_correlation.rs` |

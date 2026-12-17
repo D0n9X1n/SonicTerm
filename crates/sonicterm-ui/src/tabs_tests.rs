@@ -486,6 +486,76 @@ fn font_scale_and_new_tabs_lay_out_at_once_even_while_held() {
     assert_eq!(bar.tabs()[0].content_width_px(), Some(60.0));
 }
 
+thread_local! {
+    pub(super) static RESTORE_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn restoring_a_stable_bar_checks_each_id_once() {
+    // A failed presentation should cost one comparison per tab even after a reorder
+    // before the snapshot. A DPI change leaves the newly measured widths held.
+    let now = Instant::now();
+    let mut bar = TabBar::new();
+    for position in 0..100 {
+        bar.push(Tab::new(format!("tab {position}")));
+    }
+    bar.reorder(99, 0);
+    bar.refresh_content_widths(now, false, 1, false, column_width);
+    let drawn = bar.laid_out_widths();
+    bar.refresh_content_widths(now, false, 2, true, doubled_column_width);
+    RESTORE_CHECKS.set(0);
+    bar.restore_laid_out_widths(drawn.clone());
+    assert_eq!(RESTORE_CHECKS.get(), 100);
+    assert_eq!(bar.laid_out_widths(), drawn);
+    assert!(bar.has_held_content_widths());
+}
+
+#[test]
+fn restoring_a_changed_bar_tracks_ids_and_leaves_new_tabs_alone() {
+    // Removing a middle tab and swapping the survivors makes the final saved index
+    // stale. Each surviving ID gets its own width; the replacement keeps its layout.
+    let now = Instant::now();
+    let mut bar = TabBar::new();
+    bar.push(Tab::new("a"));
+    let removed = bar.push(Tab::new("bb"));
+    bar.push(Tab::new("ccc"));
+    bar.refresh_content_widths(now, false, 1, false, column_width);
+    let drawn = bar.laid_out_widths();
+    bar.close(removed);
+    bar.reorder(1, 0);
+    bar.refresh_content_widths(now, false, 2, false, doubled_column_width);
+    bar.restore_laid_out_widths(drawn.clone());
+    assert_eq!(bar.tabs()[0].content_width_px(), Some(30.0));
+    assert_eq!(bar.tabs()[1].content_width_px(), Some(10.0));
+    bar.insert_inactive(1, Tab::new("new"));
+    bar.refresh_content_widths(now, false, 2, false, doubled_column_width);
+    bar.restore_laid_out_widths(drawn);
+    assert_eq!(bar.tabs()[1].content_width_px(), Some(60.0));
+    assert!(bar.has_held_content_widths());
+}
+
+#[test]
+fn duplicate_ids_restore_to_the_first_match_in_snapshot_order() {
+    // Public IDs can be reused even with raw, unnumbered titles. The last saved
+    // width for that ID wins on the first live tab, never on the duplicate.
+    let now = Instant::now();
+    let push: fn(&mut TabBar, usize, Tab) -> TabId = |bar, _, tab| bar.push(tab);
+    for insert in [TabBar::insert, TabBar::insert_inactive, push] {
+        let mut bar = TabBar::new();
+        let first = bar.push(Tab::new("abc"));
+        let mut other = Tab::new("longer");
+        other.id = first;
+        insert(&mut bar, usize::MAX, other);
+        bar.refresh_content_widths(now, false, 1, false, column_width);
+        let drawn = bar.laid_out_widths();
+        let mut restored = bar.clone();
+        restored.refresh_content_widths(now, false, 2, false, doubled_column_width);
+        restored.restore_laid_out_widths(drawn);
+        assert_eq!(restored.tabs()[0].content_width_px(), Some(60.0));
+        assert_eq!(restored.tabs()[1].content_width_px(), Some(120.0));
+    }
+}
+
 #[test]
 fn restoring_laid_out_widths_keeps_the_drawn_bar_until_the_next_pass() {
     // A redraw whose frame does not present restores the widths still on screen; the newer

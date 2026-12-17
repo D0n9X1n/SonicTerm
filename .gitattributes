@@ -1,6 +1,9 @@
 scripts/soak-harness.golden.json text eol=lf
 crates/sonicterm-block-glyph/raster-digests.golden.tsv text eol=lf
 
+# All comparison shards hash the exact source bytes in their harness checkout.
+crates/sonicterm-app/examples/perf_scenarios/**/*.rs text eol=lf
+
 # Mark vendored upstream sources so GitHub treats them as what they are.
 #
 # `linguist-vendored` keeps them out of the repository's language statistics

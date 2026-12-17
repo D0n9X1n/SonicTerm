@@ -23,6 +23,8 @@ import perf_guard_schema
 import perf_guard_tests
 import perf_home
 import perf_inventory
+import perf_linux_focus
+import perf_linux_validation_tests
 import perf_memory_tests
 import perf_outcomes
 import perf_outcomes_tests
@@ -30,6 +32,7 @@ import perf_processes_tests
 import perf_result_schema
 import perf_result_tests
 import perf_scenarios
+import perf_signals
 import perf_smoke
 import perf_timeline_tests
 import perf_watcher_tests
@@ -142,6 +145,77 @@ class ExecuteRunTests(unittest.TestCase):
         self.assertEqual([verdict["verdict"] for verdict in verdicts], ["incomplete"] * 3)
         self.assertTrue(any("lacks ['pending']" in reason for reason in verdicts[1]["reasons"]), verdicts[1])
         self.assertIn("guard correlation flood: incomplete", printed.getvalue())
+
+    def test_only_valid_bound_contention_counters_write_typing_windows(self):
+        # The diagnostic is separate from the original join. A later broken take or a
+        # failed run invalidates this extra evidence, not the comparison's outcome rules.
+        for case in ("valid", "other", "timed", "invalid", "broken", "unbound", "base", "smoke", "missing"):
+            with self.subTest(case=case):
+                staging = Path(self.temporary.name) / case
+                takes = perf_guard_tests.typing_takes()
+                if case in ("broken", "unbound"):
+                    tail = perf_guard_tests.guard_run(3)[2]
+                    tail["harness_hash"] = None if case == "unbound" else perf_timeline_tests.GUARD_HASH
+                    if case == "broken":
+                        tail["panes"][0].pop("pending")
+                    takes.append(tail)
+                phases = perf_guard_tests.guard_phases(staging, takes)
+                self.scratch_files = {field["file"]: (staging / field["file"]).read_bytes()
+                                      for phase in phases for field in [phase["guard_correlation"]]}
+                if case == "valid":
+                    # The App and harness log independently. Bind their single typing take to the
+                    # digest of this very V1 file, not to a phase number alone.
+                    common = dict(schema=1, pid=4242, take_seq=2, taken_at_ns=takes[1]["taken_at_ns"])
+                    records = [dict(common, kind="binding", phase_index=1, phase_name="typing",
+                                    run_nonce=perf_timeline_tests.GUARD_NONCE, harness_hash=perf_timeline_tests.GUARD_HASH,
+                                    sha256=phases[1]["guard_correlation"]["sha256"]),
+                               dict(common, kind="worker", pane_id=7, checked=1, dropped=0, records=[]),
+                               dict(common, kind="ui", dropped=0, records=[])]
+                    self.scratch_files["logs/release.log"] = "".join(
+                        f" WARN sonic::perf_release: release_bounds {json.dumps(row)}\n" for row in records).encode()
+                counted = case != "timed"
+                body = perf_counter_schema_tests.counters_result() if counted else perf_result_tests.valid_result()
+                body["latency"] = {"samples": [{"latency_ms": 1, "inject_phase_ms": 40}],
+                                   "attributed": 1, "total": 1, "coverage": 1.0}
+                if not counted:
+                    for phase in phases:
+                        phase["guard_correlation"] = perf_guard_tests.guard_status("gate_off")
+                body["phases"] = [dict(body["phases"][0], **phase, guard_correlation_transport_ns=10) for phase in phases]
+                self.result_body = body
+                self.font_error = case == "invalid"
+                self.table = perf_processes_tests.FakeTable(perf_processes_tests.leader(), perf_processes_tests.anchor(),
+                                                            perf_watcher_tests.harness_process())
+                gate = perf_watcher_tests.FakeGate(lambda step: self.fake_harness(step, False))
+                host = perf_outcomes.Host(gate, self.table, self.front_run, self.home, self.temp_root, set(), {"HOME": "/h", "SonicTerm_Perf_Release_Bounds": "1"},
+                                         clock=lambda: perf_processes_tests.LAUNCH_UNIX_S)
+                scenario = dataclasses.replace(perf_watcher_tests.IDLE_SCENARIO, id="S2" if case == "other" else "S13")
+                side = "base" if case == "base" else "head"
+                plan = perf_outcomes.RunPlan(scenario, "default", side, Path("/b/perf_scenarios"), perf_timeline_tests.GUARD_HASH,
+                                             source_root=self.source_root, smoke=case == "smoke", counters=counted, guard_correlation_schema=1, guard_api=True)
+                evidence = staging / "evidence"
+                with contextlib.redirect_stdout(io.StringIO()):
+                    outcome = perf_execution.execute_run(plan, host, evidence)
+                self.assertEqual(perf_outcomes.classify_outcome(outcome)[0], "font" if self.font_error else "valid")
+                original = perf_guard_schema.guard_correlation_verdicts(phases, staging, plan.harness_hash,
+                                                                        "take" if counted else "gate_off")
+                self.assertEqual(json.loads((evidence / "guard-correlation-join.json").read_bytes()), original)
+                extra = evidence / "guard-typing-windows.json"
+                self.assertEqual(extra.exists(), case in ("valid", "missing", "base", "smoke"))
+                if extra.exists():
+                    self.assertEqual(json.loads(extra.read_bytes())["covered_ns"], 1_000_000_000)
+                self.assertNotIn("SonicTerm_Perf_Release_Bounds", gate.environs[0])
+                armed = case not in ("base", "other", "timed", "smoke")
+                self.assertEqual(gate.environs[0].get("SONICTERM_PERF_RELEASE_BOUNDS"), "1" if armed else None)
+                bounds = evidence / "guard-release-bounds.json"
+                self.assertEqual(bounds.exists(), case in ("valid", "missing"))
+                if bounds.exists():
+                    result = json.loads(bounds.read_bytes())
+                    self.assertEqual(result["status"], "observed" if case == "valid" else "unavailable")
+
+    def test_shared_harness_environment_removes_inherited_release_diagnostics(self):
+        # Smoke and delivery use this common path without the comparison driver's opt-in.
+        for marker in ("SONICTERM_PERF_RELEASE_BOUNDS", "sonicterm_perf_release_bounds"):
+            self.assertEqual(perf_scenarios.harness_environment({marker: "1", "HOME": "/h"}), {"HOME": "/h"})
 
     def front_run(self, argv, timeout_s):
         """Answer lsappinfo: no front application, or each sample's front pid in turn; None fails the lookup."""
@@ -263,6 +337,158 @@ class ExecuteRunTests(unittest.TestCase):
                 self.assertTrue((evidence / name).is_file())
         self.assertEqual(list(self.temp_root.iterdir()), [])
         self.assertTrue(json.loads((evidence / "cleanup.json").read_text(encoding="utf-8"))["settled"])
+
+    def linux_run(self, *, interrupt=False, malformed=False):
+        # Keep the simulated gate and real session/ack protocol; only X11 and the harness are synthetic.
+        pid = perf_watcher_tests.HARNESS_PID
+        self.result_body = perf_linux_validation_tests.linux_result(pid=pid)
+        window = self.result_body["linux"]["window"]
+        self.scratch_files = {"linux-window.json": json.dumps(window).encode(),
+                              "logs/sonicterm.log.2026-10-03": (b"wgpu adapter selected backend=Vulkan name=llvmpipe "
+                                                               b"driver=llvmpipe device_type=Cpu software_rendering=true\n")}
+        for name in ("go", "end"):
+            mark = dict(pid=pid, xid=window["xid"], monotonic_ns=self.result_body["linux"][name + "_ns"])
+            self.scratch_files[f"linux-{name}.json"] = json.dumps(mark).encode()
+        if malformed:
+            self.scratch_files["linux-go.json"] = b'{"pid":900,"xid":456,"monotonic_ns":100.0}'
+        sampled = perf_execution.threading.Event()
+
+        def sample(watcher, environ, run):
+            self.assertEqual(environ["DISPLAY"], window["display"])
+            self.assertEqual(watcher.harness_start, "9")
+            sampled.set()
+            return dict(start_ns=130, end_ns=190, xid=window["xid"], pid=pid, error=None)
+
+        def handler(step):
+            answer = self.fake_harness(step, False)
+            if interrupt:
+                raise KeyboardInterrupt
+            self.assertTrue(sampled.wait(3))
+            return answer
+
+        gate = perf_watcher_tests.FakeGate(handler)
+        icd = perf_linux_validation_tests.ICD
+        env = dict(HOME="/home/test", DISPLAY=":91", SONICTERM_PERF_X11_DISPLAY=":91", SONICTERM_PERF_XVFB_PID="101",
+                   VK_ICD_FILENAMES=icd, VK_DRIVER_FILES=icd)
+        host = perf_outcomes.Host(gate, self.table, self.front_run, self.home, self.temp_root, set(), env,
+                                  clock=lambda: perf_processes_tests.LAUNCH_UNIX_S, platform="linux")
+        plan = dataclasses.replace(perf_linux_validation_tests.linux_plan("S3", "head"), phase_kinds=1,
+                                   binary=Path("/b/perf_scenarios"), source_root=self.source_root)
+        self.evidence = Path(self.temporary.name) / "linux"
+        with mock.patch.object(perf_linux_focus, "sample_x11", side_effect=sample):
+            return perf_execution.execute_run(plan, host, self.evidence)
+
+    def test_linux_keeps_the_window_and_measurement_with_independent_focus_and_renderer(self):
+        # No Mac baseline is allowed on Linux, and the retained evidence must support independent replay.
+        outcome = self.linux_run()
+        self.assertEqual(perf_outcomes.classify_outcome(outcome), ("valid", []))
+        self.assertFalse((self.evidence / "front-samples.log").exists())
+        self.assertTrue(json.loads((self.evidence / "linux-focus.json").read_text())["samples"])
+        record = json.loads((self.evidence / "outcome.json").read_text())
+        self.assertEqual(record["harness_pid"], perf_watcher_tests.HARNESS_PID)
+        self.assertEqual(record["renderer"]["backend"], "Vulkan")
+        for name in ("linux-window.json", "linux-go.json", "linux-end.json"):
+            self.assertEqual((self.evidence / "scratch" / name).read_bytes(), self.scratch_files[name])
+
+    def test_linux_rejects_a_malformed_scratch_timestamp_even_if_numerically_equal(self):
+        # JSON numbers that compare equal in Python can still violate the monotonic integer contract.
+        outcome = self.linux_run(malformed=True)
+        self.assertIn("linux-go.json", str(outcome.focus.problems))
+
+    def test_linux_companions_bind_every_field_to_the_measured_display_and_result(self):
+        # Rejudge one valid run with one changed receipt at a time; Python's JSON reader normally drops duplicate keys.
+        outcome = self.linux_run()
+        self.assertEqual(perf_outcomes.classify_outcome(outcome), ("valid", []))
+        scratch = self.evidence / "scratch"
+        receipt = outcome.result["linux"]
+        display = receipt["window"]["display"]
+
+        def reject(expected, owned_display=display):
+            problems = perf_linux_focus.companion_problems(scratch, receipt, owned_display)
+            altered = dataclasses.replace(outcome, focus=dataclasses.replace(outcome.focus, problems=problems))
+            self.assertIn(expected, str(problems))
+            self.assertNotEqual(perf_outcomes.classify_outcome(altered)[0], "valid")
+
+        reject("display", ":92")
+        for name in ("linux-window.json", "linux-go.json", "linux-end.json"):
+            file = scratch / name
+            original = file.read_bytes()
+            fields = json.loads(original)
+            file.unlink()
+            reject(name)
+            for raw in (b"{", b"null", b"[]", json.dumps(dict(fields, extra=1)).encode(),
+                        b'{"pid":1,' + original[1:]):
+                with self.subTest(name=name, raw=raw):
+                    file.write_bytes(raw)
+                    reject(name)
+            for key, value in fields.items():
+                for wrong in (None, True, float(value) if type(value) is int else 91,
+                              value + 1 if type(value) is int else ":92"):
+                    with self.subTest(name=name, key=key, wrong=wrong):
+                        changed = fields.copy()
+                        if wrong is None:
+                            del changed[key]
+                        else:
+                            changed[key] = wrong
+                        file.write_text(json.dumps(changed), encoding="utf-8")
+                        reject(name)
+            file.write_bytes(original)
+        self.assertEqual(perf_linux_focus.companion_problems(scratch, receipt, display), [])
+
+    def test_gate_interruption_still_cleans_sessions_and_retains_the_attempt(self):
+        # The gate retains harness custody. An exception must still unwind the acknowledged PTY sessions.
+        with self.assertRaises(KeyboardInterrupt):
+            self.linux_run(interrupt=True)
+        self.assertEqual(sorted(self.table.kills), [500, 501, 510])
+        self.assertFalse(self.table.group_kills)
+        self.assertEqual(list(self.temp_root.iterdir()), [])
+        for name in ("scratch/linux-go.json", "scratch/result.json", "cleanup.json", "linux-focus.json", "outcome.json"):
+            self.assertTrue((self.evidence / name).is_file(), name)
+
+    def test_linux_cancellation_during_cleanup_is_deferred_until_evidence_is_safe(self):
+        # Invoke the registered callback, not a real signal. A first cancellation may arrive after run_step returns.
+        import signal
+        original = perf_execution.perf_sessions.cleanup_sessions
+
+        def cancel_then_clean(*args, **kwargs):
+            signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
+            return original(*args, **kwargs)
+
+        with perf_signals.StopSignals() as outer, mock.patch.object(perf_execution.perf_sessions, "cleanup_sessions", cancel_then_clean), \
+                self.assertRaises(perf_signals.Terminated) as raised:
+            self.linux_run()
+        self.assertEqual(sorted(self.table.kills), [500, 501, 510])
+        self.assertTrue((self.evidence / "cleanup.json").is_file())
+        self.assertTrue((self.evidence / "linux-focus.json").is_file())
+        self.assertEqual(perf_driver.stop_reason(raised.exception, outer), "cancelled by SIGINT")
+        with self.assertRaises(perf_signals.Terminated):
+            outer.check()  # The driver's pre-run check must refuse the next run.
+
+    def test_linux_two_cancellations_preserve_all_evidence_and_the_driver_signal_order(self):
+        # Invoke only Python callbacks. The second cancellation arrives after session and scratch cleanup.
+        import signal
+        cleanup = perf_execution.perf_sessions.cleanup_sessions
+        snapshot = perf_home.snapshot_home
+
+        def interrupt_cleanup(*args, **kwargs):
+            signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
+            return cleanup(*args, **kwargs)
+
+        def interrupt_snapshot(home):
+            if (self.evidence / "cleanup.json").exists():
+                signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+            return snapshot(home)
+
+        with perf_signals.StopSignals() as outer, mock.patch.object(perf_home, "snapshot_home", interrupt_snapshot), \
+                mock.patch.object(perf_execution.perf_sessions, "cleanup_sessions", interrupt_cleanup), \
+                self.assertRaises(perf_signals.Terminated) as raised:
+            self.linux_run()
+        for name in ("home-check.json", "footprints.json", "outcome.json", "cleanup.json", "linux-focus.json"):
+            with self.subTest(name=name):
+                self.assertTrue((self.evidence / name).is_file())
+        self.assertEqual(perf_driver.stop_reason(raised.exception, outer), "cancelled by SIGINT, then SIGTERM")
+        with self.assertRaises(perf_signals.Terminated):
+            outer.check()
 
     def test_deadline_case_kills_the_harness_group_and_cleanup_ends_the_sessions(self):
         # Killed at GO like a step deadline: no result, every PTY session still ended by cleanup.

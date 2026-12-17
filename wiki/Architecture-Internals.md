@@ -201,6 +201,13 @@ correctness, not only speed.
   any key change while an overlay is active in the old or new key, the degraded
   path and the first frame damage the whole surface; a class change on an
   alternate-screen pane damages that pane.
+- A local drag reuses its last selection only after checking the press pane,
+  tab, screen, grid size and eviction state. The grid incarnation, content
+  sequence, viewport, cursor, mode and committed selection must still match.
+  An edit beside a selected word can change its boundary. Leaving the pressed
+  cell cancels a prompt click even when the pointer comes back. Revalidation
+  checks only retained rows in the selection for newer stamps, then compares
+  the selected cells and interior wrap marks if needed.
 - Narrow damage relies on assembling every primitive that meets it, drawn in
   order under the scissor. `Noop` (an unchanged key, revision-only dirt all
   scrolled out of view, or a changed key with empty damage and no dirty live row)
@@ -430,8 +437,10 @@ after the source, with its guards, is dropped, so a PTY write can land between a
 presentation. The renderer clears no grid dirt. A presented frame returns one metadata
 `AckReceipt` per acknowledged pane: its index, pane id, revision, dirty generation, size
 generation, screen epoch, and rows. The window keeps them as its pending set. At its next
-successful collection, after viewport reconciliation and before planning, a receipt applies
-only when the same parser is held and the grid's size generation and screen epoch still match.
+successful collection, after viewport reconciliation and before planning, the window
+checks the pane id at the saved index. If the slot is absent or the id differs, it searches
+the held guards by pane id. A receipt applies only when the same parser is held and the
+grid's size generation and screen epoch still match.
 It then clears the receipt's rows that were last dirtied at or before the receipt's dirty
 generation, and keeps every row dirtied after assembly: each dirty row records the generation
 that set it. A resize or a screen switch renumbers the rows, so such a receipt is dropped, its
@@ -833,9 +842,13 @@ application cursor bit 4); pane construction and the parser test hooks store it
 too. One `Relaxed` store keeps the five bits coherent. No freshness bound is
 needed, because pointer events and mode changes are already unordered: a move
 during a parse routes with the last completed parse's modes. The main and child
-motion, wheel and press routes read only that byte. Parser locks remain only for
-the child scrollbar-drag viewport baseline, `LocalScrollback` wheel scrolling and
-grid resize.
+motion, wheel and press routes read that byte for protocol selection. Local
+scrollback wheel input and grid resize still take the parser lock. Scrollbar
+motion only probes it. A busy thumb's last position is committed under the next
+coherent frame's guards after viewport reconciliation, before receipt application.
+The press pane, parser, tab activation, owner epoch, grid instance, screen, size
+and viewport writes must still match. Eviction alone rebases the projection;
+a deliberate new pin or release supersedes the pending target.
 
 Each pane has one `output_outstanding` token, an `Arc<AtomicBool>` its VT worker
 shares, which travels with the pane across transfers. A targeted flush swaps it to
@@ -932,23 +945,28 @@ histogram. With counters off, neither token is created; what remains is the
 and no allocation. These are totals per phase; they do not attribute a
 worker's wait to a particular frame.
 
-With counters on, the App also keeps raw guard-correlation records for an offline
-join, in `guard_correlation.rs`. Each pane's VT worker registers its section in
+Desktop shells collect these totals without retaining raw records. An `App`
+constructed directly with counters enabled, or a caller that forces counters on
+before the first window or pane, also records raw guard data for an offline join
+in `guard_correlation.rs`. In this mode each pane's VT worker registers its section in
 that pane's log before the `before_lock` read, outside the parser-guard scope,
 and publishes it with the section counters' own `before_lock` and `locked_at`
 reads. A section that unwinds is abandoned after its parser guard drops, so the
-log mutex is never taken while a parser guard is held. Each counting collection
+log mutex is never taken while a parser guard is held. Optional S13 release
+bounds share the section identity and swap under that same mutex. The UI keeps
+failed acquisition intervals in its own span store. Both are logged after the
+take, separately from V1. See [Logging](Logging). Each counting collection
 issues a collection identity before its first parser acquisition and notes each guard as
 it is acquired. The custody's single release read ends both the custody total and
-every span of that collection; past 16 guards one hull covers the rest. Every
+every span of that collection; past 32 guards one hull covers the rest. Every
 buffer is allocated before recording and again before each take, so recording
 never allocates. A record that does not fit is counted, a located one adds a loss
 interval, and nothing is overwritten. Section, collection and take sequences stop
 at `u64::MAX`, and a refusal issues no identity. Every time counts from one
 process-wide clock epoch, set on first use; a time that cannot be converted is
 counted as unlocated. `App::take_guard_correlation_v1` swaps each log under its
-own mutex and never takes a parser lock. It returns `GateOff` without counters,
-and prunes a closed log once it is drained with nothing pending. The App
+own mutex and never takes a parser lock. It returns `GateOff` without raw recording,
+even if totals are enabled, and prunes a closed log once it is drained with nothing pending. The App
 correlates nothing itself.
 
 `PtyHandle::into_teardown` publishes closing and transfers the owned payload

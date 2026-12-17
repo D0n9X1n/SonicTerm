@@ -276,8 +276,8 @@ impl Probe {
         }
         let hold_ms = match phase.end {
             PhaseEnd::Hold(hold_ms) => hold_ms,
-            // `print` ends on its sentinel; its checks count appearances, not a cadence.
-            // `print` ends on its sentinel and `input` when its typing settles; neither checks a cadence.
+            // These phases have no sampling cadence to check. Strip sync can extend the
+            // `print` counter window, but the sentinel still marks completion.
             _ if matches!(phase.name, "print" | "input" | "glyphs" | "held" | "program") => 0,
             // When: the phase neither holds nor prints, it has no cadence to check.
             _ => return None,
@@ -418,6 +418,11 @@ impl Probe {
 impl Probe {
     /// When the driver's next input is due; for typing and the wheel, also when they end.
     pub(super) fn driver_due(&self) -> Option<Instant> {
+        #[cfg(any(target_os = "linux", all(test, unix)))]
+        if let Some(deadline) = self.linux.as_ref().and_then(|state| state.present_deadline) {
+            // When: the last input has already settled, its past due time must not spin the loop.
+            return Some(deadline);
+        }
         match &self.driver {
             DriverState::None => None,
             DriverState::Typing(typing) => typing.next_due(),

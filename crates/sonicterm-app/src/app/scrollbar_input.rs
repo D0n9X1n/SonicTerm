@@ -130,6 +130,10 @@ pub fn page_down(view_top: u64, viewport_rows: u16, total_rows: u64) -> u64 {
     view_top.saturating_add(viewport_rows as u64).min(max_view_top)
 }
 
+#[path = "scrollbar_input_thumb.rs"]
+mod thumb;
+pub(in crate::app) use thumb::ThumbBinding;
+
 use super::viewport_anchor::ViewportBaseline;
 use super::App;
 use sonicterm_gpu::core::GpuRenderer;
@@ -167,7 +171,12 @@ impl App {
     /// Returns [`HitOutcome::Miss`] (and stays a no-op) when there is no
     /// active pane / no renderer / the click is outside the bar — the
     /// caller then falls through to the existing selection path.
-    pub(crate) fn scrollbar_hit_at(&self, press_x: f32, press_y: f32) -> HitOutcome {
+    pub(super) fn scrollbar_hit_at(
+        &self,
+        press_x: f32,
+        press_y: f32,
+        binding: &mut Option<ThumbBinding>,
+    ) -> HitOutcome {
         let Some(main) = self.main() else {
             // When: main() yields no window state, so there are no pane rects
             // to hit-test and the caller keeps its selection handling.
@@ -215,6 +224,7 @@ impl App {
         let viewport_rows = grid.rows;
         let total_rows = grid.scrollback_len() as u64 + viewport_rows as u64;
         let view_top = pane.resolved_view_top(grid);
+        *binding = ThumbBinding::capture(main, active_id, grid);
         drop(parser);
         // Match the renderer's DPI-scaled bar width so the whole drawn thumb
         // is grabbable, not just the rightmost 8px.
@@ -229,15 +239,6 @@ impl App {
             Point::new(press_x, press_y),
             SCROLLBAR_WIDTH_PX * scale,
         )
-    }
-
-    /// Compute the new `view_top` for an in-flight scrollbar drag, given
-    /// the latest logical-px cursor position. Returns `None` if no drag
-    /// is active on the main window.
-    pub(crate) fn scrollbar_drag_apply(&self, cursor_x: f32, cursor_y: f32) -> Option<(u64, u64)> {
-        let main = self.main()?;
-        let state = main.scrollbar_drag.as_ref()?;
-        Some((state.pane_id, apply_drag_at(state, Point::new(cursor_x, cursor_y))))
     }
 
     /// Apply a track-click page jump on the active pane.
@@ -332,11 +333,12 @@ impl App {
 
     /// Hit-test a logical-px pointer on the active pane's scrollbar in the
     /// child window `win_id`.
-    pub(crate) fn scrollbar_hit_at_in_child(
+    pub(super) fn scrollbar_hit_at_in_child(
         &self,
         win_id: WindowId,
         press_x: f32,
         press_y: f32,
+        binding: &mut Option<ThumbBinding>,
     ) -> HitOutcome {
         let Some(child) = self.registry.windows.get(&win_id) else {
             // When: windows has no entry for win_id, so there is no child
@@ -381,6 +383,7 @@ impl App {
         let viewport_rows = grid.rows;
         let total_rows = grid.scrollback_len() as u64 + viewport_rows as u64;
         let view_top = pane.resolved_view_top(grid);
+        *binding = ThumbBinding::capture(child, active_id, grid);
         drop(parser);
         // Match the renderer's DPI-scaled bar width.
         let scale = child.renderer.as_ref().map_or(1.0, GpuRenderer::scale_factor);
@@ -394,19 +397,6 @@ impl App {
             Point::new(press_x, press_y),
             SCROLLBAR_WIDTH_PX * scale,
         )
-    }
-
-    /// Apply an in-flight scrollbar drag in the child window `win_id`,
-    /// returning `(pane_id, new_view_top)` if a drag is active.
-    pub(crate) fn scrollbar_drag_apply_in_child(
-        &self,
-        win_id: WindowId,
-        cursor_x: f32,
-        cursor_y: f32,
-    ) -> Option<(u64, u64)> {
-        let child = self.registry.windows.get(&win_id)?;
-        let state = child.scrollbar_drag.as_ref()?;
-        Some((state.pane_id, apply_drag_at(state, Point::new(cursor_x, cursor_y))))
     }
 
     /// Page the active pane's scrollbar in the child window `win_id`.

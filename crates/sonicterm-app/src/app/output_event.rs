@@ -18,6 +18,55 @@ pub(super) enum OutputEvent {
 }
 
 impl App {
+    /// A future frame already armed for this owner can carry another ordinary flush.
+    /// Verify the live deadline too: a monitor, IME or pacing change can stale the saved one.
+    fn has_streaming_wake(&self, owner: WindowId, pane_id: u64, now: Instant) -> bool {
+        use super::display_link::PacingMode;
+        use super::spawn_pane::{published_resets, read_published_sync};
+
+        let window = &self.registry.windows[&owner];
+        let state = &window.redraw;
+        if !state.streaming_output_only()
+            || !window.frame_deadlines_allowed()
+            || window.sync_frame_forced()
+            || window.retry_not_before.is_some()
+        {
+            // When: streaming_output_only is false or the window is suppressed, forced or retrying,
+            // admission must handle the request itself.
+            return false;
+        }
+        let software = self.software_render_degrade;
+        let live = match state.pacing {
+            Some(PacingMode::Timer) => true,
+            Some(PacingMode::Link) => {
+                !software
+                    && window.display_link.source.is_some()
+                    && state.link_live.is_some()
+                    && state.link_live == window.display_link.native_generation
+            }
+            None => false,
+        };
+        if !live {
+            // When: pacing lost its live source, a stale timer entry cannot stand in for a request.
+            return false;
+        }
+        let pane = &window.panes[&pane_id];
+        let sync = read_published_sync(&pane.sync_word, &pane.sync_deadline_word);
+        if sync.set || sync.resets != published_resets(pane.presented_sync_resets) {
+            // When: sync is open or a reset has not presented, admission must recheck the update.
+            return false;
+        }
+        let period =
+            effective_frame_period(software, window.ime.is_composing(), state.monitor_period);
+        let deadline = window.frame_deadline(period, software);
+        deadline > now
+            && self.redraw_due.iter().any(|work| {
+                work.owner == Some(owner)
+                    && work.cause == redraw::DueCause::Frame
+                    && work.deadline == deadline
+            })
+    }
+
     /// Service one output event; both output arms of `do_user_event` call only this.
     ///
     /// `Explicit` counts the request, arms the Windows foreground probe, runs command
@@ -70,7 +119,16 @@ impl App {
                     .is_some_and(|window| window.visible_output_advanced());
                 // Only the Output request is the check's outcome; a chrome-only request leaves it `None`.
                 let mut outcome = OutputCheckOutcomeV1::None;
-                if visible {
+                if visible
+                    && !chrome
+                    && owner == window_id
+                    && self.has_streaming_wake(owner, pane_id, now)
+                {
+                    // The armed wake owns the next request. Mark the newer generation without
+                    // sliding that deadline or reporting a native ask to the echo timeline.
+                    self.mark_window_redraw(owner, RedrawCause::Output);
+                } else if visible {
+                    // When: visible output lacks a shareable wake, request it on the pane's current owner.
                     outcome = self.request_owner_redraw(owner, RedrawCause::Output);
                 } else if chrome {
                     // When: only tab-bar command chrome changed, the frame repaints chrome, not output.

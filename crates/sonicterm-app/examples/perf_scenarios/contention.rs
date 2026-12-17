@@ -17,7 +17,7 @@ pub(crate) const MAX_FLOOD_GAP_MS: u64 = 1_000;
 pub(crate) const OBSERVE_EVERY_MS: u64 = 100;
 /// The longest one look waits for the flooding pane's parser: the frame collection's own budget.
 /// Read only by the probe, which runs where the harness measures (macOS and Windows).
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub(crate) const OBSERVE_WAIT: std::time::Duration = std::time::Duration::from_millis(2);
 
 /// One measured phase's flood progress, in ms since the phase began.

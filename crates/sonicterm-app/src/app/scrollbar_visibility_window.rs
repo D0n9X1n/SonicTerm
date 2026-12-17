@@ -187,6 +187,7 @@ impl super::super::WindowState {
         mode: ScrollbarMode,
         now: Instant,
     ) {
+        self.thumb_binding = None;
         self.scrollbar_drag = Some(drag);
         self.retarget_scrollbars(mode, now);
     }
@@ -197,6 +198,8 @@ impl super::super::WindowState {
     /// pointer off the gutter, so the next decision reclassifies it from where the pointer is.
     pub(crate) fn end_scrollbar_drag(&mut self, mode: ScrollbarMode, now: Instant) -> bool {
         let ended = self.scrollbar_drag.take().is_some();
+        // A release preserves only an outstanding position. Explicit cancellation clears it too.
+        self.thumb_binding = self.thumb_binding.take().filter(|binding| binding.pending());
         // An ended thumb drag leaves the gutter owner it held to be recomputed at the next decision.
         self.native_cursor.reclassify |= ended;
         self.retarget_scrollbars(mode, now);

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import os
+from pathlib import Path
 import re
 from typing import Callable, Iterable, Mapping, NamedTuple, Sequence
 
@@ -58,6 +59,35 @@ def host_block(outputs: Mapping[str, str], monitor: Mapping | None = None) -> li
         f"{'; '.join(display_lines) if display_lines else UNAVAILABLE}",
         f"- Measurement display: {perf_sets.describe_display(monitor)}",
         f"- Power: {power[1] if power else UNAVAILABLE}; Low Power Mode {low_power_text}",
+    ]
+
+
+def linux_host_outputs(environ: Mapping[str, str]) -> dict[str, str]:
+    """Read only machine facts and the private display, without collecting the node name or environment."""
+    def field(filename: str, pattern: str) -> str:
+        try:
+            match = re.search(pattern, Path(filename).read_text(encoding="utf-8", errors="replace"), re.M)
+        except OSError:
+            return UNAVAILABLE
+        return match[1].strip().strip('"') if match else UNAVAILABLE
+
+    memory_kib = field("/proc/meminfo", r"^MemTotal:[ \t]+([0-9]+) kB$")
+    return {"os": field("/etc/os-release", r"^PRETTY_NAME=(.+)$"),
+            "cpu": field("/proc/cpuinfo", r"^model name[ \t]*:[ \t]*(.+)$"),
+            "memory": f"{int(memory_kib) / 1024 ** 2:.0f} GiB" if memory_kib.isdigit() else UNAVAILABLE,
+            "display": environ.get("DISPLAY", UNAVAILABLE)}
+
+
+def host_block_linux(outputs: Mapping[str, str], monitor: Mapping | None, renderer: Mapping | None) -> list[str]:
+    """Use the accepted runs' display and adapter; display teardown follows the last report write."""
+    import perf_sets
+    return [
+        "- Linux software-only comparison: informational, not a hardware GPU measurement.",
+        f"- Machine: {outputs['cpu']}, {outputs['memory']}",
+        f"- OS: {outputs['os']}",
+        f"- Adapter: {perf_font_diagnostics.describe_renderer(renderer)}",
+        f"- Measurement display: private X11/Xvfb {outputs['display']}, {perf_sets.describe_display(monitor)}",
+        "- Display setup and teardown evidence: `linux-display.json`",
     ]
 
 

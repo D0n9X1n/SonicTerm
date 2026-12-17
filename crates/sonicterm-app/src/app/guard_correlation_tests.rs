@@ -11,6 +11,65 @@ use crate::app::frame_counters::{clock_epoch, epoch_in, AppFrameCounters};
 use crate::app::guard_custody::{start_at, CustodyTotals, GuardCustody};
 use crate::lib_tests::CountAllocations;
 
+/// Exercise the shared shell startup path without a native window or process-wide tracing setup.
+fn debug_desktop() -> crate::app::App {
+    use tracing_subscriber::{layer::SubscriberExt, EnvFilter, Registry};
+    let subscriber = Registry::default().with(EnvFilter::new("warn,frame_counters=debug"));
+    sonicterm_logging::test_capture::with_default(subscriber, || {
+        crate::shell::LinuxShell::new(Default::default(), Default::default(), Default::default())
+            .into_app_for_test()
+    })
+}
+
+/// Counters survive pane retirement, but a desktop with no trace reader must never allocate
+/// recording buffers, even temporarily during startup or while publishing the pane's output.
+#[test]
+fn desktop_debug_counts_retired_panes_without_raw_buffers() {
+    let before = RECORDER_ALLOCATIONS.with(Cell::get);
+    let mut app = debug_desktop();
+    for _ in 0..100 {
+        let pane = app.__test_seed_counting_tab("churn");
+        let window = app.__test_main_window_id().unwrap();
+        assert_eq!(app.__test_publish_pane_output(window, pane, b"a"), [window]);
+        app.__test_invoke_close_active_pane();
+        assert!(app.main_panes().unwrap().is_empty());
+    }
+    let totals = app.frame_counters_snapshot().unwrap();
+    assert_eq!(totals.app.count("parse_bytes"), Some(100));
+    assert_eq!(totals.app.count("parser_sections"), Some(100));
+    assert_eq!(app.force_frame_counters_on(), Err(crate::app::FrameCountersTooLate));
+    assert_eq!(RECORDER_ALLOCATIONS.with(Cell::get) - before, 0);
+    assert!(matches!(app.take_guard_correlation_v1(), GuardCorrelationTakeV1::GateOff));
+}
+
+/// Direct consumers keep tracing-enabled records. Explicit opt-in before the first pane must
+/// also upgrade a counting desktop without replacing its accumulated statistics.
+#[test]
+fn direct_and_forced_consumers_keep_raw_evidence() {
+    use tracing_subscriber::{layer::SubscriberExt, EnvFilter, Registry};
+    let subscriber = Registry::default().with(EnvFilter::new("warn,frame_counters=debug"));
+    let direct = sonicterm_logging::test_capture::with_default(subscriber, || {
+        crate::app::App::new(Default::default(), Default::default(), Default::default())
+    });
+    let mut forced = debug_desktop();
+    let original = Arc::clone(&forced.frame_counters.as_ref().unwrap().vt);
+    forced.force_frame_counters_on().unwrap();
+    assert!(Arc::ptr_eq(&original, &forced.frame_counters.as_ref().unwrap().vt));
+    for mut app in [direct, forced] {
+        let pane = app.__test_seed_counting_tab("record");
+        let window = app.__test_main_window_id().unwrap();
+        assert_eq!(app.__test_publish_pane_output(window, pane, b"a"), [window]);
+        app.__test_invoke_close_active_pane();
+        let GuardCorrelationTakeV1::Taken(batch) = app.take_guard_correlation_v1() else {
+            panic!("the consumer must receive the retired pane's log");
+        };
+        assert_eq!(batch.panes.len(), 1);
+        assert_eq!(batch.panes[0].pane_id, pane);
+        assert!(batch.panes[0].closed);
+        assert_eq!(batch.panes[0].records.len(), 1);
+    }
+}
+
 /// The run clock's epoch, set before a test reads any correlation time.
 fn epoch() -> Instant {
     clock_epoch()
@@ -308,18 +367,44 @@ fn spans_count_open_collections_and_store_overflow() {
     assert!(!spans_accounted(&omitted), "a span omitted from a multi-pane collection is caught");
 }
 
-/// T9b: beyond 16 guards one conservative hull covers the overflow; a failed overflow read makes it
+/// One collection must retain the identities and clock reads of every pane in the widest layout.
+#[test]
+fn wide_collections_keep_each_guard_until_the_shared_release() {
+    epoch();
+    for count in [1_u64, 16, 17, 32] {
+        let store = Rc::new(RefCell::new(SpanStore::starting_at(1)));
+        let mut collection = SpanCollection::open(&store);
+        with_clock(stepping(100, 10), || {
+            for pane_id in 1..=count {
+                collection.note_guard(pane_id);
+            }
+        });
+        collection.close(Some(10_000));
+        let batch = take_spans(&store);
+        assert_eq!(batch.spans.len(), count as usize);
+        assert!(spans_accounted(&batch) && batch.losses.is_empty());
+        for (index, span) in batch.spans.iter().enumerate() {
+            assert_eq!((span.collection_seq, span.pane_id), (1, index as u64 + 1));
+            assert_eq!((span.acquired_ns, span.released_ns), (100 + index as u64 * 10, 10_000));
+        }
+    }
+}
+
+/// Beyond the inline limit one conservative hull covers the overflow; a failed overflow read makes it
 /// unlocated; a partial failure and an unwind close through the custody the same way.
 #[test]
-fn guards_past_sixteen_become_one_hull() {
+fn guards_past_inline_capacity_become_one_hull() {
     epoch();
-    for guards in [17_usize, 20] {
+    for guards in [INLINE_GUARDS + 1, INLINE_GUARDS + 4] {
         let store: SharedSpanStore = Rc::new(RefCell::new(SpanStore::starting_at(1)));
         with_clock(stepping(100, 10), || collect(&store, guards, Some(10_000)));
         let batch = take_spans(&store);
         assert_eq!(batch.spans.len(), INLINE_GUARDS);
         assert_eq!(batch.spans_dropped_located, guards as u64 - INLINE_GUARDS as u64);
-        assert_eq!(batch.losses, vec![LossIntervalV1 { from_ns: 100 + 16 * 10, to_ns: 10_000 }]);
+        assert_eq!(
+            batch.losses,
+            vec![LossIntervalV1 { from_ns: 100 + INLINE_GUARDS as u64 * 10, to_ns: 10_000 }]
+        );
         assert!(spans_accounted(&batch));
     }
     let store: SharedSpanStore = Rc::new(RefCell::new(SpanStore::starting_at(1)));
@@ -327,34 +412,37 @@ fn guards_past_sixteen_become_one_hull() {
     with_clock(
         move || {
             reads += 1;
-            if reads == 18 {
+            if reads == INLINE_GUARDS as u64 + 2 {
                 before_epoch()
             } else {
                 at(reads * 10)
             }
         },
-        || collect(&store, 18, Some(10_000)),
+        || collect(&store, INLINE_GUARDS + 2, Some(10_000)),
     );
     let batch = take_spans(&store);
-    assert_eq!((batch.spans.len(), batch.spans_dropped_unlocated, batch.loss_events), (16, 2, 0));
+    assert_eq!(
+        (batch.spans.len(), batch.spans_dropped_unlocated, batch.loss_events),
+        (INLINE_GUARDS, 2, 0)
+    );
     for unwind in [false, true] {
         let store: SharedSpanStore = Rc::new(RefCell::new(SpanStore::starting_at(1)));
         let totals = Arc::new(CustodyTotals::default());
         let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
             let (custody, _dispatch) = start_at(&totals, epoch());
             let mut custody = custody.with_spans(Some(SpanCollection::open(&store)));
-            for _ in 0..18 {
+            for _ in 0..INLINE_GUARDS + 2 {
                 custody.note_guard(4);
             }
             if unwind {
-                panic!("the collection unwinds after 18 guards");
+                panic!("the collection unwinds during overflow");
             }
         }));
         assert_eq!(outcome.is_err(), unwind);
         let batch = take_spans(&store);
         assert_eq!(
             (batch.spans.len(), batch.spans_dropped_located, batch.open_collections),
-            (16, 2, 0)
+            (INLINE_GUARDS, 2, 0)
         );
         assert_eq!(
             totals.custodies.load(Ordering::Relaxed),
@@ -456,8 +544,8 @@ fn the_epoch_is_set_once_and_shared() {
     assert!(epoch_ns(Instant::now()).is_some(), "a gate-on read converts as located");
 }
 
-/// T11: section recording to and past capacity, loss merging, abandonment, custody for 1, 16, 17 and 20
-/// guards, the span store to and past capacity with overflow hulls and loss merging, recording after a take
+/// T11: section recording to and past capacity, loss merging, abandonment, custody through inline
+/// overflow, the span store to and past capacity with overflow hulls and loss merging, recording after a take
 /// and a worker thread's sections allocate nothing; inside a log's locked swap nothing is allocated; a whole
 /// take allocates exactly its replacements and its transfer vectors.
 #[test]
@@ -477,7 +565,7 @@ fn recording_never_allocates() {
     for _ in 0..=ABANDONED_CAPACITY {
         drop(log.register());
     }
-    for guards in [1_usize, 16, 17, 20] {
+    for guards in [1_usize, 16, 17, 32, INLINE_GUARDS + 1, INLINE_GUARDS + 4] {
         let (custody, dispatch) = start_at(&totals, epoch());
         let mut custody = custody.with_spans(Some(SpanCollection::open(&store)));
         for _ in 0..guards {
@@ -495,7 +583,7 @@ fn recording_never_allocates() {
     for _ in 0..SPAN_CAPACITY / INLINE_GUARDS + LOSS_CAPACITY * 2 {
         collect(&span_store, INLINE_GUARDS, Some(u64::MAX / 2));
     }
-    for guards in [17_usize, 20] {
+    for guards in [INLINE_GUARDS + 1, INLINE_GUARDS + 4] {
         collect(&span_store, guards, Some(u64::MAX / 2));
     }
     assert_eq!(counter.count(), 0, "span recording to and past capacity allocated");
@@ -580,8 +668,10 @@ fn record_and_metadata_sizes() {
         "guard-correlation metadata: log {log_meta} B, store {store_meta} B, collection {collection} B, \
          custody {custody} B"
     );
-    assert!(log_meta <= 256 && store_meta <= 192, "log {log_meta}, store {store_meta}");
-    // The inline guards dominate: 16 × 24 B, with the store handle, the identity and the overflow summary.
-    assert!(collection <= 16 * 24 + 64, "collection {collection}");
+    // A counters build adds one optional pointer per log and per store, even when unarmed.
+    let log_limit = 256 + usize::from(cfg!(feature = "perf-counters")) * size_of::<usize>();
+    assert!(log_meta <= log_limit && store_meta <= 192, "log {log_meta}, store {store_meta}");
+    // The inline guards dominate: one 24 B slot each, with the store handle, the identity and the overflow summary.
+    assert!(collection <= 32 * 24 + 64, "collection {collection}");
     assert!(custody <= collection + 32, "custody {custody}");
 }

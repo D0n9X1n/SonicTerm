@@ -235,6 +235,26 @@ impl Probe {
             status = Status::Invalid;
             invalid_reason = Some(format!("frame counters: {reason}"));
         }
+        #[cfg(any(target_os = "linux", all(test, unix)))]
+        if status == Status::Valid
+            && self.linux.is_some()
+            && (!settled
+                || self
+                    .phases
+                    .iter()
+                    .any(|phase| !linux::valid_cpu(phase.cpu_user_s, phase.cpu_system_s)))
+        {
+            // When: getrusage failed or regressed, even an otherwise complete phase lacks CPU evidence.
+            status = Status::Invalid;
+            invalid_reason = Some("unsettled session or invalid process CPU reading".into());
+        }
+        #[cfg(any(target_os = "linux", all(test, unix)))]
+        if status == Status::Valid {
+            if let Some(reason) = self.linux_problem() {
+                status = Status::Invalid;
+                invalid_reason = Some(reason);
+            }
+        }
         // The same measurements progress.json records, copied rather than taken.
         let measured = self.measurements();
         RunResult {
@@ -283,7 +303,10 @@ impl Probe {
             "The example runs the same App, renderer, PTY and VT as the shipping binary; platform main() setup (menus, crash markers, breadcrumb recording) is outside the measurement on both sides.".to_owned(),
             "A measurement ends when the dispatch returns, not at scanout.".to_owned(),
             "Hypothesis: the first about_to_wait after the first present fills the default warm pool of one; the pool is not observable from outside the crate.".to_owned(),
+            #[cfg(not(target_os = "linux"))]
             "The window takes focus only from a synthetic Focused(true) before setup; native Focused events are recorded and dropped.".to_owned(),
+            #[cfg(target_os = "linux")]
+            "The App receives synthetic setup focus. GO also requires native X11 focus and window.has_focus(); native focus loss invalidates the measurement.".to_owned(),
             "Completion is proven only by the sentinel in the parsed grid; done/<role> files are never read.".to_owned(),
         ];
         if self.has_typing() {
@@ -334,6 +357,8 @@ impl Probe {
         if self.outcome.is_some() {
             return false;
         }
+        #[cfg(any(target_os = "linux", all(test, unix)))]
+        let (status, reason) = self.linux_end(status, reason);
         match &reason {
             Some(reason) => {
                 tracing::warn!(target: LOG_TARGET, status = status.as_str(), %reason, "perf_scenarios run ended early");

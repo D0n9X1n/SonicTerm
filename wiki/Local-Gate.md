@@ -569,7 +569,9 @@ until at least 5 s after its workload starts instead of 60 s, and S3 floods
 flood worked, with no timing and no threshold: eight `role_grids` equal within one
 cell per axis (a split's rounding), a `contention.flood` phase record for `typing`
 and `tail` whose `advanced` count (readings that showed more scrolled lines than the
-reading before them) is at least 1 in each, and at least one typing sample. The
+reading before them) is at least 1 in each, and all 300 injection records with at
+least one credited echo among the final 100. This catches a run where only the
+first screen of input matches the predicted cells. The
 receipts are recorded without frame counters, which the smoke's debug build lacks.
 It adds about a minute to each macOS smoke run. The first two cases pass when their results
 match the result schema, focus is safe under the rule below, and cleanup leaves

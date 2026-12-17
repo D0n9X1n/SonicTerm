@@ -49,6 +49,12 @@ impl Probe {
         self.main_id = Some(window.id());
         // The first-present bound counts from here, so App construction is outside it.
         self.first_present_bound.window_opened(Instant::now());
+        #[cfg(any(target_os = "linux", all(test, unix)))]
+        if let Some(state) = self.linux.as_mut() {
+            if let Err(reason) = state.publish_window(&self.scratch, &window) {
+                self.invalidate(event_loop, reason);
+            }
+        }
     }
 }
 
@@ -67,6 +73,14 @@ impl Probe {
             return;
         }
         let is_main = self.main_id == Some(window_id);
+        #[cfg(any(target_os = "linux", all(test, unix)))]
+        if let Some(state) = self.linux.as_mut() {
+            state.observe(Dispatch::Native, is_main, &event);
+            if is_main && state.pointer_rest(&mut self.native_pointer, &event) {
+                // When: X11 reports the startup pointer at rest, do not forward it as physical input.
+                return;
+            }
+        }
         let arrival = match &event {
             WindowEvent::RedrawRequested => Arrival::Redraw,
             WindowEvent::Focused(_) if is_main => Arrival::Focus,
@@ -275,6 +289,14 @@ impl Probe {
             // When: the App asked to exit, for example after a last-window close, the run cannot complete.
             self.invalidate(event_loop, "the App requested exit".to_owned());
             return;
+        }
+        if self.current_phase().and_then(|phase| self.history_observation(phase)).is_some() {
+            // The strip can consume the frame's trim facts in this turn. Check once after sync
+            // rather than waiting for a redraw that an already settled window might never send.
+            self.advance(event_loop);
+            if self.stage == Stage::Done {
+                return;
+            }
         }
         if self.stage == Stage::Startup && self.first_present {
             // The end of the first about_to_wait after a present is the warm-pool barrier; its instant

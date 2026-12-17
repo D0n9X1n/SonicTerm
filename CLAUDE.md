@@ -385,22 +385,22 @@ a reproduction.
   `perf-full` pipeline and an unbounded release pipeline. Local runs only make
   sure it works.** Every before/after
   perf number comes from the `Performance comparison` workflow
-  (`.github/workflows/perf.yml`) on GitHub-hosted macOS and Windows runners,
+  (`.github/workflows/perf.yml`) on GitHub-hosted runners,
   never from a local comparison: a developer's machine is in use, and its
   input, focus changes and load invalidate runs or widen the noise.
   - **Layout:** `scripts/perf-shards.json` holds three profiles, `core`, `full`
-    and `release`, each a list of partitions per platform (a name, its variants,
+    and `release`, each with macOS and Windows partitions (a name, its variants,
     the variants that also run S9's laps set and, optionally, the only variants
     that run the counters set). One `plan` job (`Plan the
     comparison`, on Ubuntu) decides eligibility, resolves the base and head SHAs
-    once and emits each platform's matrix through `scripts/perf_shards.py`, which
+    once and emits the two matrices through `scripts/perf_shards.py`, which
     refuses a layout that breaks a rule. Every comparison job
     (`<platform> before/after comparison (<partition>)`) builds both refs itself
     and runs them interleaved on its own runner; every comparison passes
     `--require-base`. The `Performance comparison result` job reads the
-    eligibility itself and passes only when the plan and every comparison job
-    succeeded, so a skipped plan never passes. Only an eligible run publishes
-    that name (an ineligible run's skipped result shows its unevaluated name
+    eligibility itself and passes only when `plan`, `compare-macos` and
+    `compare-windows` succeed, so a skipped plan never passes. Only an eligible
+    run publishes that name (an ineligible run's skipped result shows its unevaluated name
     expression), and eligible runs share one workflow-level concurrency group.
     Merge evidence is that job's SUCCESS in the exact eligible run on the exact
     head, read by run id (`gh run view <run-id>`), never by check name alone as
@@ -418,7 +418,7 @@ a reproduction.
     laps, and a release profile without LTO (16 codegen units, the same for both
     refs). Under `--short` a variant whose `--list` entry declares `run_caps`
     takes min(requested, cap) runs per side in every set (`S7` 3, `S2/flood` 2,
-    `S1/atlas-retry` 2, `S6/rest` 2, `S8/history` 2, `S11/release` 1, `S1/status-line` 1,
+    `S1/atlas-retry` 2, `S6/rest` 2, `S8/history` 2, `S8/dense-stream` 2, `S11/release` 1, `S1/status-line` 1,
     `S12/status-line` 1, `S13/default` 1 and `S13/sustained-4` 2 on both
     platforms, `S11/gdi` and `S11/wgpu` 2 on Windows, `S2/glide` 1 and
     `S11/kitty-placeholders` 2 on macOS), its rows read `(runs N of M)`, and
@@ -435,12 +435,23 @@ a reproduction.
     (`scripts/perf-critical-path.py` accounts for it), when you add scenarios or
     change the workflow: rebalance the partitions from measured per-variant
     times or shorten the runs, never drop the budget.
+  - **Linux (`perf-full` PR with a base only):** `compare-linux` runs one fixed
+    `Linux before/after comparison (full-software)` job on `ubuntu-latest`,
+    outside the matrices. Use the planned SHAs and head harness with
+    `--require-base --short --runs 2 --scenario S2 S3 S7`: defaults only, timed
+    sets only, no fallback. Require matching Mesa lavapipe (Vulkan on CPU),
+    isolated Xvfb/Openbox at scale 1, main-window focus, workload presentations
+    and settled cleanup. Never run it on a user’s Linux desktop. Check this job's
+    SUCCESS separately: its numbers are informational and `perf-result` does
+    not depend on it. Its queue and finish count toward the same 45 minutes
+    (`scripts/perf-critical-path.py --profile full`). No Linux core or tag run.
   - **Release pipeline (`release` profile):** runs for each pushed release tag
     and may take hours. It compares the previous release tag with the new one
     using full-length runs and the shipping release profile: three timed runs a
     side, S9's laps set, and two counters runs a side only for the variants whose
     counters a release reads (S1, S1/atlas-retry, S2, S2/flood, S3, S6/rest,
-    S10, S10/sync, S12 and every S13 variant, where the platform measures them),
+    S10, S10/sync, S12 and every S13 variant on both platforms, plus
+    S2/spawn, S3/resize and S11/burst on macOS),
     which each partition's `counters` list passes as `--counters-scenario`.
     Selecting a counters-only variant (S1/atlas-retry) without the counters set
     is refused at planning time. Every job must stay under GitHub's 6-hour job

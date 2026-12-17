@@ -56,12 +56,20 @@ pub(crate) struct History {
     rows: VecDeque<Line>,
     /// The sum of every row's [`RowCost`], kept exact by every method that changes a row.
     totals: RowCost,
+    // A row cloned from another grid may arrive with a newer stamp than the local clock.
+    // Removing a prefix can leave this high, which only disables an optional shortcut.
+    stamp_ceiling: u64,
 }
 
 impl History {
     /// The summed cost of every row, read in O(1).
     pub(crate) fn totals(&self) -> RowCost {
         self.totals
+    }
+
+    /// Upper bound on the retained content stamps; refreshed by full row passes.
+    pub(crate) fn stamp_ceiling(&self) -> u64 {
+        self.stamp_ceiling
     }
 
     /// Number of rows.
@@ -92,6 +100,7 @@ impl History {
     /// Append `row` as the newest, adding its cost.
     pub(crate) fn push_back(&mut self, row: Line) {
         self.totals = self.totals.add(RowCost::of(&row));
+        self.stamp_ceiling = self.stamp_ceiling.max(row.content_seq());
         self.rows.push_back(row);
     }
 
@@ -112,11 +121,14 @@ impl History {
     pub(crate) fn update_each(&mut self, mut change: impl FnMut(&mut Line) -> bool) -> bool {
         let mut any = false;
         let mut totals = RowCost::default();
+        let mut ceiling = 0;
         for row in &mut self.rows {
             any |= change(row);
             totals = totals.add(RowCost::of(row));
+            ceiling = ceiling.max(row.content_seq());
         }
         self.totals = totals;
+        self.stamp_ceiling = ceiling;
         any
     }
 
@@ -148,7 +160,8 @@ impl History {
     #[cfg(test)]
     pub(crate) fn from_rows(rows: VecDeque<Line>) -> Self {
         let totals = rows.iter().map(RowCost::of).fold(RowCost::default(), RowCost::add);
-        Self { rows, totals }
+        let stamp_ceiling = rows.iter().map(Line::content_seq).max().unwrap_or(0);
+        Self { rows, totals, stamp_ceiling }
     }
 }
 

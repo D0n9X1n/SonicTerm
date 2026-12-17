@@ -109,6 +109,30 @@ fn echo_targets_follow_the_prompt_and_wrap_at_the_grid_width() {
 }
 
 #[test]
+fn wide_editor_fold_moves_the_echo_without_changing_row_identity() {
+    // At the last cell zsh redraws the edit buffer above the cursor. The new character
+    // exists, but finding it elsewhere must not credit the prompt-relative target.
+    let mut pane = parser(29, 3);
+    pane.advance(b"perf$ ");
+    let origin = prompt_origin(pane.grid(), "perf$ ").unwrap();
+    let identity = prompt_identity(pane.grid());
+    for index in 0..80 {
+        pane.advance(&[typed_character(index) as u8]);
+    }
+    let target = echo_target(origin, 29, 80);
+    assert_eq!((target.abs_row, target.col, target.character), (2, 28, 'i'));
+    pane.advance(
+        b"\x1b[A\x1b[A\x1b[22D>....                  \r\nqrstuvwxyz0123456789abcdefghi \x1b[K\r",
+    );
+    let grid = pane.grid();
+    assert_eq!(prompt_identity(grid), identity);
+    assert_eq!((grid.cursor.row, grid.cursor.col), (2, 0));
+    assert_eq!(grid.row(1)[28].ch, 'i');
+    let seen = snapshot(&pane, &target);
+    assert_eq!(observe(seen, seen, true), Attribution::Pending);
+}
+
+#[test]
 fn protocol_lines_are_found_only_at_a_row_start_near_the_cursor() {
     // The probe scans a few rows above the cursor, and a match must start its row.
     let sentinel = "PERF_DONE 0 0123456789abcdef";

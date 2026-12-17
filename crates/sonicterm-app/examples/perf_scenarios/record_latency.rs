@@ -64,7 +64,7 @@ pub(crate) fn attribute_dispatch(observation: &DispatchObservation) -> Attributi
 /// Whether a sample of `scenario`/`variant` is split at the flush and armed for its echo timeline: S2's
 /// single idle pane, S2/flood's typing pane beside the flood and S2/spawn's pane while tabs open. Both sides of a comparison arm the same
 /// variants with the same overlaid harness, so the watch's cost is symmetric within a run.
-#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), allow(dead_code))]
 pub(crate) fn split_in_scope(scenario: &str, variant: &str) -> bool {
     scenario == "S2" && matches!(variant, "default" | "flood" | "spawn")
 }
@@ -196,7 +196,7 @@ impl LatencySample {
 
 impl LatencySample {
     /// This sample with its credited echo timeline.
-    #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), allow(dead_code))]
     pub(crate) fn with_timeline(
         self,
         echo_timeline: Option<crate::timeline::TimelineSample>,

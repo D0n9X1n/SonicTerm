@@ -50,6 +50,7 @@ WIDE_CASE = SmokeCase("S13", "wide-8")
 MACOS_SMOKE_CASES = SMOKE_CASES + (WIDE_CASE,)
 # The wide layout's pane count, the phases its flood is watched through, and the split rounding its grids may differ by.
 WIDE_PANES = 8
+WIDE_INJECTIONS = 300
 WIDE_WATCHED_PHASES = ("typing", "tail")
 SPLIT_ROUNDING_CELLS = 1
 # Windows adds the wgpu presenter, which must not be degraded, and a role program that exits right
@@ -73,7 +74,7 @@ def smoke_case_list(platform_name: str) -> tuple[SmokeCase, ...]:
 def wide_receipt_problems(result: Mapping | None) -> list[str]:
     """What a valid S13/wide-8 run's own receipts fail to show, with no timing and no threshold: eight
     role panes whose grids are equal within a split's rounding, a flood that advanced past an earlier
-    reading at least once in each watched phase, and at least one typing sample. Every receipt is
+    reading in each watched phase, and a complete typing series with late credit. Each receipt is
     recorded whether or not frame counters are built in."""
     contention = (result or {}).get("contention")
     contention = contention if isinstance(contention, Mapping) else {}
@@ -93,9 +94,17 @@ def wide_receipt_problems(result: Mapping | None) -> list[str]:
         advanced = (phases.get(name) or {}).get("advanced")
         if not isinstance(advanced, int) or advanced < 1:
             problems.append(f"S13/wide-8's flood never advanced in {name} (advanced {advanced!r})")
-    samples = perf_latency_schema.latency_values((result or {}).get("latency"))
-    if not samples:
+    latency = (result or {}).get("latency")
+    if not perf_latency_schema.latency_values(latency):
         problems.append("S13/wide-8 recorded no typing sample")
+    else:
+        # Count injections before filtering out misses: early echoes alone cannot show
+        # that the prompt-relative targets still match after the narrow pane scrolls.
+        samples = latency["samples"]
+        if len(samples) != WIDE_INJECTIONS:
+            problems.append(f"S13/wide-8 recorded {len(samples)} injections, expected {WIDE_INJECTIONS}")
+        elif not perf_latency_schema.latency_values({"samples": samples[2 * WIDE_INJECTIONS // 3:]}):
+            problems.append("S13/wide-8 credited no typing sample in the final third")
     return problems
 
 
@@ -249,12 +258,15 @@ def replay_retried(evidence: Path) -> bool:
                for path in evidence.rglob("*") if path.is_file())
 
 
-def smoke_main(environ: Mapping[str, str], runner: Callable[[Path], tuple[int, list[str]]] | None = None) -> int:
+def smoke_main(environ: Mapping[str, str] = os.environ, runner: Callable[[Path], tuple[int, list[str]]] | None = None) -> int:
     """The perf smoke step: export the evidence directory, run the smoke, and keep the evidence on failure.
 
     A pass also keeps it when a delivery replay was retried, and exports REPLAY_RETRIED_ENV so CI uploads every
     attempt's record, text and log; only an unretried pass removes the evidence.
     """
+    if sys.platform == "linux":
+        print("[perf-smoke] --smoke is unsupported on Linux", file=sys.stderr)
+        return perf_report.EXIT_USAGE
     if sys.platform not in perf_report.RUN_PLATFORMS:
         print("[perf-smoke] BLOCKED: the harness runs only on macOS and Windows", flush=True)
         return perf_settings.EXIT_BLOCKED

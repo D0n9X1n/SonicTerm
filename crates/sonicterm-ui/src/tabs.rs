@@ -287,6 +287,8 @@ pub struct LaidOutWidths {
 #[derive(Debug, Default, Clone)]
 pub struct TabBar {
     tabs: Vec<Tab>,
+    /// Public Tab IDs can repeat. In that case restoration must target the first match.
+    may_have_duplicate_ids: bool,
     active: usize,
     /// How many times the active tab has changed identity.
     activation: u64,
@@ -298,6 +300,9 @@ pub struct TabBar {
     /// `(tab_min_width, tab_max_width)` in logical pixels, as the last
     /// `refresh_content_widths` pass laid the bar out with them; `None` until then.
     laid_out_limits: Option<(f32, f32)>,
+    /// Invalidated by mark edits, visits and topology changes. The mark sequence alone misses
+    /// removals, changed durations and renumbering. Empty summaries need no backing allocation.
+    current_marks: std::sync::OnceLock<Vec<(usize, TabMarks)>>,
     /// Bumped by each mark a tab newly gets.
     mark_seq: u64,
     /// The tab and kind of the newest mark.
@@ -622,8 +627,16 @@ impl TabBar {
     /// keeps its width, and every tab keeps its newest measurement for the next
     /// pass to apply.
     pub fn restore_laid_out_widths(&mut self, widths: LaidOutWidths) {
-        for (tab_id, laid_out) in widths.widths {
-            if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == tab_id) {
+        for (index, (tab_id, laid_out)) in widths.widths.into_iter().enumerate() {
+            let matches_id = |tab: &Tab| {
+                #[cfg(test)]
+                tabs_tests::RESTORE_CHECKS.with(|checks| checks.set(checks.get() + 1));
+                tab.id == tab_id
+            };
+            if !self.may_have_duplicate_ids && self.tabs.get(index).is_some_and(matches_id) {
+                self.tabs[index].laid_out = laid_out;
+            } else if let Some(tab) = self.tabs.iter_mut().find(|tab| matches_id(tab)) {
+                // When: order changed or IDs can repeat, restore the first matching tab in snapshot write order.
                 tab.laid_out = laid_out;
             }
         }
@@ -673,6 +686,7 @@ impl TabBar {
         // A visited tab no longer needs the user.
         let active = self.active;
         if let Some(tab) = self.tabs.get_mut(active) {
+            self.current_marks.take();
             tab.marks = TabMarks::default();
         }
     }
@@ -693,6 +707,8 @@ impl TabBar {
             // When: no tab has index, there is nothing to mark.
             return false;
         };
+        // The callback may unwind after a partial edit, so invalidate before calling it.
+        self.current_marks.take();
         let before = tab.marks;
         update(&mut tab.marks);
         let after = tab.marks;
@@ -734,10 +750,11 @@ impl TabBar {
     pub fn push(&mut self, tab: Tab) -> TabId {
         let before = self.active_id();
         let id = tab.id;
+        self.current_marks.take();
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
         self.note_activation(before);
-        self.recompute_all_titles();
+        self.renumber_titles(Some((self.active, id)));
         id
     }
 
@@ -749,7 +766,16 @@ impl TabBar {
     /// `#N` from their previous slot — only the active tab is rebuilt
     /// from scratch each frame in the render loop.
     pub fn recompute_all_titles(&mut self) {
+        self.renumber_titles(None);
+    }
+
+    fn renumber_titles(&mut self, inserted: Option<(usize, TabId)>) {
+        // Only an insertion can introduce duplicate IDs. Check it during this pass
+        // even for unnumbered titles; a bar of at most one tab is unique again.
+        self.may_have_duplicate_ids &= self.tabs.len() > 1;
         for (tab_index, tab) in self.tabs.iter_mut().enumerate() {
+            self.may_have_duplicate_ids |=
+                inserted.is_some_and(|(slot, id)| slot != tab_index && tab.id == id);
             // Only rewrite tabs that already carry a `#N ` prefix —
             // leave raw user/system titles ("A", "Welcome", …) alone.
             let Some(body) = strip_index_prefix(&tab.auto_title) else {
@@ -773,10 +799,11 @@ impl TabBar {
         let before = self.active_id();
         let idx = index.min(self.tabs.len());
         let id = tab.id;
+        self.current_marks.take();
         self.tabs.insert(idx, tab);
         self.active = idx;
         self.note_activation(before);
-        self.recompute_all_titles();
+        self.renumber_titles(Some((idx, id)));
         id
     }
 
@@ -787,10 +814,11 @@ impl TabBar {
         let had_tabs = !self.tabs.is_empty();
         let idx = index.min(self.tabs.len());
         let id = tab.id;
+        self.current_marks.take();
         self.tabs.insert(idx, tab);
         // The active tab keeps its identity: an insert at or before its slot moves it right.
         self.active += usize::from(had_tabs && idx <= self.active);
-        self.recompute_all_titles();
+        self.renumber_titles(Some((idx, id)));
         id
     }
 
@@ -800,6 +828,7 @@ impl TabBar {
     pub fn close(&mut self, id: TabId) {
         let before = self.active_id();
         if let Some(pos) = self.tabs.iter().position(|candidate| candidate.id == id) {
+            self.current_marks.take();
             self.tabs.remove(pos);
             // Three cases for adjusting `active` after removing `pos`:
             //  - pos < active: every index above `pos` shifts down by 1,
@@ -877,6 +906,7 @@ impl TabBar {
             // there is no move to make and the drag is ignored.
             return;
         }
+        self.current_marks.take();
         let moved = self.tabs.remove(from);
         self.tabs.insert(to, moved);
         self.active = if self.active == from {
@@ -903,6 +933,7 @@ impl TabBar {
     pub fn detach(&mut self, id: TabId) -> Option<Tab> {
         let before = self.active_id();
         let pos = self.tabs.iter().position(|candidate| candidate.id == id)?;
+        self.current_marks.take();
         let tab = self.tabs.remove(pos);
         if pos < self.active {
             self.active -= 1;

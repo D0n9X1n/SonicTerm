@@ -37,9 +37,9 @@ def wide_contention(panes=8, grid=(30, 5), advanced=(12, 4)):
 
 
 def wide_result(**contention):
-    """A valid S13/wide-8 result with its receipts and one typing sample."""
+    """A valid short wide run includes a receipt for each injection, including misses."""
     return perf_result_tests.valid_result(contention=wide_contention(**contention),
-                                          latency={"samples": [{"latency_ms": 9.0}]})
+                                          latency={"samples": [{"latency_ms": 9.0} for _ in range(300)]})
 
 
 def outcome_of(kind):
@@ -113,6 +113,20 @@ class WideReceiptTests(unittest.TestCase):
 
     def test_a_working_wide_run_has_no_problem(self):
         self.assertEqual(perf_smoke.wide_receipt_problems(wide_result()), [])
+
+    def test_wide_typing_must_reach_the_final_third(self):
+        # A few early echoes can succeed even when the editor folds and all later targets miss.
+        result = wide_result()
+        samples = result["latency"]["samples"]
+        for sample in samples[80:]:
+            sample["latency_ms"] = None
+        self.assertTrue(perf_smoke.wide_receipt_problems(result))
+        samples[199]["latency_ms"] = 1.0
+        self.assertTrue(perf_smoke.wide_receipt_problems(result))
+        samples[200]["latency_ms"] = 0.0
+        self.assertEqual(perf_smoke.wide_receipt_problems(result), [])
+        samples.pop()
+        self.assertTrue(perf_smoke.wide_receipt_problems(result))
 
     def test_each_broken_receipt_is_named(self):
         # Seven panes, unequal grids past a split's rounding, all-busy or unchanged readings (advanced 0),
@@ -249,8 +263,11 @@ class SmokeTests(unittest.TestCase):
                     perf.shutil.rmtree(evidence)
 
     def test_a_host_that_cannot_run_the_smoke_is_blocked(self):
-        # The harness and lsappinfo exist only on macOS, so another host exits 3, never 0.
-        with mock.patch.object(perf.sys, "platform", "linux"), contextlib.redirect_stdout(io.StringIO()):
+        # Linux supports comparisons only, including for callers bypassing the CLI parser.
+        with mock.patch.object(perf.sys, "platform", "linux"), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(perf_smoke.smoke_main({}, lambda evidence: self.fail("ran")), 2)
+            self.assertEqual(perf_smoke.smoke_main(), 2)
+        with mock.patch.object(perf.sys, "platform", "freebsd"), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(perf_smoke.smoke_main({}, lambda evidence: self.fail("ran")), 3)
 
     def test_gate_problem_ignores_leader_watches_on_windows(self):

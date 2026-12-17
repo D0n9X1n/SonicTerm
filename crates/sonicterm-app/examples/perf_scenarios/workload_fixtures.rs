@@ -598,7 +598,12 @@ pub(crate) fn fixtures(plan: &Plan) -> Vec<FixtureFile> {
             | Workload::RestStream => {}
             Workload::SearchHistory => files.push(FixtureFile {
                 relative_path: fixture_file_name(Fixture::SearchHistory).to_owned(),
-                body: FixtureBody::Bytes(fixture_bytes(Fixture::SearchHistory)),
+                // Dense and sparse roles use identical triggers. Only the seed and cap differ.
+                body: FixtureBody::Bytes(if plan.variant == "dense-stream" {
+                    b"~s1 dense\n".repeat(SEARCH_ROWS)
+                } else {
+                    fixture_bytes(Fixture::SearchHistory)
+                }),
             }),
             Workload::Flood { bulk_bytes, .. } => files.push(bulk_fixture(bulk_bytes)),
             Workload::PrintThenShell(fixture) | Workload::PrintThenSleep(fixture) => {

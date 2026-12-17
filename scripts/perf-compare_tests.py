@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Contracts of the performance comparison script, driven entirely by fakes.
+"""Contracts of the performance comparison script.
 
-No test builds, launches or signals a real process: the process table, the
-`lsappinfo` and `footprint` commands, the gate's `run_step` and the clock are
-replaced, so the suite runs unchanged on macOS, Windows and Linux.
+The checkout test runs Git in a temporary repository. The comparison tests
+use fake process tables, host commands, gate steps and clocks rather than
+building or running the benchmark.
 """
 
 from __future__ import annotations
@@ -47,6 +47,9 @@ from perf_focus_tests import (
     reading,
     FocusTheftTests,
 )
+from perf_linux_display_tests import LinuxDisplayTests
+from perf_linux_focus_tests import LinuxFocusTests
+from perf_linux_validation_tests import LinuxValidationTests
 from perf_processes_tests import (
     FakeProcess,
     FakeTable,

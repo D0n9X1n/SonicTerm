@@ -238,6 +238,8 @@ impl Probe {
             throughput: None,
             uncover_ms: None,
             scrollback_rows_retained: None,
+            #[cfg(any(target_os = "linux", all(test, unix)))]
+            linux: None,
             native_focus_dropped: 0,
             native_pointer: waits::NativePointer::default(),
             synthetic_occlusion: false,
@@ -315,6 +317,10 @@ impl Probe {
             }
             self.image.present.observe_frames(frames_after, ended);
             self.observe_barrier_frame(ended);
+            #[cfg(any(target_os = "linux", all(test, unix)))]
+            if kind == Dispatch::Redraw && self.linux.is_some() {
+                self.linux_present(frames_after);
+            }
             if kind == Dispatch::Redraw && self.search_trial.is_some() {
                 self.observe_search_present(ended, frames_after);
             }
@@ -451,6 +457,25 @@ impl Probe {
     }
 }
 
+/// Bind the App's optional release rows to the exact committed V1 bytes. No new method is needed
+/// from a comparison base, which runs the same harness without the diagnostic opt-in.
+#[cfg(all(feature = "perf-counters", perf_guard_spans_api))]
+pub(super) fn release_binding(
+    binding: &crate::guard_transport::Binding<'_>,
+    field: &crate::guard_transport::GuardCorrelationField,
+    taken_at_ns: Option<u64>,
+) {
+    if field.status == crate::guard_transport::TransportStatus::Written
+        && matches!(field.take_seq, Some(1..=3))
+    {
+        let row = serde_json::json!({"schema":1, "kind":"binding", "pid":binding.pid,
+            "take_seq":field.take_seq, "taken_at_ns":taken_at_ns, "phase_index":binding.phase_index,
+            "phase_name":binding.phase_name, "run_nonce":binding.run_nonce,
+            "harness_hash":binding.harness_hash, "sha256":field.sha256});
+        tracing::warn!(target: "sonic::perf_release", "release_bounds {row}");
+    }
+}
+
 impl Probe {
     /// Transport the guard-correlation records of the phase `finish_meter` just pushed, after every endpoint
     /// of its route is read; a route that finalized no phase transports nothing.
@@ -487,6 +512,16 @@ impl Probe {
             crate::guard_transport::transport(&self.scratch, &binding, &outcome, |from, to| {
                 std::fs::rename(from, to)
             });
+        #[cfg(all(feature = "perf-counters", perf_guard_spans_api))]
+        if self.request.managed
+            && self.request.scenario == "S13"
+            && self.request.counters
+            && std::env::var_os("SONICTERM_PERF_RELEASE_BOUNDS").is_some_and(|value| value == "1")
+        {
+            if let crate::guard_transport::GuardTake::Taken(records) = &outcome {
+                release_binding(&binding, &field, records.taken_at_ns);
+            }
+        }
         let transport_ns =
             u64::try_from(transport_started.elapsed().as_nanos()).unwrap_or(u64::MAX);
         let record = &mut self.phases[phase_index];

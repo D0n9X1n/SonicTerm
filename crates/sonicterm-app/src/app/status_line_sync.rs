@@ -259,20 +259,8 @@ impl App {
         }
         let alerts_shown = listed(StatusSegmentId::Alerts);
         let alert_settings = (visible && alerts_shown).then_some(state.resolved.alerts);
-        let marked: HashMap<WindowId, Vec<(usize, sonicterm_ui::tabs::TabMarks)>> = windows
-            .iter()
-            .map(|(window_id, window)| {
-                let tabs = window
-                    .tabs
-                    .tabs()
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, tab)| tab.marks.is_marked())
-                    .map(|(index, tab)| (index + 1, tab.marks))
-                    .collect();
-                (*window_id, tabs)
-            })
-            .collect();
+        // The reader requests fresh marks separately, even when no strip lists alerts.
+        let marked_windows = alert_settings.map(|_| marked_window_count(windows));
         let zoom_shown = listed(StatusSegmentId::Zoom);
         let glyphs_shown = listed(StatusSegmentId::Glyphs);
         let frame_listed = listed(StatusSegmentId::Frame);
@@ -527,18 +515,7 @@ impl App {
                         None => ClipSource::Closed,
                     },
                 }),
-                alerts: if alerts_shown {
-                    AlertsInput {
-                        tabs: marked.get(window_id).cloned().unwrap_or_default(),
-                        other_windows: marked
-                            .iter()
-                            .filter(|(other, tabs)| *other != window_id && !tabs.is_empty())
-                            .count(),
-                    }
-                } else {
-                    // When: alerts_shown is false, no list has `alerts`.
-                    AlertsInput::default()
-                },
+                alerts: marked_windows.map(|count| alert_input(window, count)).unwrap_or_default(),
             };
             // In an integrated window the strip at the top is the titlebar band and always
             // presents the name; a strip elsewhere leaves the name to the band.

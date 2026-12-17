@@ -38,7 +38,9 @@ impl VisibleFrameSources {
         window: &mut WindowState,
         guards: &mut ParserGuards<'_>,
     ) -> Result<FrameViewports, FrameUnavailable> {
-        let viewports = self.reconcile_viewports(&mut window.panes, guards)?;
+        window.validate_thumb();
+        let mut viewports = self.reconcile_viewports(&mut window.panes, guards)?;
+        window.finish_thumb_frame(guards, self.active_id(), &mut viewports);
         let pending = std::mem::take(&mut window.pending_receipts);
         let dropped = pending.iter().filter(|ticket| !apply_ticket(ticket, guards)).count();
         if dropped > 0 {
@@ -53,8 +55,19 @@ impl VisibleFrameSources {
 /// Apply one pending ticket through the guard the collection already holds; returns whether it
 /// cleared. It is live only when a guard holds its pane and that guard's parser is the ticket's.
 pub(in crate::app) fn apply_ticket(ticket: &AckTicket, guards: &mut ParserGuards<'_>) -> bool {
-    let Some((_, parser, _)) = guards.iter_mut().find(|(id, _, _)| *id == ticket.receipt.pane_id)
-    else {
+    let matches_pane = |pane_id: u64| {
+        #[cfg(test)]
+        visible_frame_receipts_tests::ID_CHECKS.with(|checks| checks.set(checks.get() + 1));
+        pane_id == ticket.receipt.pane_id
+    };
+    // Layout validation makes pane IDs unique, so a matching slot is conclusive.
+    let index = ticket.receipt.index;
+    let (_, parser, _) = if guards.get(index).is_some_and(|entry| matches_pane(entry.0)) {
+        &mut guards[index]
+    } else if let Some(held) = guards.iter_mut().find(|entry| matches_pane(entry.0)) {
+        // When: a split or zoom moved the pane, its held guard can still match the ticket.
+        held
+    } else {
         // When: no held guard has the receipt's `pane_id` (switched away, removed or moved), its dirt stays.
         return false;
     };

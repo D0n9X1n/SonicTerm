@@ -61,6 +61,40 @@ fn a_present_echo_before_arming_reads_first_appearance_unobserved() {
     assert_eq!(trace.appearance, None);
 }
 
+/// Plain output must not credit a transient echo that has already been evicted when the
+/// worker finishes the section. The final line is the first one that displaces the target.
+#[test]
+fn dense_plain_output_only_credits_the_retained_echo() {
+    for evict in [false, true] {
+        let (_pane, handles, watch) = echo_worker(10, 2, 255);
+        let base = test_base();
+        arm_echo(&watch, &handles, 1, (0, 0, 'q'), base);
+        // The first newline fills the visible area; the remaining 255 fill history exactly.
+        let mut bytes = b"q\r\n".to_vec();
+        bytes.extend_from_slice(&b"y\r\n".repeat(255));
+        if evict {
+            bytes.extend_from_slice(b"z\r\n");
+        }
+        echo_batch(&handles, &bytes, base + Duration::from_millis(1));
+        {
+            let parser = handles.parser.lock();
+            let grid = parser.grid();
+            assert_eq!(grid.scrollback_len(), 255);
+            assert_eq!(grid.scrollback_evicted(), u64::from(evict));
+            assert_eq!((grid.cursor.row, grid.cursor.col), (1, 0));
+            assert_eq!(
+                grid.row_at_abs(0).unwrap().get(0).unwrap().ch,
+                if evict { 'y' } else { 'q' }
+            );
+            assert_eq!(grid.row(0).get(0).unwrap().ch, if evict { 'z' } else { 'y' });
+        }
+        assert_eq!(handles.output_generation.load(Ordering::Acquire), 1);
+        let trace = echo_trace(&watch);
+        assert_eq!(trace.identity_changed, evict);
+        assert_eq!(trace.appearance.map(|appearance| appearance.generation), (!evict).then_some(1));
+    }
+}
+
 /// Evicting an older history row changes what every absolute index names, even when the target
 /// row survives, so the section records an identity change and no appearance.
 #[test]

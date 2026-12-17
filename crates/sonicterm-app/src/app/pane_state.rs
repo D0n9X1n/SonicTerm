@@ -131,6 +131,8 @@ pub struct PaneState {
     /// Cross-thread queue populated by the VT loop when OSC 133 command
     /// lifecycle markers are parsed for this pane.
     pub command_events: Arc<Mutex<CommandQueue>>,
+    /// A worker-owned queue's wake hint travels with the pane across window transfers.
+    pub(super) command_pending: Option<Arc<super::command_events::CommandPending>>,
     /// The pane's prompt phase and last command, written only on the event loop by the drain.
     pub(crate) command_state: PaneCommandState,
     /// Per-pane DECTCEM cursor-visibility flag (`CSI ?25h/l`). Written
@@ -384,6 +386,7 @@ impl PaneState {
             #[cfg(test)]
             test_foreground_source: None,
             command_events: Arc::new(Mutex::new(CommandQueue::default())),
+            command_pending: None,
             command_state: PaneCommandState::default(),
             cursor_visible: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             cursor_steady: Arc::new(std::sync::atomic::AtomicBool::new(false)),

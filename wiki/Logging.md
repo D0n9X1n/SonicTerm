@@ -411,6 +411,12 @@ before that App creates its first window or pane; the App refuses afterwards.
 Forced counters count, and their lines appear only where the filter admits
 `frame_counters`.
 
+Desktop debug logging keeps totals and histograms, not raw parser sections or
+frame guard spans. A direct `App` with counters enabled also keeps raw records.
+Forcing counters on before the first window or pane enables raw recording even
+if totals are already on. `App::take_guard_correlation_v1` returns `GateOff`
+when raw recording is off. See [Memory](Memory) for buffer lifetimes.
+
 With the counters off, each instrumented path makes one check and stops there:
 no clock read, no atomic or thread-local write, and no allocation. With them on,
 the App allocates once its VT statistics, its dispatch totals, one line state per
@@ -524,6 +530,8 @@ coalesced flushes.
 | `search_edit_prepare`, `search_edit_apply`, `search_redraw_prepare` | µs histograms | respectively: prepare the old query before input; apply input and refocus; prepare the current query inside an already-held redraw guard (no acquisition wait) |
 | `search_edit_prepare_refreshes`, `search_redraw_prepare_refreshes` | count | preparations that refreshed for revision or identity; a cache hit is not a refresh, and even a refresh can visit zero rows |
 | `search_edit_prepare_full_scans`, `search_edit_prepare_rows_scanned`; `search_edit_apply_full_scans`, `search_edit_apply_rows_scanned`; `search_redraw_prepare_full_scans`, `search_redraw_prepare_rows_scanned` | count | whole-history passes visiting rows and total rows visited in each stage; rows include incremental refreshes |
+| `search_edit_prepare_stamp_checks`, `search_redraw_prepare_stamp_checks` | count | row stamps inspected during incremental preparation before an edit or redraw, including rows skipped by the matcher |
+| `search_edit_prepare_rebased_matches`, `search_redraw_prepare_rebased_matches` | count | matches visited to shift row numbers after eviction, including matches removed from history |
 | `search_query_edits` | count | apply stages that changed the matcher (query, case or regex mode), including changes to an empty query or invalid regex; caret-only input does not count |
 | `search_edits_after_refresh` | count | effective edits whose own prepare stage refreshed the old query; subtract from `search_query_edits` for edit-only dispatches, or from `search_edit_prepare_refreshes` for refresh-only dispatches |
 | `search_edit_to_present` | ms histogram | from edit-handler entry to renderer return for the first fresh presentation of the edited pane's current search result and field; not a redraw request, cached reblit or display scan-out time |
@@ -567,7 +575,7 @@ or whose worker finishes after it, still adds to it.
 | `parser_lock_wait` | µs histogram | the VT worker's wait for a pane's parser lock |
 | `parser_lock_wait_ns` | count (ns) | the same waits summed in nanoseconds, over every section |
 | `parser_sections` | count | parser sections recorded, the count `parser_lock_wait_ns` sums over |
-| `parser_lock_hold` | µs histogram | how long the worker held that lock |
+| `parser_lock_hold` | µs histogram | from the worker's acquisition read to the scalar sample before clipboard handling, not to unlock |
 | `parse` | µs histogram | parsing under the lock |
 | `parse_bytes` | bytes | bytes parsed |
 | `batches` | count | nonempty output batches; a batch that takes the lock several times counts once, and each acquisition is recorded in the histograms |
@@ -681,12 +689,26 @@ bound N.
 
 ### Measurement boundaries
 
-Around each lock of a pane's parser, the VT worker reads the clock four times:
-before `lock()`, as it returns, after parsing, and after the keyboard-snapshot
-store, before the guard drops. The wait is the first interval, the parse the
-second, and the hold runs from the second read to the fourth. The last three reads
-happen under the lock and lengthen the hold slightly; that is the enabled cost.
-Every subtraction and counter update waits until the guard has dropped.
+The VT worker uses four clock reads for each parser section's scalar counters:
+before `lock()`, as it returns, after parsing and after publishing input and sync
+state. The wait is the first interval, the parse the second, and the hold runs
+from the second read to the fourth. The fourth read precedes clipboard handling
+and fair unlock. Three reads occur under the lock; updates follow release.
+
+Opted-in S13 counters runs also read the clock immediately before and after
+`unlock_fair`. At each of the first three takes, `sonic::perf_release` writes
+`release_bounds` JSON at WARN after the buffers are detached. Worker rows count
+checked V1 records and list section IDs and both bounds when the upper duration
+reaches 2 ms. UI rows list failed collection and pane IDs, probe start, deadline,
+observed end and kind (0 skipped, 1 expired after probe, 2 timed out, 3 acquired
+late). A timeout needs an extra clock read. Both rows include drops. Each worker
+keeps its first 128 candidates without overwriting them. An unreadable clock
+counts as a drop but not a check; a candidate beyond capacity counts as both.
+This lets the reader distinguish a known lost suffix from an unknown gap. A binding
+row identifies the written sidecar. The upper bound can include time when the
+worker was not scheduled. Only the pre-unlock read can show that a worker still
+held the parser at the deadline. A skipped probe has no wait interval.
+See [Development and release](Development-and-Release).
 
 Every event-loop-thread lock of a pane's parser goes through one `lock_parser`
 helper. Inside a dispatch of an App whose counters are on, it reads the clock

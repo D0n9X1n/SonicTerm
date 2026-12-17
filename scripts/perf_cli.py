@@ -13,6 +13,8 @@ import perf_build_policy
 import perf_driver
 import perf_focus
 import perf_harness_sources
+import perf_linux_display
+import perf_signals
 import perf_report
 import perf_scenarios
 import perf_sets
@@ -111,12 +113,27 @@ def previous_release_main(args: argparse.Namespace) -> int:
 
 def compare_main(args: argparse.Namespace) -> int:
     """Compare two refs; remove the worktrees and target directories it created unless --keep."""
-    if sys.platform not in perf_report.RUN_PLATFORMS:
-        print("[perf-compare] BLOCKED: the harness runs only on macOS and Windows", flush=True)
+    linux = sys.platform == "linux"
+    if linux:
+        if (args.smoke or args.check_previous_release or not args.require_base or not args.short or args.runs != 2
+                or args.scenario != ["S2", "S3", "S7"] or args.keep or args.alloc or args.laps or args.laps_scenario
+                or args.counters or args.counters_scenario
+                or any(len(ref) != 40 or not perf_report._SHA.fullmatch(ref) for ref in (args.base, args.head))):
+            print("[perf-compare] Linux requires --base SHA --head SHA --require-base --short --runs 2 "
+                  "--scenario S2 S3 S7, without extra sets or --keep", file=sys.stderr)
+            return perf_report.EXIT_USAGE
+        if perf_focus.has_user_session(os.environ):
+            print("[perf-compare] BLOCKED: Linux comparison unavailable outside GitHub-hosted runners", flush=True)
+            return perf_settings.EXIT_BLOCKED
+    elif sys.platform not in perf_report.RUN_PLATFORMS:
+        print("[perf-compare] BLOCKED: unsupported comparison host", flush=True)
         return perf_settings.EXIT_BLOCKED
     gate = perf_settings.load_gate()
     problem = perf_build_policy.gate_problem(gate)
     if problem:
+        if linux:
+            print(f"[perf-compare] BLOCKED: Linux comparison unavailable: {problem}", file=sys.stderr)
+            return perf_settings.EXIT_BLOCKED
         print(f"[perf-compare] {problem}", file=sys.stderr)
         return perf_settings.EXIT_FAIL
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + f"-{os.getpid()}"
@@ -131,7 +148,8 @@ def compare_main(args: argparse.Namespace) -> int:
         return perf_report.EXIT_USAGE
     out.mkdir(parents=True, exist_ok=True)
     print(f"[perf-compare] evidence={out}", flush=True)
-    print(f"[perf-compare] {perf_focus.focus_rule_line(os.environ)}", flush=True)
+    focus_rule = "X11 focus must match the measured window and harness PID" if linux else perf_focus.focus_rule_line(os.environ)
+    print(f"[perf-compare] {focus_rule}", flush=True)
     runner = gate.SMOKE_RUNNER.run_command
 
     def host_run(argv: Sequence[str], timeout_s: int = perf_scenarios.GIT_TIMEOUT_S) -> CommandRecord:
@@ -139,26 +157,51 @@ def compare_main(args: argparse.Namespace) -> int:
 
     worktrees = perf_worktrees.Worktrees(host_run, work)
     try:
-        return perf_driver._compare(args, gate, out, work, worktrees, host_run)
-    except perf_sets.StopComparison as error:
+        if linux:
+            # Defer cancellation during child registration and teardown. The driver installs
+            # its own interruptible handlers while measuring and restores these on exit.
+            with perf_signals.StopSignals() as signals:
+                signals.hold()
+                try:
+                    with perf_linux_display.owned_display(os.environ, out, runner) as env:
+                        signals.check()
+                        code = perf_driver._compare(args, gate, out, work, worktrees, host_run, linux_environ=env)
+                finally:
+                    failures = _remove_work(worktrees, work)
+                signals.check()
+                return perf_settings.EXIT_FAIL if failures else code
+        try:
+            return perf_driver._compare(args, gate, out, work, worktrees, host_run)
+        finally:
+            if args.keep:
+                print(f"[perf-compare] kept the worktrees and target directories under {work}", flush=True)
+            else:
+                _remove_work(worktrees, work)
+    except perf_linux_display.Unavailable as error:
+        print(f"[perf-compare] BLOCKED: Linux display unavailable: {error}", file=sys.stderr)
+        return perf_settings.EXIT_BLOCKED
+    except (perf_sets.StopComparison, perf_signals.Terminated) as error:
         print(f"[perf-compare] stopped: {error}", file=sys.stderr)
         return perf_settings.EXIT_FAIL
     except (OSError, ValueError) as error:
         print(f"[perf-compare] {error}", file=sys.stderr)
         return perf_settings.EXIT_FAIL
-    finally:
-        if args.keep:
-            print(f"[perf-compare] kept the worktrees and target directories under {work}", flush=True)
-        else:
-            for failure in worktrees.remove():
-                print(f"[perf-compare] worktree removal failed: {failure}", file=sys.stderr)
-            # Everything under `work` was created by this run: it did not exist before it started.
-            for side in perf_settings.SIDES:
-                shutil.rmtree(work / f"target-{side}", ignore_errors=True)
-            try:
-                work.rmdir()
-            except OSError:
-                pass  # A worktree git could not remove stays, and was reported above.
+
+
+def _remove_work(worktrees: perf_worktrees.Worktrees, work: Path) -> list[str]:
+    failures = worktrees.remove()
+    for failure in failures:
+        print(f"[perf-compare] worktree removal failed: {failure}", file=sys.stderr)
+    for side in perf_settings.SIDES:
+        shutil.rmtree(work / f"target-{side}", ignore_errors=True)
+    try:
+        work.rmdir()
+    except FileNotFoundError:
+        pass  # Setup can fail before the first tree is created.
+    except OSError as error:
+        if sys.platform == "linux":
+            raise OSError(f"comparison cleanup failed: {error}") from error
+    return failures
 
 
 def positive_int(text: str) -> int:

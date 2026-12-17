@@ -465,6 +465,38 @@ fn seeded_history_separates_revision_edit_and_caret_work() {
     }
 }
 
+/// Dense matches shift on every eviction, but only the appended row needs a matcher pass.
+/// Compare every intermediate result, including the surviving focus, with a full scan.
+#[test]
+fn dense_evictions_separate_stamp_visits_from_matches_and_rows() {
+    for mode in [SearchMode::Substring, SearchMode::Regex] {
+        let mut grid = grid_with_lines(20, 4, &["界a 界a"; 68]);
+        grid.set_scrollback_limit(64);
+        let mut search = SearchState { mode, ..SearchState::new() };
+        search.set_query("界a", &grid);
+        search.anchor_to_viewport(64);
+        let before = search.work();
+        for step in 1..=12u64 {
+            grid.carriage_return();
+            grid.linefeed();
+            write_text(&mut grid, "界a 界a");
+            assert!(search.maybe_refresh_for_revision(&grid));
+            let full = match mode {
+                SearchMode::Substring => find_in_grid(&grid, "界a", false),
+                SearchMode::Regex => find_regex_in_grid(&grid, "界a", false).unwrap(),
+            };
+            assert_eq!(search.matches, full);
+            assert_eq!(search.current_match(), Some(full[(64 - step as usize) * 2]));
+            assert_eq!(grid.scrollback_evicted(), step);
+            assert_eq!(search.work().full_scans, before.full_scans);
+            assert_eq!(search.work().rows_scanned - before.rows_scanned, step);
+            assert_eq!(search.work().rebased_matches - before.rebased_matches, step * 136);
+            assert!(!search.maybe_refresh_for_revision(&grid));
+            assert_eq!(search.stamp_checks(), step * 68);
+        }
+    }
+}
+
 /// Streaming refresh stays equal to a full rescan through edits, scrolls, eviction, and clears.
 #[test]
 fn incremental_refresh_matches_a_full_rescan_while_streaming() {

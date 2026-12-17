@@ -398,17 +398,7 @@ impl App {
             !matches!(snapshot.phase, sonicterm_gpu::recovery::RecoveryPhase::Active)
         });
         inputs.health = window_health(state, window, gpu_recovering);
-        inputs.alerts = AlertsInput {
-            tabs: marked_tabs(window),
-            other_windows: self
-                .registry
-                .windows
-                .iter()
-                .filter(|(other, other_window)| {
-                    **other != window_id && !marked_tabs(other_window).is_empty()
-                })
-                .count(),
-        };
+        inputs.alerts = alert_input(window, marked_window_count(&self.registry.windows));
         Some(inputs)
     }
 
@@ -804,13 +794,14 @@ mod status_line_tests;
 
 #[path = "status_line_inputs.rs"]
 mod inputs;
+use inputs::{
+    alert_input, ime_input, marked_window_count, render_health, sel_input, size_input, wall_now_ms,
+    window_health,
+};
 pub(crate) use inputs::{
     classify_render, glyphs_input, held_step, history_input, input_state, mem_without_graphics,
     not_sent_reason, paste_is_raw, presenter_kind, refresh_sel_status, size_changed, strip_link,
     tab_mem_input, waits_on_gpu_recovery, wall_clock_jumped,
-};
-use inputs::{
-    ime_input, marked_tabs, render_health, sel_input, size_input, wall_now_ms, window_health,
 };
 #[path = "status_line_actions.rs"]
 mod actions;

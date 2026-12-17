@@ -104,7 +104,12 @@ impl Probe {
             let workload = self.plan.roles[role];
             let found = self
                 .role_grid(role, |grid| {
-                    sentinel_row(grid, sentinel, workload, scenarios::BUILD_HOST)
+                    sentinel_row(grid, sentinel, workload, scenarios::BUILD_HOST).filter(|row| {
+                        // Prime must anchor after the final seed eviction, not just after its text.
+                        self.plan.scenario != "S8"
+                            || self.plan.variant != "dense-stream"
+                            || search::marker_line_complete(grid, *row)
+                    })
                 })
                 .flatten();
             if let Some(row) = found {
@@ -205,6 +210,8 @@ impl Probe {
         } else {
             Vec::new()
         };
+        #[cfg(any(target_os = "linux", all(test, unix)))]
+        self.linux_go()?;
         for role in 0..self.plan.roles.len() {
             release(self, role)
                 .map_err(|error| format!("cannot write GO for role {role}: {error}"))?;
@@ -445,6 +452,16 @@ impl Probe {
         // The count uses the pane's own width. Every line is ASCII, so its width is its length, and
         // a `y` line is one cell wide, so it takes one row at any width.
         let checked = self.read_role_grid(role, |grid| {
+            #[cfg(any(target_os = "linux", all(test, unix)))]
+            if self.linux.is_some()
+                && sentinel
+                    .checked_sub(1)
+                    .and_then(|last| crate::record::logical_line_start(grid, last))
+                    .is_none()
+            {
+                // When: even the last complete line is absent, a comparison of the retained suffix is vacuous.
+                return Some("missing retained bulk fixture tail".into());
+            }
             let block_rows = planned_rows(block_lines.iter().map(|line| line.len()), grid.cols);
             let planned = u64::from(lines) + block_rows * *count as u64;
             row_count_mismatch(ready, sentinel, planned)

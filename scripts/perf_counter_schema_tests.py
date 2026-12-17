@@ -39,6 +39,8 @@ COUNTER_CONTRACT = {
              "search_query_edits", "search_edit_prepare_full_scans", "search_edit_prepare_rows_scanned",
              "search_edit_prepare_refreshes", "search_edit_apply_full_scans", "search_edit_apply_rows_scanned",
              "search_redraw_prepare_full_scans", "search_redraw_prepare_rows_scanned", "search_redraw_prepare_refreshes",
+             "search_edit_prepare_stamp_checks", "search_edit_prepare_rebased_matches",
+             "search_redraw_prepare_stamp_checks", "search_redraw_prepare_rebased_matches",
              "search_edits_after_refresh"),
             ("about_to_wait_ms", "user_event_ms", "new_events_ms", "pane_create_ms", "ui_parser_wait_us",
              "fg_probe_us", "fg_worker_probe_us",
@@ -129,6 +131,34 @@ class FrameCounterSchemaTests(unittest.TestCase):
             with self.subTest(state=state):
                 self.assertEqual(self.check(perf_result_tests.valid_result(frame_counters=state), counters=False), [])
         self.assertEqual(self.check(counters_result()), [])
+
+    def test_release_histograms_distinguish_an_absent_base_field_from_no_events(self):
+        # A supported quiet phase has real empty buckets. Only the base may omit a field,
+        # and its report must not imply that the underlying operation cost zero.
+        import perf_counter_rows
+        import perf_metrics
+        import perf_outcomes_tests
+
+        for label, section, field in (("S2/spawn", "app", "pane_create_ms"), ("S3/resize", "vt", "resize_hold_us"),
+                                      ("S11/burst", "vt", "media_decode_dus")):
+            with self.subTest(label=label):
+                measured = counters_result()
+                measured["phases"][0]["frame_counters"][section][field]["counts"][0] = 1
+                self.assertEqual(self.check(measured), [])
+                head = perf_metrics.SideRuns(outcomes=[perf_outcomes_tests.make_outcome(result=measured)])
+                quiet = counters_result()
+                self.assertEqual(self.check(quiet), [])
+                for expected in ("no events", "n/a"):
+                    if expected == "n/a":
+                        del quiet["phases"][0]["frame_counters"][section][field]
+                        self.assertTrue(any(field in error for error in self.check(quiet)))
+                    self.assertEqual(perf_result_schema.validate_result(
+                        quiet, perf_memory_tests.HARNESS_HASH, 0, counters=True, partial_counters=True), [])
+                    base = perf_metrics.SideRuns(outcomes=[perf_outcomes_tests.make_outcome(result=quiet)])
+                    rows, _ = perf_counter_rows.counter_rows(label, base, head)
+                    row, = [row for row in rows if row[2].startswith(f"{section}.{field} (")]
+                    self.assertEqual((row[3], row[5]), (expected, "n/a"))
+                    self.assertIn("1 events", row[4])
 
     def test_the_state_is_one_of_three_values(self):
         # A misspelled or null state is a schema failure, never read as a run without counters.

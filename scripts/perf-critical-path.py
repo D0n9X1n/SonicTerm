@@ -13,7 +13,7 @@ inherited: it keeps its executed origin's times, runner and steps under a new id
 Each inherited row maps to the one executed row of an earlier attempt with the same name, start,
 finish, runner and conclusion; no match, or two, stops the report. Skipped rows are on no path.
 
-Evidence. A run whose rows include the result job (by its name, or by the unevaluated name expression a skipped job shows), or whose
+Evidence. A run whose rows include the Linux job or the result (including a skipped name expression), or whose
 evidence artifacts end in `-<attempt>`, is new-design: each comparison job that ran its compare step must have that attempt's
 artifact with a `timing.json` naming this run, attempt, job and shard, its marks inside the step. GitHub keeps
 only the newest attempt's artifacts, and a stopped comparison uploads its partial table without timing.json, so
@@ -56,6 +56,7 @@ GH_TIMEOUT_S = 120
 PAGE_SIZE = 100
 PRODUCER = "macOS perf binaries (base and head)"
 PLAN = "Plan the comparison"
+LINUX = "Linux before/after comparison (full-software)"
 RESULT = "Performance comparison result"
 # The name an ineligible run's result job would take. GitHub never evaluates a skipped job's `name:`, so an
 # ineligible run actually lists the raw expression, which quotes both names; either way it is never `RESULT`.
@@ -170,7 +171,10 @@ def resolve_rows(record: Mapping) -> dict[int, list[Row]]:
     for number in attempt_numbers(record):
         attempt_start_s = parse_time(record["attempts"][str(number)]["run_started_at"])
         rows = []
-        for data in record["jobs"][str(number)]:
+        jobs = record["jobs"][str(number)]
+        if sum(data.get("name") == LINUX for data in jobs) > 1:
+            raise AccountingError(f"attempt {number}: duplicate job {LINUX}")
+        for data in jobs:
             if data.get("conclusion") == "skipped":
                 rows.append(Row("skipped", number, data))
                 continue
@@ -204,13 +208,33 @@ def is_result_row(name: object) -> bool:
 
 
 def evidence_mode(record: Mapping) -> str:
-    """`new-design` when any attempt lists the result row or an evidence name carries its attempt."""
+    """`new-design` when an attempt lists either terminal or an evidence name carries its attempt."""
     for rows in record["jobs"].values():
-        if any(is_result_row(data.get("name")) for data in rows):
+        if any(data.get("name") == LINUX or is_result_row(data.get("name")) for data in rows):
             return "new-design"
     if any(_ATTEMPT_SUFFIX.fullmatch(item["name"]) for item in record["artifacts"]):
         return "new-design"
     return "historical"
+
+
+def _comparison(name: str) -> tuple[str, str] | None:
+    """Platform and shard for evidence binding; Linux has one fixed job, not a matrix."""
+    if name == LINUX:
+        return "Linux", "full-software"
+    match = _COMPARISON.fullmatch(name)
+    return match.groups() if match else None
+
+
+def _unassigned_comparison(data: Mapping, mode: str) -> bool:
+    """Recognize a cancellation before runner assignment, not a truncated list of steps.
+
+    The apparent start is the row's creation stamp. Keep both raw stamps for ordering and
+    inherited-origin checks; only the accounting segment uses cancellation as the end of queueing.
+    """
+    runner = data.get("runner_id")
+    return (mode == "new-design" and data.get("status") == "completed" and data.get("conclusion") == "cancelled"
+            and type(runner) is int and runner == 0 and data.get("runner_name") == "" and data.get("steps") == []
+            and data.get("created_at") == data.get("started_at") and _comparison(data["name"]) is not None)
 
 
 def needs_of(name: str, mode: str) -> tuple[str, ...]:
@@ -219,15 +243,17 @@ def needs_of(name: str, mode: str) -> tuple[str, ...]:
         return ("plan", "producer", "comparison")
     if name in (PLAN, PRODUCER):
         return ()
-    match = _COMPARISON.fullmatch(name)
-    if match is None:
+    comparison = _comparison(name)
+    if comparison is None:
         raise AccountingError(f"unknown job {name!r}")
-    producer = ("producer",) if match.group(1) == "macOS" and mode == "new-design" else ()
+    producer = ("producer",) if comparison[0] == "macOS" and mode == "new-design" else ()
     return ("plan",) + producer
 
 
 def _role(name: str) -> str:
-    """A job's role in the graph: producer, result or comparison."""
+    """Linux runs alongside the matrix comparisons but is not a need of the result."""
+    if name == LINUX:
+        return "linux"
     if name == PRODUCER:
         return "producer"
     if name == PLAN:
@@ -263,21 +289,26 @@ def bind_evidence(record: Mapping, rows: Mapping[int, list[Row]], mode: str,
     bound: dict[tuple[int, str], Evidence] = {}
     for number, attempt_rows in rows.items():
         for row in attempt_rows:
-            match = _COMPARISON.fullmatch(row.name)
-            if row.kind != "executed" or match is None:
+            comparison = _comparison(row.name)
+            if row.kind != "executed" or comparison is None:
                 continue
-            platform_name, shard = match.groups()
+            platform_name, shard = comparison
             compare = _compare_step(row)
             # When: the shard skipped its comparison (a first release), it produced no evidence to bind.
             if compare is not None and compare.get("conclusion") == "skipped":
                 continue
             where = f"attempt {number} {row.name}"
             if mode == "new-design":
-                if compare is None:
-                    raise AccountingError(f"{where}: no compare step for timing.json's marks")
                 suffix = f"-{platform_name}-{shard}-{number}"
                 found = [item for item in record["artifacts"]
                          if item["name"].startswith("perf-comparison-") and item["name"].endswith(suffix)]
+                if _unassigned_comparison(row.data, mode):
+                    # A job without a runner cannot have uploaded evidence for its own attempt.
+                    if found:
+                        raise AccountingError(f"{where}: unassigned job has an evidence artifact")
+                    continue
+                if compare is None:
+                    raise AccountingError(f"{where}: no compare step for timing.json's marks")
                 if not found:
                     # When: `found` is empty, GitHub dropped this attempt's artifact, as it does for every attempt
                     # but the newest; the job is still accounted, with its compare step as one class.
@@ -406,8 +437,10 @@ class AttemptAccount:
 def classify(row: Row, evidence: Evidence | None, mode: str, required: bool = True) -> tuple[dict, dict | None, str]:
     """Split a job's runtime into classes, and its compare step by timing.json when it has one.
 
-    A job on a path must list its steps; one off every path that lists none (a trimmed fixture) gets no classes.
+    An assigned job on a path must list its steps; one off every path that lists none gets no classes.
     """
+    if _unassigned_comparison(row.data, mode):
+        return {}, None, "cancelled before runner assignment; no comparison ran"
     steps = row.data.get("steps") or []
     if not steps and not required:
         return {}, None, "steps not listed"
@@ -441,12 +474,13 @@ def classify(row: Row, evidence: Evidence | None, mode: str, required: bool = Tr
                    "report": marks["report_written"] - marks["measure_end"]}
         compare["other"] = classes["compare"] - sum(compare.values())
         compare = {key: round(value) for key, value in compare.items()}
-    elif _COMPARISON.fullmatch(row.name) and mode == "historical":
-        note = "unavailable (historical run: no timing.json)"
-    elif _COMPARISON.fullmatch(row.name) and evidence is not None:
-        note = "scenario split unavailable (the comparison stopped before writing timing.json)"
-    elif _COMPARISON.fullmatch(row.name):
-        note = "scenario split unavailable (GitHub keeps only the newest attempt's artifacts)"
+    elif _comparison(row.name):
+        if mode == "historical":
+            note = "unavailable (historical run: no timing.json)"
+        elif evidence is not None:
+            note = "scenario split unavailable (the comparison stopped before writing timing.json)"
+        else:
+            note = "scenario split unavailable (GitHub keeps only the newest attempt's artifacts)"
     return classes, compare, note
 
 
@@ -467,11 +501,10 @@ def account_attempt(number: int, start_s: int, end_s: int, rows: list[Row], mode
 
     for name in present:
         needs_of(name, mode)
-    if RESULT in executed:
-        terminal = RESULT
-    else:
-        latest_s = max(row.finished_s for row in executed.values())
-        terminal = min(name for name, row in executed.items() if row.finished_s == latest_s)
+    # A rerun can omit the result. Count every executed job, preferring the result on a tied finish.
+    latest_s = max(row.finished_s for row in executed.values())
+    latest = [name for name, row in executed.items() if row.finished_s == latest_s]
+    terminal = RESULT if RESULT in latest else min(latest)
 
     def chains(name: str) -> list[list[str]]:
         needs = executed_needs(name)
@@ -484,7 +517,9 @@ def account_attempt(number: int, start_s: int, end_s: int, rows: list[Row], mode
     # Each job's breakdown is computed once, from its own needs; a path's segments reuse it.
     jobs = {}
     for name, row in executed.items():
-        part = Segment(name, ready_s(name), ready_s(name), row.created_s, row.started_s, row.finished_s)
+        # An unassigned job waits through cancellation. Its dependents still wait for that finish.
+        start_on_runner_s = row.finished_s if _unassigned_comparison(row.data, mode) else row.started_s
+        part = Segment(name, ready_s(name), ready_s(name), row.created_s, start_on_runner_s, row.finished_s)
         if part.runner_queue_s < 0:
             raise AccountingError(f"attempt {number} {name}: runner_queue {part.runner_queue_s} s is negative")
         part.classes, part.compare, part.compare_note = classify(row, evidence.get((number, name)), mode,
@@ -639,17 +674,21 @@ def macos_timeline(records: Sequence[Mapping]) -> list[tuple[int, int, str]]:
     """
     seen, events = set(), []
     for record in records:
-        for rows in record["jobs"].values():
-            for data in rows:
+        mode = evidence_mode(record)
+        # Visit the origin first: an inherited copy has a new creation stamp even if no runner ran.
+        for number in sorted(record["jobs"], key=int):
+            for data in record["jobs"][number]:
                 labels = " ".join(data.get("labels") or []).lower()
                 if (data.get("conclusion") == "skipped" or not data.get("started_at")
                         or not data.get("completed_at") or "macos" not in labels):
                     continue
                 key = fingerprint(data)
-                # When: a rerun lists an inherited copy, its job ran once, so it is counted once.
+                # When: a rerun lists an inherited copy, its origin already decided runner occupancy.
                 if key in seen:
                     continue
                 seen.add(key)
+                if _unassigned_comparison(data, mode):
+                    continue
                 events.append((parse_time(data["started_at"]), 1, f"start {data['name']}"))
                 events.append((parse_time(data["completed_at"]), -1, f"end {data['name']}"))
     timeline, running = [], 0

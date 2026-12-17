@@ -2,7 +2,7 @@
 
 #[cfg(test)]
 use super::SCENARIOS;
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 use super::{
     driven, entered, find, timed, Act, Driver, Fixture, FreshAfter, Host, PhaseEnd, PhaseKind,
     PhaseSpec, Plan, Presentation, SetupAction, Step, Workload, GLYPHS_POSIX_STEPS,
@@ -10,28 +10,28 @@ use super::{
     PROGRAM_POSIX_STEPS, PROGRAM_SETTLE_MS, PROGRAM_WINDOWS_STEPS, REST_PATH_ROW, REST_TAIL_ROW,
     SETTLE_MS, STRIP_SAFE_ROWS, TRIM_EXPERIMENT,
 };
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 use sonicterm_cfg::keymap::Direction;
 
 /// Columns of every S13 window and so of every S13 pane, which spans the window's width. A host may
 /// size the window differently (a macOS host gave 135 columns and 17 or 34 rows), but both variants
 /// then scale alike, so every pane still matches: 135x8 in both there. The comparison checks it.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const S13_WINDOW_COLS: u16 = 120;
 /// Rows each S13 pane requests; the window stacks two (`default`) or four (`sustained-4`) of them,
 /// so the 40-row 4-pane window stays below the macOS runner's 43-row screen clamp.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const S13_PANE_ROWS: u16 = 10;
 /// Rows each pane of an S13 wide layout requests: the 8-row grid stays at 40 rows, below the
 /// macOS runner's 43-row clamp, so every layout gets the geometry it asks for.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const S13_WIDE_PANE_ROWS: u16 = 5;
 /// Columns of every S13 wide layout; each pane gets a quarter of the window's width.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) const S13_WIDE_COLUMNS: usize = 4;
 
 /// The rows of S13's wide `variant`, or `None` for the stacked variants.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) fn s13_wide_rows(variant: &str) -> Option<usize> {
     match variant {
         "wide-8" => Some(2),
@@ -42,7 +42,7 @@ pub(crate) fn s13_wide_rows(variant: &str) -> Option<usize> {
 }
 
 /// The plan for `id` and `variant` on `host`, or `None` when the catalog does not list them.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) fn plan_for(id: &str, variant: &str, short: bool, host: Host) -> Option<Plan> {
     let spec = find(id)?;
     let variant = *spec.variants.iter().find(|listed| **listed == variant)?;
@@ -296,7 +296,7 @@ pub(crate) fn plan_for(id: &str, variant: &str, short: bool, host: Host) -> Opti
                 end,
             ],
         ),
-        ("S8", "history") => {
+        ("S8", "history" | "dense-stream") => {
             use super::SearchCase::{Edit, Prime, Reprime, Revision, RevisionEdit};
             let search = |name, case| {
                 Step::Phase(timed(name, PhaseKind::Transition, PhaseEnd::SearchPresented(case)))
@@ -550,10 +550,13 @@ pub(crate) fn plan_for(id: &str, variant: &str, short: bool, host: Host) -> Opti
         variant,
         short,
         timeout_s: if short { spec.short_timeout_s } else { spec.timeout_s },
-        // Search retains its full seeded fixture; wheel, linked, and resize workloads ask for
+        // Sparse search retains its full seed; wheel, linked, and resize workloads ask for
         // deeper history. The cell/byte budget still limits every pane independently.
         scrollback_rows: if spec.id == "S3" && variant == "history" {
             100_000
+        } else if spec.id == "S8" && variant == "dense-stream" {
+            // When: dense-stream seeds twice the history limit, each trigger must evict rows.
+            1_024
         } else if spec.id == "S7"
             || (spec.id == "S8" && variant == "history")
             || (spec.id == "S1" && variant == "status-line")
@@ -568,7 +571,7 @@ pub(crate) fn plan_for(id: &str, variant: &str, short: bool, host: Host) -> Opti
         // whose fixture fills 70 rows, requests a grid below the macOS runner's screen clamp with
         // the strip on, so both refs measure the same grid and the presenter variants stay alike.
         window_rows: match spec.id {
-            "S8" if variant == "history" => Some(24),
+            "S8" if matches!(variant, "history" | "dense-stream") => Some(24),
             "S1" | "S12" if variant != "atlas-retry" => Some(STRIP_SAFE_ROWS),
             // S13 stacks two or four full-width panes, so the window is that many panes tall.
             "S13" => Some(match s13_wide_rows(variant) {
@@ -578,7 +581,7 @@ pub(crate) fn plan_for(id: &str, variant: &str, short: bool, host: Host) -> Opti
             _ => None,
         },
         window_cols: match (spec.id, variant) {
-            ("S8", "history") => Some(80),
+            ("S8", "history" | "dense-stream") => Some(80),
             ("S13", _) => Some(S13_WINDOW_COLS),
             _ => None,
         },
@@ -627,6 +630,6 @@ pub(crate) fn all_plans_on(host: Host) -> Vec<Plan> {
 #[path = "scenarios_plan_tests.rs"]
 mod scenarios_plan_tests;
 
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 #[path = "scenarios_plan_grid.rs"]
 mod grid;

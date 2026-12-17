@@ -1,4 +1,210 @@
 use super::*;
+use crate::app::output_event::OutputEvent;
+
+thread_local! {
+    pub(super) static QUEUE_LOCKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The desktop constructor owns all command writers. These headless panes exercise
+/// the production batch, flush and owner dispatch without starting native processes.
+fn desktop_tabs(count: usize) -> (App, WindowId, Vec<u64>) {
+    let mut app =
+        crate::shell::LinuxShell::new(Theme::default(), Config::default(), Keymap::default())
+            .into_app_for_test();
+    let panes = (0..count).map(|_| app.__test_seed_tab("shell")).collect::<Vec<_>>();
+    let main = app.registry.main_window_id.unwrap();
+    // Test seeders do not spawn workers. Install the same signals as both native spawn paths.
+    for pane in &panes {
+        let signal = app.command_signal().expect("desktop tracks workers");
+        app.main_mut().unwrap().panes.get_mut(pane).unwrap().command_pending = Some(signal);
+    }
+    (app, main, panes)
+}
+
+#[test]
+fn ordinary_output_skips_command_queue_locks_and_chrome_allocations() {
+    // Count locks through the entire output event, and isolate maintenance allocations
+    // from parsing, frame requests and other per-dispatch work.
+    let mut readings = Vec::new();
+    for count in [1, 4, 100] {
+        let (mut app, main, panes) = desktop_tabs(count);
+        let pane_id = *panes.last().unwrap();
+        let now = Instant::now();
+        assert_eq!(app.__test_publish_pane_output(main, pane_id, b"stream"), [main]);
+        QUEUE_LOCKS.set(0);
+        app.service_output_event(OutputEvent::Pane { window_id: main, pane_id }, now);
+        let service_locks = QUEUE_LOCKS.replace(0);
+        let counter = crate::lib_tests::CountAllocations::start();
+        let changed = app.command_maintenance(main, now);
+        let allocations = counter.count();
+        drop(counter);
+        assert!(!changed);
+        assert!(app.main().unwrap().redraw.request_in_flight);
+        readings.push((count, service_locks, QUEUE_LOCKS.get(), allocations));
+    }
+    assert_eq!(readings, [(1, 0, 0, 0), (4, 0, 0, 0), (100, 0, 0, 0)]);
+}
+
+#[test]
+fn a_hidden_command_is_drained_once_without_locking_its_quiet_siblings() {
+    // Multiple markers and an already outstanding output event still give one drain.
+    let (mut app, main, panes) = desktop_tabs(100);
+    let hidden = panes[2];
+    assert_eq!(app.__test_publish_pane_output(main, hidden, b"\x1b]133;C\x07"), [main]);
+    assert!(app.__test_publish_pane_output(main, hidden, b"\x1b]133;D;0\x07").is_empty());
+    QUEUE_LOCKS.set(0);
+    app.service_output_event(
+        OutputEvent::Pane { window_id: main, pane_id: hidden },
+        Instant::now(),
+    );
+    assert!(matches!(
+        app.main().unwrap().tabs.tabs()[2].command,
+        CommandStatus::Done { exit: Some(0), .. }
+    ));
+    assert_eq!(QUEUE_LOCKS.replace(0), 1);
+    app.poll_command_events_for_all_tabs();
+    assert_eq!(QUEUE_LOCKS.get(), 0);
+}
+
+#[test]
+fn direct_apps_still_drain_public_queue_mutations() {
+    // Public clients can mutate the underlying Vec without going through a VT worker.
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    let pane = app.__test_seed_tab("shell");
+    let at = Instant::now();
+    app.main().unwrap().panes[&pane].command_events.lock().events.push(PaneCommandEvent {
+        event: CommandEvent::CmdStart,
+        at,
+        duration: None,
+    });
+    app.poll_command_events_for_all_tabs();
+    assert_eq!(state_of(&app, pane).phase, CommandPhase::Running { started_at: at });
+}
+
+#[test]
+fn a_quiet_desktop_expires_done_chrome_exactly_once() {
+    // Even when no badge glyph remains at the deadline, the frame key changes to Idle.
+    let (mut app, main, _) = desktop_tabs(2);
+    let until = Instant::now();
+    app.main_mut()
+        .unwrap()
+        .tabs
+        .set_command_status(0, CommandStatus::Done { exit: Some(1), until });
+    assert!(app.command_maintenance(main, until));
+    assert_eq!(app.main().unwrap().tabs.tabs()[0].command, CommandStatus::Idle);
+    assert!(!app.command_maintenance(main, until));
+}
+
+#[test]
+fn both_desktop_spawn_paths_attach_the_signal_before_the_worker_clones_it() {
+    // A worker without its pane's signal would strand commands behind the empty check.
+    for (source, start) in [
+        (include_str!("spawn_pane.rs"), "spawn_pane_workers(pane_id, &state"),
+        (include_str!("child_tabs.rs"), "super::spawn_pane::spawn_pane_workers("),
+    ] {
+        let before = source.split_once(start).expect("worker startup").0;
+        assert!(before.contains(".command_pending = self.command_signal();"));
+    }
+}
+
+#[test]
+fn pending_markers_follow_a_transferred_tab_and_activation_consumes_them_once() {
+    // The source must neither consume a moved command nor forget it for the target.
+    let (mut app, main, panes) = desktop_tabs(2);
+    let pane_id = panes[0];
+    let child = app.__test_seed_child_window(&["target"]);
+    app.registry.windows.get_mut(&child).unwrap().test_pane_viewport =
+        Some((sonicterm_ui::pane::Rect::new(0.0, 0.0, 800.0, 500.0), 10.0, 20.0));
+    assert_eq!(app.__test_publish_pane_output(main, pane_id, b"\x1b]133;C\x07"), [main]);
+    app.transfer_tab(None, 0, Some(child), 1).unwrap();
+    app.poll_command_events_for_all_tabs();
+    assert!(app.services.commands_may_be_pending());
+    app.service_output_event(OutputEvent::Pane { window_id: main, pane_id }, Instant::now());
+    assert!(matches!(
+        app.registry.windows[&child].panes[&pane_id].command_state.phase,
+        CommandPhase::Running { .. }
+    ));
+    assert!(!app.services.commands_may_be_pending());
+    app.__test_publish_pane_output(child, pane_id, b"\x1b]133;D;0\x07");
+    app.registry.windows.get_mut(&child).unwrap().tabs.activate(0);
+    app.acknowledge_tab_activations();
+    assert!(!app.services.commands_may_be_pending());
+    assert_eq!(
+        app.registry.windows[&child].panes[&pane_id].command_state.phase,
+        CommandPhase::Prompt
+    );
+}
+
+#[test]
+fn hidden_split_drains_in_leaf_order_and_overflow_resets_the_retained_tail() {
+    // Publish right first. Left's later C must still precede right's D when the tab drains.
+    let (mut app, main, panes) = desktop_tabs(3);
+    let (left, right) = (panes[0], panes[1]);
+    let window = app.main_mut().unwrap();
+    let moved = window.tabs.tabs()[1].id;
+    window.tabs.close(moved);
+    window.tab_states.remove(1);
+    assert!(window.tab_states[0].tree.split(left, sonicterm_cfg::keymap::Direction::Right, right));
+    app.__test_publish_pane_output(main, right, b"\x1b]133;D;0\x07");
+    app.__test_publish_pane_output(main, left, b"\x1b]133;C\x07");
+    app.poll_command_events_for_all_tabs();
+    assert!(matches!(
+        app.main().unwrap().tabs.tabs()[0].command,
+        CommandStatus::Done { exit: Some(0), .. }
+    ));
+    assert!(matches!(state_of(&app, left).phase, CommandPhase::Running { .. }));
+    let pane = &app.main().unwrap().panes[&left];
+    let marker =
+        PaneCommandEvent { event: CommandEvent::PromptEnd, at: Instant::now(), duration: None };
+    queue_worker_commands(
+        &mut pane.command_events.lock(),
+        pane.command_pending.as_deref(),
+        vec![marker; MAX_PANE_COMMAND_EVENTS + 1],
+        SectionCommands::default(),
+    );
+    app.poll_command_events_for_all_tabs();
+    assert_eq!(state_of(&app, left), PaneCommandState { phase: CommandPhase::Prompt, last: None });
+    assert!(!app.services.commands_may_be_pending());
+}
+
+#[test]
+fn a_late_publication_survives_a_drain_and_is_released_after_retirement() {
+    // A second producer turn waits for the drain's mutex, just as a worker can
+    // outlive its event-loop pane. Dropping its last handle must release the count.
+    let (mut app, main, panes) = desktop_tabs(1);
+    let pane_id = panes[0];
+    app.__test_publish_pane_output(main, pane_id, b"\x1b]133;C\x07");
+    let pane = &app.main().unwrap().panes[&pane_id];
+    let queue = Arc::clone(&pane.command_events);
+    let signal = Arc::clone(pane.command_pending.as_ref().unwrap());
+    let mut held = queue.lock();
+    let worker_queue = Arc::clone(&queue);
+    let worker_signal = Arc::clone(&signal);
+    let worker = std::thread::spawn(move || {
+        let event = PaneCommandEvent {
+            event: CommandEvent::CmdEnd(Some(0)),
+            at: Instant::now(),
+            duration: None,
+        };
+        queue_worker_commands(
+            &mut worker_queue.lock(),
+            Some(&worker_signal),
+            vec![event],
+            SectionCommands::default(),
+        );
+    });
+    drop(drain_paired(&mut held));
+    signal.clear();
+    assert!(!app.services.commands_may_be_pending());
+    app.__test_invoke_close_active_pane();
+    assert!(app.main().unwrap().panes.is_empty());
+    drop(held);
+    worker.join().unwrap();
+    assert!(app.services.commands_may_be_pending());
+    assert_eq!(queue.lock().len(), 1);
+    drop(signal);
+    assert!(!app.services.commands_may_be_pending());
+}
 
 /// Prompt completion remains observational; only execution transitions the tab to Running.
 #[test]
