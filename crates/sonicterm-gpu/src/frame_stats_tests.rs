@@ -433,6 +433,34 @@ pub(super) fn every_renderer_redraw_request_goes_through_the_counting_helper() {
     assert!(body.contains(".request_redraw()") && body.contains("note_native_request()"), "{body}");
 }
 
+/// CPU work and transfer bytes are independent. A cached expose adds no assembly or pixel work.
+#[test]
+fn software_frame_stages_count_only_their_own_work() {
+    let sink = FrameStatsSink::default();
+    {
+        let _scope = CollectGuard::enter(Some(&sink));
+        note_software_clear(100, 80);
+        note_software_composition(100, 80, false);
+        note_software_blit(32_000, false);
+        note_software_clear(100, 10);
+        note_software_composition(100, 10, true);
+        note_software_blit(32_000, false);
+        note_software_blit(32_000, true);
+    }
+    assert_eq!(
+        sink.snapshot(),
+        FrameStats {
+            software_full_frames: 1,
+            software_clipped_frames: 1,
+            software_clear_pixels: 9_000,
+            software_compose_pixels: 9_000,
+            software_blit_bytes: 96_000,
+            software_reblits: 1,
+            ..FrameStats::ZERO
+        }
+    );
+}
+
 #[test]
 pub(super) fn each_work_counter_moves_as_defined_inside_a_counting_scope() {
     // full_frames, recolor visits and assembly each record once per note, into the scope's

@@ -238,6 +238,45 @@ fn every_case_the_planner_cannot_narrow_stays_full() {
     assert_full(FramePlan::build(base, [moved], Some(&first.key)), "pane rectangle");
 }
 
+/// A software clip never narrows assembly or acknowledgement, and uncertain transitions
+/// (including a fixed-history scroll) never offer even a candidate band.
+#[test]
+fn software_frame_candidate_is_separate_from_full_plan_damage() {
+    let plan = ten_row_edit(true);
+    assert_eq!(plan.software_damage.unwrap().h, 60);
+    assert_eq!(plan.damage, plan.surface);
+    assert_eq!(plan.acknowledged_rows(0, 7, 2), Some(sonicterm_render_model::AckRows::All));
+    let base = FrameFacts { degraded: true, ..ten_row_facts(0.0) };
+    let first = FramePlan::build(base.clone(), [ten_row_pane()], None);
+    let edited = PaneMetadata { revision: 2, dirty_rows: vec![5], ..ten_row_pane() };
+    assert!(first.software_damage.is_none());
+    for change in ["overlay", "scale", "font", "media", "scroll", "selection", "resize", "tab"] {
+        let mut after = base.clone();
+        let mut pane = edited.clone();
+        match change {
+            "overlay" => after.window.overlay_active = true,
+            "scale" => after.cell_h += 1.0,
+            "font" => after.window.style_rev += 1,
+            "media" => after.window.inline_media_hash += 1,
+            "scroll" => pane.dirty_rows = vec![4, 5, 6],
+            "selection" => after.window.selection = Some(Selection::new(25, 1)),
+            "resize" => after.window.width += 20,
+            "tab" => after.window.tab_hash += 1,
+            _ => unreachable!(),
+        }
+        assert!(
+            FramePlan::build(after, [pane], Some(&first.key)).software_damage.is_none(),
+            "{change}"
+        );
+    }
+    // Keep both keys on the same alternate screen or scrolled projection: only the row changes.
+    for pane in [PaneMetadata { is_alt: true, ..ten_row_pane() }, scrolled_back_pane()] {
+        assert!(seeded_edit(&base, pane, &[2]).software_damage.is_none());
+    }
+    assert!(neighbour_edit(true).software_damage.is_none());
+    assert!(ten_row_edit(false).software_damage.is_none());
+}
+
 /// The degraded path is never `Partial`: every input that narrows on the hardware path plans a
 /// `Full` frame with surface damage that emits every row.
 #[test]

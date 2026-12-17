@@ -1086,8 +1086,9 @@ Some changes stay whole-surface or whole-pane:
   primary screen. A cursor move also dirties its old and new grid rows, and any dirty
   row damages the whole alternate-screen pane, so the frame of the move does; the glide
   frames that follow it do not;
-- the degraded path repaints the whole surface for any class change, and the
-  first frame is the whole surface.
+- degraded plans keep whole-surface damage. Windows GDI may restrict CPU writes
+  for a [single-row edit](Rendering-Modes#windows-cpu-presentation) even when
+  the cursor moves. The first frame always paints the whole surface.
 
 Classes changed in one frame union into the single damage rectangle, so a tab-band
 and a cursor change also repaint everything between them. The

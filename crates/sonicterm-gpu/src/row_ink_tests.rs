@@ -20,6 +20,25 @@ fn present_rows(table: &mut RowInkTable, pane_id: u64, rows: u16) {
     table.commit(&[(pane_id, rows)]);
 }
 
+/// Dirty content may change its stamp, but erased and new overhangs both need repainting.
+/// A missing stage, a moved row or unexplained clean-row change makes the band unsafe.
+#[test]
+fn software_frame_bounds_require_matching_complete_row_history() {
+    let mut table = RowInkTable::default();
+    present_rows(&mut table, 7, 3);
+    table.stage(7, 0, ink(rect(0, 0, 100, 20), 0, 1));
+    table.stage(7, 1, ink(rect(0, 24, 100, 31), 1, 2));
+    assert_eq!(table.software_edit_ink(7, 3, 0, 1), None);
+    table.stage(7, 2, ink(rect(0, 40, 100, 20), 2, 1));
+    assert_eq!(table.software_edit_ink(7, 3, 0, 1), Some(rect(0, 20, 100, 35)));
+    assert_eq!(table.software_edit_ink(7, 3, 1, 1), None);
+    table.staged[0].1.content_seq = Some(3);
+    assert_eq!(table.software_edit_ink(7, 3, 0, 1), None);
+    table.staged[0].1.content_seq = Some(1);
+    table.staged[1].1.content_seq = None;
+    assert_eq!(table.software_edit_ink(7, 3, 0, 1), None);
+}
+
 /// Records describe presented pixels only: a frame that stages but never commits (a surface
 /// retry, an atlas retry or an unavailable device) leaves the committed records as they were.
 #[test]

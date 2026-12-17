@@ -47,10 +47,164 @@ pub(super) fn degraded_is_never_partial(
     renderer.set_software_render_degrade(true);
     let mut scene = single(layout);
     baseline(renderer, &mut scene)?;
-    write(scene.grid(), EDIT_ROW, 0, "edit");
+    write(scene.grid(), EDIT_ROW, 0, "e");
     let before = counts(renderer);
+    let start = renderer.frame_stats();
     let damage = present(renderer, &mut scene)?;
     let moved = delta(before, counts(renderer));
+    let end = renderer.frame_stats();
+    let pixels = u64::from(damage.surface.w) * u64::from(damage.surface.h);
+    let cleared = end.software_clear_pixels - start.software_clear_pixels;
+    let composed = end.software_compose_pixels - start.software_compose_pixels;
+    check(
+        end.software_clipped_frames == start.software_clipped_frames + 1
+            && (1..pixels).contains(&cleared)
+            && composed == cleared
+            && end.software_blit_bytes - start.software_blit_bytes == pixels * 4,
+        &format!("one-cell edit: {cleared} cleared, {composed} composed, {pixels} transferred"),
+    )?;
+    // An expose reuses only accepted pixels. A failed native transfer must retire the key
+    // even when the input is identical, or the redraw will keep taking the cached path.
+    let edited = gdi_pixels(renderer)?;
+    check(matches!(frame(renderer, &mut scene), PresentOutcome::CachedReblit), "cached expose")?;
+    let exposed = renderer.frame_stats();
+    check(
+        exposed.software_reblits == end.software_reblits + 1
+            && exposed.software_clear_pixels == end.software_clear_pixels
+            && exposed.software_compose_pixels == end.software_compose_pixels
+            && exposed.row_cells_hashed == end.row_cells_hashed
+            && exposed.software_blit_bytes - end.software_blit_bytes == pixels * 4,
+        "an expose transfers only the full cached buffer",
+    )?;
+    renderer.__fail_next_present();
+    let (failed, receipts) = frame_with_receipts(renderer, &mut scene);
+    check(
+        matches!(failed, PresentOutcome::Failed(_)) && receipts.is_empty(),
+        &format!("failed GDI expose has no receipts: {failed:?}"),
+    )?;
+    check(present(renderer, &mut scene)?.first_frame, "rebuild after failed expose")?;
+    check(edited == gdi_pixels(renderer)?, "one-row GDI edit equals a full repaint")?;
+    // Compare the complete surface after each transition, not just the row that changed.
+    // A tall injected glyph extends beyond the padded strip on both sides of the edit.
+    let verify = |renderer: &mut GpuRenderer, scene: &mut Scene, label: &str, clipped: bool| {
+        let prior = renderer.frame_stats();
+        present(renderer, scene)?;
+        let stats = renderer.frame_stats();
+        check(
+            stats.software_clipped_frames - prior.software_clipped_frames == u64::from(clipped)
+                && stats.software_full_frames - prior.software_full_frames == u64::from(!clipped),
+            &format!(
+                "{label}: expected clipped={clipped}, full={}, clipped={}",
+                stats.software_full_frames - prior.software_full_frames,
+                stats.software_clipped_frames - prior.software_clipped_frames
+            ),
+        )?;
+        let actual = gdi_pixels(renderer)?;
+        baseline(renderer, scene)?;
+        check(gdi_pixels(renderer)? == actual, &format!("{label}: GDI differs from full repaint"))
+    };
+    for show in [true, false] {
+        renderer.__inject_row_glyph(show.then_some(InjectedRowGlyph {
+            pane_id: PANE_ID,
+            slot: EDIT_ROW,
+            color: INJECTED_COLOR,
+            rect_px: (
+                layout.col_left(3),
+                layout.row_top(EDIT_ROW - 3) + 0.4999,
+                layout.cell_w,
+                layout.cell_h * 7.0,
+            ),
+        }));
+        write(scene.grid(), EDIT_ROW, 0, if show { "xyz" } else { "   " });
+        verify(renderer, &mut scene, "overhang and erase", true)?;
+    }
+    // A clean row owns this tall glyph. Showing the block cursor must recolor the part
+    // above the edited strip as well as the ink inside the cursor cell.
+    let glyph = layout.cursor_glyph(EDIT_ROW, 2, 4.5);
+    check(layout.cursor_coverage(EDIT_ROW, 2, glyph) >= 0.20, "cursor reaches the tall glyph")?;
+    renderer.__inject_row_glyph(Some(InjectedRowGlyph {
+        pane_id: PANE_ID,
+        slot: EDIT_ROW - 4,
+        color: INJECTED_COLOR,
+        rect_px: glyph,
+    }));
+    scene.grid().goto(EDIT_ROW, 2);
+    baseline(renderer, &mut scene)?;
+    let strip = layout.strip_rect(EDIT_ROW).ok_or("edit strip")?;
+    let sample = |renderer: &GpuRenderer| -> Result<[u8; 4], String> {
+        let row = usize::try_from(strip.y - 3).map_err(|_| "no row above the edit strip")?;
+        let col = (glyph.0 + glyph.2 / 2.0) as usize;
+        gdi_pixels(renderer)?
+            .get(row * renderer.surface_size().0 as usize + col)
+            .copied()
+            .ok_or_else(|| "missing overhang pixel".to_owned())
+    };
+    let original = sample(renderer)?;
+    scene.cursor_visible = true;
+    write(scene.grid(), EDIT_ROW, 0, "ed");
+    verify(renderer, &mut scene, "cursor recolors clean overhang", true)?;
+    check(sample(renderer)? != original, "the cursor recolors ink above the strip")?;
+    renderer.__inject_row_glyph(None);
+    // Keep the cursor fixed at column two. A cursor move would include the previous ink in
+    // class damage already. A non-row glyph isolates the previous recolor from row history.
+    renderer.__inject_test_glyph(Some((glyph, INJECTED_COLOR)));
+    baseline(renderer, &mut scene)?;
+    renderer.__inject_test_glyph(None);
+    write(scene.grid(), EDIT_ROW, 0, "xy");
+    let before_erase = renderer.frame_stats();
+    verify(renderer, &mut scene, "erase previous cursor overhang", true)?;
+    // The oracle itself does one full clear. The candidate must cover more than the padded
+    // strip even if the erased ink happened to match the background at the sampled column.
+    let both = renderer.frame_stats().software_clear_pixels - before_erase.software_clear_pixels;
+    check(
+        both > pixels + u64::from(strip.h + 2) * u64::from(damage.surface.w),
+        "previous cursor ink widens a stationary edit",
+    )?;
+    // With no finite bounds either side of the same stationary cursor needs a full repaint.
+    renderer.__inject_test_glyph(Some(((f32::NAN, 0.0, 1.0, 1.0), INJECTED_COLOR)));
+    write(scene.grid(), EDIT_ROW, 0, "ed");
+    verify(renderer, &mut scene, "unbounded current cursor", false)?;
+    renderer.__inject_test_glyph(None);
+    write(scene.grid(), EDIT_ROW, 0, "xy");
+    verify(renderer, &mut scene, "unbounded previous cursor", false)?;
+    for last in [8, 3] {
+        let mut selection = Selection::new(u64::from(EDIT_ROW), 0);
+        selection.extend(u64::from(EDIT_ROW), last);
+        scene.selection = Some(selection);
+        verify(renderer, &mut scene, "selection", false)?;
+    }
+    scene.selection = None;
+    scene.cursor_visible = false;
+    scene.panes[0].images.push(InlineImage {
+        scroll_mark: 0,
+        id: 97,
+        row: EDIT_ROW,
+        col: 0,
+        width: 8,
+        height: 80,
+        bgra: Arc::from(vec![180u8; 8 * 80 * 4]),
+        kitty: None,
+    });
+    verify(renderer, &mut scene, "media", false)?;
+    write(scene.grid(), EDIT_ROW, 0, "e");
+    verify(renderer, &mut scene, "edit behind media", false)?;
+    scene.panes[0].images.clear();
+    verify(renderer, &mut scene, "remove media", false)?;
+    scene.grid().scroll_region_up(3, 7, 1);
+    verify(renderer, &mut scene, "scroll region", false)?;
+    scene.grid().scroll_up(1);
+    verify(renderer, &mut scene, "scroll", false)?;
+    write(scene.grid(), EDIT_ROW, 0, "fail");
+    renderer.__fail_next_present();
+    let (failed, receipts) = frame_with_receipts(renderer, &mut scene);
+    check(
+        matches!(failed, PresentOutcome::Failed(_)) && receipts.is_empty(),
+        "failed changed GDI frame",
+    )?;
+    check(present(renderer, &mut scene)?.first_frame, "rebuild after failed changed frame")?;
+    let recovered = gdi_pixels(renderer)?;
+    baseline(renderer, &mut scene)?;
+    check(recovered == gdi_pixels(renderer)?, "failed transfer cannot seed stale pixels")?;
     renderer.set_software_render_degrade(false);
     check(
         moved.partial_frames == 0 && moved.full_frames == 1 && moved.software_frames == 1,

@@ -611,6 +611,9 @@ renderer that collected it.
 | `damaged_frames` | count | frames whose damage was recorded |
 | `damage_waste_permille_sum` | permille | sum of each frame's union-rectangle share of the surface minus the share its parts exactly cover; divide by `damaged_frames` for the mean waste |
 | `software_frames` | count | frames the software presenter drew, on Windows with software-render degradation |
+| `software_clipped_frames`, `software_full_frames` | count | CPU compositions restricted to a scanline band or covering the whole buffer, including work before a failed transfer; neither includes cached exposes |
+| `software_clear_pixels`, `software_compose_pixels` | pixels | destination area cleared and replayed respectively, counted once per stage, not per overlapping primitive; `row_cells_hashed` and `assembly` still describe assembly |
+| `software_blit_bytes`, `software_reblits` | bytes, count | full BGRA bytes offered to the Windows bridge (new and cached), and cached transfers alone; not a measure of compositor copies |
 | `gpu_frames` | count | frames drawn through wgpu, including degraded frames on macOS and Linux |
 | `row_cache_hits` | count | row glyph cache lookups that hit |
 | `row_cache_misses` | count | row glyph cache lookups that missed |

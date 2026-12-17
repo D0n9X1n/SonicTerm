@@ -495,6 +495,9 @@ VT 字段输出在 `window=app` 行上。它们是 App 范围的单一汇总，�
 | `damaged_frames` | 次数 | 记录了损伤区域的帧 |
 | `damage_waste_permille_sum` | 千分比 | 每帧合并矩形占表面的比例减去其各部分实际覆盖的比例之和；除以 `damaged_frames` 得到平均浪费 |
 | `software_frames` | 次数 | 软件呈现器绘制的帧，即启用软件渲染降级的 Windows |
+| `software_clipped_frames`、`software_full_frames` | 次数 | CPU 只合成连续扫描行或合成整个缓冲区的次数，包含传输失败前的工作，均不含缓存重显 |
+| `software_clear_pixels`、`software_compose_pixels` | 像素 | 分别为清除和重新合成的目标面积，每个阶段只计一次，不重复计算重叠图元；组装工作仍看 `row_cells_hashed` 和 `assembly` |
+| `software_blit_bytes`、`software_reblits` | 字节、次数 | 提交给 Windows 桥接层的完整 BGRA 字节数（含新帧和缓存帧），以及仅缓存重显的传输次数；不代表系统合成器的实际复制量 |
 | `gpu_frames` | 次数 | 通过 wgpu 绘制的帧，包括 macOS 与 Linux 上降级时的帧 |
 | `row_cache_hits` | 次数 | 命中的行字形缓存查询 |
 | `row_cache_misses` | 次数 | 未命中的行字形缓存查询 |

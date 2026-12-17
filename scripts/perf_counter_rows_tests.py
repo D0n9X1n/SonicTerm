@@ -389,7 +389,10 @@ class CounterTableTests(unittest.TestCase):
         # partial_frames, partial_fallbacks and row_cells_hashed joined the renderer section: a head must
         # report each, a base built before them reads n/a with no change shown, a supporting base that
         # counted none prints a real 0, and a gate-off run carries no phase counters, so it is never checked.
-        for name in ("partial_frames", "partial_fallbacks", "row_cells_hashed"):
+        # Software work is independent of the assembly mode. Its fields follow the same base contract.
+        for name in ("partial_frames", "partial_fallbacks", "row_cells_hashed", "software_clipped_frames",
+                     "software_full_frames", "software_clear_pixels", "software_compose_pixels",
+                     "software_blit_bytes", "software_reblits"):
             with self.subTest(name=name):
                 lacking = perf_counter_schema_tests.counters_result()
                 del lacking["phases"][0]["frame_counters"]["renderer"][name]

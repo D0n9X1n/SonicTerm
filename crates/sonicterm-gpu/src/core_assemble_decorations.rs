@@ -138,7 +138,12 @@ impl GpuRenderer {
             if let Some(staged) = underline_owners.get(entry) {
                 let mut ink = crate::row_ink::InkEdges::default();
                 for quad in &quads[quads_before..] {
-                    ink.add_px(crate::cursor::ndc_rect_px(quad.rect, sw, sh));
+                    let mut rect = crate::cursor::ndc_rect_px(quad.rect, sw, sh);
+                    if geometry.software_presenter && quad.line_thickness_px > 0.0 {
+                        // GDI's line loop covers the larger of the reconstructed and explicit heights.
+                        rect.3 = rect.3.max(quad.size_px[1]);
+                    }
+                    ink.add_px(rect);
                 }
                 self.row_ink.merge_staged(*staged, ink.to_rect(plan.surface));
             }

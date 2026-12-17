@@ -28,6 +28,8 @@ pub(crate) struct SoftwareFrame {
     width: u32,
     height: u32,
     pixels: Vec<u8>,
+    // Destination scanlines only: all geometry and sampling remain relative to the whole frame.
+    write_rows: std::ops::Range<u32>,
 }
 
 /// Borrowed native-blit view whose extent and initialized storage share one frame owner.
@@ -60,10 +62,34 @@ impl SoftwareFrame {
     pub(crate) fn new(width: u32, height: u32, clear: [f32; 4]) -> anyhow::Result<Self> {
         let size = validated_surface_size(width, height, MAX_SURFACE_DIMENSION)
             .ok_or_else(|| anyhow::anyhow!("unsafe software frame size {width}x{height}"))?;
-        let mut frame =
-            Self { width: size.width, height: size.height, pixels: vec![0; size.bytes] };
+        let mut frame = Self {
+            width: size.width,
+            height: size.height,
+            pixels: vec![0; size.bytes],
+            write_rows: 0..size.height,
+        };
         frame.clear(clear);
         Ok(frame)
+    }
+
+    /// Clear a proven scanline band only when its coordinates still describe this allocation.
+    pub(crate) fn prepare_band(
+        &mut self,
+        width: u32,
+        height: u32,
+        clear: [f32; 4],
+        band: Option<std::ops::Range<u32>>,
+    ) -> anyhow::Result<()> {
+        if let Some(rows) = band.filter(|rows| {
+            self.width == width && self.height == height && !rows.is_empty() && rows.end <= height
+        }) {
+            self.write_rows = rows;
+            self.clear(clear);
+            Ok(())
+        } else {
+            // When: band is absent or the dimensions changed, rebuild all rows before presentation.
+            self.prepare(width, height, clear)
+        }
     }
 
     /// Validate a resize, retain or shrink storage, and repaint the whole background.
@@ -75,6 +101,7 @@ impl SoftwareFrame {
     ) -> anyhow::Result<()> {
         let size = validated_surface_size(width, height, MAX_SURFACE_DIMENSION)
             .ok_or_else(|| anyhow::anyhow!("unsafe software frame size {width}x{height}"))?;
+        self.write_rows = 0..size.height;
         if self.width != size.width || self.height != size.height {
             let old_capacity = self.pixels.capacity();
             self.width = size.width;
@@ -152,6 +179,8 @@ impl SoftwareFrame {
         self.draw_glyphs_with_subpixel_aa(glyph_atlas, glyphs, subpixel_aa);
         self.draw_quads(overlay_quads);
         self.draw_glyphs_with_subpixel_aa(glyph_atlas, overlay_glyphs, subpixel_aa);
+        let rows = self.write_rows.end - self.write_rows.start;
+        crate::frame_stats::note_software_composition(self.width, rows, rows < self.height);
     }
 
     /// Borrow the validated extent and initialized top-down BGRA storage as one native-blit view.
@@ -179,9 +208,15 @@ impl SoftwareFrame {
     fn clear(&mut self, color: [f32; 4]) {
         let px = linear_rgba_to_bgra(color);
         // A fixed-size store keeps clearing vectorizable without a cross-codegen-unit slice-copy helper.
-        for p in self.pixels.as_chunks_mut::<4>().0 {
-            *p = px;
+        let stride = self.width as usize * 4;
+        let bytes = self.write_rows.start as usize * stride..self.write_rows.end as usize * stride;
+        for pixel in self.pixels[bytes].as_chunks_mut::<4>().0 {
+            *pixel = px;
         }
+        crate::frame_stats::note_software_clear(
+            self.width,
+            self.write_rows.end - self.write_rows.start,
+        );
     }
 
     /// Write each pane fill's color over the pixels it covers, replacing rather than blending, as
@@ -202,7 +237,9 @@ impl SoftwareFrame {
             let end_col = (left + width - 0.5).ceil().clamp(0.0, width_px) as usize;
             let end_row = (top + height - 0.5).ceil().clamp(0.0, height_px) as usize;
             let encoded = linear_rgba_to_bgra(fill.color);
-            for row in first_row..end_row {
+            for row in first_row.max(self.write_rows.start as usize)
+                ..end_row.min(self.write_rows.end as usize)
+            {
                 let row_start = row * self.width as usize;
                 for col in first_col..end_col {
                     let offset = (row_start + col) * 4;
@@ -261,7 +298,7 @@ impl SoftwareFrame {
                 (su1 * aw as f32).round() as u32,
                 (sv1 * ah as f32).round() as u32,
             );
-            for yy in y0..y1 {
+            for yy in y0.max(self.write_rows.start)..y1.min(self.write_rows.end) {
                 let v = v0 + (v1 - v0) * ((yy as f32 + 0.5 - y) / h);
                 for xx in x0..x1 {
                     let u = u0 + (u1 - u0) * ((xx as f32 + 0.5 - x) / w);
@@ -311,6 +348,8 @@ impl SoftwareFrame {
         let y0 = (y - 0.5).ceil().max(0.0) as i32;
         let x1 = (x + w - 0.5).ceil().min(self.width as f32) as i32;
         let y1 = (y + h - 0.5).ceil().min(self.height as f32) as i32;
+        let y0 = y0.max(self.write_rows.start as i32);
+        let y1 = y1.min(self.write_rows.end as i32);
         if x1 <= x0 || y1 <= y0 {
             // When: x1 or y1 collapsed past its origin the clamp to frame bounds left an
             // empty span, so an off-surface quad is a no-op rather than a stray write.
@@ -345,6 +384,8 @@ impl SoftwareFrame {
         let y0 = y.floor().max(0.0) as i32;
         let x1 = (x + w).ceil().min(self.width as f32) as i32;
         let y1 = (y + h).ceil().min(self.height as f32) as i32;
+        let y0 = y0.max(self.write_rows.start as i32);
+        let y1 = y1.min(self.write_rows.end as i32);
         if x1 <= x0 || y1 <= y0 {
             // When: x1 or y1 collapsed past its origin the rounded rect is entirely
             // off-surface, so no pixel can receive a corner coverage term.
@@ -420,6 +461,8 @@ impl SoftwareFrame {
         let y0 = y.floor().max(0.0) as i32;
         let x1 = (x + size[0].max(w)).ceil().min(self.width as f32) as i32;
         let y1 = (y + size[1].max(h)).ceil().min(self.height as f32) as i32;
+        let y0 = y0.max(self.write_rows.start as i32);
+        let y1 = y1.min(self.write_rows.end as i32);
         if x1 <= x0 || y1 <= y0 {
             // When: x1 or y1 collapsed past its origin the line's padded bounds fell
             // outside the frame, so no pixel is near enough the segment to shade.
@@ -514,6 +557,8 @@ impl SoftwareFrame {
         let y0 = unclipped_y0.max(0);
         let x1 = (draw_x + w - 0.5).ceil().min(self.width as f32) as i32;
         let y1 = (draw_y + h - 0.5).ceil().min(self.height as f32) as i32;
+        let y0 = y0.max(self.write_rows.start as i32);
+        let y1 = y1.min(self.write_rows.end as i32);
         if x1 <= x0 || y1 <= y0 {
             // When: x1 or y1 collapsed past its origin the glyph's destination span is
             // empty, so the atlas is never sampled for a row that cannot appear.
@@ -886,3 +931,7 @@ mod software_frame_tests;
 #[cfg(test)]
 #[path = "software_frame_pixels_tests.rs"]
 mod software_frame_pixels_tests;
+
+#[cfg(test)]
+#[path = "software_frame_damage_tests.rs"]
+mod software_frame_damage_tests;
