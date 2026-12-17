@@ -32,7 +32,7 @@ use sonicterm_render_model::{
 };
 use winit::{
     application::ApplicationHandler,
-    dpi::PhysicalSize,
+    dpi::LogicalSize,
     event::WindowEvent,
     event_loop::ActiveEventLoop,
     window::{Window, WindowId},
@@ -139,7 +139,9 @@ fn wgpu_renderer(active: &ActiveEventLoop) -> Result<(Arc<Window>, GpuRenderer),
         active
             .create_window(
                 Window::default_attributes()
-                    .with_inner_size(PhysicalSize::new(480, 320))
+                    // Scale the pane with its font and tab bar so the glide and its ink padding
+                    // occupy the same fraction of the pane on high-DPI displays.
+                    .with_inner_size(LogicalSize::new(480, 320))
                     .with_visible(true)
                     .with_title("class-damage"),
             )
