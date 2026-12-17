@@ -284,7 +284,9 @@ SIGSTOP 冻结进程树，然后不留宽限期地 SIGKILL 应用及其进程组
 同一用户、父进程为 launchd、自身领导 session、未被归属）的方案经过测量后被否决：在空闲的开发机上，它在 20 个
 5 秒窗口中有 8 个触发，每次都是以同样方式脱离的用户守护进程。smoke 自己的应用不会这样做：它的窗格 shell 在
 清理终止应用之前一直是存活应用的子进程。禁用运行的就绪判定取自树遍历中应用的存活子进程，从不依赖标记。
-在 Windows 上，每个进程以挂起状态启动，加入一个 kill-on-close Job Object（gate runner 的
+在 Windows 上，冒烟检查的命令行程序在启动应用前恢复 Ctrl+C 处理，避免门禁新建进程组后，
+等待中断的辅助进程也继承忽略中断的设置。此操作不改变父进程。每个进程以挂起状态启动，
+加入一个 kill-on-close Job Object（gate runner 的
 `windows-process-job.py`）后再恢复；清理调用 `TerminateJobObject`，并要求 `ActiveProcesses` 降为 0。清理在
 失败时关闭：进程表无法读取、有进程存活或 job 未清空都会使运行失败。清理由同一把锁保护，条目只有在确认其进程
 已死后才离开登记表，watchdog 运行同一清理（等待正在进行的清理完成）之后才以 124 退出。在没有 `DISPLAY` 或 `WAYLAND_DISPLAY`

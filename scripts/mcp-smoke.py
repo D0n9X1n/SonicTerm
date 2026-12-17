@@ -871,6 +871,14 @@ def make_scratch(host: str) -> Path:
     return Path(tempfile.mkdtemp(prefix="stmcp-", dir=base)).resolve()
 
 
+def restore_console_interrupts() -> None:
+    """Clear an inherited Windows ignore-Ctrl+C flag in this smoke process, not in its parent."""
+    import ctypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    if not kernel.SetConsoleCtrlHandler(None, False):
+        raise SmokeFailure("setup", f"restore Ctrl+C handling: {ctypes.WinError(ctypes.get_last_error())}")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     host = host_name()
     base = dict(os.environ)
@@ -883,6 +891,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         for label, path in (("app", args.app), ("bridge", args.bridge)):
             if not path.is_file():
                 raise SmokeFailure("setup", f"the {label} binary {path} does not exist")
+        if host == "windows":
+            # The local gate launches its bootstrap in a new process group. Without this reset
+            # the app and ping inherit ignored interrupts even when neither creates a group.
+            restore_console_interrupts()
         deadline = Deadline(args.deadline_seconds)
 
         def expire() -> None:
