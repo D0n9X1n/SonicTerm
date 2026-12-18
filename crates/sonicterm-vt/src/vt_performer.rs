@@ -387,9 +387,8 @@ impl Performer {
         self.grid.goto(0, 0);
         // The alternate screen's state left with it above; the primary's resets.
         self.grid.reset_semantic();
-        // RIS erases every screen and drops the alt buffer above, so no cell
-        // can still reference an interned link. Clearing outright is cheaper
-        // and no less correct than scanning to prove the set is empty.
+        // RIS drops all destinations, including those whose IDs remain in scrollback.
+        // A retained history cell alone cannot prove its link still resolves.
         self.hyperlinks.clear();
         self.hyperlink_reclaim_backoff = 0;
         // Both stacks are empty and tracking is off, so the pane shows the text fallback.

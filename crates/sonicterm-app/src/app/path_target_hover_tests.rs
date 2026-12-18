@@ -419,6 +419,61 @@ fn the_cache_is_one_entry_per_window_keyed_by_cell_pane_and_view() {
     assert_eq!(hover_counts(&app).1, before + 1, "another view top detects");
 }
 
+/// A history row survives reset but its OSC 8 destination does not. The cached hover must
+/// agree with an uncached lookup even when no character or viewport coordinate changed.
+#[test]
+fn live_history_link_hover_tracks_registry_reset() {
+    let (mut app, window, pane, _mailbox) = counted_hover_app(40, 4);
+    let parser = std::sync::Arc::clone(&app.registry.windows[&window].panes[&pane].parser);
+    let mut guard = parser.lock();
+    guard.advance(b"\x1b]8;;https://shown.example/\x07label\x1b]8;;\x07\r\n\r\n\r\n\r\n");
+    let stamp = guard.grid().row_content_seq_at_abs(0).unwrap();
+    let link = guard.grid().row_at_abs(0).unwrap()[1].hyperlink().unwrap();
+    assert!(guard.hyperlinks().lookup(link).is_some());
+    let shown = app.cell_target_from_parser(window, pane, 0, 1, &guard, Some(0));
+    assert_eq!(shown.as_ref().unwrap().display, "https://shown.example/");
+    for _ in 0..2 {
+        assert_eq!(app.hover_target_from_parser(window, pane, 0, 1, &guard, Some(0)), shown);
+    }
+    assert_eq!(hover_counts(&app), (2, 1, 1));
+    guard.advance(b"\x1bc");
+    assert_eq!(guard.grid().row_content_seq_at_abs(0), Some(stamp));
+    assert_eq!(guard.grid().row_at_abs(0).unwrap()[1].hyperlink(), Some(link));
+    assert!(guard.hyperlinks().lookup(link).is_none());
+    let current = app.cell_target_from_parser(window, pane, 0, 1, &guard, Some(0));
+    assert!(current.is_none());
+    let cached = app.hover_target_from_parser(window, pane, 0, 1, &guard, Some(0));
+    assert_eq!(cached, current, "lookups/detections/hits: {:?}", hover_counts(&app));
+    assert_eq!(hover_counts(&app), (3, 2, 1));
+    // The miss depends on this exact unresolved ID. A reader which still resolves it must
+    // not inherit the miss, even though every row stamp on the display matches.
+    let context = DetectionContext {
+        pane_id: pane,
+        pointed: (0, 1),
+        view_top: 0,
+        rows_below: true,
+        scrollback_evicted: guard.grid().scrollback_evicted(),
+        screen_epoch: guard.grid().screen_epoch(),
+        size_generation: guard.grid().size_generation(),
+        alt_screen: false,
+        cwd_revision: guard.cwd_revision(),
+        clickable_local_targets: app.config.terminal.clickable_local_targets,
+        clickable_bare_names: app.config.terminal.clickable_bare_names,
+        clickable_path_max_chars: app.config.terminal.effective_clickable_path_max_chars(),
+    };
+    let cache = &app.registry.windows[&window].hover_detection;
+    assert_eq!(cache.lookup(&context, guard.grid(), |_| false), Some(None));
+    assert!(cache.lookup(&context, guard.grid(), |id| id == link).is_none());
+    // Unrelated new registry entries must neither revive this ID nor prevent a negative hit.
+    guard.advance(b"\x1b]8;;https://other.example/\x07other\x1b]8;;\x07");
+    let (target, reads) = frame_rows::read_observer::observe(|| {
+        app.hover_target_from_parser(window, pane, 0, 1, &guard, Some(0))
+    });
+    assert_eq!(target, None);
+    assert!(reads.is_empty());
+    assert_eq!(hover_counts(&app), (4, 2, 2));
+}
+
 /// An OSC 8 link rewritten with the same label and a different destination is detected again and
 /// resolves to the new destination: the rewrite restamps the row, so no hyperlink id has to join
 /// the key.

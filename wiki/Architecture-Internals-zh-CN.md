@@ -237,9 +237,12 @@ SonicTerm 会跨帧保留已经画好的像素。因此，损伤区域决定画�
   边框推断或目标，在未读取的行可能改变结果之处失败关闭：在已回滚的视图上，到达网格边缘的最后一行片段
   使其链为 `Incomplete`（主屏幕上每个片段都覆盖整行，因此链到达最后一行的普通文字目标都会被拒绝），
   硬换行预扫描把该边界视为可能已换行。`rows_below` 只依据行数作答。
-  每个窗口保留一条 `HoverDetectionCache` 记录：检测的键（窗格、指向的单元格、`view_top`、`rows_below`、
-  `scrollback_evicted`、`screen_epoch`、`size_generation`、是否备用屏幕、OSC 7 CWD 修订号以及三项
-  `clickable_*` 设置），以及检测读取范围内每一行的内容戳。键与所有内容戳都相同时，悬停查找直接返回缓存的结果，
+  每个窗口保留一条 `HoverDetectionCache` 记录：检测的键（窗格、网格标识、指向的单元格、`view_top`、
+  `rows_below`、`scrollback_evicted`、`screen_epoch`、`size_generation`、是否备用屏幕、OSC 7 CWD 修订号
+  以及三项 `clickable_*` 设置），以及检测读取范围内每一行的内容戳。网格标识为零时不复用缓存。
+  如果扫描查询过 OSC 8 链接，缓存还会检查该 ID 的解析状态是否改变，即使缓存的是未命中结果也一样。
+  终端重置（RIS）会清空链接表，但可能保留原来的历史行。普通文本无需查询链接表。
+  所有检查都通过时，悬停查找直接返回缓存的结果，
   包括 `PathProbeKey` 与行指纹，不读取任何单元格，也不对任何行做哈希；任何不同都会重新检测并重新计算指纹，
   因此同值重绘虽推进内容戳，得到的键仍相同，授权得以保留。缓存只拦截扫描：`apply_target_hover` 在每次查找时
   都运行，修饰键变化、probe 完成、预览与最前窗口状态照常生效。指针离开、`invalidate_path_hover`

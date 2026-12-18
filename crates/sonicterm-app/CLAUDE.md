@@ -390,10 +390,12 @@ cargo build -p sonicterm-app
   the selected tier (`open_request_still_selected`) and opens only on the same path and
   decision; `key_preserves_selection` drops authorization when a new candidate appears at
   or before that tier. Reloading a changed cap revokes path results.
-- Hover detection is memoized per window (`path_target/hover_cache.rs`): a lookup whose key
-  (pane, pointed cell, viewport, `rows_below`, eviction, screen epoch, size generation, alternate
-  screen, CWD revision, `clickable_*` settings) and every read row's content stamp match reuses the
-  cached `CellTargetSnapshot` without hashing. Content stamps are only this fast path; probe
+- Hover detection is memoized per window (`path_target/hover_cache.rs`). Reuse requires the same
+  nonzero grid identity, pane, pointed cell, viewport, `rows_below`, eviction, screen epoch, size
+  generation, alternate screen, CWD revision, `clickable_*` settings and every read row's stamp.
+  If the scan queried an OSC 8 ID, check that it still resolves or still fails: a reset can clear
+  the registry without touching scrollback. Plain text skips the registry. Content stamps are only
+  a fast path for the cached `CellTargetSnapshot`; probe
   identity is unchanged, the cache gates the scan and never `apply_target_hover`, and a click
   always computes its own fresh target. Clear it wherever `invalidate_path_hover` runs.
 - On the alternate screen a multiplexer places each pane row with a cursor move. The

@@ -156,7 +156,10 @@ impl App {
             };
         if let Some(hyperlink_id) = cell.hyperlink() {
             // When: `cell` carries `hyperlink_id`, preserve its OSC 8 URI provenance instead of scanning the displayed text as a path.
-            let uri = parser.hyperlinks().lookup(hyperlink_id)?.uri.to_string();
+            let link = parser.hyperlinks().lookup(hyperlink_id);
+            // Record the lookup before returning a miss: reset leaves history cells intact.
+            frame.note_link(hyperlink_id, link.is_some());
+            let uri = link?.uri.to_string();
             let local = match sonicterm_cfg::url_scan::local_link_target(&uri, PathStyle::native())
             {
                 Ok(local) => local,

@@ -331,10 +331,13 @@ correctness, not only speed.
   the row, so every plain-text target whose chain reaches the bottom row is refused),
   and the hard-wrap pre-pass treats that boundary as possibly wrapped. `rows_below` answers from the row count alone.
   Each window keeps one `HoverDetectionCache` entry: the detection's key (pane,
-  pointed cell, `view_top`, `rows_below`, `scrollback_evicted`, `screen_epoch`,
-  `size_generation`, alternate screen, OSC 7 CWD revision and the three
-  `clickable_*` settings) and the content stamp of every row in the span detection
-  read. A hover lookup whose key and stamps all match returns the cached result,
+  grid identity, pointed cell, `view_top`, `rows_below`, `scrollback_evicted`,
+  `screen_epoch`, `size_generation`, alternate screen, OSC 7 CWD revision and the
+  three `clickable_*` settings) and each row stamp in the span the scan read.
+  A zero grid identity prevents reuse. If the scan consulted an OSC 8 link, the
+  cache also checks whether that ID still resolves, even for a cached miss.
+  A terminal reset (RIS) can clear the registry without changing the history row.
+  Plain text needs no registry lookup. When all checks match, hover reuses the result,
   `PathProbeKey` and row fingerprints included, without reading a cell or hashing a
   row; any difference detects again and recomputes the fingerprints, so a same-value
   repaint, which advances a stamp, yields an equal key and keeps authorization. The
