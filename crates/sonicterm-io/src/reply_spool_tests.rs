@@ -135,6 +135,65 @@ fn truncated_spill_fails_without_publishing_partial_record() {
     assert!(sender.state.lock().spill.is_none());
 }
 
+/// Empty replies are not records: even when spilling they must neither consume a length
+/// header nor put an invalid zero-length record between two valid replies.
+#[test]
+fn empty_submissions_preserve_storage_and_fifo_across_tiers() {
+    let pool = SpillPool::new((CHUNK_BYTES + HEADER_BYTES) as u64);
+    let (sender, reader) = reply_spool_with_pool(pool.clone());
+    sender.send(Vec::new()).unwrap();
+    assert_eq!(sender.stats().resident_bytes, 0);
+    sender.send(vec![b'a'; CHUNK_BYTES]).unwrap();
+    sender.send(Vec::new()).unwrap();
+    sender.send(vec![b'b'; CHUNK_BYTES]).unwrap();
+    assert_eq!(pool.charged(), pool.capacity());
+    sender.send(Vec::new()).unwrap();
+    assert_eq!(sender.stats().dropped_replies, 0);
+    assert_eq!(reader.pop().unwrap().unwrap(), vec![b'a'; CHUNK_BYTES]);
+    assert_eq!(reader.pop().unwrap().unwrap(), vec![b'b'; CHUNK_BYTES]);
+    assert!(reader.pop().unwrap().is_none());
+    assert_eq!(pool.charged(), 0);
+}
+
+/// A corrupt committed header must latch the framing error, refund the file and never
+/// return a partial payload. The physical file stays intact so read_exact itself succeeds.
+#[test]
+fn corrupt_spill_lengths_latch_the_first_error_and_refund_storage() {
+    for (declared, expected) in [
+        (0, io::ErrorKind::InvalidData),
+        (CHUNK_BYTES as u32 + 1, io::ErrorKind::InvalidData),
+        (4, io::ErrorKind::UnexpectedEof),
+    ] {
+        let pool = SpillPool::new(u64::MAX);
+        let (sender, reader) = reply_spool_with_pool(pool.clone());
+        // The first record occupies RAM, the next fills one spilled turn. A three-byte
+        // record follows it on disk even though the resident tier still has free space.
+        sender.send(vec![b'a'; CHUNK_BYTES]).unwrap();
+        sender.send(vec![b'b'; CHUNK_BYTES]).unwrap();
+        sender.send(b"end".to_vec()).unwrap();
+        assert_eq!(reader.pop().unwrap().unwrap(), vec![b'a'; CHUNK_BYTES]);
+        assert_eq!(reader.pop().unwrap().unwrap(), vec![b'b'; CHUNK_BYTES]);
+        {
+            let mut state = sender.state.lock();
+            let spill = state.spill.as_mut().expect("final record remains on disk");
+            assert_eq!(spill.written - spill.read, (HEADER_BYTES + 3) as u64);
+            assert_eq!(pool.charged(), spill.written);
+            spill.file.seek(SeekFrom::Start(spill.read)).unwrap();
+            spill.file.write_all(&declared.to_le_bytes()).unwrap();
+            assert_eq!(spill.file.metadata().unwrap().len(), spill.written);
+        }
+        let error = reader.pop().unwrap_err();
+        assert_eq!(error.kind(), expected);
+        assert!(!is_budget_refusal(&error));
+        assert_eq!(pool.charged(), 0);
+        assert!(sender.state.lock().spill.is_none());
+        let stats = sender.stats();
+        assert_eq!((stats.live_bytes, stats.resident_bytes, stats.dropped_replies), (0, 0, 0));
+        assert_eq!(reader.pop().unwrap_err().kind(), expected);
+        assert_eq!(sender.send(vec![1]).unwrap_err().kind(), expected);
+    }
+}
+
 #[test]
 fn oversized_submission_is_refused_without_poisoning_storage() {
     // Bounding one complete submission prevents oversized writer turns without losing later valid replies.
