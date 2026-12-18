@@ -196,7 +196,7 @@ fn attempt_reuses_only_the_open_face_not_its_glyphs_or_missing_clusters() {
     }
 }
 
-/// A failed discovered open is retried and neither claims nor displaces the attempt's one slot.
+/// A failed discovered open is retried and neither claims nor displaces a deferred slot.
 #[test]
 fn failed_discovered_opens_leave_the_deferred_slot_available_and_intact() {
     use super::super::body_diagnostics::{candidate_counts, operation_counts, BodyShapeAttempt};
@@ -262,16 +262,121 @@ fn deferred_face_is_evicted_before_metrics_and_incompatible_shapes() {
     });
 }
 
-/// Only one discovered slot can stay warm, even for identical handles in other slots or shapers.
+fn bundled_fallback_chain() -> [FontDataHandle; 4] {
+    ["Regular", "Italic", "Bold", "BoldItalic"].map(|style| {
+        face_at(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("test-fonts/rec-mono/RecMonoSt.Helens-{style}.ttf")),
+        )
+    })
+}
+
+/// Warm only the configured primary. Every missing cluster still traverses both discovered faces
+/// in order, with identical glyphs, advances and missing characters to immediate unloading.
+#[test]
+fn two_discovered_misses_reuse_both_pairs_without_skipping_shapes() {
+    use super::super::body_diagnostics::{candidate_counts, operation_counts, BodyShapeAttempt};
+    let handles = bundled_fallback_chain();
+    let chain = &handles[..3];
+    let control = shaper_with(chain, 1);
+    let samples = ["a😀", "b😀", "a😀", "b😀"];
+    let expected = samples.map(|text| shape_at(&control, text, 12., 96));
+    assert!(!expected[0].1.is_empty());
+    for diagnostics in [false, true] {
+        let subscriber = tracing_subscriber::fmt()
+            .with_env_filter(if diagnostics { "render_timing=debug" } else { "off" })
+            .with_writer(std::io::sink)
+            .finish();
+        sonicterm_logging::test_capture::with_default(subscriber, || {
+            let shaper = shaper_with(chain, 1);
+            glyphs(&shaper, "a");
+            for _ in 0..2 {
+                FACES_OPENED.set(0);
+                let attempt = BodyShapeAttempt::enter(1, 1, false);
+                for (text, oracle) in samples.iter().zip(&expected) {
+                    assert_eq!(&shape_at(&shaper, text, 12., 96), oracle);
+                }
+                assert_eq!(FACES_OPENED.get(), 2, "one open per distinct discovered face");
+                if diagnostics {
+                    assert_eq!(operation_counts(), (16, 2));
+                    assert_eq!(candidate_counts(), (2, 0, 0, 0, 0));
+                }
+                drop(attempt);
+                assert!(shaper.fonts[1..].iter().all(|slot| slot.borrow().is_none()));
+            }
+        });
+    }
+}
+
+/// Recursion finishes the deepest candidates first. Overflow alone reopens, even when a repeat
+/// revisits both reservations before the outer miss finishes.
+#[test]
+fn three_distinct_misses_reopen_only_the_overflow_pair() {
+    use super::super::body_diagnostics::{candidate_counts, operation_counts, BodyShapeAttempt};
+    let chain = bundled_fallback_chain();
+    let oracle = shape_at(&shaper_with(&chain, 1), "a😀", 12., 96);
+    let shaper = shaper_with(&chain, 1);
+    glyphs(&shaper, "a");
+    let subscriber = tracing_subscriber::fmt()
+        .with_env_filter("render_timing=debug")
+        .with_writer(std::io::sink)
+        .finish();
+    sonicterm_logging::test_capture::with_default(subscriber, || {
+        FACES_OPENED.set(0);
+        let attempt = BodyShapeAttempt::enter(1, 1, false);
+        for _ in 0..4 {
+            assert_eq!(shape_at(&shaper, "a😀", 12., 96), oracle);
+        }
+        assert_eq!(operation_counts(), (20, 6));
+        assert_eq!(candidate_counts(), (3, 3, 0, 0, 4));
+        assert_eq!(FACES_OPENED.get(), 6);
+        assert!(shaper.fonts[1].borrow().is_none());
+        for index in [2, 3] {
+            assert_eq!(shaper.fonts[index].borrow().as_ref().unwrap().serial, index as u64);
+        }
+        drop(shaper);
+        assert_eq!(candidate_counts().4, 6, "the owning attempt pays for both final unloads");
+        drop(attempt);
+    });
+}
+
+/// A changed variation invalidates just its own pair before the fallible native open. An error
+/// must leave the other reservation warm and the vacancy available for a new shaper.
+#[test]
+fn two_pending_pairs_isolate_incompatible_loads_and_failures() {
+    let chain = bundled_fallback_chain();
+    let mut shaper = shaper_with(&chain[..3], 1);
+    let other = discovered_shaper();
+    let attempt = crate::shaper::BodyShapeAttempt::enter(1, 1, false);
+    glyphs(&shaper, "a😀");
+    let peer = shaper.fonts[1].borrow().as_ref().expect("outer miss is also deferred").serial;
+    // A missing source makes the attempted replacement fail on every platform.
+    shaper.handles[2].handle.variation = 1;
+    shaper.handles[2].handle.source = FontDataSource::OnDisk("missing-variation.ttf".into());
+    for _ in 0..2 {
+        assert!(shaper.load_fallback(2, 96, Some(12.)).is_err());
+        assert!(shaper.fonts[2].borrow().is_none());
+    }
+    assert_eq!(shaper.fonts[1].borrow().as_ref().unwrap().serial, peer);
+    glyphs(&other, "a😀");
+    assert!(other.fonts[1].borrow().is_some());
+    drop(shaper);
+    assert!(other.fonts[1].borrow().is_some());
+    drop(attempt);
+    assert!(other.fonts[1].borrow().is_none());
+}
+
+/// Only two discovered slots can stay warm, even for identical handles in other slots or shapers.
 #[test]
 fn deferred_face_overflow_unloads_immediately_and_replacement_releases_the_slot() {
     let attempt = crate::shaper::BodyShapeAttempt::enter(1, 1, false);
     let primary = bundled_font_handle();
-    let first = shaper_with(&[primary.clone(), primary.clone(), primary], 1);
+    let first = shaper_with(&[primary.clone(), primary.clone(), primary.clone(), primary], 1);
     let other = discovered_shaper();
     glyphs(&first, "a😀");
     assert!(first.fonts[1].borrow().is_none());
-    assert!(first.fonts[2].borrow().is_some(), "innermost miss claims the slot");
+    assert!(first.fonts[2].borrow().is_some());
+    assert!(first.fonts[3].borrow().is_some(), "innermost miss claims the first slot");
     glyphs(&other, "a😀");
     assert!(other.fonts[1].borrow().is_none());
     drop(first);
@@ -296,6 +401,32 @@ fn productive_discovered_face_survives_attempt_exit() {
     assert_eq!(FACES_OPENED.get(), opens);
     drop(attempt);
     assert!(shaper.fonts[1].borrow().as_ref().unwrap().shaped_any);
+}
+
+/// Promotion vacates exactly one reservation. A repeated miss in the other slot must not
+/// duplicate its reservation in the hole or displace a later shaper's candidate.
+#[test]
+fn two_pending_pairs_promote_one_and_drain_the_rest_on_nested_entry() {
+    let shaper = shaper_with(&bundled_fallback_chain()[..3], 1);
+    let other = discovered_shaper();
+    let outer = crate::shaper::BodyShapeAttempt::enter(1, 1, false);
+    glyphs(&shaper, "a😀");
+    let opens = FACES_OPENED.get();
+    let direct = shaper
+        .do_shape(2, "a", 12., 96, &mut Vec::new(), None, Direction::LeftToRight, 0..1, None)
+        .unwrap();
+    assert_eq!(direct[0].font_idx, 2);
+    glyphs(&shaper, "a😀");
+    assert_eq!(FACES_OPENED.get(), opens);
+    glyphs(&other, "a😀");
+    assert!(other.fonts[1].borrow().is_some());
+    let inner = crate::shaper::BodyShapeAttempt::enter(2, 1, false);
+    assert!(shaper.fonts[1].borrow().is_none());
+    assert!(other.fonts[1].borrow().is_none());
+    assert!(shaper.fonts[2].borrow().as_ref().unwrap().shaped_any);
+    drop(inner);
+    drop(outer);
+    assert!(shaper.fonts[2].borrow().as_ref().unwrap().shaped_any);
 }
 
 /// A nested scope flushes its parent before masking timing; returning an error or unwinding

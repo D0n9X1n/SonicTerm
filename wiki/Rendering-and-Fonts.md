@@ -379,12 +379,12 @@ fails the entire native fallback request without returning partial candidates;
 the caller reports failure and continues its remaining configured locators.
 Successful requests return candidates deduplicated in first-encounter order.
 
-Each render attempt can keep one unused discovered fallback face open, even
-with timing off. Only the same shaper slot and variation with matching FreeType
-load flags, point size and DPI can reuse it. Every run still shapes in fallback
-order. Failed opens are not cached. Configured faces and faces that supply a
-cluster stay resident. Outside an attempt or when the slot is taken, unused
-discovered faces unload immediately.
+Each render attempt can keep up to two unused discovered fallback faces open,
+even with timing off. Reuse requires the same shaper slot, variation, FreeType
+load flags, point size and DPI. Every run still shapes in fallback order. Failed
+opens are not cached. Configured faces and faces that supply a cluster stay
+resident. A face that supplies a cluster frees its reservation. Outside an attempt,
+or when both reservations are taken, other unused faces unload immediately.
 
 An incompatible access, including a metrics lookup on that slot, releases the
 unused pair first. Shaper replacement, nested entry and attempt exit (including

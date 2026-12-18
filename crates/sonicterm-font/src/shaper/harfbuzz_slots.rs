@@ -1,4 +1,4 @@
-//! A render attempt may delay one discovered face's eviction, never a shaping operation.
+//! A render attempt may delay eviction of two unused discovered faces, never a shaping operation.
 
 use super::{ftwrap, harfbuzz, FontPair, HarfbuzzShaper, ParsedFont, Presentation, USE_OT_FACE};
 use crate::shaper::body_diagnostics;
@@ -34,12 +34,12 @@ struct Deferred {
 
 thread_local! {
     static IN_ATTEMPT: Cell<bool> = const { Cell::new(false) };
-    static DEFERRED: RefCell<Option<Deferred>> = const { RefCell::new(None) };
+    static DEFERRED: RefCell<[Option<Deferred>; 2]> = const { RefCell::new([None, None]) };
 }
 
 /// Drain before diagnostics are swapped, both on nested entry and on every scope exit.
 pub(in crate::shaper) fn set_attempt(enabled: bool) -> bool {
-    if let Some(pending) = DEFERRED.take() {
+    for pending in DEFERRED.take().into_iter().flatten() {
         if let Some(fonts) = pending.fonts.upgrade() {
             discard(&fonts[pending.index], pending.serial);
         }
@@ -64,12 +64,11 @@ impl Deferred {
 impl HarfbuzzShaper {
     /// A metrics access is not a shape: it can change the native size behind HarfBuzz's back.
     fn check_deferred(&self, index: usize, size: Option<f64>, dpi: u32) {
-        let pending = DEFERRED.with_borrow_mut(|entry| {
+        let pending = DEFERRED.with_borrow_mut(|entries| {
+            let entry = entries
+                .iter_mut()
+                .find(|entry| entry.as_ref().is_some_and(|pending| pending.matches(self, index)))?;
             let pending = entry.as_ref()?;
-            if !pending.matches(self, index) {
-                // When: index belongs to another slot, leave the single reservation undisturbed.
-                return None;
-            }
             let handle = &self.handles[index];
             let slot = self.fonts[index].borrow();
             if slot.as_ref().is_some_and(|pair| {
@@ -171,8 +170,13 @@ impl HarfbuzzShaper {
             // When: a direct cluster used the pair, it stays resident even if a prior run deferred it.
             pair.shaped_any = true;
             if index >= self.configured_handle_count && IN_ATTEMPT.get() {
-                DEFERRED
-                    .with_borrow_mut(|entry| entry.take_if(|pending| pending.matches(self, index)));
+                DEFERRED.with_borrow_mut(|entries| {
+                    for entry in entries {
+                        entry.take_if(|pending| {
+                            pending.serial == serial && pending.matches(self, index)
+                        });
+                    }
+                });
             }
             return;
         }
@@ -182,11 +186,17 @@ impl HarfbuzzShaper {
         }
         let keep = IN_ATTEMPT.get()
             && pair.load.dpi == dpi
-            && DEFERRED.with_borrow_mut(|entry| {
-                if let Some(pending) = entry.as_ref() {
-                    // When: pending owns the reservation, overflow follows the immediate unload rule.
-                    return pending.matches(self, index) && pending.serial == serial;
+            && DEFERRED.with_borrow_mut(|entries| {
+                if let Some(pending) =
+                    entries.iter().flatten().find(|pending| pending.matches(self, index))
+                {
+                    // When: pending already owns this slot, a hole left by promotion must not reserve it twice.
+                    return pending.serial == serial;
                 }
+                let Some(entry) = entries.iter_mut().find(|entry| entry.is_none()) else {
+                    // When: entries are full, keep the earlier reservations and unload only the overflow.
+                    return false;
+                };
                 *entry = Some(Deferred { fonts: Rc::downgrade(&self.fonts), index, serial });
                 true
             });
@@ -197,15 +207,20 @@ impl HarfbuzzShaper {
     }
 }
 
-// Lifecycle: HarfbuzzShaper clears its DEFERRED reservation before its fonts and native library drop.
+// Lifecycle: HarfbuzzShaper clears its DEFERRED reservations before its fonts and native library drop.
 impl Drop for HarfbuzzShaper {
     fn drop(&mut self) {
         // TLS may itself be tearing down; in that case normal field destruction releases every pair.
-        let pending = DEFERRED.try_with(|entry| {
-            entry.borrow_mut().take_if(|pending| pending.fonts.ptr_eq(&Rc::downgrade(&self.fonts)))
+        let removed = DEFERRED.try_with(|entries| {
+            entries.borrow_mut().each_mut().map(|entry| {
+                entry.take_if(|pending| pending.fonts.ptr_eq(&Rc::downgrade(&self.fonts)))
+            })
         });
-        if let Ok(Some(pending)) = pending {
-            discard(&self.fonts[pending.index], pending.serial);
+        if let Ok(removed) = removed {
+            // Release the TLS borrow before destroying either native pair.
+            for pending in removed.into_iter().flatten() {
+                discard(&self.fonts[pending.index], pending.serial);
+            }
         }
     }
 }
