@@ -220,6 +220,43 @@ fn frozen_and_live_lends_share_displayed_rows_and_snapshot_receipt_generation() 
     assert_eq!(dirty(&grid), [1, 2]);
 }
 
+/// A pinned history row must keep its image offset and eviction baseline when the worker
+/// scrolls again or switches screens. A later follow-tail request cannot retarget that view.
+#[test]
+fn frozen_view_keeps_the_displayed_history_and_screen_coordinates() {
+    let mut grid = Grid::new(8, 3);
+    grid.set_scrollback_limit(1);
+    grid.row_mut(1)[0].ch = 'p';
+    grid.scroll_up(2);
+    let view = grid.freeze_view(Some(0));
+    let pinned = GridRead::Frozen(&view);
+    for read in [GridRead::Live(&grid), pinned] {
+        assert_eq!(read.viewport_top_abs(Some(0)), Some(0));
+        assert_eq!(read.scrollback_evicted(), 1);
+        assert_eq!(read.lines_scrolled(), 2);
+        assert!(!read.is_alt());
+        assert_eq!(read.row_at_abs(0).unwrap()[0].ch, 'p');
+    }
+    grid.scroll_up(1);
+    let live = GridRead::Live(&grid);
+    assert_eq!(live.viewport_top_abs(None), None);
+    assert_eq!(live.scrollback_evicted(), 2);
+    assert_eq!(live.lines_scrolled(), 3);
+    assert_ne!(live.row_at_abs(0).unwrap()[0].ch, 'p');
+    grid.enter_alt_screen();
+    let alternate = grid.freeze_view(None);
+    for read in [GridRead::Live(&grid), GridRead::Frozen(&alternate)] {
+        assert!(read.is_alt());
+        assert_eq!(read.viewport_top_abs(None), None);
+        assert_ne!(read.screen_epoch(), pinned.screen_epoch());
+    }
+    assert_eq!(pinned.viewport_top_abs(None), Some(0));
+    assert_eq!(pinned.scrollback_evicted(), 1);
+    assert_eq!(pinned.lines_scrolled(), 2);
+    assert!(!pinned.is_alt());
+    assert_eq!(pinned.row_at_abs(0).unwrap()[0].ch, 'p');
+}
+
 /// A donor row can disable selection reuse without changing the receiving grid's incarnation.
 /// Both forms of the receipt may clear the one displayed live row, never another grid's dirt.
 #[test]
