@@ -83,8 +83,21 @@ impl App {
                 // No link is installed or the software path runs, so streaming stays on the timer.
                 super::super::display_link::PacingMode::Timer
             });
-        // The streaming check's inputs, kept so a link-paced admission is classified from the same values.
-        let mut streaming_inputs = None;
+        // A local query edit changes the field immediately, without waiting for a PTY echo.
+        // Revalidate its owner before granting one hardware attempt over concurrent output.
+        #[cfg(target_os = "macos")]
+        let local_edit = !software
+            && window.redraw.search_edit.is_some_and(|(pane, activation)| {
+                window.tabs.activation() == activation
+                    && window
+                        .tab_states
+                        .get(window.tabs.active_index())
+                        .is_some_and(|tab| tab.active_pane == pane && tab.search.is_some())
+            });
+        #[cfg(not(target_os = "macos"))]
+        let local_edit = false;
+        // Classify the link permit from the exact decision that governed admission.
+        let mut streaming = false;
         // The watched pane's generation, loaded beside the streaming check only when that check runs.
         let mut admission_check = None;
         let rule = super::super::frame_counters::defer_rule(
@@ -95,29 +108,30 @@ impl App {
                 let input_pending = window.redraw.input_pending();
                 admission_check = window.watched_observation();
                 let output_advanced = window.visible_output_advanced();
-                streaming_inputs = Some((input_pending, output_advanced));
-                match mode {
-                    super::super::display_link::PacingMode::Link => {
-                        super::super::frame_pacing::streaming_work(
-                            input_pending,
-                            output_advanced,
-                            software,
-                        ) && !window.redraw.link_permit_valid()
-                            && now < window.link_ceiling(period, software)
+                streaming = !(local_edit && input_pending)
+                    && super::super::frame_pacing::streaming_work(
+                        input_pending,
+                        output_advanced,
+                        software,
+                    );
+                streaming
+                    && match mode {
+                        super::super::display_link::PacingMode::Link => {
+                            !window.redraw.link_permit_valid()
+                                && now < window.link_ceiling(period, software)
+                        }
+                        super::super::display_link::PacingMode::Timer => {
+                            now.saturating_duration_since(window.pacing_clock(software)) < period
+                        }
                     }
-                    super::super::display_link::PacingMode::Timer => {
-                        super::super::should_defer_streaming_redraw(
-                            input_pending,
-                            output_advanced,
-                            software,
-                            now.saturating_duration_since(window.pacing_clock(software)),
-                            period,
-                        )
-                    }
-                }
             },
         );
         let defer = rule.is_some();
+        #[cfg(target_os = "macos")]
+        if !defer || !local_edit {
+            // Spend priority at admission so a failed attempt cannot pass it on to a retry.
+            window.redraw.search_edit = None;
+        }
         if let Some(counters) = window.redraw.frame_counters.as_deref_mut() {
             // the App's gate is on, count the winning deferral rule, or the attempt.
             match rule {
@@ -146,15 +160,6 @@ impl App {
                 window.record_attempt_sync_resets();
                 let mut decision = super::super::AdmissionDecisionV1::Admitted;
                 if window.redraw.pacing == Some(super::super::display_link::PacingMode::Link) {
-                    // A link-paced admission is classified once, from the inputs the streaming check read.
-                    let streaming =
-                        streaming_inputs.is_some_and(|(input_pending, output_advanced)| {
-                            super::super::frame_pacing::streaming_work(
-                                input_pending,
-                                output_advanced,
-                                software,
-                            )
-                        });
                     let ticked = window.redraw.link_permit_valid();
                     if streaming {
                         // A streaming link-paced admission was made by a tick's permit or the ceiling.
@@ -286,3 +291,7 @@ impl App {
 #[cfg(test)]
 #[path = "redraw_admission_tests.rs"]
 mod redraw_admission_tests;
+
+#[cfg(test)]
+#[path = "redraw_admission_search_tests.rs"]
+mod redraw_admission_search_tests;

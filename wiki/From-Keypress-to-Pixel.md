@@ -320,10 +320,11 @@ destination pane rectangles, without a whole-window intermediate size.
 Zoom-hidden siblings keep their prior size until they become visible.
 
 A second pacing gate may defer streaming output to the next frame boundary.
-Hardware keeps pure input redraws immediate. PTY output is bounded by the
-monitor frame period. Resolved degradation also coalesces pure input redraws to
-the software frame period. A timed `ControlFlow::WaitUntil` wakes the event loop
-and requests the frame again.
+Hardware keeps pure input redraws immediate. Terminal echo stays paced. On
+macOS hardware a change to the local search matcher can request one immediate
+attempt despite new output in that window. It cannot bypass synchronized output
+or a retry floor. Software rendering still coalesces input to the software
+frame period. A timer or a display-link tick wakes deferred work.
 
 ### 9. The event loop builds a complete frame
 

@@ -278,7 +278,9 @@ cargo build -p sonicterm-app
   software and every other outcome stay paced by attempts. On macOS hardware, streaming admission
   is per display-link tick, with a two-period fallback; the pacing mode is fixed per deferral; the
   link runs only while a `Link` admission is pending; ticks carry a generation, and a frame may
-  still wait in `nextDrawable`. `request_redraw(&self)` stays native-only.
+  still wait in `nextDrawable`. A local matcher edit on macOS hardware may bypass streaming once
+  for the active search owner, not sync or retry gates. Terminal echo remains paced.
+  `request_redraw(&self)` stays native-only.
   Structural parking excludes every frame deadline; Output maintains commands but cannot
   unpark. Device-stop reporting runs before this suppression. Native evidence is separate
   from the fake-clock and source-contract tests.

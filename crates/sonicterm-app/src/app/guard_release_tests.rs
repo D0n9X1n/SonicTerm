@@ -3,6 +3,18 @@ use crate::app::frame_counters::clock_epoch;
 use crate::lib_tests::CountAllocations;
 use std::time::Duration;
 
+/// A zero offset is a valid miss at the epoch. An earlier start must count as loss, not zero.
+#[test]
+fn miss_records_distinguish_the_epoch_from_a_pre_epoch_start() {
+    let epoch = clock_epoch();
+    let before = epoch.checked_sub(Duration::from_secs(1)).unwrap();
+    let mut misses = Misses::new();
+    misses.note(Some(1), 9, epoch, epoch, epoch, 0);
+    misses.note(Some(2), 9, before, epoch, epoch, 1);
+    assert_eq!(misses.records, [[1, 9, 0, 0, 0, 0]]);
+    assert_eq!(misses.dropped, 1);
+}
+
 #[test]
 fn only_slow_candidates_retain_both_bounds_and_overflow_is_explicit() {
     // A worker descheduled during unlock may be long only at the upper bound. Retain the

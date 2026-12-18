@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 import json
+from operator import itemgetter
 from typing import Iterable
 
 _MARKER = " sonic::perf_release: release_bounds "
@@ -118,7 +120,7 @@ def _read(take: dict, digest: str, lines: Iterable[str]) -> tuple[list, list, in
     return holds, misses, dropped, min(cutoffs, default=None)
 
 
-def _window(window: dict, holds: list, misses: list, cutoff: int | None) -> dict:
+def _window(window: dict, holds: list, misses: list, cutoff: int | None, sections: dict) -> dict:
     left, right = window["start_ns"], window["end_ns"]
     bounds = dict(start_ns=left, end_ns=right)
     if window["verdict"] != "complete":
@@ -134,7 +136,7 @@ def _window(window: dict, holds: list, misses: list, cutoff: int | None) -> dict
             crosses(start, end) for _, start, _, end, _ in misses):
         return dict(bounds, status="incomplete", reason="release or attempt crosses an edge")
     attempts = {kind: 0 for kind in _KINDS}
-    long_overlaps = uncertain_overlaps = long_covering_deadline = 0
+    long_overlaps = uncertain_overlaps = long_covering_deadline = worker_turnover = 0
     local = [entry for entry in holds if left <= entry[1] < right]
     for pane, start, deadline, end, subtype in misses:
         if not left <= start < right:
@@ -143,6 +145,12 @@ def _window(window: dict, holds: list, misses: list, cutoff: int | None) -> dict
         if subtype == 0:
             # The pane was never probed, so there was no attempt to overlap.
             continue
+        # V1 validates sequential worker clocks and _worker checks storage order. Two acquisitions
+        # fully inside the remaining budget imply an intervening release, not a runnable UI thread.
+        records = sections[pane]
+        second = bisect_right(records, start, key=itemgetter("before_lock_ns")) + 1
+        if second < len(records) and records[second]["locked_at_ns"] < deadline:
+            worker_turnover += 1
         possible = False
         for owner, locked, before, after in local:
             if owner != pane or locked >= end or after <= start:
@@ -157,14 +165,16 @@ def _window(window: dict, holds: list, misses: list, cutoff: int | None) -> dict
         else:
             uncertain_overlaps += int(possible)
     return dict(bounds, status="observed", attempts=attempts, candidates=len(local), long_overlaps=long_overlaps,
-                long_covering_deadline=long_covering_deadline, uncertain_overlaps=uncertain_overlaps)
+                long_covering_deadline=long_covering_deadline, uncertain_overlaps=uncertain_overlaps,
+                worker_turnover=worker_turnover)
 
 
 def release_report(take: dict, report: dict, digest: str, lines: Iterable[str]) -> dict:
     """Only positive overlap is evidence. A missing row, a gap or no match never assigns a cause."""
     try:
         holds, misses, dropped, cutoff = _read(take, digest, lines)
-        windows = [_window(window, holds, misses, cutoff) for window in report["windows"]]
+        sections = {pane["pane_id"]: pane["records"] for pane in take["panes"]}
+        windows = [_window(window, holds, misses, cutoff, sections) for window in report["windows"]]
     except (ValueError, KeyError, TypeError, RecursionError, OSError) as error:
         return {"schema": 1, "status": "unavailable", "reason": str(error) if type(error) is ValueError else "invalid log"}
     covered = sum(window["end_ns"] - window["start_ns"] for window in windows if window["status"] == "observed")

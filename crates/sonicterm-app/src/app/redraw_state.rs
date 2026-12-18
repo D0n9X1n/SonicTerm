@@ -13,6 +13,12 @@ impl WindowRedrawState {
                 | RedrawCause::Visibility
                 | RedrawCause::DeviceRecovered
         ) {
+            // Only the input that edited the field can bypass streaming. A new owner or input
+            // must not inherit that privilege, even if the earlier native redraw is still pending.
+            #[cfg(target_os = "macos")]
+            {
+                self.search_edit = None;
+            }
             self.parked = false;
         }
     }
