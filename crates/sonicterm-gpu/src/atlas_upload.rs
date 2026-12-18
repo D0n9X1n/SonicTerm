@@ -27,8 +27,8 @@ pub(crate) const UPLOAD_LIST_SHRINK_ABOVE: usize = 1024;
 pub(crate) const UPLOAD_LIST_RETAINED: usize = 64;
 
 /// The upload's reusable CPU storage: the drained dirty rects, their same-kind coalescing, and
-/// the staging buffer each texture write is copied through. Device-free, so its release policy is
-/// testable without a queue.
+/// the staging buffer for strided coverage and color conversion. Device-free, so its release
+/// policy is testable without a queue.
 #[derive(Debug, Default)]
 pub(crate) struct UploadLists {
     dirty_rects: Vec<DirtyRect>,
@@ -207,7 +207,7 @@ impl AtlasUpload {
     /// Push every kind-bearing dirty rect since the last sync to the GPU.
     pub(crate) fn sync(&mut self, queue: &wgpu::Queue, atlas: &mut GlyphAtlas) -> AtlasUploadStats {
         let texture = &self.texture;
-        self.lists.sync_with(atlas, |rect, staged| {
+        self.lists.sync_with(atlas, |rect, payload| {
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture,
@@ -215,7 +215,7 @@ impl AtlasUpload {
                     origin: wgpu::Origin3d { x: rect.x, y: rect.y, z: 0 },
                     aspect: wgpu::TextureAspect::All,
                 },
-                staged,
+                payload,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(rect.w * BYTES_PER_PIXEL),

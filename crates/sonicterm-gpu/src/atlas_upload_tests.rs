@@ -565,8 +565,7 @@ pub(super) fn envelope_bytes(class: sonicterm_types::ResourceClass) -> usize {
     }
 }
 
-/// Bytes `upload` keeps between syncs: both rect lists and the staging buffer each write is
-/// copied through.
+/// Bytes `upload` keeps between syncs: both rect lists and scratch for writes that need staging.
 pub(super) fn upload_retained_bytes(upload: &AtlasUpload) -> usize {
     (upload.lists.dirty_rects.capacity() + upload.lists.coalesced_rects.capacity())
         * std::mem::size_of::<DirtyRect>()

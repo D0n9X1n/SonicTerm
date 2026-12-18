@@ -333,8 +333,10 @@ Renderer memory is separate because it is window-owned rather than pane-owned:
   that emits no vertices releases a buffer over 1 MiB entirely. Each upload
   clears both rect lists after a sync and shrinks a list over 1,024 rects to 64.
   During a sync the staging buffer holds at most one whole atlas; after each
-  wgpu sync it follows the vertex buffer's rule, keyed on that sync's largest
-  write, and a covered-window trim releases it entirely. The items count only the vertex buffer: 1 while it holds an
+  wgpu sync it follows the vertex buffer's rule using the largest staged write.
+  Coverage bytes borrowed directly from the atlas count toward uploaded bytes,
+  not staging use. A covered-window trim releases staging entirely. The items
+  count only the vertex buffer: 1 while it holds an
   allocation. Dropping the renderer frees all of them. The class's recorded
   coverage figure, 34.5 MiB, is the upload envelope: two 16 MiB staging
   buffers, plus 2 uploads × 2 lists × 2 × 16,384 rects × 20 bytes for the rect

@@ -3,12 +3,9 @@
 use super::*;
 
 impl UploadLists {
-    /// Drain `atlas`'s dirty rects, coalesce same-kind neighbours, and hand each staged rect to
-    /// `write`. The stats are computed before the lists are released, so they report the work
-    /// done; both lists are then cleared and shrunk when oversized, on the zero-dirty path too.
-    /// The staging buffer is cleared after the last write returns (the queue has copied each
-    /// slice) and released by the shared scratch rule against this sync's largest write, so a
-    /// full-atlas re-upload holds its staging for one sync only.
+    /// Drain `atlas`'s dirty rects, coalesce same-kind neighbours, and hand each tight payload
+    /// to `write`. Count all submitted bytes, but trim scratch by the largest staged write only.
+    /// The queue copies each slice before returning, so scratch can be reused for the next rect.
     pub(crate) fn sync_with(
         &mut self,
         atlas: &mut GlyphAtlas,
@@ -27,12 +24,23 @@ impl UploadLists {
         let atlas_w = atlas.width();
         let pixels = atlas.pixels();
         let mut uploaded_bytes = 0usize;
-        let mut largest = 0usize;
+        let mut largest_staged = 0usize;
         for &rect in &self.coalesced_rects {
-            copy_rect_into_scratch(pixels, atlas_w, rect, &mut self.scratch);
-            uploaded_bytes = uploaded_bytes.saturating_add(self.scratch.len());
-            largest = largest.max(self.scratch.len());
-            write(rect, &self.scratch);
+            let payload = if rect.kind == AtlasPixelKind::Coverage
+                && (rect.h == 1 || (rect.x == 0 && rect.w == atlas_w))
+            {
+                // One row or a full-width band has no stride gaps, and coverage needs no conversion.
+                let start = (rect.y * atlas_w + rect.x) as usize * BYTES_PER_PIXEL as usize;
+                let len = rect.w as usize * rect.h as usize * BYTES_PER_PIXEL as usize;
+                &pixels[start..start + len]
+            } else {
+                // When: rect needs packing or color conversion, only its staged bytes count toward scratch retention.
+                copy_rect_into_scratch(pixels, atlas_w, rect, &mut self.scratch);
+                largest_staged = largest_staged.max(self.scratch.len());
+                self.scratch.as_slice()
+            };
+            uploaded_bytes = uploaded_bytes.saturating_add(payload.len());
+            write(rect, payload);
         }
         let stats = AtlasUploadStats {
             dirty_rects,
@@ -40,15 +48,14 @@ impl UploadLists {
             uploaded_bytes,
         };
         self.release_rect_lists();
-        self.release_staging(largest);
+        self.release_staging(largest_staged);
         stats
     }
 }
 
 impl UploadLists {
-    /// Empty the staging buffer, then release its excess against `largest`, the biggest write of
-    /// the sync that just ended. Clearing first matters: the shared rule cannot shrink below the
-    /// buffer's length, so a buffer still holding its last write would never be released.
+    /// Release excess capacity against `largest`, the biggest staged write, or zero when all
+    /// writes borrowed atlas pixels. Clear first because shrinking cannot go below the length.
     pub(super) fn release_staging(&mut self, largest: usize) {
         self.scratch.clear();
         crate::wezterm_pipeline::release_excess(&mut self.scratch, largest);
@@ -87,8 +94,7 @@ impl UploadLists {
 
 impl UploadLists {
     /// Bytes this storage keeps between syncs, reported under `UploadStaging` with the vertex
-    /// scratch: both rect lists plus the staging buffer, which keeps its largest write's capacity
-    /// (at most one whole atlas, since a staged rect never exceeds the atlas it is copied from).
+    /// scratch: both rect lists plus the buffer for packed or converted writes, bounded by one atlas.
     pub(crate) fn retained_bytes(&self) -> usize {
         self.retained_list_bytes() + self.scratch.capacity()
     }

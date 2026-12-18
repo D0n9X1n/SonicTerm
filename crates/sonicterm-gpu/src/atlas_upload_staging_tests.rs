@@ -39,6 +39,101 @@ fn coalescing_keeps_touching_pixel_kinds_separate() {
     assert_eq!(output, [coverage_rect(0, 0, 2, 1), color_rect(2, 0, 1, 1)]);
 }
 
+/// Compare every queue payload with the tight row-copy oracle. The dirty drain leaves the live
+/// pixel allocation in place, so a slice starting there needs no intermediate staging copy.
+fn staged_pixel_bytes(
+    lists: &mut UploadLists,
+    atlas: &mut GlyphAtlas,
+    dirty_count: usize,
+    expected: &[DirtyRect],
+) -> usize {
+    let width = atlas.width();
+    let pixels = atlas.pixels().to_vec();
+    let base = atlas.pixels().as_ptr();
+    let mut oracle = Vec::new();
+    let mut writes = Vec::new();
+    let mut submitted = 0;
+    let mut staged = 0;
+    let stats = lists.sync_with(atlas, |rect, payload| {
+        writes.push(rect);
+        copy_rect_into_scratch(&pixels, width, rect, &mut oracle);
+        assert_eq!(payload, oracle.as_slice(), "{rect:?}");
+        submitted += payload.len();
+        let offset = ((rect.y * width + rect.x) * BYTES_PER_PIXEL) as usize;
+        if payload.as_ptr() != base.wrapping_add(offset) {
+            staged += payload.len();
+        }
+    });
+    assert_eq!(writes.as_slice(), expected);
+    assert_eq!(stats.dirty_rects, dirty_count);
+    assert_eq!((stats.upload_calls, stats.uploaded_bytes), (expected.len(), submitted));
+    assert_eq!(atlas.pixels(), pixels.as_slice(), "the software atlas must not change");
+    staged
+}
+
+/// Four resident tiles cover the full texture. Growth keeps their positions but doubles the row
+/// stride, so the same upload must then pack only the resident square, never its clean margins.
+#[test]
+fn tight_coverage_upload_full_then_growth_retry_respects_the_new_stride() {
+    let mut atlas = GlyphAtlas::growable(8, 16);
+    let mut lists = UploadLists::default();
+    for index in 0..4 {
+        let tile = list_tile(4, false, [0, 0, 0, 40 + index as u8]);
+        assert!(atlas.get_or_insert(list_key(index), &mut TestTileRasterizer(tile)).is_some());
+    }
+    let square = [coverage_rect(0, 0, 8, 8)];
+    let full = staged_pixel_bytes(&mut lists, &mut atlas, 4, &square);
+    let full_capacity = lists.scratch.capacity();
+    assert!(atlas.grow_to(16));
+    let retry = staged_pixel_bytes(&mut lists, &mut atlas, 4, &square);
+    assert_eq!(retry, 8 * 8 * 4, "strided rows need tight staging");
+    assert_eq!(staged_pixel_bytes(&mut lists, &mut atlas, 0, &[]), 0);
+    assert_eq!((full, full_capacity), (0, 0), "a full coverage upload needs no scratch");
+}
+
+/// A sparse subpixel row starts inside a shelf. A color pixel splits it from another mask, so
+/// only that pixel needs staging and conversion, even when the same glyph is requested twice.
+#[test]
+fn tight_coverage_upload_sparse_rows_skip_staging_but_color_still_converts() {
+    let mut atlas = GlyphAtlas::new(8, 16);
+    insert_coverage(&mut atlas, 0, 8);
+    insert_coverage(&mut atlas, 1, 1);
+    atlas.clear_dirty_rects();
+    let mut subpixel = list_tile(1, true, [10, 20, 30, 40]);
+    subpixel.is_color = false;
+    subpixel.is_subpixel = true;
+    let mut rasterizer = TestTileRasterizer(subpixel);
+    for index in [2, 2, 3] {
+        assert!(atlas.get_or_insert(list_key(index), &mut rasterizer).is_some());
+    }
+    let color = list_tile(1, true, [40, 30, 20, 128]);
+    assert!(atlas.get_or_insert(list_key(4), &mut TestTileRasterizer(color)).is_some());
+    insert_coverage(&mut atlas, 5, 1);
+    let mut lists = UploadLists::default();
+    let writes = [coverage_rect(1, 8, 2, 1), coverage_rect(4, 8, 1, 1), color_rect(3, 8, 1, 1)];
+    assert_eq!(staged_pixel_bytes(&mut lists, &mut atlas, 4, &writes), 4, "only the color pixel");
+    assert_eq!(staged_pixel_bytes(&mut lists, &mut atlas, 0, &[]), 0);
+}
+
+/// Reset discards the failed pass's pending color write without clearing storage. A clean retry
+/// can submit a lower full-width band without resending the already synchronized rows above it.
+#[test]
+fn tight_coverage_upload_reset_retry_borrows_only_the_dirty_band() {
+    let mut atlas = GlyphAtlas::new(8, 16);
+    let color = list_tile(8, true, [40, 30, 20, 128]);
+    assert!(atlas.get_or_insert(list_key(0), &mut TestTileRasterizer(color)).is_some());
+    atlas.reset_in_place();
+    atlas.set_eviction_enabled(false);
+    insert_coverage(&mut atlas, 1, 8);
+    let mut lists = UploadLists::default();
+    let retry = staged_pixel_bytes(&mut lists, &mut atlas, 1, &[coverage_rect(0, 0, 8, 8)]);
+    let lower = list_tile(8, false, [0, 0, 0, 73]);
+    assert!(atlas.get_or_insert(list_key(2), &mut TestTileRasterizer(lower)).is_some());
+    let band = staged_pixel_bytes(&mut lists, &mut atlas, 1, &[coverage_rect(0, 8, 8, 8)]);
+    assert_eq!((retry, band, lists.scratch.capacity()), (0, 0, 0));
+    assert!(!atlas.eviction_enabled());
+}
+
 /// Coverage uploads preserve every CPU atlas byte while reusing retained staging.
 #[test]
 fn coverage_copies_tightly_packed_subrect_and_reuses_capacity() {
@@ -439,8 +534,32 @@ fn a_small_sync_after_a_large_one_shrinks_the_staging_buffer() {
     assert!(lists.scratch.capacity() <= 2 * SMALL_TILE_BYTES, "{}", lists.scratch.capacity());
 }
 
-/// The rule keys on the largest write, not the last: a sync whose large coverage write comes
-/// before a small colour write keeps the large capacity.
+/// A borrowed band as large as the shrink floor must not keep an earlier staging buffer
+/// alive. A small color tile alongside it needs scratch only for its converted pixels.
+#[test]
+fn tight_coverage_upload_releases_oversized_staging_even_when_submitting_a_large_band() {
+    for with_color in [false, true] {
+        let (mut lists, mut atlas) = after_large_sync();
+        assert!(lists.scratch.capacity() > MIB);
+        atlas.reset_in_place();
+        for index in 1..=4 {
+            insert_coverage(&mut atlas, index, 256);
+        }
+        let mut writes = vec![MIB];
+        let mut staged = 0;
+        if with_color {
+            let color = list_tile(32, true, [40, 30, 20, 128]);
+            assert!(atlas.get_or_insert(list_key(5), &mut TestTileRasterizer(color)).is_some());
+            staged = 32 * 32 * 4;
+            writes.push(staged);
+        }
+        assert_eq!(recorded_sync(&mut lists, &mut atlas), writes);
+        assert!(lists.scratch.capacity() <= 2 * staged, "retained={}", lists.scratch.capacity());
+    }
+}
+
+/// The rule keys on the largest staged write, not the last: a sync whose strided coverage
+/// write comes before a small colour write keeps the large capacity.
 #[test]
 fn the_staging_rule_keys_on_the_largest_write_not_the_last() {
     let mut atlas = GlyphAtlas::growable(1024, ATLAS_DIM);
