@@ -24,7 +24,7 @@ that fails only from a runner's load or timing is not one.
 `.github/workflows/perf.yml` (`Performance comparison`) runs separately and is
 not a required job. A pull request labelled `perf` gets the `core` profile, a
 quick before/after table within 25 minutes of the run's creation, queue
-included; one labelled `perf-full` gets every pull-request variant within 45
+included; one labelled `perf-full` gets every pull-request variant within 60
 minutes; each release tag gets the release comparison. All three profiles run
 on GitHub-hosted macOS and Windows runners, with frame counters on both.
 `plan` resolves the base and head once and emits the two matrices from
@@ -288,7 +288,7 @@ balanced from measured release times to about three hours a job, well under
 GitHub's 6-hour job limit. Every comparison job builds both refs itself, so a partition never waits
 for another job's binaries. This repository runs at most five macOS jobs at once,
 and CI holds two (core gates, which also runs the aarch64 smoke, and the Intel
-smoke) for most of a perf run. The 25-minute `core` and 45-minute `perf-full`
+smoke) for most of a perf run. The 25-minute `core` and 60-minute `perf-full`
 budgets include queues. The latter runs until the later of `perf-result` and
 `compare-linux`. Exact-head CI timing, not local estimates, verifies the
 remaining margin. A release takes three timed runs a side, and two counters runs

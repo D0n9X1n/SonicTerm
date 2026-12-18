@@ -315,10 +315,10 @@ class BudgetTests(unittest.TestCase):
         self.assertGreater(two.elapsed_s, accounting.PROFILE_BUDGETS_S["core"])
 
     def test_each_profile_has_its_budget_and_a_tag_push_is_a_release(self):
-        # core 25 min and full 45 min judge a pull request; a tag push defaults to release, which has no budget.
+        # Core and full have separate reporting budgets; a tag push defaults to the unbounded release profile.
         pull_request = {"run": {"event": "pull_request"}}
         self.assertEqual(accounting.report_budget_s(pull_request, None), 25 * 60)
-        self.assertEqual(accounting.report_budget_s(pull_request, "full"), 45 * 60)
+        self.assertEqual(accounting.report_budget_s(pull_request, "full"), 60 * 60)
         self.assertIsNone(accounting.report_budget_s({"run": {"event": "push"}}, None))
 
 
@@ -717,8 +717,11 @@ class UnassignedComparisonTests(unittest.TestCase):
 
     def test_exit_code_measures_the_budget_not_workflow_success(self):
         # Cancellation cannot reset the clock or silently convert an over-budget run to a pass.
-        for elapsed, expected in ((2700, 0), (2701, 1)):
-            record = synthetic([self.unassigned(self.mac, 0, 2690), job(RESULT, 2690, 2691, 2700, conclusion="failure")], elapsed)
+        for elapsed, expected in ((2700, 0), (2701, 0), (3600, 0), (3601, 1)):
+            # Keep a genuine runner queue in every case; even one second over the inclusive limit fails.
+            finish = min(elapsed, 3600)
+            record = synthetic([self.unassigned(self.mac, 0, finish - 10),
+                                job(RESULT, finish - 10, finish - 9, finish, conclusion="failure")], elapsed)
             output = io.StringIO()
             with mock.patch.object(accounting, "fetch_record", return_value=record), contextlib.redirect_stdout(output):
                 self.assertEqual(accounting.main(["--run", str(RUN_ID), "--profile", "full"]), expected)
@@ -731,7 +734,7 @@ class LinuxComparisonTests(unittest.TestCase):
     def test_later_terminal_wins_and_ties_favor_result(self):
         # Linux can finish during the result's queue or after it runs; neither changes the result's readiness.
         windows = "Windows before/after comparison (full-1)"
-        for finish, terminal in ((95, RESULT), (110, RESULT), (2701, LINUX)):
+        for finish, terminal in ((95, RESULT), (110, RESULT), (2701, LINUX), (3599, LINUX), (3600, LINUX)):
             with self.subTest(finish=finish):
                 rows = [job(PLAN, 5, 8, 20), job(windows, 20, 24, 90), job(LINUX, 22, 30, finish),
                         job(RESULT, 90, 100, 110)]
@@ -746,7 +749,9 @@ class LinuxComparisonTests(unittest.TestCase):
                 self.assertEqual(attempt.tail_s, 1)
                 self.assertEqual(report.budget.elapsed_s, 5 + attempt.critical.total_s + 1)
                 self.assertEqual(accounting.report_budget_s(record, "core"), 1500)
-                self.assertEqual(accounting.report_budget_s(record, "full"), 2700)
+                limit = accounting.report_budget_s(record, "full")
+                self.assertEqual(limit, 3600)
+                self.assertEqual(report.budget.elapsed_s <= limit, finish < 3600)  # Includes the one-second tail.
 
     def test_without_result_the_last_executed_shard_can_finish_after_linux(self):
         # A rerun can omit the aggregate. A longer matrix job is elapsed work, not a tail after Linux.

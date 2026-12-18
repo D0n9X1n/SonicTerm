@@ -940,7 +940,7 @@ harness API cfg 关闭而被声明为两侧都不可用的诊断，它不运行�
 | 配置 | 时机 | 对比 | 对比 job | 运行 | Release profile | 时长 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `core` | 带 `perf` 标签的 pull request：加上该标签时，以及标签存在期间的每次 push | merge base 与 head | 2 个 macOS、3 个 Windows | `--short --runs 5 --counters --counters-runs 1`，无 lap | 两个 ref 都关闭 LTO、使用 16 个 codegen unit | 从运行创建起 25 分钟内，包含排队时间 |
-| `full` | 带 `perf-full` 标签的 pull request，事件相同 | merge base 与 head | 3 个 macOS、3 个 Windows、1 个 Linux（有 base 时运行 `full-software`） | macOS/Windows：`--short --runs 5 --counters --counters-runs 2`，S9 的 lap 组用 `--laps-runs 2`；Linux：`--short --runs 2 --scenario S2 S3 S7` | 两个 ref 都关闭 LTO、使用 16 个 codegen unit | 从运行创建起 45 分钟内，包含排队时间 |
+| `full` | 带 `perf-full` 标签的 pull request，事件相同 | merge base 与 head | 3 个 macOS、3 个 Windows、1 个 Linux（有 base 时运行 `full-software`） | macOS/Windows：`--short --runs 5 --counters --counters-runs 2`，S9 的 lap 组用 `--laps-runs 2`；Linux：`--short --runs 2 --scenario S2 S3 S7` | 两个 ref 都关闭 LTO、使用 16 个 codegen unit | 从运行创建起 60 分钟内，包含排队时间 |
 | `release` | 推送的 `v*` tag | 上一个 release tag 与该 tag | 4 个 macOS、4 个 Windows | 完整时长，`--runs 3`，`--counters-scenario <所列变体> --counters-runs 2`，S9 的 lap 组用 `--laps-runs 2` | 发布用的 profile | 可能数小时；每个 job 保持在 GitHub 的 6 小时上限之内 |
 
 在 macOS 与 Windows 矩阵中，`core` 运行经审阅的核心变体：S1、S2、S2/flood、S3、S6/rest、S9、S10/sync、S11、S12、S13 与 S13/sustained-4。
@@ -978,7 +978,7 @@ harness API cfg 关闭而被声明为两侧都不可用的诊断，它不运行�
 在放宽的 profile 上的短运行只是快速检查；release 对比在完整时长下测量发布用的 profile。共享 runner 的噪声比空闲的桌面主机大，
 因此应以同类 runner、同一配置的 A/A 对比来解读一项改动。
 
-`core` 的预算是 25 分钟，`perf-full` 的预算是 45 分钟，都从运行创建算到其最后一个 job 结束，包含排队时间与重新运行；
+`core` 的预算是 25 分钟，`perf-full` 的预算是 60 分钟，都从运行创建算到其最后一个 job 结束，包含排队时间与重新运行；
 只算 job 时长不算数。
 `python3 scripts/perf-critical-path.py --run <id>` 负责核算（`--fixture <file>` 读取已记录的运行）。它把经过的时间分到每次
 attempt 与重新运行之间的等待，把每次重新运行中继承的 job 行映射到实际执行它们的唯一 attempt，并把每次 attempt 中每条

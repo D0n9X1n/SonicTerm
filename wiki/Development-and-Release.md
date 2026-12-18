@@ -1402,7 +1402,7 @@ with nothing runnable never passes.
 | Profile | When | Compares | Comparison jobs | Runs | Release profile | Time |
 | --- | --- | --- | --- | --- | --- | --- |
 | `core` | a pull request labelled `perf`, when the label is added and on every push while it is set | the merge base with the head | 2 macOS, 3 Windows | `--short --runs 5 --counters --counters-runs 1`, no laps | LTO off, 16 codegen units, for both refs | within 25 minutes of the run's creation, queue included |
-| `full` | a pull request labelled `perf-full`, on the same events | the merge base with the head | 3 macOS, 3 Windows, 1 Linux (`full-software` with base) | macOS/Windows: `--short --runs 5 --counters --counters-runs 2`, S9's laps with `--laps-runs 2`; Linux: `--short --runs 2 --scenario S2 S3 S7` | LTO off, 16 codegen units, for both refs | within 45 minutes of the run's creation, queue included |
+| `full` | a pull request labelled `perf-full`, on the same events | the merge base with the head | 3 macOS, 3 Windows, 1 Linux (`full-software` with base) | macOS/Windows: `--short --runs 5 --counters --counters-runs 2`, S9's laps with `--laps-runs 2`; Linux: `--short --runs 2 --scenario S2 S3 S7` | LTO off, 16 codegen units, for both refs | within 60 minutes of the run's creation, queue included |
 | `release` | a pushed `v*` tag | the previous release tag with the tag | 4 macOS, 4 Windows | full length, `--runs 3`, `--counters-scenario <listed variants> --counters-runs 2`, S9's laps with `--laps-runs 2` | the shipping profile | may take hours; each job stays under GitHub's 6-hour limit |
 
 In the macOS and Windows matrices, `core` runs the reviewed core variants: S1, S2, S2/flood, S3,
@@ -1479,7 +1479,7 @@ measures the shipped profile at full length. A shared runner is noisier than an
 idle desk, so read a change against an A/A comparison from the same runner type
 and profile.
 
-The `core` budget is 25 minutes and the `perf-full` budget 45 minutes, each from
+The `core` budget is 25 minutes and the `perf-full` budget 60 minutes, each from
 the run's creation to its last job's finish, queue time and reruns included;
 job time alone does not count.
 `python3 scripts/perf-critical-path.py --run <id>` accounts for it (`--fixture
