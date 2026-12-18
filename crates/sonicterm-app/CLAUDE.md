@@ -118,8 +118,10 @@ cargo build -p sonicterm-app
   original result; only actual teardown settlement permits a clean-session marker.
 - Render paths never block without a bound. Frame collection probes each visible parser with
   `try_lock`, then waits with `try_lock_until` against one 2 ms deadline per collection
-  (`COLLECTION_LOCK_BUDGET`); image stores are only probed. A miss, or a guard obtained after the
-  deadline, returns `Contended`. Parsers are taken in pane order before any image store, and no
+  (`COLLECTION_LOCK_BUDGET`). On macOS with multiple visible panes, only layout slot zero may
+  re-probe before the timed wait, within 100 µs of the first probe and at most 4,096 more times.
+  This spends the same budget and holds no other parser. Image stores are only probed.
+  A miss, or a guard obtained at or after the deadline, returns `Contended`. Parsers are taken in pane order before any image store, and no
   path takes an image store then a parser, so the bounded wait adds no AB-BA order.
 - The VT worker ends each parser section with `MutexGuard::unlock_fair`, which hands the lock to
   a selected parked waiter before the worker relocks. A frame collection takes part in that

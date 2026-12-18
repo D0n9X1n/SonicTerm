@@ -425,12 +425,14 @@ fn every_visible_parser_waits_against_one_absolute_collection_deadline() {
         panic!("both panes were freed within the shared deadline");
     };
     assert_eq!(held.guards.iter().map(|(id, _, _)| *id).collect::<Vec<_>>(), vec![left, right]);
-    let calls = acquire.calls.borrow().clone();
+    let calls = acquire.calls.borrow();
+    // The frozen clock forces the first macOS parser to reach the probe cap, not the time cap.
+    let probes = calls.iter().take_while(|call| **call == AcquireCall::Probe(left)).count();
+    assert_eq!(probes, if cfg!(target_os = "macos") { 4097 } else { 1 });
     // Both waits carry the same deadline; the second starts 1.5 ms in, so it has 0.5 ms left.
     assert_eq!(
-        calls,
-        vec![
-            AcquireCall::Probe(left),
+        &calls[probes..],
+        &[
             AcquireCall::Wait { pane_id: left, deadline: start + budget, at: start },
             AcquireCall::Probe(right),
             AcquireCall::Wait {
@@ -440,6 +442,139 @@ fn every_visible_parser_waits_against_one_absolute_collection_deadline() {
             },
         ]
     );
+}
+
+/// A worker releases between the first two probes, but the timed waiter would miss the gap.
+/// The clock moves on probes only, so no assertion depends on actual thread scheduling.
+struct ProbeGap {
+    clock: std::cell::Cell<Instant>,
+    busy_pane: u64,
+    step: Duration,
+    free_on: usize,
+    probes: std::cell::Cell<usize>,
+    wait: std::cell::Cell<Option<(Instant, Instant)>>,
+}
+
+impl ProbeGap {
+    fn new(busy_pane: u64, step_us: u64, free_on: usize) -> Self {
+        Self {
+            clock: std::cell::Cell::new(Instant::now()),
+            busy_pane,
+            step: Duration::from_micros(step_us),
+            free_on,
+            probes: Default::default(),
+            wait: Default::default(),
+        }
+    }
+}
+
+impl ParserAcquire for ProbeGap {
+    fn now(&self) -> Instant {
+        self.clock.get()
+    }
+
+    fn probe<'a>(&self, pane_id: u64, parser: &'a Mutex<Parser>) -> Option<MutexGuard<'a, Parser>> {
+        if pane_id == self.busy_pane {
+            self.probes.set(self.probes.get() + 1);
+            self.clock.set(self.now() + self.step);
+            if self.probes.get() != self.free_on {
+                return None;
+            }
+        }
+        parser.try_lock()
+    }
+
+    fn after_failed_probe(&self, _pane_id: u64) {}
+
+    fn wait_until<'a>(
+        &self,
+        _pane_id: u64,
+        _parser: &'a Mutex<Parser>,
+        deadline: Instant,
+    ) -> Option<MutexGuard<'a, Parser>> {
+        assert!(self.wait.replace(Some((self.now(), deadline))).is_none());
+        self.clock.set(deadline);
+        None
+    }
+}
+
+/// Only the first visible parser of a split on macOS can retry before the timed wait.
+/// Zoom removes the other pane, and a later busy pane must not spin while holding a guard.
+#[test]
+fn only_a_split_first_parser_can_take_a_brief_probe_gap() {
+    for child in [false, true] {
+        for zoom in [false, true] {
+            let (mut app, window, left, right, _) = fixture(child, zoom);
+            let sources = sources(&mut app, window, child).unwrap();
+            for pane in [left, right] {
+                if zoom && pane == left {
+                    continue;
+                }
+                let acquire = ProbeGap::new(pane, 25, 2);
+                let eligible = cfg!(target_os = "macos") && !zoom && pane == left;
+                let outcome = sources.try_collect_with(&acquire, COLLECTION_LOCK_BUDGET, || ());
+                assert_eq!(outcome.is_ok(), eligible, "child={child}, zoom={zoom}, pane={pane}");
+                assert_eq!(acquire.probes.get(), if eligible { 2 } else { 1 });
+                assert_eq!(acquire.wait.get().is_none(), eligible);
+            }
+        }
+    }
+}
+
+/// A busy first parser must park on the original deadline when the short retry window ends.
+/// A first probe consuming the entire window must go directly to the timed wait.
+#[cfg(target_os = "macos")]
+#[test]
+fn first_parser_probe_gap_is_bounded_from_the_initial_probe() {
+    let (mut app, window, left, _, _) = fixture(false, false);
+    let sources = sources(&mut app, window, false).unwrap();
+    for (step_us, probes) in [(25, 4), (100, 1), (125, 1)] {
+        let acquire = ProbeGap::new(left, step_us, usize::MAX);
+        let start = acquire.now();
+        let expected_wait = start + Duration::from_micros(step_us * probes);
+        assert!(sources.try_collect_with(&acquire, COLLECTION_LOCK_BUDGET, || ()).is_err());
+        assert_eq!(acquire.probes.get() as u64, probes);
+        assert_eq!(acquire.wait.get(), Some((expected_wait, start + COLLECTION_LOCK_BUDGET)));
+    }
+}
+
+/// Expiry on a re-probe never enters a timed wait or keeps a late guard. Both outcomes must
+/// remain distinct from an unprobed pane and from a timed wait that returned no guard.
+#[cfg(target_os = "macos")]
+#[test]
+fn first_parser_probe_gap_rejects_expiry_and_late_success() {
+    let (mut app, window, left, _, _) = fixture(false, false);
+    let mut sources = sources(&mut app, window, false).unwrap();
+    sources.counted = Some(Arc::default());
+    #[cfg(feature = "perf-counters")]
+    {
+        // Establish the recorder's origin before the scripted probe takes its first timestamp.
+        let _ = crate::app::frame_counters::clock_epoch();
+        let correlation =
+            crate::app::guard_correlation::GuardCorrelation::with_release_bounds(true);
+        sources.spans = Some(correlation.spans.clone());
+    }
+    for free_on in [usize::MAX, 2] {
+        let acquire = ProbeGap::new(left, 30, free_on);
+        let budget = Duration::from_micros(60);
+        let outcome = sources.try_collect_with(&acquire, budget, || ());
+        assert_eq!(
+            outcome.err(),
+            Some(FrameUnavailable::Contended { pane_id: left, images: false })
+        );
+        assert_eq!(acquire.probes.get(), 2);
+        assert_eq!(acquire.wait.get(), None);
+        assert_eq!(sources.take_note().unwrap().miss, Some((0, MissKind::Parser)));
+        assert!(sources.entries[0].parser.try_lock().is_some());
+        #[cfg(feature = "perf-counters")]
+        {
+            let store = sources.spans.as_ref().unwrap().borrow();
+            let records = &store.misses.as_ref().unwrap().records;
+            let [_, pane, _, deadline, end, subtype] = *records.last().unwrap();
+            assert_eq!((pane, end), (left, deadline));
+            assert_eq!(subtype, if free_on == 2 { 3 } else { 1 });
+        }
+    }
 }
 
 /// Failure subtypes retain the actual pane and collection identity, including the case where
@@ -616,7 +751,9 @@ fn collection_waits_with_a_deadline_and_the_worker_releases_fairly() {
     ));
     let production = collector.split("#[path = \"visible_frame_tests.rs\"]").next().unwrap();
     assert!(production.contains("parser.try_lock_until(deadline)"));
-    assert!(production.contains("acquire_parser(acquire, entry.id, &entry.parser, deadline)"));
+    assert!(
+        production.contains("acquire_parser(acquire, entry.id, &entry.parser, deadline, retry)")
+    );
     assert!(production.contains(
         "self.try_collect_with(&TimedParserAcquire, COLLECTION_LOCK_BUDGET, before_first_lock)"
     ));

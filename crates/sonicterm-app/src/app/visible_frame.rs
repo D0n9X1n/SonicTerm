@@ -296,7 +296,9 @@ impl VisibleFrameSources {
         let sequence = collection.as_ref().and_then(|current| current.sequence());
         let mut guards = Vec::with_capacity(self.entries.len());
         for (index, entry) in self.entries.iter().enumerate() {
-            let parser = match acquire_parser(acquire, entry.id, &entry.parser, deadline) {
+            // A retry on the first split pane holds no other pane's parser lock.
+            let retry = cfg!(target_os = "macos") && index == 0 && self.entries.len() > 1;
+            let parser = match acquire_parser(acquire, entry.id, &entry.parser, deadline, retry) {
                 Ok(parser) => parser,
                 Err(failure) => {
                     // When: a parser is contended, retain the observation before releasing earlier guards.
