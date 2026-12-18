@@ -32,13 +32,12 @@ pub(super) fn validate_layout(
             return Err(LayoutInvalid::ZoomDisagrees(zoom));
         }
     }
-    let expected = zoom.map_or_else(|| leaves.to_vec(), |id| vec![id]);
-    let actual: Vec<_> = rects.iter().map(|(id, _)| *id).collect();
-    if actual != expected {
-        // When: `actual` differs from tree order, the renderer cannot receive a coherent layout.
+    let expected = zoom.as_ref().map_or(leaves, std::slice::from_ref);
+    if rects.iter().map(|(id, _)| id).ne(expected) {
+        // When: `rects` differs from `expected` in length or order, a matching prefix is not enough.
         return Err(LayoutInvalid::VisibleDisagrees);
     }
-    let Some(active_pos) = actual.iter().position(|id| *id == active) else {
+    let Some(active_pos) = rects.iter().position(|(id, _)| *id == active) else {
         // When: `active_pos` is absent, even a nonempty layout cannot supply the active grid.
         return Err(LayoutInvalid::ActiveNotLeaf(active));
     };

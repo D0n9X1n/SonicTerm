@@ -277,6 +277,72 @@ fn scheduling_snapshot_slot_precedes_every_collection_lock() {
     }
 }
 
+/// On a cache miss only the uniqueness set may allocate during validation. Build the actual
+/// rectangles first and compare the returned storage and active index to a fresh tree walk.
+#[test]
+fn layout_validation_reuses_rects_and_allocates_at_most_one_set() {
+    let outer = Rect::new(12.0, 8.0, 2048.0, 768.0);
+    let costs = [1, 4, 32].map(|leaf_count| {
+        let mut tree = PaneTree::leaf(1);
+        for pane_id in 2..=leaf_count {
+            assert!(tree.split(pane_id / 2, Direction::Right, pane_id));
+        }
+        let leaves = tree.leaves();
+        assert_eq!(leaves.len() as u64, leaf_count);
+        let active = leaves[leaves.len() / 2];
+        [false, true].map(|zoomed| {
+            if zoomed {
+                assert!(tree.toggle_zoom(active));
+            }
+            let zoom = tree.zoomed_pane_id();
+            assert_eq!(zoom, zoomed.then_some(active));
+            let rects = tree.layout(outer);
+            let storage = (rects.as_ptr(), rects.capacity());
+            let exists = |pane_id| (1..=leaf_count).contains(&pane_id);
+            let counter = crate::lib_tests::CountAllocations::start();
+            let result = validate_layout(&leaves, rects, active, zoom, exists);
+            let allocations = counter.count();
+            drop(counter);
+
+            let valid = result.unwrap();
+            let fresh = tree.layout(outer);
+            assert_eq!(valid.rects, fresh);
+            assert_eq!((valid.rects.as_ptr(), valid.rects.capacity()), storage);
+            assert_eq!(Some(valid.active_pos), fresh.iter().position(|(id, _)| *id == active));
+            allocations
+        })
+    });
+    assert!(
+        costs.iter().flatten().all(|&count| count <= 1),
+        "validation allocations [full, zoom] for 1, 4, 32 leaves: {costs:?}"
+    );
+}
+
+/// Full and zoomed layouts must match exactly, not just their common prefix. Even malformed
+/// rectangles cannot mask an earlier leaf, active-pane or zoom-owner error.
+#[test]
+fn layout_validation_preserves_order_and_checks_zoom_hidden_leaves() {
+    use LayoutInvalid::*;
+    let check = |leaves: &[u64], visible: &[u64], active, zoom, missing, expected| {
+        let rects = visible.iter().map(|&id| (id, Rect::new(0.0, 0.0, 20.0, 10.0))).collect();
+        let result = validate_layout(leaves, rects, active, zoom, |id| id != missing);
+        assert_eq!(result.unwrap_err(), expected, "leaves={leaves:?} visible={visible:?}");
+    };
+    let leaves = &[8, 3, 5];
+    check(leaves, &[8, 3], 5, None, 0, VisibleDisagrees);
+    check(leaves, &[8, 3, 5, 9], 3, None, 0, VisibleDisagrees);
+    check(leaves, &[3, 8, 5], 3, None, 0, VisibleDisagrees);
+    check(leaves, &[], 3, Some(3), 0, VisibleDisagrees);
+    check(leaves, &[8], 3, Some(3), 0, VisibleDisagrees);
+    check(leaves, &[3, 5], 3, Some(3), 0, VisibleDisagrees);
+    check(leaves, &[], 3, Some(5), 0, ZoomDisagrees(5));
+    check(leaves, &[], 9, Some(5), 0, ActiveNotLeaf(9));
+    check(leaves, &[3], 3, Some(3), 5, MissingPane(5));
+    check(&[3, 8, 8], &[3], 3, Some(3), 0, DuplicatePane(8));
+    check(&[8, 8, 5], &[], 9, Some(3), 5, DuplicatePane(8));
+    check(&[5, 8, 8], &[], 9, Some(3), 5, MissingPane(5));
+}
+
 /// Layout validation distinguishes each structural defect before any parser/media state is visited.
 #[test]
 fn layout_classifier_rejects_missing_duplicate_active_and_zoom_disagreement() {
