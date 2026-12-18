@@ -384,6 +384,11 @@ gestures. See [Platform Integration](Platform-Integration).
 
 ## Gate blind spots
 
+- The `soak-harness` gate checks the sampler with short fixtures. It does not
+  run an eight-hour terminal workload or establish memory recovery. An external
+  measurement needs both [target identity fields](Memory#sampling-a-running-process);
+  `--live` alone measures the harness.
+
 - The one-pass workspace gate includes integration tests for all 23 packages,
   but it still exercises only targets that can compile and run on its host.
 - `rust-logic-coverage.sh` requires 80% line coverage only for its selected

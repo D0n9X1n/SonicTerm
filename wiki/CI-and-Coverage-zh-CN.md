@@ -268,6 +268,10 @@ Unicode 文件交付、精确目标身份及清理；它们不合成或验证物
 
 ## Gate 盲区
 
+- `soak-harness` 使用短时测试检查采样工具，不运行八小时的终端负载，也不能证明内存已回收。
+  测量外部进程需要同时提供[两个目标身份字段](Memory-zh-CN#对运行中的进程采样)；
+  仅传入 `--live` 时测量的是工具自身。
+
 - 一次性 workspace gate 包含全部 23 个 package 的 integration test，但仍只能运行当前 host
   能够编译与执行的 target。
 - `rust-logic-coverage.sh` 只对选中的确定性代码子集要求 80% line coverage。其 ignore

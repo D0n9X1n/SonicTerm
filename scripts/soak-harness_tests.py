@@ -14,7 +14,10 @@ import ctypes
 import hashlib
 import importlib.util
 import io
+import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from fractions import Fraction
@@ -351,6 +354,257 @@ class LiveCaptureTests(unittest.TestCase):
         with mock.patch.object(ctypes, "WinDLL", return_value=kernel32, create=True):
             self.assertIsNone(soak._windows_process_memory())
             self.assertIsNone(soak._windows_handle_count())
+
+
+class TargetCaptureTests(unittest.TestCase):
+    def test_live_capture_never_substitutes_the_harness_for_a_dead_target(self):
+        # Reap our own child before collection. The harness is still alive, but the
+        # requested process cannot supply even the first interval.
+        child = subprocess.Popen([sys.executable, "-I", "-S", "-c", "pass"])
+        try:
+            self.assertEqual(child.wait(timeout=10), 0)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=5)
+        config = _config(["--live", "--duration", "2", "--warmup", "0",
+                          "--target-pid", str(child.pid), "--target-start", "100"])
+        result = soak.produce(config)
+        self.assertEqual((result["status"], result["sample_count"]), ("error", 0))
+        self.assertFalse(result["capabilities"]["rss_bytes"])
+
+    def test_target_setup_precedes_the_first_scheduled_interval(self):
+        # Charge a cold binding import more than one tick without relying on host speed.
+        import builtins
+        import perf_processes
+        from types import SimpleNamespace
+
+        config = _config(["--live", "--duration", "2", "--warmup", "0",
+                          "--target-pid", "42", "--target-start", "123"])
+        now = 0
+        loaded = False
+        original = builtins.__import__
+
+        def delayed_import(name, *args, **kwargs):
+            nonlocal loaded, now
+            if name == "perf_processes" and not loaded:
+                loaded = True
+                now += 100_000_000
+            return original(name, *args, **kwargs)
+
+        def wait(seconds):
+            nonlocal now
+            now += round(seconds * 1_000_000_000)
+
+        with mock.patch.object(soak.sys, "platform", "linux"), \
+             mock.patch.object(perf_processes, "LinuxProcessTable") as table, \
+             mock.patch("builtins.open", mock.mock_open(read_data="VmRSS: 321 kB\nThreads: 4\n")), \
+             mock.patch.object(soak.time, "monotonic_ns", lambda: now), \
+             mock.patch.object(soak.time, "time_ns", lambda: now), \
+             mock.patch.object(soak.time, "sleep", wait), \
+             mock.patch.object(builtins, "__import__", delayed_import):
+            table.return_value.read.return_value = SimpleNamespace(pid=42, start="123")
+            result = soak.produce(config)
+        self.assertEqual(result["status"], "ok", result["error"])
+        self.assertEqual([sample["elapsed_ms"] for sample in result["samples"]], [0, 10])
+
+    def test_short_collection_cannot_return_ok_even_if_the_sampler_returns_normally(self):
+        config = _config(["--live", "--duration", "3", "--warmup", "0",
+                          "--target-pid", "42", "--target-start", "123"])
+        with mock.patch.object(soak, "_collect_target", return_value=None):
+            result = soak.produce(config)
+        self.assertEqual(result["status"], "error")
+        self.assertFalse(any(result["capabilities"].values()))
+
+    def test_only_explicit_live_external_targets_are_admitted(self):
+        base = ["--live", "--target-pid", "42", "--target-start", "123"]
+        for args in (base[1:], base[:3], ["--live", *base[3:]],
+                     *([*base[:2], pid, *base[3:]] for pid in
+                       ("-1", "0", "1", str(os.getpid()), str(2**32 + 42))),
+                     *([*base[:-1], token] for token in ("", "0", "-1", "secret text", "1e6")),
+                     *([*base, "--max-seconds", limit] for limit in ("0", "-1", "nan", "inf")),
+                     [*base, "--cadence", "0"], [*base, "--canonical"], [*base, "--warmup", "64"]):
+            with self.subTest(args=args):
+                self.assertTrue(soak._validate(_config(args)))
+        self.assertFalse(soak._validate(_config(base)))
+
+    @unittest.skipUnless(sys.platform in ("linux", "darwin", "win32"), "native sampler")
+    def test_cli_measures_only_our_child_and_rejects_wrong_creation_token(self):
+        # A child blocked on our pipe is quiescent and exits at EOF. Never enumerate other PIDs.
+        import perf_processes
+
+        child = subprocess.Popen([sys.executable, "-I", "-S", "-c", "import sys; sys.stdin.read()"],
+                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            if sys.platform == "win32":
+                kernel = perf_processes.Kernel32()
+                handle = kernel.open_process(perf_processes.PROCESS_QUERY_LIMITED_INFORMATION, child.pid)
+                try:
+                    token = str(kernel.creation_time(handle))
+                finally:
+                    kernel.close(handle)
+            else:
+                token = perf_processes.make_process_table().read(child.pid).start
+            for supplied in (token, "123"):
+                command = [sys.executable, "-B", _HARNESS_PATH, "--live", "--duration", "2",
+                           "--warmup", "0", "--cadence", "250", "--max-seconds", "5",
+                           "--target-pid", str(child.pid), "--target-start", supplied]
+                run = subprocess.run(command, capture_output=True, timeout=10)
+                self.assertEqual(run.returncode, 0 if supplied == token else 1, run.stderr)
+                result = json.loads(run.stdout)
+                self.assertEqual(result["schema_version"], "soak-harness/2")
+                self.assertEqual(result["data_source"], "target")
+                self.assertEqual(result["params"]["target_pid"], child.pid)
+                self.assertEqual(result["params"]["target_start"], supplied)
+                if supplied != token:
+                    self.assertEqual(result["status"], "error")
+                    self.assertEqual(result["samples"], [])
+                    continue
+                self.assertEqual(result["status"], "ok")
+                self.assertEqual(result["sample_count"], 2)
+                self.assertTrue(result["capabilities"]["rss_bytes"])
+                for sample in result["samples"]:
+                    self.assertEqual((sample["pid"], sample["start"]), (child.pid, token))
+                    self.assertGreater(sample["rss_bytes"], 0)
+                    self.assertIsNone(sample["ledger_value"])
+                self.assertNotIn("sys.stdin", run.stdout.decode())
+                self.assertIsNone(child.poll())
+        finally:
+            child.stdin.close()
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=5)
+
+    def test_clock_identity_and_metric_gaps_never_become_complete(self):
+        # Inject observations, not host identities. The first good sample must survive every failure.
+        for problem in ("gone", "replaced", "rss", "threads", "late", "slow", "limit", "signal", "none"):
+            with self.subTest(problem=problem):
+                config = _config(["--live", "--target-pid", "42", "--target-start", "123",
+                                  "--duration", "3", "--warmup", "0", "--cadence", "100",
+                                  "--max-seconds", "0.05" if problem == "limit" else "1"])
+                now = 0
+                calls = []
+
+                def wait(seconds):
+                    nonlocal now
+                    now += round(seconds * 1_000_000_000)
+                    if problem == "late":
+                        now += 100_000_000
+                    if problem == "signal":
+                        soak._request_stop(2, None)
+
+                def capture(_table, pid, start):
+                    nonlocal now
+                    calls.append((pid, start))
+                    metrics = {"rss_bytes": 1024, "thread_count": 4}
+                    if len(calls) == 2:
+                        if problem == "gone":
+                            raise ProcessLookupError("gone")
+                        if problem == "replaced":
+                            start = "124"
+                        if problem == "rss":
+                            metrics["rss_bytes"] = None
+                        if problem == "threads":
+                            metrics["thread_count"] = None
+                        if problem == "slow":
+                            now += 100_000_000
+                    return dict(metrics, pid=pid, start=start)
+
+                with mock.patch.dict(soak._STOP, requested=False, reason=""), \
+                     mock.patch.object(soak.time, "monotonic_ns", lambda: now), \
+                     mock.patch.object(soak.time, "time_ns", lambda: now), \
+                     mock.patch.object(soak.time, "sleep", wait), \
+                     mock.patch.object(soak, "_target_metrics", capture), \
+                     mock.patch.object(soak, "_live_metrics", side_effect=AssertionError("self probe")):
+                    result = soak.produce(config)
+                if problem == "none":
+                    self.assertEqual(result["status"], "ok", result["error"])
+                    self.assertEqual([row["elapsed_ms"] for row in result["samples"]], [0, 100, 200])
+                    self.assertFalse(result["capabilities"]["private_bytes"])
+                    self.assertEqual(calls, [(42, "123")] * 3)
+                else:
+                    self.assertNotEqual(result["status"], "ok")
+                    self.assertEqual(result["sample_count"], 1, result["error"])
+                if problem in ("signal", "limit", "late"):
+                    self.assertEqual(len(calls), 1)
+                if problem == "limit":
+                    self.assertEqual(now, 50_000_000)
+                    self.assertEqual(result["stop_reason"], "max_seconds")
+
+    def test_unsupported_target_never_probes_self(self):
+        config = _config(["--live", "--target-pid", "42", "--target-start", "123"])
+        with mock.patch.object(soak.sys, "platform", "unsupported"), \
+             mock.patch.object(soak, "_live_metrics", side_effect=AssertionError("self probe")):
+            result = soak.produce(config)
+        self.assertEqual(result["status"], "error")
+        self.assertIn("unsupported", result["error"])
+        self.assertFalse(any(result["capabilities"].values()))
+        self.assertFalse(result["analysis"]["fields"]["rss_bytes"]["available"])
+
+    def test_windows_uses_a_single_live_handle_and_always_closes_it(self):
+        import perf_processes
+
+        for failure in ("start", "exit", "rss", "none"):
+            with self.subTest(failure=failure):
+                kernel = _FakeKernel32(memory_ok=failure != "rss")
+                bindings = mock.create_autospec(perf_processes.Kernel32, instance=True)
+                bindings.open_process.return_value = 456
+                bindings.creation_time.return_value = 13 if failure == "start" else 12
+                bindings.is_alive.side_effect = [True, failure != "exit"]
+                table = perf_processes.WindowsProcessTable(bindings)
+                with mock.patch.object(soak.sys, "platform", "win32"), \
+                     mock.patch.object(ctypes, "WinDLL", return_value=kernel, create=True):
+                    if failure == "none":
+                        metrics = soak._target_metrics(table, 123, "12")
+                        self.assertEqual(metrics["rss_bytes"], 123_456)
+                        self.assertEqual(metrics["handle_or_fd_count"], 42)
+                        self.assertEqual((kernel.seen_memory_handle, kernel.seen_handle_handle), (456, 456))
+                    else:
+                        with self.assertRaises(OSError):
+                            soak._target_metrics(table, 123, "12")
+                bindings.close.assert_called_once_with(456)
+                if failure == "start":
+                    self.assertIsNone(kernel.seen_memory_handle)
+
+    def test_linux_reads_current_rss_and_rechecks_identity(self):
+        import perf_processes
+
+        for last in ("123", "456", None):
+            with self.subTest(last=last):
+                table = mock.create_autospec(perf_processes.LinuxProcessTable, instance=True)
+                table.read.side_effect = [mock.Mock(pid=42, start="123"),
+                                          None if last is None else mock.Mock(pid=42, start=last)]
+                with mock.patch.object(soak.sys, "platform", "linux"), \
+                     mock.patch("builtins.open", mock.mock_open(read_data="VmRSS: 321 kB\nThreads: 4\n")) as opened:
+                    if last == "123":
+                        metrics = soak._target_metrics(table, 42, "123")
+                        self.assertEqual((metrics["rss_bytes"], metrics["thread_count"]), (321 * 1024, 4))
+                    else:
+                        with self.assertRaises(OSError):
+                            soak._target_metrics(table, 42, "123")
+                    self.assertEqual(opened.call_args.args[0], "/proc/42/status")
+                    self.assertEqual(table.read.call_args_list, [mock.call(42), mock.call(42)])
+
+    def test_partial_target_exit_and_schema_cannot_be_confused_with_self(self):
+        argv = ["--live", "--target-pid", "42", "--target-start", "123", "--max-samples", "1"]
+        with tempfile.TemporaryDirectory() as directory:
+            output = os.path.join(directory, "partial.json")
+            with mock.patch.object(soak, "_target_metrics", return_value=dict(pid=42, start="123", rss_bytes=1)), \
+                 mock.patch.object(soak, "_install_signal_handlers"):
+                self.assertEqual(soak.main([*argv, "--out", output]), 3)
+            with open(output, encoding="utf-8") as stream:
+                result = json.load(stream)
+            self.assertEqual(result["status"], "hard_stop")
+            self.assertEqual(result["stop_reason"], "max_samples")
+            self.assertEqual(len(result["samples"]), 1)
+            self.assertEqual(soak.main([*argv, "--print-schema", "--out", output]), 0)
+            with open(output, encoding="utf-8") as stream:
+                schema = json.load(stream)
+            self.assertEqual(schema["schema_version"], result["schema_version"])
+            self.assertEqual(set(schema["sample_keys"]), set(result["samples"][0]))
+        self.assertEqual(_config(["--live"]).data_source, "live")
 
 
 class ValidationAndCliTests(unittest.TestCase):

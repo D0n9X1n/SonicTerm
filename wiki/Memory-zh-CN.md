@@ -549,6 +549,21 @@ grep 'memory::reclaimed' ~/.sonicterm/logs/sonicterm.log*
 `inline_media_bytes` 上升指向图像；`parser_bytes` 连续多次保持较高说明有传输尚未结束。
 `panes_contended` 非零表示聚合值低估了会话。
 
+### 对运行中的进程采样
+
+`python3 scripts/soak-harness.py --live` 采集工具自身的数据。若要采集单个外部进程，
+还需传入 `--target-pid PID --target-start TOKEN`。请使用启动时记录的创建标识：
+macOS 使用秒数并保留六位小数，Linux 使用启动时的时钟滴答数，Windows 使用创建时间
+`FILETIME`。目标不能是采样工具自身。工具不启动负载，也不统计后代进程。
+
+`--duration` 表示采样次数，不是秒数。第一次采样在第零个时刻。
+`--cadence` 是以毫秒为单位的正采样间隔。排除 `--warmup` 后至少要有两次采样。
+目标模式不支持 `--canonical`。其 `soak-harness/2` 报告用 PID 和创建标识标记每个样本。
+macOS 与 Linux 报告常驻字节数和线程数。Windows 报告工作集、私有内存用量和句柄数。
+不可用的指标为 null。采样期间若漏掉间隔、进程身份变化或目标退出，采集就不能算成功。
+报告保留已采集的样本。仅采集成功不能证明负载不间断运行了八小时。合成数据和工具自身的
+采样报告使用 `soak-harness/1`。
+
 ### 代码位置
 
 | 主题 | 主要路径 |

@@ -9,18 +9,17 @@ a decision from the artifact regardless of how the run terminated.
 
 Design constraints:
 
-* Standard library only; runs under python3 on macOS and Windows.
+* Standard library and repository helpers only; runs on macOS, Windows and Linux.
 * Control/no-op scenarios are fully deterministic: a virtual clock and a
   seed-derived synthetic series with no sleeps and no real time or memory in any
   asserted field. All synthetic math uses integers and exact rationals
   (fractions.Fraction) and avoids transcendental functions, so the samples and
   analysis are byte-identical across platforms and Python builds for the same
   seed and parameters.
-* Live scenarios do best-effort real capture and truthfully report per-metric
-  availability in the top-level capabilities map; unavailable metrics are null.
-
-The harness is a skeleton: GPU, child-process, and governor-ledger capture are
-intentionally null in live mode until later work packages provide real sources.
+* Plain --live observes the harness. Only --live with both target arguments
+  observes an external process; unsupported metrics are null. Target success
+  means every requested interval was sampled, not a soak-duration verdict.
+  Tick zero is the first observation, not an elapsed interval.
 """
 
 from __future__ import annotations
@@ -28,8 +27,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import platform
+import re
 import signal
 import sys
 import time
@@ -38,6 +39,7 @@ from fractions import Fraction
 # Bumping any observable JSON contract (fields, semantics) requires a new
 # schema_version so downstream consumers can gate on it.
 SCHEMA_VERSION = "soak-harness/1"
+TARGET_SCHEMA = "soak-harness/2"
 
 # SHA-256 of the canonical (deterministic-subset) bytes of the default control
 # run: `--scenario control --seed 0 --duration 64 --warmup 8 --cadence 10`.
@@ -200,7 +202,7 @@ def _live_rss_bytes():
     return int(usage) * 1024
 
 
-def _windows_process_memory():
+def _windows_process_memory(handle=None):
     try:
         import ctypes
         from ctypes import wintypes
@@ -224,9 +226,10 @@ def _windows_process_memory():
 
     try:
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        current_process = kernel32.GetCurrentProcess
-        current_process.argtypes = []
-        current_process.restype = wintypes.HANDLE
+        if handle is None:
+            kernel32.GetCurrentProcess.argtypes = []
+            kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+            handle = kernel32.GetCurrentProcess()
 
         query = getattr(kernel32, "K32GetProcessMemoryInfo", None)
         if query is None:
@@ -241,7 +244,7 @@ def _windows_process_memory():
 
         counters = _CountersEx()
         counters.cb = ctypes.sizeof(_CountersEx)
-        if not query(current_process(), ctypes.byref(counters), counters.cb):
+        if not query(handle, ctypes.byref(counters), counters.cb):
             return None
         return {
             "rss_bytes": int(counters.WorkingSetSize),
@@ -282,7 +285,7 @@ def _live_handle_or_fd_count():
     return None
 
 
-def _windows_handle_count():
+def _windows_handle_count(handle=None):
     try:
         import ctypes
         from ctypes import wintypes
@@ -290,15 +293,16 @@ def _windows_handle_count():
         return None
     try:
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        current_process = kernel32.GetCurrentProcess
-        current_process.argtypes = []
-        current_process.restype = wintypes.HANDLE
+        if handle is None:
+            kernel32.GetCurrentProcess.argtypes = []
+            kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+            handle = kernel32.GetCurrentProcess()
         query = kernel32.GetProcessHandleCount
         query.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
         query.restype = wintypes.BOOL
 
         count = wintypes.DWORD(0)
-        if not query(current_process(), ctypes.byref(count)):
+        if not query(handle, ctypes.byref(count)):
             return None
         return int(count.value)
     except (OSError, AttributeError, TypeError, ctypes.ArgumentError):
@@ -332,6 +336,66 @@ def _live_metrics():
     }
 
 
+def _target_metrics(table, pid, start):
+    """Read a single process, never its command line, descendants or the observer's metrics."""
+    import perf_processes
+
+    if sys.platform == "win32":
+        # One read-only handle pins the kernel object through both queries, even on PID reuse.
+        kernel = table.api
+        query_and_read = 0x0400 | 0x0010  # PROCESS_QUERY_INFORMATION | PROCESS_VM_READ
+        handle = kernel.open_process(query_and_read | perf_processes.SYNCHRONIZE, pid)
+        if not handle:
+            raise ProcessLookupError("target exited")
+        try:
+            observed = str(kernel.creation_time(handle))
+            if observed != start or not kernel.is_alive(handle):
+                raise ProcessLookupError("target exited or replaced")
+            memory = _windows_process_memory(handle)
+            handles = _windows_handle_count(handle)
+            if not kernel.is_alive(handle):
+                raise ProcessLookupError("target exited during sample")
+            if memory is None or handles is None:
+                raise OSError("target memory or handle count unavailable")
+            return dict(memory, pid=pid, start=observed, handle_or_fd_count=handles)
+        finally:
+            kernel.close(handle)
+
+    if sys.platform == "darwin":
+        import ctypes
+        import struct
+
+        # PROC_PIDTASKALLINFO returns proc_bsdinfo and proc_taskinfo in one kernel read.
+        # The latter contains six uint64s followed by twelve int32s (sys/proc_info.h).
+        offset = perf_processes.BSDINFO_SIZE
+        buffer = ctypes.create_string_buffer(offset + struct.calcsize("=6Q12i"))
+        if table._libproc.proc_pidinfo(pid, 2, 0, buffer, len(buffer)) != len(buffer):
+            raise OSError("target task information unavailable")
+        info = perf_processes.decode_bsdinfo(buffer.raw, 0)
+        if info is None or info.pid != pid or info.start != start:
+            raise ProcessLookupError("target exited or replaced")
+        task = struct.unpack_from("=6Q12i", buffer.raw, offset)
+        return dict(pid=info.pid, start=info.start, rss_bytes=task[1], thread_count=task[15])
+
+    if sys.platform.startswith("linux"):
+        before = table.read(pid)
+        if before is None or before.pid != pid or before.start != start:
+            raise ProcessLookupError("target exited or replaced")
+        # Read only the numeric counters. A second identity read brackets the procfs lookup.
+        with open(f"/proc/{pid}/status", encoding="ascii", errors="replace") as stream:
+            status = stream.read(65536)
+        after = table.read(pid)
+        if after is None or after.pid != pid or after.start != start:
+            raise ProcessLookupError("target exited or replaced during sample")
+        rss = re.search(r"^VmRSS:[ \t]+([0-9]+) kB$", status, re.MULTILINE)
+        threads = re.search(r"^Threads:[ \t]+([0-9]+)$", status, re.MULTILINE)
+        if not rss or not threads:
+            raise OSError("target RSS or thread count unavailable")
+        return dict(pid=after.pid, start=after.start, rss_bytes=int(rss[1]) * 1024,
+                    thread_count=int(threads[1]))
+    raise OSError("unsupported target sampler")
+
+
 def _capabilities() -> dict:
     """Report which metrics this OS can capture live, by probing once."""
     live = _live_metrics()
@@ -355,6 +419,58 @@ def _build_sample(config, tick: int, start_ns: int) -> dict:
     for field in METRIC_FIELDS:
         sample[field] = metrics[field]
     return sample
+
+
+def _collect_target(config, samples):
+    """One verified reading per scheduled interval; never catch up by inventing samples."""
+    import perf_processes
+
+    # Load native bindings once, before starting the interval clock. Never walk the process list.
+    table = perf_processes.make_process_table()
+    interval = config.cadence * 1_000_000
+    limit = None if config.max_seconds is None else int(config.max_seconds * 1_000_000_000)
+    origin = time.monotonic_ns()
+    wall = time.time_ns()
+
+    def elapsed():
+        if _STOP["requested"]:
+            raise HardStop(_STOP["reason"] or "signal")
+        duration = time.monotonic_ns() - origin
+        if limit is not None and duration >= limit:
+            raise HardStop("max_seconds")
+        # Suspend can pause the monotonic clock. Wall-clock jumps cannot certify coverage.
+        if duration < 0 or abs(time.time_ns() - wall - duration) >= interval:
+            raise OSError("target interval missing: clock discontinuity")
+        return duration
+
+    for tick in range(config.duration):
+        if tick >= config.max_samples:
+            raise HardStop("max_samples")
+        due = tick * interval
+        now = elapsed()
+        while now < due:
+            # Bound signal latency even when the requested cadence is long.
+            until = min(due, limit) if limit is not None else due
+            time.sleep(min(until - now, 1_000_000_000) / 1_000_000_000)
+            now = elapsed()
+        if now >= due + interval:
+            raise OSError("target interval missing before sample")
+        metrics = _target_metrics(table, config.target_pid, config.target_start)
+        finished = elapsed()
+        if not now <= finished < due + interval:
+            raise OSError("target interval missing during sample")
+        if metrics["pid"] != config.target_pid or metrics["start"] != config.target_start:
+            raise ProcessLookupError("target identity changed")
+        sample = {field: metrics.get(field) for field in METRIC_FIELDS}
+        for field, value in sample.items():
+            if value is None and field != "rss_bytes" and (not samples or samples[0][field] is None):
+                continue
+            if type(value) is not int or value <= 0 or (samples and samples[0][field] is None):
+                raise OSError(f"target {field} unavailable or inconsistent")
+        samples.append(dict(sample, tick=tick, elapsed_ms=finished // 1_000_000,
+                            pid=metrics["pid"], start=metrics["start"]))
+        if config.max_rss_bytes is not None and sample["rss_bytes"] > config.max_rss_bytes:
+            raise HardStop("max_rss_bytes")
 
 
 def _collect(config, samples) -> None:
@@ -500,6 +616,8 @@ def _analyze(config, samples) -> dict:
 
 def _result_params(config) -> dict:
     return {
+        **({"target_pid": config.target_pid, "target_start": config.target_start}
+           if config.data_source == "target" else {}),
         "seed": config.seed,
         "duration": config.duration,
         "warmup": config.warmup,
@@ -522,7 +640,7 @@ def _result_environment() -> dict:
 def _minimal_result(config, samples, error) -> dict:
     """Build a schema-compatible artifact without fallible derived sections."""
     return {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": TARGET_SCHEMA if config.data_source == "target" else SCHEMA_VERSION,
         "status": "error",
         "stop_reason": None,
         "error": error,
@@ -544,7 +662,7 @@ def _minimal_result(config, samples, error) -> dict:
 
 def _build_result(config, samples, status, reason, error) -> dict:
     return {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": TARGET_SCHEMA if config.data_source == "target" else SCHEMA_VERSION,
         "status": status,
         "stop_reason": reason,
         "error": error,
@@ -552,7 +670,8 @@ def _build_result(config, samples, status, reason, error) -> dict:
         "data_source": config.data_source,
         "params": _result_params(config),
         "environment": _result_environment(),
-        "capabilities": _capabilities(),
+        "capabilities": ({field: bool(samples) and samples[0][field] is not None
+                          for field in METRIC_FIELDS} if config.data_source == "target" else _capabilities()),
         "sample_count": len(samples),
         "samples": samples,
         "analysis": _analyze(config, samples),
@@ -602,10 +721,10 @@ def canonical_sha256(result) -> str:
     return hashlib.sha256(_render_bytes(_canonical_subset(result))).hexdigest()
 
 
-def schema() -> dict:
+def schema(target=False) -> dict:
     """Return a machine-readable description of the emitted result contract."""
     return {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": TARGET_SCHEMA if target else SCHEMA_VERSION,
         "metric_fields": list(METRIC_FIELDS),
         "scenarios": list(SCENARIOS),
         "statuses": ["ok", "hard_stop", "error"],
@@ -629,7 +748,7 @@ def schema() -> dict:
             "samples",
             "analysis",
         ],
-        "sample_keys": ["tick", "elapsed_ms"] + list(METRIC_FIELDS),
+        "sample_keys": ["tick", "elapsed_ms"] + list(METRIC_FIELDS) + (["pid", "start"] if target else []),
         "field_analysis_keys": [
             "available",
             "count",
@@ -688,8 +807,10 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--live", action="store_true",
-        help="Use best-effort real capture instead of the synthetic series.",
+        help="Sample the harness itself unless an explicit target identity is supplied.",
     )
+    parser.add_argument("--target-pid", type=int, help="External process ID, requires --live and --target-start.")
+    parser.add_argument("--target-start", help="Creation token: macOS seconds.microseconds, Linux start ticks, Windows FILETIME.")
     parser.add_argument(
         "--fail-on-hard-stop", action="store_true",
         help="Exit non-zero (3) when the run ends in a hard stop.",
@@ -723,7 +844,16 @@ class _Config:
         self.fail_on_hard_stop = args.fail_on_hard_stop
         # Control and no-op are deterministic synthetic scenarios unless the
         # operator explicitly opts into live capture.
-        self.data_source = "live" if args.live else "synthetic"
+        self.live = args.live
+        self.canonical = args.canonical
+        self.target_pid = args.target_pid
+        self.target_start = args.target_start
+
+    @property
+    def data_source(self):
+        if self.target_pid is not None or self.target_start is not None:
+            return "target"
+        return "live" if self.live else "synthetic"
 
 
 def _validate(config) -> str:
@@ -737,6 +867,18 @@ def _validate(config) -> str:
         return "--max-samples must be >= 1"
     if config.max_rss_bytes is not None and config.max_rss_bytes < 1:
         return "--max-rss-bytes must be >= 1"
+    if config.data_source == "target":
+        pid = config.target_pid
+        if not config.live or config.canonical or pid is None or config.target_start is None:
+            return "target mode requires --live, --target-pid and --target-start without --canonical"
+        if not 1 < pid < 2**31 or pid == os.getpid():
+            return "--target-pid must identify an external process"
+        if not re.fullmatch(r"[1-9][0-9]{0,19}(?:\.[0-9]{6})?", config.target_start):
+            return "invalid --target-start creation token"
+        if config.cadence < 1 or config.duration - config.warmup < 2:
+            return "target mode requires positive cadence and two post-warmup samples"
+        if config.max_seconds is not None and not (0 < config.max_seconds < math.inf):
+            return "--max-seconds must be finite and positive"
     return ""
 
 
@@ -765,7 +907,15 @@ def produce(config) -> dict:
     error = None
     samples = []
     try:
-        _collect(config, samples)
+        if config.data_source == "target":
+            message = _validate(config)
+            if message:
+                raise ValueError(message)
+            _collect_target(config, samples)
+            if len(samples) != config.duration:
+                raise OSError("incomplete target sample series")
+        else:
+            _collect(config, samples)
     except HardStop as stop:
         status = "hard_stop"
         reason = stop.reason
@@ -786,7 +936,8 @@ def main(argv=None) -> int:
     args = _parser().parse_args(argv)
 
     if args.print_schema:
-        _write_bytes(_render_bytes(schema()), None)
+        target = args.target_pid is not None or args.target_start is not None
+        _write_bytes(_render_bytes(schema(target)), args.out if target else None)
         return 0
     if args.list_scenarios:
         sys.stdout.write("\n".join(SCENARIOS) + "\n")
@@ -814,7 +965,7 @@ def main(argv=None) -> int:
     status = result["status"]
     if status == "error":
         return 1
-    if status == "hard_stop" and config.fail_on_hard_stop:
+    if status == "hard_stop" and (config.fail_on_hard_stop or config.data_source == "target"):
         return 3
     return 0
 

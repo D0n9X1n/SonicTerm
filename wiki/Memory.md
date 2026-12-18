@@ -743,6 +743,25 @@ samples. Rising `grid_history_bytes` points to scrollback; rising
 samples points to an in-flight transfer. A nonzero `panes_contended` means the
 aggregate understates the session.
 
+### Sampling a running process
+
+`python3 scripts/soak-harness.py --live` samples the harness itself. To sample
+one external process, also pass `--target-pid PID --target-start TOKEN`.
+Use the creation token captured at launch: seconds and six fractional digits on
+macOS, start ticks on Linux, or creation `FILETIME` on Windows. The target cannot
+be the harness. The sampler does not launch a workload or include descendants.
+
+`--duration` counts observations, not seconds. The first observation is at tick
+zero. `--cadence` is the positive interval in milliseconds. Leave at least two
+observations after `--warmup`. Target mode does not support `--canonical`.
+Its `soak-harness/2` report identifies each sample by PID and creation token.
+macOS and Linux report resident bytes and thread count. Windows reports working
+set, private usage and handle count. Unavailable metrics are null. A missing
+interval, an identity change or target exit during sampling prevents success.
+Partial samples remain in the report. A successful collection alone does not
+prove an uninterrupted eight-hour workload. Synthetic and self-sampling reports
+use `soak-harness/1`.
+
 ### Code locations
 
 | Topic | Primary paths |
