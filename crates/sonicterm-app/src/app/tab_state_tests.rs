@@ -3,9 +3,11 @@ use std::{sync::Arc, time::Instant};
 use parking_lot::Mutex;
 use sonicterm_grid::grid::Grid;
 use sonicterm_io::proc_info::ForegroundProcess;
+use sonicterm_ui::tab_icons::{set_tab_icon_policy, with_scoped_tab_icons, TabIconPolicy};
 use sonicterm_ui::{tab_title::format_tab_title, tabs::TabBar};
 
 use super::*;
+use crate::lib_tests::CountAllocations;
 
 /// A one-tab bar with no custom title, and a pane whose parser has consumed `output`.
 fn single_tab(output: &[u8]) -> (TabBar, PaneState, Arc<Mutex<Parser>>) {
@@ -67,6 +69,165 @@ const TITLE_FIXTURES: [&[u8]; 4] = [
     b"\x1b]2;remote session\x07",
     b"\x1b]7;file://localhost/work/project\x07\x1b]2;remote session\x07",
 ];
+
+/// Count only the redraw call, not parser locking, fixture setup or the owned formatter oracle.
+fn warm_refresh_allocations(
+    tabs: &mut TabBar,
+    pane_id: u64,
+    pane: &PaneState,
+    parser: &Parser,
+) -> u64 {
+    let index = tabs.active_index();
+    let counter = CountAllocations::start();
+    for _ in 0..4 {
+        assert_eq!(refresh_active_tab_title(tabs, pane_id, pane, parser, index), None);
+    }
+    counter.count()
+}
+
+/// A changed label returns an owned string, proving the counter sees this path. Subsequent
+/// refreshes must match the formatter without allocating, including the empty shell fallback.
+#[test]
+fn warm_tab_title_refresh_borrows_process_directory_and_session_text() {
+    with_scoped_tab_icons(|| {
+        set_tab_icon_policy(TabIconPolicy::default());
+        let cases: [(&[u8], Option<&str>, &str); 7] = [
+            (b"", None, "#1 \u{f120} shell"),
+            (b"", Some("zsh"), "#1 \u{e84f} shell"),
+            (b"\x1b]7;file://localhost////\x07", None, "#1 \u{f07b} /"),
+            (
+                b"\x1b]7;file://localhost//srv///repo//src///\x07\x1b]2;ignored\x07",
+                Some("nvim"),
+                "#1 \u{e6ae} repo/src",
+            ),
+            (b"\x1b]7;file://localhost/tmp/\x07", Some("unknown"), "#1 \u{f07b} tmp"),
+            (
+                b"\x1b]7;file://localhost/work/project\x07\x1b]2;  session; logs  \x07",
+                Some("tmux"),
+                "#1 \u{ebc8} session; logs",
+            ),
+            (TITLE_FIXTURES[2], None, "#1 \u{f120} remote session"),
+        ];
+        let counts = cases.map(|(output, process, expected)| {
+            let (mut tabs, mut pane, parser) = single_tab(output);
+            if let Some(name) = process {
+                cache(&mut pane, name);
+            }
+            let parser = parser.lock();
+            assert_eq!(format_tab_title(0, parser.cwd(), process, parser.title()), expected);
+            let counter = CountAllocations::start();
+            let changed = refresh_active_tab_title(&mut tabs, 7, &pane, &parser, 0);
+            assert!(counter.count() > 0);
+            drop(counter);
+            assert_eq!(changed.as_deref(), Some(expected));
+            let count = warm_refresh_allocations(&mut tabs, 7, &pane, &parser);
+            let tab = tabs.active().unwrap();
+            assert_eq!(tab.auto_title, expected);
+            assert_eq!(tab.title, expected);
+            assert_eq!(tab.label_source_pane, Some(7));
+            count
+        });
+        assert_eq!(counts, [0; 7], "warm allocations in fixture order");
+    });
+}
+
+/// Equal label text does not grant another pane access to the first pane's label. A privilege
+/// change on the new owner must also take effect without rebuilding the automatic title.
+#[test]
+fn warm_tab_title_refresh_tracks_source_and_privilege_independently() {
+    with_scoped_tab_icons(|| {
+        set_tab_icon_policy(TabIconPolicy::default());
+        let (mut tabs, mut first, first_parser) = single_tab(TITLE_FIXTURES[1]);
+        let (_, mut second, second_parser) = single_tab(TITLE_FIXTURES[1]);
+        cache(&mut first, "zsh");
+        cache(&mut second, "zsh");
+        let shown =
+            refresh_active_tab_title(&mut tabs, 7, &first, &first_parser.lock(), 0).unwrap();
+        let parser = second_parser.lock();
+        assert_eq!(refresh_active_tab_title(&mut tabs, 8, &second, &parser, 0), None);
+        assert_eq!(tabs.active().unwrap().label_source_pane, Some(8));
+        let counts = [true, false].map(|privileged| {
+            let (_, process) = second.fg_proc_cache.as_mut().unwrap();
+            process.as_mut().unwrap().privileged = privileged;
+            let count = warm_refresh_allocations(&mut tabs, 8, &second, &parser);
+            let tab = tabs.active().unwrap();
+            assert_eq!(tab.foreground_privileged, privileged);
+            assert_eq!(tab.title, shown);
+            assert_eq!(tab.label_source_pane, Some(8));
+            count
+        });
+        assert_eq!(counts, [0, 0]);
+    });
+}
+
+/// A rename hides OSC 1 and directory changes, not the generated metadata or a new policy's
+/// glyph. An already-normalized process keeps its remaining login dash and executable suffix.
+#[test]
+fn warm_tab_title_refresh_rechecks_policy_and_hidden_bodies() {
+    with_scoped_tab_icons(|| {
+        let (mut tabs, mut pane, parser) = single_tab(TITLE_FIXTURES[1]);
+        cache(&mut pane, "-tool.exe");
+        tabs.set_active_custom_title("mine");
+        let mut parser = parser.lock();
+        let counts = ['\u{e001}', '\u{e002}'].map(|glyph| {
+            set_tab_icon_policy(TabIconPolicy::new([("-tool.exe".into(), glyph)].into()));
+            let shown = format!("#1 {glyph} mine");
+            assert_eq!(refresh_tab_title(&mut tabs, 0, 7, &pane, &parser), Some(shown.clone()));
+            let count = warm_refresh_allocations(&mut tabs, 7, &pane, &parser);
+            let tab = tabs.active().unwrap();
+            assert_eq!(tab.title, shown);
+            assert_eq!(tab.auto_title, format!("#1 {glyph} work/project"));
+            count
+        });
+        parser.advance(b"\x1b]1;  session  \x07\x1b]7;file://localhost/work/project2\x07");
+        assert_eq!(refresh_tab_title(&mut tabs, 0, 7, &pane, &parser), None);
+        let hidden = warm_refresh_allocations(&mut tabs, 7, &pane, &parser);
+        let tab = tabs.active().unwrap();
+        assert_eq!(tab.title, "#1 \u{e002} mine");
+        assert_eq!(tab.auto_title, "#1 \u{e002} work/project2");
+        assert_eq!(tab.icon_title.as_deref(), Some("session"));
+        tabs.set_active_custom_title("");
+        assert_eq!(tabs.active().unwrap().title, "#1 \u{e002} session");
+        parser.advance(b"\x1b]1;   \x07");
+        assert_eq!(
+            refresh_tab_title(&mut tabs, 0, 7, &pane, &parser).as_deref(),
+            Some("#1 \u{e002} work/project2")
+        );
+        assert_eq!((counts, hidden), ([0, 0], 0));
+    });
+}
+
+/// The launch filename is normalized only for its icon. A known foreground supersedes that
+/// icon without changing the verbatim body or allocating a launch key on subsequent frames.
+#[test]
+fn warm_tab_title_refresh_matches_the_launched_formatter_at_two_digits() {
+    with_scoped_tab_icons(|| {
+        set_tab_icon_policy(TabIconPolicy::default());
+        let (mut tabs, mut pane, parser) = single_tab(b"");
+        for _ in 1..10 {
+            tabs.push(Tab::new("shell"));
+        }
+        pane.launched_program = Some("-NVIM.EXE".into());
+        let parser = parser.lock();
+        for (process, expected) in
+            [(None, "#10 \u{e6ae} -NVIM.EXE"), (Some("zsh"), "#10 \u{e84f} -NVIM.EXE")]
+        {
+            if let Some(name) = process {
+                cache(&mut pane, name);
+            }
+            let formatted = sonicterm_ui::tab_title::format_tab_title_launched(
+                9,
+                None,
+                process,
+                None,
+                pane.launched_program.as_deref(),
+            );
+            assert_eq!(formatted, expected);
+            assert_eq!(refresh_active_tab_title(&mut tabs, 7, &pane, &parser, 9), Some(formatted));
+        }
+        assert_eq!(warm_refresh_allocations(&mut tabs, 7, &pane, &parser), 0);
+    });
+}
 
 /// With no OSC 1 seen, the tab label and the native caption body are exactly what the title
 /// formatter makes, for each fixture and a multiplexer as well as a plain shell.

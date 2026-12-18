@@ -1,6 +1,6 @@
 //! Wezterm-style tab title formatter.
 //!
-//! Produces a string of the form `#N{icon} {parent}/{leaf}` where:
+//! Produces a string of the form `#N {icon} {parent}/{leaf}` where:
 //! - `N`  — 1-based tab index (the user-visible position in the bar).
 //! - `{icon}` — a Nerd Font glyph picked from the foreground process name
 //!   (Zsh, Vim/Neovim, SSH, Claude Code, Copilot CLI, …). Falls back to a
@@ -10,6 +10,8 @@
 //!
 //! OSC 0/2 titles take priority for rmux/tmux/screen/herdr sessions; other processes
 //! use them only when no CWD is available. User title overrides live in the tab state.
+
+use std::fmt::{self, Write};
 
 /// Wezterm's "fancy mode" vertical separator drawn between tabs.
 /// U+2502 BOX DRAWINGS LIGHT VERTICAL, followed by a single space of
@@ -37,7 +39,7 @@ pub fn tab_display_label(index: usize, title: &str) -> String {
 ///
 /// All inputs are optional so that the function works regardless of which
 /// signals the pty has produced so far. The return value is always a
-/// non-empty `String` (a bare `#N` shell fallback is the worst case).
+/// non-empty `String` with `shell` as its fallback body.
 #[must_use]
 pub fn format_tab_title(
     index: usize,
@@ -60,32 +62,74 @@ pub fn format_tab_title_launched(
     raw_title: Option<&str>,
     launched: Option<&str>,
 ) -> String {
-    let launched = launched.map(str::trim).filter(|name| !name.is_empty());
-    let tab_number = index + 1;
-    let launched_key = launched.map(sonicterm_types::normalize_proc_name);
-    let icon = icon_for_process(process.or(launched_key.as_deref()), cwd.is_some());
+    resolve_tab_title(index, cwd, process, raw_title, launched).to_string()
+}
 
-    let raw_title = raw_title.map(str::trim).filter(|trimmed| !trimmed.is_empty());
+/// A generated title borrowing its body and retaining the icon from one policy lookup.
+pub struct ResolvedTabTitle<'a> {
+    number: usize,
+    icon: char,
+    parent: Option<&'a str>,
+    body: &'a str,
+}
+
+impl fmt::Display for ResolvedTabTitle<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "#{} {} ", self.number, self.icon)?;
+        if let Some(parent) = self.parent {
+            write!(formatter, "{parent}/")?;
+        }
+        formatter.write_str(self.body)
+    }
+}
+
+/// Consume the stored title as formatting emits each fragment, stopping at the first mismatch.
+struct RemainingTitle<'a>(&'a str);
+
+impl Write for RemainingTitle<'_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.0 = self.0.strip_prefix(text).ok_or(fmt::Error)?;
+        Ok(())
+    }
+}
+
+impl ResolvedTabTitle<'_> {
+    /// Compare the entire generated label without materializing a second string.
+    #[must_use]
+    pub fn matches(&self, current: &str) -> bool {
+        let mut remaining = RemainingTitle(current);
+        write!(remaining, "{self}").is_ok() && remaining.0.is_empty()
+    }
+}
+
+/// Resolve the same label as [`format_tab_title_launched`] for comparison before allocation.
+#[must_use]
+pub fn resolve_tab_title<'a>(
+    index: usize,
+    cwd: Option<&'a str>,
+    process: Option<&str>,
+    raw_title: Option<&'a str>,
+    launched: Option<&'a str>,
+) -> ResolvedTabTitle<'a> {
+    let launched = launched.map(str::trim).filter(|name| !name.is_empty());
+    // Only a launch filename needs normalization. A foreground key has already been normalized.
+    let launched_key =
+        launched.filter(|_| process.is_none()).map(sonicterm_types::normalize_proc_name);
+    let icon = icon_for_process(process.or(launched_key.as_deref()), cwd.is_some());
+    let raw_title = raw_title.map(str::trim).filter(|title| !title.is_empty());
     let multiplexer = process.is_some_and(|name| {
         ["rmux", "tmux", "screen", "herdr"].iter().any(|mux| name.eq_ignore_ascii_case(mux))
     });
-    let body = if let Some(title) = raw_title.filter(|_| multiplexer) {
-        title.to_string()
+    let (parent, body) = if let Some(title) = raw_title.filter(|_| multiplexer) {
+        (None, title)
     } else if let Some(directory) = cwd {
-        // When: cwd is available without a multiplexer title, preserve the ordinary shell's directory label.
-        cwd_two_components(directory)
-    } else if let Some(osc_title) = raw_title {
-        // When: `cwd` is absent but `raw_title` has text, the OSC title names the session.
-        osc_title.to_string()
-    } else if let Some(program) = launched {
-        // When: neither `cwd` nor `raw_title` is set, a direct launch is named by its program.
-        program.to_string()
+        // When: cwd is available without a multiplexer title, the directory wins over OSC text.
+        cwd_parts(directory)
     } else {
-        // When: neither `cwd`, `raw_title` nor a launched program is set, the body is a bare shell label.
-        "shell".to_string()
+        // When: cwd is absent, a nonblank OSC title wins over the direct launch name.
+        (None, raw_title.or(launched).unwrap_or("shell"))
     };
-
-    format!("#{tab_number} {icon} {body}")
+    ResolvedTabTitle { number: index + 1, icon, parent, body }
 }
 
 pub use crate::tab_icons::PROGRAM_ICONS;
@@ -95,21 +139,11 @@ fn icon_for_process(process: Option<&str>, has_cwd: bool) -> char {
     crate::tab_icons::tab_icon_policy().icon_for_process(process, has_cwd)
 }
 
-/// Take the trailing two components of a cwd, separated by `/`. Trailing
-/// slashes are stripped. A single-component path returns just that
-/// component. The empty / root path returns `/`.
-fn cwd_two_components(cwd: &str) -> String {
-    let trimmed = cwd.trim_end_matches('/');
-    if trimmed.is_empty() {
-        // When: `trimmed` is empty, the path was only slashes, so the root marker stands in.
-        return "/".to_string();
-    }
-    let comps: Vec<&str> = trimmed.split('/').filter(|component| !component.is_empty()).collect();
-    match comps.as_slice() {
-        [] => "/".to_string(),
-        [only] => (*only).to_string(),
-        [.., parent, leaf] => format!("{parent}/{leaf}"),
-    }
+/// Only the last two nonempty slash-separated components are displayed, even on Windows.
+fn cwd_parts(cwd: &str) -> (Option<&str>, &str) {
+    let mut parts = cwd.rsplit('/').filter(|part| !part.is_empty());
+    let leaf = parts.next().unwrap_or("/");
+    (parts.next(), leaf)
 }
 
 #[cfg(test)]

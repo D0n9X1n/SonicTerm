@@ -156,6 +156,8 @@ fn overrides_follow_exact_family_builtin_and_context_precedence() {
     ]));
     for (name, glyph) in [
         ("nvim", '\u{e001}'),
+        // ASCII case folding must find the exact executable override before the distinct family glyph.
+        ("NvIm", '\u{e001}'),
         ("neovim", '\u{e002}'),
         ("cargo", '\u{e003}'),
         ("rust-analyzer", '\u{e003}'),

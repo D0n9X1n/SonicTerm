@@ -128,9 +128,14 @@ without installing it system-wide.
 
 ### Tab-title process icons
 
-Manual titles win. Otherwise a nonempty raw OSC title wins for foreground `rmux`,
-`tmux`, `screen` or `herdr` even when CWD is present; other processes retain CWD-first
-automatic titles. The icon lookup below uses only the executable identity.
+A manual rename sets the tab label’s body. Otherwise a nonblank OSC 1 name wins
+on the tab, but not in the window caption. For the automatic title, a nonblank
+OSC 0/2 title beats the working directory for foreground `rmux`, `tmux`, `screen`
+or `herdr`. Other processes prefer the directory’s last two nonempty components.
+
+Redraw compares the generated title with the stored text before building a new
+string. It still checks the source pane, privilege warning and current icon policy
+when the text is unchanged.
 
 When the OS supplies a foreground executable, `normalize_proc_name` takes its
 basename across `/` and `\\`, removes one login-shell `-` prefix and one

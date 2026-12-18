@@ -243,14 +243,17 @@ impl TabIconPolicy {
     /// Resolve exact executable, then family override, then builtin or contextual fallback.
     pub fn icon_for_process(&self, process: Option<&str>, has_cwd: bool) -> char {
         if let Some(name) = process {
-            // When: process supplies an already-normalized name, compare exact keys before contextual fallbacks.
-            let name = name.to_ascii_lowercase();
-            if let Some(&glyph) = self.overrides.get(&name) {
+            // When: process supplies a key, fold only ASCII case. Another login dash or .exe suffix is significant.
+            let lowercase = name
+                .bytes()
+                .any(|byte| byte.is_ascii_uppercase())
+                .then(|| name.to_ascii_lowercase());
+            let name = lowercase.as_deref().unwrap_or(name);
+            if let Some(&glyph) = self.overrides.get(name) {
                 // When: overrides contains this exact name, its glyph wins over the family.
                 return glyph;
             }
-            if let Some(family) =
-                BUILTIN_ICONS.iter().find(|family| family.aliases.contains(&name.as_str()))
+            if let Some(family) = BUILTIN_ICONS.iter().find(|family| family.aliases.contains(&name))
             {
                 // When: name belongs to a builtin family, use its override before its shipped glyph.
                 return self.overrides.get(family.key).copied().unwrap_or(family.glyph);
