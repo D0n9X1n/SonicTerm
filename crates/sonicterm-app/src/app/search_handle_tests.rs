@@ -302,8 +302,12 @@ fn search_counters_separate_old_new_and_redraw_scan_work() {
     let history_rows = before.count("search_edit_apply_rows_scanned").unwrap();
     assert_eq!(history_rows, 257);
 
-    // The IME refinement reuses a current grid; a key refinement sees one newly written row first.
+    // The IME refinement skips the trailing blank. After output fills that row the key
+    // refinement must include it, so every row is a candidate and the scan is full.
     assert!(app.search_handle_ime_commit(owner, "l"));
+    let first = app.frame_counters_snapshot().unwrap().app.delta_since(&before);
+    assert_eq!(first.count("search_edit_apply_full_scans"), Some(0));
+    assert_eq!(first.count("search_edit_apply_rows_scanned"), Some(history_rows - 1));
     assert!(app.__test_advance_pane_parser(pane, b"needle"));
     let key = Key::Character("e".into());
     assert!(app.search_handle_key_parts(owner, &key, ModifiersState::empty(), None, Some("e")));
@@ -313,8 +317,8 @@ fn search_counters_separate_old_new_and_redraw_scan_work() {
     assert_eq!(record.count("search_edit_prepare_refreshes"), Some(1));
     assert_eq!(record.count("search_edit_prepare_full_scans"), Some(0));
     assert_eq!(record.count("search_edit_prepare_rows_scanned"), Some(1));
-    assert_eq!(record.count("search_edit_apply_full_scans"), Some(2));
-    assert_eq!(record.count("search_edit_apply_rows_scanned"), Some(2 * history_rows));
+    assert_eq!(record.count("search_edit_apply_full_scans"), Some(1));
+    assert_eq!(record.count("search_edit_apply_rows_scanned"), Some(2 * history_rows - 1));
 
     let before = app.frame_counters_snapshot().unwrap().app;
     assert!(app.__test_advance_pane_parser(pane, b"\rabsent"));

@@ -73,6 +73,15 @@ impl PreparedMatcher {
         self.mode == mode && self.case_sensitive == case_sensitive && self.query == query
     }
 
+    /// Compare the actual needles: appending a combining mark can rewrite the NFC prefix.
+    pub(super) fn extends_literal(&self, previous: &Self) -> bool {
+        matches!((&self.kind, &previous.kind),
+            (MatcherKind::Literal(next), MatcherKind::Literal(prior))
+                if self.case_sensitive == previous.case_sensitive
+                    && next.chars.len() > prior.chars.len()
+                    && next.chars.starts_with(&prior.chars))
+    }
+
     /// Whether any row can match, so a scan has work to do.
     pub(super) fn can_match(&self) -> bool {
         matches!(self.kind, MatcherKind::Literal(_) | MatcherKind::Regex(_))
@@ -87,7 +96,12 @@ impl PreparedMatcher {
     }
 
     /// Scan every retained row, scrollback first, in document order.
-    pub(super) fn scan_grid(&self, grid: &Grid, work: &mut SearchWork) -> Vec<MatchRange> {
+    pub(super) fn scan_grid(
+        &self,
+        grid: &Grid,
+        work: &mut SearchWork,
+        mut candidate_rows: Option<&mut Vec<u32>>,
+    ) -> Vec<MatchRange> {
         let mut out = Vec::new();
         if !self.can_match() {
             // When: can_match is false for an empty query or invalid regex, so no row is visited.
@@ -96,7 +110,13 @@ impl PreparedMatcher {
         work.full_scans = work.full_scans.wrapping_add(1);
         let mut text = RowText::default();
         for (abs, row) in grid.scrollback_iter().chain(grid.rows_iter()).enumerate() {
+            let before = out.len();
             self.scan_row(row, abs as u32, &mut text, work, &mut out);
+            if out.len() != before {
+                if let Some(rows) = candidate_rows.as_deref_mut() {
+                    rows.push(abs as u32);
+                }
+            }
         }
         out
     }

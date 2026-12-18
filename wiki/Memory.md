@@ -393,10 +393,15 @@ pane views, the per-row and per-run shaping buffers, and other unlisted host
 allocations remain outside `renderer_total_bytes`; the OS process reading
 includes memory beyond the charged classes.
 
-While search is open, `SearchState` keeps the prepared matcher, including its
-compiled regex in regex mode; the matcher is released when search closes or when
-the query, mode, or case setting changes, and the resource governor does not
-charge that memory.
+While search is open, `SearchState` keeps the prepared matcher, including the
+compiled regex in regex mode. Changing the query, mode or case setting replaces
+the matcher. Literal search also stores one `u32` row number per matching row,
+not another copy of the text or match ranges. It trims the index when capacity
+exceeds twice the matching row count and drops it for an empty query or regex
+search. After each scan or refresh, including history eviction, it trims the
+match buffer if its capacity exceeds twice the remaining match count.
+Closing search releases both the matcher and the index. The resource governor
+does not charge either.
 
 Outside the pane seams, the App's foreground-probe map holds at most one entry and
 one stored result per live pane, released with the pane, and at most one worker

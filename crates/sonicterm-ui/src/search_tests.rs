@@ -162,14 +162,9 @@ fn visible_match_range_includes_all_matches_on_a_boundary_row() {
 
 /// A search must not carry its matches onto a different grid.
 ///
-/// The refresh gate compares `grid.revision()`, a per-grid counter, so two
-/// unrelated grids can sit at the same number — and they routinely do, since a
-/// fresh grid starts at zero and counts writes. When a searched pane closes
-/// and focus lands on a survivor, that collision skips the rescan and the dead
-/// pane's highlights are drawn over text they were never computed against.
-///
-/// The collision is constructed rather than raced: both grids take the same
-/// number of writes, so their revisions are equal by construction.
+/// Both grids take the same number of writes, so their revisions collide. The grid
+/// identity must reject reuse even without a pane notification; explicit invalidation
+/// must also force a refresh when the survivor's own revision remains unchanged.
 #[test]
 fn a_search_pointed_at_a_new_grid_rescans_despite_an_equal_revision() {
     fn grid_with(text: &str) -> Grid {
@@ -199,19 +194,14 @@ fn a_search_pointed_at_a_new_grid_rescans_despite_an_equal_revision() {
     search.set_query("alpha", &searched);
     assert_eq!(search.matches.len(), 1, "precondition: the query matches in the searched pane");
 
-    // Without being told the grid changed, the equal revision reads as
-    // "nothing has changed" and the rescan is skipped.
-    assert!(
-        !search.maybe_refresh_for_revision(&survivor),
-        "test setup: the revision collision must actually suppress the rescan"
-    );
-    assert_eq!(
-        search.matches.len(),
-        1,
-        "and the stale match survives — this is the defect, shown before the fix acts"
-    );
+    search.next();
+    assert!(!search.maybe_refresh_for_revision(&searched));
+    assert!(search.maybe_refresh_for_revision(&survivor));
+    assert!(search.matches.is_empty());
+    assert_eq!((search.current, search.requested_scroll_row), (None, None));
+    assert!(!search.maybe_refresh_for_revision(&survivor));
 
-    // What the pane-close path does.
+    // The pane-close path also invalidates a binding explicitly.
     search.invalidate_for_new_grid();
 
     assert!(
@@ -454,8 +444,12 @@ fn seeded_history_separates_revision_edit_and_caret_work() {
             assert_eq!(search.current_match(), Some(focus));
         }
         let applied = search.work();
-        assert_eq!(applied.full_scans - prepared.full_scans, u64::from(edit));
-        assert_eq!(applied.rows_scanned - prepared.rows_scanned, if edit { 256 } else { 0 });
+        // Two rows per group contain the prefix, regardless of hit count. A revision adds
+        // the last row to that set before the edit; a caret move never runs the matcher.
+        let candidates = 128 + u64::from(revise);
+        assert_eq!(applied.full_scans, prepared.full_scans);
+        assert_eq!(applied.rows_scanned - prepared.rows_scanned, if edit { candidates } else { 0 });
+        assert_eq!(applied.matcher_builds - prepared.matcher_builds, u64::from(edit));
         assert_eq!(
             search.matches,
             find_in_grid(&grid, if edit { "needle" } else { "need" }, false)

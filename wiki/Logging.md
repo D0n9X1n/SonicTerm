@@ -564,9 +564,13 @@ whose token changed. With the gate off
 the worker reads the clock once per probed pane and records nothing. Linux and other
 platforms capture no process identity, start no worker, and report zeros.
 
-The three search stages record zero-work checks as well as scans. For example, an edit
-at rest can reuse the old matches and scan once for the new query. An output revision
-can rescan only changed rows, either during redraw or just before the edit. The latest
+The three search stages record zero-work checks as well as scans. On an unchanged
+grid, extending a literal can rescan just the rows that matched the previous query.
+The normalized needle must keep its full prefix under the same case setting. Each
+candidate row counts once, even with several hits. No candidates means zero rows;
+if every row is a candidate, the pass counts as a full scan. Regex edits do not
+use this shortcut. An output revision can rescan only changed rows, either during
+redraw or just before the edit. The latest
 unpresented edit in a tab replaces its predecessor; closing or replacing the search does
 not create a presentation sample. Pure selection commands that bypass the parser are
 outside these lock-site histograms. These are app-side counts and bucket bounds (not
