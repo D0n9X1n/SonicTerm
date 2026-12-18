@@ -371,6 +371,10 @@ fn opacity_plan(
     let pane = |id: u64, pane_x: i32| PaneMetadata {
         id,
         revision: 1,
+        grid_identity: 1,
+        screen_epoch: 0,
+        size_generation: 0,
+        scrollback_evicted: 0,
         dirty_generation: 0,
         rect: PixelRect { x: pane_x, y: 0, w: 2, h: 2 },
         cols: 2,
@@ -558,6 +562,10 @@ fn selection_plan(
     let pane = PaneMetadata {
         id: 7,
         revision: 1,
+        grid_identity: 1,
+        screen_epoch: 0,
+        size_generation: 0,
+        scrollback_evicted: 0,
         dirty_generation: 0,
         rect: PixelRect { x: 0, y: 0, w: 40, h: 60 },
         cols: 4,

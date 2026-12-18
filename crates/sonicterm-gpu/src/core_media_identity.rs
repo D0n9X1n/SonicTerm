@@ -3,7 +3,7 @@
 //! so a frame whose `(pane id, revision)` list equals the previous one reuses both figures instead
 //! of walking every image and allocating a set to deduplicate pixel buffers.
 
-use sonicterm_render_model::PaneRender;
+use sonicterm_render_model::FramePane;
 
 /// Most panes whose revisions are kept: a frame with more recomputes its figures and keeps no
 /// list, so the list never reserves more than `MEDIA_REVISIONS_CAP_BYTES`.
@@ -26,7 +26,7 @@ pub(super) struct MediaIdentityCache {
 impl MediaIdentityCache {
     /// The retained byte total and identity hash of `panes`' media. Reused when every pane's
     /// revision matches the previous frame's and none is 0 (untracked); recomputed otherwise.
-    pub(super) fn figures(&mut self, panes: &[PaneRender<'_>]) -> (usize, u64) {
+    pub(super) fn figures(&mut self, panes: &[FramePane<'_>]) -> (usize, u64) {
         let unchanged = self.valid
             && self.revisions.len() == panes.len()
             && panes.iter().zip(&self.revisions).all(|(pane, (id, revision))| {

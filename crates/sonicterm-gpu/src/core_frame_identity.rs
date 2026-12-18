@@ -23,11 +23,11 @@ pub(super) fn terminal_cursor_drawn_at_view(view_top_abs: u64, live_top_abs: u64
 
 /// The first column and width in columns of the terminal cursor's block on `grid`: a cursor on
 /// either half of a wide character covers both halves.
-pub(super) fn terminal_cursor_columns(grid: &Grid) -> (usize, usize) {
-    let row = grid.row(grid.cursor.row);
-    let mut first_col = grid.cursor.col as usize;
+pub(super) fn terminal_cursor_columns(grid: GridRead<'_>) -> (usize, usize) {
+    let row = grid.row_at_abs(grid.scrollback_len() as u64 + u64::from(grid.cursor().row));
+    let mut first_col = grid.cursor().col as usize;
     let mut span = 1usize;
-    if let Some(cell) = row.get(first_col) {
+    if let Some(cell) = row.and_then(|row| row.get(first_col)) {
         if cell.flags.contains(CellFlags::WIDE_CONT) && first_col > 0 {
             first_col -= 1;
             span = 2;
@@ -44,14 +44,15 @@ pub(super) fn terminal_cursor_columns(grid: &Grid) -> (usize, usize) {
 /// by the draw's own rule: only when `cursor_visible`, `window_focused` and not `read_only`, and
 /// only while the view is at the live top. The frame identity records it so the planner can
 /// damage the old and new cursor rows.
-pub(super) fn drawn_cursor_cell(
-    grid: &Grid,
+pub(super) fn drawn_cursor_cell<'grid>(
+    grid: impl Into<GridRead<'grid>>,
     pane_id: u64,
     view_top_abs: u64,
     cursor_visible: bool,
     window_focused: bool,
     read_only: bool,
 ) -> Option<CursorCell> {
+    let grid = grid.into();
     let live_top = grid.scrollback_len() as u64;
     let drawn = cursor_visible
         && window_focused
@@ -64,7 +65,7 @@ pub(super) fn drawn_cursor_cell(
     let (first_col, span) = terminal_cursor_columns(grid);
     Some(CursorCell {
         pane_id,
-        slot: grid.cursor.row,
+        slot: grid.cursor().row,
         col: u16::try_from(first_col).unwrap_or(u16::MAX),
         span: u16::try_from(span).unwrap_or(u16::MAX),
     })
@@ -149,7 +150,7 @@ impl GpuRenderer {
     pub(super) fn sample_cursor_glide(
         &mut self,
         drawn: Option<CursorCell>,
-        pane: &sonicterm_render_model::PaneRender<'_>,
+        pane: &FramePane<'_>,
         now: Instant,
         overlay_active: bool,
     ) -> Option<crate::cursor_glide::GlideCell> {
@@ -165,7 +166,7 @@ impl GpuRenderer {
         let basis = (
             cell.pane_id,
             pane.grid.screen_epoch(),
-            (pane.grid.cols, pane.grid.rows),
+            (pane.grid.cols(), pane.grid.rows()),
             [rect.x, rect.y],
             [rect.w, rect.h, self.cell_w.to_bits(), self.cell_h.to_bits()],
         );
@@ -173,7 +174,7 @@ impl GpuRenderer {
         let long = self
             .cursor_glide
             .committed()
-            .is_some_and(|from| from.long_jump(target, pane.grid.cols, pane.grid.rows));
+            .is_some_and(|from| from.long_jump(target, pane.grid.cols(), pane.grid.rows()));
         self.cursor_glide_basis = Some(basis);
         let allowed = self.cursor_glide_allowed && !overlay_active;
         let sampled = self.cursor_glide.sample(target, now, allowed, moved_basis || long);

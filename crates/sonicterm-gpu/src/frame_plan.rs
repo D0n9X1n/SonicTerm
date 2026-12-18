@@ -115,6 +115,7 @@ pub(crate) struct WindowIdentity {
     pub subpixel_aa: SubpixelAaMode,
     pub background: [u64; 4],
     pub style_rev: u64,
+    pub device_generation: u64,
     pub renderer_hash: u64,
     pub overlay_active: bool,
     pub cursor_cell: Option<CursorCell>,
@@ -126,6 +127,11 @@ pub(crate) struct WindowIdentity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PaneIdentity {
     pub id: u64,
+    // A recreated grid or a rebased history can reuse the same dimensions and local revision.
+    pub grid_identity: u64,
+    pub screen_epoch: u64,
+    pub size_generation: u64,
+    pub scrollback_evicted: u64,
     pub revision: u64,
     /// The grid's dirty generation: dirt marked after a presented frame changes the key, so a pane
     /// with unacknowledged dirt never takes the unchanged-key shortcut.
@@ -220,6 +226,10 @@ pub fn __replacement_plans_noop(shape: &ReplacementShape, retained: bool) -> boo
     let input = |revision, dirty_rows: Vec<usize>| PaneMetadata {
         id: 1,
         revision,
+        grid_identity: 1,
+        screen_epoch: 0,
+        size_generation: 0,
+        scrollback_evicted: 0,
         dirty_generation: 0,
         rect: PixelRect { x: 0, y: 0, w: u32::from(shape.cols) * 10 + 4, h: rows_px },
         cols: shape.cols,
@@ -242,6 +252,11 @@ pub fn __replacement_plans_noop(shape: &ReplacementShape, retained: bool) -> boo
 #[derive(Debug, Clone)]
 pub(crate) struct PaneMetadata {
     pub id: u64,
+    // A recreated grid or a rebased history can reuse the same dimensions and local revision.
+    pub grid_identity: u64,
+    pub screen_epoch: u64,
+    pub size_generation: u64,
+    pub scrollback_evicted: u64,
     pub revision: u64,
     /// The grid's dirty generation when the plan was built.
     pub dirty_generation: u64,
@@ -374,6 +389,10 @@ impl FramePlan {
             );
             identities.push(PaneIdentity {
                 id: input.id,
+                grid_identity: input.grid_identity,
+                screen_epoch: input.screen_epoch,
+                size_generation: input.size_generation,
+                scrollback_evicted: input.scrollback_evicted,
                 revision: input.revision,
                 dirty_generation: input.dirty_generation,
                 rect: input.rect,
@@ -464,6 +483,8 @@ impl FramePlan {
             scrollbar_mode: facts.scrollbar_mode,
             degraded: facts.degraded,
         };
+        // A zero identity cannot prove the retained pixels belong to this incarnation.
+        let previous = previous.filter(|_| key.panes.iter().all(|pane| pane.grid_identity != 0));
         let first_frame = previous.is_none();
         let unchanged = previous.is_some_and(|previous| previous == &key);
         let change = previous

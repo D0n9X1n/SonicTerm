@@ -93,21 +93,23 @@ impl Grid {
             let row = self.cursor.row as usize;
             // Walk back past any WIDE_CONT cells to find the lead.
             let mut column = self.cursor.col as usize - 1;
-            while column > 0 && self.visible[row][column].flags.contains(CellFlags::WIDE_CONT) {
+            while column > 0
+                && self.visible[row].read()[column].flags.contains(CellFlags::WIDE_CONT)
+            {
                 column -= 1;
             }
             // Reaching column zero on a continuation means there is no lead
             // cell to attach this codepoint to safely.
-            if self.visible[row][column].flags.contains(CellFlags::WIDE_CONT) {
-                // When: `self.visible[row][column]` is still `WIDE_CONT`, no valid lead cell exists.
+            if self.visible[row].read()[column].flags.contains(CellFlags::WIDE_CONT) {
+                // When: `self.visible[row]` at `column` is still `WIDE_CONT`, no valid lead cell exists.
                 return;
             }
-            let lead = &mut self.visible[row][column];
-            let existing_len = lead.extras().map_or(0, str::len);
+            let existing_len = self.visible[row].read()[column].extras().map_or(0, str::len);
             if existing_len.saturating_add(character.len_utf8()) > MAX_CELL_EXTRAS_BYTES {
                 // When: `existing_len + character.len_utf8()` exceeds `MAX_CELL_EXTRAS_BYTES`, drop `character`.
                 return;
             }
+            let lead = &mut self.visible[row].edit()[column];
             let mut extras = match lead.take_extras() {
                 Some(boxed) => String::from(boxed),
                 None => String::new(),
@@ -115,8 +117,7 @@ impl Grid {
             extras.push(character);
             lead.set_extras(Some(extras.into_boxed_str()));
             // A wide lead cell also covers the column after `column`.
-            let lead_width =
-                if self.visible[row][column].flags.contains(CellFlags::WIDE) { 2 } else { 1 };
+            let lead_width = if lead.flags.contains(CellFlags::WIDE) { 2 } else { 1 };
             self.mark_row(self.cursor.row);
             self.content_changed_row(self.cursor.row);
             // A changed glyph in the last column revokes the wrap this row passes to the next.
@@ -164,11 +165,12 @@ impl Grid {
         };
         let mut lead = Cell::plain(character, fg, bg, cell_flags);
         Self::apply_rare_attrs(&mut lead, hyperlink, underline_style, underline_color);
-        self.visible[row][column] = lead;
+        let line = self.visible[row].edit();
+        line[column] = lead;
         if effective_width == 2 && column + 1 < self.cols as usize {
             let mut cont = Cell::plain(' ', fg, bg, clean_flags | CellFlags::WIDE_CONT);
             Self::apply_rare_attrs(&mut cont, hyperlink, underline_style, underline_color);
-            self.visible[row][column + 1] = cont;
+            line[column + 1] = cont;
         }
         self.cursor.col += effective_width;
         if self.cursor.col >= self.cols {
@@ -202,11 +204,12 @@ impl Grid {
             // When: `low >= high`, the requested span cannot intersect a wide pair.
             return (low, high);
         }
+        let line = self.visible[row].read();
         loop {
             let old = (low, high);
             let scan = low..high;
             for column in scan {
-                let cell = &self.visible[row][column];
+                let cell = &line[column];
                 if cell.flags.contains(CellFlags::WIDE) {
                     high = high.max((column + 2).min(cols));
                 } else if cell.flags.contains(CellFlags::WIDE_CONT) && column > 0 {
@@ -229,27 +232,27 @@ impl Grid {
         fill: Cell,
     ) -> (usize, usize) {
         let range = self.wide_expanded_range(row, start, width);
+        let line = self.visible[row].edit();
         for column in range.0..range.1 {
-            self.visible[row][column] = fill.clone();
+            line[column] = fill.clone();
         }
         range
     }
 
     pub(super) fn repair_wide_row(&mut self, row: usize, fill: Cell) {
         let cols = self.cols as usize;
+        let line = self.visible[row].edit();
         for column in 0..cols {
-            let flags = self.visible[row][column].flags;
+            let flags = line[column].flags;
             if flags.contains(CellFlags::WIDE) {
-                if column + 1 >= cols
-                    || !self.visible[row][column + 1].flags.contains(CellFlags::WIDE_CONT)
-                {
-                    self.visible[row][column] = fill.clone();
+                if column + 1 >= cols || !line[column + 1].flags.contains(CellFlags::WIDE_CONT) {
+                    line[column] = fill.clone();
                 }
             } else if flags.contains(CellFlags::WIDE_CONT)
-                && (column == 0 || !self.visible[row][column - 1].flags.contains(CellFlags::WIDE))
+                && (column == 0 || !line[column - 1].flags.contains(CellFlags::WIDE))
             {
                 // When: `flags` has `WIDE_CONT` without a preceding `WIDE`, replace the orphan.
-                self.visible[row][column] = fill.clone();
+                line[column] = fill.clone();
             }
         }
     }

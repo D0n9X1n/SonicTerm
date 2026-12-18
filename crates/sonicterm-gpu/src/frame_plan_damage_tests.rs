@@ -656,6 +656,7 @@ fn each_window_field_has_exactly_its_class() {
         (|window| window.subpixel_aa = SubpixelAaMode::Rgb, full),
         (|window| window.background[3] = 1, full),
         (|window| window.style_rev = 1, full),
+        (|window| window.device_generation += 1, full),
         (|window| window.renderer_hash = 1, full),
         (|window| window.overlay_active = true, full),
     ];
@@ -682,6 +683,10 @@ fn each_pane_field_has_exactly_its_class() {
         (|pane| pane.revision += 1, ChangeClass::default()),
         (|pane| pane.dirty_generation += 1, ChangeClass::default()),
         (|pane| pane.id += 1, full),
+        (|pane| pane.grid_identity += 1, full),
+        (|pane| pane.screen_epoch += 1, full),
+        (|pane| pane.size_generation += 1, full),
+        (|pane| pane.scrollback_evicted += 1, full),
         (|pane| pane.rect.x += 1, full),
         (|pane| pane.cols += 1, full),
         (|pane| pane.rows += 1, full),
@@ -731,6 +736,7 @@ fn identity_destructures_name_every_field() {
         subpixel_aa: _,
         background: _,
         style_rev: _,
+        device_generation: _,
         renderer_hash: _,
         overlay_active: _,
         cursor_cell: _,
@@ -738,6 +744,10 @@ fn identity_destructures_name_every_field() {
     } = WindowIdentity::default();
     let PaneIdentity {
         id: _,
+        grid_identity: _,
+        screen_epoch: _,
+        size_generation: _,
+        scrollback_evicted: _,
         revision: _,
         dirty_generation: _,
         rect: _,

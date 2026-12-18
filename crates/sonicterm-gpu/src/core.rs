@@ -130,6 +130,7 @@ use sonicterm_render_model::boundary::ui::{
     tabs::{ContentWidthRefresh, TabBar, TabContent},
 };
 use sonicterm_render_model::geometry::PixelRect;
+use sonicterm_render_model::{FramePane, GridRead, SnapshotSource};
 use sonicterm_text::GlyphInstance;
 use sonicterm_text::{
     glyph_atlas::GlyphAtlas,

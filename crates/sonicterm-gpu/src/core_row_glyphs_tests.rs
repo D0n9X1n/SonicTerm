@@ -476,7 +476,7 @@ fn unwinding_while_row_keys_are_in_use_keeps_the_key_buffer() {
             rig.shaping(),
             PaneGlyphRows {
                 pane_id: planned.id,
-                grid: &grid,
+                grid: GridRead::Live(&grid),
                 planned,
                 origin: (planned.layout.x, planned.layout.y),
                 // No column edges: the block glyph's lookup unwinds mid-emission.

@@ -207,7 +207,7 @@ fn render_releasing_lends_once_and_presents_after_release() {
         source.contains("\npub(super) enum Assembled {\n"),
         "Assembled is private and has no lifetime"
     );
-    let call = source.split_once("    pub fn render_releasing(").unwrap().1;
+    let call = source.split_once("    fn render_from_read(").unwrap().1;
     let call = call.split_once("\n    }\n").unwrap().0;
     // The call lends through `lend_and_assemble` once, and that function lends its source once.
     assert_eq!(call.matches("lend_and_assemble(").count(), 1);
@@ -240,12 +240,12 @@ fn render_releasing_lends_once_and_presents_after_release() {
 }
 
 /// The glyph texture is resized only once the frame source has released its parser guards: in
-/// `render_releasing` the rebuild comes after `lend_and_assemble` returns and before any present,
+/// `render_from_read` the rebuild comes after `lend_and_assemble` returns and before any present,
 /// never ahead of the lend, so recreating a texture never blocks PTY parsing.
 #[test]
 fn render_releasing_resizes_the_glyph_texture_after_release_and_before_present() {
     let source = crate::core::CORE_SOURCE.replace("\r\n", "\n");
-    let call = source.split_once("    pub fn render_releasing(").unwrap().1;
+    let call = source.split_once("    fn render_from_read(").unwrap().1;
     let call = call.split_once("\n    }\n").unwrap().0;
     let code: String = call
         .lines()
@@ -255,7 +255,7 @@ fn render_releasing_resizes_the_glyph_texture_after_release_and_before_present()
     let lend = code.find("lend_and_assemble(").expect("the lend");
     let rebuilds: Vec<usize> =
         code.match_indices("self.rebuild_glyph_upload_if_needed();").map(|(at, _)| at).collect();
-    assert_eq!(rebuilds.len(), 1, "one rebuild seam in render_releasing");
+    assert_eq!(rebuilds.len(), 1, "one rebuild seam in render_from_read");
     assert!(rebuilds[0] > lend, "the rebuild runs after the parser guards are released");
     for present in ["self.present_layers(", "self.prepare_cached_present()"] {
         assert!(rebuilds[0] < code.find(present).unwrap(), "the rebuild precedes {present}");
@@ -283,7 +283,8 @@ fn the_stopped_report_finalizes_growth_episodes_before_any_early_return() {
 #[test]
 fn an_empty_source_is_no_panes_and_is_dropped_before_the_call_returns() {
     let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let source = |grids: Vec<Grid>| OwningSource { grids, log: std::rc::Rc::clone(&log) };
+    let source =
+        |grids: Vec<Grid>| LegacySource(OwningSource { grids, log: std::rc::Rc::clone(&log) });
     for accepts_gpu_work in [true, false] {
         log.borrow_mut().clear();
         let assembled = lend_and_assemble(source(Vec::new()), accepts_gpu_work, |_| {
@@ -429,8 +430,9 @@ fn every_frame_outcome_settles_records_receipts_counts_and_the_key() {
         cache.stage_slot(7, 1, 22);
         cache
     };
-    let receipts =
-        || vec![AckReceipt::of(0, 7, &Grid::new(8, 4), AckRows::Rows([1].into_iter().collect()))];
+    // The receipt oracle must name the same grid incarnation as the one passed to settlement.
+    let grid = Grid::new(8, 4);
+    let receipts = || vec![AckReceipt::of(0, 7, &grid, AckRows::Rows([1].into_iter().collect()))];
     let stopped = || {
         PresentOutcome::RenderingUnavailable(SuspendedContext {
             generation: 1,
@@ -538,4 +540,76 @@ fn the_source_corpus_includes_every_declared_production_module() {
         .filter(|path| !corpus.contains(&format!("include_str!(\"{path}\")")))
         .collect();
     assert!(missing.is_empty(), "core_source.rs lacks {missing:?}");
+}
+
+/// Both public render paths must keep a single private assembly and presentation lifetime.
+#[test]
+fn both_entry_points_share_one_read_only_assembly() {
+    let source = crate::core::CORE_SOURCE.replace("\r\n", "\n");
+    for entry in ["    pub fn render_releasing(", "    pub fn render_snapshot_releasing("] {
+        let body = method_body(&source, entry);
+        assert_eq!(body.matches("self.render_from_read(").count(), 1);
+        assert!(!body.contains("self.present_layers("));
+    }
+    let read = method_body(&source, "    fn render_from_read(");
+    assert_eq!(read.matches("assemble_with_fallback(").count(), 1);
+    assert_eq!(read.matches("self.assemble_frame(").count(), 1);
+}
+
+/// Pinned full passes draw history above live rows. Only the visible dirty live rows may clear,
+/// and a wholly clipped pane never reaches either row emitter or returns a receipt.
+#[test]
+fn frozen_full_receipt_keeps_hidden_and_newer_dirt() {
+    let mut grid = Grid::new(8, 4);
+    grid.scroll_up(1);
+    grid.mark_all_dirty();
+    let view = grid.freeze_view(Some(0));
+    let read = GridRead::Frozen(&view);
+    assert_eq!(read.viewport_top_abs(None), Some(0));
+    let images = std::sync::Arc::new(vec![sonicterm_render_model::InlineImage {
+        id: 17,
+        row: 0,
+        col: 1,
+        scroll_mark: 0,
+        width: 1,
+        height: 1,
+        bgra: std::sync::Arc::from([0u8; 4]),
+        kitty: None,
+    }]);
+    let pane = |grid, left| FramePane {
+        id: 7,
+        rect_px: PixelRect { x: left, y: 0, w: 80, h: 80 },
+        grid,
+        viewport_top_abs: Some(0),
+        is_active: true,
+        cursor_style: Default::default(),
+        is_broadcast_participant: false,
+        scrollbar_alpha: 0.,
+        inline_images: images.clone(),
+        inline_media_revision: 3,
+        colors: None,
+    };
+    let mut cache = media_identity::MediaIdentityCache::default();
+    let figures = cache.figures(&[pane(GridRead::Live(&grid), 0)]);
+    assert_eq!(figures.0, 4);
+    assert_eq!(figures, media_identity::MediaIdentityCache::default().figures(&[pane(read, 0)]));
+    let receipts = |left| {
+        let panes = [pane(read, left)];
+        let meta = PaneMetadata {
+            rect: panes[0].rect_px,
+            viewport_top_abs: Some(0),
+            scrollback_len: 1,
+            grid_identity: read.identity(),
+            dirty_generation: read.dirty_generation(),
+            ..fallback_pane(read.revision(), read.dirty_rows().collect(), vec![])
+        };
+        let plan = FramePlan::build(fallback_facts(), [meta], None);
+        presented_receipts(&plan, &panes)
+    };
+    let drawn = receipts(0);
+    assert_eq!(drawn.len(), 1);
+    assert!(receipts(300).is_empty());
+    grid.row_mut(1)[0].ch = 'X';
+    assert!(drawn[0].try_apply(&mut grid));
+    assert_eq!(grid.dirty_rows().collect::<Vec<_>>(), [1, 3]);
 }

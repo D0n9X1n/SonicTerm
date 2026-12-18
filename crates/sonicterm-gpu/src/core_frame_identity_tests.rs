@@ -674,7 +674,8 @@ fn the_blink_phase_gates_only_the_terminal_cursor_draw() {
     assert_eq!(core.matches("cursor_blink_off:self.cursor_blink_off,").count(), 1, "the key");
     // The free function ends at its first closing brace in column zero.
     let source = crate::core::CORE_SOURCE.replace("\r\n", "\n");
-    let start = source.find("pub(super) fn drawn_cursor_cell(").expect("the function exists");
+    let start =
+        source.find("pub(super) fn drawn_cursor_cell<'grid>(").expect("the function exists");
     let identity = &source[start..start + source[start..].find("\n}\n").expect("its end")];
     assert!(!identity.contains("blink"), "the drawn cursor cell ignores the blink phase");
 }
@@ -854,4 +855,43 @@ fn the_cursor_shape_follows_the_active_panes_request() {
     assert!(compact.contains("matchself.frame_cursor_shape{"));
     assert!(!compact.contains("matchself.cursor_shape{"), "no draw reads the configured shape");
     assert!(!compact.contains("cursor_shape:self.cursor_shapeasu8"), "no key reads it either");
+}
+
+/// A pinned viewport keeps its wide row, decorations, and glyph content keys after the live
+/// grid changes. Its offscreen cursor must never read an uncaptured row.
+#[test]
+fn frozen_scrolled_wide_row_matches_live_assembly_and_cursor_projection() {
+    use sonicterm_render_model::GridRead;
+    let mut grid = parity_grid(8);
+    grid.goto(0, 0);
+    grid.put_char('中', Color::Default, Color::Default, CellFlags::UNDERLINE);
+    grid.goto(0, 1);
+    let top = grid.scrollback_len() as u64;
+    let live = grid.freeze_view(None);
+    let pinned = grid.freeze_view(Some(top - 1));
+    let stack = rec_mono_font_stack();
+    let mut atlas = GlyphAtlas::new(1024, 1024);
+    let frame = ParityFrame {
+        view_top_abs: top - 1,
+        origin_x: 3.,
+        selection: Some((top, top)),
+        focused: false,
+        scale: 1.25,
+    };
+    let mut caches = ParityCaches::new();
+    let (expected, _, _) = render_parity_frame(&stack, &mut atlas, &mut caches, &grid, frame);
+    let cursor = drawn_cursor_cell(&grid, 7, top, true, true, false);
+    assert_eq!(cursor, Some(CursorCell { pane_id: 7, slot: 0, col: 0, span: 2 }));
+    grid.row_mut(0)[0].ch = 'Z';
+    grid.goto(3, 4);
+    let read = GridRead::Frozen(&pinned);
+    assert_eq!(drawn_cursor_cell(read, 7, top - 1, true, true, false), None);
+    assert_eq!(drawn_cursor_cell(GridRead::Frozen(&live), 7, top, true, true, false), cursor);
+    let (fresh, _, _) =
+        render_parity_frame(&stack, &mut atlas, &mut ParityCaches::new(), read, frame);
+    let (warm, _, background_hits) =
+        render_parity_frame(&stack, &mut atlas, &mut caches, read, frame);
+    assert_eq!(fresh, expected);
+    assert_eq!(warm, expected);
+    assert_eq!(background_hits, 4);
 }

@@ -378,7 +378,7 @@ fn the_insertion_scan_finds_a_bare_rasterizer_across_lines_and_line_endings() {
 
 #[test]
 fn the_attempt_and_the_owed_apply_are_wired_through_the_production_entry_points() {
-    // render_releasing opens the attempt inside its collection scope and takes the owed apply, so
+    // render_from_read opens the attempt inside its collection scope and takes the owed apply, so
     // exactly one attempt carries it; both presenters mark the attempt where a frame passes the
     // present boundary; begin_frame_fonts times the preparation and records the change.
     let mut sources = Vec::new();
@@ -393,7 +393,7 @@ fn the_attempt_and_the_owed_apply_are_wired_through_the_production_entry_points(
     };
     // The order of the scopes and the preparation's arguments live in the seams, which the
     // attribution test drives; here only their use by the real entry points is pinned.
-    let releasing = body("render_releasing");
+    let releasing = body("render_from_read");
     assert!(releasing
         .starts_with("{letscope=crate::frame_stats::RenderScope::enter(self.frame_sink.as_ref(),&mutself.unattributed_apply,);"));
     assert!(

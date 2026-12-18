@@ -55,10 +55,10 @@ impl GpuRenderer {
                 // Body-matched, DPI-scaled font size (same as terminal text).
                 let font_size = self.raster_px(self.font_size);
                 let start_x = active_snapped_cell_x
-                    .get(grid.cursor.col as usize)
+                    .get(grid.cursor().col as usize)
                     .copied()
-                    .unwrap_or(active_origin_x + f32::from(grid.cursor.col) * self.cell_w);
-                let top_y = active_origin_y + f32::from(grid.cursor.row) * self.cell_h;
+                    .unwrap_or(active_origin_x + f32::from(grid.cursor().col) * self.cell_w);
+                let top_y = active_origin_y + f32::from(grid.cursor().row) * self.cell_h;
                 let line_h = self.cell_h;
                 // Per-char advance estimate mirrors the body/badge text path.
                 let pre_w = estimate_badge_text_width(text, font_size).max(self.cell_w);

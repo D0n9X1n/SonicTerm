@@ -6,10 +6,12 @@
 //! that keep the totals exact, so no caller can change a row's storage behind the totals' back.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
+use crate::grid::RowSlot;
 use crate::line::Line;
 
-/// What one history row retains, in the three figures retention reads.
+/// What one history row retains, including the allocation that holds a shared line.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct RowCost {
     /// Reserved storage bytes: [`Line::approx_capacity_byte_size`].
@@ -18,12 +20,16 @@ pub(crate) struct RowCost {
     pub(crate) fat: usize,
     /// Live storage bytes: [`Line::approx_byte_size`].
     pub(crate) live: usize,
+    /// Shared line headers excluding the cell payload already charged above.
+    pub(crate) shared: usize,
 }
 
 impl RowCost {
     /// The cost of `row` as it is stored now.
-    pub(crate) fn of(row: &Line) -> Self {
+    pub(crate) fn of(slot: &RowSlot) -> Self {
+        let row = slot.read();
         Self {
+            shared: slot.shared_bytes(),
             capacity: row.approx_capacity_byte_size(),
             fat: row.fat_attribute_bytes(),
             live: row.approx_byte_size(),
@@ -31,11 +37,12 @@ impl RowCost {
     }
 
     /// `self` plus `other`.
-    fn add(self, other: Self) -> Self {
+    pub(crate) fn add(self, other: Self) -> Self {
         Self {
             capacity: self.capacity + other.capacity,
             fat: self.fat + other.fat,
             live: self.live + other.live,
+            shared: self.shared + other.shared,
         }
     }
 
@@ -45,6 +52,7 @@ impl RowCost {
             capacity: self.capacity - other.capacity,
             fat: self.fat - other.fat,
             live: self.live - other.live,
+            shared: self.shared - other.shared,
         }
     }
 }
@@ -53,7 +61,7 @@ impl RowCost {
 #[derive(Debug, Default)]
 pub(crate) struct History {
     /// The rows, oldest first.
-    rows: VecDeque<Line>,
+    rows: VecDeque<RowSlot>,
     /// The sum of every row's [`RowCost`], kept exact by every method that changes a row.
     totals: RowCost,
     // A row cloned from another grid may arrive with a newer stamp than the local clock.
@@ -89,18 +97,27 @@ impl History {
 
     /// The row at `index`, oldest first.
     pub(crate) fn get(&self, index: usize) -> Option<&Line> {
-        self.rows.get(index)
+        self.rows.get(index).map(RowSlot::read)
+    }
+
+    /// Only the header changes on promotion. Updating its delta avoids scanning the row's cells.
+    pub(crate) fn freeze(&mut self, index: usize) -> Option<Arc<Line>> {
+        let slot = self.rows.get_mut(index)?;
+        let before = slot.shared_bytes();
+        let frozen = slot.freeze();
+        self.totals.shared += slot.shared_bytes() - before;
+        Some(frozen)
     }
 
     /// Every row, oldest first.
-    pub(crate) fn iter(&self) -> std::collections::vec_deque::Iter<'_, Line> {
-        self.rows.iter()
+    pub(crate) fn iter(&self) -> <&Self as IntoIterator>::IntoIter {
+        self.into_iter()
     }
 
     /// Append `row` as the newest, adding its cost.
-    pub(crate) fn push_back(&mut self, row: Line) {
+    pub(crate) fn push_back(&mut self, row: RowSlot) {
         self.totals = self.totals.add(RowCost::of(&row));
-        self.stamp_ceiling = self.stamp_ceiling.max(row.content_seq());
+        self.stamp_ceiling = self.stamp_ceiling.max(row.read().content_seq());
         self.rows.push_back(row);
     }
 
@@ -109,7 +126,7 @@ impl History {
     pub(crate) fn drain_front(
         &mut self,
         count: usize,
-    ) -> std::collections::vec_deque::Drain<'_, Line> {
+    ) -> std::collections::vec_deque::Drain<'_, RowSlot> {
         let removed =
             self.rows.range(..count).map(RowCost::of).fold(RowCost::default(), RowCost::add);
         self.totals = self.totals.sub(removed);
@@ -118,14 +135,14 @@ impl History {
 
     /// Run `change` on every row in order, replacing each row's cost with its cost after the
     /// change, and return whether any call returned `true`.
-    pub(crate) fn update_each(&mut self, mut change: impl FnMut(&mut Line) -> bool) -> bool {
+    pub(crate) fn update_each(&mut self, mut change: impl FnMut(&mut RowSlot) -> bool) -> bool {
         let mut any = false;
         let mut totals = RowCost::default();
         let mut ceiling = 0;
         for row in &mut self.rows {
             any |= change(row);
             totals = totals.add(RowCost::of(row));
-            ceiling = ceiling.max(row.content_seq());
+            ceiling = ceiling.max(row.read().content_seq());
         }
         self.totals = totals;
         self.stamp_ceiling = ceiling;
@@ -159,19 +176,21 @@ impl History {
     /// A history over `rows`, with their cost summed, for tests that build history directly.
     #[cfg(test)]
     pub(crate) fn from_rows(rows: VecDeque<Line>) -> Self {
+        let rows: VecDeque<_> = rows.into_iter().map(RowSlot::Owned).collect();
         let totals = rows.iter().map(RowCost::of).fold(RowCost::default(), RowCost::add);
-        let stamp_ceiling = rows.iter().map(Line::content_seq).max().unwrap_or(0);
+        let stamp_ceiling = rows.iter().map(|row| row.read().content_seq()).max().unwrap_or(0);
         Self { rows, totals, stamp_ceiling }
     }
 }
 
 impl<'history> IntoIterator for &'history History {
     type Item = &'history Line;
-    type IntoIter = std::collections::vec_deque::Iter<'history, Line>;
+    type IntoIter =
+        std::iter::Map<std::collections::vec_deque::Iter<'history, RowSlot>, fn(&RowSlot) -> &Line>;
 
     /// Every row, oldest first.
     fn into_iter(self) -> Self::IntoIter {
-        self.rows.iter()
+        self.rows.iter().map(RowSlot::read)
     }
 }
 

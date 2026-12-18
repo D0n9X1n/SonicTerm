@@ -6,14 +6,14 @@ use super::*;
 /// grids it was assembled from. They carry no grid borrow, so they outlive the frame's source.
 pub(super) fn presented_receipts(
     plan: &FramePlan,
-    panes: &[sonicterm_render_model::PaneRender<'_>],
+    panes: &[FramePane<'_>],
 ) -> Vec<sonicterm_render_model::AckReceipt> {
     panes
         .iter()
         .enumerate()
         .filter_map(|(index, pane)| {
             let rows = plan.acknowledged_rows(index, pane.id, pane.grid.revision())?;
-            Some(sonicterm_render_model::AckReceipt::of(index, pane.id, pane.grid, rows))
+            Some(sonicterm_render_model::AckReceipt::from_read(index, pane.id, pane.grid, rows))
         })
         .collect()
 }
@@ -198,15 +198,32 @@ pub(super) fn assemble_with_fallback(
     assembled
 }
 
+/// Convert legacy mutable borrows only for the duration of the source's single lend.
+pub(super) struct LegacySource<Source>(pub(super) Source);
+
+impl<Source: sonicterm_render_model::FrameSource> SnapshotSource for LegacySource<Source> {
+    fn lend<R>(
+        self,
+        assemble: impl for<'slice, 'grid> FnOnce(&'slice [FramePane<'grid>]) -> R,
+    ) -> R {
+        self.0.lend(|panes| match panes {
+            [pane] => assemble(std::slice::from_ref(&FramePane::from(&*pane))),
+            _ => {
+                // Split frames collect only descriptors, never rows or parser state.
+                let read: Vec<_> = panes.iter().map(FramePane::from).collect();
+                assemble(&read)
+            }
+        })
+    }
+}
+
 /// Lend `source` once and decide the exits that need no renderer, in their existing order: an empty
 /// source is `NoPanes`, then a device that no longer accepts work is `Unavailable`; only otherwise does
 /// `assemble` run. The source is dropped before this returns.
 pub(super) fn lend_and_assemble(
-    source: impl sonicterm_render_model::FrameSource,
+    source: impl SnapshotSource,
     accepts_gpu_work: bool,
-    assemble: impl for<'slice, 'grid> FnOnce(
-        &'slice mut [sonicterm_render_model::PaneRender<'grid>],
-    ) -> Result<Assembled>,
+    assemble: impl for<'slice, 'grid> FnOnce(&'slice [FramePane<'grid>]) -> Result<Assembled>,
 ) -> Result<Assembled> {
     source.lend(|panes| {
         if panes.is_empty() {

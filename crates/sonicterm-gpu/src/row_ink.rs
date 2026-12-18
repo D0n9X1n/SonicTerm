@@ -5,8 +5,7 @@
 //! outward-rounded union of what each row last presented, per `(pane, slot)`, and the content it
 //! drew it from, so a row whose content has since changed is never trusted.
 
-use sonicterm_render_model::boundary::grid::grid::Grid;
-use sonicterm_render_model::PixelRect;
+use sonicterm_render_model::{GridRead, PixelRect};
 use sonicterm_types::{retained_hash_table_bytes, ResourceAmount};
 
 /// A record's key: the pane id and the viewport slot the row was drawn at.
@@ -121,28 +120,29 @@ impl RowInkTable {
 
     /// Stage the one record of the row at `slot` of a view whose top is `view_top_abs`, with the
     /// absolute row it showed and that row's content stamp in `grid`; returns its staging index.
-    pub(crate) fn stage_row(
+    pub(crate) fn stage_row<'grid>(
         &mut self,
         pane_id: u64,
         slot: u16,
-        grid: &Grid,
+        grid: impl Into<GridRead<'grid>>,
         view_top_abs: u64,
         rect: PixelRect,
     ) -> usize {
         let abs_row = view_top_abs.saturating_add(u64::from(slot));
-        let content_seq = grid.row_content_seq_at_abs(abs_row);
+        let content_seq = grid.into().row_content_seq_at_abs(abs_row);
         self.stage(pane_id, slot, RowInk { rect, abs_row, content_seq })
     }
 
     /// Per slot of a `rows`-row view whose top is `view_top_abs`, the committed record of
     /// `pane_id` that still describes the slot's content in `grid`; `None` when missing or stale.
-    pub(crate) fn valid_records(
+    pub(crate) fn valid_records<'grid>(
         &self,
         pane_id: u64,
-        grid: &Grid,
+        grid: impl Into<GridRead<'grid>>,
         view_top_abs: u64,
         rows: u16,
     ) -> Vec<Option<PixelRect>> {
+        let grid = grid.into();
         (0..rows)
             .map(|slot| {
                 let abs_row = view_top_abs.saturating_add(u64::from(slot));

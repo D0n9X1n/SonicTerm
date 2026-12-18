@@ -303,3 +303,28 @@ fn release_all_returns_to_a_new_tables_figures() {
     table.commit(&[(7, 4)]);
     assert_eq!(table.valid_rect(7, 0, 20, Some(3)), Some(rect(0, 0, 100, 20)));
 }
+
+/// Software damage unions old and new ink from the captured edit, ignoring later live mutations.
+#[test]
+fn frozen_edit_ink_uses_the_captured_stamps() {
+    use sonicterm_render_model::boundary::grid::grid::Grid;
+    use sonicterm_render_model::GridRead;
+    let mut grid = Grid::new(8, 3);
+    let mut table = RowInkTable::default();
+    for slot in 0..3 {
+        table.stage_row(7, slot, &grid, 0, rect(0, 20 * i32::from(slot), 80, 20));
+    }
+    table.commit(&[(7, 3)]);
+    grid.row_mut(1)[0].ch = 'X';
+    let view = grid.freeze_view(None);
+    grid.row_mut(0)[0].ch = 'Y';
+    let frozen = GridRead::Frozen(&view);
+    table.begin_frame();
+    for slot in 0..3 {
+        let ink =
+            if slot == 1 { rect(4, 15, 40, 27) } else { rect(0, 20 * i32::from(slot), 80, 20) };
+        table.stage_row(7, slot, frozen, 0, ink);
+    }
+    assert_eq!(table.software_edit_ink(7, 3, 0, 1), Some(rect(0, 15, 80, 27)));
+    assert_ne!(table.valid_records(7, frozen, 0, 3), table.valid_records(7, &grid, 0, 3));
+}

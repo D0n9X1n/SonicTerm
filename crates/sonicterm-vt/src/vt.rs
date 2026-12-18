@@ -834,6 +834,8 @@ struct Performer {
     /// The cursor shape and steadiness the program asked for with DECSCUSR; `None` draws the
     /// configured cursor.
     cursor_request: Option<sonicterm_types::CursorRequest>,
+    /// Last DEC 25 visibility sent to the host; frame capture cannot wait for event delivery.
+    cursor_visible: bool,
     /// OSC 99 notifications still receiving chunks, bounded.
     kitty_notifications: kitty_notify::KittyNotifications,
     /// The cell size in pixels the host last reported, answering `CSI 16 t`; mirrors the parser's.
@@ -895,6 +897,9 @@ mod vt_tests;
 #[cfg(test)]
 #[path = "vt_resize_tests.rs"]
 mod vt_resize_tests;
+
+#[path = "vt_display.rs"]
+mod vt_display;
 
 #[path = "vt_modes.rs"]
 mod vt_modes;
@@ -961,6 +966,7 @@ mod vt_user_vars;
 
 #[path = "vt_program_status.rs"]
 mod vt_program_status;
+pub use vt_display::TerminalFacts;
 use vt_host_reports::ThemeFingerprint;
 pub use vt_kitty::{KittyAction, KittyCommand, KittyCommandError, KittyDelete, KittyMedium};
 pub use vt_kitty_clipboard::{

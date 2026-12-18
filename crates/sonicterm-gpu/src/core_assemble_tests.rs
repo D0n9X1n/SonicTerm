@@ -223,7 +223,7 @@ fn the_pane_seam_records_exactly_the_slots_it_emits() {
 #[test]
 fn both_error_exits_discard_staged_glyph_slots() {
     let source = crate::core::CORE_SOURCE.replace("\r\n", "\n");
-    let releasing = method_body(&source, "    pub fn render_releasing(");
+    let releasing = method_body(&source, "    fn render_from_read(");
     assert_eq!(releasing.matches("self.row_glyph_cache.discard_staged();").count(), 3);
     let error_arm = releasing.find("Err(error) => {").unwrap();
     assert!(releasing[error_arm..error_arm + 400].contains("discard_staged()"));
@@ -298,5 +298,71 @@ fn selection_colors_apply_before_cursor_text_and_never_reach_ui_fields() {
     {
         assert!(!field_source.contains("PaneColors"));
         assert!(!field_source.contains(".overrides"));
+    }
+}
+
+/// A single frozen edit drives both passes even if the producer advances. A failed present
+/// discards both stages, and an atlas change on the retry never yields a receipt.
+#[test]
+fn frozen_fallback_reuses_one_lend_and_discards_failed_or_retried_ink() {
+    use sonicterm_render_model::{FramePane, GridRead};
+    for retry in [false, true] {
+        let mut fixture = FallbackFixture::new();
+        let view = fixture.grid.freeze_view(None);
+        let panes = [FramePane {
+            id: 7,
+            rect_px: PixelRect { x: 0, y: 0, w: 80, h: 120 },
+            grid: GridRead::Frozen(&view),
+            viewport_top_abs: None,
+            is_active: true,
+            cursor_style: Default::default(),
+            is_broadcast_participant: false,
+            scrollbar_alpha: 0.,
+            inline_images: Default::default(),
+            inline_media_revision: 0,
+            colors: None,
+        }];
+        let mut passes = 0;
+        let assembled = lend_and_assemble(panes.as_slice(), true, |lent| {
+            assemble_with_fallback(|full| {
+                passes += 1;
+                if full {
+                    write_row(&mut fixture.grid, 2, "LATE");
+                }
+                let change =
+                    if full && retry { AtlasChange::Growth } else { AtlasChange::Unchanged };
+                fixture.assemble_read(lent, full, change, Widening::TabInk)
+            })
+        })
+        .unwrap();
+        assert_eq!(passes, 2);
+        let (outcome, plan, receipts) = match assembled {
+            Assembled::AtlasRetry { .. } if retry => (PresentOutcome::AtlasRetry, None, Vec::new()),
+            Assembled::Layers(layers) if !retry => {
+                assert_eq!(layers.plan.mode, RenderMode::Full);
+                assert_eq!(layers.receipts[0].dirty_generation, view.dirty_generation());
+                assert_ne!(layers.receipts[0].dirty_generation, fixture.grid.dirty_generation());
+                (
+                    PresentOutcome::Failed(anyhow!("present failed")),
+                    Some(layers.plan),
+                    layers.receipts,
+                )
+            }
+            _ => panic!("unexpected frozen pass result"),
+        };
+        let mut key = Some(fixture.warm.key.clone());
+        assert!(settle_retained_frame(
+            &mut key,
+            &mut fixture.ink,
+            &mut fixture.rig.cache,
+            &outcome,
+            plan,
+            receipts
+        )
+        .is_empty());
+        assert!(key.is_none());
+        assert_eq!(fixture.ink.staged_len(), 0);
+        assert_eq!(fixture.committed(), fixture.committed_before);
+        assert_eq!(fixture.staged(), vec![0; 6]);
     }
 }

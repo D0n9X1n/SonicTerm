@@ -99,7 +99,7 @@ impl GpuRenderer {
     /// selected-glyph recolor both read these rectangles, so they cover the same cells.
     pub(crate) fn copy_mode_selection_rects(
         copy_mode: &CopyModeState,
-        grid: &Grid,
+        grid: GridRead<'_>,
         view_top_abs: u64,
         (origin_x, origin_y): (f32, f32),
         (cell_w, cell_h): (f32, f32),
@@ -112,7 +112,7 @@ impl GpuRenderer {
             return rects;
         };
         for row_abs in start.1..=end.1 {
-            let Some(visible_row) = Self::viewport_relative_row(row_abs, view_top_abs, grid.rows)
+            let Some(visible_row) = Self::viewport_relative_row(row_abs, view_top_abs, grid.rows())
             else {
                 // When: `viewport_relative_row` is None — a selection may
                 // span scrollback, so off-screen rows are skipped.
@@ -125,13 +125,13 @@ impl GpuRenderer {
                 // which starts at column 0, not the selection anchor.
                 0
             }
-            .min(grid.cols as usize);
+            .min(grid.cols() as usize);
             let col_b = if row_abs == end.1 {
-                end.0.min(grid.cols.saturating_sub(1) as usize)
+                end.0.min(grid.cols().saturating_sub(1) as usize)
             } else {
                 // When: `row_abs != end.1` — an interior row of a
                 // multi-row selection, which runs to the right edge.
-                grid.cols.saturating_sub(1) as usize
+                grid.cols().saturating_sub(1) as usize
             };
             if col_b < col_a {
                 // When: `col_b < col_a` — an empty span on this row, which
@@ -160,9 +160,9 @@ impl GpuRenderer {
     /// copy-mode coordinates translated into viewport-relative rows.
     #[doc(hidden)]
     #[allow(clippy::too_many_arguments)]
-    pub fn emit_copy_mode_quads(
+    pub fn emit_copy_mode_quads<'grid>(
         copy_mode: &CopyModeState,
-        grid: &Grid,
+        grid: impl Into<GridRead<'grid>>,
         view_top_abs: u64,
         origin_x: f32,
         origin_y: f32,
@@ -175,6 +175,7 @@ impl GpuRenderer {
         quads: &mut Vec<QuadInstance>,
         snapped_cell_x: &[f32],
     ) -> Option<(f32, f32)> {
+        let grid = grid.into();
         // derive selection-row x/w and copy-cursor cx from the
         // shared snapped-edge cache so copy-mode overlays share
         // device-pixel edges with adjacent glyph cells at fractional
@@ -204,8 +205,9 @@ impl GpuRenderer {
             return None;
         }
 
-        let visible_row = Self::viewport_relative_row(copy_mode.cursor.1, view_top_abs, grid.rows)?;
-        let copy_col = copy_mode.cursor.0.min(grid.cols.saturating_sub(1) as usize);
+        let visible_row =
+            Self::viewport_relative_row(copy_mode.cursor.1, view_top_abs, grid.rows())?;
+        let copy_col = copy_mode.cursor.0.min(grid.cols().saturating_sub(1) as usize);
         let (cx, cw) = if raw_fallback {
             (origin_x + copy_col as f32 * cell_w, cell_w)
         } else {

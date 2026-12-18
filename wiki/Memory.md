@@ -73,7 +73,13 @@ scrollback plus the visible screen.” `[terminal].scrollback` sets a row limit;
 cell count and retained bytes can bind first when rows carry hyperlinks,
 combining marks, or non-default underline metadata.
 
-A row that scrolls into history is stored compactly. A uniform row becomes one
+`Grid::freeze_view` captures just the rows in one viewport, including any
+visible history. It shares the rows with the grid, not the whole scrollback.
+Writing a shared row detaches it from the view. A height-only resize keeps
+unchanged rows shared. Optional compaction skips pinned rows and accounts for
+their full capacity. A view can still read a row after the grid evicts it.
+
+An unpinned row can compact as it scrolls into history. A uniform row becomes one
 run of identical cells. Any other row whose trailing run of identical cells
 (its fill) is long enough is stored as its cells up to the last one that
 differs from the fill, then the fill once, plus its width: the row must keep
@@ -81,8 +87,9 @@ at least two fill columns and save at least a quarter of its storage and
 256 B. A row of 40 characters at 200 columns drops from 4,800 B to 984 B.
 Reading such a row is unchanged; editing it restores the full row. A resize
 that pads a history row with a cell other than its fill stores it in full at
-the new width. Scrolling reuses the buffer the old row released, so it takes at
-most one row allocation per row.
+the new width. Scrolling unpinned rows reuses released buffers and allocates at
+most one row buffer per row. Recycling a pinned row allocates a blank buffer
+instead of copying discarded cells.
 
 `CSI 3 J` releases active primary history and excess history-container capacity
 without lowering either configured history limit. It resets the budget-check

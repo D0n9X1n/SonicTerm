@@ -11,7 +11,7 @@ impl GpuRenderer {
     pub(super) fn assemble_frame(
         &mut self,
         subpixel_aa: SubpixelAaMode,
-        panes: &mut [sonicterm_render_model::PaneRender<'_>],
+        panes: &[FramePane<'_>],
         theme: &Theme,
         cursor_visible: bool,
         selection: Option<&Selection>,
@@ -39,6 +39,9 @@ impl GpuRenderer {
             };
         }
         let now = Instant::now();
+        // A frozen source owns its projection: cursor, search and selection must use the same top as its rows.
+        let cursor_pane = panes.iter().find(|pane| pane.is_active).unwrap_or(&panes[0]);
+        let viewport_top_abs = cursor_pane.grid.viewport_top_abs(viewport_top_abs);
         // One pass over the panes collects the broadcast participants and the color identity, so
         // a frame without program colors makes no extra pane scan for them.
         let mut broadcast_participant_ids: Vec<u64> = Vec::new();
@@ -68,10 +71,9 @@ impl GpuRenderer {
         // `FramePlan::build` resolves, so the search identity hashes that slice.
         let search_hash = search
             .map(|s| {
-                let active = panes.iter().find(|pane| pane.is_active).unwrap_or(&panes[0]);
-                let live_top = active.grid.scrollback_len() as u64;
+                let live_top = cursor_pane.grid.scrollback_len() as u64;
                 let view_top = viewport_top_abs.unwrap_or(live_top).min(live_top);
-                s.presentation_hash(view_top, active.grid.rows)
+                s.presentation_hash(view_top, cursor_pane.grid.rows())
             })
             .unwrap_or(0);
         // Per-component dirty flag for the command palette so that a
@@ -187,14 +189,12 @@ impl GpuRenderer {
             }
             hash.finish()
         };
-        // The active pane and view the cursor is drawn from, resolved as `FramePlan::build` does.
-        let cursor_pane = panes.iter().find(|pane| pane.is_active).unwrap_or(&panes[0]);
         // The frame keys on and draws the shape the active pane's program asked for, if any.
         self.frame_cursor_shape = cursor_pane.cursor_style.shape_or(self.cursor_shape);
         let cursor_live_top = cursor_pane.grid.scrollback_len() as u64;
         let cursor_view_top = viewport_top_abs.unwrap_or(cursor_live_top).min(cursor_live_top);
         let drawn_cell = drawn_cursor_cell(
-            &*cursor_pane.grid,
+            cursor_pane.grid,
             cursor_pane.id,
             cursor_view_top,
             cursor_visible,
@@ -256,6 +256,7 @@ impl GpuRenderer {
                         self.bg.a.to_bits(),
                     ],
                     style_rev: self.style_rev,
+                    device_generation: self.device_errors.generation(),
                     renderer_hash,
                     overlay_active,
                     cursor_cell: drawn_cell,
@@ -284,13 +285,17 @@ impl GpuRenderer {
             },
             panes.iter().map(|pane| PaneMetadata {
                 id: pane.id,
+                grid_identity: pane.grid.identity(),
+                screen_epoch: pane.grid.screen_epoch(),
+                size_generation: pane.grid.size_generation(),
+                scrollback_evicted: pane.grid.scrollback_evicted(),
                 revision: pane.grid.revision(),
                 dirty_generation: pane.grid.dirty_generation(),
                 rect: pane.rect_px,
-                cols: pane.grid.cols,
-                rows: pane.grid.rows,
+                cols: pane.grid.cols(),
+                rows: pane.grid.rows(),
                 scrollback_len: pane.grid.scrollback_len() as u64,
-                viewport_top_abs: pane.viewport_top_abs,
+                viewport_top_abs: pane.grid.viewport_top_abs(pane.viewport_top_abs),
                 is_active: pane.is_active,
                 is_alt: pane.grid.is_alt(),
                 scrollbar_alpha: pane.scrollbar_alpha,
@@ -300,10 +305,10 @@ impl GpuRenderer {
                         pane.id,
                         pane.grid,
                         crate::frame_plan::resolved_view_top(
-                            pane.viewport_top_abs,
+                            pane.grid.viewport_top_abs(pane.viewport_top_abs),
                             pane.grid.scrollback_len() as u64,
                         ),
-                        pane.grid.rows,
+                        pane.grid.rows(),
                     )
                 } else {
                     // When: `partial_possible` is false, the plan cannot be partial and needs no record.
@@ -363,7 +368,7 @@ impl GpuRenderer {
             .iter()
             .zip(&plan.panes)
             .map(|(pane, planned)| AssemblyPaneView {
-                grid: &*pane.grid,
+                grid: pane.grid,
                 planned,
                 pane_id: planned.id,
                 origin_x: planned.layout.x,
@@ -515,7 +520,7 @@ impl GpuRenderer {
         // per-pane bg fill builds its OWN cache (see the per-pane bg
         // loop below) — it MUST NOT share the active pane's cache.
         let active_snapped_cell_x: Vec<f32> =
-            build_snapped_cell_x(active_origin_x, self.cell_w, grid.cols);
+            build_snapped_cell_x(active_origin_x, self.cell_w, grid.cols());
 
         self.assemble_backgrounds(geometry, inputs, scratch, now);
 

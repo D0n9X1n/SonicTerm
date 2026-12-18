@@ -47,8 +47,11 @@ cargo test -p sonicterm-grid
 - Rows are stored `Flat`, `Cluster` or `Trimmed`; read them through `iter`,
   `get` and `get_range`, never `as_vec`/`as_flat_slice`, which panic on the
   other forms. Only the scroll eject path creates `Trimmed` (`try_trim`);
-  every write expands a row to `Flat`. Keep eject at one row-buffer
+  every write expands a row to `Flat`. Keep unpinned eject at one row-buffer
   allocation per scrolled row (`row_storage_allocs`).
+- `Grid::freeze_view` shares only displayed rows. `RowSlot` promotes a row
+  on first capture. Edit through its COW path, but use `unique` for optional
+  compaction. Never detach a pinned row just to recover spare capacity.
 - The hyperlink registry shares one `Arc<str>` per URI and per client id
   between its tables and charges each allocation once; lookup is two hashes,
   never a scan.

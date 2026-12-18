@@ -5,16 +5,16 @@
 use std::sync::Arc;
 
 use sonicterm_render_model::boundary::grid::grid::Grid;
-use sonicterm_render_model::{CursorStyle, InlineImage, PaneRender, PixelRect};
+use sonicterm_render_model::{CursorStyle, FramePane, InlineImage, PixelRect};
 
 use super::*;
 
 /// A pane `id` over `grid` holding `images` read at `revision`.
-fn pane(id: u64, grid: &mut Grid, images: Vec<InlineImage>, revision: u64) -> PaneRender<'_> {
-    PaneRender {
+fn pane(id: u64, grid: &mut Grid, images: Vec<InlineImage>, revision: u64) -> FramePane<'_> {
+    FramePane {
         id,
         rect_px: PixelRect { x: 0, y: 0, w: 80, h: 40 },
-        grid,
+        grid: sonicterm_render_model::GridRead::Live(grid),
         viewport_top_abs: None,
         is_active: true,
         cursor_style: CursorStyle::default(),
@@ -109,7 +109,7 @@ fn swapped_panes_with_their_revisions_recompute() {
 }
 
 /// The figures a fresh walk gives, the oracle the cache must always equal.
-fn uncached(panes: &[PaneRender<'_>]) -> (usize, u64) {
+fn uncached(panes: &[FramePane<'_>]) -> (usize, u64) {
     let mut seen = std::collections::HashSet::new();
     let bytes = panes
         .iter()
@@ -186,7 +186,7 @@ fn cached_figures_always_equal_a_fresh_walk() {
         }
         let start = recomputes();
         let mut grid_refs: Vec<Option<&mut Grid>> = grids.iter_mut().map(Some).collect();
-        let panes: Vec<PaneRender<'_>> = order
+        let panes: Vec<FramePane<'_>> = order
             .iter()
             .map(|slot| {
                 let grid = grid_refs[*slot].take().unwrap();
@@ -209,7 +209,7 @@ fn cached_figures_always_equal_a_fresh_walk() {
 fn the_revision_list_stays_within_its_cap() {
     let mut grids: Vec<Grid> = (0..=MAX_TRACKED_PANES).map(|_| Grid::new(4, 2)).collect();
     let mut cache = MediaIdentityCache::default();
-    let mut panes: Vec<PaneRender<'_>> = grids
+    let mut panes: Vec<FramePane<'_>> = grids
         .iter_mut()
         .enumerate()
         .map(|(index, grid)| pane(index as u64, grid, vec![image(index as u64, 4)], 7))
@@ -238,7 +238,7 @@ fn growing_from_an_allocated_list_stays_within_the_cap() {
     let mut grids: Vec<Grid> = (0..MAX_TRACKED_PANES).map(|_| Grid::new(4, 2)).collect();
     let mut cache = MediaIdentityCache::default();
     let mut grid_iter = grids.iter_mut();
-    let mut panes: Vec<PaneRender<'_>> = Vec::new();
+    let mut panes: Vec<FramePane<'_>> = Vec::new();
     for count in 1..=MAX_TRACKED_PANES {
         let grid = grid_iter.next().unwrap();
         panes.push(pane(count as u64, grid, vec![], count as u64));

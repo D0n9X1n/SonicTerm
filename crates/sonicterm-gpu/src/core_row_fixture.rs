@@ -29,6 +29,10 @@ pub(in crate::core) fn fallback_pane(
     PaneMetadata {
         id: 7,
         revision,
+        grid_identity: 1,
+        screen_epoch: 0,
+        size_generation: 0,
+        scrollback_evicted: 0,
         dirty_generation: 0,
         rect: PixelRect { x: 0, y: 0, w: 100, h: 84 },
         cols: 8,
@@ -136,6 +140,7 @@ impl GlyphRig {
         slot: u16,
     ) -> EmittedRow {
         let snapped = build_snapped_cell_x(self.origin.0, self.cell_size.0, grid.cols);
+        let grid = GridRead::Live(grid);
         let origin = self.origin;
         let mut shaping = self.shaping();
         let key = emitted_row_key(&shaping, grid, view_top_abs, slot, None);
@@ -437,6 +442,10 @@ pub(in crate::core) fn policy_plan(
     let pane = PaneMetadata {
         id: 7,
         revision,
+        grid_identity: 1,
+        screen_epoch: 0,
+        size_generation: 0,
+        scrollback_evicted: 0,
         dirty_generation: 0,
         rect: PixelRect { x: 0, y: 0, w: 80, h: u32::from(rows) * 20 },
         cols: 8,
@@ -471,38 +480,41 @@ pub(in crate::core) fn assemble_pass(
 
 /// Start one assembly pass through `begin_glyph_pass`, the helper `assemble_frame` starts every
 /// pass with, so the fixture exercises production's pass start rather than a copy of it.
-pub(in crate::core) fn begin_pass(
+pub(in crate::core) fn begin_pass<'grid>(
     rig: &mut GlyphRig,
     ink: &mut crate::row_ink::RowInkTable,
-    grid: &Grid,
+    grid: impl Into<GridRead<'grid>>,
     plan: &FramePlan,
 ) {
-    begin_glyph_pass(&mut rig.cache, ink, plan.panes.iter().map(|planned| (planned, grid.cols)));
+    let grid = grid.into();
+    begin_glyph_pass(&mut rig.cache, ink, plan.panes.iter().map(|planned| (planned, grid.cols())));
 }
 
 /// Emit `plan`'s pane rows through the production pane seam into a pass already begun,
 /// returning the glyphs and the counters the emission moved.
-pub(in crate::core) fn emit_pass(
+pub(in crate::core) fn emit_pass<'grid>(
     rig: &mut GlyphRig,
     ink: &mut crate::row_ink::RowInkTable,
-    grid: &Grid,
+    grid: impl Into<GridRead<'grid>>,
     plan: &FramePlan,
 ) -> (Vec<GlyphInstance>, crate::frame_stats::FrameStats) {
+    let grid = grid.into();
     let (glyphs, stats, _slots) = emit_pass_recording(rig, ink, grid, plan);
     (glyphs, stats)
 }
 
 /// [`emit_pass`], also returning the slots the pane seam emitted, in emission order, as its
 /// recording sink saw them at each `emit_row_glyphs` call.
-pub(in crate::core) fn emit_pass_recording(
+pub(in crate::core) fn emit_pass_recording<'grid>(
     rig: &mut GlyphRig,
     ink: &mut crate::row_ink::RowInkTable,
-    grid: &Grid,
+    grid: impl Into<GridRead<'grid>>,
     plan: &FramePlan,
 ) -> (Vec<GlyphInstance>, crate::frame_stats::FrameStats, Vec<u16>) {
+    let grid = grid.into();
     let planned = &plan.panes[0];
     let mut emitted_slots = Vec::new();
-    let snapped = build_snapped_cell_x(planned.layout.x, rig.cell_size.0, grid.cols);
+    let snapped = build_snapped_cell_x(planned.layout.x, rig.cell_size.0, grid.cols());
     let (mut glyphs, mut underlines, mut tofu) = (Vec::new(), Vec::new(), Vec::new());
     let (mut missing, mut spans, mut owners) = (Vec::new(), Vec::new(), Vec::new());
     let ((), stats) = counted(|| {
@@ -608,14 +620,12 @@ impl FallbackFixture {
 
     /// The edit's plan at the grid's current revision, `Partial` unless `force_full`.
     pub(in crate::core) fn plan(&self, force_full: bool) -> FramePlan {
-        let mut plan = policy_plan(
-            6,
-            0.0,
-            self.grid.revision(),
-            vec![2],
-            strip_records(6),
-            Some(&self.warm.key),
-        );
+        self.plan_at(self.grid.revision(), force_full)
+    }
+
+    fn plan_at(&self, revision: u64, force_full: bool) -> FramePlan {
+        let mut plan =
+            policy_plan(6, 0.0, revision, vec![2], strip_records(6), Some(&self.warm.key));
         if force_full {
             plan.force_full();
         }
@@ -643,12 +653,38 @@ impl FallbackFixture {
         change: AtlasChange,
         widening: Widening,
     ) -> Result<Assembled> {
-        let mut plan = self.plan(force_full);
+        let view = self.grid.freeze_view(None);
+        let panes = [FramePane {
+            id: 7,
+            rect_px: PixelRect { x: 0, y: 0, w: 80, h: 120 },
+            grid: GridRead::Frozen(&view),
+            viewport_top_abs: None,
+            is_active: true,
+            cursor_style: sonicterm_render_model::CursorStyle::default(),
+            is_broadcast_participant: false,
+            scrollbar_alpha: 0.0,
+            inline_images: Default::default(),
+            inline_media_revision: 0,
+            colors: None,
+        }];
+        self.assemble_read(&panes, force_full, change, widening)
+    }
+
+    /// Run the same production pass on the pane slice lent to both fallback passes.
+    pub(in crate::core) fn assemble_read(
+        &mut self,
+        panes: &[FramePane<'_>],
+        force_full: bool,
+        change: AtlasChange,
+        widening: Widening,
+    ) -> Result<Assembled> {
+        let grid = panes[0].grid;
+        let mut plan = self.plan_at(grid.revision(), force_full);
         let atlas_stamp_at_start = GlyphContentStamp::capture(1, 1, &self.rig.atlas);
         let atlas_evictions_at_start = self.rig.atlas.evictions();
-        begin_pass(&mut self.rig, &mut self.ink, &self.grid, &plan);
+        begin_pass(&mut self.rig, &mut self.ink, grid, &plan);
         self.stages_at_pass_start.push(self.staged());
-        let (glyphs, _) = emit_pass(&mut self.rig, &mut self.ink, &self.grid, &plan);
+        let (glyphs, _) = emit_pass(&mut self.rig, &mut self.ink, grid, &plan);
         self.committed_after_pass.push(self.committed());
         match change {
             AtlasChange::Unchanged => {}
@@ -675,21 +711,7 @@ impl FallbackFixture {
             previous_tab_ink,
             current_tab_ink: crate::cursor::RecolorBounds::Empty,
         };
-        let panes = [sonicterm_render_model::PaneRender {
-            id: 7,
-            rect_px: PixelRect { x: 0, y: 0, w: 80, h: 120 },
-            grid: &mut self.grid,
-            viewport_top_abs: None,
-            is_active: true,
-            cursor_style: sonicterm_render_model::CursorStyle::default(),
-            is_broadcast_participant: false,
-            scrollbar_alpha: 0.0,
-            inline_images: Default::default(),
-            inline_media_revision: 0,
-            colors: None,
-        }];
-        let ended = GpuRenderer::finish_assembly_pass(&mut plan, &panes, pass_end);
-        drop(panes);
+        let ended = GpuRenderer::finish_assembly_pass(&mut plan, panes, pass_end);
         let receipts = match ended {
             Ok(receipts) => receipts,
             Err(early_exit) => return Ok(early_exit),

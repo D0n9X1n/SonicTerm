@@ -167,7 +167,10 @@ grant 可以接纳。接纳关闭后，不再走这条正常重试路径。
 
 **第一方依赖：** `sonicterm-types`。
 
-**阅读：** `src/{grid,line,hyperlink}.rs`。
+`Grid::freeze_view` 只共享显示的行。`GridView` 保留这些行的绝对坐标和内容戳。
+脏戳对应实时屏幕的行；历史行所在的槽位不能确认未显示的实时内容。
+
+**阅读：** `src/{grid,grid_view,line,hyperlink}.rs`。
 
 ### `sonicterm-vt`
 
@@ -177,7 +180,11 @@ grant 可以接纳。接纳关闭后，不再走这条正常重试路径。
 
 **第一方依赖：** `sonicterm-grid`、`sonicterm-types`。
 
-**阅读：** `src/vt.rs`、`tests/autowrap/main.rs`、
+`Parser::display_facts` 将光标、模式、标题、颜色、工作目录和显示的 OSC 8 链接保存为
+`TerminalFacts`。冻结视口和采集这些信息时必须连续持有同一把解析器锁，因为元数据变化
+不一定改变网格版本。视图不保留完整的链接注册表。
+
+**阅读：** `src/{vt,vt_display}.rs`、`tests/autowrap/main.rs`、
 `tests/control_sequences/main.rs`。
 
 ### `sonicterm-io`
@@ -287,6 +294,10 @@ macOS 文本编辑通过 AppKit attributed-string 纯字符串单词边界 API �
 
 **第一方依赖：** `sonicterm-cfg`、`sonicterm-grid`、`sonicterm-types`、
 `sonicterm-ui`。
+
+`FramePane` 通过 `GridRead` 读取实时网格或冻结的视口。`SnapshotSource` 在组装帧时
+借出窗格切片。`render_snapshot_releasing` 和可变的 `PaneRender` 适配器共用组装和呈现路径。
+已呈现的帧返回 `AckReceipt` 元数据，而非可变网格句柄。网格、屏幕或尺寸不匹配的回执不能清除脏标记。
 
 **阅读：** `src/{pane_render,inputs,geometry,lib}.rs`。
 

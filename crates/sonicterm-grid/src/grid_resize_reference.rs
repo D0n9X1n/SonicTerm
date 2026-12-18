@@ -42,10 +42,10 @@ impl Grid {
             let cols = self.cols;
             let rows = self.rows;
             for row in &mut self.visible {
-                row.resize(cols as usize, Cell::default());
+                row.resize_to_cols(cols);
             }
             self.scrollback.update_each(|row| {
-                row.resize(cols as usize, Cell::default());
+                row.resize_to_cols(cols);
                 false
             });
             if saved.cols != self.cols {
@@ -97,14 +97,14 @@ impl Grid {
         }
         // Reflow: a very basic implementation — clip or pad.
         for row in &mut self.visible {
-            row.resize(cols as usize, Cell::default());
+            row.resize_to_cols(cols);
         }
         // keep scrollback consistent with the new column count.
         // `Line::resize` is now Cluster-preserving, so uniform blank
         // scrollback rows (the bulk of typical scrollback) stay compressed.
         if cols != self.cols {
             self.scrollback.update_each(|row| {
-                row.resize(cols as usize, Cell::default());
+                row.resize_to_cols(cols);
                 false
             });
             self.reference_content_changed_scrollback_all();
@@ -135,7 +135,7 @@ impl Grid {
     }
 
     pub(super) fn reference_clear_all_soft_wraps(&mut self) {
-        let visible_has_wrap = self.visible.iter().any(Line::soft_wrapped_from_previous);
+        let visible_has_wrap = self.rows_iter().any(Line::soft_wrapped_from_previous);
         let history_has_wrap = self.scrollback.iter().any(Line::soft_wrapped_from_previous);
         if !visible_has_wrap && !history_has_wrap {
             // When: `!visible_has_wrap && !history_has_wrap`, leave wrap and content identities unchanged.
@@ -144,14 +144,14 @@ impl Grid {
         let seq = self.next_content_seq();
         for index in 0..self.visible.len() {
             if self.visible[index].set_soft_wrapped_from_previous(false) {
-                self.visible[index].set_content_seq(seq);
+                self.visible[index].edit().set_content_seq(seq);
                 self.row_content_seq[index] = seq;
                 self.mark_row(index as u16);
             }
         }
         self.scrollback.update_each(|row| {
             if row.set_soft_wrapped_from_previous(false) {
-                row.set_content_seq(seq);
+                row.edit().set_content_seq(seq);
             }
             false
         });
@@ -165,7 +165,7 @@ impl Grid {
         }
         let seq = self.next_content_seq();
         self.scrollback.update_each(|row| {
-            row.set_content_seq(seq);
+            row.edit().set_content_seq(seq);
             false
         });
     }

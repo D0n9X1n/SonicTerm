@@ -1,6 +1,7 @@
 //! Terminal screen grid: cells, attributes, scrollback.
 
 use std::collections::{HashSet, VecDeque};
+use std::sync::Arc;
 
 // Value types live in `sonicterm-types` so non-engine crates can use them
 // without depending on this crate. Re-exported here for source compatibility:
@@ -24,6 +25,99 @@ use crate::line::{Line, MAX_LINE_CONTENT_SEQ};
 /// `Line::iter`, and use `Line::len`. A row may be stored flat, as clusters or
 /// trimmed; the read API is the same for each.
 pub type Row = Line;
+
+/// Rows stay inline until a view needs an independent lifetime. The slot, not `Line`, owns sharing.
+#[derive(Debug)]
+#[cfg_attr(test, derive(Clone, PartialEq, Eq))]
+pub(crate) enum RowSlot {
+    Owned(Line),
+    Shared(Arc<Line>),
+}
+
+impl RowSlot {
+    #[inline]
+    pub(crate) fn read(&self) -> &Line {
+        match self {
+            Self::Owned(line) => line,
+            Self::Shared(line) => line,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn edit(&mut self) -> &mut Line {
+        match self {
+            Self::Owned(line) => line,
+            Self::Shared(line) => Arc::make_mut(line),
+        }
+    }
+
+    /// Count a row buffer only if a scroll edit actually detached it. A concurrent view drop can
+    /// make the line unique between a reference-count check and the edit.
+    fn scroll_edit(&mut self, allocations: &mut u64) -> &mut Line {
+        let before = std::ptr::from_ref(self.read());
+        let line = self.edit();
+        if !std::ptr::eq(before, line) && !line.is_empty() {
+            *allocations = allocations.saturating_add(1);
+        }
+        line
+    }
+
+    /// Optional space savings must never copy a row held by a frame.
+    fn unique(&mut self) -> Option<&mut Line> {
+        match self {
+            Self::Owned(line) => Some(line),
+            Self::Shared(line) => Arc::get_mut(line),
+        }
+    }
+
+    /// Live stamps also reside in `row_content_seq`. Leave a pinned line untouched when only
+    /// its screen position changed; the eject path reconciles the stamp before entering history.
+    fn stamp_live_position(&mut self, seq: u64) {
+        if let Some(line) = self.unique() {
+            line.set_content_seq(seq);
+        }
+    }
+
+    pub(crate) fn freeze(&mut self) -> Arc<Line> {
+        if let Self::Owned(line) = self {
+            // An empty Vec has no buffer; move the entire existing payload into the shared header.
+            let payload = std::mem::replace(line, Line::from_flat(Vec::new()));
+            *self = Self::Shared(Arc::new(payload));
+        }
+        let Self::Shared(line) = self else { unreachable!() };
+        Arc::clone(line)
+    }
+
+    /// The shared allocation holds the line header and Arc's two counters, not a second cell buffer.
+    pub(crate) fn shared_bytes(&self) -> usize {
+        match self {
+            Self::Owned(_) => 0,
+            Self::Shared(_) => std::mem::size_of::<Line>() + 2 * std::mem::size_of::<usize>(),
+        }
+    }
+
+    /// A pinned buffer stays charged at its full capacity until it can be compacted or evicted.
+    pub(crate) fn shrink_capacity_to_fit(&mut self) {
+        if let Some(line) = self.unique() {
+            line.shrink_capacity_to_fit();
+        }
+    }
+
+    /// Check the actual line width before taking a mutable borrow. A height-only resize can
+    /// restamp live positions without copying their cells, but a replacement line may need repair.
+    fn resize_to_cols(&mut self, cols: u16) {
+        let width = usize::from(cols);
+        if self.read().len() != width {
+            self.edit().resize(width, Cell::default());
+        }
+    }
+
+    /// A scan clearing wrap boundaries must leave unrelated frozen rows shared.
+    fn set_soft_wrapped_from_previous(&mut self, wrapped: bool) -> bool {
+        self.read().soft_wrapped_from_previous() != wrapped
+            && self.edit().set_soft_wrapped_from_previous(wrapped)
+    }
+}
 
 /// Maximum column or row count accepted by a grid allocation.
 pub const MAX_GRID_AXIS: u16 = 4096;
@@ -250,9 +344,7 @@ pub struct Grid {
     /// are O(1) amortized — a single `pop_front` + `push_back` rotates
     /// the ring-buffer head rather than memmove-ing every row. At 200×
     /// rows this turns a 200-row × N-cell memcpy into a pointer bump.
-    /// The indexing API is unchanged: `VecDeque` implements `Index<usize>`
-    /// and `IntoIterator`, so all existing callers compile untouched.
-    visible: VecDeque<Line>,
+    visible: VecDeque<RowSlot>,
     /// Scrollback buffer (oldest at front).
     scrollback: History,
     /// User-requested history depth before applying the total cell budget.
@@ -349,6 +441,12 @@ pub struct Grid {
 }
 
 impl Grid {
+    /// Return this grid's incarnation independently of selection reuse. Zero cannot authorize reuse.
+    #[must_use]
+    pub fn identity(&self) -> u64 {
+        self.identity
+    }
+
     /// Key for repeated selection work on one grid, only while its counters can still advance.
     /// The caller must also validate the gesture's screen, dimensions and eviction baseline.
     #[doc(hidden)]
@@ -436,7 +534,7 @@ impl Grid {
     /// Borrow a visible row.
     #[inline]
     pub fn row(&self, row: u16) -> &Row {
-        &self.visible[row as usize]
+        self.visible[row as usize].read()
     }
 
     /// Mutably borrow a visible row.
@@ -448,14 +546,15 @@ impl Grid {
         self.mark_row(row);
         self.content_changed_row(row);
         self.revoke_successor_wrap(row);
-        self.visible[row as usize].set_soft_wrapped_from_previous(false);
         self.bump();
-        &mut self.visible[row as usize]
+        let line = self.visible[row as usize].edit();
+        line.set_soft_wrapped_from_previous(false);
+        line
     }
 
     /// Iterate visible rows.
     pub fn rows_iter(&self) -> impl Iterator<Item = &Row> {
-        self.visible.iter()
+        self.visible.iter().map(RowSlot::read)
     }
 
     /// Borrow a scrollback row by index (0 = oldest). Returns `None` if out
@@ -551,7 +650,7 @@ impl Grid {
                 }
             }
         };
-        self.visible.iter().for_each(&mut collect);
+        self.rows_iter().for_each(&mut collect);
         self.scrollback.iter().for_each(&mut collect);
         if let Some(primary) = self.alt_screen.as_deref() {
             primary.collect_live_hyperlinks(live);
@@ -574,7 +673,21 @@ impl Grid {
         } else {
             // When: `abs >= scrollback_rows`, resolve the absolute row against the visible buffer.
             let visible_row = (abs - scrollback_rows) as usize;
-            self.visible.get(visible_row)
+            self.visible.get(visible_row).map(RowSlot::read)
+        }
+    }
+
+    /// Share exactly one scrollback-absolute row without changing its content or dirty stamps.
+    fn freeze_row(&mut self, abs: u64) -> Option<Arc<Line>> {
+        #[cfg(test)]
+        FROZEN_ROW_VISITS.with(|visits| visits.set(visits.get() + 1));
+        let index = usize::try_from(abs).ok()?;
+        let history = self.scrollback.len();
+        if index < history {
+            self.scrollback.freeze(index)
+        } else {
+            // When: index is past history, only a visible slot can supply the requested line.
+            self.visible.get_mut(index - history).map(RowSlot::freeze)
         }
     }
 
@@ -590,9 +703,19 @@ fn compact_scrollback_capacity(scrollback: &mut History) {
     scrollback.compact_spine();
 }
 
-fn make_row(cols: u16) -> Line {
-    Line::flat_filled(cols as usize, Cell::default())
+fn make_row(cols: u16) -> RowSlot {
+    RowSlot::Owned(Line::flat_filled(cols as usize, Cell::default()))
 }
+
+#[cfg(test)]
+thread_local! {
+    /// Count capture visits on this thread independently of other grid tests.
+    static FROZEN_ROW_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[path = "grid_view.rs"]
+mod grid_view;
+pub use grid_view::GridView;
 
 #[path = "grid_dirty.rs"]
 mod grid_dirty;

@@ -4,7 +4,7 @@ use super::*;
 
 /// One planned pane borrowed only while the source holds its grid.
 pub(super) struct AssemblyPaneView<'frame> {
-    pub(super) grid: &'frame Grid,
+    pub(super) grid: GridRead<'frame>,
     pub(super) planned: &'frame PlannedPane,
     pub(super) pane_id: u64,
     pub(super) origin_x: f32,
@@ -22,7 +22,7 @@ pub(super) struct AssemblyPaneView<'frame> {
 pub(super) struct AssemblyGeometry<'frame> {
     pub(super) fg_default: ChromeColor,
     pub(super) pane_views: &'frame [AssemblyPaneView<'frame>],
-    pub(super) grid: &'frame Grid,
+    pub(super) grid: GridRead<'frame>,
     pub(super) plan: &'frame FramePlan,
     pub(super) active_origin_x: f32,
     pub(super) active_origin_y: f32,

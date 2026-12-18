@@ -335,7 +335,10 @@ impl Performer {
                 1 => self.app_cursor_keys = set,
                 7 => self.grid.set_autowrap(set),
                 67 => self.backarrow_key = set,
-                25 => self.events.push(VtEvent::CursorVisibility(set)),
+                25 => {
+                    self.cursor_visible = set;
+                    self.events.push(VtEvent::CursorVisibility(set));
+                }
                 47 => {
                     let before = self.grid.is_alt();
                     if set {

@@ -9,8 +9,8 @@ impl Grid {
     /// [`Self::enforce_retained_capacity_budget`], so what the grid enforces
     /// and what it can shrink cannot drift apart.
     ///
-    /// This is *not* the whole of what the grid retains — see
-    /// [`Self::fat_attribute_bytes`] for the per-cell boxes it excludes, and
+    /// This is *not* the whole of what the grid retains — it excludes
+    /// per-cell boxes and shared line headers. See
     /// [`Self::retained_amount`] for the total a governor is charged.
     fn retained_cell_bytes(&self) -> usize {
         self.screens_cost().capacity
@@ -22,11 +22,7 @@ impl Grid {
         let saved =
             self.alt_screen.as_ref().map_or(RowCost::default(), |primary| primary.screen_cost());
         let own = self.screen_cost();
-        RowCost {
-            capacity: own.capacity.saturating_add(saved.capacity),
-            fat: own.fat.saturating_add(saved.fat),
-            live: own.live.saturating_add(saved.live),
-        }
+        own.add(saved)
     }
 
     /// The summed [`RowCost`] of this screen's visible rows and history, not any saved primary's.
@@ -34,20 +30,12 @@ impl Grid {
         self.debug_check_history_totals();
         let history = self.scrollback.totals();
         let visible = self.visible_cost();
-        RowCost {
-            capacity: visible.capacity.saturating_add(history.capacity),
-            fat: visible.fat.saturating_add(history.fat),
-            live: visible.live.saturating_add(history.live),
-        }
+        visible.add(history)
     }
 
     /// The summed [`RowCost`] of the visible rows, walked: they are at most one screen.
     fn visible_cost(&self) -> RowCost {
-        self.visible.iter().map(RowCost::of).fold(RowCost::default(), |sum, cost| RowCost {
-            capacity: sum.capacity + cost.capacity,
-            fat: sum.fat + cost.fat,
-            live: sum.live + cost.live,
-        })
+        self.visible.iter().map(RowCost::of).fold(RowCost::default(), RowCost::add)
     }
 
     /// In debug builds, every 64th read recomputes history's totals from its rows and asserts they
@@ -65,28 +53,9 @@ impl Grid {
         }
     }
 
-    /// Heap bytes held by cells' rare-attribute boxes across every screen.
-    ///
-    /// [`Self::retained_cell_bytes`] multiplies row capacity by
-    /// `size_of::<Cell>()`, which counts the 8-byte `Option<Box<…>>` slot but
-    /// not the 40-byte allocation behind it. A row of linked cells therefore
-    /// under-reports by more than it reports: measured at **1.67×** on a
-    /// populated scrollback of OSC 8 output — 1.85 MiB reported against 3.09
-    /// MiB actually held.
-    ///
-    /// Kept separate from `retained_cell_bytes` because the two have different
-    /// costs and different callers. That function is O(1) per row and runs on
-    /// alt-screen and resize transitions; this one walks every stored cell,
-    /// measured at 48 µs against 22 ns on a 1050-row grid — 2098×. Acceptable
-    /// on the retention sampling timer, not on a transition the user drives by
-    /// launching `vim`.
-    fn fat_attribute_bytes(&self) -> usize {
-        self.screens_cost().fat
-    }
-
     /// Bytes held by the row containers themselves, rather than by cells.
     ///
-    /// A `VecDeque<Line>` reserves slots for its `Line` headers independently
+    /// A `VecDeque<RowSlot>` reserves space for each slot independently
     /// of the cell storage each header points at. `dirty_rows` reserves one flag
     /// per visible row, and `row_content_seq` one `u64` change stamp. None is
     /// counted by cell accounting, and nothing else in the process counts them.
@@ -104,7 +73,7 @@ impl Grid {
     /// was being reported. An unmeasured term is not a small term, it is an
     /// unknown one.
     pub(super) fn container_bytes(&self) -> usize {
-        let line = std::mem::size_of::<Line>();
+        let line = std::mem::size_of::<RowSlot>();
         let prompt = std::mem::size_of::<PromptRegion>();
         let primary = self.visible.capacity().saturating_add(self.scrollback.capacity()) * line;
         let saved = self.alt_screen.as_ref().map_or(0, |screen| {
@@ -169,12 +138,14 @@ impl Grid {
     /// answer different questions and are allowed to differ.
     #[must_use]
     pub fn retained_amount(&self) -> ResourceAmount {
+        let rows = self.screens_cost();
         let prompt_bytes = self.prompts.capacity() * std::mem::size_of::<PromptRegion>();
         ResourceAmount {
-            bytes: self
-                .retained_cell_bytes()
+            bytes: rows
+                .capacity
+                .saturating_add(rows.shared)
                 .saturating_add(prompt_bytes)
-                .saturating_add(self.fat_attribute_bytes())
+                .saturating_add(rows.fat)
                 .saturating_add(self.container_bytes()),
             items: self.retained_rows(),
         }
@@ -208,6 +179,7 @@ impl Grid {
         let visible = ResourceAmount {
             bytes: visible_rows.capacity
                 + visible_rows.fat
+                + visible_rows.shared
                 + self.prompts.capacity() * std::mem::size_of::<PromptRegion>()
                 + self.container_bytes(),
             items: self.visible.len(),
@@ -215,13 +187,13 @@ impl Grid {
         self.debug_check_history_totals();
         let history_rows = self.scrollback.totals();
         let history = ResourceAmount {
-            bytes: history_rows.capacity + history_rows.fat,
+            bytes: history_rows.capacity + history_rows.fat + history_rows.shared,
             items: self.scrollback.len(),
         };
         let alternate = self.alt_screen.as_ref().map_or_else(ResourceAmount::default, |saved| {
             let rows = saved.screen_cost();
             ResourceAmount {
-                bytes: rows.capacity.saturating_add(rows.fat),
+                bytes: rows.capacity.saturating_add(rows.fat).saturating_add(rows.shared),
                 items: saved.visible.len().saturating_add(saved.scrollback.len()),
             }
         });
@@ -230,7 +202,7 @@ impl Grid {
     }
 
     pub(super) fn enforce_retained_capacity_budget(&mut self) {
-        let visible_bytes = self.visible.iter().map(Line::approx_capacity_byte_size).sum::<usize>();
+        let visible_bytes = self.rows_iter().map(Line::approx_capacity_byte_size).sum::<usize>();
         let visible_budget_bytes = MAX_VISIBLE_GRID_CELLS as usize * std::mem::size_of::<Cell>();
         if visible_bytes > visible_budget_bytes {
             for row in &mut self.visible {

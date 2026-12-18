@@ -119,7 +119,7 @@ impl Grid {
             let cols = self.cols;
             let rows = self.rows;
             for row in &mut self.visible {
-                row.resize(cols as usize, Cell::default());
+                row.resize_to_cols(cols);
             }
             if saved.cols != self.cols {
                 // One pass resizes and restamps history; no wrap is cleared here, so a pass that
@@ -179,7 +179,7 @@ impl Grid {
         }
         // Reflow: a very basic implementation — clip or pad.
         for row in &mut self.visible {
-            row.resize(cols as usize, Cell::default());
+            row.resize_to_cols(cols);
         }
         let history_cols = (cols != self.cols).then_some(cols as usize);
         if rows > self.rows {

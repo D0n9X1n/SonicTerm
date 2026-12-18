@@ -672,6 +672,34 @@ fn trimmed_history_is_charged_what_it_holds() {
     drop(grid);
 }
 
+/// A first capture pays for one slot vector and one Arc header per displayed row, never the
+/// linked cells. Later captures share the headers. A pinned eviction needs only a blank buffer.
+#[test]
+fn freezing_and_scrolling_never_clone_pinned_cell_payloads() {
+    let _serialised = MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut grid = Grid::new(160, 4);
+    grid.set_scrollback_limit(4);
+    for row in 0..grid.rows {
+        for cell in grid.row_mut(row) {
+            cell.set_hyperlink(Some(HyperlinkId(7)));
+        }
+    }
+    let before = alloc_events();
+    let first = grid.freeze_view(None);
+    assert_eq!(alloc_events() - before, 1 + usize::from(grid.rows));
+    let before = alloc_events();
+    let next = grid.freeze_view(None);
+    assert_eq!(alloc_events() - before, 1);
+    grid.scroll_up(4);
+    let pinned = grid.freeze_view(None);
+    let before = alloc_events();
+    grid.scroll_up(4);
+    assert_eq!(alloc_events() - before, 4);
+    assert_eq!(first.row_at_abs(0).unwrap()[0].hyperlink(), Some(HyperlinkId(7)));
+    assert_eq!(next.row_at_abs(0), first.row_at_abs(0));
+    assert_eq!(pinned.row_at_abs(4), grid.scrollback_row(0));
+}
+
 /// Allocation counts are per thread: another thread allocating while a test measures adds nothing
 /// to the measuring thread's count, so exact counts cannot pick up the harness's own allocations.
 #[test]

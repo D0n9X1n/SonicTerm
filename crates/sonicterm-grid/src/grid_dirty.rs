@@ -206,7 +206,7 @@ impl Grid {
             *changed_at = seq;
         }
         if let Some(line) = self.visible.get_mut(row as usize) {
-            line.set_content_seq(seq);
+            line.edit().set_content_seq(seq);
         }
     }
 
@@ -217,13 +217,14 @@ impl Grid {
     /// itself, keep it, so a shell that repaints a wrapped line keeps one logical line.
     pub(super) fn revoke_successor_wrap(&mut self, row: u16) {
         let successor = usize::from(row).saturating_add(1);
-        if !self.visible.get(successor).is_some_and(Line::soft_wrapped_from_previous) {
+        if !self.visible.get(successor).is_some_and(|slot| slot.read().soft_wrapped_from_previous())
+        {
             // When: no `successor` row carries a wrap from `row`, there is no boundary to revoke.
             return;
         }
         let seq = self.next_content_seq();
         self.visible[successor].set_soft_wrapped_from_previous(false);
-        self.visible[successor].set_content_seq(seq);
+        self.visible[successor].edit().set_content_seq(seq);
         self.row_content_seq[successor] = seq;
         self.mark_row(u16::try_from(successor).unwrap_or(u16::MAX));
     }
@@ -239,7 +240,7 @@ impl Grid {
             return;
         }
         let seq = self.next_content_seq();
-        self.visible[index].set_content_seq(seq);
+        self.visible[index].edit().set_content_seq(seq);
         self.row_content_seq[index] = seq;
         self.mark_row(row);
         self.bump();
@@ -247,14 +248,22 @@ impl Grid {
 
     pub(super) fn clear_soft_wraps_in_visible_range(&mut self, start: usize, end: usize) {
         let end = end.min(self.visible.len());
-        if start >= end || !self.visible.range(start..end).any(Line::soft_wrapped_from_previous) {
+        if start >= end
+            || !self
+                .visible
+                .range(start..end)
+                .map(RowSlot::read)
+                .any(Line::soft_wrapped_from_previous)
+        {
             // When: the clamped range is empty or carries no wrap bit, preserve its identities.
             return;
         }
         let seq = self.next_content_seq();
         for index in start..end {
-            if self.visible[index].set_soft_wrapped_from_previous(false) {
-                self.visible[index].set_content_seq(seq);
+            if self.visible[index].read().soft_wrapped_from_previous() {
+                let line = self.visible[index].scroll_edit(&mut self.row_storage_allocs);
+                line.set_soft_wrapped_from_previous(false);
+                line.set_content_seq(seq);
                 self.row_content_seq[index] = seq;
                 self.mark_row(index as u16);
             }
@@ -276,7 +285,7 @@ impl Grid {
             // The pass stamped with the sequence it previewed; claim it now.
             self.content_seq = wrap_seq;
         }
-        let visible_has_wrap = self.visible.iter().any(Line::soft_wrapped_from_previous);
+        let visible_has_wrap = self.rows_iter().any(Line::soft_wrapped_from_previous);
         if !visible_has_wrap && !history_cleared {
             // When: neither `visible_has_wrap` nor `history_cleared`, wrap identities are unchanged.
             return;
@@ -290,7 +299,7 @@ impl Grid {
         };
         for index in 0..self.visible.len() {
             if self.visible[index].set_soft_wrapped_from_previous(false) {
-                self.visible[index].set_content_seq(seq);
+                self.visible[index].edit().set_content_seq(seq);
                 self.row_content_seq[index] = seq;
                 self.mark_row(index as u16);
             }
@@ -311,11 +320,12 @@ impl Grid {
             let unwrapped = row.set_soft_wrapped_from_previous(false);
             if let Some(cols) = history_cols {
                 // The columns changed, so every row is resized and restamped.
-                row.resize(cols, Cell::default());
-                row.set_content_seq(seq);
+                let line = row.edit();
+                line.resize(cols, Cell::default());
+                line.set_content_seq(seq);
             } else if unwrapped {
                 // When: `unwrapped` without a column change, only that row's identity moves.
-                row.set_content_seq(seq);
+                row.edit().set_content_seq(seq);
             }
             unwrapped
         });
@@ -339,7 +349,7 @@ impl Grid {
         let seq = self.next_content_seq();
         for row in low..=high {
             self.row_content_seq[row] = seq;
-            self.visible[row].set_content_seq(seq);
+            self.visible[row].stamp_live_position(seq);
         }
     }
 
@@ -352,7 +362,7 @@ impl Grid {
         let seq = self.next_content_seq();
         for (changed_at, row) in self.row_content_seq.iter_mut().zip(self.visible.iter_mut()) {
             *changed_at = seq;
-            row.set_content_seq(seq);
+            row.stamp_live_position(seq);
         }
     }
 

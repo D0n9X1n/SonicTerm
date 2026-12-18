@@ -293,7 +293,7 @@ fn degraded_plans_are_never_partial() {
     }
 }
 
-/// A presented plan acknowledges per pane: `Full` every row, `Noop` nothing, and `Partial` the
+/// A presented plan acknowledges per pane: live `Full` every row, `Noop` nothing, and `Partial` the
 /// dirty live rows whose slot it emitted. A dirty slot whose padded strip lies wholly below the
 /// surface is still emitted and acknowledged; a dirty live row below a scrolled view has no slot
 /// and keeps its bit.
@@ -615,4 +615,15 @@ fn status_line_change_keeps_full_frame_fallbacks() {
 
     let plan = transition(strip_facts(false), strip_facts(false), pane(7, 1));
     assert_eq!(plan.mode, RenderMode::Noop);
+}
+
+/// A full repaint of pinned history still leaves dirt below the last displayed live row.
+#[test]
+fn pinned_full_receipts_cover_only_drawn_live_rows() {
+    let pane = PaneMetadata { dirty_rows: vec![0, 20, 21, 23], ..scrolled_back_pane() };
+    for degraded in [false, true] {
+        let plan = FramePlan::build(tall_facts(degraded), [pane.clone()], None);
+        assert_eq!(plan.mode, RenderMode::Full);
+        assert_eq!(plan.acknowledged_rows(0, 7, 1), Some(rows_ack([0, 20])));
+    }
 }

@@ -92,6 +92,7 @@ impl Performer {
             reported_theme: None,
             color_scheme_updates: false,
             cursor_request: None,
+            cursor_visible: true,
             kitty_notifications: kitty_notify::KittyNotifications::default(),
             report_cell_px: None,
             scroll_top: None,

@@ -26,6 +26,10 @@ pub(in crate::core) fn scrolled_back_cache_plan(dirty_live_rows: Vec<usize>) -> 
     let metadata = |revision, dirty_rows| PaneMetadata {
         id: 7,
         revision,
+        grid_identity: 1,
+        screen_epoch: 0,
+        size_generation: 0,
+        scrollback_evicted: 0,
         dirty_generation: 0,
         rect: PixelRect { x: 0, y: 0, w: 100, h: 484 },
         cols: 8,
@@ -148,26 +152,27 @@ impl ParityCaches {
 /// Render one frame through the renderer's own steps: per-row backgrounds and glyphs (replayed
 /// or shaped), the focus flash, the selection highlight, and the cursor recolour, in the
 /// renderer's order. Returns the output and how many glyph and background rows replayed.
-pub(in crate::core) fn render_parity_frame(
+pub(in crate::core) fn render_parity_frame<'grid>(
     stack: &sonicterm_engine::FontStack,
     atlas: &mut GlyphAtlas,
     caches: &mut ParityCaches,
-    grid: &Grid,
+    grid: impl Into<GridRead<'grid>>,
     frame: ParityFrame,
 ) -> (RenderedFrame, usize, usize) {
+    let grid = grid.into();
     let theme = Theme::default();
     let (cell_w, cell_h) = (10.0 * frame.scale, 20.0 * frame.scale);
     let baseline_y_in_cell = 16.0 * frame.scale;
     let surface = (400.0, 200.0);
-    let pane_size = (f32::from(grid.cols) * cell_w, f32::from(grid.rows) * cell_h);
-    let snapped = build_snapped_cell_x(frame.origin_x, cell_w, grid.cols);
+    let pane_size = (f32::from(grid.cols()) * cell_w, f32::from(grid.rows()) * cell_h);
+    let snapped = build_snapped_cell_x(frame.origin_x, cell_w, grid.cols());
     let selection = frame.selection.map(|(start, end)| selection_for_rows(start, end));
     let sel_bbox = selection.map(|sel| {
         let (lo, hi) = sel.normalized();
         (lo.0, lo.1, hi.0, hi.1)
     });
-    caches.glyph_rows.begin_frame(&[(7, grid.rows, grid.cols)]);
-    caches.background_rows.resize(grid.rows);
+    caches.glyph_rows.begin_frame(&[(7, grid.rows(), grid.cols())]);
+    caches.background_rows.resize(grid.rows());
     let mut raster = stack.clone();
     let (mut quads, mut glyph_instances, mut underlines) = (Vec::new(), Vec::new(), Vec::new());
     let (mut missing_tofu, mut missing_chars, mut row_spans) = (Vec::new(), Vec::new(), Vec::new());
@@ -177,7 +182,7 @@ pub(in crate::core) fn render_parity_frame(
         pane_size,
         cell_size: (cell_w, cell_h),
         surface,
-        max_cols: grid.cols,
+        max_cols: grid.cols(),
     };
     let mut shaping = GlyphShaping {
         atlas: &mut *atlas,
@@ -195,11 +200,11 @@ pub(in crate::core) fn render_parity_frame(
         software_presenter: false,
     };
     // Pin phase, as the production pass runs it: every row's key before any admission.
-    let keys: Vec<u64> = (0..grid.rows)
+    let keys: Vec<u64> = (0..grid.rows())
         .map(|slot| emitted_row_key(&shaping, grid, frame.view_top_abs, slot, None))
         .collect();
     shaping.row_cache.pin(7, &keys);
-    for slot in 0..grid.rows {
+    for slot in 0..grid.rows() {
         let row = grid.row_at_abs(frame.view_top_abs + u64::from(slot)).expect("retained row");
         background_replays += usize::from(emit_row_background(
             &mut caches.background_rows,
@@ -249,7 +254,7 @@ pub(in crate::core) fn render_parity_frame(
             sel,
             &SelectionGeometry {
                 view_top_abs: frame.view_top_abs,
-                grid_size: (grid.rows, grid.cols),
+                grid_size: (grid.rows(), grid.cols()),
                 origin: (frame.origin_x, 0.0),
                 cell_size: (cell_w, cell_h),
                 clip: (frame.origin_x, 0.0, pane_size.0, pane_size.1),

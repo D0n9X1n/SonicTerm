@@ -76,7 +76,7 @@ impl GpuRenderer {
     /// A compatibility wrapper over [`Self::render_releasing`] with a [`BorrowedSource`]: the caller
     /// keeps its grids, so on [`PresentOutcome::Presented`] the frame's receipts are applied to them
     /// here. A skip, a cached reblit, an atlas or surface retry, a stopped device, and a failure all
-    /// keep the dirty rows. It opens no counter scope of its own; `render_releasing` opens one.
+    /// keep the dirty rows. It opens no counter scope of its own; the shared read path opens one.
     ///
     /// [`BorrowedSource`]: sonicterm_render_model::BorrowedSource
     #[allow(clippy::too_many_arguments)]
@@ -134,6 +134,85 @@ impl GpuRenderer {
         &mut self,
         fonts: &FrameFonts,
         source: impl sonicterm_render_model::FrameSource,
+        theme: &Theme,
+        cursor_visible: bool,
+        selection: Option<&Selection>,
+        copy_mode: Option<&CopyModeState>,
+        tabs: &TabBar,
+        process_privileged: bool,
+        search: Option<&SearchState>,
+        palette: Option<&mut CommandPalette>,
+        ime: Option<&ImeState>,
+        viewport_top_abs: Option<u64>,
+        notification: Option<&NotificationBubble>,
+        hovered_url_cells: Option<sonicterm_render_model::inputs::HoveredUrlCells>,
+        link_preview: Option<&sonicterm_render_model::inputs::LinkPreview>,
+    ) -> FrameOutcome {
+        self.render_from_read(
+            fonts,
+            contracts::LegacySource(source),
+            theme,
+            cursor_visible,
+            selection,
+            copy_mode,
+            tabs,
+            process_privileged,
+            search,
+            palette,
+            ime,
+            viewport_top_abs,
+            notification,
+            hovered_url_cells,
+            link_preview,
+        )
+    }
+
+    /// Assemble an immutable frame, release its source, then present and return only drawn receipts.
+    /// Both passes of a partial fallback read the same lend. The caller applies receipts separately.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_snapshot_releasing(
+        &mut self,
+        fonts: &FrameFonts,
+        source: impl SnapshotSource,
+        theme: &Theme,
+        cursor_visible: bool,
+        selection: Option<&Selection>,
+        copy_mode: Option<&CopyModeState>,
+        tabs: &TabBar,
+        process_privileged: bool,
+        search: Option<&SearchState>,
+        palette: Option<&mut CommandPalette>,
+        ime: Option<&ImeState>,
+        viewport_top_abs: Option<u64>,
+        notification: Option<&NotificationBubble>,
+        hovered_url_cells: Option<sonicterm_render_model::inputs::HoveredUrlCells>,
+        link_preview: Option<&sonicterm_render_model::inputs::LinkPreview>,
+    ) -> FrameOutcome {
+        self.render_from_read(
+            fonts,
+            source,
+            theme,
+            cursor_visible,
+            selection,
+            copy_mode,
+            tabs,
+            process_privileged,
+            search,
+            palette,
+            ime,
+            viewport_top_abs,
+            notification,
+            hovered_url_cells,
+            link_preview,
+        )
+    }
+
+    // Both source types share the same counter scope, retry policy and device gate.
+    #[allow(clippy::too_many_arguments)]
+    fn render_from_read(
+        &mut self,
+        fonts: &FrameFonts,
+        source: impl SnapshotSource,
         theme: &Theme,
         cursor_visible: bool,
         selection: Option<&Selection>,
@@ -300,7 +379,7 @@ impl GpuRenderer {
     /// the same guards the plan was built from. `Err` carries the early exit.
     pub(super) fn finish_assembly_pass(
         plan: &mut FramePlan,
-        panes: &[sonicterm_render_model::PaneRender<'_>],
+        panes: &[FramePane<'_>],
         pass: PassEnd,
     ) -> std::result::Result<Vec<sonicterm_render_model::AckReceipt>, Assembled> {
         if atlas_changed_during_frame(pass.atlas_stamp_at_start, pass.atlas_stamp_now) {

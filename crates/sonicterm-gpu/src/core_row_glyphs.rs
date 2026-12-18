@@ -45,7 +45,7 @@ impl GlyphShaping<'_> {
 /// key its pane pass computed for it before any admission.
 pub(crate) struct GlyphRow<'grid> {
     pub(crate) pane_id: sonicterm_text::row_glyph_cache::PaneId,
-    pub(crate) grid: &'grid Grid,
+    pub(crate) grid: GridRead<'grid>,
     pub(crate) view_top_abs: u64,
     pub(crate) slot: u16,
     pub(crate) origin: (f32, f32),
@@ -83,7 +83,7 @@ impl GlyphFrame<'_> {
 /// cells as hashed. Returns 0 when the grid no longer holds that row.
 pub(crate) fn emitted_row_key(
     shaping: &GlyphShaping<'_>,
-    grid: &Grid,
+    grid: GridRead<'_>,
     view_top_abs: u64,
     slot: u16,
     pane_hovered_url: Option<sonicterm_render_model::inputs::HoveredUrlCells>,
@@ -102,7 +102,7 @@ pub(crate) fn emitted_row_key(
         software_presenter: shaping.software_presenter,
         hover_span: hovered_url_row_key_span(pane_hovered_url, slot),
     };
-    shaping.row_cache.content_key(row.iter(), grid.cols, &inputs)
+    shaping.row_cache.content_key(row.iter(), grid.cols(), &inputs)
 }
 
 /// Append one row's glyphs, underlines and tofu to the frame, replaying them from the row cache
@@ -148,7 +148,7 @@ pub(crate) fn emit_row_glyphs(
     let at = RowPlacement {
         slot,
         origin,
-        cols: grid.cols,
+        cols: grid.cols(),
         snapped_cell_x,
         cell_size: (cell_w, cell_h),
         baseline_y_in_cell,
@@ -282,7 +282,7 @@ pub(crate) fn emit_row_glyphs(
 /// One pane's glyph rows for a pass: its grid, plan, origin, column edges and hover.
 pub(crate) struct PaneGlyphRows<'pane> {
     pub(crate) pane_id: sonicterm_text::row_glyph_cache::PaneId,
-    pub(crate) grid: &'pane Grid,
+    pub(crate) grid: GridRead<'pane>,
     pub(crate) planned: &'pane PlannedPane,
     pub(crate) origin: (f32, f32),
     pub(crate) snapped_cell_x: &'pane [f32],

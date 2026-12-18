@@ -103,9 +103,8 @@ impl FramePlan {
 }
 
 impl FramePlan {
-    /// The rows a presented frame acknowledges for the exact planned pane and revision: a `Full`
-    /// plan every row, a `Partial` plan each dirty live row whose slot it emitted, a `Noop` none. A
-    /// dirty live row below a scrolled view has no slot, so a partial frame keeps its bit.
+    /// A live `Full` plan draws every row; pinned and `Partial` plans acknowledge only dirty live
+    /// rows whose slots they emitted. History slots cannot clear dirt below the viewport.
     pub(crate) fn acknowledged_rows(
         &self,
         index: usize,
@@ -115,11 +114,16 @@ impl FramePlan {
         let pane = self
             .panes
             .get(index)
-            .filter(|pane| pane.id == id && pane.expected_revision == revision)?;
+            // Both row emitters skip panes wholly outside the surface.
+            .filter(|pane| {
+                pane.full_clip.is_some() && pane.id == id && pane.expected_revision == revision
+            })?;
         match self.mode {
             RenderMode::Noop => None,
-            RenderMode::Full => Some(sonicterm_render_model::AckRows::All),
-            RenderMode::Partial => Some(sonicterm_render_model::AckRows::Rows(
+            RenderMode::Full if pane.view_top_abs == pane.scrollback_len => {
+                Some(sonicterm_render_model::AckRows::All)
+            }
+            RenderMode::Full | RenderMode::Partial => Some(sonicterm_render_model::AckRows::Rows(
                 pane.dirty_live_rows
                     .iter()
                     .copied()
