@@ -89,12 +89,17 @@ fn budget() -> usize {
 
 /// Fill a grid by scrolling, the way `cat` does. No resize.
 fn fill_by_scrolling(cols: u16, rows: u32, linked: bool) -> Grid {
+    scroll_text(cols, rows, linked, false)
+}
+
+/// Alternating columns prevent long runs from hiding byte-budget pressure at wide widths.
+fn scroll_text(cols: u16, rows: u32, linked: bool, alternate: bool) -> Grid {
     let mut grid = Grid::new(cols, 24);
     // A user config sets this directly: `scrollback` is a plain `usize` in
     // TOML, passed to `set_scrollback_limit` unchanged.
     grid.set_scrollback_limit(usize::MAX);
     for row in 0..rows {
-        for _ in 0..cols {
+        for column in 0..cols {
             if linked {
                 grid.put_char_linked(
                     'x',
@@ -104,7 +109,8 @@ fn fill_by_scrolling(cols: u16, rows: u32, linked: bool) -> Grid {
                     Some(HyperlinkId(u64::from(row) + 1)),
                 );
             } else {
-                grid.put_char('x', Color::Default, Color::Default, CellFlags::empty());
+                let letter = if alternate && column % 2 == 1 { 'y' } else { 'x' };
+                grid.put_char(letter, Color::Default, Color::Default, CellFlags::empty());
             }
         }
         grid.put_char('\n', Color::Default, Color::Default, CellFlags::empty());
@@ -147,7 +153,12 @@ fn scrolling_alone_keeps_the_grid_inside_its_budget() {
 
     for (cols, linked) in [(1u16, true), (1, false), (80, true), (200, false)] {
         let before = held();
-        let grid = fill_by_scrolling(cols, 200_000, linked);
+        // At 200 columns require a real budget trim, not merely enough compressed rows
+        // to hit the row limit. The repeated-text case below uses the same number of writes.
+        let grid = scroll_text(cols, 200_000, linked, cols == 200);
+        if cols == 200 {
+            assert!(grid.budget_trimmed_rows() > 0);
+        }
         let truth = held().saturating_sub(before);
         let reported = grid.retained_amount().bytes;
 
@@ -177,6 +188,21 @@ fn scrolling_alone_keeps_the_grid_inside_its_budget() {
         );
         drop(grid);
     }
+}
+
+/// Repeated plain text must fill the same wide history without spending half the byte
+/// budget. Check exact heap truth so under-reporting or discarding rows cannot pass.
+#[test]
+fn cold_history_eject_repeated_text_reaches_the_row_limit_without_budget_eviction() {
+    let _serialised = MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let before = LOCAL_BYTES.with(CountCell::get);
+    let grid = fill_by_scrolling(200, 200_000, false);
+    let truth = LOCAL_BYTES.with(CountCell::get) - before;
+    assert_eq!(grid.scrollback_len(), MAX_GRID_CELLS as usize / 200 - 24);
+    assert_eq!(grid.budget_trimmed_rows(), 0);
+    assert!(truth > 0 && (truth as usize) < budget() / 2, "held {truth}");
+    assert!(grid.retained_amount().bytes + truth as usize / 20 >= truth as usize);
+    check_view_heap(&grid, before);
 }
 
 /// The reported figure must track real heap, not a subset of it.
@@ -641,6 +667,49 @@ fn trimming_moves_hyperlinked_cells_without_cloning_them() {
     assert_eq!(events, 1, "trimming must allocate only its new buffer");
     assert_eq!(line, original);
     drop(released);
+}
+
+/// Warm the deque before measuring. Whether a rich flat row earns runs or stays trimmed,
+/// eject must move its representatives without a trial buffer or any rare-attribute clones.
+#[test]
+fn cold_history_eject_allocates_only_the_final_row_buffer() {
+    let _serialised = MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let baseline = LOCAL_BYTES.with(CountCell::get);
+    let mut grid = Grid::new(80, 1);
+    grid.set_scrollback_limit(2);
+    grid.scroll_up(1);
+    for span in [1, 10, 20, 40] {
+        let row = grid.row_mut(0);
+        for (column, cell) in row.iter_mut().enumerate() {
+            if column < 40 {
+                cell.ch = 'x';
+                cell.set_hyperlink(Some(HyperlinkId(1 + (column / span % 2) as u64)));
+                cell.set_extras(Some("\u{0301}".into()));
+            } else {
+                cell.set_hyperlink(Some(HyperlinkId(3)));
+            }
+        }
+        assert!(row.storage().is_flat());
+        let original = row.clone();
+        let storage = grid.row_storage_allocs();
+        let before = alloc_events();
+        grid.scroll_up(1);
+        assert_eq!(alloc_events() - before, 1, "span {span}");
+        assert_eq!(grid.row_storage_allocs() - storage, 1);
+        let reads = alloc_events();
+        let stored = grid.scrollback_row(1).unwrap();
+        assert_eq!(stored, &original);
+        assert!(stored.get_range(19, 42).eq(original.get_range(19, 42)));
+        assert_eq!(stored[79].hyperlink(), Some(HyperlinkId(3)));
+        assert!(grid.row(0).iter().all(|cell| *cell == Cell::default()));
+        assert_eq!(alloc_events(), reads);
+        drop(original);
+        check_view_heap(&grid, baseline);
+        assert_eq!(stored.is_trimmed(), span <= 10, "span {span}");
+        assert_eq!(stored.is_clustered(), span >= 20, "span {span}");
+    }
+    drop(grid);
+    assert_eq!(LOCAL_BYTES.with(CountCell::get), baseline);
 }
 
 /// Trimmed history is charged what it holds: after short rows fill history, its reported figure

@@ -1,5 +1,14 @@
 use super::*;
 
+/// The box and its separately allocated extras follow each stored representative.
+pub(super) fn cell_fat_bytes(cell: &Cell) -> usize {
+    if !cell.has_fat() {
+        // When: `cell.has_fat()` is false, the cell owns no rare-attribute allocation.
+        return 0;
+    }
+    std::mem::size_of::<FatAttributes>() + cell.extras().map_or(0, str::len)
+}
+
 impl LineStorage {
     /// Build a `Cluster` storage from a flat slice, collapsing runs of equal
     /// cells. Always succeeds; for an all-distinct slice the result is the
@@ -83,23 +92,13 @@ impl LineStorage {
     /// enforced by the caller — this figure is uncached, so each call pays the
     /// full walk.
     pub fn fat_attribute_bytes(&self) -> usize {
-        let cell_bytes = |cell: &Cell| {
-            if !cell.has_fat() {
-                // When: `cell.has_fat()` is false, the cell owns no rare-attribute allocation.
-                return 0;
-            }
-            // The box itself, plus the separate allocation behind its
-            // `extras` pointer. `size_of::<FatAttributes>()` counts the
-            // `Box<str>` fat pointer, never the bytes it points at.
-            std::mem::size_of::<FatAttributes>() + cell.extras().map_or(0, str::len)
-        };
         match self {
             // A trimmed row stores its fill once, so a rare-attribute fill counts once.
             LineStorage::Flat(cells) | LineStorage::Trimmed { cells, .. } => {
-                cells.iter().map(cell_bytes).sum()
+                cells.iter().map(cell_fat_bytes).sum()
             }
             LineStorage::Cluster(clusters) => {
-                clusters.iter().map(|cluster| cell_bytes(&cluster.cell)).sum()
+                clusters.iter().map(|cluster| cell_fat_bytes(&cluster.cell)).sum()
             }
         }
     }

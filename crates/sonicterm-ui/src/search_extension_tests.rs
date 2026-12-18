@@ -105,6 +105,26 @@ fn sparse_history_refinements_stop_scanning_at_an_empty_candidate_set() {
     assert_eq!(search.matches[0].row, 2047);
 }
 
+/// A range that crosses the end of a repeated run must map to the same highlighted and
+/// copied cells after scrollback compression. The wide continuation occupies one column.
+#[test]
+fn cold_history_eject_preserves_literal_regex_and_selection_columns() {
+    let text = format!("{}界", "a".repeat(32));
+    let grid = grid_with_lines(80, 2, &[&text, "other", "last"]);
+    let expected = [MatchRange { row: 0, col_start: 30, col_end: 34 }];
+    assert_eq!(find_in_grid(&grid, "aa界", true), expected);
+    assert_eq!(find_regex_in_grid(&grid, "a{2}界", true).unwrap(), expected);
+    let mut search = SearchState::new();
+    search.set_query("aa", &grid);
+    search.input_char('界', &grid);
+    check_full_scan(&search, &grid, "aa界");
+    assert_eq!(search.matches, expected);
+    let mut selection = crate::selection::Selection::new(0, 30);
+    selection.extend(0, 33);
+    assert_eq!(selection.as_text(&grid), "aa界");
+    assert!(grid.scrollback_row(0).unwrap().is_clustered());
+}
+
 /// Lowercasing a dotted capital I expands to two scalars. The hit still starts in one
 /// lead cell and includes both columns of the final wide glyph, including in history.
 #[test]

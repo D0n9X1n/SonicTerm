@@ -1,5 +1,8 @@
 use super::*;
 use crate::grid::grid_test_support::*;
+use crate::line::Cluster;
+use sonicterm_types::FatAttributes;
+use std::mem::size_of;
 
 #[test]
 fn scrollback_limit_zero_recycles_rows_without_history() {
@@ -145,6 +148,241 @@ fn write_bottom_row_kind(grid: &mut Grid, kind: usize) {
                 assert!(row.set(column, plain(char::from(b'a' + (column % 26) as u8))));
             }
         }
+    }
+}
+
+/// Equal glyphs can differ in just a high link bit or one combining mark. A one-cell run
+/// between longer spans must keep both boundaries, the incoming wrap and its original stamp.
+#[test]
+fn cold_history_eject_preserves_rich_runs_and_borrowed_metadata() {
+    let mut grid = Grid::new(80, 1);
+    let first = HyperlinkId(7);
+    let second = HyperlinkId((1 << 40) + 7);
+    for _ in 0..80 {
+        grid.put_char('-', Color::Default, Color::Default, CellFlags::empty());
+    }
+    for column in 0..40 {
+        let link = if column < 23 { first } else { second };
+        let mark = if column < 24 { '\u{0301}' } else { '\u{0300}' };
+        grid.put_char_linked('x', Color::Default, Color::Default, CellFlags::BOLD, Some(link));
+        grid.put_char(mark, Color::Default, Color::Default, CellFlags::empty());
+    }
+    let original = grid.row(0).clone();
+    assert!(original.storage().is_flat() && original.soft_wrapped_from_previous());
+    let stamp = grid.row_content_seq_at_abs(1).unwrap();
+    // Public trimming still returns the reusable fill copies, even for a profitable run row.
+    let mut trimmed = original.clone();
+    let released = trimmed.try_trim().unwrap();
+    assert!(trimmed.is_trimmed() && released.len() == 39);
+    assert!(released.iter().all(|cell| *cell == Cell::default()));
+    let trimmed_bytes = trimmed.approx_capacity_byte_size() + trimmed.fat_attribute_bytes();
+    let before = grid.retained_amount_by_region().history.bytes;
+    grid.scroll_up(1);
+    let row = grid.scrollback_row(1).unwrap();
+    assert_eq!(row, &original);
+    assert_eq!(grid.row_content_seq_at_abs(1), Some(stamp));
+    assert!(row.get_range(22, 42).rev().eq(original.get_range(22, 42).rev()));
+    assert_eq!(row[23].hyperlink(), Some(second));
+    assert_eq!(row[24].extras(), Some("\u{0300}"));
+    let mut live = HashSet::new();
+    grid.collect_live_hyperlinks(&mut live);
+    assert_eq!(live, HashSet::from([first, second]));
+    let charged = grid.retained_amount_by_region().history.bytes - before;
+    assert!(charged + 256 <= trimmed_bytes && charged * 4 <= trimmed_bytes * 3);
+    let crate::line::LineStorage::Cluster(runs) = row.storage() else { panic!("four runs") };
+    assert_eq!(runs.iter().map(|run| run.count).collect::<Vec<_>>(), [23, 1, 16, 40]);
+    let view = grid.freeze_view(Some(1));
+    assert!(std::ptr::eq(view.row_at_abs(1).unwrap(), grid.row_at_abs(1).unwrap()));
+    grid.resize(23, 1);
+    grid.resize(80, 1);
+    assert!(grid.scrollback_row(1).unwrap().get_range(23, 80).all(|cell| *cell == Cell::default()));
+    grid.clear_scrollback();
+    assert_eq!(view.row_at_abs(1), Some(&original));
+    assert_eq!(view.row_content_seq_at_abs(1), Some(stamp));
+}
+
+/// Only an eligible trim may become runs. The fill counts toward four, and the savings
+/// baseline is the prefix plus one fill, not the full width. A pinned row stays shared.
+#[test]
+fn cold_history_eject_respects_trim_savings_run_limit_and_pins() {
+    let run_bytes = 4 * size_of::<Cluster>();
+    let cutoff = (run_bytes + 256).div_ceil(size_of::<Cell>()) - 1;
+    assert!(cutoff > 3 && cutoff < 59);
+    assert!(cutoff * size_of::<Cell>() < run_bytes + 256);
+    assert!((cutoff + 1) * size_of::<Cell>() >= run_bytes + 256);
+    for (prefix, pinned) in
+        [(60, false), (cutoff - 1, false), (cutoff, true), (cutoff, false), (59, false)]
+    {
+        let mut grid = Grid::new(80, 1);
+        let row = grid.row_mut(0);
+        row.fill_range(0, prefix - 2, plain('a'));
+        row[prefix - 2] = plain('b');
+        row[prefix - 1] = plain('c');
+        let original = row.clone();
+        let held = pinned.then(|| grid.freeze_view(None));
+        grid.scroll_up(1);
+        let stored = grid.scrollback_row(0).unwrap();
+        assert_eq!(stored, &original);
+        if let Some(view) = held {
+            assert!(std::ptr::eq(stored, view.row_at_abs(0).unwrap()));
+            assert!(stored.storage().is_flat());
+        } else if prefix == 60 {
+            assert!(stored.storage().is_flat(), "the fill saves less than a quarter");
+        } else if prefix < cutoff {
+            assert!(stored.is_trimmed(), "runs save less than 256 bytes over trimming");
+        } else {
+            assert!(stored.is_clustered(), "prefix {prefix} meets both savings floors");
+        }
+    }
+}
+
+/// A short linked run can meet the byte floor only by eliminating duplicate boxes and marks.
+/// Count the representative once and keep the smaller saving in trimmed form.
+#[test]
+fn cold_history_eject_counts_only_redundant_rare_payloads() {
+    // The duplicate payloads must also pay the overhead of two run counts. Choose a
+    // repeat count leaving room for at least one mark on both sides of the byte floor.
+    let duplicate_bytes = 256 + 2 * (size_of::<Cluster>() - size_of::<Cell>());
+    let fixed = size_of::<Cell>() + size_of::<FatAttributes>();
+    let mark = "\u{0301}";
+    let duplicates = if duplicate_bytes / 4 >= fixed + 2 * mark.len() { 4 } else { 2 };
+    let cutoff = duplicate_bytes / duplicates - fixed;
+    assert!(cutoff > mark.len());
+    for extra_bytes in [cutoff - mark.len(), cutoff] {
+        let mut grid = Grid::new(80, 1);
+        let mut linked = plain('x');
+        linked.set_hyperlink(Some(HyperlinkId(7)));
+        let marks = mark.repeat(extra_bytes / mark.len());
+        assert_eq!(marks.len(), extra_bytes);
+        linked.set_extras(Some(marks.into_boxed_str()));
+        grid.row_mut(0).fill_range(0, duplicates + 1, linked);
+        let mut trimmed = grid.row(0).clone();
+        assert!(trimmed.try_trim().is_some());
+        let before = trimmed.approx_capacity_byte_size() + trimmed.fat_attribute_bytes();
+        grid.scroll_up(1);
+        let stored = grid.scrollback_row(0).unwrap();
+        assert_eq!(stored, &trimmed);
+        let after = grid.retained_amount_by_region().history.bytes;
+        let run_bytes = 2 * size_of::<Cluster>() + size_of::<FatAttributes>() + extra_bytes;
+        assert!(run_bytes * 4 <= before * 3);
+        if extra_bytes < cutoff {
+            assert!(before - run_bytes < 256);
+            assert!(stored.is_trimmed());
+            assert_eq!(after, before);
+        } else {
+            assert_eq!(before - run_bytes, 256);
+            assert!(stored.is_clustered());
+            assert_eq!(before - after, 256);
+        }
+    }
+}
+
+/// The singleton survives both encodings. Its payload changes the denominator but not the
+/// saving. Direct cell assignment allows larger extras than the terminal writer accepts.
+#[test]
+fn cold_history_eject_requires_a_quarter_of_the_whole_trimmed_row() {
+    let mark = "\u{0301}";
+    let repeated = size_of::<FatAttributes>() + mark.len();
+    let trimmed = 11 * size_of::<Cell>() + 9 * repeated + size_of::<FatAttributes>();
+    let runs = 3 * size_of::<Cluster>() + repeated + size_of::<FatAttributes>();
+    let saving = trimmed - runs;
+    assert!(saving >= 256 && saving * 4 > trimmed);
+    let cutoff = saving * 4 - trimmed;
+    for extra_bytes in [cutoff + mark.len(), cutoff] {
+        let mut grid = Grid::new(80, 1);
+        let mut linked = plain('x');
+        linked.set_hyperlink(Some(HyperlinkId(7)));
+        linked.set_extras(Some(mark.into()));
+        let row = grid.row_mut(0);
+        row.fill_range(0, 9, linked);
+        let extras = mark.repeat(extra_bytes / mark.len());
+        assert_eq!(extras.len(), extra_bytes);
+        row[9].set_extras(Some(extras.into_boxed_str()));
+        let mut reference = row.clone();
+        assert!(reference.try_trim().is_some());
+        let before = reference.approx_capacity_byte_size() + reference.fat_attribute_bytes();
+        assert_eq!(before, trimmed + extra_bytes);
+        grid.scroll_up(1);
+        let stored = grid.scrollback_row(0).unwrap();
+        assert_eq!(stored, &reference);
+        let after = grid.retained_amount_by_region().history.bytes;
+        if extra_bytes > cutoff {
+            assert!(saving * 4 < before && stored.is_trimmed());
+            assert_eq!(after, before);
+        } else {
+            assert_eq!(saving * 4, before);
+            assert!(stored.is_clustered());
+            assert_eq!(after, runs + extra_bytes);
+        }
+    }
+}
+
+/// Even a profitable linked prefix cannot bypass the trim's byte floor or wide-fill veto.
+/// One extra blank makes the otherwise identical narrow row eligible on its own.
+#[test]
+fn cold_history_eject_requires_a_safe_profitable_fill() {
+    let mut linked = plain('x');
+    linked.set_hyperlink(Some(HyperlinkId(7)));
+    linked.set_extras(Some("\u{0301}".into()));
+    for (cols, flags, eligible) in [
+        (20, CellFlags::empty(), false),
+        (80, CellFlags::WIDE, false),
+        (80, CellFlags::WIDE_CONT, false),
+        (80, CellFlags::empty(), true),
+        (21, CellFlags::empty(), true),
+    ] {
+        let mut grid = Grid::new(cols, 1);
+        let row = grid.row_mut(0);
+        row.fill_range(0, 9, linked.clone());
+        row.fill_range(
+            9,
+            usize::from(cols),
+            Cell::plain(' ', Color::Default, Color::Default, flags),
+        );
+        let original = row.clone();
+        let mut reference = original.clone();
+        let saving = (usize::from(cols) - 10) * size_of::<Cell>();
+        assert_eq!(saving >= 256, cols != 20);
+        assert_eq!(reference.try_trim().is_some(), eligible);
+        grid.scroll_up(1);
+        let stored = grid.scrollback_row(0).unwrap();
+        assert_eq!(stored, &original);
+        if eligible {
+            assert!(stored.is_clustered());
+        } else {
+            assert!(stored.storage().is_flat());
+        }
+    }
+}
+
+/// A two-column glyph beside a repeated prefix must read and clip like the flat row.
+/// Ordinary text and a fifth run remain trimmed even when the prefix has long repeats.
+#[test]
+fn cold_history_eject_keeps_text_and_wide_boundaries() {
+    for text in ["ordinary text", "bcd", "界"] {
+        let mut grid = Grid::new(80, 1);
+        grid.row_mut(0).fill_range(0, 32, plain('a'));
+        grid.goto(0, 32);
+        for character in text.chars() {
+            grid.put_char(character, Color::Default, Color::Default, CellFlags::empty());
+        }
+        let mut expected = grid.row(0).clone();
+        grid.scroll_up(1);
+        let row = grid.scrollback_row(0).unwrap();
+        assert_eq!(row, &expected);
+        if text != "界" {
+            assert!(row.is_trimmed());
+            continue;
+        }
+        assert!(row[32].flags.contains(CellFlags::WIDE));
+        assert!(row[33].flags.contains(CellFlags::WIDE_CONT));
+        let clustered = row.is_clustered();
+        for width in [33, 80] {
+            expected.resize(usize::from(width), Cell::default());
+            grid.resize(width, 1);
+            assert_eq!(grid.scrollback_row(0), Some(&expected));
+        }
+        assert!(clustered, "the intact pair and its neighbors fit four runs");
     }
 }
 

@@ -58,8 +58,7 @@ impl Grid {
             if let Some(stamp) = stamp.filter(|stamp| *stamp > row.read().content_seq()) {
                 row.scroll_edit(&mut self.row_storage_allocs).set_content_seq(stamp);
             }
-            let released =
-                row.unique().and_then(|line| line.compress_releasing().or_else(|| line.try_trim()));
+            let released = row.unique().and_then(Line::compact_for_history);
             if released.is_some() {
                 // the row was compressed or trimmed, its new small buffer is one allocation.
                 self.row_storage_allocs = self.row_storage_allocs.saturating_add(1);
@@ -70,9 +69,8 @@ impl Grid {
                     // history is at capacity, drop its oldest row; that frees, not allocates.
                     drop(self.drain_scrollback_prefix(1));
                 }
-                // Every released cell is a copy of the ejected row's fill (a trim moves out the stored
-                // prefix, a compression keeps the whole uniform row), so when that fill is the scroll's
-                // fill the copies are kept and only the missing columns are cloned below.
+                // Trims and runs leave only copies of the ejected fill, so a matching scroll
+                // fill needs clones only for the missing columns.
                 let mut cells = cells;
                 debug_assert!(cells.windows(2).all(|pair| pair[0] == pair[1]));
                 if !cells.first().is_some_and(|cell| crate::line::same_as_fill(cell, &fill)) {

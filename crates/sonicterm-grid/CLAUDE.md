@@ -46,9 +46,11 @@ cargo test -p sonicterm-grid
   re-sums history on every 64th read and asserts the totals match.
 - Rows are stored `Flat`, `Cluster` or `Trimmed`; read them through `iter`,
   `get` and `get_range`, never `as_vec`/`as_flat_slice`, which panic on the
-  other forms. Only the scroll eject path creates `Trimmed` (`try_trim`);
-  every write expands a row to `Flat`. Keep unpinned eject at one row-buffer
-  allocation per scrolled row (`row_storage_allocs`).
+  other forms. On unpinned scroll eject, `compact_for_history` can replace an
+  eligible trim with at most four runs including the fill. Price against the
+  trimmed row including rare attributes, not the flat input. `try_trim` itself
+  still only trims. Keep eject at most one row-buffer allocation per scrolled
+  row (`row_storage_allocs`); never allocate a trial encoding or clone a prefix.
 - `Grid::freeze_view` shares only displayed rows. `RowSlot` promotes a row
   on first capture. Edit through its COW path, but use `unique` for optional
   compaction. Never detach a pinned row just to recover spare capacity.

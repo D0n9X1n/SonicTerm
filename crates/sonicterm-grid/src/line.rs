@@ -10,7 +10,8 @@
 //! * `Flat(Vec<Cell>)` — the dense form. Every row is Flat while the parser
 //!   writes it, and any in-place edit of another form expands it to Flat first.
 //! * `Cluster(Vec<Cluster>)` — RLE runs of identical cells. `Grid` stores a
-//!   uniform row ejected into scrollback as one cluster.
+//!   uniform row as one cluster. On eject, up to four runs including the fill
+//!   can replace a trim if they save another quarter and 256 bytes.
 //! * `Trimmed { cells, len }` — the cells up to the last one that differs from
 //!   the row's fill (its last cell), then the fill once, plus the logical
 //!   width. `Grid` stores other ejected rows this way when that saves at least
@@ -46,7 +47,7 @@ pub struct Cluster {
     pub count: usize,
 }
 
-/// Two-form storage for a row of cells.
+/// Storage for a row of cells.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LineStorage {
     /// RLE form. Invariant: every `Cluster.count > 0`, no two adjacent
@@ -90,6 +91,51 @@ fn trimmed_window(cells: &[Cell], start: usize, end: usize) -> (&[Cell], &Cell, 
     let stored = cells.len() - 1;
     let prefix = &cells[start.min(stored)..end.min(stored)];
     (prefix, &cells[stored], end.saturating_sub(start.max(stored)))
+}
+
+/// Price a trim-eligible prefix against its trim, leaving the buffer untouched on rejection.
+fn history_runs(cells: &mut Vec<Cell>, stored: usize) -> Option<Vec<Cluster>> {
+    // The fill is the fourth possible run. Stop at the start of any excess prefix run
+    // so indexed reads stay bounded and ordinary text needs only a few comparisons.
+    let mut lengths = [0; 3];
+    let mut run_count = 0;
+    let mut start = 0;
+    let fill_bytes = line_storage::cell_fat_bytes(&cells[stored]);
+    let mut trimmed_bytes = (stored + 1) * std::mem::size_of::<Cell>() + fill_bytes;
+    let mut run_bytes = std::mem::size_of::<Cluster>() + fill_bytes;
+    while start < stored {
+        let length = lengths.get_mut(run_count)?;
+        let cell = &cells[start];
+        let mut end = start + 1;
+        while end < stored && same_as_fill(&cells[end], cell) {
+            end += 1;
+        }
+        *length = end - start;
+        let fat = line_storage::cell_fat_bytes(cell);
+        trimmed_bytes += *length * fat;
+        run_bytes += std::mem::size_of::<Cluster>() + fat;
+        run_count += 1;
+        start = end;
+    }
+    let saving = trimmed_bytes.saturating_sub(run_bytes);
+    if saving < MIN_TRIM_SAVING_BYTES || saving < trimmed_bytes.div_ceil(4) {
+        // When: saving misses either floor, keep the ordinary trim without allocating a trial buffer.
+        return None;
+    }
+
+    // Move the last cell of each measured run, dropping its duplicates and leaving only fills.
+    let mut runs = Vec::with_capacity(run_count + 1);
+    let fill_columns = cells.len() - stored;
+    let mut prefix = cells.drain(..=stored);
+    for &count in &lengths[..run_count] {
+        let cell = prefix.nth(count - 1).expect("run lengths partition the prefix");
+        runs.push(Cluster { cell, count });
+    }
+    runs.push(Cluster {
+        cell: prefix.next().expect("trim includes one fill"),
+        count: fill_columns,
+    });
+    Some(runs)
 }
 
 /// A line of cells with transparent flat, cluster or trimmed storage.
@@ -237,6 +283,15 @@ impl Line {
     /// buffer, which now holds only fill copies, for the caller to reuse; `None` leaves the row
     /// unchanged.
     pub fn try_trim(&mut self) -> Option<Vec<Cell>> {
+        self.trim_releasing(false)
+    }
+
+    /// Compact an unpinned eject, returning its full-capacity buffer with only fill copies left.
+    pub(crate) fn compact_for_history(&mut self) -> Option<Vec<Cell>> {
+        self.compress_releasing().or_else(|| self.trim_releasing(true))
+    }
+
+    fn trim_releasing(&mut self, allow_runs: bool) -> Option<Vec<Cell>> {
         let LineStorage::Flat(cells) = &mut self.storage else {
             // When: the row is not `Flat`, it is already in a compact form.
             return None;
@@ -260,11 +315,23 @@ impl Line {
             // When: `fill_columns` is under two or `saving` is under a quarter of the row or 256 bytes, keep `Flat`.
             return None;
         }
-        let mut trimmed = Vec::with_capacity(stored + 1);
-        trimmed.extend(cells.drain(..stored));
-        trimmed.push(cells.pop()?);
+        let runs = if allow_runs {
+            history_runs(cells, stored)
+        } else {
+            // When: allow_runs is false, public try_trim must produce Trimmed even for long repeats.
+            None
+        };
+        let storage = if let Some(runs) = runs {
+            LineStorage::Cluster(runs)
+        } else {
+            // When: runs are disabled or unprofitable, move the prefix and one fill into the trim.
+            let mut trimmed = Vec::with_capacity(stored + 1);
+            trimmed.extend(cells.drain(..stored));
+            trimmed.push(cells.pop()?);
+            LineStorage::Trimmed { cells: trimmed, len: row_len }
+        };
         let released = std::mem::take(cells);
-        self.storage = LineStorage::Trimmed { cells: trimmed, len: row_len };
+        self.storage = storage;
         Some(released)
     }
 
@@ -473,10 +540,8 @@ impl Line {
     // directly, so the lifetime chain
     // `&Grid → &VecDeque<Line> → &Line → &Vec<Cell>` works without copies.
     //
-    // Forcing is not free: `Grid` compresses lines on scrollback eject
-    // (`grid.rs`, `row.try_compress()`), so any line in history may be
-    // Cluster and calling one of these decompresses it in place. Prefer the
-    // cluster-aware accessors above on any path that walks scrollback.
+    // History can hold clustered and trimmed rows. Prefer the borrowing accessors
+    // above to avoid expanding either form when walking scrollback.
 
     /// Borrow the underlying flat `Vec<Cell>`. **PANICS** on Cluster storage:
     /// there is no `Vec<Cell>` to lend without first materialising into
@@ -626,11 +691,8 @@ impl Line {
         self.as_flat_slice_mut().iter_mut()
     }
 
-    /// try to compress this line into a single Cluster when
-    /// the entire row is uniform (every cell byte-identical). Called by
-    /// `Grid::scroll_up` as a Line is ejected from visible into
-    /// scrollback. Multi-Cluster compression of partially-uniform lines
-    /// is intentionally not implemented.
+    /// Compress a uniform flat row into one cluster. Only scrollback eject considers
+    /// multiple runs for a nonuniform row.
     ///
     /// Returns `true` if storage changed.
     ///

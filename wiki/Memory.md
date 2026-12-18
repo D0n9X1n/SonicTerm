@@ -82,16 +82,21 @@ unchanged rows shared. Optional compaction skips pinned rows and accounts for
 their full capacity. A view can still read a row after the grid evicts it.
 
 An unpinned row can compact as it scrolls into history. A uniform row becomes one
-run of identical cells. Any other row whose trailing run of identical cells
-(its fill) is long enough is stored as its cells up to the last one that
-differs from the fill, then the fill once, plus its width: the row must keep
-at least two fill columns and save at least a quarter of its storage and
-256 B. A row of 40 characters at 200 columns drops from 4,800 B to 984 B.
-Reading such a row is unchanged; editing it restores the full row. A resize
-that pads a history row with a cell other than its fill stores it in full at
-the new width. Scrolling unpinned rows reuses released buffers and allocates at
-most one row buffer per row. Recycling a pinned row allocates a blank buffer
-instead of copying discarded cells.
+run of identical cells. For other rows the grid first checks whether trimming
+the repeated tail (the fill) saves at least 256 B and a quarter of the inline
+cell storage. The fill must span at least two columns and cannot be half of a
+wide character. A trimmed row stores the prefix, one fill cell and the width.
+
+If the entire row fits in two to four runs including the fill, the grid stores
+runs instead only when they save another 256 B and at least a quarter of the
+trimmed row's bytes. Both costs include rare attributes and combining text.
+Different link IDs or styles break a run even when the letters look alike.
+The grid moves one cell per run without allocating a trial buffer. Readers can
+borrow either form without expanding the row. Widening a trimmed row with a
+different fill restores full storage; a run row can append another run.
+Scrolling unpinned rows reuses released buffers and allocates at most one row
+buffer per row. Recycling a pinned row allocates a blank buffer instead of
+copying discarded cells.
 
 `CSI 3 J` releases active primary history and excess history-container capacity
 without lowering either configured history limit. It resets the budget-check
