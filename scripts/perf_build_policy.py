@@ -62,7 +62,14 @@ def release_profile_overrides(environ: Mapping[str, str]) -> str:
 
 def comparison_command(args: argparse.Namespace) -> str:
     """Reconstruct the invocation, so the details block records how the table was produced."""
-    words = ["python3", "scripts/perf-compare.py", "--base", args.base, "--head", args.head]
+    edge = getattr(args, "adjacent", None)
+    if edge is None:
+        words = ["python3", "scripts/perf-compare.py"]
+    else:
+        # The ordinary CLI would use the child's harness, not the campaign's.
+        words = ["adjacent", f"campaign={edge.campaign}", f"harness={edge.harness_hash}",
+                 f"shard={edge.platform}/{edge.partition}"]
+    words += ["--base", args.base, "--head", args.head]
     for value in args.scenario or ["all"]:
         words += ["--scenario", value]
     words += ["--runs", str(args.runs or perf_settings.DEFAULT_RUNS)]

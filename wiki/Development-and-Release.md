@@ -49,7 +49,7 @@ python3 scripts/local-gate.py
 | `window-owner` | `bash scripts/check-window-owner-registration.sh` | macOS, Windows, Linux | `local` | `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `workflow-supply-chain` | `bash scripts/check-workflow-supply-chain.sh` | macOS, Windows, Linux | `local` | `rust`, `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `macos-gate-custody` | `python3 scripts/local-gate_tests.py RunnerTests.test_a_zombie_only_group_kill_is_refused_on_macos_and_the_step_is_still_reaped` | macOS | `local` | `bash` | `macos-core` |
-| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/pane-snapshot.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
+| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/pane-snapshot.yml .github/workflows/perf-adjacent.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
 | `native-dependency-delta` | `python3 scripts/native-dependency-delta.py --with-tests` | macOS, Windows, Linux | `local` | `python`, `network` | `tooling` |
 | `cargo-deny` | `cargo deny --locked check` | macOS, Windows, Linux | `local` | `rust`, `cargo-deny` | `linux-core` |
 | `workspace-crates` | `bash scripts/check-workspace-crates.sh` | macOS, Windows, Linux | `local` | `rust`, `native`, `bash` | `macos-core`, `windows-tests-workspace`, `linux-core` |
@@ -146,10 +146,35 @@ substitutes for it. The table is measured in CI, by the `Performance comparison`
 workflow on a GitHub-hosted runner ([What CI measures](#what-ci-measures)), never
 on a developer's Mac: a desk is in use, and its input, focus changes and load
 invalidate runs or widen the noise. A local run only shows that the tooling
-builds and works. Linux runs only the hosted `perf-full` comparison below,
+builds and works. Linux measurements run only on hosted runners,
 never a local timing run or a launch on a user's desktop. CI's Windows table measures the
 software-rendering path; numbers for a hardware GPU come from a local
 comparison ([Windows comparisons](#windows-comparisons)).
+
+### Comparing adjacent commits
+
+To isolate one change on a same-repository pull request, put exactly one line
+in its description, without indentation or backticks:
+
+`perf-adjacent: <campaign> <parent> <candidate>`
+
+Replace each placeholder with a full 40-character lowercase commit SHA. The
+campaign is the current pull request head. The candidate must be on its
+first-parent chain after the pinned `v1.5.8` commit. The parent must be the
+candidate's first parent and may be `v1.5.8` itself. Add `perf-adjacent` **after**
+editing the description. The label event fixes the selection. A push or body
+edit alone does not start a run. For another pair, wait for the run to finish,
+remove the label, update the line and add the label again.
+
+`Adjacent commit comparison` overlays the campaign's scenario sources and two
+example entries on both revisions. Each retains its own application code and
+features. Each job interleaves both builds' trials on one hosted runner. The
+six macOS and Windows jobs use the `full` profile. Linux runs two timed trials
+per side for S2, S3 and S7 on the private software display. Read `comparison.md`
+in each artifact. The aggregate verifies all seven sets of raw evidence in one
+run and attempt, not the direction of the performance change. If a job fails,
+rerun the **whole** workflow. A changed head needs a fresh selection. This is
+separate from `perf-full` and `perf-pane-snapshot` and replaces neither.
 
 ### Running a comparison
 

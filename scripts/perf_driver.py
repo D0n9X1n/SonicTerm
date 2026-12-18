@@ -64,14 +64,28 @@ def stop_reason(error: BaseException, signals: perf_signals.StopSignals) -> str:
 
 def prepare_trees(args: argparse.Namespace, worktrees: perf_worktrees.Worktrees,
                   host_run: Callable) -> tuple[dict[str, str], dict[str, Path], str]:
-    """Resolve both refs, add their worktrees and overlay the head's harness; return SHAs, trees and harness hash."""
+    """Resolve the production refs and overlay the head harness, or the pinned campaign's for adjacent pairs."""
+    edge = getattr(args, "adjacent", None)
+    if edge is not None and (args.base, args.head) != (edge.parent, edge.candidate):
+        raise ValueError("comparison arguments differ from the planned edge")
     shas = {side: perf_build_policy._resolve_sha(host_run, ref) for side, ref in (("base", args.base), ("head", args.head))}
+    if edge is not None:
+        if (shas != {"base": edge.parent, "head": edge.candidate}
+                or perf_build_policy._resolve_sha(host_run, "HEAD") != edge.campaign
+                or perf_harness_sources.tree_harness_hash(perf_settings.ROOT) != edge.harness_hash):
+            raise ValueError("adjacent comparison refs or campaign harness changed after planning")
     trees = {"head": worktrees.create("head", shas["head"])}
     trees["base"] = worktrees.create("base", shas["base"])
+    if edge is not None:
+        # A child may predate the campaign harness. Replace only its example sources and tables;
+        # the ordinary child-to-parent overlay then gives both builds exactly that harness.
+        perf_harness_sources.overlay_harness(perf_settings.ROOT, trees["head"])
     perf_harness_sources.overlay_harness(trees["head"], trees["base"])
     hashes = {side: perf_harness_sources.tree_harness_hash(trees[side]) for side in perf_settings.SIDES}
     if hashes["base"] != hashes["head"]:
         raise ValueError(f"harness hashes differ after the overlay: base {hashes['base']}, head {hashes['head']}")
+    if edge is not None and hashes["head"] != edge.harness_hash:
+        raise ValueError("overlaid harness differs from the planned campaign")
     print(f"[perf-compare] base={shas['base']} head={shas['head']} harness_hash={hashes['head']}", flush=True)
     return shas, trees, hashes["head"]
 

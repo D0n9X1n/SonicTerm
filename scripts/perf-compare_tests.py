@@ -50,6 +50,9 @@ from perf_focus_tests import (
 from perf_linux_display_tests import LinuxDisplayTests
 from perf_linux_focus_tests import LinuxFocusTests
 from perf_linux_validation_tests import LinuxValidationTests
+from perf_adjacent_tests import AdjacentTests
+from perf_adjacent_evidence_tests import AdjacentEvidenceTests
+from perf_adjacent_workflow_tests import AdjacentWorkflowTests
 from perf_pane_matrix_tests import PaneMatrixTests
 from perf_pane_driver_tests import PaneDriverTests
 from perf_pane_workflow_tests import PaneWorkflowTests

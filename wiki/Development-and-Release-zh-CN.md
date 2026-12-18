@@ -47,7 +47,7 @@ python3 scripts/local-gate.py
 | `window-owner` | `bash scripts/check-window-owner-registration.sh` | macOS、Windows、Linux | `local` | `bash` | `tooling`、`windows-checks`、`linux-core` |
 | `workflow-supply-chain` | `bash scripts/check-workflow-supply-chain.sh` | macOS、Windows、Linux | `local` | `rust`、`bash` | `tooling`、`windows-checks`、`linux-core` |
 | `macos-gate-custody` | `python3 scripts/local-gate_tests.py RunnerTests.test_a_zombie_only_group_kill_is_refused_on_macos_and_the_step_is_still_reaped` | macOS | `local` | `bash` | `macos-core` |
-| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/pane-snapshot.yml` | macOS、Windows、Linux | `local` | `actionlint` | `tooling` |
+| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/pane-snapshot.yml .github/workflows/perf-adjacent.yml` | macOS、Windows、Linux | `local` | `actionlint` | `tooling` |
 | `native-dependency-delta` | `python3 scripts/native-dependency-delta.py --with-tests` | macOS、Windows、Linux | `local` | `python`、`network` | `tooling` |
 | `cargo-deny` | `cargo deny --locked check` | macOS、Windows、Linux | `local` | `rust`、`cargo-deny` | `linux-core` |
 | `workspace-crates` | `bash scripts/check-workspace-crates.sh` | macOS、Windows、Linux | `local` | `rust`、`native`、`bash` | `macos-core`、`windows-tests-workspace`、`linux-core` |
@@ -133,8 +133,29 @@ fixture 只读取注释与 docstring，因为其中的字符串是测试数据�
 这张表在 CI 中由 `Performance comparison` 工作流在 GitHub 托管的 runner 上测量（见[CI 能测量什么](#ci-能测量什么)），
 从不在开发者的 Mac 上测量：桌面主机正在被使用，其输入、焦点变化与负载会使运行无效或放大噪声。本地运行只说明
 工具能够构建并正常工作。
-Linux 只运行下述托管的 `perf-full` 对比，不在本地计时，也不在用户桌面上启动。
+Linux 只在托管的 runner 上测量，不在本地计时，也不在用户桌面上启动。
 CI 的 Windows 对比表测量软件渲染路径；硬件 GPU 的数字来自本地对比（见[Windows 对比](#windows-对比)）。
+
+### 对比相邻提交
+
+要在同仓库的 pull request 中单独测量一次改动，请在描述里写入下面这一行。
+只能写一次，行首不留空格，也不加反引号：
+
+`perf-adjacent: <campaign> <parent> <candidate>`
+
+将每个占位符替换为完整的 40 位小写提交 SHA。`campaign` 是当前 pull request 的 head。
+`candidate` 必须在这个 head 的第一父提交链上，且晚于固定的 `v1.5.8` 提交。
+`parent` 必须是 `candidate` 的第一父提交，可以是 `v1.5.8` 本身。
+**先修改描述，再添加** `perf-adjacent` 标签。添加标签时就确定了本次选择。
+单独推送或编辑描述不会启动测量。要更换提交对，请等本次运行结束，移除标签，修改这一行，再添加标签。
+
+`Adjacent commit comparison` 将 `campaign` 的场景源码和两个示例声明应用到两个版本，
+各版本保留自己的应用代码和功能声明。每个任务在同一台托管 runner 上交错测量两个版本。
+macOS 和 Windows 的六个任务使用 `full` 配置。Linux 在隔离的软件渲染显示环境中
+对 S2、S3 和 S7 每侧各计时两次。请查看各产物中的 `comparison.md`。
+汇总任务检查七个任务的原始证据是否来自同一次运行的同一次尝试，不判断性能变化的方向。
+如有任务失败，请重新运行**整个**工作流。head 变更后须重新选择。
+此对比独立于 `perf-full` 和 `perf-pane-snapshot`，不能替代其中任何一项。
 
 ### 运行对比
 

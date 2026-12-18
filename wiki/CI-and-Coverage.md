@@ -56,6 +56,16 @@ metric threshold prevents a pass. This workflow does not replace either
 ordinary comparison profile. See [Development and Release](Development-and-Release)
 for the workloads and the two ways to verify an echo.
 
+`.github/workflows/perf-adjacent.yml` (`Adjacent commit comparison`) runs only
+when `perf-adjacent` is added to a same-repository pull request. It checks one
+first-parent pair between `v1.5.8` and that pull request's head, using the
+head's harness on both revisions. The seven jobs run the full macOS and
+Windows partitions and the fixed Linux software comparison. The aggregate
+checks the current head and replays one complete attempt, including Linux.
+A pass means the evidence is complete, not that either revision is faster.
+See [Development and Release](Development-and-Release#comparing-adjacent-commits)
+for the selector and how to read the results.
+
 Never merge or enable auto-merge while a required pull-request job is queued,
 in progress, missing, cancelled, unexpectedly skipped, or failed. The macOS,
 Windows, and Ubuntu jobs must each finish successfully on the exact reviewed
