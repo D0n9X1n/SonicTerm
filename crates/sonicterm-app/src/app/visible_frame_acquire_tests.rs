@@ -447,6 +447,8 @@ fn every_visible_parser_waits_against_one_absolute_collection_deadline() {
 #[cfg(feature = "perf-counters")]
 #[test]
 fn failed_acquisitions_keep_distinct_release_bound_clocks() {
+    // Direct recorder construction bypasses the App clock setup. Scripted instants must follow it.
+    let _ = crate::app::frame_counters::clock_epoch();
     let (mut app, window, left, right, _) = fixture(false, false);
     let correlation = crate::app::guard_correlation::GuardCorrelation::with_release_bounds(true);
     let mut sources = sources(&mut app, window, false).ok().unwrap();
