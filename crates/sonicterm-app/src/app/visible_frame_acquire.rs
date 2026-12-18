@@ -26,12 +26,7 @@ pub(super) fn acquire_parser<'a>(
     pane_id: u64,
     parser: &'a Mutex<Parser>,
     deadline: Instant,
-    retry: bool,
 ) -> Result<MutexGuard<'a, Parser>, Failure> {
-    // A flood can release and retake the parser while a timed lock yields before parking.
-    // Limit active probing both by elapsed time and by work if the clock advances coarsely.
-    const RETRY_WINDOW: Duration = Duration::from_micros(100);
-    const MAX_REPROBES: usize = 4096;
     let start = acquire.now();
     let failure = |kind, _subtype: u64, _end: Option<Instant>| Failure {
         kind,
@@ -49,28 +44,16 @@ pub(super) fn acquire_parser<'a>(
     let guard = match acquire.probe(pane_id, parser) {
         Some(guard) => guard,
         None => {
-            // When: the initial probe fails, keep every retry and the timed wait on the same deadline.
+            // When: the probe found the parser busy, the collection queues on it until the deadline.
             acquire.after_failed_probe(pane_id);
-            let mut remaining = if retry { MAX_REPROBES } else { 0 };
-            loop {
-                let busy = acquire.now();
-                if busy >= deadline {
-                    // When: the deadline passed after a failed probe, do not enter the timed wait.
-                    return Err(failure(MissKind::Parser, 1, Some(busy)));
-                }
-                if remaining == 0 || busy.duration_since(start) >= RETRY_WINDOW {
-                    // When: remaining hits zero or RETRY_WINDOW ends, queue within the original budget.
-                    break acquire
-                        .wait_until(pane_id, parser, deadline)
-                        .ok_or_else(|| failure(MissKind::Parser, 2, None))?;
-                }
-                remaining -= 1;
-                std::hint::spin_loop();
-                if let Some(guard) = acquire.probe(pane_id, parser) {
-                    // When: acquire.probe returns a guard, reject late success just like a timed wait.
-                    break guard;
-                }
+            let busy = acquire.now();
+            if busy >= deadline {
+                // When: the deadline passed after the failed probe, the timed wait is not entered.
+                return Err(failure(MissKind::Parser, 1, Some(busy)));
             }
+            acquire
+                .wait_until(pane_id, parser, deadline)
+                .ok_or_else(|| failure(MissKind::Parser, 2, None))?
         }
     };
     let acquired = acquire.now();

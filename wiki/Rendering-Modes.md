@@ -329,12 +329,7 @@ Only a visible parser or image store the collector could not take enters this
 path. A collection probes each visible parser, then waits for a busy one with
 one 2 ms deadline shared by every visible pane; a parser still busy at the
 deadline, or one taken after it, is a miss. Scheduler preemption can overrun the
-deadline. On macOS with multiple visible panes, the collector can retry the
-first busy parser in layout slot zero before waiting. It stops retrying after
-4,096 extra probes or 100 µs from the first probe, whichever comes first.
-This uses the same deadline and holds no other pane's parser. All later panes
-and single-pane views go straight from a failed probe to the timed wait.
-Image stores are only probed. The PTY worker releases each parser
+deadline. Image stores are only probed. The PTY worker releases each parser
 section fairly, handing the lock to a selected waiter before it can relock; a
 waiting collection takes part in that selection with other blocking parser
 callers and is not guaranteed the next handoff. Without the wait, a flood's

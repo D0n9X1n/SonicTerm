@@ -403,11 +403,8 @@ correctness, not only speed.
 
 The event-loop thread collects a complete visible frame with a bounded wait on the
 VT worker. It waits for busy visible parsers under one shared 2 ms requested
-deadline, which scheduler preemption can overrun. On macOS with multiple visible
-panes, only the first parser in layout order can use part of that budget for
-[extra probes](Rendering-Modes#lock-contention-retry) before waiting. The collector
-holds no other parser at that point. Image stores are only probed, and a miss
-uses the contention retry. `VisibleFrameSources` validates unique live tree leaves, active-pane identity,
+deadline, which scheduler preemption can overrun; image stores are only probed,
+and a miss settles through the unchanged contention retry. `VisibleFrameSources` validates unique live tree leaves, active-pane identity,
 and zoom agreement before owning handles for only the visible layout. Its source
 vector is declared before the separately borrowed parser-guard vector. Both roles use
 parsers → visible images; this changes main's former images-first order and retains
