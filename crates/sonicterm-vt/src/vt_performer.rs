@@ -1,5 +1,11 @@
 use super::*;
 
+#[cfg(test)]
+thread_local! {
+    // Count actual erase-cell constructions independently of concurrent parser tests.
+    pub(super) static ERASE_FILL_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn parse_ext_color(slice: &[u16], iter: &mut vte::ParamsIter<'_>) -> Option<Color> {
     if slice.len() > 1 {
         // When: slice contains colon subparameters, parse it alone so malformed colors cannot consume the next SGR.
@@ -189,6 +195,8 @@ impl Performer {
     /// inserted blanks, deleted-cell fill, and scroll-fill rows inherit the
     /// app's active colors instead of falling back to the terminal theme.
     pub(super) fn erase_fill_cell(&self) -> Cell {
+        #[cfg(test)]
+        ERASE_FILL_BUILDS.set(ERASE_FILL_BUILDS.get() + 1);
         let mut flags = self.flags;
         // Erased blanks retain colors, not underline ink; explicitly printed spaces keep their SGR rendition.
         flags.remove(CellFlags::WIDE | CellFlags::WIDE_CONT | CellFlags::UNDERLINE);
@@ -197,10 +205,27 @@ impl Performer {
         cell
     }
 
+    /// The stream has verified width-one ASCII. Only a wrap can consume the scroll region
+    /// and styled erase cell, whose hyperlink otherwise costs a discarded allocation per byte.
+    pub(super) fn print_ascii_run(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            let character = char::from(byte);
+            if self.grid.pending_wrap() || self.grid.cursor.col >= self.grid.cols {
+                // When: pending_wrap or a cursor sentinel left by a mode change can scroll, preserve the full wrap rendition.
+                self.print_graphic(character);
+                continue;
+            }
+            self.write_graphic(character, None, Cell::default());
+        }
+    }
+
     pub(super) fn print_graphic(&mut self, character: char) {
         let region = (self.scroll_top.is_some() || self.scroll_bottom.is_some())
             .then(|| self.effective_scroll_region());
-        let fill = self.erase_fill_cell();
+        self.write_graphic(character, region, self.erase_fill_cell());
+    }
+
+    fn write_graphic(&mut self, character: char, region: Option<(u16, u16)>, fill: Cell) {
         let mut flags = self.flags;
         // A cell printed while the shell's OSC 133 state is input is typed input click-to-move counts.
         if matches!(self.grid.semantic().mode, SemanticMode::Input { .. }) {

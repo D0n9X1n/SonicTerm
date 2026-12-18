@@ -214,9 +214,7 @@ impl Parser {
                 }
                 // When: run_end covers printable ASCII, so direct graphic dispatch preserves the same cells while skipping vte.
                 if run_end > 0 {
-                    for &byte in &bytes[offset..offset + run_end] {
-                        self.performer.print_graphic(byte as char);
-                    }
+                    self.performer.print_ascii_run(&bytes[offset..offset + run_end]);
                     offset += run_end;
                     continue;
                 }

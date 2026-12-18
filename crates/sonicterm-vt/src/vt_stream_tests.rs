@@ -1,5 +1,154 @@
 use super::*;
+use crate::vt::vt_performer::ERASE_FILL_BUILDS;
 use crate::vt::vt_test_support::*;
+
+fn ascii_parser(cols: u16) -> Parser {
+    Parser::new_with_staging_pool(Grid::new(cols, 3), None, CaptureStagingPool::new())
+}
+
+/// A linked erase cell owns a rare-attribute box. Only a graphic that can actually wrap needs
+/// that materialization; scalar vte dispatch is the independent per-character work control.
+#[test]
+fn ascii_erase_work_tracks_wraps_not_printed_bytes() {
+    let mut counts = Vec::new();
+    for scalar in [true, false] {
+        let mut parser = ascii_parser(8);
+        parser.advance(b"\x1b[31;44;4:3m\x1b]8;;https://example.com\x07\x1b[3;1H");
+        assert!(parser.current_hyperlink().is_some());
+        for bytes in [b"abcdefgh".as_slice(), b"ijklmnopq", b"rst"] {
+            ERASE_FILL_BUILDS.set(0);
+            if scalar {
+                for &byte in bytes {
+                    parser.feed_vte_byte(byte);
+                }
+            } else {
+                parser.advance(bytes);
+            }
+            counts.push(ERASE_FILL_BUILDS.get());
+        }
+        assert_eq!(parser.grid().lines_scrolled(), 2);
+        let blank = &parser.grid().row(2)[4];
+        assert_eq!(blank.bg, Color::Indexed(4));
+        assert_eq!(blank.hyperlink(), parser.current_hyperlink());
+        assert!(!blank.flags.contains(CellFlags::UNDERLINE));
+    }
+    eprintln!("erase fills: scalar={:?} runs={:?}", &counts[..3], &counts[3..]);
+    assert_eq!(counts, [8, 9, 3, 0, 2, 0]);
+}
+
+/// IDs are process-unique, so compare each link's client ID and URI before normalizing the
+/// handle for full cell equality. Missing registry entries must not compare as absent links.
+fn link(
+    parser: &Parser,
+    handle: Option<HyperlinkId>,
+) -> Option<&sonicterm_grid::hyperlink::Hyperlink> {
+    handle.map(|handle| parser.hyperlinks().lookup(handle).unwrap())
+}
+
+/// Force only ground graphics through vte. The stream still owns incomplete UTF-8, raw OSC,
+/// escapes and reply yields. Compare after each chunk or reply, not only the final screen.
+fn compare_ascii_chunks(input: &[u8], split: usize, cols: u16) -> (usize, usize) {
+    let mut scalar = ascii_parser(cols);
+    let mut runs = ascii_parser(cols);
+    let _scalar_hold = scalar.arm_output_tap();
+    let _runs_hold = runs.arm_output_tap();
+    let mut scalar_work = 0;
+    let mut run_work = 0;
+    for mut chunk in [&input[..split], &input[split..]] {
+        while !chunk.is_empty() {
+            ERASE_FILL_BUILDS.set(0);
+            let (consumed, events, replies) = runs.advance_with_replies(chunk);
+            run_work += ERASE_FILL_BUILDS.get();
+            assert!(consumed > 0);
+            let mut expected_events = Vec::new();
+            let mut expected_replies = Vec::new();
+            ERASE_FILL_BUILDS.set(0);
+            for (index, &byte) in chunk[..consumed].iter().enumerate() {
+                if scalar.escape_family == EscapeFamily::Ground
+                    && scalar.performer.fast_path_ready
+                    && (0x20..=0x7e).contains(&byte)
+                {
+                    scalar.feed_vte_byte(byte);
+                } else {
+                    let (read, emitted, reply) = scalar.advance_with_replies(&[byte]);
+                    assert_eq!(read, 1);
+                    expected_events.extend(emitted);
+                    if !reply.is_empty() {
+                        assert_eq!(index + 1, consumed, "reply overtaken at split {split}");
+                        expected_replies = reply;
+                    }
+                }
+            }
+            scalar_work += ERASE_FILL_BUILDS.get();
+            assert_eq!(replies, expected_replies, "split={split}");
+            assert_eq!(format!("{events:?}"), format!("{expected_events:?}"), "split={split}");
+            assert_eq!(runs.synchronized_output(), scalar.synchronized_output());
+            assert_eq!(runs.output_tap_since(0), scalar.output_tap_since(0));
+            assert_eq!(runs.performer.last_printed_char, scalar.performer.last_printed_char);
+            assert_eq!(runs.performer.fast_path_ready, scalar.performer.fast_path_ready);
+            assert_eq!(runs.escape_family, scalar.escape_family);
+            assert_eq!(
+                link(&runs, runs.current_hyperlink()),
+                link(&scalar, scalar.current_hyperlink())
+            );
+            let actual = runs.grid();
+            let expected = scalar.grid();
+            assert_eq!(actual.cursor, expected.cursor);
+            assert_eq!(actual.pending_wrap(), expected.pending_wrap());
+            assert_eq!(actual.autowrap(), expected.autowrap());
+            assert_eq!(actual.semantic(), expected.semantic());
+            assert_eq!(actual.revision(), expected.revision());
+            assert_eq!(actual.dirty_generation(), expected.dirty_generation());
+            assert!(actual.dirty_rows().eq(expected.dirty_rows()));
+            assert_eq!(actual.lines_scrolled(), expected.lines_scrolled());
+            assert_eq!(actual.scrollback_len(), expected.scrollback_len());
+            // Line equality includes all cells and the incoming soft-wrap mark, not row stamps.
+            for row in 0..actual.scrollback_len() as u64 + u64::from(actual.rows) {
+                let mut line = actual.row_at_abs(row).unwrap().clone();
+                let reference = expected.row_at_abs(row).unwrap();
+                for (cell, other) in line.iter_mut().zip(reference.iter()) {
+                    assert_eq!(link(&runs, cell.hyperlink()), link(&scalar, other.hyperlink()));
+                    cell.set_hyperlink(other.hyperlink());
+                }
+                assert_eq!(&line, reference, "split={split}");
+                assert_eq!(
+                    actual.row_content_seq_at_abs(row),
+                    expected.row_content_seq_at_abs(row)
+                );
+            }
+            chunk = &chunk[consumed..];
+        }
+    }
+    (scalar_work, run_work)
+}
+
+/// Every split must preserve scalar effects and still avoid needless erase work. Include the
+/// delayed-wrap sentinel left after disabling and restoring autowrap, and REP after a run.
+#[test]
+fn ascii_runs_match_scalar_dispatch_across_every_split() {
+    let mut missed = Vec::new();
+    for (cols, input) in [
+        (5, b"\x1b[2;3r\x1b[3;1H\x1b[44mabcde\x1b[?7l\x1b[?7hF\x1b[6nGHIJK\x1b[2b\rX\tZ\x08!\x07\nend".as_slice()),
+        (5, "prefix界\u{301}ab\u{201f}XYZ\r\n\x1b[?7loverwrite\x1b[?7hnext".as_bytes()),
+        (4, b"\x1b[2;3r\x1b[3;1H\x1b[1;4:3;38;2;7;8;9;44;58:5:2m\x1b]8;;https://example.com\x07abcdefghijklmn\x1b]8;;\x07\x1b[0mplain"),
+        (6, b"\x1b[?2026hInside\x1b[6n\x1b[?2026$pafter\x1b[?2026l\x1b[?2026$p\x1b[5nend"),
+        (1, b"\x1b]133;I\x07abc\nXYZ\x1b[?7loverwrite"),
+        (4, b"ab\xe2bad\x7fZ\x1b[31\x18after\x1b[?1049halt\x1b[?1049lback"),
+    ] {
+        for split in 0..=input.len() {
+            let (scalar, runs) = compare_ascii_chunks(input, split, cols);
+            if runs >= scalar {
+                missed.push((cols, split, scalar, runs));
+            }
+        }
+    }
+    assert!(
+        missed.is_empty(),
+        "no work saved at {} splits, first={:?}",
+        missed.len(),
+        missed.first()
+    );
+}
 
 /// An oversized semantic OSC is refused by its own collector, retaining nothing, and swallowed
 /// through its terminator, after which output prints again.

@@ -234,8 +234,10 @@ a typed Ctrl+D still ends a canonical shell.
 ### VT parser and protocols
 
 `sonicterm-vt::Parser` wraps `vte::Parser` and a SonicTerm `Performer`. The
-performer owns the `Grid` and terminal attributes. In ground state, printable
-ASCII runs are inserted in bulk until an escape or control byte appears.
+performer owns the `Grid` and terminal attributes. In ground state, the parser
+scans runs of printable ASCII. It writes each character with the current style.
+Within a row it skips preparing the styled blank used for scrolling. A pending
+wrap or a cursor past the last column uses the full scroll-region and fill rules.
 
 Current protocol support includes:
 
