@@ -398,7 +398,10 @@ one native request. A child-only wake never redraws main. Main cursor blink and
 main/child scrollbar and notification expiry keep explicit owners. Foreground
 sampling redraws only changed windows, including main. Quit confirmation, memory,
 pointer motion, OSC 52, and smoke maintenance do not suppress a coincident repaint.
-With no deadline, `ControlFlow::Wait` parks the loop.
+If no entry is due, servicing leaves the list intact. The next complete fold
+reuses storage for up to 256 entries and discards larger allocations before
+rebuilding. This does not limit how many deadlines can be armed. Command badge
+transitions feed the list directly. With no deadline, `ControlFlow::Wait` parks the loop.
 
 Command badges use the existing six-second threshold for inactive running tabs and
 three-second lifetime for completed commands, including the active tab. Each timer

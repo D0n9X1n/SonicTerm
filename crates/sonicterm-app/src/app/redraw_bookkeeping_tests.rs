@@ -47,6 +47,65 @@ fn counted<Value>(action: impl FnOnce() -> Value) -> (Value, u64) {
     (value, counter.count())
 }
 
+// A future badge can span many unrelated event turns. Neither owner should need a new
+// allocation to keep it armed or wake before its own transition.
+#[test]
+fn warm_future_badges_reuse_the_wait_list_in_both_roles() {
+    let (mut app, main, child) = owners();
+    let now = Instant::now();
+    let first = now + Duration::from_secs(2);
+    let second = first + Duration::from_secs(1);
+    for (owner, until) in [(main, first), (child, second)] {
+        app.registry
+            .windows
+            .get_mut(&owner)
+            .unwrap()
+            .tabs
+            .set_command_status(0, CommandStatus::Done { exit: Some(0), until });
+    }
+    let (reference, control) = counted(|| app.frame_due_work_at(now));
+    assert!(control > 0, "the fresh deadline list must reach the allocator");
+    for (owner, until) in [(main, first), (child, second)] {
+        assert!(reference.iter().any(|work| work.owner == Some(owner) && work.deadline == until));
+    }
+    app.redraw_due = reference.clone();
+    for _ in 0..3 {
+        let backing = app.redraw_due.as_ptr();
+        let ((), service) = counted(|| app.service_redraw_due(now));
+        let (next, rebuild) = counted(|| app.refresh_frame_due_work_at(now));
+        assert_eq!((service, rebuild), (0, 0));
+        assert_eq!(next.as_ptr(), backing);
+        assert_eq!(next.len(), reference.len());
+        for (actual, expected) in next.iter().zip(&reference) {
+            assert_eq!(actual.owner, expected.owner);
+            assert_eq!(actual.deadline, expected.deadline);
+            assert_eq!(actual.cause, expected.cause);
+        }
+        app.redraw_due = next;
+    }
+    app.service_redraw_due(first);
+    assert!(app.registry.windows[&main].redraw.request_in_flight);
+    assert!(!app.registry.windows[&child].redraw.request_in_flight);
+    assert!(app.redraw_due.iter().any(|work| work.owner == Some(child) && work.deadline == second));
+}
+
+// A large burst must preserve every future token until the next complete fold. Rebuilding
+// from the live owners releases excess storage and must not carry stale deadlines forward.
+#[test]
+fn oversized_future_list_is_preserved_until_recomputed() {
+    let (mut app, _, _) = owners();
+    let now = Instant::now();
+    let maintenance =
+        DueWork { owner: None, cause: DueCause::Memory, deadline: now + Duration::from_secs(1) };
+    app.redraw_due = vec![maintenance; 513];
+    let ((), service) = counted(|| app.service_redraw_due(now));
+    assert_eq!(app.redraw_due.len(), 513);
+    assert_eq!(service, 0);
+    let rebuilt = app.refresh_frame_due_work_at(now);
+    assert!(rebuilt.capacity() <= 256);
+    assert!(!rebuilt.iter().any(|work| work.cause == DueCause::Memory));
+}
+
 // Measure each operation separately. The oracle, guarded input slice and logging allocate outside it.
 #[test]
 fn warm_bookkeeping_allocates_nothing_in_either_role() {

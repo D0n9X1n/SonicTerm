@@ -336,7 +336,17 @@ impl App {
         now: Instant,
     ) -> Vec<super::super::redraw::DueWork> {
         self.service_redraw_due(now);
-        self.frame_due_work_at(now)
+        // Bound idle storage, not the number of active deadlines.
+        const RETAINED_DEADLINES: usize = 256;
+        let mut due = std::mem::take(&mut self.redraw_due);
+        if due.capacity() > RETAINED_DEADLINES {
+            due = Vec::new();
+        } else {
+            // When: due fits the retention limit, reuse its storage but rebuild every deadline from current owners.
+            due.clear();
+        }
+        self.collect_frame_due_work(now, &mut due);
+        due
     }
 
     /// Preserve existing test callers while production supplies the wait fold's clock explicitly.
@@ -345,13 +355,20 @@ impl App {
         self.frame_due_work_at(Instant::now())
     }
 
-    /// Collect typed frame and maintenance deadlines without erasing their window identity.
+    /// Inspect current deadlines without consuming the list armed by production.
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::app) fn frame_due_work_at(
         &self,
         now: Instant,
     ) -> Vec<super::super::redraw::DueWork> {
-        use super::super::redraw::{DueCause, DueWork};
         let mut due = Vec::new();
+        self.collect_frame_due_work(now, &mut due);
+        due
+    }
+
+    /// Collect typed frame and maintenance deadlines without erasing their window identity.
+    fn collect_frame_due_work(&self, now: Instant, due: &mut Vec<super::super::redraw::DueWork>) {
+        use super::super::redraw::{DueCause, DueWork};
         if let Some(deadline) = self.quit_hold.deadline() {
             due.push(DueWork { owner: None, cause: DueCause::QuitHold, deadline });
         }
@@ -428,7 +445,6 @@ impl App {
                 due.push(DueWork { owner: Some(*id), cause: DueCause::Cursor, deadline });
             }
         }
-        due
     }
 
     #[cfg(test)]

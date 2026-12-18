@@ -340,22 +340,21 @@ impl WindowState {
     }
 
     /// Capture this window's future transitions with stable tab and command identities.
-    pub(super) fn command_badge_due(&self, id: WindowId, now: Instant) -> Vec<DueWork> {
+    pub(super) fn command_badge_due(
+        &self,
+        id: WindowId,
+        now: Instant,
+    ) -> impl Iterator<Item = DueWork> + '_ {
         let active = self.tabs.active_index();
-        self.tabs
-            .tabs()
-            .iter()
-            .enumerate()
-            .filter_map(|(index, tab)| {
-                let (transition, deadline) =
-                    BadgeTransition::capture(&tab.command, now, index == active)?;
-                Some(DueWork {
-                    owner: Some(id),
-                    cause: DueCause::CommandBadge { tab: tab.id, transition },
-                    deadline,
-                })
+        self.tabs.tabs().iter().enumerate().filter_map(move |(index, tab)| {
+            let (transition, deadline) =
+                BadgeTransition::capture(&tab.command, now, index == active)?;
+            Some(DueWork {
+                owner: Some(id),
+                cause: DueCause::CommandBadge { tab: tab.id, transition },
+                deadline,
             })
-            .collect()
+        })
     }
 }
 
@@ -632,6 +631,10 @@ impl App {
 
     /// Fold due work by identity, servicing only elapsed contributors and coalescing each owner's request.
     pub(super) fn service_redraw_due(&mut self, now: Instant) {
+        if !self.redraw_due.iter().any(|work| work.deadline <= now) {
+            // When: every deadline is still ahead of now, keep the armed list intact for the next event.
+            return;
+        }
         let due = std::mem::take(&mut self.redraw_due);
         let mut repaint: HashMap<WindowId, Vec<RedrawCause>> = HashMap::new();
         if due.iter().any(|work| work.deadline <= now && work.cause == DueCause::Scrollbar) {
