@@ -107,7 +107,11 @@ pub(crate) fn run(request: &RunArgs, allocation_counter: Option<fn() -> u64>) ->
     #[cfg(not(windows))]
     let foreground_lock_failure: Option<String> = None;
     let started = Instant::now();
-    let Some(plan) = scenarios::plan(request.scenario, request.variant, request.short) else {
+    let Some(plan) = request
+        .matrix
+        .map(scenarios::MatrixCell::plan)
+        .or_else(|| scenarios::plan(request.scenario, request.variant, request.short))
+    else {
         eprintln!(
             "perf_scenarios: refused: {} has no variant {}",
             request.scenario, request.variant
@@ -228,14 +232,16 @@ pub(crate) fn run(request: &RunArgs, allocation_counter: Option<fn() -> u64>) ->
     let result = probe.result(settled);
     let status = result.status;
     #[cfg(any(target_os = "linux", all(test, unix)))]
-    let document = probe.result_document(&result);
+    let mut document = probe.result_document(&result);
     #[cfg(not(any(target_os = "linux", all(test, unix))))]
-    let document = result.to_json();
+    let mut document = result.to_json();
+    probe.append_matrix(&mut document);
     let text = serde_json::to_string_pretty(&document).unwrap_or_else(|_| document.to_string());
     if let Err(error) = write_atomic(&probe.scratch.join("result.json"), text.as_bytes()) {
         eprintln!("perf_scenarios: cannot write result.json: {error}");
-        #[cfg(target_os = "linux")]
-        return Status::Invalid.exit_code();
+        if cfg!(target_os = "linux") || request.matrix.is_some() {
+            return Status::Invalid.exit_code();
+        }
     }
     tracing::info!(target: LOG_TARGET, status = status.as_str(), settled, "perf_scenarios result written");
     println!(
@@ -379,6 +385,15 @@ pub(super) fn write_role_program(
     #[cfg(target_os = "macos")]
     workload::playback::install(plan, scratch)
         .map_err(|error| format!("prepare S10 player: {error}"))?;
+    if plan.matrix.is_some_and(scenarios::MatrixCell::duplex) {
+        std::os::unix::fs::symlink(
+            std::env::current_exe()
+                .and_then(|path| path.canonicalize())
+                .map_err(|error| error.to_string())?,
+            scratch.join("workload/matrix-duplex"),
+        )
+        .map_err(|error| format!("prepare duplex role: {error}"))?;
+    }
     let script_path = scratch.join("workload/role.sh");
     std::fs::write(&script_path, workload::role_script(plan, &request.scratch, nonce))
         .map_err(|error| format!("write role.sh: {error}"))?;

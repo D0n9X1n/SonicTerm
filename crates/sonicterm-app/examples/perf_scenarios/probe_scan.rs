@@ -4,16 +4,31 @@ use super::*;
 
 impl Probe {
     /// A nonblocking look at the open sample's echo cell.
+    #[cfg(test)]
     pub(super) fn echo_snapshot(&self) -> EchoSnapshot {
-        let Some(sample) = self.open_sample.as_ref() else {
-            return EchoSnapshot::Busy;
-        };
+        self.echo_read().0
+    }
+
+    /// Read the echo and visible slot under one guard, never across two parser publications.
+    pub(super) fn echo_read(&self) -> (EchoSnapshot, Option<matrix::Slot>) {
+        let Some(sample) = self.open_sample.as_ref() else { return (EchoSnapshot::Busy, None) };
         let Some(pane) = self.app.main_panes().and_then(|panes| panes.get(&sample.pane)) else {
-            return EchoSnapshot::Busy;
+            return (EchoSnapshot::Busy, None);
         };
-        match pane.parser.try_lock() {
-            Some(parser) => snapshot_echo(parser.grid(), &sample.target),
-            None => EchoSnapshot::Busy,
+        // Lock order: read and release redraw_target before probing parser, never hold both.
+        let owned = self.matrix.is_none()
+            || pane
+                .redraw_target
+                .try_lock()
+                .is_some_and(|owner| owner.is_some() && *owner == self.main_id);
+        let Some(parser) = pane.parser.try_lock() else { return (EchoSnapshot::Busy, None) };
+        let grid = parser.grid();
+        match &self.matrix {
+            Some(trace) => (
+                trace.snapshot(grid, &sample.target),
+                owned.then(|| self.matrix_slot(pane, grid, sample)).flatten(),
+            ),
+            None => (snapshot_echo(grid, &sample.target), None),
         }
     }
 }
@@ -132,8 +147,19 @@ impl Probe {
         if let Some(role) = prompt_role {
             let found = self
                 .role_grid(role, |grid| {
-                    prompt_origin(grid, workload::PROMPT)
-                        .map(|origin| (origin, grid.cols, prompt_identity(grid)))
+                    let origin = if self.plan.matrix.is_some_and(scenarios::MatrixCell::duplex) {
+                        // The duplex cursor stays in its scrolling region, not at the echo band.
+                        let ready = grid
+                            .row(0)
+                            .iter()
+                            .take(workload::PROMPT.len())
+                            .map(|cell| cell.ch)
+                            .eq(workload::PROMPT.chars());
+                        ready.then_some((grid.scrollback_len() as u64, 4))
+                    } else {
+                        prompt_origin(grid, workload::PROMPT)
+                    };
+                    origin.map(|origin| (origin, grid.cols, prompt_identity(grid)))
                 })
                 .flatten();
             if let (Some((origin, cols, identity)), DriverState::Typing(typing)) =
@@ -210,8 +236,14 @@ impl Probe {
         } else {
             Vec::new()
         };
+        if self.matrix.is_some() {
+            self.matrix_prepare()?;
+        }
         #[cfg(any(target_os = "linux", all(test, unix)))]
         self.linux_go()?;
+        if self.matrix.is_some() {
+            self.matrix_start()?;
+        }
         for role in 0..self.plan.roles.len() {
             release(self, role)
                 .map_err(|error| format!("cannot write GO for role {role}: {error}"))?;

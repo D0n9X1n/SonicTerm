@@ -163,6 +163,8 @@ impl App {
                 frame_counters_sealed: std::cell::Cell::new(false),
                 accessibility_tree_builds: 0,
                 next_echo_arm: 1,
+                #[cfg(feature = "perf-presented-echo")]
+                matrix_echo: None,
                 breadcrumb_recorder: None,
                 last_retention_sample: None,
                 trim_seq: 0,

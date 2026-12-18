@@ -65,6 +65,20 @@ class WindowsPreparationTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 0)
         self.assertTrue(result.accepted)
 
+    def test_presented_echo_clippy_accepts_cleanup_only_after_verified_success(self):
+        # Compiler cleanup cannot mask a failing lint or incomplete custody evidence.
+        name = "perf-scenarios-presented-echo-clippy"
+        result = self.run_step(name, [self.outcome(cleaned=True)])
+        self.assertEqual(result.status, gate_model.CLEANED_NOT_NATURAL)
+        self.assertTrue(result.accepted)
+        incomplete = self.outcome(cleaned=True)
+        incomplete["custody"]["capture_complete"] = False
+        for outcome in (self.outcome(1, cleaned=True), incomplete):
+            with self.subTest(outcome=outcome):
+                result = self.run_step(name, [outcome])
+                self.assertEqual(result.status, gate_model.FAIL)
+                self.assertFalse(result.accepted)
+
     def test_scenario_variants_prepare_exact_selection_then_run_strictly(self):
         # Each plain harness variant prepares its exact feature set; execution keeps the original command and shared deadline.
         selections = {
@@ -72,10 +86,12 @@ class WindowsPreparationTests(unittest.TestCase):
             "perf-scenarios-counters-tests": ("--features", "perf-counters,perf-hook-checkpoint-memory,perf-hook-trim"),
             "perf-scenarios-frame-texture-tests": ("--features", "perf-frame-texture"),
             "perf-scenarios-echo-trace-tests": ("--features", "perf-echo-trace"),
+            "perf-scenarios-presented-echo-tests": ("--features", "perf-presented-echo"),
         }
         for name, features in selections.items():
             with self.subTest(step=name):
-                original = ("cargo", "test", "--locked", "-p", "sonicterm-app", "--example", "perf_scenarios", *features)
+                library = ("--lib",) if name == "perf-scenarios-presented-echo-tests" else ()
+                original = ("cargo", "test", "--locked", "-p", "sonicterm-app", *library, "--example", "perf_scenarios", *features)
                 step = next(item for item in gate_catalog.STEPS if item.id == name)
                 self.assertEqual(step.argv, original)
                 self.assertEqual(gate_preparations.windows_preparations(step, self.root, {}),

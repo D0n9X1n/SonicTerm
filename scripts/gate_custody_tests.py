@@ -375,7 +375,7 @@ class CustodyPolicyTests(unittest.TestCase):
         # Only these reviewed standalone compilation steps may accept forced owned cleanup.
         self.assertEqual({step.id for step in gate_catalog.STEPS if step.windows_policy == gate_model.WindowsPolicy.COMPILE_ONLY},
                          {"clippy", "app-library-clippy", "perf-scenarios-counters-clippy", "perf-scenarios-frame-texture-clippy",
-                          "perf-scenarios-echo-trace-clippy", "perf-scenarios-harness-api-clippy",
+                          "perf-scenarios-echo-trace-clippy", "perf-scenarios-presented-echo-clippy", "perf-scenarios-harness-api-clippy",
                           "perf-scenarios-harness-api-echo-trace-clippy", "doc",
                           "doc-resource-features", "release-windows", "windows-perf-build"})
         self.assertEqual(gate_test_fixture.python_step("mixed", "pass").windows_policy, gate_model.WindowsPolicy.STRICT)

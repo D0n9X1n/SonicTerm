@@ -95,6 +95,7 @@ pub(super) fn release_probe(name: &str, act: Instant, frames: u64) -> (Probe, Ph
         counters: false,
         harness_hash: None,
         scratch: String::from("unused"),
+        matrix: None,
         capture_delivery: false,
     };
     let app = App::new(Theme::default(), Config::default(), Keymap::default());
@@ -681,6 +682,7 @@ pub(super) fn typing_probe(scenario: &'static str, variant: &'static str) -> (Pr
         counters: true,
         harness_hash: None,
         scratch: String::from("unused"),
+        matrix: None,
         capture_delivery: false,
     };
     let now = Instant::now();

@@ -87,8 +87,7 @@ pub(super) fn run_role(
         .map_err(|error| format!("read {}: {error}", spec_path.display()))?;
     let spec = parse_program_json(&text)?;
     // The plan is rebuilt from this same binary, so roles, fixtures and the bound cannot drift.
-    let plan = crate::scenarios::plan(&spec.scenario, &spec.variant, spec.short)
-        .ok_or_else(|| format!("program.json names no plan: {} {}", spec.scenario, spec.variant))?;
+    let plan = spec.plan()?;
     let run = RoleRun {
         scratch,
         role: claim_role(scratch)?,
@@ -103,6 +102,10 @@ pub(super) fn run_role(
         .map_err(|error| format!("write READY: {error}"))?;
     // Nothing is printed until GO, so the READY row is the last row before the workload.
     host.wait_go(&scratch.join(format!("go/{}", run.role)))?;
+    if plan.matrix.is_some_and(|cell| cell.duplex() && cell.foreground() == run.role) {
+        // When: run.role is the duplex foreground, the writer also reads this console's input.
+        return duplex::run(out).map(|()| 0).map_err(|error| format!("duplex: {error}"));
+    }
     // An unplanned pane neither prints nor prompts, like the role script's `*)` branch.
     let steps = plan
         .roles

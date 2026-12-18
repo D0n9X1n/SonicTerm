@@ -34,6 +34,7 @@ python3 scripts/local-gate.py
 | `perf-scenarios-counters-clippy` | `cargo clippy --locked -p sonicterm-app --example perf_scenarios --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim -- -D warnings` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-checks`、`linux-core` |
 | `perf-scenarios-frame-texture-clippy` | `cargo clippy --locked -p sonicterm-app --example perf_scenarios --features perf-frame-texture -- -D warnings` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-checks`、`linux-core` |
 | `perf-scenarios-echo-trace-clippy` | `cargo clippy --locked -p sonicterm-app --example perf_scenarios --features perf-echo-trace -- -D warnings` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-checks`、`linux-core` |
+| `perf-scenarios-presented-echo-clippy` | `cargo clippy --locked -p sonicterm-app --lib --example perf_scenarios --features perf-presented-echo -- -D warnings` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-checks`、`linux-core` |
 | `perf-scenarios-harness-api-clippy` | `python3 scripts/harness-target.py --cfgs perf_atlas_retry_api,perf_s10_attribution_api,perf_completeness_api,perf_dispatch_timeline_api,perf_echo_timeline_api,perf_guard_spans_api,perf_taskbar_progress_api -- cargo clippy --locked -p sonicterm-app --example perf_scenarios --all-targets --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim -- -D warnings` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-checks`、`linux-core` |
 | `perf-scenarios-harness-api-echo-trace-clippy` | `python3 scripts/harness-target.py --cfgs perf_atlas_retry_api,perf_s10_attribution_api,perf_completeness_api,perf_dispatch_timeline_api,perf_echo_timeline_api,perf_guard_spans_api,perf_taskbar_progress_api -- cargo clippy --locked -p sonicterm-app --example perf_scenarios --all-targets --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim,perf-echo-trace -- -D warnings` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-checks`、`linux-core` |
 | `doc` | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-checks`、`linux-core` |
@@ -56,6 +57,7 @@ python3 scripts/local-gate.py
 | `glyph-atlas-working-set` | `cargo test --locked -p sonicterm-app --example perf_scenarios glyph_atlas_working_set -- --ignored --nocapture` | macOS、Windows | `local` | `rust`、`native` | `macos-smoke`、`windows-glyph-oracle` |
 | `perf-scenarios-frame-texture-tests` | `cargo test --locked -p sonicterm-app --example perf_scenarios --features perf-frame-texture` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-smoke`、`windows-tests-harness-features`、`linux-core` |
 | `perf-scenarios-echo-trace-tests` | `cargo test --locked -p sonicterm-app --example perf_scenarios --features perf-echo-trace` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-smoke`、`windows-tests-harness-features`、`linux-core` |
+| `perf-scenarios-presented-echo-tests` | `cargo test --locked -p sonicterm-app --lib --example perf_scenarios --features perf-presented-echo` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-smoke`、`windows-tests-harness-features`、`linux-core` |
 | `perf-scenarios-harness-api-tests` | `python3 scripts/harness-target.py --cfgs perf_atlas_retry_api,perf_s10_attribution_api,perf_completeness_api,perf_dispatch_timeline_api,perf_echo_timeline_api,perf_guard_spans_api,perf_taskbar_progress_api -- cargo test --locked -p sonicterm-app --example perf_scenarios --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-smoke`、`windows-tests-harness-api`、`linux-core` |
 | `perf-scenarios-harness-api-echo-trace-tests` | `python3 scripts/harness-target.py --cfgs perf_atlas_retry_api,perf_s10_attribution_api,perf_completeness_api,perf_dispatch_timeline_api,perf_echo_timeline_api,perf_guard_spans_api,perf_taskbar_progress_api -- cargo test --locked -p sonicterm-app --example perf_scenarios --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim,perf-echo-trace` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-smoke`、`windows-tests-harness-api`、`linux-core` |
 | `macos-clipboard-paste` | `cargo test --locked -p sonicterm-app --lib app::misc::clipboard::misc_clipboard_native_macos_tests::native_pasteboard_paste_action_reaches_real_pty -- --exact --ignored --nocapture` | macOS | `local` | `rust`、`native` | `macos-core` |
@@ -274,6 +276,29 @@ min(请求次数, 上限) 次有效运行；其行显示 `(runs N of M)`，`comp
 声明了 `perf-hook-trim` 且 app 源码定义了 `App::__trim_covered_now` 时用它。本地门禁为五个 perf feature 的
 每个有序子集各审阅四个构建步骤（base 与 head，各自针对普通示例与分配计数示例）：32 个子集，128 个步骤。一次
 对比只构建每侧支持的那一个子集，且只构建其运行所需的示例。`run-identity.json` 记录每一侧的 feature。
+
+窗格矩阵另有一个经过审阅的构建。只有 head 的计时示例在全部五个常规特性和所有 harness API cfg
+的基础上启用 `perf-presented-echo`。固定的 base、分配计数示例、常规对比和上一发布版本检查均不要求它。
+本地 gate 和 CI 在三个平台上都启用 `perf-presented-echo`，一起对 App 库与 `perf_scenarios` 做 lint 和测试。
+App 提供 `arm_pane_matrix_echo` 和 `pane_matrix_presented`，harness 用它们核对帧实际呈现的回显。
+
+**窗格矩阵（仅限 GitHub 托管的运行器）。** `scripts/perf-compare.py` 接受
+`--pane-matrix N:LOAD --base SHA --head SHA --require-base --runs 3`。base 必须是
+`v1.5.8` 对应的提交，head 必须是另一个提交的完整 SHA。可以重复使用 `--pane-matrix`，
+为同一窗格数指定不同负载。驱动程序每侧只构建一次。每个组合按 base、head、head、base、base、head
+的顺序运行。缺失或无效的试验不能替换。此模式不接受 `--short`、分配计数、计数器、laps 或常规场景选择器。
+
+窗格数为 1、2、4、8、16 和 32。`quiet` 没有持续输出。`one` 需要一个后台窗格，`multiple`
+需要两个。`all` 还让输入窗格持续输出，在滚动区域上方显示带序号的 PTY 回显。每个输入组合注入
+600 个字符。分屏时输入到角色 1，单窗格时输入到角色 0。`1:control-S2` 使用常规的 200 字符负载，
+`1:control-S3` 使用完整的输出负载。
+
+`legacy-guarded` 要求一次成功的主窗口重绘前后对目标单元格的观测保持一致。`committed` 还核对
+已显示行的内容标记、单元格位置和匹配的呈现回执。仅重放缓存帧或仅在解析器中读到回显都不计入。
+harness 记录未归因的输入、输出进度、进程 CPU 时间和峰值驻留字节数，不测量物理 GPU 内存。
+驱动程序根据各次试验的原始证据重建 `pane-matrix.json`，核对配对构建、前台采样和进程清理。
+清单检查要求 macOS、Windows 和 Linux 合计有 63 个负载组合和 6 个对照。对比使用各次试验结果的
+中位数，不合并各次输入样本。
 
 一次完整对比要运行数小时，期间测量窗口一直显示在屏幕上。在本地运行时，请让主机保持空闲、接通交流电源、
 显示器保持唤醒且屏幕不锁定，例如在 `caffeinate -dis` 下运行脚本：

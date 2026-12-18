@@ -443,6 +443,7 @@ fn the_probe_barrier_expects_the_apps_title_and_refuses_a_custom_one() {
         counters: true,
         harness_hash: None,
         scratch: String::from("unused"),
+        matrix: None,
         capture_delivery: false,
     };
     let now = Instant::now();

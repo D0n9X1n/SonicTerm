@@ -106,6 +106,7 @@ WINDOWS_TEST_WORK = (
     '      - name: Measure the glyph atlas working set\n        run: cargo test --locked -p sonicterm-app --example perf_scenarios glyph_atlas_working_set -- --ignored --nocapture\n',
     '      - name: Run scenario harness unit tests with the frame texture reading\n        run: cargo test --locked -p sonicterm-app --example perf_scenarios --features perf-frame-texture\n',
     '      - name: Run scenario harness unit tests with the echo trace\n        run: cargo test --locked -p sonicterm-app --example perf_scenarios --features perf-echo-trace\n',
+    '      - name: Run App and scenario tests with presented echo\n        run: cargo test --locked -p sonicterm-app --lib --example perf_scenarios --features perf-presented-echo\n',
     '      - name: Run scenario harness unit tests with the harness API cfgs\n        shell: bash\n        run: python3 scripts/harness-target.py --cfgs perf_atlas_retry_api,perf_s10_attribution_api,perf_completeness_api,perf_dispatch_timeline_api,perf_echo_timeline_api,perf_guard_spans_api,perf_taskbar_progress_api -- cargo test --locked -p sonicterm-app --example perf_scenarios --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim\n',
     '      - name: Run scenario harness unit tests with the harness API cfgs and the echo trace\n        shell: bash\n        run: python3 scripts/harness-target.py --cfgs perf_atlas_retry_api,perf_s10_attribution_api,perf_completeness_api,perf_dispatch_timeline_api,perf_echo_timeline_api,perf_guard_spans_api,perf_taskbar_progress_api -- cargo test --locked -p sonicterm-app --example perf_scenarios --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim,perf-echo-trace\n',
     '      - name: Report host window capability\n        run: cargo test -p sonicterm-gpu --test ci_host_capability_probe -- --nocapture\n',
@@ -155,6 +156,7 @@ WINDOWS_SHARD_WORK = {
     "windows-tests-harness-features": (
         "Run scenario harness unit tests with the frame texture reading",
         "Run scenario harness unit tests with the echo trace",
+        "Run App and scenario tests with presented echo",
     ),
     "windows-tests-harness-api": (
         "Run scenario harness unit tests with the harness API cfgs",

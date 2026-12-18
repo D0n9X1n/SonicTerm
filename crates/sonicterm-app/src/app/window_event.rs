@@ -305,8 +305,6 @@ impl App {
     }
 }
 
-impl App {}
-
 #[cfg(test)]
 #[path = "window_event_tests.rs"]
 mod window_event_tests;
@@ -709,18 +707,8 @@ impl App {
             #[allow(clippy::min_ident_chars)]
             let r = renderer;
             let (cursor_rc, cursor_pane_rect, field_ime) = {
-                // `active_pos` comes from the validated layout, not an active-first assumption.
-                // Wezterm-style tab title: `#N icon parent/leaf`.
-                // Pull cwd from OSC 7, the foreground process from
-                // the pid probe (macOS only for now), and the OSC
-                // 0/2 title as the last-resort body (so `ssh
-                // user@host` still labels itself).
-                //
-                // Shared with `app/child_window_redraw.rs` via
-                // `refresh_active_tab_title` so Cmd+N / tear-out
-                // windows pick up cwd-based titles too instead of
-                // keeping the literal "shell N" placeholder set at
-                // spawn time.
+                // Both window roles derive titles from the validated active slot, not the first
+                // leaf. OSC 7 and the foreground probe take precedence over the OSC 0/2 title.
                 if let Some(probes) = fg_probes.as_deref() {
                     super::privilege::demand_frame_foreground(
                         probes,
@@ -753,10 +741,17 @@ impl App {
                 let search =
                     tab_states_mref.get(tab_idx).and_then(|tab_state| tab_state.search.as_ref());
                 // Every reader after the render call takes its copy here: the call releases the guards.
-                let cursor_copy = {
-                    let grid = frame.guards[active_pos].1.grid();
-                    (grid.cursor.row, grid.cursor.col)
-                };
+                let active_grid = frame.guards[active_pos].1.grid();
+                let cursor_copy = (active_grid.cursor.row, active_grid.cursor.col);
+                #[cfg(feature = "perf-presented-echo")]
+                let echo = self.diagnostics.matrix_echo.as_ref().and_then(|matrix_echo| {
+                    matrix_echo.capture(
+                        active_pos,
+                        active_id,
+                        active_grid.into(),
+                        frame_viewports.active,
+                    )
+                });
                 status_facts = Some(super::status_line::StatusPaneFacts::of(
                     &frame.guards[active_pos].1,
                     frame_viewports.active,
@@ -844,6 +839,10 @@ impl App {
                 super::tab_widths::settle_tab_widths(tabs_mref, drawn_tab_widths, &outcome);
                 if let Some(recovery) = self.services.gpu_recovery.as_mut() {
                     recovery.observe_frame(r.device_generation(), &outcome, Instant::now());
+                }
+                #[cfg(feature = "perf-presented-echo")]
+                if let Some(matrix_echo) = self.diagnostics.matrix_echo.as_mut() {
+                    matrix_echo.finish(echo, r, &outcome, &receipts);
                 }
                 presented_receipts = receipts;
                 if let (Some(smoke), Some(sample)) =

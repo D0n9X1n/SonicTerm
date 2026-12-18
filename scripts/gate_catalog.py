@@ -69,6 +69,11 @@ STEPS = (
          ("cargo", "clippy", "--locked", "-p", "sonicterm-app", "--example", "perf_scenarios",
           "--features", "perf-echo-trace", "--", "-D", "warnings"),
          gate_model.HOSTS, 900, "local", ("rust", "native"), _CORE_CHECKS, windows_policy=gate_model.WindowsPolicy.COMPILE_ONLY),
+    # The matrix proof is produced by the App library and consumed by the example.
+    gate_model.Step("perf-scenarios-presented-echo-clippy",
+         ("cargo", "clippy", "--locked", "-p", "sonicterm-app", "--lib", "--example", "perf_scenarios",
+          "--features", "perf-presented-echo", "--", "-D", "warnings"),
+         gate_model.HOSTS, 900, "local", ("rust", "native"), _CORE_CHECKS, windows_policy=gate_model.WindowsPolicy.COMPILE_ONLY),
     # Every harness API cfg's code compiles only with its cfg, which perf-compare sets when both refs have the
     # entry's methods; every host lints all of them at once, with the counters they need.
     gate_model.Step("perf-scenarios-harness-api-clippy",
@@ -149,6 +154,12 @@ STEPS = (
     gate_model.Step("perf-scenarios-echo-trace-tests",
          ("cargo", "test", "--locked", "-p", "sonicterm-app", "--example", "perf_scenarios",
           "--features", "perf-echo-trace"),
+         gate_model.HOSTS, 900, "local", ("rust", "native"), _HARNESS_FEATURE_TESTS,
+         windows_preparations=(gate_model.Preparation(),)),
+    # Include the App tests: example-only selection would omit the presentation producer.
+    gate_model.Step("perf-scenarios-presented-echo-tests",
+         ("cargo", "test", "--locked", "-p", "sonicterm-app", "--lib", "--example", "perf_scenarios",
+          "--features", "perf-presented-echo"),
          gate_model.HOSTS, 900, "local", ("rust", "native"), _HARNESS_FEATURE_TESTS,
          windows_preparations=(gate_model.Preparation(),)),
     # Every API cfg is passed only to the example test target; dependency fingerprints remain shared.

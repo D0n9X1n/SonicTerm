@@ -13,6 +13,7 @@ fn request() -> RunArgs {
         harness_hash: Some("af".repeat(32)),
         laps: false,
         counters: false,
+        matrix: None,
         capture_delivery: false,
         scratch: "unused".into(),
     }
@@ -39,6 +40,21 @@ fn only_the_managed_short_default_workloads_can_open_a_linux_window() {
     ] {
         assert!(check_request(&rejected, None).is_err(), "{rejected:?}");
     }
+}
+
+/// Dedicated full plans still require the managed binary and never widen ordinary Linux admission.
+#[test]
+fn pane_matrix_linux_has_a_separate_full_admission() {
+    let matrix = RunArgs {
+        scenario: "S13",
+        short: false,
+        matrix: Some(scenarios::MatrixCell::parse("2:one").unwrap()),
+        ..request()
+    };
+    assert!(check_request(&matrix, None).is_ok());
+    assert!(check_request(&matrix, Some(|| 0)).is_err());
+    assert!(check_request(&RunArgs { short: true, ..matrix.clone() }, None).is_err());
+    assert!(check_request(&RunArgs { matrix: None, ..matrix }, None).is_err());
 }
 
 #[test]
@@ -507,6 +523,78 @@ fn s2_fresh_grid_credit_requires_a_reconciled_200_sample_population() {
     probe.phases[0].first_present_seq = Some(8);
     probe.finalize_run(Status::Valid, None);
     assert_eq!(probe.result(true).status, Status::Valid);
+}
+
+/// Matrix focus ends at the workload boundary, not after the original control's trailing idle hold.
+#[test]
+fn pane_matrix_linux_end_marker_is_not_overwritten_by_teardown() {
+    let (mut probe, scratch) = measured("S2");
+    let cell = scenarios::MatrixCell::parse("1:control-S2").unwrap();
+    probe.plan = Arc::new(cell.plan());
+    probe.matrix = Some(super::super::matrix::Matrix::new(cell));
+    probe.linux.as_mut().unwrap().end(&scratch.path, Some(520)).unwrap();
+    probe.linux.as_mut().unwrap().observe(Dispatch::Native, true, &WindowEvent::Focused(false));
+    assert!(
+        !probe.linux.as_ref().unwrap().focus_lost,
+        "the measurement ended before the focus edge"
+    );
+    let (status, _) = probe.linux_end(Status::Valid, None);
+    assert_eq!(status, Status::Valid);
+    assert_eq!(read_marker(&scratch, "linux-end.json")["monotonic_ns"], 520);
+}
+
+/// A real native focus edge between GO and the workload end revokes the trial even if focus
+/// returns. Teardown must preserve that first failed interval and its independently readable marker.
+#[test]
+fn pane_matrix_linux_focus_loss_survives_refocus_and_teardown() {
+    let (mut probe, scratch) = measured("S13");
+    let cell = scenarios::MatrixCell::parse("1:quiet").unwrap();
+    probe.plan = Arc::new(cell.plan());
+    probe.matrix = Some(super::super::matrix::Matrix::new(cell));
+    probe.matrix_prepare().unwrap();
+    probe.matrix_start().unwrap();
+    let state = probe.linux.as_mut().unwrap();
+    state.observe(Dispatch::Native, true, &WindowEvent::Focused(false));
+    state.observe(Dispatch::Native, true, &WindowEvent::Focused(true));
+    assert!(state.focus_lost);
+    let problem = probe.matrix_finish().unwrap_err();
+    assert_eq!(problem, "main X11 window lost focus during measurement");
+    let marker = read_marker(&scratch, "linux-end.json");
+    assert!(probe.finalize_run(Status::Invalid, Some(problem.clone())));
+    let result = probe.result(true);
+    assert_eq!(result.status, Status::Invalid);
+    assert_eq!(result.invalid_reason.as_deref(), Some(problem.as_str()));
+    let receipt = probe.result_document(&result);
+    assert_eq!(receipt["linux"]["focus_lost"], true);
+    assert_eq!(receipt["linux"]["end_ns"], marker["monotonic_ns"]);
+    assert_eq!(read_marker(&scratch, "linux-end.json"), marker);
+}
+
+/// The GO marker's clock, not the later end of file publication, anchors every matrix observation.
+#[test]
+fn pane_matrix_linux_clock_includes_the_go_marker_publication() {
+    let (mut probe, _scratch) = measured("S2");
+    let cell = scenarios::MatrixCell::parse("1:control-S2").unwrap();
+    probe.plan = Arc::new(cell.plan());
+    probe.matrix = Some(super::super::matrix::Matrix::new(cell));
+    let after_marker = Instant::now();
+    probe.matrix_start().unwrap();
+    let stamp = probe.matrix.as_ref().unwrap().stamp(after_marker).unwrap();
+    assert!(stamp >= 1);
+}
+
+/// The matrix control uses the full wrapped fixture. Neither length can validate the other's rows.
+#[test]
+fn pane_matrix_linux_full_flood_is_distinct_from_short() {
+    let rate = Throughput { bytes: 56_428_800, seconds: 3.0 };
+    let full = Flood { ready_row: Some(1), sentinel_row: Some(2_819_202), verified: true };
+    assert_eq!(full.problem(Some((80, 20)), Some(rate), false), None);
+    assert!(full.problem(Some((80, 20)), Some(rate), true).is_some());
+    let (mut probe, _scratch) = measured("S13");
+    probe.plan = Arc::new(scenarios::MatrixCell::parse("2:one").unwrap().plan());
+    let phase = open(&mut probe, "typing");
+    assert_eq!(probe.linux_wait(&phase, Instant::now()), Ok(true));
+    assert!(probe.linux_problem().is_some());
 }
 
 #[test]

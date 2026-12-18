@@ -3,6 +3,7 @@
 from __future__ import annotations
 import argparse
 import os
+import re
 from pathlib import Path
 import shutil
 import sys
@@ -114,7 +115,14 @@ def previous_release_main(args: argparse.Namespace) -> int:
 def compare_main(args: argparse.Namespace) -> int:
     """Compare two refs; remove the worktrees and target directories it created unless --keep."""
     linux = sys.platform == "linux"
-    if linux:
+    matrix = getattr(args, "pane_matrix", None)
+    if matrix:
+        if (sys.platform not in (*perf_report.RUN_PLATFORMS, "linux") or perf_focus.has_user_session(os.environ)
+                or not all(re.fullmatch(r"[1-9][0-9]*", os.environ.get(key, ""))
+                           for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"))):
+            print("[perf-compare] BLOCKED: pane matrix requires an identified GitHub-hosted run", file=sys.stderr)
+            return perf_settings.EXIT_BLOCKED
+    elif linux:
         if (args.smoke or args.check_previous_release or not args.require_base or not args.short or args.runs != 2
                 or args.scenario != ["S2", "S3", "S7"] or args.keep or args.alloc or args.laps or args.laps_scenario
                 or args.counters or args.counters_scenario
@@ -157,6 +165,19 @@ def compare_main(args: argparse.Namespace) -> int:
 
     worktrees = perf_worktrees.Worktrees(host_run, work)
     try:
+        if matrix:
+            import perf_pane_driver
+            with perf_signals.StopSignals() as signals:
+                signals.hold()
+                try:
+                    shard = perf_pane_driver.measure(args, gate, out, work, worktrees, host_run, signals)
+                finally:
+                    failures = _remove_work(worktrees, work)
+                signals.check()
+                if failures or os.path.lexists(work):
+                    raise ValueError("pane matrix worktree or build cleanup failed")
+                perf_report.write_json_atomically(out / perf_pane_driver.SHARD, shard)
+                return perf_settings.EXIT_PASS
         if linux:
             # Defer cancellation during child registration and teardown. The driver installs
             # its own interruptible handlers while measuring and restores these on exit.

@@ -451,9 +451,9 @@ jobs:
         # fails this test until CI compiles, lints, documents, and tests it.
         # `sonicterm-logging` dev-depends on `test-util`, so workspace Clippy and
         # tests already build it, but `cargo doc` builds no dev-dependencies, so
-        # `linux-core` documents it. The perf features gate only perf_scenarios
-        # example code, which `cargo doc` never documents; each host's core jobs
-        # test and lint that example with each feature set below, and every
+        # `linux-core` documents it. Each host tests and lints the scenario harness
+        # with each feature set, including both the App library and the example
+        # for the matrix's committed presentation proof. Every
         # declared perf feature is in exactly one set. `test-support` is turned on
         # by sonicterm-app's dev-dependency on itself, so workspace Clippy and
         # tests build it on, and each core job lints the library once with it off.
@@ -465,7 +465,7 @@ jobs:
             {"sonicterm-resource": ("test-util",),
              "sonicterm-io": ("test-support",),
              "sonicterm-app": ("perf-counters", "perf-echo-trace", "perf-frame-texture",
-                               "perf-hook-checkpoint-memory", "perf-hook-trim", "test-support")},
+                               "perf-hook-checkpoint-memory", "perf-hook-trim", "perf-presented-echo", "test-support")},
         )
         io_manifest = (workflow_test_fixture._HERE.parent / "crates" / "sonicterm-io" / "Cargo.toml").read_text(
             encoding="utf-8"
@@ -479,7 +479,7 @@ jobs:
         # Through the workspace entry, which pins the version, so cargo-deny sees no wildcard.
         self.assertIn('sonicterm-app = { workspace = true, features = ["test-support"] }', app_dev_dependencies)
         feature_sets = ("perf-counters,perf-hook-checkpoint-memory,perf-hook-trim", "perf-frame-texture",
-                        "perf-echo-trace")
+                        "perf-echo-trace", "perf-presented-echo")
         covered = [feature for feature_set in feature_sets for feature in feature_set.split(",")]
         perf_features = [feature for feature in workflow_test_fixture.optional_feature_packages()["sonicterm-app"]
                          if feature != "test-support"]
@@ -537,9 +537,10 @@ jobs:
         plain_test = "cargo test --locked -p sonicterm-app --example perf_scenarios"
         test_platforms = (("macos-smoke",), workflow_test_fixture.WINDOWS_TEST_SHARDS, ("linux-core",))
         for feature in feature_sets:
-            feature_test = f"{plain_test} --features {feature}"
-            feature_lint = (f"cargo clippy --locked -p sonicterm-app --example perf_scenarios --features {feature}"
-                            " -- -D warnings")
+            targets = "--lib --example perf_scenarios" if feature == "perf-presented-echo" else "--example perf_scenarios"
+            selection = f"--locked -p sonicterm-app {targets} --features {feature}"
+            feature_test = f"cargo test {selection}"
+            feature_lint = f"cargo clippy {selection} -- -D warnings"
             for platform_jobs in test_platforms:
                 with self.subTest(command=feature_test, platform=platform_jobs[0]):
                     self.assertEqual(sum(run_lines(job_body(job), feature_test) for job in platform_jobs), 1)

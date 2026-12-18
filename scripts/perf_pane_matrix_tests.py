@@ -30,10 +30,12 @@ def trial(cell="4:one", slot=1, platform="macos", latency_ns=10_000_000, omitted
             "control-S2": [], "control-S3": [0]}[load]
     side = ORDER[slot - 1]
     identity = expected(platform)
+    proof = "legacy-guarded" if side == "base" else "committed"
     inputs = {"control-S2": 200, "control-S3": 0}.get(load, 600)
     start = slot * 100_000_000_000
     duration = (inputs or 100) * 100 * MILLISECOND
     record = dict(identity=identity, schema_version=1, cell=cell, slot=slot, side=side, sha=identity[side + "_sha"],
+                  proof_source=proof,
                   settings=dict(short=False, counters=False, laps=False, alloc=False, managed=True, runs=3),
                   status="valid", exit_code=0, foreground=foreground, go_ns=start, end_ns=start + duration,
                   cpu_s=10, peak_rss_bytes=10000, roles=[], samples=[], cleanup=dict(settled=True, problems=[], survivors=[]))
@@ -52,7 +54,7 @@ def trial(cell="4:one", slot=1, platform="macos", latency_ns=10_000_000, omitted
         else:
             sample.update(reason="credited", echo=dict(index=index, pane=foreground + 10, character=key,
                                                        revision=index + 1, time_ns=inject + 1, source="pty"),
-                          present=dict(index=index, pane=foreground + 10, revision=index + 1, seq=index + 2,
+                          present=dict(index=index, pane=foreground + 10, revision=index + 1, seq=index + 2, source=proof,
                                        start_ns=inject + 2, time_ns=inject + latency_ns))
         record["samples"].append(sample)
     if inputs:
@@ -104,6 +106,21 @@ class PaneMatrixTests(unittest.TestCase):
         for key in record["settings"]:
             with self.subTest(setting=key), self.assertRaises(ValueError):
                 matrix.validate_trial(dict(record, settings=dict(record["settings"], **{key: 0})), expected(), "4:one", 1)
+
+    def test_proof_source_is_fixed_by_the_scheduled_side_not_the_receipt(self):
+        # A head cannot fall back to a legacy frame proof, even when all samples agree on the lie.
+        for slot, source, wrong in [(1, "legacy-guarded", "committed"), (2, "committed", "legacy-guarded")]:
+            record = trial(slot=slot)
+            matrix.validate_trial(record, expected(), "4:one", slot)
+            for value in (wrong, None):
+                record["proof_source"] = value
+                with self.subTest(slot=slot, source=value), self.assertRaises(ValueError):
+                    matrix.validate_trial(record, expected(), "4:one", slot)
+                record["proof_source"] = source
+                record["samples"][0]["present"]["source"] = value
+                with self.subTest(slot=slot, present=value), self.assertRaises(ValueError):
+                    matrix.validate_trial(record, expected(), "4:one", slot)
+                record["samples"][0]["present"]["source"] = source
 
     def test_each_sample_needs_a_distinct_real_input_echo_and_matching_present(self):
         # A stale frame, wrong pane or reordered event cannot receive the credit of a different injection.

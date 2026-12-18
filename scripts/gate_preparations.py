@@ -5,6 +5,7 @@ import hashlib
 from pathlib import Path
 from typing import Iterable, Mapping, Sequence, TextIO
 
+import gate_harness
 import gate_model
 
 
@@ -26,8 +27,6 @@ def _perf_build(step_id: str, example: str, *, release: bool, timeout_s: int, co
 
 def _cfg_subsets() -> list[tuple[str, ...]]:
     """Every subset of the harness API cfg table, each in table order, smallest first."""
-    # Resolve this runtime-only dependency after module initialization.
-    import gate_harness
     return _feature_subsets(gate_harness.HARNESS_API_CFG_NAMES)
 
 
@@ -77,6 +76,16 @@ PERF_CFG_BUILDS = {
 }
 
 
+# Only the timed matrix head uses committed echoes. The pinned pair supports all ordinary
+# features and API cfgs, so this one reviewed entry does not expand either power set.
+_MATRIX_FEATURES = (*PERF_FEATURES, "perf-presented-echo")
+PERF_CFG_BUILDS[gate_harness.HARNESS_API_CFG_NAMES, _MATRIX_FEATURES] = {
+    "build-head-perf_scenarios": _perf_build("build-head-perf_scenarios", "perf_scenarios", release=True,
+                                            timeout_s=3600, features=_MATRIX_FEATURES,
+                                            harness_cfgs=gate_harness.HARNESS_API_CFG_NAMES),
+}
+
+
 def _previous_release_check(cfgs: tuple[str, ...], features: tuple[str, ...]) -> gate_model.Step:
     """The compile-only check of both harness examples on the previous release tag's tree."""
     chosen = ("--features", ",".join(features)) if features else ()
@@ -98,7 +107,6 @@ def _reviewed_step(step: gate_model.Step) -> bool:
     """Whether `step` is one of the gate's own step objects, not a copy that could claim their authority."""
     # Resolve this runtime-only dependency after module initialization.
     import gate_catalog
-    import gate_harness
     reviewed = (*gate_catalog.STEPS, *PERF_BUILDS.values(), *PERF_BUILD_CATALOG.values(), *PREVIOUS_RELEASE_CHECKS.values(),
                 *(step for catalog in PERF_CFG_BUILDS.values() for step in catalog.values()))
     return any(step is canonical for canonical in (*reviewed, *gate_harness._TARGET_COMPILE_STEPS))
@@ -114,6 +122,7 @@ _PREPARATION_SCRIPTS = {
 _DERIVED_TEST_PREPARATIONS = frozenset((
     "pty-close-baseline", "windows-warp-allocator", "windows-conpty-forms", "perf-scenarios-tests",
     "perf-scenarios-counters-tests", "perf-scenarios-frame-texture-tests", "perf-scenarios-echo-trace-tests",
+    "perf-scenarios-presented-echo-tests",
 ))
 
 

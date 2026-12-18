@@ -87,9 +87,13 @@ Windows 上只有本地 gate 使用不允许 breakaway 的未命名 kill-on-clos
 卡住的情况仍不属于父进程崩溃时的约束保证。
 
 Windows 策略默认为严格模式：混合测试、doctest、workspace 脚本和原生步骤存在存活后代时均失败，
-其中的编译辅助进程也不例外。在独立命令中，只有 `clippy`、`doc`、`doc-resource-features`、`release-windows`、`windows-perf-build`、`perf-scenarios-counters-clippy` 与
-`perf-scenarios-frame-texture-clippy`
-在目标退出码为 0、捕获和协议完整、且已验证 job 为空后允许强制编译清理。`perf-compare.py` 自己的 Cargo 构建
+其中的编译辅助进程也不例外。步骤表中只有以下独立步骤允许强制清理编译进程：
+`clippy`、`app-library-clippy`、`perf-scenarios-counters-clippy`、
+`perf-scenarios-frame-texture-clippy`、`perf-scenarios-echo-trace-clippy`、
+`perf-scenarios-presented-echo-clippy`、`perf-scenarios-harness-api-clippy`、
+`perf-scenarios-harness-api-echo-trace-clippy`、`doc`、`doc-resource-features`、
+`release-windows` 和 `windows-perf-build`。只有目标退出码为 0、捕获和协议完整、
+bootstrap 已回收、已验证 job 为空且没有错误时，才接受清理结果。`perf-compare.py` 自己的 Cargo 构建
 （gate 中表外的 `PERF_BUILDS`）同样允许：MSVC 的链接器可能在 Cargo 退出后仍留下 `vctip.exe` 辅助进程。结果记为
 `CLEANED_NOT_NATURAL`，不是 `PASS`。日志和 JSON 保留原始无符号目标退出码、策略、job 计数
 与清理结果；文本汇总单独记录 cleaned 数量。只有 `PASS` 和允许的 `CLEANED_NOT_NATURAL`
@@ -97,8 +101,8 @@ Windows 策略默认为严格模式：混合测试、doctest、workspace 脚本�
 混合冷构建步骤仍可能失败，不使用进程名豁免改变这一边界。
 
 Windows 上，`pty-close-baseline`、`windows-warp-allocator`、`windows-conpty-forms`、`perf-scenarios-tests`、
-`perf-scenarios-counters-tests`、`perf-scenarios-frame-texture-tests` 和
-`perf-scenarios-echo-trace-tests` 先在 `--` 前插入 `--no-run`（没有 `--` 时追加到末尾），
+`perf-scenarios-counters-tests`、`perf-scenarios-frame-texture-tests`、`perf-scenarios-echo-trace-tests` 和
+`perf-scenarios-presented-echo-tests` 先在 `--` 前插入 `--no-run`（没有 `--` 时追加到末尾），
 编译原命令选中的测试，保留原有 feature 参数。Harness-API 测试步骤仍走单独的目标级编译路径，
 不使用这种推导。`pty-feasibility` 先构建证据示例但不运行它。
 `workspace-crates` 按顺序准备固定版本 winit 的测试、文档和 workspace 测试。
@@ -370,6 +374,11 @@ harness 自身的单元测试 `cargo test --locked -p sonicterm-app --example pe
 做同样的事，从而编译进 harness 的帧纹理读取。在 Windows 上，这些 feature 测试改在
 `windows-tests-harness-features` shard 中消费 exact-run 的 `windows-glyph-oracle` artifact，因此 CI 在每个平台上对每个 feature 的测试
 恰好运行一次，而不是放在普通测试所在的 job 中。
+
+`perf-scenarios-presented-echo-clippy` 和 `perf-scenarios-presented-echo-tests`
+启用 `perf-presented-echo`，同时检查和测试 App 库与 `perf_scenarios`。
+性能测量中，只有窗格矩阵的 head 计时构建启用此 feature。
+固定的 base、分配计数示例、常规对比和上一版本检查均不启用。
 
 S2 回显时间线的 App 访问器只在同时具备 `perf-echo-trace` 与 `perf_echo_timeline_api` 时才被调用，其他构建
 编译的都是报告 `cfg-off` 的一侧。四种组合各有一个持续维护的检查步骤与测试步骤：两者皆无

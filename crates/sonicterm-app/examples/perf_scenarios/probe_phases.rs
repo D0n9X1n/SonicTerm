@@ -267,6 +267,12 @@ impl Probe {
                         return;
                     }
                     self.observe_flood(phase);
+                    if self.matrix.is_some() {
+                        if let Err(reason) = self.matrix_observe(Instant::now(), false) {
+                            self.invalidate(event_loop, reason);
+                            return;
+                        }
+                    }
                     if self.image.present.take_redraw_request() {
                         self.request_image_redraw(event_loop);
                     }
@@ -478,7 +484,11 @@ impl Probe {
     /// transport, so the caller's finish transports the phase exactly once.
     pub(super) fn finalize_phase(&mut self, phase: &PhaseSpec) -> Option<String> {
         self.end_flood_watch(phase);
-        if self.plan.scenario == "S13" && phase.name == "typing" {
+        if self.matrix.is_some() && matches!(phase.name, "typing" | "flood") {
+            if let Err(reason) = self.matrix_finish() {
+                return Some(reason);
+            }
+        } else if self.plan.scenario == "S13" && phase.name == "typing" {
             // When: S13's typing ends, every role pane's grid is read for the geometry check.
             self.role_grids = (0..self.plan.roles.len())
                 .map(|role| {
@@ -543,8 +553,10 @@ impl Probe {
             // When: a test forced a delivery problem, it stands in for ConPTY's on any host.
             return Some(reason.clone());
         }
-        if scenarios::BUILD_HOST == Host::Windows {
-            // When: the host is Windows, ConPTY's delivery is checked against what the roles printed.
+        if scenarios::BUILD_HOST == Host::Windows
+            || (self.matrix.is_some() && self.plan.scenario == "S3")
+        {
+            // When: ConPTY or a matrix control delivered a flood, require the exact rows and retained tail.
             return self.delivery_problem();
         }
         None
@@ -809,7 +821,9 @@ mod probe_phases_tests;
 impl Probe {
     /// Whether `phase` is one of S13's measured phases, whose flood progress is watched.
     fn watches_flood(&self, phase: &PhaseSpec) -> bool {
-        self.plan.scenario == "S13" && matches!(phase.name, "typing" | "tail")
+        self.matrix.is_none()
+            && self.plan.scenario == "S13"
+            && matches!(phase.name, "typing" | "tail")
     }
 
     /// S13: a measured phase begins; its flood progress is accounted from now.

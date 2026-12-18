@@ -174,6 +174,9 @@ jobs:
       # example is its sole caller, so each host lints it with that feature too.
       - name: Lint perf scenarios with the echo trace
         run: cargo clippy --locked -p sonicterm-app --example perf_scenarios --features perf-echo-trace -- -D warnings
+
+      - name: Lint App and scenario harness with presented echo
+        run: cargo clippy --locked -p sonicterm-app --lib --example perf_scenarios --features perf-presented-echo -- -D warnings
       # Every harness API cfg's code compiles only with its cfg, which perf-compare sets when both refs
       # have the entry's methods; each host lints all of them at once, with the counters they need.
       - name: Lint perf scenarios with the harness API cfgs
@@ -448,6 +451,9 @@ jobs:
       - name: Run scenario harness unit tests with the echo trace
         run: cargo test --locked -p sonicterm-app --example perf_scenarios --features perf-echo-trace
 
+      - name: Run App and scenario tests with presented echo
+        run: cargo test --locked -p sonicterm-app --lib --example perf_scenarios --features perf-presented-echo
+
       - name: Run scenario harness unit tests with the harness API cfgs
         shell: bash
         run: python3 scripts/harness-target.py --cfgs perf_atlas_retry_api,perf_s10_attribution_api,perf_completeness_api,perf_dispatch_timeline_api,perf_echo_timeline_api,perf_guard_spans_api,perf_taskbar_progress_api -- cargo test --locked -p sonicterm-app --example perf_scenarios --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim
@@ -676,6 +682,9 @@ jobs:
       # example is its sole caller, so each host lints it with that feature too.
       - name: Lint perf scenarios with the echo trace
         run: cargo clippy --locked -p sonicterm-app --example perf_scenarios --features perf-echo-trace -- -D warnings
+
+      - name: Lint App and scenario harness with presented echo
+        run: cargo clippy --locked -p sonicterm-app --lib --example perf_scenarios --features perf-presented-echo -- -D warnings
       # Every harness API cfg's code compiles only with its cfg, which perf-compare sets when both refs
       # have the entry's methods; each host lints all of them at once, with the counters they need.
       - name: Lint perf scenarios with the harness API cfgs
@@ -1011,6 +1020,9 @@ jobs:
 
       - name: Run scenario harness unit tests with the echo trace
         run: cargo test --locked -p sonicterm-app --example perf_scenarios --features perf-echo-trace
+
+      - name: Run App and scenario tests with presented echo
+        run: cargo test --locked -p sonicterm-app --lib --example perf_scenarios --features perf-presented-echo
 
   windows-tests-harness-api:
     name: Windows scenario harness API cfg tests
@@ -1484,6 +1496,9 @@ jobs:
       # example is its sole caller, so each host lints it with that feature too.
       - name: Lint perf scenarios with the echo trace
         run: cargo clippy --locked -p sonicterm-app --example perf_scenarios --features perf-echo-trace -- -D warnings
+
+      - name: Lint App and scenario harness with presented echo
+        run: cargo clippy --locked -p sonicterm-app --lib --example perf_scenarios --features perf-presented-echo -- -D warnings
       # Every harness API cfg's code compiles only with its cfg, which perf-compare sets when both refs
       # have the entry's methods; each host lints all of them at once, with the counters they need.
       - name: Lint perf scenarios with the harness API cfgs
@@ -1515,6 +1530,9 @@ jobs:
 
       - name: Run scenario harness unit tests with the echo trace
         run: cargo test --locked -p sonicterm-app --example perf_scenarios --features perf-echo-trace
+
+      - name: Run App and scenario tests with presented echo
+        run: cargo test --locked -p sonicterm-app --lib --example perf_scenarios --features perf-presented-echo
 
       - name: Run scenario harness unit tests with the harness API cfgs
         shell: bash

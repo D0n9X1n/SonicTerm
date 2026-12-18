@@ -127,10 +127,13 @@ before assignment remains outside the parent-crash containment guarantee.
 
 The Windows policy defaults to strict: surviving descendants fail mixed tests,
 doctests, workspace scripts, and native steps, including compiler helpers in
-those steps. Among standalone commands, only `clippy`, `doc`,
-`doc-resource-features`, `release-windows`, `windows-perf-build`, `perf-scenarios-counters-clippy`, and
-`perf-scenarios-frame-texture-clippy` permit forced compilation cleanup after target exit 0, complete capture and
-protocol, and verified job emptiness. `perf-compare.py`'s own Cargo builds, the
+those steps. Only these standalone table steps permit forced compilation cleanup:
+`clippy`, `app-library-clippy`, `perf-scenarios-counters-clippy`,
+`perf-scenarios-frame-texture-clippy`, `perf-scenarios-echo-trace-clippy`,
+`perf-scenarios-presented-echo-clippy`, `perf-scenarios-harness-api-clippy`,
+`perf-scenarios-harness-api-echo-trace-clippy`, `doc`, `doc-resource-features`,
+`release-windows` and `windows-perf-build`. Acceptance requires target exit 0,
+complete capture and protocol, a reaped bootstrap and a verified empty job without errors. `perf-compare.py`'s own Cargo builds, the
 gate's `PERF_BUILDS` outside the table, permit it too: MSVC's linker can leave
 its `vctip.exe` helper running after Cargo exits. Their result is `CLEANED_NOT_NATURAL`, not
 `PASS`. Logs and JSON preserve the original unsigned target exit, policy, job
@@ -141,7 +144,8 @@ Mixed cold steps can still fail; no process-name exemption changes that boundary
 
 On Windows, `pty-close-baseline`, `windows-warp-allocator`, `windows-conpty-forms`,
 `perf-scenarios-tests`, `perf-scenarios-counters-tests`,
-`perf-scenarios-frame-texture-tests`, and `perf-scenarios-echo-trace-tests` first
+`perf-scenarios-frame-texture-tests`, `perf-scenarios-echo-trace-tests` and
+`perf-scenarios-presented-echo-tests` first
 compile the same selected tests with `--no-run` inserted before `--`, or appended
 when there is no `--`. Feature arguments remain unchanged. The harness-API test
 steps keep their separate target-only compilation path; they do not use this
@@ -540,6 +544,11 @@ counter code is built, tested and linted on every host. `perf-scenarios-frame-te
 in the harness's frame-texture reading. On Windows the feature tests run in the
 `windows-tests-harness-features` shard instead, consuming the exact-run `windows-glyph-oracle` artifact, so CI runs each
 feature's tests exactly once per platform rather than in the plain tests' job.
+
+`perf-scenarios-presented-echo-clippy` and `perf-scenarios-presented-echo-tests`
+lint and test both the App library and `perf_scenarios` with `perf-presented-echo`.
+Among performance workloads, only the pane matrix's timed head build enables it.
+The pinned base, allocation example, ordinary comparisons and previous-release checks do not.
 
 The S2 echo timeline's App accessor is named only with both `perf-echo-trace` and
 `perf_echo_timeline_api`, and every other build compiles the side that reports

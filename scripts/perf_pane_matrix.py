@@ -11,7 +11,9 @@ Role order is layout order; foreground is role 1 for a split, 0 otherwise. Each 
 pane ID, cols/rows, alive/loaded flags, parsed load_bytes (excluding echo), progress_ns advances
 and max_gap_ns over [go_ns, end_ns], the workload interval, not process lifetime. In that clock,
 window-input samples bind sequential index, pane, input and inject_ns to the matching PTY echo
-and presented revision. Omissions retain the injection and reason, with null echo and present.
+and presented revision. The trusted slot side fixes proof_source and every credited present.source:
+legacy-guarded on the pinned base, committed on the head. Omissions retain the injection and reason,
+with null echo and present.
 The producer reports credited, omitted, p95_ns and p99_ns except for S3, which has no typing.
 
 Malformed or incomplete evidence raises ValueError, never a partial verdict. A comparable cell returns
@@ -42,6 +44,7 @@ CELLS = tuple(f"{panes}:{load}" for panes in (1, 2, 4, 8, 16, 32)
 SETTINGS = dict(short=False, counters=False, laps=False, alloc=False, managed=True, runs=3)
 # Three accepted runs a side consume the first six slots of the comparison scheduler.
 ORDER = perf_statistics.AbbaSchedule.PATTERN + perf_statistics.AbbaSchedule.PATTERN[:2]
+PROOF_SOURCE = {"base": "legacy-guarded", "head": "committed"}
 SYMBOLS = "abcdefghijklmnopqrstuvwxyz0123456789"
 OMISSIONS = ("lock-busy", "echo-during-frame", "revision-changed", "no-candidate")
 SECOND_NS = 1_000_000_000
@@ -127,7 +130,7 @@ def _roles(record: dict, count: int, load: str) -> tuple[tuple, int, int]:
     return tuple(grids), roles[foreground]["pane"], delivered
 
 
-def _latency(record: dict, pane: int, count: int) -> dict:
+def _latency(record: dict, pane: int, count: int, proof: str) -> dict:
     """Reconstruct every credit from the foreground input, echo and frame, never from reported percentiles."""
     samples = record.get("samples")
     _require(isinstance(samples, list) and len(samples) == count, f"expected {count} inputs")
@@ -153,7 +156,7 @@ def _latency(record: dict, pane: int, count: int) -> dict:
             and _unsigned(event.get("time_ns")) for event in (echo, present)), f"invalid echo or present {index}")
         # An echo first seen during dispatch cannot prove what that frame presented.
         _require(echo.get("source") == "pty" and echo.get("character") == character
-                 and last_revision < echo["revision"] == present["revision"]
+                 and present.get("source") == proof and last_revision < echo["revision"] == present["revision"]
                  and _positive(present.get("seq")) and present["seq"] > last_seq and _unsigned(present.get("start_ns"))
                  and injected < echo["time_ns"] <= present["start_ns"] <= present["time_ns"] <= record["end_ns"],
                  f"stale or wrong frame {index}")
@@ -178,9 +181,17 @@ def validate_trial(record: dict, expected: dict, cell: str, slot: int) -> dict:
     _require(isinstance(record, dict) and _matches(record.get("identity"), expected) and record.get("cell") == cell
              and _positive(record.get("slot")) and record["slot"] == slot and record.get("side") == side
              and record.get("sha") == expected[side + "_sha"], f"{cell} slot {slot}: stale or mismatched identity")
+    result = measured_facts(record, cell, side)
+    result["display"] = _linux(record) if expected["platform"] == "linux" else None
+    return result
+
+
+def measured_facts(record: dict, cell: str, side: str) -> dict:
+    """Check the workload immediately; display teardown can be proven only after the last trial."""
     _require(_positive(record.get("schema_version")) and record["schema_version"] == 1
              and _matches(record.get("settings"), SETTINGS) and record.get("status") == "valid"
              and _unsigned(record.get("exit_code")) and record["exit_code"] == 0, "invalid trial settings or status")
+    _require(record.get("proof_source") == PROOF_SOURCE[side], "wrong presentation proof source")
     cleanup = record.get("cleanup")
     _require(isinstance(cleanup, dict) and cleanup.get("settled") is True and cleanup.get("problems") == []
              and cleanup.get("survivors") == [], "unsettled trial cleanup")
@@ -189,13 +200,12 @@ def validate_trial(record: dict, expected: dict, cell: str, slot: int) -> dict:
              and _positive(record.get("peak_rss_bytes")), "invalid interval, CPU or peak RSS")
     count, load = cell.split(":")
     grids, pane, delivered = _roles(record, int(count), load)
-    display = _linux(record) if expected["platform"] == "linux" else None
-    result = dict(grids=grids, display=display, cpu_s=record["cpu_s"], peak_rss_bytes=record["peak_rss_bytes"])
+    result = dict(grids=grids, cpu_s=record["cpu_s"], peak_rss_bytes=record["peak_rss_bytes"])
     if load == "control-S3":
         _require(record.get("samples") == [] and not {"credited", "omitted", "p95_ns", "p99_ns"}.intersection(record),
                  "unexpected S3 latency data")
     else:
-        result.update(_latency(record, pane, 200 if load == "control-S2" else 600))
+        result.update(_latency(record, pane, 200 if load == "control-S2" else 600, PROOF_SOURCE[side]))
     if delivered:
         # The median and the 98% gate need the exact byte/time ratio, not its rounded display value.
         result["throughput_bps"] = Fraction(delivered * SECOND_NS, record["end_ns"] - record["go_ns"])

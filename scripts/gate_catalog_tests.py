@@ -124,6 +124,27 @@ class TableTests(unittest.TestCase):
                 cargo = [command for command in commands if command.startswith("cargo ")]
                 self.assertEqual(cargo[0], gate_harness.command_text(step), job)
 
+    def test_presented_echo_checks_the_library_and_harness_on_every_desktop(self):
+        # The committed presentation path spans the App and its example. Neither target alone covers it.
+        jobs = gate_workflow.ci_job_commands(gate_test_fixture.WORKFLOW)
+        common = "--locked -p sonicterm-app --lib --example perf_scenarios --features perf-presented-echo"
+        for suffix, command, required in (
+            ("clippy", f"cargo clippy {common} -- -D warnings", ("macos-core", "windows-checks", "linux-core")),
+            ("tests", f"cargo test {common}", ("macos-smoke", "windows-tests-harness-features", "linux-core")),
+        ):
+            with self.subTest(command=command):
+                name = f"perf-scenarios-presented-echo-{suffix}"
+                steps = [step for step in gate_catalog.STEPS if step.id == name]
+                self.assertEqual(len(steps), 1, name)
+                step = steps[0]
+                self.assertEqual(gate_harness.command_text(step), command)
+                self.assertEqual((step.hosts, step.ci_jobs, step.evidence), (gate_model.HOSTS, required, "local"))
+                self.assertEqual((step.timeout_s, step.prerequisites), (900, ("rust", "native")))
+                for host in gate_model.HOSTS:
+                    self.assertIn(step, gate_cli.select_steps(host))
+                self.assertCountEqual([job for job, pairs in jobs.items() for _label, line in pairs if line == command],
+                                      required)
+
     def test_macos_clipboard_acceptance_is_explicit_and_serialized(self):
         # The general pasteboard is touched only by one exact ignored test outside the parallel workspace invocation.
         name = "app::misc::clipboard::misc_clipboard_native_macos_tests::native_pasteboard_paste_action_reaches_real_pty"

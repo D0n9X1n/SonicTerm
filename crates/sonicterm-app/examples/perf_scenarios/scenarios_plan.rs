@@ -546,6 +546,7 @@ pub(crate) fn plan_for(id: &str, variant: &str, short: bool, host: Host) -> Opti
         _ => return None,
     };
     Some(Plan {
+        matrix: None,
         scenario: spec.id,
         variant,
         short,

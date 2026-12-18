@@ -20,10 +20,19 @@ pub(super) fn admit(request: &RunArgs, counter: Option<fn() -> u64>) -> Result<(
 }
 
 fn check_request(request: &RunArgs, counter: Option<fn() -> u64>) -> Result<(), String> {
-    if !matches!(request.scenario, "S2" | "S3" | "S7")
-        || request.variant != "default"
+    let allowed = match request.matrix {
+        Some(cell) => {
+            let plan = cell.plan();
+            !request.short && (request.scenario, request.variant) == (plan.scenario, plan.variant)
+        }
+        None => {
+            request.short
+                && matches!(request.scenario, "S2" | "S3" | "S7")
+                && request.variant == "default"
+        }
+    };
+    if !allowed
         || !request.managed
-        || !request.short
         || request.laps
         || request.counters
         || request.capture_delivery
@@ -33,7 +42,7 @@ fn check_request(request: &RunArgs, counter: Option<fn() -> u64>) -> Result<(), 
         })
     {
         // When: the request is not a timed driver run, Linux has no comparable measurement to make.
-        return Err("Linux requires managed short S2/S3/S7 default with a full harness hash and no extra modes".into());
+        return Err("Linux requires managed short S2/S3/S7 default or a full pane matrix cell, a full harness hash and no extra modes".into());
     }
     Ok(())
 }
@@ -174,7 +183,8 @@ pub(super) struct Linux {
     native_focused_at_go: bool,
     has_focus_at_go: bool,
     focus_lost: bool,
-    go_ns: Option<u64>,
+    pub(super) go_ns: Option<u64>,
+    pub(super) go_instant: Option<Instant>,
     end_ns: Option<u64>,
     phase_start_seq: std::collections::BTreeMap<&'static str, u64>,
     pub(super) present_deadline: Option<Instant>,
@@ -216,7 +226,7 @@ impl Linux {
         }
         if let WindowEvent::Focused(focused) = event {
             self.native_focus = *focused;
-            self.focus_lost |= self.go_ns.is_some() && !focused;
+            self.focus_lost |= self.go_ns.is_some() && self.end_ns.is_none() && !focused;
         }
         // XInput emits a position immediately after Enter or FocusIn, possibly across a modifier reset.
         match event {
@@ -257,7 +267,10 @@ impl Linux {
             return Err("main X11 window not focused at GO".into());
         }
         let stamp = stamp.ok_or("missing monotonic clock at GO")?;
+        // Pair the two monotonic clocks before filesystem latency can shift the trace.
+        let instant = Instant::now();
         self.marker(scratch, "linux-go.json", stamp)?;
+        self.go_instant = Some(instant);
         self.go_ns = Some(stamp);
         Ok(())
     }
@@ -271,6 +284,11 @@ impl Linux {
             return Err("main X11 window lost focus during measurement".into());
         }
         Ok(())
+    }
+
+    pub(super) fn finish_matrix(&mut self, scratch: &Path) -> Result<u64, String> {
+        self.end(scratch, monotonic_ns())?;
+        self.end_ns.ok_or_else(|| "no Linux matrix end clock".into())
     }
 
     fn document(&self) -> Value {
@@ -302,6 +320,10 @@ impl Probe {
         reason: Option<String>,
     ) -> (Status, Option<String>) {
         let Some(state) = self.linux.as_mut() else { return (status, reason) };
+        if self.plan.matrix.is_some() && state.end_ns.is_some() {
+            // When: the measured matrix phase wrote its own boundary, teardown cannot move it.
+            return (status, reason);
+        }
         let end = state.end(&self.scratch, monotonic_ns());
         if let (Status::Valid, Err(problem)) = (status, end) {
             // When: end evidence fails, revoke success without reclassifying a timeout or blocked run.
@@ -334,7 +356,7 @@ struct Scroll {
 
 fn required(scenario: &str) -> &'static [&'static str] {
     match scenario {
-        "S2" => &["typing"],
+        "S2" | "S13" => &["typing"],
         "S3" => &["flood"],
         "S7" => &["print", "scroll"],
         _ => &[],
@@ -404,17 +426,22 @@ impl Probe {
         Ok(true)
     }
 
-    /// The same retained-tail oracle as ConPTY, plus the short workload's exact geometry and bytes.
+    /// The same retained-tail oracle as ConPTY, plus the workload's exact geometry and bytes.
     pub(super) fn linux_flood(&mut self) -> Option<String> {
         self.linux.as_ref()?.flood.as_ref()?;
         let failure = if self.sentinel_roles == [0] {
-            self.flood_problem(0, 200_000, &workload::fixtures(&self.plan))
+            self.flood_problem(
+                0,
+                if self.plan.short { 200_000 } else { 2_000_000 },
+                &workload::fixtures(&self.plan),
+            )
         } else {
             Some("missing Linux flood role".into())
         };
         let flood = self.linux.as_mut()?.flood.as_mut()?;
         flood.sentinel_row = self.sentinel_rows[0];
-        let failure = failure.or_else(|| flood.problem(self.grid, self.throughput));
+        let failure =
+            failure.or_else(|| flood.problem(self.grid, self.throughput, self.plan.short));
         flood.verified = failure.is_none();
         failure
     }
@@ -453,7 +480,9 @@ impl Probe {
                 Some("Linux needs 200 reconciled samples and a credited echo".into())
             }
             "S3" => match &state.flood {
-                Some(flood) if flood.verified => flood.problem(self.grid, self.throughput),
+                Some(flood) if flood.verified => {
+                    flood.problem(self.grid, self.throughput, self.plan.short)
+                }
                 _ => Some("Linux flood delivery not verified".into()),
             },
             _ => None,
@@ -462,20 +491,30 @@ impl Probe {
 }
 
 impl Flood {
-    fn problem(&self, grid: Option<(u16, u16)>, throughput: Option<Throughput>) -> Option<String> {
+    fn problem(
+        &self,
+        grid: Option<(u16, u16)>,
+        throughput: Option<Throughput>,
+        short: bool,
+    ) -> Option<String> {
         let (Some((cols, _)), Some(ready), Some(sentinel)) =
             (grid, self.ready_row, self.sentinel_row)
         else {
             return Some("missing flood geometry".into());
         };
+        let factor = if short { 1 } else { 10 };
         if cols == 0
             || !throughput.is_some_and(|rate| {
-                rate.bytes == 5_642_880 && rate.seconds.is_finite() && rate.seconds > 0.0
+                rate.bytes == 5_642_880 * factor && rate.seconds.is_finite() && rate.seconds > 0.0
             })
         {
-            return Some("invalid short flood width, bytes or elapsed time".into());
+            return Some("invalid flood width, bytes or elapsed time".into());
         }
-        row_count_mismatch(ready, sentinel, 200_000 + 40_960 * 127_u64.div_ceil(u64::from(cols)))
+        row_count_mismatch(
+            ready,
+            sentinel,
+            factor * (200_000 + 40_960 * 127_u64.div_ceil(u64::from(cols))),
+        )
     }
 }
 

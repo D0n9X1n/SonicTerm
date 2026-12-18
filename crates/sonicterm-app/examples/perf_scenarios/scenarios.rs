@@ -753,6 +753,8 @@ pub(crate) struct Plan {
     pub(crate) focused: bool,
     /// Each role's workload, in role order; role 0 is the first tab's shell.
     pub(crate) roles: Vec<Workload>,
+    /// Hosted pane matrix selection; ordinary catalog plans never set this.
+    pub(crate) matrix: Option<MatrixCell>,
     /// Actions that open roles 1 and later, or arrange tabs, before GO.
     pub(crate) setup: Vec<SetupAction>,
     /// Phases, actions and checkpoints after GO.
@@ -831,6 +833,12 @@ pub(crate) const TRIM_EXPERIMENT: &str = "s12-short-trim";
 #[cfg(test)]
 #[path = "scenarios_tests.rs"]
 mod scenarios_tests;
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
+#[path = "scenarios_matrix.rs"]
+mod matrix;
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
+pub(crate) use matrix::MatrixCell;
 
 #[path = "scenarios_plan.rs"]
 mod plan;
