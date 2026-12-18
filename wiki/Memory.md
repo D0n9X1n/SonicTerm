@@ -346,7 +346,10 @@ Renderer memory is separate because it is window-owned rather than pane-owned:
   inline-image allocation order and emitted draws, the kitty placeholder index,
   row spans, underlines,
   underline owners, staged ranges, tofu, pane rects, column edges and row keys),
-  kept between assembled frames. Every restoration clears
+  kept between assembled frames. Selection, search and IME preedit borrow the
+  active pane's glyph column edges. If clipping skipped that pane, assembly
+  fills the slot using current geometry. Backgrounds keep separate slots.
+  The lease returns the edges even on retry or unwinding. Every restoration clears
   each vector and holds it within its cap: glyphs and quads 4 MiB each; overlay
   glyphs, overlay quads, images, emitted image draws, row spans, underlines and
   tofu 1 MiB each; pane fills, pane rects and staged ranges 64 KiB each; underline owners,

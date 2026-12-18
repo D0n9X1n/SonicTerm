@@ -508,27 +508,18 @@ impl GpuRenderer {
             inline_media_changed,
         );
 
-        // build the active pane's shared device-pixel-snapped
-        // column-edge cache once per frame, hoisted above every overlay
-        // path. Every overlay anchored to the active pane (selection,
-        // cursor, copy-mode, quick-select, hyperlink, search-highlight,
-        // underline-decoration, IME preedit) reads its x edges from
-        // this cache so it stays edge-aligned with adjacent glyph cells
-        // at fractional DPI. Integer scales (1.0/2.0) are an identity
-        // fast path inside `snap_to_device_pixels`, so mac dHash
-        // baselines stay green by construction. Per diagnosis,
-        // per-pane bg fill builds its OWN cache (see the per-pane bg
-        // loop below) — it MUST NOT share the active pane's cache.
-        let active_snapped_cell_x: Vec<f32> =
-            build_snapped_cell_x(active_origin_x, self.cell_w, grid.cols());
-
         self.assemble_backgrounds(geometry, inputs, scratch, now);
+
+        // Backgrounds use their own per-pane slots. Selection, search and preedit share the
+        // active glyph edges so their cell boundaries agree even at fractional scale.
+        let (scratch, active_snapped_cell_x) =
+            scratch_lease.overlay_parts(plan.active_index, active_origin_x, cell_w, grid.cols());
 
         self.assemble_selection(
             geometry,
             inputs,
             scratch,
-            &active_snapped_cell_x,
+            active_snapped_cell_x,
             active_rows,
             &mut frame_recolor,
         );
@@ -552,7 +543,7 @@ impl GpuRenderer {
             field_selection_bg,
             field_selection_fg,
             search_ime_anchor,
-        } = self.assemble_search(geometry, inputs, scratch, &active_snapped_cell_x);
+        } = self.assemble_search(geometry, inputs, scratch, active_snapped_cell_x);
 
         self.assemble_messages(geometry, inputs, scratch, read_only_badge, search_bar_layout);
 
@@ -571,7 +562,7 @@ impl GpuRenderer {
             geometry,
             inputs,
             scratch,
-            &active_snapped_cell_x,
+            active_snapped_cell_x,
             search_ime_anchor,
             &palette_layout,
         );

@@ -348,7 +348,12 @@ impl ScratchHome {
         let mut state = self.state.borrow_mut();
         state.lent = true;
         let scratch = state.held.take().unwrap_or_default();
-        ScratchLease { home: self.clone(), scratch: Some(scratch), pass: PassEnd::Incomplete }
+        ScratchLease {
+            home: self.clone(),
+            scratch: Some(scratch),
+            overlay_edges: None,
+            pass: PassEnd::Incomplete,
+        }
     }
 
     /// Take the scratch back from the lease that held it: finish it by how its `pass` ended and
@@ -417,6 +422,8 @@ impl ScratchHome {
 pub(crate) struct ScratchLease {
     home: ScratchHome,
     scratch: Option<FrameScratch>,
+    /// The active glyph slot and its buffer, split out while overlays mutate the draw lists.
+    overlay_edges: Option<(usize, Vec<f32>)>,
     /// How the pass ended so far: `Incomplete` until assembly produced a drawable frame.
     pass: PassEnd,
 }
@@ -432,6 +439,33 @@ impl ScratchLease {
         self.scratch.as_ref().expect("a live lease holds the scratch")
     }
 
+    /// Lend the active pane's glyph edges alongside the mutable draw lists once per pass.
+    pub(super) fn overlay_parts(
+        &mut self,
+        active_index: usize,
+        origin_x: f32,
+        cell_w: f32,
+        cols: u16,
+    ) -> (&mut FrameScratch, &[f32]) {
+        let scratch = self.scratch.as_mut().expect("a live lease holds the scratch");
+        // Even slots belong to glyphs, odd slots to backgrounds. Restore clears every slot,
+        // and even a zero-column glyph pass writes one edge, so empty means the pane was clipped.
+        let slot = 2 * active_index;
+        if scratch.snapped.get(slot).is_none_or(Vec::is_empty) {
+            fill_snapped_slot(
+                &mut scratch.snapped,
+                &mut scratch.snapped_peak,
+                slot,
+                origin_x,
+                cell_w,
+                cols,
+            );
+        }
+        let (_, edges) =
+            self.overlay_edges.insert((slot, std::mem::take(&mut scratch.snapped[slot])));
+        (scratch, edges)
+    }
+
     /// Record that assembly produced a drawable frame, so the restore trims by this pass's use.
     /// The lease itself then travels with the frame to presentation.
     pub(crate) fn complete(&mut self) {
@@ -443,8 +477,11 @@ impl ScratchLease {
 // on an `Err`, a retry, a fallback or unwinding, so no exit loses the buffers.
 impl Drop for ScratchLease {
     fn drop(&mut self) {
-        if let Some(scratch) = self.scratch.take() {
-            // The lease holds the scratch until it drops, so it returns it here.
+        if let Some(mut scratch) = self.scratch.take() {
+            if let Some((slot, edges)) = self.overlay_edges.take() {
+                // Return the loan before finish clears and caps all slots, including on unwind.
+                scratch.snapped[slot] = edges;
+            }
             self.home.restore(scratch, self.pass);
         }
     }

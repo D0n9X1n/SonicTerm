@@ -255,6 +255,24 @@ fn plans_ignore_the_glyph_cache() {
     assert!(!planner.contains("row_glyph_cache") && !planner.contains("RowGlyphCache"));
 }
 
+/// Count the unconditional allocating edge builds in the assembly coordinator. The glyph pass
+/// already fills the active slot for visible panes, including partial plans with no emitted rows.
+#[test]
+fn active_overlay_edges_need_no_second_build_in_assembly() {
+    let assembly = method_body(crate::core::CORE_SOURCE, "    pub(super) fn assemble_frame(");
+    let glyphs = include_str!("core_assemble_glyph_rows.rs");
+    assert_eq!(glyphs.matches("frame_scratch::fill_snapped_slot(").count(), 1);
+    let start = assembly.find("self.assemble_glyph_rows(").unwrap();
+    let end = assembly.find("self.assemble_transients(").unwrap();
+    let overlays = &assembly[start..end];
+    for phase in ["assemble_selection", "assemble_search", "assemble_preedit"] {
+        let call = overlays.split_once(phase).unwrap().1.split_once(';').unwrap().0;
+        assert!(call.contains("active_snapped_cell_x"), "{phase} consumes the shared edges");
+    }
+    assert_eq!(overlays.matches("build_snapped_cell_x(").count(), 0, "duplicate edge builds");
+    assert_eq!(overlays.matches(".overlay_parts(").count(), 1, "one loan for all overlays");
+}
+
 #[test]
 fn run_flush_clones_no_cells() {
     // Style runs borrow the grid's cells: the row walk records runs as slices of borrowed cells

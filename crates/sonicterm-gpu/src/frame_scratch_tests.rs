@@ -225,6 +225,81 @@ fn an_incomplete_pass_keeps_every_warm_edge_slot() {
     assert_eq!(after, before, "an incomplete pass kept {after} of {before} edge bytes");
 }
 
+/// A second pane's overlays borrow its glyph allocation, not the first pane's or the background's.
+/// Keep the allocating oracle alive as a positive control so its address cannot be recycled.
+#[test]
+fn active_overlay_edges_reuse_the_glyph_allocation_across_passes() {
+    let home = ScratchHome::new();
+    let mut warm = None;
+    for (origin, complete) in [(17.25, true), (17.25, false), (23.75, true)] {
+        let mut lease = home.lease();
+        let scratch = lease.get();
+        for (slot, left, cols) in [(0, 0.0, 40), (2, origin, 81), (3, origin, 81)] {
+            fill_snapped_slot(
+                &mut scratch.snapped,
+                &mut scratch.snapped_peak,
+                slot,
+                left,
+                7.5,
+                cols,
+            );
+        }
+        let glyph_buffer = scratch.snapped[2].as_ptr();
+        let background = scratch.snapped[3].as_ptr();
+        assert_eq!(*warm.get_or_insert(glyph_buffer), glyph_buffer);
+        let expected = crate::core::build_snapped_cell_x(origin, 7.5, 81);
+        assert_ne!(expected.as_ptr(), glyph_buffer, "a separate build allocates");
+        let (scratch, edges) = lease.overlay_parts(1, origin, 7.5, 81);
+        assert_eq!(edges.as_ptr(), glyph_buffer, "no additional overlay allocation");
+        assert_eq!(edges, expected.as_slice());
+        assert_eq!(scratch.snapped[3].as_ptr(), background);
+        assert_eq!(scratch.snapped[3], expected);
+        if complete {
+            lease.complete();
+        }
+    }
+}
+
+/// A clipped pane skips the glyph loop. Its overlay edges must still be built from this frame's
+/// geometry, then cleared and returned even on unwind; the shared cap also covers that buffer.
+#[test]
+fn active_overlay_edges_fill_a_skipped_slot_and_trim_on_restore() {
+    let home = ScratchHome::new();
+    let mut lease = home.lease();
+    let (_, edges) = lease.overlay_parts(1, 5.25, 8.25, 90);
+    let first = edges.as_ptr();
+    assert_eq!(edges, crate::core::build_snapped_cell_x(5.25, 8.25, 90).as_slice());
+    lease.complete();
+    drop(lease);
+    let warm = home.retained_amount();
+    assert!(warm.bytes >= 91 * std::mem::size_of::<f32>());
+    let mut lease = home.lease();
+    assert!(lease.held().snapped[2].is_empty());
+    assert_eq!(lease.held().snapped[2].as_ptr(), first);
+    let (_, edges) = lease.overlay_parts(1, 9.75, 7.5, 80);
+    assert_eq!(edges.as_ptr(), first);
+    assert_eq!(edges, crate::core::build_snapped_cell_x(9.75, 7.5, 80).as_slice());
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _lease = lease;
+        panic!("overlay assembly unwinds");
+    }));
+    assert!(unwound.is_err());
+    assert_eq!(home.retained_amount().bytes, warm.bytes);
+    let mut lease = home.lease();
+    let scratch = lease.get();
+    assert_eq!(scratch.snapped[2].as_ptr(), first);
+    for slot in 0..5 {
+        fill_snapped_slot(&mut scratch.snapped, &mut scratch.snapped_peak, slot, 0.0, 1.0, 65_000);
+    }
+    assert!(snapped_bytes(&scratch.snapped) > SNAPPED_CAP_BYTES);
+    let (_, edges) = lease.overlay_parts(2, 0.0, 1.0, 65_000);
+    assert_eq!(edges.len(), 65_001);
+    drop(lease);
+    assert!(home.retained_amount().bytes <= SNAPPED_CAP_BYTES);
+    home.release_held();
+    assert_eq!(home.retained_amount().bytes, 0);
+}
+
 #[test]
 fn every_scratch_vector_is_held_within_its_own_cap() {
     // Each draw vector has its own byte cap, listed here independently of the module: a pass that
