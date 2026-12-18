@@ -54,7 +54,8 @@ use super::PaneState;
 /// remedy differs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PaneRetention {
-    /// On-screen cells, their prompt regions, and their rare-attribute boxes.
+    /// Visible rows, prompts, rare attributes and grid containers, plus view-only storage.
+    /// The shared view counter, slots and displaced rows add bytes but no live rows.
     pub grid_visible: ResourceAmount,
     /// Scrollback history.
     pub grid_history: ResourceAmount,

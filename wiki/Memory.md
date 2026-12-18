@@ -12,7 +12,7 @@ This page explains what those figures count; protocol and atlas details are in
 | Owner | Exact bound | Behavior at the bound |
 | --- | --- | --- |
 | Grid geometry | axis ≤ 4,096; one visible screen ≤ 524,288 cells; visible + history + saved primary ≤ 1,048,576 cells | dimensions and requested history are clamped |
-| Grid retained storage | `MAX_GRID_CELLS × size_of::<Cell>()`, about 24 MiB on the current build, shared by visible/history/saved primary; a history row is charged its stored cells, not its width | compact row capacity, then drop oldest history in 64-row blocks; scroll-path checks are amortized every 512 rows, and read history's running totals instead of summing its rows |
+| Grid retained storage | `MAX_GRID_CELLS × size_of::<Cell>()`, about 24 MiB on the current build, shared by visible rows, history, the saved primary and grid views; a history row is charged its stored cells, not its width | compact row capacity, then drop oldest history in 64-row blocks; scroll-path checks are amortized every 512 rows, and read history's running totals instead of summing its rows |
 | Cell combining extras | 64 UTF-8 bytes per cell | additional zero-width data is not retained |
 | OSC 8 registry | 16,384 links, 8 KiB per URI, 1 KiB per client id, 8 MiB of shared strings and tables | reclaim entries no retained cell references, then admit; otherwise refuse the new link |
 | Escape sequence | 1 MiB | discard through its terminator |
@@ -68,8 +68,10 @@ images. The larger formula is the pre-convergence bound,
 and remains the bound when the required one-image-per-pane floor itself exceeds
 the target.
 
-The grid’s approximate 24 MiB figure is also one shared bound, not “24 MiB of
-scrollback plus the visible screen.” `[terminal].scrollback` sets a row limit;
+The grid’s approximate 24 MiB figure is a shared trim target, not “24 MiB of
+scrollback plus the visible screen.” It is not a hard heap limit. A full live
+screen and a saved primary or pinned rows can exceed it even with no history
+left to trim. `[terminal].scrollback` sets a row limit;
 cell count and retained bytes can bind first when rows carry hyperlinks,
 combining marks, or non-default underline metadata.
 
@@ -206,7 +208,7 @@ One pane report contains nine disjoint seams:
 
 | Field | Owned memory |
 | --- | --- |
-| `grid_visible_bytes` | visible rows, prompt storage, and rare cell attributes |
+| `grid_visible_bytes` | visible rows, prompts, rare attributes and grid containers, plus the shared view counter, viewport slots and rows held only by views; count shared storage once, without adding to the row count |
 | `grid_history_bytes` | retained scrollback rows, each charged its stored cells (a trimmed row's prefix and one fill cell) |
 | `grid_alternate_bytes` | saved primary screen while the alternate screen is active |
 | `parser_bytes` | in-flight escape and media-capture buffers |

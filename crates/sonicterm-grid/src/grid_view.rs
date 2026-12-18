@@ -1,6 +1,90 @@
 //! A viewport shares only the displayed lines. History coordinates and live damage remain distinct.
 
 use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// A grid's view-only heap charge. Keep one handle per owner, not one charge per reader.
+/// The counter block survives the grid when a frame or a reaper still holds it.
+#[derive(Debug, Clone, Default)]
+pub struct ViewRetention {
+    bytes: Arc<AtomicUsize>,
+}
+
+impl ViewRetention {
+    /// Bytes outside `Grid::retained_amount`: the counter block, viewport slot vectors and
+    /// displaced rows. Items are zero: only grid-owned row containers count toward row limits.
+    /// The enclosing publication owns the inline GridView value and any outer Arc header.
+    // Ordering: a Relaxed load of bytes reads a gauge, not the contents of any row.
+    #[must_use]
+    pub fn retained_amount(&self) -> ResourceAmount {
+        let bytes = self.bytes.load(Ordering::Relaxed);
+        // One atomic byte gauge plus Arc's strong and weak counts, independent of subscriber count.
+        ResourceAmount {
+            bytes: bytes + size_of::<AtomicUsize>() + 2 * size_of::<usize>(),
+            items: 0,
+        }
+    }
+
+    // Ordering: Relaxed adds bytes only; publication synchronizes the actual rows.
+    fn add(&self, bytes: usize) {
+        self.bytes.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    // Ordering: Relaxed subtracts bytes only; it does not order access to view data.
+    fn release(&self, bytes: usize) {
+        self.bytes.fetch_sub(bytes, Ordering::Relaxed);
+    }
+}
+
+/// The grid slot is the sole writer. Only its departure can transfer ownership to views.
+#[derive(Debug)]
+pub(crate) struct SharedLine {
+    pub(super) line: Line,
+    retention: ViewRetention,
+    displaced: AtomicUsize,
+}
+
+impl SharedLine {
+    pub(super) const BYTES: usize = size_of::<Self>() + 2 * size_of::<usize>();
+
+    pub(super) fn new(line: Line, retention: &ViewRetention) -> Self {
+        Self { line, retention: retention.clone(), displaced: AtomicUsize::new(0) }
+    }
+}
+
+impl std::ops::Deref for SharedLine {
+    type Target = Line;
+
+    fn deref(&self) -> &Line {
+        &self.line
+    }
+}
+
+// Lifecycle: dropping a RowSlot transfers a pinned row to view retention. Moving it to history does not.
+impl Drop for RowSlot {
+    // Ordering: Relaxed is enough for displaced because final Arc drop synchronizes with this slot.
+    fn drop(&mut self) {
+        if let Self::Shared(shared) = self {
+            if Arc::get_mut(shared).is_none() {
+                let bytes = SharedLine::BYTES
+                    + shared.approx_capacity_byte_size()
+                    + shared.fat_attribute_bytes();
+                shared.retention.add(bytes);
+                shared.displaced.store(bytes, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+// Lifecycle: only the last Arc to SharedLine retires the displaced charge, even after Grid dies.
+impl Drop for SharedLine {
+    fn drop(&mut self) {
+        let bytes = *self.displaced.get_mut();
+        if bytes != 0 {
+            self.retention.release(bytes);
+        }
+    }
+}
 
 /// An immutable frame's viewport and the grid state that produced it.
 /// Absolute row lookups outside the captured viewport return `None`, even for retained history.
@@ -23,11 +107,12 @@ pub struct GridView {
     size_generation: u64,
     dirty_generation: u64,
     slots: Vec<ViewSlot>,
+    retention: ViewRetention,
 }
 
 #[derive(Debug)]
 struct ViewSlot {
-    line: Arc<Line>,
+    line: Arc<SharedLine>,
     content_seq: u64,
     // The planner consumes live dirt even for offscreen rows. Keep these indexed by live row,
     // not by the absolute row of `line`, so the two bounded arrays can use one allocation.
@@ -36,6 +121,32 @@ struct ViewSlot {
 }
 
 impl Grid {
+    /// Shared accounting for this grid's entire family of views, including its saved primary.
+    #[must_use]
+    pub fn view_retention(&self) -> ViewRetention {
+        self.views.clone()
+    }
+
+    /// Additional heap needed to freeze this viewport under the same exclusive grid borrow.
+    /// Does not reserve space for later writes, resize or a future alternate screen.
+    #[must_use]
+    pub fn view_allocation_bytes(&self, top: Option<u64>) -> usize {
+        let history = self.scrollback_len();
+        let start = top.unwrap_or(history as u64).min(history as u64) as usize;
+        let rows = usize::from(self.rows);
+        let headers = (start..start + rows)
+            .filter(|&index| {
+                if index < history {
+                    self.scrollback.needs_promotion(index)
+                } else {
+                    // When: index is beyond history, price only still-inline live rows.
+                    matches!(self.visible[index - history], RowSlot::Owned(_))
+                }
+            })
+            .count();
+        rows * size_of::<ViewSlot>() + headers * SharedLine::BYTES
+    }
+
     /// Freeze the screen-height range starting at `top`, clamped to the live bottom (`None`).
     /// Promotion changes only storage ownership. No cell, dirty or content stamp is rewritten.
     #[must_use]
@@ -60,7 +171,9 @@ impl Grid {
                 live_dirty_stamp: self.dirty_stamps[slot],
             });
         }
+        self.views.add(slots.capacity() * size_of::<ViewSlot>());
         GridView {
+            retention: self.views.clone(),
             identity: self.identity,
             cols: self.cols,
             rows: self.rows,
@@ -79,6 +192,15 @@ impl Grid {
             dirty_generation: self.dirty_generation(),
             slots,
         }
+    }
+}
+
+// Lifecycle: GridView owns its slots; the last SharedLine reference releases each displaced row.
+impl Drop for GridView {
+    fn drop(&mut self) {
+        let bytes = self.slots.capacity() * size_of::<ViewSlot>();
+        drop(std::mem::take(&mut self.slots));
+        self.retention.release(bytes);
     }
 }
 
@@ -214,7 +336,7 @@ impl GridView {
 
     /// Borrow a displayed row in the captured grid's absolute coordinates.
     pub fn row_at_abs(&self, abs: u64) -> Option<&Row> {
-        self.slot_at_abs(abs).map(|slot| slot.line.as_ref())
+        self.slot_at_abs(abs).map(|slot| &slot.line.line)
     }
 
     /// Content sequence of the displayed absolute row, or `None` outside the view.

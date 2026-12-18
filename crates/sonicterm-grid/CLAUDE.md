@@ -52,6 +52,10 @@ cargo test -p sonicterm-grid
 - `Grid::freeze_view` shares only displayed rows. `RowSlot` promotes a row
   on first capture. Edit through its COW path, but use `unique` for optional
   compaction. Never detach a pinned row just to recover spare capacity.
+  Each shared row has one owning grid slot. When it leaves that slot, account
+  for its storage in `ViewRetention` until the final view drops. Add the view
+  charge once per grid family, including its saved primary. History trimming
+  includes this charge but cannot reclaim live or still-pinned storage.
 - The hyperlink registry shares one `Arc<str>` per URI and per client id
   between its tables and charges each allocation once; lookup is two hashes,
   never a scan.

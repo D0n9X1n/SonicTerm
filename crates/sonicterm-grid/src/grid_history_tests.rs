@@ -46,7 +46,8 @@ fn clear_scrollback_preserves_live_stamps_and_rebases_prompt_identity() {
     for character in "live".chars() {
         grid.put_char(character, Color::Indexed(2), Color::Indexed(4), CellFlags::BOLD);
     }
-    let visible = grid.visible.clone();
+    // Copy the logical lines, never the slots that own their view charges.
+    let visible: Vec<_> = grid.rows_iter().cloned().collect();
     let stamps = grid.row_content_seq.clone();
     let cursor = grid.cursor;
     let sequence = grid.content_seq();
@@ -59,7 +60,7 @@ fn clear_scrollback_preserves_live_stamps_and_rebases_prompt_identity() {
 
     assert!(grid.scrollback.is_empty());
     assert_eq!(grid.scrollback.capacity(), 0);
-    assert_eq!(grid.visible, visible);
+    assert!(grid.rows_iter().eq(&visible), "clearing history changed live rows");
     assert_eq!(grid.row_content_seq, stamps);
     assert_eq!(grid.cursor, cursor);
     assert!(grid.pending_wrap());

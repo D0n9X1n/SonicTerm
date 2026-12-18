@@ -890,7 +890,7 @@ pty queues panes=<count> resident_bytes=<bytes> input_queued_bytes=<bytes>
 
 | 字段 | 归属内容 | 首先处理 |
 | --- | --- | --- |
-| `grid_visible_bytes` | 当前屏幕行、提示符存储、稀有属性及网格容器开销 | 无需处理，其中包含屏幕本身 |
+| `grid_visible_bytes` | 当前屏幕行、提示符、稀有属性和网格容器，以及共享的视图计数器、视口行槽和仅由视图保留的行；每份分配只计一次 | 视图释放所持行后复查；屏幕本身仍计入 |
 | `grid_history_bytes` | 保留的回滚缓冲 | 必要时调低 `scrollback` |
 | `grid_alternate_bytes` | 备用屏幕激活时保存的主屏幕行和历史 | 退出全屏程序 |
 | `parser_bytes` | 处理中的转义序列或媒体捕获缓冲 | 下一次采样复查；通常只是瞬时占用 |

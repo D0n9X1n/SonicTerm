@@ -190,6 +190,10 @@ and line storage.
 `Grid::freeze_view` shares only the displayed rows. `GridView` retains their
 absolute coordinates and content stamps. Dirty stamps refer to live rows;
 scrollback slots cannot acknowledge hidden live content.
+`Grid::view_retention` tracks the shared counter, viewport slot buffers and
+rows held only by views. Add its byte count once to the grid region totals,
+not once per view. `Grid::view_allocation_bytes` prices the next freeze under
+the same grid borrow; it does not reserve space for later writes.
 
 **Read:** `src/{grid,grid_view,line,hyperlink}.rs`.
 

@@ -59,7 +59,11 @@ impl PaneRetention {
 #[must_use]
 pub fn measure_pane(pane: &PaneState) -> Option<PaneRetention> {
     let parser = pane.parser.try_lock()?;
-    let regions = parser.grid().retained_amount_by_region();
+    let grid = parser.grid();
+    let regions = grid.retained_amount_by_region();
+    // Read both sides of a row's ownership transfer under the same parser guard. The view
+    // counter covers both screens and excludes rows still charged to a grid region.
+    let grid_visible = add(regions.visible, grid.view_retention().retained_amount());
     let hyperlink_bytes = parser.hyperlinks().retained_bytes();
     let hyperlink_items = parser.hyperlinks().len();
     let parser_amount = parser.retained_amount();
@@ -88,7 +92,7 @@ pub fn measure_pane(pane: &PaneState) -> Option<PaneRetention> {
     });
 
     Some(PaneRetention {
-        grid_visible: regions.visible,
+        grid_visible,
         grid_history: regions.history,
         grid_alternate: regions.alternate,
         parser: parser_amount,

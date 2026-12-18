@@ -119,7 +119,8 @@ impl Grid {
     /// Bytes cover visible, history, saved-primary and alternate cell storage
     /// including reserved row capacity, the heap allocations behind cells'
     /// rare-attribute boxes, and retained prompt regions. Items count retained
-    /// row containers.
+    /// row containers. Add [`Grid::view_retention`]'s charge once per grid for the shared
+    /// counter block, view vectors and backing allocations no longer owned by either screen.
     ///
     /// Hyperlink *targets* are deliberately excluded: the registry that owns
     /// the URI strings meters and bounds them separately, so counting them
@@ -201,6 +202,10 @@ impl Grid {
         GridRegionAmounts { visible, history, alternate }
     }
 
+    fn retained_with_views(&self) -> usize {
+        self.retained_amount().bytes.saturating_add(self.views.retained_amount().bytes)
+    }
+
     pub(super) fn enforce_retained_capacity_budget(&mut self) {
         let visible_bytes = self.rows_iter().map(Line::approx_capacity_byte_size).sum::<usize>();
         let visible_budget_bytes = MAX_VISIBLE_GRID_CELLS as usize * std::mem::size_of::<Cell>();
@@ -221,8 +226,8 @@ impl Grid {
         // at one column with hyperlinks, 63 MiB at eighty. Reported tracked
         // held exactly, so the reporting was honest and the comparison was not.
         let budget_bytes = MAX_GRID_CELLS as usize * std::mem::size_of::<Cell>();
-        if self.retained_amount().bytes <= budget_bytes && !self.capacity_excess_is_material() {
-            // When: `retained_amount().bytes <= budget_bytes` and excess is immaterial, skip compaction.
+        if self.retained_with_views() <= budget_bytes && !self.capacity_excess_is_material() {
+            // When: retained_with_views fits budget_bytes and excess is immaterial, skip compaction.
             return;
         }
         for row in &mut self.visible {
@@ -242,14 +247,13 @@ impl Grid {
         // shrink: scrollback rows. `bounded_scrollback_rows` bounds them by
         // cell count alone, which understates a linked row by up to 2.7x, so
         // rows are dropped here until what the grid *reports* fits.
-        self.trim_scrollback_to_reported_budget(budget_bytes);
-
         if let Some(primary) = self.alt_screen.as_mut() {
             for row in &mut primary.visible {
                 row.shrink_capacity_to_fit();
             }
             primary.scrollback.shrink_rows();
         }
+        self.trim_scrollback_to_reported_budget(budget_bytes);
     }
 
     /// Drop the oldest scrollback until the reported figure fits the budget.
@@ -267,20 +271,33 @@ impl Grid {
     /// history's running totals and walks only the visible rows, so a block
     /// costs the rows it drops.
     pub(super) fn trim_scrollback_to_reported_budget(&mut self, budget_bytes: usize) {
-        // A grid with no history cannot trim, and one already inside the budget
-        // has nothing to do.
-        if self.scrollback.is_empty() || self.retained_amount().bytes <= budget_bytes {
-            // When: `self.scrollback.is_empty()` or retained bytes fit `budget_bytes`, skip trimming.
+        if self.primary_screen().scrollback.is_empty() || self.retained_with_views() <= budget_bytes
+        {
+            // When: primary_screen has no scrollback or retained_with_views fits, no eviction is needed.
             return;
         }
-
         const TRIM_BLOCK_ROWS: usize = 64;
-        while !self.scrollback.is_empty() && self.retained_amount().bytes > budget_bytes {
-            let removed = TRIM_BLOCK_ROWS.min(self.scrollback.len());
-            drop(self.drain_scrollback_prefix(removed));
+        while !self.primary_screen().scrollback.is_empty()
+            && self.retained_with_views() > budget_bytes
+        {
+            let removed = TRIM_BLOCK_ROWS.min(self.primary_screen().scrollback.len());
+            if let Some(primary) = self.alt_screen.as_mut() {
+                // Fold the saved primary's evictions into the active clock exactly once.
+                drop(primary.drain_scrollback_prefix(removed));
+                self.scrollback_evicted = self
+                    .scrollback_evicted
+                    .saturating_add(std::mem::take(&mut primary.scrollback_evicted));
+            } else {
+                // When: alt_screen is absent, draining the active primary already advances its clock.
+                drop(self.drain_scrollback_prefix(removed));
+            }
             self.budget_trimmed_rows = self.budget_trimmed_rows.saturating_add(removed as u64);
         }
-        compact_scrollback_capacity(&mut self.scrollback);
+        let history = self
+            .alt_screen
+            .as_mut()
+            .map_or(&mut self.scrollback, |primary| &mut primary.scrollback);
+        compact_scrollback_capacity(history);
     }
 
     /// `true` when rows are holding materially more capacity than they use.

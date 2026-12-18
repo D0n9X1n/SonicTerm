@@ -79,7 +79,7 @@ fn frozen_compact_history_charges_each_shared_header_once_and_preserves_storage(
     let trimmed = grid.freeze_row(1).unwrap();
     assert!(cluster.is_clustered() && trimmed.is_trimmed());
     assert!(std::sync::Arc::ptr_eq(&trimmed, &grid.freeze_row(1).unwrap()));
-    let header = std::mem::size_of::<Line>() + 2 * std::mem::size_of::<usize>();
+    let header = std::mem::size_of::<SharedLine>() + 2 * std::mem::size_of::<usize>();
     assert_eq!(grid.retained_amount().bytes, before + 2 * header);
     assert_eq!(grid.scrollback_approx_bytes(), payload);
     assert!(grid.scrollback.totals_match_rows());
@@ -186,7 +186,7 @@ fn frozen_view_clamps_to_live_and_promotes_only_displayed_rows() {
     let start = visits();
     let view = grid.freeze_view(Some(790));
     assert_eq!(visits() - start, usize::from(grid.rows));
-    let header = std::mem::size_of::<Line>() + 2 * std::mem::size_of::<usize>();
+    let header = std::mem::size_of::<SharedLine>() + 2 * std::mem::size_of::<usize>();
     assert_eq!(grid.retained_amount().bytes - before, 4 * header);
     assert_eq!(view.scrollback_len(), 1000);
     assert_eq!(view.slot_abs(0), Some(790));

@@ -1112,7 +1112,7 @@ The nine seam fields are disjoint and sum to `total_bytes`:
 
 | Field | What it owns | First response |
 | --- | --- | --- |
-| `grid_visible_bytes` | current screen rows, prompt storage, rare attributes, and grid-container overhead | no action; this includes the screen |
+| `grid_visible_bytes` | current screen rows, prompts, rare attributes and grid containers, plus the shared view counter, viewport slots and rows held only by views; each allocation counts once | check again after views release their rows; the screen itself stays charged |
 | `grid_history_bytes` | retained scrollback | lower `scrollback` if needed |
 | `grid_alternate_bytes` | saved primary-screen rows and history while the alternate screen is active | leave the full-screen program |
 | `parser_bytes` | in-flight escape or media-capture buffers | recheck the next sample; normally transient |

@@ -23,6 +23,8 @@ thread_local! {
     /// teardown) allocate while a test measures, and the `MEASURE` lock cannot serialize them.
     /// A const-initialized `Cell` has no destructor, so reaching it never allocates or re-enters.
     static ALLOC_EVENTS: CountCell<usize> = const { CountCell::new(0) };
+    // Exact signed deltas for fixtures that allocate and free entirely on this thread.
+    static LOCAL_BYTES: CountCell<isize> = const { CountCell::new(0) };
 }
 
 /// Count one allocation event on the calling thread; a thread already tearing down its locals is skipped.
@@ -37,6 +39,7 @@ unsafe impl GlobalAlloc for Counting {
     // SAFETY: `layout` must be valid; the byte and event counts are allocation-free before forwarding it unchanged.
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         LIVE_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+        let _ = LOCAL_BYTES.try_with(|bytes| bytes.set(bytes.get() + layout.size() as isize));
         note_alloc_event();
         // SAFETY: `layout` is the exact valid layout received under `GlobalAlloc::alloc`.
         unsafe { System.alloc(layout) }
@@ -44,6 +47,7 @@ unsafe impl GlobalAlloc for Counting {
     // SAFETY: `ptr` and its original `layout` must match; allocation-free bookkeeping cannot re-enter deallocation.
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         LIVE_BYTES.fetch_sub(layout.size(), Ordering::Relaxed);
+        let _ = LOCAL_BYTES.try_with(|bytes| bytes.set(bytes.get() - layout.size() as isize));
         // SAFETY: `ptr` and original `layout` are forwarded unchanged from the valid deallocation call.
         unsafe { System.dealloc(ptr, layout) }
     }
@@ -51,6 +55,9 @@ unsafe impl GlobalAlloc for Counting {
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         LIVE_BYTES.fetch_add(new_size.saturating_sub(layout.size()), Ordering::Relaxed);
         LIVE_BYTES.fetch_sub(layout.size().saturating_sub(new_size), Ordering::Relaxed);
+        let _ = LOCAL_BYTES.try_with(|bytes| {
+            bytes.set(bytes.get() + new_size as isize - layout.size() as isize);
+        });
         note_alloc_event();
         // SAFETY: `ptr`, original `layout`, and `new_size` are forwarded unchanged under `GlobalAlloc::realloc`.
         unsafe { System.realloc(ptr, layout, new_size) }
@@ -719,4 +726,193 @@ fn allocation_events_ignore_other_threads() {
     // Spawning and joining allocate a few events of their own on this thread (the handle and its
     // shared packet); the other thread's hundred boxes must not appear.
     assert!(events < 20, "{events} events counted on the measuring thread");
+}
+
+/// No other test thread's allocations can mask a missing header, rare box or slot vector.
+fn check_view_heap(grid: &Grid, baseline: isize) {
+    let owned = grid.retained_amount();
+    assert_eq!(owned, grid.retained_amount_by_region().total());
+    let extra = grid.view_retention().retained_amount();
+    assert_eq!(extra.items, 0);
+    assert_eq!(LOCAL_BYTES.with(CountCell::get) - baseline, (owned.bytes + extra.bytes) as isize);
+}
+
+/// Independent views share unchanged storage. Replacing a pinned row leaves its old payload
+/// charged exactly once until the last reader lets go, whichever view finishes first.
+#[test]
+fn view_heap_tracks_overwrites_and_either_release_order() {
+    let _serialised = MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for reverse in [false, true] {
+        let baseline = LOCAL_BYTES.with(CountCell::get);
+        let mut grid = Grid::new(80, 4);
+        for row in 0..grid.rows {
+            let cell = &mut grid.row_mut(row)[0];
+            cell.set_hyperlink(Some(HyperlinkId(7)));
+            cell.set_extras(Some("\u{0301}".into()));
+        }
+        check_view_heap(&grid, baseline);
+        let first = grid.freeze_view(None);
+        check_view_heap(&grid, baseline);
+        grid.row_mut(0)[0] = Cell::default();
+        let next = grid.freeze_view(None);
+        check_view_heap(&grid, baseline);
+        for row in 0..grid.rows {
+            grid.row_mut(row)[0] = plain('y');
+        }
+        check_view_heap(&grid, baseline);
+        assert_eq!(first.row_at_abs(0).unwrap()[0].extras(), Some("\u{0301}"));
+        let (early, late) = if reverse { (next, first) } else { (first, next) };
+        drop(early);
+        check_view_heap(&grid, baseline);
+        drop(late);
+        check_view_heap(&grid, baseline);
+        drop(grid);
+        assert_eq!(LOCAL_BYTES.with(CountCell::get), baseline);
+    }
+}
+
+/// Compact history may leave both screens before the consumer drops it. The independent
+/// accounting handle must still describe every remaining allocation after Grid itself dies.
+#[test]
+fn view_heap_survives_eviction_resize_screen_swap_and_grid_drop() {
+    let _serialised = MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let baseline = LOCAL_BYTES.with(CountCell::get);
+    let mut grid = Grid::new(80, 3);
+    grid.row_mut(1)[0].set_hyperlink(Some(HyperlinkId(9)));
+    grid.scroll_up(2);
+    let expected = grid.view_allocation_bytes(Some(0));
+    let before = LOCAL_BYTES.with(CountCell::get);
+    let primary = grid.freeze_view(Some(0));
+    assert_eq!(LOCAL_BYTES.with(CountCell::get) - before, expected as isize);
+    assert!(primary.row_at_abs(0).unwrap().is_clustered());
+    assert!(primary.row_at_abs(1).unwrap().is_trimmed());
+    check_view_heap(&grid, baseline);
+    grid.set_scrollback_limit(0);
+    check_view_heap(&grid, baseline);
+    grid.enter_alt_screen();
+    let alternate = grid.freeze_view(None);
+    check_view_heap(&grid, baseline);
+    grid.resize(63, 2);
+    check_view_heap(&grid, baseline);
+    grid.leave_alt_screen();
+    check_view_heap(&grid, baseline);
+    let receipt = grid.view_retention();
+    drop(grid);
+    assert_eq!(
+        LOCAL_BYTES.with(CountCell::get) - baseline,
+        receipt.retained_amount().bytes as isize
+    );
+    drop(alternate);
+    assert_eq!(
+        LOCAL_BYTES.with(CountCell::get) - baseline,
+        receipt.retained_amount().bytes as isize
+    );
+    assert_eq!(primary.row_at_abs(1).unwrap()[0].hyperlink(), Some(HyperlinkId(9)));
+    drop(primary);
+    assert_eq!(
+        LOCAL_BYTES.with(CountCell::get) - baseline,
+        receipt.retained_amount().bytes as isize
+    );
+    drop(receipt);
+    assert_eq!(LOCAL_BYTES.with(CountCell::get), baseline);
+}
+
+/// No allocation on the unpinned ASCII path, including after the last frame lets go.
+/// Replacing a pinned row repeatedly must never retain earlier generations.
+#[test]
+fn view_heap_churn_releases_each_generation() {
+    let _serialised = MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let baseline = LOCAL_BYTES.with(CountCell::get);
+    let mut grid = Grid::new(80, 4);
+    let receipt = grid.view_retention();
+    let empty = receipt.retained_amount();
+    for _ in 0..128 {
+        let before = alloc_events();
+        grid.goto(0, 0);
+        grid.put_char('a', Color::Default, Color::Default, CellFlags::empty());
+        assert_eq!(alloc_events(), before);
+        let held = grid.freeze_view(None);
+        grid.row_mut(0)[0].ch = 'b';
+        let replacement = grid.freeze_view(None);
+        check_view_heap(&grid, baseline);
+        assert_eq!(held.row_at_abs(0).unwrap()[0].ch, 'a');
+        assert_eq!(replacement.row_at_abs(0).unwrap()[0].ch, 'b');
+        drop((held, replacement));
+        assert_eq!(receipt.retained_amount(), empty);
+        check_view_heap(&grid, baseline);
+    }
+}
+
+/// Destroy the grid while the viewport still points into its compact history and live screen.
+/// Same-thread allocator deltas exclude concurrent test-runner bookkeeping down to the byte.
+#[test]
+fn view_heap_grid_drop_transfers_still_shared_backings() {
+    let _serialised = MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let held = || LOCAL_BYTES.with(CountCell::get);
+    let baseline = held();
+    let mut grid = Grid::new(80, 3);
+    let receipt = grid.view_retention();
+    let empty = receipt.retained_amount();
+    grid.row_mut(1)[0].set_hyperlink(Some(HyperlinkId(9)));
+    grid.row_mut(2)[0].set_extras(Some("\u{0301}".into()));
+    grid.scroll_up(2);
+    let view = grid.freeze_view(Some(0));
+    for row in 0..3 {
+        assert!(std::ptr::eq(grid.row_at_abs(row).unwrap(), view.row_at_abs(row).unwrap()));
+    }
+    check_view_heap(&grid, baseline);
+    drop(grid);
+    let extra = receipt.retained_amount();
+    assert_eq!(extra.items, 0);
+    assert_eq!(held() - baseline, extra.bytes as isize);
+    assert!(view.row_at_abs(0).unwrap().is_clustered());
+    assert!(view.row_at_abs(1).unwrap().is_trimmed());
+    assert_eq!(view.row_at_abs(1).unwrap()[0].hyperlink(), Some(HyperlinkId(9)));
+    assert_eq!(view.row_at_abs(2).unwrap()[0].extras(), Some("\u{0301}"));
+    drop(view);
+    assert_eq!(receipt.retained_amount(), empty);
+    assert_eq!(held() - baseline, empty.bytes as isize);
+    drop(receipt);
+    assert_eq!(held(), baseline);
+}
+
+/// A distinct last column keeps each linked row flat, forcing the byte ceiling ahead of
+/// the row limit. Re-pin the oldest history for each amortized budget check.
+#[test]
+fn view_heap_oldest_pins_stay_bounded_across_byte_trims() {
+    let _serialised = MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let baseline = LOCAL_BYTES.with(CountCell::get);
+    let mut grid = Grid::new(512, 8);
+    grid.set_scrollback_limit(usize::MAX);
+    let receipt = grid.view_retention();
+    let empty = receipt.retained_amount();
+    let fill_interval = |grid: &mut Grid| {
+        for _ in 0..512 {
+            let mut linked = plain('x');
+            linked.set_hyperlink(Some(HyperlinkId(7)));
+            grid.row_mut(0).fill_range(0, 511, linked);
+            grid.scroll_up(1);
+        }
+    };
+    fill_interval(&mut grid);
+    for _ in 0..3 {
+        let trimmed = grid.budget_trimmed_rows();
+        let evicted = grid.scrollback_evicted();
+        let oldest = grid.freeze_view(Some(0));
+        let pinned = receipt.retained_amount();
+        fill_interval(&mut grid);
+        let removed = grid.budget_trimmed_rows() - trimmed;
+        assert!(removed >= u64::from(grid.rows));
+        assert_eq!(grid.scrollback_evicted() - evicted, removed);
+        assert!(grid.scrollback_len() > 0);
+        assert!(receipt.retained_amount().bytes > pinned.bytes);
+        assert_eq!(oldest.row_at_abs(0).unwrap()[0].hyperlink(), Some(HyperlinkId(7)));
+        check_view_heap(&grid, baseline);
+        assert!(grid.retained_amount().bytes + receipt.retained_amount().bytes <= budget());
+        drop(oldest);
+        assert_eq!(receipt.retained_amount(), empty);
+        check_view_heap(&grid, baseline);
+    }
+    drop((grid, receipt));
+    assert_eq!(LOCAL_BYTES.with(CountCell::get), baseline);
 }

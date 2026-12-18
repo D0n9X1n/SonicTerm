@@ -3,6 +3,8 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
+pub(crate) use grid_view::SharedLine;
+
 // Value types live in `sonicterm-types` so non-engine crates can use them
 // without depending on this crate. Re-exported here for source compatibility:
 // every existing `use sonicterm_grid::grid::{Cell, CellFlags, Color, Pos}` keeps
@@ -28,10 +30,9 @@ pub type Row = Line;
 
 /// Rows stay inline until a view needs an independent lifetime. The slot, not `Line`, owns sharing.
 #[derive(Debug)]
-#[cfg_attr(test, derive(Clone, PartialEq, Eq))]
 pub(crate) enum RowSlot {
     Owned(Line),
-    Shared(Arc<Line>),
+    Shared(Arc<SharedLine>),
 }
 
 impl RowSlot {
@@ -45,10 +46,14 @@ impl RowSlot {
 
     #[inline]
     pub(crate) fn edit(&mut self) -> &mut Line {
-        match self {
-            Self::Owned(line) => line,
-            Self::Shared(line) => Arc::make_mut(line),
+        if let Self::Shared(shared) = self {
+            if Arc::strong_count(shared) > 1 {
+                // A pinned payload needs a new writable row, but no Arc until the next freeze.
+                *self = Self::Owned(shared.line.clone());
+            }
         }
+        // Only this slot can create a reader of a unique line, and no Weak handles escape.
+        self.unique().expect("exclusive grid row")
     }
 
     /// Count a row buffer only if a scroll edit actually detached it. A concurrent view drop can
@@ -66,7 +71,7 @@ impl RowSlot {
     fn unique(&mut self) -> Option<&mut Line> {
         match self {
             Self::Owned(line) => Some(line),
-            Self::Shared(line) => Arc::get_mut(line),
+            Self::Shared(line) => Arc::get_mut(line).map(|shared| &mut shared.line),
         }
     }
 
@@ -78,21 +83,21 @@ impl RowSlot {
         }
     }
 
-    pub(crate) fn freeze(&mut self) -> Arc<Line> {
+    pub(crate) fn freeze(&mut self, retention: &ViewRetention) -> Arc<SharedLine> {
         if let Self::Owned(line) = self {
             // An empty Vec has no buffer; move the entire existing payload into the shared header.
             let payload = std::mem::replace(line, Line::from_flat(Vec::new()));
-            *self = Self::Shared(Arc::new(payload));
+            *self = Self::Shared(Arc::new(SharedLine::new(payload, retention)));
         }
         let Self::Shared(line) = self else { unreachable!() };
         Arc::clone(line)
     }
 
-    /// The shared allocation holds the line header and Arc's two counters, not a second cell buffer.
+    /// The shared allocation holds the line, accounting fields and Arc counters, not a second cell buffer.
     pub(crate) fn shared_bytes(&self) -> usize {
         match self {
             Self::Owned(_) => 0,
-            Self::Shared(_) => std::mem::size_of::<Line>() + 2 * std::mem::size_of::<usize>(),
+            Self::Shared(_) => SharedLine::BYTES,
         }
     }
 
@@ -333,6 +338,8 @@ fn issue_grid_identity(next: &std::sync::atomic::AtomicU64) -> u64 {
 /// Terminal grid with scrollback.
 #[derive(Debug)]
 pub struct Grid {
+    // One counter block per grid, shared by both screens and surviving frame leases.
+    views: ViewRetention,
     identity: u64,
     /// Number of columns in the visible region.
     pub cols: u16,
@@ -468,6 +475,7 @@ impl Grid {
         let scrollback_limit = bounded_scrollback_rows(cols, rows, scrollback_requested_limit);
         let visible = (0..rows).map(|_| make_row(cols)).collect();
         Self {
+            views: ViewRetention::default(),
             identity: issue_grid_identity(&NEXT_GRID_IDENTITY),
             cols,
             rows,
@@ -678,16 +686,16 @@ impl Grid {
     }
 
     /// Share exactly one scrollback-absolute row without changing its content or dirty stamps.
-    fn freeze_row(&mut self, abs: u64) -> Option<Arc<Line>> {
+    fn freeze_row(&mut self, abs: u64) -> Option<Arc<SharedLine>> {
         #[cfg(test)]
         FROZEN_ROW_VISITS.with(|visits| visits.set(visits.get() + 1));
         let index = usize::try_from(abs).ok()?;
         let history = self.scrollback.len();
         if index < history {
-            self.scrollback.freeze(index)
+            self.scrollback.freeze(index, &self.views)
         } else {
             // When: index is past history, only a visible slot can supply the requested line.
-            self.visible.get_mut(index - history).map(RowSlot::freeze)
+            self.visible.get_mut(index - history).map(|slot| slot.freeze(&self.views))
         }
     }
 
@@ -715,7 +723,7 @@ thread_local! {
 
 #[path = "grid_view.rs"]
 mod grid_view;
-pub use grid_view::GridView;
+pub use grid_view::{GridView, ViewRetention};
 
 #[path = "grid_dirty.rs"]
 mod grid_dirty;

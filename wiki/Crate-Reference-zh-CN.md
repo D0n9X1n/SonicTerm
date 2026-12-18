@@ -169,6 +169,9 @@ grant 可以接纳。接纳关闭后，不再走这条正常重试路径。
 
 `Grid::freeze_view` 只共享显示的行。`GridView` 保留这些行的绝对坐标和内容戳。
 脏戳对应实时屏幕的行；历史行所在的槽位不能确认未显示的实时内容。
+`Grid::view_retention` 跟踪共享计数器、视口槽位缓冲区和仅由视图持有的行。
+计算网格各区域的总量时只加一次这些字节，不能按视图重复相加。
+`Grid::view_allocation_bytes` 计算同一次网格借用期间下一次冻结所需的额外字节，不为后续写入预留空间。
 
 **阅读：** `src/{grid,grid_view,line,hyperlink}.rs`。
 

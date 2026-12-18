@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use crate::grid::RowSlot;
+use crate::grid::{RowSlot, SharedLine, ViewRetention};
 use crate::line::Line;
 
 /// What one history row retains, including the allocation that holds a shared line.
@@ -100,11 +100,19 @@ impl History {
         self.rows.get(index).map(RowSlot::read)
     }
 
+    pub(crate) fn needs_promotion(&self, index: usize) -> bool {
+        matches!(self.rows.get(index), Some(RowSlot::Owned(_)))
+    }
+
     /// Only the header changes on promotion. Updating its delta avoids scanning the row's cells.
-    pub(crate) fn freeze(&mut self, index: usize) -> Option<Arc<Line>> {
+    pub(crate) fn freeze(
+        &mut self,
+        index: usize,
+        retention: &ViewRetention,
+    ) -> Option<Arc<SharedLine>> {
         let slot = self.rows.get_mut(index)?;
         let before = slot.shared_bytes();
-        let frozen = slot.freeze();
+        let frozen = slot.freeze(retention);
         self.totals.shared += slot.shared_bytes() - before;
         Some(frozen)
     }
