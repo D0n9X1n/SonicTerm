@@ -272,7 +272,13 @@ lists uncertain overlaps separately. Within the confirmed long overlaps,
 `long_covering_deadline` counts probes for which one such worker had already
 locked at probe start and had not yet begun unlocking at the shared deadline.
 It uses the remaining budget, not the time at which the wait returned.
-Shorter upper bounds are not retained.
+Shorter release bounds are not retained. Separately, `worker_turnover` uses the
+V1 lock records, including short sections. Each observed interval counts a
+missed probe once if the same pane's worker acquired its lock at least twice
+with both timestamps strictly after the probe started and before the shared
+deadline. A late return does not extend that interval. A skipped probe never
+counts, and incomplete intervals omit the field. This shows an intervening
+release, not whether the UI thread was running or could have taken the lock.
 The probes can alter scheduling. These observations do not assign a cause,
 change any verdict or measure the base. See [Logging](Logging).
 

@@ -209,6 +209,47 @@ class GuardCorrelationTests(unittest.TestCase):
             self.assertEqual(crossed["status"], "incomplete")
             self.assertNotIn("long_overlaps", crossed)
             self.assertNotIn("long_covering_deadline", crossed)
+            self.assertNotIn("worker_turnover", crossed)
+
+    def test_turnover_requires_two_same_pane_acquisitions_inside_the_probe_budget(self):
+        # The window contains a successful collection followed by a missed probe. A late
+        # return must not expand the budget, and only the worker of the missed pane counts.
+        import perf_guard_release
+        takes = typing_takes()
+        typing = takes[1]
+        start = typing["window"]["start_ns"]
+        typing["spans"].update(next_collection_seq=4, collections_issued=2)
+        typing["panes"].append(guard_pane(8, 1, 3, records=[
+            dict(section_seq=seq, before_lock_ns=start + offset, locked_at_ns=start + offset)
+            for seq, offset in enumerate((120, 140), 1)]))
+        common = dict(schema=1, pid=4242, take_seq=2, taken_at_ns=typing["taken_at_ns"])
+
+        def observe(pairs, subtype=2):
+            worker = typing["panes"][0]
+            records = [worker["records"][0]] + [
+                dict(section_seq=seq, before_lock_ns=start + before, locked_at_ns=start + locked)
+                for seq, (before, locked) in enumerate(pairs, 3)]
+            worker.update(records=records, next_section_seq=4 + len(pairs))
+            report = self.windows(takes)
+            digest = hashlib.sha256((self.root / "guard-correlation/1-typing.json").read_bytes()).hexdigest()
+            probe = start + (200 if subtype == 0 else 100)
+            rows = [dict(common, kind="binding", phase_index=1, phase_name="typing", run_nonce=typing["run_nonce"],
+                         harness_hash=typing["harness_hash"], sha256=digest),
+                    dict(common, kind="worker", pane_id=7, checked=len(records), dropped=0, records=[]),
+                    dict(common, kind="worker", pane_id=8, checked=2, dropped=0, records=[]),
+                    dict(common, kind="ui", dropped=0, records=[[3, 7, probe, start + 200, start + 400, subtype]])]
+            lines = [f" WARN sonic::perf_release: release_bounds {json.dumps(row)}" for row in rows]
+            return perf_guard_release.release_report(typing, report, digest, lines)["windows"]
+
+        for pairs, expected in [([], 0), ([(110, 110)], 0), ([(100, 110), (120, 130)], 0),
+                                ([(110, 120), (140, 200)], 0), ([(110, 120), (201, 210)], 0),
+                                ([(101, 101), (190, 199)], 1), ([(101, 103), (111, 112), (150, 155)], 1)]:
+            first, lost, *_ = observe(pairs)
+            self.assertEqual(first["worker_turnover"], expected, pairs)
+            self.assertNotIn("worker_turnover", lost)
+        for subtype in range(4):
+            first = observe([(110, 120), (140, 150)], subtype)[0]
+            self.assertEqual(first["worker_turnover"], int(subtype != 0))
 
     def test_worker_capacity_loss_only_allows_intervals_strictly_before_every_cutoff(self):
         # Each worker fills its candidate buffer at a different boundary. Even a window ending
@@ -252,6 +293,7 @@ class GuardCorrelationTests(unittest.TestCase):
         for window in excluded:
             self.assertEqual(window["status"], "incomplete")
             self.assertNotIn("long_overlaps", window)
+            self.assertNotIn("worker_turnover", window)
         # A missing clock fails checked accounting even if the candidate buffer is full. A
         # retained release after the next lock attempt cannot belong to this sequential worker.
         conflicting = copy.deepcopy(early)
