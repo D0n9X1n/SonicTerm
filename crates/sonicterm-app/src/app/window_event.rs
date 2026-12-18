@@ -378,6 +378,9 @@ impl App {
         }
         let Some(renderer) = self.main_renderer() else {
             // When: `renderer` is absent, no native geometry exists for this frame.
+            if let Some(window) = self.registry.windows.get_mut(&win_id) {
+                window.discard_sync_resets();
+            }
             return;
         };
         let (width, height) = renderer.logical_size();
@@ -894,12 +897,6 @@ impl App {
                 );
                 (cursor_copy, cursor_rect_copy, field_ime)
             };
-            // refresh the OS-drag tab bar
-            // snapshot so cross-window drop hit-tests see the
-            // current layout. Cross-window drops read this; an
-            // empty registry means every drop resolves to
-            // `DroppedOnEmpty` instead of a concrete destination.
-            // (moved after the renderer borrow scope below)
             // Tell the OS where the active text cursor lives so the
             // IME candidate window (pinyin candidates, Japanese
             // romaji selector, Korean Hangul composer) appears
@@ -955,6 +952,9 @@ impl App {
         }
         if let (Some(snapshot), Some(outcome)) = (frame_snapshot.as_ref(), frame_completion) {
             self.complete_window_redraw(win_id, snapshot, outcome);
+        } else if let Some(window) = self.registry.windows.get_mut(&win_id) {
+            // When: no snapshot or frame_completion exists, the window cannot spend reset credits.
+            window.discard_sync_resets();
         }
         // Only a presented attempt emits its records, numbered by the main renderer's presented count.
         let presented_seq =
@@ -987,9 +987,8 @@ impl App {
                 }
             }
         }
-        // refresh OS-drag tab bar snapshot
-        // for the main window. Outside the renderer borrow scope
-        // so the immutable self borrow doesn't conflict with `r`.
+        // Publish the current tab layout after the renderer borrow ends. Without a registered
+        // bar, cross-window drag hit-tests resolve every destination to `DroppedOnEmpty`.
         self.publish_main_window_tab_bar();
         if let Some(timer) = timing {
             timer.finish();

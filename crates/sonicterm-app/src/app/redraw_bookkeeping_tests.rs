@@ -1,0 +1,373 @@
+//! Scheduler-only allocation and ownership contracts; guarded frame assembly is outside the probes.
+
+use super::redraw_tests::{method_body, owners};
+use super::*;
+use crate::app::spawn_pane::{pack_sync_deadline, sync_word_of};
+use crate::app::visible_frame::{FrameUnavailable, LayoutInvalid};
+use crate::app::{next_pane_id, Grid, Mutex, PaneState, PaneTree, Parser, Tab, TabState};
+use crate::lib_tests::CountAllocations;
+use sonicterm_cfg::keymap::Direction;
+use sonicterm_vt::vt::SyncState;
+use std::sync::Arc;
+
+fn pane() -> PaneState {
+    PaneState::new(Arc::new(Mutex::new(Parser::new(Grid::new(2, 1)))), None)
+}
+
+// Split breadth first so the retention boundary doesn't require a deep call stack.
+fn grow(window: &mut WindowState, count: usize) {
+    let mut ids = window.tab_states[0].tree.leaves();
+    while ids.len() < count {
+        let id = next_pane_id();
+        let parent = ids[ids.len() / 2];
+        assert!(window.tab_states[0].tree.split(parent, Direction::Right, id));
+        window.panes.insert_for_test(id, pane());
+        ids.push(id);
+    }
+}
+
+fn fixture(child_role: bool, visible: usize) -> (App, WindowId) {
+    let (mut app, main, child) = owners();
+    let owner = if child_role { child } else { main };
+    let window = app.registry.windows.get_mut(&owner).unwrap();
+    grow(window, visible);
+    while window.tab_states.len() < 101 {
+        let id = next_pane_id();
+        window.panes.insert_for_test(id, pane());
+        window.tabs.insert_inactive(window.tab_states.len(), Tab::new("hidden"));
+        window.tab_states.push(TabState::new(PaneTree::leaf(id), id));
+    }
+    window.redraw.last_present = Some(Instant::now());
+    (app, owner)
+}
+
+fn counted<Value>(action: impl FnOnce() -> Value) -> (Value, u64) {
+    let counter = CountAllocations::start();
+    let value = std::hint::black_box(action());
+    (value, counter.count())
+}
+
+// Measure each operation separately. The oracle, guarded input slice and logging allocate outside it.
+#[test]
+fn warm_bookkeeping_allocates_nothing_in_either_role() {
+    let now = Instant::now();
+    let mut measurements = Vec::new();
+    for child in [false, true] {
+        for visible in [1, 4, 32] {
+            let (mut app, owner) = fixture(child, visible);
+            let window = app.registry.windows.get_mut(&owner).unwrap();
+            let ids = window.tab_states[0].tree.leaves();
+            let states: Vec<_> = ids.iter().map(|&id| (id, SyncState::default())).collect();
+            drop(window.capture_redraw_snapshot());
+            assert!(!window.visible_output_advanced());
+            assert_eq!(window.sync_wake_at(now), now);
+            window.record_attempt_sync_resets();
+            assert!(!app.abandon_synchronized_frame(owner, &states, now));
+            app.registry.windows.get_mut(&owner).unwrap().credit_sync_resets(true);
+            for round in 1..=2 {
+                let window = app.registry.windows.get_mut(&owner).unwrap();
+                for (&id, pane) in window.panes.iter() {
+                    pane.output_generation.store(id + round, Ordering::Release);
+                    pane.sync_resets.store(id, Ordering::Relaxed);
+                }
+                let (snapshot, capture) = counted(|| window.capture_redraw_snapshot());
+                assert_eq!(snapshot.panes.len(), visible + 100);
+                for (entry, &id) in snapshot.panes.iter().zip(window.panes.keys()) {
+                    assert_eq!((entry.id, entry.generation), (id, id + round));
+                }
+                window.settle_output_snapshot(&snapshot);
+                assert!(window
+                    .panes
+                    .iter()
+                    .all(|(&id, pane)| pane.observed_output_generation == id + round));
+                drop(snapshot);
+                let (advanced, visibility) = counted(|| window.visible_output_advanced());
+                assert!(!advanced);
+                let (wake, hold) = counted(|| window.sync_wake_at(now));
+                assert_eq!(wake, now);
+                let ((), record) = counted(|| window.record_attempt_sync_resets());
+                assert!(window
+                    .redraw
+                    .attempt_sync_resets
+                    .iter()
+                    .copied()
+                    .eq(ids.iter().map(|&id| (id, id))));
+                let (held, guarded) =
+                    counted(|| app.abandon_synchronized_frame(owner, &states, now));
+                assert!(!held);
+                let window = app.registry.windows.get_mut(&owner).unwrap();
+                let ((), success) = counted(|| window.credit_sync_resets(true));
+                window.record_attempt_sync_resets();
+                let ((), failed) = counted(|| window.credit_sync_resets(false));
+                let counts = [capture, visibility, hold, record, guarded, success, failed];
+                eprintln!(
+                    "owner={owner:?} child={child} visible={visible} hidden=100 round={round} \
+                     first={} last={} allocations(capture,visibility,hold,record,guarded,success,failed)={counts:?}",
+                    ids[0], ids[visible - 1]
+                );
+                measurements.push(counts);
+            }
+        }
+    }
+    assert_eq!(measurements, [[0; 7]; 12]);
+}
+
+// Retaining a clone keeps its old contents valid while a new attempt records all panes in map order.
+#[test]
+fn snapshots_preserve_identity_across_overlap_transfer_and_replacement() {
+    let (mut app, main, child) = owners();
+    let window = app.registry.windows.get_mut(&child).unwrap();
+    grow(window, 32);
+    let hidden = window.tab_states[1].active_pane;
+    let active = window.tab_states[0].active_pane;
+    window.panes[&hidden].output_generation.store(3, Ordering::Release);
+    assert!(!window.visible_output_advanced());
+    let first = window.capture_redraw_snapshot();
+    let (copy, cloning) = counted(|| first.clone());
+    window.panes[&active].output_generation.store(4, Ordering::Release);
+    let second = window.capture_redraw_snapshot();
+    assert_ne!(first.panes.as_ptr(), second.panes.as_ptr());
+    drop(first);
+    window.panes[&active].output_generation.store(5, Ordering::Release);
+    window.settle_output_snapshot(&copy);
+    assert_eq!(window.panes[&active].observed_output_generation, 0);
+    assert_eq!(window.panes[&hidden].observed_output_generation, 3);
+    window.settle_output_snapshot(&second);
+    assert_eq!(window.panes[&active].observed_output_generation, 4);
+    assert!(window.visible_output_advanced());
+    let moved = window.panes.remove_for_test(&active).unwrap();
+    let replacement = next_pane_id();
+    window.panes.insert_for_test(replacement, pane());
+    window.settle_output_snapshot(&second);
+    assert_eq!(window.panes[&replacement].observed_output_generation, 0);
+    let third = window.capture_redraw_snapshot();
+    assert!(!third.panes.iter().any(|entry| entry.id == active));
+    assert!(third.panes.iter().any(|entry| entry.id == replacement));
+    let destination = app.registry.windows.get_mut(&main).unwrap();
+    destination.panes.insert_for_test(active, moved);
+    let transferred = destination.capture_redraw_snapshot();
+    assert!(transferred.panes.iter().any(|entry| entry.id == active && entry.generation == 5));
+    assert!(copy.panes.iter().any(|entry| entry.id == active && entry.generation == 0));
+    assert_eq!(cloning, 0, "snapshot clones share the frozen buffer");
+}
+
+// Pin the absence of sorting independently of the randomized pane-map iteration order.
+#[test]
+fn generation_capture_does_not_sort_the_owner_map() {
+    let source = include_str!("redraw.rs").replace("\r\n", "\n");
+    let capture = method_body(&source, "fn capture_redraw_snapshot(");
+    assert!(!capture.contains(".sort"));
+}
+
+// A zoomed tab contributes exactly one pane, and missing leaves contribute no atomic reads or credits.
+#[test]
+fn shown_panes_match_the_leaf_oracle_and_earliest_hold() {
+    let now = crate::app::sync_clock::origin() + Duration::from_secs(5);
+    for child in [false, true] {
+        let (mut app, owner) = fixture(child, 4);
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        let ids = window.tab_states[0].tree.leaves();
+        let hidden = window.tab_states[1].active_pane;
+        window.panes[&hidden].output_generation.store(1, Ordering::Release);
+        for (&id, delay) in ids.iter().chain([&hidden]).zip([90, 30, 60, 10, 1]) {
+            let pane = &window.panes[&id];
+            let deadline = now + Duration::from_millis(delay);
+            pane.sync_deadline_word.store(pack_sync_deadline(1, deadline), Ordering::Relaxed);
+            pane.sync_word.store(
+                sync_word_of(SyncState { set: true, epoch: 1, resets: 0 }),
+                Ordering::Release,
+            );
+            pane.sync_resets.store(id, Ordering::Relaxed);
+        }
+        window.panes.remove_for_test(&ids[3]).unwrap();
+        assert_eq!(window.sync_wake_at(now), now + Duration::from_millis(30));
+        assert!(!window.visible_output_advanced());
+        window.panes[&ids[1]].output_generation.store(2, Ordering::Release);
+        assert!(window.visible_output_advanced());
+        window.record_attempt_sync_resets();
+        assert!(window
+            .redraw
+            .attempt_sync_resets
+            .iter()
+            .copied()
+            .eq(ids[..3].iter().map(|&id| (id, id))));
+        assert!(window.tab_states[0].tree.toggle_zoom(ids[0]));
+        let (advanced, visibility) = counted(|| window.visible_output_advanced());
+        let (deadline, hold) = counted(|| window.sync_wake_at(now));
+        let ((), record) = counted(|| window.record_attempt_sync_resets());
+        assert!(!advanced);
+        assert_eq!(deadline, now + Duration::from_millis(90));
+        assert_eq!(window.redraw.attempt_sync_resets, [(ids[0], ids[0])]);
+        window.tab_states.clear();
+        window.record_attempt_sync_resets();
+        assert!(window.redraw.attempt_sync_resets.is_empty());
+        assert!(!window.visible_output_advanced());
+        assert_eq!(window.sync_wake_at(now), now);
+        assert_eq!([visibility, hold, record], [0; 3]);
+    }
+}
+
+// Growing just beyond half the bound must not double capacity past the retention limit.
+#[test]
+fn warm_growth_through_the_cap_keeps_full_reusable_buffers() {
+    let (mut app, main, _) = owners();
+    let mut costs = Vec::new();
+    for size in [130, 131, 256] {
+        let window = app.registry.windows.get_mut(&main).unwrap();
+        grow(window, size);
+        let snapshot = window.capture_redraw_snapshot();
+        assert_eq!(snapshot.panes.len(), size);
+        assert!(snapshot.panes.capacity() <= 256);
+        drop(snapshot);
+        window.record_attempt_sync_resets();
+        assert_eq!(window.redraw.attempt_sync_resets.len(), size);
+        assert!(window.redraw.attempt_sync_resets.capacity() <= 256);
+        window.credit_sync_resets(false);
+        let ((), allocations) = counted(|| {
+            drop(window.capture_redraw_snapshot());
+            window.record_attempt_sync_resets();
+            window.credit_sync_resets(true);
+        });
+        eprintln!("owner={main:?} panes={size} warm_allocations={allocations}");
+        costs.push(allocations);
+    }
+    assert_eq!(costs, [0; 3]);
+}
+
+// Oversized attempts still capture and credit the last leaf, but must not pin their backing storage.
+#[test]
+fn oversized_attempts_are_complete_but_not_retained() {
+    let (mut app, main, _) = owners();
+    let window = app.registry.windows.get_mut(&main).unwrap();
+    grow(window, 257);
+    for (&id, pane) in window.panes.iter() {
+        pane.output_generation.store(id, Ordering::Release);
+        pane.sync_resets.store(id, Ordering::Relaxed);
+    }
+    let snapshot = window.capture_redraw_snapshot();
+    assert_eq!(snapshot.panes.len(), 257);
+    assert!(window.redraw.generation_buffer.is_none());
+    window.settle_output_snapshot(&snapshot);
+    assert!(window.panes.iter().all(|(&id, pane)| pane.observed_output_generation == id));
+    drop(snapshot);
+    window.record_attempt_sync_resets();
+    assert_eq!(window.redraw.attempt_sync_resets.len(), 257);
+    window.credit_sync_resets(true);
+    assert!(window.panes.iter().all(|(&id, pane)| pane.presented_sync_resets == id));
+    assert_eq!(window.redraw.attempt_sync_resets.capacity(), 0);
+    let states: Vec<_> = window.panes.keys().map(|&id| (id, SyncState::default())).collect();
+    assert!(!app.abandon_synchronized_frame(main, &states, Instant::now()));
+    let window = app.registry.windows.get_mut(&main).unwrap();
+    assert_eq!(window.redraw.attempt_sync_resets.len(), 257);
+    window.credit_sync_resets(false);
+    assert_eq!(window.redraw.attempt_sync_resets.capacity(), 0);
+    let ((), allocations) = counted(|| drop(window.capture_redraw_snapshot()));
+    assert!(allocations > 0, "a temporary snapshot is not retained");
+    assert_eq!(counted(|| window.record_attempt_sync_resets()).1, 1, "one full temporary buffer");
+}
+
+// The actual guarded set can be smaller and newer than the admission set. Never spend a discarded credit.
+#[test]
+fn guarded_replacement_supersedes_provisional_credits_without_allocating() {
+    let (mut app, owner) = fixture(false, 4);
+    let window = app.registry.windows.get_mut(&owner).unwrap();
+    let id = window.tab_states[0].active_pane;
+    for pane in window.panes.values() {
+        pane.sync_resets.store(7, Ordering::Relaxed);
+    }
+    window.record_attempt_sync_resets();
+    let guarded = [(id, SyncState { resets: 9, ..Default::default() })];
+    let (held, allocations) =
+        counted(|| app.abandon_synchronized_frame(owner, &guarded, Instant::now()));
+    assert!(!held);
+    let window = app.registry.windows.get_mut(&owner).unwrap();
+    assert_eq!(window.redraw.attempt_sync_resets, [(id, 9)]);
+    window.credit_sync_resets(true);
+    assert!(window
+        .panes
+        .iter()
+        .all(|(&key, pane)| pane.presented_sync_resets == if key == id { 9 } else { 0 }));
+    window.record_attempt_sync_resets();
+    window.credit_sync_resets(false);
+    window.credit_sync_resets(true);
+    assert_eq!(window.panes[&id].presented_sync_resets, 9);
+    assert_eq!(allocations, 0);
+}
+
+// The synchronized hold abandons provisional credits without acknowledging the guarded update.
+#[test]
+fn held_attempt_discards_credits_in_both_roles() {
+    for child in [false, true] {
+        let (mut app, owner) = fixture(child, 1);
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        let id = window.tab_states[0].active_pane;
+        window.panes[&id].sync_resets.store(7, Ordering::Relaxed);
+        window.record_attempt_sync_resets();
+        let held = SyncState { set: true, epoch: 1, resets: 0 };
+        assert!(app.abandon_synchronized_frame(owner, &[(id, held)], Instant::now()));
+        assert!(app.registry.windows[&owner].redraw.attempt_sync_resets.is_empty());
+    }
+}
+
+// All collection exits share the same reset cleanup, including when the retained limit is exceeded.
+#[test]
+fn unavailable_frames_drop_oversized_credit_storage() {
+    let mut remaining = Vec::new();
+    for why in [
+        FrameUnavailable::NoLayout,
+        FrameUnavailable::StructuralInvalid(LayoutInvalid::MissingTabState),
+        FrameUnavailable::Contended { pane_id: 1, images: false },
+    ] {
+        let (mut app, main, child) = owners();
+        for owner in [main, child] {
+            let window = app.registry.windows.get_mut(&owner).unwrap();
+            let id = window.tab_states[0].active_pane;
+            window.redraw.attempt_sync_resets = vec![(id, 9); 257];
+            app.visible_frame_unavailable(owner, why, false, Instant::now());
+            let window = app.registry.windows.get_mut(&owner).unwrap();
+            let credits = &window.redraw.attempt_sync_resets;
+            eprintln!(
+                "owner={owner:?} unavailable={why:?} remaining={} capacity={}",
+                credits.len(),
+                credits.capacity()
+            );
+            remaining.push((credits.len(), credits.capacity()));
+            window.credit_sync_resets(true);
+            remaining.push((window.panes[&id].presented_sync_resets as usize, 0));
+        }
+    }
+    assert_eq!(remaining, [(0, 0); 12]);
+}
+
+// Native-only renderer exits must abandon the attempt even if the snapshot or active pane disappeared.
+#[test]
+fn missing_renderer_and_late_noncompletion_discard_credits() {
+    for (source, renderer) in [
+        (include_str!("window_event.rs"), "self.main_renderer() else"),
+        (include_str!("child_window_redraw.rs"), "child.renderer.as_ref() else"),
+    ] {
+        let early = source.split_once(renderer).unwrap().1.split_once("return;").unwrap().0;
+        assert!(early.contains("discard_sync_resets("), "{early}");
+        let late = source.split_once("self.complete_window_redraw(win_id,").unwrap().1;
+        let abandoned = late.split_once("} else").unwrap().1.split_once('}').unwrap().0;
+        assert!(abandoned.contains("discard_sync_resets("), "{abandoned}");
+    }
+    let child = include_str!("child_window_redraw.rs");
+    let last =
+        child.split_once("timing.finish();").unwrap().1.split_once("if let Some(facts)").unwrap().0;
+    assert!(last.contains("discard_sync_resets("));
+    // Exercise the same cleanup on a headless owner, without settling the frame or losing its causes.
+    let (mut app, main, child) = owners();
+    for owner in [main, child] {
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        assert!(window.renderer.is_none());
+        let id = window.tab_states[0].active_pane;
+        window.mark_redraw(RedrawCause::Input);
+        window.panes[&id].sync_resets.store(5, Ordering::Relaxed);
+        window.record_attempt_sync_resets();
+        window.discard_sync_resets();
+        assert!(window.redraw.attempt_sync_resets.is_empty());
+        assert!(window.redraw.input_pending());
+        assert_eq!(window.panes[&id].presented_sync_resets, 0);
+    }
+}

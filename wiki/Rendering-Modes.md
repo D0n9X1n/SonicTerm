@@ -278,6 +278,14 @@ on a focus change, does not. Both redraw adapters recheck the hold under the col
 parser guards before applying receipts and abandon a held frame without settling it,
 so no clock, retry floor, receipt or cause changes.
 
+The scheduler checks for new visible output and synchronized holds by visiting the
+active tab's leaves directly, or just the zoomed pane. It does not build a temporary
+list of IDs. Admission records provisional reset counts in `attempt_sync_resets`.
+Counts read under the parser guards replace them. A failed or abandoned attempt
+discards its counts without crediting any pane. Each window reuses a reset buffer
+with capacity for up to 256 entries. Larger attempts still track every visible pane
+and release the oversized buffer when the attempt ends.
+
 ### Occlusion and surface availability
 
 Native `Occluded` events are handled per window on macOS and X11, before either

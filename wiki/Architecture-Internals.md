@@ -404,6 +404,14 @@ correctness, not only speed.
   Renderer surface, pane grids/PTYs, IME geometry, and redraw follow the same
   target before the native size commit.
 
+Before taking any frame locks, the scheduler reads the output generation of every
+pane in the window, including hidden panes. It matches each `PaneGeneration` by
+pane ID, so capture needs no sort and does not determine drawing order. A write
+after capture stays pending. Each window can reuse one generation buffer with
+capacity for at most 256 entries. An outstanding snapshot or clone keeps its own
+values; a new capture never overwrites them. Larger captures still include every
+pane, but the window does not keep the oversized buffer for reuse.
+
 The event-loop thread collects a complete visible frame with a bounded wait on the
 VT worker. It waits for busy visible parsers under one shared 2 ms requested
 deadline, which scheduler preemption can overrun; image stores are only probed,

@@ -537,6 +537,9 @@ impl App {
         was_dirty: bool,
         now: Instant,
     ) {
+        if let Some(window) = self.registry.windows.get_mut(&id) {
+            window.discard_sync_resets();
+        }
         match why {
             FrameUnavailable::Contended { .. } => {
                 // The miss itself is counted from the collection's note, which its caller recorded.

@@ -11,8 +11,8 @@ use std::time::Instant;
 use sonicterm_vt::vt::SyncState;
 use winit::window::WindowId;
 
-use super::frame_counters::DeferRule;
-use super::redraw::RedrawCause;
+use super::frame_counters::{for_each_shown_pane, DeferRule};
+use super::redraw::{RedrawCause, RETAINED_PANES};
 use super::spawn_pane::{
     published_resets, read_published_sync, SYNC_EPOCH_MASK, SYNC_OUTPUT_TIMEOUT,
 };
@@ -37,13 +37,6 @@ impl PaneState {
 }
 
 impl WindowState {
-    /// The panes this window shows: the active tab's leaves, or its zoomed pane.
-    fn visible_pane_ids(&self) -> Vec<u64> {
-        self.tab_states.get(self.tabs.active_index()).map_or_else(Vec::new, |tab| {
-            tab.tree.zoomed_pane_id().map_or_else(|| tab.tree.leaves(), |id| vec![id])
-        })
-    }
-
     /// Whether this frame must run whatever the hold: first frame, visibility, device recovery,
     /// resize or surface recovery. A cleared retained key alone does not force a frame.
     pub(super) fn sync_frame_forced(&self) -> bool {
@@ -96,11 +89,14 @@ impl WindowState {
 
     /// The earliest instant a visible pane stops holding this window, or `None` when none holds.
     fn sync_hold_until(&self, now: Instant) -> Option<Instant> {
-        self.visible_pane_ids()
-            .iter()
-            .filter_map(|id| self.panes.get(id))
-            .filter_map(|pane| pane.sync_hold_until(now))
-            .min()
+        let tab = self.tab_states.get(self.tabs.active_index())?;
+        let mut earliest: Option<Instant> = None;
+        for_each_shown_pane(&tab.tree, &mut |id| {
+            if let Some(hold) = self.panes.get(&id).and_then(|pane| pane.sync_hold_until(now)) {
+                earliest = Some(earliest.map_or(hold, |deadline| deadline.min(hold)));
+            }
+        });
+        earliest
     }
 
     /// Whether the window's hold may still run at `now`: within the cap of the current stretch.
@@ -132,29 +128,46 @@ impl WindowState {
     /// Record each visible pane's published reset count for the admitted attempt.
     // Ordering: sync_resets loads Relaxed; the credit only compares with a later word's count.
     pub(super) fn record_attempt_sync_resets(&mut self) {
-        let resets = self
-            .visible_pane_ids()
-            .into_iter()
-            .filter_map(|id| {
-                let pane = self.panes.get(&id)?;
-                Some((id, pane.sync_resets.load(std::sync::atomic::Ordering::Relaxed)))
-            })
-            .collect();
-        self.redraw.attempt_sync_resets = resets;
+        self.discard_sync_resets();
+        let Some(tab) = self.tab_states.get(self.tabs.active_index()) else {
+            // When: the active tab is absent, the attempt has no panes to credit.
+            return;
+        };
+        let resets = &mut self.redraw.attempt_sync_resets;
+        for_each_shown_pane(&tab.tree, &mut |id| {
+            if let Some(pane) = self.panes.get(&id) {
+                if resets.len() == resets.capacity() {
+                    // Count leaves only on growth. Doubling could exceed the retained limit for a small split.
+                    let shown =
+                        tab.tree.zoomed_pane_id().map_or_else(|| tab.tree.leaf_count(), |_| 1);
+                    resets.reserve_exact(shown - resets.len());
+                }
+                resets.push((id, pane.sync_resets.load(std::sync::atomic::Ordering::Relaxed)));
+            }
+        });
+    }
+
+    /// Release oversized storage and prevent later attempts from spending abandoned credits.
+    pub(super) fn discard_sync_resets(&mut self) {
+        let resets = &mut self.redraw.attempt_sync_resets;
+        if resets.capacity() > RETAINED_PANES {
+            *resets = Vec::new();
+        } else {
+            // When: resets fit the idle budget, retain only storage, never credits for a later frame.
+            resets.clear();
+        }
     }
 
     /// Spend the attempt's reset credits on a successful outcome; a failure discards them.
     pub(super) fn credit_sync_resets(&mut self, success: bool) {
-        let credits = std::mem::take(&mut self.redraw.attempt_sync_resets);
-        if !success {
-            // When: `success` is false, nothing reached the screen, so unpresented resets keep releasing.
-            return;
-        }
-        for (id, resets) in credits {
-            if let Some(pane) = self.panes.get_mut(&id) {
-                pane.presented_sync_resets = resets;
+        if success {
+            for &(id, resets) in &self.redraw.attempt_sync_resets {
+                if let Some(pane) = self.panes.get_mut(&id) {
+                    pane.presented_sync_resets = resets;
+                }
             }
         }
+        self.discard_sync_resets();
     }
 }
 
@@ -240,10 +253,13 @@ impl App {
             });
         if !held {
             // When: `held` is false, the frame proceeds and credits the resets read under the guards.
-            window.redraw.attempt_sync_resets =
-                states.iter().map(|(pane_id, state)| (*pane_id, state.resets)).collect();
+            let resets = &mut window.redraw.attempt_sync_resets;
+            resets.clear();
+            resets.reserve_exact(states.len());
+            resets.extend(states.iter().map(|(pane_id, state)| (*pane_id, state.resets)));
             return false;
         }
+        window.discard_sync_resets();
         window.redraw.attempt_causes = None;
         window.redraw.deferred = true;
         window.redraw.deferred_rule = Some(DeferRule::Sync);

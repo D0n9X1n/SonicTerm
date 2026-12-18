@@ -70,7 +70,8 @@ fn assert_window_name_paste_matrix(menu: bool) {
                     .collect();
                 app.wait_for_input_queues();
                 // Settle only the overlay owner's prior request before dispatching fresh input.
-                let previous = app.registry.windows[&owner].capture_redraw_snapshot();
+                let previous =
+                    app.registry.windows.get_mut(&owner).unwrap().capture_redraw_snapshot();
                 app.finish_window_redraw(
                     owner,
                     &previous,

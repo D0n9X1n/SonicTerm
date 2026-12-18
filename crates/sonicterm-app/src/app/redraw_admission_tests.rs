@@ -654,7 +654,7 @@ fn native_occlusion_transitions_preserve_dirt_and_ignore_duplicate_or_stale_even
         app.registry.windows[&owner].panes[&pane].parser.lock().grid_mut().mark_all_dirty();
         app.registry.windows[&owner].panes[&pane].output_generation.fetch_add(7, Ordering::Release);
         app.mark_window_redraw(owner, RedrawCause::Input);
-        let snapshot = app.registry.windows[&owner].capture_redraw_snapshot();
+        let snapshot = app.registry.windows.get_mut(&owner).unwrap().capture_redraw_snapshot();
         let other_before = app.registry.windows[&other].redraw.snapshot();
         let last_render = app.registry.windows[&owner].last_render;
         let stream_clock = app.registry.windows[&owner].stream_clock;

@@ -85,6 +85,7 @@ impl App {
         }
         let Some(renderer) = child.renderer.as_ref() else {
             // When: `renderer` is absent, no child geometry is available yet.
+            child.discard_sync_resets();
             return;
         };
         let (surface_width, surface_height) = renderer.logical_size();
@@ -448,6 +449,9 @@ impl App {
                 // The renderer ran for a captured snapshot: complete through the shared adapter, which
                 // stamps the dispatch clock and writes both clocks, pane generations and the surface probe.
                 self.complete_window_redraw(win_id, snapshot, settlement);
+            } else {
+                // When: no snapshot or frame_completion exists, the child cannot spend reset credits.
+                child.discard_sync_resets();
             }
             let Some(child) = self.registry.windows.get_mut(&win_id) else {
                 // When: completion found `win_id` gone, no child remains to anchor IME or a drag bar.
@@ -612,6 +616,9 @@ impl App {
             if scrollbar_needs_more_frames {
                 child.request_window_redraw();
             }
+        } else {
+            // When: active_id no longer names a pane, no renderer settlement will clear this attempt.
+            child.discard_sync_resets();
         }
         if let Some(facts) = status_facts {
             // The frame copied focused-pane facts; the next loop pass refreshes the strip.
