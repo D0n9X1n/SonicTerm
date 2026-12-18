@@ -141,7 +141,7 @@ python3 scripts/local-gate.py
 | `window-owner` | `bash scripts/check-window-owner-registration.sh` | macOS, Windows, Linux | `local` | `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `workflow-supply-chain` | `bash scripts/check-workflow-supply-chain.sh` | macOS, Windows, Linux | `local` | `rust`, `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `macos-gate-custody` | `python3 scripts/local-gate_tests.py RunnerTests.test_a_zombie_only_group_kill_is_refused_on_macos_and_the_step_is_still_reaped` | macOS | `local` | `bash` | `macos-core` |
-| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
+| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/pane-snapshot.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
 | `native-dependency-delta` | `python3 scripts/native-dependency-delta.py --with-tests` | macOS, Windows, Linux | `local` | `python`, `network` | `tooling` |
 | `cargo-deny` | `cargo deny --locked check` | macOS, Windows, Linux | `local` | `rust`, `cargo-deny` | `linux-core` |
 | `workspace-crates` | `bash scripts/check-workspace-crates.sh` | macOS, Windows, Linux | `local` | `rust`, `native`, `bash` | `macos-core`, `windows-tests-workspace`, `linux-core` |
@@ -384,17 +384,21 @@ a reproduction.
   `--milestone` directly; `gh issue edit` and `gh pr edit` fix an item that
   was opened without them.
 - **Workflows use GitHub Actions platform limits without job or step
-  `timeout-minutes` overrides.** This applies to CI, Performance comparison, Release and Wiki publication.
+  `timeout-minutes` overrides.** This applies to CI, Performance comparison,
+  Pane snapshot comparison, Release and Wiki publication.
   Local and native process deadlines are independent and remain required. Scripts that capture child-process output must bound and reap the
   child process tree so timeout evidence and checksums survive. Keep the timeout
   policy tests green when adding or renaming workflow jobs and steps.
 - **Performance is measured in CI: a 25-minute PR pipeline, a 45-minute
   `perf-full` pipeline and an unbounded release pipeline. Local runs only make
-  sure it works.** Every before/after
-  perf number comes from the `Performance comparison` workflow
-  (`.github/workflows/perf.yml`) on GitHub-hosted runners,
-  never from a local comparison: a developer's machine is in use, and its
-  input, focus changes and load invalidate runs or widen the noise.
+  sure it works.** Before/after numbers come from `Performance comparison`
+  (`.github/workflows/perf.yml`) or the separate opt-in `Pane snapshot comparison`
+  (`.github/workflows/pane-snapshot.yml`) on GitHub-hosted runners, never from a
+  local comparison: a developer's input, focus changes and load invalidate runs
+  or widen the noise.
+  - **Pane matrix:** `perf-pane-snapshot` on a same-repository PR compares its
+    head with the pinned v1.5.8 commit. Require all 18 platform/count jobs and
+    their aggregate in one attempt. It does not replace `perf` or `perf-full`.
   - **Layout:** `scripts/perf-shards.json` holds three profiles, `core`, `full`
     and `release`, each with macOS and Windows partitions (a name, its variants,
     the variants that also run S9's laps set and, optionally, the only variants

@@ -44,6 +44,18 @@ superseded run is never counted as success. [Development and
 Release](Development-and-Release#what-ci-measures) describes the profiles, the job
 layout and the concurrency.
 
+`.github/workflows/pane-snapshot.yml` (`Pane snapshot comparison`) is a separate
+opt-in check. It runs when `perf-pane-snapshot` is added to a same-repository
+pull request, or when that pull request gets a new head while labelled. It does
+not run on forks, unrelated label events or release tags. The plan checks the
+pull request head and the pinned `v1.5.8` base. Each of 18 jobs measures one
+pane count on one platform. At most three run at once. Each job uploads its
+own attempt, including failures. The aggregate checks the head again and reads
+only that run and attempt. Missing or invalid evidence, a failed job or a missed
+metric threshold prevents a pass. This workflow does not replace either
+ordinary comparison profile. See [Development and Release](Development-and-Release)
+for the workloads and the two ways to verify an echo.
+
 Never merge or enable auto-merge while a required pull-request job is queued,
 in progress, missing, cancelled, unexpectedly skipped, or failed. The macOS,
 Windows, and Ubuntu jobs must each finish successfully on the exact reviewed

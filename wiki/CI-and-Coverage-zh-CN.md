@@ -31,6 +31,14 @@ macOS 与 Windows runner 上运行，两个平台都运行帧计数器组。`pla
 被取代的运行从不算作成功。各配置、job 布局与 concurrency 详见
 [开发与发布](Development-and-Release-zh-CN#ci-能测量什么)。
 
+`.github/workflows/pane-snapshot.yml`（`Pane snapshot comparison`）是单独按需启用的检查。
+给同仓库的 pull request 添加 `perf-pane-snapshot` 标签时运行。保留该标签并推送新 head 时也会运行。
+来自 fork 的 pull request、无关标签事件和发布 tag 不触发测量。规划步骤核对 pull request 的 head
+和固定的 `v1.5.8` 基准。18 个测量任务各自在一个平台上测量一种窗格数，最多同时运行三个。
+每个任务都上传本次尝试的证据，包括失败的尝试。汇总任务再次核对 head，仅读取同一次运行、同一次
+尝试的证据。证据缺失或无效、任务失败或指标未达标都不能通过。该工作流不替代两个常规对比配置。
+负载和两种回显验证方法见[开发与发布](Development-and-Release-zh-CN)。
+
 只要任一必需的 pull-request job 仍在排队、运行、缺失、被取消、意外跳过或失败，就绝不能
 合并，也不能启用 auto-merge。macOS、Windows 与 Ubuntu job 必须都在完全相同的已审核 head
 commit 上成功结束后才能合并。Windows 成功是强制条件，因为只有该 job 能可靠编译并运行

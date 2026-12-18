@@ -34,7 +34,7 @@ class RepositoryTests(unittest.TestCase):
         # Pins the discovery itself: were the glob to miss a workflow, every
         # rule above would still pass while that file went unchecked.
         found = {path.name for path in workflow_test_fixture.checker.workflow_paths(workflow_test_fixture._HERE.parent)}
-        self.assertEqual(found, {"ci.yml", "perf.yml", "publish-wiki.yml", "release.yml"})
+        self.assertEqual(found, {"ci.yml", "pane-snapshot.yml", "perf.yml", "publish-wiki.yml", "release.yml"})
 
     def test_every_repository_uses_is_pinned_to_a_sha(self):
         # Independent of the checker's own parser: re-derives the refs with a
@@ -309,7 +309,15 @@ jobs:
             self.assertEqual(block.count(command), 1, script)
             self.assertNotIn(command, workflow_test_fixture.job_block("ci.yml", "macos-core"), script)
         self.assertIn("run: bash scripts/install-pinned-tool.sh actionlint", block)
-        self.assertIn("run: actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml", block)
+        # The mandatory syntax step must cover the opt-in comparison even when its PR label is absent.
+        syntax = ("actionlint", "-shellcheck=", "-pyflakes=", ".github/workflows/ci.yml",
+                  ".github/workflows/perf.yml", ".github/workflows/pane-snapshot.yml")
+        gate = workflow_test_fixture.load_local_gate()
+        with self.subTest(source="catalog"):
+            self.assertEqual([step.argv for step in gate.STEPS if step.id == "workflow-syntax"], [syntax])
+        with self.subTest(source="tooling"):
+            self.assertEqual([line.strip() for line in block.splitlines() if "run: actionlint " in line],
+                             ["run: " + " ".join(syntax)])
         # The oracle's producer and its harness consumers keep it in the workspace; the workspace shard runs no
         # harness test, so it neither waits for nor names the oracle.
         for job in ("windows-glyph-oracle", "windows-tests-harness",
