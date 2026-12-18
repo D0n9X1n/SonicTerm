@@ -152,6 +152,10 @@ impl App {
             view_top,
             counters.as_deref_mut().map(|site| &mut site.edit_prepare),
         );
+        // A refresh of the previous query is not an edit. Observe matcher identity only across
+        // input application, even when instrumentation is off and SearchStage skips its snapshots.
+        #[cfg(target_os = "macos")]
+        let previous_builds = search.work().matcher_builds;
         let ((handled, keep_search, requested_view_top), edited) = SearchStage::measure(
             counters.as_deref_mut().map(|site| &mut site.edit_apply),
             search,
@@ -160,6 +164,14 @@ impl App {
         let viewport_change = requested_view_top.map(|target| (ViewportBaseline::of(grid), target));
         drop(guard);
         let released = started.map(|_| Instant::now());
+        #[cfg(target_os = "macos")]
+        {
+            window.redraw.search_edit = (keep_search
+                && previous_builds != search.work().matcher_builds
+                && window.redraw.input_pending()
+                && !self.software_render_degrade)
+                .then(|| (pane_id, window.tabs.activation()));
+        }
         if !keep_search {
             // Closing the field discards any unpresented edit.
             tab.search = None;

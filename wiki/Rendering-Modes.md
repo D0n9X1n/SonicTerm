@@ -169,8 +169,15 @@ target at 1.
 ### Owner-local frame scheduling
 
 Window input and output causes never share an application-wide dirty latch.
-Hardware pure input may bypass pacing only for its live source window; input with
-visible output stays paced. Monitor periods are refreshed for each window on
+Hardware pure input may bypass pacing only for its live source window. Input with
+visible output normally stays paced, including terminal echo. On macOS hardware,
+input that changes the search matcher can bypass streaming pacing once, even
+while output advances. The same pane and search must still be active without
+an intervening tab switch or newer input. The first admitted attempt spends
+this priority, even if it fails. Synchronized output, contention and surface
+timeouts still take precedence. Software rendering keeps its usual frame cap.
+
+Monitor periods are refreshed for each window on
 creation/adoption, move, scale, resize, focus gain and un-occlusion; an unavailable
 or zero rate keeps the last period. The exact 25,000 µs degraded and 83,333 µs
 IME periods still come from global degradation policy, not a per-window copy.

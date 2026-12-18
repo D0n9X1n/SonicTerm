@@ -107,6 +107,9 @@ pub(super) struct AttemptClocks<'clocks> {
 pub(crate) struct WindowRedrawState {
     pending: [u64; CAUSES],
     observed: [u64; CAUSES],
+    /// Active pane and tab activation of the local query edit awaiting its first admission.
+    #[cfg(target_os = "macos")]
+    pub(super) search_edit: Option<(u64, u64)>,
     pub(super) attempt_causes: Option<CauseSnapshot>,
     /// While `frame` is listed: content frames presented and their summed CPU-side time in µs.
     pub(super) presented_frames: Option<(u64, u64)>,
@@ -171,6 +174,8 @@ impl Default for WindowRedrawState {
         Self {
             pending: [0; CAUSES],
             observed: [0; CAUSES],
+            #[cfg(target_os = "macos")]
+            search_edit: None,
             attempt_causes: None,
             presented_frames: None,
             retry_content: false,
