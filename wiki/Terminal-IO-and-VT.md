@@ -268,7 +268,9 @@ Current protocol support includes:
 
 Synchronized output: `CSI ? 2026 h` opens an update and `CSI ? 2026 l` ends it.
 RIS also ends it; leaving the alternate screen does not. A repeated `h` keeps the
-update it opened, so it cannot extend its own bound. While an update is open, the
+update it opened, so it cannot extend its own bound. The worker reuses the
+published deadline only for the same full update epoch. A reset and reopen in
+one batch flushes once and starts a new deadline. While an update is open, the
 pane's worker keeps parsing but sends no output event, and a window that shows the
 pane presents no frame, until the update ends or 150 ms pass. Two limits apply. A
 reset that no successful frame has shown yet releases the pane even if a new update
