@@ -379,6 +379,19 @@ fails the entire native fallback request without returning partial candidates;
 the caller reports failure and continues its remaining configured locators.
 Successful requests return candidates deduplicated in first-encounter order.
 
+Each render attempt can keep one unused discovered fallback face open, even
+with timing off. Only the same shaper slot and variation with matching FreeType
+load flags, point size and DPI can reuse it. Every run still shapes in fallback
+order. Failed opens are not cached. Configured faces and faces that supply a
+cluster stay resident. Outside an attempt or when the slot is taken, unused
+discovered faces unload immediately.
+
+An incompatible access, including a metrics lookup on that slot, releases the
+unused pair first. Shaper replacement, nested entry and attempt exit (including
+errors and unwinding) also release it. The shaper owns the native objects; the
+attempt holds only a weak reference and slot identity. Actual unloads count
+against the owning attempt before its diagnostic summary.
+
 At `render_timing=debug`, `body shape attempt` reports once per renderer attempt, including
 attempts that do not present. `body_runs` counts only body style runs that reached shaping
 after a row-cache miss, not replays, fast ASCII or chrome. `unique_keys` and `repeat_runs`

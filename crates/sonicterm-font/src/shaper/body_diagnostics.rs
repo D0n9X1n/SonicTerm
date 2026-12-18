@@ -1,5 +1,6 @@
 //! Bounded, numeric-only render-attempt diagnostics. No fingerprint leaves the attempt.
 
+use super::harfbuzz::set_attempt;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::hash::BuildHasher;
@@ -28,11 +29,12 @@ thread_local! {
     static TIMING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Measures native shaping and cold face opens on the render thread, and repeated body-run inputs.
+/// Bounds discovered-face reuse on the render thread and optionally measures body shaping.
 #[must_use]
 pub struct BodyShapeAttempt {
     previous: Option<Stats>,
     previous_timing: bool,
+    previous_reuse: bool,
     notice_id: u64,
     generation: u64,
     applied: bool,
@@ -53,6 +55,8 @@ impl BodyShapeAttempt {
 
     fn install(enabled: bool, notice_id: u64, generation: u64, applied: bool) -> Self {
         Self {
+            // Charge a nested entry's eviction to the enclosing attempt, even if timing changes.
+            previous_reuse: set_attempt(true),
             previous: ACTIVE.replace(enabled.then(Stats::default)),
             previous_timing: TIMING.replace(enabled),
             notice_id,
@@ -60,6 +64,14 @@ impl BodyShapeAttempt {
             applied,
             _thread: PhantomData,
         }
+    }
+
+    /// Exercise the immediate unload policy while retaining the real diagnostic scope.
+    #[cfg(test)]
+    pub(super) fn enter_uncached() -> Self {
+        let attempt = Self::enter(1, 1, true);
+        set_attempt(false);
+        attempt
     }
 
     /// Observe the text and face-selecting style of one body run that is about to be shaped.
@@ -87,6 +99,7 @@ impl BodyShapeAttempt {
 // Lifecycle: BodyShapeAttempt restores ACTIVE to the enclosing renderer before emitting its own numeric summary.
 impl Drop for BodyShapeAttempt {
     fn drop(&mut self) {
+        set_attempt(self.previous_reuse);
         TIMING.set(self.previous_timing);
         if let Some(stats) = ACTIVE.replace(self.previous.take()) {
             let unique_keys = stats.keys.len() as u64;
