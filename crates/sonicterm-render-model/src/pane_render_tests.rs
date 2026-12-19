@@ -19,6 +19,44 @@ fn a_borrowed_source_lends_its_panes_once_and_returns_the_closures_result() {
     assert_eq!(lent, 7);
 }
 
+// Inlining common row selections must not enlarge the per-pane receipt or its row field.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn row_mask_keeps_receipts_compact() {
+    assert!(std::mem::size_of::<AckRows>() <= 24);
+    assert!(std::mem::size_of::<AckReceipt>() <= 80);
+}
+
+// A high bit must not shift lower rows or clear a write newer than the captured generation.
+// Keep an unselected dirty neighbour and an out-of-range bit in the same receipt.
+#[test]
+fn row_mask_receipts_clear_only_selected_rows_through_the_captured_generation() {
+    for (selected, remaining, after_refresh) in [
+        (vec![63, 64, 127], vec![126, 127, 128, 129], vec![126, 128, 129]),
+        (vec![63, 64, 127, 128, 129, 65534], vec![126, 127, 128], vec![126]),
+    ] {
+        let mut grid = Grid::new(4, 131);
+        grid.clear_dirty();
+        for row in [63, 64, 126, 127, 128, 129] {
+            grid.row_mut(row)[0].ch = 'a';
+        }
+        let rows = AckRows::Rows(selected.into_iter().collect());
+        let receipt = AckReceipt::of(0, 7, &grid, rows);
+        for row in [127, 128] {
+            grid.row_mut(row)[0].ch = 'b';
+        }
+        let generation = grid.dirty_generation();
+        assert!(!receipt.matches(&grid));
+        assert!(receipt.try_apply(&mut grid));
+        assert_eq!(dirty(&grid), remaining);
+        assert_eq!(grid.dirty_generation(), generation);
+        // A fresh receipt for the same selection can now clear the edited boundary rows.
+        let current = AckReceipt::of(0, 7, &grid, receipt.rows);
+        assert!(current.try_apply(&mut grid));
+        assert_eq!(dirty(&grid), after_refresh);
+    }
+}
+
 #[test]
 fn a_receipt_records_the_grids_identities_when_it_is_taken() {
     // Every identity is read from the grid as it is at assembly, with the pane's place and id.

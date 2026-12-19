@@ -1,5 +1,148 @@
 use super::*;
 
+// A row mask is embedded in every partial receipt, including those retained between frames.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn row_mask_stays_within_three_words() {
+    assert!(std::mem::size_of::<RowSet>() <= 24);
+}
+
+// Only words through the highest selected bit participate in equality, hashing and Debug.
+// Interior zero words matter; unused capacity and insertion order do not.
+#[test]
+fn row_mask_keeps_canonical_words_across_storage_boundaries() {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    fn digest(value: &impl Hash) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        value.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    let high = 1_u64 << 63;
+    for (selected, words) in [
+        (vec![], vec![]),
+        (vec![0, 63], vec![high | 1]),
+        (vec![64], vec![0, 1]),
+        (vec![63, 64, 127], vec![high, high | 1]),
+        (vec![0, 127, 128], vec![1, high, 1]),
+        (vec![128], vec![0, 0, 1]),
+    ] {
+        let mut mask = RowSet::default();
+        for &row in selected.iter().rev() {
+            mask.insert(row);
+            mask.insert(row);
+        }
+        assert_eq!(mask, selected.iter().copied().collect::<RowSet>());
+        assert_eq!(mask.is_empty(), selected.is_empty());
+        assert!(mask.iter().eq(selected.iter().copied()));
+        for row in [0, 1, 63, 64, 65, 126, 127, 128, 129] {
+            assert_eq!(mask.contains(row), selected.contains(&row));
+        }
+        assert_eq!(digest(&mask), digest(&words));
+        assert_eq!(format!("{mask:?}"), format!("RowSet {{ words: {words:?} }}"));
+    }
+}
+
+// A lone high row starts with no low words to grow from. Reserve the direct sparse length
+// beyond the four-word minimum, without exposing unused capacity as selected words.
+#[test]
+fn row_mask_direct_sparse_insert_reserves_only_the_required_words() {
+    for row in [128, 256, 320, 384, 448, 4095, 65534] {
+        let mut mask = RowSet::new();
+        mask.insert(row);
+        let RowWords::Heap(words) = &mask.words else { panic!("row {row} must spill") };
+        let required = row / 64 + 1;
+        assert_eq!((words.len(), words.capacity()), (required, required.max(4)));
+        assert!(mask.iter().eq([row]));
+    }
+}
+
+// Each batch after the first starts from a clone, including empty batches. A cloned Vec
+// can grow differently from a fresh one with the same bits; compare every heap step.
+#[test]
+fn row_mask_cloned_growth_matches_vec_at_each_spill_and_extension() {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+
+    let hashes = BuildHasherDefault::<DefaultHasher>::default();
+    let mut mismatches = Vec::new();
+    let mut replay = |batches: &[&[usize]]| {
+        let mut mask = RowSet::new();
+        let mut fresh = RowSet::new();
+        let mut words = Vec::<u64>::new();
+        for (index, batch) in batches.iter().enumerate() {
+            if index != 0 {
+                let cloned = (mask.clone(), words.clone());
+                assert_eq!(cloned.0, mask);
+                assert_eq!(cloned.1, words);
+                (mask, words) = cloned;
+            }
+            // Check the clone itself before the next insert can change its storage again.
+            for step in std::iter::once(None).chain(batch.iter().copied().map(Some)) {
+                if let Some(row) = step {
+                    mask.insert(row);
+                    fresh.insert(row);
+                    let word = row / 64;
+                    if word >= words.len() {
+                        words.resize(word + 1, 0);
+                    }
+                    words[word] |= 1 << (row % 64);
+                }
+                assert_eq!(mask, fresh, "clone history must not affect equality: {batches:?}");
+                assert_eq!(hashes.hash_one(&mask), hashes.hash_one(&words));
+                assert_eq!(format!("{mask:?}"), format!("RowSet {{ words: {words:?} }}"));
+                if words.len() > 2 {
+                    let RowWords::Heap(stored) = &mask.words else { panic!("missing spill") };
+                    assert_eq!(stored, &words);
+                    if stored.capacity() != words.capacity() {
+                        mismatches.push(format!(
+                            "{batches:?} batch {index} row {step:?}: {} != {}",
+                            stored.capacity(),
+                            words.capacity()
+                        ));
+                    }
+                }
+            }
+        }
+    };
+    replay(&[&[], &[1, 256, 320]]);
+    replay(&[&[63], &[128, 192]]);
+    replay(&[&[127], &[128, 192]]);
+    replay(&[&[63], &[63, 256, 576]]);
+    replay(&[&[63], &[64, 256, 320]]);
+    replay(&[&[63], &[64], &[256, 576]]);
+    replay(&[&[127], &[], &[127, 64, 256, 576]]);
+    replay(&[&[1, 127], &[2, 126, 384, 448]]);
+    replay(&[&[127], &[256, 576]]);
+    replay(&[&[127], &[256, 896, 960, 3712, 3776]]);
+    replay(&[&[256, 576, 576, 4095]]);
+    replay(&[&[1, 127, 128, 192, 256, 320], &[320, 384, 896, 4095]]);
+    assert!(mismatches.is_empty(), "mask vs Vec capacity: {mismatches:#?}");
+}
+
+// A clone can cross the spill boundary and grow again without changing any earlier mask.
+#[test]
+fn row_mask_clones_preserve_sparse_bits_and_mutate_independently() {
+    let low: RowSet = [127, 0, 64, 63].into_iter().collect();
+    let mut spilled = low.clone();
+    spilled.insert(128);
+    spilled.insert(4095);
+    let mut tall = spilled.clone();
+    tall.insert(65534);
+    tall.insert(1);
+    spilled.insert(65);
+    assert!(low.iter().eq([0, 63, 64, 127]));
+    assert!(spilled.iter().eq([0, 63, 64, 65, 127, 128, 4095]));
+    let selected = [0, 1, 63, 64, 127, 128, 4095, 65534];
+    assert!(tall.iter().eq(selected));
+    for row in selected {
+        assert!(tall.contains(row));
+    }
+    for missing in [2, 65, 126, 129, 4096, 65533, 65535, usize::MAX] {
+        assert!(!tall.contains(missing));
+    }
+}
+
 #[test]
 fn frozen_rows_share_unchanged_storage_and_isolate_row_mut() {
     // The first capture moves the existing buffer; editing detaches only the modified row.

@@ -268,9 +268,52 @@ pub const PROMPT_REGION_LIMIT: usize = 256;
 
 /// A set of visible row slots, as a bitset; the rows a presented frame drew, for
 /// [`Grid::clear_dirty_rows`].
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone)]
 pub struct RowSet {
-    words: Vec<u64>,
+    words: RowWords,
+}
+
+enum RowWords {
+    Inline([u64; 2]),
+    // A nonempty Vec clone has capacity equal to its length until it grows.
+    Cloned([u64; 2]),
+    Heap(Vec<u64>),
+}
+
+impl Clone for RowWords {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Inline([0, 0]) => Self::Inline([0, 0]),
+            Self::Inline(words) | Self::Cloned(words) => Self::Cloned(*words),
+            Self::Heap(words) => Self::Heap(words.clone()),
+        }
+    }
+}
+
+impl PartialEq for RowSet {
+    fn eq(&self, other: &Self) -> bool {
+        self.words() == other.words()
+    }
+}
+
+impl Eq for RowSet {}
+
+impl Default for RowSet {
+    fn default() -> Self {
+        Self { words: RowWords::Inline([0; 2]) }
+    }
+}
+
+impl std::fmt::Debug for RowSet {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("RowSet").field("words", &self.words()).finish()
+    }
+}
+
+impl std::hash::Hash for RowSet {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.words().hash(state);
+    }
 }
 
 impl RowSet {
@@ -279,30 +322,63 @@ impl RowSet {
         Self::default()
     }
 
+    // Equality, hashing, debug output and iteration depend only on the selected bits.
+    fn words(&self) -> &[u64] {
+        match &self.words {
+            RowWords::Inline([0, 0]) => &[],
+            RowWords::Inline(words @ [_, 0]) | RowWords::Cloned(words @ [_, 0]) => &words[..1],
+            RowWords::Inline(words) | RowWords::Cloned(words) => words,
+            RowWords::Heap(words) => words,
+        }
+    }
+
     /// Add row slot `row`.
     pub fn insert(&mut self, row: usize) {
         let word = row / 64;
-        if self.words.len() <= word {
-            self.words.resize(word + 1, 0);
+        let bit = 1_u64 << (row % 64);
+        let fresh = matches!(self.words, RowWords::Inline(_));
+        match &mut self.words {
+            // Extending a one-word clone into its second word restores normal Vec growth.
+            RowWords::Cloned([first, 0]) if word == 1 => {
+                self.words = RowWords::Inline([*first, bit]);
+            }
+            RowWords::Inline(inline) | RowWords::Cloned(inline) if word < inline.len() => {
+                inline[word] |= bit;
+            }
+            RowWords::Inline(inline) | RowWords::Cloned(inline) => {
+                // Only a fresh low prefix has four words of capacity to double. A tight clone
+                // or a direct sparse insertion needs only the minimum or the requested length.
+                let minimum = if fresh && *inline != [0, 0] && word >= 4 { 8 } else { 4 };
+                let mut words = Vec::with_capacity((word + 1).max(minimum));
+                words.extend_from_slice(inline);
+                words.resize(word + 1, 0);
+                words[word] = bit;
+                self.words = RowWords::Heap(words);
+            }
+            RowWords::Heap(words) => {
+                if words.len() <= word {
+                    words.resize(word + 1, 0);
+                }
+                words[word] |= bit;
+            }
         }
-        self.words[word] |= 1 << (row % 64);
     }
 
     /// Whether row slot `row` is in the set.
     pub fn contains(&self, row: usize) -> bool {
-        self.words.get(row / 64).is_some_and(|word| word & (1 << (row % 64)) != 0)
+        self.words().get(row / 64).is_some_and(|word| word & (1 << (row % 64)) != 0)
     }
 
     /// The row slots in the set, ascending.
     pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
-        self.words.iter().enumerate().flat_map(|(word_index, word)| {
+        self.words().iter().enumerate().flat_map(|(word_index, word)| {
             (0..64).filter(move |bit| word & (1 << bit) != 0).map(move |bit| word_index * 64 + bit)
         })
     }
 
     /// Whether the set holds no row.
     pub fn is_empty(&self) -> bool {
-        self.words.iter().all(|word| *word == 0)
+        self.words().is_empty()
     }
 }
 

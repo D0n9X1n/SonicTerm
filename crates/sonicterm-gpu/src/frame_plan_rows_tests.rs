@@ -118,6 +118,81 @@ fn inexact_pane_hints_preserve_order_and_active_position() {
     }
 }
 
+// Count only the real acknowledgement and its independent clone, not plan or oracle storage.
+fn measured_row_mask(plan: &FramePlan, revision: u64, selected: &[usize]) -> [usize; 2] {
+    use crate::lib_tests::allocations_of;
+    use sonicterm_render_model::AckRows;
+
+    let (ack, calls) = allocations_of(|| plan.acknowledged_rows(0, 7, revision));
+    let (copy, clone_calls) = allocations_of(|| ack.clone());
+    assert_eq!(copy, ack);
+    let Some(AckRows::Rows(mask)) = ack else { panic!("expected an explicit row mask") };
+    assert!(mask.iter().eq(selected.iter().copied()), "selected {selected:?}");
+    [calls, clone_calls]
+}
+
+// The sibling's on-screen edit makes empty and wholly off-surface selections presentable.
+fn measured_partial_mask(rows: u16, dirty: &[usize]) -> [usize; 2] {
+    let pane = PaneMetadata { rows, ..live_pane(7, 1) };
+    let plan =
+        seeded_edits(vec![(pane, dirty.to_vec()), (sixteen_row_pane(9, 100, None), vec![2])]);
+    assert_eq!(plan.mode, RenderMode::Partial);
+    measured_row_mask(&plan, 2, dirty)
+}
+
+// A low live row needs no heap words even when its viewport slot or pane height exceeds 128.
+#[test]
+fn row_mask_partial_and_pinned_low_rows_need_no_allocations() {
+    use crate::lib_tests::allocations_of;
+    use sonicterm_render_model::AckRows;
+
+    let (_, control) = allocations_of(|| std::hint::black_box(vec![0_u64; 3]));
+    assert_eq!(control, 1);
+    let live = live_pane(7, 1);
+    let full = FramePlan::build(sixteen_row_facts(), [live.clone()], None);
+    let noop = FramePlan::build(sixteen_row_facts(), [live], Some(&full.key));
+    assert_eq!((full.mode, noop.mode), (RenderMode::Full, RenderMode::Noop));
+    assert_eq!(allocations_of(|| full.acknowledged_rows(0, 7, 1)), (Some(AckRows::All), 0));
+    assert_eq!(allocations_of(|| noop.acknowledged_rows(0, 7, 1)), (None, 0));
+
+    // Three history slots put row 127 at slot 130 and hide dirty row 128 entirely.
+    let pinned_costs = [&[][..], &[0, 63, 64, 127][..]].map(|visible| {
+        let mut dirty_rows = visible.to_vec();
+        dirty_rows.push(128);
+        let pane = PaneMetadata { rows: 131, dirty_rows, ..scrolled_back_pane() };
+        let pinned = FramePlan::build(tall_facts(false), [pane], None);
+        assert_eq!(pinned.mode, RenderMode::Full);
+        measured_row_mask(&pinned, 1, visible)
+    });
+    let partial_costs = [
+        measured_partial_mask(24, &[]),
+        measured_partial_mask(64, &[1, 63]),
+        measured_partial_mask(65, &[1, 64]),
+        measured_partial_mask(128, &[1, 63, 64, 127]),
+        measured_partial_mask(u16::MAX, &[1]),
+    ];
+    assert_eq!((partial_costs, pinned_costs), ([[0; 2]; 5], [[0; 2]; 2]));
+}
+
+// A low prefix followed by two adjacent high words needs only one spill, even when the
+// second word lies beyond the minimum capacity needed for the first.
+#[test]
+fn row_mask_partial_growth_keeps_adjacent_high_words_in_one_spill() {
+    for (first, next) in [(256, 320), (384, 448)] {
+        assert_eq!(measured_partial_mask(512, &[1, 127, first, next]), [1, 1], "row {first}");
+    }
+}
+
+// Jump straight to each high word, both from empty and after setting low bits.
+#[test]
+fn row_mask_partial_high_rows_spill_once_and_clone_once() {
+    let costs = [128, 4095, 65534].map(|high| {
+        let rows = u16::try_from(high + 1).unwrap();
+        [measured_partial_mask(rows, &[high]), measured_partial_mask(rows, &[1, 63, 64, 127, high])]
+    });
+    assert_eq!(costs, [[[1, 1]; 2]; 3]);
+}
+
 /// Planner metadata can exceed the grid limit. The last dirty slot still emits below the
 /// surface, but a wholly clipped sibling never earns a receipt, even after fallback.
 #[test]
