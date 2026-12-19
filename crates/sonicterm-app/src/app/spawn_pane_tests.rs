@@ -17,6 +17,66 @@ pub(super) fn app_with_unavailable_shell() -> App {
     App::new(Theme::default(), config, Keymap::default())
 }
 
+/// Count only parser work on warm flat rows, not input construction or inspection.
+/// A linked wide graphic retains two boxes; an unlinked ordinary cell needs none.
+#[test]
+fn printable_stream_consumes_every_byte_and_allocates_only_retained_cells() {
+    use crate::lib_tests::CountAllocations;
+    use sonicterm_types::FatAttributes;
+
+    let mut measurements = Vec::new();
+    for (name, unit, cells, linked) in [
+        ("ascii", "abcd", 4, false),
+        ("controls", "a\tb\x1b[31mc\x1b[0m", 3, false),
+        ("unicode", "é界λ", 4, false),
+        ("compile", "\x1b[32mCompiling\x1b[0m lib v1.0\r\n", 18, false),
+        ("linked ascii", "abcd", 4, true),
+        ("linked unicode", "é界λ", 4, true),
+    ] {
+        for repeats in [1, 16] {
+            let bytes = unit.repeat(repeats);
+            let mut parser =
+                Parser::new_with_staging_pool(Grid::new(256, 20), None, CaptureStagingPool::new());
+            parser.advance(b"warm\r\x1b[32m\x1b[0m");
+            if linked {
+                parser.advance(b"\x1b]8;;https://example.com/\x07");
+            }
+            parser.advance(b">");
+            let counter = CountAllocations::start();
+            let (taken, events, replies) = parser.advance_with_replies(bytes.as_bytes());
+            let allocations = counter.count();
+            drop(counter);
+            assert_eq!(taken, bytes.len(), "{name}");
+            assert!(events.is_empty() && replies.is_empty());
+            let grid = parser.grid();
+            let written = (0..grid.rows)
+                .map(|row| {
+                    let line = grid.row(row);
+                    assert!(line.storage().is_flat());
+                    line.fat_attribute_bytes() / std::mem::size_of::<FatAttributes>()
+                })
+                .sum::<usize>();
+            let expected = cells * repeats;
+            let retained = if linked { expected } else { 0 };
+            assert_eq!(written, retained + usize::from(linked), "{name}: includes the prefix");
+            assert_eq!(grid.lines_scrolled(), 0);
+            if name == "compile" {
+                assert_eq!((usize::from(grid.cursor.row), grid.cursor.col), (repeats, 0));
+            } else if name == "controls" {
+                assert_eq!(usize::from(grid.cursor.col), repeats * 8 + 2);
+            } else {
+                assert_eq!(usize::from(grid.cursor.col), expected + 1);
+            }
+            measurements.push((name, taken, expected, allocations, retained as u64));
+        }
+    }
+    eprintln!("stream, bytes, cells, allocations, retained: {measurements:?}");
+    assert!(
+        measurements.iter().all(|(_, _, _, calls, retained)| calls == retained),
+        "{measurements:?}"
+    );
+}
+
 /// On a warm, unpinned flat row, a printable ASCII run needs only the rare boxes its
 /// cells retain. Prime the parser and establish the prefix's retained cost before counting.
 #[test]

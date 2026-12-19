@@ -220,6 +220,16 @@ impl Performer {
     }
 
     pub(super) fn print_graphic(&mut self, character: char) {
+        // The grid's widest Unicode scalar is U+17D8 (three columns). Leave the
+        // exact width lookup to the grid, including combining marks at the margin.
+        if !character.is_ascii()
+            && !self.grid.pending_wrap()
+            && self.grid.cols.saturating_sub(self.grid.cursor.col) >= 3
+        {
+            // When: the non-ASCII character fits without a wrap, no scroll can use a linked blank.
+            self.write_graphic(character, None, Cell::default());
+            return;
+        }
         let region = (self.scroll_top.is_some() || self.scroll_bottom.is_some())
             .then(|| self.effective_scroll_region());
         self.write_graphic(character, region, self.erase_fill_cell());

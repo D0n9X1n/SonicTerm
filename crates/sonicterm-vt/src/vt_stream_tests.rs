@@ -36,6 +36,49 @@ fn ascii_erase_work_tracks_wraps_not_printed_bytes() {
     assert_eq!(counts, [8, 9, 3, 0, 2, 0]);
 }
 
+/// Linked scalar graphics inside the row need no temporary scroll blank. At the
+/// margin both a double-width glyph and the three-column Khmer sign can wrap early.
+#[test]
+fn printable_stream_scalar_fills_preserve_wide_wrap_and_scroll_margins() {
+    let mut work = Vec::new();
+    for (text, column, wraps) in [("é界λ", 1, false), ("界", 8, true), ("\u{17d8}", 7, true)] {
+        let mut parser = ascii_parser(8);
+        parser.advance(b"\x1b[2;3r\x1b[44;4m\x1b]8;;https://example.com/\x07");
+        parser.advance(format!("\x1b[3;{column}H").as_bytes());
+        ERASE_FILL_BUILDS.set(0);
+        let (taken, events, replies) = parser.advance_with_replies(text.as_bytes());
+        work.push(ERASE_FILL_BUILDS.get());
+        assert_eq!(taken, text.len());
+        assert!(events.is_empty() && replies.is_empty());
+        let row = parser.grid().row(2);
+        assert_eq!(row.soft_wrapped_from_previous(), wraps);
+        assert_eq!(row[0].ch, text.chars().next().unwrap());
+        if wraps {
+            assert_eq!(row[7].bg, Color::Indexed(4));
+            assert_eq!(row[7].hyperlink(), parser.current_hyperlink());
+            assert!(!row[7].flags.contains(CellFlags::UNDERLINE));
+        }
+    }
+    assert_eq!(work, [0, 1, 1]);
+}
+
+/// Compare every fragmented prefix and reply against scalar dispatch across changes
+/// of style, repeated graphics, invalid UTF-8, synchronization and narrow margins.
+#[test]
+fn printable_stream_splits_keep_scalar_state_and_replies() {
+    for input in [
+        "\x1b[?2026h\x1b[31mλ界\u{301}\x1b[6n\x1b[?2026l\x1b[5n".as_bytes(),
+        "\x1b]8;;https://example.com/\x07é界\x1b[2b\u{17d8}\x1b]8;;\x07".as_bytes(),
+        b"\x1b[32mCompiling\x1b[0m lib v1.0\r\n\xe2bad\tX\x1b[6n",
+    ] {
+        for cols in [1, 2, 5, 32] {
+            for split in 0..=input.len() {
+                compare_ascii_chunks(input, split, cols);
+            }
+        }
+    }
+}
+
 /// IDs are process-unique, so compare each link's client ID and URI before normalizing the
 /// handle for full cell equality. Missing registry entries must not compare as absent links.
 fn link(

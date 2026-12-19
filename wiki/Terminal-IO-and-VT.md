@@ -246,8 +246,10 @@ or a UTF-8 character can end the run without repeating the search. The parser
 handles the delimiter normally and searches again only after passing it.
 The bound never carries over to another call, even when resuming after a reply
 or media event. The parser writes each character with the current style.
-Within a row it skips preparing the styled blank used for scrolling. A pending
-wrap or a cursor past the last column uses the full scroll-region and fill rules.
+Printable ASCII runs skip the styled scroll blank when a cell fits. Non-ASCII
+characters skip it when at least three columns remain, enough for the widest
+scalar. The grid still determines the exact width. A pending wrap or a cursor
+past the last column uses the full scroll-region and fill rules.
 
 Wide-cell repair is separate from scroll fill. When a write splits a wide
 character, the grid fills only the exposed cells outside the new glyph with
