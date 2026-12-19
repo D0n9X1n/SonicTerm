@@ -364,6 +364,21 @@ pub fn expire_due_idle(
     changed
 }
 
+/// Prune by membership only; callers still process every rectangle in order.
+fn retain_visible_panes(
+    vis: &mut std::collections::HashMap<u64, ScrollbarVisState>,
+    panes: &[(u64, f32, f32, f32, f32)],
+) {
+    if panes.len() <= 4 {
+        // A bounded scan avoids allocating a set for small layouts.
+        vis.retain(|id, _| panes.iter().any(|(pane_id, ..)| pane_id == id));
+    } else {
+        // When: panes.len() exceeds four, index the IDs once to avoid quadratic pruning.
+        let live_ids: std::collections::HashSet<u64> = panes.iter().map(|(id, ..)| *id).collect();
+        vis.retain(|id, _| live_ids.contains(id));
+    }
+}
+
 /// One-shot helper used at the top of the render path: for the given
 /// pane list (id + logical rect), update each pane's
 /// `mouse_near_right_edge` from the current cursor, tick the alpha,
@@ -380,8 +395,7 @@ pub fn update_and_collect(
     motion: ScrollbarMotion,
     now: Instant,
 ) -> std::collections::HashMap<u64, f32> {
-    let live_ids: std::collections::HashSet<u64> = panes.iter().map(|(id, ..)| *id).collect();
-    vis.retain(|id, _| live_ids.contains(id));
+    retain_visible_panes(vis, panes);
 
     let mut out = std::collections::HashMap::with_capacity(panes.len());
     for &(id, pane_x, pane_y, pane_w, pane_h) in panes {
@@ -411,8 +425,7 @@ pub fn update_hover_states(
     drag_active_on_pane: Option<u64>,
     now: Instant,
 ) -> bool {
-    let live_ids: std::collections::HashSet<u64> = panes.iter().map(|(id, ..)| *id).collect();
-    vis.retain(|id, _| live_ids.contains(id));
+    retain_visible_panes(vis, panes);
 
     let mut changed = false;
     for &(id, pane_x, pane_y, pane_w, pane_h) in panes {

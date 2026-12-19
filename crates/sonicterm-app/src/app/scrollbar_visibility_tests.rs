@@ -313,6 +313,180 @@ pub(super) fn near_edge_band_is_tight_to_the_right_gutter() {
 
 // ── Registry cleanup ────────────────────────────────────────────────
 
+/// Keep fixture setup and assertions outside the thread-local count; keep the result observable.
+fn counted<Value>(action: impl FnOnce() -> Value) -> (Value, u64) {
+    let counter = crate::lib_tests::CountAllocations::start();
+    let value = std::hint::black_box(action());
+    (value, counter.count())
+}
+
+/// Only the first pane has a gutter at NEAR_EDGE. The others continue to its right.
+fn pane_rects(count: u32) -> Vec<(u64, f32, f32, f32, f32)> {
+    (0..count)
+        .map(|slot| (u64::from(slot) + 1, slot as f32 * PANE.3, PANE.2, PANE.3, PANE.4))
+        .collect()
+}
+
+/// A cold registry must allocate its entries (positive control). Once populated, neither a
+/// crossing nor a stationary pointer needs scratch storage or an extra activity timestamp.
+#[test]
+fn warm_hover_allocations_are_zero() {
+    let start = Instant::now();
+    let costs = [1, 2, 4].map(|count| {
+        let panes = pane_rects(count);
+        let mut vis = HashMap::new();
+        let mut hover = |cursor, now| {
+            counted(|| {
+                update_hover_states(&mut vis, &panes, cursor, ScrollbarMode::Auto, None, now)
+            })
+        };
+        let (changed, cold) = hover(AWAY, start);
+        assert!(!changed && cold > 0);
+        let (entered, entry) = hover(NEAR_EDGE, start + FRAME);
+        let (repeated, steady) = hover(NEAR_EDGE, start + FRAME * 2);
+        let (left, exit) = hover(AWAY, start + FRAME * 3);
+        assert!(entered && !repeated && left);
+        assert_eq!(vis[&1].last_active, Some(start + FRAME));
+        assert_eq!(vis[&1].last_tick, start);
+        assert_eq!(vis.len(), panes.len());
+        [entry, steady, exit]
+    });
+    assert_eq!(costs, [[0; 3]; 3], "[entry, steady, exit] for 1, 2, 4 panes");
+}
+
+/// The returned alpha map is required. Count an independently filled map of the same size
+/// as the positive control, without charging the warmed frame for pane or registry setup.
+#[test]
+fn warm_collection_allocations_cover_only_the_output_map() {
+    let start = Instant::now();
+    let costs = [1, 2, 4].map(|count| {
+        let panes = pane_rects(count);
+        let mut vis = HashMap::new();
+        let mut collect = |now| {
+            update_and_collect(
+                &mut vis,
+                &panes,
+                NEAR_EDGE,
+                1,
+                None,
+                ScrollbarMode::Auto,
+                ScrollbarMotion::Snap,
+                now,
+            )
+        };
+        drop(collect(start));
+        let (expected, required) = counted(|| {
+            let mut output = HashMap::with_capacity(panes.len());
+            for &(pane_id, ..) in &panes {
+                output.insert(pane_id, if pane_id == 1 { 1.0_f32 } else { 0.0 });
+            }
+            output
+        });
+        assert_eq!(required, 1);
+        let (alphas, allocations) = counted(|| collect(start + FRAME));
+        assert_eq!(alphas, expected);
+        assert_eq!(vis[&1].last_active, Some(start));
+        assert!(vis.values().all(|state| state.last_tick == start + FRAME));
+        allocations
+    });
+    assert_eq!(costs, [1, 1, 1], "one output map for 1, 2, 4 panes");
+}
+
+/// Equal cardinality does not imply equal membership. Both paths must discard the stale ID,
+/// preserve the survivor's fade, initialize the replacement and clear on an empty layout.
+#[test]
+fn pruning_replaces_ids_in_small_and_many_pane_layouts() {
+    let start = Instant::now();
+    let now = start + IDLE + FRAME;
+    let mode = ScrollbarMode::Auto;
+    let motion = ScrollbarMotion::Animated;
+    for count in [2, 4, 5, 64] {
+        let panes = pane_rects(count);
+        let mut original = HashMap::new();
+        for &(pane_id, ..) in &panes[..panes.len() - 1] {
+            original.insert(pane_id, settled_visible(start));
+        }
+        original.insert(99, settled_visible(start));
+        original.get_mut(&1).unwrap().alpha = 0.5;
+        let mut expected = original.clone();
+        expected.remove(&99);
+        expected.insert(u64::from(count), ScrollbarVisState::new(now));
+
+        let mut hover = original.clone();
+        assert!(!update_hover_states(&mut hover, &panes, AWAY, mode, Some(1), now));
+        assert_eq!(hover, expected, "pruning alone must not tick or retarget");
+        // Zooming a large layout leaves only the first pane, with its fade intact.
+        assert!(!update_hover_states(&mut hover, &[PANE], AWAY, mode, Some(1), now));
+        assert_eq!(hover, HashMap::from([(1, expected[&1])]));
+        assert!(!update_hover_states(&mut hover, &[], AWAY, mode, Some(1), now));
+        assert!(hover.is_empty());
+
+        // Only a drag of the active pane overrides expiry. Each surviving bar advances once.
+        for active in [1, 2] {
+            let mut vis = original.clone();
+            let mut advanced = expected.clone();
+            let alphas =
+                update_and_collect(&mut vis, &panes, AWAY, active, Some(1), mode, motion, now);
+            assert_eq!(alphas.len(), panes.len());
+            for (&pane_id, state) in &mut advanced {
+                let dragged = pane_id == 1 && active == 1;
+                assert_eq!(alphas[&pane_id], tick(state, mode, dragged, motion, now));
+            }
+            assert_eq!(vis, advanced);
+            let mut survivor = advanced[&1];
+            let alpha = tick(&mut survivor, mode, false, motion, now);
+            let zoomed = update_and_collect(&mut vis, &[PANE], AWAY, 1, None, mode, motion, now);
+            assert_eq!(zoomed, HashMap::from([(1, alpha)]));
+            assert_eq!(vis, HashMap::from([(1, survivor)]));
+            assert!(
+                update_and_collect(&mut vis, &[], AWAY, active, None, mode, motion, now).is_empty()
+            );
+            assert!(vis.is_empty());
+        }
+    }
+}
+
+/// Repeated IDs share state but both rectangles run in order. Entry then exit keeps the
+/// activity, reports a crossing, and writes the second animated tick to the sole output key.
+#[test]
+fn pruning_duplicate_ids_preserves_ordered_hover_and_ticks() {
+    let now = Instant::now();
+    let mode = ScrollbarMode::Auto;
+    let motion = ScrollbarMotion::Animated;
+    let panes = [PANE, (1, 800.0, 30.0, 800.0, 570.0)];
+    let mut hover = HashMap::from([(2, settled_visible(now)), (3, settled_visible(now))]);
+    let mut vis = hover.clone();
+    let mut state = ScrollbarVisState::new(now);
+    note_activity(&mut state, now);
+    retarget(&mut state, mode, false, now);
+    assert!(update_hover_states(&mut hover, &panes, NEAR_EDGE, mode, None, now));
+    assert_eq!(hover, HashMap::from([(1, state)]));
+    let alphas = update_and_collect(&mut vis, &panes, NEAR_EDGE, 1, None, mode, motion, now);
+    let first = tick(&mut state, mode, false, motion, now);
+    let second = tick(&mut state, mode, false, motion, now);
+    assert!(second > first);
+    assert_eq!(alphas, HashMap::from([(1, second)]));
+    assert_eq!(vis, HashMap::from([(1, state)]));
+}
+
+/// An unfinished fade from a removed pane must be gone before the window decides to wake.
+#[test]
+fn pruning_a_stale_fade_requests_no_extra_redraw() {
+    for child in [false, true] {
+        let (mut app, window_id, pane, rect) = edge_band_app(child);
+        let window = app.registry.windows.get_mut(&window_id).unwrap();
+        let mut stale = settled_visible(Instant::now());
+        stale.alpha = 0.5;
+        window.scrollbar_vis = HashMap::from([(pane + 1, stale)]);
+        window.redraw.request_in_flight = false;
+        let away = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+        assert_eq!(hover_to(&mut app, window_id, child, away), (0, false));
+        let vis = &app.registry.windows[&window_id].scrollbar_vis;
+        assert_eq!(vis.len(), 1);
+        assert_eq!(vis[&pane].alpha, 0.0);
+    }
+}
+
 /// The per-window `scrollbar_vis` map is the only pane-keyed registry
 /// that is grown implicitly: entries appear via `entry().or_insert_with`
 /// on whatever pane list the render path supplies, and no call site ever
