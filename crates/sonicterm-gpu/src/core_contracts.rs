@@ -225,8 +225,9 @@ impl<Source: sonicterm_render_model::FrameSource> SnapshotSource for LegacySourc
         self.0.lend(|panes| match panes {
             [pane] => assemble(std::slice::from_ref(&FramePane::from(&*pane))),
             _ => {
-                // Split frames collect only descriptors, never rows or parser state.
-                let read: Vec<_> = panes.iter().map(FramePane::from).collect();
+                // Keep common splits inline and size a single spill for larger descriptor lists.
+                let mut read = smallvec::SmallVec::<[FramePane<'_>; 8]>::with_capacity(panes.len());
+                read.extend(panes.iter().map(FramePane::from));
                 assemble(&read)
             }
         })
@@ -325,3 +326,7 @@ pub(super) struct AssembledLayers {
 #[cfg(test)]
 #[path = "core_contracts_tests.rs"]
 mod core_contracts_tests;
+
+#[cfg(test)]
+#[path = "core_contracts_legacy_tests.rs"]
+mod core_contracts_legacy_tests;

@@ -3752,6 +3752,7 @@ dependencies = [
  "bytemuck",
  "pollster",
  "raw-window-handle",
+ "smallvec",
  "sonicterm-block-glyph",
  "sonicterm-engine",
  "sonicterm-font",
