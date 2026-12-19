@@ -89,6 +89,68 @@ fn warm_future_badges_reuse_the_wait_list_in_both_roles() {
     assert!(app.redraw_due.iter().any(|work| work.owner == Some(child) && work.deadline == second));
 }
 
+// An elapsed maintenance token must not rebuild, sort or deduplicate the armed list. Only a
+// complete fold can discard an oversized allocation and replace stale tokens with live deadlines.
+#[test]
+fn maintenance_due_preserves_interleaved_future_work_in_place() {
+    let identity = |work: &DueWork| (work.owner, work.cause, work.deadline);
+    // Four survivors per batch put the larger case just beyond the 256-entry retention limit.
+    let measurements = [1, 65].map(|batches| {
+        let (mut app, main, child) = owners();
+        let now = Instant::now();
+        let first = now + Duration::from_secs(2);
+        let second = first + Duration::from_secs(1);
+        let [earlier, later] = [(main, first), (child, second)].map(|(owner, until)| {
+            let window = app.registry.windows.get_mut(&owner).unwrap();
+            window.tabs.set_command_status(0, CommandStatus::Done { exit: Some(0), until });
+            window.command_badge_due(owner, now).next().expect("live badge")
+        });
+        let due = DueWork { owner: None, cause: DueCause::Memory, deadline: now };
+        // The same maintenance identity also occurs in the future. Distinct deadlines across
+        // batches make lost tail entries and reordering visible even among duplicate badges.
+        for batch in 0..batches {
+            let future = DueWork { deadline: second + Duration::from_secs(batch + 1), ..due };
+            app.redraw_due.extend([later, due, earlier, future, later]);
+        }
+        let expected: Vec<_> =
+            app.redraw_due.iter().filter(|work| work.deadline > now).map(identity).collect();
+        let backing = (app.redraw_due.as_ptr(), app.redraw_due.capacity());
+        let ((), allocations) = counted(|| app.service_redraw_due(now));
+        let reused = (app.redraw_due.as_ptr(), app.redraw_due.capacity()) == backing;
+        assert!(app.redraw_due.iter().map(identity).eq(expected));
+        for owner in [main, child] {
+            let redraw = &app.registry.windows[&owner].redraw;
+            assert!(!redraw.request_in_flight && !redraw.has_pending());
+        }
+        if batches > 1 {
+            assert!(app.redraw_due.len() > 256);
+            let live = app.frame_due_work_at(now);
+            app.redraw_due = app.refresh_frame_due_work_at(now);
+            assert!(app.redraw_due.capacity() <= 256);
+            assert!(app.redraw_due.iter().map(identity).eq(live.iter().map(identity)));
+        }
+        app.service_redraw_due(first);
+        let main_window = &app.registry.windows[&main];
+        assert_eq!(main_window.tabs.tabs()[0].command, CommandStatus::Idle);
+        assert!(main_window.redraw.request_in_flight);
+        assert_eq!(main_window.redraw.cause_generation(RedrawCause::Chrome), 1);
+        let waiting = &app.registry.windows[&child].redraw;
+        assert!(!waiting.request_in_flight && !waiting.has_pending());
+        app.service_redraw_due(second);
+        let child_window = &app.registry.windows[&child];
+        assert_eq!(child_window.tabs.tabs()[0].command, CommandStatus::Idle);
+        assert!(child_window.redraw.request_in_flight);
+        assert_eq!(child_window.redraw.cause_generation(RedrawCause::Chrome), 1);
+        assert_eq!(app.registry.windows[&main].redraw.cause_generation(RedrawCause::Chrome), 1);
+        (allocations, reused)
+    });
+    assert_eq!(
+        measurements,
+        [(0, true); 2],
+        "(allocations, same storage) for small and oversized lists"
+    );
+}
+
 // A large burst must preserve every future token until the next complete fold. Rebuilding
 // from the live owners releases excess storage and must not carry stale deadlines forward.
 #[test]

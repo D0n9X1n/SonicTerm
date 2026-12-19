@@ -635,7 +635,7 @@ impl App {
             // When: every deadline is still ahead of now, keep the armed list intact for the next event.
             return;
         }
-        let due = std::mem::take(&mut self.redraw_due);
+        let mut due = std::mem::take(&mut self.redraw_due);
         let mut repaint: HashMap<WindowId, Vec<RedrawCause>> = HashMap::new();
         if due.iter().any(|work| work.deadline <= now && work.cause == DueCause::Scrollbar) {
             // Only owners whose bar changed get a frame; activity or a hold
@@ -644,12 +644,8 @@ impl App {
                 repaint.entry(id).or_default().push(RedrawCause::Scrollbar);
             }
         }
-        for work in due {
-            if work.deadline > now {
-                // When: `work.deadline` is later than `now`, preserve that owner without waking it early.
-                self.redraw_due.push(work);
-                continue;
-            }
+        // Extract in armed order and compact future entries in place, including duplicates.
+        for work in due.extract_if(.., |work| work.deadline <= now) {
             match work.cause {
                 #[cfg(target_os = "macos")]
                 DueCause::SurfaceProbe => {
@@ -732,6 +728,10 @@ impl App {
                 }
             }
         }
+        // Handlers update owner state, not the armed list. A handler that schedules deadlines
+        // directly would need to merge them with the survivors before restoring the list.
+        debug_assert!(self.redraw_due.is_empty());
+        self.redraw_due = due;
         for (id, causes) in repaint {
             self.repaint_owner(id, &causes);
         }
