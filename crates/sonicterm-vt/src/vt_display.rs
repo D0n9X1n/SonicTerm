@@ -5,6 +5,14 @@ use sonicterm_grid::{grid::GridView, hyperlink::Hyperlink};
 use sonicterm_types::{ColorOverrides, CursorRequest};
 use std::collections::{hash_map::Entry, HashMap};
 
+/// Share identical display text with the frozen OSC 7 path without inferring either
+/// a missing label or permission to use a display-only path for local operations.
+enum DisplayCwd {
+    Absent,
+    Distinct(String),
+    FrozenPath,
+}
+
 /// Immutable display state for one pane. Only OSC 8 targets used by displayed cells are retained.
 pub struct TerminalFacts {
     colors: Option<Box<ColorOverrides>>,
@@ -12,7 +20,7 @@ pub struct TerminalFacts {
     cursor_visible: bool,
     title: Option<String>,
     icon_title: Option<String>,
-    cwd: Option<String>,
+    cwd: DisplayCwd,
     osc7_cwd: Option<Osc7Cwd>,
     cwd_revision: u64,
     mouse_tracking: MouseTracking,
@@ -49,14 +57,22 @@ impl Parser {
                 }
             }
         }
+        let osc7_cwd = self.osc7_cwd().cloned();
+        let cwd = match (self.cwd(), &osc7_cwd) {
+            (None, _) => DisplayCwd::Absent,
+            (Some(text), Some(snapshot)) if text == snapshot.path.as_str() => {
+                DisplayCwd::FrozenPath
+            }
+            (Some(text), _) => DisplayCwd::Distinct(text.to_owned()),
+        };
         TerminalFacts {
             colors: self.color_overrides().cloned().map(Box::new),
             cursor_request: self.cursor_request(),
             cursor_visible: self.performer.cursor_visible,
             title: self.title().map(str::to_owned),
             icon_title: self.icon_title().map(str::to_owned),
-            cwd: self.cwd().map(str::to_owned),
-            osc7_cwd: self.osc7_cwd().cloned(),
+            cwd,
+            osc7_cwd,
             cwd_revision: self.cwd_revision(),
             mouse_tracking: self.mouse_tracking(),
             bracketed_paste: self.bracketed_paste_enabled(),
@@ -94,7 +110,11 @@ impl TerminalFacts {
 
     /// Display-only directory for tab labels, not authority for opening a local path.
     pub fn cwd(&self) -> Option<&str> {
-        self.cwd.as_deref()
+        match &self.cwd {
+            DisplayCwd::Absent => None,
+            DisplayCwd::Distinct(text) => Some(text),
+            DisplayCwd::FrozenPath => self.osc7_cwd().map(|snapshot| snapshot.path.as_str()),
+        }
     }
 
     /// Working directory with the host and path provenance needed for local path checks.

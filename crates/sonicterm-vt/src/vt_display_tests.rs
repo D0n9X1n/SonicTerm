@@ -123,3 +123,117 @@ fn rejects_a_view_from_before_a_grid_write() {
     parser.advance(b"later");
     let _ = parser.display_facts(&view);
 }
+
+/// Check display text independently of the host-aware path, both before and after a
+/// metadata-only replacement. The held facts must also survive destruction of the parser.
+fn held_directory(
+    parser: &mut Parser,
+    display: Option<&str>,
+    strict: Option<(&str, &str, bool)>,
+    revision: u64,
+) -> super::TerminalFacts {
+    let expected = strict.map(|(authority, path, uri_path)| crate::vt::Osc7Cwd {
+        authority: authority.to_owned(),
+        path: path.to_owned(),
+        uri_path,
+    });
+    assert_eq!(parser.cwd(), display);
+    assert_eq!(parser.osc7_cwd(), expected.as_ref());
+    assert_eq!(parser.cwd_revision(), revision);
+    let view = parser.grid_mut().freeze_view(None);
+    let held = parser.display_facts(&view);
+    assert_eq!(held.cwd(), display);
+    assert_eq!(held.osc7_cwd(), expected.as_ref());
+    assert_eq!(held.cwd_revision(), revision);
+
+    parser.advance(b"\x1b]7;file://next.invalid/next%20dir\x07");
+    let next = parser.grid_mut().freeze_view(None);
+    assert_eq!(next.revision(), view.revision());
+    let current = parser.display_facts(&next);
+    let replacement = crate::vt::Osc7Cwd {
+        authority: "next.invalid".into(),
+        path: "/next dir".into(),
+        uri_path: true,
+    };
+    assert_eq!(parser.cwd(), Some("/next dir"));
+    assert_eq!(parser.osc7_cwd(), Some(&replacement));
+    assert_eq!(parser.cwd_revision(), revision + 1);
+    assert_eq!(current.cwd(), parser.cwd());
+    assert_eq!(current.osc7_cwd(), parser.osc7_cwd());
+    assert_eq!(current.cwd_revision(), parser.cwd_revision());
+    assert_eq!(held.cwd(), display);
+    assert_eq!(held.osc7_cwd(), expected.as_ref());
+    assert_eq!(held.cwd_revision(), revision);
+    held
+}
+
+/// Equal nonempty strings share the frozen path's data, not merely equal text. Bare
+/// ConEmu keeps its literal percent and non-URI form; Kitty paths also keep raw percents.
+#[test]
+fn display_cwd_equal_paths_share_the_frozen_buffer() {
+    let long = format!("/{}", "x".repeat(8191));
+    let report = format!("7;file://{long}");
+    let cases = [
+        ("7;file:///local%20dir", "", "/local dir", true),
+        ("7;file://remote.invalid/remote%20dir", "remote.invalid", "/remote dir", true),
+        ("7;kitty-shell-cwd://host.invalid/raw%20%", "host.invalid", "/raw%20%", true),
+        (r#"9;9;"C:\fixture%20dir""#, "", r"C:\fixture%20dir", false),
+        ("1337;CurrentDir=file://localhost/c%20d", "localhost", "/c d", true),
+        (report.as_str(), "", long.as_str(), true),
+    ];
+    let shared = cases.map(|(payload, authority, path, uri_path)| {
+        let mut parser = terminal();
+        parser.advance(format!("\x1b]{payload}\x07").as_bytes());
+        let held = held_directory(&mut parser, Some(path), Some((authority, path, uri_path)), 1);
+        drop(parser);
+        let text = held.cwd().unwrap();
+        let strict = held.osc7_cwd().unwrap();
+        assert!(!text.is_empty());
+        assert_eq!(text, path);
+        assert_eq!(strict.path, path);
+        text.as_ptr() == strict.path.as_ptr()
+    });
+    assert_eq!(shared, [true; 6], "local, remote, Kitty, ConEmu, CurrentDir, long");
+}
+
+/// The permissive title drops a scheme-less prefix. Bare CurrentDir, malformed input,
+/// revocation and explicit clearing must not manufacture authority from display text.
+#[test]
+fn display_cwd_preserves_independent_paths_and_revocation() {
+    held_directory(&mut terminal(), None, None, 0);
+    let mut parser = terminal();
+    parser.advance(b"\x1b]7;prefix/dir\x07");
+    held_directory(&mut parser, Some("/dir"), Some(("", "prefix/dir", true)), 1);
+    for (report, display) in [
+        (b"1337;CurrentDir=/bare%20dir".as_slice(), Some("/bare%20dir")),
+        (b"7;file:///bad%GG", Some("/bad%GG")),
+        (b"7;\xff", Some("/keep")),
+        (b"7;", None),
+    ] {
+        let mut parser = terminal();
+        parser.advance(b"\x1b]7;file:///keep\x07");
+        assert!(parser.osc7_cwd().is_some());
+        parser.advance(&[b"\x1b]".as_slice(), report, b"\x07"].concat());
+        held_directory(&mut parser, display, None, 2);
+    }
+}
+
+/// The parser normally fills both fields together. Remove only the display field to
+/// prove absence stays distinct from a request to reuse the strict path.
+#[test]
+fn display_cwd_absent_title_stays_absent_with_a_valid_snapshot() {
+    let mut parser = terminal();
+    parser.advance(b"\x1b]7;file://remote.invalid/kept\x07");
+    assert_eq!(parser.cwd(), Some("/kept"));
+    parser.performer.cwd = None;
+    held_directory(&mut parser, None, Some(("remote.invalid", "/kept", true)), 1);
+}
+
+/// Removing a duplicate path must not increase the inline footprint of every frozen pane.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn display_cwd_keeps_terminal_facts_within_the_inline_size_limit() {
+    let bytes = std::mem::size_of::<super::TerminalFacts>();
+    assert!(bytes <= 224, "TerminalFacts occupies {bytes} bytes");
+    assert!(std::mem::size_of::<super::DisplayCwd>() <= std::mem::size_of::<Option<String>>());
+}
