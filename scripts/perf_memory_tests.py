@@ -44,6 +44,18 @@ def footprint_trace():
                 capabilities=dict(physical_footprint_bytes=True, rss_bytes=True, thread_count=True))
 
 
+def footprint_pair():
+    """Two external launches. Caller metadata attests provenance, quiet periods and fixed layout per run."""
+    smaller = dict(TARGET, pane_count=2, revision="a" * 40, runner="mac-host", workload="typing",
+                   config="fixed-grid", window_count=1, trial=1, attested=True)
+    larger = dict(smaller, expected_pid=5432, expected_start="1700000500.000043", pane_count=4)
+    other = footprint_trace()
+    other["params"].update(target_pid=5432, target_start="1700000500.000043")
+    for sample in other["samples"]:
+        sample.update(pid=5432, start="1700000500.000043")
+    return footprint_trace(), other, smaller, larger
+
+
 class MemoryLineTests(unittest.TestCase):
     def test_snapshot_line_parses_byte_counts_and_unsupported_values(self):
         # Process fields may read `unsupported`; extra fields are tolerated.
@@ -290,6 +302,153 @@ class MemoryLineTests(unittest.TestCase):
         trace = footprint_trace()
         del trace["samples"][22][FOOTPRINT]
         self.assert_no_recovery(trace, "invalid")
+
+    def assert_no_marginal(self, first, second, smaller, larger):
+        # An invalid comparison is not a zero-byte result, even with two readable traces.
+        report = perf_memory.marginal_footprint(first, second, smaller=smaller, larger=larger)
+        self.assertEqual(report["status"], "invalid")
+        self.assertIsInstance(report["reason"], str)
+        self.assertTrue(report["reason"].strip())
+        self.assertIsNone(report.get("pre_mib_per_pane"))
+        self.assertIsNone(report.get("post_mib_per_pane"))
+        return report
+
+    def test_marginal_footprint_uses_signed_median_deltas_per_added_pane(self):
+        # All supported doublings use the difference in pane counts. Large odd deltas lose
+        # bytes if either median is scaled first. RSS and the workload peak move independently.
+        first, second, smaller, larger = footprint_pair()
+        baseline = 2**60
+        for trace, before, after, peak in ((first, baseline, baseline, 2**61),
+                                           (second, baseline + 3 * 2**20 + 1, baseline - 7, 2**62)):
+            for sample in trace["samples"]:
+                tick = sample["tick"]
+                if 6 <= tick <= 12:
+                    sample[FOOTPRINT] = before + PRE[tick - 6] - 100
+                elif 22 <= tick <= 28:
+                    sample[FOOTPRINT] = after + POST[tick - 22] - 125
+                elif tick == 14:
+                    sample[FOOTPRINT] = peak
+                sample["rss_bytes"] = peak // 2
+        # Move the larger trace's extremes without moving either median.
+        second["samples"][6][FOOTPRINT] += 500
+        second["samples"][28][FOOTPRINT] += 900
+        for panes in (1, 2, 4, 8, 16):
+            with self.subTest(panes=panes):
+                smaller["pane_count"], larger["pane_count"] = panes, 2 * panes
+                report = perf_memory.marginal_footprint(first, second, smaller=smaller, larger=larger)
+                self.assertEqual(report["status"], "ok")
+                self.assertEqual(report["pre_mib_per_pane"], (3 * 2**20 + 1) / (panes * 2**20))
+                self.assertEqual(report["post_mib_per_pane"], -7 / (panes * 2**20))
+                for side, trace, metadata in (("smaller", first, smaller), ("larger", second, larger)):
+                    expected = perf_memory.footprint_recovery(trace, **{key: metadata[key] for key in TARGET})
+                    self.assertEqual(report[side], expected)
+
+    def test_marginal_footprint_distinguishes_reused_pid_from_reused_launch(self):
+        # The same PID can name a later launch. Equal footprints then give two measured zeros.
+        first, second, smaller, larger = footprint_pair()
+        larger["expected_pid"] = second["params"]["target_pid"] = smaller["expected_pid"]
+        for sample in second["samples"]:
+            sample["pid"] = smaller["expected_pid"]
+        report = perf_memory.marginal_footprint(first, second, smaller=smaller, larger=larger)
+        self.assertEqual(report["status"], "ok")
+        self.assertEqual((report["pre_mib_per_pane"], report["post_mib_per_pane"]), (0, 0))
+        self.assert_no_marginal(first, first, smaller, larger)
+        # A copied trace with a changed measurement is still the same process identity.
+        larger["expected_start"] = smaller["expected_start"]
+        copied = deepcopy(first)
+        copied["samples"][14][FOOTPRINT] += 1
+        self.assert_no_marginal(first, copied, smaller, larger)
+
+    def test_marginal_footprint_requires_increasing_adjacent_integer_pane_counts(self):
+        # Doubling alone admits unsupported layouts; numeric equality admits booleans and floats.
+        first, second, smaller, larger = footprint_pair()
+        for low, high in ((1, 1), (4, 2), (1, 4), (2, 8), (3, 6), (32, 64), (0, 1), (True, 2),
+                          (1, True), (False, 1), (1.0, 2), (2, 4.0), ("2", 4), (2, [4])):
+            with self.subTest(low=low, high=high):
+                self.assert_no_marginal(first, second, dict(smaller, pane_count=low), dict(larger, pane_count=high))
+
+    def test_marginal_footprint_requires_independently_attested_matching_context(self):
+        # Neither a trace's annotations nor agreement between malformed declarations is provenance.
+        first, second, smaller, larger = footprint_pair()
+        for side in ("smaller", "larger"):
+            for key in smaller:
+                with self.subTest(side=side, missing=key):
+                    metadata = dict(smaller=smaller.copy(), larger=larger.copy())
+                    del metadata[side][key]
+                    self.assert_no_marginal(first, second, **metadata)
+            for value in (None, [], ""):
+                with self.subTest(side=side, metadata=value):
+                    metadata = dict(smaller=smaller, larger=larger)
+                    metadata[side] = value
+                    self.assert_no_marginal(first, second, **metadata)
+        for key, value in (("revision", "b" * 40), ("runner", "other-host"), ("workload", "flood"),
+                           ("config", "other-grid"), ("window_count", 2), ("trial", 2), ("attested", False),
+                           ("expected_pid", 4321), ("expected_start", smaller["expected_start"])):
+            with self.subTest(mismatch=key):
+                self.assert_no_marginal(first, second, smaller, dict(larger, **{key: value}))
+        for key, value in (("revision", "bad"), ("revision", "g" * 40), ("runner", " "), ("workload", ""),
+                           ("config", []), ("window_count", 0), ("trial", -1), ("attested", 1), ("attested", False)):
+            with self.subTest(malformed=key, value=value):
+                self.assert_no_marginal(first, second, dict(smaller, **{key: value}), dict(larger, **{key: value}))
+        for side in ("smaller", "larger"):
+            for key in ("window_count", "trial", "expected_pid", "workload_start_ms", "workload_end_ms"):
+                metadata = dict(smaller=smaller.copy(), larger=larger.copy())
+                for value in (True, float(metadata[side][key])):
+                    with self.subTest(side=side, key=key, value=value):
+                        metadata[side][key] = value
+                        self.assert_no_marginal(first, second, **metadata)
+
+    def test_marginal_footprint_requires_same_schedule_even_when_each_reading_is_valid(self):
+        # Flat values make either window choice stable. Different bounds cannot be rejected
+        # just because a shifted window happened to include a workload outlier.
+        for key, value in (("workload_start_ms", 140_000), ("workload_end_ms", 170_000), ("warmup", 1), ("duration", 29)):
+            with self.subTest(key=key):
+                first, second, smaller, larger = footprint_pair()
+                for sample in second["samples"]:
+                    sample[FOOTPRINT] = 100
+                if key in TARGET:
+                    larger[key] = value
+                else:
+                    second["params"][key] = value
+                    if key == "duration":
+                        second["samples"].pop()
+                        second["sample_count"] = value
+                reading = perf_memory.footprint_recovery(second, **{name: larger[name] for name in TARGET})
+                self.assertEqual(reading["status"], "ok")
+                self.assert_no_marginal(first, second, smaller, larger)
+
+    def test_marginal_footprint_keeps_each_reading_and_never_salvages_one_bad_side(self):
+        # Preserve both recovery results, including an unstable window's seven values. A valid
+        # RSS, a complete partner or a different PID outside the windows cannot repair evidence.
+        for side in ("smaller", "larger"):
+            for problem in ("unstable", "unavailable", "incomplete", "identity", "schema", "cadence", "source", "params"):
+                with self.subTest(side=side, problem=problem):
+                    first, second, smaller, larger = footprint_pair()
+                    trace = first if side == "smaller" else second
+                    if problem == "unstable":
+                        trace["samples"][28][FOOTPRINT] = 200
+                    elif problem == "unavailable":
+                        trace["capabilities"][FOOTPRINT] = False
+                        for sample in trace["samples"]:
+                            sample[FOOTPRINT] = None
+                    elif problem == "incomplete":
+                        trace["samples"].pop()
+                    elif problem == "identity":
+                        trace["samples"][0]["pid"] = 9999
+                    elif problem == "schema":
+                        trace["schema_version"] = "soak-harness/2"
+                    elif problem == "cadence":
+                        trace["samples"][12]["elapsed_ms"] = 130_000
+                    elif problem == "params":
+                        trace["params"] = []
+                    else:
+                        trace["data_source"] = "live"
+                    expected = {name: perf_memory.footprint_recovery(source, **{key: meta[key] for key in TARGET})
+                                for name, source, meta in (("smaller", first, smaller), ("larger", second, larger))}
+                    self.assertNotEqual(expected[side]["status"], "ok")
+                    report = self.assert_no_marginal(first, second, smaller, larger)
+                    for name in expected:
+                        self.assertEqual(report[name], expected[name])
 
 
 class RenderTimingTests(unittest.TestCase):

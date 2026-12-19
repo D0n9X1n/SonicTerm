@@ -299,6 +299,47 @@ def footprint_recovery(trace: object, *, expected_pid: int, expected_start: str,
                 stable_from_ms=samples[end + 6]["elapsed_ms"], confirmed_ms=samples[end + 12]["elapsed_ms"])
 
 
+def marginal_footprint(first: dict, second: dict, *, smaller: dict, larger: dict) -> dict:
+    """Compare one independently attested trial at two adjacent pane counts.
+
+    The caller verifies each launch, workload, quiet periods and fixed layout. Target
+    samples can confirm identity and schedule, not the supplied comparison context.
+    """
+    target = ("expected_pid", "expected_start", "workload_start_ms", "workload_end_ms")
+    context = ("revision", "runner", "workload", "config", "window_count", "trial")
+    required = {*target, *context, "pane_count", "attested"}
+    for side in (smaller, larger):
+        if (not isinstance(side, dict) or side.keys() != required or side["attested"] is not True
+                or not all(isinstance(side[key], str) and side[key].strip()
+                           for key in ("revision", "runner", "workload", "config"))
+                or not re.fullmatch(r"[0-9a-f]{40}", side["revision"])
+                or not all(perf_attribution_schema._is_count(side[key]) and side[key] > 0
+                           for key in ("pane_count", "window_count", "trial"))):
+            return dict(status="invalid", reason="invalid or unattested comparison metadata")
+    panes = smaller["pane_count"]
+    if panes not in (1, 2, 4, 8, 16) or larger["pane_count"] != 2 * panes:
+        return dict(status="invalid", reason="expected adjacent increasing pane counts from 1 to 32")
+    if any(smaller[key] != larger[key] for key in context):
+        return dict(status="invalid", reason="different comparison contexts")
+
+    # Keep both readings on a rejected pair. Inspect trace parameters only after both validate.
+    low = footprint_recovery(first, **{key: smaller[key] for key in target})
+    high = footprint_recovery(second, **{key: larger[key] for key in target})
+    pair = dict(smaller=low, larger=high)
+    if low["status"] != "ok" or high["status"] != "ok":
+        return dict(pair, status="invalid", reason="both launches need stable footprint readings")
+    if smaller["expected_pid"] == larger["expected_pid"] and smaller["expected_start"] == larger["expected_start"]:
+        return dict(pair, status="invalid", reason="same process identity on both sides")
+    if (any(smaller[key] != larger[key] for key in ("workload_start_ms", "workload_end_ms"))
+            or any(first["params"][key] != second["params"][key] for key in ("cadence", "duration", "warmup"))):
+        return dict(pair, status="invalid", reason="different sampling schedules or workload bounds")
+    # Subtract integer bytes before scaling so a small signed difference survives large medians.
+    scale = (larger["pane_count"] - panes) * (1 << 20)
+    return dict(pair, status="ok", reason=None,
+                pre_mib_per_pane=(high["pre"]["median_bytes"] - low["pre"]["median_bytes"]) / scale,
+                post_mib_per_pane=(high["post"]["median_bytes"] - low["post"]["median_bytes"]) / scale)
+
+
 # The App's per-present attribution line: WARN on `sonic::perf_present`, fields after the message.
 PRESENT_MARKER = " sonic::perf_present: perf_present "
 

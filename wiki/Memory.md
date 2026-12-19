@@ -851,6 +851,55 @@ not the true onset of stability. `unstable` retains both windows and the peak.
 claim. Keep the original trace. Marginal bytes per pane require separate
 workload and pane-count evidence; this reader does not compute them.
 
+**Marginal footprint per added pane (macOS).** `marginal_footprint` compares
+one matched trial from two independent launches. Use adjacent counts in order:
+1→2, 2→4, 4→8, 8→16 or 16→32. Supply exactly the following keys for **each**
+launch from trusted records, not from the sampled JSON:
+
+- `expected_pid` and `expected_start` identify the launch. The pair must differ;
+  a reused PID with a different creation token is valid.
+- `pane_count`, `window_count` and `trial` are positive integers. `revision` is
+  the full 40-digit lowercase hexadecimal commit ID. `runner`, `workload` and
+  `config` are nonblank identifiers. All except `pane_count` must match.
+- `workload_start_ms` and `workload_end_ms` must match. Both traces must use
+  the same cadence, duration and warmup and pass the recovery checks above.
+- Set `attested=True` only after independently verifying each launch, its
+  revision, runner, workload, configuration, trial, bounds and quiet periods,
+  and that pane count, window count and layout stayed fixed throughout each
+  run. A trace cannot establish these facts or prove the cause of a difference.
+
+For example, from a trusted repository root, replace both example records with
+verified values for the two launches:
+
+```sh
+python3 -I -B - <<'PY'
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path('scripts').resolve()))
+from perf_memory import marginal_footprint
+from perf_pane_driver import read_object
+
+smaller = dict(expected_pid=4321, expected_start="1700000000.000042", pane_count=2,
+               workload_start_ms=130000, workload_end_ms=160000, window_count=1, trial=1,
+               revision="a" * 40, runner="mac-host", workload="typing", config="fixed-grid", attested=True)
+larger = dict(expected_pid=5432, expected_start="1700000500.000043", pane_count=4,
+              workload_start_ms=130000, workload_end_ms=160000, window_count=1, trial=1,
+              revision="a" * 40, runner="mac-host", workload="typing", config="fixed-grid", attested=True)
+print(marginal_footprint(read_object(Path('two.json')), read_object(Path('four.json')),
+                         smaller=smaller, larger=larger))
+PY
+```
+
+For `ok`, `pre_mib_per_pane` and `post_mib_per_pane` each subtract the smaller
+run's median footprint in bytes from the larger run's corresponding median,
+then divide by the added pane count and 1,048,576. Zero and negative values
+are retained. These are signed process differences for one trial, not per-pane
+allocations, an aggregate or a timing verdict. Missing, extra or invalid metadata,
+nonadjacent counts, reused launches, mismatches or a non-`ok` reading give
+`invalid` with a reason and no per-pane figures. When recovery is evaluated,
+`smaller` and `larger` retain both readings, even if one fails.
+
 ### Code locations
 
 | Topic | Primary paths |

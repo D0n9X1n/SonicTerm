@@ -634,6 +634,50 @@ PY
 `invalid`、`incomplete` 和 `unavailable` 也会说明原因，不给出回收结论。请保留原始报告。
 每增加一个窗格所需的字节数需要单独的负载和窗格数证据，此函数不计算该值。
 
+**每增加一个窗格的物理内存占用差值（macOS）。** `marginal_footprint` 对比两次独立启动中
+同一轮配对试验的结果。窗格数必须按顺序取相邻两档：1→2、2→4、4→8、8→16 或 16→32。
+为**每次**启动从可信记录中提供以下全部字段，不多也不少，不要从采样 JSON 中提取：
+
+- `expected_pid` 和 `expected_start` 共同标识进程。两次启动的标识组合必须不同；
+  可以复用 PID，但创建标识必须不同。
+- `pane_count`、`window_count` 和 `trial` 是正整数。`revision` 是完整的 40 位小写十六进制
+  提交标识。`runner`、`workload` 和 `config` 是非空且不全为空白的标识符。本项中除
+  `pane_count` 外，其余字段必须相同。
+- `workload_start_ms` 和 `workload_end_ms` 必须分别相同。两份报告的采样间隔、采样次数和预热次数
+  必须相同，并且都要通过上述回收检查。
+- 只有在独立核实每次启动的进程身份、版本、运行器、负载、配置、试验轮次、起止时间和空闲时段，
+  并确认每次运行期间窗格数、窗口数和布局均保持不变后，才能设置 `attested=True`。
+  采样报告无法证明这些事实，也无法确定差异的成因。
+
+例如，在可信的仓库根目录运行以下示例，将两份示例记录分别替换为两次启动时已核实的值：
+
+```sh
+python3 -I -B - <<'PY'
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path('scripts').resolve()))
+from perf_memory import marginal_footprint
+from perf_pane_driver import read_object
+
+smaller = dict(expected_pid=4321, expected_start="1700000000.000042", pane_count=2,
+               workload_start_ms=130000, workload_end_ms=160000, window_count=1, trial=1,
+               revision="a" * 40, runner="mac-host", workload="typing", config="fixed-grid", attested=True)
+larger = dict(expected_pid=5432, expected_start="1700000500.000043", pane_count=4,
+              workload_start_ms=130000, workload_end_ms=160000, window_count=1, trial=1,
+              revision="a" * 40, runner="mac-host", workload="typing", config="fixed-grid", attested=True)
+print(marginal_footprint(read_object(Path('two.json')), read_object(Path('four.json')),
+                         smaller=smaller, larger=larger))
+PY
+```
+
+状态为 `ok` 时，`pre_mib_per_pane` 和 `post_mib_per_pane` 分别用窗格较多一侧的物理内存占用
+字节数中位数减去较少一侧对应的中位数，再除以新增窗格数和 1,048,576。保留零和负值。
+这是单轮试验的带符号进程占用差值，不是单个窗格的分配量、多轮汇总值或计时判定。
+元数据缺失、多余或无效，窗格数不相邻，重复使用同一进程，条件不匹配，或任一侧回收结果
+不是 `ok`，均返回 `invalid` 和原因，不给出每窗格差值。只要执行了回收检查，`smaller` 和
+`larger` 就会保留两侧的读数，即使其中一侧失败。
+
 ### 代码位置
 
 | 主题 | 主要路径 |
