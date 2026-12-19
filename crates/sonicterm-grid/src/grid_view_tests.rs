@@ -1,0 +1,110 @@
+use super::*;
+
+/// The first capture promotes every row. A second view needs only one reference and
+/// two words per slot; preflight, the added charge and its release must agree.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn view_slot_second_capture_costs_24_bytes_per_row() {
+    for rows in [1, 24, 128, 512] {
+        let mut grid = Grid::new(8, rows);
+        let receipt = grid.view_retention();
+        let baseline = receipt.retained_amount();
+        let first = grid.freeze_view(None);
+        let promoted = grid.retained_amount();
+        let held = receipt.retained_amount();
+        let preflight = grid.view_allocation_bytes(None);
+        assert_eq!(receipt.retained_amount(), held);
+        let second = grid.freeze_view(None);
+        let both = receipt.retained_amount();
+        assert_eq!(grid.retained_amount(), promoted);
+        assert_eq!(both.items, 0);
+        assert_eq!(both.bytes - held.bytes, preflight);
+        drop(first);
+        assert_eq!(receipt.retained_amount(), held);
+        drop(second);
+        assert_eq!(receipt.retained_amount(), baseline);
+        assert_eq!(preflight, 24 * usize::from(rows), "height {rows}");
+    }
+}
+
+/// Clearing dirt changes neither endpoint of the displayed content clock nor the
+/// full-width last-write stamps. A stale acknowledgement cannot clear a later write.
+#[test]
+fn view_slot_content_extremes_are_independent_of_live_dirt() {
+    let mut grid = Grid::new(4, 2);
+    grid.content_seq = MAX_LINE_CONTENT_SEQ;
+    grid.dirty_generation = u64::MAX - 2;
+    grid.mark_row(0);
+    grid.row_mut(1)[0].ch = 'x';
+    let dirty = grid.freeze_view(None);
+    grid.clear_dirty_through(u64::MAX - 1);
+    assert!(grid.dirty_rows().eq([1]));
+    grid.clear_dirty();
+    let clean = grid.freeze_view(None);
+    for (view, expected) in [(&dirty, true), (&clean, false)] {
+        assert_eq!(view.content_seq(), MAX_LINE_CONTENT_SEQ);
+        assert_eq!(view.row_content_seq_at_abs(0), Some(0));
+        assert_eq!(view.row_content_seq_at_abs(1), Some(MAX_LINE_CONTENT_SEQ));
+        assert_eq!(view.dirty_generation(), u64::MAX);
+        assert_eq!(view.slot_dirty_stamp(0), Some(u64::MAX - 1));
+        assert_eq!(view.slot_dirty_stamp(1), Some(u64::MAX));
+        assert_eq!(view.is_row_dirty(0), expected);
+        assert_eq!(view.is_row_dirty(1), expected);
+        assert!(!view.is_row_dirty(2));
+        assert_eq!(view.slot_dirty_stamp(2), None);
+    }
+    assert!(dirty.dirty_rows().eq([0, 1]));
+    assert!(clean.dirty_rows().next().is_none());
+}
+
+/// The same wrapped donor carries its own stamp in history but the receiving slot's
+/// stamp on screen. Live row 3 is offscreen; displayed slot 1 maps to clean live row 0.
+#[test]
+fn view_slot_pinned_history_and_live_damage_keep_separate_indices() {
+    let mut donor = Grid::new(4, 2);
+    donor.content_seq = MAX_LINE_CONTENT_SEQ;
+    for glyph in "abcd界".chars() {
+        donor.put_char(glyph, Color::Default, Color::Default, CellFlags::empty());
+    }
+    let wrapped = donor.row(1);
+    assert!(wrapped.soft_wrapped_from_previous());
+    let mut grid = Grid::new(4, 4);
+    *grid.row_mut(1) = wrapped.clone();
+    *grid.row_mut(2) = wrapped.clone();
+    let local = grid.content_seq();
+    grid.scroll_up(2);
+    grid.clear_dirty();
+    grid.mark_row(1);
+    grid.mark_row(3);
+    let stamps = grid.dirty_stamps.clone();
+    let receipt = grid.view_retention();
+    let baseline = receipt.retained_amount();
+    let view = grid.freeze_view(Some(1));
+    assert!(view.matches_grid(&grid));
+    assert!(std::ptr::eq(view.row_at_abs(2).unwrap(), grid.row(0)));
+    grid.row_mut(0)[0].ch = '語';
+    grid.clear_dirty_through(view.dirty_generation());
+    assert!(grid.dirty_rows().eq([0]));
+    assert!(!view.matches_grid(&grid));
+    assert!(!std::ptr::eq(view.row_at_abs(2).unwrap(), grid.row(0)));
+    grid.resize(8, 2);
+    drop(grid);
+
+    assert_eq!((view.view_top_abs(), view.scrollback_len()), (1, 2));
+    assert_eq!(view.row_at_abs(1), Some(wrapped));
+    assert_eq!(view.row_at_abs(2), Some(wrapped));
+    assert_eq!(view.row_content_seq_at_abs(1), Some(MAX_LINE_CONTENT_SEQ));
+    assert_eq!(view.row_content_seq_at_abs(2), Some(local));
+    assert_eq!(view.row_content_seq_at_abs(3), Some(0));
+    assert_eq!(view.row_content_seq_at_abs(5), None);
+    assert!(view.dirty_rows().eq([1, 3]));
+    assert!(!view.is_row_dirty(0));
+    assert!(view.is_row_dirty(3));
+    assert_eq!(view.slot_dirty_stamp(0), None);
+    for slot in 1..4 {
+        assert_eq!(view.slot_dirty_stamp(slot), Some(stamps[usize::from(slot - 1)]));
+    }
+    assert!(receipt.retained_amount().bytes > baseline.bytes);
+    drop(view);
+    assert_eq!(receipt.retained_amount(), baseline);
+}

@@ -81,6 +81,11 @@ Writing a shared row detaches it from the view. A height-only resize keeps
 unchanged rows shared. Optional compaction skips pinned rows and accounts for
 their full capacity. A view can still read a row after the grid evicts it.
 
+Each viewport slot packs the displayed row's 63-bit content stamp and a dirty
+bit into one 64-bit integer. The dirty bit and a separate 64-bit dirty stamp refer to the
+live row at the same index, even when it is offscreen. The shared line keeps
+its own soft-wrap flag.
+
 An unpinned row can compact as it scrolls into history. If every cell is identical,
 the grid moves one cell into a single run without cloning its rare attributes or
 combining text. The original buffer keeps its capacity for the next row. For other

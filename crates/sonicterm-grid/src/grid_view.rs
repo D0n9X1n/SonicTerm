@@ -110,14 +110,21 @@ pub struct GridView {
     retention: ViewRetention,
 }
 
+const LIVE_DIRTY: u64 = !MAX_LINE_CONTENT_SEQ;
+
 #[derive(Debug)]
 struct ViewSlot {
     line: Arc<SharedLine>,
-    content_seq: u64,
-    // The planner consumes live dirt even for offscreen rows. Keep these indexed by live row,
-    // not by the absolute row of `line`, so the two bounded arrays can use one allocation.
-    live_dirty: bool,
+    // The displayed row's 63-bit stamp leaves the high bit free; wrap stays on the line.
+    // Both dirty fields use the live row index, even when that row is offscreen.
+    content_seq_and_dirty: u64,
     live_dirty_stamp: u64,
+}
+
+impl ViewSlot {
+    fn live_dirty(&self) -> bool {
+        self.content_seq_and_dirty & LIVE_DIRTY != 0
+    }
 }
 
 impl Grid {
@@ -164,10 +171,11 @@ impl Grid {
                 Some(row) => self.row_content_seq[row as usize],
                 None => line.content_seq(),
             };
+            debug_assert!(content_seq <= MAX_LINE_CONTENT_SEQ);
+            let dirty = if self.dirty_rows[slot] { LIVE_DIRTY } else { 0 };
             slots.push(ViewSlot {
                 line,
-                content_seq,
-                live_dirty: self.dirty_rows[slot],
+                content_seq_and_dirty: content_seq | dirty,
                 live_dirty_stamp: self.dirty_stamps[slot],
             });
         }
@@ -311,12 +319,12 @@ impl GridView {
 
     /// Dirty live row indices, including dirt scrolled outside the viewport.
     pub fn dirty_rows(&self) -> impl Iterator<Item = usize> + '_ {
-        self.slots.iter().enumerate().filter_map(|(row, slot)| slot.live_dirty.then_some(row))
+        self.slots.iter().enumerate().filter_map(|(row, slot)| slot.live_dirty().then_some(row))
     }
 
     /// Whether a live screen row was dirty at capture.
     pub fn is_row_dirty(&self, row: u16) -> bool {
-        self.slots.get(usize::from(row)).is_some_and(|slot| slot.live_dirty)
+        self.slots.get(usize::from(row)).is_some_and(ViewSlot::live_dirty)
     }
 
     /// Map a displayed slot to a scrollback-absolute row, rejecting slots past the bottom.
@@ -341,6 +349,10 @@ impl GridView {
 
     /// Content sequence of the displayed absolute row, or `None` outside the view.
     pub fn row_content_seq_at_abs(&self, abs: u64) -> Option<u64> {
-        self.slot_at_abs(abs).map(|slot| slot.content_seq)
+        self.slot_at_abs(abs).map(|slot| slot.content_seq_and_dirty & MAX_LINE_CONTENT_SEQ)
     }
 }
+
+#[cfg(test)]
+#[path = "grid_view_tests.rs"]
+mod grid_view_tests;
