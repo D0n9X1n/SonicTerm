@@ -526,7 +526,10 @@ revision change with no dirty live row and no other damage, such as one from
 
 Copy mode, quick-select hints, search and viewport changes are part of the
 frame key. A cursor move in copy mode or a change of search match can trigger
-a repaint without marking terminal rows dirty.
+a repaint without marking terminal rows dirty. Copy-mode highlights and glyph
+recoloring walk only selected rows in the viewport, without building a temporary
+rectangle list. Both include the endpoint cells. Scrolling an endpoint out of
+view does not shorten an interior row at the viewport edge.
 
 Cursor, focus, tab-band, selection and scrollbar changes damage only their own
 areas ([Rendering and Fonts](Rendering-and-Fonts)). Selection damage compares
