@@ -3,6 +3,212 @@
 use super::super::visible_frame_tests::*;
 use super::*;
 
+thread_local! {
+    // Count id validation separately from the lookups that lend fresh live handles.
+    static EXISTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// In the test binary only, count the two operations normally reached through PaneMap's
+// Deref. Delegate to the same backing map; a missing pane must still fail real validation.
+impl crate::app::PaneMap {
+    pub(in crate::app) fn contains_key(&self, id: &u64) -> bool {
+        EXISTS.set(EXISTS.get() + 1);
+        HashMap::contains_key(self, id)
+    }
+
+    pub(in crate::app) fn get(&self, id: &u64) -> Option<&crate::app::PaneState> {
+        LOOKUPS.set(LOOKUPS.get() + 1);
+        HashMap::get(self, id)
+    }
+}
+
+/// A debug hit independently validates every leaf in the fresh-layout oracle. Charge those
+/// probes only to the oracle, never to the membership check under test.
+fn capture_probes(
+    app: &mut App,
+    owner: WindowId,
+    child: bool,
+    leaves: usize,
+) -> (VisibleFrameSources, usize) {
+    use crate::app::tab_tree::HITS;
+    let hits = HITS.get();
+    EXISTS.set(0);
+    LOOKUPS.set(0);
+    let frame = sources(app, owner, child).unwrap();
+    let oracle = if cfg!(debug_assertions) { (HITS.get() - hits) * leaves } else { 0 };
+    assert_eq!(LOOKUPS.get(), frame.entries.len(), "one fresh lookup per visible handle");
+    (frame, EXISTS.get().checked_sub(oracle).expect("debug oracle visits every leaf"))
+}
+
+/// Small headless panes keep a large hidden-tab fixture independent of native PTYs and media.
+fn layout_pane(app: &App) -> crate::app::PaneState {
+    let parser =
+        Parser::new_with_staging_pool(Grid::new(8, 3), None, Arc::clone(&app.capture_staging_pool));
+    crate::app::PaneState::new_with_media_pool(
+        Arc::new(Mutex::new(parser)),
+        None,
+        &app.inline_media_pool,
+    )
+}
+
+/// A stable hit needs no membership walk. Changing even an inactive member costs one
+/// active-tree validation, not a walk of all hidden tabs, and establishes the next proof.
+#[test]
+fn layout_membership_probes_only_on_change_in_both_roles() {
+    let mut readings = Vec::new();
+    for child in [false, true] {
+        for visible in [1, 4, 32] {
+            let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+            app.__test_seed_tab("main");
+            let owner = if child {
+                app.__test_seed_child_window(&["child"])
+            } else {
+                app.registry.main_window_id.unwrap()
+            };
+            let mut ids = vec![app.registry.windows[&owner].tab_states[0].active_pane];
+            for index in 1..visible + 100 {
+                let id = next_pane_id();
+                let pane = layout_pane(&app);
+                let window = app.registry.windows.get_mut(&owner).unwrap();
+                window.panes.attach_new(id, pane);
+                if index < visible {
+                    assert!(window.tab_states[0].tree.split(ids[index / 2], Direction::Right, id));
+                    ids.push(id);
+                } else {
+                    window
+                        .tabs
+                        .insert_inactive(window.tab_states.len(), crate::app::Tab::new("hidden"));
+                    window.tab_states.push(TabState::new(PaneTree::leaf(id), id));
+                }
+            }
+            let state = &app.registry.windows[&owner];
+            assert_eq!((state.tabs.len(), state.panes.len()), (101, visible + 100));
+            let hidden = state.tab_states[100].active_pane;
+            let (cold, checks) = capture_probes(&mut app, owner, child, visible);
+            assert_eq!((cold.entries.len(), checks), (visible, visible));
+            let mut warm = [0; 3];
+            for count in &mut warm {
+                let (frame, checks) = capture_probes(&mut app, owner, child, visible);
+                assert_eq!(frame.rects(), cold.rects());
+                *count = checks;
+            }
+            let panes = &mut app.registry.windows.get_mut(&owner).unwrap().panes;
+            let detached = panes.detach(hidden).unwrap();
+            assert!(panes.attach(detached).is_ok());
+            let (_, changed) = capture_probes(&mut app, owner, child, visible);
+            let (_, repeated) = capture_probes(&mut app, owner, child, visible);
+            readings.push((child, visible, warm, changed, repeated));
+        }
+    }
+    assert!(
+        readings.iter().all(|&(_, visible, warm, changed, repeated)| {
+            warm == [0; 3] && changed == visible && repeated == 0
+        }),
+        "(child, visible, warm, changed, repeated): {readings:?}"
+    );
+}
+
+/// A different map in the same window can have the same cardinality and visible pane but
+/// lack the zoom-hidden leaf. A failed validation must never certify that map for a retry.
+#[test]
+fn layout_membership_rejects_foreign_and_missing_zoom_hidden_panes() {
+    use crate::app::PaneMap;
+    for child in [false, true] {
+        let (mut app, owner, hidden, active, inactive) = fixture(child, true);
+        let (initial, checks) = capture_probes(&mut app, owner, child, 2);
+        assert_eq!((initial.active_id(), checks), (active, 2));
+        let foreign = PaneMap::founding(HashMap::from([
+            (active, layout_pane(&app)),
+            (inactive, layout_pane(&app)),
+            (next_pane_id(), layout_pane(&app)),
+        ]));
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        assert_eq!(window.panes.len(), foreign.len());
+        let original = std::mem::replace(&mut window.panes, foreign);
+        let missing = FrameUnavailable::StructuralInvalid(LayoutInvalid::MissingPane(hidden));
+        for _ in 0..2 {
+            LOOKUPS.set(0);
+            assert_eq!(sources(&mut app, owner, child).err(), Some(missing));
+            assert_eq!(LOOKUPS.get(), 0, "no visible handle before complete validation");
+        }
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        window.panes = original;
+        assert_eq!(sources(&mut app, owner, child).unwrap().active_id(), active);
+        let panes = &mut app.registry.windows.get_mut(&owner).unwrap().panes;
+        let removed = panes.remove_for_test(&hidden).unwrap();
+        assert_eq!(sources(&mut app, owner, child).err(), Some(missing));
+        let panes = &mut app.registry.windows.get_mut(&owner).unwrap().panes;
+        assert!(panes.insert_for_test(hidden, removed).is_none());
+        assert_eq!(capture_probes(&mut app, owner, child, 2).1, 2);
+        assert_eq!(capture_probes(&mut app, owner, child, 2).1, 0);
+    }
+}
+
+/// The proof covers IDs only. Every capture must read the current viewport and live parser
+/// and image handles, even if a same-ID replacement leaves the tree and geometry unchanged.
+#[test]
+fn layout_membership_keeps_live_handles_and_viewport_fresh() {
+    for child in [false, true] {
+        let (mut app, owner, _, active, _) = fixture(child, false);
+        let pane = &app.registry.windows[&owner].panes[&active];
+        let parser_refs = Arc::strong_count(&pane.parser);
+        let image_refs = Arc::strong_count(&pane.inline_images);
+        let (first, _) = capture_probes(&mut app, owner, child, 2);
+        let pane = app.registry.windows.get_mut(&owner).unwrap().panes.get_mut(&active).unwrap();
+        pane.parser.lock().advance(b"old\r\nline\r\nnext\r\nlast");
+        pane.pin_viewport_top(Some(0));
+        let (second, checks) = capture_probes(&mut app, owner, child, 2);
+        let entry = &second.entries[second.active_pos];
+        assert_eq!(checks, 0);
+        assert_eq!(entry.viewport_top_abs, Some(0));
+        assert_eq!(
+            entry.viewport_anchor.write_generation(),
+            app.registry.windows[&owner].panes[&active].viewport_anchor.write_generation()
+        );
+        assert_eq!(entry.parser.lock().grid().scrollback_len(), 1);
+        assert_eq!(first.entries[first.active_pos].viewport_top_abs, None);
+        drop((first, second));
+        // The cache stays warm but must not retain any parser or media handle of its own.
+        let pane = &app.registry.windows[&owner].panes[&active];
+        assert_eq!(Arc::strong_count(&pane.parser), parser_refs);
+        assert_eq!(Arc::strong_count(&pane.inline_images), image_refs);
+        let replacement = layout_pane(&app);
+        replacement.parser.lock().advance(b"new");
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        let old = window.panes.insert_for_test(active, replacement).unwrap();
+        let (current, checks) = capture_probes(&mut app, owner, child, 2);
+        assert_eq!(checks, 2);
+        let entry = &current.entries[current.active_pos];
+        let live = &app.registry.windows[&owner].panes[&active];
+        assert!(Arc::ptr_eq(&entry.parser, &live.parser));
+        assert!(Arc::ptr_eq(&entry.images, &live.inline_images));
+        assert!(!Arc::ptr_eq(&entry.parser, &old.parser));
+        assert!(!Arc::ptr_eq(&entry.images, &old.inline_images));
+        assert_eq!(entry.viewport_top_abs, None);
+        assert_eq!(entry.parser.lock().grid().row(0)[0].ch, 'n');
+        assert_eq!(capture_probes(&mut app, owner, child, 2).1, 0);
+    }
+}
+
+/// A real transfer moves the warm tree without changing its geometry. Destination membership
+/// must still be validated once, including the hidden sibling, before lending the layout again.
+#[test]
+fn layout_membership_revalidates_a_transferred_tab_at_identical_geometry() {
+    let (mut app, main, _, active, _) = fixture(false, true);
+    let child = app.__test_seed_child_window(&["destination"]);
+    let outer = Rect::new(0.0, 0.0, 400.0, 120.0);
+    assert!(app.__test_set_child_pane_viewport(child, outer, 10.0, 20.0));
+    let (before, _) = capture_probes(&mut app, main, false, 2);
+    assert_eq!(capture_probes(&mut app, main, false, 2).1, 0);
+    app.transfer_tab(None, 0, Some(child), 1).expect("transfer to child");
+    let (moved, checks) = capture_probes(&mut app, child, true, 2);
+    assert_eq!((moved.tab_index, moved.active_id(), checks), (1, active, 2));
+    assert_eq!(moved.rects(), before.rects());
+    assert!(Arc::ptr_eq(&moved.entries[0].parser, &before.entries[0].parser));
+    assert_eq!(capture_probes(&mut app, child, true, 2).1, 0);
+}
+
 /// Parser and media barriers in inactive tabs and zoom-hidden siblings never block either role.
 #[test]
 fn hidden_parser_and_image_barriers_do_not_block_visible_assembly_in_either_role() {

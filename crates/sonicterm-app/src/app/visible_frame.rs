@@ -184,7 +184,7 @@ impl VisibleFrameSources {
             .get(tab_index)
             .ok_or(FrameUnavailable::StructuralInvalid(LayoutInvalid::MissingTabState))?;
         let exists = |id| window.panes.contains_key(&id);
-        // An unchanged tab lends its validated layout; the tree is walked only after a change.
+        // The same map supplies the proof and every leaf check, including the fresh debug layout.
         let compute = |tree: &sonicterm_ui::pane::PaneTree| {
             let leaves = tree.leaves();
             let rects = tree.layout(outer);
@@ -194,24 +194,31 @@ impl VisibleFrameSources {
         };
         let (entries, active_pos) = tab
             .tree
-            .visit_layout(outer, tab.active_pane, exists, compute, |layout| {
-                let mut entries = Vec::with_capacity(layout.rects.len());
-                for (id, rect) in &layout.rects {
-                    // Lookup is exact, not filter_map: a missing pane never becomes a partial frame.
-                    let pane = window.panes.get(id).ok_or(FrameUnavailable::StructuralInvalid(
-                        LayoutInvalid::MissingPane(*id),
-                    ))?;
-                    entries.push(VisibleSource {
-                        id: *id,
-                        rect: *rect,
-                        parser: Arc::clone(&pane.parser),
-                        images: Arc::clone(&pane.inline_images),
-                        viewport_top_abs: pane.viewport_top_abs,
-                        viewport_anchor: pane.viewport_anchor,
-                    });
-                }
-                Ok((entries, layout.active_pos))
-            })
+            .visit_validated_layout(
+                outer,
+                tab.active_pane,
+                window.panes.membership_revision(),
+                exists,
+                compute,
+                |layout| {
+                    let mut entries = Vec::with_capacity(layout.rects.len());
+                    for (id, rect) in &layout.rects {
+                        // Lookup is exact, not filter_map: a missing pane never becomes a partial frame.
+                        let pane = window.panes.get(id).ok_or(
+                            FrameUnavailable::StructuralInvalid(LayoutInvalid::MissingPane(*id)),
+                        )?;
+                        entries.push(VisibleSource {
+                            id: *id,
+                            rect: *rect,
+                            parser: Arc::clone(&pane.parser),
+                            images: Arc::clone(&pane.inline_images),
+                            viewport_top_abs: pane.viewport_top_abs,
+                            viewport_anchor: pane.viewport_anchor,
+                        });
+                    }
+                    Ok((entries, layout.active_pos))
+                },
+            )
             .map_err(FrameUnavailable::StructuralInvalid)??;
         Ok(Self {
             entries,

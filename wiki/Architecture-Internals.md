@@ -415,11 +415,14 @@ pane, but the window does not keep the oversized buffer for reuse.
 The event-loop thread collects a complete visible frame with a bounded wait on the
 VT worker. It waits for busy visible parsers under one shared 2 ms requested
 deadline, which scheduler preemption can overrun; image stores are only probed,
-and a miss settles through the unchanged contention retry. `VisibleFrameSources` validates unique live tree leaves, active-pane identity,
-and zoom agreement before owning handles for only the visible layout. Its source
-vector is declared before the separately borrowed parser-guard vector. Both roles use
-parsers → visible images; this changes main's former images-first order and retains
-child's parser-first order. Each image lock is released after taking its list's `Arc`
+and a miss settles through the contention retry. `VisibleFrameSources` validates
+unique live leaves, active-pane identity and zoom agreement before acquiring
+visible handles. The cached layout can reuse the leaf check only for the same
+`PaneMap` membership revision. A tab transfer requires a fresh check even at the
+same size. The cache holds no parser or image handles.
+
+The source vector is declared before the parser-guard vector that borrows it.
+Both window roles acquire parsers before visible images. Each image lock is released after taking its list's `Arc`
 snapshot, a reference count and no entries copied; a later decode that adds an image
 copies the list on write, so a frame keeps the list it collected. The
 snapshots are not an atomic grid/media generation: decoded media merges later, and

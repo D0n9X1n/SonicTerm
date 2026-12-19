@@ -434,11 +434,15 @@ frame/cache identity. See [Rendering and Fonts](Rendering-and-Fonts) for the
 exact operations; [Architecture Internals](Architecture-Internals) defines when
 dirty rows may be acknowledged.
 
-Each tab keeps the last validated visible layout of its pane tree. The tree changes
-only through methods that draw a fresh layout revision from one process-wide
-sequence, so frame collection reuses the layout while the revision, the window's
-pane area and the active pane are unchanged and every leaf, hidden ones included,
-is still a live pane; any split, close, zoom or divider move recomputes it.
+Each tab keeps its last validated visible layout. A split, close, zoom or divider
+move changes the tree revision. A new revision, pane area or active pane makes
+frame collection recompute the layout.
+
+If only the window’s `PaneMap` membership changes, the collector checks every
+leaf of the tab, including panes hidden by zoom. If all are present, it keeps
+the rectangles and records the new membership revision. An exact repeat skips
+that check. Each frame still reads fresh handles and viewport state for visible
+panes. Debug builds also recompute the layout on every hit as a cross-check.
 
 ### What happens when the pane closes
 
