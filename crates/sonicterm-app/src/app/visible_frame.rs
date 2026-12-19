@@ -453,15 +453,17 @@ impl FrameSource for HeldFrameSource<'_, '_> {
 /// Build real PaneRender borrows from the held grids, moving each media snapshot exactly once.
 pub(super) fn pane_renders<'a>(
     guards: &'a mut ParserGuards<'_>,
-    images: &mut [super::media::MediaSnapshot],
+    images: &mut Vec<super::media::MediaSnapshot>,
     viewports: &FrameViewports,
     active: u64,
     broadcast: &BTreeSet<u64>,
     scrollbar_alpha: &HashMap<u64, f32>,
 ) -> Vec<PaneRender<'a>> {
+    // Drain the lists without allocating replacement Arcs. The source keeps the buffer until
+    // after the parser guards are released.
     guards
         .iter_mut()
-        .zip(images)
+        .zip(images.drain(..))
         .map(|((id, parser, rect), images)| {
             // Read before the grid is lent mutably for the frame.
             let cursor_style =
@@ -483,7 +485,7 @@ pub(super) fn pane_renders<'a>(
                 is_broadcast_participant: broadcast.contains(id),
                 scrollbar_alpha: scrollbar_alpha.get(id).copied().unwrap_or(0.0),
                 inline_media_revision: images.revision,
-                inline_images: std::mem::take(&mut images.images),
+                inline_images: images.images,
                 colors,
             }
         })

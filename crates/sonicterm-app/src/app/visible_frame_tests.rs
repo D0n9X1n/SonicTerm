@@ -346,6 +346,71 @@ impl ParserAcquire for ReleaseAfterFailedProbe {
     }
 }
 
+/// Empty and populated snapshots must move into the output vector without allocating a
+/// replacement list or retaining an extra owner. Only count up to the renderer callback.
+#[test]
+fn held_media_transfer_moves_each_captured_list_without_per_pane_allocations() {
+    use crate::lib_tests::CountAllocations;
+
+    // A fresh empty list still needs an Arc allocation; the counter must see that cost.
+    let control = CountAllocations::start();
+    let empty = std::hint::black_box(Arc::new(Vec::<InlineImage>::new()));
+    assert_eq!(control.count(), 1);
+    drop(control);
+    drop(empty);
+
+    let allocations = [false, true].map(|child| {
+        let (mut app, window, left, right, _) = fixture(child, false);
+        let empty_id = if child { right } else { left };
+        app.registry.windows[&window].panes[&empty_id].inline_images.lock().clear();
+        let sources = sources(&mut app, window, child).unwrap();
+        let acquire =
+            ScriptedAcquire::new(&[(left, ScriptedOutcome::Free), (right, ScriptedOutcome::Free)]);
+        let held = sources.try_collect_with(&acquire, COLLECTION_LOCK_BUDGET, || {}).unwrap();
+        let state = app.registry.windows.get_mut(&window).unwrap();
+        let viewports = sources.reconcile_viewports(&mut state.panes, &held.guards).unwrap();
+        let captured = [0, 1].map(|index| {
+            let snapshot = &held.images[index];
+            assert_ne!(snapshot.revision, 0);
+            assert_eq!(Arc::strong_count(&snapshot.images), 2, "store and captured snapshot");
+            (Arc::downgrade(&snapshot.images), snapshot.revision)
+        });
+        assert_ne!(captured[0].1, captured[1].1);
+        let source = HeldFrameSource {
+            guards: held.guards,
+            custody: held.custody,
+            images: held.images,
+            viewports: &viewports,
+            active: sources.active_id(),
+            broadcast: &BTreeSet::new(),
+            scrollbar_alpha: &HashMap::new(),
+        };
+        let counter = CountAllocations::start();
+        let calls = source.lend(|panes| {
+            let calls = counter.count();
+            drop(counter);
+            assert_eq!(panes.len(), 2);
+            for (index, id) in [left, right].into_iter().enumerate() {
+                let pane = &panes[index];
+                let (list, revision) = &captured[index];
+                assert_eq!((pane.id, pane.is_active), (id, id == right));
+                assert_eq!(pane.inline_media_revision, *revision);
+                assert_eq!(Arc::as_ptr(&pane.inline_images), list.as_ptr());
+                assert_eq!(list.strong_count(), 2, "only the store and lent pane own the list");
+                assert_eq!(pane.inline_images.is_empty(), id == empty_id);
+                assert!(app_free_try_lock_probe(&sources, id).is_none());
+            }
+            calls
+        });
+        for ((list, _), id) in captured.into_iter().zip([left, right]) {
+            assert_eq!(list.strong_count(), 1, "only the store remains after lending");
+            assert!(app_free_try_lock_probe(&sources, id).is_some());
+        }
+        calls
+    });
+    assert!(allocations.iter().all(|&calls| calls <= 1), "main and child: {allocations:?}");
+}
+
 /// Through the real collection and the real `HeldFrameSource::lend` the renderer receives: two
 /// frames of an unchanged pane hand the renderer the same image list (no entries copied) under the
 /// same nonzero revision, and an image the decoder adds after a frame was collected leaves that
