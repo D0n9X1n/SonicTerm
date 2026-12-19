@@ -4,7 +4,6 @@
 use std::collections::BTreeSet;
 use std::time::Instant;
 
-use sonicterm_cfg::{config::Config, theme::Theme};
 use sonicterm_gpu::core::GpuRenderer;
 use sonicterm_ui::tabbar_view::TabBarLayout;
 use winit::{event_loop::ActiveEventLoop, window::WindowId};
@@ -24,8 +23,6 @@ impl App {
         &mut self,
         event_loop: &ActiveEventLoop,
         win_id: WindowId,
-        theme: &Theme,
-        config: &Config,
         process_privileged: bool,
         palette_here: bool,
         was_dirty: bool,
@@ -71,6 +68,7 @@ impl App {
         child.tabs.clear_expired_command_badges(Instant::now());
         if self.services.commands_may_be_pending() {
             // When: commands_may_be_pending, drain markers before drawing even if no badge expired.
+            let config = &self.config;
             let _ = poll_command_events_for_child_window(child, config);
         }
         crate::app::refresh_window_tab_privileges(
@@ -168,6 +166,7 @@ impl App {
         let child =
             self.registry.windows.get_mut(&win_id).expect("the collected child remains registered");
         child.coherent_frame_collected();
+        let config = &self.config;
         let mut palette_for_render = palette_here.then_some(&mut self.interaction.command_palette);
         if let Some(timing) = timing.as_mut() {
             timing.lap("inline_images");
@@ -344,7 +343,7 @@ impl App {
                         broadcast: broadcast_participants,
                         scrollbar_alpha: &scrollbar_alpha_map,
                     },
-                    theme,
+                    &self.theme,
                     cursor_visible_now && !palette_here,
                     child.selection.as_ref(),
                     child.copy_mode.as_ref(),

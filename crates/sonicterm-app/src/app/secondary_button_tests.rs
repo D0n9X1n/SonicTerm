@@ -191,11 +191,7 @@ fn held_right_motion_follows_the_tracking_mode() {
             if app.registry.main_window_id == Some(window_id) {
                 app.handle_main_cursor_moved(PhysicalPosition::new(55.0, 85.0));
             } else {
-                app.handle_child_cursor_moved(
-                    window_id,
-                    PhysicalPosition::new(55.0, 85.0),
-                    &Config::default(),
-                );
+                app.handle_child_cursor_moved(window_id, PhysicalPosition::new(55.0, 85.0));
             }
             let expected =
                 if reported { vec![(pane_id, b"\x1b[<34;6;5M".to_vec())] } else { Vec::new() };

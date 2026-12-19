@@ -381,8 +381,7 @@ fn child_split_and_zoomed_panes_measure_from_their_own_origin() {
     let first = app.__test_child_active_pane(child).unwrap();
     publish(&app, child, first, b"\x1b[?1003h\x1b[?1016h");
     app.__test_enable_pty_write_log();
-    let config = app.config.clone();
-    app.handle_child_cursor_moved(child, PhysicalPosition::new(75.4, 115.6), &config);
+    app.handle_child_cursor_moved(child, PhysicalPosition::new(75.4, 115.6));
     assert_eq!(writes(&app), [b"\x1b[<35;55;86M".to_vec()]);
 
     assert!(app
@@ -395,9 +394,9 @@ fn child_split_and_zoomed_panes_measure_from_their_own_origin() {
         .unwrap();
     assert!(second_x > 400.0, "the split pane starts right of the window's middle");
     publish(&app, child, second, b"\x1b[?1003h\x1b[?1016h");
-    app.handle_child_cursor_moved(child, PhysicalPosition::new(second_x + 3.4, 115.6), &config);
+    app.handle_child_cursor_moved(child, PhysicalPosition::new(second_x + 3.4, 115.6));
     assert!(app.__test_invoke_toggle_active_pane_zoom_in_child(child));
-    app.handle_child_cursor_moved(child, PhysicalPosition::new(75.4, 115.6), &config);
+    app.handle_child_cursor_moved(child, PhysicalPosition::new(75.4, 115.6));
     assert_eq!(writes(&app)[1..], [b"\x1b[<35;3;86M".to_vec(), b"\x1b[<35;55;86M".to_vec()]);
 }
 
@@ -462,8 +461,7 @@ fn a_child_motion_keeps_its_encode_time_screen() {
     publish(&app, child, pane_id, b"\x1b[?1003h\x1b[?1006h");
     let submitted = crate::app::mod_tests::PtySubmissions::start();
     switch_screen_before_queueing(&app, child, pane_id);
-    let config = app.config.clone();
-    app.handle_child_cursor_moved(child, PhysicalPosition::new(55.0, 85.0), &config);
+    app.handle_child_cursor_moved(child, PhysicalPosition::new(55.0, 85.0));
     flush_all(&mut app);
     assert!(
         admitted(&submitted).is_empty(),
@@ -530,8 +528,7 @@ fn a_held_secondary_motion_keeps_its_press_time_screen() {
 fn a_child_held_left_motion_keeps_its_press_time_screen() {
     let (mut app, child, pane_id) = child_with_shell();
     publish(&app, child, pane_id, b"\x1b[?1002h\x1b[?1006h");
-    let config = app.config.clone();
-    app.handle_child_cursor_moved(child, PhysicalPosition::new(55.0, 85.0), &config);
+    app.handle_child_cursor_moved(child, PhysicalPosition::new(55.0, 85.0));
     let cell = PointerCell { pane_id, row: 8, col: 5, pixel: app.pane_pixel(child, pane_id) };
     let window = app.registry.windows.get_mut(&child).unwrap();
     let press =
@@ -540,7 +537,7 @@ fn a_child_held_left_motion_keeps_its_press_time_screen() {
     window.mouse_down = true;
     publish(&app, child, pane_id, b"\x1b[?1049h");
     let submitted = crate::app::mod_tests::PtySubmissions::start();
-    app.handle_child_cursor_moved(child, PhysicalPosition::new(75.0, 85.0), &config);
+    app.handle_child_cursor_moved(child, PhysicalPosition::new(75.0, 85.0));
     flush_all(&mut app);
     assert!(admitted(&submitted).is_empty(), "a primary-screen drag reached the alternate screen");
 }

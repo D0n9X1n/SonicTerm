@@ -406,18 +406,18 @@ fn child_pointer_handlers_route_by_published_modes_while_the_parser_is_held() {
         let pane = &app.registry.windows[&child].panes[&pane_id];
         pane.pointer_input.store(modes.bits(), std::sync::atomic::Ordering::Relaxed);
         let (holder, release) = hold_parser(pane.parser.clone());
-        let config = app.config.clone();
+        let scrollbar = app.config.appearance.scrollbar;
         let position = PhysicalPosition::new(25.0, 15.0);
 
         let started = std::time::Instant::now();
         if !app.handle_child_cursor_moved_chrome(child, &position) {
-            app.handle_child_cursor_moved(child, position, &config);
+            app.handle_child_cursor_moved(child, position);
         }
         crate::app::App::handle_child_mouse_wheel(
             app.registry.windows.get_mut(&child).unwrap(),
             MouseScrollDelta::LineDelta(0.0, 1.0),
             &None,
-            config.appearance.scrollbar,
+            scrollbar,
         );
         let elapsed = started.elapsed();
         let _ = release.send(());
