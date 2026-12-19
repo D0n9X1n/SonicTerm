@@ -94,8 +94,15 @@ runs instead only when they save another 256 B and at least a quarter of the
 trimmed row's bytes. Both costs include rare attributes and combining text.
 Different link IDs or styles break a run even when the letters look alike.
 The grid moves one cell per run without allocating a trial buffer. Readers can
-borrow either form without expanding the row. Widening a trimmed row with a
-different fill restores full storage; a run row can append another run.
+borrow either form without expanding the row.
+
+When a trimmed row widens, matching padding changes only its width. With different
+padding, a prefix of at most six cells can become at most eight runs including the
+old fill and the new padding. The runs must save at least 256 B and a quarter of
+the widened flat row's inline bytes, excluding rare attributes and combining text.
+Otherwise the grid expands the row to exactly the new width. A row already stored
+as runs can extend its last run or append a new one.
+
 Scrolling unpinned rows reuses released buffers and allocates at most one row
 buffer per row. Recycling a pinned row allocates a blank buffer instead of
 copying discarded cells.

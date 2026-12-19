@@ -200,8 +200,8 @@ impl Grid {
         self.row_content_seq.resize(rows as usize, self.content_seq);
         // One pass over history clears every wrap boundary and, on a column change, resizes each
         // row and restamps it. It runs after the drain, so evicted rows are never walked, and after
-        // the row metadata matches the new height. `Line::resize` is Cluster-preserving and O(1)
-        // for a Trimmed row, so uniform blank history (the bulk of it) stays compressed and cheap.
+        // the row metadata matches the new height. Matching padding widens a trim in constant time;
+        // a different pad can keep a short prefix and its fill compact as runs.
         self.clear_soft_wraps_and_resize_history(history_cols);
         self.mark_all();
         self.content_changed_all();

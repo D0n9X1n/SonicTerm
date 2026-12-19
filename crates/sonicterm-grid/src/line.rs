@@ -11,7 +11,8 @@
 //!   writes it, and any in-place edit of another form expands it to Flat first.
 //! * `Cluster(Vec<Cluster>)` — RLE runs of identical cells. `Grid` stores a
 //!   uniform row as one cluster. On eject, up to four runs including the fill
-//!   can replace a trim if they save another quarter and 256 bytes.
+//!   can replace a trim if they save another quarter and 256 bytes. Widening
+//!   a trimmed row with different padding can produce up to eight runs.
 //! * `Trimmed { cells, len }` — the cells up to the last one that differs from
 //!   the row's fill (its last cell), then the fill once, plus the logical
 //!   width. `Grid` stores other ejected rows this way when that saves at least
@@ -681,8 +682,8 @@ impl Line {
         self.as_flat_slice_mut().iter_mut()
     }
 
-    /// Compress a uniform flat row into one cluster. Only scrollback eject considers
-    /// multiple runs for a nonuniform row.
+    /// Compress a uniform flat row into one cluster. This operation never splits
+    /// a nonuniform row into runs.
     ///
     /// Returns `true` if storage changed.
     ///

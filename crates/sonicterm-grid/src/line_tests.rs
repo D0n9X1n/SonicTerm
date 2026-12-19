@@ -673,7 +673,7 @@ fn trim_refusals_leave_the_row_flat() {
 }
 
 /// `truncate` and `resize` on each trim fixture read back equal to the same operation on its flat
-/// original, for every length and both fills, and always leave a valid `Trimmed` or `Flat` row. The
+/// original for every length and both fills, including growth that converts a trim to runs. The
 /// fixtures' wide pairs sit at even columns below 40 only; every other cut through a wide pair is
 /// covered by `every_cut_through_a_wide_pair_matches_the_flat_original`.
 #[test]

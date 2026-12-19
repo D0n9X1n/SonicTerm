@@ -648,9 +648,184 @@ fn trimmed_history_survives_an_adjacent_resize_round_trip() {
     assert_eq!(grid.scrollback_iter().map(row_text).collect::<Vec<_>>(), texts);
 }
 
-/// A trimmed row whose fill differs from the blank a resize pads with cannot stay trimmed once
-/// widened: it becomes flat at exactly the new width, and after a ±1 drag it reads back as before
-/// and its history is no larger than the same rows stored flat at the wider width.
+// Eject before freezing: a visible pin would skip compaction and never exercise trimmed growth.
+fn resize_trimmed_grid(prefix: &str, width: u16, tail: Cell) -> Grid {
+    let mut grid = Grid::new(width, 1);
+    for character in prefix.chars() {
+        grid.put_char(character, Color::Default, Color::Default, CellFlags::empty());
+    }
+    let start = usize::from(grid.cursor.col);
+    grid.row_mut(0).fill_range(start, usize::from(width), tail);
+    grid.scroll_up(1);
+    assert!(grid.scrollback_row(0).unwrap().is_trimmed());
+    grid
+}
+
+/// A distinct pad adds one run, not a copy of each linked tail cell. A pinned original keeps
+/// its stamp and its own charge while the live history row changes width in one history pass.
+#[test]
+fn resize_trimmed_history_charges_runs_and_preserves_the_frozen_original() {
+    let mut tail = rich_scroll_fill();
+    tail.ch = ' ';
+    let fat = size_of::<FatAttributes>() + tail.extras().unwrap().len();
+    for (prefix, prefix_runs) in [("INFO", 4), ("shell$", 5)] {
+        let mut grid = resize_trimmed_grid(prefix, 200, tail.clone());
+        let original = grid.scrollback_row(0).unwrap().clone();
+        let mut storage = original.storage().clone();
+        let retention = grid.view_retention();
+        let baseline = retention.retained_amount();
+        let view = grid.freeze_view(Some(0));
+        let slots = retention.retained_amount().bytes;
+        let displaced = grid.retained_amount_by_region().history.bytes;
+        assert_eq!(displaced, SharedLine::BYTES + (prefix.len() + 1) * size_of::<Cell>() + fat);
+        let passes = || crate::grid::grid_dirty::HISTORY_PASSES.with(std::cell::Cell::get);
+        for width in [201, 200, 201, 240] {
+            let before = passes();
+            let stamp = grid.content_seq();
+            grid.resize(width, 1);
+            assert_eq!(passes() - before, 1);
+            let row = grid.scrollback_row(0).unwrap();
+            let mut expected: Vec<_> = original.iter().cloned().collect();
+            expected.resize(usize::from(width), Cell::default());
+            assert!(row.iter().eq(&expected));
+            storage.resize(usize::from(width), Cell::default());
+            assert!(storage.iter().eq(expected));
+            assert_eq!(&storage, row.storage());
+            assert_eq!(grid.row_content_seq_at_abs(0), Some(stamp + 1));
+            let crate::line::LineStorage::Cluster(runs) = row.storage() else {
+                panic!("{prefix} at {width} columns must stay compact");
+            };
+            assert_eq!(runs.len(), prefix_runs + 1 + usize::from(width > 200));
+            assert_eq!(runs[prefix_runs].count, 200 - prefix.len());
+            assert!(runs.iter().all(|run| run.count > 0));
+            assert!(runs.windows(2).all(|pair| pair[0].cell != pair[1].cell));
+            assert_eq!(grid.scrollback_approx_bytes(), runs.len() * size_of::<Cluster>());
+            let history = grid.retained_amount_by_region().history;
+            assert_eq!(history.items, 1);
+            assert_eq!(history.bytes, runs.capacity() * size_of::<Cluster>() + fat);
+            assert!(runs.capacity() <= 8);
+            assert_eq!(retention.retained_amount().bytes, slots + displaced);
+            assert_eq!(view.row_at_abs(0), Some(&original));
+            assert_eq!(view.row_content_seq_at_abs(0), Some(original.content_seq()));
+        }
+        drop(view);
+        assert_eq!(retention.retained_amount(), baseline);
+    }
+}
+
+/// Six distinct prefix cells including a wide pair use all eight runs with the tail and pad.
+/// Clipping the continuation must repair the lead, and regrowth must not restore discarded cells.
+#[test]
+fn resize_trimmed_history_repairs_a_clipped_wide_pair() {
+    let mut grid = resize_trimmed_grid("INFO界", 200, rich_scroll_fill());
+    grid.resize(201, 1);
+    let row = grid.scrollback_row(0).unwrap();
+    assert!(row.is_clustered());
+    assert_eq!(row.approx_byte_size(), 8 * size_of::<Cluster>());
+    assert!(row[4].flags.contains(CellFlags::WIDE));
+    assert!(row[5].flags.contains(CellFlags::WIDE_CONT));
+    grid.resize(5, 1);
+    assert_eq!(grid.scrollback_row(0).unwrap()[4], Cell::default());
+    grid.resize(201, 1);
+    let row = grid.scrollback_row(0).unwrap();
+    assert_eq!(row.len(), 201);
+    assert!(row.get_range(0, 4).cloned().eq("INFO".chars().map(plain)));
+    assert!(row.iter().skip(4).all(|cell| *cell == Cell::default()));
+    assert_eq!(row.fat_attribute_bytes(), 0);
+}
+
+/// Price the actual runs against the widened flat payload. Seven stored cells are out of bounds
+/// even when repeated letters would compress to fewer than eight runs.
+#[test]
+fn resize_trimmed_history_respects_the_byte_floor_and_prefix_bound() {
+    // Five distinct letters plus the tail and pad put the first eligible width on the byte floor.
+    let cutoff = (7 * size_of::<Cluster>() + 256).div_ceil(size_of::<Cell>());
+    for (prefix, width, compact) in [
+        ("ABCDE", cutoff - 1, false),
+        ("ABCDE", cutoff, true),
+        ("prompt$", 81, false),
+        ("shell$$", 201, false),
+    ] {
+        let tail = Cell::plain(' ', Color::Default, Color::Indexed(4), CellFlags::empty());
+        let mut grid = resize_trimmed_grid(prefix, (width - 1) as u16, tail);
+        let mut expected = grid.scrollback_row(0).unwrap().iter().cloned().collect::<Vec<_>>();
+        expected.push(Cell::default());
+        grid.resize(width as u16, 1);
+        let row = grid.scrollback_row(0).unwrap();
+        assert!(row.iter().eq(&expected));
+        let flat = width * size_of::<Cell>();
+        let bytes = grid.retained_amount_by_region().history.bytes;
+        if compact {
+            assert!(row.is_clustered());
+            assert_eq!(bytes, 7 * size_of::<Cluster>());
+            assert!(flat - bytes >= 256 && (flat - bytes) * 4 >= flat);
+        } else {
+            assert!(row.storage().is_flat());
+            assert_eq!(bytes, flat);
+        }
+    }
+}
+
+/// Duplicate boxes cannot pay the inline savings floor. Charge each flat tail cell's box and marks.
+#[test]
+fn resize_trimmed_rich_tail_below_the_inline_floor_stays_flat() {
+    let cutoff = (7 * size_of::<Cluster>() + 256).div_ceil(size_of::<Cell>());
+    let width = cutoff - 1;
+    let tail = rich_scroll_fill();
+    let fat = size_of::<FatAttributes>() + tail.extras().unwrap().len();
+    let mut grid = resize_trimmed_grid("ABCDE", (width - 1) as u16, tail.clone());
+    grid.resize(width as u16, 1);
+    let row = grid.scrollback_row(0).unwrap();
+    let crate::line::LineStorage::Flat(cells) = row.storage() else { panic!("expected flat") };
+    assert_eq!(cells.capacity(), width);
+    assert!(cells[..5].iter().cloned().eq("ABCDE".chars().map(plain)));
+    assert!(cells[5..width - 1].iter().all(|cell| *cell == tail));
+    assert_eq!(cells[width - 1], Cell::default());
+    let bytes = width * size_of::<Cell>() + (width - 1 - 5) * fat;
+    assert_eq!(grid.retained_amount_by_region().history.bytes, bytes);
+}
+
+/// Public trimming can leave an empty prefix; scroll eject would compress a uniform row directly.
+#[test]
+fn resize_trimmed_uniform_tail_and_distinct_pad_form_two_runs() {
+    use crate::line::LineStorage;
+    let tail = rich_scroll_fill();
+    let mut line = Line::flat_filled(200, tail.clone());
+    assert!(line.try_trim().is_some());
+    assert!(matches!(line.storage(), LineStorage::Trimmed { cells, .. } if cells.len() == 1));
+    line.resize(201, Cell::default());
+    assert_eq!(
+        line.storage(),
+        &LineStorage::Cluster(vec![
+            Cluster { cell: tail, count: 200 },
+            Cluster { cell: Cell::default(), count: 1 },
+        ])
+    );
+}
+
+/// Matching padding must widen a trim in place through both public resize entry points.
+#[test]
+fn resize_trimmed_matching_tail_keeps_the_prefix_buffer() {
+    let tail = rich_scroll_fill();
+    let grid = resize_trimmed_grid("INFO", 200, tail.clone());
+    let mut line = grid.scrollback_row(0).unwrap().clone();
+    let mut storage = line.storage().clone();
+    let prefix = |storage: &crate::line::LineStorage| {
+        let crate::line::LineStorage::Trimmed { cells, .. } = storage else { panic!("trimmed") };
+        let marks = cells.last().unwrap().extras().unwrap();
+        (cells.as_ptr(), cells.len(), cells.capacity(), marks.as_ptr())
+    };
+    let before = (prefix(line.storage()), prefix(&storage));
+    line.resize(240, tail.clone());
+    storage.resize(240, tail.clone());
+    assert_eq!((prefix(line.storage()), prefix(&storage)), before);
+    assert_eq!(line.len(), 240);
+    assert_eq!(line[239], tail);
+    assert_eq!(line.storage(), &storage);
+}
+
+/// The seven-cell prompt exceeds the six-cell prefix limit. Different padding must expand it
+/// to exactly the new width, and a round trip must preserve its cells without excess capacity.
 #[test]
 fn widening_a_trimmed_row_with_a_coloured_fill_stores_it_flat_at_exact_width() {
     let coloured = Cell::plain(' ', Color::Default, Color::Indexed(4), CellFlags::empty());
