@@ -398,9 +398,11 @@ reachable from window topology.
 
 These fields are not a whole-renderer heap census. The per-frame draw vectors
 the renderer keeps in its frame scratch are retained and reported under
-`frame_scratch`. Frame-key metadata, the transient frame plan, the per-frame
-pane views, the per-row and per-run shaping buffers, and other unlisted host
-allocations remain outside `renderer_total_bytes`; the OS process reading
+`frame_scratch`. The assembly view borrows two slices: the source panes and
+the planned panes. Pairing them on demand needs no temporary per-frame list
+and adds no retained memory charge. Frame-key metadata, the transient frame
+plan, per-row and per-run shaping buffers, and other unlisted host allocations
+remain outside `renderer_total_bytes`; the OS process reading
 includes memory beyond the charged classes.
 
 Frame plans share two static row masks, one for `Full` and one for `Noop`,

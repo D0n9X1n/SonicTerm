@@ -481,3 +481,138 @@ fn frozen_fallback_reuses_one_lend_and_discards_failed_or_retried_ink() {
         assert_eq!(fixture.staged(), vec![0; 6]);
     }
 }
+
+/// The measured view feeds the real drawing phases, not a parallel test-only projection.
+#[test]
+fn pane_view_storage_feeds_assembly_after_both_early_exits() {
+    let assembly = method_body(crate::core::CORE_SOURCE, "    pub(super) fn assemble_frame(");
+    let compact: String = assembly.split_whitespace().collect();
+    let projection = compact.find("letpane_views=assembly_pane_views(panes,&plan);").unwrap();
+    assert_eq!(compact.matches("assembly_pane_views(").count(), 1);
+    assert!(compact.find("ifplan.unchanged{").unwrap() < projection);
+    assert!(compact.find("ifplan.mode==RenderMode::Noop{").unwrap() < projection);
+    let geometry = compact.find("AssemblyGeometry{").unwrap();
+    assert!(projection < geometry);
+    assert!(compact[geometry..].contains("pane_views"));
+}
+
+/// Descending ids, distinct grids, program colors and nonempty media expose cross-pane swaps.
+/// Build all owners and the plan before measuring either construction or repeated reads.
+fn measure_pane_views(count: u16, frozen: bool) -> (usize, usize) {
+    use sonicterm_types::{ColorOverrides, DynamicColor};
+
+    let mut grids: Vec<_> = (0..count).map(|_| Grid::new(8, 4)).collect();
+    let snapshots: Vec<_> = grids.iter_mut().map(|grid| grid.freeze_view(None)).collect();
+    let colors: Vec<_> = (0..count)
+        .map(|slot| {
+            let mut overrides = ColorOverrides::default();
+            overrides.set_dynamic(DynamicColor::Foreground, Some((slot as u8, 40, 80)));
+            overrides
+        })
+        .collect();
+    let active = usize::from(count / 2);
+    let panes: Vec<_> = (0..count)
+        .map(|slot| {
+            let index = usize::from(slot);
+            let id = u64::from(count - slot);
+            let mut image = striped_inline_image(1, 1);
+            image.id = 100 + id;
+            FramePane {
+                id,
+                rect_px: PixelRect {
+                    x: 120 * i32::from(slot),
+                    y: i32::from(slot),
+                    w: 88 + u32::from(slot),
+                    h: 84,
+                },
+                grid: if frozen {
+                    GridRead::Frozen(&snapshots[index])
+                } else {
+                    GridRead::Live(&grids[index])
+                },
+                viewport_top_abs: None,
+                is_active: index == active,
+                cursor_style: Default::default(),
+                is_broadcast_participant: false,
+                scrollbar_alpha: f32::from(slot) / 32.0,
+                inline_images: Arc::new(vec![image]),
+                inline_media_revision: id,
+                colors: (index != 0 || index == active).then_some(&colors[index]),
+            }
+        })
+        .collect();
+    let mut facts = fallback_facts();
+    facts.window.width = 4096;
+    let metadata = panes.iter().map(|pane| PaneMetadata {
+        id: pane.id,
+        rect: pane.rect_px,
+        grid_identity: pane.grid.identity(),
+        is_active: pane.is_active,
+        scrollbar_alpha: pane.scrollbar_alpha,
+        ..fallback_pane(1, Vec::new(), Vec::new())
+    });
+    let plan = FramePlan::build(facts, metadata, None);
+    assert_eq!(plan.active_index, active);
+    let (views, construction) =
+        crate::lib_tests::allocations_of(|| assembly_pane_views(&panes, &plan));
+    // An intentionally owned result proves the counter sees a nonempty per-pane allocation.
+    let (ids, cold) = crate::lib_tests::allocations_of(|| {
+        views.iter().map(|view| view.pane_id).collect::<Vec<_>>()
+    });
+    assert!(cold > 0);
+    assert_eq!(ids.len(), panes.len());
+    let ((), visits) = crate::lib_tests::allocations_of(|| {
+        for _ in 0..3 {
+            let mut seen = 0;
+            for (index, view) in views.iter().enumerate() {
+                let pane = &panes[index];
+                let planned = &plan.panes[index];
+                assert_eq!(view.pane_id, pane.id);
+                assert!(std::ptr::eq(view.planned, planned));
+                assert_eq!((view.origin_x, view.origin_y), (planned.layout.x, planned.layout.y));
+                assert_eq!((view.rect_w, view.rect_h), (planned.layout.w, planned.layout.h));
+                assert_eq!(view.scrollbar_alpha, pane.scrollbar_alpha);
+                match view.grid {
+                    GridRead::Frozen(grid) => {
+                        assert!(frozen && std::ptr::eq(grid, &snapshots[index]))
+                    }
+                    GridRead::Live(grid) => assert!(!frozen && std::ptr::eq(grid, &grids[index])),
+                }
+                assert_eq!(
+                    view.overrides.map(std::ptr::from_ref),
+                    pane.colors.map(std::ptr::from_ref)
+                );
+                assert!(std::ptr::eq(view.inline_images, pane.inline_images.as_slice()));
+                assert_eq!(view.inline_images[0].id, 100 + pane.id);
+                assert_eq!(Arc::strong_count(&pane.inline_images), 1);
+                assert_eq!(Arc::strong_count(&view.inline_images[0].bgra), 1);
+                seen += 1;
+            }
+            assert_eq!(seen, panes.len());
+            let selected = views.get(plan.active_index).expect("active pane");
+            assert_eq!(selected.pane_id, panes[active].id);
+            assert_eq!(selected.grid.identity(), panes[active].grid.identity());
+            assert!(std::ptr::eq(selected.planned, &plan.panes[active]));
+            assert!(std::ptr::eq(selected.overrides.unwrap(), &colors[active]));
+            assert!(std::ptr::eq(selected.inline_images, panes[active].inline_images.as_slice()));
+            assert_eq!(Arc::strong_count(&panes[active].inline_images), 1);
+            assert_eq!(Arc::strong_count(&selected.inline_images[0].bgra), 1);
+            assert!(views.get(panes.len()).is_none());
+        }
+    });
+    (construction, visits)
+}
+
+/// All supported split counts must lend live panes without allocating a per-frame view list.
+#[test]
+fn pane_view_storage_live_borrows_without_scratch() {
+    let calls = [1, 2, 4, 8, 16, 32].map(|count| measure_pane_views(count, false));
+    assert_eq!(calls, [(0, 0); 6], "(construction, visits) for live panes");
+}
+
+/// Frozen viewports must preserve the same layout and media borrows across assembly passes.
+#[test]
+fn pane_view_storage_frozen_borrows_without_scratch() {
+    let calls = [1, 2, 4, 8, 16, 32].map(|count| measure_pane_views(count, true));
+    assert_eq!(calls, [(0, 0); 6], "(construction, visits) for frozen panes");
+}

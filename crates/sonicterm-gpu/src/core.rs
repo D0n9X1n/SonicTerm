@@ -639,7 +639,7 @@ mod assemble_transients;
 mod assembly_context;
 #[path = "core_media_identity.rs"]
 mod media_identity;
-use assembly_context::{AssemblyFields, AssemblyGeometry, AssemblyPaneView, AssemblyUi};
+use assembly_context::{assembly_pane_views, AssemblyFields, AssemblyGeometry, AssemblyUi};
 
 #[path = "core_contracts.rs"]
 mod contracts;

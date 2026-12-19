@@ -354,30 +354,15 @@ impl GpuRenderer {
             let rect = pane.full_rect;
             (pane.id, PaneRect::new(rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32))
         }));
-        let pane_views: Vec<_> = panes
-            .iter()
-            .zip(&plan.panes)
-            .map(|(pane, planned)| AssemblyPaneView {
-                grid: pane.grid,
-                planned,
-                pane_id: planned.id,
-                origin_x: planned.layout.x,
-                origin_y: planned.layout.y,
-                rect_w: planned.layout.w,
-                rect_h: planned.layout.h,
-                scrollbar_alpha: planned.scrollbar_alpha,
-                inline_images: &pane.inline_images,
-                overrides: pane.colors,
-            })
-            .collect();
-        let active = &plan.panes[plan.active_index];
-        let active_origin_x = active.layout.x;
-        let active_origin_y = active.layout.y;
+        let pane_views = assembly_pane_views(panes, &plan);
+        let active = pane_views.get(plan.active_index).context("missing active assembly pane")?;
+        let active_origin_x = active.origin_x;
+        let active_origin_y = active.origin_y;
         let active_pane_x = active_origin_x;
         let active_pane_y = active_origin_y;
-        let active_pane_w = active.layout.w;
-        let active_pane_h = active.layout.h;
-        let grid = pane_views[plan.active_index].grid;
+        let active_pane_w = active.rect_w;
+        let active_pane_h = active.rect_h;
+        let grid = active.grid;
         gpu_lap!("frame_key");
         // CPU frame assembly runs from here to the overlays lap: one clock pair per assembled frame.
         let assembly_started = crate::frame_stats::assembly_clock();
@@ -444,7 +429,7 @@ impl GpuRenderer {
         let raster_px = self.raster_px(self.font_size);
         let geometry = AssemblyGeometry {
             fg_default,
-            pane_views: &pane_views,
+            pane_views,
             grid,
             plan: &plan,
             active_origin_x,
