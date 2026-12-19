@@ -104,8 +104,13 @@ coalescing, or child-exit observation. UI sends retain their non-blocking refusa
 behavior. The standalone parser's channel-based `advance` API remains non-blocking;
 production uses `advance_with_replies` and consumes its returned suffix.
 
-The VT worker coalesces output before requesting a frame. A quiet interval of
-3 ms flushes a trailing batch; a batch also flushes after 128 KiB or 8 ms. Every
+After receiving output the worker takes only ready reads, stopping at an empty
+queue, a clipboard policy wake, eight reads, 64 KiB or 1 ms of work. It checks
+between reads, so the last read can cross a byte or time limit. Each read keeps
+its own clipboard deadline check, parser sections, replies and publication.
+
+Outside synchronized output, a pending event can cover a new tail immediately.
+Otherwise 3 ms of quiet, 128 KiB or 8 ms of pending age triggers a flush. Every
 pane constructor uses the same host-event processor. Parser advancement and mode
 snapshots run under the pane's parser lock; clipboard and command dispatch,
 inline-media decode or resize, and retained-store updates run after that lock is

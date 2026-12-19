@@ -186,6 +186,9 @@ pub(super) const CONTRACT: &[(&str, &[&str])] = &[
             "flushes_untargeted",
             "flushes_coalesced",
             "flushes_suppressed",
+            "output_notifications",
+            "output_queue_peak",
+            "ready_turns",
             "sync_timeouts",
             "media_decode_attempts",
             "media_decode_under_8ms",
@@ -665,8 +668,33 @@ pub(super) fn ungated_calls(text: &str, gate: &str, calls: &[&str]) -> Vec<Strin
     found
 }
 
+/// A phase reports the run's queue high-water mark at its end, not the difference
+/// between peaks. Accepted events and ready turns remain ordinary phase counts.
+#[test]
+fn adaptive_pty_phase_preserves_queue_peak_and_differences_notifications() {
+    let snapshot = |peak, count| {
+        let record = HashMap::from([
+            ("output_queue_peak", SourceValue::Count(peak)),
+            ("output_notifications", SourceValue::Count(count)),
+            ("ready_turns", SourceValue::Count(count + 2)),
+        ]);
+        let mut totals = CounterTotals::unsupported();
+        totals.add_record(&[Section::VtParser], reader(&record)).unwrap();
+        totals
+    };
+    for peak in [4, 7] {
+        let delta = snapshot(peak, 9).delta_since(&snapshot(4, 6));
+        assert_eq!(delta.get("output_queue_peak"), Some(&FieldValue::Count(peak)));
+        assert_eq!(delta.get("output_notifications"), Some(&FieldValue::Count(3)));
+        assert_eq!(delta.get("ready_turns"), Some(&FieldValue::Count(3)));
+    }
+}
+
 /// The window, app, vt and renderer fields a base without the newest counters cannot read, by API name.
 pub(super) const NEWER_SOURCES: &[&str] = &[
+    "output_notifications",
+    "output_queue_peak",
+    "ready_turns",
     "sync_timeouts",
     "defer_sync",
     "stream_clock_exempt",

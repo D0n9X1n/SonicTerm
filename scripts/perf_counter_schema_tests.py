@@ -48,7 +48,8 @@ COUNTER_CONTRACT = {
              "search_edit_prepare_us", "search_edit_apply_us", "search_redraw_prepare_us",
              "search_edit_to_present_ms")),
     "vt": (("parse_bytes", "batches", "flushes", "flushes_untargeted", "flushes_coalesced",
-            "flushes_suppressed", "sync_timeouts", "parser_lock_wait_ns", "parser_sections",
+            "flushes_suppressed", "output_notifications", "output_queue_peak", "ready_turns",
+            "sync_timeouts", "parser_lock_wait_ns", "parser_sections",
             "media_decode_attempts", "media_decode_under_8ms", "media_decoded",
             "media_decode_failed", "media_refused_after_decode"),
            ("parser_lock_wait_us", "parser_lock_hold_us", "parse_us", "media_decode_dus",
@@ -167,6 +168,14 @@ class FrameCounterSchemaTests(unittest.TestCase):
         for state in ("ON", "maybe", None, True, 1):
             with self.subTest(state=state):
                 self.assertTrue(self.check(perf_result_tests.valid_result(frame_counters=state), counters=False))
+
+    def test_ready_pty_counts_are_required_only_on_a_supported_head(self):
+        # A base without ready-turn accounting omits the values; it never reports a false zero.
+        for name in ("output_queue_peak", "output_notifications", "ready_turns"):
+            counters = frame_counters()
+            del counters["vt"][name]
+            self.assertEqual(perf_result_schema.frame_counter_problems(counters), [f"lacks vt.{name}"])
+            self.assertEqual(perf_result_schema.frame_counter_problems(counters, partial=True), [])
 
     def test_with_the_gate_on_every_phase_carries_every_field_with_its_type(self):
         # A missing, partial or mistyped object would read as zeros, so each one is a schema failure.

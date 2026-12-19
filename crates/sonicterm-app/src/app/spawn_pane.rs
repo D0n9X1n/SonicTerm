@@ -417,32 +417,34 @@ pub(super) fn spawn_pane_workers(
                     continue;
                 };
                 match received {
-                    Ok(bytes) => {
-                        // Output arrived: parse and coalesce the batch. The chunk's read stamp is
-                        // read before the chunk moves into the batch.
-                        let read_at = bytes.read_at();
-                        worker_handles.count_output(bytes.len());
-                        flush.receive(bytes.len(), Instant::now());
-                        let sync_latch = &mut flush.sync_latch;
-                        let started = &mut command_started;
-                        let proxy = redraw_proxy.as_ref();
-                        worker_handles.take_ready_output(
-                            Instant::now(),
-                            &mut send_reply,
-                            |send_reply| {
-                                process_pane_vt_batch_and_publish(
-                                    &worker_handles,
-                                    bytes,
-                                    read_at,
-                                    started,
-                                    sync_latch,
-                                    proxy,
-                                    send_reply,
-                                );
-                            },
-                        );
-                        flush.after_batch(&worker_handles, Instant::now(), send_output);
-                    }
+                    Ok(bytes) => output::turn(
+                        bytes,
+                        &out_rx,
+                        &policy_wakeups,
+                        &worker_handles,
+                        Instant::now,
+                        |bytes, received_at| {
+                            let read_at = bytes.read_at();
+                            worker_handles.count_output(bytes.len());
+                            flush.receive(bytes.len(), received_at);
+                            worker_handles.take_ready_output(
+                                Instant::now(),
+                                &mut send_reply,
+                                |send_reply| {
+                                    process_pane_vt_batch_and_publish(
+                                        &worker_handles,
+                                        bytes,
+                                        read_at,
+                                        &mut command_started,
+                                        &mut flush.sync_latch,
+                                        redraw_proxy.as_ref(),
+                                        send_reply,
+                                    );
+                                },
+                            );
+                            flush.after_batch(&worker_handles, Instant::now(), send_output);
+                        },
+                    ),
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
                         // When: recv_timeout returns Timeout, flush any trailing pending redraw.
                         flush.on_quiet(&worker_handles, Instant::now(), send_output);

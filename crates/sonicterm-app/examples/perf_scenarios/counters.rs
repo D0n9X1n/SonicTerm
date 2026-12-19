@@ -246,6 +246,9 @@ pub(crate) const FIELDS: &[FieldSpec] = &[
     count(Section::VtParser, "flushes_untargeted"),
     count(Section::VtParser, "flushes_coalesced"),
     count(Section::VtParser, "flushes_suppressed"),
+    count(Section::VtParser, "output_notifications"),
+    count(Section::VtParser, "output_queue_peak"),
+    count(Section::VtParser, "ready_turns"),
     count(Section::VtParser, "sync_timeouts"),
     count(Section::VtParser, "parser_lock_wait_ns"),
     count(Section::VtParser, "parser_sections"),
@@ -434,7 +437,10 @@ impl CounterTotals {
             .values
             .iter()
             .zip(&start.values)
-            .map(|(end, begin)| match (end.as_ref()?, begin.as_ref()) {
+            .zip(FIELDS)
+            .map(|((end, begin), field)| match (end.as_ref()?, begin.as_ref()) {
+                // The largest sampled backlog through this phase is a level, not a sum.
+                (end, _) if field.name == "output_queue_peak" => Some(end.clone()),
                 (end, None) => Some(end.clone()),
                 (FieldValue::Count(end), Some(FieldValue::Count(begin))) => {
                     Some(FieldValue::Count(end.saturating_sub(*begin)))

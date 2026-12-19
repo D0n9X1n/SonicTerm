@@ -8,6 +8,49 @@ thread_local! {
     static HOLD_DEADLINE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Drain only ready reads, one publication at a time. Check work between whole reads:
+/// never split a parser section or retain a prefetched chunk across a policy wake.
+// Ordering: ready_turns and output_queue_peak are Relaxed observations, not channel synchronization.
+pub(super) fn turn<Bytes: AsRef<[u8]>>(
+    first: Bytes,
+    output: &crossbeam_channel::Receiver<Bytes>,
+    policy: &crossbeam_channel::Receiver<u64>,
+    handles: &PaneVtHandles,
+    now: impl Fn() -> Instant,
+    mut consume: impl FnMut(Bytes, Instant),
+) {
+    let start = now();
+    let mut received_at = start;
+    let mut chunk = first;
+    let mut bytes = 0usize;
+    if let Some(counters) = &handles.frame_counters {
+        counters.vt.ready_turns.fetch_add(1, Ordering::Relaxed);
+    }
+    // The read cap bounds tiny messages even on a coarse clock. Slow reads spend the
+    // time budget sooner; a full ring returns to selection without taking another read.
+    for reads in 1..=8 {
+        if let Some(counters) = &handles.frame_counters {
+            counters.vt.output_queue_peak.fetch_max(output.len() as u64, Ordering::Relaxed);
+        }
+        bytes = bytes.saturating_add(chunk.as_ref().len());
+        consume(chunk, received_at);
+        if reads == 8 || bytes >= sonicterm_io::pty::PTY_READ_RING_BYTES || !policy.is_empty() {
+            // When: reads or bytes exhaust the turn, or policy needs service, re-enter select.
+            break;
+        }
+        received_at = now();
+        if received_at.saturating_duration_since(start) >= Duration::from_millis(1) {
+            // When: received_at is a millisecond past start, check deadlines before taking more.
+            break;
+        }
+        let Ok(next) = output.try_recv() else {
+            // When: output is empty or disconnected, the blocking select owns quiet and EOF.
+            break;
+        };
+        chunk = next;
+    }
+}
+
 impl OutputFlush {
     /// A decision with nothing pending, whose latch has seen the pane's published resets.
     pub(in crate::app) fn new(pane_id: u64, handles: &PaneVtHandles) -> Self {
@@ -54,7 +97,9 @@ impl OutputFlush {
     /// Decide after a batch has been parsed and published.
     ///
     /// A reset anywhere in the batch flushes at once; an open update holds until its deadline;
-    /// otherwise output flushes on size or age, else coalesces.
+    /// otherwise output flushes on size or age, or joins an outstanding event.
+    // Ordering: output_outstanding is a Relaxed hint; only the AcqRel swap in send_output_redraw
+    // establishes coverage. An acknowledgement racing this hint causes a fresh send.
     pub(in crate::app) fn after_batch(
         &mut self,
         handles: &PaneVtHandles,
@@ -93,8 +138,13 @@ impl OutputFlush {
             };
             self.redraw_probe.note_redraw(crate::app::PTY_REDRAW_QUIESCENT, reason);
             self.clear_pending();
+        } else if handles.output_outstanding.load(Ordering::Relaxed) {
+            // When: output_outstanding is set, publish this tail to the token before parking
+            // instead of waking after quiet to announce bytes the queued event already covers.
+            send();
+            self.clear_pending();
         } else {
-            // When: should_flush_pending_pty_redraw is false, retain the batch for coalescing.
+            // When: output_outstanding is false and no threshold fired, keep the quiet wake.
             self.pending = true;
         }
     }
@@ -229,8 +279,8 @@ pub(super) fn send_pane_output(
 /// releases the token so the next flush sends again. An untargeted flush leaves the token alone.
 /// An armed echo watch records the publication before the token decision and the decision after
 /// it, reading `now` only then; it never changes the decision or the send.
-// Ordering: output_outstanding swaps AcqRel with the event loop's acknowledgement; a refused send
-// stores Release. flushes_suppressed is a Relaxed statistic.
+// Ordering: output_outstanding swaps AcqRel with acknowledgement, Release on refusal.
+// flushes_suppressed and output_notifications are Relaxed counts.
 pub(in crate::app) fn send_output_redraw(
     redraw_target: &Mutex<Option<WindowId>>,
     output_outstanding: &AtomicBool,
@@ -260,6 +310,9 @@ pub(in crate::app) fn send_output_redraw(
             super::super::echo_watch::EchoDeliveryOutcome::Suppressed
         } else if send(target) {
             // When: send(target) queued the event, its token stays set until the event loop services it.
+            if let Some(counters) = counters {
+                counters.vt.output_notifications.fetch_add(1, Ordering::Relaxed);
+            }
             super::super::echo_watch::EchoDeliveryOutcome::Sent
         } else {
             // When: send refused the event, the loop is gone and nothing is queued; the token must not stay set.
@@ -323,6 +376,10 @@ pub(super) fn release_parser(
         section.bounds = Some((before, _now()));
     }
 }
+
+#[cfg(test)]
+#[path = "spawn_pane_output_ready_tests.rs"]
+mod spawn_pane_output_ready_tests;
 
 #[cfg(test)]
 #[path = "spawn_pane_output_tests.rs"]

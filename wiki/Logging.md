@@ -596,6 +596,9 @@ or whose worker finishes after it, still adds to it.
 | `parse` | µs histogram | parsing under the lock |
 | `parse_bytes` | bytes | bytes parsed |
 | `batches` | count | nonempty output batches; a batch that takes the lock several times counts once, and each acquisition is recorded in the histograms |
+| `ready_turns` | count | output selections, including turns with just one read; divide `batches` by this count for reads per turn |
+| `output_queue_peak` | chunks | highest remaining queue depth sampled after a receive on any pane; log lines show growth, perf phases report the run peak through phase end |
+| `output_notifications` | count | pane output events accepted by the event loop; divide by elapsed seconds for the notification rate |
 | `flushes` | count | output flushes a worker made, with or without a target, sent or suppressed |
 | `flushes_untargeted` | count | flushes while the pane had no redraw target; no timestamp is stored |
 | `flushes_coalesced` | count | flushes that found an earlier flush still pending, which keeps its time |

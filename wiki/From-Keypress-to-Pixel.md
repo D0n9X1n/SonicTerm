@@ -289,7 +289,14 @@ unlocking, it updates `cursor_visible` from returned `VtEvent::CursorVisibility`
 events and handles clipboard, command, and media events. Calls to the event-loop
 proxy also occur outside the parser lock.
 
+The worker never waits to fill a turn. It checks for more ready data between
+whole reads, stopping at a policy wake, eight reads, 64 KiB or 1 ms of work.
+Each read retains its own echo timestamp and publishes one completed generation.
+
 Outside a synchronized-output hold, the worker coalesces redraw requests:
+
+- If a pane event is outstanding, the worker publishes the tail to that event
+  without a quiet wait. If acknowledgement wins the race, it sends a fresh event.
 
 - After each batch, it flushes at 128 KiB of pending output or 8 ms since it
   received the first pending nonempty batch.

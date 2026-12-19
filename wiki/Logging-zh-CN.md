@@ -479,6 +479,9 @@ VT 字段输出在 `window=app` 行上。它们是 App 范围的单一汇总，�
 | `parse` | 微秒直方图 | 在锁内解析的时间 |
 | `parse_bytes` | 字节 | 解析的字节数 |
 | `batches` | 次数 | 非空输出批次；多次加锁的批次只计一次，每次加锁都记入直方图 |
+| `ready_turns` | 次数 | 选中输出的轮次，包括只取一块的轮次；用 `batches` 除以该值可得每轮平均读取块数 |
+| `output_queue_peak` | 块 | 各窗格接收后采样的队列剩余深度最大值；日志行显示增量，性能阶段报告本次运行截至阶段结束的峰值 |
+| `output_notifications` | 次数 | 事件循环接收的窗格输出事件数；除以经过的秒数可得通知速率 |
 | `flushes` | 次数 | 工作线程在输出后的 flush，无论有无目标、发出还是被抑制 |
 | `flushes_untargeted` | 次数 | 窗格没有重绘目标时的 flush；不保存时间戳 |
 | `flushes_coalesced` | 次数 | 发现更早的 flush 仍待处理的 flush；更早的那次保留其时间 |

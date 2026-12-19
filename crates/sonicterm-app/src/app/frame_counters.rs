@@ -211,6 +211,12 @@ pub(crate) struct VtFrameStats {
     pub(crate) flushes_coalesced: AtomicU64,
     /// Targeted flushes that sent no event because the pane's output event was outstanding.
     pub(crate) flushes_suppressed: AtomicU64,
+    /// Pane output events accepted by the event loop, excluding suppressed or refused sends.
+    pub(crate) output_notifications: AtomicU64,
+    /// Largest remaining backlog sampled after a worker received a chunk, across panes.
+    pub(crate) output_queue_peak: AtomicU64,
+    /// Output selections, including those with no additional ready reads.
+    pub(crate) ready_turns: AtomicU64,
     /// Synchronized updates (DEC 2026) a worker released at the 150 ms bound, not at their reset.
     pub(crate) sync_timeouts: AtomicU64,
     /// Nanoseconds the workers waited for a parser lock, summed over every section.
@@ -237,6 +243,9 @@ impl Default for VtFrameStats {
             flushes_untargeted: AtomicU64::new(0),
             flushes_coalesced: AtomicU64::new(0),
             flushes_suppressed: AtomicU64::new(0),
+            output_notifications: AtomicU64::new(0),
+            output_queue_peak: AtomicU64::new(0),
+            ready_turns: AtomicU64::new(0),
             sync_timeouts: AtomicU64::new(0),
             parser_lock_wait_ns: AtomicU64::new(0),
             parser_sections: AtomicU64::new(0),

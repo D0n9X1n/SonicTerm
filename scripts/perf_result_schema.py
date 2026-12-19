@@ -188,6 +188,7 @@ FRAME_COUNTER_FIELDS = {
              "search_edit_prepare_us", "search_edit_apply_us", "search_redraw_prepare_us",
              "search_edit_to_present_ms")),
     "vt": (("parse_bytes", "batches", "flushes", "flushes_untargeted", "flushes_coalesced", "flushes_suppressed",
+            "output_notifications", "output_queue_peak", "ready_turns",
             # sync_timeouts counts synchronized updates released at the 150 ms bound; a base older than it shows n/a.
             "sync_timeouts",
             # The workers' parser-lock wait summed in ns, and the sections it sums over; a base older shows n/a.
