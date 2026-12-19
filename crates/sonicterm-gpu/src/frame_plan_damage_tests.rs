@@ -875,3 +875,116 @@ fn recolor_bounds_widen_cursor_and_changed_record_damage() {
     plan.widen_for_recolor(recolored(TALL_GLYPH, 1), recolored(TALL_GLYPH, 1));
     assert!(plan.damage.y <= 72);
 }
+
+/// Measure only the selection class consumer. The ten-row pane shows absolute rows 20..=29;
+/// ink extends three pixels around each strip and the surface cuts its right and bottom edges.
+fn selection_class_damage(
+    before: Option<Selection>,
+    after: Option<Selection>,
+    capacity: usize,
+) -> (DamageParts, usize) {
+    let mut frame = ten_row_facts(3.0);
+    frame.window.width = 93;
+    frame.window.height = 197;
+    frame.window.selection = after;
+    let mut input = ten_row_pane();
+    input.rect.x = 7;
+    let plan = FramePlan::build(frame.clone(), [input], None);
+    let mut previous = plan.key.clone();
+    previous.window.selection = before;
+    let inputs = ClassDamageInputs {
+        change: ChangeClass { selection: true, ..Default::default() },
+        previous: &previous,
+        key: &plan.key,
+        panes: &plan.panes,
+        active_index: 0,
+        active_view_top_abs: plan.panes[0].view_top_abs,
+        tab_bar_top: frame.tab_bar_top,
+        status_band: frame.status_band,
+        scale: frame.scale,
+        scrollbar_mode: frame.scrollbar_mode,
+        previous_recolor: frame.previous_recolor,
+        geometry: DamageGeometry {
+            cell_w: frame.cell_w,
+            cell_h: frame.cell_h,
+            vertical_ink_pad: frame.vertical_ink_pad,
+            surface: PixelRect { x: 0, y: 0, w: frame.window.width, h: frame.window.height },
+        },
+    };
+    let mut dirt = DamageParts { parts: Vec::with_capacity(capacity), ..Default::default() };
+    let ((), calls) = crate::lib_tests::allocations_of(|| add_class_damage(&mut dirt, inputs));
+    (dirt, calls)
+}
+
+/// Moving an equal-width span damages its slot once. A cold destination proves the allocator
+/// observes growth; reserving just the final part must remove every allocation.
+#[test]
+fn selection_slot_walk_single_shift_needs_only_the_output_part() {
+    let mut before = Selection::new(24, 1);
+    before.extend(24, 3);
+    let mut after = Selection::new(24, 2);
+    after.extend(24, 4);
+    let expected = PixelRect { x: 7, y: 79, w: 86, h: 26 };
+    let (cold, growth) = selection_class_damage(Some(before), Some(after), 0);
+    assert_eq!(cold.parts, [expected]);
+    assert!(growth > 0, "a cold final part must allocate");
+    let (dirt, calls) = selection_class_damage(Some(before), Some(after), 1);
+    assert_eq!(dirt.parts, [expected]);
+    assert_eq!(dirt.rect(), Some(expected));
+    assert_eq!(calls, 0);
+}
+
+/// Unequal streams overlap on rows 22..=25. Both ends change width, but rows 23 and 24
+/// match. The remaining tail must stream in order in either direction, past four parts.
+#[test]
+fn selection_slot_walk_asymmetric_ranges_preserve_clipped_parts_and_union() {
+    let mut upper = Selection::new(18, 1);
+    upper.extend(25, 3);
+    let mut lower = Selection::new(31, 6);
+    lower.extend(22, 2);
+    let expected =
+        [(0, 25), (19, 26), (39, 26), (99, 26), (119, 26), (139, 26), (159, 26), (179, 18)]
+            .map(|(top, height)| PixelRect { x: 7, y: top, w: 86, h: height });
+    let calls = [(upper, lower), (lower, upper)].map(|(before, after)| {
+        let (dirt, calls) = selection_class_damage(Some(before), Some(after), expected.len());
+        assert_eq!(dirt.parts, expected);
+        assert_eq!(dirt.rect(), Some(PixelRect { x: 7, y: 0, w: 86, h: 197 }));
+        calls
+    });
+    assert_eq!(calls, [0, 0]);
+}
+
+/// Adding or clearing a selection consumes a single stream without a paired comparison.
+#[test]
+fn selection_slot_walk_one_sided_tail_is_ordered() {
+    let mut range = Selection::new(22, 1);
+    range.extend(26, 5);
+    let expected = [39, 59, 79, 99, 119].map(|top| PixelRect { x: 7, y: top, w: 86, h: 26 });
+    let calls = [(None, Some(range)), (Some(range), None)].map(|(before, after)| {
+        let (dirt, calls) = selection_class_damage(before, after, expected.len());
+        assert_eq!(dirt.parts, expected);
+        assert_eq!(dirt.rect(), Some(PixelRect { x: 7, y: 39, w: 86, h: 106 }));
+        calls
+    });
+    assert_eq!(calls, [0, 0]);
+}
+
+/// A reversed but identical highlight or a change wholly outside the viewport needs no parts,
+/// even when the selection class is explicitly requested rather than skipped by key equality.
+#[test]
+fn selection_slot_walk_unchanged_and_offscreen_have_no_damage() {
+    let mut forward = Selection::new(21, 2);
+    forward.extend(28, 4);
+    let mut reverse = Selection::new(28, 4);
+    reverse.extend(21, 2);
+    let mut above = Selection::new(0, 2);
+    above.extend(19, 5);
+    let mut below = Selection::new(30, 1);
+    below.extend(33, 6);
+    for (before, after) in [(forward, forward), (forward, reverse), (above, below)] {
+        let (dirt, calls) = selection_class_damage(Some(before), Some(after), 0);
+        assert!(dirt.parts.is_empty());
+        assert_eq!(dirt.rect(), None);
+        assert_eq!(calls, 0);
+    }
+}

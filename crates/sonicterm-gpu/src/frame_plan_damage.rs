@@ -82,17 +82,18 @@ pub(super) fn add_class_damage(dirt: &mut DamageParts, inputs: ClassDamageInputs
     if change.selection {
         if let (Some(pane), Some(identity)) = (panes.get(active_index), key.panes.get(active_index))
         {
-            for slot in changed_selection_slots(
+            visit_changed_selection_slots(
                 previous.window.selection.as_ref(),
                 key.window.selection.as_ref(),
                 active_view_top_abs,
                 identity.rows,
                 identity.cols,
-            ) {
-                if let Some(rect) = slot_damage(pane, slot, geometry) {
-                    dirt.add_clipped(rect, surface);
-                }
-            }
+                |slot| {
+                    if let Some(rect) = slot_damage(pane, slot, geometry) {
+                        dirt.add_clipped(rect, surface);
+                    }
+                },
+            );
         }
     }
     if change.scrollbar {
@@ -193,14 +194,16 @@ pub(super) fn glide_damage(
     )
 }
 
-/// Compare the draw's selection rectangles in unit cells so each top edge is a viewport slot.
-pub(super) fn changed_selection_slots(
+/// Visit changed slots in order without a temporary list. Unit-cell rectangles make each top
+/// edge a viewport slot while retaining the highlight's position and width for comparison.
+fn visit_changed_selection_slots(
     before: Option<&Selection>,
     after: Option<&Selection>,
     view_top_abs: u64,
     rows: u16,
     cols: u16,
-) -> Vec<u16> {
+    mut visit: impl FnMut(u16),
+) {
     let quads = |selection: Option<&Selection>| {
         selection
             .map(|selected| {
@@ -221,13 +224,12 @@ pub(super) fn changed_selection_slots(
     // Each stream yields at most one rectangle per slot. Consume both sides of a shared slot
     // together so a change in either geometry field damages that row only once.
     let (mut left, mut right) = (quads(before), quads(after));
-    let mut slots = Vec::new();
     while let (Some(&first), Some(&second)) = (left.peek(), right.peek()) {
         #[cfg(test)]
         frame_plan_damage_tests::STEPS.set(frame_plan_damage_tests::STEPS.get() + 1);
         if first != second {
             // The earlier slot changed, or a shared slot moved or resized.
-            slots.push(first.0.min(second.0));
+            visit(first.0.min(second.0));
         }
         if first.0 <= second.0 {
             // When: first is earlier or tied, its previous highlight has been compared.
@@ -238,7 +240,23 @@ pub(super) fn changed_selection_slots(
             let _ = right.next();
         }
     }
-    slots.extend(left.chain(right).map(|quad| quad.0));
+    // At most one stream has a tail, and every remaining slot changed.
+    for (slot, _, _) in left.chain(right) {
+        visit(slot);
+    }
+}
+
+/// Materialize the same walk only for tests that inspect the owned slot list and its allocations.
+#[cfg(test)]
+fn changed_selection_slots(
+    before: Option<&Selection>,
+    after: Option<&Selection>,
+    view_top_abs: u64,
+    rows: u16,
+    cols: u16,
+) -> Vec<u16> {
+    let mut slots = Vec::new();
+    visit_changed_selection_slots(before, after, view_top_abs, rows, cols, |slot| slots.push(slot));
     slots
 }
 

@@ -533,9 +533,10 @@ view does not shorten an interior row at the viewport edge.
 
 Cursor, focus, tab-band, selection and scrollbar changes damage only their own
 areas ([Rendering and Fonts](Rendering-and-Fonts)). Selection damage compares
-two ordered streams of visible highlight rectangles in one pass. A row appears
-once if its highlight was added, removed, moved or resized. Damage tracking,
-highlight drawing and selected-glyph recoloring use the same geometry without
+two ordered streams of visible highlight rectangles in one pass. When a highlight
+is added, removed, moved or resized, the planner adds that row's clipped damage
+once, without a temporary row list. Damage tracking, highlight drawing and
+selected-glyph recoloring use the same geometry without
 building temporary rectangle lists. Only the accelerated wgpu path narrows
 assembly. Degraded plans retain whole-surface damage. Windows GDI can limit CPU writes for an eligible row edit
 with cursor movement, but selection, focus, tab and scrollbar changes still
