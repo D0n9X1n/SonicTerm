@@ -1,6 +1,57 @@
 use super::*;
 use sonicterm_ui::search::{SearchMode, SearchState};
 
+// Equal-width ASCII misses grow the matcher scratch only on the first scan. More changed
+// rows must not need extra allocations or a larger temporary buffer to track their order.
+#[test]
+fn search_changed_rows_refresh_allocations_are_independent_of_row_count() {
+    use crate::lib_tests::CountAllocations;
+
+    let control = CountAllocations::start();
+    let rows = std::hint::black_box(vec![0_usize; 128]);
+    assert!(control.count() > 0 && control.peak_bytes() >= std::mem::size_of_val(rows.as_slice()));
+    drop(control);
+    drop(rows);
+
+    // Vary height independently of edits so reserving the whole grid cannot hide the cost.
+    let cases = [(2, 1), (129, 1), (129, 128), (129, 0)];
+    let [short, single, many, cursor] = cases.map(|(height, changed)| {
+        let mut parser = Parser::new(Grid::new(16, height));
+        let mut search = SearchState::new();
+        search.bind_pane(7);
+        search.set_query("needle", parser.grid());
+        assert!(search.matches.is_empty());
+        if changed == 0 {
+            // Cursor motion forces a stamp pass without changing any searchable row.
+            parser.grid_mut().goto(height - 1, 1);
+        }
+        for row in 0..changed {
+            parser.grid_mut().goto(row, 0);
+            parser.advance(b"plain");
+        }
+        let grid = parser.grid();
+        assert_ne!(grid.revision(), search.last_revision);
+        let before = search.work();
+        let stamps = search.stamp_checks();
+        let counter = CountAllocations::start();
+        let refreshed = prepare_search(&mut search, 7, grid, 0);
+        let cost = (counter.count(), counter.peak_bytes());
+        drop(counter);
+
+        assert!(refreshed && search.matches.is_empty());
+        assert_eq!(search.work().rows_scanned - before.rows_scanned, u64::from(changed));
+        assert_eq!(search.work().scratch_growths - before.scratch_growths, u64::from(changed != 0));
+        assert_eq!(search.work().matcher_builds, before.matcher_builds);
+        assert_eq!(search.work().full_scans, before.full_scans);
+        assert_eq!(search.stamp_checks() - stamps, u64::from(grid.rows));
+        assert!(!prepare_search(&mut search, 7, grid, 0));
+        cost
+    });
+    assert_eq!(cursor, (0, 0), "cursor-only refresh needs no row storage");
+    assert_eq!(single, short, "one edit must not allocate by grid height");
+    assert_eq!(many, single, "refresh (allocations, peak bytes) for 128 rows versus one");
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn native_mac_search_deletion_uses_the_source_window_and_preserves_viewport() {

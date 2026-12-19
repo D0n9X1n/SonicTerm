@@ -547,17 +547,17 @@ impl SearchState {
         // Count the inputs once, not the much smaller set of rows that pass the filters.
         self.stamp_checks = self.stamp_checks.wrapping_add(total as u64);
         let seq = stamp.content_seq;
-        let mut changed: Vec<usize> = grid
+        // Each store enumerates rows once in order. Visible rows follow history, and the
+        // cutoff keeps both stamp streams disjoint from the appended rows, even after eviction.
+        let mut changed = grid
             .scrollback_rows_changed_since(seq)
             .filter_map(|row| usize::try_from(row).ok())
             .chain(grid.visible_rows_changed_since(seq).map(|row| history + row))
             .filter(|&row| row < kept)
             .chain(kept..total)
-            .collect();
-        changed.sort_unstable();
-        changed.dedup();
-        let Some(&first) = changed.first() else {
-            // When: changed lists no row, so the rebased matches already describe the grid.
+            .peekable();
+        let Some(&first) = changed.peek() else {
+            // When: changed yields no row, the rebased matches already describe the grid.
             self.matcher = Some(matcher);
             return true;
         };

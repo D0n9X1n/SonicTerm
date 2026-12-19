@@ -295,6 +295,47 @@ fn same_stamp_different_grid_cannot_reuse_a_previous_rows_exclusion() {
     }
 }
 
+/// Scroll two edits across the history boundary while evicting one old row. The appended
+/// rows also have fresh visible stamps, but each must be scanned only once.
+#[test]
+fn search_changed_rows_merge_history_visible_and_appended_rows_once() {
+    let mut grid =
+        grid_with_lines(12, 6, &["abc", "abc", "xyz", "abc", "xyz", "abc", "abc", "xyz"]);
+    grid.set_scrollback_limit(4);
+    let mut search = SearchState::new();
+    search.set_query("ab", &grid);
+    let before = search.work();
+    let seq = grid.content_seq();
+    for (row, text) in [(0, "abc"), (2, "abc"), (3, "xyz"), (5, "abx")] {
+        grid.goto(row, 0);
+        write_text(&mut grid, text);
+    }
+    grid.scroll_up(3);
+    grid.goto(3, 0);
+    write_text(&mut grid, "abc abc");
+    grid.goto(5, 0);
+    write_text(&mut grid, "abc");
+    // Changed absolute rows: 1 and 3 in history, 4 and 6 still visible, 7..=9 new.
+    assert_eq!((grid.scrollback_len(), grid.scrollback_evicted()), (4, 1));
+    assert!(grid.scrollback_rows_changed_since(seq).eq([1, 3]));
+    assert!(grid.visible_rows_changed_since(seq).eq([0, 2, 3, 4, 5]));
+    assert!(search.maybe_refresh_for_revision(&grid));
+    check_full_scan(&search, &grid, "ab");
+    assert_eq!(search.work().rows_scanned - before.rows_scanned, 7);
+    assert_eq!(search.work().full_scans, before.full_scans);
+    assert_eq!(search.work().matcher_builds, before.matcher_builds);
+    assert_eq!(search.stamp_checks(), 10);
+    assert_eq!(search.candidate_rows.as_slice(), &[0, 1, 2, 3, 5, 6, 7, 9]);
+
+    // The double hit on row 7 contributes just one candidate; row 6 lacks the suffix.
+    let refreshed = search.work();
+    search.input_char('c', &grid);
+    check_full_scan(&search, &grid, "abc");
+    assert_eq!(search.work().rows_scanned - refreshed.rows_scanned, 8);
+    assert_eq!(search.work().full_scans, refreshed.full_scans);
+    assert_eq!(search.candidate_rows.as_slice(), &[0, 1, 2, 3, 5, 7, 9]);
+}
+
 /// Alternate changed rows gain and lose the prefix. Public hit edits and eviction must not
 /// poison the surviving private candidates, including rows untouched by the revision.
 #[test]
