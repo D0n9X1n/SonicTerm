@@ -143,6 +143,12 @@ pub(super) fn merge_sorted_rects(
     rects.truncate(write);
 }
 
+#[cfg(test)]
+thread_local! {
+    // Count actual channel transfers on the staging thread, not pixels classified by alpha.
+    static CHANNEL_TRANSFERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) fn copy_rect_into_scratch(
     pixels: &[u8],
     atlas_width: u32,
@@ -172,9 +178,16 @@ pub(super) fn copy_rect_into_scratch(
                         scratch.extend_from_slice(&[0, 0, 0, 0]);
                         continue;
                     }
+                    if alpha == u8::MAX {
+                        // When: `alpha == u8::MAX`, premultiplication leaves RGB unchanged in either color space.
+                        scratch.extend_from_slice(pixel);
+                        continue;
+                    }
                     let alpha_linear = alpha as f64 / 255.0;
                     for &encoded_premul in &pixel[..3] {
                         let straight_srgb = (encoded_premul as f64 / alpha as f64).clamp(0.0, 1.0);
+                        #[cfg(test)]
+                        CHANNEL_TRANSFERS.set(CHANNEL_TRANSFERS.get().wrapping_add(1));
                         let premul_linear =
                             crate::color::srgb_channel_to_linear(straight_srgb) * alpha_linear;
                         scratch.push(crate::color::linear_channel_to_srgb_u8(premul_linear as f32));

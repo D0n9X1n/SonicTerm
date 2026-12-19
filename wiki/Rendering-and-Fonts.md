@@ -857,9 +857,10 @@ tile's kind. Each upload counts the drained rectangles before merging them
 in place, first horizontally and then vertically, only within the same pixel
 kind. A coverage rectangle one row tall or spanning complete atlas rows goes straight to the
 queue from the CPU atlas. Other coverage rectangles are packed row by row.
-Both paths preserve the bytes. Only color rectangles are converted from encoded
-premultiplication to the storage values that an sRGB view decodes as
-premultiplied linear color. The CPU bytes are never rewritten.
+Both paths preserve the bytes. In color rectangles, staging copies opaque BGRA
+pixels unchanged, zeros fully transparent pixels and converts only translucent
+pixels so the sRGB view decodes them as premultiplied linear color. The CPU
+bytes are never rewritten.
 
 One `Bgra8Unorm` glyph texture exposes both views without duplicating the pixel
 payload. Its bind group pairs the unorm coverage view and sRGB color view with
@@ -977,11 +978,11 @@ native-size placement, and clamp taps to the original tile rather than the pane
 cut. No cropped decoded-image copy is allocated; painter order and atlas limits
 are unchanged.
 
-During dirty-rectangle packing for GPU upload, each nontransparent
-pixel is unpremultiplied in encoded space, clamped, decoded through the sRGB
-transfer function, premultiplied by alpha in linear light, and re-encoded for
-storage; transparent pixels become `[0, 0, 0, 0]`, and alpha is unchanged. The
-CPU bytes are never rewritten. Windows software presentation converts each
+GPU upload packing copies BGRA bytes unchanged at alpha 255 and writes
+`[0, 0, 0, 0]` at alpha 0. For alpha 1–254, it unpremultiplies RGB in encoded
+space, clamps it, decodes it through the sRGB transfer function, premultiplies
+by alpha in linear light and re-encodes it for storage. Alpha and the CPU
+source bytes never change. Windows software presentation converts each
 selected texel with the same zero-alpha canonicalization and
 unpremultiply/clamp/decode/repremultiply operation, then filters the resulting
 premultiplied linear taps. The one GPU `Bgra8Unorm` texture is sampled through

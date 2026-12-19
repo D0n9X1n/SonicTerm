@@ -179,6 +179,95 @@ fn premultiplied_srgb_converts_representative_pixels() {
     assert_eq!(&scratch[12..16], &[0, 0, 0, 0]);
 }
 
+/// Sweep each encoded byte in each channel for every alpha, including bytes above
+/// alpha. Distinct permutations expose channel swaps. Even opaque bytes use the full
+/// transfer formula in the oracle, and transparent pixels discard all hidden color.
+#[test]
+fn opaque_staging_matches_the_exact_channel_domain() {
+    let mut scratch = Vec::new();
+    for alpha in 0..=u8::MAX {
+        let pixels: [[u8; 4]; 256] = std::array::from_fn(|index| {
+            let value = index as u8;
+            [value, !value, value.wrapping_add(73), alpha]
+        });
+        copy_rect_into_scratch(pixels.as_flattened(), 256, color_rect(0, 0, 256, 1), &mut scratch);
+        assert_eq!(scratch.len(), pixels.as_flattened().len());
+        for (pixel, staged) in pixels.iter().zip(scratch.as_chunks::<4>().0) {
+            let mut expected = *pixel;
+            for channel in &mut expected[..3] {
+                *channel = if alpha == 0 {
+                    0
+                } else {
+                    let straight = (f64::from(*channel) / f64::from(alpha)).clamp(0.0, 1.0);
+                    let linear =
+                        crate::color::srgb_channel_to_linear(straight) * (f64::from(alpha) / 255.0);
+                    crate::color::linear_channel_to_srgb_u8(linear as f32)
+                };
+            }
+            assert_eq!(staged, &expected, "source {pixel:?}");
+        }
+    }
+}
+
+/// Measure only each copy's channel transfers. Translucent padding catches stride errors;
+/// subpixel coverage keeps its independent bytes even where color would erase hidden RGB.
+#[test]
+fn opaque_staging_skips_transfers_and_reuses_strided_scratch() {
+    let mut pixels = [[9, 17, 23, 67]; 12];
+    pixels[5] = [15, 127, 230, 255];
+    pixels[6] = [77, 88, 99, 0];
+    pixels[9] = [41, 29, 123, 0];
+    pixels[10] = [213, 32, 89, 255];
+    let saved = pixels;
+    let mut scratch = vec![0xff; 16];
+    let buffer = scratch.as_ptr();
+    let mut stage = |rect, expected: &[u8]| {
+        let before = CHANNEL_TRANSFERS.get();
+        copy_rect_into_scratch(pixels.as_flattened(), 4, rect, &mut scratch);
+        let transfers = CHANNEL_TRANSFERS.get().wrapping_sub(before);
+        assert_eq!(scratch, expected);
+        assert_eq!(scratch.as_ptr(), buffer);
+        transfers
+    };
+    let coverage = [pixels[4], pixels[5], pixels[8], pixels[9]];
+    assert_eq!(stage(coverage_rect(0, 1, 2, 2), coverage.as_flattened()), 0);
+    assert_eq!(stage(color_rect(2, 1, 1, 1), &[0; 4]), 0);
+    let color = [pixels[5], [0; 4], [0; 4], pixels[10]];
+    let transfers = stage(color_rect(1, 1, 2, 2), color.as_flattened());
+    assert_eq!(pixels, saved);
+    assert_eq!(transfers, 0);
+}
+
+/// A translucent pixel must reach the real transfer loop for all three color channels.
+#[test]
+fn opaque_staging_translucent_work_is_counted() {
+    let mut scratch = Vec::new();
+    let pixel = [16, 32, 64, 128];
+    let before = CHANNEL_TRANSFERS.get();
+    copy_rect_into_scratch(&pixel, 1, color_rect(0, 0, 1, 1), &mut scratch);
+    assert_eq!(CHANNEL_TRANSFERS.get().wrapping_sub(before), 3);
+    assert_ne!(scratch, pixel);
+}
+
+/// Only the two translucent pixels in a mixed row need three channel transfers each.
+#[test]
+fn opaque_staging_mixed_row_converts_only_translucent_neighbors() {
+    let pixels = [
+        [15, 127, 230, 255],
+        [16, 32, 64, 128],
+        [77, 88, 99, 0],
+        [12, 33, 57, 96],
+        [213, 32, 89, 255],
+    ];
+    let mut scratch = Vec::new();
+    let before = CHANNEL_TRANSFERS.get();
+    copy_rect_into_scratch(pixels.as_flattened(), 5, color_rect(0, 0, 5, 1), &mut scratch);
+    assert_eq!(CHANNEL_TRANSFERS.get().wrapping_sub(before), 2 * 3);
+    assert_eq!(&scratch[..4], &pixels[0]);
+    assert_eq!(&scratch[8..12], &[0; 4]);
+    assert_eq!(&scratch[16..], &pixels[4]);
+}
+
 /// Both encoding modes reuse one bounded staging allocation rather than retaining converted atlases.
 #[test]
 fn staging_capacity_is_reused_and_bounded_in_both_modes() {
