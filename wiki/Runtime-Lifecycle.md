@@ -110,6 +110,8 @@ During construction, `App` builds the closed command palette once from the
 active locale and keymap. Command labels, search text, first-binding shortcuts
 and display order are ready before the first open. Locale and keymap changes
 refresh the same palette even while it is closed, without opening a new session.
+When only command availability changes, the palette updates disabled reasons
+and execution checks without reranking results or moving the highlight.
 
 A startup tab payload cannot be installed before a `WindowState` exists.
 `new_tab_from_payload` therefore stores it in `pending_os_drag_payloads`.

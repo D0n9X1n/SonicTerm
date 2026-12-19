@@ -64,6 +64,79 @@ fn assert_palette(actual: &CommandPalette, expected: &CommandPalette) {
     }
 }
 
+/// Availability changes affect paint and execution, not matching. Count only the context
+/// change, with a real query rebuild as the positive control and a scrolled tab target.
+#[test]
+fn palette_context_changes_reuse_the_ranked_results() {
+    let i18n = I18n::exactly("en");
+    let mut tabs = TabBar::new();
+    for index in 0..8 {
+        tabs.push(Tab::new(format!("session {index}")));
+    }
+    let mut costs = Vec::new();
+    for (tabs_only, query) in [(false, ""), (false, "Copy to Clipboard"), (true, "session")] {
+        let mut palette = CommandPalette::with_keymap(&custom_keymap(), &i18n);
+        palette.set_tabs(&tabs, &i18n);
+        if tabs_only {
+            palette.open_tabs();
+        } else {
+            palette.open();
+        }
+        let counter = CountAllocations::start();
+        palette.set_query(query);
+        let rebuilds = counter.count();
+        drop(counter);
+        assert!(rebuilds > 0);
+        palette.set_visible_rows(2);
+        let target = if tabs_only {
+            palette.len() - 1
+        } else {
+            palette
+                .visible()
+                .iter()
+                .position(|entry| **entry == Command(Action::CopyToClipboard))
+                .unwrap()
+        };
+        assert!(palette.select_visible_index(target));
+        palette.select_all();
+        let before = palette.clone();
+        let enabled = CommandContext {
+            window_available: true,
+            pane_available: true,
+            selection_available: true,
+            tab_count: tabs.len(),
+            ..CommandContext::default()
+        };
+        for context in [enabled, CommandContext::default()] {
+            let hash = palette.presentation_hash();
+            let counter = CountAllocations::start();
+            palette.set_context(context);
+            let allocations = counter.count();
+            drop(counter);
+            costs.push(allocations);
+            assert_ne!(palette.presentation_hash(), hash);
+            assert_eq!(palette.visible(), before.visible());
+            assert_eq!(palette.highlighted(), before.highlighted());
+            assert_eq!(palette.selected(), target);
+            assert_eq!(palette.scroll_offset(), before.scroll_offset());
+            assert_eq!(palette.selected_range(), before.selected_range());
+            assert_eq!(palette.cursor(), before.cursor());
+            if context.window_available {
+                assert_eq!(palette.current(), before.highlighted());
+                assert_eq!(palette.disabled_reason_for_visible_index(target), None);
+            } else {
+                assert_eq!(palette.current(), None);
+                assert_eq!(
+                    palette.disabled_reason_for_visible_index(target),
+                    Some(DisabledReason::NoWindow)
+                );
+            }
+        }
+        assert_palette(&palette, &before);
+    }
+    assert_eq!(costs, [0; 6], "enable/disable for grouped, fuzzy and tab-only results");
+}
+
 /// Count warmed construction and first use separately. Keep keymap parsing, translator setup,
 /// assertions and App services outside both scopes so only palette work contributes.
 #[test]

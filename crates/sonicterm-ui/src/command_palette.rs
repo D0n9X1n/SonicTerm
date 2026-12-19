@@ -711,10 +711,10 @@ impl CommandPalette {
             // When: `context` is unchanged, retain the existing selection and presentation identity.
             return;
         }
-        let selected = self.highlighted().cloned();
+        // Availability affects row details and execution, not the search text or category order.
+        // Keep the ranked indices and highlight, but invalidate the painted presentation.
         self.context = context;
         self.refresh_identity();
-        self.refilter_preserving_entry(selected);
     }
 
     /// Replace the selection, or insert at the cursor, with one typed character and re-filter.
