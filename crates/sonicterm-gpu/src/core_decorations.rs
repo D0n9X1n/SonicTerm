@@ -72,57 +72,55 @@ pub fn emit_pane_scrollbar(
     2
 }
 
+/// Stream interior seams in pane-pair order, without storing a frame's splitter list.
 pub(super) fn splitter_rects_from_panes(
     pane_rects: &[(u64, PaneRect)],
     thickness: f32,
-) -> Vec<SplitterRect> {
-    let mut out = Vec::new();
+) -> impl IntoIterator<Item = SplitterRect> + '_ {
     let thickness = thickness.max(0.0);
     let eps = 0.5_f32;
 
-    for (i, (_, a)) in pane_rects.iter().enumerate() {
-        for (_, b) in pane_rects.iter().skip(i + 1) {
-            let vertical_overlap = a.y.max(b.y) < (a.y + a.h).min(b.y + b.h) - eps;
-            if vertical_overlap && ((a.x + a.w) - b.x).abs() <= eps {
-                let y = a.y.max(b.y);
-                let h = (a.y + a.h).min(b.y + b.h) - y;
-                out.push(SplitterRect {
+    pane_rects.iter().enumerate().flat_map(move |(index, (_, first))| {
+        // Visit each unordered pair once. Test both axes independently, vertical first.
+        pane_rects[index + 1..].iter().flat_map(move |(_, second)| {
+            let top = first.y.max(second.y);
+            let bottom = (first.y + first.h).min(second.y + second.h);
+            let left = first.x.max(second.x);
+            let right = (first.x + first.w).min(second.x + second.w);
+            // Contact tolerates half a pixel, but a shared span must exceed it.
+            let vertical_overlap = top < bottom - eps;
+            let vertical = if vertical_overlap && ((first.x + first.w) - second.x).abs() <= eps {
+                Some(second.x)
+            } else if vertical_overlap && ((second.x + second.w) - first.x).abs() <= eps {
+                // When: second ends at first's left edge, center the seam on first.x.
+                Some(first.x)
+            } else {
+                // When: vertical_overlap or edge contact is absent, no vertical seam belongs to this pair.
+                None
+            };
+            let horizontal_overlap = left < right - eps;
+            let horizontal = if horizontal_overlap && ((first.y + first.h) - second.y).abs() <= eps
+            {
+                Some(second.y)
+            } else if horizontal_overlap && ((second.y + second.h) - first.y).abs() <= eps {
+                // When: second ends at first's top edge, center the seam on first.y.
+                Some(first.y)
+            } else {
+                // When: horizontal_overlap or edge contact is absent, no horizontal seam belongs to this pair.
+                None
+            };
+            vertical
+                .map(|edge| SplitterRect {
                     axis: SplitAxis::Vertical,
-                    rect: PaneRect::new(b.x - thickness * 0.5, y, thickness, h),
-                });
-            } else if vertical_overlap && ((b.x + b.w) - a.x).abs() <= eps {
-                // When: `(b.x + b.w) - a.x` is the contact instead — the pair
-                // walk is unordered, so the splitter straddles a's left edge.
-                let y = a.y.max(b.y);
-                let h = (a.y + a.h).min(b.y + b.h) - y;
-                out.push(SplitterRect {
-                    axis: SplitAxis::Vertical,
-                    rect: PaneRect::new(a.x - thickness * 0.5, y, thickness, h),
-                });
-            }
-
-            let horizontal_overlap = a.x.max(b.x) < (a.x + a.w).min(b.x + b.w) - eps;
-            if horizontal_overlap && ((a.y + a.h) - b.y).abs() <= eps {
-                let x = a.x.max(b.x);
-                let w = (a.x + a.w).min(b.x + b.w) - x;
-                out.push(SplitterRect {
+                    rect: PaneRect::new(edge - thickness * 0.5, top, thickness, bottom - top),
+                })
+                .into_iter()
+                .chain(horizontal.map(|edge| SplitterRect {
                     axis: SplitAxis::Horizontal,
-                    rect: PaneRect::new(x, b.y - thickness * 0.5, w, thickness),
-                });
-            } else if horizontal_overlap && ((b.y + b.h) - a.y).abs() <= eps {
-                // When: `(b.y + b.h) - a.y` is the contact — mirrored pair
-                // order, so the splitter straddles a's top edge.
-                let x = a.x.max(b.x);
-                let w = (a.x + a.w).min(b.x + b.w) - x;
-                out.push(SplitterRect {
-                    axis: SplitAxis::Horizontal,
-                    rect: PaneRect::new(x, a.y - thickness * 0.5, w, thickness),
-                });
-            }
-        }
-    }
-
-    out
+                    rect: PaneRect::new(left, edge - thickness * 0.5, right - left, thickness),
+                }))
+        })
+    })
 }
 
 pub(super) fn emit_broadcast_borders(
