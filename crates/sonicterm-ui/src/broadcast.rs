@@ -67,16 +67,17 @@ where
     T: BroadcastTab,
 {
     let mut out = BTreeSet::new();
-    let iter: Box<dyn Iterator<Item = &T> + '_> = match scope {
-        BroadcastScope::Tab => Box::new(tabs.get(active_tab_idx).into_iter()),
-        BroadcastScope::AllTabs => Box::new(tabs.iter()),
+    let selected = match scope {
+        BroadcastScope::Tab => tabs.get(active_tab_idx).map_or(&[][..], std::slice::from_ref),
+        BroadcastScope::AllTabs => tabs,
     };
-    for tab in iter {
-        for pane in tab.pane_tree().leaves() {
+    for tab in selected {
+        // Zoom changes what is drawn, not which leaves receive broadcast input.
+        tab.pane_tree().for_each_leaf(&mut |pane| {
             if pane != source_pane {
                 out.insert(pane);
             }
-        }
+        });
     }
     out
 }
