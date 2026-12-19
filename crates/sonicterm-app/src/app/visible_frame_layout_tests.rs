@@ -488,7 +488,8 @@ fn scheduling_snapshot_slot_precedes_every_collection_lock() {
 #[test]
 fn layout_validation_reuses_rects_and_allocates_at_most_one_set() {
     let outer = Rect::new(12.0, 8.0, 2048.0, 768.0);
-    let costs = [1, 4, 32].map(|leaf_count| {
+    // Count leaves, not rectangles: a zoomed layout still validates its hidden siblings.
+    let costs = [1, 2, 3, 4, 5, 32].map(|leaf_count| {
         let mut tree = PaneTree::leaf(1);
         for pane_id in 2..=leaf_count {
             assert!(tree.split(pane_id / 2, Direction::Right, pane_id));
@@ -518,9 +519,10 @@ fn layout_validation_reuses_rects_and_allocates_at_most_one_set() {
             allocations
         })
     });
-    assert!(
-        costs.iter().flatten().all(|&count| count <= 1),
-        "validation allocations [full, zoom] for 1, 4, 32 leaves: {costs:?}"
+    assert_eq!(
+        costs,
+        [[0, 0], [0, 0], [0, 0], [0, 0], [1, 1], [1, 1]],
+        "validation allocations [full, zoom] for 1, 2, 3, 4, 5, 32 leaves"
     );
 }
 
@@ -547,6 +549,16 @@ fn layout_validation_preserves_order_and_checks_zoom_hidden_leaves() {
     check(&[3, 8, 8], &[3], 3, Some(3), 0, DuplicatePane(8));
     check(&[8, 8, 5], &[], 9, Some(3), 5, DuplicatePane(8));
     check(&[5, 8, 8], &[], 9, Some(3), 5, MissingPane(5));
+    // The scan and set must reject a hidden duplicate or missing pane before bad geometry.
+    for ids in [&[8, 3, 5, 8][..], &[8, 3, 5, 2, 8][..]] {
+        check(ids, &[3], 3, Some(3), 0, DuplicatePane(8));
+        check(ids, &[], 9, Some(3), 5, MissingPane(5));
+    }
+    check(&[8, 8, 3, 2, 5], &[], 9, Some(3), 5, DuplicatePane(8));
+    let large = &[8, 3, 5, 2, 4];
+    check(large, &[], 9, Some(5), 0, ActiveNotLeaf(9));
+    check(large, &[], 3, Some(5), 0, ZoomDisagrees(5));
+    check(large, &[3, 5], 3, Some(3), 0, VisibleDisagrees);
 }
 
 /// Layout validation distinguishes each structural defect before any parser/media state is visited.

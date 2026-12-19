@@ -10,24 +10,29 @@ pub(super) fn validate_layout(
     zoom: Option<u64>,
     exists: impl Fn(u64) -> bool,
 ) -> Result<VisibleLayout, LayoutInvalid> {
-    let mut unique = HashSet::with_capacity(leaves.len());
-    for &id in leaves {
-        if !unique.insert(id) {
-            // When: `unique` already contains `id`, two leaves claim the same pane.
+    // At most six comparisons for four leaves. Index larger trees, even when zoom hides all but one.
+    let mut unique = (leaves.len() > 4).then(|| HashSet::with_capacity(leaves.len()));
+    let mut has_active = false;
+    for (index, &id) in leaves.iter().enumerate() {
+        let duplicate =
+            unique.as_mut().map_or_else(|| leaves[..index].contains(&id), |set| !set.insert(id));
+        if duplicate {
+            // When: a duplicate precedes a missing leaf, report the first structural error in tree order.
             return Err(LayoutInvalid::DuplicatePane(id));
         }
         if !exists(id) {
             // When: `exists` rejects a leaf, presenting a subset would conceal broken topology.
             return Err(LayoutInvalid::MissingPane(id));
         }
+        has_active |= id == active;
     }
-    if !unique.contains(&active) {
-        // When: `active` is not a leaf, no coherent active parser index can be supplied.
+    if !has_active {
+        // When: `has_active` is false, no coherent active parser index can be supplied.
         return Err(LayoutInvalid::ActiveNotLeaf(active));
     }
     if let Some(zoom) = zoom {
         // When: `zoom` is set, its owner must also be the active live leaf.
-        if zoom != active || !unique.contains(&zoom) {
+        if zoom != active {
             // When: `zoom` does not identify the active live leaf, do not guess another pane.
             return Err(LayoutInvalid::ZoomDisagrees(zoom));
         }
