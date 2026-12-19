@@ -1,7 +1,7 @@
 //! The frame's inline-media figures, reused while no pane's media changed: the retained byte total
 //! and the identity hash. Each pane's list carries the revision its store drew at its last change,
 //! so a frame whose `(pane id, revision)` list equals the previous one reuses both figures instead
-//! of walking every image and allocating a set to deduplicate pixel buffers.
+//! of walking every image. Only out-of-order image ids need a set to deduplicate pixel buffers.
 
 use sonicterm_render_model::FramePane;
 
@@ -39,13 +39,7 @@ impl MediaIdentityCache {
             return (self.retained_bytes, self.hash);
         }
         note_recompute();
-        // Kitty placements share a pixel buffer and `id`; each buffer is counted once.
-        let mut seen = std::collections::HashSet::new();
-        self.retained_bytes = panes
-            .iter()
-            .flat_map(|pane| pane.inline_images.iter())
-            .filter(|image| seen.insert(image.id))
-            .fold(0usize, |total, image| total.saturating_add(image.bgra.len()));
+        self.retained_bytes = retained_image_bytes(panes);
         self.hash = super::kitty_placeholders::inline_media_hash(
             panes.iter().map(|pane| (pane.id, pane.inline_images.as_slice())),
         );
@@ -74,6 +68,31 @@ impl MediaIdentityCache {
         self.revisions = Vec::new();
         self.valid = false;
     }
+}
+
+/// Charge the first placement of each pixel id across all panes. In nondecreasing order,
+/// duplicates are adjacent even when their placements span pane boundaries.
+fn retained_image_bytes(panes: &[FramePane<'_>]) -> usize {
+    let images = || panes.iter().flat_map(|pane| pane.inline_images.iter());
+    let mut previous = None;
+    let mut total = 0usize;
+    for image in images() {
+        if previous == Some(image.id) {
+            // When: previous matches image.id, this placement shares the buffer already counted.
+            continue;
+        }
+        if previous.is_some_and(|id| image.id < id) {
+            // When: image.id falls below previous, a later placement may repeat any earlier id.
+            // Restart from the first pane so the set also covers the ordered prefix.
+            let mut seen = std::collections::HashSet::new();
+            return images()
+                .filter(|image| seen.insert(image.id))
+                .fold(0usize, |total, image| total.saturating_add(image.bgra.len()));
+        }
+        total = total.saturating_add(image.bgra.len());
+        previous = Some(image.id);
+    }
+    total
 }
 
 /// Count a recomputation, so a test can tell a reused frame from a recomputed one.

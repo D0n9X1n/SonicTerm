@@ -255,3 +255,115 @@ fn growing_from_an_allocated_list_stays_within_the_cap() {
         assert!(cache.retained_bytes() <= crate::core::frame_scratch::MEDIA_REVISIONS_CAP_BYTES);
     }
 }
+
+/// Measure only the real recomputation, not the oracle's global set or revision-list growth.
+/// An equal tracked revision must reuse both figures without even entering the walk.
+fn measure_media_walk(panes: &mut [FramePane<'_>], expected_bytes: usize) -> [usize; 3] {
+    let (expected, control) = crate::lib_tests::allocations_of(|| uncached(panes));
+    assert_eq!(expected.0, expected_bytes);
+    assert!(control > 0, "the oracle's nonempty id set must allocate");
+    let mut cache = MediaIdentityCache::default();
+    assert_eq!(cache.figures(panes), expected);
+    let retained = cache.retained_bytes();
+    let start = recomputes();
+    let (reused, calls) = crate::lib_tests::allocations_of(|| cache.figures(panes));
+    assert_eq!((reused, calls, recomputes()), (expected, 0, start));
+    // A changed revision forces a walk, and zero forces one even when repeated.
+    [11, 0, 0].map(|revision| {
+        panes[0].inline_media_revision = revision;
+        let before = recomputes();
+        let (figures, calls) = crate::lib_tests::allocations_of(|| cache.figures(panes));
+        assert_eq!(figures, expected);
+        assert_eq!(recomputes(), before + 1);
+        assert_eq!(cache.retained_bytes(), retained);
+        calls
+    })
+}
+
+/// Increasing ids need no temporary set, even when the list is much longer than the pane count.
+#[test]
+fn media_walk_storage_increasing_ids_need_no_scratch() {
+    let calls = [1usize, 32, 128].map(|count| {
+        let mut grid = Grid::new(4, 2);
+        let images = (0..count).map(|index| image(index as u64, 4)).collect();
+        measure_media_walk(&mut [pane(7, &mut grid, images, 10)], 4 * count)
+    });
+    assert_eq!(calls, [[0; 3]; 3]);
+}
+
+/// Neither id endpoint is a sentinel. Empty panes do not break duplicate runs, and only
+/// the first length counts even when a later placement reports a different payload size.
+#[test]
+fn media_walk_storage_duplicates_cross_empty_panes_without_scratch() {
+    let mut grids: [Grid; 5] = std::array::from_fn(|_| Grid::new(4, 2));
+    let lists = [
+        vec![image(0, 4), image(0, 40)],
+        vec![],
+        vec![image(0, 44), image(9, 8), image(9, 48), image(u64::MAX, 12)],
+        vec![],
+        vec![image(u64::MAX, 52)],
+    ];
+    let mut panes: Vec<_> = grids
+        .iter_mut()
+        .zip(lists)
+        .enumerate()
+        .map(|(index, (grid, images))| pane(20 - index as u64, grid, images, 10))
+        .collect();
+    // A change to a duplicate placement changes the hash even though its bytes are not charged.
+    let mut cache = MediaIdentityCache::default();
+    let before = cache.figures(&panes);
+    assert_eq!(before, uncached(&panes));
+    Arc::make_mut(&mut panes[4].inline_images)[0].col = 1;
+    panes[4].inline_media_revision += 1;
+    let (changed, calls) = crate::lib_tests::allocations_of(|| cache.figures(&panes));
+    assert_eq!(changed, uncached(&panes));
+    assert_ne!(changed.1, before.1);
+    let repeated = measure_media_walk(&mut panes, 4 + 8 + 12);
+    assert_eq!((calls, repeated), (0, [0; 3]));
+}
+
+/// Each pane is locally ordered, but the next pane introduces a smaller unseen id before
+/// repeating earlier ids. The global fallback must include the prefix, not just the suffix.
+#[test]
+fn media_walk_storage_inversion_preserves_global_first_occurrences() {
+    let (mut first, mut gap, mut last) = (Grid::new(4, 2), Grid::new(4, 2), Grid::new(4, 2));
+    let mut panes = [
+        pane(3, &mut first, vec![image(4, 8), image(u64::MAX, 12)], 10),
+        pane(2, &mut gap, vec![], 20),
+        pane(1, &mut last, vec![image(0, 4), image(4, 80), image(u64::MAX, 120)], 30),
+    ];
+    let calls = measure_media_walk(&mut panes, 8 + 12 + 4);
+    assert!(calls.into_iter().all(|count| count > 0), "unordered ids use the global set");
+}
+
+/// A Kitty placement can reuse older pixels after another upload. Moving only that duplicate
+/// changes the ordered hash, never its charge, and unchanged revisions still bypass the walk.
+#[test]
+fn media_walk_storage_repeated_kitty_placements_keep_the_full_hash() {
+    use sonicterm_render_model::{KittyShow, KittyTag};
+
+    let mut grid = Grid::new(4, 2);
+    let mut upload = image(3, 4);
+    upload.kitty =
+        Some(KittyTag { image_id: 7, placement_id: 0, show: KittyShow::Upload, source_px: (1, 1) });
+    let mut placed = upload.clone();
+    placed.kitty = Some(KittyTag {
+        placement_id: 8,
+        show: KittyShow::Anchored { cols: 1, rows: 1 },
+        ..upload.kitty.unwrap()
+    });
+    let mut panes = [pane(7, &mut grid, vec![upload, image(8, 16), placed], 10)];
+    let mut cache = MediaIdentityCache::default();
+    let initial = cache.figures(&panes);
+    assert_eq!(initial, uncached(&panes));
+    assert_eq!(initial.0, 20);
+    let start = recomputes();
+    Arc::make_mut(&mut panes[0].inline_images)[2].col = 2;
+    panes[0].inline_media_revision += 1;
+    let moved = cache.figures(&panes);
+    assert_eq!(moved, uncached(&panes));
+    assert_eq!(moved.0, initial.0);
+    assert_ne!(moved.1, initial.1);
+    assert_eq!(cache.figures(&panes), moved);
+    assert_eq!(recomputes(), start + 1);
+}
