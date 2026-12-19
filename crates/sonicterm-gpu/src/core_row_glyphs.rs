@@ -315,12 +315,26 @@ pub(crate) fn begin_glyph_pass<'plan>(
     row_ink: &mut crate::row_ink::RowInkTable,
     panes: impl IntoIterator<Item = (&'plan PlannedPane, u16)>,
 ) {
-    let drawn: Vec<(sonicterm_text::row_glyph_cache::PaneId, u16, u16)> = panes
-        .into_iter()
-        .filter(|(planned, _)| planned.full_clip.is_some())
-        .map(|(planned, cols)| (planned.id, planned.row_count, cols))
-        .collect();
-    row_cache.begin_frame(&drawn);
+    // The 32 entries bound stack scratch, not pane count. Cache admission follows draw order.
+    let mut inline = [(0, 0, 0); 32];
+    let mut used = 0;
+    let mut spill = None;
+    for (planned, cols) in panes.into_iter().filter(|(planned, _)| planned.full_clip.is_some()) {
+        let entry = (planned.id, planned.row_count, cols);
+        if used < inline.len() {
+            inline[used] = entry;
+            used += 1;
+        } else {
+            // When: inline is full, copy its prefix once so the cache sees every owner in one pass.
+            let drawn = spill.get_or_insert_with(|| {
+                let mut drawn = Vec::with_capacity(inline.len() * 2);
+                drawn.extend_from_slice(&inline);
+                drawn
+            });
+            drawn.push(entry);
+        }
+    }
+    row_cache.begin_frame(spill.as_deref().unwrap_or(&inline[..used]));
     row_ink.begin_frame();
 }
 

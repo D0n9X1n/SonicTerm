@@ -571,3 +571,126 @@ fn an_inverse_struck_cell_strikes_in_its_drawn_foreground() {
     let row = rig.emit(&grid, 0, 0);
     assert!(row.decorations.contains(&strike_text(0, 0, drawn)), "{}", row.decorations);
 }
+
+/// Descending ids distinguish input order from key order. Each pane fits exactly across
+/// its own 100-pixel strip; move one beyond the surface to exercise the plan's real clip.
+fn glyph_pass_plan(count: u16, clipped: Option<u16>) -> FramePlan {
+    let mut facts = fallback_facts();
+    facts.window.width = 100 * u32::from(count);
+    let panes = (0..count).map(|slot| PaneMetadata {
+        id: u64::from(count - slot),
+        rect: PixelRect {
+            x: 100 * i32::from(if clipped == Some(slot) { count } else { slot }),
+            y: 0,
+            w: 100,
+            h: 84,
+        },
+        is_active: slot + 1 == count,
+        ..fallback_pane(1, Vec::new(), Vec::new())
+    });
+    FramePlan::build(facts, panes, None)
+}
+
+/// Cold tracking must allocate. Once every visible owner is tracked, starting another
+/// pass needs no temporary pane list and clears staged keys and ink, not committed keys.
+#[test]
+fn glyph_pass_storage_warm_visible_panes_need_no_scratch() {
+    let calls = [1, 2, 4, 8, 16, 32].map(|count| {
+        let plan = glyph_pass_plan(count, None);
+        let mut cache = sonicterm_text::row_glyph_cache::RowGlyphCache::new();
+        let mut ink = crate::row_ink::RowInkTable::default();
+        let drawn = || plan.panes.iter().map(|pane| (pane, pane.cols));
+        let ((), cold) = crate::lib_tests::allocations_of(|| {
+            begin_glyph_pass(&mut cache, &mut ink, drawn());
+        });
+        assert!(cold > 0, "new tracked panes need storage");
+        for pane in &plan.panes {
+            assert_eq!(pane.full_clip, Some(pane.full_rect));
+            assert!(cache.is_tracked(pane.id));
+            cache.stage_slot(pane.id, 3, pane.id);
+        }
+        cache.commit_slots();
+        for pane in &plan.panes {
+            cache.stage_slot(pane.id, 3, pane.id + 100);
+            assert_eq!(cache.staged_slot(pane.id, 3), Some(pane.id + 100));
+            ink.stage(
+                pane.id,
+                3,
+                crate::row_ink::RowInk { rect: pane.full_rect, abs_row: 3, content_seq: Some(1) },
+            );
+        }
+        assert_eq!(ink.staged_len(), usize::from(count));
+        let tracked = cache.tracking_bytes();
+        let ((), warm) = crate::lib_tests::allocations_of(|| {
+            begin_glyph_pass(&mut cache, &mut ink, drawn());
+        });
+        assert_eq!(cache.tracking_bytes(), tracked);
+        assert_eq!(ink.staged_len(), 0);
+        for pane in &plan.panes {
+            assert_eq!(cache.committed_slot(pane.id, 3), Some(pane.id));
+            assert_eq!(cache.staged_slot(pane.id, 3), Some(0));
+        }
+        warm
+    });
+    assert_eq!(calls, [0; 6], "warm allocations at 1, 2, 4, 8, 16 and 32 panes");
+}
+
+/// A one-pane tracking budget exposes admission order. The clipped first pane must not
+/// spend it, and the first visible pane wins over the active pane and the smallest id.
+#[test]
+fn glyph_pass_storage_tracks_in_visible_input_order_under_budget() {
+    use sonicterm_text::row_glyph_cache::RowGlyphCache;
+
+    let mut single = RowGlyphCache::new();
+    single.begin_frame(&[(1, 4, 8)]);
+    let mut cache = RowGlyphCache::with_budgets(single.payload_budget(), single.tracking_bytes());
+    let mut ink = crate::row_ink::RowInkTable::default();
+    let plan = glyph_pass_plan(4, Some(0));
+    assert!(plan.panes[0].full_clip.is_none());
+    begin_glyph_pass(&mut cache, &mut ink, plan.panes.iter().map(|pane| (pane, pane.cols)));
+    assert!(cache.is_tracked(3));
+    for excluded in [4, 2, 1] {
+        assert!(!cache.is_tracked(excluded));
+    }
+    assert!(cache.tracking_bytes() <= cache.tracking_budget());
+}
+
+/// Only an unchanged visible owner keeps its committed slot. A row resize comes from the
+/// plan; a column resize comes from the supplied grid width, not the plan's column count.
+#[test]
+fn glyph_pass_storage_releases_clipped_removed_and_resized_owners() {
+    let mut cache = sonicterm_text::row_glyph_cache::RowGlyphCache::new();
+    let mut ink = crate::row_ink::RowInkTable::default();
+    let original = glyph_pass_plan(5, None);
+    begin_glyph_pass(&mut cache, &mut ink, original.panes.iter().map(|pane| (pane, pane.cols)));
+    for pane in &original.panes {
+        cache.stage_slot(pane.id, 0, pane.id);
+    }
+    cache.commit_slots();
+    let mut changed = glyph_pass_plan(4, Some(1));
+    changed.panes[0].row_count = 3;
+    begin_glyph_pass(
+        &mut cache,
+        &mut ink,
+        changed.panes.iter().map(|pane| (pane, if pane.id == 2 { 7 } else { pane.cols })),
+    );
+    assert!(!cache.is_tracked(5), "removed");
+    assert!(!cache.is_tracked(3), "clipped");
+    assert_eq!(cache.committed_slot(4, 0), Some(0), "changed height");
+    assert_eq!(cache.committed_slot(4, 3), None);
+    assert_eq!(cache.committed_slot(2, 0), Some(0), "changed width");
+    assert_eq!(cache.committed_slot(1, 0), Some(1), "unchanged");
+}
+
+/// Wider layouts can allocate, but every owner must survive a single pass, including
+/// the tail. Restarting the cache on successive chunks would lose earlier owners.
+#[test]
+fn glyph_pass_storage_wide_layout_preserves_every_visible_owner() {
+    let plan = glyph_pass_plan(65, None);
+    let mut cache = sonicterm_text::row_glyph_cache::RowGlyphCache::new();
+    let mut ink = crate::row_ink::RowInkTable::default();
+    begin_glyph_pass(&mut cache, &mut ink, plan.panes.iter().map(|pane| (pane, pane.cols)));
+    for owner in 1..=65 {
+        assert!(cache.is_tracked(owner), "missing owner {owner}");
+    }
+}
