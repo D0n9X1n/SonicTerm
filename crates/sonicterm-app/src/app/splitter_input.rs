@@ -97,8 +97,9 @@ impl App {
                     .and_then(|states| states.get(tab_idx))
                     .map(|state| state.tree.layout(outer))
                     .unwrap_or_default();
-                if let Some(panes) = self.main_panes() {
-                    crate::app::resize_panes_to_rects(panes, &rects, cell_w, cell_h, inset);
+                if let Some(window) = self.main_mut() {
+                    crate::app::resize_panes_to_rects(&window.panes, &rects, cell_w, cell_h, inset);
+                    window.adopt_display_changes();
                 }
             }
         }

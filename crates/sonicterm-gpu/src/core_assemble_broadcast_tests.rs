@@ -56,6 +56,7 @@ fn measure_broadcast(count: usize, selected: &[usize], frozen: bool) -> usize {
             } else {
                 GridRead::Live(&grids[index])
             },
+            live_damage: None,
             viewport_top_abs: None,
             is_active: index == count / 2,
             cursor_style: Default::default(),

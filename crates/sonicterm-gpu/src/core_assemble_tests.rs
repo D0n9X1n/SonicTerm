@@ -15,7 +15,7 @@ fn overlay_ink_gate_controls_the_assembly_lookup() {
          overlay_active,previous"
     ));
     assert_eq!(compact.matches(".valid_records(").count(), 1);
-    assert!(compact.contains("row_ink:ifpartial_possible{row_ink.valid_records("));
+    assert!(compact.contains("letrecords=ifpartial_possible{row_ink.valid_records("));
 }
 
 /// Count only the per-pane record list. Even a cold table returns one entry per slot, so the
@@ -86,6 +86,7 @@ fn overlay_ink_omission_preserves_plans_and_presented_receipts() {
         inline_images: Default::default(),
         inline_media_revision: 0,
         colors: None,
+        live_damage: None,
     }];
     for (prior, current) in [(false, false), (false, true), (true, true), (true, false)] {
         let mut facts = fallback_facts();
@@ -539,6 +540,162 @@ fn selection_colors_apply_before_cursor_text_and_never_reach_ui_fields() {
     }
 }
 
+// Match the four-row fallback geometry so the same ink records can drive partial planning.
+fn projected_pane(grid: GridRead<'_>) -> FramePane<'_> {
+    FramePane {
+        id: 7,
+        rect_px: PixelRect { x: 0, y: 0, w: 80, h: 80 },
+        grid,
+        live_damage: None,
+        viewport_top_abs: None,
+        is_active: true,
+        cursor_style: Default::default(),
+        is_broadcast_participant: false,
+        scrollbar_alpha: 0.0,
+        inline_images: Default::default(),
+        inline_media_revision: 0,
+        colors: None,
+    }
+}
+
+/// A frozen producer can retain all dirty bits after a presentation. Both presenters must
+/// plan only the outstanding live mask and must not skip an unacknowledged same-key row.
+#[test]
+fn projected_damage_replaces_frozen_dirt_in_both_presenters() {
+    use sonicterm_render_model::boundary::grid::grid::{Grid, RowSet};
+    let mut grid = Grid::new(8, 4);
+    let view = grid.freeze_view(None);
+    let clean = RowSet::new();
+    let remaining: RowSet = [2].into_iter().collect();
+    let mut pane = projected_pane(GridRead::Frozen(&view));
+    for degraded in [false, true] {
+        let mut facts = fallback_facts();
+        facts.degraded = degraded;
+        let build = |pane: &FramePane<'_>, previous: Option<&FrameKey>| {
+            FramePlan::build(
+                facts.clone(),
+                [pane_metadata(pane, strip_records(4))],
+                retained_key(previous, std::slice::from_ref(pane)),
+            )
+        };
+        pane.live_damage = Some(&clean);
+        let warm = build(&pane, None);
+        let settled = build(&pane, Some(&warm.key));
+        assert!(settled.panes[0].dirty_live_rows.is_empty());
+        assert!(settled.unchanged);
+        pane.live_damage = Some(&remaining);
+        let retry = build(&pane, Some(&warm.key));
+        assert_eq!(retry.panes[0].dirty_live_rows, [2]);
+        assert!(!retry.unchanged);
+        assert_ne!(retry.mode, RenderMode::Noop);
+        assert!(retry.panes[0].emit_rows[2]);
+        assert_eq!(view.dirty_rows().count(), 4);
+    }
+}
+
+// Check the actual assembly inputs and planner output against the same retained key. Raw
+// live dirt remains available for cache invalidation; only displayed slots force presentation.
+fn check_damage_projection(
+    pane: &FramePane<'_>,
+    expected_live: &[usize],
+    expected_slots: &[u16],
+    reuse: bool,
+) {
+    let metadata = pane_metadata(pane, strip_records(4));
+    assert_eq!(metadata.dirty_rows, expected_live);
+    let prior = FramePlan::build(fallback_facts(), [metadata.clone()], None);
+    let retained = retained_key(Some(&prior.key), std::slice::from_ref(pane));
+    assert_eq!(retained.is_some(), reuse);
+    let plan = FramePlan::build(fallback_facts(), [metadata], retained);
+    assert_eq!(plan.panes[0].dirty_live_rows, expected_live);
+    assert_eq!(plan.panes[0].dirty_slots, expected_slots);
+    assert_eq!(plan.unchanged, reuse);
+    assert_eq!(plan.mode == RenderMode::Noop, reuse);
+}
+
+/// A nonempty mask past the screen is still empty damage. Mixed masks must not lose valid
+/// rows, and the no-override path must keep the source's own dirty bits and legacy key reuse.
+#[test]
+fn projected_damage_respects_live_bounds_on_both_grid_sources() {
+    use sonicterm_render_model::boundary::grid::grid::{Grid, RowSet};
+    let mut grid = Grid::new(8, 4);
+    let view = grid.freeze_view(None);
+    let outside: RowSet = [4, 65].into_iter().collect();
+    let mixed: RowSet = [0, 3, 64].into_iter().collect();
+    let clean = RowSet::new();
+    for read in [GridRead::Live(&grid), GridRead::Frozen(&view)] {
+        let mut pane = projected_pane(read);
+        check_damage_projection(&pane, &[0, 1, 2, 3], &[0, 1, 2, 3], true);
+        pane.live_damage = Some(&clean);
+        check_damage_projection(&pane, &[], &[], true);
+        pane.live_damage = Some(&mixed);
+        check_damage_projection(&pane, &[0, 3], &[0, 3], false);
+        pane.live_damage = Some(&outside);
+        check_damage_projection(&pane, &[], &[], true);
+    }
+}
+
+/// At a two-row pin only live rows zero and one reach the screen. A later follow-tail
+/// request must not reinterpret a frozen viewport, or the hidden suffix would trigger redraws.
+#[test]
+fn projected_damage_reuses_the_key_for_hidden_pinned_rows_only() {
+    use sonicterm_render_model::boundary::grid::grid::{Grid, RowSet};
+    let mut grid = Grid::new(8, 4);
+    grid.scroll_up(2);
+    let view = grid.freeze_view(Some(0));
+    let hidden: RowSet = [2].into_iter().collect();
+    let visible: RowSet = [1].into_iter().collect();
+    let mixed: RowSet = [0, 3, 64].into_iter().collect();
+    for read in [GridRead::Live(&grid), GridRead::Frozen(&view)] {
+        let mut pane = projected_pane(read);
+        pane.viewport_top_abs = Some(0);
+        check_damage_projection(&pane, &[0, 1, 2, 3], &[2, 3], true);
+        pane.live_damage = Some(&visible);
+        check_damage_projection(&pane, &[1], &[3], false);
+        pane.live_damage = Some(&mixed);
+        check_damage_projection(&pane, &[0, 3], &[2], false);
+        pane.live_damage = Some(&hidden);
+        check_damage_projection(&pane, &[2], &[], true);
+        pane.viewport_top_abs = None;
+        match read {
+            GridRead::Live(_) => check_damage_projection(&pane, &[2], &[2], false),
+            GridRead::Frozen(_) => check_damage_projection(&pane, &[2], &[], true),
+        }
+    }
+}
+
+/// A partial receipt can leave damage at the exact retained grid generation. Only that case
+/// must disqualify key reuse; ordinary new dirt must still permit a partial plan.
+#[test]
+fn projected_damage_at_the_retained_generation_cannot_use_the_unchanged_exit() {
+    use sonicterm_render_model::boundary::grid::grid::{Grid, RowSet};
+    let mut grid = Grid::new(8, 4);
+    let view = grid.freeze_view(None);
+    let remaining: RowSet = [1].into_iter().collect();
+    let mut pane = projected_pane(GridRead::Frozen(&view));
+    pane.live_damage = Some(&remaining);
+    let prior = FramePlan::build(fallback_facts(), [pane_metadata(&pane, vec![])], None);
+    assert!(retained_key(Some(&prior.key), std::slice::from_ref(&pane)).is_none());
+    // A fully clipped pane cannot issue a receipt; it must not force endless full repaints.
+    pane.rect_px.x = 300;
+    let clipped = FramePlan::build(fallback_facts(), [pane_metadata(&pane, vec![])], None);
+    assert!(retained_key(Some(&clipped.key), std::slice::from_ref(&pane)).is_some());
+    pane.rect_px.x = 0;
+    pane.live_damage = None;
+    assert!(retained_key(Some(&prior.key), std::slice::from_ref(&pane)).is_some());
+    grid.mark_all_dirty();
+    let later = grid.freeze_view(None);
+    pane.grid = GridRead::Frozen(&later);
+    pane.live_damage = Some(&remaining);
+    let retained = retained_key(Some(&prior.key), std::slice::from_ref(&pane));
+    assert!(retained.is_some());
+    let edit =
+        FramePlan::build(fallback_facts(), [pane_metadata(&pane, strip_records(4))], retained);
+    assert_eq!(edit.mode, RenderMode::Partial);
+    let receipts = presented_receipts(&edit, std::slice::from_ref(&pane));
+    assert_eq!(receipts[0].rows, sonicterm_render_model::AckRows::Rows(remaining));
+}
+
 /// A single frozen edit drives both passes even if the producer advances. A failed present
 /// discards both stages, and an atlas change on the retry never yields a receipt.
 #[test]
@@ -551,6 +708,7 @@ fn frozen_fallback_reuses_one_lend_and_discards_failed_or_retried_ink() {
             id: 7,
             rect_px: PixelRect { x: 0, y: 0, w: 80, h: 120 },
             grid: GridRead::Frozen(&view),
+            live_damage: None,
             viewport_top_abs: None,
             is_active: true,
             cursor_style: Default::default(),
@@ -653,6 +811,7 @@ fn measure_pane_views(count: u16, frozen: bool) -> (usize, usize) {
                 } else {
                     GridRead::Live(&grids[index])
                 },
+                live_damage: None,
                 viewport_top_abs: None,
                 is_active: index == active,
                 cursor_style: Default::default(),

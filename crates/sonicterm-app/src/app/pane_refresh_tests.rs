@@ -528,30 +528,21 @@ fn copy_before_redraw_rejects_a_selected_primary_row_rewritten_then_scrolled() {
 /// Both redraw paths clear stale selection before the typed render entry point borrows it.
 #[test]
 fn both_redraw_paths_invalidate_before_rendering() {
-    for (name, source, selection_arg) in [
-        (
-            "main",
-            concat!(
-                include_str!("window_event.rs"),
-                "\n",
-                include_str!("window_event_pointer.rs"),
-                "\n",
-                include_str!("window_event_redraw.rs")
-            ),
-            "&mut main.selection",
-        ),
-        ("child", include_str!("child_window_redraw.rs"), "&mut child.selection"),
-    ] {
-        let call = source
-            .find("invalidate_selection_for_content(")
-            .unwrap_or_else(|| panic!("{name} redraw must call the shared invalidation helper"));
-        let render = source[call..]
-            .find(".render_releasing(")
-            .map(|offset| call + offset)
-            .unwrap_or_else(|| panic!("{name} redraw must render after invalidation"));
-        assert!(source[call..render].contains(selection_arg));
-        assert!(call < render, "{name} must clear stale selection before the renderer borrows it");
+    for source in [include_str!("window_event.rs"), include_str!("child_window_redraw.rs")] {
+        assert!(source.contains("self.draw_projected("));
+        assert!(!source.contains("invalidate_selection_for_content("));
     }
+    let worker = include_str!("pane_overlay.rs");
+    assert!(worker.contains("revalidate_selection(selected, pane_id, grid)"));
+    assert!(
+        worker.contains("prepared.apply_selection(target.selection, target.anchor, target.status)")
+    );
+    let bridge = include_str!("visible_frame.rs");
+    assert!(
+        bridge.find("frame.apply_draw_overlay(").unwrap()
+            < bridge.find("render(self, source)").unwrap()
+    );
+    assert!(include_str!("frame_projection.rs").contains("window.selection.as_ref(),"));
 }
 
 // ---- copy across automatic wraps ----
@@ -738,4 +729,259 @@ fn a_resize_records_its_parser_hold_only_with_counters() {
     // Two resizes of the counted pane; the uncounted pane shares the stats and adds nothing.
     assert_eq!(stats.resize_hold.snapshot().count(), 2);
     assert_eq!(panes[&1].parser.lock().grid().cols, 16);
+}
+
+use crate::app::{overlays::FieldImeAnchor, redraw::FrameSettlement, visible_frame::DisplayFrame};
+use sonicterm_gpu::field_geometry::FieldRect;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
+
+// The second leaf owns the cursor. Its planned physical text origin includes the inset,
+// padding and alignment slack, so it deliberately differs from the raw pane corner.
+fn ime_frame(window: &WindowState) -> DisplayFrame {
+    let outer = sonicterm_ui::pane::Rect::new(0.0, 37.0, 800.0, 420.0);
+    DisplayFrame::capture(window, outer).unwrap().unwrap()
+}
+
+fn ime_owners() -> (App, [WindowId; 2]) {
+    let (mut app, left, child, child_left) = app_with_main_and_child();
+    let main = app.__test_main_window_id().unwrap();
+    for (owner, first) in [(main, left), (child, child_left)] {
+        let active = next_pane_id();
+        let mut parser =
+            Parser::new_with_staging_pool(Grid::new(24, 8), None, CaptureStagingPool::new());
+        parser.advance(b"\x1b[3;4H");
+        let pane = PaneState::new_with_media_pool(
+            Arc::new(Mutex::new(parser)),
+            None,
+            &app.inline_media_pool,
+        );
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        window.dpi_scale = 2.0;
+        window.panes.insert_for_test(active, pane);
+        assert!(window.tab_states[0].tree.split(first, sonicterm_types::Direction::Right, active));
+        window.tab_states[0].active_pane = active;
+        window.reconcile_display_views();
+    }
+    (app, [main, child])
+}
+
+// Stand in for only the renderer origin lookup and native setter. A field never needs
+// terminal geometry; the setter must report the same physical types as winit.
+fn ime_handoff(
+    window: &mut WindowState,
+    frame: &DisplayFrame,
+    settlement: FrameSettlement,
+    anchor: FieldImeAnchor,
+    origin: Option<[f32; 2]>,
+) -> Option<(PhysicalPosition<i32>, PhysicalSize<u32>)> {
+    let mut area = None;
+    window.update_projected_ime_cursor_area(
+        frame,
+        settlement,
+        anchor,
+        (10.5, 20.25),
+        |_, pane_id| {
+            assert_eq!(anchor, FieldImeAnchor::Terminal);
+            assert_eq!(pane_id, frame.entries[frame.active_pos].id);
+            origin
+        },
+        |position, size| area = Some((position, size)),
+    );
+    area
+}
+
+// Hold the newer live cursor on another thread. A blocking read releases at the deadline
+// and fails the handshake instead of hanging the suite. Revisit main after child to prove
+// that the two windows retain independent throttle identities.
+#[test]
+fn projected_ime_uses_the_frozen_active_cursor_and_physical_grid_origin_once() {
+    use crate::app::frame_counters::{DispatchScope, DispatchTotals};
+    use std::sync::mpsc;
+    let (mut app, [main, child]) = ime_owners();
+    for owner in [main, child] {
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        let frame = ime_frame(window);
+        assert_eq!(frame.active_pos, 1);
+        let active = &frame.entries[1];
+        let pane = &window.panes[&active.id];
+        let parser = Arc::clone(&pane.parser);
+        parser.lock().advance(b"\x1b[7;11H\x1b[?25l");
+        crate::app::spawn_pane::publish_grid_change(&pane.output_generation, &pane.change_signal);
+        assert!(frame.is_current(window));
+        let (ready, held) = mpsc::channel();
+        let (release, done) = mpsc::channel::<()>();
+        let timeout = Duration::from_secs(5);
+        std::thread::scope(|scope| {
+            let holder = scope.spawn(move || {
+                let _guard = parser.lock();
+                ready.send(()).unwrap();
+                done.recv_timeout(timeout).is_ok()
+            });
+            held.recv_timeout(timeout).unwrap();
+            let totals = Arc::new(DispatchTotals::default());
+            let dispatch = DispatchScope::enter(Some(Arc::clone(&totals)));
+            let area = ime_handoff(
+                window,
+                &frame,
+                FrameSettlement::Presented,
+                FieldImeAnchor::Terminal,
+                Some([405.75, 49.75]),
+            );
+            drop(dispatch);
+            let _ = release.send(());
+            assert!(holder.join().unwrap(), "IME waited for the parser");
+            assert_eq!(totals.locks.load(Ordering::Relaxed), 0);
+            assert_eq!(area, Some((PhysicalPosition::new(437, 90), PhysicalSize::new(11, 21))));
+            assert_eq!(window.ime_cursor_throttle.last().unwrap().pane_id, active.id);
+        });
+    }
+    for owner in [main, child] {
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        let frame = ime_frame(window);
+        let saved = window.ime_cursor_throttle.last();
+        assert!(saved.is_some());
+        assert_eq!(
+            ime_handoff(
+                window,
+                &frame,
+                FrameSettlement::Presented,
+                FieldImeAnchor::Terminal,
+                Some([405.75, 49.75])
+            ),
+            None
+        );
+        assert_eq!(window.ime_cursor_throttle.last(), saved);
+    }
+}
+
+// Neither a failed presentation nor a superseded publication can publish a new anchor
+// or reset an existing terminal throttle, even if a field has a valid caret.
+#[test]
+fn projected_ime_rejects_nonpresent_and_stale_terminal_and_field_updates() {
+    use crate::app::redraw::RedrawCause;
+    use sonicterm_gpu::core::SurfaceRetryReason;
+    let (mut app, owners) = ime_owners();
+    for owner in owners {
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        let frame = ime_frame(window);
+        let origin = Some([405.75, 49.75]);
+        assert!(ime_handoff(
+            window,
+            &frame,
+            FrameSettlement::Presented,
+            FieldImeAnchor::Terminal,
+            origin
+        )
+        .is_some());
+        let saved = window.ime_cursor_throttle.last();
+        assert!(saved.is_some());
+        let reject = |window: &mut WindowState, settlement| {
+            for anchor in [
+                FieldImeAnchor::Terminal,
+                FieldImeAnchor::Pending,
+                FieldImeAnchor::Field(FieldRect { x: 11.0, y: 23.0, w: 1.0, h: 17.0 }),
+            ] {
+                assert_eq!(
+                    ime_handoff(window, &frame, settlement, anchor, Some([100.0, 200.0])),
+                    None
+                );
+                assert_eq!(window.ime_cursor_throttle.last(), saved);
+            }
+        };
+        for outcome in [
+            FrameSettlement::Cached,
+            FrameSettlement::Settled,
+            FrameSettlement::Failed,
+            FrameSettlement::Stopped(1),
+            FrameSettlement::Retry(RedrawCause::AtlasRetry),
+            FrameSettlement::SurfaceRetry(SurfaceRetryReason::Timeout),
+        ] {
+            reject(window, outcome);
+        }
+        let active = &frame.entries[frame.active_pos];
+        let pane = window.panes.get_mut(&active.id).unwrap();
+        pane.parser.lock().advance(b"\x1b[5;8H");
+        crate::app::spawn_pane::publish_grid_change(&pane.output_generation, &pane.change_signal);
+        assert!(pane.adopt_display_view());
+        assert_eq!(pane.display_key(), active.view.key());
+        assert!(!frame.is_current(window));
+        reject(window, FrameSettlement::Presented);
+    }
+}
+
+// Pending ownership suppresses fallback. Each field transition releases the terminal's
+// throttle so returning to the same cell publishes it again, without scaling the field.
+#[test]
+fn projected_ime_field_ownership_resets_terminal_throttling() {
+    let (mut app, owners) = ime_owners();
+    for owner in owners {
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        let frame = ime_frame(window);
+        let handoff = |window: &mut WindowState, anchor| {
+            ime_handoff(window, &frame, FrameSettlement::Presented, anchor, Some([405.75, 49.75]))
+        };
+        let terminal = handoff(window, FieldImeAnchor::Terminal);
+        assert!(terminal.is_some());
+        assert_eq!(handoff(window, FieldImeAnchor::Pending), None);
+        assert_eq!(window.ime_cursor_throttle.last(), None);
+        assert_eq!(handoff(window, FieldImeAnchor::Terminal), terminal);
+        let caret = FieldRect { x: 211.6, y: 70.3, w: 0.3, h: 16.25 };
+        assert_eq!(
+            handoff(window, FieldImeAnchor::Field(caret)),
+            Some((PhysicalPosition::new(212, 70), PhysicalSize::new(1, 17)))
+        );
+        assert_eq!(window.ime_cursor_throttle.last(), None);
+        assert_eq!(handoff(window, FieldImeAnchor::Terminal), terminal);
+    }
+}
+
+// Preedit uses the frozen grid cursor even when a history pin or DECTCEM hides its glyph.
+// Pin one row to distinguish grid from viewport coordinates, then move to a distinct cell.
+#[test]
+fn projected_ime_requires_a_planned_origin_but_not_a_visible_cursor_glyph() {
+    let (mut app, owners) = ime_owners();
+    for owner in owners {
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        window.ime.handle_enabled();
+        window.ime.handle_preedit("ni", Some((2, 2)));
+        let frame = ime_frame(window);
+        let active = frame.entries[frame.active_pos].id;
+        let terminal = |window: &mut WindowState, frame: &DisplayFrame, origin| {
+            ime_handoff(window, frame, FrameSettlement::Presented, FieldImeAnchor::Terminal, origin)
+        };
+        assert_eq!(terminal(window, &frame, None), None);
+        assert_eq!(window.ime_cursor_throttle.last(), None);
+        let pane = window.panes.get_mut(&active).unwrap();
+        pane.parser.lock().grid_mut().scroll_up(1);
+        pane.pin_viewport_top(Some(0));
+        let pinned = ime_frame(window);
+        let view = &pinned.entries[pinned.active_pos].view.payload;
+        assert_eq!(view.viewport_top_abs, Some(0));
+        assert!(view.grid.row_at_abs(view.grid.cursor_absolute_row()).is_some());
+        let origin = Some([405.75, 49.75]);
+        assert_eq!(
+            terminal(window, &pinned, origin),
+            Some((PhysicalPosition::new(437, 90), PhysicalSize::new(11, 21)))
+        );
+        let saved = window.ime_cursor_throttle.last().unwrap();
+        assert_eq!(saved.position, (437, 90));
+        // Missing layout neither publishes nor forgets the last native rectangle.
+        assert_eq!(terminal(window, &pinned, None), None);
+        assert_eq!(window.ime_cursor_throttle.last(), Some(saved));
+        assert_eq!(terminal(window, &pinned, origin), None);
+        assert_eq!(window.ime_cursor_throttle.last(), Some(saved));
+        let pane = window.panes.get_mut(&active).unwrap();
+        assert!(pane.release_viewport());
+        pane.parser.lock().advance(b"\x1b[5;8H\x1b[?25l");
+        crate::app::spawn_pane::publish_grid_change(&pane.output_generation, &pane.change_signal);
+        assert!(pane.adopt_display_view());
+        let hidden = ime_frame(window);
+        assert!(!hidden.entries[hidden.active_pos].view.payload.facts.cursor_visible());
+        assert!(hidden.entries[hidden.active_pos].view.payload.viewport_top_abs.is_none());
+        assert_eq!(
+            terminal(window, &hidden, origin),
+            Some((PhysicalPosition::new(479, 130), PhysicalSize::new(11, 21)))
+        );
+        assert_eq!(window.ime_cursor_throttle.last().unwrap().position, (479, 130));
+    }
 }

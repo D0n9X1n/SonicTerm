@@ -223,8 +223,9 @@ impl Case {
                         .__occlude_next_surface_acquire();
                 }
                 for (index, pane) in self.panes.iter().enumerate() {
-                    let mut parser = state(&self.app).panes[pane].parser.lock();
-                    parser.advance(
+                    self.app.__test_publish_pane_output(
+                        self.id,
+                        *pane,
                         format!(
                             "\x1b[2J\x1b[H{}",
                             if index == 0 { "PRESS-0123456789" } else { "FOREIGN-abcdefgh" }
@@ -232,6 +233,7 @@ impl Case {
                         .as_bytes(),
                     );
                 }
+                self.app.__test_install_local_views(self.id)?;
                 self.stage = Stage::Seeded;
             }
             Stage::Seeded => {

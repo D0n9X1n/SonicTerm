@@ -1,5 +1,5 @@
 use super::*;
-use sonicterm_grid::grid::{CellFlags, Color};
+use sonicterm_grid::grid::{CellFlags, Color, Grid};
 
 /// A context for pane 1's cell (0, 0) on a live view with every setting at its default.
 fn context() -> DetectionContext {
@@ -79,6 +79,45 @@ fn frozen_link_presence_guards_both_directions_across_reset() {
         assert_eq!(lookup(second), None);
         assert_eq!(lookup(first), Some(None));
     }
+}
+
+/// A frozen memo checks the entire read span on its supplied view. A live write outside the
+/// span cannot invalidate it; an interior write must miss even when both endpoints are stable.
+#[test]
+fn frozen_hover_cache_reads_stamps_from_the_supplied_projection_only() {
+    let mut grid = Grid::new(10, 4);
+    write(&mut grid, "plain");
+    let initial = grid.freeze_view(None);
+    // Equal-length writes on a different grid can give all dependencies identical stamps.
+    let mut other = Grid::new(10, 4);
+    write(&mut other, "other");
+    let foreign = other.freeze_view(None);
+    assert_ne!(initial.identity(), foreign.identity());
+    for row in 0..=2 {
+        assert_eq!(initial.row_content_seq_at_abs(row), foreign.row_content_seq_at_abs(row));
+    }
+    let frame = FrameRows::frozen(&initial);
+    assert!(frame.row(0).is_some() && frame.row(2).is_some());
+    let mut cache = HoverDetectionCache::default();
+    cache.store(context(), &frame, None);
+    grid.goto(3, 0);
+    write(&mut grid, "elsewhere");
+    let outside = grid.freeze_view(None);
+    grid.goto(1, 0);
+    write(&mut grid, "changed");
+    let inside = grid.freeze_view(None);
+    let ((), reads) = super::super::frame_rows::read_observer::observe(|| {
+        for view in [&initial, &outside, &initial] {
+            assert_eq!(
+                cache.lookup(&context(), GridRead::Frozen(view), no_link_lookup),
+                Some(None)
+            );
+        }
+        assert!(cache.lookup(&context(), GridRead::Frozen(&foreign), no_link_lookup).is_none());
+        assert!(cache.lookup(&context(), GridRead::Frozen(&inside), no_link_lookup).is_none());
+        assert!(cache.lookup(&context(), &grid, no_link_lookup).is_none());
+    });
+    assert!(reads.is_empty(), "stamp validation cannot read or hash cells");
 }
 
 /// Write `text` at the cursor.

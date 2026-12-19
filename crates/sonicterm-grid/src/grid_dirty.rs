@@ -63,6 +63,19 @@ impl Grid {
         }
     }
 
+    /// Clear each live row only if its last dirty write is at or below its presented ceiling.
+    /// Missing entries and `None` leave dirt intact; `Some(0)` covers initial dirt. Extra entries
+    /// are ignored. Clearing changes neither the generation nor the row stamps.
+    pub fn clear_dirty_rows_through_ceilings(&mut self, ceilings: &[Option<u64>]) {
+        for ((dirty, &stamp), &ceiling) in
+            self.dirty_rows.iter_mut().zip(&self.dirty_stamps).zip(ceilings)
+        {
+            if ceiling.is_some_and(|limit| stamp <= limit) {
+                *dirty = false;
+            }
+        }
+    }
+
     /// The count of dirty-bit writes so far; see the `dirty_generation` field.
     #[inline]
     pub fn dirty_generation(&self) -> u64 {

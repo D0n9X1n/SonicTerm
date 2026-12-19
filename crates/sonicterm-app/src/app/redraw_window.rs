@@ -68,8 +68,9 @@ impl WindowState {
         }
     }
 
-    /// Request visibility only for an attached usable renderer; device stop always wins.
+    /// Restore demand on a visibility event outside redraw, even if a frame is already queued.
     pub(in crate::app) fn request_visible_frame(&mut self) {
+        self.reconcile_display_views();
         let usable = || {
             #[cfg(test)]
             if self.renderer.is_none() {
@@ -155,7 +156,6 @@ impl WindowState {
         self.redraw.backend_occluded = false;
         self.redraw.cancel_surface_probe();
         self.mark_redraw(RedrawCause::DeviceRecovered);
-        super::super::mark_all_panes_dirty(&self.panes);
         true
     }
 
@@ -165,6 +165,13 @@ impl WindowState {
             // When: `accept_device_recovery` refuses, neither causes nor native requests can revive the stopped generation.
             return false;
         }
+        // Only the device owner callback may dirty live grids and capture local panes.
+        // Admission also validates replacement generations, but cannot take pane locks.
+        super::super::mark_all_panes_dirty(&self.panes);
+        for pane in self.panes.values() {
+            pane.display_changed();
+        }
+        self.reconcile_display_views();
         if self.frame_deadlines_allowed() && !self.redraw.request_in_flight {
             self.redraw.request_in_flight = true;
             self.request_window_redraw();

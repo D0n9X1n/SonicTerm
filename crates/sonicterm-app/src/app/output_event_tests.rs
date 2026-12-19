@@ -13,7 +13,10 @@ fn owners() -> (App, WindowId, WindowId) {
     app.__test_seed_tab("main");
     let main = app.registry.main_window_id.unwrap();
     let child = app.__test_seed_child_window(&["child", "background"]);
-    app.registry.windows.get_mut(&child).unwrap().tabs.activate(0);
+    let window = app.registry.windows.get_mut(&child).unwrap();
+    window.tabs.activate(0);
+    // Direct activation bypasses topology completion; match the visible tab's display ownership.
+    window.reconcile_display_views();
     (app, main, child)
 }
 
@@ -294,6 +297,213 @@ fn both_orders_of_worker_swap_and_acknowledgement_show_the_latest_output() {
     }
 }
 
+// A ready projection can coalesce into a queued event without any output-generation change.
+// The acknowledgement must still find it, but a hidden tab cannot request a visible frame.
+#[test]
+fn coalesced_idle_view_is_rechecked_after_acknowledgement() {
+    for tab in [0, 1] {
+        let (mut app, _, child) = owners();
+        let pane_id = tab_pane(&app, child, tab);
+        let pane = app.registry.windows.get_mut(&child).unwrap().panes.get_mut(&pane_id).unwrap();
+        *pane.redraw_target.lock() = Some(child);
+        // Stage a fresh view even when the visible tab already holds a seed.
+        pane.display_changed();
+        let requested = pane.display_key();
+        pane.request_view(requested);
+        assert_eq!(worker_flush(&app, child, pane_id), [child]);
+        let pane = app.registry.windows.get_mut(&child).unwrap().panes.get_mut(&pane_id).unwrap();
+        assert!(pane.service_local_view());
+        assert!(worker_flush(&app, child, pane_id).is_empty());
+        app.service_output_event(OutputEvent::Pane { window_id: child, pane_id }, Instant::now());
+        let window = &app.registry.windows[&child];
+        assert!(!window.panes[&pane_id].output_outstanding.load(Ordering::Acquire));
+        assert_eq!(window.redraw.request_in_flight, tab == 0);
+        let pane = &window.panes[&pane_id];
+        assert_eq!(pane.display_view().map(|view| view.key()), (tab == 0).then_some(requested));
+        assert_eq!(pane.publication.has_ready(), tab != 0);
+        assert_eq!(pane.observed_output_generation, 0);
+        assert_eq!(window.redraw.cause_pending(RedrawCause::Expose), tab == 0);
+        assert!(!window.redraw.cause_pending(RedrawCause::Output));
+        assert!(!window.redraw.cause_pending(RedrawCause::Chrome));
+    }
+}
+
+/// A bare flush must not initiate a local capture. A deliberate miss arms the release ticket
+/// as a positive control, so a needless try-lock cannot pass simply by leaving the old view.
+#[test]
+fn no_ready_slot_neither_recaptures_nor_arms_local_retry() {
+    let (mut app, main, _) = owners();
+    let pane_id = tab_pane(&app, main, 0);
+    assert_eq!(app.__test_publish_pane_output(main, pane_id, b"pending"), [main]);
+    let pane = app.registry.pane(pane_id).unwrap();
+    let old = pane.display_view().unwrap().clone();
+    let parser = pane.parser.clone();
+    let busy = parser.lock();
+    assert!(!pane.publication.has_ready());
+    service(&mut app, main, pane_id);
+    let pane = app.registry.pane_mut(pane_id).unwrap();
+    assert!(Arc::ptr_eq(&old, pane.display_view().unwrap()));
+    pane.change_signal.reader_released(|_| panic!("empty slot armed local capture"));
+    assert!(!pane.adopt_display_view());
+    drop(busy);
+    let mut armed = false;
+    pane.change_signal.reader_released(|_| {
+        armed = true;
+        false
+    });
+    assert!(armed);
+    assert!(pane.adopt_display_view());
+    assert!(app.registry.windows[&main].redraw.cause_pending(RedrawCause::Output));
+}
+
+/// An idle geometry publication needs a repaint, not a PTY output or echo request. Explicit
+/// harness redraws are independent and cannot consume the pending pane token or publication.
+#[test]
+fn idle_geometry_adoption_never_credits_an_echo_check() {
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    app.force_frame_counters_on().unwrap();
+    let pane_id = app.__test_seed_counting_tab("idle");
+    let main = app.registry.main_window_id.unwrap();
+    let pane = app.registry.pane_mut(pane_id).unwrap();
+    *pane.redraw_target.lock() = Some(main);
+    let before = pane.display_view().unwrap().clone();
+    pane.parser.lock().resize(40, 12);
+    pane.resize_pty(pane_id, 40, 12);
+    pane.request_view(pane.display_key());
+    assert!(pane.service_local_view());
+    assert_eq!(worker_flush(&app, main, pane_id), [main]);
+    // Expiry exercises command maintenance without generating PTY bytes or consuming the
+    // queued pane publication. Explicit requests always mark Output, even with no output.
+    use sonicterm_ui::tabs::CommandStatus;
+    let until = Instant::now();
+    app.main_mut()
+        .unwrap()
+        .tabs
+        .set_command_status(0, CommandStatus::Done { exit: Some(0), until });
+    let requests = native_requests();
+    app.service_output_event(OutputEvent::Explicit(main), until);
+    let window = &app.registry.windows[&main];
+    assert_eq!(window.tabs.tabs()[0].command, CommandStatus::Idle);
+    assert!(window.redraw.cause_pending(RedrawCause::Chrome));
+    assert!(window.redraw.cause_pending(RedrawCause::Output));
+    assert!(!window.redraw.cause_pending(RedrawCause::Expose));
+    assert!(window.redraw.request_in_flight);
+    assert_eq!(native_requests(), requests + 1);
+    let pane = app.registry.pane(pane_id).unwrap();
+    assert!(pane.output_outstanding.load(Ordering::Acquire));
+    assert!(pane.publication.has_ready());
+    assert!(Arc::ptr_eq(&before, pane.display_view().unwrap()));
+    present(&mut app, main);
+    let target = EchoWatchTarget {
+        abs_row: 0,
+        col: 1,
+        character: 'a',
+        identity: EchoRowIdentity::default(),
+    };
+    let ArmOutcome::Armed(token) = app.arm_echo_watch(pane_id, target) else {
+        panic!("counting pane must arm");
+    };
+    let requests = native_requests();
+    service(&mut app, main, pane_id);
+    let pane = app.registry.pane(pane_id).unwrap();
+    let after = pane.display_view().unwrap();
+    assert_eq!(after.key(), pane.display_key());
+    assert_eq!(after.serial, before.serial + 1);
+    assert_eq!((after.payload.grid.cols(), after.payload.grid.rows()), (40, 12));
+    assert_eq!(after.output_generation, before.output_generation);
+    assert_eq!(native_requests(), requests + 1);
+    let redraw = &app.registry.windows[&main].redraw;
+    assert!(redraw.cause_pending(RedrawCause::Expose));
+    assert!(!redraw.cause_pending(RedrawCause::Chrome));
+    assert!(!redraw.cause_pending(RedrawCause::Output));
+    let TakeOutcome::Trace(trace) = app.take_echo_watch(pane_id, token) else {
+        panic!("armed watch must transfer");
+    };
+    assert!(trace.appearance.is_none());
+    let EchoTimelineTakeV1::Timeline(timeline) = app.take_echo_timeline_v1(pane_id, token) else {
+        panic!("armed timeline must transfer");
+    };
+    assert_eq!(timeline.flood_services.len(), 1);
+    assert!(timeline.events.iter().any(|event| matches!(
+        event.kind,
+        EchoTimelineKindV1::OutputCheck { generation: 0, outcome: OutputCheckOutcomeV1::None, .. }
+    )));
+}
+
+/// A ready idle view is consumed after the swap even if a fresh notification takes the token
+/// immediately. Servicing that queued notification must not return a second build credit.
+#[test]
+fn adoption_cannot_clear_a_fresh_token_acquired_after_acknowledgement() {
+    let (mut app, main, _) = owners();
+    let pane_id = tab_pane(&app, main, 0);
+    let pane = app.registry.pane_mut(pane_id).unwrap();
+    *pane.redraw_target.lock() = Some(main);
+    let seed = pane.display_view().unwrap().serial;
+    pane.display_changed();
+    pane.request_view(pane.display_key());
+    assert!(pane.service_local_view());
+    let producer = pane.view_producer.try_recv().unwrap();
+    let handles = crate::app::spawn_pane::PaneVtHandles::from_pane_state(pane);
+    let wakeups = producer.wakeups().clone();
+    assert_eq!(worker_flush(&app, main, pane_id), [main]);
+    super::pause_after_acknowledge(move || {
+        assert!(wakeups.is_empty(), "no credit before acknowledgement");
+        let mut queued = None;
+        handles.send_output_with(|owner| {
+            queued = Some(owner);
+            true
+        });
+        assert_eq!(queued, Some(main));
+    });
+    service(&mut app, main, pane_id);
+    let pane = app.registry.pane(pane_id).unwrap();
+    assert!(pane.output_outstanding.load(Ordering::Acquire));
+    assert_eq!(pane.display_view().unwrap().serial, seed + 1);
+    producer.wakeups().try_recv().unwrap();
+    let causes = app.registry.windows[&main].redraw.snapshot();
+    service(&mut app, main, pane_id);
+    let pane = app.registry.pane(pane_id).unwrap();
+    assert!(!pane.output_outstanding.load(Ordering::Acquire));
+    assert!(producer.wakeups().is_empty());
+    assert_eq!(app.registry.windows[&main].redraw.snapshot(), causes);
+    pane.return_producer.try_send(producer).unwrap();
+}
+
+/// An output wake is not permission to display a synchronized prefix or spend a reset.
+/// A long tagged deadline keeps the real hold in force until the explicit reset.
+#[test]
+fn synchronized_hold_keeps_ready_credit_until_reset() {
+    let (mut app, main, _) = owners();
+    let pane_id = tab_pane(&app, main, 0);
+    let pane = app.registry.pane_mut(pane_id).unwrap();
+    let seed = pane.display_view().unwrap().clone();
+    pane.display_changed();
+    pane.request_view(pane.display_key());
+    assert!(pane.service_local_view());
+    let producer = pane.view_producer.try_recv().unwrap();
+    assert_eq!(app.__test_publish_pane_output(main, pane_id, b"\x1b[?2026hpartial"), [main]);
+    let pane = app.registry.pane(pane_id).unwrap();
+    let epoch = pane.parser.lock().synchronized_output().epoch;
+    pane.sync_deadline_word.store(
+        crate::app::spawn_pane::pack_sync_deadline(epoch, Instant::now() + Duration::from_secs(60)),
+        Ordering::Relaxed,
+    );
+    service(&mut app, main, pane_id);
+    let pane = app.registry.pane(pane_id).unwrap();
+    assert!(Arc::ptr_eq(&seed, pane.display_view().unwrap()));
+    assert!(pane.publication.has_ready());
+    assert!(producer.wakeups().is_empty());
+    assert_eq!(app.__test_publish_pane_output(main, pane_id, b"\x1b[?2026l"), [main]);
+    service(&mut app, main, pane_id);
+    let pane = app.registry.pane(pane_id).unwrap();
+    assert_eq!(pane.display_view().unwrap().serial, seed.serial + 1);
+    assert_eq!(pane.display_view().unwrap().output_generation, 0);
+    assert_eq!(pane.presented_sync_resets, 0);
+    assert_eq!(pane.observed_output_generation, 0);
+    assert_eq!(producer.wakeups().len(), 1);
+    pane.return_producer.try_send(producer).unwrap();
+}
+
 /// A worker flush that lands at the pause point between the acknowledgement and the visible-output
 /// check finds the token clear and sends a fresh event, and servicing it shows the latest output.
 /// Were the acknowledgement after the check, that flush would coalesce into the serviced event.
@@ -502,6 +712,90 @@ fn builder_scan_sees_only_real_constructions() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Dispatch with the App clock rather than an externally supplied event timestamp.
+fn service_native_output(app: &mut App, event: OutputEvent) {
+    app.service_output_event(event, None);
+}
+
+/// A retired pane needs no timestamp. A live event must sample exactly once between
+/// releasing its token and a worker rearming it, not at entry or after the rearm.
+#[test]
+fn native_output_clock_samples_once_between_ack_and_rearm() {
+    use std::cell::RefCell;
+    use std::sync::atomic::AtomicBool;
+
+    struct Probe {
+        token: Arc<AtomicBool>,
+        samples: Vec<bool>,
+    }
+    thread_local! {
+        static CLOCK: RefCell<Option<Probe>> = const { RefCell::new(None) };
+    }
+    struct Restore(Option<Probe>, Option<Box<dyn FnOnce()>>);
+    // Lifecycle: neither the clock nor an unconsumed rearm may leak into another test.
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CLOCK.set(self.0.take());
+            AFTER_ACKNOWLEDGE.set(self.1.take());
+        }
+    }
+
+    let (mut app, main, child) = owners();
+    let retired = tab_pane(&app, child, 1);
+    let detached = app.registry.windows.get_mut(&child).unwrap().panes.detach(retired).unwrap();
+    app.retire_pane(detached);
+    let pane_id = tab_pane(&app, child, 0);
+    let pane = &app.registry.windows[&child].panes[&pane_id];
+    *pane.redraw_target.lock() = Some(child);
+    let token = Arc::clone(&pane.output_outstanding);
+    let handles = crate::app::spawn_pane::PaneVtHandles::from_pane_state(pane);
+    let probe = Probe { token: Arc::clone(&token), samples: Vec::new() };
+    let _restore = Restore(CLOCK.replace(Some(probe)), AFTER_ACKNOWLEDGE.take());
+    app.__test_set_dispatch_clock(|| {
+        CLOCK.with_borrow_mut(|probe| {
+            let probe = probe.as_mut().unwrap();
+            probe.samples.push(probe.token.load(Ordering::Acquire));
+        });
+        Instant::now()
+    });
+    let samples =
+        || CLOCK.with_borrow_mut(|probe| std::mem::take(&mut probe.as_mut().unwrap().samples));
+    service_native_output(&mut app, OutputEvent::Explicit(main));
+    let explicit = samples();
+    service_native_output(&mut app, OutputEvent::Pane { window_id: child, pane_id: retired });
+    let stale = samples();
+
+    assert_eq!(worker_flush(&app, child, pane_id), [child]);
+    assert!(token.load(Ordering::Acquire));
+    super::pause_after_acknowledge(move || {
+        handles.send_output_with(|target| {
+            assert_eq!(target, child);
+            true
+        });
+    });
+    service_native_output(&mut app, OutputEvent::Pane { window_id: child, pane_id });
+    let live = samples();
+    assert!(token.load(Ordering::Acquire), "the fresh token survives service");
+    assert_eq!((explicit, stale, live), (vec![false], vec![], vec![false]));
+}
+
+/// Both native arms must leave sampling to the service; an event-entry timestamp
+/// can predate a quiet timeout that coalesces into the outstanding pane wake.
+#[test]
+fn native_output_arms_delegate_clock_sampling_to_the_service() {
+    let (_, code) = crate::app::source_scan_support::code_views(include_str!("event_loop.rs"));
+    let compact = code.split_whitespace().collect::<String>();
+    for (pattern, event) in [
+        ("RequestRedraw(window_id)", "Explicit(window_id)"),
+        ("PaneOutput{window_id,pane_id}", "Pane{window_id,pane_id}"),
+    ] {
+        let arm = format!(
+            "UserEvent::{pattern}=>{{self.service_output_event(OutputEvent::{event},None);}}"
+        );
+        assert!(compact.contains(&arm), "native arm must defer its clock: {pattern}");
+    }
 }
 
 /// Both output arms of `do_user_event` call only `service_output_event`; in the app sources a

@@ -96,7 +96,7 @@ impl WindowState {
             // When: `gesture.owner` is Local, preserve the selection and emit no terminal report.
             return None;
         };
-        self.selection = None;
+        self.set_selection(None);
         Some(pointer_report_bytes(
             format,
             PointerReportKind::LeftPress,

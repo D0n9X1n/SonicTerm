@@ -43,6 +43,10 @@ impl App {
             }
             Ime::Preedit(text, cursor) => {
                 window.ime.handle_preedit(&text, cursor);
+                if window.ime.is_composing() {
+                    // An empty preedit alone does not transfer keyboard ownership.
+                    window.redraw.priority.invalidate();
+                }
                 String::new()
             }
             Ime::Commit(text) => {
@@ -69,7 +73,7 @@ impl App {
             ImeRoute::Pane | ImeRoute::Palette => {
                 if let Some(active_pane) = active_pane {
                     let bytes = committed.into_bytes();
-                    self.write_to_pane(active_pane, bytes.clone(), PtyInputSource::Ime);
+                    self.write_source_input(win_id, active_pane, bytes.clone(), None);
                     self.broadcast_from(active_pane, bytes, PtyInputSource::Ime);
                 }
             }

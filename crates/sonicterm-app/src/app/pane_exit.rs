@@ -197,11 +197,13 @@ impl App {
             // When: no window holds `pane_id`, it closed after its exit was marked.
             return;
         };
-        let pane = &window.panes[&pane_id];
+        let pane = window.panes.get_mut(&pane_id).expect("located exit owner");
         write_local_line(&pane.parser, &status.status_line());
         // Published after the parser guard is released, so a `wait_for` sleeping on this pane
         // scans the status line instead of skipping a generation that never moved.
         super::spawn_pane::publish_grid_change(&pane.output_generation, &pane.change_signal);
+        pane.display_changed();
+        pane.adopt_display_view();
         window.request_window_redraw();
     }
 

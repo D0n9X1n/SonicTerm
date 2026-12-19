@@ -11,6 +11,8 @@
 //! scrollback the absolute coordinates collapse onto the visible grid, so
 //! callers that don't care about scrollback can ignore the distinction.
 
+use std::sync::Arc;
+
 use sonicterm_grid::grid::{CellFlags, Grid, Row};
 
 use crate::text_edit::{TextEdit, TextSelection};
@@ -35,13 +37,34 @@ pub enum SearchMode {
     Regex,
 }
 
+/// Copy-on-write ranges shared by a search field and its published snapshots.
+#[derive(Debug, Clone, Default)]
+pub struct SearchMatches {
+    /// Ordered highlights, accessible as `search.matches` even for callers editing the vector.
+    pub matches: Vec<MatchRange>,
+}
+
+impl std::ops::Deref for SearchState {
+    type Target = SearchMatches;
+
+    fn deref(&self) -> &Self::Target {
+        &self.results
+    }
+}
+
+impl std::ops::DerefMut for SearchState {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.results)
+    }
+}
+
 /// Live search state for a single tab.
 #[derive(Debug, Clone, Default)]
 pub struct SearchState {
     pub query: String,
     /// Caret and selection anchor over `query`, normalized against it on every use.
     selection: TextSelection,
-    pub matches: Vec<MatchRange>,
+    results: Arc<SearchMatches>,
     /// Index into `matches` of the "current" focused match, or `None`.
     pub current: Option<usize>,
     pub case_sensitive: bool,
@@ -68,12 +91,14 @@ pub struct SearchState {
     screen_epoch: u64,
     scrollback_evicted: u64,
     /// Matcher for the query, mode, and case setting it was built from.
-    matcher: Option<PreparedMatcher>,
+    matcher: Option<Arc<PreparedMatcher>>,
+    /// Shared by a field and its worker seed, never reused by a reopened or retyped query.
+    query_epoch: u64,
     /// Grid shape and content stamp of the last scan, for incremental refresh.
     scanned: Option<ScanStamp>,
     /// One sorted index per literal hit row, bounded by the grid's retained row count.
     /// Public matches are editable and cannot prove that an omitted row is impossible.
-    candidate_rows: Vec<u32>,
+    candidate_rows: Arc<Vec<u32>>,
     /// Cumulative scan work, for diagnostics and deterministic tests.
     work: SearchWork,
     stamp_checks: u64,
@@ -146,7 +171,7 @@ impl SearchState {
         self.requested_scroll_row = None;
     }
 
-    /// Index window `[start, end)` into [`Self::matches`] whose rows intersect
+    /// Index window `[start, end)` into [`SearchMatches::matches`] whose rows intersect
     /// the viewport `[view_top_abs, view_top_abs + rows)`.
     ///
     /// `matches` is built scrollback-rows-then-visible-rows, both ascending,
@@ -352,13 +377,7 @@ impl SearchState {
             return false;
         }
         let removed = grid.scrollback_evicted().saturating_sub(self.scrollback_evicted);
-        let anchor = self.current_match().filter(|_| same_screen && !self.needs_rescan).and_then(
-            |mut hit| {
-                let row = u64::from(hit.row).checked_sub(removed)?;
-                hit.row = u32::try_from(row).ok()?;
-                Some(hit)
-            },
-        );
+        let anchor = self.focus_after_eviction(same_screen, removed);
         let incremental = same_screen
             && !self.needs_rescan
             && grid.scrollback_evicted() >= self.scrollback_evicted
@@ -368,6 +387,18 @@ impl SearchState {
             self.scan_all(grid);
         }
         self.record_scan(grid);
+        self.restore_focus(anchor);
+        self.requested_scroll_row = None;
+        true
+    }
+
+    fn focus_after_eviction(&self, same_screen: bool, removed: u64) -> Option<MatchRange> {
+        let mut hit = self.current_match().filter(|_| same_screen && !self.needs_rescan)?;
+        hit.row = u32::try_from(u64::from(hit.row).checked_sub(removed)?).ok()?;
+        Some(hit)
+    }
+
+    fn restore_focus(&mut self, anchor: Option<MatchRange>) {
         self.current = if self.matches.is_empty() {
             None
         } else if let Some(previous) = anchor {
@@ -387,7 +418,80 @@ impl SearchState {
             // before the rescan and nothing becomes focused now.
             None
         };
-        self.requested_scroll_row = None;
+    }
+
+    /// Whether this scan can seed incremental work on the same grid incarnation.
+    #[must_use]
+    pub fn scanned_grid(&self, grid: &Grid) -> bool {
+        grid.selection_content_key().is_some_and(|(identity, _)| {
+            self.scanned.is_some_and(|stamp| stamp.grid_id == identity)
+        })
+    }
+
+    /// Identity of the immediate edit scan, unchanged by navigation and output refreshes.
+    #[must_use]
+    pub fn query_epoch(&self) -> u64 {
+        self.query_epoch
+    }
+
+    /// Adopt a scan for this exact edit, preserving the field's caret, selection and navigation.
+    /// The caller must first validate the pane owner and frozen grid identity.
+    #[must_use]
+    pub fn adopt_prepared(&mut self, prepared: &Self, view_top: u64) -> bool {
+        if self.query_epoch == 0
+            || self.query_epoch != prepared.query_epoch
+            || self.query != prepared.query
+            || self.mode != prepared.mode
+            || self.case_sensitive != prepared.case_sensitive
+            || self.pane_id != prepared.pane_id
+            || prepared.needs_rescan
+        {
+            // When: prepared is stale, the edited field and its immediate results remain authoritative.
+            return false;
+        }
+        // A pane rebind or parser replacement may start with arbitrarily smaller counters.
+        let same_grid = self
+            .scanned
+            .zip(prepared.scanned)
+            .is_some_and(|(old, new)| old.grid_id != 0 && old.grid_id == new.grid_id);
+        if same_grid
+            && (prepared.last_revision < self.last_revision
+                || prepared.scrollback_evicted < self.scrollback_evicted)
+        {
+            // When: same_grid makes the counters comparable, a late publication cannot regress them.
+            return false;
+        }
+        let anchor = if same_grid && self.screen_epoch == prepared.screen_epoch {
+            self.focus_after_eviction(true, prepared.scrollback_evicted - self.scrollback_evicted)
+        } else {
+            // When: same_grid or screen identity changed, choose focus from the new viewport.
+            None
+        };
+        if !same_grid
+            || self.last_revision != prepared.last_revision
+            || self.scrollback_evicted != prepared.scrollback_evicted
+        {
+            // A request in the previous row coordinates cannot scroll the refreshed field.
+            self.requested_scroll_row = None;
+        }
+        self.needs_rescan = false;
+        // The next edit must narrow the worker's exact row set, not the field's earlier seed.
+        self.results = Arc::clone(&prepared.results);
+        self.candidate_rows = Arc::clone(&prepared.candidate_rows);
+        self.matcher.clone_from(&prepared.matcher);
+        self.last_revision = prepared.last_revision;
+        self.screen_epoch = prepared.screen_epoch;
+        self.scrollback_evicted = prepared.scrollback_evicted;
+        self.scrollback_len = prepared.scrollback_len;
+        self.visible_rows = prepared.visible_rows;
+        self.scanned = prepared.scanned;
+        self.work = prepared.work;
+        self.stamp_checks = prepared.stamp_checks;
+        self.restore_focus(anchor);
+        if self.current.is_none() {
+            // Without a surviving anchor, start at the live field's viewport, not the worker's.
+            self.anchor_to_viewport(view_top);
+        }
         true
     }
 
@@ -398,6 +502,11 @@ impl SearchState {
     /// [`Self::maybe_refresh_for_revision`] it does not preserve the focused
     /// match: `current` and the pending scroll request are both reset.
     pub fn refresh(&mut self, grid: &Grid) {
+        use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+        static NEXT_QUERY: AtomicU64 = AtomicU64::new(1);
+        // Reopening or retyping the same query must not restore an earlier worker's authority.
+        self.query_epoch = NEXT_QUERY.fetch_add(1, SeqCst);
+        assert_ne!(self.query_epoch, 0, "search edit identities exhausted");
         self.scan_all(grid);
         self.record_scan(grid);
         self.current = None;
@@ -425,13 +534,23 @@ impl SearchState {
             }
             previous => {
                 self.work.matcher_builds = self.work.matcher_builds.wrapping_add(1);
-                let next = PreparedMatcher::new(&self.query, self.mode, self.case_sensitive);
+                let next =
+                    Arc::new(PreparedMatcher::new(&self.query, self.mode, self.case_sensitive));
                 let extends = previous.is_some_and(|prior| next.extends_literal(&prior));
                 (next, extends)
             }
         };
         self.regex_error = matcher.error().map(str::to_owned);
-        if extends
+        if self.query.is_empty() && self.matches.is_empty() && self.candidate_rows.is_empty() {
+            // When: the query is empty, reuse both stores only if each is empty. Public
+            // edits to matches need not agree with the private candidate_rows.
+            self.matcher = Some(matcher);
+            return;
+        }
+        // Build replacements from scratch: detaching shared buffers just to clear them
+        // would copy every old hit and candidate while a published seed is still held.
+        let mut candidates = Vec::new();
+        let matches = if extends
             && !self.needs_rescan
             && self.screen_epoch == grid.screen_epoch()
             && self.scrollback_evicted == grid.scrollback_evicted()
@@ -442,24 +561,27 @@ impl SearchState {
                     && stamp.cols == grid.cols
                     && stamp.rows == grid.rows
                     && stamp.history == grid.scrollback_len()
-            })
-        {
-            // A non-overlapping prefix hit may hide a later start. Rerun the matcher over
-            // each entire candidate row and compact the next set in document order.
-            self.matches.clear();
+            }) {
+            // A non-overlapping prefix hit may hide a later start. Rescan each whole
+            // candidate row and keep only the rows that still match, in document order.
+            let mut matches = Vec::new();
             let mut text = RowText::default();
-            self.candidate_rows.retain(|&row| {
+            for &row in self.candidate_rows.iter() {
                 let line = grid.row_at_abs(u64::from(row)).expect("unchanged search row");
-                let before = self.matches.len();
-                matcher.scan_row(line, row, &mut text, &mut self.work, &mut self.matches);
-                self.matches.len() != before
-            });
+                let before = matches.len();
+                matcher.scan_row(line, row, &mut text, &mut self.work, &mut matches);
+                if matches.len() != before {
+                    candidates.push(row);
+                }
+            }
+            matches
         } else {
             // When: extends is false, identity changed or every row is possible, scan in sequence.
-            self.candidate_rows.clear();
-            let rows = (self.mode == SearchMode::Substring).then_some(&mut self.candidate_rows);
-            self.matches = matcher.scan_grid(grid, &mut self.work, rows);
-        }
+            let rows = (self.mode == SearchMode::Substring).then_some(&mut candidates);
+            matcher.scan_grid(grid, &mut self.work, rows)
+        };
+        self.results = Arc::new(SearchMatches { matches });
+        self.candidate_rows = Arc::new(candidates);
         self.matcher = Some(matcher);
     }
 
@@ -471,7 +593,7 @@ impl SearchState {
             self.matches.shrink_to_fit();
         }
         if self.candidate_rows.capacity() > self.candidate_rows.len().saturating_mul(2) {
-            self.candidate_rows.shrink_to_fit();
+            Arc::make_mut(&mut self.candidate_rows).shrink_to_fit();
         }
         self.needs_rescan = false;
         self.screen_epoch = grid.screen_epoch();
@@ -528,12 +650,14 @@ impl SearchState {
             self.work.rebased_matches =
                 self.work.rebased_matches.wrapping_add(self.matches.len() as u64);
             let shift = u32::try_from(removed).unwrap_or(u32::MAX);
-            self.candidate_rows.retain_mut(|row| match row.checked_sub(shift) {
-                Some(retained) => {
-                    *row = retained;
-                    true
+            Arc::make_mut(&mut self.candidate_rows).retain_mut(|row| {
+                match row.checked_sub(shift) {
+                    Some(retained) => {
+                        *row = retained;
+                        true
+                    }
+                    None => false,
                 }
-                None => false,
             });
             self.matches.retain_mut(|hit| match hit.row.checked_sub(shift) {
                 Some(row) => {
@@ -561,34 +685,37 @@ impl SearchState {
             self.matcher = Some(matcher);
             return true;
         };
-        let split = self.matches.partition_point(|hit| (hit.row as usize) < first);
-        let mut old = self.matches.split_off(split).into_iter().peekable();
+        // Detach only when a row actually changed. A cursor-only revision shares both buffers.
+        let matches = &mut Arc::make_mut(&mut self.results).matches;
+        let rows = Arc::make_mut(&mut self.candidate_rows);
+        let split = matches.partition_point(|hit| (hit.row as usize) < first);
+        let mut old = matches.split_off(split).into_iter().peekable();
         // Merge only the affected suffix once. Inserting or removing each changed row in
         // place would shift the same tail repeatedly during a large rewrite.
-        let start = self.candidate_rows.partition_point(|&row| (row as usize) < first);
-        let mut candidates = self.candidate_rows.split_off(start).into_iter().peekable();
+        let start = rows.partition_point(|&row| (row as usize) < first);
+        let mut candidates = rows.split_off(start).into_iter().peekable();
         let mut text = RowText::default();
         for row in changed {
             while let Some(retained) = candidates.next_if(|&prior| (prior as usize) < row) {
-                self.candidate_rows.push(retained);
+                rows.push(retained);
             }
             candidates.next_if(|&prior| prior as usize == row);
             while let Some(hit) = old.next_if(|hit| (hit.row as usize) < row) {
-                self.matches.push(hit);
+                matches.push(hit);
             }
             // Matches recorded for a changed row are stale; its rescan replaces them.
             while old.next_if(|hit| hit.row as usize == row).is_some() {}
             if let Some(line) = grid.row_at_abs(row as u64) {
-                let before = self.matches.len();
+                let before = matches.len();
                 let row = row as u32;
-                matcher.scan_row(line, row, &mut text, &mut self.work, &mut self.matches);
-                if self.mode == SearchMode::Substring && self.matches.len() != before {
-                    self.candidate_rows.push(row);
+                matcher.scan_row(line, row, &mut text, &mut self.work, matches);
+                if self.mode == SearchMode::Substring && matches.len() != before {
+                    rows.push(row);
                 }
             }
         }
-        self.candidate_rows.extend(candidates);
-        self.matches.extend(old);
+        rows.extend(candidates);
+        matches.extend(old);
         self.matcher = Some(matcher);
         true
     }

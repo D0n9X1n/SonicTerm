@@ -52,6 +52,12 @@ backtraces, the chained panic hook, and allocations inside arbitrary producer
 formatters are outside the variable-retention bound. Admission and payload
 exclusions are described on [Logging](Logging).
 
+A pane's frozen text, including a pending replacement or a detached reader, owns no
+image list or pixels. The decoded store keeps its FIFO limits. A draw borrows one
+list and revision per visible pane through assembly only. A concurrent write can
+copy the list while sharing pixel buffers. This temporary overlap is not an extra
+retained-image allowance and does not change admission or cursor movement.
+
 The inline-media figure is deliberately stated as a process **target**, not an
 absolute 256 MiB ceiling. Every pane must keep its newest image, and one decoded
 image is bounded at 4 MiB. The stateable aggregate bound under pressure is
@@ -227,7 +233,7 @@ One pane report contains nine disjoint seams:
 
 | Field | Owned memory |
 | --- | --- |
-| `grid_visible_bytes` | visible rows, prompts, rare attributes and grid containers, plus the shared view counter, viewport slots and rows held only by views; count shared storage once, without adding to the row count |
+| `grid_visible_bytes` | Current screen rows, prompts, rare attributes and grid containers. The shared view counter, viewport slots, rows held only by views and the following slices add bytes, not rows. The UI’s presented stamp slice covers the live prefix, including holes. The coalesced queued clearance slice and any slice taken by the producer each hold one ceiling slot per live screen row at allocation. Each allocation counts once, including across handoff. |
 | `grid_history_bytes` | retained scrollback rows, each charged its stored cells (a trimmed row's prefix and one fill cell) |
 | `grid_alternate_bytes` | saved primary screen while the alternate screen is active |
 | `parser_bytes` | in-flight escape and media-capture buffers |
@@ -235,7 +241,22 @@ One pane report contains nine disjoint seams:
 | `inline_media_bytes` | decoded image pixels retained by the pane |
 | `pty_output_bytes` | ring memory pinned by queued PTY output |
 | `pty_input_bytes` | input-side memory: queued input vectors, the message the writer is writing, and the reply spool's resident ring (spilled replies are on disk and not counted) |
-| `program_metadata_bytes` | OSC 7501 program-status records and OSC 1337 user variables: vector capacity, each record's shared block and every string's capacity. Persistent pane state, charged to `ProtocolMetadata` with the hyperlinks; `parser_bytes` excludes it, so a stalled-capture cancel releases and logs only capture bytes |
+| `program_metadata_bytes` | OSC 7501 status records and OSC 1337 user variables (vector capacity, record blocks and string capacity), plus frozen display metadata. Both count toward `ProtocolMetadata` alongside hyperlinks, not `parser_bytes`. Cancelling a stalled capture releases only capture bytes. |
+
+`MAX_PROGRAM_METADATA_BYTES` bounds the records and variables only. Frozen facts add bytes, not items.
+Each distinct payload counts its color block, title, icon title, strict path and authority buffers,
+a separate display path only when it owns one, and the estimated buckets of its nonempty link table.
+The parser counts each table header with both reference counts and the capacity of its weak table
+index. Capture and sampling prune expired entries and free an empty index. The index never holds
+weak references to strings. Each OSC 8 URI or client id allocation counts in `hyperlink_bytes`
+while interned. After reclamation or reset, sampling counts it once in `program_metadata_bytes`
+across all frozen tables still holding it. A surviving client can keep the URI interned without
+keeping another client's id. Reinterning equal text does not merge distinct allocations.
+The first payload with owned heap also creates one counter per parser, including its two reference
+counts. Empty payloads need no counter of their own.
+A pending or committed payload counts once even with multiple readers. Hiding or moving a pane does
+not release a reader's copy. The charge ends when the last reference drops, including for discarded
+builds. Samples cover registered panes only; a surviving reader does not keep a retired owner open.
 
 `total_bytes` is their sum. `largest_seam` names the largest part. A
 `session retention` line sums the same fields across sampled panes.

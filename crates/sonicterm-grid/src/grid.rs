@@ -101,6 +101,14 @@ impl RowSlot {
         }
     }
 
+    /// Keep normal resize slack and never detach a row to recover capacity.
+    pub(crate) fn compact_for_view(&mut self) {
+        let line = self.read();
+        if line.approx_capacity_byte_size() > line.approx_byte_size().saturating_mul(2) {
+            self.shrink_capacity_to_fit();
+        }
+    }
+
     /// A pinned buffer stays charged at its full capacity until it can be compacted or evicted.
     pub(crate) fn shrink_capacity_to_fit(&mut self) {
         if let Some(line) = self.unique() {
@@ -367,6 +375,14 @@ impl RowSet {
     /// Whether row slot `row` is in the set.
     pub fn contains(&self, row: usize) -> bool {
         self.words().get(row / 64).is_some_and(|word| word & (1 << (row % 64)) != 0)
+    }
+
+    /// The highest selected row in constant time, or `None` for an empty set.
+    #[must_use]
+    pub fn last(&self) -> Option<usize> {
+        // Canonical words end at the highest selected bit's nonzero word, even after a clone.
+        let (last, prefix) = self.words().split_last()?;
+        Some(prefix.len() * 64 + (63 - last.leading_zeros()) as usize)
     }
 
     /// The row slots in the set, ascending.

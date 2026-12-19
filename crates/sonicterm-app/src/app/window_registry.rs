@@ -271,11 +271,14 @@ impl App {
         Some(&self.registry.windows.get(&self.registry.main_window_id?)?.selection)
     }
 
-    /// Mutable counterpart of [`Self::main_selection`].
+    /// Lend the main selection for editing. Use [`Self::main_selection`] for reads.
     #[doc(hidden)]
     pub fn main_selection_mut(&mut self) -> Option<&mut Option<Selection>> {
-        let id = self.registry.main_window_id?;
-        Some(&mut self.registry.windows.get_mut(&id)?.selection)
+        let main = self.main_mut()?;
+        // shortcut: a raw mutable loan can hide an edit and restore. Invalidate on loan;
+        // use a guarded setter if callers need non-editing mutable access without invalidation.
+        main.bump_selection_epoch();
+        Some(&mut main.selection)
     }
 
     /// borrow the main window's
@@ -296,7 +299,7 @@ impl App {
     #[doc(hidden)]
     pub fn selection_set(&mut self, sel: Option<Selection>) {
         if let Some(main) = self.main_mut() {
-            main.selection = sel;
+            main.set_selection(sel);
         }
     }
 

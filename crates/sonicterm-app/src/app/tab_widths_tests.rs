@@ -510,17 +510,23 @@ fn only_the_redraw_paths_measure_tab_widths() {
         let hold = source
             .find("self.tab_widths_held_in(win_id, tab_bar_band)")
             .unwrap_or_else(|| panic!("{name} holds by its own window's pointer"));
-        let refresh = source.find("refresh_active_tab_title(").expect("title refresh");
+        assert!(hold < source.find("self.draw_projected(").unwrap());
+        let bridge = include_str!("visible_frame.rs");
+        assert!(
+            bridge.find("refresh_tab_title_from_facts(").unwrap()
+                < bridge.find("render(self, source)").unwrap()
+        );
+        let source = include_str!("frame_projection.rs");
         let drawn = source
             .find(".laid_out_widths();")
             .unwrap_or_else(|| panic!("{name} keeps the drawn widths"));
         let prepare = source.find(".begin_frame_fonts()").expect("fonts are prepared");
         let measure = source.find(".measure_tab_widths(").expect("measure");
-        let render = source.find(".render_releasing(").expect("render call");
+        let render = source.find(".render_snapshot_releasing(").expect("render call");
         let settle = source
             .find("settle_tab_widths(")
             .unwrap_or_else(|| panic!("{name} settles the widths on the outcome"));
-        assert!(hold < drawn && refresh < drawn && drawn < measure, "{name} keeps then measures");
+        assert!(drawn < measure, "{name} keeps then measures");
         assert!(measure < render && render < settle, "{name} settles after drawing");
         assert_eq!(source.matches(".measure_tab_widths(").count(), 1, "{name} measures once");
         // Preparation reads the fallback generation once, before any width is measured.

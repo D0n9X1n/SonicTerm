@@ -167,10 +167,10 @@ first fade step after a target change is capped at one 60 Hz frame, so a late
 wake still fades over several frames. The wgpu surface uses `Fifo`,
 opaque compositing, and desired maximum frame latency 1.
 
-Dragging a scrollbar never waits for a parser. If a motion misses the lock, the
-window keeps one target and requests a frame. The same contention retry as for
-other frames applies; no extra timer runs. The active and per-pane projections
-both reflect the target in the frame that applies it.
+Dragging a scrollbar never waits for a parser. On a miss the window keeps one
+pending target. A producer wake or reader release supplies the projection; the
+window checks the press identity before installing it. No retry timer runs for
+the parser. The active and per-pane viewports use the same projection.
 
 The hidden warm-renderer pool defaults to one. A configured value of `0`
 disables it. Hardware honors targets through 5; degradation caps every nonzero
@@ -186,6 +186,12 @@ while output advances. The same pane and search must still be active without
 an intervening tab switch or newer input. The first admitted attempt spends
 this priority, even if it fails. Synchronized output, contention and surface
 timeouts still take precedence. Software rendering keeps its usual frame cap.
+
+A foreground hardware terminal can also spend one early streaming attempt on a
+verified local edit. The active pane must still own the exact request and tab
+activation. Its installed view must show the edit at a newer output generation,
+without inline images. Priority expires after 150 ms. Early attempts are at least
+one monitor period apart; a normally admitted matching frame also consumes the edit.
 
 Monitor periods are refreshed for each window on
 creation/adoption, move, scale, resize, focus gain and un-occlusion; an unavailable
@@ -284,14 +290,16 @@ its display link neither runs nor accepts ticks. The first frame, a pending
 `Visibility` or `DeviceRecovered`, a changed surface size and a reconfigured or
 recreated surface (`Outdated`, `Suboptimal`, `SurfaceLost`) force the frame through
 the hold; only a presented frame clears the last two. A cleared retained key, such as
-on a focus change, does not. Both redraw adapters recheck the hold under the collected
-parser guards before applying receipts and abandon a held frame without settling it,
-so no clock, retry floor, receipt or cause changes.
+on a focus change, does not. Both adapters compare the frozen update with the
+published epoch and deadline before drawing. A held frame changes no clock,
+retry floor, receipt or cause. A changed surface can request one matching refit
+while the update is open. Returning its credit does not release further output.
 
 The scheduler checks for new visible output and synchronized holds by visiting the
 active tab's leaves directly, or just the zoomed pane. It does not build a temporary
 list of IDs. Admission records provisional reset counts in `attempt_sync_resets`.
-Counts read under the parser guards replace them. A failed or abandoned attempt
+The installed projections replace them with their own reset counts, never
+crediting newer live output. A failed or abandoned attempt
 discards its counts without crediting any pane. Each window reuses a reset buffer
 with capacity for up to 256 entries. Larger attempts still track every visible pane
 and release the oversized buffer when the attempt ends.
@@ -355,37 +363,33 @@ native proof of the first full presented frame.
 
 ### Lock-contention retry
 
-Each window keeps `retry_not_before` separate from its last-frame timestamp.
-Only a visible parser or image store the collector could not take enters this
-path. A collection probes each visible parser, then waits for a busy one with
-one 2 ms deadline shared by every visible pane; a parser still busy at the
-deadline, or one taken after it, is a miss. Scheduler preemption can overrun the
-deadline. Image stores are only probed. The PTY worker releases each parser
-section fairly, handing the lock to a selected waiter before it can relock; a
-waiting collection takes part in that selection with other blocking parser
-callers and is not guaranteed the next handoff. Without the wait, a flood's
-back-to-back sections left almost no gap for a nonwaiting probe, and most redraws
-fell to this retry floor. Hidden-tab and
-zoom-hidden stores are not visited by either role's frame collector. Both roles
-hold visible parsers before copying visible media; these are separate, not atomic,
-snapshots. Invalid topology skips the entire assembly without arming this floor,
-and a closing tab with no layout skips silently.
+Main and child redraws read installed text without probing or locking a parser.
+A busy sibling can keep its last complete view while the foreground advances.
+A missing or mismatched view waits for publication. After checking the
+layout and synchronized output, each draw probes each visible image store once. A busy
+store defers the entire window through the same retry floor, never a draw without
+that pane's images. No damage ticket, presentation or echo credit results. Both
+assembly passes share the acquired lists. A retry or device rebind takes fresh lists.
+A newer image list across a screen, size or Sync boundary waits for compatible
+text instead. This is a pending publication, not an image-lock miss.
 
-A failed due parser/image collection sets that deadline to the attempt time plus
+Each window keeps `retry_not_before` separate from its last-frame timestamp.
+Only a visible image-store miss enters this path. Neither role visits inactive-tab
+or zoom-hidden stores. Text and media are separate snapshots. Invalid topology
+skips the entire assembly without arming this floor, and a closing tab with no
+layout skips silently.
+
+A failed due image probe sets that deadline to the attempt time plus
 the effective frame period. The retry is a floor over normal pacing, including
 degraded IME pacing. Earlier input or redraw events cannot bypass or postpone
 it. A due failure rearms it; coherent collection clears it before atlas/surface
 retry policy runs. Closing the window discards it. No unconditional redraw
-heartbeat or blocking parser/image lock is introduced. A frame holds the visible
-parser guards only while it assembles; they are released before the surface is
-acquired and the frame presented, on the GPU and GDI paths alike. The retry floor
-stays one full frame period.
+heartbeat or blocking lock is introduced. On GPU and GDI, the renderer borrows
+all visible panes together for assembly and releases the image lists before
+presentation. The retry floor stays one full frame period.
 
-Collection stays whole-frame: every visible pane is taken in one assembly. S13
-measured under 1% failed collections and an unchanged p95 at two and four panes,
-and each release comparison measures 8, 16 and 32 panes beside one flood; whole-frame
-collection is revisited only when that release `Scaling` row reports a layout above
-1% failed collections or a p95 growing more than 10% per doubling.
+S13 release comparisons include 8, 16 and 32 panes beside one flood. The `Scaling`
+row reports the cost of whole-window assembly.
 
 ### Windows CPU presentation
 

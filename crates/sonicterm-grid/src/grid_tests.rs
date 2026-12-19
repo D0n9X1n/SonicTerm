@@ -175,6 +175,41 @@ fn row_mask_walk_visits_only_selected_bits_and_word_ends() {
     assert!(excess.is_empty(), "(words, selected, steps): {excess:?}");
 }
 
+// Coverage needs the highest bit without walking the selected rows or the empty words
+// before a distant suffix. Check both fresh masks and their tight clones.
+#[test]
+fn row_mask_highest_skips_the_iterator_for_inline_cloned_and_spilled_words() {
+    fn highest(mask: &RowSet) -> Option<usize> {
+        mask.last()
+    }
+
+    let mut walks = Vec::new();
+    for selected in [
+        &[][..],
+        &[0],
+        &[63, 0],
+        &[64],
+        &[127, 64, 63],
+        &[128, 0, 127],
+        &[4095],
+        &[65534, 4095, 0, 65534],
+    ] {
+        let expected = selected.iter().copied().max();
+        let original: RowSet = selected.iter().copied().collect();
+        let cloned = original.clone();
+        for mask in [&original, &cloned] {
+            let before = ROW_MASK_STEPS.get();
+            let actual = highest(mask);
+            let steps = ROW_MASK_STEPS.get().wrapping_sub(before);
+            assert_eq!(actual, expected, "rows {selected:?}");
+            if steps != 0 {
+                walks.push((actual, steps));
+            }
+        }
+    }
+    assert!(walks.is_empty(), "(highest row, iterator steps): {walks:?}");
+}
+
 // A sparse walk crosses empty words and the grid boundary. The captured generation cannot
 // clear the newer bottom-row edit, and neither clearance may touch unselected neighbours.
 #[test]

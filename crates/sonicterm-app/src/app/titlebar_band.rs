@@ -361,6 +361,7 @@ impl App {
             return;
         };
         super::resize_panes_to_rects(&window.panes, &rects, cell_width, cell_height, inset);
+        window.adopt_display_changes();
         window.mark_redraw(RedrawCause::Topology);
         if window.frame_deadlines_allowed() {
             self.dispatch_redraws.request(window_id, window);

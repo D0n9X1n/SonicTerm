@@ -3,6 +3,7 @@
 //! signal, with a condition variable so an MCP wait sleeps until one of them happens instead of
 //! polling. The MCP server also wakes every registered waiter when it revokes calls.
 
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::time::Instant;
 
 use parking_lot::{Condvar, Mutex};
@@ -15,6 +16,10 @@ pub(crate) struct PaneSignal {
     state: Mutex<SignalState>,
     /// Woken, all at once, after each announcement.
     changed: Condvar,
+    /// Capture and receipt service share a ticket but cannot cancel one another's retry.
+    local_waiting: AtomicU8,
+    /// Zero while no release event is in flight. Tickets distinguish duplicate events and pane reuse.
+    local_ticket: AtomicU64,
     /// Told each time any thread is about to sleep on this signal, with its mutex held, so a test
     /// synchronizes with a wait on a thread it does not own (a connection's worker).
     #[cfg(test)]
@@ -30,7 +35,69 @@ struct SignalState {
     closed: bool,
 }
 
+const CAPTURE: u8 = 1;
+const CLEARANCE: u8 = 2;
+const CLOSED: u8 = 4;
+
 impl PaneSignal {
+    /// Arm before probing the parser: a concurrent release either sees demand or precedes the probe.
+    pub(super) fn arm_local_view(&self) {
+        self.local_waiting.fetch_or(CAPTURE, Ordering::SeqCst);
+    }
+
+    /// A successful probe needs no retry. Leave any queued ticket occupied until the UI drains it.
+    pub(super) fn cancel_local_view(&self) {
+        self.local_waiting.fetch_and(!CAPTURE, Ordering::SeqCst);
+    }
+
+    /// A receipt can need its own turn even if the last capture already succeeded.
+    pub(super) fn arm_local_clearance(&self) {
+        self.local_waiting.fetch_or(CLEARANCE, Ordering::SeqCst);
+    }
+
+    /// Leave a capture retry intact if it lost the parser before clearance acquired it.
+    pub(super) fn cancel_local_clearance(&self) {
+        self.local_waiting.fetch_and(!CLEARANCE, Ordering::SeqCst);
+    }
+
+    /// Post at most one release notice until the UI acknowledges it, without waking MCP waiters.
+    pub(super) fn reader_released(&self, send: impl FnOnce(u64) -> bool) {
+        static NEXT_TICKET: AtomicU64 = AtomicU64::new(1);
+        let waiting = self.local_waiting.load(Ordering::SeqCst);
+        if waiting == 0 || waiting & CLOSED != 0 || self.local_ticket.load(Ordering::SeqCst) != 0 {
+            // When: waiting is empty, retired or covered by local_ticket, no additional event is needed.
+            return;
+        }
+        let ticket = NEXT_TICKET.fetch_add(1, Ordering::SeqCst);
+        if self.local_ticket.compare_exchange(0, ticket, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+            && !send(ticket)
+        {
+            // A failed send returns only this ticket, never a later send's credit.
+            self.return_local_ticket(ticket);
+        }
+    }
+
+    /// A deferred post failed. Preserve both pending reasons for the next reader release.
+    pub(super) fn return_local_ticket(&self, ticket: u64) {
+        let _ = self.local_ticket.compare_exchange(ticket, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+
+    /// Clear the matching ticket before retrying. Repeated releases can then cover a new miss.
+    pub(super) fn take_local_view_wake(&self, ticket: u64) -> bool {
+        if ticket == 0
+            || self
+                .local_ticket
+                .compare_exchange(ticket, 0, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+        {
+            // When: ticket is stale, the current owner's retry reasons must remain armed.
+            return false;
+        }
+        // Both services run on the same event. Retirement dominates any racing arm.
+        let waiting = self.local_waiting.fetch_and(CLOSED, Ordering::SeqCst);
+        waiting & CLOSED == 0 && waiting & (CAPTURE | CLEARANCE) != 0
+    }
+
     /// The current sequence. A waiter reads it *before* it inspects the pane, so a change that
     /// lands during the inspection still moves the sequence past what it waits on.
     pub(crate) fn sequence(&self) -> u64 {
@@ -46,6 +113,7 @@ impl PaneSignal {
     /// Mark the pane closed and wake every waiter. Only pane retirement calls this; a pane moved
     /// between tabs or windows keeps its signal open.
     pub(crate) fn close(&self) {
+        self.local_waiting.store(CLOSED, Ordering::SeqCst);
         let mut state = self.state.lock();
         state.closed = true;
         state.sequence += 1;

@@ -290,6 +290,9 @@ pub struct FramePane<'a> {
     pub rect_px: PixelRect,
     /// Live or frozen read-only grid.
     pub grid: GridRead<'a>,
+    /// Presentation-relative live indices. `Some` overrides captured bits even when empty;
+    /// `None` preserves the source grid's dirty rows for callers without a presentation ledger.
+    pub live_damage: Option<&'a sonicterm_grid::grid::RowSet>,
     /// Requested absolute top, or `None` to follow the live screen.
     pub viewport_top_abs: Option<u64>,
     /// Whether this pane owns active overlays and cursor.
@@ -308,12 +311,25 @@ pub struct FramePane<'a> {
     pub colors: Option<&'a sonicterm_types::ColorOverrides>,
 }
 
+impl FramePane<'_> {
+    /// Materialize the live row indices used by the shared hardware and software planner.
+    pub fn dirty_live_rows(&self) -> Vec<usize> {
+        match self.live_damage {
+            Some(rows) => {
+                rows.iter().take_while(|&row| row < usize::from(self.grid.rows())).collect()
+            }
+            None => self.grid.dirty_rows().collect(),
+        }
+    }
+}
+
 impl<'a> From<&'a PaneRender<'_>> for FramePane<'a> {
     fn from(pane: &'a PaneRender<'_>) -> Self {
         Self {
             id: pane.id,
             rect_px: pane.rect_px,
             grid: GridRead::Live(pane.grid),
+            live_damage: None,
             viewport_top_abs: pane.viewport_top_abs,
             is_active: pane.is_active,
             cursor_style: pane.cursor_style,

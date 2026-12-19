@@ -407,3 +407,86 @@ fn an_untyped_kitty_payload_owes_no_cursor_move() {
         Some(ImageCursorMove::Iterm2 { image_px: (4, 2) })
     );
 }
+
+// Track the exact FIFO by the decoder's physical ids, not global id arithmetic. Home the
+// cursor before every command so a refused replacement cannot hide behind margin scrolling.
+#[test]
+fn draw_media_held_text_preserves_sixel_and_quiet_kitty_fifo() {
+    use crate::app::media::{MAX_PROCESS_INLINE_MEDIA_BYTES, MIN_PANE_INLINE_MEDIA_BYTES};
+    for floor in [false, true] {
+        let sixel = if floor {
+            format!("\x1bPq#1{}!1024~\x1b\\", "-".repeat(170))
+        } else {
+            SIXEL_TWO_BANDS.to_owned()
+        };
+        let side = if floor { 1024 } else { 2 };
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            side,
+            side,
+            image::Rgba([9, 8, 7, 255]),
+        ))
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .unwrap();
+        let payload = base64::engine::general_purpose::STANDARD.encode(encoded.into_inner());
+        let kitty = format!("\x1b_Ga=T,f=100,q=2,c=2,r=3;{payload}\x1b\\");
+        for (command, text_row) in [(&sixel, if floor { 2 } else { 3 }), (&kitty, 3)] {
+            let stream = format!("\x1b[H{command}\r\nX\x1b[6n");
+            let mut results = Vec::new();
+            for committed in [false, true] {
+                let (mut pane, handles) = pane_and_worker_handles();
+                let pool = Arc::clone(handles.inline_media_charge.lock().pool());
+                let peers: Vec<_> = if floor {
+                    (1..MAX_PROCESS_INLINE_MEDIA_BYTES / MIN_PANE_INLINE_MEDIA_BYTES)
+                        .map(|_| pool.new_charge())
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                if floor {
+                    assert_eq!(pool.pane_budget(), MIN_PANE_INLINE_MEDIA_BYTES);
+                }
+                pane.parser.lock().set_cell_pixel_size(10.0, if floor { 512.0 } else { 5.0 });
+                let limit = if floor { 1 } else { 128 };
+                let mut fifo = std::collections::VecDeque::new();
+                let mut observations = Vec::new();
+                let mut reader = None;
+                for turn in 1..=limit + limit.max(2) {
+                    let replies = run(&handles, stream.as_bytes());
+                    let cursor = pane.parser.lock().grid().cursor;
+                    assert_eq!((cursor.row, cursor.col), (text_row, 1));
+                    assert_eq!(row_text(&pane, text_row), "X");
+                    assert_eq!(replies, format!("\x1b[{};2R", text_row + 1).as_bytes());
+                    let images = pane.inline_images.lock();
+                    let newest = images.last().unwrap();
+                    assert!(fifo.back().is_none_or(|prior| *prior < newest.id));
+                    fifo.push_back(newest.id);
+                    if fifo.len() > limit {
+                        fifo.pop_front();
+                    }
+                    assert!(images.iter().map(|image| image.id).eq(fifo.iter().copied()));
+                    if floor {
+                        assert_eq!(newest.bgra.len(), MIN_PANE_INLINE_MEDIA_BYTES);
+                    }
+                    assert_eq!(pool.bytes(), images.len() * newest.bgra.len());
+                    observations.push((
+                        cursor.row,
+                        cursor.col,
+                        replies,
+                        images.len(),
+                        pool.bytes(),
+                    ));
+                    drop(images);
+                    if turn == limit && committed {
+                        pane.activate_display();
+                        reader = Some(Arc::clone(pane.display_view().unwrap()));
+                    }
+                }
+                results.push(observations);
+                drop((reader, pane, handles, peers));
+                assert_eq!((pool.bytes(), pool.live_charges()), (0, 0));
+            }
+            assert_eq!(results[0], results[1]);
+        }
+    }
+}

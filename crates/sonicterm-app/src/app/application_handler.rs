@@ -19,9 +19,14 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, win_id: WindowId, event: WindowEvent) {
+        // Cover the entire native dispatch, including denied attempts and post-draw bookkeeping.
+        #[cfg(any(test, feature = "test-support"))]
+        let _projection =
+            matches!(event, WindowEvent::RedrawRequested).then(invariants::projecting);
         let _dispatch = self.frame_dispatch_scope();
         let started = self.frame_clock_start();
-        let redraw = started.is_some() && matches!(event, WindowEvent::RedrawRequested);
+        let drawing = matches!(event, WindowEvent::RedrawRequested);
+        let redraw = started.is_some() && drawing;
         if redraw {
             // the gate is on, a watched window's dispatch entry is recorded first.
             self.note_dispatch_entry(win_id);
@@ -33,7 +38,10 @@ impl ApplicationHandler<UserEvent> for App {
             self.note_redraw_requested(win_id);
         }
         self.do_window_event(event_loop, win_id, event);
-        self.after_dispatch();
+        if !drawing {
+            // Focus and overlay edits belong to the event that changed them, never a presentation.
+            self.after_dispatch();
+        }
         if let Some(started) = started {
             // the gate is on, the window's handler time is recorded.
             self.note_window_handler(win_id, started, counted);
@@ -68,7 +76,7 @@ impl ApplicationHandler<UserEvent> for App {
         // Every turn's input, output and owner changes are in, so each window's cursor is
         // decided once and written only when it changed.
         self.sync_window_cursors();
-        self.acknowledge_tab_activations();
+        self.after_dispatch();
         self.note_frame_dispatch(frame_counters::DispatchKind::AboutToWait, started);
     }
 

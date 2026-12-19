@@ -2,14 +2,118 @@ use super::*;
 use sonicterm_grid::grid::{Cell, Color};
 
 fn state_with_matches() -> SearchState {
-    SearchState {
-        matches: vec![
-            MatchRange { row: 10, col_start: 2, col_end: 5 },
-            MatchRange { row: 20, col_start: 8, col_end: 9 },
-            MatchRange { row: 30, col_start: 1, col_end: 3 },
-        ],
-        ..SearchState::new()
+    let mut search = SearchState::new();
+    search.matches = vec![
+        MatchRange { row: 10, col_start: 2, col_end: 5 },
+        MatchRange { row: 20, col_start: 8, col_end: 9 },
+        MatchRange { row: 30, col_start: 1, col_end: 3 },
+    ];
+    search
+}
+
+/// Publishing or navigating a result shares its immutable ranges. A later write must detach first.
+#[test]
+fn search_snapshots_share_matches_until_a_write() {
+    let mut search = state_with_matches();
+    let published = search.clone();
+    search.next();
+    assert_eq!(search.matches.as_ptr(), published.matches.as_ptr());
+    search.matches[0].row += 1;
+    assert_eq!(published.matches[0].row, 10);
+    assert_ne!(search.matches.as_ptr(), published.matches.as_ptr());
+}
+
+/// Worker refreshes replace only scan state; navigation, text selection and subsequent edits belong to the field.
+#[test]
+fn prepared_search_retains_navigation_and_rejects_a_retyped_query() {
+    let mut grid = grid_with_lines(12, 3, &["abc", "abc", "abc"]);
+    let mut field = SearchState::new();
+    field.bind_pane(7);
+    field.set_query("abc", &grid);
+    let mut worker = field.clone();
+    field.next();
+    field.next();
+    field.select_all();
+    grid.goto(2, 0);
+    write_text(&mut grid, "xyz");
+    assert!(worker.maybe_refresh_for_revision(&grid));
+    assert!(field.adopt_prepared(&worker, 0));
+    assert_eq!(field.current, Some(1));
+    assert_eq!(field.selected_text(), Some("abc"));
+    assert_eq!(field.matches.as_ptr(), worker.matches.as_ptr());
+    assert_eq!(field.work(), worker.work());
+    assert!(!field.maybe_refresh_for_revision(&grid));
+    let epoch = field.query_epoch();
+    field.set_query("xyz", &grid);
+    field.set_query("abc", &grid);
+    assert_ne!(field.query_epoch(), epoch);
+    assert!(!field.adopt_prepared(&worker, 0));
+}
+
+/// A pane switch transfers the query, not the old pane's revision, eviction baseline or focus.
+#[test]
+fn prepared_search_accepts_rebound_pane_and_lower_revision_replacement() {
+    let mut old = grid_with_lines(10, 2, &["abc", "abc", "abc", "abc"]);
+    old.set_scrollback_limit(0);
+    let next = grid_with_lines(10, 2, &["abc", "abc"]);
+    assert_eq!(old.screen_epoch(), next.screen_epoch());
+    assert!(old.revision() > next.revision());
+    assert!(old.scrollback_evicted() > next.scrollback_evicted());
+    for pane in [7, 8] {
+        let mut field = SearchState::new();
+        field.bind_pane(7);
+        field.set_query("abc", &old);
+        field.anchor_to_viewport(1);
+        let previous = field.clone();
+        field.bind_pane(pane);
+        let mut worker = field.clone();
+        worker.invalidate_for_new_grid();
+        assert!(worker.maybe_refresh_for_revision(&next));
+        assert!(field.adopt_prepared(&worker, 0), "pane {pane}");
+        assert_eq!(field.current, Some(0));
+        assert!(!field.maybe_refresh_for_revision(&next));
+        if pane != 7 {
+            assert!(!field.adopt_prepared(&previous, 0));
+        }
     }
+}
+
+/// A rebound field must accept a fresh scan even if the pane switch was already marked for rescan.
+#[test]
+fn prepared_search_consumes_the_pending_rebind_and_keeps_the_matcher() {
+    let mut grid = grid_with_lines(10, 2, &["abc", "abc"]);
+    let mut field = SearchState::new();
+    field.bind_pane(7);
+    field.set_query("abc", &grid);
+    let builds = field.work().matcher_builds;
+    let mut worker = field.clone();
+    worker.bind_pane(8);
+    field.bind_pane(8);
+    assert!(worker.maybe_refresh_for_revision(&grid));
+    assert!(field.adopt_prepared(&worker, 0));
+    assert!(!field.maybe_refresh_for_revision(&grid));
+    assert_eq!(field.work().matcher_builds, builds);
+    grid.goto(0, 0);
+    write_text(&mut grid, "xyz");
+    assert!(worker.maybe_refresh_for_revision(&grid));
+    assert!(field.adopt_prepared(&worker, 0));
+    assert_eq!(field.work().matcher_builds, builds);
+    grid.resize(12, 3);
+    assert!(worker.maybe_refresh_for_revision(&grid));
+    assert!(field.adopt_prepared(&worker, 0));
+    assert_eq!(field.work().matcher_builds, builds);
+}
+
+/// An edit seed can initialize a fresh worker only on the grid that produced its matches.
+#[test]
+fn prepared_search_seed_distinguishes_equal_revision_grids() {
+    let original = grid_with_lines(10, 2, &["abc"]);
+    let other = grid_with_lines(10, 2, &["xyz"]);
+    let mut search = SearchState::new();
+    search.set_query("abc", &original);
+    assert_eq!(original.revision(), other.revision());
+    assert!(search.scanned_grid(&original));
+    assert!(!search.scanned_grid(&other));
 }
 
 #[test]
@@ -52,7 +156,7 @@ fn pane_identity_invalidates_equal_revision_matches() {
     let mut search = state_with_matches();
     search.bind_pane(7);
     search.refresh(&grid);
-    search.matches = state_with_matches().matches;
+    search.results = state_with_matches().results;
     search.current = Some(1);
     search.bind_pane(8);
     assert_eq!(search.current, None);
@@ -119,7 +223,7 @@ fn search_caret_movement_does_not_reset_the_current_match() {
     let grid = Grid::new(20, 1);
     let mut search = SearchState::new();
     search.set_query("needle", &grid);
-    search.matches = state_with_matches().matches;
+    search.results = state_with_matches().results;
     search.current = Some(1);
 
     search.apply_text_edit(crate::text_edit::TextEdit::MoveStart, &grid);
@@ -147,15 +251,13 @@ fn visible_match_range_bounds_to_viewport() {
 fn visible_match_range_includes_all_matches_on_a_boundary_row() {
     // Multiple matches on the same row must all fall inside the window —
     // equal-row runs are contiguous because matches are row-sorted.
-    let search = SearchState {
-        matches: vec![
-            MatchRange { row: 5, col_start: 0, col_end: 1 },
-            MatchRange { row: 5, col_start: 4, col_end: 6 },
-            MatchRange { row: 5, col_start: 9, col_end: 11 },
-            MatchRange { row: 99, col_start: 0, col_end: 2 },
-        ],
-        ..SearchState::new()
-    };
+    let mut search = SearchState::new();
+    search.matches = vec![
+        MatchRange { row: 5, col_start: 0, col_end: 1 },
+        MatchRange { row: 5, col_start: 4, col_end: 6 },
+        MatchRange { row: 5, col_start: 9, col_end: 11 },
+        MatchRange { row: 99, col_start: 0, col_end: 2 },
+    ];
     // Viewport [5, 6) captures all three row-5 matches, not the row-99 one.
     assert_eq!(search.visible_match_range(5, 1), (0, 3));
 }

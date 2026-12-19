@@ -246,54 +246,33 @@ fn the_held_source_releases_its_guards_when_lend_returns() {
     }
 }
 
-/// Both adapters collect, reconcile and apply receipts through the one helper, then move their guards
-/// into the frame source; nothing reads a guard or re-locks a parser after the call, receipts are
-/// stored only after it, and the reconciliation-error cleanup still releases everything.
+/// Both roles post accepted local tickets after drawing and never process a release inline.
 #[test]
-fn both_adapters_release_their_guards_through_the_one_call() {
-    for (name, source, ok_arm) in [
-        (
-            "main",
-            concat!(
-                include_str!("window_event.rs"),
-                "\n",
-                include_str!("window_event_pointer.rs"),
-                "\n",
-                include_str!("window_event_redraw.rs")
-            ),
-            "Some(Ok(viewports)) =>",
-        ),
-        ("child", include_str!("child_window_redraw.rs"), "Ok(viewports) =>"),
-    ] {
-        let source = source.replace("\r\n", "\n");
-        assert!(!source.contains("panes_slice"), "{name} keeps a borrowed pane slice");
-        let collect = source.find("sources.try_collect(").unwrap();
-        let reconcile = source.find("sources.reconcile_and_apply_receipts(").unwrap();
-        let call = source.find("r.render_releasing(").unwrap();
-        let store = source.find("sources.store_presented(").unwrap();
-        assert!(collect < reconcile && reconcile < call && call < store, "{name} order");
-        // The match's error arm ends at its first `return;`; past it only the successful path remains.
-        let unavailable =
-            source[reconcile..].find("self.visible_frame_unavailable(").unwrap() + reconcile;
-        let error_end = source[unavailable..].find("return;").unwrap() + unavailable;
-        let arms = &source[reconcile..error_end];
-        assert!(arms.contains(ok_arm), "{name} binds the reconciled viewports");
-        // The error arm drops the whole frame (guards first, by field order), then the sources.
-        let cleanup = arms.find("drop(frame);").expect("error arm drops the whole frame");
-        assert!(arms[cleanup..].contains("drop(sources);"));
-        assert!(
-            !source[error_end..call].contains("drop(frame)"),
-            "{name} drops guards before the call"
-        );
-        let source_literal = &source[call..];
-        assert!(
-            source_literal.contains("HeldFrameSource {")
-                && source_literal.contains("guards: std::mem::take(&mut frame.guards),")
-        );
-        let after = &source[call..];
-        assert!(!after.contains("guards["), "{name} reads a guard after the call");
-        assert!(!after.contains("try_lock"), "{name} re-locks a parser after the call");
+fn both_adapters_post_accepted_tickets_outside_the_one_draw() {
+    for source in [include_str!("window_event.rs"), include_str!("child_window_redraw.rs")] {
+        let draw = source.find("self.draw_projected(").unwrap();
+        let post = source.find("self.post_local_clearances(posts)").unwrap();
+        let consume = source.find("outcome.into_render_result()").unwrap();
+        assert!(draw < post && post < consume);
+        assert_eq!(source.matches("self.post_local_clearances(").count(), 1);
+        for forbidden in [
+            "panes_slice",
+            "guards[",
+            "try_lock",
+            "service_local_clearance(",
+            "handle_local_view_released(",
+        ] {
+            assert!(!source.contains(forbidden));
+        }
     }
+    let post = include_str!("window_event_redraw.rs");
+    assert!(post.contains("UserEvent::LocalViewReleased { pane_id, ticket }"));
+    assert!(post.contains("return_local_ticket(ticket)"));
+    let shared = include_str!("visible_frame.rs");
+    let render = shared.find("render(self, source)").unwrap();
+    assert!(render < shared.find("frame.settle_projected(").unwrap());
+    assert!(shared.contains("pane.schedule_local_clearance(|ticket| post(entry.id, ticket))"));
+    // The held-grid oracle still validates its receipt bindings before touching rows.
     let collector = concat!(
         include_str!("visible_frame.rs"),
         "\n",
@@ -985,3 +964,7 @@ fn press_time_legacy_projection_is_adopted_but_a_revert_supersedes_it() {
         assert_eq!(thumb_frame(&mut app, owner, false).active, expected);
     }
 }
+
+#[cfg(test)]
+#[path = "visible_frame_receipts_tests_thumb_tests.rs"]
+mod visible_frame_receipts_tests_thumb_tests;

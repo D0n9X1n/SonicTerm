@@ -331,6 +331,7 @@ fn presents(
     let mut bytes = RUNTIME_PREFIX.to_vec();
     bytes.extend(stream);
     fixture.app.__test_publish_pane_output(fixture.id, fixture.pane, &bytes);
+    fixture.app.__test_install_local_views(fixture.id).map_err(|error| error.to_string())?;
     fixture.present(active)?;
     let found = fixture.image_pixels()?;
     let end_text = fixture.row_text(end_row)?;

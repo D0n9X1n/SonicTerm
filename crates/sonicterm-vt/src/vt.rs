@@ -381,11 +381,12 @@ pub struct SyncState {
     pub resets: u64,
 }
 
-/// Streaming parser wrapping `vte::Parser` and an internal performer that owns
-/// the grid plus the current SGR attributes.
+/// Streaming `vte::Parser` with a performer that owns the grid and current SGR attributes.
 pub struct Parser {
     inner: vte::Parser,
     performer: Performer,
+    facts_bytes: std::sync::OnceLock<Arc<std::sync::atomic::AtomicUsize>>,
+    frozen_links: std::cell::RefCell<Vec<std::sync::Weak<vt_display::FrozenLinks>>>,
     /// The kitty APC in flight: its bounded control section and, for an image, its payload.
     apc_scratch: Option<Box<vt_kitty_stream::ApcScratch>>,
     /// Set when a kitty event needs the host's reply, or the clipboard inboxes reach their
@@ -495,6 +496,8 @@ impl Parser {
         Self {
             inner: vte::Parser::new(),
             performer,
+            facts_bytes: Default::default(),
+            frozen_links: Default::default(),
             apc_scratch: None,
             kitty_yield: false,
             pending_esc: false,

@@ -477,8 +477,9 @@ impl App {
             let _ = parser.advance(&report_feed_bytes(text));
             parser.grid_mut().mark_all_dirty();
         }
+        pane.display_changed();
         let _ = pane.release_viewport();
-        window.selection = None;
+        window.set_selection(None);
         super::child_window::scroll_child_pane(window, pane_id, i32::MIN, scrollbar);
         window.invalidate_visibility_frame();
         window.request_window_redraw();
@@ -915,6 +916,7 @@ fn report_window_state(
     WindowState {
         // Registered when the window is inserted.
         owner: None,
+        #[cfg(test)]
         pending_receipts: Vec::new(),
         role,
         custom_window_name: title,

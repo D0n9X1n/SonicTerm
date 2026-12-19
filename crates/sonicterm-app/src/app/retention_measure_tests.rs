@@ -10,6 +10,11 @@ fn grid_owner_charges_displaced_storage_once_until_the_last_view_drops() {
     let mut app = App::new(Default::default(), Default::default(), Default::default());
     let pane_id = app.__test_seed_tab("views");
     app.reconcile_pane_owners();
+    // The visible tab already owns the first projection. Keep its lease across hide so the
+    // final release can be distinguished from removing the tab's own reference.
+    let seed = Arc::clone(app.registry.pane(pane_id).unwrap().display_view().unwrap());
+    app.hide_main_window();
+    assert!(app.registry.pane(pane_id).unwrap().display_view().is_none());
     let parser = Arc::clone(&app.registry.pane(pane_id).unwrap().parser);
     let (first, second, retention) = {
         let mut guard = parser.lock();
@@ -18,6 +23,11 @@ fn grid_owner_charges_displaced_storage_once_until_the_last_view_drops() {
         grid.scroll_up(2);
         let first = grid.freeze_view(None);
         let second = grid.freeze_view(None);
+        let row = second.view_top_abs();
+        assert!(std::ptr::eq(
+            seed.payload.grid.row_at_abs(row).unwrap(),
+            second.row_at_abs(row).unwrap()
+        ));
         grid.row_mut(0)[0].ch = 'x';
         (first, second, grid.view_retention())
     };
@@ -39,14 +49,18 @@ fn grid_owner_charges_displaced_storage_once_until_the_last_view_drops() {
         assert_eq!(ledger.owner_class_items[ResourceClass::GridVisible], expected.items);
         views.bytes
     };
-    let both = check();
+    let all = check();
     drop(first);
-    let one = check();
+    let both = check();
     assert_eq!(second.row_at_abs(second.view_top_abs()).unwrap()[0].ch, ' ');
     drop(second);
+    let one = check();
+    // Both temporary projections release only their slots. The in-flight seed still pins the row.
+    assert!(all > both && both > one);
+    assert_eq!(all - both, both - one);
+    drop(seed);
     let none = check();
-    // The first release drops just its slots. The second also drops the detached row.
-    assert!(both > one && one > none && one - none > both - one);
+    assert!(one > none && one - none > both - one);
 }
 
 #[test]

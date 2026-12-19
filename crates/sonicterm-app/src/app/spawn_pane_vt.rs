@@ -2,6 +2,25 @@
 
 use super::*;
 
+/// Preserve the worker's one reply-delivery state across batches and policy wakes.
+pub(super) fn reply_sink(
+    pane_id: u64,
+    input_state: sonicterm_io::pty::PtyInputSender,
+    in_tx_reply: sonicterm_io::pty::PtyReplySender,
+) -> impl FnMut(Vec<u8>) {
+    let mut replies = super::super::reply_delivery::ReplyDelivery::default();
+    move |reply| {
+        if !replies.accepting() {
+            // When: replies stopped accepting after a failure, keep consuming output without repeated errors.
+            return;
+        }
+        let rejected_bytes = reply.len();
+        let result = in_tx_reply.send(reply);
+        let closing = input_state.is_closing();
+        replies.report(pane_id, rejected_bytes, &result, closing, || in_tx_reply.stats());
+    }
+}
+
 /// Publish one completed nonempty batch only after parser, media, and host side effects return.
 pub(in crate::app) fn process_pane_vt_batch_and_publish<Bytes: AsRef<[u8]>>(
     handles: &PaneVtHandles,

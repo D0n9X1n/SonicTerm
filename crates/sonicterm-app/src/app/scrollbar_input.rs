@@ -212,9 +212,7 @@ impl App {
             // parser to read viewport and scrollback rows from.
             return HitOutcome::Miss;
         };
-        // Input takes the parser lock without blocking, as the render path
-        // does, so this never waits behind PTY parsing and cannot form an
-        // AB-BA deadlock.
+        // Only input probes the parser. A press must not wait behind PTY parsing.
         let Some(parser) = pane.parser.try_lock() else {
             // When: try_lock finds the parser already held, so the press falls
             // through to the selection path instead of blocking.

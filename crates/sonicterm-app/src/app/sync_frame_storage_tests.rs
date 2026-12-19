@@ -64,23 +64,18 @@ fn held_sync_storage_preserves_all_65_panes() {
     measure_held_states(65);
 }
 
-/// Both adapters must read the collected guards once, then sample the clock immediately before
-/// the hold decision. Strip comments and literals so an example cannot satisfy the wiring check.
+/// The frozen recheck reads every admitted pane against one dispatch-clock sample.
 #[test]
-fn held_sync_storage_precedes_the_dispatch_clock_in_both_roles() {
-    for (role, source) in [
-        ("main", include_str!("window_event.rs")),
-        ("child", include_str!("child_window_redraw.rs")),
-    ] {
-        let (_, code) = crate::app::source_scan_support::code_views(source);
-        let compact: String = code.split_whitespace().collect();
-        let order = concat!(
-            "letframe_snapshot=frame.snapshot.take();",
-            "letsync_states=super::sync_frame::held_sync_states(&frame.guards);",
-            "letnow=self.dispatch_now();",
-            "ifself.abandon_synchronized_frame(win_id,&sync_states,now){",
-        );
-        assert_eq!(compact.matches("held_sync_states(").count(), 1, "{role}");
-        assert!(compact.contains(order), "{role}: recheck must use the guarded states");
+fn projected_sync_rechecks_the_installed_entries_in_both_roles() {
+    for source in [include_str!("window_event.rs"), include_str!("child_window_redraw.rs")] {
+        assert!(source.contains("self.draw_projected("));
+        assert!(!source.contains("held_sync_states("));
     }
+    let source = include_str!("visible_frame.rs");
+    let bridge = source.split_once("fn present_projected(").unwrap().1;
+    let before = bridge.split_once("window.projected_sync_defers(frame, now)").unwrap().0;
+    assert_eq!(before.matches("self.dispatch_now()").count(), 1);
+    let check = include_str!("sync_frame.rs").split_once("fn projected_sync_defers(").unwrap().1;
+    assert!(check.contains("frame.entries.iter().any("));
+    assert!(check.contains("entry.view.payload.facts.synchronized_output()"));
 }

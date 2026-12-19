@@ -13,10 +13,12 @@
 //! projection is adopted as a new pin when the anchor next resolves it, at the
 //! eviction baseline seen then.
 
+#[cfg(test)]
 use std::collections::HashMap;
 
 use sonicterm_gpu::core::GpuRenderer;
 use sonicterm_grid::grid::Grid;
+#[cfg(test)]
 use sonicterm_vt::vt::Parser;
 
 use super::PaneState;
@@ -78,6 +80,8 @@ enum AnchorMode {
     FollowTail,
     /// Keep one history row at the top of the view.
     Pinned(Pin),
+    /// Only on a private display request: its top is not a pin until the producer sees the grid.
+    Thumb(ThumbGrid),
 }
 
 impl AnchorMode {
@@ -89,7 +93,7 @@ impl AnchorMode {
     /// The pinned row, if any.
     fn pin(self) -> Option<Pin> {
         match self {
-            Self::FollowTail => None,
+            Self::FollowTail | Self::Thumb(_) => None,
             Self::Pinned(pin) => Some(pin),
         }
     }
@@ -97,6 +101,30 @@ impl AnchorMode {
     /// The compatibility projection written to `viewport_top_abs`.
     fn projection(self) -> Option<u64> {
         self.pin().map(|pin| pin.row)
+    }
+}
+
+/// The press names a grid, not the history depth at which motion will be delivered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ThumbGrid {
+    identity: u64,
+    screen: u64,
+    size: u64,
+}
+
+impl ThumbGrid {
+    pub(super) fn capture(grid: &Grid) -> Option<Self> {
+        Some(Self {
+            identity: grid.selection_content_key()?.0,
+            screen: grid.screen_epoch(),
+            size: grid.size_generation(),
+        })
+    }
+
+    pub(super) fn matches_view(self, view: &sonicterm_grid::grid::GridView) -> bool {
+        self.identity == view.identity()
+            && self.screen == view.screen_epoch()
+            && self.size == view.size_generation()
     }
 }
 
@@ -121,8 +149,38 @@ pub(crate) struct ViewportAnchor {
 }
 
 impl ViewportAnchor {
+    /// Stage a gesture on a copy; the UI anchor remains drawable until acceptance.
+    pub(super) fn for_thumb(mut self, grid: ThumbGrid) -> Self {
+        self.mode = AnchorMode::Thumb(grid);
+        self
+    }
+
+    pub(super) fn thumb(&self) -> Option<ThumbGrid> {
+        match self.mode {
+            AnchorMode::Thumb(grid) => Some(grid),
+            _ => None,
+        }
+    }
+
+    /// Resolve once against the producer's eviction baseline. Later batches continue the
+    /// resolved anchor, including follow-tail, rather than replaying the absolute motion.
+    pub(super) fn set_thumb(&mut self, field: &mut Option<u64>, target: u64, grid: &Grid) {
+        let baseline = ViewportBaseline::of(grid);
+        self.set(field, (target < baseline.live_top).then_some(target), baseline);
+    }
+
     pub(in crate::app) fn write_generation(&self) -> u64 {
         self.writes
+    }
+
+    /// Distinguish an unresolved compatibility assignment from a projected history rebase.
+    pub(in crate::app) fn has_assignment(&self, field: Option<u64>) -> bool {
+        field != self.projection
+    }
+
+    /// The write identity reconciliation will publish, including an unresolved field assignment.
+    pub(in crate::app) fn resolved_write_generation(&self, field: Option<u64>) -> u64 {
+        self.writes.saturating_add(u64::from(self.has_assignment(field)))
     }
 
     /// Rebase against `now`, write the projection into `field`, and return it.
@@ -137,10 +195,10 @@ impl ViewportAnchor {
         now: ViewportBaseline,
     ) -> Option<u64> {
         self.follow_screen(now);
-        if *field != self.projection {
+        if self.has_assignment(*field) {
             // An external writer assigned `field`; pin that request at the current eviction
             // count instead of rebasing it.
-            self.writes = self.writes.saturating_add(1);
+            self.writes = self.resolved_write_generation(*field);
             self.mode = AnchorMode::at(*field, now.evicted);
         }
         self.rebase(now);
@@ -271,6 +329,7 @@ impl PaneState {
     /// Repin to `top` against a baseline captured under the lock that chose it.
     pub(crate) fn set_viewport_top_at(&mut self, at: ViewportBaseline, top: Option<u64>) {
         self.viewport_anchor.set(&mut self.viewport_top_abs, top, at);
+        self.adopt_display_view();
     }
 
     /// Rebase the anchor against `grid` and commit the projection.
@@ -290,7 +349,9 @@ impl PaneState {
 
     /// Follow the live tail on every screen; report whether the view moved.
     pub(crate) fn release_viewport(&mut self) -> bool {
-        self.viewport_anchor.release(&mut self.viewport_top_abs)
+        let moved = self.viewport_anchor.release(&mut self.viewport_top_abs);
+        self.adopt_display_view();
+        moved
     }
 }
 
@@ -298,6 +359,7 @@ impl PaneState {
 ///
 /// Both render collectors read every pane's `PaneRender` viewport and the
 /// active window's frame viewport from this value, so the two cannot diverge.
+#[cfg(test)]
 #[derive(Debug, Clone, Default)]
 pub(crate) struct FrameViewports {
     /// Missing entries follow the live tail. A delayed thumb can overwrite a pin with `None`.
@@ -306,6 +368,7 @@ pub(crate) struct FrameViewports {
     pub(crate) active: Option<u64>,
 }
 
+#[cfg(test)]
 impl FrameViewports {
     /// The projection for `pane_id`; a pane the frame did not hold follows the tail.
     pub(crate) fn of(&self, pane_id: u64) -> Option<u64> {
@@ -319,6 +382,7 @@ impl FrameViewports {
 /// Both render collectors consume the returned value, so each pane's
 /// `PaneRender` viewport and the active window's frame viewport come from one
 /// reconcile pass.
+#[cfg(test)]
 pub(crate) fn reconcile_held_viewports<'a>(
     panes: &mut crate::app::PaneMap,
     held: impl IntoIterator<Item = (u64, &'a Parser)>,

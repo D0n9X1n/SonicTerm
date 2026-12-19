@@ -438,6 +438,8 @@ pub(super) const PANE_PARSER_LOCKS: &[(&str, usize)] = &[
 /// the event-loop thread, and the counting helper that lock_parser wraps.
 pub(super) const WORKER_LOCK_SECTIONS: &[(&str, &str)] = &[
     ("app/spawn_pane.rs", "process_pane_vt_batch_with"),
+    // Only the VT producer may wait for the parser to freeze text.
+    ("app/spawn_pane_snapshot.rs", "capture_worker_view"),
     // The worker aborting an expired clipboard stream, between batches on the same thread.
     ("app/spawn_pane_vt.rs", "expire_clipboard_stream"),
     ("app/frame_counters.rs", "lock_counted"),
@@ -454,6 +456,17 @@ pub(super) fn event_loop_pane_parser_locks_go_through_lock_parser() {
     let problems =
         parser_lock_audit(&sources, NON_PARSER_LOCKS, PANE_PARSER_LOCKS, WORKER_LOCK_SECTIONS);
     assert!(problems.is_empty(), "{problems:#?}");
+}
+
+// Pin the entire worker-only exemption. Local production and rendering may never wait on these locks.
+#[test]
+fn only_the_vt_snapshot_capture_waits_for_the_parser() {
+    let source = to_lf(include_str!("spawn_pane_snapshot.rs"));
+    let capture = function_range(&source, "capture_worker_view").unwrap();
+    let locks = plain_locks(&source[capture.clone()], &[]);
+    let receivers: Vec<_> = locks.iter().map(|(_, receiver)| receiver.as_str()).collect();
+    assert_eq!(receivers, ["parser"]);
+    assert!(plain_locks(&source, &[capture]).is_empty());
 }
 
 #[test]

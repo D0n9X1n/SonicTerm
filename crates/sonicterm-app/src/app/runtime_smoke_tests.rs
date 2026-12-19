@@ -32,12 +32,44 @@ fn marker_command_cannot_pass_from_terminal_echo() {
 
 #[test]
 fn marker_detection_reads_the_live_grid() {
-    // Protect the production observation seam rather than accepting a PTY write or process launch as success.
+    // The parser-side marker predicate must distinguish the command from its output.
     let mut parser = Parser::new(Grid::new(80, 4));
     parser.advance(b"prompt$ printf '__SONICTERM_SMOKE_%s__' '42'\r\n");
     assert!(!grid_contains_marker(parser.grid(), "__SONICTERM_SMOKE_42__"));
     parser.advance(b"__SONICTERM_SMOKE_42__\r\n");
     assert!(grid_contains_marker(parser.grid(), "__SONICTERM_SMOKE_42__"));
+}
+
+// The startup shell can scroll its marker away before the first draw. History is
+// evidence only in the matching publication and scanning ends with the startup scope.
+#[test]
+fn startup_marker_uses_published_history_and_expires_before_recovery() {
+    let mut smoke = RuntimeSmokeState::new(42);
+    let mut app = crate::app::App::new(Default::default(), Default::default(), Default::default());
+    let pane_id = app.__test_seed_tab("startup");
+    let pane = app.registry.pane_mut(pane_id).unwrap();
+    smoke.enroll_startup_marker(pane_id, pane);
+    smoke.begin_marker_wait();
+    assert!(pane.adopt_display_view());
+    let first = pane.display_view().unwrap().clone();
+    assert_eq!(first.payload.recovery_mark(pane_id, smoke.marker()).unwrap().marker_rows, 0);
+    pane.hide_display();
+    pane.activate_display();
+    smoke.refresh_startup_marker(&mut app.registry);
+    let pane = app.registry.pane_mut(pane_id).unwrap();
+    pane.parser.lock().advance(format!("{}{}", smoke.marker(), "\r\n".repeat(30)).as_bytes());
+    pane.display_changed();
+    assert!(pane.adopt_display_view());
+    let drawn = pane.display_view().unwrap();
+    let facts = drawn.payload.recovery_mark(pane_id, smoke.marker()).unwrap();
+    assert_eq!((facts.marker_rows, facts.visible), (1, false));
+    assert!(drawn.payload.recovery_mark(pane_id + 1, smoke.marker()).is_none());
+    smoke.begin_present_wait(4);
+    assert!(!smoke.observe_presented_frame(4));
+    assert!(smoke.observe_presented_frame(5));
+    pane.display_changed();
+    assert!(pane.adopt_display_view());
+    assert!(pane.display_view().unwrap().payload.recovery_proof.is_none());
 }
 
 #[test]
@@ -468,7 +500,7 @@ fn frame_scenario_skips_warm_phases_and_uses_real_render_attempts() {
         "\n",
         include_str!("window_event_redraw.rs")
     );
-    let begin = main.find("r.render_releasing(").unwrap();
+    let begin = main.find("self.draw_projected(").unwrap();
     // The render lap is found by its label, so the timer binding's name is free to change.
     assert!(
         main[begin..].find("smoke.note_render_attempt()").unwrap()
@@ -534,7 +566,7 @@ fn typed_redraws_preserve_both_smoke_attempt_observations() {
         ),
         include_str!("child_window_redraw.rs"),
     ] {
-        let call = source.find("r.render_releasing(").unwrap();
+        let call = source.find("self.draw_projected(").unwrap();
         let result = source[call..].find("outcome.into_render_result()").unwrap() + call;
         let observed = source[call..].find("smoke.note_render_attempt()").unwrap() + call;
         // Each file names its timer binding its own way, so the render lap is found by label.

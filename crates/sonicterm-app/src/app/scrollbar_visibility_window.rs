@@ -151,7 +151,7 @@ impl super::super::WindowState {
         mode: ScrollbarMode,
         now: Instant,
     ) {
-        self.thumb_binding = None;
+        self.cancel_thumb();
         self.scrollbar_drag = Some(drag);
         self.retarget_scrollbars(mode, now);
     }

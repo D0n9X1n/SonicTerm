@@ -246,14 +246,21 @@ impl GraphicsLedger {
 
 /// A renderer's graphics ledger, shared with the present pipeline that grows its own buffers.
 ///
-/// Cloning shares the same ledger. Every operation takes the one lock briefly and never calls
-/// out while holding it, so it nests under no other lock.
+/// Cloning shares the same ledger. Reads and writes of the totals take one lock briefly
+/// and never call out while holding it, so it nests under no other lock.
 #[derive(Debug, Clone, Default)]
 pub struct GraphicsLedgerHandle {
     inner: Arc<Mutex<GraphicsLedger>>,
 }
 
 impl GraphicsLedgerHandle {
+    /// Whether both handles share one renderer's ledger, without locking or reading its totals.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn same_ledger(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     /// Install a request of `bytes` standing for `resources` GPU resources into `slot`, releasing
     /// what the slot held.
     pub(crate) fn replace(&self, slot: GraphicsSlot, bytes: u64, resources: u64) {

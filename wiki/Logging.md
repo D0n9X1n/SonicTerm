@@ -471,27 +471,36 @@ previous snapshot and takes deltas.
 | `surface_retry` | count | attempts that hit a surface retry |
 | `stopped` | count | attempts that found the GPU device stopped |
 | `failed` | count | attempts that failed |
-| `contention_parser` | count | frame collections that found a visible pane's parser lock busy |
-| `contention_images` | count | frame collections that held every visible parser but found an image store busy |
-| `contention_budget_expired` | count | frame collections whose shared parser deadline had already passed before a later pane was probed, as when the thread was preempted between panes; disjoint from `contention_parser`, which counts a pane that was probed and offered time, so the three contention counts sum to the failed collections |
-| `miss_pane_0`, `miss_pane_1`, `miss_pane_2`, `miss_pane_3_plus` | count | failed collections by the visible-pane order index (layout order) of the pane that missed; panes 3 and later share the last count |
+| `snapshot_collections` | count | whole-window snapshot collection attempts on a valid layout, including pending attempts; count once per window, not per pane |
+| `snapshot_pending` | count | failed subset of `snapshot_collections`: at least one visible pane lacks a compatible committed view, including an image revision that requires newer text. This adds neither a parser wait sample nor a contention miss |
+| `snapshot_image_misses` | count | snapshot collections with compatible text but a busy visible image store. Count once per window draw, disjoint from `snapshot_pending`; neither adds a guarded wait or miss. |
+| `contention_parser` | count | guarded collections that probed a visible pane's parser lock but found it busy |
+| `contention_images` | count | guarded collections that held every visible parser but found an image store busy |
+| `contention_budget_expired` | count | guarded collections whose shared parser deadline expired before a later pane could be probed. The three contention counts are disjoint and sum to the failed guarded collections |
+| `miss_pane_0`, `miss_pane_1`, `miss_pane_2`, `miss_pane_3_plus` | count | failed guarded collections by the visible-pane order index (layout order) of the pane that missed; panes 3 and later share the last count |
 | `defer_timeout` | count | redraws deferred because a surface timeout is pending within the frame period |
 | `defer_contention` | count | redraws deferred by the lock-contention retry floor |
-| `defer_sync` | count | redraws held because a visible pane's synchronized update (DEC 2026) was open, at admission or by the recheck under the parser guards |
+| `defer_sync` | count | redraws held by a visible synchronized update (DEC 2026) at admission or the frozen epoch recheck |
 | `defer_streaming` | count | redraws deferred by streaming-output pacing |
 | `stream_clock_exempt` | count | hardware attempts for new input that settled without presenting and kept the streaming clock, so the echo they waited for is not paced from them |
 | `display_link_ticks` | count | display-link ticks the window accepted: the tick's generation was the running link's and a `Link` admission was pending; stale ticks are not counted |
 | `display_link_admissions` | count | display-link-paced streaming frames admitted by a tick |
 | `display_link_fallbacks` | count | display-link-paced streaming frames admitted by the two-period fallback ceiling because no tick came |
 | `contention_retry_armed` | count | lock-contention retries armed |
-| `dirt_ack_dropped` | count | presented-frame receipts dropped at the next collection because the pane was not held, its parser changed, or its grid was resized or switched screens after assembly; output written after assembly does not drop a receipt, it only keeps the rows it dirtied. Each drop costs a later re-assembly, never pixels |
+| `dirt_ack_dropped` | count | guarded receipt drops; native snapshot draws do not use this pending set |
 | `native_request_redraw` | count | native redraw requests for the window, on every request path; a dispatch's requests reach the totals when it ends, so a window line shows them one dispatch late (`final=1` lines are complete) |
 | `user_request_redraw` | count | output events serviced for the window: `PaneOutput` from a VT worker's flush (at most one outstanding per pane) and `RequestRedraw` from a harness or test, counted before the visible-output filter |
 | `redraw_requested` | count | `RedrawRequested` events for the window |
 | `present_interval` | ms histogram | time between consecutive presented frames |
 | `handler` | ms histogram | each `window_event` dispatch for the window |
 | `flush_to_redraw` | ms histogram | oldest pending flush to the first redraw of a window that shows the pane |
-| `parser_lock_wait` | us histogram | each frame collection's time taking its parsers, from its first acquisition to its last guard or its miss; its count is the window's collections, the denominator of a failed-collection fraction |
+| `parser_lock_wait` | us histogram | time spent acquiring visible parser guards, ending at the last guard or a miss. One sample per guarded collection, successful or not; the sample count is the denominator for guarded failures only |
+
+Both native roles use snapshot collection. `snapshot_collections` includes pending
+views and busy image stores; the two failure counts are disjoint. Absent fields
+on an older base are `n/a`, not measured zeros. Native draws add no guarded
+collection, wait, miss, custody, dispatch interval or UI span. The corresponding
+fields describe guarded comparisons only, not the total number of renderer calls.
 
 The four `defer_*` counts record the rule that won. The rules are checked in
 that order, and a later one is never evaluated once an earlier one holds, so each
@@ -530,13 +539,13 @@ coalesced flushes.
 | `ui_guard_custody_ns` | count (ns) | summed time a frame held any parser guard, from the first guard acquired to the last released, over every collection that took a guard, early failures included |
 | `ui_guard_custodies` | count | collections that took at least one parser guard |
 | `frame_dispatch_ns` | count (ns) | summed time from a frame's first parser guard to the return of the renderer call, over frames that reached the renderer |
-| `frame_dispatches` | count | frames that reached the renderer |
+| `frame_dispatches` | count | guarded frames that reached the renderer |
 | `frame_dispatch_failed_ns` | count (ns) | summed time from the first parser guard to the release, over collections that took a guard but never reached the renderer (contention, a synchronized-output hold, a reconcile failure, no renderer); their own population |
 | `frame_dispatches_failed` | count | those failed collections |
 | `ui_parser_wait` | µs histogram | the wait for each of those locks |
 | `search_edit_parser_wait`, `search_edit_parser_hold` | µs histograms | from just before the search handler locks the active pane's parser to acquisition, and from acquisition through release, respectively |
 | `search_edit_dispatch` | µs histogram | the key or committed-text handler that took that lock, through its redraw request; includes wait and hold, not presentation |
-| `search_edit_prepare`, `search_edit_apply`, `search_redraw_prepare` | µs histograms | respectively: prepare the old query before input; apply input and refocus; prepare the current query inside an already-held redraw guard (no acquisition wait) |
+| `search_edit_prepare`, `search_edit_apply`, `search_redraw_prepare` | µs histograms | prepare the prior query before input; apply input and refocus; prepare the displayed query. The last histogram includes producer work; native redraw adopts it without scanning |
 | `search_edit_prepare_refreshes`, `search_redraw_prepare_refreshes` | count | preparations that refreshed for revision or identity; a cache hit is not a refresh, and even a refresh can visit zero rows |
 | `search_edit_prepare_full_scans`, `search_edit_prepare_rows_scanned`; `search_edit_apply_full_scans`, `search_edit_apply_rows_scanned`; `search_redraw_prepare_full_scans`, `search_redraw_prepare_rows_scanned` | count | whole-history passes visiting rows and total rows visited in each stage; rows include incremental refreshes |
 | `search_edit_prepare_stamp_checks`, `search_redraw_prepare_stamp_checks` | count | row stamps inspected during incremental preparation before an edit or redraw, including rows skipped by the matcher |
@@ -658,7 +667,7 @@ renderer that collected it.
 | `tab_title_prepares` | count | tab titles fitted and shaped on a title-cache miss, one per title per assembly pass; their shaping requests also count in `shape_requests` |
 | `chrome_run_reuses` | count | chrome-run lookups (the search overlay's icon and label measures and draws) served from the chrome-run cache with no shaping, one per lookup inside the assembly pass |
 | `chrome_run_prepares` | count | chrome-run lookups that shaped, one per lookup inside the assembly pass; their shaping requests also count in `shape_requests` |
-| `render_attempts`, `render_attempts_presented` | count | `render_releasing` calls, and those that presented |
+| `render_attempts`, `render_attempts_presented` | count | releasing renderer calls, and those that presented |
 | `render_attempt_ns`, `render_attempt_shape_ns`, `render_attempt_raster_ns` | ns | time inside those calls, and the shaping and rasterizing time spent inside them |
 | `render_attempt_shape_requests`, `render_attempt_raster_calls`, `render_attempt_raster_tiles` | count | shaping requests, rasterizer calls and tiles inside those calls |
 | `apply_attempts`, `apply_attempts_presented`, `apply_attempt_*` | as `render_*` | the same for the render attempts that carried a fallback generation apply |
@@ -678,7 +687,7 @@ title or chrome run served from its cache makes no request.
 
 Each fallback generation apply is carried by exactly one render attempt: a
 preparation that applies a newer generation owes it, and the next
-`render_releasing` call takes it, however many preparations or copies of the
+releasing render call takes it, however many preparations or copies of the
 font token come between. A retry is a later call and carries none. A helper the
 same renderer opens during an attempt, such as notification text layout, joins
 that attempt; another renderer's work does not. Every `_ns` field is summed
@@ -722,7 +731,8 @@ Opted-in S13 counters runs also read the clock immediately before and after
 `unlock_fair`. At each of the first three takes, `sonic::perf_release` writes
 `release_bounds` JSON at WARN after the buffers are detached. Worker rows count
 checked V1 records and list section IDs and both bounds when the upper duration
-reaches 2 ms. UI rows list failed collection and pane IDs, probe start, deadline,
+reaches 2 ms. Native UI rows have no misses. For guarded comparisons, UI rows
+list failed collection and pane IDs, probe start, deadline,
 observed end and kind (0 skipped, 1 expired after probe, 2 timed out, 3 acquired
 late). A timeout needs an extra clock read. Both rows include drops. Each worker
 keeps its first 128 candidates without overwriting them. An unreadable clock
@@ -872,8 +882,8 @@ returns a nonzero arming id and re-arming a pane replaces its watch. With the ga
 off, or for an unknown pane, an empty or over-long marker (more than 128 bytes)
 or a phase of no updates, nothing is armed.
 
-Each main-window attempt that passes the guarded synchronized-output recheck
-copies, under the frame's parser guards, each watched pane's state: its
+Each main-window attempt that passes the synchronized-output recheck
+reads each watched pane's installed publication: its
 `resets`, `epoch` and `set`, whether the sentinel and the prompt show from the
 cursor's row up to 8 rows above it, and why the frame was admitted. Only an
 attempt that presents writes them, one WARN line per watched pane on
@@ -1031,7 +1041,7 @@ SonicTerm's own seams do not count.
 | `graphics_renderers` | per-renderer requested bytes and resource counts by class (`surface`, `frame_texture`, `glyph_atlas`, `image_atlas`, `present_buffers`), sorted like `renderers`, each ending with `surface_count=exact` (Metal, DX12) or `estimated` (Vulkan, GL); `none` before a renderer exists |
 | `graphics_requested_created` / `graphics_requested_released` | requested bytes and resources created and released per class since each live renderer was built, summed across live renderers; a dropped renderer's totals are in its `renderer graphics teardown` record |
 | `graphics_os_unavailable_reason` | why the OS query gave no figure when it declined (for example, two DXGI adapters share the renderer's vendor and device ids); `none` otherwise |
-| `program_metadata_bytes` | the session's OSC 7501 program-status records and OSC 1337 user variables, a pane seam `session_total_bytes` includes |
+| `program_metadata_bytes` | OSC 7501 status records, OSC 1337 user variables and frozen display metadata across sampled panes, included in `session_total_bytes` |
 
 The graphics fields come after every earlier field, and `program_metadata_bytes`
 after them, so the fields before each keep their names and order. When a renderer drops, it writes one `renderer graphics
@@ -1123,15 +1133,15 @@ The nine seam fields are disjoint and sum to `total_bytes`:
 
 | Field | What it owns | First response |
 | --- | --- | --- |
-| `grid_visible_bytes` | current screen rows, prompts, rare attributes and grid containers, plus the shared view counter, viewport slots and rows held only by views; each allocation counts once | check again after views release their rows; the screen itself stays charged |
+| `grid_visible_bytes` | Current screen rows, prompts, rare attributes and grid containers. The shared view counter, viewport slots, rows held only by views and the following slices add bytes, not rows. The UI’s presented stamp slice covers the live prefix, including holes. The coalesced queued clearance slice and any slice taken by the producer each hold one ceiling slot per live screen row at allocation. Each allocation counts once, including across handoff. | check again after views release their rows; the screen itself stays charged |
 | `grid_history_bytes` | retained scrollback | lower `scrollback` if needed |
 | `grid_alternate_bytes` | saved primary-screen rows and history while the alternate screen is active | leave the full-screen program |
 | `parser_bytes` | in-flight escape or media-capture buffers | recheck the next sample; normally transient |
-| `hyperlink_bytes` | interned OSC 8 URI and id strings | no action; bounded and reclaimed when links leave retained history |
+| `hyperlink_bytes` | Live OSC 8 registry tables and interned URI and client id allocations | The registry is bounded. On admission pressure it can reclaim unreferenced links; reset clears it. |
 | `inline_media_bytes` | decoded inline images retained by panes | display fewer images or close image-heavy panes |
 | `pty_output_bytes` | local PTY output queued or in flight | let output drain |
 | `pty_input_bytes` | input queued toward the shell or being written (usually a large paste), plus resident parser replies; spilled replies are not included | let the shell drain it |
-| `program_metadata_bytes` | OSC 7501 program-status records and OSC 1337 user variables: vector capacity, record blocks and strings; persistent, never reclaimed by a capture cancel | no action; bounded per pane and replaced or cleared by the program |
+| `program_metadata_bytes` | Capped OSC 7501 records and OSC 1337 user variables, plus frozen colors, titles, directory buffers, link table headers and estimated buckets, weak index capacity and one lazy counter per parser. Each OSC 8 string allocation held by frozen tables but no longer by the registry counts once across all readers, in bytes only. | Capture cancellation does not reduce this field. Recheck after the last reader releases its payload. Sampling prunes expired tables; the counter stays while the parser lives. |
 
 Read `largest_seam` first, then compare at least five consecutive samples. A
 large flat working set is different from a value that rises every sample. Pane

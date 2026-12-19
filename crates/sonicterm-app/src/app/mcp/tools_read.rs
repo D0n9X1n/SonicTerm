@@ -184,8 +184,8 @@ fn pane_summary(
         pane["details"] = json!("skipped");
         return pane;
     }
-    let Some(guard) = entry.parser.try_lock_for(wait) else {
-        // When: `try_lock_for` misses, the pane is listed without its live details.
+    let Some(guard) = entry.try_parser_for(wait) else {
+        // When: `try_parser_for` misses, the pane is listed without its live details.
         pane["busy"] = json!(true);
         return pane;
     };
@@ -301,7 +301,7 @@ pub(crate) fn read_with_generation(
     let generation = entry.output_generation.load(Ordering::Acquire);
     #[cfg(test)]
     READ_HOOK.with_borrow(|hook| hook.as_ref().map(|hook| hook()));
-    let mut snapshot = read_pane(&entry.parser, mode, limits);
+    let mut snapshot = read_pane(entry, mode, limits);
     // The JSON is built after the parser was released; each line's text moves into it, and the
     // snapshot keeps its row tokens and counts for the caller's summary.
     let lines = snapshot.lines.iter_mut().map(|line| std::mem::take(&mut line.text)).collect();
@@ -863,8 +863,8 @@ pub(crate) fn inspect(
         }
         return check;
     }
-    let Some(guard) = entry.parser.try_lock_for(super::read::PARSER_WAIT) else {
-        // When: `try_lock_for` misses within `PARSER_WAIT`, the scan waits for the next check.
+    let Some(guard) = entry.try_parser_for(super::read::PARSER_WAIT) else {
+        // When: `try_parser_for` misses within `PARSER_WAIT`, the scan waits for the next check.
         return TailCheck::Busy;
     };
     let grid = guard.grid();
@@ -938,7 +938,7 @@ fn match_tail(
     regex: &regex::Regex,
     after: Option<RowToken>,
 ) -> (TailCheck, Option<super::scan::ScanCursor>) {
-    let snapshot = read_pane(&entry.parser, ReadMode::Tail, ReadLimits::clamped(None, None));
+    let snapshot = read_pane(entry, ReadMode::Tail, ReadLimits::clamped(None, None));
     // The scan rereads the tail's newest line, which output may still extend; a pane with no text
     // yet reads from its oldest row, so output written anywhere on the screen is scanned. Rows
     // above the cursor were examined and can no longer change; the cursor's row and below may.

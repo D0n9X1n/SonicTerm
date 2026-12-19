@@ -6,15 +6,9 @@ use std::time::Instant;
 
 use super::*;
 
-/// A parser on a private staging pool and a `cols` x `rows` grid with a scrollback limit.
-fn parser(cols: u16, rows: u16) -> Arc<Mutex<Parser>> {
-    let mut grid = Grid::new(cols, rows);
-    grid.set_scrollback_limit(200_000);
-    Arc::new(Mutex::new(Parser::new_with_staging_pool(
-        grid,
-        None,
-        sonicterm_vt::vt::CaptureStagingPool::new(),
-    )))
+/// An entry on a private staging pool and a `cols` x `rows` grid with a scrollback limit.
+fn entry(cols: u16, rows: u16) -> PaneEntry {
+    crate::app::mcp::test_entry(cols, rows, 200_000)
 }
 
 /// The texts of a read's lines.
@@ -26,8 +20,8 @@ fn texts(snapshot: &ReadSnapshot) -> Vec<&str> {
 /// leaves out the blank rows below the prompt.
 #[test]
 fn a_tail_joins_soft_wraps_and_skips_blank_rows() {
-    let pane = parser(10, 6);
-    pane.lock().advance(b"first\r\n0123456789abcd\r\n$ ");
+    let pane = entry(10, 6);
+    pane.parser.lock().advance(b"first\r\n0123456789abcd\r\n$ ");
     let read = read_pane(&pane, ReadMode::Tail, ReadLimits::clamped(None, None));
     assert_eq!(texts(&read), vec!["first", "0123456789abcd", "$"]);
     assert!(!read.truncated && !read.busy);
@@ -36,8 +30,8 @@ fn a_tail_joins_soft_wraps_and_skips_blank_rows() {
 /// A screen read keeps one line per visible row.
 #[test]
 fn a_screen_read_keeps_each_row() {
-    let pane = parser(10, 3);
-    pane.lock().advance(b"0123456789abcd");
+    let pane = entry(10, 3);
+    pane.parser.lock().advance(b"0123456789abcd");
     let read = read_pane(&pane, ReadMode::Screen, ReadLimits::clamped(None, None));
     assert_eq!(texts(&read), vec!["0123456789", "abcd", ""]);
     assert_eq!(read.size, (10, 3));
@@ -47,9 +41,9 @@ fn a_screen_read_keeps_each_row() {
 /// budget, and says it was truncated.
 #[test]
 fn a_tail_over_huge_scrollback_stays_within_its_caps() {
-    let pane = parser(40, 10);
+    let pane = entry(40, 10);
     {
-        let mut guard = pane.lock();
+        let mut guard = pane.parser.lock();
         for line in 0..100_000 {
             guard.advance(format!("line {line}\r\n").as_bytes());
         }
@@ -67,8 +61,8 @@ fn a_tail_over_huge_scrollback_stays_within_its_caps() {
 /// runners stall for tens of milliseconds; an unbounded wait would take the whole 2 s.
 #[test]
 fn a_held_parser_returns_busy_quickly() {
-    let pane = parser(10, 3);
-    let held = std::sync::Arc::clone(&pane);
+    let pane = entry(10, 3);
+    let held = std::sync::Arc::clone(&pane.parser);
     let (locked, wait_for_lock) = std::sync::mpsc::channel();
     let holder = std::thread::spawn(move || {
         let _guard = held.lock();
@@ -88,11 +82,11 @@ fn a_held_parser_returns_busy_quickly() {
 /// completed command the read says so.
 #[test]
 fn the_last_command_is_read_from_its_span() {
-    let pane = parser(20, 8);
+    let pane = entry(20, 8);
     let empty =
         read_pane(&pane, ReadMode::LastCommand { seq: None }, ReadLimits::clamped(None, None));
     assert!(empty.no_command);
-    pane.lock().advance(
+    pane.parser.lock().advance(
         b"\x1b]133;A\x07$ \x1b]133;B\x07make\r\n\x1b]133;C\x07built\r\nok\r\n\x1b]133;D;2\x07$ ",
     );
     let read =
@@ -105,8 +99,8 @@ fn the_last_command_is_read_from_its_span() {
 /// because the record lives on the primary screen.
 #[test]
 fn the_last_command_is_found_on_the_alternate_screen() {
-    let pane = parser(20, 8);
-    pane.lock().advance(
+    let pane = entry(20, 8);
+    pane.parser.lock().advance(
         b"\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n\x1b]133;C\x07a.txt\r\n\x1b]133;D;0\x07$ \x1b[?1049hvim",
     );
     let read =
@@ -119,8 +113,9 @@ fn the_last_command_is_found_on_the_alternate_screen() {
 /// A command whose output has no trailing newline keeps it: the D row is read up to D's column.
 #[test]
 fn output_on_the_d_row_is_kept() {
-    let pane = parser(20, 8);
-    pane.lock()
+    let pane = entry(20, 8);
+    pane.parser
+        .lock()
         .advance(b"\x1b]133;A\x07$ \x1b]133;B\x07printf hi\r\n\x1b]133;C\x07hi\x1b]133;D;0\x07$ ");
     let read =
         read_pane(&pane, ReadMode::LastCommand { seq: None }, ReadLimits::clamped(None, None));
@@ -130,8 +125,8 @@ fn output_on_the_d_row_is_kept() {
 /// A soft wrap keeps the spaces at its boundary, and zero-width marks stay on their character.
 #[test]
 fn wraps_keep_spaces_and_combining_marks() {
-    let pane = parser(5, 4);
-    pane.lock().advance("ab   cd\r\ne\u{301}".as_bytes());
+    let pane = entry(5, 4);
+    pane.parser.lock().advance("ab   cd\r\ne\u{301}".as_bytes());
     let read = read_pane(&pane, ReadMode::Tail, ReadLimits::clamped(None, None));
     assert_eq!(texts(&read), vec!["ab   cd", "e\u{301}"]);
 }
@@ -140,8 +135,8 @@ fn wraps_keep_spaces_and_combining_marks() {
 /// whole or not at all, never shortened.
 #[test]
 fn a_tight_cap_never_drops_spaces_at_a_wrap() {
-    let pane = parser(5, 4);
-    pane.lock().advance(b"ab   cd");
+    let pane = entry(5, 4);
+    pane.parser.lock().advance(b"ab   cd");
     // "ab   cd" plus its newline is 8 bytes.
     let read = read_pane(&pane, ReadMode::Tail, ReadLimits::clamped(None, Some(8)));
     assert_eq!(texts(&read), vec!["ab   cd"]);
@@ -153,9 +148,9 @@ fn a_tight_cap_never_drops_spaces_at_a_wrap() {
 /// of them under a small cap stops the read instead of being built and then rejected.
 #[test]
 fn wrapped_blanks_count_before_they_are_copied() {
-    let pane = parser(80, 400);
+    let pane = entry(80, 400);
     let line = format!("a{}b", " ".repeat(30_000));
-    pane.lock().advance(line.as_bytes());
+    pane.parser.lock().advance(line.as_bytes());
     let read = read_pane(&pane, ReadMode::Tail, ReadLimits::clamped(None, Some(3)));
     assert!(read.lines.is_empty() && read.truncated);
     // With room for it, the same line reads whole, blanks included.
@@ -166,7 +161,7 @@ fn wrapped_blanks_count_before_they_are_copied() {
 /// A tail over a screen of blank rows visits at most the cell budget and says it was cut short.
 #[test]
 fn blank_rows_count_against_the_cell_budget() {
-    let pane = parser(1000, 100);
+    let pane = entry(1000, 100);
     let read = read_pane(&pane, ReadMode::Tail, ReadLimits::clamped(None, None));
     assert!(read.lines.is_empty());
     assert!(read.truncated, "100,000 blank cells pass the 32,768-cell budget");
@@ -176,16 +171,8 @@ fn blank_rows_count_against_the_cell_budget() {
 /// truncated.
 #[test]
 fn surviving_output_is_read_after_the_c_row_left_history() {
-    let pane = Arc::new(Mutex::new(Parser::new_with_staging_pool(
-        {
-            let mut grid = Grid::new(10, 2);
-            grid.set_scrollback_limit(1);
-            grid
-        },
-        None,
-        sonicterm_vt::vt::CaptureStagingPool::new(),
-    )));
-    pane.lock().advance(b"\x1b]133;A\x07$ \x1b]133;B\x07x\r\n\x1b]133;C\x07one\r\ntwo\r\nthree\r\nfour\x1b]133;D;0\x07");
+    let pane = crate::app::mcp::test_entry(10, 2, 1);
+    pane.parser.lock().advance(b"\x1b]133;A\x07$ \x1b]133;B\x07x\r\n\x1b]133;C\x07one\r\ntwo\r\nthree\r\nfour\x1b]133;D;0\x07");
     let read =
         read_pane(&pane, ReadMode::LastCommand { seq: None }, ReadLimits::clamped(None, None));
     assert!(read.output_truncated);
@@ -196,20 +183,21 @@ fn surviving_output_is_read_after_the_c_row_left_history() {
 /// says it was cut short, rather than copying the line first.
 #[test]
 fn copying_stops_at_the_byte_budget() {
-    let pane = parser(80, 24);
-    pane.lock().advance(&vec![b'z'; 1000]);
+    let pane = entry(80, 24);
+    pane.parser.lock().advance(&vec![b'z'; 1000]);
     let read = read_pane(&pane, ReadMode::Tail, ReadLimits::clamped(None, Some(1)));
     assert!(read.lines.is_empty());
     assert!(read.truncated);
-    let copy = row_cells_text_capped(&pane.lock().grid().row_at_abs(0).unwrap().clone(), 80, 5);
+    let copy =
+        row_cells_text_capped(&pane.parser.lock().grid().row_at_abs(0).unwrap().clone(), 80, 5);
     assert_eq!((copy.text.as_str(), copy.cut), ("zzzzz", true));
 }
 
 /// Wide characters contribute one character, not their right-half spacer.
 #[test]
 fn wide_characters_are_read_once() {
-    let pane = parser(10, 2);
-    pane.lock().advance("日本x".as_bytes());
+    let pane = entry(10, 2);
+    pane.parser.lock().advance("日本x".as_bytes());
     let read = read_pane(&pane, ReadMode::Screen, ReadLimits::clamped(None, None));
     assert_eq!(read.lines[0].text, "日本x");
 }

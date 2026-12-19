@@ -285,6 +285,13 @@ pub struct FrameStatsSink {
 }
 
 impl FrameStatsSink {
+    /// Whether two handles share the same renderer's counters, without locking them.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn same_sink(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.stats, &other.stats)
+    }
+
     /// The statistics so far; every closed scope's notes are already in.
     pub fn snapshot(&self) -> FrameStats {
         *self.stats.lock().unwrap_or_else(std::sync::PoisonError::into_inner)

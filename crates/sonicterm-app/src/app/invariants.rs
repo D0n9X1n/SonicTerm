@@ -2,17 +2,14 @@
 //! CLAUDE.md §4.
 //!
 //! These helpers exist so that violations of the rules trip in tests rather
-//! than as production deadlocks / CPU pin / dropped frames. All checks compile
-//! out in release builds via `cfg(debug_assertions)`, so they impose zero
-//! runtime cost on shipped binaries.
+//! than as production deadlocks / CPU pin / dropped frames. Projection probes are
+//! test-only; the other debug assertions compile out of shipping builds.
 //!
 //! Three invariants are guarded:
 //!
-//! 1. **Render path never blocks on the parser mutex.** §4 says the redraw
-//!    handler MUST use `try_lock()`, never `lock()`. [`assert_render_try_lock`]
-//!    accepts an `Option<Guard>` (the result of `try_lock`) and is the
-//!    canonical render-path entry; calling the blocking-lock variant
-//!    [`assert_render_lock_forbidden`] panics in debug.
+//! 1. **Native redraw never acquires a parser.** Test and test-support builds scope
+//!    the entire event and reject even an unsuccessful parser probe. The renderer
+//!    reads installed text and takes only nonblocking image snapshots.
 //!
 //! 2. **PTY-thread redraw coalescer respects a minimum interval.** §4 /
 //!    bound consecutive redraw requests apart so the OS does not flag the app
@@ -33,34 +30,48 @@ use std::time::Instant;
 // 1. Render-path no-lock invariant
 // ---------------------------------------------------------------------------
 
-/// Asserts that the render path used `try_lock` (not `lock`) on the parser
-/// mutex. `guard_result` is the value returned by `parking_lot::Mutex::try_lock`
-/// — a `None` simply means "another thread holds the lock, skip this frame",
-/// which is the expected fallback. This helper is a no-op in release builds.
-///
-/// The function deliberately accepts the `Option` so the render call sites
-/// keep the existing pattern `match arc.try_lock() { Some(g) => ..., None =>
-/// defer }` — calling this from a `lock()` call site is a type error because
-/// `lock()` returns a guard, not an `Option`.
-#[inline]
-pub fn assert_render_try_lock<T>(_guard_result: &Option<parking_lot::MutexGuard<'_, T>>) {
-    // The very existence of an `Option<Guard>` here is the proof — `lock()`
-    // returns a `MutexGuard`, not an `Option`. This is the type-system half
-    // of the invariant.
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static PROJECTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Panics in debug builds if the render path ever tries to take a blocking
-/// `lock()` on the parser. Release builds allow the call (to preserve the old
-/// behaviour for any non-render path that legitimately needs blocking access),
-/// but in debug builds this is a hard error with a message pointing at
-/// CLAUDE.md §4.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) struct ProjectionScope {
+    previous: bool,
+    // Only the entering thread can restore its own projection state.
+    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+/// Forbid live parser acquisition throughout a frozen capture or presentation.
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub(super) fn projecting() -> ProjectionScope {
+    ProjectionScope { previous: PROJECTING.replace(true), _thread: std::marker::PhantomData }
+}
+
+// Lifecycle: ProjectionScope drop restores the previous PROJECTING flag even on unwind.
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for ProjectionScope {
+    fn drop(&mut self) {
+        PROJECTING.set(self.previous);
+    }
+}
+
+/// Check before acquisition so a failed probe is visible even without dispatch counters.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn parser_attempt() {
+    assert!(!PROJECTING.get(), "parser acquisition during projection");
+}
+
+/// Type-check a nonblocking mutex result for compatibility callers. Native redraws
+/// cannot use this helper as authorization to probe a parser.
+#[inline]
+pub fn assert_render_try_lock<T>(_guard_result: &Option<parking_lot::MutexGuard<'_, T>>) {}
+
+/// Reject a blocking render-path parser lock in debug builds.
 #[inline]
 pub fn assert_render_lock_forbidden() {
-    debug_assert!(
-        false,
-        "lock() called from render path is forbidden — use try_lock per CLAUDE.md §4 \
-         (blocking lock() deadlocked the macOS main thread under shell-startup output bursts)"
-    );
+    debug_assert!(false, "lock() called from render path is forbidden — use installed text");
 }
 
 // ---------------------------------------------------------------------------

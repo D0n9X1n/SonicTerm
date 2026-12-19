@@ -156,31 +156,24 @@ shows new output or changed command chrome.
 
 #### Rendering
 
-Both window roles use the app-local `VisibleFrameSources` collector. It validates
-the active layout or reuses its membership check for the same map revision. It
-always reads the current visible parser and image handles and viewport metadata.
-It probes visible parsers with `try_lock` and waits for busy ones under a shared
-2 ms deadline. It then probes only those panes' image stores and takes a snapshot
-of each list: a shared `Arc`, not a copy of its
-entries. The decoder copies a list only when it changes one a frame still holds. Inactive-tab and zoom-hidden image stores cannot defer
-the visible frame and are not cloned. The owned handles outlive the guards through
-ordinary borrows, without a lifetime cast. The shared builder creates real
-`PaneRender` grid borrows and moves each image snapshot once, inside the frame source
-(`HeldFrameSource`) that owns the parser guards. `GpuRenderer::render_releasing` borrows the
-panes from that source exactly once, to assemble the frame. The guards drop as soon as
-assembly ends, before the surface is acquired, the retained frame blitted, or the frame
-submitted and presented, so the VT worker can parse during presentation. A presented frame
-returns metadata receipts. The window applies them at its next successful collection, under
-the guards that collection holds. Any visible lock miss discards the whole collection before
-entering the existing contention retry.
+Both roles use `DisplayFrame` to validate the active layout and borrow installed
+text, terminal facts, overlays and viewport projections. A cached membership check
+requires the same map revision. No parser lock is taken during redraw. The draw
+probes visible image stores without waiting and shares each list by `Arc` until
+assembly ends. Inactive and zoom-hidden stores cannot defer the frame. A busy
+store defers the whole window. A missing view or a newer incompatible image
+batch waits for publication. Decoders copy a shared list only on mutation.
 
-`GpuRenderer::render_releasing` receives a frame source that lends visible `PaneRender` records,
-plus explicit UI arguments. A metadata-only `FramePlan` selects identity, mode, damage, clips,
+`GpuRenderer::render_snapshot_releasing` borrows visible `FramePane` records once
+through `SnapshotSource` with explicit UI arguments. The VT worker can parse during
+assembly and presentation. The App settles presented receipts against the installed
+views and sends row ceilings to their producers for clearance outside redraw.
+A metadata-only `FramePlan` selects identity, mode, damage, clips,
 viewport slots, and expected revisions; it is not a copied-grid or threaded
-renderer boundary. Production uses `PaneRender` and `WeztermPipeline`, not the
+renderer boundary. Production uses `FramePane` and `WeztermPipeline`, not the
 public compatibility `RenderInputs`/`Painter` seams. See
 [Rendering and Fonts](Rendering-and-Fonts) for frame assembly and
-[Architecture Internals](Architecture-Internals) for guard and revision rules.
+[Architecture Internals](Architecture-Internals) for publication and revision rules.
 
 #### Fonts
 

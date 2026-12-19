@@ -460,9 +460,13 @@ fn render_cleanup_child_setup_omits_loader_attachment_and_keeps_device_waker() {
 #[test]
 fn render_cleanup_main_frame_omits_inactive_cursor_sink() {
     // Main frames do not allocate an empty vector for a compatibility-only cursor setter.
-    let source = include_str!("../../sonicterm-app/src/app/window_event.rs");
-    // Main renders through exactly one releasing call and never through the compatibility wrapper.
-    assert_eq!(source.matches("r.render_releasing(").count(), 1);
+    let owner = include_str!("../../sonicterm-app/src/app/window_event.rs");
+    assert_eq!(owner.matches("self.draw_projected(").count(), 1);
+    assert!(
+        !owner.contains(".set_inactive_pane_cursors(") && !owner.contains("render_with_outcome(")
+    );
+    let source = include_str!("../../sonicterm-app/src/app/frame_projection.rs");
+    assert_eq!(source.matches(".render_snapshot_releasing(").count(), 1);
     assert!(!source.contains("render_with_outcome("));
     assert!(!source.contains(".set_inactive_pane_cursors("));
 }

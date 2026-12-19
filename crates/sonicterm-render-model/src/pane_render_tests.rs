@@ -213,6 +213,9 @@ fn frozen_and_live_lends_share_displayed_rows_and_snapshot_receipt_generation() 
         assert!(Arc::ptr_eq(&pane.inline_images, &images));
         assert_eq!(pane.grid.identity(), captured.identity());
         assert_eq!(pane.grid.cursor(), captured.cursor());
+        // Live callers have no presentation ledger; they still see every dirty live bit.
+        assert!(pane.live_damage.is_none());
+        assert_eq!(pane.dirty_live_rows(), [0, 1, 2]);
         assert_eq!(
             pane.grid.dirty_rows().collect::<Vec<_>>(),
             captured.dirty_rows().collect::<Vec<_>>()
@@ -231,10 +234,13 @@ fn frozen_and_live_lends_share_displayed_rows_and_snapshot_receipt_generation() 
         assert!(captured.row_at_abs(3).is_none());
         (pane.rect_px, pane.cursor_style, pane.inline_media_revision)
     });
-    let read = [FramePane {
+    // Only two live rows are displayed. Even an empty mask must override frozen grid dirt.
+    let damage: RowSet = [0, 1].into_iter().collect();
+    let mut read = [FramePane {
         id: 7,
         rect_px: snapshot.0,
         grid: captured,
+        live_damage: Some(&damage),
         viewport_top_abs: Some(0),
         is_active: true,
         cursor_style: snapshot.1,
@@ -246,6 +252,7 @@ fn frozen_and_live_lends_share_displayed_rows_and_snapshot_receipt_generation() 
     }];
     let receipt = SnapshotSource::lend(read.as_slice(), |lent| {
         grid.row_mut(1)[0].ch = 'X';
+        assert_eq!(lent[0].dirty_live_rows(), [0, 1]);
         AckReceipt::from_read(
             0,
             lent[0].id,
@@ -253,6 +260,10 @@ fn frozen_and_live_lends_share_displayed_rows_and_snapshot_receipt_generation() 
             AckRows::Rows([0, 1].into_iter().collect()),
         )
     });
+    let clean = RowSet::new();
+    read[0].live_damage = Some(&clean);
+    assert!(read[0].dirty_live_rows().is_empty());
+    assert_eq!(read[0].grid.dirty_rows().count(), 3);
     assert_eq!(receipt.dirty_generation, frozen.dirty_generation());
     assert!(receipt.try_apply(&mut grid));
     assert_eq!(dirty(&grid), [1, 2]);

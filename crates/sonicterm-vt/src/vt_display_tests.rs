@@ -237,3 +237,321 @@ fn display_cwd_keeps_terminal_facts_within_the_inline_size_limit() {
     assert!(bytes <= 224, "TerminalFacts occupies {bytes} bytes");
     assert!(std::mem::size_of::<super::DisplayCwd>() <= std::mem::size_of::<Option<String>>());
 }
+
+/// Captures with no owned heap need neither a counter nor a reference to an existing one.
+/// Nonempty payloads share one counter per parser, independent of the number of Arc readers.
+#[test]
+fn facts_charge_is_lazy_and_reuses_the_parser_gauge() {
+    let mut parser = terminal();
+    let grid = parser.grid_mut().freeze_view(None);
+    let empty = parser.display_facts(&grid);
+    assert!(parser.facts_bytes.get().is_none());
+    assert_eq!(parser.display_facts_amount(), Default::default());
+    parser.advance(b"\x1b]2;abc\x07");
+    let grid = parser.grid_mut().freeze_view(None);
+    let first = Arc::new(parser.display_facts(&grid));
+    let gauge = parser.facts_bytes.get().unwrap();
+    let reader = Arc::clone(&first);
+    let second = parser.display_facts(&grid);
+    assert!(Arc::ptr_eq(gauge, parser.facts_bytes.get().unwrap()));
+    assert_eq!(Arc::strong_count(gauge), 3, "parser and two distinct payloads");
+    let header = 2 * size_of::<usize>() + size_of::<std::sync::atomic::AtomicUsize>();
+    let amount = |bytes: usize| sonicterm_types::ResourceAmount { bytes: header + bytes, items: 0 };
+    assert_eq!(parser.display_facts_amount(), amount(6));
+    drop((first, second));
+    assert_eq!(parser.display_facts_amount(), amount(3));
+    drop(reader);
+    assert_eq!(parser.display_facts_amount(), amount(0));
+    parser.advance(b"\x1b]2;\x07");
+    let grid = parser.grid_mut().freeze_view(None);
+    let cleared = parser.display_facts(&grid);
+    assert_eq!(cleared.title(), Some(""));
+    assert_eq!(empty.title(), None);
+    assert_eq!(Arc::strong_count(parser.facts_bytes.get().unwrap()), 1);
+}
+
+/// The gauge must outlive parser destruction without retaining the parser or its publications.
+/// Release distinct payloads on two threads, then check the remaining charge and final teardown.
+#[test]
+fn facts_charge_concurrent_release_outlives_parser() {
+    use std::sync::{atomic::Ordering, Barrier};
+    let mut parser = terminal();
+    parser.advance(b"\x1b]2;held\x07");
+    let grid = parser.grid_mut().freeze_view(None);
+    let held = parser.display_facts(&grid);
+    let local = parser.display_facts(&grid);
+    let remote = parser.display_facts(&grid);
+    let gauge = Arc::downgrade(parser.facts_bytes.get().unwrap());
+    drop(parser);
+    assert_eq!(gauge.upgrade().unwrap().load(Ordering::Relaxed), 12);
+    let start = Barrier::new(2);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            start.wait();
+            drop(remote);
+        });
+        start.wait();
+        drop(local);
+    });
+    assert_eq!(gauge.upgrade().unwrap().load(Ordering::Relaxed), 4);
+    assert_eq!(held.title(), Some("held"));
+    drop(held);
+    assert!(gauge.upgrade().is_none());
+}
+
+// Price each distinct string allocation as the registry does: two Arc counts and padded UTF-8.
+fn link_string_bytes(text: &str) -> usize {
+    (2 * size_of::<usize>() + text.len()).next_multiple_of(8)
+}
+
+fn frozen_link_bytes(parser: &Parser) -> usize {
+    let amount = parser.display_facts_amount();
+    assert_eq!(amount.items, 0);
+    amount.bytes
+}
+
+const SHARED_LINKS: &[u8] = b"\x1b]8;id=alpha;https://shared.invalid/xy\x07abc\
+    \x1b]8;id=beta;https://shared.invalid/xy\x07def\x1b]8;;\x07";
+
+/// An identical live parser cancels table and tracking costs at every release. Only the
+/// displaced strings differ, even when a worker keeps an alias of the last remaining payload.
+#[test]
+fn frozen_links_shared_strings_follow_the_final_reader_after_gc_and_reset() {
+    let strings = link_string_bytes("https://shared.invalid/xy")
+        + link_string_bytes("alpha")
+        + link_string_bytes("beta");
+    for reset in [false, true] {
+        for count in [1, 2, 4] {
+            for oldest_first in [false, true] {
+                let capture = || {
+                    let mut parser = terminal();
+                    parser.advance(SHARED_LINKS);
+                    let view = parser.grid_mut().freeze_view(None);
+                    let first = view.row_at_abs(0).unwrap()[0].hyperlink().unwrap();
+                    let other = view.row_at_abs(0).unwrap()[3].hyperlink().unwrap();
+                    assert_ne!(first, other);
+                    let mut held = Vec::new();
+                    for _ in 0..count {
+                        let facts = Arc::new(parser.display_facts(&view));
+                        let link = facts.hyperlink(first).unwrap();
+                        assert!(Arc::ptr_eq(&link.uri, &facts.hyperlink(other).unwrap().uri));
+                        held.push(facts);
+                    }
+                    if oldest_first {
+                        held.reverse();
+                    }
+                    (parser, held, first)
+                };
+                let (mut parser, mut held, first) = capture();
+                let (live, mut controls, _) = capture();
+                assert_eq!(frozen_link_bytes(&parser), frozen_link_bytes(&live));
+                if reset {
+                    parser.advance(b"\x1bc");
+                } else {
+                    parser.grid_mut().erase_screen();
+                    assert_eq!(parser.performer.reclaim_hyperlinks(), 2);
+                }
+                assert!(parser.hyperlinks().is_empty());
+                assert_eq!(parser.hyperlinks().retained_bytes(), 0);
+                let reader = Arc::clone(&held[0]);
+                let control = Arc::clone(&controls[0]);
+                for remaining in (0..=count).rev() {
+                    assert_eq!(
+                        frozen_link_bytes(&parser),
+                        frozen_link_bytes(&live) + strings,
+                        "reset={reset}, count={count}, oldest_first={oldest_first}, remaining={remaining}"
+                    );
+                    if remaining > 0 {
+                        drop(held.pop().unwrap());
+                        drop(controls.pop().unwrap());
+                    }
+                }
+                let link = reader.hyperlink(first).unwrap();
+                assert_eq!(link.id.as_deref(), Some("alpha"));
+                assert_eq!(link.uri.as_ref(), "https://shared.invalid/xy");
+                // Even a weak string handle would keep the allocation alive after the last reader.
+                assert_eq!(Arc::weak_count(&link.uri), 0);
+                assert_eq!(Arc::weak_count(link.id.as_ref().unwrap()), 0);
+                std::thread::spawn(move || drop(reader)).join().unwrap();
+                drop(control);
+                assert_eq!(frozen_link_bytes(&parser), frozen_link_bytes(&live));
+            }
+        }
+    }
+}
+
+/// Nonoverlapping client sets still share the URI. Whichever table retires first refunds
+/// only its own client, even if the other payload has no entry for that client.
+#[test]
+fn frozen_links_distinct_clients_release_independently_in_either_order() {
+    let capture = || {
+        let mut parser = terminal();
+        parser.advance(b"\x1b]8;id=alpha;https://shared.invalid/xy\x07x\x1b]8;;\x07");
+        let view = parser.grid_mut().freeze_view(None);
+        let first = parser.display_facts(&view);
+        let alpha = view.row_at_abs(0).unwrap()[0].hyperlink().unwrap();
+        parser.advance(b"\r\x1b]8;id=longer-beta;https://shared.invalid/xy\x07x\x1b]8;;\x07");
+        let view = parser.grid_mut().freeze_view(None);
+        let second = parser.display_facts(&view);
+        let beta = view.row_at_abs(0).unwrap()[0].hyperlink().unwrap();
+        assert!(first.hyperlink(beta).is_none() && second.hyperlink(alpha).is_none());
+        assert!(Arc::ptr_eq(
+            &first.hyperlink(alpha).unwrap().uri,
+            &second.hyperlink(beta).unwrap().uri
+        ));
+        (parser, [first, second])
+    };
+    for survivor in [0, 1] {
+        let (mut parser, mut held) = capture();
+        let (live, mut controls) = capture();
+        parser.advance(b"\x1bc");
+        let shared = link_string_bytes("https://shared.invalid/xy");
+        let clients = ["alpha", "longer-beta"].map(link_string_bytes);
+        assert_eq!(
+            frozen_link_bytes(&parser),
+            frozen_link_bytes(&live) + shared + clients.iter().sum::<usize>()
+        );
+        held.swap(0, survivor);
+        controls.swap(0, survivor);
+        let [reader, retired] = held;
+        let [control, removed] = controls;
+        drop((retired, removed));
+        assert_eq!(
+            frozen_link_bytes(&parser),
+            frozen_link_bytes(&live) + shared + clients[survivor]
+        );
+        drop((reader, control));
+        assert_eq!(frozen_link_bytes(&parser), frozen_link_bytes(&live));
+    }
+}
+
+/// A surviving anonymous or named open span owns the URI without a cell or a frozen entry.
+/// Reclaiming it later transfers the URI, but not the unseen survivor's client id.
+#[test]
+fn frozen_links_partial_gc_splits_client_and_uri_ownership() {
+    for survivor in ["", "id=surviving-client"] {
+        let mut parser = terminal();
+        parser.advance(b"\x1b]8;id=shown;https://shared.invalid\x07abc\x1b]8;;\x07");
+        let view = parser.grid_mut().freeze_view(None);
+        let shown = view.row_at_abs(0).unwrap()[0].hyperlink().unwrap();
+        let facts = parser.display_facts(&view);
+        let before = frozen_link_bytes(&parser);
+        parser.grid_mut().erase_screen();
+        parser.advance(format!("\x1b]8;{survivor};https://shared.invalid\x07").as_bytes());
+        let open = parser.current_hyperlink().unwrap();
+        assert!(facts.hyperlink(open).is_none());
+        assert_eq!(parser.performer.reclaim_hyperlinks(), 1);
+        assert!(parser.hyperlinks().lookup(shown).is_none());
+        let link = facts.hyperlink(shown).unwrap();
+        assert!(Arc::ptr_eq(&link.uri, &parser.hyperlinks().lookup(open).unwrap().uri));
+        let partial = before + link_string_bytes("shown");
+        assert_eq!(frozen_link_bytes(&parser), partial);
+        parser.advance(b"\x1b]8;;\x07");
+        assert_eq!(parser.performer.reclaim_hyperlinks(), 1);
+        assert_eq!(frozen_link_bytes(&parser), partial + link_string_bytes(&link.uri));
+    }
+}
+
+/// Reinterning the same client text while its URI survives creates only a new client
+/// allocation. After RIS both allocations are fresh, and neither absorbs the held generation.
+#[test]
+fn frozen_links_equal_text_does_not_merge_allocation_generations() {
+    let mut parser = terminal();
+    parser.advance(SHARED_LINKS);
+    let view = parser.grid_mut().freeze_view(None);
+    let first = view.row_at_abs(0).unwrap()[0].hyperlink().unwrap();
+    let held = parser.display_facts(&view);
+    let old = held.hyperlink(first).unwrap();
+    let before = frozen_link_bytes(&parser);
+    parser.grid_mut().erase_cells(0, 0, 3);
+    assert_eq!(parser.performer.reclaim_hyperlinks(), 1);
+    parser.advance(b"\x1b]8;id=alpha;https://shared.invalid/xy\x07");
+    let current = parser.hyperlinks().lookup(parser.current_hyperlink().unwrap()).unwrap();
+    assert_eq!(current, old);
+    assert!(Arc::ptr_eq(&old.uri, &current.uri));
+    assert!(!Arc::ptr_eq(old.id.as_ref().unwrap(), current.id.as_ref().unwrap()));
+    assert_eq!(frozen_link_bytes(&parser), before + link_string_bytes("alpha"));
+
+    let strings =
+        link_string_bytes(&old.uri) + link_string_bytes("alpha") + link_string_bytes("beta");
+    parser.advance(b"\x1bc");
+    parser.advance(SHARED_LINKS);
+    let next = parser.grid_mut().freeze_view(None);
+    let second = next.row_at_abs(0).unwrap()[0].hyperlink().unwrap();
+    let current = parser.hyperlinks().lookup(second).unwrap();
+    assert_eq!(current, old);
+    assert!(!Arc::ptr_eq(&old.uri, &current.uri));
+    assert!(!Arc::ptr_eq(old.id.as_ref().unwrap(), current.id.as_ref().unwrap()));
+    assert_eq!(frozen_link_bytes(&parser), before + strings);
+    let fresh = parser.display_facts(&next);
+    assert!(Arc::ptr_eq(&fresh.hyperlink(second).unwrap().uri, &current.uri));
+    let both = frozen_link_bytes(&parser);
+    parser.advance(b"\x1bc");
+    assert_eq!(frozen_link_bytes(&parser), both + strings);
+    assert_eq!(held.hyperlink(first), fresh.hyperlink(second));
+}
+
+/// Repeated captures between samples must not accumulate owners. Empty captures cannot
+/// resurrect a retired link, and a held reader must survive the intervening resets.
+#[test]
+fn frozen_links_unsampled_replacements_release_all_but_the_held_payload() {
+    let mut parser = terminal();
+    parser.advance(SHARED_LINKS);
+    let view = parser.grid_mut().freeze_view(None);
+    let shown = view.row_at_abs(0).unwrap()[0].hyperlink().unwrap();
+    let held = parser.display_facts(&view);
+    parser.advance(b"\x1bc");
+    let replace = |parser: &mut Parser| {
+        parser.advance(SHARED_LINKS);
+        let view = parser.grid_mut().freeze_view(None);
+        let current = view.row_at_abs(0).unwrap()[0].hyperlink().unwrap();
+        let replacement = parser.display_facts(&view);
+        let link = replacement.hyperlink(current).unwrap();
+        assert_eq!(Arc::weak_count(&link.uri), 0);
+        assert_eq!(Arc::weak_count(link.id.as_ref().unwrap()), 0);
+        drop(replacement);
+        parser.advance(b"\x1bc");
+        let empty = parser.grid_mut().freeze_view(None);
+        assert!(parser.display_facts(&empty).hyperlink(current).is_none());
+    };
+    // Match the peak of two simultaneous tables before comparing retained storage.
+    replace(&mut parser);
+    let single = frozen_link_bytes(&parser);
+    for _ in 0..128 {
+        replace(&mut parser);
+    }
+    assert_eq!(held.hyperlink(shown).unwrap().id.as_deref(), Some("alpha"));
+    assert_eq!(frozen_link_bytes(&parser), single);
+    drop(held);
+    let header = 2 * size_of::<usize>() + size_of::<std::sync::atomic::AtomicUsize>();
+    assert_eq!(frozen_link_bytes(&parser), header);
+}
+
+/// Each URI gets its own allocation of the same client text. A large displaced set must
+/// still deduplicate across payloads without truncating the tail or merging by content.
+#[test]
+fn frozen_links_large_displaced_set_counts_every_physical_string() {
+    let mut parser = terminal();
+    parser.resize(80, 2);
+    let mut strings = 0;
+    for index in 0..65 {
+        let uri = format!("https://large.invalid/{index}");
+        parser.advance(format!("\x1b]8;id=common;{uri}\x07x").as_bytes());
+        strings += link_string_bytes(&uri) + link_string_bytes("common");
+    }
+    assert_eq!(parser.hyperlinks().len(), 65);
+    let view = parser.grid_mut().freeze_view(None);
+    let first = parser.display_facts(&view);
+    let second = parser.display_facts(&view);
+    let row = view.row_at_abs(0).unwrap();
+    let before = frozen_link_bytes(&parser);
+    parser.advance(b"\x1bc");
+    for (index, cell) in row.iter().take(65).enumerate() {
+        let id = cell.hyperlink().unwrap();
+        let link = first.hyperlink(id).unwrap();
+        assert_eq!(link.id.as_deref(), Some("common"));
+        assert_eq!(link.uri.as_ref(), format!("https://large.invalid/{index}"));
+        assert!(Arc::ptr_eq(&link.uri, &second.hyperlink(id).unwrap().uri));
+    }
+    assert_eq!(frozen_link_bytes(&parser), before + strings);
+}

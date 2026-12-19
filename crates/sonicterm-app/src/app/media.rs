@@ -581,7 +581,7 @@ mod media_store;
 #[cfg(test)]
 pub(super) use media_kitty::MAX_KITTY_PLACEMENTS;
 pub(super) use media_kitty::{apply_kitty, kitty_source_size, KittyOp};
-pub(super) use media_store::ImageList;
+pub(super) use media_store::{ImageList, MediaBatch};
 pub use media_store::{InlineImageStore, MediaSnapshot};
 
 #[cfg(test)]

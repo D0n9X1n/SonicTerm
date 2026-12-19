@@ -92,9 +92,8 @@ impl From<PaneTree> for TabTree {
 }
 
 impl TabTree {
-    /// The revision of the tree's current shape, for tests that check a change drew a fresh one.
-    #[cfg(test)]
-    pub(crate) fn revision(&self) -> u64 {
+    /// Distinguish a live layout from a split and close that restored the same leaf IDs.
+    pub(super) fn revision(&self) -> u64 {
         self.revision
     }
 

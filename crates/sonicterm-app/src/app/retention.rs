@@ -54,8 +54,9 @@ use super::PaneState;
 /// remedy differs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PaneRetention {
-    /// Visible rows, prompts, rare attributes and grid containers, plus view-only storage.
-    /// The shared view counter, slots and displaced rows add bytes but no live rows.
+    /// Visible rows, prompts, rare attributes and grid containers. The shared view counter,
+    /// slots, displaced rows, presented stamps and queued or detached clearance ceilings
+    /// add bytes but no live rows.
     pub grid_visible: ResourceAmount,
     /// Scrollback history.
     pub grid_history: ResourceAmount,
@@ -90,11 +91,10 @@ pub struct PaneRetention {
     /// figure is maintained exactly by the queue rather than derived from the
     /// slot count.
     pub pty_input: ResourceAmount,
-    /// The parser's OSC 7501 program-status records and OSC 1337 user variables.
+    /// OSC 7501 records and OSC 1337 user variables, plus the heap owned by frozen display facts.
     ///
-    /// Persistent pane state rather than capture: it stays live until the program replaces or
-    /// clears it, so a stalled-capture cancel never reports it as reclaimed. Its owned
-    /// allocations (vector capacity, record blocks and strings) are counted.
+    /// Only records and variables add items. Each frozen payload adds bytes until its last reader
+    /// drops it, plus one lazy counter per parser. Capture cancellation releases neither.
     pub program_metadata: ResourceAmount,
 }
 
@@ -161,6 +161,9 @@ pub(crate) fn trim_panes_over_pool_ceiling<'a>(
         let evicted =
             super::media::trim_inline_images_charged(&mut images, &pane.inline_media_charge);
         drop(images);
+        if !evicted.is_empty() {
+            pane.display_changed();
+        }
         // Every entry of an evicted pixel buffer leaves with it, so the evicted list alone says
         // what was freed; it is read after the lock is released.
         reclaimed = reclaimed.saturating_add(super::media::retained_inline_media(&evicted).bytes);
@@ -568,6 +571,12 @@ impl super::App {
             self.registry.windows.values().flat_map(|window| window.panes.values()),
         );
         if reclaimed > 0 {
+            // Service only changed active owners after the image guards and evicted lists are gone.
+            for window in self.registry.windows.values_mut() {
+                if window.adopt_display_changes() {
+                    window.request_window_redraw();
+                }
+            }
             tracing::warn!(
                 target: "memory::reclaimed",
                 reclaimed_bytes = reclaimed,

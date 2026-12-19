@@ -59,11 +59,13 @@ pub(super) struct PaneGeneration {
 /// Bound each window's idle scheduler storage, not the number of panes an attempt can cover.
 pub(super) const RETAINED_PANES: usize = 256;
 
-/// Snapshot taken before the attempt's first parser or image lock.
+/// Window causes and the output authority for one renderer attempt.
 #[derive(Debug, Clone)]
 pub(super) struct FrameSnapshot {
     pub(super) causes: CauseSnapshot,
-    pub(super) panes: sync::Arc<Vec<PaneGeneration>>,
+    /// Guarded capture records live generations. A frozen frame uses only its presentation
+    /// receipts, so completion must never synthesize pane credit from the producer atomics.
+    pub(super) panes: Option<sync::Arc<Vec<PaneGeneration>>>,
 }
 
 /// Scheduling disposition read before the typed renderer outcome is consumed.
@@ -110,6 +112,12 @@ pub(super) struct AttemptClocks<'clocks> {
 pub(crate) struct WindowRedrawState {
     pending: [u64; CAUSES],
     observed: [u64; CAUSES],
+    pub(super) priority: super::pane_priority::PanePriority,
+    /// UI edit identity for mouse and copy ranges. Applying a producer rebase preserves it.
+    pub(super) selection_epoch: u64,
+    /// Field/range demand must be reconciled once the editing event releases its parser.
+    pub(super) overlay_dirty: bool,
+    pub(super) overlay_counts_selection: bool,
     /// Active pane and tab activation of the local query edit awaiting its first admission.
     #[cfg(target_os = "macos")]
     pub(super) search_edit: Option<(u64, u64)>,
@@ -179,6 +187,10 @@ impl Default for WindowRedrawState {
         Self {
             pending: [0; CAUSES],
             observed: [0; CAUSES],
+            priority: Default::default(),
+            selection_epoch: 0,
+            overlay_dirty: false,
+            overlay_counts_selection: false,
             #[cfg(target_os = "macos")]
             search_edit: None,
             attempt_causes: None,
@@ -279,7 +291,11 @@ pub(super) struct DueWork {
 
 /// Record captured pane identities through a field-split borrow, not the whole window.
 pub(super) fn settle_pane_generations(panes: &mut crate::app::PaneMap, snapshot: &FrameSnapshot) {
-    for captured in snapshot.panes.iter() {
+    let Some(generations) = &snapshot.panes else {
+        // When: snapshot.panes is absent, only a complete receipt can advance this pane's output.
+        return;
+    };
+    for captured in generations.iter() {
         if let Some(pane) = panes.get_mut(&captured.id) {
             pane.observed_output_generation = captured.generation;
         }
@@ -289,6 +305,13 @@ pub(super) fn settle_pane_generations(panes: &mut crate::app::PaneMap, snapshot:
 impl WindowState {
     /// Mark an owner-local cause while keeping request_redraw's native-only public contract.
     pub(super) fn mark_redraw(&mut self, cause: RedrawCause) {
+        if matches!(
+            cause,
+            RedrawCause::Topology | RedrawCause::Visibility | RedrawCause::DeviceRecovered
+        ) {
+            // A focus round trip between redraws must not revive the previous pane's input.
+            self.redraw.priority.invalidate();
+        }
         self.redraw.mark(cause);
     }
 
@@ -312,7 +335,7 @@ impl WindowState {
         if panes.capacity() <= RETAINED_PANES {
             self.redraw.generation_buffer = Some(sync::Arc::clone(&panes));
         }
-        FrameSnapshot { causes: self.redraw.snapshot(), panes }
+        FrameSnapshot { causes: self.redraw.snapshot(), panes: Some(panes) }
     }
 
     /// Only visible output affects burst pacing; hidden generations are observed without media locks.
@@ -432,6 +455,9 @@ impl App {
         if window.redraw.observe_native_occlusion(occluded, now) {
             window.invalidate_visibility_frame();
             window.request_visible_frame();
+        } else if occluded {
+            // When: occluded, release both display slots without consuming output or frame receipts.
+            window.reconcile_display_views();
         }
         self.redraw_due.retain(|work| {
             if work.owner != Some(id) {

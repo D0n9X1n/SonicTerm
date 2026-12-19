@@ -253,6 +253,8 @@ impl App {
         self.software_render_degrade = degrade;
         if turning_on {
             for window in self.registry.windows.values_mut() {
+                // A hardware privilege cannot survive a round trip through software rendering.
+                window.redraw.priority.invalidate();
                 window.redraw.invalidate_link_pacing();
             }
         }

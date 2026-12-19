@@ -194,7 +194,6 @@ impl App {
     }
 
     /// Route child-local presentation and pointer events after shared source-window input dispatch.
-    // Ordering: cursor_visible and the coherent keyboard_input word use Relaxed snapshots.
     pub(super) fn handle_child_window_event(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -204,18 +203,11 @@ impl App {
         if matches!(event, WindowEvent::RedrawRequested) {
             // When: the event matches `WindowEvent::RedrawRequested`, snapshot pacing inputs before admission.
             let process_privileged = self.process_privilege.is_privileged();
-            let palette_here = self.interaction.palette_attached_window == Some(win_id);
             let child = self.registry.windows.get(&win_id);
             let was_dirty = child.is_some_and(|window| window.redraw.input_pending());
             let pty_burst = child.is_some_and(WindowState::visible_output_advanced);
-            let scrollbar_motion = crate::app::scrollbar_visibility::window_scrollbar_motion(
-                child
-                    .and_then(|window| window.renderer.as_ref())
-                    .map(GpuRenderer::is_software_render_degraded),
-                self.software_render_degrade,
-            );
-            if !self.admit_window_redraw(win_id) {
-                // When: `admit_window_redraw` refuses `win_id`, no child parser or image collection follows.
+            if !self.admit_installed_redraw(win_id) {
+                // When: `admit_installed_redraw` refuses `win_id`, no child display or image collection follows.
                 return;
             }
             if self.registry.windows.contains_key(&win_id) {
@@ -225,10 +217,8 @@ impl App {
                     event_loop,
                     win_id,
                     process_privileged,
-                    palette_here,
                     was_dirty,
                     pty_burst,
-                    scrollbar_motion,
                     &broadcast_participants,
                 );
             }
@@ -300,6 +290,9 @@ impl App {
                 // candidate window stays at the pre-resize pixel location.
                 child.ime_cursor_throttle.reset();
                 child.request_window_redraw();
+                if self.is_about_window(win_id) {
+                    self.relayout_about_if_resized();
+                }
             }
             WindowEvent::ScaleFactorChanged { scale_factor: dpi_scale, mut inner_size_writer } => {
                 // When: ScaleFactorChanged arrives for a child, commit the same synchronous physical target as the main path.
@@ -308,6 +301,9 @@ impl App {
                     dpi_scale,
                     &mut inner_size_writer,
                 );
+                if self.is_about_window(win_id) {
+                    self.relayout_about_if_resized();
+                }
             }
             WindowEvent::CursorLeft { .. } => {
                 // The pointer left this child, so every hover highlight it owns

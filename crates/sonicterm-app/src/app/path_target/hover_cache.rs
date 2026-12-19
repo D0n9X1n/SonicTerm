@@ -3,7 +3,7 @@
 //! A hit checks the frame, settings, row stamps and any OSC 8 lookup without reading a cell
 //! or hashing a row. A click always computes a fresh target; the cache never authorizes it.
 
-use sonicterm_grid::grid::Grid;
+use sonicterm_render_model::GridRead;
 use sonicterm_types::HyperlinkId;
 
 use super::{frame_rows::LinkRead, CellTargetSnapshot, FrameRows};
@@ -47,12 +47,13 @@ pub(in crate::app) struct HoverDetectionCache {
 
 impl HoverDetectionCache {
     /// Validate the last scan against the supplied grid and its matching link registry.
-    pub(super) fn lookup(
+    pub(super) fn lookup<'grid>(
         &self,
         context: &DetectionContext,
-        grid: &Grid,
+        grid: impl Into<GridRead<'grid>>,
         resolves: impl FnOnce(HyperlinkId) -> bool,
     ) -> Option<Option<CellTargetSnapshot>> {
+        let grid = grid.into();
         let entry = self.entry_for_grid(grid.identity())?;
         if entry.context != *context {
             // When: any part of the context differs, the cached result answers another question.

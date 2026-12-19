@@ -86,7 +86,7 @@ impl Drop for RunStarted {
     // Ordering: agent_run Release publishes the unpin before the pane is free again.
     fn drop(&mut self) {
         // A drop can run on the event loop, so it never waits for the parser.
-        if let Some(mut parser) = self.entry.parser.try_lock() {
+        if let Some(mut parser) = self.entry.try_parser() {
             self.unpin_in(parser.grid_mut());
         }
         self.entry.agent_run.store(false, Ordering::Release);
@@ -380,8 +380,7 @@ pub(crate) fn wait_run_every(
         }
         let revoked = scope.revoked(shared);
         let pinned = entry
-            .parser
-            .try_lock_for(super::read::PARSER_WAIT)
+            .try_parser_for(super::read::PARSER_WAIT)
             .map(|guard| guard.grid().pinned_run().filter(|run| run.seq == started.seq));
         // Read after the pinned record: typing stamped before bytes that led to this C is
         // already visible here, because the stamp is published before the bytes are queued.
@@ -500,7 +499,7 @@ fn finish(started: &RunStarted, state: RunState, wait: Duration) -> RunOutcome {
         exit_verified: false,
         exit_code_source: None,
     };
-    let Some(mut parser) = started.entry.parser.try_lock_for(wait) else {
+    let Some(mut parser) = started.entry.try_parser_for(wait) else {
         // When: the parser stayed busy past `wait`, the output cannot be read in time.
         outcome.truncated = state == RunState::Completed;
         return outcome;

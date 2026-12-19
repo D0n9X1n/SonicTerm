@@ -192,8 +192,9 @@ fn warm_bookkeeping_allocates_nothing_in_either_role() {
                     pane.sync_resets.store(id, Ordering::Relaxed);
                 }
                 let (snapshot, capture) = counted(|| window.capture_redraw_snapshot());
-                assert_eq!(snapshot.panes.len(), visible + 100);
-                for (entry, &id) in snapshot.panes.iter().zip(window.panes.keys()) {
+                assert_eq!(snapshot.panes.as_ref().unwrap().len(), visible + 100);
+                for (entry, &id) in snapshot.panes.as_ref().unwrap().iter().zip(window.panes.keys())
+                {
                     assert_eq!((entry.id, entry.generation), (id, id + round));
                 }
                 window.settle_output_snapshot(&snapshot);
@@ -247,7 +248,7 @@ fn snapshots_preserve_identity_across_overlap_transfer_and_replacement() {
     let (copy, cloning) = counted(|| first.clone());
     window.panes[&active].output_generation.store(4, Ordering::Release);
     let second = window.capture_redraw_snapshot();
-    assert_ne!(first.panes.as_ptr(), second.panes.as_ptr());
+    assert_ne!(first.panes.as_ref().unwrap().as_ptr(), second.panes.as_ref().unwrap().as_ptr());
     drop(first);
     window.panes[&active].output_generation.store(5, Ordering::Release);
     window.settle_output_snapshot(&copy);
@@ -262,13 +263,24 @@ fn snapshots_preserve_identity_across_overlap_transfer_and_replacement() {
     window.settle_output_snapshot(&second);
     assert_eq!(window.panes[&replacement].observed_output_generation, 0);
     let third = window.capture_redraw_snapshot();
-    assert!(!third.panes.iter().any(|entry| entry.id == active));
-    assert!(third.panes.iter().any(|entry| entry.id == replacement));
+    let captured = third.panes.as_ref().unwrap();
+    assert!(!captured.iter().any(|entry| entry.id == active));
+    assert!(captured.iter().any(|entry| entry.id == replacement));
     let destination = app.registry.windows.get_mut(&main).unwrap();
     destination.panes.insert_for_test(active, moved);
     let transferred = destination.capture_redraw_snapshot();
-    assert!(transferred.panes.iter().any(|entry| entry.id == active && entry.generation == 5));
-    assert!(copy.panes.iter().any(|entry| entry.id == active && entry.generation == 0));
+    assert!(transferred
+        .panes
+        .as_ref()
+        .unwrap()
+        .iter()
+        .any(|entry| entry.id == active && entry.generation == 5));
+    assert!(copy
+        .panes
+        .as_ref()
+        .unwrap()
+        .iter()
+        .any(|entry| entry.id == active && entry.generation == 0));
     assert_eq!(cloning, 0, "snapshot clones share the frozen buffer");
 }
 
@@ -337,8 +349,8 @@ fn warm_growth_through_the_cap_keeps_full_reusable_buffers() {
         let window = app.registry.windows.get_mut(&main).unwrap();
         grow(window, size);
         let snapshot = window.capture_redraw_snapshot();
-        assert_eq!(snapshot.panes.len(), size);
-        assert!(snapshot.panes.capacity() <= 256);
+        assert_eq!(snapshot.panes.as_ref().unwrap().len(), size);
+        assert!(snapshot.panes.as_ref().unwrap().capacity() <= 256);
         drop(snapshot);
         window.record_attempt_sync_resets();
         assert_eq!(window.redraw.attempt_sync_resets.len(), size);
@@ -366,7 +378,7 @@ fn oversized_attempts_are_complete_but_not_retained() {
         pane.sync_resets.store(id, Ordering::Relaxed);
     }
     let snapshot = window.capture_redraw_snapshot();
-    assert_eq!(snapshot.panes.len(), 257);
+    assert_eq!(snapshot.panes.as_ref().unwrap().len(), 257);
     assert!(window.redraw.generation_buffer.is_none());
     window.settle_output_snapshot(&snapshot);
     assert!(window.panes.iter().all(|(&id, pane)| pane.observed_output_generation == id));
@@ -463,20 +475,30 @@ fn unavailable_frames_drop_oversized_credit_storage() {
 // Native-only renderer exits must abandon the attempt even if the snapshot or active pane disappeared.
 #[test]
 fn missing_renderer_and_late_noncompletion_discard_credits() {
-    for (source, renderer) in [
-        (include_str!("window_event.rs"), "self.main_renderer() else"),
-        (include_str!("child_window_redraw.rs"), "child.renderer.as_ref() else"),
-    ] {
-        let early = source.split_once(renderer).unwrap().1.split_once("return;").unwrap().0;
-        assert!(early.contains("discard_sync_resets("), "{early}");
-        let late = source.split_once("self.complete_window_redraw(win_id,").unwrap().1;
-        let abandoned = late.split_once("} else").unwrap().1.split_once('}').unwrap().0;
-        assert!(abandoned.contains("discard_sync_resets("), "{abandoned}");
+    // Preflight and late projection rejection discard provisional credits without settlement.
+    let source = include_str!("frame_projection.rs");
+    let early = source
+        .split_once("window.renderer.as_ref() else")
+        .unwrap()
+        .1
+        .split_once("return Ok(None);")
+        .unwrap()
+        .0;
+    assert!(early.contains("discard_sync_resets("));
+    assert!(source
+        .split_once("let frame = self.capture_display_frame(")
+        .unwrap()
+        .1
+        .contains("window.discard_sync_resets()"));
+    let bridge = include_str!("visible_frame.rs");
+    for gate in
+        ["!frame.can_project(window)", "!frame.apply_draw_overlay(", "frame.project(window) else"]
+    {
+        let branch = bridge.split_once(gate).unwrap().1.split_once("return Ok(None);").unwrap().0;
+        assert!(
+            branch.contains("discard_sync_resets(") && !branch.contains("complete_window_redraw(")
+        );
     }
-    let child = include_str!("child_window_redraw.rs");
-    let last =
-        child.split_once("timing.finish();").unwrap().1.split_once("if let Some(facts)").unwrap().0;
-    assert!(last.contains("discard_sync_resets("));
     // Exercise the same cleanup on a headless owner, without settling the frame or losing its causes.
     let (mut app, main, child) = owners();
     for owner in [main, child] {

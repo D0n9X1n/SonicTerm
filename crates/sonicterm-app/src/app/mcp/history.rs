@@ -6,10 +6,8 @@
 //! the guard drops. A long logical line is matched on copied parts with one reread row of newer
 //! context; match starts belong before the cursor, and incomplete lines are reported `cut`.
 
-use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sonicterm_grid::grid::{CommandRegion, Grid, RowToken};
-use sonicterm_vt::vt::Parser;
 
 use super::super::jsonrpc::{tool_error, tool_result};
 use super::super::read::{
@@ -59,14 +57,14 @@ pub(crate) struct SearchPage {
 /// Search the lines before `before` (the newest lines when absent), newest first, for at most
 /// `max_results` matches. The parser is held only for the copy; the regex runs after it drops.
 pub(crate) fn search_history(
-    parser: &std::sync::Arc<Mutex<Parser>>,
+    entry: &PaneEntry,
     regex: &regex::Regex,
     max_results: usize,
     before: Option<RowToken>,
 ) -> SearchPage {
     // Each line costs at least one byte, so the byte cap bounds the line count.
     let limits = ReadLimits { lines: usize::MAX, bytes: SEARCH_BYTES };
-    let snapshot = read_pane(parser, ReadMode::Search { before }, limits);
+    let snapshot = read_pane(entry, ReadMode::Search { before }, limits);
     if snapshot.busy || snapshot.refused.is_some() {
         // When: the parser was `busy` or the cursor `refused`, nothing was examined.
         return SearchPage {
@@ -189,7 +187,7 @@ pub(crate) fn search_reply(entry: &PaneEntry, arguments: &Value) -> Value {
             return error;
         }
     };
-    let page = search_history(&entry.parser, &regex, max_results_arg(arguments), before);
+    let page = search_history(entry, &regex, max_results_arg(arguments), before);
     if let Some(refusal) = page.refused {
         // When: the cursor was `refused` (other screen or evicted), its code is the result.
         return tool_error(refusal.as_str(), refusal.message());
@@ -256,9 +254,9 @@ pub(crate) struct CommandList {
 /// List the primary screen's newest `limit` settled commands. The parser is taken once, for at
 /// most [`PARSER_WAIT`]; every entry's text spends one budget of [`MAX_CELLS_PER_READ`] cells.
 // Only the pane parser is taken, once; no image store or other lock is held with it.
-pub(crate) fn list_commands(parser: &std::sync::Arc<Mutex<Parser>>, limit: usize) -> CommandList {
-    let Some(guard) = parser.try_lock_for(PARSER_WAIT) else {
-        // When: `try_lock_for` misses within `PARSER_WAIT`, nothing is listed and the call is busy.
+pub(crate) fn list_commands(entry: &PaneEntry, limit: usize) -> CommandList {
+    let Some(guard) = entry.try_parser_for(PARSER_WAIT) else {
+        // When: `try_parser_for` misses within `PARSER_WAIT`, nothing is listed and the call is busy.
         return CommandList { commands: Vec::new(), partial: true, busy: true };
     };
     let grid = guard.grid();
@@ -402,7 +400,7 @@ pub(crate) fn command_history_tool(
 /// List the resolved `entry`'s recent commands as `arguments` ask and build the tool result,
 /// serialized after the parser was released.
 pub(crate) fn commands_reply(entry: &PaneEntry, arguments: &Value) -> Value {
-    let list = list_commands(&entry.parser, limit_arg(arguments));
+    let list = list_commands(entry, limit_arg(arguments));
     let commands: Vec<Value> = list
         .commands
         .iter()

@@ -502,8 +502,9 @@ fn held_bursts_read_one_deadline_per_epoch_and_deliver_the_disconnect_tail() {
         app.service_output_event(event, tail);
         assert!(!handles.output_outstanding.load(Ordering::Acquire));
         let snapshot = app.snapshot_window_redraw_at(owner, tail).unwrap();
-        assert_eq!(snapshot.panes.len(), 1);
-        assert_eq!((snapshot.panes[0].id, snapshot.panes[0].generation), (pane_id, 8));
+        let captured = snapshot.panes.as_ref().expect("guarded capture records live generations");
+        assert_eq!(captured.len(), 1);
+        assert_eq!((captured[0].id, captured[0].generation), (pane_id, 8));
         assert_eq!(handles.change_signal.sequence(), 8);
         let parser = handles.parser.lock();
         let text: String = parser.grid().row(0).iter().take(9).map(|cell| cell.ch).collect();

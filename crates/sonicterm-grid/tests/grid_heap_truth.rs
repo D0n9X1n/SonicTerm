@@ -808,13 +808,15 @@ fn allocation_events_ignore_other_threads() {
     assert!(events < 20, "{events} events counted on the measuring thread");
 }
 
-/// No other test thread's allocations can mask a missing header, rare box or slot vector.
-fn check_view_heap(grid: &Grid, baseline: isize) {
-    let owned = grid.retained_amount();
-    assert_eq!(owned, grid.retained_amount_by_region().total());
-    let extra = grid.view_retention().retained_amount();
-    assert_eq!(extra.items, 0);
-    assert_eq!(LOCAL_BYTES.with(CountCell::get) - baseline, (owned.bytes + extra.bytes) as isize);
+#[path = "support/grid_view_bound.rs"]
+mod grid_view_bound;
+use grid_view_bound::check_view_heap;
+
+/// Both maximum-size generations stay charged exactly once across screen changes and release.
+#[test]
+fn view_bound_maximum_generations_match_the_allocator() {
+    let _serialised = MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    grid_view_bound::maximum_generations();
 }
 
 /// Independent views share unchanged storage. Replacing a pinned row leaves its old payload

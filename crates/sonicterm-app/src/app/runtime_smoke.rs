@@ -7,6 +7,7 @@ use sonicterm_grid::grid::Grid;
 
 #[path = "gpu_recovery_smoke.rs"]
 mod gpu_recovery_smoke;
+pub(super) use gpu_recovery_smoke::{mark_of, RecoveryMark};
 
 /// Release-smoke failure boundary and its stable process exit code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,6 +260,7 @@ pub(crate) struct RuntimeSmokeState {
     marker: String,
     command: Vec<u8>,
     phase: RuntimeSmokePhase,
+    startup_capture: Option<(u64, std::sync::Arc<()>)>,
     renderer_baseline: usize,
     verify_fresh_drop_target: bool,
     scenario: RuntimeSmokeScenario,
@@ -282,6 +284,7 @@ impl RuntimeSmokeState {
             marker,
             command,
             phase: RuntimeSmokePhase::Display,
+            startup_capture: None,
             renderer_baseline: sonicterm_gpu::core::live_renderer_count(),
             verify_fresh_drop_target: false,
             scenario: RuntimeSmokeScenario::Default,
@@ -301,6 +304,7 @@ impl RuntimeSmokeState {
             marker: spec.marker.clone(),
             command: spec.command.clone(),
             phase: RuntimeSmokePhase::Display,
+            startup_capture: None,
             renderer_baseline,
             verify_fresh_drop_target: false,
             scenario: RuntimeSmokeScenario::Default,
@@ -331,6 +335,32 @@ impl RuntimeSmokeState {
         self.phase = RuntimeSmokePhase::Pty;
     }
 
+    /// Enroll the startup shell before sending input; subsequent recovery proofs own distinct scopes.
+    pub(super) fn enroll_startup_marker(&mut self, pane_id: u64, pane: &mut super::PaneState) {
+        let scope = std::sync::Arc::new(());
+        pane.set_recovery_marker(
+            pane.display_key(),
+            pane_id,
+            Some(self.marker()),
+            Some(&std::sync::Arc::downgrade(&scope)),
+        );
+        self.startup_capture = Some((pane_id, scope));
+    }
+
+    /// Visibility withdrawal drops demand. Reattach only the original shell's live scope.
+    pub(super) fn refresh_startup_marker(&self, windows: &mut super::WindowRegistry) {
+        if let Some((pane_id, scope)) = &self.startup_capture {
+            if let Some(pane) = windows.pane_mut(*pane_id) {
+                pane.set_recovery_marker(
+                    pane.display_key(),
+                    *pane_id,
+                    Some(self.marker()),
+                    Some(&std::sync::Arc::downgrade(scope)),
+                );
+            }
+        }
+    }
+
     pub(crate) fn begin_marker_wait(&mut self) {
         self.phase = RuntimeSmokePhase::Marker;
     }
@@ -341,6 +371,7 @@ impl RuntimeSmokeState {
 
     pub(crate) fn begin_present_wait(&mut self, baseline: u64) {
         if self.phase == RuntimeSmokePhase::Marker {
+            self.startup_capture = None;
             self.phase = RuntimeSmokePhase::Present { baseline };
         }
     }
@@ -364,17 +395,6 @@ impl RuntimeSmokeState {
             RuntimeSmokeScenario::DeviceRecovery => RuntimeSmokePhase::RecoveryReady,
         };
         true
-    }
-
-    /// Copy the recovery marker facts of `window`'s held panes before the render call; `None` when
-    /// no recovery proof is running, so ordinary frames scan nothing.
-    pub(super) fn recovery_marker_sample<'grid>(
-        &self,
-        window: winit::window::WindowId,
-        panes: impl IntoIterator<Item = (u64, &'grid Grid, Option<u64>)>,
-    ) -> Option<gpu_recovery_smoke::RecoveryMarkerSample> {
-        let probe = self.recovery_probe.as_ref()?;
-        Some(probe.marker_sample(window, panes, &self.marker))
     }
 
     /// Record a marker-bearing native present from the sample copied before the render call.
@@ -755,6 +775,11 @@ impl RuntimeSmokeState {
     }
 
     pub(crate) fn fail(&mut self, failure: RuntimeSmokeFailure) {
+        // A state-only failure has no window access. Stop queued captures even if the
+        // verdict and probe diagnostics remain installed until process exit.
+        if let Some(probe) = self.recovery_probe.as_mut() {
+            probe.enrollment = None;
+        }
         self.phase = RuntimeSmokePhase::Complete;
         self.outcome = Some(Err(failure));
     }
@@ -793,6 +818,7 @@ impl RuntimeSmokeState {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn grid_contains_marker(grid: &Grid, marker: &str) -> bool {
     grid_marker_rows(grid, marker) > 0
 }

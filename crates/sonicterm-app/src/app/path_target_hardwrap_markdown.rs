@@ -964,7 +964,7 @@ pub(super) fn closer_tail_ends_token(
             return false;
         }
     }
-    if reached_whitespace || edge < usize::from(frame.grid().cols) {
+    if reached_whitespace || edge < usize::from(frame.grid().cols()) {
         // When: whitespace ends the tail, or `edge` is a pane border no wrap is recorded at, it ends here.
         return true;
     }

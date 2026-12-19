@@ -128,7 +128,11 @@ impl PaneMap {
     ) -> Option<PaneState> {
         // A fixture can replace the state behind the same ID, unlike an ordinary attach.
         self.revision = next_membership_revision();
-        self.panes.insert(id, pane)
+        let mut previous = self.panes.insert(id, pane);
+        if let Some(old) = previous.as_mut() {
+            old.retire_display();
+        }
+        previous
     }
 
     /// Remove pane `id` directly, for a test that inspects or drops it.
@@ -179,8 +183,9 @@ impl DetachedPane {
     }
 
     /// A pane leaving its window: every OSC 52 read bound to that owner is revoked.
-    fn leaving(id: u64, state: PaneState) -> Self {
+    fn leaving(id: u64, mut state: PaneState) -> Self {
         state.read_identity.bump_owner();
+        state.detach_display();
         Self::new(id, state)
     }
 

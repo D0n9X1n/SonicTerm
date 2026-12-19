@@ -194,7 +194,7 @@ pub(super) fn logical_path_scan_in(
 ) -> Option<LogicalPathScan> {
     let grid = frame.grid();
     let (view_top, view_end) = (frame.view_top(), frame.view_end());
-    if !frame.contains(pointed.row) || pointed.col >= grid.cols {
+    if !frame.contains(pointed.row) || pointed.col >= grid.cols() {
         // When: `pointed` lies outside the visible grid, no complete visible logical line owns it.
         return None;
     }
@@ -213,7 +213,7 @@ pub(super) fn logical_path_scan_in(
             pane_columns_at(frame, row, column)
         } else {
             // When: not alt_screen, one program owns the whole row, so its segment spans every column.
-            (0, grid.cols)
+            (0, grid.cols())
         };
         PaneRowSegment { row, left, right }
     };
@@ -239,7 +239,7 @@ pub(super) fn logical_path_scan_in(
         }
         if recorded {
             // When: `recorded`, the terminal proved the row above continues into `first`.
-            return ChainStep::Recorded(segment_at(first.row - 1, grid.cols.saturating_sub(1)));
+            return ChainStep::Recorded(segment_at(first.row - 1, grid.cols().saturating_sub(1)));
         }
         if !alt_screen {
             // When: not `alt_screen`, only recorded wraps join rows.
@@ -256,10 +256,10 @@ pub(super) fn logical_path_scan_in(
         // grid's edge may wrap into it, so that chain is unproven; the live view has no row below.
         if next_row_number >= view_end {
             // When: `next_row_number` reaches `view_end`, geometry alone decides Incomplete or End.
-            let may_wrap = last.right == grid.cols && frame.rows_below();
+            let may_wrap = last.right == grid.cols() && frame.rows_below();
             return if may_wrap { ChainStep::Incomplete } else { ChainStep::End };
         }
-        let recorded = last.right == grid.cols
+        let recorded = last.right == grid.cols()
             && frame.row(next_row_number).is_some_and(|row| row.soft_wrapped_from_previous());
         if recorded && !wrap_joins_one_pane(frame, last.row) {
             // When: `recorded` but `wrap_joins_one_pane` fails, the wrap carries this pane's text into another pane.

@@ -1,6 +1,6 @@
 //! Partial assembly through both production redraw adapters on a real wgpu renderer: a one-row
 //! edit in the child window, and in the main window as a control, presents one `Partial` frame
-//! through the App's redraw, its receipt clears the row at the next collection, and the retained
+//! through the App's redraw, its receipt clears the row on a producer turn, and the retained
 //! frame equals a full repaint of the same state.
 //!
 //! Only the event-loop entry point is Windows-only (winit allows a test-thread event loop there);
@@ -143,6 +143,8 @@ fn fixture(active: &ActiveEventLoop, role: Role) -> Result<Fixture, String> {
 
 /// Dispatch one real `RedrawRequested` with pacing open, whatever the frame does.
 fn dispatch(fixture: &mut Fixture, active: &ActiveEventLoop) {
+    fixture.app.__test_service_local_receipt(fixture.pane);
+    fixture.app.__test_install_local_views(fixture.id).expect("install completed batches");
     fixture.app.__test_set_window_last_render(fixture.id, Instant::now() - Duration::from_secs(1));
     ApplicationHandler::window_event(
         &mut fixture.app,
@@ -169,10 +171,12 @@ fn present(fixture: &mut Fixture, active: &ActiveEventLoop) -> Result<(), String
 
 /// Write `bytes` to the fixture's visible pane through its parser.
 fn write(fixture: &mut Fixture, bytes: &[u8]) -> Result<(), String> {
-    check(
-        fixture.app.__test_advance_child_pane_parser(fixture.id, fixture.pane, bytes),
-        "the visible pane accepted the bytes",
-    )
+    // Advance output, not style: only a stable demand can prove unchanged sibling rows.
+    let current =
+        || fixture.app.__test_projected_publication(fixture.id, fixture.pane).map(|view| view.2);
+    let before = current().ok_or("missing publication")?;
+    fixture.app.__test_publish_pane_output(fixture.id, fixture.pane, bytes);
+    check(current() == before.checked_add(1), "the visible pane accepted the bytes")
 }
 
 /// The renderer of the fixture's window.
@@ -220,7 +224,7 @@ fn partial_edit_through_the_adapter(active: &ActiveEventLoop, role: Role) -> Res
     write(&mut fixture, b"\x1b[5;1H")?;
     present(&mut fixture, active)?;
     let full = renderer(&mut fixture)?.frame_stats();
-    // The next collection applies the first frame's receipts; the unchanged key presents nothing.
+    // The producer applies the first frame's receipts; the unchanged key presents nothing.
     dispatch(&mut fixture, active);
     let rows = fixture.app.__test_window_pane_dirty_rows(fixture.id, fixture.pane);
     check(rows.as_deref() == Some(&[][..]), &format!("the drawn dirt is cleared: {rows:?}"))?;
@@ -246,7 +250,7 @@ fn partial_edit_through_the_adapter(active: &ActiveEventLoop, role: Role) -> Res
     )?;
     check(
         fixture.app.__test_window_pending_receipts(fixture.id) == Some(1),
-        "the partial frame's receipt waits for the next collection",
+        "the partial frame's receipt waits for the next producer turn",
     )?;
     let narrow = retained_pixels(&mut fixture)?;
     dispatch(&mut fixture, active);

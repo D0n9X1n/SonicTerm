@@ -381,6 +381,7 @@ impl App {
             .and_then(|id| window.tabs.tabs().iter().position(|tab| tab.id == id))
             .unwrap_or(index);
         window.tabs.activate(active_index);
+        window.reconcile_display_views();
         // Rollback deliberately bypasses the normal attach helpers: resize,
         // redraw-target replacement, and owner reattribution are transfer effects.
     }
@@ -764,6 +765,7 @@ impl App {
         let created_at = Instant::now();
         let child = WindowState {
             owner,
+            #[cfg(test)]
             pending_receipts: Vec::new(),
             role: crate::app::WindowRole::Terminal,
             custom_window_name: String::new(),

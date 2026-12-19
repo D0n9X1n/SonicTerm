@@ -737,9 +737,9 @@ fn active_tab_index_is_captured_in_both_role_adapters() {
     }
 }
 
-/// Both native-role handlers use the collector and its guarded PaneRender builder with no lifetime extension.
+/// The shared source must lend the exact validated layout without lifetime extension.
 #[test]
-fn production_roles_share_the_visible_collector_and_guarded_pane_builder() {
+fn production_roles_share_the_installed_display_and_snapshot_lend() {
     let main = concat!(
         concat!(
             include_str!("window_event.rs"),
@@ -759,41 +759,25 @@ fn production_roles_share_the_visible_collector_and_guarded_pane_builder() {
         include_str!("child_window_pointer.rs"),
         include_str!("child_window_redraw.rs")
     );
-    assert!(main.contains("self.main_visible_frame_sources(outer)"));
-    assert!(child.contains("self.child_visible_frame_sources(win_id, outer)"));
     for source in [main, child] {
-        assert!(source.contains("sources.try_collect(|| self.snapshot_window_redraw(win_id))"));
-        // Each adapter reconciles and applies receipts through the one helper, and lends its guards
-        // through `HeldFrameSource`, whose `lend` alone builds the pane renders.
-        assert!(source.contains("sources.reconcile_and_apply_receipts("));
-        assert!(!source.contains("reconcile_viewports("));
-        assert!(source.contains("HeldFrameSource {"));
-        assert!(!source.contains("pane_renders("));
-        assert!(!source.contains("std::mem::transmute"));
-        assert!(!source.contains("inline_images_by_pane"));
-        assert!(!source.contains("active pane guard collected above"));
+        assert_eq!(source.matches("self.draw_projected(").count(), 1);
+        for forbidden in [
+            ".try_collect(",
+            "reconcile_viewports(",
+            "HeldFrameSource",
+            "pane_renders(",
+            "std::mem::transmute",
+            "inline_images_by_pane",
+        ] {
+            assert!(!source.contains(forbidden));
+        }
     }
-    let collector = concat!(
-        include_str!("visible_frame.rs"),
-        "\n",
-        include_str!("visible_frame_acquire.rs"),
-        "\n",
-        include_str!("visible_frame_layout.rs"),
-        "\n",
-        include_str!("visible_frame_receipts.rs")
-    )
-    .replace("\r\n", "\n");
-    let production = collector.as_str();
-    assert_eq!(
-        production.matches("self.reconcile_viewports(").count(),
-        1,
-        "only the helper reconciles"
-    );
-    let lend =
-        production.split_once("    fn lend<R>(").unwrap().1.split_once("\n    }\n").unwrap().0;
-    assert!(lend.contains("pane_renders("));
-    assert_eq!(production.matches("fn pane_renders<").count(), 1, "defined once");
-    assert_eq!(production.matches("pane_renders(").count(), 1, "called only by lend");
+    let shared = include_str!("frame_projection.rs");
+    assert_eq!(shared.matches(".render_snapshot_releasing(").count(), 1);
+    assert_eq!(shared.matches("fn lend<R>(").count(), 1);
+    assert!(shared.contains("self.panes.iter().zip(self.images)"));
+    assert!(shared.contains("grid: GridRead::Frozen(&view.grid)"));
+    assert!(!shared.contains("transmute"));
 }
 
 /// Inspect actual redraw code rather than allowing a comment to satisfy a call-order check.
@@ -805,70 +789,57 @@ fn scrollbar_source(source: &str) -> String {
         .collect()
 }
 
-/// Both adapters must tick exactly once from their own registry and the captured traversal.
-fn scrollbar_update(source: &str, owner: &str) -> usize {
+/// The tick borrows the validated logical rectangles directly, with no layout clone.
+fn scrollbar_update(source: &str) {
     let call = "scrollbar_visibility::update_and_collect_iter(";
     assert_eq!(source.matches(call).count(), 1);
-    let args =
-        "sources.scrollbar_rects(),cursor,active_id,drag_pane,mode,scrollbar_motion,scrollbar_now";
-    source.find(&format!("{call}&mut{owner}.scrollbar_vis,{args}")).expect("direct geometry loan")
+    let args = source.split_once(call).unwrap().1.split_once(");").unwrap().0;
+    assert!(args.starts_with("&mutwindow.scrollbar_vis,frame.entries.iter().map("));
+    assert!(args.contains("(entry.id,rect.x,rect.y,rect.w,rect.h)"));
+    assert!(args.contains("frame.entries[frame.active_pos].id"));
+    assert!(!args.contains(".collect"));
+    assert!(source.contains("scrollbar_visibility::is_animating("));
 }
 
-/// Main's geometry-only scrollbar update, fade tick, and redraw request survive visible lock contention.
-#[test]
-fn main_scrollbar_service_precedes_collection_and_contention_exit() {
-    let source = scrollbar_source(concat!(
+// Both native adapters share the retarget in window_event and the draw order in frame_projection.
+fn native_scrollbar_source() -> String {
+    scrollbar_source(concat!(
         include_str!("window_event.rs"),
         "\n",
-        include_str!("window_event_pointer.rs"),
+        include_str!("child_window_redraw.rs"),
         "\n",
-        include_str!("window_event_redraw.rs")
-    ));
-    let layout = source.find("letsources=matchself.main_visible_frame_sources(outer)").unwrap();
-    let collect = source[layout..]
-        .find("letcollected=sources.try_collect(||self.snapshot_window_redraw(win_id));")
-        .unwrap()
-        + layout;
-    let before_lock = &source[layout..collect];
-    let tick = before_lock.find("letscrollbar_now=Instant::now();").unwrap();
-    assert!(!before_lock.contains("sources.rects()") && !before_lock.contains(".collect"));
-    let update = scrollbar_update(&source, "window") - layout;
-    let fade = before_lock.find("scrollbar_visibility::is_animating(").unwrap();
-    let redraw = before_lock
-        .find("ifscrollbar_needs_more_frames{ifletSome(main_window)=self.main_window(){crate::app::frame_counters::request_native_redraw(main_window);}}")
-        .unwrap();
-    assert!(tick < update && update < fade && fade < redraw);
-    assert!(!before_lock.contains(".parser") && !before_lock.contains(".inline_images"));
-    let retry = source[collect..].find("self.visible_frame_unavailable(").unwrap() + collect;
-    let render = source.find("r.render_releasing(").unwrap();
-    let alpha = source.find("scrollbar_alpha:&scrollbar_alpha_map").unwrap();
-    assert!(layout + redraw < collect && collect < retry && retry < render && render < alpha);
+        include_str!("frame_projection.rs")
+    ))
 }
 
-/// Child opacity uses the captured order only after a successful collection and receipt
-/// reconciliation. A pending fade still wakes that child after its renderer consumes the map.
+/// Main animation is ticked and rearmed even when a visible image store is busy.
+#[test]
+fn main_scrollbar_service_precedes_collection_and_contention_exit() {
+    let source = native_scrollbar_source();
+    scrollbar_update(&source);
+    let capture = source.find("self.capture_projected_draw(").unwrap();
+    let tick = source.find("self.projected_scrollbars(").unwrap();
+    assert!(capture < tick && tick < source.find("self.present_projected(").unwrap());
+    assert!(source[capture..tick].contains("ifchild{HashMap::new()}else{"));
+    assert!(source.contains("self.registry.main_window_id==Some(owner)&&self.scrollbar_animating(owner){self.registry.windows[&owner].request_window_redraw();"));
+}
+
+/// Child scrollbar motion starts only inside the admitted callback and continues after render.
 #[test]
 fn child_scrollbar_service_follows_collection_and_reconciliation() {
-    let source = scrollbar_source(include_str!("child_window_redraw.rs"));
-    let capture =
-        source.find("letsources=matchself.child_visible_frame_sources(win_id,outer)").unwrap();
-    let collect = source
-        .find("letcollected=sources.try_collect(||self.snapshot_window_redraw(win_id));")
-        .unwrap();
-    let reconcile =
-        source.find("sources.reconcile_and_apply_receipts(child,&mutframe.guards)").unwrap();
-    let coherent = source.find("child.coherent_frame_collected();").unwrap();
-    let tick = source.find("letscrollbar_now=Instant::now();").unwrap();
-    let update = scrollbar_update(&source, "child");
-    let fade = source.find("scrollbar_visibility::is_animating(").unwrap();
-    let render = source.find("r.render_releasing(").unwrap();
-    let alpha = source.find("scrollbar_alpha:&scrollbar_alpha_map").unwrap();
-    let redraw =
-        source.find("ifscrollbar_needs_more_frames{child.request_window_redraw();}").unwrap();
-    assert!(capture < collect && collect < reconcile && reconcile < coherent && coherent < tick);
-    assert!(tick < update && update < fade && fade < render && render < alpha && alpha < redraw);
-    assert!(!source[capture..update].contains("sources.rects()"));
-    assert!(!source[tick..update].contains(".collect"));
+    let source = native_scrollbar_source();
+    scrollbar_update(&source);
+    let tick = source.find("app.projected_scrollbars(").unwrap();
+    let draw = source.find("app.render_projected(").unwrap();
+    assert!(source.find("self.present_projected(").unwrap() < tick && tick < draw);
+    assert!(source[tick..draw].contains("scrollbar_alpha:&child_alpha"));
+    assert!(source[draw..]
+        .contains("ifanimate_child{self.registry.windows[&owner].request_window_redraw();"));
+    let bridge = scrollbar_source(include_str!("visible_frame.rs"));
+    assert!(
+        bridge.find("window.coherent_frame_collected()").unwrap()
+            < bridge.find("render(self,source)").unwrap()
+    );
 }
 
 /// Valid capture followed by malformed held guards stays one warning episode until reconciliation succeeds.
@@ -920,7 +891,7 @@ fn postlock_structural_invalidity_stays_latched_until_valid_reconciliation() {
     }
 }
 
-/// Both roles reset the warning through successful held-frame completion, never from capture alone.
+/// Only a complete display lease resets the warning, never a missing seed or image miss.
 #[test]
 fn warning_reset_is_after_reconciliation_in_both_production_roles() {
     let compact = |text: &str| -> String {
@@ -943,43 +914,17 @@ fn warning_reset_is_after_reconciliation_in_both_production_roles() {
         .contains("if!std::mem::replace(&mutwindow.visible_frame_invalid,true){tracing::warn!"));
     let owner = compact(include_str!("window_state.rs"));
     assert!(owner.contains("fncoherent_frame_collected(&mutself){self.retry_not_before=None;self.visible_frame_invalid=false;}"));
-    for source in [
-        concat!(
-            concat!(
-                include_str!("window_event.rs"),
-                "\n",
-                include_str!("window_event_pointer.rs"),
-                "\n",
-                include_str!("window_event_redraw.rs")
-            ),
-            concat!(
-                include_str!("window_keyboard.rs"),
-                "\n",
-                include_str!("window_keyboard_ime.rs")
-            ),
-            include_str!("splitter_input.rs"),
-            include_str!("window_pointer.rs")
-        ),
-        concat!(
-            include_str!("child_window.rs"),
-            include_str!("child_tabs.rs"),
-            include_str!("splitter_input.rs"),
-            include_str!("child_window_pointer.rs"),
-            include_str!("child_window_redraw.rs")
-        ),
-    ] {
-        let source = compact(source);
-        let reconcile = source.find("sources.reconcile_and_apply_receipts(").unwrap();
-        let complete =
-            source[reconcile..].find(".coherent_frame_collected();").unwrap() + reconcile;
-        let error = source[reconcile..complete].find("self.visible_frame_unavailable(").unwrap()
-            + reconcile;
-        assert!(
-            source[error..complete].contains("return;"),
-            "invalid reconciliation cannot reach completion"
-        );
-        assert_eq!(source.matches(".coherent_frame_collected();").count(), 1);
-        assert!(!source[..reconcile].contains(".coherent_frame_collected();"));
+    for source in [include_str!("window_event.rs"), include_str!("child_window_redraw.rs")] {
+        assert!(source.contains("self.draw_projected("));
+        assert!(!source.contains("coherent_frame_collected("));
+    }
+    let complete = collector.find("window.coherent_frame_collected();").unwrap();
+    assert_eq!(collector.matches(".coherent_frame_collected();").count(), 1);
+    for step in
+        ["self.collect_draw_media(", "!frame.apply_draw_overlay(", "frame.project(window)else{"]
+    {
+        let gate = collector.find(step).unwrap();
+        assert!(collector[gate..complete].contains("returnOk(None);"));
     }
     let collector = concat!(
         include_str!("visible_frame.rs"),

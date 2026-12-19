@@ -239,7 +239,7 @@ fn stopped_and_parked_owners_are_excluded_from_the_deadline_fold() {
 
 /// Real role adapters consume the callback's typed snapshot and inspect outcomes before result conversion.
 #[test]
-fn production_roles_preserve_prelock_snapshot_and_exact_attempt_accounting() {
+fn production_roles_preserve_projected_snapshot_and_exact_attempt_accounting() {
     for source in [
         concat!(
             concat!(
@@ -265,19 +265,29 @@ fn production_roles_preserve_prelock_snapshot_and_exact_attempt_accounting() {
             include_str!("child_window_redraw.rs")
         ),
     ] {
-        assert!(source.contains("sources.try_collect(|| self.snapshot_window_redraw(win_id))"));
-        // The call binds its outcome and the presented frame's receipts by destructuring.
-        let render = source.find("r.render_releasing(").unwrap();
-        let binding =
-            source[..render].rfind("let sonicterm_gpu::core::FrameOutcome { outcome, receipts } =");
-        assert!(binding.is_some_and(|binding| render - binding < 80));
-        let classify = source[render..].find("FrameSettlement::of(&outcome)").unwrap();
-        let consume = source[render..].find("outcome.into_render_result()").unwrap();
-        assert!(classify < consume);
+        let render = source.find("self.draw_projected(").unwrap();
+        let bound = source.find("self.native_draw_outcome(win_id, result, was_dirty)").unwrap();
+        let consume = source.find("outcome.into_render_result()").unwrap();
+        assert!(render < bound && bound < consume);
         assert_eq!(source.matches("smoke.note_render_attempt();").count(), 1);
-        let recovery = source[render..].find("recovery.observe_frame(").unwrap();
-        let smoke = source[render..].find("smoke.observe_recovery_frame(").unwrap();
-        assert!(recovery < consume && smoke < consume);
+        let bridge = include_str!("visible_frame.rs");
+        let snapshot = bridge.find(".snapshot_projected_redraw_at(").unwrap();
+        let callback =
+            bridge.find("let FrameOutcome { outcome, receipts } = render(self, source);").unwrap();
+        let classify = bridge.find("FrameSettlement::of(&outcome)").unwrap();
+        let recovery = bridge.find("self.finish_projected_recovery(recovery, &outcome)").unwrap();
+        let complete = bridge.find("self.complete_window_redraw(").unwrap();
+        assert!(
+            snapshot < callback
+                && callback < classify
+                && classify < recovery
+                && recovery < complete
+        );
+        let renderer = include_str!("frame_projection.rs");
+        assert!(
+            renderer.find(".render_snapshot_releasing(").unwrap()
+                < renderer.find("recovery.observe_frame(").unwrap()
+        );
         assert!(!source.contains("self.input_dirty") && !source.contains("self.pty_burst_gen"));
     }
 }

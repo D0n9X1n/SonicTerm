@@ -38,7 +38,7 @@ fn regex_wait(pattern: &str, after: Option<RowToken>, timeout_ms: u64) -> WaitCo
 
 /// The row token of the pane's newest written line, as `read_pane`'s `end_row` reports it.
 fn end_row(entry: &PaneEntry) -> RowToken {
-    let snapshot = read_pane(&entry.parser, ReadMode::Tail, ReadLimits::clamped(None, None));
+    let snapshot = read_pane(entry, ReadMode::Tail, ReadLimits::clamped(None, None));
     snapshot.lines.last().expect("the pane has text").row
 }
 

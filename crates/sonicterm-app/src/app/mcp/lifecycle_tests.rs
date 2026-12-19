@@ -14,12 +14,438 @@ use sonicterm_vt::vt::CaptureStagingPool;
 
 use super::*;
 use crate::app::media::InlineMediaPool;
+use crate::app::window_state::window_redraw_requests;
 
 /// An App on private pools, as unit tests build one.
 fn test_app() -> App {
     App::new(Theme::default(), Config::default(), Keymap::default())
         .with_capture_staging_pool(CaptureStagingPool::new())
         .with_inline_media_pool(InlineMediaPool::new())
+}
+
+/// A visible workerless pane with a bounded headless sink for release and inbox notices.
+fn local_view_fixture(
+    capacity: usize,
+) -> (App, u64, Arc<McpShared>, std::sync::mpsc::Receiver<crate::app::UserEvent>) {
+    let mut app = test_app();
+    let pane_id = app.__test_seed_tab("held");
+    let shared = install_server(&mut app, enabled(McpControl::Agent));
+    let (send, events) = sync_channel(capacity);
+    shared.events.set(send).unwrap();
+    (app, pane_id, shared, events)
+}
+
+// A connection holding the parser is the only concurrent writer of the release notification.
+// Hold its actual bounded guard across the UI miss and return without another output byte.
+#[test]
+fn local_view_wakes_after_the_last_mcp_reader_releases() {
+    let (mut app, pane_id, _, events) = local_view_fixture(2);
+    let entry = app.mcp_resolve_pane(pane_id).unwrap();
+    let before = entry.change_signal.sequence();
+    let (entered, locked) = sync_channel(1);
+    let (release, proceed) = sync_channel(1);
+    let reader = entry.clone();
+    let task = std::thread::spawn(move || {
+        let _guard = reader.try_parser_for(super::super::read::PARSER_WAIT).unwrap();
+        entered.send(()).unwrap();
+        proceed.recv_timeout(Duration::from_secs(5)).unwrap();
+    });
+    locked.recv_timeout(Duration::from_secs(5)).unwrap();
+    let pane = app.registry.pane_mut(pane_id).unwrap();
+    let key = request_local_view(pane);
+    assert!(!pane.service_local_view());
+    assert!(!pane.service_local_view());
+    assert!(events.try_recv().is_err());
+    release.send(()).unwrap();
+    task.join().unwrap();
+    assert!(entry.try_parser().is_some());
+    assert_eq!(before, entry.change_signal.sequence());
+    assert_eq!(entry.output_generation.load(Ordering::Acquire), 0);
+    let event = events.try_recv().expect("local capture needs one release-driven wake");
+    assert!(events.try_recv().is_err());
+    let ticket = local_ticket(event, pane_id);
+    app.handle_local_view_released(pane_id, ticket);
+    let pane = app.registry.pane_mut(pane_id).unwrap();
+    // A release must install the replacement before requesting the redraw, not just queue it.
+    let view = pane.display_view().unwrap();
+    assert_eq!(view.key(), key);
+    assert_eq!(view.output_generation, 0);
+    assert!(!pane.publication.has_ready());
+    assert!(!pane.output_outstanding.load(Ordering::Acquire));
+    assert_eq!(entry.change_signal.sequence(), before);
+    // A drained ready slot alone cannot distinguish replay from a second immediate adoption.
+    let serial = view.serial;
+    let owner = app.registry.window_of_pane(pane_id).unwrap();
+    assert!(app.registry.windows[&owner].redraw.request_in_flight);
+    let causes = app.registry.windows[&owner].redraw.snapshot();
+    let requests = window_redraw_requests();
+    app.handle_local_view_released(pane_id, ticket);
+    let pane = app.registry.pane(pane_id).unwrap();
+    assert!(!pane.publication.has_ready());
+    assert_eq!(pane.display_view().unwrap().serial, serial);
+    assert_eq!(app.registry.windows[&owner].redraw.snapshot(), causes);
+    assert_eq!(window_redraw_requests(), requests);
+}
+
+fn request_local_view(pane: &mut crate::app::PaneState) -> crate::app::pane_publication::ViewKey {
+    // An owner can already hold a seed. Force a fresh demand without simulating PTY output.
+    pane.display_changed();
+    let key = pane.display_key();
+    pane.request_view(key);
+    key
+}
+
+fn local_ticket(event: crate::app::UserEvent, expected: u64) -> u64 {
+    let crate::app::UserEvent::LocalViewReleased { pane_id, ticket } = event else {
+        panic!("a display retry must not synthesize output or MCP work");
+    };
+    assert_eq!(pane_id, expected);
+    ticket
+}
+
+// A new reader can own the parser by the time the UI consumes a release. Clear the queued
+// token before retrying so that reader's eventual release can post one more event.
+#[test]
+fn local_view_rearms_if_a_second_reader_wins_the_retry() {
+    let (mut app, pane_id, _, events) = local_view_fixture(3);
+    let entry = app.mcp_pane_entries().pop().unwrap();
+    let owner = app.registry.window_of_pane(pane_id).unwrap();
+    let causes = app.registry.windows[&owner].redraw.snapshot();
+    let requests = window_redraw_requests();
+    let pane = app.registry.pane_mut(pane_id).unwrap();
+    let old = Arc::clone(pane.display_view().unwrap());
+    let key = request_local_view(pane);
+    let guard = entry.try_parser().unwrap();
+    assert!(!pane.service_local_view());
+    drop(guard);
+    let first = local_ticket(events.try_recv().unwrap(), pane_id);
+    let second = entry.try_parser().unwrap();
+    app.handle_local_view_released(pane_id, first);
+    assert!(!app.registry.pane(pane_id).unwrap().publication.has_ready());
+    drop(second);
+    let next = local_ticket(events.try_recv().unwrap(), pane_id);
+    assert_ne!(first, next);
+    // The parser is free now, so accepting the stale ticket would visibly replace the old Arc.
+    app.handle_local_view_released(pane_id, first);
+    let pane = app.registry.pane(pane_id).unwrap();
+    assert!(!pane.publication.has_ready());
+    assert!(Arc::ptr_eq(&old, pane.display_view().unwrap()));
+    assert_eq!(app.registry.windows[&owner].redraw.snapshot(), causes);
+    assert_eq!(window_redraw_requests(), requests);
+    app.handle_local_view_released(pane_id, next);
+    let fresh = app.registry.pane(pane_id).unwrap().display_view().unwrap();
+    assert_eq!(fresh.key(), key);
+    assert!(fresh.serial > old.serial);
+    assert_eq!(window_redraw_requests(), requests + 1);
+    drop(entry.try_parser().unwrap());
+    assert!(events.try_recv().is_err());
+}
+
+// An old entry may outlive its owner. Its release cannot wake a hidden pane, consume the new
+// pane's ticket, or deliver work after retirement. Each replacement has its own signal.
+#[test]
+fn local_view_release_respects_hide_close_and_reused_pane_ids() {
+    let (mut app, pane_id, _, events) = local_view_fixture(3);
+    let old = app.mcp_resolve_pane(pane_id).unwrap();
+    let pane = app.registry.pane_mut(pane_id).unwrap();
+    let key = request_local_view(pane);
+    let held = old.try_parser().unwrap();
+    assert!(!pane.service_local_view());
+    pane.deactivate_view();
+    drop(held);
+    assert!(events.try_recv().is_err(), "hidden demand must be cancelled");
+    pane.request_view(key);
+    let held = old.try_parser().unwrap();
+    assert!(!pane.service_local_view());
+    drop(held);
+    let stale = local_ticket(events.try_recv().unwrap(), pane_id);
+    let replacement = crate::app::PaneState::new_with_media_pool(
+        crate::app::mcp::test_entry(80, 24, 100).parser,
+        None,
+        &app.inline_media_pool,
+    );
+    let owner = app.registry.window_of_pane(pane_id).unwrap();
+    let mut retired = app
+        .registry
+        .windows
+        .get_mut(&owner)
+        .unwrap()
+        .panes
+        .insert_for_test(pane_id, replacement)
+        .unwrap();
+    retired.close_view();
+    let current = app.mcp_resolve_pane(pane_id).unwrap();
+    let pane = app.registry.pane_mut(pane_id).unwrap();
+    // The numeric id survived replacement, not its display authority.
+    pane.activate_display();
+    let replacement_key = request_local_view(pane);
+    assert_ne!(key.owner_epoch, replacement_key.owner_epoch);
+    let held = current.try_parser().unwrap();
+    assert!(!pane.service_local_view());
+    drop(held);
+    let fresh = local_ticket(events.try_recv().unwrap(), pane_id);
+    assert_ne!(stale, fresh);
+    app.handle_local_view_released(pane_id, stale);
+    assert!(!app.registry.pane(pane_id).unwrap().publication.has_ready());
+    assert!(!app.registry.windows[&owner].redraw.request_in_flight);
+    app.handle_local_view_released(pane_id, fresh);
+    assert_eq!(app.registry.pane(pane_id).unwrap().display_view().unwrap().key(), replacement_key);
+    drop(old.try_parser().unwrap());
+    assert!(events.try_recv().is_err());
+}
+
+// A missing native proxy is not an accepted display notification. A later read through the
+// real read helper must still be able to post, even for a server already removed from the App.
+#[test]
+fn local_view_refused_send_does_not_strand_the_release_ticket() {
+    let mut app = test_app();
+    let pane_id = app.__test_seed_tab("held");
+    let shared = install_server(&mut app, enabled(McpControl::Agent));
+    let entry = app.mcp_resolve_pane(pane_id).unwrap();
+    let pane = app.registry.pane_mut(pane_id).unwrap();
+    let key = request_local_view(pane);
+    let guard = entry.try_parser().unwrap();
+    assert!(!pane.service_local_view());
+    drop(guard);
+    let (send, events) = sync_channel(1);
+    shared.events.set(send).unwrap();
+    app.services.mcp_server = None;
+    let read = super::super::read::read_pane(
+        &entry,
+        super::super::read::ReadMode::Screen,
+        super::super::read::ReadLimits::clamped(None, None),
+    );
+    assert!(!read.busy);
+    let ticket =
+        local_ticket(events.try_recv().expect("refused retry must not stay queued"), pane_id);
+    app.handle_local_view_released(pane_id, ticket);
+    assert_eq!(app.registry.pane(pane_id).unwrap().display_view().unwrap().key(), key);
+}
+
+// The synchronous sink probes the underlying mutex during submission, not after the guard's
+// destructor returns. Failed immediate and bounded attempts do not own anything to release.
+#[test]
+fn local_view_unlock_precedes_send_and_failed_probes_never_post() {
+    let (mut app, pane_id, shared, events) = local_view_fixture(2);
+    let entry = app.mcp_resolve_pane(pane_id).unwrap();
+    assert!(shared.probe_on_send.set(Arc::clone(&entry.parser)).is_ok());
+    let pane = app.registry.pane_mut(pane_id).unwrap();
+    let key = request_local_view(pane);
+    let reader = entry.try_parser_for(super::super::read::PARSER_WAIT).unwrap();
+    assert!(!pane.service_local_view());
+    assert!(entry.try_parser().is_none());
+    assert!(entry.try_parser_for(Duration::ZERO).is_none());
+    assert!(events.try_recv().is_err());
+    drop(reader);
+    let ticket = local_ticket(events.try_recv().unwrap(), pane_id);
+    assert!(events.try_recv().is_err());
+    app.handle_local_view_released(pane_id, ticket);
+    assert_eq!(app.registry.pane(pane_id).unwrap().display_view().unwrap().key(), key);
+}
+
+// A registered MCP waiter is parked before the local miss. Only a real change notification
+// may advance its sequence or finish the wait; the release event is for the UI alone.
+#[test]
+fn local_view_release_leaves_a_parked_mcp_waiter_asleep() {
+    let (mut app, pane_id, shared, events) = local_view_fixture(2);
+    let entry = app.mcp_resolve_pane(pane_id).unwrap();
+    let signal = &entry.change_signal;
+    let seen = signal.sequence();
+    let (parking, parked) = std::sync::mpsc::channel();
+    *signal.park_notifier.lock() = Some(parking);
+    let (finished, result) = sync_channel(1);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let _registered = shared.register_waiter(signal);
+            let observed = signal.wait_past(seen, Instant::now() + Duration::from_secs(10));
+            finished.send(observed).unwrap();
+        });
+        parked.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(signal.sequence(), seen); // The waiter released the state mutex into wait_past.
+        assert_eq!(shared.waiter_count(), 1);
+        let pane = app.registry.pane_mut(pane_id).unwrap();
+        let key = request_local_view(pane);
+        let reader = entry.try_parser().unwrap();
+        assert!(!pane.service_local_view());
+        drop(reader);
+        let ticket = local_ticket(events.try_recv().unwrap(), pane_id);
+        app.handle_local_view_released(pane_id, ticket);
+        assert_eq!(app.registry.pane(pane_id).unwrap().display_view().unwrap().key(), key);
+        assert_eq!(signal.sequence(), seen);
+        assert!(matches!(result.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+        assert_eq!(shared.waiter_count(), 1);
+        signal.notify();
+        assert_eq!(result.recv_timeout(Duration::from_secs(5)).unwrap(), seen + 1);
+    });
+    assert_eq!(shared.waiter_count(), 0);
+    assert!(events.try_recv().is_err());
+}
+
+// Each kind of wake coalesces only with its own kind. Exercise the actual list request and
+// about-to-wait rearm, including a release that precedes the MCP wake rather than following it.
+#[test]
+fn local_view_release_and_mcp_request_keep_independent_credits_in_either_order() {
+    use super::super::dispatch::wake_pending;
+    use crate::app::UserEvent;
+    for release_first in [false, true] {
+        let (mut app, pane_id, shared, events) = local_view_fixture(4);
+        let entry = app.mcp_resolve_pane(pane_id).unwrap();
+        let pane = app.registry.pane_mut(pane_id).unwrap();
+        let key = request_local_view(pane);
+        let reader = entry.try_parser().unwrap();
+        assert!(!pane.service_local_view());
+        let (queued, answer) = request(
+            shared.generation.load(Ordering::Acquire),
+            Instant::now() + Duration::from_secs(5),
+            false,
+        );
+        let queue_request = || {
+            shared.inbox.lock().push(queued);
+            assert!(shared.wake());
+            assert!(shared.wake());
+        };
+        if release_first {
+            drop(reader);
+            assert!(!wake_pending(&shared));
+            queue_request();
+        } else {
+            queue_request();
+            drop(reader);
+        }
+        drop(entry.try_parser().unwrap());
+        assert!(wake_pending(&shared));
+        for local in [release_first, !release_first] {
+            let event = events.try_recv().unwrap();
+            if local {
+                let pending = wake_pending(&shared);
+                app.handle_local_view_released(pane_id, local_ticket(event, pane_id));
+                assert_eq!(wake_pending(&shared), pending);
+                assert_eq!(app.registry.pane(pane_id).unwrap().display_view().unwrap().key(), key);
+            } else {
+                assert_eq!(event, UserEvent::McpRequest);
+                app.drain_mcp_requests();
+                assert!(matches!(answer.try_recv(), Ok(LoopReply::Panes(_))));
+                assert!(wake_pending(&shared));
+                shared.wake_for_backlog();
+                assert!(!wake_pending(&shared));
+            }
+        }
+        assert!(events.try_recv().is_err());
+        assert_eq!(entry.output_generation.load(Ordering::Acquire), 0);
+    }
+}
+
+// Delivery after revocation is inert whether the pane is still present but hidden or already
+// retired. A queued ticket cannot create demand or consume an output event.
+#[test]
+fn local_view_queued_before_hide_or_retirement_cannot_redraw() {
+    for retire in [false, true] {
+        let (mut app, pane_id, _, events) = local_view_fixture(2);
+        let owner = app.registry.window_of_pane(pane_id).unwrap();
+        let entry = app.mcp_resolve_pane(pane_id).unwrap();
+        let pane = app.registry.pane_mut(pane_id).unwrap();
+        let key = request_local_view(pane);
+        let reader = entry.try_parser().unwrap();
+        assert!(!pane.service_local_view());
+        drop(reader);
+        let ticket = local_ticket(events.try_recv().unwrap(), pane_id);
+        if retire {
+            pane.close_view();
+            let detached =
+                app.registry.windows.get_mut(&owner).unwrap().panes.detach(pane_id).unwrap();
+            app.retire_pane(detached);
+            assert!(app.registry.pane(pane_id).is_none());
+        } else {
+            app.hide_main_window();
+        }
+        let before = app.registry.windows[&owner].redraw.snapshot();
+        let requests = window_redraw_requests();
+        app.handle_local_view_released(pane_id, ticket);
+        assert_eq!(app.registry.windows[&owner].redraw.snapshot(), before);
+        assert_eq!(window_redraw_requests(), requests);
+        if !retire {
+            let pane = app.registry.pane_mut(pane_id).unwrap();
+            assert!(pane.display_view().is_none() && !pane.publication.has_ready());
+            assert!(pane.take_ready_view(key).is_none());
+            // Hidden content must wait for a real show, not a late release or UI attempt.
+            pane.parser.lock().advance(b"\x1b]2;while hidden\x07");
+            assert!(!pane.adopt_display_view());
+            assert!(pane.display_view().is_none() && !pane.publication.has_ready());
+            app.show_main_window();
+            let shown = app.registry.pane(pane_id).unwrap().display_view().unwrap();
+            assert_eq!(shown.payload.facts.title(), Some("while hidden"));
+        }
+        assert!(events.try_recv().is_err());
+    }
+}
+
+// The same pane can move to another window or back to its original one while a notice is queued.
+// The notice only invites a probe: the current request, grid and owner decide what gets published.
+#[test]
+fn local_view_coalesced_notice_after_reparent_or_aba_retries_only_fresh_demand() {
+    use crate::app::redraw::RedrawCause;
+    for round_trip in [false, true] {
+        let mut app = test_app();
+        let pane_id = app.__test_seed_tab("held");
+        let main = app.registry.main_window_id.unwrap();
+        let child = app.__test_seed_child_window(&["other"]);
+        for window in [main, child] {
+            app.registry.windows.get_mut(&window).unwrap().test_pane_viewport =
+                Some((sonicterm_ui::pane::Rect::new(0.0, 0.0, 800.0, 500.0), 10.0, 20.0));
+        }
+        let shared = install_server(&mut app, enabled(McpControl::Agent));
+        let (send, events) = sync_channel(3);
+        shared.events.set(send).unwrap();
+        let entry = app.mcp_resolve_pane(pane_id).unwrap();
+        let pane = app.registry.pane_mut(pane_id).unwrap();
+        pane.parser.lock().advance(b"\x1b]2;prior\x07");
+        let prior = request_local_view(pane);
+        let reader = entry.try_parser().unwrap();
+        assert!(!pane.service_local_view());
+        drop(reader);
+        pane.deactivate_view();
+        app.transfer_tab(None, 0, Some(child), 1).unwrap();
+        if round_trip {
+            app.transfer_tab(Some(child), 1, None, 0).unwrap();
+        }
+        let (owner, other) = if round_trip { (main, child) } else { (child, main) };
+        assert_eq!(app.registry.window_of_pane(pane_id), Some(owner));
+        let pane = app.registry.pane_mut(pane_id).unwrap();
+        pane.parser.lock().advance(b"\x1b]2;current\x07");
+        let current = request_local_view(pane);
+        assert_ne!(current.owner_epoch, prior.owner_epoch);
+        let reader = entry.try_parser().unwrap();
+        assert!(!pane.service_local_view());
+        drop(reader);
+        let ticket = local_ticket(events.try_recv().unwrap(), pane_id);
+        assert!(events.try_recv().is_err(), "one queued notice spans both releases");
+        let token = Arc::clone(&pane.output_outstanding);
+        token.store(true, Ordering::Release);
+        let before_other = app.registry.windows[&other].redraw.snapshot();
+        let redraw = &mut app.registry.windows.get_mut(&owner).unwrap().redraw;
+        redraw.request_in_flight = false;
+        let output = redraw.cause_generation(RedrawCause::Output);
+        let expose = redraw.cause_generation(RedrawCause::Expose);
+        let requests = window_redraw_requests();
+        app.handle_local_view_released(pane_id, ticket);
+        let pane = app.registry.pane_mut(pane_id).unwrap();
+        assert!(pane.take_ready_view(prior).is_none());
+        let published = pane.display_view().unwrap();
+        assert_eq!(published.key(), current);
+        assert_eq!(published.payload.facts.title(), Some("current"));
+        assert_eq!(published.output_generation, 0);
+        let redraw = &app.registry.windows[&owner].redraw;
+        assert_eq!(redraw.cause_generation(RedrawCause::Output), output);
+        assert_eq!(redraw.cause_generation(RedrawCause::Expose), expose + 1);
+        assert!(redraw.request_in_flight);
+        let after = redraw.snapshot();
+        app.handle_local_view_released(pane_id, ticket);
+        assert_eq!(app.registry.windows[&owner].redraw.snapshot(), after);
+        assert_eq!(app.registry.windows[&other].redraw.snapshot(), before_other);
+        assert_eq!(window_redraw_requests(), requests + 1);
+        assert!(token.load(Ordering::Acquire));
+        assert!(events.try_recv().is_err());
+    }
 }
 
 /// Install a running server with `config` and a placeholder endpoint, without binding anything,

@@ -4,9 +4,9 @@ use sonicterm_types::{OwnerKind, ResourceOwnerId};
 use sonicterm_ui::{
     pane::PaneTree,
     search::SearchState,
-    tabs::{CommandStatus, Tab},
+    tabs::{CommandStatus, Tab, TabBar},
 };
-use sonicterm_vt::vt::Parser;
+use sonicterm_vt::vt::{Parser, TerminalFacts};
 use winit::window::WindowId;
 
 use super::{privilege::cached_foreground_privileged, App, OwnerGuard, PaneState, TransferError};
@@ -249,7 +249,7 @@ impl App {
 /// `pane_id` names `pane`; the tab records it as its label's source, which decides who may read
 /// the label through MCP.
 pub fn refresh_active_tab_title(
-    tabs: &mut sonicterm_ui::tabs::TabBar,
+    tabs: &mut TabBar,
     pane_id: u64,
     pane: &PaneState,
     parser: &Parser,
@@ -260,11 +260,43 @@ pub fn refresh_active_tab_title(
 
 /// Refresh the indexed tab from its own active pane without activating or measuring it.
 pub(super) fn refresh_tab_title(
-    tabs: &mut sonicterm_ui::tabs::TabBar,
+    tabs: &mut TabBar,
     tab_idx: usize,
     pane_id: u64,
     pane: &PaneState,
     parser: &Parser,
+) -> Option<String> {
+    refresh_tab_label(
+        tabs,
+        tab_idx,
+        pane_id,
+        pane,
+        parser.cwd(),
+        parser.title(),
+        parser.icon_title(),
+    )
+}
+
+/// Use the displayed pane's published metadata, never a newer title from its live parser.
+pub(super) fn refresh_tab_title_from_facts(
+    tabs: &mut TabBar,
+    tab_idx: usize,
+    pane_id: u64,
+    pane: &PaneState,
+    facts: &TerminalFacts,
+) -> Option<String> {
+    refresh_tab_label(tabs, tab_idx, pane_id, pane, facts.cwd(), facts.title(), facts.icon_title())
+}
+
+/// Borrow all three OSC values from one source. The foreground sample belongs to the pane.
+fn refresh_tab_label(
+    tabs: &mut TabBar,
+    tab_idx: usize,
+    pane_id: u64,
+    pane: &PaneState,
+    cwd: Option<&str>,
+    raw_title: Option<&str>,
+    icon_title: Option<&str>,
 ) -> Option<String> {
     // Privilege can change independently of the generated text and its source.
     tabs.set_foreground_privileged(tab_idx, cached_foreground_privileged(pane));
@@ -275,13 +307,13 @@ pub(super) fn refresh_tab_title(
         .and_then(|(_, process)| process.as_ref().map(|process| process.name.as_str()));
     let auto_title = sonicterm_ui::tab_title::resolve_tab_title(
         tab_idx,
-        parser.cwd(),
+        cwd,
         proc_name,
-        parser.title(),
+        raw_title,
         pane.launched_program.as_deref(),
     );
     // OSC 1 names only the label; a blank name clears that override.
-    let icon_title = parser.icon_title().map(str::trim).filter(|name| !name.is_empty());
+    let icon_title = icon_title.map(str::trim).filter(|name| !name.is_empty());
     if tab.label_source_pane == Some(pane_id)
         && tab.icon_title.as_deref() == icon_title
         && auto_title.matches(&tab.auto_title)

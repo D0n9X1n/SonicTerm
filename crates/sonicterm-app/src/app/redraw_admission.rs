@@ -1,10 +1,51 @@
 //! Source-window redraw admission, snapshots and typed completion.
 
 use super::*;
+use crate::app::pane_priority::RedrawCandidate;
 
 impl App {
     /// Device-stop reporting outranks occlusion and topology parking, then the owner-local pacing gate runs.
+    #[cfg(test)]
     pub(in crate::app) fn begin_window_redraw(&mut self, id: WindowId, now: Instant) -> bool {
+        self.begin_redraw_candidate(id, now, RedrawCandidate::Guarded)
+    }
+
+    /// Admit a projected redraw against the active pane's installed view, without collecting a frame.
+    pub(in crate::app) fn admit_installed_redraw(&mut self, id: WindowId) -> bool {
+        self.begin_redraw_candidate(id, self.dispatch_now(), RedrawCandidate::Installed)
+    }
+
+    /// Exercise a specific mailbox candidate independently of UI installation.
+    #[cfg(test)]
+    pub(in crate::app) fn admit_published_redraw(
+        &mut self,
+        id: WindowId,
+        pane_id: u64,
+        key: crate::app::pane_publication::ViewKey,
+    ) -> bool {
+        self.begin_redraw_candidate(
+            id,
+            self.dispatch_now(),
+            RedrawCandidate::Explicit(pane_id, key),
+        )
+    }
+
+    fn begin_redraw_candidate(
+        &mut self,
+        id: WindowId,
+        now: Instant,
+        candidate: RedrawCandidate,
+    ) -> bool {
+        let check_priority = candidate.check_priority()
+            && self
+                .registry
+                .windows
+                .get(&id)
+                .is_some_and(|window| window.redraw.priority.has_pending());
+        let foreground = check_priority
+            && self.registry.frontmost_window == Some(id)
+            && !self.software_render_degrade
+            && self.priority_terminal(id);
         let Some(window) = self.registry.windows.get_mut(&id) else {
             // When: `id` no longer names a live `window`, refuse without using a sibling.
             return false;
@@ -96,6 +137,16 @@ impl App {
             });
         #[cfg(not(target_os = "macos"))]
         let local_edit = false;
+        // Revoke stale input even when a higher gate defers. A guarded attempt leaves it alone.
+        let source = match foreground.then(|| window.priority_source(now)).flatten() {
+            None if check_priority => {
+                window.redraw.priority.invalidate();
+                None
+            }
+            source => source,
+        };
+        let mut ready = false;
+        let mut early = false;
         // Classify the link permit from the exact decision that governed admission.
         let mut streaming = false;
         // The watched pane's generation, loaded beside the streaming check only when that check runs.
@@ -105,10 +156,13 @@ impl App {
             || window.contention_blocks_redraw(now, period, software),
             || window.sync_defers(now),
             || {
+                // Only streaming can yield to a visible edit. Save the decision for one spend on admission.
+                ready = source.is_some_and(|(demand, pane)| demand.ready(pane, candidate));
+                early = ready && window.priority_available(now, period);
                 let input_pending = window.redraw.input_pending();
                 admission_check = window.watched_observation();
                 let output_advanced = window.visible_output_advanced();
-                streaming = !(local_edit && input_pending)
+                streaming = !(early || local_edit && input_pending)
                     && super::super::frame_pacing::streaming_work(
                         input_pending,
                         output_advanced,
@@ -127,6 +181,10 @@ impl App {
             },
         );
         let defer = rule.is_some();
+        if !defer && ready {
+            // A failed presentation must not give a second attempt to the same publication.
+            window.spend_priority(now, early);
+        }
         #[cfg(target_os = "macos")]
         if !defer || !local_edit {
             // Spend priority at admission so a failed attempt cannot pass it on to a retry.
@@ -209,18 +267,58 @@ impl App {
     }
 
     /// Return the actual pre-lock typed snapshot; a missing owner cannot be acknowledged.
+    #[cfg(test)]
     pub(in crate::app) fn snapshot_window_redraw(&mut self, id: WindowId) -> Option<FrameSnapshot> {
         self.snapshot_window_redraw_at(id, Instant::now())
     }
 
     /// Capture future badge transitions before the frame samples them, not after presentation.
+    #[cfg(test)]
     pub(in crate::app) fn snapshot_window_redraw_at(
         &mut self,
         id: WindowId,
         now: Instant,
     ) -> Option<FrameSnapshot> {
+        self.snapshot_attempt_at(id, now, None)
+    }
+
+    /// An immutable lend supplies reset progress itself. The producer can already be on
+    /// another generation, so its counters are not evidence about this presentation.
+    pub(in crate::app) fn snapshot_projected_redraw_at(
+        &mut self,
+        id: WindowId,
+        frame: &crate::app::visible_frame::DisplayFrame,
+        now: Instant,
+    ) -> Option<FrameSnapshot> {
+        self.snapshot_attempt_at(id, now, Some(frame))
+    }
+
+    fn snapshot_attempt_at(
+        &mut self,
+        id: WindowId,
+        now: Instant,
+        frame: Option<&crate::app::visible_frame::DisplayFrame>,
+    ) -> Option<FrameSnapshot> {
         let window = self.registry.windows.get_mut(&id)?;
-        let snapshot = window.capture_redraw_snapshot();
+        let snapshot = if let Some(frame) = frame {
+            // When: frame supplies frozen resets, admission's live counts could acknowledge a later update.
+            window.discard_sync_resets();
+            if !frame.is_current(window) {
+                // When: is_current rejects the lease, discard admission credits without starting a frame.
+                return None;
+            }
+            let resets = &mut window.redraw.attempt_sync_resets;
+            resets.reserve_exact(frame.entries.len());
+            for entry in &frame.entries {
+                let prior = window.panes[&entry.id].presented_sync_resets;
+                let frozen = entry.view.payload.facts.synchronized_output().resets;
+                resets.push((entry.id, prior.max(frozen)));
+            }
+            FrameSnapshot { causes: window.redraw.snapshot(), panes: None }
+        } else {
+            // When: frame is absent, the guarded collector needs its pre-lock generation list.
+            window.capture_redraw_snapshot()
+        };
         window.redraw.attempt_causes = Some(snapshot.causes);
         // `frame` measures CPU-side time from here to settlement, on the real clock.
         window.redraw.attempt_started = Some(Instant::now());
@@ -271,6 +369,7 @@ impl App {
     }
 
     /// Admit or defer one `RedrawRequested` for either window role at the dispatch clock's instant.
+    #[cfg(test)]
     pub(in crate::app) fn admit_window_redraw(&mut self, id: WindowId) -> bool {
         let now = self.dispatch_now();
         self.begin_window_redraw(id, now)

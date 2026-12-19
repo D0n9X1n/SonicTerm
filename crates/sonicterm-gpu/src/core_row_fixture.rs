@@ -658,6 +658,7 @@ impl FallbackFixture {
             id: 7,
             rect_px: PixelRect { x: 0, y: 0, w: 80, h: 120 },
             grid: GridRead::Frozen(&view),
+            live_damage: None,
             viewport_top_abs: None,
             is_active: true,
             cursor_style: sonicterm_render_model::CursorStyle::default(),

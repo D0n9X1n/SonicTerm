@@ -24,6 +24,7 @@ pub(crate) fn test_entry(cols: u16, rows: u16, scrollback: usize) -> PaneEntry {
             None,
             sonicterm_vt::vt::CaptureStagingPool::new(),
         ))),
+        server: None,
         output_generation: Arc::new(AtomicU64::new(0)),
         exit_status: Arc::new(OnceLock::new()),
         change_signal: Arc::default(),

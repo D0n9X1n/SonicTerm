@@ -65,6 +65,13 @@ pub enum UserEvent {
         /// The pane whose output was flushed.
         pane_id: u64,
     },
+    /// A local pane needs a service turn for a receipt or a retry after parser release.
+    LocalViewReleased {
+        /// The pane whose producer may be available.
+        pane_id: u64,
+        /// The unique outstanding release notice, not an output generation.
+        ticket: u64,
+    },
     /// A previously-deferred font fallback family finished loading in the
     /// `sonicterm_text::async_fallback` background thread. The handler walks
     /// every live window's `GpuRenderer`, calls `clear_shape_cache()` (which

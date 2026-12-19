@@ -234,33 +234,22 @@ pub(super) fn a_watched_dispatch_records_one_render_pair() {
 /// is read as LF on any checkout, so a CRLF (Windows) checkout pins the same anchors.
 #[test]
 pub(super) fn the_boundaries_sit_at_their_anchors() {
-    let adapters = [
-        concat!(
-            include_str!("window_event.rs"),
-            "\n",
-            include_str!("window_event_pointer.rs"),
-            "\n",
-            include_str!("window_event_redraw.rs")
-        ),
-        include_str!("child_window_redraw.rs"),
-    ];
-    for source in adapters.into_iter().flat_map(line_ending_variants) {
+    for role in [include_str!("window_event.rs"), include_str!("child_window_redraw.rs")] {
+        assert_eq!(role.matches("self.draw_projected(").count(), 1);
+    }
+    for source in line_ending_variants(include_str!("frame_projection.rs")) {
         let source = source.replace("\r\n", "\n");
         let enter = source.find("marker.enter();").expect("render enter");
-        let call = source.find("r.render_releasing(").expect("render call");
+        let call = source.find(".render_snapshot_releasing(").expect("render call");
         let returned = source.find("let returned_at =").expect("one renderer-return read");
         let exit = source.find("marker.exit_at(returned_at);").expect("render exit");
-        let rendered = source.find("dispatch.rendered_at(returned_at);").expect("dispatch close");
-        // The return is read once after the call, then closes the render pair and the dispatch.
-        assert!(enter < call && call < returned && returned < exit && exit < rendered);
+        // A parser-free draw has no custody dispatch. The one return stamp precedes width settlement.
+        let settle = source.find("settle_tab_widths(").unwrap();
+        assert!(enter < call && call < returned && returned < exit && exit < settle);
         assert_eq!(source.matches("marker.enter();").count(), 1);
         assert_eq!(source.matches("let returned_at =").count(), 1);
         assert_eq!(source.matches("marker.exit_at(returned_at);").count(), 1);
-        let order = source.find("// Acquisition order here is parser guards, then the echo slot");
-        assert!(
-            order.is_some_and(|order| order < enter),
-            "the order is documented at the enter anchor"
-        );
+        assert!(!source.contains("dispatch.rendered_at("));
     }
     for (checkout, source) in ["LF", "CRLF"].into_iter().zip(line_ending_variants(concat!(
         include_str!("mod.rs"),

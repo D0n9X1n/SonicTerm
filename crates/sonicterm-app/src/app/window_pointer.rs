@@ -457,7 +457,7 @@ impl App {
                             axis: hit.axis,
                             last_pos: (pixel_x, pixel_y),
                         });
-                        window.selection = None;
+                        window.set_selection(None);
                     }
                     if let Some(main_window) = self.main_window() {
                         crate::app::frame_counters::request_native_redraw(main_window);

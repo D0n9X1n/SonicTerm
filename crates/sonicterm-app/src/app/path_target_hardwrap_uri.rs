@@ -25,7 +25,7 @@ impl<'grid> HardwrapRows<'grid> {
                 let cells = row.iter().collect::<Vec<_>>();
                 #[cfg(test)]
                 hardwrap_work::add(cells.len());
-                let edge = cells.len().min(usize::from(frame.grid().cols));
+                let edge = cells.len().min(usize::from(frame.grid().cols()));
                 let last_break = cells[..edge].iter().rposition(|cell| hardwrap_body_break(cell));
                 Some(HardwrapRowView { row, cells, last_break })
             })
@@ -161,7 +161,7 @@ pub(super) fn hardwrap_uri_candidate<'grid>(
             // When: close exists at offset zero, single-row detection stays authoritative.
             return HardwrapUri::NotApplicable;
         }
-        let end = close.unwrap_or(usize::from(frame.grid().cols));
+        let end = close.unwrap_or(usize::from(frame.grid().cols()));
         let Some(body) = cells.get(start..end).filter(|body| !body.is_empty()) else {
             // When: cells hold no non-empty body between start and end, this row adds no fragment.
             return refusal(&spans);
@@ -222,7 +222,7 @@ pub(super) fn hardwrap_uri_candidate<'grid>(
                     cells,
                     row_number,
                     end,
-                    usize::from(frame.grid().cols),
+                    usize::from(frame.grid().cols()),
                 )
             {
                 // When: cells after end continue the token, the apparent closer may be internal URI text.

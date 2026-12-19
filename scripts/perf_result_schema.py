@@ -135,6 +135,7 @@ FRAME_COUNTER_STATES = ("unsupported", "off", "on")
 # unit is its name's suffix, and the unit fixes its bucket bounds; the last bucket is the overflow.
 FRAME_COUNTER_FIELDS = {
     "window": (("attempts", "presented", "cached", "settled", "retry", "surface_retry", "stopped", "failed",
+                "snapshot_collections", "snapshot_pending", "snapshot_image_misses",
                 "contention_parser", "contention_images",
                 # contention_budget_expired counts collections whose deadline passed before a later pane was
                 # probed, disjoint from the parser and image misses; miss_pane_* attribute every failed
@@ -285,16 +286,25 @@ def frame_counter_problems(counters: object, partial: bool = False) -> list[str]
         if not isinstance(body, dict):
             problems.append(f"the {section} section is {type(body).__name__}, not an object")
             continue
+        # An older base may omit the snapshot group, never part of it. Compare only valid counts.
+        snapshots = ("snapshot_collections", "snapshot_pending", "snapshot_image_misses") if section == "window" else ()
         for field_name in counts + histograms:
             if field_name not in body:
-                if not partial:
+                if not partial or (field_name in snapshots and any(name in body for name in snapshots)):
                     problems.append(f"lacks {section}.{field_name}")
             elif field_name in counts and not _count_ok(body[field_name]):
                 problems.append(f"{section}.{field_name} is not a non-negative integer")
+            elif field_name in snapshots and body[field_name] > perf_attribution_schema.U64_MAX:
+                problems.append(f"window.{field_name} exceeds u64")
             elif field_name in histograms:
                 problem = _histogram_problem(body[field_name], field_name.rsplit("_", 1)[1])
                 if problem:
                     problems.append(f"{section}.{field_name} {problem}")
+        if snapshots and all(perf_attribution_schema._is_count(body.get(name)) for name in snapshots):
+            if body["snapshot_pending"] > body["snapshot_collections"]:
+                problems.append("window.snapshot_pending exceeds window.snapshot_collections")
+            elif body["snapshot_pending"] + body["snapshot_image_misses"] > body["snapshot_collections"]:
+                problems.append("window.snapshot_pending plus window.snapshot_image_misses exceeds window.snapshot_collections")
     return problems
 
 

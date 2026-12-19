@@ -201,6 +201,7 @@ fn run(active: &ActiveEventLoop) -> Result<(), String> {
     for row in 0..ROW_WRITES {
         let _ = reference_worker.batch(&row_write(row, rows), Instant::now());
     }
+    app.__test_install_local_views(id).map_err(|error| error.to_string())?;
     present(&mut app, active, id)?;
     let (expected, expected_rect) = pane_pixels(&mut app, &window, id, reference)?;
     check(!expected.is_empty() && expected != blank, "the reference draws the update")?;
@@ -247,6 +248,7 @@ fn run(active: &ActiveEventLoop) -> Result<(), String> {
             UserEvent::PaneOutput { window_id, pane_id: subject },
         );
     }
+    app.__test_install_local_views(id).map_err(|error| error.to_string())?;
     app.__test_set_window_last_render(id, start - Duration::from_secs(1));
     ApplicationHandler::window_event(&mut app, active, id, WindowEvent::RedrawRequested);
     check(

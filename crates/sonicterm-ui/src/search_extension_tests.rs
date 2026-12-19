@@ -33,6 +33,185 @@ fn check_full_scan(search: &SearchState, grid: &Grid, query: &str) {
     }
 }
 
+/// Worker output removes a candidate, introduces another, and evicts a row while the UI
+/// navigates. Adoption must share the new scan and rebase the field's focus, not the seed's.
+#[test]
+fn adopted_worker_candidates_drive_the_next_literal_extension() {
+    let mut grid = grid_with_lines(12, 3, &["drop", "aaab", "aaaa", "none", "aab"]);
+    grid.set_scrollback_limit(2);
+    let mut field = SearchState::new();
+    field.bind_pane(7);
+    field.set_query("aa", &grid);
+    let initial = field.clone();
+    let mut worker = field.clone();
+    let epoch = field.query_epoch();
+    assert_ne!(epoch, 0);
+    assert_eq!(worker.matches.as_ptr(), field.matches.as_ptr());
+    assert_eq!(worker.candidate_rows.as_ptr(), field.candidate_rows.as_ptr());
+    assert!(std::sync::Arc::ptr_eq(
+        worker.matcher.as_ref().unwrap(),
+        field.matcher.as_ref().unwrap()
+    ));
+    assert_eq!(initial.candidate_rows.as_slice(), &[1, 2, 4]);
+    let original = find_in_grid(&grid, "aa", false);
+    grid.goto(0, 0);
+    write_text(&mut grid, "none");
+    grid.scroll_up(1);
+    grid.goto(2, 0);
+    write_text(&mut grid, "aaab");
+    assert_eq!(grid.scrollback_evicted(), 1);
+    assert!(worker.maybe_refresh_for_revision(&grid));
+    assert_eq!(worker.query_epoch(), epoch);
+    assert_eq!(worker.candidate_rows.as_slice(), &[0, 3, 4]);
+    assert_eq!(worker.matches, find_in_grid(&grid, "aa", false));
+    field.prev();
+    assert_eq!(field.current_match().unwrap().row, 4);
+    assert!(field.adopt_prepared(&worker, 0));
+    assert_eq!(field.current_match().unwrap().row, 3);
+    assert_eq!(field.requested_scroll_row, None);
+    assert_eq!(field.query_epoch(), epoch);
+    assert_eq!(field.matches.as_ptr(), worker.matches.as_ptr());
+    assert_eq!(field.candidate_rows.as_ptr(), worker.candidate_rows.as_ptr());
+    assert!(std::sync::Arc::ptr_eq(
+        field.matcher.as_ref().unwrap(),
+        initial.matcher.as_ref().unwrap()
+    ));
+    let before = worker.work();
+    assert_eq!(field.work(), before);
+    assert_eq!(field.stamp_checks(), worker.stamp_checks());
+    field.input_char('b', &grid);
+    check_full_scan(&field, &grid, "aab");
+    assert_eq!(field.work().rows_scanned - before.rows_scanned, 3);
+    assert_eq!(field.work().full_scans, before.full_scans);
+    assert_ne!(field.query_epoch(), epoch);
+    assert!(!field.adopt_prepared(&worker, 0));
+    assert_eq!(worker.matches, find_in_grid(&grid, "aa", false));
+    assert_eq!(worker.candidate_rows.as_slice(), &[0, 3, 4]);
+    assert_eq!(initial.matches, original);
+    assert_eq!(initial.candidate_rows.as_slice(), &[1, 2, 4]);
+}
+
+/// Output advances the prepared empty query's grid stamp, not its edit epoch or scan work.
+/// Compare the Arcs themselves: unrelated empty vectors can have the same data pointer.
+#[test]
+fn empty_query_refresh_shares_both_stores_and_advances_only_the_worker_stamp() {
+    let mut grid = grid_with_lines(12, 2, &["first", "second"]);
+    let mut field = SearchState::new();
+    field.bind_pane(7);
+    field.set_query("", &grid);
+    let seed = field.clone();
+    let stamp = seed.scanned.unwrap();
+    let epoch = seed.query_epoch();
+    assert_ne!(epoch, 0);
+    grid.scroll_up(1);
+    grid.goto(1, 0);
+    write_text(&mut grid, "third");
+
+    let mut worker = seed.clone();
+    assert!(worker.maybe_refresh_for_revision(&grid));
+    check_full_scan(&worker, &grid, "");
+    assert!(worker.candidate_rows.is_empty());
+    assert_eq!(worker.query_epoch(), epoch);
+    assert_eq!(worker.work(), seed.work());
+    assert_eq!(worker.stamp_checks(), seed.stamp_checks());
+    assert_eq!(worker.scanned.unwrap().content_seq, grid.content_seq());
+    assert_eq!(worker.scanned.unwrap().history, 1);
+    assert!(!worker.maybe_refresh_for_revision(&grid));
+    assert!(Arc::ptr_eq(&worker.results, &seed.results));
+    assert!(Arc::ptr_eq(&worker.candidate_rows, &seed.candidate_rows));
+    assert!(field.adopt_prepared(&worker, 0));
+    assert!(!field.adopt_prepared(&seed, 0));
+    assert_eq!(field.scanned, worker.scanned);
+    assert_eq!(seed.scanned, Some(stamp));
+    assert_ne!(seed.last_revision, grid.revision());
+    assert_eq!(seed.scrollback_len, 0);
+}
+
+/// Clearing an edit must discard real hits and private candidates independently, even if
+/// public edits hid every hit. A retained worker still owns the original ranges and focus.
+#[test]
+fn empty_query_edit_clears_both_stores_without_mutating_the_retained_seed() {
+    let grid = grid_with_lines(12, 2, &["hit", "miss", "hit"]);
+    let mut seed = SearchState::new();
+    seed.set_query("hit", &grid);
+    seed.next();
+    let original = find_in_grid(&grid, "hit", false);
+    for clear_public in [false, true] {
+        let mut field = seed.clone();
+        if clear_public {
+            field.matches.clear();
+        }
+        field.set_query("", &grid);
+        check_full_scan(&field, &grid, "");
+        assert!(field.candidate_rows.is_empty());
+        assert_ne!(field.query_epoch(), seed.query_epoch());
+        assert!(!field.adopt_prepared(&seed, 0));
+    }
+    assert_eq!(seed.matches, original);
+    assert_eq!(seed.candidate_rows.as_slice(), &[0, 2]);
+    assert_eq!((seed.current, seed.requested_scroll_row), (Some(0), Some(0)));
+}
+
+/// A caller can add a public match without a private candidate. Empty-query refresh must
+/// discard that range and its focus without modifying the caller's retained snapshot.
+#[test]
+fn empty_query_refresh_discards_public_hits_without_candidates() {
+    let mut grid = grid_with_lines(12, 2, &["hit"]);
+    let mut field = SearchState::new();
+    field.set_query("", &grid);
+    let hit = MatchRange { row: 0, col_start: 0, col_end: 3 };
+    field.matches.push(hit);
+    field.next();
+    let seed = field.clone();
+    assert!(seed.candidate_rows.is_empty());
+    write_text(&mut grid, "!");
+    assert!(field.maybe_refresh_for_revision(&grid));
+    check_full_scan(&field, &grid, "");
+    assert!(field.candidate_rows.is_empty());
+    assert_eq!(field.work(), seed.work());
+    assert_eq!(field.query_epoch(), seed.query_epoch());
+    assert_eq!(seed.matches, [hit]);
+    assert_eq!(seed.current_match(), Some(hit));
+}
+
+/// A cursor-only worker refresh and public match edits must not copy the private candidate
+/// list. Narrowing a shared dense seed must release both large buffers only on the new field.
+#[test]
+fn shared_seed_stays_stable_across_public_mutation_and_narrowing() {
+    let mut lines = vec!["aaaaaaaa"; 256];
+    lines.extend(["ab", "none"]);
+    let mut grid = grid_with_lines(12, 3, &lines);
+    let mut field = SearchState::new();
+    field.bind_pane(7);
+    field.set_query("a", &grid);
+    let seed = field.clone();
+    let mut worker = seed.clone();
+    grid.goto(0, 0);
+    assert!(worker.maybe_refresh_for_revision(&grid));
+    assert_eq!(worker.matches.as_ptr(), seed.matches.as_ptr());
+    assert_eq!(worker.candidate_rows.as_ptr(), seed.candidate_rows.as_ptr());
+    assert!(field.adopt_prepared(&worker, 0));
+    let mut edited = field.clone();
+    edited.matches.clear();
+    assert_eq!(edited.candidate_rows.as_ptr(), seed.candidate_rows.as_ptr());
+    for mut branch in [field, edited] {
+        let before = branch.work();
+        branch.input_char('b', &grid);
+        check_full_scan(&branch, &grid, "ab");
+        assert_eq!(branch.work().rows_scanned - before.rows_scanned, 257);
+        assert_eq!(branch.candidate_rows.as_slice(), &[256]);
+        assert!(branch.candidate_rows.capacity() <= 2);
+        assert!(branch.matches.capacity() <= 2);
+        branch.set_query("none", &grid);
+        check_full_scan(&branch, &grid, "none");
+        assert_eq!(branch.candidate_rows.as_slice(), &[257]);
+    }
+    assert_eq!(seed.matches.len(), 256 * 8 + 1);
+    assert_eq!(seed.candidate_rows.len(), 257);
+    assert_eq!(worker.matches.as_ptr(), seed.matches.as_ptr());
+    assert_eq!(worker.candidate_rows.as_ptr(), seed.candidate_rows.as_ptr());
+}
+
 /// A shorter non-overlapping hit can hide a later start: `aa` matches at zero in `aaab`,
 /// while `aab` matches at one. Recheck the entire candidate row, once even with many hits.
 #[test]
@@ -421,7 +600,7 @@ fn eviction_releases_both_search_buffers_without_an_edit() {
     grid.clear_scrollback();
     assert!(search.maybe_refresh_for_revision(&grid));
     assert_eq!(search.matches, find_in_grid(&grid, "ab", false));
-    assert_eq!(search.candidate_rows, [0, 1, 2]);
+    assert_eq!(search.candidate_rows.as_slice(), &[0, 1, 2]);
     assert_eq!(search.work().rows_scanned, before.rows_scanned);
     let retained = (search.matches.capacity(), search.candidate_rows.capacity());
     assert!(retained.0 <= 6 && retained.1 <= 6, "capacities={retained:?}");

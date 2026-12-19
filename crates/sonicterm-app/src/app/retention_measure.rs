@@ -67,7 +67,7 @@ pub fn measure_pane(pane: &PaneState) -> Option<PaneRetention> {
     let hyperlink_bytes = parser.hyperlinks().retained_bytes();
     let hyperlink_items = parser.hyperlinks().len();
     let parser_amount = parser.retained_amount();
-    let program_metadata = parser.program_metadata_amount();
+    let program_metadata = add(parser.program_metadata_amount(), parser.display_facts_amount());
     drop(parser);
 
     let inline_images = pane.inline_images.try_lock()?;
@@ -91,8 +91,17 @@ pub fn measure_pane(pane: &PaneState) -> Option<PaneRetention> {
         ResourceAmount { bytes, items: usize::from(bytes > 0) }
     });
 
+    // Presented stamps and queued or detached clearance ceilings own storage, not more grid rows.
+    let damage = ResourceAmount {
+        bytes: pane
+            .display
+            .damage
+            .retained_row_bytes()
+            .saturating_add(pane.publication.clearance_row_bytes()),
+        items: 0,
+    };
     Some(PaneRetention {
-        grid_visible,
+        grid_visible: add(grid_visible, damage),
         grid_history: regions.history,
         grid_alternate: regions.alternate,
         parser: parser_amount,
@@ -141,3 +150,11 @@ mod retention_measure_tests;
 #[cfg(test)]
 #[path = "retention_measure_charge_tests.rs"]
 mod retention_measure_charge_tests;
+
+#[cfg(test)]
+#[path = "retention_measure_damage_tests.rs"]
+mod retention_measure_damage_tests;
+
+#[cfg(test)]
+#[path = "retention_measure_facts_tests.rs"]
+mod retention_measure_facts_tests;

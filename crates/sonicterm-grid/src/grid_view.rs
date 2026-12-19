@@ -134,8 +134,8 @@ impl Grid {
         self.views.clone()
     }
 
-    /// Additional heap needed to freeze this viewport under the same exclusive grid borrow.
-    /// Does not reserve space for later writes, resize or a future alternate screen.
+    /// New headers and slots needed to freeze this viewport under the same exclusive grid borrow.
+    /// Excludes capacity returned by promotion and later writes, resize or an alternate screen.
     #[must_use]
     pub fn view_allocation_bytes(&self, top: Option<u64>) -> usize {
         let history = self.scrollback_len();
@@ -155,7 +155,7 @@ impl Grid {
     }
 
     /// Freeze the screen-height range starting at `top`, clamped to the live bottom (`None`).
-    /// Promotion changes only storage ownership. No cell, dirty or content stamp is rewritten.
+    /// Release excessive spare capacity before pinning unique rows. Cells and stamps are unchanged.
     #[must_use]
     pub fn freeze_view(&mut self, top: Option<u64>) -> GridView {
         let scrollback_len = self.scrollback_len();
@@ -164,6 +164,14 @@ impl Grid {
         let mut slots = Vec::with_capacity(usize::from(self.rows));
         for slot in 0..usize::from(self.rows) {
             let abs = view_top_abs + slot as u64;
+            // A donor row can reserve arbitrarily more than its width. Check only displayed
+            // rows, before the new reader prevents in-place compaction.
+            if abs < live {
+                self.scrollback.compact_for_view(abs as usize);
+            } else {
+                // When: `abs` is at or beyond `live`, the row has no history charge to adjust.
+                self.visible[(abs - live) as usize].compact_for_view();
+            }
             // Clamping to live guarantees a full viewport. Visible stamps belong to the slot,
             // not necessarily to its line: row_mut permits assignment of a whole donor line.
             let line = self.freeze_row(abs).expect("a clamped viewport fits the grid");

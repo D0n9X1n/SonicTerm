@@ -206,6 +206,8 @@ mod field_pointer;
 mod font_catalog;
 mod font_state;
 mod frame_counters;
+mod frame_damage;
+mod frame_projection;
 mod guard_correlation;
 #[cfg(feature = "perf-counters")]
 mod guard_release;
@@ -268,12 +270,19 @@ mod pane_exit;
 pub(crate) mod pane_signal;
 pub(crate) use pane_signal::PaneSignal;
 mod pane_launch;
+mod pane_lifecycle;
+mod pane_overlay;
+mod pane_priority;
+mod pane_publication;
 mod pane_refresh;
+use pane_refresh::propagate_theme_to_pane_parsers;
 pub use pane_refresh::{
     invalidate_selection_for_content, mark_all_panes_dirty, resize_all_panes,
     resize_panes_to_rects, seed_parser_theme_colors,
 };
-use pane_refresh::{propagate_theme_to_pane_parsers, update_terminal_ime_cursor_area};
+// Native redraws place the IME area through the shared projected bridge; unit tests call it directly.
+#[cfg(test)]
+use pane_refresh::update_terminal_ime_cursor_area;
 mod pane_state;
 mod pane_target;
 mod perf_control;
@@ -665,6 +674,7 @@ impl App {
             }
         }
         window.refresh_monitor_period();
+        window.reconcile_display_views();
         let owner_prepared = window.owner.is_some();
         if window.role.is_report() {
             // A report window's title is its name, and it takes no window number,

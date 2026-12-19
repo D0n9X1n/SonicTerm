@@ -16,6 +16,69 @@ fn partial_ink_possible(
         && previous.is_some_and(|key| !key.window.overlay_active)
 }
 
+// A partial receipt can leave live damage on the very same publication. The retained key
+// carries generations, not the mask, so it cannot prove those pixels were presented. New
+// generations already invalidate equality and must remain eligible for normal partial planning.
+fn retained_key<'key>(
+    previous: Option<&'key FrameKey>,
+    panes: &[FramePane<'_>],
+) -> Option<&'key FrameKey> {
+    previous.filter(|key| {
+        // A fully clipped pane cannot earn a receipt. If the surface or layout changes, the
+        // normal key comparison already prevents reuse, so the retained bounds suffice here.
+        let surface =
+            PixelRect { x: 0, y: 0, w: key.window.width.max(1), h: key.window.height.max(1) };
+        !panes.iter().zip(&key.panes).any(|(pane, prior)| {
+            let Some(row) = pane.live_damage.and_then(|rows| rows.iter().next()) else {
+                // When: `live_damage` is absent or empty, the normal key comparison suffices.
+                return false;
+            };
+            // RowSet is ascending and the viewport shows a prefix of the live screen.
+            // If the first index has no slot, every later index is hidden or out of range.
+            let live = pane.grid.scrollback_len() as u64;
+            let top = crate::frame_plan::resolved_view_top(
+                pane.grid.viewport_top_abs(pane.viewport_top_abs),
+                live,
+            );
+            pane.id == prior.id
+                && pane.grid.identity() == prior.grid_identity
+                && pane.grid.revision() == prior.revision
+                && pane.grid.dirty_generation() == prior.dirty_generation
+                && crate::frame_plan::live_row_slot(
+                    pane.grid.is_alt(),
+                    live,
+                    top,
+                    pane.grid.rows(),
+                    row,
+                )
+                .is_some()
+                && pane.rect_px.intersect(surface).is_some()
+        })
+    })
+}
+
+fn pane_metadata(pane: &FramePane<'_>, row_ink: Vec<Option<PixelRect>>) -> PaneMetadata {
+    PaneMetadata {
+        id: pane.id,
+        grid_identity: pane.grid.identity(),
+        screen_epoch: pane.grid.screen_epoch(),
+        size_generation: pane.grid.size_generation(),
+        scrollback_evicted: pane.grid.scrollback_evicted(),
+        revision: pane.grid.revision(),
+        dirty_generation: pane.grid.dirty_generation(),
+        rect: pane.rect_px,
+        cols: pane.grid.cols(),
+        rows: pane.grid.rows(),
+        scrollback_len: pane.grid.scrollback_len() as u64,
+        viewport_top_abs: pane.grid.viewport_top_abs(pane.viewport_top_abs),
+        is_active: pane.is_active,
+        is_alt: pane.grid.is_alt(),
+        scrollbar_alpha: pane.scrollbar_alpha,
+        dirty_rows: pane.dirty_live_rows(),
+        row_ink,
+    }
+}
+
 impl GpuRenderer {
     // Same borrow shape as `render`, whose rationale covers this suppression too.
     /// Plan and assemble one frame from the lent panes, deciding the typed exits first in their
@@ -291,24 +354,8 @@ impl GpuRenderer {
                 scale: self.scale_factor,
                 previous_recolor: self.last_recolor,
             },
-            panes.iter().map(|pane| PaneMetadata {
-                id: pane.id,
-                grid_identity: pane.grid.identity(),
-                screen_epoch: pane.grid.screen_epoch(),
-                size_generation: pane.grid.size_generation(),
-                scrollback_evicted: pane.grid.scrollback_evicted(),
-                revision: pane.grid.revision(),
-                dirty_generation: pane.grid.dirty_generation(),
-                rect: pane.rect_px,
-                cols: pane.grid.cols(),
-                rows: pane.grid.rows(),
-                scrollback_len: pane.grid.scrollback_len() as u64,
-                viewport_top_abs: pane.grid.viewport_top_abs(pane.viewport_top_abs),
-                is_active: pane.is_active,
-                is_alt: pane.grid.is_alt(),
-                scrollbar_alpha: pane.scrollbar_alpha,
-                dirty_rows: pane.grid.dirty_rows().collect(),
-                row_ink: if partial_possible {
+            panes.iter().map(|pane| {
+                let records = if partial_possible {
                     row_ink.valid_records(
                         pane.id,
                         pane.grid,
@@ -321,9 +368,10 @@ impl GpuRenderer {
                 } else {
                     // When: `partial_possible` is false, the plan cannot be partial and needs no record.
                     Vec::new()
-                },
+                };
+                pane_metadata(pane, records)
             }),
-            previous,
+            retained_key(previous, panes),
         );
         #[cfg(windows)]
         if plan.software_damage.is_some() && panes.iter().any(|pane| !pane.inline_images.is_empty())

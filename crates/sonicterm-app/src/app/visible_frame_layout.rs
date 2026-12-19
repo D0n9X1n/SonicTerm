@@ -1,4 +1,4 @@
-//! Validated visible-pane layout before parser and image acquisition.
+//! Validate the entire visible layout before borrowing publications or probing images.
 
 use super::*;
 
@@ -27,7 +27,7 @@ pub(super) fn validate_layout(
         has_active |= id == active;
     }
     if !has_active {
-        // When: `has_active` is false, no coherent active parser index can be supplied.
+        // When: `has_active` is false, no coherent active pane index can be supplied.
         return Err(LayoutInvalid::ActiveNotLeaf(active));
     }
     if let Some(zoom) = zoom {
@@ -47,6 +47,61 @@ pub(super) fn validate_layout(
         return Err(LayoutInvalid::ActiveNotLeaf(active));
     };
     Ok(VisibleLayout { rects, active_pos })
+}
+
+impl DisplayFrame {
+    /// Headless windows have no surface; use the incoming layout's far edges, not event geometry.
+    #[cfg(test)]
+    pub(in crate::app) fn projected_surface_size(&self) -> (u32, u32) {
+        ((self.outer.x + self.outer.w).ceil() as u32, (self.outer.y + self.outer.h).ceil() as u32)
+    }
+
+    /// Hit-test a physical pixel against the same pane rectangles and frozen cells lent to assembly.
+    pub(in crate::app) fn projected_cell_at(
+        &self,
+        (pixel_x, pixel_y): (f32, f32),
+        (cell_width, cell_height): (f32, f32),
+        padding: [f32; 4],
+        (width, height): (u32, u32),
+    ) -> Option<(&DisplayEntry, u16, u16)> {
+        if !(0.0..width as f32).contains(&pixel_x)
+            || !(0.0..height as f32).contains(&pixel_y)
+            || !cell_width.is_finite()
+            || !cell_height.is_finite()
+            || cell_width <= 0.0
+            || cell_height <= 0.0
+            || padding.iter().any(|inset| !inset.is_finite() || *inset < 0.0)
+        {
+            // When: pixel_x or pixel_y is outside the surface or the cell metrics are invalid, no cell owns the point.
+            return None;
+        }
+        for entry in &self.entries {
+            let rect = entry.rect;
+            if ![rect.x, rect.y, rect.w, rect.h].into_iter().all(f32::is_finite) {
+                // When: rect is non-finite, casting to pixels could invent an origin or saturate a size.
+                continue;
+            }
+            let rect = crate::app::frame_projection::projected_rect_px(rect);
+            let grid = &entry.view.payload.grid;
+            let area = sonicterm_render_model::pane_content_geometry(
+                rect,
+                padding,
+                cell_height,
+                grid.rows(),
+            )
+            .grid;
+            if !area.contains(pixel_x, pixel_y) {
+                // When: area excludes the pixel, padding and alignment slack cannot claim a hit.
+                continue;
+            }
+            // Surface clipping limits the point, never the origin used for a partially visible cell.
+            let col =
+                sonicterm_gpu::core::snapped_col_at(pixel_x, area.x, cell_width, grid.cols())?;
+            let row = ((pixel_y - area.y) / cell_height).floor();
+            return (row < f32::from(grid.rows())).then_some((entry, row as u16, col));
+        }
+        None
+    }
 }
 
 #[cfg(test)]

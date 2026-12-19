@@ -1,6 +1,6 @@
 //! Native shared-device replacement with original-shell and per-window presentation proof.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use sonicterm_gpu::core::{live_renderer_count, PresentOutcome};
@@ -11,7 +11,7 @@ use winit::event_loop::ActiveEventLoop;
 use winit::window::WindowId;
 
 use super::{grid_marker_rows, RuntimeSmokeFailure, RuntimeSmokePhase, RuntimeSmokeState};
-use crate::app::{App, UserEvent};
+use crate::app::{pane_publication::RecoveryMarker, App, UserEvent, WindowMap, WindowState};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 const DEADLINE: Duration = Duration::from_secs(24);
@@ -39,6 +39,12 @@ struct PaneProof {
 
 /// Bounded native evidence for the original panes across exactly one device replacement.
 pub(super) struct RecoveryProbe {
+    // A replacement probe can have identical inputs and start on the same clock tick.
+    identity: Arc<()>,
+    // Only this lease authorizes scans. Renderer attempts retain identity, never enrollment.
+    pub(super) enrollment: Option<Arc<()>>,
+    #[cfg(test)]
+    oversized_for: Option<u64>,
     started: Instant,
     stage: Stage,
     child: Option<WindowId>,
@@ -52,6 +58,10 @@ pub(super) struct RecoveryProbe {
 impl RecoveryProbe {
     fn new(now: Instant) -> Self {
         Self {
+            identity: Arc::new(()),
+            enrollment: None,
+            #[cfg(test)]
+            oversized_for: None,
             started: now,
             stage: Stage::Create,
             child: None,
@@ -84,27 +94,92 @@ pub(in crate::app) struct RecoveryMark {
 
 /// The marker facts of every proof pane the frame held, copied before the render call, so the
 /// verdict describes the frame that was drawn even when the grid changes during presentation.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub(in crate::app) struct RecoveryMarkerSample {
     pub(in crate::app) marks: Vec<RecoveryMark>,
+    scope: Option<Weak<()>>,
+}
+
+/// Marker evidence bound to the probe and device that began one render call.
+pub(in crate::app) struct ProjectedRecovery {
+    owner: WindowId,
+    identity: Arc<()>,
+    stage: Stage,
+    marker: String,
+    generation: u64,
+    sample: RecoveryMarkerSample,
+}
+
+impl RuntimeSmokeState {
+    fn active_recovery_probe(&self, owner: WindowId) -> Option<&RecoveryProbe> {
+        let probe = self.recovery_probe.as_ref()?;
+        (self.recovery_enabled()
+            && self.phase == RuntimeSmokePhase::RecoveryReady
+            && matches!(probe.stage, Stage::Baseline | Stage::Recovering)
+            && probe.panes.iter().any(|proof| proof.window == owner))
+        .then_some(probe)
+    }
+
+    /// Borrow only the drawn publications. Without an active probe no frame entries are visited.
+    pub(in crate::app) fn frozen_recovery_marker_sample(
+        &self,
+        window: WindowId,
+        frame: &crate::app::visible_frame::DisplayFrame,
+    ) -> Option<RecoveryMarkerSample> {
+        let probe = self.recovery_probe.as_ref()?;
+        let scope = probe.enrollment.as_ref().map(Arc::downgrade);
+        let marks = frame
+            .entries
+            .iter()
+            .filter(|entry| probe.tracks_pane(window, entry.id))
+            .filter_map(|entry| {
+                // The immutable request identifies the capture, not today's mailbox demand.
+                let marker = entry.view.request().recovery_marker.as_ref()?;
+                if !RecoveryMarker::same_scope(marker.scope.as_ref(), scope.as_ref()) {
+                    // When: same_scope fails, even matching pixels belong to a different proof.
+                    return None;
+                }
+                entry.view.payload.recovery_mark(entry.id, self.marker())
+            })
+            .collect();
+        Some(RecoveryMarkerSample { marks, scope })
+    }
+
+    /// Retire active producer demand before the watchdog or a replacement releases this state.
+    pub(in crate::app) fn revoke_recovery_markers(&mut self, windows: &mut WindowMap) {
+        if let Some(probe) = self.recovery_probe.as_mut() {
+            probe.revoke_markers(windows);
+        }
+    }
 }
 
 impl RecoveryProbe {
-    /// Read the marker facts of this window's proof panes from the held grids.
-    pub(super) fn marker_sample<'grid>(
-        &self,
-        window: WindowId,
-        panes: impl IntoIterator<Item = (u64, &'grid sonicterm_grid::grid::Grid, Option<u64>)>,
-        marker: &str,
-    ) -> RecoveryMarkerSample {
-        let marks = panes
-            .into_iter()
-            .filter(|(pane, _, _)| {
-                self.panes.iter().any(|proof| proof.window == window && proof.pane == *pane)
-            })
-            .map(|(pane, grid, viewport_top_abs)| mark_of(pane, grid, viewport_top_abs, marker))
-            .collect();
-        RecoveryMarkerSample { marks }
+    fn set_markers(&self, windows: &mut WindowMap, marker: Option<&str>, scope: &Weak<()>) {
+        for proof in &self.panes {
+            if let Some(pane) =
+                windows.get_mut(&proof.window).and_then(|window| window.panes.get_mut(&proof.pane))
+            {
+                pane.set_recovery_marker(pane.display_key(), proof.pane, marker, Some(scope));
+            }
+        }
+    }
+
+    fn revoke_markers(&mut self, windows: &mut WindowMap) {
+        if let Some(lease) = self.enrollment.take() {
+            let scope = Arc::downgrade(&lease);
+            // Invalidate queued work first, including a staged thumb that cannot be withdrawn.
+            drop(lease);
+            self.set_markers(windows, None, &scope);
+        }
+    }
+
+    fn owns_sample(&self, sample: &RecoveryMarkerSample) -> bool {
+        let scope = self.enrollment.as_ref().map(Arc::downgrade);
+        RecoveryMarker::same_scope(sample.scope.as_ref(), scope.as_ref())
+    }
+
+    fn tracks_pane(&self, window: WindowId, pane: u64) -> bool {
+        self.panes.iter().any(|proof| proof.window == window && proof.pane == pane)
     }
 
     /// Accept only a visible fresh marker presented by a generation valid for the current proof stage.
@@ -117,8 +192,9 @@ impl RecoveryProbe {
     ) {
         if !accepts_proof_generation(self.stage, self.original_generation, generation)
             || !matches!(outcome, PresentOutcome::Presented)
+            || !self.owns_sample(sample)
         {
-            // When: `accepts_proof_generation` or `matches!` refuses, neither old nor unpresented pixels prove recovery.
+            // When: accepts_proof_generation, matches! or owns_sample fails, stale or unpresented pixels cannot prove recovery.
             return;
         }
         for proof in self.panes.iter_mut().filter(|proof| proof.window == window) {
@@ -183,7 +259,86 @@ fn mark_proves(mark: &RecoveryMark, baseline_rows: usize) -> bool {
     mark.marker_rows > baseline_rows && mark.visible
 }
 
+impl WindowState {
+    fn projected_recovery_generation(&self, _owner: WindowId) -> Option<u64> {
+        if !self.frame_deadlines_allowed() {
+            // When: frame_deadlines_allowed excludes a hidden or stopped owner, its pixels cannot prove recovery.
+            return None;
+        }
+        #[cfg(all(test, any(unix, windows)))]
+        if self.renderer.is_none() {
+            // When: renderer is absent, only the scoped headless owner can supply device evidence.
+            let (generation, usable) = gpu_recovery_smoke_tests::projected_tests::sample(_owner)?;
+            return usable.then_some(generation);
+        }
+        let renderer = self.renderer.as_ref()?;
+        renderer.device_accepts_gpu_work().then(|| renderer.device_generation())
+    }
+}
+
 impl App {
+    /// Capture the enrolled panes' frozen markers before rendering can change their owner.
+    pub(in crate::app) fn begin_projected_recovery(
+        &self,
+        owner: WindowId,
+        frame: &crate::app::visible_frame::DisplayFrame,
+    ) -> Option<ProjectedRecovery> {
+        let smoke = self.services.runtime_smoke.as_ref()?;
+        let probe = smoke.active_recovery_probe(owner)?;
+        let window = self.registry.windows.get(&owner)?;
+        let generation = window.projected_recovery_generation(owner)?;
+        if !accepts_proof_generation(probe.stage, probe.original_generation, generation)
+            || !frame.is_current(window)
+        {
+            // When: generation or frame disagrees with the active proof, do not collect marker evidence.
+            return None;
+        }
+        let sample = smoke.frozen_recovery_marker_sample(owner, frame)?;
+        (!sample.marks.is_empty()).then(|| ProjectedRecovery {
+            owner,
+            identity: Arc::clone(&probe.identity),
+            stage: probe.stage,
+            marker: smoke.marker.clone(),
+            generation,
+            sample,
+        })
+    }
+
+    /// After the bridge revalidates the frame, require the same usable device and smoke stage.
+    pub(in crate::app) fn finish_projected_recovery(
+        &mut self,
+        attempt: Option<ProjectedRecovery>,
+        outcome: &PresentOutcome,
+    ) {
+        let Some(attempt) = attempt else {
+            // When: attempt is absent, ordinary frames need no smoke or device observations.
+            return;
+        };
+        let Some(smoke) = self.services.runtime_smoke.as_mut() else {
+            // When: runtime_smoke ended during rendering, discard its outstanding evidence.
+            return;
+        };
+        let owner = attempt.owner;
+        if !matches!(outcome, PresentOutcome::Presented)
+            || smoke.active_recovery_probe(owner).is_none_or(|probe| {
+                !Arc::ptr_eq(&probe.identity, &attempt.identity)
+                    || probe.stage != attempt.stage
+                    || !probe.owns_sample(&attempt.sample)
+            })
+            || smoke.marker != attempt.marker
+            || self
+                .registry
+                .windows
+                .get(&owner)
+                .and_then(|window| window.projected_recovery_generation(owner))
+                != Some(attempt.generation)
+        {
+            // When: outcome, probe, marker or generation changed, the draw cannot satisfy this proof.
+            return;
+        }
+        smoke.observe_recovery_frame(owner, attempt.generation, &attempt.sample, outcome);
+    }
+
     /// Only the explicit recovery smoke arms this native-observation timer.
     pub(in crate::app) fn gpu_recovery_smoke_deadline(&self) -> Option<Instant> {
         self.services
@@ -198,6 +353,21 @@ impl App {
         &mut self,
         event_loop: &ActiveEventLoop,
         now: Instant,
+    ) -> bool {
+        self.advance_gpu_recovery_smoke(now, |app, smoke, probe| {
+            app.tick_gpu_recovery_smoke(event_loop, smoke, probe, now)
+        })
+    }
+
+    // Deadline and retirement are independent of the native operations in a due tick.
+    fn advance_gpu_recovery_smoke(
+        &mut self,
+        now: Instant,
+        tick: impl FnOnce(
+            &mut App,
+            &RuntimeSmokeState,
+            &mut RecoveryProbe,
+        ) -> Result<bool, RuntimeSmokeFailure>,
     ) -> bool {
         if !self.services.runtime_smoke.as_ref().is_some_and(|smoke| {
             smoke.phase == RuntimeSmokePhase::RecoveryReady
@@ -214,7 +384,7 @@ impl App {
             Err(FAILURE)
         } else {
             // When: `saturating_duration_since` is below DEADLINE, advance only the due native stage.
-            self.tick_gpu_recovery_smoke(event_loop, &smoke, &mut probe, now)
+            tick(self, &smoke, &mut probe)
         };
         let terminal = match result {
             Ok(true) => {
@@ -229,6 +399,10 @@ impl App {
                 true
             }
         };
+        if terminal || matches!(probe.stage, Stage::Quiet { .. }) {
+            // Quiet observes only device events. Keep the probe for diagnostics, not history scans.
+            probe.revoke_markers(&mut self.registry.windows);
+        }
         if terminal {
             tracing::warn!(target: "sonic::gpu::recovery", stage = ?probe.stage, outcome = ?smoke.outcome, "runtime smoke GPU recovery verdict");
         }
@@ -341,12 +515,13 @@ impl App {
                 }
                 probe.original_generation = context.committed;
                 probe.panes = panes;
-                self.send_recovery_markers(smoke, &probe.panes)?;
+                self.send_recovery_markers(smoke, probe)?;
                 probe.stage = Stage::Baseline;
             }
             Stage::Baseline => {
                 // When: `stage` is Baseline, prove both original shells presented their markers before device destruction.
-                if !self.observe_recovery_markers(smoke, &probe.panes, probe.original_generation)? {
+                let generation = probe.original_generation;
+                if !self.observe_recovery_markers(smoke, probe, generation)? {
                     // When: `observe_recovery_markers` lacks a fresh acknowledged marker, keep waiting on the same shells.
                     return Ok(false);
                 }
@@ -362,7 +537,7 @@ impl App {
                     // When: `device_error_snapshot` did not record Lost, the destroy hook failed to reach the recovery trigger.
                     return Err(FAILURE);
                 }
-                self.send_recovery_markers(smoke, &probe.panes)?;
+                self.send_recovery_markers(smoke, probe)?;
                 probe.stage = Stage::Recovering;
             }
             Stage::Recovering => {
@@ -380,7 +555,7 @@ impl App {
                     return Ok(false);
                 }
                 self.recovery_renderers_share(snapshot.committed, smoke.renderer_baseline)?;
-                if !self.observe_recovery_markers(smoke, &probe.panes, snapshot.committed)? {
+                if !self.observe_recovery_markers(smoke, probe, snapshot.committed)? {
                     // When: `observe_recovery_markers` lacks a fresh acknowledged marker, keep waiting on the same shells.
                     return Ok(false);
                 }
@@ -473,19 +648,47 @@ impl App {
         Ok(())
     }
 
-    fn send_recovery_markers(
-        &self,
+    /// Validate the whole batch before changing demand or writing to the first shell.
+    fn enroll_recovery_markers(
+        &mut self,
         smoke: &RuntimeSmokeState,
-        panes: &[PaneProof],
+        probe: &mut RecoveryProbe,
     ) -> Result<(), RuntimeSmokeFailure> {
-        self.recovery_shells_alive(panes)?;
-        for proof in panes {
-            self.registry.windows[&proof.window].panes[&proof.pane]
+        if smoke.marker().is_empty() || self.recovery_shells_alive(&probe.panes).is_err() {
+            // When: marker is empty or recovery_shells_alive fails, no pane can prove this round.
+            probe.revoke_markers(&mut self.registry.windows);
+            return Err(FAILURE);
+        }
+        let scope = Arc::downgrade(probe.enrollment.get_or_insert_with(|| Arc::new(())));
+        probe.set_markers(&mut self.registry.windows, Some(smoke.marker()), &scope);
+        Ok(())
+    }
+
+    fn send_recovery_markers(
+        &mut self,
+        smoke: &RuntimeSmokeState,
+        probe: &mut RecoveryProbe,
+    ) -> Result<(), RuntimeSmokeFailure> {
+        self.enroll_recovery_markers(smoke, probe)?;
+        for proof in &probe.panes {
+            let command = smoke.command().to_vec();
+            // Exercise a real queue refusal on a selected PTY without racing its writer.
+            #[cfg(test)]
+            let command = if probe.oversized_for == Some(proof.pane) {
+                vec![b' '; sonicterm_io::pty::MAX_PTY_INPUT_MESSAGE_BYTES + 1]
+            } else {
+                // When: oversized_for names another pane, its peer must exercise normal admission.
+                command
+            };
+            if self.registry.windows[&proof.window].panes[&proof.pane]
                 .pty
                 .as_ref()
-                .ok_or(FAILURE)?
-                .send_input_nonblocking(smoke.command().to_vec())
-                .map_err(|_| FAILURE)?;
+                .is_none_or(|pty| pty.send_input_nonblocking(command).is_err())
+            {
+                // When: send_input_nonblocking fails, another PTY may already have accepted its command.
+                probe.revoke_markers(&mut self.registry.windows);
+                return Err(FAILURE);
+            }
             tracing::warn!(target: "sonic::gpu::recovery", window = ?proof.window, pane = proof.pane, pid = proof.pid, "runtime smoke recovery shell marker queued");
         }
         Ok(())
@@ -514,14 +717,15 @@ impl App {
     }
 
     fn observe_recovery_markers(
-        &self,
+        &mut self,
         smoke: &RuntimeSmokeState,
-        panes: &[PaneProof],
+        probe: &mut RecoveryProbe,
         generation: u64,
     ) -> Result<bool, RuntimeSmokeFailure> {
-        self.recovery_shells_alive(panes)?;
+        // A restored pane or completed drag gets demand on this proof tick, never a second command.
+        self.enroll_recovery_markers(smoke, probe)?;
         let mut ready = true;
-        for proof in panes {
+        for proof in &probe.panes {
             let window = &self.registry.windows[&proof.window];
             let pane = &window.panes[&proof.pane];
             let Some(parser) = pane.parser.try_lock() else {

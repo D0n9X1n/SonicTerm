@@ -153,6 +153,8 @@ impl ShellRunner {
             proxy,
             self.config_normalizer,
             crate::app::GuardRecording::TotalsOnly,
+            #[cfg(any(test, feature = "test-support"))]
+            true,
         );
         // The shell owns this App exclusively, including any panes the startup payload opens.
         app.track_worker_commands();

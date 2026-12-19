@@ -78,8 +78,8 @@ drag/tear-out, and the platform shell abstractions.
   `SONICTERM_BUILD_DATE` from Git, watching the paths `src/build_watch.rs` lists.
 - `src/app/redraw.rs` - owner-local causes, pre-lock output snapshots, outcome settlement,
   structural/device suppression, and typed due-owner service.
-- `src/app/visible_frame.rs` - validated visible-only frame handles, deadline-bounded parser guards,
-  media snapshots, and shared `PaneRender` assembly for both window roles.
+- `src/app/visible_frame.rs` - validated visible display leases, projected settlement and owner retries.
+- `src/app/frame_projection.rs` - draw-time media, scrollbar geometry and the shared snapshot lend.
 - `src/app/viewport_anchor.rs` - scrolled-back viewport anchor rebased across history eviction.
 - `src/app/selection_gesture.rs` - local selection gestures bound to their press pane and anchor, click counting, and
   the pointer-gesture types.
@@ -116,25 +116,22 @@ cargo build -p sonicterm-app
 - `finish_session` retires every window's panes, including hidden main, before
   shutdown control. The shared shell calls it on both run outcomes. Preserve the
   original result; only actual teardown settlement permits a clean-session marker.
-- Render paths never block without a bound. Frame collection probes each visible parser with
-  `try_lock`, then waits with `try_lock_until` against one 2 ms deadline per collection
-  (`COLLECTION_LOCK_BUDGET`); image stores are only probed. A miss, or a guard obtained after the
-  deadline, returns `Contended`. Parsers are taken in pane order before any image store, and no
-  path takes an image store then a parser, so the bounded wait adds no AB-BA order.
-- The VT worker ends each parser section with `MutexGuard::unlock_fair`, which hands the lock to
-  a selected parked waiter before the worker relocks. A frame collection takes part in that
-  selection with other blocking parser callers, so it is not guaranteed the next handoff. An
-  unwind still releases by RAII.
-- Parser guards end before presentation: both redraw adapters move them into
-  `HeldFrameSource` and call `render_releasing`; every reader after the call copies from
-  the held guards first. Presented receipts are applied only through
-  `reconcile_and_apply_receipts` at the window's next successful collection.
-- Frame collection validates unique live leaves and active/zoom agreement before
-  capturing visible handles. Owned sources outlive borrowed parser guards; all visible
-  parsers are acquired before visible image snapshots. This is not an atomic grid/media
-  generation. Hidden parser/image stores are neither locked nor cloned for a frame.
-  Only genuine contention enters the retry floor; structural invalidity skips the
-  whole assembly with a bounded window warning and a typed non-retry result.
+- Native main and child `RedrawRequested` events use `admit_installed_redraw` then
+  `draw_projected`. Never acquire or probe a parser anywhere in that dispatch. Test builds
+  enforce this even with counters off. `HeldFrameSource` is a test comparator only.
+- The VT worker publishes immutable text, terminal facts, viewport and prepared overlays.
+  It releases parser sections fairly. Stage selection, search, copy, focus, geometry and
+  status-policy changes outside redraw. Local producers use nonblocking service turns.
+- Validate unique live leaves, active/zoom agreement and every visible installed key before
+  assembly. Missing text waits for publication. Invalid topology parks the whole window with
+  a bounded warning. Never substitute a partial layout or inspect hidden stores.
+- At draw time, take each visible image list and revision once with `try_snapshot`. A busy
+  store alone arms the contention floor. A newer incompatible image batch waits for matching
+  text across Sync, screen and size transitions. Never put media in the text publication.
+- `render_snapshot_releasing` lends the frame once and releases media before presentation.
+  Settle typed outcomes once. Validate presented receipts against the exact publication and
+  damage ticket. Producers clear only acknowledged rows up to their dirty ceilings. Post
+  local `LocalViewReleased` tickets via the event-loop proxy after the draw; never drain inline.
 - Keep PTY redraw coalescing burst-aware; never redraw per byte. OSC 52 and OSC 1337
   `Copy=:` writes (`osc52_stream.rs`) reserve every buffer from `ClipboardStaging` before
   allocating it and take a program slot before posting. On Linux and Windows they reach the
@@ -264,30 +261,31 @@ cargo build -p sonicterm-app
   flushes once after the batch that resets it is published, and releases at 150 ms
   (`sync_timeouts`). Windows hold by `DeferRule::Sync` for at most 150 ms per stretch;
   only first frame, Visibility, DeviceRecovered, `resize_pending` and
-  `surface_recovery_pending` force a frame. Both adapters recheck under the guards
-  before receipts and abandon a held frame unsettled; the display link never runs for it.
+  `surface_recovery_pending` force a frame. Both roles recheck frozen Sync against the
+  published epoch before drawing. A held frame is unsettled and its display link paused.
 - Every text write into a pane's parser publishes through `publish_grid_change` (generation, then
   the pane's `PaneSignal`): the VT worker after each complete batch, the app after a held pane's
   exit status line. A pane still being built (launch failure) writes before anyone can read it.
   `retire_pane` closes the signal first; transfers never do. MCP waits register on `McpShared`, which
   wakes them on stop, `control`/`read` changes and every connection close (`close_connection`).
-- Pane output generations publish after complete batches; the collector Acquire-loads
-  identities before locking. Frame completion settles only captured owner generations.
+- Pane output generations publish after complete batches. A native receipt credits only
+  complete coverage of its installed generation, never uninstalled or hidden output.
   `last_render` is the attempt clock. On hardware, streaming is paced from `stream_clock`,
   which a settled input attempt that presented nothing does not advance. Timeout, contention,
   software and every other outcome stay paced by attempts. On macOS hardware, streaming admission
   is per display-link tick, with a two-period fallback; the pacing mode is fixed per deferral; the
   link runs only while a `Link` admission is pending; ticks carry a generation, and a frame may
   still wait in `nextDrawable`. A local matcher edit on macOS hardware may bypass streaming once
-  for the active search owner, not sync or retry gates. Terminal echo remains paced.
+  for the active search owner. A verified foreground terminal edit in an installed live
+  publication can also bypass streaming once per monitor period. Neither bypasses Sync or retries.
   `request_redraw(&self)` stays native-only.
   Structural parking excludes every frame deadline; Output maintains commands but cannot
   unpark. Device-stop reporting runs before this suppression. Native evidence is separate
   from the fake-clock and source-contract tests.
 - A scrolled-back viewport is anchored to history identity. Writers repin through
   the pane's anchor setter with a baseline read under the lock that chose the row;
-  readers resolve through the anchor, and both render collectors reconcile every
-  held pane before reading `viewport_top_abs`, which stays a compatibility projection.
+  the producer reconciles the anchor before freezing the viewport. Both render roles read
+  that projection. A pending thumb requires the owning window's approval before installation.
 - A local selection drag belongs to its press pane: motion maps through that pane's
   rendered column edges and clamps to its addressable cells, a contended press or one
   on a cell the held grid lacks starts no gesture, and ownership is checked before any
@@ -306,8 +304,8 @@ cargo build -p sonicterm-app
   `memory::reclaimed`, which is admitted at every level including the
   default. Diagnostics belong on `memory`, which is off unless someone is
   investigating.
-- Tab widths are measured only in the two redraw paths, right before
-  `render_with_outcome`; pointer, drag, tear-out and snapshot paths read the stored
+- Both roles measure tab widths in the shared adapter right before
+  `render_snapshot_releasing`; pointer, drag, tear-out and snapshot paths read stored
   widths. A title, badge, privilege or program-status marker change is held while any window has a pressed
   or dragged tab, or while that window's own pointer rests on the bar; the dispatcher
   records the pointer (`record_window_pointer`) on every move and leave before any

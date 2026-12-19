@@ -36,6 +36,26 @@ use super::{
     with_integrated_titlebar, wrap_paste, App, PaneState, TabState, UserEvent, WindowState,
 };
 
+impl WindowState {
+    /// Stage the finished edit after releasing its guard. An idle local pane has no worker
+    /// wake to service it; live producers keep sole custody of their pending replacement.
+    pub(super) fn stage_search_overlay(&mut self, pane_id: u64, counts_selection: bool) {
+        if self.hidden || self.redraw.native_occluded || self.redraw.backend_occluded {
+            // When: a hidden window must not service a local capture before demand withdrawal.
+            return;
+        }
+        self.request_active_overlay(self.redraw.selection_epoch, counts_selection);
+        if let Some(pane) = self.panes.get_mut(&pane_id).filter(|pane| {
+            // Only a changed overlay revokes the commit. A detached pane has no demand.
+            !pane.view_producer.is_empty()
+                && pane.display_view().is_none()
+                && pane.publication.requested_view().is_some()
+        }) {
+            pane.adopt_display_view();
+        }
+    }
+}
+
 impl App {
     /// Apply committed text to the source window's search without changing its viewed rows.
     pub(super) fn search_handle_ime_commit(&mut self, win_id: WindowId, text: &str) -> bool {
@@ -122,6 +142,7 @@ impl App {
         apply: impl FnOnce(&mut SearchState, &Grid, u64) -> (bool, bool, Option<Option<u64>>),
     ) -> bool {
         let started = self.frame_clock_start();
+        let counts_selection = self.counts_selection();
         let Some(window) = self.registry.windows.get_mut(&win_id) else {
             // When: win_id is gone, search input cannot select another window.
             return false;
@@ -156,6 +177,9 @@ impl App {
         // input application, even when instrumentation is off and SearchStage skips its snapshots.
         #[cfg(target_os = "macos")]
         let previous_builds = search.work().matcher_builds;
+        // The measurement's `edited` flag is off without counters. Query identity also changes
+        // on a same-text replacement, unlike matcher build counts.
+        let previous_query = search.query_epoch();
         let ((handled, keep_search, requested_view_top), edited) = SearchStage::measure(
             counters.as_deref_mut().map(|site| &mut site.edit_apply),
             search,
@@ -172,6 +196,7 @@ impl App {
                 && !self.software_render_degrade)
                 .then(|| (pane_id, window.tabs.activation()));
         }
+        let demand_changed = !keep_search || previous_query != search.query_epoch();
         if !keep_search {
             // Closing the field discards any unpresented edit.
             tab.search = None;
@@ -187,6 +212,11 @@ impl App {
                 pane.set_viewport_top_at(at, view_top);
             }
             // The search hash and viewport identity both invalidate an otherwise clean frame.
+        }
+        // Viewport-only navigation carries the existing overlay through set_viewport_top_at.
+        // Caret motion must not consume a replacement awaiting its worker notification.
+        if demand_changed {
+            window.stage_search_overlay(pane_id, counts_selection);
         }
         window.request_window_redraw();
         if let (Some(site), Some(started), Some(lock_times), Some(released)) =

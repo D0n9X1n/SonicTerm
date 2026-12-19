@@ -73,6 +73,7 @@ impl Misses {
         Box::new(Self { dropped: 0, records: Vec::with_capacity(MISS_LIMIT) })
     }
 
+    #[cfg(test)]
     pub(super) fn note(
         &mut self,
         seq: Option<u64>,

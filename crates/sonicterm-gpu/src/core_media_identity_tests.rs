@@ -15,6 +15,7 @@ fn pane(id: u64, grid: &mut Grid, images: Vec<InlineImage>, revision: u64) -> Fr
         id,
         rect_px: PixelRect { x: 0, y: 0, w: 80, h: 40 },
         grid: sonicterm_render_model::GridRead::Live(grid),
+        live_damage: None,
         viewport_top_abs: None,
         is_active: true,
         cursor_style: CursorStyle::default(),

@@ -54,6 +54,7 @@ unicode-normalization = "0.1"
 unicode-general-category = "1.1"
 
 # Channels, locks, and enum maps
+arc-swap = "1.7"
 crossbeam-channel = "0.5"
 parking_lot = "0.13"
 enum-map = "3.1"

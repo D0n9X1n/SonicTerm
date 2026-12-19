@@ -100,8 +100,7 @@ impl WindowRedrawState {
         CauseSnapshot(self.pending)
     }
 
-    /// Test-only: the pending generation of one cause, so a test can tell which cause was marked.
-    #[cfg(test)]
+    /// Read one pending cause generation without observing or settling other causes.
     pub(in crate::app) fn cause_generation(&self, cause: RedrawCause) -> u64 {
         self.pending[cause as usize]
     }

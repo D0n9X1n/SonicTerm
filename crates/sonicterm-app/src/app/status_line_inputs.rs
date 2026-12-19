@@ -156,14 +156,14 @@ pub(crate) fn input_state(
 
 /// The identity of the selection the segment counts in `pane_id`'s `grid`:
 /// copy mode's range while it has one, else the window selection.
-pub(super) fn sel_identity(
+fn sel_identity(
     selection: Option<&Selection>,
-    copy_mode: Option<&CopyModeState>,
+    copy_range: Option<crate::app::pane_overlay::CopyRange>,
     pane_id: u64,
     grid: &Grid,
 ) -> Option<SelIdentity> {
-    if let Some((start, end)) = copy_mode.and_then(CopyModeState::selected_range) {
-        // When: copy mode's selected_range exists, it is what a yank copies, so it is counted.
+    if let Some((start, end)) = copy_range {
+        // When: copy_range exists, it is what a copy-mode yank copies, so it is counted.
         let (start, end) = ((start.0, start.1 as u64), (end.0, end.1 as u64));
         // A range over the row bound is capped without reading rows, so its content cannot matter.
         let content_stamp = if end.1 - start.1 < SELECTION_EXTENT_MAX_ROWS {
@@ -205,6 +205,7 @@ pub(super) fn sel_identity(
 /// Count the window's selection in the active pane's `grid` unless its
 /// identity was counted already. Runs in the frame pass under the guard it
 /// holds, after the selection was validated. Returns the cells it read when it counted.
+#[cfg(test)]
 pub(crate) fn refresh_sel_status(
     status: &mut SelStatus,
     selection: Option<&Selection>,
@@ -212,18 +213,40 @@ pub(crate) fn refresh_sel_status(
     pane_id: u64,
     grid: &Grid,
 ) -> Option<u64> {
-    let Some(identity) = sel_identity(selection, copy_mode, pane_id, grid) else {
-        // When: sel_identity finds no selection, there is nothing to count or keep.
-        status.counted = None;
-        return None;
-    };
-    if status.counted.is_some_and(|(counted, _)| counted == identity) {
-        // When: the identity was counted already, its content is unchanged.
-        return None;
+    status.count_range(selection, copy_mode.and_then(CopyModeState::selected_range), pane_id, grid)
+}
+
+impl SelStatus {
+    /// Count on authoritative rows, retaining a prior count only for the same selection identity.
+    pub(in crate::app) fn count_range(
+        &mut self,
+        selection: Option<&Selection>,
+        copy_range: Option<crate::app::pane_overlay::CopyRange>,
+        pane_id: u64,
+        grid: &Grid,
+    ) -> Option<u64> {
+        let Some(identity) = sel_identity(selection, copy_range, pane_id, grid) else {
+            // When: sel_identity finds no selection, there is nothing to count or keep.
+            self.counted = None;
+            return None;
+        };
+        if self.counted.is_some_and(|(counted, _)| counted == identity) {
+            // When: the identity was counted already, its content is unchanged.
+            return None;
+        }
+        let (extent, cells_read) = selection_extent_counted(grid, identity.start, identity.end);
+        self.counted = Some((identity, extent));
+        Some(cells_read)
     }
-    let (extent, cells_read) = selection_extent_counted(grid, identity.start, identity.end);
-    status.counted = Some((identity, extent));
-    Some(cells_read)
+
+    pub(in crate::app) fn counted_extent(&self) -> Option<SelectionExtent> {
+        self.counted.map(|(_, extent)| extent)
+    }
+
+    /// Transfer the count without overwriting the event loop's last copy result.
+    pub(in crate::app) fn adopt_count(&mut self, prepared: &Self) {
+        self.counted = prepared.counted;
+    }
 }
 
 /// What the selection segment shows for a window, and when that changes by

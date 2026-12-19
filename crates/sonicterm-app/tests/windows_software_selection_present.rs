@@ -143,6 +143,7 @@ fn run_window_case(active: &ActiveEventLoop, main: bool) -> Result<(), String> {
     }
 
     advance_pane(&app, main, window_id, pane_id, b"\x1b[S")?;
+    app.__test_install_local_views(window_id).map_err(|error| error.to_string())?;
     let now = Instant::now();
     if !app.__test_set_window_last_render(window_id, now - Duration::from_millis(30)) {
         return Err(format!("{label}: failed to advance the frame clock"));
@@ -225,6 +226,7 @@ fn advance_pane(
 }
 
 fn render_window(app: &mut App, active: &ActiveEventLoop, window_id: WindowId, _: bool) {
+    app.__test_install_local_views(window_id).expect("install selection view");
     assert!(app.__test_set_window_last_render(window_id, Instant::now() - Duration::from_secs(1)));
     ApplicationHandler::window_event(app, active, window_id, WindowEvent::RedrawRequested);
 }

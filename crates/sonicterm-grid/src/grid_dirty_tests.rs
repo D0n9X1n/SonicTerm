@@ -340,14 +340,97 @@ fn a_bounded_clear_keeps_rows_a_range_mark_touched_after_its_generation() {
     assert_eq!(dirty_rows_vec(&subset), vec![0, 2, 3, 4, 5], "row 1 clears; 4 was erased");
 }
 
+/// Zero acknowledges fresh dirt; holes, missing entries and stale ceilings do not. Even the
+/// largest generation can be acknowledged, and no clear changes the stamps or rendered state.
+#[test]
+fn clear_dirty_rows_through_ceilings_respects_each_live_stamp() {
+    let mut grid = Grid::new(8, 6);
+    grid.row_mut(2)[0].ch = 'x';
+    let drawn = grid.dirty_generation();
+    grid.row_mut(3)[0].ch = 'y';
+    grid.clear_dirty_rows(&[4].into_iter().collect());
+    grid.dirty_generation = u64::MAX - 1;
+    grid.mark_row(5);
+    let before = grid.freeze_view(None);
+    let stamps = grid.dirty_stamps.clone();
+    assert_eq!(stamps[5], u64::MAX);
+
+    grid.clear_dirty_rows_through_ceilings(&[]);
+    assert!(grid.dirty_rows().eq(before.dirty_rows()));
+    grid.clear_dirty_rows_through_ceilings(&[None, Some(0), Some(drawn), Some(drawn)]);
+    assert_eq!(dirty_rows_vec(&grid), [0, 3, 5]);
+    let extra = [None, None, None, Some(u64::MAX), None, Some(u64::MAX - 1), Some(u64::MAX)];
+    grid.clear_dirty_rows_through_ceilings(&extra);
+    assert_eq!(dirty_rows_vec(&grid), [0, 5]);
+    grid.clear_dirty_rows_through_ceilings(&[None, None, None, None, None, Some(u64::MAX)]);
+    assert_eq!(dirty_rows_vec(&grid), [0]);
+    assert_eq!(grid.dirty_stamps, stamps);
+    assert!(before.matches_grid(&grid));
+    for row in 0..6 {
+        assert_eq!(grid.row_at_abs(row), before.row_at_abs(row));
+        assert_eq!(grid.row_content_seq_at_abs(row), before.row_content_seq_at_abs(row));
+    }
+}
+
+/// Compare every four-row dirty mask and ceiling combination with single-row acknowledgements.
+/// Reuse both grids and the singleton masks; reset only the bits so the real write stamps stay put.
+#[test]
+fn clear_dirty_rows_through_ceilings_matches_single_row_clears() {
+    let mut grid = Grid::new(2, 4);
+    let mut oracle = Grid::new(2, 4);
+    for target in [&mut grid, &mut oracle] {
+        // Row zero keeps its initial stamp. The middle ceiling covers two writes but not the last.
+        for row in 1..4 {
+            target.row_mut(row)[0].ch = 'x';
+        }
+    }
+    let stamps = grid.dirty_stamps.clone();
+    assert_eq!(stamps, [0, 1, 2, 3]);
+    let generation = grid.dirty_generation();
+    let revision = grid.revision();
+    let masks = [0, 1, 2, 3].map(|row| RowSet::from_iter([row]));
+    let choices = [None, Some(0), Some(2), Some(u64::MAX)];
+    for mask in 0..16 {
+        let bits = [0, 1, 2, 3].map(|row| mask & (1 << row) != 0);
+        for encoding in 0..256usize {
+            let mut ceilings = [Some(u64::MAX); 5];
+            for (row, ceiling) in ceilings[..4].iter_mut().enumerate() {
+                *ceiling = choices[(encoding >> (2 * row)) & 3];
+            }
+            for len in [3, 4, 5] {
+                grid.dirty_rows.copy_from_slice(&bits);
+                oracle.dirty_rows.copy_from_slice(&bits);
+                for (row, single) in masks.iter().enumerate() {
+                    if let Some(&Some(limit)) = ceilings[..len].get(row) {
+                        oracle.clear_dirty_rows_through(single, limit);
+                    }
+                }
+                grid.clear_dirty_rows_through_ceilings(&ceilings[..len]);
+                assert_eq!(
+                    grid.dirty_rows, oracle.dirty_rows,
+                    "mask={mask} encoding={encoding} len={len}"
+                );
+                assert_eq!(grid.dirty_stamps, stamps);
+                assert_eq!(grid.dirty_generation(), generation);
+                assert_eq!(grid.revision(), revision);
+            }
+        }
+    }
+}
+
 /// The problems with `source`'s writers of `dirty_rows`: every write that sets a bit sits in
 /// `mark_row`, `mark_all`, `mark_range` or `resize`, each of which advances the generation, or in
-/// the two struct literals that start a grid at generation 0; `clear_dirty` and `clear_dirty_rows`
-/// only store `false` and never advance it; nothing else writes the bits or the generation.
+/// the two struct literals that start a grid at generation 0. Clearers only store `false` and
+/// preserve the generation and stamps; nothing else writes the bits or their metadata.
 fn dirty_writer_problems(source: &str) -> Vec<String> {
     const SETTERS: [&str; 4] = ["mark_row", "mark_all", "mark_range", "resize"];
-    const CLEARERS: [&str; 4] =
-        ["clear_dirty", "clear_dirty_rows", "clear_dirty_through", "clear_dirty_rows_through"];
+    const CLEARERS: [&str; 5] = [
+        "clear_dirty",
+        "clear_dirty_rows",
+        "clear_dirty_through",
+        "clear_dirty_rows_through",
+        "clear_dirty_rows_through_ceilings",
+    ];
     const LITERALS: [&str; 2] = ["new", "enter_alt_screen"];
     let source = source.replace("\r\n", "\n");
     let production = source.split("#[cfg(test)]\n#[path = \"grid_tests.rs\"]").next().unwrap_or("");
@@ -428,9 +511,15 @@ fn dirty_writer_problems(source: &str) -> Vec<String> {
                 problems.push(format!("{name} sets dirty bits without stamping their rows"));
             }
         } else if CLEARERS.contains(&name) {
-            if sets || bumps {
-                problems
-                    .push(format!("{name} must only store false and never advance the generation"));
+            let assigns_stamp = code.split("dirty_stamps[").skip(1).any(|index| {
+                index
+                    .split_once(']')
+                    .is_some_and(|(_, rest)| rest.starts_with('=') && !rest.starts_with("=="))
+            });
+            if sets || bumps || stamps || assigns_stamp || code.contains("self.dirty_stamps=") {
+                problems.push(format!(
+                    "{name} must only store false and preserve the generation and row stamps"
+                ));
             }
             if !stores_false {
                 problems.push(format!("{name} no longer clears"));
@@ -454,7 +543,7 @@ fn with_writer(source: &str, fixture: &str) -> String {
 }
 
 /// The writer pin over one checkout of `grid.rs`: it passes on the file and rejects a setter that does
-/// not advance the generation, a clearing helper that stores `true`, a direct write in a new place,
+/// not advance the generation, a clearer that sets bits or changes stamps, a direct write in a new place,
 /// and aliased writes through a reference taken from `dirty_rows` under any binding name. Every
 /// fixture is built from the LF-normalized text, so the checks mean the same on a CRLF checkout.
 fn check_dirty_writer_pin(checkout: &str) {
@@ -494,6 +583,18 @@ fn check_dirty_writer_pin(checkout: &str) {
         &source.replacen("self.dirty_rows.fill(false);", "self.dirty_rows.fill(true);", 1),
         "clear_dirty ",
     );
+    // Keep the legitimate false store so each forbidden write must be detected on its own.
+    let clearer = "pub fn clear_dirty_rows_through_ceilings(";
+    let (prefix, body) = source.split_once(clearer).expect("per-row clearer");
+    for write in [
+        "*dirty = true;",
+        "self.dirty_generation = self.dirty_generation.wrapping_add(1);",
+        "self.dirty_stamps.fill(0);",
+        "self.dirty_stamps[0] = 0;",
+    ] {
+        let mutated = body.replacen("*dirty = false;", &format!("*dirty = false; {write}"), 1);
+        rejects(&format!("{prefix}{clearer}{mutated}"), "clear_dirty_rows_through_ceilings ");
+    }
     rejects(
         &source.replacen(
             "                self.mark_row(index as u16);\n            }\n        }\n        self.bump();",

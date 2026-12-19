@@ -70,6 +70,7 @@ impl WindowFrameCounters {
 
     /// Count one frame collection: its parser wait, and for a `miss` its kind and the visible-pane
     /// index it happened on. The kinds are disjoint, so their counts sum to the failed collections.
+    #[cfg(test)]
     pub(in crate::app) fn note_collection(
         &mut self,
         parser_wait_us: u64,
@@ -290,7 +291,7 @@ impl AppFrameCounters {
     }
 
     /// The App's cumulative counts: VT statistics, dispatch waits and probes, wakes and stalls.
-    // Ordering: each value loads Relaxed; a record is observational and orders nothing.
+    // Ordering: value, overlay_sel_counts and overlay_sel_cells load Relaxed; these totals order nothing.
     pub(crate) fn record(&self) -> CounterRecord {
         let mut record = CounterRecord::default();
         let (vt, dispatch) = (&self.vt, &self.dispatch);
@@ -345,8 +346,14 @@ impl AppFrameCounters {
             ("status_line_samples", self.status_line.samples),
             ("status_line_wakes", self.status_line.wakes),
             ("status_line_redraws", self.status_line.redraws),
-            ("status_line_sel_counts", self.status_line.sel_counts),
-            ("status_line_sel_cells", self.status_line.sel_cells),
+            (
+                "status_line_sel_counts",
+                self.status_line.sel_counts + vt.overlay_sel_counts.load(Ordering::Relaxed),
+            ),
+            (
+                "status_line_sel_cells",
+                self.status_line.sel_cells + vt.overlay_sel_cells.load(Ordering::Relaxed),
+            ),
             ("status_line_history_shows", self.status_line.history_shows),
             ("status_line_held_shows", self.status_line.held_shows),
             ("status_line_glyph_shows", self.status_line.glyph_shows),
@@ -381,7 +388,7 @@ impl AppFrameCounters {
         ] {
             record.push_histogram(name, histogram);
         }
-        self.search.append_to(&mut record);
+        self.search.append_to(&mut record, vt);
         record
     }
 }
@@ -416,6 +423,9 @@ impl WindowFrameCounters {
             ("surface_retry", self.surface_retry),
             ("stopped", self.stopped),
             ("failed", self.failed),
+            ("snapshot_collections", self.snapshot_collections),
+            ("snapshot_pending", self.snapshot_pending),
+            ("snapshot_image_misses", self.snapshot_image_misses),
             ("contention_parser", self.contention_parser),
             ("contention_images", self.contention_images),
             ("contention_budget_expired", self.contention_budget_expired),

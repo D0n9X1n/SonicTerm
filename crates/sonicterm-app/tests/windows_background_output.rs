@@ -172,6 +172,7 @@ fn run(active: &ActiveEventLoop) -> Result<(), String> {
     let blank = pane_pixels(&app, &window, id)?;
     let queued = app.__test_publish_pane_output(id, reference, OUTPUT);
     check(queued == [id], "the shown pane's output queues an event")?;
+    app.__test_install_local_views(id).map_err(|error| error.to_string())?;
     deliver(&mut app, active, queued, reference);
     settle(&mut app, active, id)?;
     let expected = pane_pixels(&app, &window, id)?;

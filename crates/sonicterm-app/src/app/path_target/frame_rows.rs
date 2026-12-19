@@ -6,7 +6,8 @@
 
 use std::cell::Cell;
 
-use sonicterm_grid::grid::{Grid, Row};
+use sonicterm_grid::grid::{Grid, GridView, Row};
+use sonicterm_render_model::GridRead;
 use sonicterm_types::HyperlinkId;
 
 /// The pointed cell is the only registry lookup in a scan. A missing ID is a dependency too.
@@ -18,7 +19,7 @@ pub(super) struct LinkRead {
 
 /// The displayed frame of one pane's grid, and a record of the rows detection read from it.
 pub(in crate::app) struct FrameRows<'grid> {
-    grid: &'grid Grid,
+    grid: GridRead<'grid>,
     view_top: u64,
     view_end: u64,
     /// Rows served, counting a repeated read of one row each time.
@@ -31,10 +32,19 @@ pub(in crate::app) struct FrameRows<'grid> {
 impl<'grid> FrameRows<'grid> {
     /// The frame of `grid` whose top displayed row is absolute row `view_top`.
     pub(in crate::app) fn new(grid: &'grid Grid, view_top: u64) -> Self {
+        Self::from_read(GridRead::Live(grid), view_top)
+    }
+
+    /// Use the publication's own origin, never a later UI viewport or live history depth.
+    pub(super) fn frozen(view: &'grid GridView) -> Self {
+        Self::from_read(GridRead::Frozen(view), view.view_top_abs())
+    }
+
+    fn from_read(grid: GridRead<'grid>, view_top: u64) -> Self {
         Self {
             grid,
             view_top,
-            view_end: view_top.saturating_add(u64::from(grid.rows)),
+            view_end: view_top.saturating_add(u64::from(grid.rows())),
             rows_read: Cell::new(0),
             read_span: Cell::new(None),
             link: Cell::new(None),
@@ -50,7 +60,7 @@ impl<'grid> FrameRows<'grid> {
     }
 
     /// The grid behind the frame, for its geometry and screen identity; never for its rows.
-    pub(in crate::app) fn grid(&self) -> &'grid Grid {
+    pub(in crate::app) fn grid(&self) -> GridRead<'grid> {
         self.grid
     }
 
@@ -73,7 +83,7 @@ impl<'grid> FrameRows<'grid> {
     /// the view is scrolled back. No row outside the frame is read to answer it.
     pub(in crate::app) fn rows_below(&self) -> bool {
         let stored_rows =
-            (self.grid.scrollback_len() as u64).saturating_add(u64::from(self.grid.rows));
+            (self.grid.scrollback_len() as u64).saturating_add(u64::from(self.grid.rows()));
         self.view_end < stored_rows
     }
 

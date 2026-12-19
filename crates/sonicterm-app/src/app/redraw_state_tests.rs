@@ -481,11 +481,11 @@ fn command_badge_role_capture_and_wait_fold_preserve_due_order() {
         ),
     ] {
         let poll = source.find(command_poll).unwrap();
-        let capture = source
-            .find("sources.try_collect(|| self.snapshot_window_redraw(win_id))")
-            .expect("each production role uses the scheduler snapshot before its parser locks");
-        let render = source.find("r.render_releasing(").unwrap();
-        assert!(poll < capture && capture < render);
+        let draw = source.find("self.draw_projected(").unwrap();
+        assert!(poll < draw);
+        let bridge = include_str!("visible_frame.rs");
+        let capture = bridge.find(".snapshot_projected_redraw_at(").unwrap();
+        assert!(capture < bridge.find("render(self, source)").unwrap());
     }
     let source = concat!(include_str!("event_loop.rs"), "\n", include_str!("event_loop_wait.rs"));
     let about = source.split_once("pub(in crate::app) fn do_about_to_wait(").unwrap().1;

@@ -238,6 +238,40 @@ impl HyperlinkRegistry {
         self.by_id.get(&hid)
     }
 
+    /// Count frozen string bytes no longer charged by this registry. Pass the link's original
+    /// handle and a `first` predicate that admits each allocation once across the whole sample.
+    pub fn displaced_string_bytes(
+        &self,
+        hid: HyperlinkId,
+        link: &Hyperlink,
+        mut first: impl FnMut(&Arc<str>) -> bool,
+    ) -> usize {
+        // Matching live allocations need no scratch. Only this handle can own the client id,
+        // but another named or anonymous handle can still own the URI.
+        let live = self.lookup(hid);
+        let live_client = live.and_then(|entry| entry.id.as_ref());
+        let mut bytes = 0;
+        if let Some(client) = link.id.as_ref().filter(|client| {
+            !live_client.is_some_and(|id| Arc::ptr_eq(id, client)) && first(client)
+        }) {
+            bytes = arc_bytes(client);
+        }
+        // When: first sees a missing handle's URI, hash it once even if by_uri still owns it.
+        if !live.is_some_and(|entry| Arc::ptr_eq(&entry.uri, &link.uri))
+            && first(&link.uri)
+            && !{
+                #[cfg(test)]
+                hyperlink_tests::URI_FALLBACKS.set(hyperlink_tests::URI_FALLBACKS.get() + 1);
+                self.by_uri
+                    .get_key_value(link.uri.as_ref())
+                    .is_some_and(|(uri, _)| Arc::ptr_eq(uri, &link.uri))
+            }
+        {
+            bytes = bytes.saturating_add(arc_bytes(&link.uri));
+        }
+        bytes
+    }
+
     /// Number of interned hyperlinks.
     pub fn len(&self) -> usize {
         self.by_id.len()

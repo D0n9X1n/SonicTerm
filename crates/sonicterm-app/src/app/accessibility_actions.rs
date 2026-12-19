@@ -51,7 +51,8 @@ impl App {
             return;
         };
         if state.focus.is_none() {
-            // Taking the keys from the terminal ends a composition in progress.
+            // Strip focus ends terminal ownership even if it returns before the next redraw.
+            window.redraw.priority.invalidate();
             window.ime.cancel();
         }
         state.focus = Some(id);

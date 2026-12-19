@@ -1,6 +1,8 @@
 //! Memoized hover lookup, completion application and window-local feedback.
 
+use super::detect::TargetSource;
 use super::*;
+use crate::app::pane_publication::PaneView;
 
 impl App {
     /// Refreshes pointer feedback without treating a busy parser as a missing target.
@@ -13,6 +15,7 @@ impl App {
     }
 
     /// Resolves frame hover from the same held parser snapshots that will be presented.
+    #[cfg(test)]
     pub(in crate::app) fn refresh_target_hover_from_parsers<'a>(
         &mut self,
         window_id: WindowId,
@@ -23,6 +26,35 @@ impl App {
             let pane = self.registry.windows.get(&window_id)?.panes.get(&pane_id)?;
             let viewport = pane.resolved_viewport(parser.grid());
             self.hover_target_from_parser(window_id, pane_id, row, col, parser, viewport)
+        });
+        self.apply_target_hover(window_id, target);
+    }
+
+    /// Resolve the pointed pane only from the admitted frame. A missing hit or entry clears
+    /// feedback rather than borrowing a different pane or a newer live destination.
+    pub(in crate::app) fn refresh_target_hover_from_projection(
+        &mut self,
+        window_id: WindowId,
+        frame: &crate::app::visible_frame::DisplayFrame,
+    ) {
+        let hit = self.registry.windows.get(&window_id).and_then(|window| {
+            // The lease owns pane positions. Only physical cell metrics and surface bounds
+            // come from the renderer, which may still show a different split.
+            let metrics = window.renderer.as_ref().map(|renderer| {
+                let metrics = crate::app::window_event::ScrollbarMetrics::of(renderer);
+                (metrics.cell, metrics.insets, renderer.surface_size())
+            });
+            #[cfg(test)]
+            let metrics = metrics.or_else(|| {
+                let (_, width, height) = window.test_pane_viewport?;
+                Some(((width, height), [0.0; 4], frame.projected_surface_size()))
+            });
+            let (cell, padding, surface) = metrics?;
+            let pixel = (window.cursor_pos.0 as f32, window.cursor_pos.1 as f32);
+            frame.projected_cell_at(pixel, cell, padding, surface)
+        });
+        let target = hit.and_then(|(entry, row, col)| {
+            self.hover_target_from_view(window_id, entry.id, row, col, &entry.view.payload)
         });
         self.apply_target_hover(window_id, target);
     }
@@ -45,13 +77,26 @@ impl App {
         // The pane's parser handle outlives the borrow of `windows`, so the lookup can update the
         // window's hover state while the guard is held.
         let parser_handle = Arc::clone(&pane.parser);
+        #[cfg(any(test, feature = "test-support"))]
+        crate::app::invariants::parser_attempt();
         let parser = parser_handle.try_lock().ok_or(())?;
         let viewport = pane.resolved_viewport(parser.grid());
         Ok(self.hover_target_from_parser(window_id, pane_id, viewport_row, col, &parser, viewport))
     }
 
-    /// Detect the hover target at one displayed pane cell and count the work. Hover goes through
-    /// here; a click computes its own fresh target through [`Self::cell_target_at`].
+    /// Detect hover from the supplied publication only, without applying feedback or authorizing a click.
+    pub(in crate::app) fn hover_target_from_view(
+        &mut self,
+        window_id: WindowId,
+        pane_id: u64,
+        viewport_row: u16,
+        col: u16,
+        view: &PaneView,
+    ) -> Option<CellTargetSnapshot> {
+        self.hover_target(window_id, pane_id, viewport_row, col, TargetSource::Frozen(view))
+    }
+
+    /// Detect hover from a held live parser and its resolved viewport.
     pub(super) fn hover_target_from_parser(
         &mut self,
         window_id: WindowId,
@@ -61,38 +106,49 @@ impl App {
         parser: &sonicterm_vt::vt::Parser,
         viewport_top_abs: Option<u64>,
     ) -> Option<CellTargetSnapshot> {
-        let grid = parser.grid();
-        let view_top = GpuRenderer::resolved_view_top_abs_legacy(grid, viewport_top_abs);
-        let frame = FrameRows::new(grid, view_top);
+        let source = TargetSource::Live { parser, viewport_top_abs };
+        self.hover_target(window_id, pane_id, viewport_row, col, source)
+    }
+
+    /// Memoize only detection. A click computes its own fresh target through [`Self::cell_target_at`].
+    fn hover_target(
+        &mut self,
+        window_id: WindowId,
+        pane_id: u64,
+        viewport_row: u16,
+        col: u16,
+        source: TargetSource<'_>,
+    ) -> Option<CellTargetSnapshot> {
+        let frame = source.frame();
+        let grid = frame.grid();
         let terminal = &self.config.terminal;
         let context = DetectionContext {
             pane_id,
             pointed: (viewport_row, col),
-            view_top,
+            view_top: frame.view_top(),
             rows_below: frame.rows_below(),
             scrollback_evicted: grid.scrollback_evicted(),
             screen_epoch: grid.screen_epoch(),
             size_generation: grid.size_generation(),
             alt_screen: grid.is_alt(),
-            cwd_revision: parser.cwd_revision(),
+            cwd_revision: source.cwd_revision(),
             clickable_local_targets: terminal.clickable_local_targets,
             clickable_bare_names: terminal.clickable_bare_names,
             clickable_path_max_chars: terminal.effective_clickable_path_max_chars(),
         };
         let cached = self.registry.windows.get(&window_id).and_then(|window| {
-            window
-                .hover_detection
-                .lookup(&context, grid, |id| parser.hyperlinks().lookup(id).is_some())
+            window.hover_detection.lookup(&context, grid, |id| source.hyperlink(id).is_some())
         });
         if let Some(target) = cached {
-            // When: the key and every read row's stamp match, the cached result stands; apply still runs.
+            // When: cached includes a validated hit or miss, skip only detection, not the caller's feedback policy.
             self.note_hover(|hover| {
                 hover.lookups += 1;
                 hover.cache_hits += 1;
             });
             return target;
         }
-        let target = self.detect_cell_target(window_id, pane_id, viewport_row, col, parser, &frame);
+        let target =
+            self.detect_cell_target(window_id, pane_id, viewport_row, col, &source, &frame);
         let rows_read = frame.rows_read();
         if let Some(window) = self.registry.windows.get_mut(&window_id) {
             window.hover_detection.store(context, &frame, target.clone());

@@ -85,7 +85,7 @@ impl App {
                     axis: hit.axis,
                     last_pos: (cursor_x, cursor_y),
                 });
-                child.selection = None;
+                child.set_selection(None);
                 child.mouse_down = true;
                 child.request_window_redraw();
             }
@@ -610,7 +610,7 @@ impl App {
                 }
                 if let Some(sel) = child.selection.as_ref() {
                     if sel.is_empty() {
-                        child.selection = None;
+                        child.set_selection(None);
                         child.request_window_redraw();
                     }
                 }

@@ -299,6 +299,13 @@ After pushing a release tag, verify the GitHub release workflow finishes and
 publishes two macOS DMGs, the Windows MSI, Linux `.deb` and `.tar.gz`,
 `release-assets.json`, and `SHA256SUMS.txt` from the exact validated upload list.
 
+## Native rendering
+
+Main and child redraws use `admit_installed_redraw` and `draw_projected`. Never
+probe or lock a parser anywhere in `RedrawRequested`, including bookkeeping.
+Stage text, viewport and overlay changes outside redraw. Probe visible image
+stores without waiting at draw time. See `crates/sonicterm-app/CLAUDE.md`.
+
 ## Debugging
 
 **Rerun a failed test before treating it as a bug.** When a CI job or a local

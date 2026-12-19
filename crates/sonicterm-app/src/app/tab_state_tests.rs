@@ -229,6 +229,100 @@ fn warm_tab_title_refresh_matches_the_launched_formatter_at_two_digits() {
     });
 }
 
+/// A published frame owns its OSC metadata even while the parser holds a newer directory,
+/// window title and tab name. Only the foreground sample and icon policy are live UI inputs.
+#[test]
+fn frozen_tab_title_refresh_uses_published_facts_while_the_parser_is_busy() {
+    with_scoped_tab_icons(|| {
+        set_tab_icon_policy(TabIconPolicy::default());
+        let (mut tabs, mut pane, parser) = single_tab(
+            b"\x1b]7;file://localhost/work//project/\x07\x1b]2;  build;logs  \x07\x1b]1;  pinned  \x07",
+        );
+        pane.activate_display();
+        let view = Arc::clone(pane.display_view().expect("local producer committed a view"));
+        let facts = &view.payload.facts;
+        let mut busy = parser.lock();
+        busy.advance(
+            b"\x1b]7;file://localhost/new/path\x07\x1b]2;new session\x07\x1b]1;new label\x07",
+        );
+        assert_eq!(busy.cwd(), Some("/new/path"));
+        assert_eq!(busy.title(), Some("new session"));
+        assert_eq!(busy.icon_title(), Some("new label"));
+        assert!(pane.parser.try_lock().is_none());
+
+        cache(&mut pane, "zsh");
+        let refresh = |tabs: &mut TabBar, pane: &PaneState| {
+            refresh_tab_title_from_facts(tabs, 0, 7, pane, facts)
+        };
+        let counter = CountAllocations::start();
+        let changed = refresh(&mut tabs, &pane);
+        assert!(counter.count() > 0, "a changed label returns owned text");
+        drop(counter);
+        assert_eq!(changed.as_deref(), Some("#1 \u{e84f} pinned"));
+        let tab = tabs.active().unwrap();
+        assert_eq!(tab.auto_title, "#1 \u{e84f} work/project");
+        assert_eq!(tab.icon_title.as_deref(), Some("pinned"));
+        assert_eq!(super::super::native_title::tab_display_body(tab), "work/project");
+        assert_eq!(tab.label_source_pane, Some(7));
+
+        // The same facts now supply the multiplexer title, without changing the OSC 1 body.
+        cache(&mut pane, "tmux");
+        assert_eq!(refresh(&mut tabs, &pane).as_deref(), Some("#1 \u{ebc8} pinned"));
+        assert_eq!(tabs.active().unwrap().auto_title, "#1 \u{ebc8} build;logs");
+        set_tab_icon_policy(TabIconPolicy::new([("tmux".into(), '\u{e001}')].into()));
+        assert_eq!(refresh(&mut tabs, &pane).as_deref(), Some("#1 \u{e001} pinned"));
+        for privileged in [true, false] {
+            let (_, process) = pane.fg_proc_cache.as_mut().unwrap();
+            process.as_mut().unwrap().privileged = privileged;
+            let counter = CountAllocations::start();
+            for _ in 0..4 {
+                assert_eq!(refresh(&mut tabs, &pane), None);
+            }
+            assert_eq!(counter.count(), 0);
+            drop(counter);
+            let tab = tabs.active().unwrap();
+            assert_eq!(tab.foreground_privileged, privileged);
+            assert_eq!(tab.title, "#1 \u{e001} pinned");
+            assert_eq!(tab.auto_title, "#1 \u{e001} build;logs");
+            assert_eq!(super::super::native_title::tab_display_body(tab), "build;logs");
+        }
+        drop(busy);
+    });
+}
+
+/// Two publications with identical text still have distinct source panes. A custom label
+/// must not hide that transfer or stop the newly accepted view from replacing its metadata.
+#[test]
+fn frozen_tab_title_refresh_transfers_equal_labels_and_adopts_new_facts() {
+    with_scoped_tab_icons(|| {
+        set_tab_icon_policy(TabIconPolicy::default());
+        let (mut tabs, mut first, _) = single_tab(TITLE_FIXTURES[1]);
+        let (_, mut second, parser) = single_tab(TITLE_FIXTURES[1]);
+        tabs.set_active_custom_title("mine");
+        for (pane_id, pane) in [(7, &mut first), (8, &mut second)] {
+            pane.activate_display();
+            let facts = &pane.display_view().unwrap().payload.facts;
+            let changed = refresh_tab_title_from_facts(&mut tabs, 0, pane_id, pane, facts);
+            assert_eq!(changed.as_deref(), (pane_id == 7).then_some("#1 \u{f07b} mine"));
+            let tab = tabs.active().unwrap();
+            assert_eq!(tab.label_source_pane, Some(pane_id));
+            assert_eq!(tab.auto_title, "#1 \u{f07b} work/project");
+            assert_eq!(tab.title, "#1 \u{f07b} mine");
+        }
+        parser.lock().advance(b"\x1b]7;file://localhost/other/repo\x07\x1b]1;replacement\x07");
+        second.display_changed();
+        assert!(second.adopt_display_view());
+        let facts = &second.display_view().unwrap().payload.facts;
+        assert_eq!(refresh_tab_title_from_facts(&mut tabs, 0, 8, &second, facts), None);
+        let tab = tabs.active().unwrap();
+        assert_eq!(tab.label_source_pane, Some(8));
+        assert_eq!(tab.auto_title, "#1 \u{f07b} other/repo");
+        assert_eq!(tab.title, "#1 \u{f07b} mine");
+        tabs.set_active_custom_title("");
+        assert_eq!(tabs.active().unwrap().title, "#1 \u{f07b} replacement");
+    });
+}
+
 /// With no OSC 1 seen, the tab label and the native caption body are exactly what the title
 /// formatter makes, for each fixture and a multiplexer as well as a plain shell.
 #[test]

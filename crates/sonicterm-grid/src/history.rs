@@ -104,6 +104,14 @@ impl History {
         matches!(self.rows.get(index), Some(RowSlot::Owned(_)))
     }
 
+    /// Compaction changes only reserved bytes; do not rescan rare attributes or other rows.
+    pub(crate) fn compact_for_view(&mut self, index: usize) {
+        let slot = &mut self.rows[index];
+        let before = slot.read().approx_capacity_byte_size();
+        slot.compact_for_view();
+        self.totals.capacity -= before - slot.read().approx_capacity_byte_size();
+    }
+
     /// Only the header changes on promotion. Updating its delta avoids scanning the row's cells.
     pub(crate) fn freeze(
         &mut self,

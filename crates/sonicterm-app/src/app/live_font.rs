@@ -54,20 +54,27 @@ impl App {
             };
             // Every window's new font is delivered here, and only here.
             target.deliver(&request);
-            let Some(renderer) = child.renderer.as_ref() else {
-                // When: child.renderer is None for test-seeded entries, so there is no
-                // cell_size or padding inset to fit new pane rects against.
+            let metrics = child.renderer.as_ref().map(|renderer| {
+                let (width, height) = renderer.cell_size();
+                let inset = [
+                    renderer.padding_left_px(),
+                    renderer.padding_right_px(),
+                    renderer.padding_top_px(),
+                    renderer.padding_bottom_px(),
+                ];
+                (width, height, inset)
+            });
+            #[cfg(test)]
+            let metrics = metrics.or_else(|| {
+                child.test_pane_viewport.map(|(_, width, height)| (width, height, [0.0; 4]))
+            });
+            let Some((cell_width, cell_height, inset)) = metrics else {
+                // When: metrics are absent, the recorder has no viewport to refit.
                 continue;
             };
             let rects = App::compute_pane_rects_for(child);
-            let (cell_width, cell_height) = renderer.cell_size();
-            let inset = [
-                renderer.padding_left_px(),
-                renderer.padding_right_px(),
-                renderer.padding_top_px(),
-                renderer.padding_bottom_px(),
-            ];
             resize_panes_to_rects(&child.panes, &rects, cell_width, cell_height, inset);
+            child.adopt_display_changes();
         }
         self.refresh_all_window_minimums();
         if let Some(window) = self.main_window() {

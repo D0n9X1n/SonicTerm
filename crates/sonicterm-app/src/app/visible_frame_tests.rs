@@ -13,7 +13,9 @@ pub(super) use std::{sync::Barrier, time::Duration};
 
 /// Two tabs and two visible panes; the active pane is deliberately second in layout order.
 pub(super) fn fixture(child: bool, zoom: bool) -> (App, WindowId, u64, u64, u64) {
-    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default())
+        .with_capture_staging_pool(sonicterm_vt::vt::CaptureStagingPool::new())
+        .with_inline_media_pool(crate::app::media::InlineMediaPool::new());
     app.__test_seed_tab("main");
     let window = if child {
         app.__test_seed_child_window(&["visible", "inactive"])
@@ -64,6 +66,428 @@ pub(super) fn sources(
         app.child_visible_frame_sources(window, outer)
     } else {
         app.main_visible_frame_sources(outer)
+    }
+}
+
+// A busy first leaf must not prevent either role from lending an updated active second leaf.
+// Hold both parsers through assembly and change both stores after the draw-time probes.
+#[test]
+fn snapshot_busy_sibling() {
+    use crate::app::{
+        frame_damage::PaneDamage,
+        frame_projection::{ProjectedPane, ProjectedSource},
+    };
+    use sonicterm_render_model::SnapshotSource;
+    for child in [false, true] {
+        let (mut app, window, background, foreground, hidden) = fixture(child, false);
+        let state = app.registry.windows.get_mut(&window).unwrap();
+        state.reconcile_display_views();
+        for (id, text) in [(background, b"B"), (foreground, b"F")] {
+            let pane = state.panes.get_mut(&id).unwrap();
+            pane.parser.lock().advance(text);
+            crate::app::spawn_pane::publish_grid_change(
+                &pane.output_generation,
+                &pane.change_signal,
+            );
+            assert!(pane.adopt_display_view());
+        }
+        assert!(state.panes[&hidden].display_view().is_none());
+        // Keep the background producer busy while the foreground commits a new row and image.
+        let back = &state.panes[&background];
+        let parser = Arc::clone(&back.parser);
+        let images = Arc::clone(&back.inline_images);
+        let mut back_parser = parser.lock();
+        back_parser.advance(b"\rX");
+        crate::app::spawn_pane::publish_grid_change(&back.output_generation, &back.change_signal);
+        let front = state.panes.get_mut(&foreground).unwrap();
+        front.parser.lock().advance(b"\rG");
+        front.inline_images.lock()[0].col = 2;
+        crate::app::spawn_pane::publish_grid_change(&front.output_generation, &front.change_signal);
+        assert!(front.adopt_display_view());
+        let front = &state.panes[&foreground];
+        let mut front_parser = front.parser.lock();
+        front_parser.advance(b"\rY");
+        let frame = DisplayFrame::capture(state, Rect::new(0.0, 0.0, 400.0, 120.0))
+            .unwrap()
+            .expect("the last compatible views remain available");
+        assert_eq!(frame.tab_index, 0);
+        assert_eq!(frame.active_pos, 1);
+        assert_eq!(frame.entries[frame.active_pos].id, foreground);
+        let projected: Vec<_> = frame
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                assert_eq!(
+                    entry.view.output_generation,
+                    if entry.id == foreground { 2 } else { 1 }
+                );
+                ProjectedPane::begin(
+                    index,
+                    entry.id,
+                    entry.rect,
+                    &entry.view,
+                    &mut PaneDamage::default(),
+                )
+                .unwrap()
+            })
+            .collect();
+        let snapshots = frame.draw_media(state).unwrap();
+        let mut back_media = images.lock();
+        let mut front_media = front.inline_images.lock();
+        back_media.clear();
+        front_media.clear();
+        ProjectedSource {
+            images: snapshots,
+            panes: &projected,
+            active: foreground,
+            cursor_visible: frame.entries[frame.active_pos].view.payload.facts.cursor_visible(),
+            search_return: None,
+            broadcast: &BTreeSet::new(),
+            scrollbar_alpha: &HashMap::new(),
+        }
+        .lend(|panes| {
+            assert_eq!(panes.len(), 2);
+            for (pane, (id, text)) in panes.iter().zip([(background, 'B'), (foreground, 'G')]) {
+                assert_eq!(pane.id, id);
+                assert_eq!(pane.is_active, id == foreground);
+                assert_eq!(pane.grid.row_at_abs(0).unwrap()[0].ch, text);
+                assert_eq!(pane.inline_images[0].id, id);
+                assert_eq!(pane.inline_images[0].col, if id == foreground { 2 } else { 0 });
+            }
+        });
+    }
+}
+
+/// The same right pane moves left on resize. The headless event hit still names column 3,
+/// but the incoming lease draws column 8 under the stationary pointer. Both cells are links.
+fn check_projected_hover_split(child: bool) {
+    use crate::app::redraw::redraw_dispatch_tests::{fake_now, set_fake_now, test_base};
+    use sonicterm_gpu::core::{FrameOutcome, PresentOutcome};
+    use sonicterm_render_model::SnapshotSource;
+
+    let prior = Rect::new(0.0, 0.0, 400.0, 120.0);
+    let incoming = Rect::new(0.0, 0.0, 300.0, 120.0);
+    let (mut app, owner, left, right, _) = fixture(child, false);
+    // Admit past startup pacing so the assertion observes geometry, not stream deferral.
+    set_fake_now(test_base());
+    app.__test_set_dispatch_clock(fake_now);
+    // The per-window viewport supplies event hit geometry even for a headless main window.
+    assert!(app.__test_set_child_pane_viewport(owner, prior, 10.0, 20.0));
+    let window = app.registry.windows.get_mut(&owner).unwrap();
+    window.cursor_pos = (235.0, 30.0);
+    window.tab_states[0].active_pane = left;
+    let tree = &window.tab_states[0].tree;
+    crate::app::resize_panes_to_rects(&window.panes, &tree.layout(prior), 10.0, 20.0, [0.0; 4]);
+    window.panes[&right].parser.lock().advance(
+        b"\x1b[2;4H\x1b]8;;https://prior.example/\x07A\x1b]8;;\x07\
+              \x1b[2;9H\x1b]8;;https://incoming.example/\x07B\x1b]8;;\x07",
+    );
+    window.reconcile_display_views();
+    let previous = DisplayFrame::capture(window, prior).unwrap().unwrap();
+    assert_eq!(previous.entries[1].rect.x, 200.0);
+    app.refresh_target_hover(owner);
+    let window = app.registry.windows.get_mut(&owner).unwrap();
+    let hit = window.hovered_url.as_ref().unwrap();
+    assert_eq!(hit.url, "https://prior.example/");
+    assert_eq!(hit.cells.pane_id, right);
+    assert!(hit.cells.contains(1, 3));
+
+    let rects = window.tab_states[0].tree.layout(incoming);
+    crate::app::resize_panes_to_rects(&window.panes, &rects, 10.0, 20.0, [0.0; 4]);
+    assert!(window.adopt_display_changes());
+    let frame = DisplayFrame::capture(window, incoming).unwrap().unwrap();
+    assert!(!previous.is_current(window));
+    assert_eq!(frame.entries[1].id, right);
+    assert_eq!(frame.entries[1].rect.x, 150.0);
+    let view = &frame.entries[1].view.payload;
+    assert_eq!(view.grid.cols(), 15);
+    let row = view.grid.row_at_abs(1).unwrap();
+    assert_eq!((row[3].ch, row[8].ch), ('A', 'B'));
+    assert_eq!(
+        view.facts.hyperlink(row[8].hyperlink().unwrap()).unwrap().uri.as_ref(),
+        "https://incoming.example/"
+    );
+    assert!(app.admit_published_redraw(owner, left, frame.entries[0].view.key()));
+    let result = app
+        .present_projected(
+            owner,
+            &frame,
+            &Default::default(),
+            &Default::default(),
+            |app, source| {
+                let window = &app.registry.windows[&owner];
+                assert_eq!(window.cursor_pos, (235.0, 30.0));
+                let hit = window.hovered_url.as_ref().expect("incoming link");
+                assert_eq!(hit.cells.pane_id, right);
+                assert_eq!(hit.url, "https://incoming.example/", "child={child}");
+                assert!(hit.cells.contains(1, 8) && !hit.cells.contains(1, 3));
+                source.lend(|panes| {
+                    let pane = &panes[1];
+                    assert!(!pane.is_active);
+                    assert_eq!((pane.id, pane.rect_px.x), (right, 150));
+                    assert_eq!(pane.grid.row_at_abs(1).unwrap()[8].ch, 'B');
+                    FrameOutcome { outcome: PresentOutcome::Presented, receipts: Vec::new() }
+                })
+            },
+            |_, _| panic!("no receipt to clear"),
+        )
+        .unwrap();
+    assert!(matches!(result, Some(PresentOutcome::Presented)));
+}
+
+/// Main-window hover must follow the incoming pane origin on resize.
+#[test]
+fn projected_hover_geometry_main_uses_the_incoming_split() {
+    check_projected_hover_split(false);
+}
+
+/// Child-window hover must resolve the resized split independently of main-window layout.
+#[test]
+fn projected_hover_geometry_child_uses_the_incoming_split() {
+    check_projected_hover_split(true);
+}
+
+/// The newly exposed strip is outside the previous hit-test surface. Its frozen link must
+/// become hoverable in the first wider frame, without waiting for another pointer event.
+#[test]
+fn projected_hover_geometry_includes_the_new_surface_strip() {
+    use crate::app::redraw::redraw_dispatch_tests::{fake_now, set_fake_now, test_base};
+    use sonicterm_gpu::core::{FrameOutcome, PresentOutcome};
+
+    let prior = Rect::new(0.0, 0.0, 300.0, 120.0);
+    let incoming = Rect::new(0.0, 0.0, 400.0, 120.0);
+    for child in [false, true] {
+        let (mut app, owner, _, right, _) = fixture(child, false);
+        set_fake_now(test_base());
+        app.__test_set_dispatch_clock(fake_now);
+        assert!(app.__test_set_child_pane_viewport(owner, prior, 10.0, 20.0));
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        window.cursor_pos = (335.0, 30.0);
+        let rects = window.tab_states[0].tree.layout(incoming);
+        crate::app::resize_panes_to_rects(&window.panes, &rects, 10.0, 20.0, [0.0; 4]);
+        window.panes[&right]
+            .parser
+            .lock()
+            .advance(b"\x1b[2;14H\x1b]8;;https://expanded.example/\x07B\x1b]8;;\x07");
+        window.reconcile_display_views();
+        let frame = DisplayFrame::capture(window, incoming).unwrap().unwrap();
+        let entry = &frame.entries[frame.active_pos];
+        assert_eq!((entry.id, entry.rect.x), (right, 200.0));
+        assert_eq!(entry.view.payload.grid.row_at_abs(1).unwrap()[13].ch, 'B');
+        app.refresh_target_hover(owner);
+        assert!(app.registry.windows[&owner].hovered_url.is_none());
+        assert!(app.admit_published_redraw(owner, right, entry.view.key()));
+        let result = app
+            .present_projected(
+                owner,
+                &frame,
+                &Default::default(),
+                &Default::default(),
+                |app, _| {
+                    let hit =
+                        app.registry.windows[&owner].hovered_url.as_ref().expect("expanded link");
+                    assert_eq!(hit.url, "https://expanded.example/");
+                    assert!(hit.cells.contains(1, 13));
+                    FrameOutcome { outcome: PresentOutcome::Presented, receipts: Vec::new() }
+                },
+                |_, _| panic!("no receipt to clear"),
+            )
+            .unwrap();
+        assert!(matches!(result, Some(PresentOutcome::Presented)));
+    }
+}
+
+/// Event and click hit tests may use presented geometry. Projected hover must not consult
+/// that geometry, even as a fallback when the incoming frame has no cell at the pointer.
+#[test]
+fn projected_hover_geometry_bridge_excludes_presented_layout_fallback() {
+    let (_, code) =
+        crate::app::source_scan_support::code_views(include_str!("path_target_hover.rs"));
+    let (_, method) = code.split_once("fn refresh_target_hover_from_projection(").unwrap();
+    let (body, _) = method.split_once("\n    }\n").unwrap();
+    let compact: String = body.split_whitespace().collect();
+    for stale in [
+        "pointer_target_cell(",
+        "pixel_to_pane_cell(",
+        "last_pane_layout",
+        "headless_pane_cell(",
+        "compute_pane_rects_for(",
+    ] {
+        assert!(!compact.contains(stale), "projected hover read {stale}");
+    }
+    for call in
+        ["frame.projected_cell_at(", "self.hover_target_from_view(", "self.apply_target_hover("]
+    {
+        assert_eq!(compact.matches(call).count(), 1, "{call}");
+    }
+}
+
+/// Split movement can change the column without changing the pane ID, or move the pointer
+/// into a different leaf. Each lease must answer from its own rectangles and frozen grid size.
+#[test]
+fn projected_hover_geometry_tracks_divider_motion_and_frozen_dimensions() {
+    let (mut app, owner, left, right, _) = fixture(false, false);
+    let window = app.registry.windows.get_mut(&owner).unwrap();
+    let outer = Rect::new(0.0, 0.0, 400.0, 120.0);
+    let capture = |window: &mut WindowState| {
+        let rects = window.tab_states[0].tree.layout(outer);
+        crate::app::resize_panes_to_rects(&window.panes, &rects, 10.0, 20.0, [0.0; 4]);
+        window.reconcile_display_views();
+        DisplayFrame::capture(window, outer).unwrap().unwrap()
+    };
+    let before = capture(window);
+    assert!(window.tab_states[0].tree.resize_split(right, Direction::Left, 0.125));
+    let after = capture(window);
+    let hit = |frame: &DisplayFrame, pixel_x| {
+        frame
+            .projected_cell_at((pixel_x, 30.0), (10.0, 20.0), [0.0; 4], (400, 120))
+            .map(|(entry, row, col)| (entry.id, row, col))
+    };
+    assert_eq!(hit(&before, 235.0), Some((right, 1, 3)));
+    assert_eq!(hit(&after, 235.0), Some((right, 1, 8)));
+    assert_eq!(hit(&before, 175.0), Some((left, 1, 17)));
+    assert_eq!(hit(&after, 175.0), Some((right, 1, 2)));
+    assert_eq!(hit(&after, 149.99), Some((left, 1, 14)));
+    assert_eq!(hit(&after, 150.0), Some((right, 1, 0)));
+    assert_eq!(hit(&after, 399.99), Some((right, 1, 24)));
+    assert_eq!(hit(&after, 400.0), None);
+}
+
+/// Use the actual lent pixel rectangle as the frame planner does. Fractional split origins
+/// truncate before padding, and division rounds the chosen column edge into its left neighbor.
+#[test]
+fn projected_hover_geometry_matches_lent_pixels_padding_and_snapped_edges() {
+    use crate::app::frame_projection::ProjectedSource;
+    use sonicterm_render_model::{pane_content_geometry, PixelRect, SnapshotSource};
+
+    let (mut app, owner, _, right, _) = fixture(true, false);
+    let window = app.registry.windows.get_mut(&owner).unwrap();
+    let outer = Rect::new(10.75, 17.75, 401.0, 93.5);
+    let padding = [2.25, 4.75, 3.0, 5.0];
+    let cell = (7.3, 20.0);
+    let rects = window.tab_states[0].tree.layout(outer);
+    crate::app::resize_panes_to_rects(&window.panes, &rects, cell.0, cell.1, padding);
+    window.reconcile_display_views();
+    let frame = DisplayFrame::capture(window, outer).unwrap().unwrap();
+    let projected = frame.project(window).unwrap();
+    let source = ProjectedSource {
+        images: frame.draw_media(window).unwrap(),
+        panes: &projected,
+        active: right,
+        cursor_visible: frame.entries[frame.active_pos].view.payload.facts.cursor_visible(),
+        search_return: None,
+        broadcast: &BTreeSet::new(),
+        scrollbar_alpha: &HashMap::new(),
+    };
+    let grid = source.lend(|panes| {
+        let pane = &panes[1];
+        assert_eq!(pane.rect_px, PixelRect { x: 211, y: 17, w: 200, h: 93 });
+        assert_eq!((pane.grid.cols(), pane.grid.rows()), (26, 4));
+        pane_content_geometry(pane.rect_px, padding, cell.1, pane.grid.rows()).grid
+    });
+    assert_eq!(grid, Rect::new(213.25, 25.0, 193.0, 80.0));
+    let hit = |pixel| {
+        frame
+            .projected_cell_at(pixel, cell, padding, (430, 140))
+            .map(|(entry, row, col)| (entry.id, row, col))
+    };
+    let edge = sonicterm_gpu::core::build_snapped_cell_x(grid.x, cell.0, 26)[3];
+    assert_eq!(((edge - grid.x) / cell.0).floor(), 2.0);
+    assert_eq!(sonicterm_gpu::core::snapped_col_at(edge, grid.x, cell.0, 26), Some(3));
+    assert_eq!(hit((edge - 0.01, 44.99)), Some((right, 0, 2)));
+    assert_eq!(hit((edge, 45.0)), Some((right, 1, 3)));
+    assert_eq!(hit((grid.x, grid.y)), Some((right, 0, 0)));
+    assert_eq!(hit((403.0, 104.99)), Some((right, 3, 25)));
+    // Left padding, top padding, alignment slack, trailing column slack and bottom padding.
+    for pixel in [(212.0, 30.0), (220.0, 18.0), (220.0, 24.99), (404.0, 30.0), (220.0, 105.0)] {
+        assert_eq!(hit(pixel), None, "{pixel:?}");
+    }
+}
+
+/// Content and surface clipping bound hits even when more cells exist in the frozen grid.
+/// A larger pane cannot turn trailing space into cells outside the publication either.
+#[test]
+fn projected_hover_geometry_rejects_clipped_and_unaddressable_pixels() {
+    let (mut app, owner, _, right, _) = fixture(false, true);
+    let window = app.registry.windows.get_mut(&owner).unwrap();
+    window.reconcile_display_views();
+    let capture = |outer| DisplayFrame::capture(window, outer).unwrap().unwrap();
+    let clipped = capture(Rect::new(-4.0, -6.0, 80.0, 32.0));
+    let roomy = capture(Rect::new(0.0, 0.0, 300.0, 120.0));
+    let empty = capture(Rect::new(0.0, 0.0, 4.0, 4.0));
+    let hit = |frame: &DisplayFrame, pixel, surface| {
+        frame
+            .projected_cell_at(pixel, (10.0, 20.0), [2.0; 4], surface)
+            .map(|(entry, row, col)| (entry.id, row, col))
+    };
+    let surface = (300, 120);
+    assert_eq!(hit(&clipped, (0.0, 0.0), surface), Some((right, 0, 0)));
+    // Clip the hit region, not the grid origin used to find the row and column.
+    assert_eq!(hit(&clipped, (8.0, 16.0), surface), Some((right, 1, 1)));
+    assert_eq!(hit(&clipped, (73.99, 23.99), surface), Some((right, 1, 7)));
+    for pixel in [(-1.0, 2.0), (2.0, -1.0), (74.0, 2.0), (2.0, 24.0)] {
+        assert_eq!(hit(&clipped, pixel, surface), None, "{pixel:?}");
+    }
+    assert_eq!(hit(&clipped, (60.0, 5.0), (60, 20)), None);
+    assert_eq!(hit(&clipped, (5.0, 20.0), (60, 20)), None);
+    assert_eq!(hit(&empty, (2.0, 2.0), surface), None);
+    // Only the 16-pixel remainder moves above the three-row grid, not two whole spare rows.
+    assert_eq!(hit(&roomy, (201.99, 77.99), surface), Some((right, 2, 19)));
+    assert_eq!(hit(&roomy, (202.0, 30.0), surface), None);
+    assert_eq!(hit(&roomy, (20.0, 78.0), surface), None);
+}
+
+// Pending publication is not a topology error. Missing leaves, even under zoom, remain errors.
+#[test]
+fn snapshot_distinguishes_a_pending_seed_from_a_broken_layout() {
+    let outer = Rect::new(0.0, 0.0, 400.0, 120.0);
+    for child in [false, true] {
+        let (mut app, window, background, foreground, _) = fixture(child, true);
+        let state = app.registry.windows.get_mut(&window).unwrap();
+        state.reconcile_display_views();
+        let frame = DisplayFrame::capture(state, outer).unwrap().unwrap();
+        assert_eq!(frame.entries.len(), 1);
+        assert_eq!(frame.entries[0].id, foreground);
+        assert_eq!(frame.active_pos, 0);
+        assert_eq!(frame.entries[0].rect, outer);
+        assert!(state.panes[&background].display_view().is_none());
+        state.panes[&foreground].display_resized();
+        assert!(DisplayFrame::capture(state, outer).unwrap().is_none());
+        assert!(state.panes.get_mut(&foreground).unwrap().adopt_display_view());
+        assert!(DisplayFrame::capture(state, outer).unwrap().is_some());
+        state.panes.get_mut(&foreground).unwrap().hide_display();
+        assert!(DisplayFrame::capture(state, outer).unwrap().is_none());
+        let _removed = state.panes.remove_for_test(&background).unwrap();
+        assert_eq!(
+            DisplayFrame::capture(state, outer).err(),
+            Some(FrameUnavailable::StructuralInvalid(LayoutInvalid::MissingPane(background)))
+        );
+    }
+}
+
+// A valid sibling cannot conceal a missing seed or an incompatible pending transition.
+#[test]
+fn snapshot_never_lends_a_subset_of_a_split() {
+    let outer = Rect::new(0.0, 0.0, 400.0, 120.0);
+    for child in [false, true] {
+        for first in [false, true] {
+            let (mut app, window, background, foreground, _) = fixture(child, false);
+            let state = app.registry.windows.get_mut(&window).unwrap();
+            state.reconcile_display_views();
+            let id = if first { background } else { foreground };
+            let peer = if first { foreground } else { background };
+            let original = Arc::clone(state.panes[&peer].display_view().unwrap());
+            state.panes[&id].display_changed();
+            assert!(DisplayFrame::capture(state, outer).unwrap().is_none());
+            state.panes.get_mut(&id).unwrap().hide_display();
+            assert!(DisplayFrame::capture(state, outer).unwrap().is_none());
+            state.panes.get_mut(&id).unwrap().activate_display();
+            let frame = DisplayFrame::capture(state, outer).unwrap().unwrap();
+            assert_eq!(frame.entries.len(), 2);
+            assert_eq!(frame.entries[frame.active_pos].id, foreground);
+            assert!(Arc::ptr_eq(&frame.entries[usize::from(first)].view, &original));
+        }
     }
 }
 
