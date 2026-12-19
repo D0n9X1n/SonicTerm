@@ -372,7 +372,19 @@ impl RowSet {
     /// The row slots in the set, ascending.
     pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
         self.words().iter().enumerate().flat_map(|(word_index, word)| {
-            (0..64).filter(move |bit| word & (1 << bit) != 0).map(move |bit| word_index * 64 + bit)
+            let mut remaining = *word;
+            std::iter::from_fn(move || {
+                #[cfg(test)]
+                ROW_MASK_STEPS.set(ROW_MASK_STEPS.get().wrapping_add(1));
+                if remaining == 0 {
+                    // When: remaining is zero, end this word before subtracting from an empty mask.
+                    return None;
+                }
+                // Clear only the lowest set bit so the next row is higher, skipping gaps.
+                let bit = remaining.trailing_zeros() as usize;
+                remaining &= remaining - 1;
+                Some(word_index * 64 + bit)
+            })
         })
     }
 
@@ -795,6 +807,8 @@ fn make_row(cols: u16) -> RowSlot {
 thread_local! {
     /// Count capture visits on this thread independently of other grid tests.
     static FROZEN_ROW_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Count inner row-mask decisions, including those that yield no row, on this thread only.
+    static ROW_MASK_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[path = "grid_view.rs"]

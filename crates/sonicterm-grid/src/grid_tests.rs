@@ -143,6 +143,60 @@ fn row_mask_clones_preserve_sparse_bits_and_mutate_independently() {
     }
 }
 
+// Exhaust each walk: one step per selected bit and one final check per word, including
+// empty interior words. Reverse insertion and cloning must not affect order or work.
+#[test]
+fn row_mask_walk_visits_only_selected_bits_and_word_ends() {
+    let mut excess = Vec::new();
+    for mut input in [
+        vec![],
+        vec![63, 63],
+        vec![0, 63, 64, 64, 127],
+        vec![63, 64, 127, 128, 4095, 65534, 65534],
+        vec![65534],
+        (0..=4095).collect(),
+        (0..=4095).step_by(2).collect(),
+    ] {
+        let original: RowSet = input.iter().rev().copied().collect();
+        input.sort_unstable();
+        input.dedup();
+        let words = input.last().map_or(0, |row| row / 64 + 1);
+        let cloned = original.clone();
+        for mask in [&original, &cloned] {
+            let before = ROW_MASK_STEPS.get();
+            let actual = mask.iter().collect::<Vec<_>>();
+            let steps = ROW_MASK_STEPS.get().wrapping_sub(before);
+            assert_eq!(actual, input);
+            if steps != words + input.len() {
+                excess.push((words, input.len(), steps));
+            }
+        }
+    }
+    assert!(excess.is_empty(), "(words, selected, steps): {excess:?}");
+}
+
+// A sparse walk crosses empty words and the grid boundary. The captured generation cannot
+// clear the newer bottom-row edit, and neither clearance may touch unselected neighbours.
+#[test]
+fn row_mask_walk_sparse_clearance_preserves_newer_dirt() {
+    let mut grid = Grid::new(2, MAX_GRID_AXIS);
+    grid.clear_dirty();
+    for row in [62, 63, 64, 127, 128, 129, 4094, 4095] {
+        grid.row_mut(row)[0].ch = 'a';
+    }
+    let captured = grid.dirty_generation();
+    let mask: RowSet = [65534, 4095, 128, 127, 64, 63, 63].into_iter().collect();
+    grid.row_mut(4095)[0].ch = 'b';
+    let written = grid.dirty_generation();
+    assert!(written > captured);
+    grid.clear_dirty_rows_through(&mask, captured);
+    assert!(grid.dirty_rows().eq([62, 129, 4094, 4095]));
+    assert_eq!(grid.dirty_generation(), written);
+    grid.clear_dirty_rows_through(&mask, written);
+    assert!(grid.dirty_rows().eq([62, 129, 4094]));
+    assert_eq!(grid.dirty_generation(), written);
+}
+
 #[test]
 fn frozen_rows_share_unchanged_storage_and_isolate_row_mut() {
     // The first capture moves the existing buffer; editing detaches only the modified row.
