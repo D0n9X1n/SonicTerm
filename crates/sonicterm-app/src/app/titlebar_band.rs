@@ -174,6 +174,23 @@ pub(crate) fn is_double_click(
     })
 }
 
+impl WindowState {
+    /// Update the button glyphs' state and report whether their appearance changed.
+    fn set_renderer_caption(&mut self) -> bool {
+        let state = self.caption;
+        #[cfg(test)]
+        if self.renderer.is_none() {
+            // When: renderer is absent, only an opted-in headless band records button changes.
+            return self
+                .test_strip_settings
+                .as_mut()
+                .and_then(|strip| strip.caption.as_mut())
+                .is_some_and(|caption| std::mem::replace(caption, state) != state);
+        }
+        self.renderer.as_mut().is_some_and(|renderer| renderer.set_caption_state(state))
+    }
+}
+
 impl App {
     /// The window the open command palette (or checklist, rename editor) belongs to; `None` while
     /// none is open.
@@ -231,7 +248,10 @@ impl App {
                 continue;
             }
             window.titlebar = mode;
-            changed.push(*window_id);
+            // A covered window still switches mode; its visibility frame draws the new band.
+            if window.frame_deadlines_allowed() {
+                changed.push(*window_id);
+            }
         }
         self.refresh_window_bands();
         for window_id in changed {
@@ -246,44 +266,66 @@ impl App {
         let mut refits = Vec::new();
         let palette_window = self.palette_window();
         for (window_id, window) in &mut self.registry.windows {
-            let Some(native) = window.window.as_ref() else {
-                // When: the window has no native window yet, there is nothing to measure.
+            let caption = if let Some(native) = window.window.as_ref() {
+                // When: a native window exists, read its actual band after sync so a deferred
+                // titlebar switch keeps the band that is still shown.
+                let synced = titlebar::sync_titlebar(native, window.titlebar);
+                let shown = titlebar::shown_mode(window.titlebar, synced);
+                let band = titlebar::read_window_band(native, shown);
+                titlebar::sync_fullscreen_shadow(native, window.titlebar);
+                let focused = native.has_focus();
+                let maximized = native.is_maximized();
+                let Some(renderer) = window.renderer.as_mut() else {
+                    // When: a test-seeded window has no renderer, it draws no band.
+                    continue;
+                };
+                let caption = settle_caption(
+                    CaptionState { maximized, focused, ..window.caption },
+                    palette_window == Some(*window_id),
+                    band != renderer.window_band(),
+                );
+                if renderer.set_window_band(band) {
+                    // The band's height or insets changed: the panes refit to the new top inset.
+                    refits.push(*window_id);
+                }
+                // The snap layouts hook follows the band drawn now: buttons, height and scale.
+                titlebar::sync_snap_layouts(
+                    native,
+                    band,
+                    renderer.band_height(),
+                    renderer.scale_factor(),
+                );
+                caption
+            } else {
+                // When: the native window is absent, only a headless caption fixture can supply focus.
+                #[cfg(not(test))]
                 continue;
+                #[cfg(test)]
+                {
+                    let Some(focused) = window
+                        .test_strip_settings
+                        .as_ref()
+                        .and_then(|strip| strip.caption)
+                        .and(window.test_renderer_focus_marker)
+                    else {
+                        // When: focused is absent, this window has no headless caption observation.
+                        continue;
+                    };
+                    settle_caption(
+                        CaptionState { focused, ..window.caption },
+                        palette_window == Some(*window_id),
+                        false,
+                    )
+                }
             };
-            // The native titlebar follows the window's mode, which a toggle can change; the band
-            // is read from what the window has now, so a deferred switch keeps its old band.
-            let synced = titlebar::sync_titlebar(native, window.titlebar);
-            let shown = titlebar::shown_mode(window.titlebar, synced);
-            let band = titlebar::read_window_band(native, shown);
-            titlebar::sync_fullscreen_shadow(native, window.titlebar);
-            let focused = native.has_focus();
-            let maximized = native.is_maximized();
-            let Some(renderer) = window.renderer.as_mut() else {
-                // When: a test-seeded window has no renderer, it draws no band.
-                continue;
-            };
-            let caption = settle_caption(
-                CaptionState { maximized, focused, ..window.caption },
-                palette_window == Some(*window_id),
-                band != renderer.window_band(),
-            );
-            if renderer.set_window_band(band) {
-                // The band's height or insets changed: the panes refit to the new top inset.
-                refits.push(*window_id);
-            }
-            // The snap layouts hook follows the band drawn now: buttons, height and scale.
-            titlebar::sync_snap_layouts(
-                native,
-                band,
-                renderer.band_height(),
-                renderer.scale_factor(),
-            );
             if caption != window.caption {
                 window.caption = caption;
             }
-            if renderer.set_caption_state(window.caption) {
+            if window.set_renderer_caption() {
                 window.mark_redraw(RedrawCause::StatusLine);
-                self.dispatch_redraws.request(*window_id, window);
+                if window.frame_deadlines_allowed() {
+                    self.dispatch_redraws.request(*window_id, window);
+                }
             }
         }
         for window_id in refits {
@@ -298,20 +340,31 @@ impl App {
             return;
         };
         let rects = App::compute_pane_rects_for(window);
-        let Some(renderer) = window.renderer.as_ref() else {
-            // When: the window has no renderer, there are no cell metrics to refit against.
+        let metrics = window.renderer.as_ref().map(|renderer| {
+            (
+                renderer.cell_size(),
+                [
+                    renderer.padding_left_px(),
+                    renderer.padding_right_px(),
+                    renderer.padding_top_px(),
+                    renderer.padding_bottom_px(),
+                ],
+            )
+        });
+        // A headless viewport already describes the available content area.
+        #[cfg(test)]
+        let metrics = metrics.or_else(|| {
+            window.test_pane_viewport.map(|(_, width, height)| ((width, height), [0.0; 4]))
+        });
+        let Some(((cell_width, cell_height), inset)) = metrics else {
+            // When: metrics are absent, there are no cell dimensions to refit against.
             return;
         };
-        let (cell_width, cell_height) = renderer.cell_size();
-        let inset = [
-            renderer.padding_left_px(),
-            renderer.padding_right_px(),
-            renderer.padding_top_px(),
-            renderer.padding_bottom_px(),
-        ];
         super::resize_panes_to_rects(&window.panes, &rects, cell_width, cell_height, inset);
         window.mark_redraw(RedrawCause::Topology);
-        self.dispatch_redraws.request(window_id, window);
+        if window.frame_deadlines_allowed() {
+            self.dispatch_redraws.request(window_id, window);
+        }
         self.refresh_all_window_minimums();
     }
 
@@ -506,13 +559,11 @@ impl App {
             // When: window_id has no entry in windows, there is no renderer to tell.
             return;
         };
-        let state = window.caption;
-        let changed =
-            window.renderer.as_mut().is_some_and(|renderer| renderer.set_caption_state(state));
-        if changed {
-            // changed, the buttons look different, so the window redraws once.
+        if window.set_renderer_caption() {
             window.mark_redraw(RedrawCause::StatusLine);
-            self.dispatch_redraws.request(window_id, window);
+            if window.frame_deadlines_allowed() {
+                self.dispatch_redraws.request(window_id, window);
+            }
         }
     }
 

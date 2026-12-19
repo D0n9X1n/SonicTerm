@@ -77,6 +77,17 @@ impl StatusLineState {
     }
 }
 
+// Settings-only recorders do not draw strips. Content tests opt into the same sampling
+// and formatting path by recording the pixel identity a renderer would receive.
+fn has_strip_renderer(window: &WindowState) -> bool {
+    #[cfg(test)]
+    if window.test_strip_settings.as_ref().is_some_and(|strip| strip.pixel_hash.is_some()) {
+        // When: test_strip_settings records pixel_hash, the headless owner can receive views.
+        return true;
+    }
+    window.renderer.is_some()
+}
+
 impl App {
     /// Apply visibility and content to every terminal window, sampling memory
     /// when due. Returns the next wake: the next sample, or the moment a
@@ -99,7 +110,7 @@ impl App {
         let visible = self.status_line.visible;
         let any_eligible = self.registry.windows.values().any(|window| {
             window.role == super::super::WindowRole::Terminal
-                && window.renderer.is_some()
+                && has_strip_renderer(window)
                 && window.frame_deadlines_allowed()
         });
         // A connected assistive technology hears memory and CPU while no window can draw.
@@ -324,9 +335,11 @@ impl App {
             let rescaled = strip.set_font_scale(state.resolved.font_scale.as_f32());
             let refit = strip.set_visible(shown) | moved;
             if rescaled {
-                // The strip's text size changed and its tiles were dropped, so it redraws.
+                // Keep the new settings and dirt for reveal without spending a covered owner's request.
                 window.mark_redraw(RedrawCause::StatusLine);
-                dispatch_redraws.request(*window_id, window);
+                if window.frame_deadlines_allowed() {
+                    dispatch_redraws.request(*window_id, window);
+                }
             }
             if refit {
                 // When: `set_visible` or `moved` changed the insets, refit panes once.
@@ -346,15 +359,17 @@ impl App {
                 ];
                 resize_panes_to_rects(&window.panes, &rects, cell_width, cell_height, inset);
                 window.mark_redraw(RedrawCause::Topology);
-                dispatch_redraws.request(*window_id, window);
+                if window.frame_deadlines_allowed() {
+                    dispatch_redraws.request(*window_id, window);
+                }
             }
             if !shown {
                 // When: `shown` is false, the strip is off here: no band to route, nothing to format.
                 window.status_strip = None;
                 continue;
             }
-            if window.renderer.is_none() {
-                // When: the renderer is none, a test stand-in took the setters; nothing is drawn.
+            if !has_strip_renderer(window) {
+                // When: has_strip_renderer is false, a settings-only recorder took the setters.
                 continue;
             }
             let previous_link = state.built.get(window_id).map(|built| &built.inputs.link);
@@ -456,10 +471,6 @@ impl App {
                 // When: glyphs_shown is false, no list has `glyphs`, so nothing is counted.
                 None
             };
-            let Some(renderer) = window.renderer.as_ref() else {
-                // When: `renderer` is gone, the window cannot show a strip.
-                continue;
-            };
             let inputs = StatusLineInputs {
                 mode: ModeInput {
                     copy: window.copy_mode.is_some(),
@@ -470,17 +481,7 @@ impl App {
                 },
                 scroll_lines: facts.scroll_lines,
                 link,
-                health: HealthInput {
-                    config: state.config_error,
-                    theme: state.theme_error,
-                    keymap: state.keymap_error,
-                    render: render_health(renderer),
-                    gpu_recovering: waits_on_gpu_recovery(
-                        gpu_recovering,
-                        window.redraw.stopped_generation.is_some(),
-                        renderer.device_accepts_gpu_work(),
-                    ),
-                },
+                health: window_health(state, window, gpu_recovering),
                 mem: state.mem,
                 sel,
                 paste_raw,
@@ -531,15 +532,27 @@ impl App {
                 // When: rebuild_window_strip returns None, the inputs and settings are unchanged.
                 continue;
             };
-            let Some(renderer) = window.renderer.as_mut() else {
-                // When: `renderer` is gone, the window cannot show a strip.
-                continue;
+            let changed = match window.renderer.as_mut() {
+                Some(renderer) => renderer.set_status_line_view(view),
+                None => {
+                    // When: renderer is absent, only a recording strip can observe the pixel change.
+                    #[cfg(test)]
+                    {
+                        window.test_strip_settings.as_mut().is_some_and(|strip| {
+                            strip.pixel_hash.replace(view.pixel_hash) != Some(view.pixel_hash)
+                        })
+                    }
+                    #[cfg(not(test))]
+                    continue;
+                }
             };
-            if renderer.set_status_line_view(view) {
-                // The strip's pixels changed, draw them once.
+            if changed {
+                // A sibling or reader can keep samples live. Only this owner can authorize a frame.
                 window.mark_redraw(RedrawCause::StatusLine);
-                redraws += 1;
-                dispatch_redraws.request(*window_id, window);
+                if window.frame_deadlines_allowed() {
+                    redraws += 1;
+                    dispatch_redraws.request(*window_id, window);
+                }
             }
         }
         if minimums_changed {
@@ -654,28 +667,42 @@ impl App {
         // A reload or locale change must reach the first separate band of the next dispatch.
         let mut prepared = None;
         for (window_id, window) in windows.iter_mut() {
-            let Some(renderer) = window.renderer.as_ref() else {
-                // When: the window has no renderer, it draws no band.
+            let integrated =
+                window.renderer.as_ref().map(|renderer| renderer.window_band().integrated);
+            #[cfg(test)]
+            let integrated = integrated
+                .or_else(|| window.test_strip_settings.as_ref()?.band_view.as_ref().map(|_| true));
+            let Some(integrated) = integrated else {
+                // When: integrated is absent, this window has no renderer to draw a band.
                 continue;
             };
-            let view = title_band_view(
-                state,
-                renderer.window_band().integrated,
-                window,
-                i18n,
-                &mut prepared,
-            );
-            let Some(renderer) = window.renderer.as_mut() else {
-                // When: the renderer is gone after the view was built, there is nothing to draw.
-                continue;
+            let view = title_band_view(state, integrated, window, i18n, &mut prepared);
+            // The name band's text size follows the strip even while the strip is off.
+            let scale = state.resolved.font_scale.as_f32();
+            let changed = match window.renderer.as_mut() {
+                Some(renderer) => {
+                    let rescaled = renderer.set_status_line_font_scale(scale);
+                    renderer.set_band_view(view) || rescaled
+                }
+                None => {
+                    // When: renderer is absent, only a headless integrated band can receive the view.
+                    #[cfg(test)]
+                    {
+                        let strip = window.test_strip_settings.as_mut().unwrap();
+                        let rescaled = strip.set_font_scale(scale);
+                        let pixels = view.pixel_hash;
+                        strip.band_view.replace(view).unwrap().pixel_hash != pixels || rescaled
+                    }
+                    #[cfg(not(test))]
+                    continue;
+                }
             };
-            // The name band draws in the strip's font, so its text size follows `font_scale` even
-            // while the strip is off and its own sync pass is skipped.
-            let rescaled = renderer.set_status_line_font_scale(state.resolved.font_scale.as_f32());
-            if renderer.set_band_view(view) || rescaled {
-                // The band's pixels changed: draw them once.
+            if changed {
+                // Keep the latest name for reveal without waking a covered window.
                 window.mark_redraw(RedrawCause::StatusLine);
-                dispatch_redraws.request(*window_id, window);
+                if window.frame_deadlines_allowed() {
+                    dispatch_redraws.request(*window_id, window);
+                }
             }
             window.title_band = window.renderer.as_ref().and_then(|renderer| renderer.band_hit());
         }
@@ -685,6 +712,10 @@ impl App {
 #[cfg(test)]
 #[path = "status_line_sync_tests.rs"]
 mod status_line_sync_tests;
+
+#[cfg(test)]
+#[path = "status_line_sync_idle_tests.rs"]
+mod status_line_sync_idle_tests;
 
 #[cfg(test)]
 #[path = "status_line_sync_band_tests.rs"]

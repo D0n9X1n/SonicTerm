@@ -70,10 +70,18 @@ impl WindowState {
 
     /// Request visibility only for an attached usable renderer; device stop always wins.
     pub(in crate::app) fn request_visible_frame(&mut self) {
-        if self.frame_deadlines_allowed()
-            && !self.redraw.request_in_flight
-            && self.renderer.as_ref().is_some_and(|renderer| renderer.device_accepts_gpu_work())
-        {
+        let usable = || {
+            #[cfg(test)]
+            if self.renderer.is_none() {
+                // When: renderer is absent, only the headless integrated band can receive a visibility frame.
+                return self
+                    .test_strip_settings
+                    .as_ref()
+                    .is_some_and(|strip| strip.band_view.is_some());
+            }
+            self.renderer.as_ref().is_some_and(|renderer| renderer.device_accepts_gpu_work())
+        };
+        if self.frame_deadlines_allowed() && !self.redraw.request_in_flight && usable() {
             self.redraw.request_in_flight = true;
             self.request_window_redraw();
         }

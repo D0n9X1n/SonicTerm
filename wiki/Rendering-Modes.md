@@ -309,6 +309,12 @@ retry floor. A transition back to visible clears the retained renderer frame key
 marks one Visibility cause, and requests at most one frame on a usable device.
 Duplicate visible events add nothing; visibility cannot revive a stopped device.
 
+While a window is hidden or occluded, the status line and integrated titlebar
+keep the strip, separate name band, caption buttons and pending damage current
+without requesting a frame. Strip settings, titlebar switches and the resulting
+pane refits still apply. The visibility frame uses the latest layout and views,
+including any title change from a background program.
+
 A window covered for 30 s is trimmed ([Memory](Memory)); on the GPU presenter its
 frame texture drops to 1×1. The next GPU present first rebuilds it at the surface
 size, before the device gate admits the frame's upload work; a refused rebuild

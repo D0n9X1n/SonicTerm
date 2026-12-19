@@ -403,6 +403,7 @@ The event loop combines these deadlines into one `ControlFlow::WaitUntil`:
 - Windows OSC 52 clipboard reassertion when pending;
 - Windows foreground-process sampling when armed;
 - pending pointer-motion retries;
+- status line samples and transient segment deadlines;
 - 30-second memory sampling.
 
 The fold keeps each deadline's owner and kind in `DueWork`; it services only entries
@@ -415,6 +416,11 @@ If no entry is due, servicing leaves the list intact. The next complete fold
 reuses storage for up to 256 entries and discards larger allocations before
 rebuilding. This does not limit how many deadlines can be armed. Command badge
 transitions feed the list directly. With no deadline, `ControlFlow::Wait` parks the loop.
+
+A visible sibling or an active accessibility client can keep status line sampling
+running. A sample is not a redraw. `status_line_redraws` counts strip content
+changes that request a frame for an eligible window, not changes held for reveal
+or frames actually presented.
 
 Command badges use the existing six-second threshold for inactive running tabs and
 three-second lifetime for completed commands, including the active tab. Each timer
