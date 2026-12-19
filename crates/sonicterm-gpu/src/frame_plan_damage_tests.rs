@@ -393,6 +393,27 @@ thread_local! {
     pub(super) static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Equal multirow selections have no damage. Changing only the final column can allocate the
+/// returned slot vector, but neither side needs a temporary list of viewport rectangles.
+#[test]
+fn selection_storage_damage_allocates_only_for_changed_slots() {
+    let mut before = Selection::new(9, 2);
+    before.extend(17, 3);
+    let mut after = before;
+    after.extend(17, 4);
+    let measure = |selection: &Selection| {
+        crate::lib_tests::allocations_of(|| {
+            changed_selection_slots(Some(&before), Some(selection), 10, 8, 80)
+        })
+    };
+    let (unchanged, equal_calls) = measure(&before);
+    let (changed, changed_calls) = measure(&after);
+    assert!(unchanged.is_empty());
+    assert_eq!(changed, [7]);
+    assert!(changed_calls > 0, "the counter sees the nonempty result allocation");
+    assert_eq!((equal_calls, changed_calls), (0, 1), "no selection scratch allocations");
+}
+
 /// Compare against the symmetric set difference of the actual drawn rectangles, including
 /// reversed endpoints, empty spans, offscreen ranges and both ends crossing the viewport.
 #[test]

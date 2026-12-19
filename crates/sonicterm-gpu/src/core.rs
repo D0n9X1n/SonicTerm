@@ -789,6 +789,7 @@ use decorations::fold_u64_to_u32;
 use decorations::push_strikethrough_quad;
 use decorations::push_underline_quads;
 pub use decorations::selection_quad_rects;
+pub(crate) use decorations::selection_rect_iter;
 use decorations::splitter_rects_from_panes;
 use decorations::strikethrough_key;
 use decorations::underline_key;

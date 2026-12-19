@@ -530,9 +530,11 @@ a repaint without marking terminal rows dirty.
 
 Cursor, focus, tab-band, selection and scrollbar changes damage only their own
 areas ([Rendering and Fonts](Rendering-and-Fonts)). Selection damage compares
-both ordered lists of visible highlight rectangles in one pass. A row appears
-once if its highlight was added, removed, moved or resized. Only the accelerated wgpu path narrows assembly. Degraded plans retain
-whole-surface damage. Windows GDI can limit CPU writes for an eligible row edit
+two ordered streams of visible highlight rectangles in one pass. A row appears
+once if its highlight was added, removed, moved or resized. Damage tracking,
+highlight drawing and selected-glyph recoloring use the same geometry without
+building temporary rectangle lists. Only the accelerated wgpu path narrows
+assembly. Degraded plans retain whole-surface damage. Windows GDI can limit CPU writes for an eligible row edit
 with cursor movement, but selection, focus, tab and scrollbar changes still
 require full composition.
 

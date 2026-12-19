@@ -193,8 +193,7 @@ pub(super) fn glide_damage(
     )
 }
 
-/// The viewport slots whose selection quads differ between `before` and `after`, computed with
-/// the draw's own `selection_quad_rects` in unit cells so each quad's y is its slot.
+/// Compare the draw's selection rectangles in unit cells so each top edge is a viewport slot.
 pub(super) fn changed_selection_slots(
     before: Option<&Selection>,
     after: Option<&Selection>,
@@ -202,45 +201,44 @@ pub(super) fn changed_selection_slots(
     rows: u16,
     cols: u16,
 ) -> Vec<u16> {
-    let quads = |selection: Option<&Selection>| -> Vec<(u16, u32, u32)> {
+    let quads = |selection: Option<&Selection>| {
         selection
-            .map(|selection| {
-                crate::core::selection_quad_rects(
-                    selection,
+            .map(|selected| {
+                crate::core::selection_rect_iter(
+                    selected,
                     view_top_abs,
-                    rows,
-                    cols,
-                    0.0,
-                    0.0,
-                    1.0,
-                    1.0,
+                    (rows, cols),
+                    (0.0, 0.0),
+                    (1.0, 1.0),
                     &[],
                 )
             })
-            .unwrap_or_default()
             .into_iter()
+            .flatten()
             .map(|(left, top, width, _)| (top as u16, left.to_bits(), width.to_bits()))
-            .collect()
+            .peekable()
     };
-    // Unit-height selection_quad_rects emits at most one quad per slot in ascending order.
-    // Advance each side once, comparing both geometry fields for a shared row.
-    let (previous, current) = (quads(before), quads(after));
-    let (mut left, mut right) = (previous.as_slice(), current.as_slice());
+    // Each stream yields at most one rectangle per slot. Consume both sides of a shared slot
+    // together so a change in either geometry field damages that row only once.
+    let (mut left, mut right) = (quads(before), quads(after));
     let mut slots = Vec::new();
-    while let (Some(first), Some(second)) = (left.first(), right.first()) {
+    while let (Some(&first), Some(&second)) = (left.peek(), right.peek()) {
         #[cfg(test)]
         frame_plan_damage_tests::STEPS.set(frame_plan_damage_tests::STEPS.get() + 1);
         if first != second {
+            // The earlier slot changed, or a shared slot moved or resized.
             slots.push(first.0.min(second.0));
         }
         if first.0 <= second.0 {
-            left = &left[1..];
+            // When: first is earlier or tied, its previous highlight has been compared.
+            let _ = left.next();
         }
         if second.0 <= first.0 {
-            right = &right[1..];
+            // When: second is earlier or tied, consume it too so a shared slot appears once.
+            let _ = right.next();
         }
     }
-    slots.extend(left.iter().chain(right).map(|quad| quad.0));
+    slots.extend(left.chain(right).map(|quad| quad.0));
     slots
 }
 

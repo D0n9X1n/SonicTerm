@@ -207,20 +207,17 @@ fn clip_to_selection_pane(
 }
 
 /// The selection's rectangles in surface pixels, before the pane clip.
-fn selection_rects(
-    sel: &sonicterm_render_model::boundary::ui::selection::Selection,
+fn selection_rects<'edges>(
+    sel: &Selection,
     geometry: &SelectionGeometry,
-    snapped_cell_x: &[f32],
-) -> Vec<(f32, f32, f32, f32)> {
-    selection_quad_rects(
+    snapped_cell_x: &'edges [f32],
+) -> impl Iterator<Item = (f32, f32, f32, f32)> + 'edges {
+    selection_rect_iter(
         sel,
         geometry.view_top_abs,
-        geometry.grid_size.0,
-        geometry.grid_size.1,
-        geometry.origin.0,
-        geometry.origin.1,
-        geometry.cell_size.0,
-        geometry.cell_size.1,
+        geometry.grid_size,
+        geometry.origin,
+        geometry.cell_size,
         snapped_cell_x,
     )
 }
