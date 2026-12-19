@@ -562,9 +562,10 @@ fn ordered_pixel_buffers(images: &[InlineImage]) -> impl Iterator<Item = (u64, u
 }
 
 // Re-placing an older kitty image can separate its entries. Sort only the metadata, not placements.
-fn sorted_pixel_buffers(images: &[InlineImage]) -> Vec<(u64, usize)> {
-    let mut buffers: Vec<(u64, usize)> =
-        images.iter().map(|image| (image.id, image.bgra.len())).collect();
+fn sorted_pixel_buffers(images: &[InlineImage]) -> smallvec::SmallVec<[(u64, usize); 16]> {
+    // Size a single spill for all placements, since duplicates occupy space until deduplication.
+    let mut buffers = smallvec::SmallVec::with_capacity(images.len());
+    buffers.extend(images.iter().map(|image| (image.id, image.bgra.len())));
     buffers.sort_unstable_by_key(|(id, _)| *id);
     buffers.dedup_by_key(|(id, _)| *id);
     buffers

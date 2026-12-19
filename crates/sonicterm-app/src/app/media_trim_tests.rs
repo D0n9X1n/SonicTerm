@@ -42,7 +42,7 @@ fn entry(
 }
 
 // Give each placement a distinct row so reordering two entries of the same buffer is observable.
-fn check_media_plan(ids: &[u64], budget: usize) {
+fn check_media_plan(ids: &[u64], budget: usize) -> [(u64, usize); 2] {
     let mut buffers = std::collections::HashMap::new();
     let mut images: Vec<_> = ids
         .iter()
@@ -60,14 +60,14 @@ fn check_media_plan(ids: &[u64], budget: usize) {
     let mut kept = images.clone();
     let removed = oracle_trim(&mut kept, budget);
 
-    // Only the two read-only scans are allocation-free on ordered inputs, not the eviction vector.
+    // Measure each read-only pass independently, excluding the oracle and eviction vector.
     let counter = CountAllocations::start();
     let retained = retained_inline_media(&images);
-    let count_allocs = counter.count();
+    let count_cost = (counter.count(), counter.peak_bytes());
     drop(counter);
     let counter = CountAllocations::start();
     let plan = TrimPlan::new(&images, budget);
-    let plan_allocs = counter.count();
+    let plan_cost = (counter.count(), counter.peak_bytes());
     drop(counter);
 
     assert_eq!(placements(&images), original);
@@ -84,9 +84,60 @@ fn check_media_plan(ids: &[u64], budget: usize) {
     assert_eq!(plan.cutoff, removed.iter().map(|image| image.id).max());
     assert_eq!(placements(&plan.take(&mut images)), placements(&removed));
     assert_eq!(placements(&images), placements(&kept));
+    assert_eq!(images.iter().map(|image| image.id).max(), ids.iter().copied().max());
+    let costs = [count_cost, plan_cost];
     if ids.is_sorted() {
-        assert_eq!((count_allocs, plan_allocs), (0, 0), "ids={ids:?}, budget={budget}");
+        assert_eq!(costs, [(0, 0); 2], "ids={ids:?}, budget={budget}");
     }
+    costs
+}
+
+// Distinct placements, not distinct ids, bound the metadata workspace. Exercise both
+// sides of the count cap and a last-pair inversion after a long ordered prefix.
+#[test]
+fn media_reordered_metadata_stays_inline_through_sixteen_and_spills_at_most_once() {
+    let pair_bytes = std::mem::size_of::<(u64, usize)>();
+    let counter = CountAllocations::start();
+    let control = std::hint::black_box(vec![(0_u64, 0_usize); 17]);
+    let measured = (counter.count(), counter.peak_bytes());
+    drop(counter);
+    assert_eq!(measured, (1, control.len() * pair_bytes));
+
+    let mut excess = None;
+    for count in (0..=18).chain([32, 128, 129, MAX_KITTY_PLACEMENTS]) {
+        let ordered: Vec<_> = (1..=count as u64).collect();
+        let mut late = ordered.clone();
+        let mut replaced = ordered.clone();
+        if count >= 2 {
+            late.swap(count - 2, count - 1);
+            // At 129 placements the repeated oldest id leaves exactly 128 distinct buffers.
+            replaced[count - 1] = 1;
+        }
+        let reversed = ordered.iter().rev().copied().collect();
+        // Both ids recur nonadjacently; together they account for exactly 16 bytes.
+        let repeated = [3, 1].into_iter().cycle().take(count).collect();
+        for (order, ids) in [
+            ("ordered", ordered),
+            ("late", late),
+            ("reversed", reversed),
+            ("repeated", repeated),
+            ("replaced", replaced),
+        ] {
+            if count > 2 {
+                assert_eq!(ids.is_sorted(), order == "ordered");
+            }
+            for budget in [0, 15, 16, usize::MAX] {
+                let costs = check_media_plan(&ids, budget);
+                for cost in costs {
+                    if cost != (0, 0) && (count <= 16 || cost != (1, count * pair_bytes)) {
+                        excess = Some((order, count, budget, costs));
+                    }
+                }
+            }
+        }
+    }
+    // Exercise the entire oracle matrix before reporting the last over-budget pair.
+    assert_eq!(excess, None, "unexpected (order, count, budget, [retained, plan]) costs");
 }
 
 /// A real allocation verifies the counter before checking ordered growth across the count cap.
