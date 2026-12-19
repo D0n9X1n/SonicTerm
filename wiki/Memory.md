@@ -534,7 +534,11 @@ by class: the surface (width x height x bytes per pixel x drawable count), the
 retained frame texture, the glyph atlas texture, the image atlas texture, and
 the present pipeline's vertex, index and uniform buffers. The uniform buffer
 remains allocated when the pipeline reuses its projection. Skipping a queue
-write does not change the requested bytes. The ledger is updated where those
+write does not change the requested bytes. The counter-enabled upload slices use
+existing vertex capacity. Each active buffer has at most three leases sharing a
+busy mask. A callback retains only that mask, not the buffer. Queue writes still
+use wgpu staging; these counters do not measure physical residency.
+The ledger is updated where those
 resources are created, rebuilt, resized, trimmed and dropped, so a
 covered-window trim moves it by exactly what it gave back, and a dropped
 renderer's ledger reads zero. The drawable count follows the configured frame
@@ -799,9 +803,12 @@ buffers, back to their initial 4,096 quads, and the vertex scratch; the row
 glyph, row quad and row ink caches; both atlas uploads' staging buffers and rect
 lists; the held frame scratch (a lent one is dropped when its lease returns);
 the chrome title and run tables, keeping the palette; and a promoted image atlas
-when no media is visible. A glyph atlas that grew past the start for the
-window's current scale shrinks back to that start, on the CPU and, under the GPU
-presenter, its texture: every tile is dropped, and the next frame rasterizes
+when no media is visible. A grown glyph atlas can shrink to the scale start on
+its first covered trim. After a shrink at that scale start, wait for 600 successful
+presents and keep at least the resident tiles' smallest fit with 25% shelf-height
+headroom. No such fit, a past eviction or pending uploads prevent a repeat shrink.
+A shrink drops every tile on the CPU and replaces the GPU presenter's texture.
+The next frame rasterizes
 only what it shows. On macOS an atlas buffer of 1 MiB or more is an anonymous
 memory mapping that is unmapped when the atlas grows or shrinks, because the
 system allocator keeps a freed large block's pages in the footprint as

@@ -246,7 +246,9 @@ GPU 局部计划可以缩小行组装范围。Windows GDI 即使只更新部分�
 没有单独的渲染计时开关。
 
 `body shape attempt` 事件覆盖一次渲染尝试中塑形器的同步调用，包括度量请求和未呈现的尝试。
-启用 `render_timing=debug` 时，`cold_first`、`cold_repeats` 和 `cold_untracked` 按候选字体而非文本
+启用 `render_timing=debug` 时，`body_row_hits` 和 `body_row_misses` 统计实际行缓存查找。
+`body_native_calls` 和 `body_native_ns` 只统计已构造的正文段请求内的 HarfBuzz 工作。
+`cold_first`、`cold_repeats` 和 `cold_untracked` 按候选字体而非文本
 对 `cold_opens` 分类。`cold_failures` 是其中失败的次数；`discovered_unloads` 只统计实际卸载的未使用发现字体。
 每次尝试最多保留 256 个候选指纹，与正文段的上限分开计算。日志只输出统计值。身份和溢出规则见
 [渲染与字体](Rendering-and-Fonts-zh-CN)。
@@ -513,6 +515,11 @@ VT 字段输出在 `window=app` 行上。它们是 App 范围的单一汇总，�
 | 字段 | 单位 | 含义 |
 | --- | --- | --- |
 | `vertex_bytes` | 字节 | 写入顶点缓冲区的字节数 |
+| `glyph_vertex_bytes` | 字节 | `vertex_bytes` 中两个文字层的字形顶点字节数，并非额外写入 |
+| `uniform_bytes`、`buffer_write_calls` | 字节、次数 | 投影字节数及顶点、索引、uniform 的队列写入总次数，不是提交次数 |
+| `glyph_upload_bytes`、`glyph_upload_calls` | 字节、次数 | 合并后字形图集的紧密载荷和纹理写入次数，即使随后获取表面失败也计入 |
+| `image_upload_bytes`、`image_upload_calls` | 字节、次数 | 图像图集对应的载荷和纹理写入次数 |
+| `upload_slot_uses`、`upload_slot_fallbacks` | 次数 | 使用预留切片或普通队列有序路径的非空顶点写入次数 |
 | `index_bytes` | 字节 | 写入索引缓冲区的字节数：首帧以及缓冲区增长后的首帧写入整个索引模式，其余帧为 0 |
 | `damage_permille_sum` | 千分比 | 每帧损伤区域占表面比例之和；除以 `damaged_frames` 得到平均值 |
 | `damaged_frames` | 次数 | 记录了损伤区域的帧 |

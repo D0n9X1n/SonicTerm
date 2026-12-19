@@ -663,6 +663,7 @@ pub(super) const HARNESS_RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 
 /// One pipeline on a headless device, drawing solid quads into a small cleared target.
 pub(super) struct FrameHarness {
+    errors: &'static crate::device_errors::DeviceErrorState,
     pub(super) device: wgpu::Device,
     queue: wgpu::Queue,
     pub(super) pipeline: WeztermPipeline,
@@ -672,6 +673,8 @@ pub(super) struct FrameHarness {
 
 /// Readback and buffer writes for one draw. Padding is not part of the BGRA pixels.
 pub(super) struct HarnessFrame {
+    /// Lease offsets in vertices before submission; None is the ordered prefix path.
+    pub(super) upload_offsets: Vec<Option<u64>>,
     pub(super) red_columns: Vec<u32>,
     pub(super) pixels: Vec<u8>,
     pub(super) uniform_writes: (usize, usize),
@@ -681,7 +684,20 @@ pub(super) struct HarnessFrame {
 impl FrameHarness {
     /// Build a harness whose pipeline starts with room for `initial_quads` quads.
     pub(super) fn new(initial_quads: u64) -> Self {
+        // All harnesses use the same plain device. Install its loss gate once without replacing
+        // the test device's fail-fast uncaptured error handler with a logging handler.
+        use std::sync::{Arc, OnceLock};
+        static ERRORS: OnceLock<Arc<crate::device_errors::DeviceErrorState>> = OnceLock::new();
         let (device, queue) = headless_device_and_queue();
+        let errors = ERRORS.get_or_init(|| {
+            let state = Arc::new(crate::device_errors::DeviceErrorState::new());
+            let lost = Arc::clone(&state);
+            device.set_device_lost_callback(move |reason, message| {
+                lost.record_lost(reason, &message)
+            });
+            state
+        });
+        let _scope = errors.enter_gpu_work("harness.init").expect("usable test device");
         let pipeline =
             WeztermPipeline::new(&device, wgpu::TextureFormat::Bgra8Unorm, initial_quads);
         let atlas = sonicterm_text::glyph_atlas::GlyphAtlas::new(1, 1);
@@ -697,7 +713,7 @@ impl FrameHarness {
             pipeline.glyph_bind_group_layout(),
             crate::atlas_upload::AtlasBindingKind::Glyph,
         );
-        Self { device, queue, pipeline, image_upload, glyph_upload }
+        Self { errors, device, queue, pipeline, image_upload, glyph_upload }
     }
 
     /// Draw one frame on a black target under a counting scope and read it back.
@@ -713,11 +729,32 @@ impl FrameHarness {
     /// Resize the target and projection together while keeping the same pipeline and bindings.
     pub(super) fn draw_sized(
         &mut self,
-        [width, height]: [u32; 2],
+        size: [u32; 2],
         reset: Option<QuadInstance>,
         quads: &[QuadInstance],
         overlay_quads: &[QuadInstance],
     ) -> HarnessFrame {
+        let sink = crate::frame_stats::FrameStatsSink::default();
+        let counting = crate::frame_stats::CollectGuard::enter(Some(&sink));
+        let mut frame = self.submit_draws(size, reset, &[quads], overlay_quads);
+        drop(counting);
+        frame.stats = sink.snapshot();
+        frame
+    }
+
+    /// Leave the caller's collection scope untouched, including when there is no scope at all.
+    pub(super) fn draw_in_scope(&mut self, batches: &[&[QuadInstance]]) -> HarnessFrame {
+        self.submit_draws([HARNESS_WIDTH, HARNESS_HEIGHT], None, batches, &[])
+    }
+
+    fn submit_draws(
+        &mut self,
+        [width, height]: [u32; 2],
+        reset: Option<QuadInstance>,
+        batches: &[&[QuadInstance]],
+        overlay_quads: &[QuadInstance],
+    ) -> HarnessFrame {
+        let _scope = self.errors.enter_gpu_work("harness.draw").expect("usable test device");
         // The fixed readback stride limits each fixture row to one alignment unit.
         assert!(width <= HARNESS_STRIDE / 4, "one aligned row must hold the target width");
         let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
@@ -738,10 +775,10 @@ impl FrameHarness {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let sink = crate::frame_stats::FrameStatsSink::default();
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
-            let _counting = crate::frame_stats::CollectGuard::enter(Some(&sink));
+        let mut leases = Vec::new();
+        let mut upload_offsets = Vec::new();
+        for (index, &quads) in batches.iter().enumerate() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("frame harness pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -749,7 +786,11 @@ impl FrameHarness {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        load: if index == 0 {
+                            wgpu::LoadOp::Clear(wgpu::Color::BLACK)
+                        } else {
+                            wgpu::LoadOp::Load
+                        },
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -775,6 +816,10 @@ impl FrameHarness {
                 overlay_quads,
                 &[],
             );
+            drop(pass);
+            let lease = self.pipeline.pending_upload.take();
+            upload_offsets.push(lease.as_ref().map(|lease| lease.offset));
+            leases.extend(lease);
         }
         encoder.copy_texture_to_buffer(
             target.as_image_copy(),
@@ -789,10 +834,25 @@ impl FrameHarness {
             size,
         );
         self.queue.submit([encoder.finish()]);
-        let slice = readback.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        self.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll harness readback");
-        let mapped = slice.get_mapped_range().expect("mapped harness readback");
+        assert!(self.errors.accepts_gpu_work(), "device stopped at submit");
+        // Another thread may drive this shared queue. Observe callback execution, not just
+        // lease disposal, before inspecting the occupancy mask on the test thread.
+        let (done, completed) = std::sync::mpsc::channel();
+        let reserved = leases.len();
+        for lease in leases {
+            let done = done.clone();
+            self.queue.on_submitted_work_done(move || {
+                drop(lease);
+                // A timed-out test may already have dropped the receiver on another thread.
+                let _ = done.send(());
+            });
+        }
+        drop(done);
+        self.map_readback(&readback);
+        for _ in 0..reserved {
+            completed.recv_timeout(Self::TIMEOUT).expect("upload callback ran");
+        }
+        let mapped = readback.slice(..).get_mapped_range().expect("mapped harness readback");
         // BGRA: a red pixel has its red byte at offset 2 and no green or blue.
         let red_columns = (0..width)
             .filter(|column| {
@@ -806,29 +866,72 @@ impl FrameHarness {
         drop(mapped);
         readback.unmap();
         let uniform_writes = std::mem::take(&mut self.pipeline.uniform_writes);
-        HarnessFrame { red_columns, pixels, uniform_writes, stats: sink.snapshot() }
+        HarnessFrame {
+            upload_offsets,
+            red_columns,
+            pixels,
+            uniform_writes,
+            stats: Default::default(),
+        }
     }
 
-    /// Read the whole index buffer back as indices.
+    /// Four single-quad quarters. Only this fixture needs vertex COPY_SRC for physical offsets.
+    pub(super) fn with_readable_vertices() -> Self {
+        let mut harness = Self::new(4);
+        let _scope = harness.errors.enter_gpu_work("harness.vertices").expect("usable test device");
+        let buffer = &harness.pipeline.vertex_buf;
+        harness.pipeline.vertex_buf = harness.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readable harness vertices"),
+            size: buffer.size(),
+            usage: buffer.usage() | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        harness
+    }
+
+    /// The first vertex of each quad gives its left edge relative to the target center.
+    pub(super) fn vertex_columns(&self) -> Vec<f32> {
+        self.read_buffer::<Vertex>(&self.pipeline.vertex_buf)
+            .iter()
+            .step_by(VERTICES_PER_QUAD)
+            .map(|vertex| vertex.position[0] + HARNESS_WIDTH as f32 * 0.5)
+            .collect()
+    }
+
     pub(super) fn index_buffer(&self) -> Vec<u32> {
-        let size = self.pipeline.index_capacity * std::mem::size_of::<u32>() as u64;
+        self.read_buffer(&self.pipeline.index_buf)
+    }
+
+    fn read_buffer<Element: bytemuck::Pod>(&self, buffer: &wgpu::Buffer) -> Vec<Element> {
+        let _scope = self.errors.enter_gpu_work("harness.readback").expect("usable test device");
+        let size = buffer.size();
         let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("index harness readback"),
+            label: Some("harness buffer readback"),
             size,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&self.pipeline.index_buf, 0, &readback, 0, size);
+        encoder.copy_buffer_to_buffer(buffer, 0, &readback, 0, size);
         self.queue.submit([encoder.finish()]);
-        let slice = readback.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        self.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll index readback");
-        let mapped = slice.get_mapped_range().expect("mapped index readback");
-        let indices = bytemuck::cast_slice::<u8, u32>(&mapped).to_vec();
+        assert!(self.errors.accepts_gpu_work(), "device stopped at submit");
+        self.map_readback(&readback);
+        let mapped = readback.slice(..).get_mapped_range().expect("mapped buffer readback");
+        let elements = bytemuck::cast_slice::<u8, Element>(&mapped).to_vec();
         drop(mapped);
         readback.unmap();
-        indices
+        elements
+    }
+
+    const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// Only the gated test readback drives progress; queue callbacks never wait on the device.
+    fn map_readback(&self, readback: &wgpu::Buffer) {
+        readback.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        self.device
+            .poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(Self::TIMEOUT) })
+            .expect("poll harness readback");
+        assert!(self.errors.accepts_gpu_work(), "device stopped during readback");
     }
 }
 

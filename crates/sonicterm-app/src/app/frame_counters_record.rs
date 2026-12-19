@@ -462,6 +462,15 @@ impl WindowFrameCounters {
             for (name, value) in [
                 ("vertex_bytes", stats.vertex_bytes),
                 ("index_bytes", stats.index_bytes),
+                ("uniform_bytes", stats.uniform_bytes),
+                ("buffer_write_calls", stats.buffer_write_calls),
+                ("glyph_vertex_bytes", stats.glyph_vertex_bytes),
+                ("glyph_upload_bytes", stats.glyph_upload_bytes),
+                ("glyph_upload_calls", stats.glyph_upload_calls),
+                ("image_upload_bytes", stats.image_upload_bytes),
+                ("image_upload_calls", stats.image_upload_calls),
+                ("upload_slot_uses", stats.upload_slot_uses),
+                ("upload_slot_fallbacks", stats.upload_slot_fallbacks),
                 ("damage_permille_sum", stats.damage_permille_sum),
                 ("damaged_frames", stats.damaged_frames),
                 // Union-rect waste in permille; damaged_frames is its denominator.

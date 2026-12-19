@@ -15,6 +15,9 @@ struct Stats {
     keys: HashSet<u64>,
     repeats: u64,
     untracked: u64,
+    row_hits: u64,
+    row_misses: u64,
+    body_native: (u64, Duration),
     native: (u64, Duration),
     cold: (u64, Duration),
     candidates: HashSet<u64>,
@@ -74,6 +77,42 @@ impl BodyShapeAttempt {
         attempt
     }
 
+    /// Record a real row-cache decision independently of the number of runs in the row.
+    #[inline]
+    pub fn row_lookup(hit: bool) {
+        if TIMING.get() {
+            ACTIVE.with_borrow_mut(|slot| {
+                let stats = slot.as_mut().expect("enabled attempt");
+                stats.row_hits += u64::from(hit);
+                stats.row_misses += u64::from(!hit);
+            });
+        }
+    }
+
+    /// Attribute synchronous native calls to one body request without timing cache hits or chrome.
+    #[inline]
+    pub fn measure<Output>(
+        text: &str,
+        bold: bool,
+        italic: bool,
+        shape: impl FnOnce() -> Output,
+    ) -> Output {
+        if !TIMING.get() {
+            // When: TIMING is disabled, make the original request without reading counters or clocks.
+            return shape();
+        }
+        Self::observe(text, bold, italic);
+        // Never hold the diagnostic borrow across the native calls that update these totals.
+        let before = ACTIVE.with_borrow(|slot| slot.as_ref().expect("enabled attempt").native);
+        let output = shape();
+        ACTIVE.with_borrow_mut(|slot| {
+            let stats = slot.as_mut().expect("enabled attempt");
+            stats.body_native.0 += stats.native.0 - before.0;
+            stats.body_native.1 += stats.native.1 - before.1;
+        });
+        output
+    }
+
     /// Observe the text and face-selecting style of one body run that is about to be shaped.
     pub fn observe(text: &str, bold: bool, italic: bool) {
         if !TIMING.get() {
@@ -106,6 +145,8 @@ impl Drop for BodyShapeAttempt {
             tracing::debug!(target: "render_timing", notice_id = self.notice_id, generation = self.generation,
                 applied = self.applied, body_runs = unique_keys + stats.repeats + stats.untracked,
                 unique_keys, repeat_runs = stats.repeats, untracked_runs = stats.untracked,
+                body_row_hits = stats.row_hits, body_row_misses = stats.row_misses,
+                body_native_calls = stats.body_native.0, body_native_ns = stats.body_native.1.as_nanos() as u64,
                 native_calls = stats.native.0, native_ns = stats.native.1.as_nanos() as u64,
                 cold_opens = stats.cold.0, cold_open_ns = stats.cold.1.as_nanos() as u64,
                 cold_first = stats.candidates.len() as u64, cold_repeats = stats.cold_repeats,

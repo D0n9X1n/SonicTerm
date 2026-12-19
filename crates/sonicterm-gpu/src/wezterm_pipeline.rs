@@ -136,6 +136,9 @@ pub struct WeztermPipeline {
     #[cfg(test)]
     uniform_writes: (usize, usize),
     vertex_buf: wgpu::Buffer,
+    /// Only counting runs try disjoint vertex slices. The presenter takes the lease before submit.
+    upload_slots: buffers::UploadSlots,
+    pub(crate) pending_upload: Option<buffers::UploadLease>,
     index_buf: wgpu::Buffer,
     /// Vertices the vertex buffer holds.
     vertex_capacity: u64,
@@ -144,8 +147,10 @@ pub struct WeztermPipeline {
     /// Quads whose index pattern the current index buffer holds: 0 after creation, growth,
     /// shrink and reset.
     index_pattern_quads: u64,
-    /// Exact CPU mirror of the last queued prefix, not evidence that pixels were presented.
+    /// Exact CPU mirror of the last queued range, not evidence that pixels were presented.
     vertex_scratch: Vec<Vertex>,
+    /// Byte offset of the mirrored range in this buffer. Only this destination can reuse gaps.
+    vertex_offset: u64,
     /// Buffer replacement invalidates the mirror even if all visible geometry matches.
     vertex_initialized: bool,
     /// The quads both buffers hold at creation; a shrink or reset never goes below it.
@@ -301,11 +306,14 @@ impl WeztermPipeline {
             #[cfg(test)]
             uniform_writes: (0, 0),
             vertex_buf,
+            upload_slots: Default::default(),
+            pending_upload: None,
             index_buf,
             vertex_capacity,
             index_capacity,
             index_pattern_quads: 0,
             vertex_scratch: Vec::new(),
+            vertex_offset: 0,
             vertex_initialized: false,
             initial_quads,
             shrink_window: ShrinkWindow::default(),
@@ -379,6 +387,8 @@ impl WeztermPipeline {
         layers: PipelineLayers<'_>,
         scissor: Option<sonicterm_render_model::PixelRect>,
     ) {
+        // A standalone caller may have abandoned its previous encoding without submitting.
+        self.pending_upload = None;
         // A panic while assembling or queueing must not leave an apparently valid mirror.
         let mut batch = vertices::VertexBatch::new(std::mem::take(&mut self.vertex_scratch));
         batch.scissor = scissor;
@@ -408,22 +418,55 @@ impl WeztermPipeline {
         self.shrink_if_oversized(device, (used_vertices / VERTICES_PER_QUAD) as u64);
 
         let index_bytes = self.upload_index_pattern(queue);
-        if !self.vertex_initialized {
-            // A new buffer needs every visible slot even if the CPU mirror matched.
+        let counting = crate::frame_stats::collecting_uploads();
+        let offset = if !counting {
+            0
+        } else if self.vertex_initialized && batch.writes.is_empty() {
+            // When: writes is empty, even a shortened prefix can draw in place without a reservation.
+            self.vertex_offset
+        } else {
+            // When: counting a changed batch, reserve one slice for all its ranges or use the ordered prefix.
+            self.pending_upload =
+                self.upload_slots.reserve(used_vertices as u64, self.vertex_capacity);
+            self.pending_upload
+                .as_ref()
+                .map_or(0, |slot| slot.offset * std::mem::size_of::<Vertex>() as u64)
+        };
+        if !self.vertex_initialized || self.vertex_offset != offset {
+            // A different destination has no matching mirror. Include the unchanged gaps too.
             batch.writes.clear();
             batch.writes.push(0..used_vertices);
         }
+        let vertex_writes = batch.writes.len();
         let mut written = 0;
+        let mut glyph_quads = 0;
         for range in batch.writes {
-            let offset = (range.start * std::mem::size_of::<Vertex>()) as u64;
-            let bytes = bytemuck::cast_slice(&vertices[range]);
-            queue.write_buffer(&self.vertex_buf, offset, bytes);
+            let start = offset + (range.start * std::mem::size_of::<Vertex>()) as u64;
+            let changed = &vertices[range];
+            let bytes = bytemuck::cast_slice(changed);
+            queue.write_buffer(&self.vertex_buf, start, bytes);
             written += bytes.len();
+            if counting {
+                // Coalescing can include unchanged glyphs, so count the actual queued payload.
+                glyph_quads += changed
+                    .as_chunks::<VERTICES_PER_QUAD>()
+                    .0
+                    .iter()
+                    .filter(|quad| {
+                        matches!(
+                            quad[0].has_color,
+                            IS_GLYPH | IS_COLOR_EMOJI | IS_SUBPIXEL_RGB | IS_SUBPIXEL_BGR
+                        )
+                    })
+                    .count();
+            }
         }
         // Queue order, not presentation success, determines this buffer's contents.
         self.vertex_scratch = vertices;
+        self.vertex_offset = offset;
         self.vertex_initialized = true;
         crate::frame_stats::note_buffer_writes(written, index_bytes);
+        let mut uniform_written = 0;
 
         // Only the projection varies. Include HSB or time in the key if either becomes dynamic.
         let surface_bits = [surface_w, surface_h].map(f32::to_bits);
@@ -435,6 +478,7 @@ impl WeztermPipeline {
             };
             let uniform_bytes = bytemuck::bytes_of(&uniform);
             queue.write_buffer(&self.uniform_buf, 0, uniform_bytes);
+            uniform_written = uniform_bytes.len();
             self.uniform_surface_bits = Some(surface_bits);
             #[cfg(test)]
             {
@@ -443,6 +487,15 @@ impl WeztermPipeline {
             }
         }
 
+        if counting {
+            crate::frame_stats::note_upload_batch(
+                vertex_writes,
+                glyph_quads * VERTICES_PER_QUAD * std::mem::size_of::<Vertex>(),
+                index_bytes != 0,
+                uniform_written,
+                self.pending_upload.is_some(),
+            );
+        }
         let pipeline = match subpixel_aa {
             SubpixelAaMode::Off => &self.pipeline,
             SubpixelAaMode::Rgb | SubpixelAaMode::Bgr => self
@@ -453,7 +506,7 @@ impl WeztermPipeline {
         pass.set_bind_group(0, &self.uniform_bind_group, &[]);
         pass.set_bind_group(1, image_atlas_bind_group, &[]);
         pass.set_bind_group(2, glyph_atlas_bind_group, &[]);
-        pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
+        pass.set_vertex_buffer(0, self.vertex_buf.slice(offset..));
         pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
         if !reset_range.is_empty() {
             // Retained ink and pane fills replace pixels independently of content alpha and LCD

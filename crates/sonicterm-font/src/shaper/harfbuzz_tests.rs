@@ -527,6 +527,33 @@ fn shaping_history_never_changes_a_runs_glyphs() {
     }
 }
 
+/// Full GlyphInfo equality includes glyph and face IDs, clusters, cell widths, advances and
+/// offsets. A second pass through the same faces must match a fresh shaper, including missing text.
+#[test]
+fn body_shape_reuse_preserves_mixed_clusters_and_metrics_across_strikes() {
+    use super::super::body_diagnostics::{operation_counts, BodyShapeAttempt};
+    let samples = ["a=>b!=c", "E\u{302}", "一\u{35c}", "😀\u{fe0e}", "👩\u{200d}💻", "\u{10ffff}"];
+    let subscriber = tracing_subscriber::fmt()
+        .with_env_filter("render_timing=debug")
+        .with_writer(std::io::sink)
+        .finish();
+    let used = discovered_shaper();
+    sonicterm_logging::test_capture::with_default(subscriber, || {
+        for dpi in [96, 192, 96] {
+            let expected = samples.map(|text| shape_at(&discovered_shaper(), text, 12., dpi));
+            for warm in [false, true] {
+                let _attempt = BodyShapeAttempt::enter(1, 1, false);
+                for (text, oracle) in samples.iter().zip(&expected) {
+                    assert_eq!(&shape_at(&used, text, 12., dpi), oracle);
+                }
+                let (native, opens) = operation_counts();
+                assert!(native >= samples.len() as u64);
+                println!("dpi={dpi} warm={warm} native={native} opens={opens}");
+            }
+        }
+    });
+}
+
 // A fresh face opens once but shapes twice: observe the actual operations, not load_fallback hits.
 #[test]
 fn body_shape_diagnostic_separates_native_calls_from_cold_opens() {

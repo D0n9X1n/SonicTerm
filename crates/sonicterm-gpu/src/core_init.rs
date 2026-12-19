@@ -502,6 +502,7 @@ impl GpuRenderer {
             inline_media_absent_since: None,
             glyph_atlas_retry_without_eviction: false,
             growth_episodes: crate::frame_stats::GrowthEpisodes::default(),
+            glyph_trim: Default::default(),
             retained_frame_readback: false,
             glyph_atlas_resets: 0,
             frame_texture_trimmed: false,

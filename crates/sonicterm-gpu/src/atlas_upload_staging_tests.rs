@@ -383,6 +383,71 @@ fn the_recorded_class_figure_matches_the_atlas_constants() {
     );
 }
 
+/// Prototype an R8 plane for monochrome masks and a separate BGRA plane for LCD and emoji.
+/// The reversible split uses tile metadata, not the shared coverage kind of a merged upload.
+#[test]
+fn adaptive_atlas_r8_oracle_preserves_mixed_pixels_across_growth() {
+    let mut atlas = GlyphAtlas::growable(16, 32);
+    let mut mono = list_tile(16, false, [0; 4]);
+    mono.coverage = (0..=255).collect();
+    let mut lcd = list_tile(1, true, [5, 17, 61, 90]);
+    lcd.is_color = false;
+    lcd.is_subpixel = true;
+    let emoji = list_tile(1, true, [13, 25, 40, 128]);
+    let tiles = [mono, lcd, emoji];
+    let mut mask = Vec::new();
+    let mut separate = Vec::new();
+    for (index, tile) in tiles.iter().enumerate() {
+        if tile.is_color || tile.is_subpixel {
+            separate.extend_from_slice(&tile.coverage);
+        } else {
+            mask.extend_from_slice(&tile.coverage);
+        }
+        atlas.get_or_insert(list_key(index as u32), &mut TestTileRasterizer(tile.clone())).unwrap();
+    }
+    assert_eq!((atlas.width(), atlas.growths(), atlas.evictions()), (32, 1, 0));
+    assert_eq!((mask.len(), separate.len()), (256, 8));
+    let original = atlas.pixels_bgra().to_vec();
+    let mut restored = Vec::new();
+    let mut offset = 0;
+    for (index, tile) in tiles.iter().enumerate() {
+        let info = atlas.get(list_key(index as u32)).unwrap();
+        let left = (info.uv[0] * atlas.width() as f32) as usize;
+        let top = (info.uv[1] * atlas.height() as f32) as usize;
+        let mut expanded = tile.clone();
+        if info.is_color || info.is_subpixel {
+            let end = offset + tile.coverage.len();
+            expanded.coverage = separate[offset..end].to_vec();
+            offset = end;
+        } else {
+            expanded.coverage.clone_from(&mask);
+        }
+        for row in 0..tile.height as usize {
+            for col in 0..tile.width as usize {
+                let pixel = row * tile.width as usize + col;
+                let start = ((top + row) * atlas.width() as usize + left + col) * 4;
+                let expected = &original[start..start + 4];
+                if info.is_color || info.is_subpixel {
+                    assert_eq!(expected, &expanded.coverage[pixel * 4..pixel * 4 + 4]);
+                    assert_ne!(expected, [expected[3]; 4], "a single channel loses LCD or color");
+                } else {
+                    assert_eq!(expected, [expanded.coverage[pixel]; 4]);
+                }
+            }
+        }
+        restored.push(expanded);
+    }
+    let mut fresh = GlyphAtlas::new(32, 32);
+    for (index, tile) in restored.into_iter().enumerate() {
+        fresh.get_or_insert(list_key(index as u32), &mut TestTileRasterizer(tile)).unwrap();
+    }
+    let writes = staged_writes(&mut atlas);
+    assert_eq!(writes, staged_writes(&mut fresh));
+    assert_eq!(writes.iter().map(|(_, bytes)| bytes.len()).sum::<usize>(), 258 * 4);
+    assert_eq!(atlas.pixels_bgra(), original);
+    assert!(staged_writes(&mut atlas).is_empty());
+}
+
 /// After an earlier sync, growth re-uploads every tile typed by its own kind: the coverage tile is
 /// copied, the translucent color tile converted, and the bytes equal a fresh atlas's first upload.
 #[test]
@@ -583,8 +648,29 @@ fn small_glyph_and_image_syncs_retain_one_list_and_scratch_until_trim() {
         } else {
             AtlasUploadStats::default()
         };
-        assert_eq!(glyph_upload.sync(&queue, &mut glyphs), expected);
-        assert_eq!(image_upload.sync(&queue, &mut images), expected);
+        // Charge each actual coalesced queue write to its binding, not the raw dirty count.
+        let sink = crate::frame_stats::FrameStatsSink::default();
+        {
+            let _counting = crate::frame_stats::CollectGuard::enter(Some(&sink));
+            assert_eq!(glyph_upload.sync(&queue, &mut glyphs), expected);
+        }
+        let glyph = sink.snapshot();
+        assert_eq!(
+            (glyph.glyph_upload_calls, glyph.glyph_upload_bytes),
+            (expected.upload_calls as u64, expected.uploaded_bytes as u64)
+        );
+        assert_eq!((glyph.image_upload_calls, glyph.image_upload_bytes), (0, 0));
+        {
+            let _counting = crate::frame_stats::CollectGuard::enter(Some(&sink));
+            assert_eq!(image_upload.sync(&queue, &mut images), expected);
+        }
+        let both = sink.snapshot();
+        assert_eq!(
+            (both.image_upload_calls, both.image_upload_bytes),
+            (expected.upload_calls as u64, expected.uploaded_bytes as u64)
+        );
+        assert_eq!(both.glyph_upload_bytes, glyph.glyph_upload_bytes);
+        assert_eq!(both.buffer_write_calls, 0);
 
         let storage = [&glyph_upload, &image_upload].map(|upload| {
             let rects = &upload.lists.dirty_rects;

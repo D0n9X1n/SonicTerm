@@ -154,7 +154,17 @@ impl HarfbuzzShaper {
             #[cfg(test)]
             super::FACES_OPENED.set(super::FACES_OPENED.get() + 1);
         }
-        Ok(Some(RefMut::map(pair, |pair| pair.as_mut().unwrap())))
+        let mut pair = RefMut::map(pair, |pair| pair.as_mut().unwrap());
+        if pair.load.dpi != dpi {
+            // A resident face can cross the hinting threshold. Changing its native size alone
+            // does not update HarfBuzz's FreeType load flags or the advances they select.
+            let load = Load::for_handle(&self.handles[font_idx], dpi);
+            if !USE_OT_FACE {
+                pair.font.get_mut().set_load_flags(load.flags);
+            }
+            pair.load = load;
+        }
+        Ok(Some(pair))
     }
 
     /// Recheck the pair after recursive fallback, without holding any borrow across shaping.

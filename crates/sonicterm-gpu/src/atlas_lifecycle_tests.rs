@@ -290,6 +290,47 @@ fn a_covered_atlas_shrinks_only_when_grown_and_settled() {
     assert!(!glyph_atlas_shrink_due(2048, 512, true), "a retry or growth timing is pending");
 }
 
+/// A covered trim cannot discard outstanding texture writes, or oscillate after a measured
+/// regrowth. The guard belongs before the destructive shrink and is rearmed only on success.
+#[test]
+fn adaptive_atlas_trim_requires_a_drained_stable_working_set() {
+    let body = super::super::core_tests::method_body(
+        include_str!("atlas_lifecycle.rs"),
+        "fn shrink_glyph_atlas_to_start(",
+    );
+    let (guards, success) = body.split_once("self.glyph_atlas.shrink_to(target)").unwrap();
+    assert!(guards.contains("has_pending_uploads()"), "a pending upload must survive trim");
+    assert!(guards.contains("glyph_trim.target("), "regrowth must influence the next target");
+    assert!(success.contains("glyph_trim.shrunk("), "a refused trim must not start a cooldown");
+}
+
+/// A first cover still releases a grown atlas. Regrowth at the same scale keeps the measured
+/// demand for a full present window; a smaller fit can then release only the excess level.
+#[test]
+fn adaptive_atlas_regrowth_waits_for_headroom_and_successful_frames() {
+    use sonicterm_text::glyph_atlas::FitOutcome;
+    let mut policy = GlyphTrim::default();
+    let start = 512;
+    assert_eq!(policy.target(start, 0, || panic!("first cover needs no replay")), Some(start));
+    policy.shrunk(start, 20);
+    for frame in [20, 21, 619] {
+        assert_eq!(policy.target(start, frame, || panic!("cooldown needs no replay")), None);
+    }
+    assert_eq!(policy.target(1024, 21, || unreachable!()), Some(1024), "scale change");
+    for (fit, target) in [
+        (FitOutcome::Fits(256), Some(512)),
+        (FitOutcome::Fits(512), Some(512)),
+        (FitOutcome::Fits(1024), Some(1024)),
+        (FitOutcome::FitsWithoutHeadroom, None),
+        (FitOutcome::DoesNotFit, None),
+        (FitOutcome::Evicted, None),
+    ] {
+        assert_eq!(policy.target(start, 620, || fit), target);
+    }
+    policy.shrunk(start, 620);
+    assert_eq!(policy.target(start, 621, || unreachable!()), None);
+}
+
 /// The shrink invalidates everything that names the old atlas before the GPU texture is rebuilt,
 /// and the covered trim reaches it after the caches it already drops: the replacement marker
 /// (preedit UVs), the row glyph UVs and the frame key, then the one upload seam, which records the

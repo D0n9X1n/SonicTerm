@@ -159,6 +159,7 @@ pub(crate) fn emit_row_glyphs(
         !software_presenter || software_blocks_fit(cached, &at)
     });
     crate::frame_stats::note_row_cache(cached_row.is_some());
+    sonicterm_engine::BodyShapeAttempt::row_lookup(cached_row.is_some());
     if let Some(cached) = cached_row {
         // When: `cached_row` is Some — the content key and atlas identity match and any software
         // block still fits, so the shaped records are projected at this row's position.

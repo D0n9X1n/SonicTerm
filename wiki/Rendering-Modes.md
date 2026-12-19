@@ -521,6 +521,17 @@ This saves vertex work, not presentation: a frame that must draw still uses
 the retained attachment and copies it to the acquired surface. Only a successful
 presentation retires damage. Software composition does not use this buffer.
 
+With frame counters on, the wgpu presenter tests three reusable slices in the
+last three quarters of its vertex buffer. One nonempty batch fits a slice if
+it uses at most a quarter of the buffer. A queue completion releases the slice;
+cancellation drops the reservation. Growth, reset and device replacement isolate
+late callbacks. A full set or a larger batch uses the ordinary queue-ordered
+path at offset zero. An unchanged batch can draw in place without a reservation.
+The CPU copy tracks one destination. At that offset only changed ranges are
+written. Switching offsets writes the whole used range, including unchanged gaps.
+Neither path maps memory, waits for completion or adds a submission. Timed runs
+with counters off keep the ordinary path.
+
 Grid dirty rows index the live buffer, so the frame plan maps each one to the
 viewport slot that draws it. Live row `r` is absolute row `scrollback_len + r`.
 A primary view scrolled back by `k` rows draws it at slot `r + k`, and draws it

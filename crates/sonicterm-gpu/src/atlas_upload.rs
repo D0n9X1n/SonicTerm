@@ -205,7 +205,7 @@ impl AtlasUpload {
     /// Push every kind-bearing dirty rect since the last sync to the GPU.
     pub(crate) fn sync(&mut self, queue: &wgpu::Queue, atlas: &mut GlyphAtlas) -> AtlasUploadStats {
         let texture = &self.texture;
-        self.lists.sync_with(atlas, |rect, payload| {
+        let stats = self.lists.sync_with(atlas, |rect, payload| {
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture,
@@ -221,7 +221,12 @@ impl AtlasUpload {
                 },
                 wgpu::Extent3d { width: rect.w, height: rect.h, depth_or_array_layers: 1 },
             );
-        })
+        });
+        if stats.upload_calls != 0 {
+            // A retry at surface acquisition does not undo texture writes already queued.
+            crate::frame_stats::note_texture_writes(self.binding_kind, stats);
+        }
+        stats
     }
 
     /// Bytes this upload's CPU storage keeps: its rect list and its staging buffer.

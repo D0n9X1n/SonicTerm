@@ -431,6 +431,12 @@ impl GlyphAtlas {
         &self.pixels
     }
 
+    /// Whether a trim would discard writes still needed by the upload mirror.
+    #[must_use]
+    pub fn has_pending_uploads(&self) -> bool {
+        !self.dirty.is_empty()
+    }
+
     /// Take and clear the list of rectangles modified since the last
     /// call. The caller (typically `AtlasUpload`) should `write_texture`
     /// these subregions to the GPU before the next frame.

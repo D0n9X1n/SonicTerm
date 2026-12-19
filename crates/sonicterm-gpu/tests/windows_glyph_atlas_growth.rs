@@ -827,6 +827,23 @@ fn trim_shrinks_a_grown_atlas(active: &ActiveEventLoop, software: bool) -> Resul
     check(pending.glyph_atlas_shrunk.is_none(), &format!("{role}: kept while timing is pending"))?;
     check(renderer.glyph_atlas_facts().dim == grown, &format!("{role}: the grown atlas is kept"))?;
     present(&mut renderer, &window, &mut grid)?;
+    // Fail after staging one new tile but before either presenter drains it. The growth has
+    // already presented, so the undrained write alone must veto an otherwise eligible shrink.
+    let settled = renderer.glyph_atlas_facts();
+    check(samples(&renderer.frame_stats()) == settled.growths, "growth timing settled")?;
+    slide_to(&mut grid, before.newest + 1);
+    renderer.__fail_next_assembly();
+    let failed = frame(&mut renderer, &window, &mut grid);
+    check(matches!(failed, PresentOutcome::Failed(_)), "assembly stopped before upload")?;
+    let dirty = renderer.glyph_atlas_facts();
+    check(dirty.packed_pixels > settled.packed_pixels, "a new tile needs upload")?;
+    check(dirty.growths == settled.growths, "no new growth episode")?;
+    check(renderer.__test_glyph_atlas_retry_state() == (false, true), "no atlas retry")?;
+    check(renderer.trim_for_occlusion().glyph_atlas_shrunk.is_none(), "lost a pending write")?;
+    check(renderer.glyph_atlas_facts().packed_pixels == dirty.packed_pixels, "lost a tile")?;
+    // Restore the original row for the fresh-renderer pixel comparison and drain the mirror.
+    slide_to(&mut grid, before.newest);
+    present(&mut renderer, &window, &mut grid)?;
     let upload_before = renderer.__test_glyph_atlas_dimensions().1;
     let report = renderer.trim_for_occlusion();
     check(
@@ -879,6 +896,22 @@ fn trim_shrinks_a_grown_atlas(active: &ActiveEventLoop, software: bool) -> Resul
             software_pixels(&renderer, &window) == software_pixels(&fresh, &fresh_window),
             &format!("{role}: the shrunk atlas draws a fresh renderer's pixels"),
         )?;
+    }
+    // A second burst that outgrows the same start must not pay for another shrink and grow
+    // on every cover. The pending retry and its first successful presentation both keep the atlas.
+    let (_, retry) = slide_until_growth(&mut renderer, &window, &mut grid)?;
+    check(matches!(retry, PresentOutcome::AtlasRetry), "repeat growth must retry")?;
+    let repeated = renderer.__test_glyph_atlas_dimensions();
+    check(renderer.trim_for_occlusion().glyph_atlas_shrunk.is_none(), "retry lost its atlas")?;
+    present(&mut renderer, &window, &mut grid)?;
+    for _ in 0..2 {
+        check(renderer.trim_for_occlusion().glyph_atlas_shrunk.is_none(), "repeat shrink churn")?;
+        check(
+            renderer.__test_glyph_atlas_dimensions() == repeated,
+            "repeat trim replaced storage",
+        )?;
+        present(&mut renderer, &window, &mut grid)?;
+        check(renderer.last_missing_tofu().is_empty(), "missing glyph after repeated cover")?;
     }
     reconciles(&renderer)
 }

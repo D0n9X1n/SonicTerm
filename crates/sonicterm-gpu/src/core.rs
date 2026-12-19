@@ -239,6 +239,8 @@ pub struct GpuRenderer {
     glyph_atlas_retry_without_eviction: bool,
     /// Growths already counted and the growth episode awaiting its present.
     growth_episodes: crate::frame_stats::GrowthEpisodes,
+    /// Last successful covered shrink, to avoid paying for the same regrowth on every cover.
+    glyph_trim: atlas_lifecycle::GlyphTrim,
     /// Test-only: the retained frame texture is built with `COPY_SRC` so a test can read it back.
     /// Only `__enable_retained_frame_readback` sets it; production keeps it false.
     retained_frame_readback: bool,

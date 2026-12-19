@@ -392,7 +392,9 @@ Each render attempt can keep up to two unused discovered fallback faces open,
 even with timing off. Reuse requires the same shaper slot, variation, FreeType
 load flags, point size and DPI. Every run still shapes in fallback order. Failed
 opens are not cached. Configured faces and faces that supply a cluster stay
-resident. A face that supplies a cluster frees its reservation. Outside an attempt,
+resident. When DPI changes, resident faces refresh their FreeType load flags.
+Unless overridden, shaping uses unhinted advances at 100 DPI and above.
+A face that supplies a cluster frees its reservation. Outside an attempt,
 or when both reservations are taken, other unused faces unload immediately.
 
 An incompatible access, including a metrics lookup on that slot, releases the
@@ -408,6 +410,12 @@ compare the run text, bold and italic within that attempt, regardless of color o
 Only 256 keyed 64-bit fingerprints are retained; collisions are possible. Once full, known
 repeats still count and each unknown observation adds to `untracked_runs`. These are not
 cache hit rates. No text, fingerprints or font paths are logged by this diagnostic.
+
+`body_row_hits` divided by `body_row_hits + body_row_misses` gives the row-cache
+hit rate when there were lookups. `body_native_calls` / `body_native_ns` count only
+HarfBuzz calls inside the materialized body runs, including recursive fallback.
+The time is elapsed, not CPU time. Compare runs under the same font generation
+and style. Repeated text is not proof that a cached result could be reused.
 
 `native_calls` / `native_ns` measure the HarfBuzz shape calls themselves. `cold_opens` /
 `cold_open_ns` measure attempts to populate empty shaper face slots, including failures,
@@ -734,6 +742,12 @@ it starts as a 1×1 placeholder, is replaced with fixed 2048×2048 storage when
 renderable media is promoted, and is demoted back to the placeholder when idle.
 A shelf packer reuses freed rectangles before extending shelves. Keys include font slot, glyph id,
 character, style, and native raster role.
+
+A covered trim leaves undrained writes and pending retries intact. The first shrink
+can return to the current scale start. A repeat at the same scale start requires
+600 successful presents and a smaller resident replay fit with 25% headroom.
+An eviction makes that replay inconclusive. Cache hits can draw without an atlas
+lookup, so the policy does not treat lookup age as a visibility signal.
 
 The normal start is sized from recorded CI measurements.
 `sonicterm_text::start_size_inputs::validate_table_start` checks both start

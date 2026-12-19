@@ -307,6 +307,8 @@ There is no separate render-timing option.
 
 The `body shape attempt` event covers synchronous shaper calls during one render
 attempt, including metrics and attempts that never present. At `render_timing=debug`,
+`body_row_hits` and `body_row_misses` count actual row-cache lookups. `body_native_calls`
+and `body_native_ns` count HarfBuzz work inside materialized body requests only.
 `cold_first`, `cold_repeats` and `cold_untracked` partition `cold_opens` by
 candidate, not by text. `cold_failures` is a subset of opens; `discovered_unloads`
 counts actual removals of unused discovered faces. The attempt keeps at most 256
@@ -635,6 +637,11 @@ renderer that collected it.
 | Field | Unit | Meaning |
 | --- | --- | --- |
 | `vertex_bytes` | bytes | bytes written to the vertex buffer |
+| `glyph_vertex_bytes` | bytes | glyphs from both text layers within `vertex_bytes`, not an additional write |
+| `uniform_bytes`, `buffer_write_calls` | bytes, count | projection bytes and all vertex, index and uniform queue writes, not submissions |
+| `glyph_upload_bytes`, `glyph_upload_calls` | bytes, count | tight glyph atlas payload and texture writes after merging, even when acquisition later fails |
+| `image_upload_bytes`, `image_upload_calls` | bytes, count | corresponding image atlas payload and texture writes |
+| `upload_slot_uses`, `upload_slot_fallbacks` | count | nonempty vertex writes to a reserved slice or the ordinary queue-ordered path |
 | `index_bytes` | bytes | bytes written to the index buffer: the whole index pattern on the first frame and the first frame after the buffer grows, 0 on every other frame |
 | `damage_permille_sum` | permille | sum of each frame's damaged share of the surface; divide by `damaged_frames` for the mean |
 | `damaged_frames` | count | frames whose damage was recorded |

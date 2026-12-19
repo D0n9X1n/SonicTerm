@@ -203,7 +203,9 @@ FRAME_COUNTER_FIELDS = {
            # resize_hold_us is the parser hold of each event-loop grid resize.
            ("parser_lock_wait_us", "parser_lock_hold_us", "parse_us", "media_decode_dus",
             "resize_hold_us", "kitty_store_hold_us")),
-    "renderer": (("vertex_bytes", "index_bytes", "damage_permille_sum", "damaged_frames",
+    "renderer": (("vertex_bytes", "index_bytes", "uniform_bytes", "buffer_write_calls", "glyph_vertex_bytes",
+                  "glyph_upload_bytes", "glyph_upload_calls", "image_upload_bytes", "image_upload_calls",
+                  "upload_slot_uses", "upload_slot_fallbacks", "damage_permille_sum", "damaged_frames",
                   # damage_waste_permille_sum is the union rect's share minus what its parts cover, over
                   # damaged_frames; a base older than it shows n/a.
                   "damage_waste_permille_sum", "software_frames",

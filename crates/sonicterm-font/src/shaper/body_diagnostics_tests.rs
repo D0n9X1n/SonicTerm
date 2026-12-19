@@ -93,6 +93,17 @@ fn body_shape_repeats_are_bounded_and_attempt_local() {
     });
 }
 
+/// The public diagnostic must keep cache lookups and only the body's own native operations
+/// alongside the whole-attempt totals, rather than folding chrome into a candidate hit rate.
+#[test]
+fn body_shape_reuse_has_separate_attempt_denominators() {
+    let source = include_str!("body_diagnostics.rs");
+    let summary = source.split_once("impl Drop for BodyShapeAttempt").unwrap().1;
+    for field in ["body_row_hits", "body_row_misses", "body_native_calls", "body_native_ns"] {
+        assert!(summary.contains(&format!("{field} =")), "missing {field}");
+    }
+}
+
 // A disabled nested renderer cannot borrow the outer renderer's keys or time its native work.
 #[test]
 fn disabled_body_shape_attempt_masks_the_active_attempt() {

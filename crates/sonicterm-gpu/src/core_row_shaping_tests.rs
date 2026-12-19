@@ -782,6 +782,85 @@ fn snapped_col_at_matches_the_edge_vector_scan() {
     }
 }
 
+/// A matched second draw must account for cache hits separately from repeated post-cache runs.
+/// Color forces a distinct row key for the same text. The non-body measurement must not leak
+/// into the body's native call count. Compare all emitted bytes, missing glyphs and decorations.
+#[test]
+fn body_shape_reuse_separates_cold_mixed_rows_and_warm_replays() {
+    let captured = GlyphLogCapture::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_env_filter("render_timing=debug")
+        .with_ansi(false)
+        .without_time()
+        .with_writer(captured.clone())
+        .finish();
+    let mut grid = text_grid(16, &["ABC", "é", "é", "a=>b!=c", "用", "e\u{301}"]);
+    grid.goto(2, 0);
+    grid.put_char('é', Color::Rgb(15, 20, 25), Color::Default, CellFlags::empty());
+    let mut rig = GlyphRig::new(false);
+    let mut oracle = Vec::new();
+    sonicterm_logging::test_capture::with_default(subscriber, || {
+        for warm in [false, true] {
+            rig.begin(&grid);
+            let before = crate::row_runs::materialized_runs();
+            let attempt = sonicterm_engine::BodyShapeAttempt::enter(7, 1, false);
+            let (drawn, stats) = counted(|| {
+                (0..grid.rows)
+                    .map(|slot| {
+                        let row = rig.emit(&grid, 0, slot);
+                        assert_eq!(row.replayed, warm, "slot {slot}");
+                        (row.glyph_bytes(), row.decorations, row.missing)
+                    })
+                    .collect::<Vec<_>>()
+            });
+            rig.cache.commit_slots();
+            let materialized = crate::row_runs::materialized_runs() - before;
+            assert_eq!(stats.row_cache_hits + stats.row_cache_misses, u64::from(grid.rows));
+            assert_eq!(stats.shape_requests, materialized);
+            if warm {
+                assert_eq!(drawn, oracle);
+                assert_eq!(materialized, 0);
+            } else {
+                assert!(materialized >= 4);
+                oracle = drawn;
+            }
+            // A synchronous shape outside the emitter exercises the attempt-wide numerator.
+            let stack = rig.stack.as_ref().unwrap();
+            crate::frame_stats::shape_request(|| stack.shape_text_for_frame("extra", false, false))
+                .unwrap();
+            drop(attempt);
+            println!(
+                "warm={warm} hits={} misses={} materialized={materialized} retained_bytes={}",
+                stats.row_cache_hits,
+                stats.row_cache_misses,
+                rig.cache.retained_amount().bytes
+            );
+        }
+    });
+    let output = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    let lines: Vec<_> = output.lines().filter(|line| line.contains("body shape attempt")).collect();
+    assert_eq!(lines.len(), 2);
+    for (index, line) in lines.into_iter().enumerate() {
+        let count = |key: &str| -> u64 {
+            line.split_whitespace()
+                .find_map(|part| part.strip_prefix(key))
+                .unwrap_or_else(|| panic!("missing {key} in {line}"))
+                .parse()
+                .unwrap()
+        };
+        let hits = count("body_row_hits=");
+        let misses = count("body_row_misses=");
+        let native = count("body_native_calls=");
+        assert_eq!((hits, misses), if index == 0 { (0, 6) } else { (6, 0) });
+        assert_eq!(count("repeat_runs="), u64::from(index == 0));
+        assert_eq!(native == 0, index == 1);
+        assert!(count("native_calls=") > native);
+        assert!(count("body_native_ns=") <= count("native_ns="));
+        assert!(!line.contains('用') && !line.contains('é'));
+        println!("{line}");
+    }
+}
+
 // On real row emission, fast ASCII and replays contribute nothing; a color-only miss repeats its run.
 #[test]
 fn body_shape_diagnostic_only_observes_runs_that_reach_body_shaping() {

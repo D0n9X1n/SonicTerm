@@ -503,6 +503,26 @@ fn presenters_read_no_grid() {
     }
 }
 
+/// Never reserve an upload before acquisition, arm a completion before submission, or
+/// register device work after a failed submit. Queue completion must be inside the live gate.
+#[test]
+fn upload_slots_follow_the_device_and_submission_boundary() {
+    let source = include_str!("present.rs").replace("\r\n", "\n");
+    let body = source.split_once("fn present_wgpu_frame(").unwrap().1;
+    let mut rest = body.split_once("enter_gpu_work(\"render.upload\")").unwrap().1;
+    for step in [
+        "self.surface.get_current_texture()",
+        "draw_retained_frame(",
+        "self.queue.submit(",
+        "if !decide_frame_outcome(",
+        "self.queue.on_submitted_work_done(",
+        "self.queue.present(frame)",
+        "drop(frame_scope)",
+    ] {
+        rest = rest.split_once(step).unwrap_or_else(|| panic!("missing or misplaced {step}")).1;
+    }
+}
+
 /// The acquisition-failure seam stands in for the surface at the acquire point: the armed reason is
 /// taken after the atlas upload and instead of `get_current_texture`, so it is reached only after a
 /// plan was assembled and fails that plan through the production `Err(reason)` branch, which clears

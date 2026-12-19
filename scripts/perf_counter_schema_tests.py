@@ -55,7 +55,9 @@ COUNTER_CONTRACT = {
             "media_decode_failed", "media_refused_after_decode"),
            ("parser_lock_wait_us", "parser_lock_hold_us", "parse_us", "media_decode_dus",
             "resize_hold_us", "kitty_store_hold_us")),
-    "renderer": (("vertex_bytes", "index_bytes", "damage_permille_sum", "damaged_frames",
+    "renderer": (("vertex_bytes", "index_bytes", "uniform_bytes", "buffer_write_calls", "glyph_vertex_bytes",
+                  "glyph_upload_bytes", "glyph_upload_calls", "image_upload_bytes", "image_upload_calls",
+                  "upload_slot_uses", "upload_slot_fallbacks", "damage_permille_sum", "damaged_frames",
                   "damage_waste_permille_sum", "software_frames",
                   "software_clipped_frames", "software_full_frames", "software_clear_pixels",
                   "software_compose_pixels", "software_blit_bytes", "software_reblits",
@@ -220,6 +222,33 @@ class FrameCounterSchemaTests(unittest.TestCase):
             for name, count in (("snapshot_collections", 7), ("snapshot_pending", 2), ("snapshot_image_misses", 3)):
                 change = "n/a" if expected == "n/a" else perf_metrics.percent_change(0, count)
                 self.assertEqual(cells[f"window.{name} (count)"], (expected, f"{count} ({count}–{count})", change))
+
+    def test_upload_counts_distinguish_no_copy_from_an_older_base(self):
+        # Only missing base fields are unsupported. A real zero must not hide positive traffic on the head.
+        import perf_counter_rows
+        import perf_metrics
+        import perf_outcomes_tests
+        names = ("uniform_bytes", "buffer_write_calls", "glyph_vertex_bytes", "glyph_upload_bytes",
+                 "glyph_upload_calls", "image_upload_bytes", "image_upload_calls", "upload_slot_uses", "upload_slot_fallbacks")
+        measured = counters_result({f"renderer.{name}": index for index, name in enumerate(names, 1)})
+        self.assertEqual(self.check(measured), [])
+        head = perf_metrics.SideRuns(outcomes=[perf_outcomes_tests.make_outcome(result=measured)])
+        for legacy in (True, False):
+            quiet = counters_result()
+            renderer = quiet["phases"][0]["frame_counters"]["renderer"]
+            if legacy:
+                for name in names:
+                    del renderer[name]
+                self.assertEqual(len(self.check(quiet)), len(names))
+            self.assertEqual(perf_result_schema.validate_result(quiet, perf_memory_tests.HARNESS_HASH, 0,
+                                                               counters=True, partial_counters=True), [])
+            base = perf_metrics.SideRuns(outcomes=[perf_outcomes_tests.make_outcome(result=quiet)])
+            rows, _ = perf_counter_rows.counter_rows("S2/default", base, head)
+            for index, name in enumerate(names, 1):
+                row, = [row for row in rows if row[2].startswith(f"renderer.{name} (")]
+                self.assertEqual(row[3], "n/a" if legacy else "0 (0–0)")
+                self.assertEqual(row[4], f"{index} ({index}–{index})")
+                self.assertTrue(perf_result_schema.frame_counter_problems({"renderer": {name: False}}, partial=True))
 
     def test_release_histograms_distinguish_an_absent_base_field_from_no_events(self):
         # A supported quiet phase has real empty buckets. Only the base may omit a field,
