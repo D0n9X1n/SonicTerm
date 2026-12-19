@@ -455,6 +455,36 @@ fn style_faces_match_todays_resolution() {
     assert!(!std::rc::Rc::ptr_eq(&view_face, &after_reload), "the view has its own size");
 }
 
+// A family lookup shares the regular face memo. Reload through a sibling so the original
+// stack must notice the shared epoch, and keep the old owned name across the replacement.
+#[test]
+fn resolved_family_follows_a_shared_epoch_without_resolving_warm_faces() {
+    let stack = rec_mono_stack();
+    let resolves = || stack.font_config.resolve_count_for_test();
+    let original = stack.resolved_family().unwrap();
+    assert_eq!(original, REC_MONO_FAMILY);
+    let warm = resolves();
+    assert_eq!(stack.resolved_family().as_deref(), Some(REC_MONO_FAMILY));
+    assert_eq!(resolves(), warm);
+
+    let sibling = stack.with_font_size(11.0);
+    let epoch = stack.font_config.face_epoch();
+    let mut config = (*sibling.font_config.config()).clone();
+    config.font_dirs.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../sonicterm-harfbuzz/harfbuzz/src/wasm/sample/c"),
+    );
+    config.font.font = vec![config::FontAttributes::new("Roboto")];
+    sibling.font_config.config_changed(&config::ConfigHandle::new(config)).unwrap();
+    assert_ne!(stack.font_config.face_epoch(), epoch);
+    let before = resolves();
+    assert_eq!(stack.resolved_family().as_deref(), Some("Roboto"));
+    assert_eq!(resolves() - before, 1);
+    assert_eq!(stack.resolved_family().as_deref(), Some("Roboto"));
+    assert_eq!(resolves() - before, 1, "the replacement face stays warm");
+    assert_eq!(original, REC_MONO_FAMILY);
+}
+
 #[test]
 fn memo_skips_resolution_and_every_warmed_sibling_misses_after_a_shared_change() {
     // A warm stack shapes without resolving its face again, and a face replacement made through

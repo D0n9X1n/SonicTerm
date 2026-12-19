@@ -360,6 +360,10 @@ does not move the epoch, so a memoized face shapes with the merged handles. Tab
 titles and the search overlay's icon and label are shaped once per key and then
 drawn from kept runs (see [Row and shape caches](#row-and-shape-caches)).
 
+`FontStack::resolved_family` uses the same regular face memo. It copies only the
+first resolved family name, not the fallback handles. It returns `None` if no
+face resolves.
+
 The atlas distinguishes a missing glyph from an empty one. A character no face
 resolves is cached as missing and draws a one-pixel outline box: one cell in
 the terminal grid, and one advance wide and one ascent tall in chrome text,

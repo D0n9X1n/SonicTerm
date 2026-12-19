@@ -70,6 +70,27 @@ fn blocking_shape_still_retries_after_clear_shape_cache() {
     assert_ne!(shaped[0].glyph_pos, 0);
 }
 
+// An appended fallback cannot replace the first resolved name. Empty the fixture's
+// private handle list to exercise absence without relying on a failed platform lookup.
+#[test]
+fn resolved_family_keeps_the_first_face_after_merge_and_returns_none_without_handles() {
+    let gate = Arc::new(Latch::default());
+    gate.open();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let fixture = fallback_configuration("family", locator(&gate, &calls));
+    let font = fixture.configuration.default_font().unwrap();
+    assert_eq!(font.first_family().as_deref(), Some("Roboto"));
+    assert!(font.insert_fallback_handles(vec![fallback_fixture(&['é'], false)]).unwrap());
+    let handles = font.clone_handles();
+    assert_eq!(handles.len(), 2);
+    assert_eq!(handles[1].names().family, "Rec Mono St.Helens");
+    let primary = font.first_family();
+    font.handles.borrow_mut().clear();
+    assert_eq!(font.first_family(), None);
+    assert_eq!(primary.as_deref(), Some("Roboto"));
+    assert_eq!(handles[0].names().family, "Roboto");
+}
+
 /// The configured boundary survives a fallback merge: after `insert_fallback_handles` appends a
 /// discovered face and rebuilds the shaper, the shaper's configured count is still the configured
 /// chain's, not the enlarged handle count, so the appended face keeps WezTerm's unload rule.

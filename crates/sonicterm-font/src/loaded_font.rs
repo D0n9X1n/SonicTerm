@@ -317,6 +317,11 @@ impl LoadedFont {
         }
     }
 
+    /// Return the first resolved face's family name, or `None` if no face loaded.
+    pub fn first_family(&self) -> Option<String> {
+        self.handles.borrow().first().map(|face| face.names().family.clone())
+    }
+
     /// Clones the resolved primary and fallback font handles in shaping order.
     pub fn clone_handles(&self) -> Vec<ParsedFont> {
         self.handles.borrow().clone()
