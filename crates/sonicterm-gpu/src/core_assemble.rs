@@ -2,6 +2,20 @@
 
 use super::*;
 
+/// Whether assembly should gather committed row ink for a possible partial pass.
+fn partial_ink_possible(
+    force_full: bool,
+    degraded: bool,
+    overlay_active: bool,
+    previous: Option<&FrameKey>,
+) -> bool {
+    // FramePlan rejects Partial if either key has an overlay, including the frame that closes it.
+    !force_full
+        && !degraded
+        && !overlay_active
+        && previous.is_some_and(|key| !key.window.overlay_active)
+}
+
 impl GpuRenderer {
     // Same borrow shape as `render`, whose rationale covers this suppression too.
     /// Plan and assemble one frame from the lent panes, deciding the typed exits first in their
@@ -206,12 +220,14 @@ impl GpuRenderer {
         let glide_now = self.pinned_glide_clock.unwrap_or(now);
         let cursor_glide =
             self.sample_cursor_glide(drawn_cell, cursor_pane, glide_now, overlay_active);
-        // Records are read only when a partial plan is possible: never on the degraded path, on a
-        // first frame, or on the forced-Full pass of a fallback.
-        let partial_possible =
-            !force_full && !self.software_render_degrade && self.last_frame_key.is_some();
-        let row_ink = &self.row_ink;
         let previous = self.last_frame_key.as_ref();
+        let partial_possible = partial_ink_possible(
+            force_full,
+            self.software_render_degrade,
+            overlay_active,
+            previous,
+        );
+        let row_ink = &self.row_ink;
         // A key alone cannot satisfy an expose if a failed GDI transfer retired the buffer.
         #[cfg(windows)]
         let previous =

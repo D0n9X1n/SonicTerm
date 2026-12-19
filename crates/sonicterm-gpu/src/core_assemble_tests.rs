@@ -3,6 +3,129 @@
 use super::super::core_tests::*;
 use super::*;
 
+/// Device-free measurements exercise the predicate separately. Check its inputs and that the
+/// only record lookup in assembly stays inside the measured branch, not before it.
+#[test]
+fn overlay_ink_gate_controls_the_assembly_lookup() {
+    let assembly = method_body(crate::core::CORE_SOURCE, "    pub(super) fn assemble_frame(");
+    let compact: String = assembly.split_whitespace().collect();
+    assert!(compact.contains("letprevious=self.last_frame_key.as_ref();"));
+    assert!(compact.contains(
+        "letpartial_possible=partial_ink_possible(force_full,self.software_render_degrade,\
+         overlay_active,previous"
+    ));
+    assert_eq!(compact.matches(".valid_records(").count(), 1);
+    assert!(compact.contains("row_ink:ifpartial_possible{row_ink.valid_records("));
+}
+
+/// Count only the per-pane record list. Even a cold table returns one entry per slot, so the
+/// clean hardware pass proves the counter sees a real allocation without a renderer or device.
+#[test]
+fn overlay_ink_gate_skips_record_lists_when_partial_is_impossible() {
+    let grid = text_grid(8, &["one", "two", "three", "four"]);
+    let ink = crate::row_ink::RowInkTable::default();
+    let clean = FramePlan::build(fallback_facts(), [fallback_pane(1, vec![], vec![])], None).key;
+    let mut active = clean.clone();
+    active.window.overlay_active = true;
+    let measure = |force_full, degraded, overlay, previous| {
+        let (records, calls) = crate::lib_tests::allocations_of(|| {
+            if partial_ink_possible(force_full, degraded, overlay, previous) {
+                ink.valid_records(7, &grid, 0, grid.rows)
+            } else {
+                Vec::new()
+            }
+        });
+        (records.len(), calls)
+    };
+    let (slots, calls) = measure(false, false, false, Some(&clean));
+    assert_eq!(slots, 4);
+    assert!(calls > 0);
+    assert_eq!(measure(true, false, false, Some(&clean)), (0, 0));
+    assert_eq!(measure(false, true, false, Some(&clean)), (0, 0));
+    assert_eq!(measure(false, false, false, None), (0, 0));
+    let transitions = [(true, &clean), (true, &active), (false, &active)];
+    let observed = transitions.map(|(overlay, key)| measure(false, false, overlay, Some(key)));
+    assert_eq!(observed, [(0, 0); 3], "(slots, allocations) opening, active, closing");
+}
+
+/// Edit one stamped row. Without either overlay the clean rows need their records for Partial;
+/// with either overlay, omitting those records must preserve the full draw and unchanged retry.
+#[test]
+fn overlay_ink_omission_preserves_plans_and_presented_receipts() {
+    use sonicterm_render_model::{AckReceipt, AckRows};
+    let mut grid = text_grid(8, &["one", "two", "three", "four"]);
+    let mut ink = crate::row_ink::RowInkTable::default();
+    ink.begin_frame();
+    let mut records = strip_records(4);
+    for (slot, strip) in (0..4).zip(&records) {
+        ink.stage_row(7, slot, &grid, 0, strip.unwrap());
+    }
+    ink.commit([(7_u64, 4_u16)]);
+    let metadata = |read: GridRead<'_>, row_ink| PaneMetadata {
+        grid_identity: read.identity(),
+        dirty_generation: read.dirty_generation(),
+        screen_epoch: read.screen_epoch(),
+        size_generation: read.size_generation(),
+        ..fallback_pane(read.revision(), read.dirty_rows().collect(), row_ink)
+    };
+    let warm = metadata(GridRead::Live(&grid), vec![]);
+    grid.row_mut(1)[0].ch = 'X';
+    let read = GridRead::Live(&grid);
+    let valid = ink.valid_records(7, read, 0, read.rows());
+    records[1] = None;
+    assert_eq!(valid, records);
+    let panes = [FramePane {
+        id: warm.id,
+        rect_px: warm.rect,
+        grid: read,
+        viewport_top_abs: None,
+        is_active: true,
+        cursor_style: Default::default(),
+        is_broadcast_participant: false,
+        scrollbar_alpha: 0.0,
+        inline_images: Default::default(),
+        inline_media_revision: 0,
+        colors: None,
+    }];
+    for (prior, current) in [(false, false), (false, true), (true, true), (true, false)] {
+        let mut facts = fallback_facts();
+        facts.window.overlay_active = prior;
+        let previous = FramePlan::build(facts.clone(), [warm.clone()], None).key;
+        facts.window.overlay_active = current;
+        let plan = |key: &FrameKey, row_ink| {
+            FramePlan::build(facts.clone(), [metadata(read, row_ink)], Some(key))
+        };
+        let eager = plan(&previous, valid.clone());
+        let omitted = plan(&previous, vec![]);
+        assert_eq!(omitted.mode, RenderMode::Full);
+        if !prior && !current {
+            assert_eq!(eager.mode, RenderMode::Partial);
+            assert_ne!(eager.damage, eager.surface);
+            assert!(!eager.panes[0].emit_rows[3]);
+            let rows = AckRows::Rows([1].into_iter().collect());
+            assert_eq!(presented_receipts(&eager, &panes), [AckReceipt::of(0, 7, &grid, rows)]);
+            continue;
+        }
+        assert_eq!(eager.damage, eager.surface);
+        assert_eq!(presented_receipts(&eager, &panes), [AckReceipt::of(0, 7, &grid, AckRows::All)]);
+        let repeat = plan(&eager.key, valid.clone());
+        let repeat_omitted = plan(&eager.key, vec![]);
+        assert_eq!(repeat.mode, RenderMode::Noop);
+        assert!(presented_receipts(&repeat, &panes).is_empty());
+        for (with, without) in [(eager, omitted), (repeat, repeat_omitted)] {
+            assert_eq!(with.key, without.key);
+            assert_eq!(with.unchanged, without.unchanged);
+            assert_eq!(with.mode, without.mode);
+            assert_eq!(with.damage, without.damage);
+            assert_eq!(with.damage_parts, without.damage_parts);
+            assert_eq!(with.damaged_rows, without.damaged_rows);
+            assert_eq!(with.software_damage, without.software_damage);
+            assert_eq!(with.panes[0].emit_rows, without.panes[0].emit_rows);
+            assert_eq!(presented_receipts(&with, &panes), presented_receipts(&without, &panes));
+        }
+    }
+}
+
 /// Both outputs must refresh once before either draw-free exit, not just on frames that draw.
 #[test]
 fn pane_layout_storage_refreshes_before_both_early_exits() {
