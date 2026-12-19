@@ -62,6 +62,85 @@ fn an_empty_row_has_no_runs_and_one_style_is_one_run() {
     assert_eq!(runs, [5]);
 }
 
+/// Count the borrowed list and run traversal only. Each entry must still point at its
+/// original cell, and each run must borrow the next slice rather than copying entries.
+#[track_caller]
+fn visible_list_allocations(row: &Row, mut columns: impl Iterator<Item = usize>) -> usize {
+    let ((), allocations) = crate::lib_tests::allocations_of(|| {
+        let cells = visible_cells(row);
+        let mut start = 0;
+        for run in row_shape_runs(&cells) {
+            let end = start + run.cells.len();
+            assert!(end > start && std::ptr::eq(run.cells, &cells[start..end]));
+            for &(column, source) in run.cells {
+                let expected = columns.next().expect("unexpected extra cell");
+                assert_eq!(usize::from(column), expected);
+                assert!(std::ptr::eq(source, &row[expected]));
+            }
+            start = end;
+        }
+        assert_eq!(start, cells.len());
+        assert_eq!(columns.next(), None);
+    });
+    allocations
+}
+
+/// A fresh heap list is the positive control. Common ASCII rows need no heap storage,
+/// including the last eligible column at the inline boundary.
+#[test]
+fn visible_list_common_rows_allocate_nothing() {
+    let plain = cell('x', CellFlags::empty(), Color::Default);
+    let (control, calls) = crate::lib_tests::allocations_of(|| vec![(0u16, &plain); 80]);
+    assert_eq!(std::hint::black_box(&control).len(), 80);
+    assert_eq!(calls, 1);
+    let counts = [0, 1, 40, 80, 120, 128].map(|width| {
+        let row = Row::from_flat(vec![plain.clone(); width]);
+        visible_list_allocations(&row, 0..width)
+    });
+    assert_eq!(counts, [0; 6]);
+}
+
+/// Crossing the inline boundary must not repeatedly grow the list or lose its prefix.
+#[test]
+fn visible_list_long_rows_allocate_at_most_once() {
+    let counts = [129, 256, 4096].map(|width| {
+        let row = Row::from_flat(vec![cell('x', CellFlags::empty(), Color::Default); width]);
+        visible_list_allocations(&row, 0..width)
+    });
+    assert!(counts.iter().all(|&calls| calls <= 1), "allocation counts: {counts:?}");
+}
+
+/// Image gaps and wide continuations do not consume inline slots. A wide lead bridges
+/// its continuation, while the marked letter and the arrow keep their shaping triggers.
+#[test]
+fn visible_list_sparse_rows_count_only_eligible_cells() {
+    let plain = CellFlags::empty();
+    let bold = CellFlags::BOLD;
+    let placeholder = sonicterm_render_model::kitty_placeholder::PLACEHOLDER;
+    let mut input = vec![cell(placeholder, plain, Color::Default); 4096];
+    input[0] = cell('a', plain, Color::Default);
+    input[127] = cell('中', CellFlags::WIDE, Color::Default);
+    input[128] = continuation(plain);
+    input[129] = cell('b', plain, Color::Default);
+    input[130] = cell('e', bold, Color::Default);
+    input[130].set_extras(Some("\u{301}".into()));
+    input[4094] = cell('-', bold, Color::Default);
+    input[4095] = cell('>', bold, Color::Default);
+    let row = Row::from_flat(input);
+    let calls = visible_list_allocations(&row, [0, 127, 129, 130, 4094, 4095].into_iter());
+    // Inspect owned text outside the allocation scope.
+    assert_eq!(
+        __row_shape_runs(&row),
+        [
+            ("a".to_owned(), false, false, true),
+            ("中b".to_owned(), false, false, false),
+            ("e\u{301}".to_owned(), true, false, false),
+            ("->".to_owned(), true, false, false),
+        ]
+    );
+    assert_eq!(calls, 0);
+}
+
 /// Measure only the two owned outputs, not fixture construction, run grouping or the oracle.
 #[track_caller]
 fn check_materialization(cells: &[(u16, &Cell)], expected: &str, expected_columns: &[u16]) {

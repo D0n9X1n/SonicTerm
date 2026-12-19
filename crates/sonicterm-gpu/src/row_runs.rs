@@ -19,19 +19,58 @@ pub(crate) struct ShapeRun<'row, 'cells> {
     pub(crate) style: RunStyle,
 }
 
+const INLINE_CELLS: usize = 128;
+
+/// One row's borrowed shaping input. Boxing the inline array would allocate on common misses.
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum VisibleCells<'row> {
+    Inline { entries: [(u16, &'row Cell); INLINE_CELLS], used: usize },
+    Spill(Vec<(u16, &'row Cell)>),
+}
+
+impl<'row> std::ops::Deref for VisibleCells<'row> {
+    type Target = [(u16, &'row Cell)];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Inline { entries, used } => &entries[..*used],
+            Self::Spill(entries) => entries,
+        }
+    }
+}
+
 /// The row's visible cells with their original column indices: every cell except a wide
 /// character's continuation, which belongs to the cell before it, and a kitty placeholder cell,
 /// whose picture the image phase draws. A placeholder is an unassigned private-use codepoint, so
 /// shaping it would only search every fallback font and draw tofu over the image.
-pub(crate) fn visible_cells(row: &Row) -> Vec<(u16, &Cell)> {
-    row.iter()
-        .enumerate()
-        .filter(|(_, cell)| {
-            !cell.flags.contains(CellFlags::WIDE_CONT)
-                && !sonicterm_render_model::kitty_placeholder::is_placeholder(cell)
-        })
-        .map(|(col, cell)| (col as u16, cell))
-        .collect()
+pub(crate) fn visible_cells(row: &Row) -> VisibleCells<'_> {
+    let eligible = |cell: &Cell| {
+        !cell.flags.contains(CellFlags::WIDE_CONT)
+            && !sonicterm_render_model::kitty_placeholder::is_placeholder(cell)
+    };
+    let mut visible = row.iter().enumerate().filter(|(_, cell)| eligible(cell));
+    let Some((col, first)) = visible.next() else {
+        // When: no visible cell can seed the array, an empty Vec needs no allocation.
+        return VisibleCells::Spill(Vec::new());
+    };
+    // Only the used prefix is exposed. Padding repeats a reference, never the cell's extras.
+    let mut entries = [(col as u16, first); INLINE_CELLS];
+    let mut used = 1;
+    for (col, cell) in visible.by_ref().take(INLINE_CELLS - 1) {
+        entries[used] = (col as u16, cell);
+        used += 1;
+    }
+    let Some((col, cell)) = visible.next() else {
+        // When: `visible.next()` is `None`, no cell beyond the inline prefix needs a heap list.
+        return VisibleCells::Inline { entries, used };
+    };
+    // Count only the unvisited suffix so a sparse row spills once without reserving its raw width.
+    let remaining = row.get_range(col + 1, row.len()).filter(|cell| eligible(cell)).count();
+    let mut spill = Vec::with_capacity(used + 1 + remaining);
+    spill.extend_from_slice(&entries);
+    spill.push((col as u16, cell));
+    spill.extend(visible.map(|(col, cell)| (col as u16, cell)));
+    VisibleCells::Spill(spill)
 }
 
 /// Cut `cells` into style runs, in order. Each run extends while bold and italic hold and ends at

@@ -618,6 +618,10 @@ misses. Random keys stop offline collision searches; a 64-bit collision is
 still possible, and is the one case in which this probabilistic cache replays a
 wrong row until eviction.
 
+On a row cache miss, the temporary shaping list keeps up to 128 borrowed cells
+and their original columns on the stack. Wide continuations and kitty placeholders
+do not count. Longer lists use one heap allocation sized to the filtered count.
+
 Only complete rows are admitted. A row in which the atlas refused a glyph, a
 block glyph drew nothing, a style run failed to shape, or no shaper or
 rasterizer was available is drawn from its local buffer and not cached; every
