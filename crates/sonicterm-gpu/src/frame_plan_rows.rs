@@ -229,11 +229,41 @@ pub(super) fn meets(left: PixelRect, right: PixelRect) -> bool {
 /// Whether every row of `pane` a partial frame could leave unemitted has a valid record. Dirty
 /// slots are always emitted, and a pane with no pixels on the surface draws no row.
 pub(super) fn records_complete(pane: &PlannedPane) -> bool {
-    pane.full_clip.is_none()
-        || (0..pane.row_count).all(|slot| {
-            pane.row_ink.get(usize::from(slot)).is_some_and(Option::is_some)
-                || pane.dirty_slots.contains(&slot)
-        })
+    if pane.full_clip.is_none() {
+        // When: full_clip is absent, no row can contribute pixels to this frame.
+        return true;
+    }
+    let mut missing = (0..pane.row_count)
+        .filter(|&slot| pane.row_ink.get(usize::from(slot)).is_none_or(Option::is_none))
+        .peekable();
+    if missing.peek().is_none() {
+        // When: missing is empty, valid ink proves every row without reading dirty slots.
+        return true;
+    }
+    // Grid dirt maps in ascending order, but caller-supplied metadata need not. Preserve
+    // its order and duplicates for the emission and acknowledgement passes.
+    let ordered = pane.dirty_slots.is_sorted_by(|left, right| {
+        #[cfg(test)]
+        records_tests::count(1);
+        left <= right
+    });
+    if !ordered {
+        // When: ordered is false, an earlier entry may still cover a later missing slot.
+        return missing.all(|slot| {
+            #[cfg(test)]
+            records_tests::count_lookup(&pane.dirty_slots, slot);
+            pane.dirty_slots.contains(&slot)
+        });
+    }
+    // Missing slots strictly increase, so each match and every smaller candidate are spent.
+    let mut dirty = pane.dirty_slots.iter().copied();
+    missing.all(|slot| {
+        dirty.find(|&candidate| {
+            #[cfg(test)]
+            records_tests::count(1);
+            candidate >= slot
+        }) == Some(slot)
+    })
 }
 
 /// The rows a partial plan assembles for `pane`: every dirty slot, every slot whose padded strip
@@ -272,6 +302,10 @@ pub(super) fn partial_emit_rows(
     }
     emit
 }
+
+#[cfg(test)]
+#[path = "frame_plan_rows_records_tests.rs"]
+mod records_tests;
 
 #[cfg(test)]
 #[path = "frame_plan_rows_tests.rs"]
