@@ -342,8 +342,11 @@ impl FramePlan {
     ) -> Self {
         let surface =
             PixelRect { x: 0, y: 0, w: facts.window.width.max(1), h: facts.window.height.max(1) };
-        let mut identities = Vec::new();
-        let mut panes = Vec::new();
+        let inputs = inputs.into_iter();
+        // The renderer maps a slice, so the lower bound is exact without over-reserving for filters.
+        let minimum_panes = inputs.size_hint().0;
+        let mut identities = Vec::with_capacity(minimum_panes);
+        let mut panes = Vec::with_capacity(minimum_panes);
         let mut dirt = DamageParts::default();
         let mut damaged_rows = 0;
         let geometry = DamageGeometry {

@@ -52,6 +52,72 @@ fn full_and_noop_row_masks_add_no_per_pane_allocations() {
     }
 }
 
+/// A mapped slice supplies the pane count before assembly. Clean metadata has empty dirt and
+/// ink vectors, so mapping it once adds no allocations to the key, pane and damage storage.
+#[test]
+fn exact_pane_metadata_keeps_full_and_noop_allocations_flat() {
+    let counts = [1_usize, 4, 8, 16, 32].map(|pane_count| {
+        let mut frame = facts(false);
+        frame.window.width = 100 * pane_count as u32;
+        let active = pane_count / 2;
+        let inputs: Vec<_> = (0..pane_count)
+            .map(|index| PaneMetadata {
+                rect: PixelRect { x: (100 * index) as i32, y: 0, w: 100, h: 84 },
+                is_active: index == active,
+                ..live_pane((pane_count - index) as u64, 1)
+            })
+            .collect();
+        let warm = FramePlan::build(frame.clone(), inputs.iter().cloned(), None);
+        let calls = [RenderMode::Full, RenderMode::Noop].map(|mode| {
+            let previous = (mode == RenderMode::Noop).then_some(&warm.key);
+            let frame_facts = frame.clone();
+            let mut visits = 0;
+            let metadata = inputs.iter().map(|pane| {
+                visits += 1;
+                pane.clone()
+            });
+            assert_eq!(metadata.size_hint(), (pane_count, Some(pane_count)));
+            let (plan, allocations) = crate::lib_tests::allocations_of(|| {
+                FramePlan::build(frame_facts, metadata, previous)
+            });
+            assert_eq!(visits, pane_count);
+            assert_eq!((plan.mode, plan.active_index), (mode, active));
+            let ids = inputs.iter().map(|pane| pane.id);
+            assert!(plan.panes.iter().map(|pane| pane.id).eq(ids.clone()));
+            assert!(plan.key.panes.iter().map(|pane| pane.id).eq(ids));
+            allocations
+        });
+        eprintln!("panes={pane_count} metadata allocations[Full,Noop]={calls:?}");
+        calls
+    });
+    assert!(counts[0].iter().all(|&count| count > 0), "the counter sees plan storage");
+    for calls in &counts[1..] {
+        assert_eq!(*calls, counts[0], "more clean panes must not grow the allocation count");
+    }
+}
+
+/// A streaming source has no upper bound; filtering a long source can leave a loose one.
+/// Both must plan the same panes without reserving space for all rejected candidates.
+#[test]
+fn inexact_pane_hints_preserve_order_and_active_position() {
+    let inputs = [sixteen_row_pane(9, 100, None), sixteen_row_pane(7, 0, None)];
+    let first = FramePlan::build(sixteen_row_facts(), inputs.clone(), None);
+    let mut source = inputs.iter().cloned();
+    let stream = std::iter::from_fn(|| source.next());
+    assert_eq!(stream.size_hint(), (0, None));
+    let filtered = (0..1024).filter_map(|index| inputs.get(index).cloned());
+    assert_eq!(filtered.size_hint(), (0, Some(1024)));
+    for plan in [
+        FramePlan::build(sixteen_row_facts(), stream, Some(&first.key)),
+        FramePlan::build(sixteen_row_facts(), filtered, Some(&first.key)),
+    ] {
+        assert_eq!(plan.key, first.key);
+        assert_eq!((plan.mode, plan.active_index), (RenderMode::Noop, 1));
+        assert!(plan.panes.iter().map(|pane| pane.id).eq([9, 7]));
+        assert!(plan.panes.capacity() < 1024 && plan.key.panes.capacity() < 1024);
+    }
+}
+
 /// Planner metadata can exceed the grid limit. The last dirty slot still emits below the
 /// surface, but a wholly clipped sibling never earns a receipt, even after fallback.
 #[test]
