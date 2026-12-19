@@ -46,7 +46,7 @@ pub struct RendererRetention {
     /// Windows software presentation buffer. Zero elsewhere.
     pub software_frame: ResourceAmount,
     /// Reused per-frame vertex assembly storage of the presentation pipeline, plus both atlas
-    /// uploads' dirty and coalesced rect lists. CPU memory, so the GPU-buffer exclusion does not
+    /// uploads' rect lists and staging buffers. CPU memory, so the GPU-buffer exclusion does not
     /// cover it; one item while the vertex scratch holds an allocation.
     pub vertex_scratch: ResourceAmount,
     /// Per-row ink records of the presented frame and one frame's staging; items are records.

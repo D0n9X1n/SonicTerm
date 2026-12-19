@@ -63,7 +63,7 @@ impl GpuRenderer {
         // to viewport rows, so the highlight follows the TEXT when scrolled.
         let geometry = SelectionGeometry {
             view_top_abs: plan.active_view_top_abs,
-            grid_size: (grid.rows, grid.cols),
+            grid_size: (grid.rows(), grid.cols()),
             origin: (active_origin_x, active_origin_y),
             cell_size: (self.cell_w, self.cell_h),
             // Pane rect_px is the source of truth — see note above.
@@ -104,7 +104,7 @@ impl GpuRenderer {
                     active_origin_x,
                     active_origin_y,
                     plan.active_view_top_abs,
-                    grid.rows as usize,
+                    grid.rows() as usize,
                     grid.scrollback_evicted(),
                     theme,
                     sw,
@@ -180,12 +180,12 @@ impl GpuRenderer {
                 let mut cx = active_snapped_cell_x
                     .get(cur_col_clamped)
                     .copied()
-                    .unwrap_or(active_origin_x + f32::from(grid.cursor.col) * self.cell_w);
+                    .unwrap_or(active_origin_x + f32::from(grid.cursor().col) * self.cell_w);
                 let cw = active_snapped_cell_x
                     .get(end_col)
                     .map(|r| r - cx)
                     .unwrap_or(self.cell_w * cursor_span as f32);
-                let mut cy = active_origin_y + f32::from(grid.cursor.row) * self.cell_h;
+                let mut cy = active_origin_y + f32::from(grid.cursor().row) * self.cell_h;
                 let mut cw = cw;
                 // A gliding cursor draws at its sampled position, in the pane's cell units; at the
                 // glide's end the sample is `None` and the snapped cell edges above apply exactly.

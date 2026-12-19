@@ -7,7 +7,7 @@
 
 use std::{
     collections::HashMap,
-    sync::atomic::Ordering,
+    sync::{self, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -56,11 +56,14 @@ pub(super) struct PaneGeneration {
     pub(super) generation: u64,
 }
 
+/// Bound each window's idle scheduler storage, not the number of panes an attempt can cover.
+pub(super) const RETAINED_PANES: usize = 256;
+
 /// Snapshot taken before the attempt's first parser or image lock.
 #[derive(Debug, Clone)]
 pub(super) struct FrameSnapshot {
     pub(super) causes: CauseSnapshot,
-    pub(super) panes: Vec<PaneGeneration>,
+    pub(super) panes: sync::Arc<Vec<PaneGeneration>>,
 }
 
 /// Scheduling disposition read before the typed renderer outcome is consumed.
@@ -152,6 +155,8 @@ pub(crate) struct WindowRedrawState {
     pub(super) resize_pending: bool,
     /// A reconfigured or recreated surface not yet presented; it forces frames through a hold.
     pub(super) surface_recovery_pending: bool,
+    /// Refill only when no attempt or clone still borrows the previous generations.
+    generation_buffer: Option<sync::Arc<Vec<PaneGeneration>>>,
     /// Each visible pane's reset count read for the attempt in flight, credited on success.
     pub(super) attempt_sync_resets: Vec<(u64, u64)>,
     /// This window's frame counters; `Some` only when its App's gate is on.
@@ -202,6 +207,7 @@ impl Default for WindowRedrawState {
             sync_stretch_start: None,
             resize_pending: false,
             surface_recovery_pending: false,
+            generation_buffer: None,
             attempt_sync_resets: Vec::new(),
             timeline: super::echo_timeline::WindowTimeline::default(),
             #[cfg(target_os = "macos")]
@@ -273,7 +279,7 @@ pub(super) struct DueWork {
 
 /// Record captured pane identities through a field-split borrow, not the whole window.
 pub(super) fn settle_pane_generations(panes: &mut crate::app::PaneMap, snapshot: &FrameSnapshot) {
-    for captured in &snapshot.panes {
+    for captured in snapshot.panes.iter() {
         if let Some(pane) = panes.get_mut(&captured.id) {
             pane.observed_output_generation = captured.generation;
         }
@@ -286,18 +292,26 @@ impl WindowState {
         self.redraw.mark(cause);
     }
 
-    /// Read only this window's pane output atomics before any collection locks.
+    /// Capture all panes, including hidden ones, before collection locks. Settlement looks up IDs, not positions.
     // Ordering: output_generation Acquire pairs with the worker's after-batch Release publication.
-    pub(super) fn capture_redraw_snapshot(&self) -> FrameSnapshot {
-        let mut panes: Vec<_> = self
-            .panes
-            .iter()
-            .map(|(id, pane)| PaneGeneration {
-                id: *id,
-                generation: pane.output_generation.load(Ordering::Acquire),
-            })
-            .collect();
-        panes.sort_unstable_by_key(|pane| pane.id);
+    pub(super) fn capture_redraw_snapshot(&mut self) -> FrameSnapshot {
+        let generations = self.panes.iter().map(|(&id, pane)| PaneGeneration {
+            id,
+            generation: pane.output_generation.load(Ordering::Acquire),
+        });
+        let mut panes = self.redraw.generation_buffer.take().unwrap_or_default();
+        if let Some(buffer) = sync::Arc::get_mut(&mut panes) {
+            buffer.clear();
+            // Geometric growth could evict a still-in-range buffer just past half the cap.
+            buffer.reserve_exact(generations.len());
+            buffer.extend(generations);
+        } else {
+            // When: a snapshot still shares panes, rebuild from the atomics without copying its old values.
+            panes = sync::Arc::new(generations.collect());
+        }
+        if panes.capacity() <= RETAINED_PANES {
+            self.redraw.generation_buffer = Some(sync::Arc::clone(&panes));
+        }
         FrameSnapshot { causes: self.redraw.snapshot(), panes }
     }
 
@@ -308,12 +322,16 @@ impl WindowState {
             // When: `tab` is absent, no visible output can authorize a frame burst.
             return false;
         };
-        let ids = tab.tree.zoomed_pane_id().map_or_else(|| tab.tree.leaves(), |id| vec![id]);
-        ids.into_iter().any(|id| {
-            self.panes.get(&id).is_some_and(|pane| {
-                pane.output_generation.load(Ordering::Acquire) != pane.observed_output_generation
-            })
-        })
+        let mut advanced = false;
+        super::frame_counters::for_each_shown_pane(&tab.tree, &mut |id| {
+            // The visitor walks the tree, but one positive result ends the atomic reads.
+            advanced = advanced
+                || self.panes.get(&id).is_some_and(|pane| {
+                    pane.output_generation.load(Ordering::Acquire)
+                        != pane.observed_output_generation
+                });
+        });
+        advanced
     }
 
     /// Preserve newly published output while acknowledging exactly the pre-lock snapshot.
@@ -322,22 +340,21 @@ impl WindowState {
     }
 
     /// Capture this window's future transitions with stable tab and command identities.
-    pub(super) fn command_badge_due(&self, id: WindowId, now: Instant) -> Vec<DueWork> {
+    pub(super) fn command_badge_due(
+        &self,
+        id: WindowId,
+        now: Instant,
+    ) -> impl Iterator<Item = DueWork> + '_ {
         let active = self.tabs.active_index();
-        self.tabs
-            .tabs()
-            .iter()
-            .enumerate()
-            .filter_map(|(index, tab)| {
-                let (transition, deadline) =
-                    BadgeTransition::capture(&tab.command, now, index == active)?;
-                Some(DueWork {
-                    owner: Some(id),
-                    cause: DueCause::CommandBadge { tab: tab.id, transition },
-                    deadline,
-                })
+        self.tabs.tabs().iter().enumerate().filter_map(move |(index, tab)| {
+            let (transition, deadline) =
+                BadgeTransition::capture(&tab.command, now, index == active)?;
+            Some(DueWork {
+                owner: Some(id),
+                cause: DueCause::CommandBadge { tab: tab.id, transition },
+                deadline,
             })
-            .collect()
+        })
     }
 }
 
@@ -614,7 +631,11 @@ impl App {
 
     /// Fold due work by identity, servicing only elapsed contributors and coalescing each owner's request.
     pub(super) fn service_redraw_due(&mut self, now: Instant) {
-        let due = std::mem::take(&mut self.redraw_due);
+        if !self.redraw_due.iter().any(|work| work.deadline <= now) {
+            // When: every deadline is still ahead of now, keep the armed list intact for the next event.
+            return;
+        }
+        let mut due = std::mem::take(&mut self.redraw_due);
         let mut repaint: HashMap<WindowId, Vec<RedrawCause>> = HashMap::new();
         if due.iter().any(|work| work.deadline <= now && work.cause == DueCause::Scrollbar) {
             // Only owners whose bar changed get a frame; activity or a hold
@@ -623,12 +644,8 @@ impl App {
                 repaint.entry(id).or_default().push(RedrawCause::Scrollbar);
             }
         }
-        for work in due {
-            if work.deadline > now {
-                // When: `work.deadline` is later than `now`, preserve that owner without waking it early.
-                self.redraw_due.push(work);
-                continue;
-            }
+        // Extract in armed order and compact future entries in place, including duplicates.
+        for work in due.extract_if(.., |work| work.deadline <= now) {
             match work.cause {
                 #[cfg(target_os = "macos")]
                 DueCause::SurfaceProbe => {
@@ -711,6 +728,10 @@ impl App {
                 }
             }
         }
+        // Handlers update owner state, not the armed list. A handler that schedules deadlines
+        // directly would need to merge them with the survivors before restoring the list.
+        debug_assert!(self.redraw_due.is_empty());
+        self.redraw_due = due;
         for (id, causes) in repaint {
             self.repaint_owner(id, &causes);
         }
@@ -737,6 +758,10 @@ impl App {
 #[cfg(test)]
 #[path = "redraw_tests.rs"]
 mod redraw_tests;
+
+#[cfg(test)]
+#[path = "redraw_bookkeeping_tests.rs"]
+mod redraw_bookkeeping_tests;
 
 // The fake dispatch clock and paced owners are shared with the display-link tests; `redraw` is
 // private to `app`, so this public declaration reaches no further than `app`.

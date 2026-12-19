@@ -17,7 +17,7 @@ fn present_rows(table: &mut RowInkTable, pane_id: u64, rows: u16) {
         let top = i32::from(slot) * 20;
         table.stage(pane_id, slot, ink(rect(0, top, 100, 20), u64::from(slot), 1));
     }
-    table.commit(&[(pane_id, rows)]);
+    table.commit([(pane_id, rows)].as_slice());
 }
 
 /// Dirty content may change its stamp, but erased and new overhangs both need repainting.
@@ -50,7 +50,7 @@ fn staged_records_count_only_once_committed() {
     table.begin_frame();
     assert_eq!(table.valid_rect(7, 0, 20, Some(3)), None, "an unpresented stage is discarded");
     table.stage(7, 0, ink(rect(0, 0, 100, 20), 20, 3));
-    table.commit(&[(7, 4)]);
+    table.commit([(7, 4)].as_slice());
     assert_eq!(table.valid_rect(7, 0, 20, Some(3)), Some(rect(0, 0, 100, 20)));
     assert_eq!(table.len(), 1);
 }
@@ -63,7 +63,7 @@ fn a_non_emitted_row_keeps_its_record_and_an_emitted_row_replaces_it() {
     present_rows(&mut table, 7, 4);
     table.begin_frame();
     table.stage(7, 1, ink(rect(4, 22, 10, 8), 1, 2));
-    table.commit(&[(7, 4)]);
+    table.commit([(7, 4)].as_slice());
     assert_eq!(table.valid_rect(7, 0, 0, Some(1)), Some(rect(0, 0, 100, 20)), "kept");
     assert_eq!(table.valid_rect(7, 1, 1, Some(2)), Some(rect(4, 22, 10, 8)), "replaced");
     assert_eq!(table.len(), 4);
@@ -80,7 +80,7 @@ fn one_staged_record_per_row_merges_its_background_and_decorations() {
     table.merge_staged(staged, rect(0, 44, 100, 20));
     table.merge_staged(staged, PixelRect { x: 500, y: 500, w: 0, h: 0 });
     assert_eq!(table.staged_len(), 1);
-    table.commit(&[(7, 4)]);
+    table.commit([(7, 4)].as_slice());
     assert_eq!(table.valid_rect(7, 2, 2, Some(9)), Some(rect(0, 40, 100, 30)));
 }
 
@@ -95,7 +95,7 @@ fn a_decorated_row_stays_one_staged_record() {
         table.merge_staged(staged, rect(run * 2, 18, 2, 3));
     }
     assert_eq!(table.staged_len(), 1);
-    table.commit(&[(7, 1)]);
+    table.commit([(7, 1)].as_slice());
     assert_eq!(table.valid_rect(7, 0, 0, Some(1)), Some(rect(0, 0, 100, 21)));
 }
 
@@ -113,7 +113,7 @@ fn staging_capacity_is_reused_across_frames() {
         assert_eq!(table.staged_capacity(), capacity);
         table.begin_frame();
         table.stage(7, 5, ink(rect(0, 100, 100, 20), 5, 2));
-        table.commit(&[(7, 200)]);
+        table.commit([(7, 200)].as_slice());
         assert_eq!(table.staged_capacity(), capacity, "a narrow frame keeps the allocation");
     }
 }
@@ -128,7 +128,7 @@ fn an_empty_row_has_an_empty_record_rather_than_none() {
         0,
         RowInk { rect: PixelRect { x: 0, y: 0, w: 0, h: 0 }, abs_row: 30, content_seq: None },
     );
-    table.commit(&[(7, 1)]);
+    table.commit([(7, 1)].as_slice());
     let record = table.valid_rect(7, 0, 30, None).expect("an empty row is recorded");
     assert!(record.is_empty());
 }
@@ -141,7 +141,7 @@ fn a_changed_content_stamp_or_absolute_row_invalidates_a_record() {
     let mut table = RowInkTable::default();
     table.begin_frame();
     table.stage(7, 3, ink(rect(0, 60, 100, 20), 23, 5));
-    table.commit(&[(7, 4)]);
+    table.commit([(7, 4)].as_slice());
     assert!(table.valid_rect(7, 3, 23, Some(5)).is_some());
     assert_eq!(table.valid_rect(7, 3, 23, Some(6)), None, "content stamp changed");
     assert_eq!(table.valid_rect(7, 3, 24, Some(5)), None, "slot shows another absolute row");
@@ -159,11 +159,11 @@ fn records_of_closed_panes_and_vanished_slots_are_dropped() {
     for (pane_id, slot) in [(7, 0), (7, 3), (9, 0)] {
         table.stage(pane_id, slot, ink(rect(0, 0, 1, 1), u64::from(slot), 1));
     }
-    table.commit(&[(7, 4), (9, 1)]);
+    table.commit([(7, 4), (9, 1)].as_slice());
     assert_eq!(table.len(), 3);
     // Pane 9 closed and pane 7 shrank to three rows.
     table.begin_frame();
-    table.commit(&[(7, 3)]);
+    table.commit([(7, 3)].as_slice());
     assert_eq!(table.len(), 1);
     assert!(table.valid_rect(7, 0, 0, Some(1)).is_some());
     table.drop_pane(7);
@@ -242,7 +242,7 @@ fn valid_records_follow_the_grids_rows_and_content_stamps() {
     for (slot, strip) in (0..3).zip(strips) {
         table.stage_row(7, slot, &grid, 0, strip);
     }
-    table.commit(&[(7, 3)]);
+    table.commit([(7, 3)].as_slice());
     assert_eq!(table.valid_records(7, &grid, 0, 3), strips.map(Some));
     assert_eq!(table.valid_records(9, &grid, 0, 3), [None; 3], "another pane has none");
 
@@ -263,7 +263,7 @@ fn committed_rect_reads_the_committed_record_only() {
     table.begin_frame();
     table.stage(7, 2, ink(rect(0, 40, 100, 20), 2, 5));
     assert_eq!(table.committed_rect(7, 2), None, "a staged record is not committed");
-    table.commit(&[(7, 4)]);
+    table.commit([(7, 4)].as_slice());
     assert_eq!(table.committed_rect(7, 2), Some(rect(0, 40, 100, 20)));
     assert_eq!(table.committed_rect(7, 1), None);
     table.drop_pane(7);
@@ -300,6 +300,31 @@ fn release_all_returns_to_a_new_tables_figures() {
     assert_eq!(table.retained_amount(), RowInkTable::default().retained_amount());
     table.begin_frame();
     table.stage(7, 0, ink(rect(0, 0, 100, 20), 20, 3));
-    table.commit(&[(7, 4)]);
+    table.commit([(7, 4)].as_slice());
     assert_eq!(table.valid_rect(7, 0, 20, Some(3)), Some(rect(0, 0, 100, 20)));
+}
+
+/// Software damage unions old and new ink from the captured edit, ignoring later live mutations.
+#[test]
+fn frozen_edit_ink_uses_the_captured_stamps() {
+    use sonicterm_render_model::boundary::grid::grid::Grid;
+    use sonicterm_render_model::GridRead;
+    let mut grid = Grid::new(8, 3);
+    let mut table = RowInkTable::default();
+    for slot in 0..3 {
+        table.stage_row(7, slot, &grid, 0, rect(0, 20 * i32::from(slot), 80, 20));
+    }
+    table.commit([(7, 3)].as_slice());
+    grid.row_mut(1)[0].ch = 'X';
+    let view = grid.freeze_view(None);
+    grid.row_mut(0)[0].ch = 'Y';
+    let frozen = GridRead::Frozen(&view);
+    table.begin_frame();
+    for slot in 0..3 {
+        let ink =
+            if slot == 1 { rect(4, 15, 40, 27) } else { rect(0, 20 * i32::from(slot), 80, 20) };
+        table.stage_row(7, slot, frozen, 0, ink);
+    }
+    assert_eq!(table.software_edit_ink(7, 3, 0, 1), Some(rect(0, 15, 80, 27)));
+    assert_ne!(table.valid_records(7, frozen, 0, 3), table.valid_records(7, &grid, 0, 3));
 }

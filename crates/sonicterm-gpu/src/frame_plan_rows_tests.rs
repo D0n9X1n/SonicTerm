@@ -2,6 +2,232 @@
 
 use super::super::frame_plan_tests::*;
 use super::*;
+use sonicterm_render_model::boundary::grid::grid::MAX_GRID_AXIS;
+
+/// Zero rows remove just the emission payload. Keep the same clean panes, geometry and mode so
+/// the plan's key, pane and damage allocations cancel out of each comparison.
+#[test]
+fn full_and_noop_row_masks_add_no_per_pane_allocations() {
+    let measurements = [1_u32, 4, 32].map(|pane_count| {
+        let mut frame = facts(false);
+        frame.window.width = 100 * pane_count;
+        let counts = [0, 1, 24, MAX_GRID_AXIS].map(|rows| {
+            let inputs: Vec<_> = (0..pane_count)
+                .map(|index| PaneMetadata {
+                    rows,
+                    rect: PixelRect { x: (100 * index) as i32, y: 0, w: 100, h: 84 },
+                    is_active: index == 0,
+                    ..live_pane(u64::from(index) + 1, 1)
+                })
+                .collect();
+            let warm = FramePlan::build(frame.clone(), inputs.clone(), None);
+            [RenderMode::Full, RenderMode::Noop].map(|mode| {
+                let full = mode == RenderMode::Full;
+                let previous = (!full).then_some(&warm.key);
+                let (frame_facts, metadata) = (frame.clone(), inputs.clone());
+                let (plan, allocations) = crate::lib_tests::allocations_of(|| {
+                    FramePlan::build(frame_facts, metadata, previous)
+                });
+                assert_eq!(plan.mode, mode);
+                assert_eq!(plan.panes.len(), inputs.len());
+                for (index, pane) in plan.panes.iter().enumerate() {
+                    assert_eq!(pane.emit_rows.len(), usize::from(rows));
+                    assert!(pane.emit_rows.iter().all(|&emit| emit == full));
+                    assert_eq!(
+                        plan.acknowledged_rows(index, pane.id, 1),
+                        full.then_some(sonicterm_render_model::AckRows::All)
+                    );
+                }
+                allocations
+            })
+        });
+        eprintln!(
+            "panes={pane_count} rows=[0,1,24,{MAX_GRID_AXIS}] allocations[Full,Noop]={counts:?}"
+        );
+        counts
+    });
+    for counts in measurements {
+        assert!(counts[0].iter().all(|&count| count > 0), "the counter sees plan storage");
+        assert_eq!(counts, [counts[0]; 4]);
+    }
+}
+
+/// A mapped slice supplies the pane count before assembly. Clean metadata has empty dirt and
+/// ink vectors, so mapping it once adds no allocations to the key, pane and damage storage.
+#[test]
+fn exact_pane_metadata_keeps_full_and_noop_allocations_flat() {
+    let counts = [1_usize, 4, 8, 16, 32].map(|pane_count| {
+        let mut frame = facts(false);
+        frame.window.width = 100 * pane_count as u32;
+        let active = pane_count / 2;
+        let inputs: Vec<_> = (0..pane_count)
+            .map(|index| PaneMetadata {
+                rect: PixelRect { x: (100 * index) as i32, y: 0, w: 100, h: 84 },
+                is_active: index == active,
+                ..live_pane((pane_count - index) as u64, 1)
+            })
+            .collect();
+        let warm = FramePlan::build(frame.clone(), inputs.iter().cloned(), None);
+        let calls = [RenderMode::Full, RenderMode::Noop].map(|mode| {
+            let previous = (mode == RenderMode::Noop).then_some(&warm.key);
+            let frame_facts = frame.clone();
+            let mut visits = 0;
+            let metadata = inputs.iter().map(|pane| {
+                visits += 1;
+                pane.clone()
+            });
+            assert_eq!(metadata.size_hint(), (pane_count, Some(pane_count)));
+            let (plan, allocations) = crate::lib_tests::allocations_of(|| {
+                FramePlan::build(frame_facts, metadata, previous)
+            });
+            assert_eq!(visits, pane_count);
+            assert_eq!((plan.mode, plan.active_index), (mode, active));
+            let ids = inputs.iter().map(|pane| pane.id);
+            assert!(plan.panes.iter().map(|pane| pane.id).eq(ids.clone()));
+            assert!(plan.key.panes.iter().map(|pane| pane.id).eq(ids));
+            allocations
+        });
+        eprintln!("panes={pane_count} metadata allocations[Full,Noop]={calls:?}");
+        calls
+    });
+    assert!(counts[0].iter().all(|&count| count > 0), "the counter sees plan storage");
+    for calls in &counts[1..] {
+        assert_eq!(*calls, counts[0], "more clean panes must not grow the allocation count");
+    }
+}
+
+/// A streaming source has no upper bound; filtering a long source can leave a loose one.
+/// Both must plan the same panes without reserving space for all rejected candidates.
+#[test]
+fn inexact_pane_hints_preserve_order_and_active_position() {
+    let inputs = [sixteen_row_pane(9, 100, None), sixteen_row_pane(7, 0, None)];
+    let first = FramePlan::build(sixteen_row_facts(), inputs.clone(), None);
+    let mut source = inputs.iter().cloned();
+    let stream = std::iter::from_fn(|| source.next());
+    assert_eq!(stream.size_hint(), (0, None));
+    let filtered = (0..1024).filter_map(|index| inputs.get(index).cloned());
+    assert_eq!(filtered.size_hint(), (0, Some(1024)));
+    for plan in [
+        FramePlan::build(sixteen_row_facts(), stream, Some(&first.key)),
+        FramePlan::build(sixteen_row_facts(), filtered, Some(&first.key)),
+    ] {
+        assert_eq!(plan.key, first.key);
+        assert_eq!((plan.mode, plan.active_index), (RenderMode::Noop, 1));
+        assert!(plan.panes.iter().map(|pane| pane.id).eq([9, 7]));
+        assert!(plan.panes.capacity() < 1024 && plan.key.panes.capacity() < 1024);
+    }
+}
+
+// Count only the real acknowledgement and its independent clone, not plan or oracle storage.
+fn measured_row_mask(plan: &FramePlan, revision: u64, selected: &[usize]) -> [usize; 2] {
+    use crate::lib_tests::allocations_of;
+    use sonicterm_render_model::AckRows;
+
+    let (ack, calls) = allocations_of(|| plan.acknowledged_rows(0, 7, revision));
+    let (copy, clone_calls) = allocations_of(|| ack.clone());
+    assert_eq!(copy, ack);
+    let Some(AckRows::Rows(mask)) = ack else { panic!("expected an explicit row mask") };
+    assert!(mask.iter().eq(selected.iter().copied()), "selected {selected:?}");
+    [calls, clone_calls]
+}
+
+// The sibling's on-screen edit makes empty and wholly off-surface selections presentable.
+fn measured_partial_mask(rows: u16, dirty: &[usize]) -> [usize; 2] {
+    let pane = PaneMetadata { rows, ..live_pane(7, 1) };
+    let plan =
+        seeded_edits(vec![(pane, dirty.to_vec()), (sixteen_row_pane(9, 100, None), vec![2])]);
+    assert_eq!(plan.mode, RenderMode::Partial);
+    measured_row_mask(&plan, 2, dirty)
+}
+
+// A low live row needs no heap words even when its viewport slot or pane height exceeds 128.
+#[test]
+fn row_mask_partial_and_pinned_low_rows_need_no_allocations() {
+    use crate::lib_tests::allocations_of;
+    use sonicterm_render_model::AckRows;
+
+    let (_, control) = allocations_of(|| std::hint::black_box(vec![0_u64; 3]));
+    assert_eq!(control, 1);
+    let live = live_pane(7, 1);
+    let full = FramePlan::build(sixteen_row_facts(), [live.clone()], None);
+    let noop = FramePlan::build(sixteen_row_facts(), [live], Some(&full.key));
+    assert_eq!((full.mode, noop.mode), (RenderMode::Full, RenderMode::Noop));
+    assert_eq!(allocations_of(|| full.acknowledged_rows(0, 7, 1)), (Some(AckRows::All), 0));
+    assert_eq!(allocations_of(|| noop.acknowledged_rows(0, 7, 1)), (None, 0));
+
+    // Three history slots put row 127 at slot 130 and hide dirty row 128 entirely.
+    let pinned_costs = [&[][..], &[0, 63, 64, 127][..]].map(|visible| {
+        let mut dirty_rows = visible.to_vec();
+        dirty_rows.push(128);
+        let pane = PaneMetadata { rows: 131, dirty_rows, ..scrolled_back_pane() };
+        let pinned = FramePlan::build(tall_facts(false), [pane], None);
+        assert_eq!(pinned.mode, RenderMode::Full);
+        measured_row_mask(&pinned, 1, visible)
+    });
+    let partial_costs = [
+        measured_partial_mask(24, &[]),
+        measured_partial_mask(64, &[1, 63]),
+        measured_partial_mask(65, &[1, 64]),
+        measured_partial_mask(128, &[1, 63, 64, 127]),
+        measured_partial_mask(u16::MAX, &[1]),
+    ];
+    assert_eq!((partial_costs, pinned_costs), ([[0; 2]; 5], [[0; 2]; 2]));
+}
+
+// A low prefix followed by two adjacent high words needs only one spill, even when the
+// second word lies beyond the minimum capacity needed for the first.
+#[test]
+fn row_mask_partial_growth_keeps_adjacent_high_words_in_one_spill() {
+    for (first, next) in [(256, 320), (384, 448)] {
+        assert_eq!(measured_partial_mask(512, &[1, 127, first, next]), [1, 1], "row {first}");
+    }
+}
+
+// Jump straight to each high word, both from empty and after setting low bits.
+#[test]
+fn row_mask_partial_high_rows_spill_once_and_clone_once() {
+    let costs = [128, 4095, 65534].map(|high| {
+        let rows = u16::try_from(high + 1).unwrap();
+        [measured_partial_mask(rows, &[high]), measured_partial_mask(rows, &[1, 63, 64, 127, high])]
+    });
+    assert_eq!(costs, [[[1, 1]; 2]; 3]);
+}
+
+/// Planner metadata can exceed the grid limit. The last dirty slot still emits below the
+/// surface, but a wholly clipped sibling never earns a receipt, even after fallback.
+#[test]
+fn tall_row_masks_preserve_partial_edits_clipping_and_force_full() {
+    for rows in [MAX_GRID_AXIS, MAX_GRID_AXIS + 1, u16::MAX] {
+        let last = usize::from(rows) - 1;
+        let visible = PaneMetadata { rows, ..live_pane(7, 1) };
+        let clipped = PaneMetadata { rows, ..sixteen_row_pane(9, 300, None) };
+        let inputs = [visible.clone(), clipped.clone()];
+        let full = FramePlan::build(sixteen_row_facts(), inputs.clone(), None);
+        let noop = FramePlan::build(sixteen_row_facts(), inputs, Some(&full.key));
+        assert_eq!((full.mode, noop.mode), (RenderMode::Full, RenderMode::Noop));
+        for (plan, emit) in [(&full, true), (&noop, false)] {
+            for pane in &plan.panes {
+                assert_eq!(pane.emit_rows.len(), usize::from(rows));
+                assert!(pane.emit_rows.iter().all(|&value| value == emit));
+            }
+            assert_eq!(plan.acknowledged_rows(1, 9, 1), None);
+        }
+        let mut partial = seeded_edits(vec![(visible, vec![1, last]), (clipped, vec![last])]);
+        assert_eq!(partial.mode, RenderMode::Partial);
+        assert_eq!(emitted(&partial, 0), [1, last]);
+        assert!(emitted(&partial, 1).is_empty());
+        assert_eq!(partial.acknowledged_rows(0, 7, 2), Some(rows_ack([1, last])));
+        assert_eq!(partial.acknowledged_rows(1, 9, 2), None);
+        partial.force_full();
+        assert_eq!(partial.mode, RenderMode::Full);
+        for pane in &partial.panes {
+            assert_eq!(pane.emit_rows.len(), usize::from(rows));
+            assert!(pane.emit_rows.iter().all(|&emit| emit));
+        }
+        assert_eq!(partial.acknowledged_rows(0, 7, 2), Some(sonicterm_render_model::AckRows::All));
+        assert_eq!(partial.acknowledged_rows(1, 9, 2), None);
+    }
+}
 
 /// Coverage contract per mode: a Full plan emits every visible row; a Partial plan emits every
 /// row whose valid record meets the previous recolor bounds, so the tall glyph a block cursor
@@ -293,7 +519,7 @@ fn degraded_plans_are_never_partial() {
     }
 }
 
-/// A presented plan acknowledges per pane: `Full` every row, `Noop` nothing, and `Partial` the
+/// A presented plan acknowledges per pane: live `Full` every row, `Noop` nothing, and `Partial` the
 /// dirty live rows whose slot it emitted. A dirty slot whose padded strip lies wholly below the
 /// surface is still emitted and acknowledged; a dirty live row below a scrolled view has no slot
 /// and keeps its bit.
@@ -474,6 +700,60 @@ fn rows_whose_records_meet_the_cursor_cell_or_previous_recolor_are_emitted() {
     assert_eq!(emitted(&plan, 0), [3, 5, 12, 15]);
 }
 
+/// Count only widening, not growth of the output list. Check the appended parts as well as
+/// their union: a union alone hides swapped, duplicated or missing bounds.
+#[test]
+fn recolor_widening_preserves_part_order_without_temporary_allocations() {
+    use crate::lib_tests::allocations_of;
+
+    let old = recolored(TALL_GLYPH, 1);
+    let current = recolored(SHORT_GLYPH, 2);
+    let empty = RecolorRecord::default();
+    let (mut cursor, control) = allocations_of(|| ten_row_edit(false));
+    assert!(control > 0, "the counter sees construction of a real plan");
+    cursor.change.cursor = true;
+    let mut focus = ten_row_edit(false);
+    focus.change.focus = true;
+    let noop = transition(facts(false), facts(false), live_pane(7, 1));
+    assert_eq!(noop.mode, RenderMode::Noop);
+    let check = |mut plan: FramePlan, next, expected: &[PixelRect]| {
+        let start = plan.damage_parts.len();
+        let damage = expected.iter().copied().fold(plan.damage, PixelRect::union);
+        plan.damage_parts.reserve(2);
+        let ((), calls) = allocations_of(|| plan.widen_for_recolor(old, next));
+        assert_eq!(&plan.damage_parts[start..], expected);
+        assert_eq!(plan.damage, damage);
+        calls
+    };
+    let counts = [
+        check(ten_row_edit(false), current, &[TALL_GLYPH, SHORT_GLYPH]),
+        check(ten_row_edit(false), empty, &[TALL_GLYPH]),
+        check(ten_row_edit(false), old, &[]),
+        check(cursor, old, &[TALL_GLYPH]),
+        check(focus, old, &[TALL_GLYPH]),
+        check(noop, current, &[]),
+    ];
+    assert_eq!(counts, [0; 6]);
+}
+
+/// Bounded ink clips to the surface, not the active pane. Unbounded ink uses the active
+/// pane's visible portion, falling back to the surface when that pane is entirely outside.
+#[test]
+fn recolor_parts_clip_to_surface_and_resolve_the_active_pane() {
+    let edge = recolored(PixelRect { x: -5, y: 10, w: 12, h: 8 }, 1);
+    let clipped = PixelRect { x: 0, y: 10, w: 7, h: 8 };
+    let unknown = RecolorRecord { bounds: RecolorBounds::Unbounded, hash: 2 };
+    for left in [200, 300] {
+        let panes = [sixteen_row_pane(9, 0, None), sixteen_row_pane(7, left, None)];
+        let mut plan = FramePlan::build(sixteen_row_facts(), panes, None);
+        let fallback =
+            if left == 200 { PixelRect { x: 200, y: 0, w: 40, h: 324 } } else { plan.surface };
+        let start = plan.damage_parts.len();
+        plan.widen_for_recolor(edge, unknown);
+        assert_eq!(plan.damage_parts[start..], [clipped, fallback]);
+    }
+}
+
 /// After assembly the damage can still grow by the recolor and tab-title ink. A partial plan
 /// whose final damage reaches a non-emitted row's record must be reassembled `Full`, which emits
 /// every row and acknowledges every row; damage that stays on emitted rows needs no fallback.
@@ -615,4 +895,15 @@ fn status_line_change_keeps_full_frame_fallbacks() {
 
     let plan = transition(strip_facts(false), strip_facts(false), pane(7, 1));
     assert_eq!(plan.mode, RenderMode::Noop);
+}
+
+/// A full repaint of pinned history still leaves dirt below the last displayed live row.
+#[test]
+fn pinned_full_receipts_cover_only_drawn_live_rows() {
+    let pane = PaneMetadata { dirty_rows: vec![0, 20, 21, 23], ..scrolled_back_pane() };
+    for degraded in [false, true] {
+        let plan = FramePlan::build(tall_facts(degraded), [pane.clone()], None);
+        assert_eq!(plan.mode, RenderMode::Full);
+        assert_eq!(plan.acknowledged_rows(0, 7, 1), Some(rows_ack([0, 20])));
+    }
 }

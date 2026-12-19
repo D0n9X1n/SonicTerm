@@ -230,30 +230,24 @@ impl App {
     /// invariant failed; the owned provisional guard closes before that failure
     /// stops the move, while every token remains on the old owner.
     pub(super) fn reattribute_pane_owners(&mut self) {
-        let window_ids: Vec<WindowId> = self.registry.windows.keys().copied().collect();
-        for window_id in window_ids {
-            let Some(window) = self.registry.windows.get(&window_id) else {
-                // When: `window_id` no longer resolves, so no pane set remains
-                // whose owners could be reattributed.
-                continue;
-            };
+        for window in self.registry.windows.values_mut() {
             let Some(window_owner) = window.owner.as_ref().map(OwnerGuard::id) else {
                 // When: this `window` holds no owner, so there is no destination
                 // parent to move its pane owners onto.
                 continue;
             };
 
-            let misattributed: Vec<u64> = window
-                .panes
-                .iter()
-                .filter_map(|(pane_id, pane)| {
-                    let owner = pane.owner.as_ref()?.id();
-                    let parent = self.governor.snapshot(owner).ok()?.parent?;
-                    (parent != window_owner).then_some(*pane_id)
-                })
-                .collect();
-
-            for pane_id in misattributed {
+            for (&pane_id, pane) in window.panes.iter_mut() {
+                let Some(owner) = pane.owner.as_ref() else {
+                    // When: pane has no owner, reconciliation below handles its first registration.
+                    continue;
+                };
+                let parent =
+                    self.governor.snapshot(owner.id()).ok().and_then(|snapshot| snapshot.parent);
+                if parent.is_none_or(|id| id == window_owner) {
+                    // When: parent is unknown or already matches window_owner, no move is justified.
+                    continue;
+                }
                 let new_owner = match self.governor.create_child(
                     window_owner,
                     OwnerKind::AppPane,
@@ -273,21 +267,7 @@ impl App {
                     }
                 };
                 let provisional = OwnerGuard::new(self.governor.clone(), new_owner);
-                let transferred = {
-                    let Some(pane) = self
-                        .registry
-                        .windows
-                        .get_mut(&window_id)
-                        .and_then(|window| window.panes.get_mut(&pane_id))
-                    else {
-                        // When: `pane_id` vanished after the owner was created, the
-                        // empty provisional guard below must close it immediately.
-                        drop(provisional);
-                        continue;
-                    };
-                    install_transferred_pane_owner(pane, provisional)
-                };
-                match transferred {
+                match install_transferred_pane_owner(pane, provisional) {
                     Ok(stale) => drop(stale),
                     Err(error) => {
                         panic!(

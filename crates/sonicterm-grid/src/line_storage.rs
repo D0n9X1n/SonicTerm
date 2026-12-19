@@ -1,5 +1,14 @@
 use super::*;
 
+/// The box and its separately allocated extras follow each stored representative.
+pub(super) fn cell_fat_bytes(cell: &Cell) -> usize {
+    if !cell.has_fat() {
+        // When: `cell.has_fat()` is false, the cell owns no rare-attribute allocation.
+        return 0;
+    }
+    std::mem::size_of::<FatAttributes>() + cell.extras().map_or(0, str::len)
+}
+
 impl LineStorage {
     /// Build a `Cluster` storage from a flat slice, collapsing runs of equal
     /// cells. Always succeeds; for an all-distinct slice the result is the
@@ -83,23 +92,13 @@ impl LineStorage {
     /// enforced by the caller — this figure is uncached, so each call pays the
     /// full walk.
     pub fn fat_attribute_bytes(&self) -> usize {
-        let cell_bytes = |cell: &Cell| {
-            if !cell.has_fat() {
-                // When: `cell.has_fat()` is false, the cell owns no rare-attribute allocation.
-                return 0;
-            }
-            // The box itself, plus the separate allocation behind its
-            // `extras` pointer. `size_of::<FatAttributes>()` counts the
-            // `Box<str>` fat pointer, never the bytes it points at.
-            std::mem::size_of::<FatAttributes>() + cell.extras().map_or(0, str::len)
-        };
         match self {
             // A trimmed row stores its fill once, so a rare-attribute fill counts once.
             LineStorage::Flat(cells) | LineStorage::Trimmed { cells, .. } => {
-                cells.iter().map(cell_bytes).sum()
+                cells.iter().map(cell_fat_bytes).sum()
             }
             LineStorage::Cluster(clusters) => {
-                clusters.iter().map(|cluster| cell_bytes(&cluster.cell)).sum()
+                clusters.iter().map(|cluster| cell_fat_bytes(&cluster.cell)).sum()
             }
         }
     }
@@ -160,8 +159,8 @@ impl LineStorage {
         *self = LineStorage::Flat(cells);
     }
 
-    /// Lengthen a trimmed row to `new_len`, padding with `fill`. A pad equal to the stored fill
-    /// only widens the row; any other pad expands it to `Flat` with one exact reserve.
+    /// Matching padding changes only the width. A different pad can join a short prefix and
+    /// its stored fill as runs; longer or unprofitable rows expand with one exact reserve.
     pub(super) fn grow_trimmed(&mut self, new_len: usize, fill: Cell) {
         let LineStorage::Trimmed { cells, len } = self else {
             // When: the storage is not `Trimmed`, the caller's own path grows it.
@@ -173,6 +172,28 @@ impl LineStorage {
             return;
         }
         let old_len = *len;
+        if (1..=7).contains(&cells.len()) && cells.len() <= old_len {
+            // When: `cells` holds at most six prefix cells and one fill, the pad fits in eight runs.
+            // Only inline bytes count toward the savings floors.
+            let run_count = cells.chunk_by(same_as_fill).count() + 1;
+            let flat_bytes = new_len.saturating_mul(std::mem::size_of::<Cell>());
+            let saving = flat_bytes.saturating_sub(run_count * std::mem::size_of::<Cluster>());
+            if saving >= MIN_TRIM_SAVING_BYTES && saving >= flat_bytes.div_ceil(4) {
+                // When: saving meets both floors, move representatives straight into the final buffer.
+                let mut runs: Vec<Cluster> = Vec::with_capacity(run_count);
+                let repeats = old_len - cells.len();
+                for cell in std::mem::take(cells) {
+                    match runs.last_mut() {
+                        Some(last) if last.cell == cell => last.count += 1,
+                        _ => runs.push(Cluster { cell, count: 1 }),
+                    }
+                }
+                runs.last_mut().expect("trim includes one fill").count += repeats;
+                runs.push(Cluster { cell: fill, count: new_len - old_len });
+                *self = LineStorage::Cluster(runs);
+                return;
+            }
+        }
         let mut cells = std::mem::take(cells);
         if let Some(stored_fill) = cells.last().cloned() {
             cells.reserve_exact(new_len - cells.len());
@@ -189,10 +210,9 @@ impl LineStorage {
         if let LineStorage::Cluster(clusters) = self {
             let total: usize = clusters.iter().map(|cluster| cluster.count).sum();
             let mut flat = Vec::with_capacity(total);
-            for cluster in clusters.iter() {
-                for _ in 0..cluster.count {
-                    flat.push(cluster.cell.clone());
-                }
+            // Resize moves the representative into one column and clones only the other cells.
+            for cluster in clusters.drain(..) {
+                flat.resize(flat.len() + cluster.count, cluster.cell);
             }
             *self = LineStorage::Flat(flat);
         }
@@ -314,8 +334,8 @@ impl LineStorage {
         }
     }
 
-    /// Resize to `new_len`, padding the right with `fill` if growing.
-    /// Preserves cluster form when the trailing cluster matches `fill`.
+    /// Resize to `new_len`, padding the right with `fill` if growing. Different padding
+    /// can turn a short-prefix trim into runs. Existing runs extend or append a run.
     pub fn resize(&mut self, new_len: usize, fill: Cell) {
         let cur = self.len();
         if new_len == cur {

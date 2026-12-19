@@ -54,7 +54,8 @@ use super::PaneState;
 /// remedy differs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PaneRetention {
-    /// On-screen cells, their prompt regions, and their rare-attribute boxes.
+    /// Visible rows, prompts, rare attributes and grid containers, plus view-only storage.
+    /// The shared view counter, slots and displaced rows add bytes but no live rows.
     pub grid_visible: ResourceAmount,
     /// Scrollback history.
     pub grid_history: ResourceAmount,
@@ -529,26 +530,8 @@ impl super::App {
     }
 
     fn charge_pane_owners(&mut self) {
-        let window_ids: Vec<WindowId> = self.registry.windows.keys().copied().collect();
-        for window_id in window_ids {
-            let Some(window) = self.registry.windows.get(&window_id) else {
-                // When: window_id came from a snapshot taken before this walk; a
-                // window closed since then has no panes left to charge.
-                continue;
-            };
-            let pane_ids: Vec<u64> = window.panes.keys().copied().collect();
-
-            for pane_id in pane_ids {
-                let Some(pane) = self
-                    .registry
-                    .windows
-                    .get(&window_id)
-                    .and_then(|window_state| window_state.panes.get(&pane_id))
-                else {
-                    // When: pane_id came from a snapshot taken before this walk; a
-                    // pane closed since then has no retention left to charge.
-                    continue;
-                };
+        for window in self.registry.windows.values_mut() {
+            for pane in window.panes.values_mut() {
                 let Some(owner) = pane.owner.as_ref().map(super::OwnerGuard::id) else {
                     // When: the pane holds no owner guard; without an owner id there
                     // is no ledger identity to charge the retention against.
@@ -563,17 +546,6 @@ impl super::App {
                 let Some(retention) = measure_pane(pane) else {
                     // When: measure_pane returns None on a contended lock; skipping
                     // leaves this pane's charge at its previous figure.
-                    continue;
-                };
-
-                let Some(pane) = self
-                    .registry
-                    .windows
-                    .get_mut(&window_id)
-                    .and_then(|window_state| window_state.panes.get_mut(&pane_id))
-                else {
-                    // When: the mutable re-lookup of pane_id fails; measure_pane
-                    // borrowed it immutably, so the charge needs a fresh borrow.
                     continue;
                 };
                 charge_pane_retention(&self.governor, owner, &mut pane.charges, &retention);

@@ -7,7 +7,7 @@
 从 [GitHub Releases](https://github.com/D0n9X1n/SonicTerm/releases) 下载当前平台的安装包：
 
 - macOS Apple Silicon：`SonicTerm-<tag>-mac-aarch64.dmg`
-- macOS Intel：`SonicTerm-<tag>-mac-x86_64.dmg`
+- macOS Intel（不提供支持，仅在发布时构建和测试）：`SonicTerm-<tag>-mac-x86_64.dmg`
 - Windows x64：`SonicTerm-<tag>-windows-x86_64.msi`
 - Linux x86_64：`SonicTerm-<tag>-linux-x86_64.deb` 或
   `SonicTerm-<tag>-linux-x86_64.tar.gz`

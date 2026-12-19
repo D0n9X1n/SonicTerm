@@ -15,6 +15,65 @@ fn invalid_uniform_buffer_is_a_contained_error() {
     assert!(matches!(error, Some(wgpu::Error::Validation { .. })), "{error:?}");
 }
 
+/// Only the first nonempty draw initializes the uniform. Content, overlays and replacement
+/// vertex/index buffers change the draw, not the projection or its buffer.
+#[test]
+fn unchanged_surface_reuses_uniform_across_content_growth_and_reset() {
+    let mut harness = FrameHarness::new(2);
+    let empty = harness.draw(None, &[], &[]);
+    assert_eq!(empty.uniform_writes, (0, 0));
+    let first = harness.draw(None, &[red_column(1)], &[]);
+    assert_eq!(first.uniform_writes, (1, std::mem::size_of::<ShaderUniform>()));
+    assert_eq!(first.red_columns, [1]);
+    let content = [red_column(3)];
+    let overlay = [red_column(6)];
+    let changed = harness.draw(None, &content, &overlay);
+    let fresh = FrameHarness::new(2).draw(None, &content, &overlay);
+    assert_eq!(changed.red_columns, [3, 6]);
+    assert_eq!(changed.pixels, fresh.pixels);
+    assert_eq!(changed.stats.index_bytes, 0);
+
+    let grown = harness.draw(Some(black_reset()), &[red_column(2)], &[red_column(5)]);
+    assert_eq!(grown.red_columns, [2, 5]);
+    assert!(harness.pipeline.vertex_capacity > 2 * VERTICES_PER_QUAD as u64);
+    assert!(harness.pipeline.index_capacity > 2 * INDICES_PER_QUAD as u64);
+    assert!(harness.pipeline.reset_to_initial(&harness.device) > 0);
+    let reset = harness.draw(None, &[red_column(7)], &[]);
+    assert_eq!(reset.red_columns, [7]);
+    assert!(reset.stats.index_bytes > 0);
+    assert_eq!(
+        [changed.uniform_writes, grown.uniform_writes, reset.uniform_writes],
+        [(0, 0); 3],
+        "(calls, bytes) for changed layers, growth and reset"
+    );
+}
+
+/// A resize on either axis, including a return to the original size, needs a fresh projection.
+/// The bottom-right pixel exposes stale scaling on either axis. Empty draws cannot prime a size.
+#[test]
+fn uniform_tracks_each_surface_axis_and_belongs_to_one_pipeline() {
+    let mut harness = FrameHarness::new(1);
+    let full = (1, std::mem::size_of::<ShaderUniform>());
+    for size @ [width, height] in [[8, 2], [16, 2], [16, 4], [8, 4], [8, 2]] {
+        if size == [16, 2] {
+            // A skipped draw at a new size must not suppress the first real write there.
+            let empty = harness.draw_sized(size, None, &[degenerate_quad()], &[]);
+            assert_eq!(empty.uniform_writes, (0, 0));
+        }
+        let (width_px, height_px) = (width as f32, height as f32);
+        let corner = [QuadInstance::sharp(
+            crate::quad::px_to_ndc(width_px - 1.0, height_px - 1.0, 1.0, 1.0, width_px, height_px),
+            HARNESS_RED,
+        )];
+        let frame = harness.draw_sized(size, None, &corner, &[]);
+        let fresh = FrameHarness::new(1).draw_sized(size, None, &corner, &[]);
+        assert_eq!(frame.uniform_writes, full, "resized {size:?}");
+        assert_eq!(fresh.uniform_writes, full, "new pipeline at {size:?}");
+        assert_eq!(frame.pixels, fresh.pixels, "all BGRA pixels at {size:?}");
+        assert_eq!(frame.pixels.last_chunk::<4>(), Some(&[0, 0, 255, 255]));
+    }
+}
+
 /// The index pattern is uploaded on the first frame, once and for the whole capacity, and
 /// draws the right quads; a second frame at the same capacity writes no index bytes.
 #[test]

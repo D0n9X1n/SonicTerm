@@ -61,9 +61,8 @@ Build and package on the target macOS architecture, on the same host whose
 Homebrew libraries linked the executable. `.cargo/config.toml` sets
 `MACOSX_DEPLOYMENT_TARGET = "15.0"` for rustc and every `cc`-built C library on
 macOS builds. The bundle's minimum macOS version is the maximum of 15.0 and the
-deployment targets of its executable and every bundled dylib. Official Apple
-Silicon and Intel packages both support macOS 15+; CI enforces that explicit
-ceiling and refuses newer dependency floors. The packaged executable loads the
+deployment targets of its executable and every bundled dylib. SonicTerm supports Apple Silicon on macOS 15+. The Intel DMG is an unsupported
+release artifact. Release validation enforces the same 15.0 deployment ceiling for both and refuses newer dependency floors. The packaged executable loads the
 system `/usr/lib/libhvf.dylib`, which FreeType uses for PingFang, as a weak
 dylib, so macOS 15.0 to 15.3, which lack its renderer, still launch;
 `scripts/check-macos-weak-hvf.py` fails CI and release packaging when that load
@@ -71,7 +70,7 @@ is strong or missing. Check `LSMinimumSystemVersion` and
 `Resources/native-libraries.json` for the artifact's actual requirement. Official
 release packages are assembled on their architecture-specific CI runners.
 
-On Intel, the CI and release jobs set `HOMEBREW_NO_INSTALL_UPGRADE=1` only for
+The Intel release job sets `HOMEBREW_NO_INSTALL_UPGRADE=1` only for
 `brew install cairo pkg-config`. Homebrew installs missing packages without
 upgrading those already on the runner. This avoids pulling in a Python build
 that can conflict with the runner's Python when Cairo is upgraded.
@@ -194,13 +193,13 @@ verifies an ad-hoc signature. It does not use an Apple Developer ID and does not
 notarize. A downloaded package can therefore show the standard
 unidentified-developer warning; Finder's **Open** context-menu action allows the first launch.
 
-CI and Release run each architecture's just-built `sonicterm-mac
+Apple Silicon CI and both native release jobs run `sonicterm-mac
 --runtime-smoke` before its binary can enter DMG packaging. The bounded wrapper
 uses separate scratch config/log roots, preserves `HOME`, removes inherited
 `NO_COLOR`, and requires native window, renderer/device, live-grid PTY marker,
 later presentation, and the complete default warm-renderer lifecycle.
 
-Both Apple Silicon and Intel CI lanes also build a DMG on their native host and
+Each of these jobs builds a DMG on its native host and
 run `python3 scripts/test-macos-package.py --dmg <image> --state-dir <new-directory>`.
 The validator installs a read-only-mounted image into a scratch path, checks
 signatures and the dependency manifest, then exercises the app and Cairo drawing

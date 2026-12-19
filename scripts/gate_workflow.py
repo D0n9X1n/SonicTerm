@@ -252,58 +252,41 @@ def ci_job_commands(workflow: str) -> dict[str, list[tuple[str, str]]]:
     return result
 
 
-# The commands each macOS smoke job must run unconditionally, in this order, before the release build.
+# The commands macos-core must run unconditionally, in this order, before the release build.
 _MACOS_SMOKE_GATES = (
     "cargo build --locked -p sonicterm-app --example native_split_selection",
     "python3 scripts/native-selection-smoke.py",
     "python3 scripts/perf-compare.py --smoke",
 )
 _MACOS_RELEASE_BUILD = "cargo build --release -p sonicterm-mac"
-# macos-core runs the Apple Silicon smoke on its macos-15 runner; macos-smoke runs the Intel one.
-_MACOS_SMOKE_JOBS = ("macos-core", "macos-smoke")
 
 
 def macos_smoke_ci_problems(workflow: str) -> list[str]:
-    """Keep native selection and the perf scenario smoke mandatory and ordered for both macOS architectures."""
-    problems = []
-    for job in _MACOS_SMOKE_JOBS:
-        body = _job_body(workflow, job)
-        if body is None:
-            problems.append(f"the macOS smoke gates require the {job} job")
-            continue
-        problems.extend(_macos_smoke_job_problems(job, body))
-    return problems
-
-
-def _macos_smoke_job_problems(job: str, body: str) -> list[str]:
-    """Check one macOS smoke job: unconditional, on its architecture, with the gates ordered."""
+    """Keep the native smokes and all harness tests mandatory on Apple Silicon."""
+    job = "macos-core"
+    body = _job_body(workflow, job)
+    if body is None:
+        return [f"the macOS smoke gates require the {job} job"]
     problems = []
     if re.search(r"(?m)^    (?:if|continue-on-error):", body):
         problems.append(f"{job} must not be conditional or advisory")
-    # When: macos-core packages the aarch64 bundle by name; macos-smoke's matrix must hold only the Intel leg.
-    if job == "macos-core":
-        covered = "ci mac-aarch64\n" in body
-    else:
-        covered = (re.findall(r"(?m)^            arch: (\S+)\s*$", body) == ["x86_64"]
-                   and not re.search(r"(?m)^        exclude:", body))
-    if not covered:
-        problems.append("the macOS smoke gates must run on both macOS architectures")
-    step_bodies = re.split(r"(?m)^      - ", body)[1:]
+    if ("    runs-on: macos-15\n" not in body or "ci mac-aarch64\n" not in body
+            or re.search(r"macos-[\w.-]*intel", workflow)):
+        problems.append("ordinary macOS CI requires Apple Silicon; Intel is release-only")
+    harness = tuple(gate_harness.command_text(step) for step in gate_catalog.STEPS
+                    if (step.id.startswith("perf-scenarios-") and step.id.endswith("-tests"))
+                    or step.id == "glyph-atlas-working-set")
     positions: dict[str, int] = {}
-    for command in (*_MACOS_SMOKE_GATES, _MACOS_RELEASE_BUILD):
-        matches = [index for index, step in enumerate(step_bodies)
-                   if "        run: " + command + "\n" in step]
-        if len(matches) != 1:
-            problems.append(f"{job} needs one mandatory `{command}` step")
-            continue
-        positions[command] = matches[0]
-        if command in _MACOS_SMOKE_GATES and re.search(
-                r"(?m)^(?:        )?(?:if|continue-on-error):", step_bodies[matches[0]]):
-            problems.append(f"{job} step `{command}` must not be conditional or advisory")
+    for command in (*_MACOS_SMOKE_GATES, *harness, _MACOS_RELEASE_BUILD):
+        index = _mandatory_step_index(body, job, command, problems)
+        if index is not None:
+            positions[command] = index
     build, selection, perf = _MACOS_SMOKE_GATES
     for ordered, message in (
         ((build, selection, _MACOS_RELEASE_BUILD),
          "native selection must build then run before the release build and packaging"),
+        ((perf, *harness, _MACOS_RELEASE_BUILD),
+         "the scenario tests must follow the smoke in gate order before the release build"),
         ((selection, perf, _MACOS_RELEASE_BUILD),
          "the perf scenario smoke must run after the native selection smoke and before the release build"),
     ):

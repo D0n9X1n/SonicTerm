@@ -10,6 +10,8 @@ pub(super) fn dirty_rows_vec(grid: &Grid) -> Vec<usize> {
 
 /// Source pins cover every production split; grid keeps its legacy test marker last for the writer parser.
 pub(super) const GRID_SOURCE: &str = concat!(
+    include_str!("grid_view.rs"),
+    "\n",
     include_str!("grid_dirty.rs"),
     "\n",
     include_str!("grid_screens.rs"),

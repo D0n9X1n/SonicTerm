@@ -90,8 +90,7 @@ impl App {
         sonicterm_ui::tabbar_view::set_min_tab_width(config.tab_min_width);
         sonicterm_ui::tabbar_view::set_max_tab_width(config.tab_max_width);
         let i18n = super::locale::app_translator(&config.locale);
-        let mut command_palette = CommandPalette::new();
-        command_palette.set_keymap(&keymap, &i18n);
+        let command_palette = CommandPalette::with_keymap(&keymap, &i18n);
         let configured_font_size = config.font.size;
         let configured_weight_scale = config.font.effective_weight_scale();
         let configured_font_family = config.font.family.clone();
@@ -155,6 +154,7 @@ impl App {
                 pty_reaper,
                 gpu_recovery: None,
                 font_catalog_worker: None,
+                warm_pressure: Default::default(),
                 runtime_smoke: None,
             },
             redraw_request_count: std::sync::atomic::AtomicUsize::new(0),
@@ -163,6 +163,8 @@ impl App {
                 frame_counters_sealed: std::cell::Cell::new(false),
                 accessibility_tree_builds: 0,
                 next_echo_arm: 1,
+                #[cfg(feature = "perf-presented-echo")]
+                matrix_echo: None,
                 breadcrumb_recorder: None,
                 last_retention_sample: None,
                 trim_seq: 0,
@@ -246,6 +248,7 @@ impl App {
             // When: session_finished is cached, no pane or driver may be shut down a second time.
             return settled;
         }
+        self.services.warm_pressure.shutdown();
         // A report walk still running must not outlive the session it describes.
         self.cancel_memory_report_sampling();
         // Agents lose the endpoint before their panes go, so no request races the teardown.
@@ -450,3 +453,7 @@ impl App {
         self
     }
 }
+
+#[cfg(test)]
+#[path = "session_palette_tests.rs"]
+mod session_palette_tests;

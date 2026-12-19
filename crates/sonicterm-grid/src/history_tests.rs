@@ -9,15 +9,15 @@ fn imported_stamp_ceiling_tracks_push_drain_and_row_updates() {
     donor.set_content_seq(100);
     let mut history = History::from_rows(VecDeque::from([donor.clone()]));
     assert_eq!(history.stamp_ceiling(), 100);
-    history.push_back(row(4, 'b', 0));
+    history.push_back(RowSlot::Owned(row(4, 'b', 0)));
     drop(history.drain_front(1));
     assert!(history.stamp_ceiling() >= history.get(0).unwrap().content_seq());
     history.update_each(|line| {
-        line.set_content_seq(3);
+        line.edit().set_content_seq(3);
         true
     });
     assert_eq!(history.stamp_ceiling(), 3);
-    history.push_back(donor);
+    history.push_back(RowSlot::Owned(donor));
     assert_eq!(history.stamp_ceiling(), 100);
 }
 
@@ -52,7 +52,7 @@ fn every_operation_keeps_the_totals_exact() {
             // Trimmed storage, as the scroll path stores a row with a blank tail.
             let _ = line.try_trim();
         }
-        history.push_back(line);
+        history.push_back(RowSlot::Owned(line));
         assert!(history.totals_match_rows(), "after push {index}");
     }
     // A drain counts from its creation, whether its rows are consumed, reused or dropped.
@@ -63,12 +63,13 @@ fn every_operation_keeps_the_totals_exact() {
     history.push_back(reused.expect("a drained row"));
     assert!(history.totals_match_rows(), "after pushing a reused row");
     history.update_each(|line| {
-        line.resize(31, Cell::default());
+        line.edit().resize(31, Cell::default());
         false
     });
     assert!(history.totals_match_rows(), "after widening every row");
     history.update_each(|line| {
-        line.resize(4, Cell::plain('w', Color::Indexed(2), Color::Default, CellFlags::empty()));
+        line.edit()
+            .resize(4, Cell::plain('w', Color::Indexed(2), Color::Default, CellFlags::empty()));
         false
     });
     assert!(history.totals_match_rows(), "after narrowing every row");
@@ -86,5 +87,5 @@ fn every_operation_keeps_the_totals_exact() {
 fn update_each_reports_whether_any_row_changed() {
     let mut history = History::from_rows([row(4, 'a', 0), row(4, 'b', 0)].into_iter().collect());
     assert!(!history.update_each(|_| false));
-    assert!(history.update_each(|line| line[0].ch == 'b'));
+    assert!(history.update_each(|line| line.read()[0].ch == 'b'));
 }

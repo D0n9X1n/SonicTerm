@@ -132,6 +132,9 @@ impl App {
             UserEvent::FontFallbackReady { window_id, notice_id } => {
                 self.handle_font_fallback_ready(window_id, notice_id);
             }
+            UserEvent::WarmPressure => {
+                // When: WarmPressure wakes a quiet loop, only about_to_wait may release unused spares.
+            }
             UserEvent::ForegroundProbeReady => self.drain_foreground_probe_results(Instant::now()),
             UserEvent::FontCatalogReady { families } => self.adopt_font_catalog(families),
             UserEvent::GpuDeviceStateChanged => {

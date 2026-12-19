@@ -1,14 +1,12 @@
 //! One window's memo of its last hover detection.
 //!
-//! Text detection depends only on the pointed cell, the frame's identity, the detection settings
-//! and the rows it read. Each window keeps the last result with that key and the content stamp of
-//! every row in the span detection read, so a lookup whose key and stamps all match reuses the
-//! result without reading a cell or hashing a row. Stamps are only this fast path: a click always
-//! computes its own fresh target, so authorization never rests on a cached result.
+//! A hit checks the frame, settings, row stamps and any OSC 8 lookup without reading a cell
+//! or hashing a row. A click always computes a fresh target; the cache never authorizes it.
 
 use sonicterm_grid::grid::Grid;
+use sonicterm_types::HyperlinkId;
 
-use super::CellTargetSnapshot;
+use super::{frame_rows::LinkRead, CellTargetSnapshot, FrameRows};
 
 /// Everything a detection depends on apart from the rows it reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +32,8 @@ pub(in crate::app) struct DetectionContext {
 #[derive(Debug, Clone)]
 struct CachedDetection {
     context: DetectionContext,
+    grid_identity: u64,
+    link: Option<LinkRead>,
     first_row: u64,
     stamps: Vec<Option<u64>>,
     target: Option<CellTargetSnapshot>,
@@ -46,14 +46,14 @@ pub(in crate::app) struct HoverDetectionCache {
 }
 
 impl HoverDetectionCache {
-    /// The cached result for `context` when every row in its read span still carries the stamp
-    /// it had; `None` on any difference. Reads row stamps only, never a cell or a hash.
-    pub(in crate::app) fn lookup(
+    /// Validate the last scan against the supplied grid and its matching link registry.
+    pub(super) fn lookup(
         &self,
         context: &DetectionContext,
         grid: &Grid,
+        resolves: impl FnOnce(HyperlinkId) -> bool,
     ) -> Option<Option<CellTargetSnapshot>> {
-        let entry = self.entry.as_ref()?;
+        let entry = self.entry_for_grid(grid.identity())?;
         if entry.context != *context {
             // When: any part of the context differs, the cached result answers another question.
             return None;
@@ -61,25 +61,44 @@ impl HoverDetectionCache {
         let unchanged = entry.stamps.iter().enumerate().all(|(offset, stamp)| {
             grid.row_content_seq_at_abs(entry.first_row + offset as u64) == *stamp
         });
-        unchanged.then(|| entry.target.clone())
+        // IDs name immutable destinations. RIS can remove the mapping without touching a
+        // history row, so a linked hit must also confirm the presence or absence of that ID.
+        (unchanged && entry.link.is_none_or(|link| resolves(link.id) == link.resolved))
+            .then(|| entry.target.clone())
     }
 
-    /// Remember `target`, detected under `context` from the rows in `read_span`, with their
-    /// current stamps. `read_span` is `None` when detection read no row.
-    pub(in crate::app) fn store(
+    fn entry_for_grid(&self, identity: u64) -> Option<&CachedDetection> {
+        self.entry.as_ref().filter(|entry| identity != 0 && entry.grid_identity == identity)
+    }
+
+    /// Remember the result and the dependencies recorded by this scan, including a cached miss.
+    pub(super) fn store(
         &mut self,
         context: DetectionContext,
-        grid: &Grid,
-        read_span: Option<(u64, u64)>,
+        frame: &FrameRows<'_>,
         target: Option<CellTargetSnapshot>,
     ) {
-        let (first_row, stamps) = match read_span {
+        let grid = frame.grid();
+        let grid_identity = grid.identity();
+        if grid_identity == 0 {
+            // When: grid_identity is exhausted, identical stamps cannot prove the grid is unchanged.
+            self.clear();
+            return;
+        }
+        let (first_row, stamps) = match frame.read_span() {
             Some((low, high)) => {
                 (low, (low..=high).map(|row| grid.row_content_seq_at_abs(row)).collect())
             }
             None => (0, Vec::new()),
         };
-        self.entry = Some(CachedDetection { context, first_row, stamps, target });
+        self.entry = Some(CachedDetection {
+            context,
+            grid_identity,
+            link: frame.link_read(),
+            first_row,
+            stamps,
+            target,
+        });
     }
 
     /// Forget the cached result, so the next lookup detects again.

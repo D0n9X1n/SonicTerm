@@ -25,6 +25,7 @@ impl Grid {
         let saved_cursor = self.cursor;
         self.cursor = Pos::default();
         let saved = Grid {
+            views: self.views.clone(),
             identity: issue_grid_identity(&NEXT_GRID_IDENTITY),
             cols,
             rows,
@@ -119,7 +120,7 @@ impl Grid {
             let cols = self.cols;
             let rows = self.rows;
             for row in &mut self.visible {
-                row.resize(cols as usize, Cell::default());
+                row.resize_to_cols(cols);
             }
             if saved.cols != self.cols {
                 // One pass resizes and restamps history; no wrap is cleared here, so a pass that
@@ -179,7 +180,7 @@ impl Grid {
         }
         // Reflow: a very basic implementation — clip or pad.
         for row in &mut self.visible {
-            row.resize(cols as usize, Cell::default());
+            row.resize_to_cols(cols);
         }
         let history_cols = (cols != self.cols).then_some(cols as usize);
         if rows > self.rows {
@@ -199,8 +200,8 @@ impl Grid {
         self.row_content_seq.resize(rows as usize, self.content_seq);
         // One pass over history clears every wrap boundary and, on a column change, resizes each
         // row and restamps it. It runs after the drain, so evicted rows are never walked, and after
-        // the row metadata matches the new height. `Line::resize` is Cluster-preserving and O(1)
-        // for a Trimmed row, so uniform blank history (the bulk of it) stays compressed and cheap.
+        // the row metadata matches the new height. Matching padding widens a trim in constant time;
+        // a different pad can keep a short prefix and its fill compact as runs.
         self.clear_soft_wraps_and_resize_history(history_cols);
         self.mark_all();
         self.content_changed_all();

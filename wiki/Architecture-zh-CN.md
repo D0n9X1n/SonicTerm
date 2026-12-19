@@ -83,7 +83,12 @@ governor owner；`scripts/check-window-owner-registration.sh` 强制这一点。
 加入，只能通过 `detach` 或 `detach_all` 离开，二者返回 `DetachedPane`。该值带有窗格 id，必须经
 `App::retire_pane` 退役或挂到某个窗口上；否则在 debug 构建中丢弃它会失败。在窗口之间转移的标签页以
 `DetachedPanes` 持有其窗格，贯穿分离、被拒绝的挂接与回滚。新窗口的初始窗格来自 `PaneMap::founding`，
-由 `insert_window` 检查。一个语法树审计（`window_registry_panes_tests.rs`）在其他代码直接写入 `.panes`、
+由 `insert_window` 检查。
+
+每次创建窗格表或更改其成员时，都会取得进程内唯一的修订号。挂接被拒、移除不存在的窗格、改变表容量、
+更新窗格内容或视口都不会改变修订号。若序列耗尽，帧采集每次命中缓存时都会检查成员，不会重用修订号。
+
+语法树审计（`window_registry_panes_tests.rs`）在其他代码直接写入 `.panes`、
 对其 `mem::take`、`replace` 或 `swap`，或在 `retire_pane` 之外调用 `into_retired` 时失败；它按名称而非类型
 读取，因此看不到别名。标签页顺序与窗格树仍在 `WindowState` 的 `tabs` 与 `tab_states` 中。一个带种子的状态机测试
 （`window_registry_state_lifecycle_tests.rs`）以随机顺序执行拆分、关闭、标签页转移、拆出、等待、输出和退出，
@@ -127,8 +132,9 @@ governor owner；`scripts/check-window-owner-registration.sh` 强制这一点。
 
 #### 渲染
 
-主窗口和子窗口共用应用内的 `VisibleFrameSources` 收集器。它先验证活动布局，再克隆可见
-窗格的解析器/图像句柄及视口元数据。先用 `try_lock` 取得所有可见解析器保护对象，再只探测
+主窗口和子窗口共用应用内的 `VisibleFrameSources` 收集器。它会验证活动布局，或在窗格表修订号相同时
+复用该布局的成员检查结果。每次都会读取可见窗格当前的解析器和图像句柄及视口元数据。
+先用 `try_lock` 探测可见解析器，等待忙碌的解析器时共用一个 2 毫秒的截止时间，再只探测
 这些窗格的图像存储并为每个列表取快照：共享的 `Arc`，不复制其中的条目。只有当解码器修改仍被
 某一帧持有的列表时，才会复制该列表。非活动标签页和缩放隐藏的图像存储不会推迟可见帧，也不会被克隆。
 拥有所有权的句柄通过普通借用活得比保护对象更久，无需转换生命周期。共享构建器创建真正的

@@ -1,19 +1,25 @@
 //! Generation-qualified receipt binding and held-grid acknowledgement.
 
 use super::*;
+use crate::app::redraw::RETAINED_PANES;
+
+/// Drop every parser binding on consumption or replacement. Only bounded empty storage survives.
+fn clear_pending(pending: &mut Vec<AckTicket>) {
+    if pending.capacity() > RETAINED_PANES {
+        *pending = Vec::new();
+    } else {
+        // When: pending fits the idle budget, keep its allocation for the next presentation.
+        pending.clear();
+    }
+}
 
 impl VisibleFrameSources {
-    /// Bind a presented frame's receipts to the panes this collection held, by index; a receipt whose
-    /// index or pane id disagrees with the layout is dropped.
+    /// Bind a standalone batch for tests that need owned tickets outside a window.
+    #[cfg(test)]
     pub(in crate::app) fn bind(&self, receipts: Vec<AckReceipt>) -> Vec<AckTicket> {
-        receipts
-            .into_iter()
-            .filter_map(|receipt| {
-                let entry =
-                    self.entries.get(receipt.index).filter(|entry| entry.id == receipt.pane_id)?;
-                Some(AckTicket { receipt, parser: Arc::downgrade(&entry.parser) })
-            })
-            .collect()
+        let mut pending = Vec::new();
+        self.store_presented(&mut pending, receipts);
+        pending
     }
 
     /// Store a frame's receipts as the window's pending set. Receipts are non-empty only for a
@@ -27,7 +33,15 @@ impl VisibleFrameSources {
             // When: `receipts` is empty the frame did not present, so the pending set stays as it was.
             return;
         }
-        *pending = self.bind(receipts);
+        clear_pending(pending);
+        // Exact growth keeps small splits within the idle limit. Only matching receipts
+        // may grow storage beyond it, never an unchecked batch length.
+        pending.reserve_exact(receipts.len().min(self.entries.len()).min(RETAINED_PANES));
+        pending.extend(receipts.into_iter().filter_map(|receipt| {
+            let entry =
+                self.entries.get(receipt.index).filter(|entry| entry.id == receipt.pane_id)?;
+            Some(AckTicket { receipt, parser: Arc::downgrade(&entry.parser) })
+        }));
     }
 
     /// Reconcile the viewports, then, only when that succeeds, apply `window`'s pending receipts to
@@ -41,8 +55,9 @@ impl VisibleFrameSources {
         window.validate_thumb();
         let mut viewports = self.reconcile_viewports(&mut window.panes, guards)?;
         window.finish_thumb_frame(guards, self.active_id(), &mut viewports);
-        let pending = std::mem::take(&mut window.pending_receipts);
+        let pending = &mut window.pending_receipts;
         let dropped = pending.iter().filter(|ticket| !apply_ticket(ticket, guards)).count();
+        clear_pending(pending);
         if dropped > 0 {
             if let Some(counters) = window.redraw.frame_counters.as_deref_mut() {
                 counters.dirt_ack_dropped += dropped as u64;

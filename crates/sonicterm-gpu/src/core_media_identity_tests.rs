@@ -5,16 +5,16 @@
 use std::sync::Arc;
 
 use sonicterm_render_model::boundary::grid::grid::Grid;
-use sonicterm_render_model::{CursorStyle, InlineImage, PaneRender, PixelRect};
+use sonicterm_render_model::{CursorStyle, FramePane, InlineImage, PixelRect};
 
 use super::*;
 
 /// A pane `id` over `grid` holding `images` read at `revision`.
-fn pane(id: u64, grid: &mut Grid, images: Vec<InlineImage>, revision: u64) -> PaneRender<'_> {
-    PaneRender {
+fn pane(id: u64, grid: &mut Grid, images: Vec<InlineImage>, revision: u64) -> FramePane<'_> {
+    FramePane {
         id,
         rect_px: PixelRect { x: 0, y: 0, w: 80, h: 40 },
-        grid,
+        grid: sonicterm_render_model::GridRead::Live(grid),
         viewport_top_abs: None,
         is_active: true,
         cursor_style: CursorStyle::default(),
@@ -109,7 +109,7 @@ fn swapped_panes_with_their_revisions_recompute() {
 }
 
 /// The figures a fresh walk gives, the oracle the cache must always equal.
-fn uncached(panes: &[PaneRender<'_>]) -> (usize, u64) {
+fn uncached(panes: &[FramePane<'_>]) -> (usize, u64) {
     let mut seen = std::collections::HashSet::new();
     let bytes = panes
         .iter()
@@ -186,7 +186,7 @@ fn cached_figures_always_equal_a_fresh_walk() {
         }
         let start = recomputes();
         let mut grid_refs: Vec<Option<&mut Grid>> = grids.iter_mut().map(Some).collect();
-        let panes: Vec<PaneRender<'_>> = order
+        let panes: Vec<FramePane<'_>> = order
             .iter()
             .map(|slot| {
                 let grid = grid_refs[*slot].take().unwrap();
@@ -209,7 +209,7 @@ fn cached_figures_always_equal_a_fresh_walk() {
 fn the_revision_list_stays_within_its_cap() {
     let mut grids: Vec<Grid> = (0..=MAX_TRACKED_PANES).map(|_| Grid::new(4, 2)).collect();
     let mut cache = MediaIdentityCache::default();
-    let mut panes: Vec<PaneRender<'_>> = grids
+    let mut panes: Vec<FramePane<'_>> = grids
         .iter_mut()
         .enumerate()
         .map(|(index, grid)| pane(index as u64, grid, vec![image(index as u64, 4)], 7))
@@ -238,7 +238,7 @@ fn growing_from_an_allocated_list_stays_within_the_cap() {
     let mut grids: Vec<Grid> = (0..MAX_TRACKED_PANES).map(|_| Grid::new(4, 2)).collect();
     let mut cache = MediaIdentityCache::default();
     let mut grid_iter = grids.iter_mut();
-    let mut panes: Vec<PaneRender<'_>> = Vec::new();
+    let mut panes: Vec<FramePane<'_>> = Vec::new();
     for count in 1..=MAX_TRACKED_PANES {
         let grid = grid_iter.next().unwrap();
         panes.push(pane(count as u64, grid, vec![], count as u64));
@@ -254,4 +254,116 @@ fn growing_from_an_allocated_list_stays_within_the_cap() {
         );
         assert!(cache.retained_bytes() <= crate::core::frame_scratch::MEDIA_REVISIONS_CAP_BYTES);
     }
+}
+
+/// Measure only the real recomputation, not the oracle's global set or revision-list growth.
+/// An equal tracked revision must reuse both figures without even entering the walk.
+fn measure_media_walk(panes: &mut [FramePane<'_>], expected_bytes: usize) -> [usize; 3] {
+    let (expected, control) = crate::lib_tests::allocations_of(|| uncached(panes));
+    assert_eq!(expected.0, expected_bytes);
+    assert!(control > 0, "the oracle's nonempty id set must allocate");
+    let mut cache = MediaIdentityCache::default();
+    assert_eq!(cache.figures(panes), expected);
+    let retained = cache.retained_bytes();
+    let start = recomputes();
+    let (reused, calls) = crate::lib_tests::allocations_of(|| cache.figures(panes));
+    assert_eq!((reused, calls, recomputes()), (expected, 0, start));
+    // A changed revision forces a walk, and zero forces one even when repeated.
+    [11, 0, 0].map(|revision| {
+        panes[0].inline_media_revision = revision;
+        let before = recomputes();
+        let (figures, calls) = crate::lib_tests::allocations_of(|| cache.figures(panes));
+        assert_eq!(figures, expected);
+        assert_eq!(recomputes(), before + 1);
+        assert_eq!(cache.retained_bytes(), retained);
+        calls
+    })
+}
+
+/// Increasing ids need no temporary set, even when the list is much longer than the pane count.
+#[test]
+fn media_walk_storage_increasing_ids_need_no_scratch() {
+    let calls = [1usize, 32, 128].map(|count| {
+        let mut grid = Grid::new(4, 2);
+        let images = (0..count).map(|index| image(index as u64, 4)).collect();
+        measure_media_walk(&mut [pane(7, &mut grid, images, 10)], 4 * count)
+    });
+    assert_eq!(calls, [[0; 3]; 3]);
+}
+
+/// Neither id endpoint is a sentinel. Empty panes do not break duplicate runs, and only
+/// the first length counts even when a later placement reports a different payload size.
+#[test]
+fn media_walk_storage_duplicates_cross_empty_panes_without_scratch() {
+    let mut grids: [Grid; 5] = std::array::from_fn(|_| Grid::new(4, 2));
+    let lists = [
+        vec![image(0, 4), image(0, 40)],
+        vec![],
+        vec![image(0, 44), image(9, 8), image(9, 48), image(u64::MAX, 12)],
+        vec![],
+        vec![image(u64::MAX, 52)],
+    ];
+    let mut panes: Vec<_> = grids
+        .iter_mut()
+        .zip(lists)
+        .enumerate()
+        .map(|(index, (grid, images))| pane(20 - index as u64, grid, images, 10))
+        .collect();
+    // A change to a duplicate placement changes the hash even though its bytes are not charged.
+    let mut cache = MediaIdentityCache::default();
+    let before = cache.figures(&panes);
+    assert_eq!(before, uncached(&panes));
+    Arc::make_mut(&mut panes[4].inline_images)[0].col = 1;
+    panes[4].inline_media_revision += 1;
+    let (changed, calls) = crate::lib_tests::allocations_of(|| cache.figures(&panes));
+    assert_eq!(changed, uncached(&panes));
+    assert_ne!(changed.1, before.1);
+    let repeated = measure_media_walk(&mut panes, 4 + 8 + 12);
+    assert_eq!((calls, repeated), (0, [0; 3]));
+}
+
+/// Each pane is locally ordered, but the next pane introduces a smaller unseen id before
+/// repeating earlier ids. The global fallback must include the prefix, not just the suffix.
+#[test]
+fn media_walk_storage_inversion_preserves_global_first_occurrences() {
+    let (mut first, mut gap, mut last) = (Grid::new(4, 2), Grid::new(4, 2), Grid::new(4, 2));
+    let mut panes = [
+        pane(3, &mut first, vec![image(4, 8), image(u64::MAX, 12)], 10),
+        pane(2, &mut gap, vec![], 20),
+        pane(1, &mut last, vec![image(0, 4), image(4, 80), image(u64::MAX, 120)], 30),
+    ];
+    let calls = measure_media_walk(&mut panes, 8 + 12 + 4);
+    assert!(calls.into_iter().all(|count| count > 0), "unordered ids use the global set");
+}
+
+/// A Kitty placement can reuse older pixels after another upload. Moving only that duplicate
+/// changes the ordered hash, never its charge, and unchanged revisions still bypass the walk.
+#[test]
+fn media_walk_storage_repeated_kitty_placements_keep_the_full_hash() {
+    use sonicterm_render_model::{KittyShow, KittyTag};
+
+    let mut grid = Grid::new(4, 2);
+    let mut upload = image(3, 4);
+    upload.kitty =
+        Some(KittyTag { image_id: 7, placement_id: 0, show: KittyShow::Upload, source_px: (1, 1) });
+    let mut placed = upload.clone();
+    placed.kitty = Some(KittyTag {
+        placement_id: 8,
+        show: KittyShow::Anchored { cols: 1, rows: 1 },
+        ..upload.kitty.unwrap()
+    });
+    let mut panes = [pane(7, &mut grid, vec![upload, image(8, 16), placed], 10)];
+    let mut cache = MediaIdentityCache::default();
+    let initial = cache.figures(&panes);
+    assert_eq!(initial, uncached(&panes));
+    assert_eq!(initial.0, 20);
+    let start = recomputes();
+    Arc::make_mut(&mut panes[0].inline_images)[2].col = 2;
+    panes[0].inline_media_revision += 1;
+    let moved = cache.figures(&panes);
+    assert_eq!(moved, uncached(&panes));
+    assert_eq!(moved.0, initial.0);
+    assert_ne!(moved.1, initial.1);
+    assert_eq!(cache.figures(&panes), moved);
+    assert_eq!(recomputes(), start + 1);
 }

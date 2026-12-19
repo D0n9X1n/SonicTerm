@@ -295,6 +295,8 @@ pub use pane_state::{
 mod jobs;
 mod path_target;
 mod perf_present;
+#[cfg(feature = "perf-presented-echo")]
+mod snapshot_echo;
 // Pins both S10 attribution signatures here, in the parent, in every build: a gate on the methods, their
 // impl or the whole `perf_present` module, or a changed type, fails a plain library build.
 const _: () = {

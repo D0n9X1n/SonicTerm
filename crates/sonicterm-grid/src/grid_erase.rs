@@ -14,9 +14,7 @@ impl Grid {
         let end = self.cols as usize;
         let (clear_start, clear_end) =
             self.wide_expanded_range(row, start, end.saturating_sub(start));
-        for column in clear_start..clear_end {
-            self.visible[row][column] = fill.clone();
-        }
+        self.visible[row].edit().fill_range(clear_start, clear_end, fill);
         self.mark_row(row as u16);
         self.content_changed_row(row as u16);
         // EL0 always erases the last column, so it revokes the outgoing wrap but never this row's incoming one.
@@ -35,9 +33,7 @@ impl Grid {
         let row = self.cursor.row as usize;
         let end = (self.cursor.col as usize).min(self.cols as usize - 1) + 1;
         let (clear_start, clear_end) = self.wide_expanded_range(row, 0, end);
-        for column in clear_start..clear_end {
-            self.visible[row][column] = fill.clone();
-        }
+        self.visible[row].edit().fill_range(clear_start, clear_end, fill);
         self.mark_row(row as u16);
         self.content_changed_row(row as u16);
         // EL1 through the last column revokes the outgoing wrap; the row keeps its incoming one.
@@ -56,7 +52,7 @@ impl Grid {
     pub fn erase_line_with(&mut self, fill: Cell) {
         self.clear_pending_wrap();
         let row = self.cursor.row as usize;
-        for cell in &mut self.visible[row] {
+        for cell in self.visible[row].edit() {
             *cell = fill.clone();
         }
         self.mark_row(row as u16);
@@ -78,10 +74,11 @@ impl Grid {
         self.clear_pending_wrap();
         self.erase_line_to_end_with(fill.clone());
         for row in (self.cursor.row as usize + 1)..self.rows as usize {
-            for cell in &mut self.visible[row] {
+            let line = self.visible[row].edit();
+            for cell in line.iter_mut() {
                 *cell = fill.clone();
             }
-            self.visible[row].set_soft_wrapped_from_previous(false);
+            line.set_soft_wrapped_from_previous(false);
         }
         // Mark cursor.row..rows
         let first_row = self.cursor.row;
@@ -100,10 +97,11 @@ impl Grid {
     pub fn erase_above_with(&mut self, fill: Cell) {
         self.clear_pending_wrap();
         for row in 0..self.cursor.row as usize {
-            for cell in &mut self.visible[row] {
+            let line = self.visible[row].edit();
+            for cell in line.iter_mut() {
                 *cell = fill.clone();
             }
-            self.visible[row].set_soft_wrapped_from_previous(false);
+            line.set_soft_wrapped_from_previous(false);
         }
         self.visible[usize::from(self.cursor.row)].set_soft_wrapped_from_previous(false);
         self.erase_line_to_start_with(fill);
@@ -122,7 +120,8 @@ impl Grid {
     /// Erase the entire visible screen using `fill`.
     pub fn erase_screen_with(&mut self, fill: Cell) {
         self.clear_pending_wrap();
-        for row in &mut self.visible {
+        for slot in &mut self.visible {
+            let row = slot.edit();
             for cell in row.iter_mut() {
                 *cell = fill.clone();
             }
@@ -154,9 +153,7 @@ impl Grid {
         let raw_end = (start + cell_count).min(self.cols as usize);
         let (start, end) =
             self.wide_expanded_range(row_index, start, raw_end.saturating_sub(start));
-        for column in start..end {
-            self.visible[row_index][column] = fill.clone();
-        }
+        self.visible[row_index].edit().fill_range(start, end, fill);
         self.mark_row(row);
         self.content_changed_row(row);
         // ECH through the last column revokes the outgoing wrap; the row keeps its incoming one.
@@ -184,23 +181,10 @@ impl Grid {
         let start = col as usize;
         let cols = self.cols as usize;
         let cell_count = cell_count.min(cols - start);
-        // Shift right FIRST, reading from the pristine row: dest =
-        // start+cell_count..cols, src = start..cols-cell_count. Do NOT blank
-        // [start..start+cell_count] beforehand — those cells are the source
-        // for the first `cell_count` shifted destinations, so pre-clearing
-        // them destroys the very text being "inserted before" and only the
-        // originally-rightmost cell survives.
-        // Wide-pair integrity is preserved by the shift (adjacency is kept)
-        // and any half-pair split by the fill gap or pushed off the right
-        // edge is cleaned by `repair_wide_row` below — so no pre-clear is
-        // needed. (Contrast `delete_cells_with`, which also does not
-        // pre-clear and reads ahead safely.)
-        for dst in (start + cell_count..cols).rev() {
-            self.visible[row_index][dst] = self.visible[row_index][dst - cell_count].clone();
-        }
-        for column in start..start + cell_count {
-            self.visible[row_index][column] = fill.clone();
-        }
+        // Move surviving cells with their payloads. Only the overflow rotates into the fill gap.
+        let cells = self.visible[row_index].edit().as_flat_slice_mut();
+        cells[start..cols].rotate_right(cell_count);
+        cells[start..start + cell_count].fill_with(|| fill.clone());
         self.repair_wide_row(row_index, fill);
         self.mark_row(row);
         self.content_changed_row(row);
@@ -228,12 +212,10 @@ impl Grid {
         let cell_count = cell_count.min(cols - start);
         let (start, end) = self.wide_expanded_range(row_index, start, cell_count);
         let cell_count = end.saturating_sub(start).min(cols - start);
-        for column in start..cols - cell_count {
-            self.visible[row_index][column] = self.visible[row_index][column + cell_count].clone();
-        }
-        for column in cols - cell_count..cols {
-            self.visible[row_index][column] = fill.clone();
-        }
+        // Rotate the expanded deletion to the margin so surviving payloads move intact.
+        let cells = self.visible[row_index].edit().as_flat_slice_mut();
+        cells[start..cols].rotate_left(cell_count);
+        cells[cols - cell_count..cols].fill_with(|| fill.clone());
         self.repair_wide_row(row_index, fill);
         self.mark_row(row);
         self.content_changed_row(row);

@@ -89,7 +89,12 @@ visible pane revisions, geometry, selection, tabs, overlays, hover, inline
 media, font/style state, and other image-affecting inputs. Effective scrollbar
 opacity is quantized in each keyed pane record: `Never`, panes without
 scrollback, and opacity at or below the shared emit floor all map to zero.
-Every frame plans one of three modes. `Noop` rebuilds and submits nothing: the
+
+The renderer refreshes pane origins for diagnostics and layout for hit testing
+in plan order, even on unchanged and `Noop` frames. It reuses both buffers at
+the same pane count and resizes them to the new count when it changes.
+
+Every frame plans one of three modes. `Noop` rebuilds and submits no draw data: the
 frame key is unchanged, the only change is pane revisions whose dirt is all
 scrolled out of view, or the key changed with empty damage and no dirty live
 row. Any other frame is `Partial` or `Full`. A hardware frame is `Partial` when
@@ -107,6 +112,11 @@ It receives metadata without grids or GPU objects; cell shaping and atlas
 mutation remain in `GpuRenderer`. The same planner drives deterministic tests
 and both presenters. Pane padding may leave an empty image-content clip even
 though the existing cell layout retains its one-cell floor.
+
+For panes up to `MAX_GRID_AXIS` rows, `Full` and `Noop` borrow a prefix of a
+static row mask: all rows for `Full`, none for `Noop`. Taller inputs use an
+owned mask of the requested length. `Partial` owns its mask so a fallback to
+`Full` can mark every slot in place. Fully clipped panes draw nothing.
 
 Surface-acquisition paths that do not successfully present clear the cached
 frame key. `Outdated` and `Suboptimal` reconfigure the surface; `Lost` recreates
@@ -277,6 +287,14 @@ the hold; only a presented frame clears the last two. A cleared retained key, su
 on a focus change, does not. Both redraw adapters recheck the hold under the collected
 parser guards before applying receipts and abandon a held frame without settling it,
 so no clock, retry floor, receipt or cause changes.
+
+The scheduler checks for new visible output and synchronized holds by visiting the
+active tab's leaves directly, or just the zoomed pane. It does not build a temporary
+list of IDs. Admission records provisional reset counts in `attempt_sync_resets`.
+Counts read under the parser guards replace them. A failed or abandoned attempt
+discards its counts without crediting any pane. Each window reuses a reset buffer
+with capacity for up to 256 entries. Larger attempts still track every visible pane
+and release the oversized buffer when the attempt ends.
 
 ### Occlusion and surface availability
 
@@ -470,6 +488,11 @@ follows the ordinary startup path, and recovery adds no new renderer backend.
 
 Damage and draw order are documented in [Rendering and Fonts](Rendering-and-Fonts).
 
+Each wgpu presentation pipeline writes its projection uniform on the first draw
+that emits vertices and whenever the surface width or height differs from the
+last write. Empty draws leave it untouched. Content and overlay changes, or
+replacing the vertex and index buffers, do not require a write at the same size.
+
 Grid dirty rows index the live buffer, so the frame plan maps each one to the
 viewport slot that draws it. Live row `r` is absolute row `scrollback_len + r`.
 A primary view scrolled back by `k` rows draws it at slot `r + k`, and draws it
@@ -503,13 +526,19 @@ revision change with no dirty live row and no other damage, such as one from
 
 Copy mode, quick-select hints, search and viewport changes are part of the
 frame key. A cursor move in copy mode or a change of search match can trigger
-a repaint without marking terminal rows dirty.
+a repaint without marking terminal rows dirty. Copy-mode highlights and glyph
+recoloring walk only selected rows in the viewport, without building a temporary
+rectangle list. Both include the endpoint cells. Scrolling an endpoint out of
+view does not shorten an interior row at the viewport edge.
 
 Cursor, focus, tab-band, selection and scrollbar changes damage only their own
 areas ([Rendering and Fonts](Rendering-and-Fonts)). Selection damage compares
-both ordered lists of visible highlight rectangles in one pass. A row appears
-once if its highlight was added, removed, moved or resized. Only the accelerated wgpu path narrows assembly. Degraded plans retain
-whole-surface damage. Windows GDI can limit CPU writes for an eligible row edit
+two ordered streams of visible highlight rectangles in one pass. When a highlight
+is added, removed, moved or resized, the planner adds that row's clipped damage
+once, without a temporary row list. Damage tracking, highlight drawing and
+selected-glyph recoloring use the same geometry without
+building temporary rectangle lists. Only the accelerated wgpu path narrows
+assembly. Degraded plans retain whole-surface damage. Windows GDI can limit CPU writes for an eligible row edit
 with cursor movement, but selection, focus, tab and scrollbar changes still
 require full composition.
 

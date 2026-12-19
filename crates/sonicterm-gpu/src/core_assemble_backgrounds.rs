@@ -51,7 +51,7 @@ impl GpuRenderer {
             let (a, b) = s.normalized();
             (a.0, a.1, b.0, b.1)
         });
-        let total_visible_rows: u16 = pane_views.iter().map(|pv| pv.grid.rows).sum();
+        let total_visible_rows: u16 = pane_views.iter().map(|pv| pv.grid.rows()).sum();
         self.line_quad_cache.resize(total_visible_rows.max(1));
         // A program background replaces the theme clear over the pane's clip before cell
         // backgrounds blend; chrome keeps the theme. Panes off the surface have no clip.
@@ -65,7 +65,7 @@ impl GpuRenderer {
         for (pane_index, pv) in
             pane_views.iter().enumerate().filter(|(_, pane)| pane.planned.full_clip.is_some())
         {
-            let pv_grid: &Grid = pv.grid;
+            let pv_grid = pv.grid;
             let pane_id: crate::row_quad_cache::PaneId = pv.pane_id;
             let pane_rect = PaneRect { x: pv.origin_x, y: pv.origin_y, w: pv.rect_w, h: pv.rect_h };
             let view_top_abs_bg = pv.planned.view_top_abs;
@@ -100,7 +100,7 @@ impl GpuRenderer {
                 bg_edge_slot,
                 pad_bg,
                 cell_w,
-                pv_grid.cols,
+                pv_grid.cols(),
             );
             let snapped_cell_x_bg: &[f32] = &snapped[bg_edge_slot];
             for (r, row_abs) in pv.planned.rows().take(max_rows as usize) {

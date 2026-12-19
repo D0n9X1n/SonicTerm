@@ -59,7 +59,7 @@ impl GpuRenderer {
             // frame cost is O(visible matches), not O(total matches), which
             // otherwise grows with scrollback depth. `start`
             // keeps `i` aligned with the full slice for the cur_idx compare.
-            let (vis_start, vis_end) = s.visible_match_range(view_top_abs, grid.rows);
+            let (vis_start, vis_end) = s.visible_match_range(view_top_abs, grid.rows());
             for (i, m) in
                 s.matches[vis_start..vis_end].iter().enumerate().map(|(j, m)| (vis_start + j, m))
             {
@@ -69,7 +69,7 @@ impl GpuRenderer {
                     continue;
                 }
                 let visible_row = u64::from(m.row) - view_top_abs;
-                if visible_row >= u64::from(grid.rows) {
+                if visible_row >= u64::from(grid.rows()) {
                     // When: `visible_row >= grid.rows` — the binary-searched
                     // slice can include a row just past the last visible one.
                     continue;

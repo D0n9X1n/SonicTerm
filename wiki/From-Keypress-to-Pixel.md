@@ -289,11 +289,14 @@ unlocking, it updates `cursor_visible` from returned `VtEvent::CursorVisibility`
 events and handles clipboard, command, and media events. Calls to the event-loop
 proxy also occur outside the parser lock.
 
-Redraw requests are coalesced by bytes and time:
+Outside a synchronized-output hold, the worker coalesces redraw requests:
 
-- 128 KiB pending output flushes immediately;
-- 8 ms maximum pending age flushes a continuing stream;
-- otherwise 3 ms without another chunk flushes trailing output.
+- After each batch, it flushes at 128 KiB of pending output or 8 ms since it
+  received the first pending nonempty batch.
+- Otherwise it requests a quiet wait of up to 3 ms, capped by the time left in
+  those 8 ms. A timeout flushes trailing output.
+
+This bounds the requested wait, not the actual wake time or echo latency.
 
 At a flush boundary, the worker copies the pane's current `WindowId` under a
 short redraw-target lock. It releases that lock and sends
@@ -434,11 +437,15 @@ frame/cache identity. See [Rendering and Fonts](Rendering-and-Fonts) for the
 exact operations; [Architecture Internals](Architecture-Internals) defines when
 dirty rows may be acknowledged.
 
-Each tab keeps the last validated visible layout of its pane tree. The tree changes
-only through methods that draw a fresh layout revision from one process-wide
-sequence, so frame collection reuses the layout while the revision, the window's
-pane area and the active pane are unchanged and every leaf, hidden ones included,
-is still a live pane; any split, close, zoom or divider move recomputes it.
+Each tab keeps its last validated visible layout. A split, close, zoom or divider
+move changes the tree revision. A new revision, pane area or active pane makes
+frame collection recompute the layout.
+
+If only the window’s `PaneMap` membership changes, the collector checks every
+leaf of the tab, including panes hidden by zoom. If all are present, it keeps
+the rectangles and records the new membership revision. An exact repeat skips
+that check. Each frame still reads fresh handles and viewport state for visible
+panes. Debug builds also recompute the layout on every hit as a cross-check.
 
 ### What happens when the pane closes
 

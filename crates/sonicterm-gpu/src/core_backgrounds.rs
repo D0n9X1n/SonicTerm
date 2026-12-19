@@ -207,20 +207,17 @@ fn clip_to_selection_pane(
 }
 
 /// The selection's rectangles in surface pixels, before the pane clip.
-fn selection_rects(
-    sel: &sonicterm_render_model::boundary::ui::selection::Selection,
+fn selection_rects<'edges>(
+    sel: &Selection,
     geometry: &SelectionGeometry,
-    snapped_cell_x: &[f32],
-) -> Vec<(f32, f32, f32, f32)> {
-    selection_quad_rects(
+    snapped_cell_x: &'edges [f32],
+) -> impl Iterator<Item = (f32, f32, f32, f32)> + 'edges {
+    selection_rect_iter(
         sel,
         geometry.view_top_abs,
-        geometry.grid_size.0,
-        geometry.grid_size.1,
-        geometry.origin.0,
-        geometry.origin.1,
-        geometry.cell_size.0,
-        geometry.cell_size.1,
+        geometry.grid_size,
+        geometry.origin,
+        geometry.cell_size,
         snapped_cell_x,
     )
 }
@@ -253,19 +250,19 @@ pub(crate) fn recolor_selected_glyphs(
 /// foreground, by the mouse selection's rule: the owning pane's rows only, clipped to the pane,
 /// and a glyph crossing a selected cell's edge cut there.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn recolor_copy_mode_glyphs(
+pub(crate) fn recolor_copy_mode_glyphs<'grid>(
     glyphs: &mut Vec<GlyphInstance>,
     rows: &mut [RowGlyphSpan],
     pane: std::ops::Range<usize>,
     copy_mode: &CopyModeState,
-    grid: &Grid,
+    grid: impl Into<GridRead<'grid>>,
     geometry: &SelectionGeometry,
     snapped_cell_x: &[f32],
     color: [f32; 4],
 ) {
     let rects = GpuRenderer::copy_mode_selection_rects(
         copy_mode,
-        grid,
+        grid.into(),
         geometry.view_top_abs,
         geometry.origin,
         geometry.cell_size,
@@ -326,7 +323,7 @@ pub(crate) struct RowBackgroundGeometry {
 /// Which row of which pane is being emitted.
 pub(crate) struct RowBackgroundRow<'grid> {
     pub(crate) pane_id: crate::row_quad_cache::PaneId,
-    pub(crate) grid: &'grid Grid,
+    pub(crate) grid: GridRead<'grid>,
     pub(crate) view_top_abs: u64,
     pub(crate) slot: u16,
 }
@@ -393,8 +390,8 @@ where
 /// at a time and capture the resulting quads into the cache.
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
-pub fn emit_cell_bg_quads_for_row<'frame>(
-    grid: &Grid,
+pub fn emit_cell_bg_quads_for_row<'frame, 'grid>(
+    grid: impl Into<GridRead<'grid>>,
     view_top_abs: u64,
     colors: impl Into<PaneColors<'frame>>,
     pad: f32,
@@ -411,7 +408,7 @@ pub fn emit_cell_bg_quads_for_row<'frame>(
     let colors = colors.into();
     {
         let row_abs = view_top_abs + r as u64;
-        let Some(row) = grid.row_at_abs(row_abs) else {
+        let Some(row) = grid.into().row_at_abs(row_abs) else {
             // When: row_at_abs finds no row for row_abs, that absolute line has aged out of scrollback, so this viewport row has no cells to shade.
             return;
         };

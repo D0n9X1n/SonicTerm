@@ -366,3 +366,7 @@ fn apply_search_key(
 #[cfg(test)]
 #[path = "search_handle_tests.rs"]
 mod search_handle_tests;
+
+#[cfg(test)]
+#[path = "search_handle_scratch_tests.rs"]
+mod search_handle_scratch_tests;

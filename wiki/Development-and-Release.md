@@ -36,6 +36,7 @@ python3 scripts/local-gate.py
 | `perf-scenarios-counters-clippy` | `cargo clippy --locked -p sonicterm-app --example perf_scenarios --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim -- -D warnings` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-checks`, `linux-core` |
 | `perf-scenarios-frame-texture-clippy` | `cargo clippy --locked -p sonicterm-app --example perf_scenarios --features perf-frame-texture -- -D warnings` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-checks`, `linux-core` |
 | `perf-scenarios-echo-trace-clippy` | `cargo clippy --locked -p sonicterm-app --example perf_scenarios --features perf-echo-trace -- -D warnings` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-checks`, `linux-core` |
+| `perf-scenarios-presented-echo-clippy` | `cargo clippy --locked -p sonicterm-app --lib --example perf_scenarios --features perf-presented-echo -- -D warnings` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-checks`, `linux-core` |
 | `perf-scenarios-harness-api-clippy` | `python3 scripts/harness-target.py --cfgs perf_atlas_retry_api,perf_s10_attribution_api,perf_completeness_api,perf_dispatch_timeline_api,perf_echo_timeline_api,perf_guard_spans_api,perf_taskbar_progress_api -- cargo clippy --locked -p sonicterm-app --example perf_scenarios --all-targets --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim -- -D warnings` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-checks`, `linux-core` |
 | `perf-scenarios-harness-api-echo-trace-clippy` | `python3 scripts/harness-target.py --cfgs perf_atlas_retry_api,perf_s10_attribution_api,perf_completeness_api,perf_dispatch_timeline_api,perf_echo_timeline_api,perf_guard_spans_api,perf_taskbar_progress_api -- cargo clippy --locked -p sonicterm-app --example perf_scenarios --all-targets --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim,perf-echo-trace -- -D warnings` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-checks`, `linux-core` |
 | `doc` | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-checks`, `linux-core` |
@@ -48,18 +49,19 @@ python3 scripts/local-gate.py
 | `window-owner` | `bash scripts/check-window-owner-registration.sh` | macOS, Windows, Linux | `local` | `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `workflow-supply-chain` | `bash scripts/check-workflow-supply-chain.sh` | macOS, Windows, Linux | `local` | `rust`, `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `macos-gate-custody` | `python3 scripts/local-gate_tests.py RunnerTests.test_a_zombie_only_group_kill_is_refused_on_macos_and_the_step_is_still_reaped` | macOS | `local` | `bash` | `macos-core` |
-| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
+| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/pane-snapshot.yml .github/workflows/perf-adjacent.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
 | `native-dependency-delta` | `python3 scripts/native-dependency-delta.py --with-tests` | macOS, Windows, Linux | `local` | `python`, `network` | `tooling` |
 | `cargo-deny` | `cargo deny --locked check` | macOS, Windows, Linux | `local` | `rust`, `cargo-deny` | `linux-core` |
 | `workspace-crates` | `bash scripts/check-workspace-crates.sh` | macOS, Windows, Linux | `local` | `rust`, `native`, `bash` | `macos-core`, `windows-tests-workspace`, `linux-core` |
 | `doctests` | `cargo test --workspace --doc --no-fail-fast` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-tests-workspace`, `linux-core` |
-| `perf-scenarios-tests` | `cargo test --locked -p sonicterm-app --example perf_scenarios` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-smoke`, `windows-tests-harness`, `linux-core` |
-| `perf-scenarios-counters-tests` | `cargo test --locked -p sonicterm-app --example perf_scenarios --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-smoke`, `windows-tests-harness`, `linux-core` |
-| `glyph-atlas-working-set` | `cargo test --locked -p sonicterm-app --example perf_scenarios glyph_atlas_working_set -- --ignored --nocapture` | macOS, Windows | `local` | `rust`, `native` | `macos-smoke`, `windows-glyph-oracle` |
-| `perf-scenarios-frame-texture-tests` | `cargo test --locked -p sonicterm-app --example perf_scenarios --features perf-frame-texture` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-smoke`, `windows-tests-harness-features`, `linux-core` |
-| `perf-scenarios-echo-trace-tests` | `cargo test --locked -p sonicterm-app --example perf_scenarios --features perf-echo-trace` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-smoke`, `windows-tests-harness-features`, `linux-core` |
-| `perf-scenarios-harness-api-tests` | `python3 scripts/harness-target.py --cfgs perf_atlas_retry_api,perf_s10_attribution_api,perf_completeness_api,perf_dispatch_timeline_api,perf_echo_timeline_api,perf_guard_spans_api,perf_taskbar_progress_api -- cargo test --locked -p sonicterm-app --example perf_scenarios --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-smoke`, `windows-tests-harness-api`, `linux-core` |
-| `perf-scenarios-harness-api-echo-trace-tests` | `python3 scripts/harness-target.py --cfgs perf_atlas_retry_api,perf_s10_attribution_api,perf_completeness_api,perf_dispatch_timeline_api,perf_echo_timeline_api,perf_guard_spans_api,perf_taskbar_progress_api -- cargo test --locked -p sonicterm-app --example perf_scenarios --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim,perf-echo-trace` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-smoke`, `windows-tests-harness-api`, `linux-core` |
+| `perf-scenarios-tests` | `cargo test --locked -p sonicterm-app --example perf_scenarios` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-tests-harness`, `linux-core` |
+| `perf-scenarios-counters-tests` | `cargo test --locked -p sonicterm-app --example perf_scenarios --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-tests-harness`, `linux-core` |
+| `glyph-atlas-working-set` | `cargo test --locked -p sonicterm-app --example perf_scenarios glyph_atlas_working_set -- --ignored --nocapture` | macOS, Windows | `local` | `rust`, `native` | `macos-core`, `windows-glyph-oracle` |
+| `perf-scenarios-frame-texture-tests` | `cargo test --locked -p sonicterm-app --example perf_scenarios --features perf-frame-texture` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-tests-harness-features`, `linux-core` |
+| `perf-scenarios-echo-trace-tests` | `cargo test --locked -p sonicterm-app --example perf_scenarios --features perf-echo-trace` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-tests-harness-features`, `linux-core` |
+| `perf-scenarios-presented-echo-tests` | `cargo test --locked -p sonicterm-app --lib --example perf_scenarios --features perf-presented-echo` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-tests-harness-features`, `linux-core` |
+| `perf-scenarios-harness-api-tests` | `python3 scripts/harness-target.py --cfgs perf_atlas_retry_api,perf_s10_attribution_api,perf_completeness_api,perf_dispatch_timeline_api,perf_echo_timeline_api,perf_guard_spans_api,perf_taskbar_progress_api -- cargo test --locked -p sonicterm-app --example perf_scenarios --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-tests-harness-api`, `linux-core` |
+| `perf-scenarios-harness-api-echo-trace-tests` | `python3 scripts/harness-target.py --cfgs perf_atlas_retry_api,perf_s10_attribution_api,perf_completeness_api,perf_dispatch_timeline_api,perf_echo_timeline_api,perf_guard_spans_api,perf_taskbar_progress_api -- cargo test --locked -p sonicterm-app --example perf_scenarios --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim,perf-echo-trace` | macOS, Windows, Linux | `local` | `rust`, `native` | `macos-core`, `windows-tests-harness-api`, `linux-core` |
 | `macos-clipboard-paste` | `cargo test --locked -p sonicterm-app --lib app::misc::clipboard::misc_clipboard_native_macos_tests::native_pasteboard_paste_action_reaches_real_pty -- --exact --ignored --nocapture` | macOS | `local` | `rust`, `native` | `macos-core` |
 | `pty-feasibility` | `bash scripts/pty-backend-feasibility.sh --check` | macOS, Windows, Linux | `local` | `rust`, `bash` | `macos-core`, `windows-tests-workspace` |
 | `resource-inventory` | `bash scripts/test-resource-inventory.sh` | macOS, Windows, Linux | `local` | `bash` | `tooling`, `windows-tests-workspace` |
@@ -77,14 +79,14 @@ python3 scripts/local-gate.py
 | `msi-validator-tests` | `.\scripts\validate-windows-msi_tests.ps1` | Windows | `local` | `pwsh` | `windows-tests-workspace` |
 | `windows-perf-build` | `cargo build --locked -p sonicterm-app --example perf_scenarios` | Windows | `local` | `rust`, `native` | `windows-tests-runtime` |
 | `windows-perf-smoke` | `python scripts/perf-compare.py --smoke` | Windows | `local` | `rust`, `native` | `windows-tests-runtime` |
-| `macos-selection-build` | `cargo build --locked -p sonicterm-app --example native_split_selection` | macOS | `local` | `rust`, `native` | `macos-core`, `macos-smoke` |
-| `macos-selection-smoke` | `python3 scripts/native-selection-smoke.py` | macOS | `local` | `rust`, `native` | `macos-core`, `macos-smoke` |
-| `macos-perf-smoke` | `python3 scripts/perf-compare.py --smoke` | macOS | `local` | `rust`, `native` | `macos-core`, `macos-smoke` |
+| `macos-selection-build` | `cargo build --locked -p sonicterm-app --example native_split_selection` | macOS | `local` | `rust`, `native` | `macos-core` |
+| `macos-selection-smoke` | `python3 scripts/native-selection-smoke.py` | macOS | `local` | `rust`, `native` | `macos-core` |
+| `macos-perf-smoke` | `python3 scripts/perf-compare.py --smoke` | macOS | `local` | `rust`, `native` | `macos-core` |
 | `mcp-smoke` | `python3 scripts/mcp-smoke.py` | macOS, Linux | `local` | `rust`, `native`, `display` | `macos-core`, `linux-packages` |
 | `windows-mcp-smoke` | `python scripts/mcp-smoke.py` | Windows | `local` | `rust`, `native`, `display` | `windows-smoke` |
 | `perf-previous-release` | `python3 scripts/perf-compare.py --check-previous-release` | macOS | `local` | `rust`, `native` | `macos-core` |
 | `windows-perf-previous-release` | `python scripts/perf-compare.py --check-previous-release` | Windows | `local` | `rust`, `native` | `windows-checks` |
-| `release-macos` | `cargo build --release -p sonicterm-mac` | macOS | `release` | `rust`, `native` | `macos-core`, `macos-smoke` |
+| `release-macos` | `cargo build --release -p sonicterm-mac` | macOS | `release` | `rust`, `native` | `macos-core` |
 | `release-windows` | `cargo build --release -p sonicterm-windows` | Windows | `release` | `rust`, `native` | `windows-smoke` |
 | `release-linux` | `cargo build --release -p sonicterm-linux` | Linux | `release` | `rust`, `native` | `linux-packages` |
 | `windows-target` | `bash scripts/check-windows-target.sh` | macOS | `optional` | `rust`, `win-target`, `bash` | — |
@@ -144,10 +146,35 @@ substitutes for it. The table is measured in CI, by the `Performance comparison`
 workflow on a GitHub-hosted runner ([What CI measures](#what-ci-measures)), never
 on a developer's Mac: a desk is in use, and its input, focus changes and load
 invalidate runs or widen the noise. A local run only shows that the tooling
-builds and works. Linux runs only the hosted `perf-full` comparison below,
+builds and works. Linux measurements run only on hosted runners,
 never a local timing run or a launch on a user's desktop. CI's Windows table measures the
 software-rendering path; numbers for a hardware GPU come from a local
 comparison ([Windows comparisons](#windows-comparisons)).
+
+### Comparing adjacent commits
+
+To isolate one change on a same-repository pull request, put exactly one line
+in its description, without indentation or backticks:
+
+`perf-adjacent: <campaign> <parent> <candidate>`
+
+Replace each placeholder with a full 40-character lowercase commit SHA. The
+campaign is the current pull request head. The candidate must be on its
+first-parent chain after the pinned `v1.5.8` commit. The parent must be the
+candidate's first parent and may be `v1.5.8` itself. Add `perf-adjacent` **after**
+editing the description. The label event fixes the selection. A push or body
+edit alone does not start a run. For another pair, wait for the run to finish,
+remove the label, update the line and add the label again.
+
+`Adjacent commit comparison` overlays the campaign's scenario sources and two
+example entries on both revisions. Each retains its own application code and
+features. Each job interleaves both builds' trials on one hosted runner. The
+six macOS and Windows jobs use the `full` profile. Linux runs two timed trials
+per side for S2, S3 and S7 on the private software display. Read `comparison.md`
+in each artifact. The aggregate verifies all seven sets of raw evidence in one
+run and attempt, not the direction of the performance change. If a job fails,
+rerun the **whole** workflow. A changed head needs a fresh selection. This is
+separate from `perf-full` and `perf-pane-snapshot` and replaces neither.
 
 ### Running a comparison
 
@@ -396,6 +423,55 @@ for every ordered subset of the five perf features (base and head, each for the
 normal and the allocation-counting example): 32 subsets, 128 steps. A comparison
 builds only the subset each side supports, and only the examples its run asks
 for. `run-identity.json` records each side's features.
+
+The pane matrix has one extra reviewed build. Only the timed head example adds
+`perf-presented-echo` to all five ordinary features with all harness API cfgs.
+The pinned base, allocation example, ordinary comparisons and previous-release
+checks do not request it. The local gate and CI lint and test the App library
+and `perf_scenarios` together with `perf-presented-echo` on all three platforms.
+The App supplies `arm_pane_matrix_echo` and `pane_matrix_presented`; the harness
+uses them to check which echo a frame actually presented.
+
+**Pane matrix (GitHub-hosted runners only).** `scripts/perf-compare.py` accepts
+`--pane-matrix N:LOAD --base SHA --head SHA --require-base --runs 3`. Use the
+commit of `v1.5.8` as the base and a distinct, full head SHA. Repeat
+`--pane-matrix` for different loads at the same pane count. The driver builds
+each side once and runs each cell in base, head, head, base, base, head order.
+A missing or invalid trial cannot be replaced. This mode does not accept
+`--short`, allocation counting, counters, laps or ordinary scenario selectors.
+
+Counts are 1, 2, 4, 8, 16 and 32. `quiet` has no writers. `one` needs one
+background pane; `multiple` needs two. `all` also loads the input pane, with
+indexed PTY echoes above the scrolling output. Each typing cell injects 600
+characters into role 1 in a split or role 0 alone. `1:control-S2` uses the
+ordinary 200-character workload; `1:control-S3` uses the full output workload.
+
+`legacy-guarded` requires stable observations of the target cell around one
+successful main-window redraw. `committed` also checks the displayed row stamp,
+cell position and matching presentation receipt. A cached reblit or a parser
+observation alone does not count. The harness records omissions, writer
+progress, process CPU time and peak resident bytes, not physical GPU memory.
+The driver reconstructs `pane-matrix.json` from each trial's raw evidence,
+including the matched builds, foreground samples and process cleanup. The
+inventory check requires 63 workload cells and six controls across macOS,
+Windows and Linux. It compares medians of per-trial results, not pooled inputs.
+
+The aggregate adds two `INFO` rows where applicable. Neither changes a gate:
+
+- `cpu_s_per_mb`: for each trial, divide the measured process's user plus
+  system CPU seconds from GO to workload end (excluding child processes) by
+  the sum of verified parsed load bytes across all loaded roles divided by
+  1,000,000. Count the foreground writer in `all`, but not typing echoes.
+  Include S3; omit `quiet` and S2. Report the median, minimum and maximum of
+  the three ratios on each side. If any ratio is not finite and positive,
+  mark the row `MISSING` and leave only the affected side blank. Raw CPU and
+  peak RSS remain separate gates.
+- `loaded_p95_change_pct`: for `one`, `multiple` and `all`, compare the head's
+  median foreground p95 with the quiet head's median p95 on the same platform
+  and layout. Show `100 × (loaded − quiet) / quiet` with its sign. Negative
+  means faster. The `loaded_p95_ns` gate uses the unrounded medians: up to
+  and including 115% of quiet passes. A zero quiet p95, missing evidence or
+  an incomparable pair invalidates the comparison; the table shows `MISSING`.
 
 A full comparison runs for hours with measurement windows on screen. To run one
 locally, keep the host idle, on AC power, with the display awake and the screen unlocked, for
@@ -1343,7 +1419,7 @@ with nothing runnable never passes.
 | Profile | When | Compares | Comparison jobs | Runs | Release profile | Time |
 | --- | --- | --- | --- | --- | --- | --- |
 | `core` | a pull request labelled `perf`, when the label is added and on every push while it is set | the merge base with the head | 2 macOS, 3 Windows | `--short --runs 5 --counters --counters-runs 1`, no laps | LTO off, 16 codegen units, for both refs | within 25 minutes of the run's creation, queue included |
-| `full` | a pull request labelled `perf-full`, on the same events | the merge base with the head | 3 macOS, 3 Windows, 1 Linux (`full-software` with base) | macOS/Windows: `--short --runs 5 --counters --counters-runs 2`, S9's laps with `--laps-runs 2`; Linux: `--short --runs 2 --scenario S2 S3 S7` | LTO off, 16 codegen units, for both refs | within 45 minutes of the run's creation, queue included |
+| `full` | a pull request labelled `perf-full`, on the same events | the merge base with the head | 3 macOS, 3 Windows, 1 Linux (`full-software` with base) | macOS/Windows: `--short --runs 5 --counters --counters-runs 2`, S9's laps with `--laps-runs 2`; Linux: `--short --runs 2 --scenario S2 S3 S7` | LTO off, 16 codegen units, for both refs | within 60 minutes of the run's creation, queue included |
 | `release` | a pushed `v*` tag | the previous release tag with the tag | 4 macOS, 4 Windows | full length, `--runs 3`, `--counters-scenario <listed variants> --counters-runs 2`, S9's laps with `--laps-runs 2` | the shipping profile | may take hours; each job stays under GitHub's 6-hour limit |
 
 In the macOS and Windows matrices, `core` runs the reviewed core variants: S1, S2, S2/flood, S3,
@@ -1420,7 +1496,7 @@ measures the shipped profile at full length. A shared runner is noisier than an
 idle desk, so read a change against an A/A comparison from the same runner type
 and profile.
 
-The `core` budget is 25 minutes and the `perf-full` budget 45 minutes, each from
+The `core` budget is 25 minutes and the `perf-full` budget 60 minutes, each from
 the run's creation to its last job's finish, queue time and reruns included;
 job time alone does not count.
 `python3 scripts/perf-critical-path.py --run <id>` accounts for it (`--fixture
@@ -1457,8 +1533,7 @@ and 2 when the rows do not reconcile. The author runs it for a pull request's
 evidence; the workflow does not.
 
 The `macos-perf-smoke` gate step runs
-`python3 scripts/perf-compare.py --smoke` in `macos-core` (Apple Silicon) and
-`macos-smoke` (Intel). It builds
+`python3 scripts/perf-compare.py --smoke` in `macos-core` (Apple Silicon). It builds
 the current tree's harness in debug, runs short cases with `--short` (S1,
 S3, an S1 killed like a run at its deadline as soon as its session starts, and
 S13/wide-8, whose receipts must show eight equal panes, a flood that advanced in

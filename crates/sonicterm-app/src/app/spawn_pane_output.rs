@@ -2,6 +2,12 @@
 
 use super::*;
 
+#[cfg(test)]
+thread_local! {
+    /// Count only the worker's hold deadline reads, not the event loop's independent sync checks.
+    static HOLD_DEADLINE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl OutputFlush {
     /// A decision with nothing pending, whose latch has seen the pane's published resets.
     pub(in crate::app) fn new(pane_id: u64, handles: &PaneVtHandles) -> Self {
@@ -27,7 +33,10 @@ impl OutputFlush {
             return deadline.saturating_duration_since(now);
         }
         if self.pending {
-            crate::app::PTY_REDRAW_QUIESCENT
+            // A new quiet wait must not extend the oldest pending batch's deadline.
+            let age = now.saturating_duration_since(self.pending_since.unwrap_or(now));
+            let remaining = crate::app::PTY_REDRAW_MAX_LATENCY.saturating_sub(age);
+            crate::app::PTY_REDRAW_QUIESCENT.min(remaining)
         } else {
             // When: `self.pending` is false and nothing is held, park until output or exit arrives.
             PANE_IDLE_WAIT
@@ -132,6 +141,14 @@ impl OutputFlush {
     pub(super) fn refresh_hold(&mut self, handles: &PaneVtHandles) {
         let (set, epoch) = (self.sync_latch.set, self.sync_latch.epoch);
         self.held = (set && epoch > self.released_epoch).then(|| {
+            if let Some(held) = self.held.filter(|&(held_epoch, deadline)| {
+                held_epoch == epoch && deadline != super::super::sync_clock::origin()
+            }) {
+                // When: held matches the full epoch, its sole writer keeps the deadline fixed. Never reuse the origin fallback.
+                return held;
+            }
+            #[cfg(test)]
+            HOLD_DEADLINE_READS.set(HOLD_DEADLINE_READS.get() + 1);
             let published = read_published_sync(&handles.sync_word, &handles.sync_deadline_word);
             let deadline = published
                 .deadline

@@ -3,6 +3,226 @@
 use super::super::core_tests::*;
 use super::*;
 
+/// Device-free measurements exercise the predicate separately. Check its inputs and that the
+/// only record lookup in assembly stays inside the measured branch, not before it.
+#[test]
+fn overlay_ink_gate_controls_the_assembly_lookup() {
+    let assembly = method_body(crate::core::CORE_SOURCE, "    pub(super) fn assemble_frame(");
+    let compact: String = assembly.split_whitespace().collect();
+    assert!(compact.contains("letprevious=self.last_frame_key.as_ref();"));
+    assert!(compact.contains(
+        "letpartial_possible=partial_ink_possible(force_full,self.software_render_degrade,\
+         overlay_active,previous"
+    ));
+    assert_eq!(compact.matches(".valid_records(").count(), 1);
+    assert!(compact.contains("row_ink:ifpartial_possible{row_ink.valid_records("));
+}
+
+/// Count only the per-pane record list. Even a cold table returns one entry per slot, so the
+/// clean hardware pass proves the counter sees a real allocation without a renderer or device.
+#[test]
+fn overlay_ink_gate_skips_record_lists_when_partial_is_impossible() {
+    let grid = text_grid(8, &["one", "two", "three", "four"]);
+    let ink = crate::row_ink::RowInkTable::default();
+    let clean = FramePlan::build(fallback_facts(), [fallback_pane(1, vec![], vec![])], None).key;
+    let mut active = clean.clone();
+    active.window.overlay_active = true;
+    let measure = |force_full, degraded, overlay, previous| {
+        let (records, calls) = crate::lib_tests::allocations_of(|| {
+            if partial_ink_possible(force_full, degraded, overlay, previous) {
+                ink.valid_records(7, &grid, 0, grid.rows)
+            } else {
+                Vec::new()
+            }
+        });
+        (records.len(), calls)
+    };
+    let (slots, calls) = measure(false, false, false, Some(&clean));
+    assert_eq!(slots, 4);
+    assert!(calls > 0);
+    assert_eq!(measure(true, false, false, Some(&clean)), (0, 0));
+    assert_eq!(measure(false, true, false, Some(&clean)), (0, 0));
+    assert_eq!(measure(false, false, false, None), (0, 0));
+    let transitions = [(true, &clean), (true, &active), (false, &active)];
+    let observed = transitions.map(|(overlay, key)| measure(false, false, overlay, Some(key)));
+    assert_eq!(observed, [(0, 0); 3], "(slots, allocations) opening, active, closing");
+}
+
+/// Edit one stamped row. Without either overlay the clean rows need their records for Partial;
+/// with either overlay, omitting those records must preserve the full draw and unchanged retry.
+#[test]
+fn overlay_ink_omission_preserves_plans_and_presented_receipts() {
+    use sonicterm_render_model::{AckReceipt, AckRows};
+    let mut grid = text_grid(8, &["one", "two", "three", "four"]);
+    let mut ink = crate::row_ink::RowInkTable::default();
+    ink.begin_frame();
+    let mut records = strip_records(4);
+    for (slot, strip) in (0..4).zip(&records) {
+        ink.stage_row(7, slot, &grid, 0, strip.unwrap());
+    }
+    ink.commit([(7_u64, 4_u16)]);
+    let metadata = |read: GridRead<'_>, row_ink| PaneMetadata {
+        grid_identity: read.identity(),
+        dirty_generation: read.dirty_generation(),
+        screen_epoch: read.screen_epoch(),
+        size_generation: read.size_generation(),
+        ..fallback_pane(read.revision(), read.dirty_rows().collect(), row_ink)
+    };
+    let warm = metadata(GridRead::Live(&grid), vec![]);
+    grid.row_mut(1)[0].ch = 'X';
+    let read = GridRead::Live(&grid);
+    let valid = ink.valid_records(7, read, 0, read.rows());
+    records[1] = None;
+    assert_eq!(valid, records);
+    let panes = [FramePane {
+        id: warm.id,
+        rect_px: warm.rect,
+        grid: read,
+        viewport_top_abs: None,
+        is_active: true,
+        cursor_style: Default::default(),
+        is_broadcast_participant: false,
+        scrollbar_alpha: 0.0,
+        inline_images: Default::default(),
+        inline_media_revision: 0,
+        colors: None,
+    }];
+    for (prior, current) in [(false, false), (false, true), (true, true), (true, false)] {
+        let mut facts = fallback_facts();
+        facts.window.overlay_active = prior;
+        let previous = FramePlan::build(facts.clone(), [warm.clone()], None).key;
+        facts.window.overlay_active = current;
+        let plan = |key: &FrameKey, row_ink| {
+            FramePlan::build(facts.clone(), [metadata(read, row_ink)], Some(key))
+        };
+        let eager = plan(&previous, valid.clone());
+        let omitted = plan(&previous, vec![]);
+        assert_eq!(omitted.mode, RenderMode::Full);
+        if !prior && !current {
+            assert_eq!(eager.mode, RenderMode::Partial);
+            assert_ne!(eager.damage, eager.surface);
+            assert!(!eager.panes[0].emit_rows[3]);
+            let rows = AckRows::Rows([1].into_iter().collect());
+            assert_eq!(presented_receipts(&eager, &panes), [AckReceipt::of(0, 7, &grid, rows)]);
+            continue;
+        }
+        assert_eq!(eager.damage, eager.surface);
+        assert_eq!(presented_receipts(&eager, &panes), [AckReceipt::of(0, 7, &grid, AckRows::All)]);
+        let repeat = plan(&eager.key, valid.clone());
+        let repeat_omitted = plan(&eager.key, vec![]);
+        assert_eq!(repeat.mode, RenderMode::Noop);
+        assert!(presented_receipts(&repeat, &panes).is_empty());
+        for (with, without) in [(eager, omitted), (repeat, repeat_omitted)] {
+            assert_eq!(with.key, without.key);
+            assert_eq!(with.unchanged, without.unchanged);
+            assert_eq!(with.mode, without.mode);
+            assert_eq!(with.damage, without.damage);
+            assert_eq!(with.damage_parts, without.damage_parts);
+            assert_eq!(with.damaged_rows, without.damaged_rows);
+            assert_eq!(with.software_damage, without.software_damage);
+            assert_eq!(with.panes[0].emit_rows, without.panes[0].emit_rows);
+            assert_eq!(presented_receipts(&with, &panes), presented_receipts(&without, &panes));
+        }
+    }
+}
+
+/// Both outputs must refresh once before either draw-free exit, not just on frames that draw.
+#[test]
+fn pane_layout_storage_refreshes_before_both_early_exits() {
+    let assembly = method_body(crate::core::CORE_SOURCE, "    pub(super) fn assemble_frame(");
+    let compact: String = assembly.split_whitespace().collect();
+    let call = "record_pane_layout(&mutself.last_emit_origins,&mutself.last_pane_layout,\
+                &plan,self.cell_w,self.cell_h,);";
+    assert_eq!(compact.matches("record_pane_layout(").count(), 1);
+    let refresh = compact.find(call).expect("both renderer vectors use the measured helper");
+    assert!(refresh < compact.find("ifplan.unchanged{").unwrap());
+    assert!(refresh < compact.find("ifplan.mode==RenderMode::Noop{").unwrap());
+}
+
+/// Descending ids distinguish layout order from key order. Change every projected field at the
+/// same pane count so reusing storage cannot silently reuse the contents.
+fn pane_layout_plan(count: u16, edit: u16) -> FramePlan {
+    let mut facts = fallback_facts();
+    facts.window.width = 4096;
+    let panes = (0..count).map(|slot| PaneMetadata {
+        id: u64::from(count - slot) + 100 * u64::from(edit),
+        rect: PixelRect {
+            x: 120 * i32::from(slot) + i32::from(edit),
+            y: 3 * i32::from(edit),
+            w: 90 + u32::from(edit),
+            h: 84 + 20 * u32::from(edit),
+        },
+        cols: 8 + edit,
+        rows: 4 + edit,
+        is_active: slot == 0,
+        ..fallback_pane(1, Vec::new(), Vec::new())
+    });
+    FramePlan::build(facts, panes, None)
+}
+
+/// Exclude plan construction and all assertions from the thread-local allocation count.
+fn measure_pane_layout(
+    origins: &mut Vec<(u64, [f32; 2])>,
+    layout: &mut Vec<PaneLayoutSnapshot>,
+    count: u16,
+    edit: u16,
+) -> usize {
+    let plan = pane_layout_plan(count, edit);
+    let cell_w = 8.25 + f32::from(edit);
+    let cell_h = 17.5 + f32::from(edit);
+    let ((), allocations) = crate::lib_tests::allocations_of(|| {
+        record_pane_layout(origins, layout, &plan, cell_w, cell_h);
+    });
+    assert_eq!(origins.len(), usize::from(count));
+    assert_eq!(layout.len(), usize::from(count));
+    for (index, pane) in plan.panes.iter().enumerate() {
+        let saved = layout[index];
+        assert_eq!(origins[index], (pane.id, [pane.layout.x, pane.layout.y]));
+        assert_eq!(saved.id, pane.id);
+        assert_eq!(
+            (saved.origin_x_logical, saved.origin_y_logical),
+            (pane.layout.x, pane.layout.y)
+        );
+        assert_eq!((saved.w_logical, saved.h_logical), (pane.layout.w, pane.layout.h));
+        assert_eq!((saved.cell_w_logical, saved.cell_h_logical), (cell_w, cell_h));
+        assert_eq!((saved.cols, saved.rows), (pane.cols, pane.row_count));
+    }
+    allocations
+}
+
+/// Empty vectors must allocate both outputs. Rewriting an equal-size plan, including after a
+/// layout-only invalidation, must not allocate either output again.
+#[test]
+fn pane_layout_storage_reuses_warm_vectors() {
+    let counts = [1, 4, 32].map(|count| {
+        let mut origins = Vec::new();
+        let mut layout = Vec::new();
+        let cold = measure_pane_layout(&mut origins, &mut layout, count, 0);
+        assert_eq!(cold, 2, "one cold allocation per output for {count} panes");
+        let edited = measure_pane_layout(&mut origins, &mut layout, count, 1);
+        let diagnostics = origins.clone();
+        layout.clear();
+        assert_eq!(origins, diagnostics);
+        let restored = measure_pane_layout(&mut origins, &mut layout, count, 2);
+        (edited, restored)
+    });
+    assert_eq!(counts, [(0, 0); 3], "warm (edited, restored) allocations at 1, 4 and 32 panes");
+}
+
+/// A smaller plan must shed obsolete entries and the wide layout's capacity. Empty input
+/// exercises the helper directly; the renderer normally exits before assembly.
+#[test]
+fn pane_layout_storage_drops_stale_entries_on_shrink() {
+    let mut origins = Vec::new();
+    let mut layout = Vec::new();
+    measure_pane_layout(&mut origins, &mut layout, 32, 0);
+    let peak = (origins.capacity(), layout.capacity());
+    measure_pane_layout(&mut origins, &mut layout, 1, 1);
+    assert!(origins.capacity() < peak.0 && layout.capacity() < peak.1);
+    measure_pane_layout(&mut origins, &mut layout, 0, 2);
+    assert_eq!((origins.capacity(), layout.capacity()), (0, 0));
+}
+
 /// Frame assembly starts one glyph cache pass before the pane loop; each pane's pin phase pins
 /// every emitted row's key before its first admission; the cache-hit and miss paths of
 /// `emit_row_glyphs` each record exactly one span, through the shared projection; and the tab
@@ -223,7 +443,7 @@ fn the_pane_seam_records_exactly_the_slots_it_emits() {
 #[test]
 fn both_error_exits_discard_staged_glyph_slots() {
     let source = crate::core::CORE_SOURCE.replace("\r\n", "\n");
-    let releasing = method_body(&source, "    pub fn render_releasing(");
+    let releasing = method_body(&source, "    fn render_from_read(");
     assert_eq!(releasing.matches("self.row_glyph_cache.discard_staged();").count(), 3);
     let error_arm = releasing.find("Err(error) => {").unwrap();
     assert!(releasing[error_arm..error_arm + 400].contains("discard_staged()"));
@@ -253,6 +473,24 @@ fn plans_ignore_the_glyph_cache() {
     assert_eq!(before.panes[0].emit_rows, after.panes[0].emit_rows);
     let planner = include_str!("frame_plan.rs").replace("\r\n", "\n");
     assert!(!planner.contains("row_glyph_cache") && !planner.contains("RowGlyphCache"));
+}
+
+/// Count the unconditional allocating edge builds in the assembly coordinator. The glyph pass
+/// already fills the active slot for visible panes, including partial plans with no emitted rows.
+#[test]
+fn active_overlay_edges_need_no_second_build_in_assembly() {
+    let assembly = method_body(crate::core::CORE_SOURCE, "    pub(super) fn assemble_frame(");
+    let glyphs = include_str!("core_assemble_glyph_rows.rs");
+    assert_eq!(glyphs.matches("frame_scratch::fill_snapped_slot(").count(), 1);
+    let start = assembly.find("self.assemble_glyph_rows(").unwrap();
+    let end = assembly.find("self.assemble_transients(").unwrap();
+    let overlays = &assembly[start..end];
+    for phase in ["assemble_selection", "assemble_search", "assemble_preedit"] {
+        let call = overlays.split_once(phase).unwrap().1.split_once(';').unwrap().0;
+        assert!(call.contains("active_snapped_cell_x"), "{phase} consumes the shared edges");
+    }
+    assert_eq!(overlays.matches("build_snapped_cell_x(").count(), 0, "duplicate edge builds");
+    assert_eq!(overlays.matches(".overlay_parts(").count(), 1, "one loan for all overlays");
 }
 
 #[test]
@@ -299,4 +537,205 @@ fn selection_colors_apply_before_cursor_text_and_never_reach_ui_fields() {
         assert!(!field_source.contains("PaneColors"));
         assert!(!field_source.contains(".overrides"));
     }
+}
+
+/// A single frozen edit drives both passes even if the producer advances. A failed present
+/// discards both stages, and an atlas change on the retry never yields a receipt.
+#[test]
+fn frozen_fallback_reuses_one_lend_and_discards_failed_or_retried_ink() {
+    use sonicterm_render_model::{FramePane, GridRead};
+    for retry in [false, true] {
+        let mut fixture = FallbackFixture::new();
+        let view = fixture.grid.freeze_view(None);
+        let panes = [FramePane {
+            id: 7,
+            rect_px: PixelRect { x: 0, y: 0, w: 80, h: 120 },
+            grid: GridRead::Frozen(&view),
+            viewport_top_abs: None,
+            is_active: true,
+            cursor_style: Default::default(),
+            is_broadcast_participant: false,
+            scrollbar_alpha: 0.,
+            inline_images: Default::default(),
+            inline_media_revision: 0,
+            colors: None,
+        }];
+        let mut passes = 0;
+        let assembled = lend_and_assemble(panes.as_slice(), true, |lent| {
+            assemble_with_fallback(|full| {
+                passes += 1;
+                if full {
+                    write_row(&mut fixture.grid, 2, "LATE");
+                }
+                let change =
+                    if full && retry { AtlasChange::Growth } else { AtlasChange::Unchanged };
+                fixture.assemble_read(lent, full, change, Widening::TabInk)
+            })
+        })
+        .unwrap();
+        assert_eq!(passes, 2);
+        let (outcome, plan, receipts) = match assembled {
+            Assembled::AtlasRetry { .. } if retry => (PresentOutcome::AtlasRetry, None, Vec::new()),
+            Assembled::Layers(layers) if !retry => {
+                assert_eq!(layers.plan.mode, RenderMode::Full);
+                assert_eq!(layers.receipts[0].dirty_generation, view.dirty_generation());
+                assert_ne!(layers.receipts[0].dirty_generation, fixture.grid.dirty_generation());
+                (
+                    PresentOutcome::Failed(anyhow!("present failed")),
+                    Some(layers.plan),
+                    layers.receipts,
+                )
+            }
+            _ => panic!("unexpected frozen pass result"),
+        };
+        let mut key = Some(fixture.warm.key.clone());
+        assert!(settle_retained_frame(
+            &mut key,
+            &mut fixture.ink,
+            &mut fixture.rig.cache,
+            &outcome,
+            plan,
+            receipts
+        )
+        .is_empty());
+        assert!(key.is_none());
+        assert_eq!(fixture.ink.staged_len(), 0);
+        assert_eq!(fixture.committed(), fixture.committed_before);
+        assert_eq!(fixture.staged(), vec![0; 6]);
+    }
+}
+
+/// The measured view feeds the real drawing phases, not a parallel test-only projection.
+#[test]
+fn pane_view_storage_feeds_assembly_after_both_early_exits() {
+    let assembly = method_body(crate::core::CORE_SOURCE, "    pub(super) fn assemble_frame(");
+    let compact: String = assembly.split_whitespace().collect();
+    let projection = compact.find("letpane_views=assembly_pane_views(panes,&plan);").unwrap();
+    assert_eq!(compact.matches("assembly_pane_views(").count(), 1);
+    assert!(compact.find("ifplan.unchanged{").unwrap() < projection);
+    assert!(compact.find("ifplan.mode==RenderMode::Noop{").unwrap() < projection);
+    let geometry = compact.find("AssemblyGeometry{").unwrap();
+    assert!(projection < geometry);
+    assert!(compact[geometry..].contains("pane_views"));
+}
+
+/// Descending ids, distinct grids, program colors and nonempty media expose cross-pane swaps.
+/// Build all owners and the plan before measuring either construction or repeated reads.
+fn measure_pane_views(count: u16, frozen: bool) -> (usize, usize) {
+    use sonicterm_types::{ColorOverrides, DynamicColor};
+
+    let mut grids: Vec<_> = (0..count).map(|_| Grid::new(8, 4)).collect();
+    let snapshots: Vec<_> = grids.iter_mut().map(|grid| grid.freeze_view(None)).collect();
+    let colors: Vec<_> = (0..count)
+        .map(|slot| {
+            let mut overrides = ColorOverrides::default();
+            overrides.set_dynamic(DynamicColor::Foreground, Some((slot as u8, 40, 80)));
+            overrides
+        })
+        .collect();
+    let active = usize::from(count / 2);
+    let panes: Vec<_> = (0..count)
+        .map(|slot| {
+            let index = usize::from(slot);
+            let id = u64::from(count - slot);
+            let mut image = striped_inline_image(1, 1);
+            image.id = 100 + id;
+            FramePane {
+                id,
+                rect_px: PixelRect {
+                    x: 120 * i32::from(slot),
+                    y: i32::from(slot),
+                    w: 88 + u32::from(slot),
+                    h: 84,
+                },
+                grid: if frozen {
+                    GridRead::Frozen(&snapshots[index])
+                } else {
+                    GridRead::Live(&grids[index])
+                },
+                viewport_top_abs: None,
+                is_active: index == active,
+                cursor_style: Default::default(),
+                is_broadcast_participant: false,
+                scrollbar_alpha: f32::from(slot) / 32.0,
+                inline_images: Arc::new(vec![image]),
+                inline_media_revision: id,
+                colors: (index != 0 || index == active).then_some(&colors[index]),
+            }
+        })
+        .collect();
+    let mut facts = fallback_facts();
+    facts.window.width = 4096;
+    let metadata = panes.iter().map(|pane| PaneMetadata {
+        id: pane.id,
+        rect: pane.rect_px,
+        grid_identity: pane.grid.identity(),
+        is_active: pane.is_active,
+        scrollbar_alpha: pane.scrollbar_alpha,
+        ..fallback_pane(1, Vec::new(), Vec::new())
+    });
+    let plan = FramePlan::build(facts, metadata, None);
+    assert_eq!(plan.active_index, active);
+    let (views, construction) =
+        crate::lib_tests::allocations_of(|| assembly_pane_views(&panes, &plan));
+    // An intentionally owned result proves the counter sees a nonempty per-pane allocation.
+    let (ids, cold) = crate::lib_tests::allocations_of(|| {
+        views.iter().map(|view| view.pane_id).collect::<Vec<_>>()
+    });
+    assert!(cold > 0);
+    assert_eq!(ids.len(), panes.len());
+    let ((), visits) = crate::lib_tests::allocations_of(|| {
+        for _ in 0..3 {
+            let mut seen = 0;
+            for (index, view) in views.iter().enumerate() {
+                let pane = &panes[index];
+                let planned = &plan.panes[index];
+                assert_eq!(view.pane_id, pane.id);
+                assert!(std::ptr::eq(view.planned, planned));
+                assert_eq!((view.origin_x, view.origin_y), (planned.layout.x, planned.layout.y));
+                assert_eq!((view.rect_w, view.rect_h), (planned.layout.w, planned.layout.h));
+                assert_eq!(view.scrollbar_alpha, pane.scrollbar_alpha);
+                match view.grid {
+                    GridRead::Frozen(grid) => {
+                        assert!(frozen && std::ptr::eq(grid, &snapshots[index]))
+                    }
+                    GridRead::Live(grid) => assert!(!frozen && std::ptr::eq(grid, &grids[index])),
+                }
+                assert_eq!(
+                    view.overrides.map(std::ptr::from_ref),
+                    pane.colors.map(std::ptr::from_ref)
+                );
+                assert!(std::ptr::eq(view.inline_images, pane.inline_images.as_slice()));
+                assert_eq!(view.inline_images[0].id, 100 + pane.id);
+                assert_eq!(Arc::strong_count(&pane.inline_images), 1);
+                assert_eq!(Arc::strong_count(&view.inline_images[0].bgra), 1);
+                seen += 1;
+            }
+            assert_eq!(seen, panes.len());
+            let selected = views.get(plan.active_index).expect("active pane");
+            assert_eq!(selected.pane_id, panes[active].id);
+            assert_eq!(selected.grid.identity(), panes[active].grid.identity());
+            assert!(std::ptr::eq(selected.planned, &plan.panes[active]));
+            assert!(std::ptr::eq(selected.overrides.unwrap(), &colors[active]));
+            assert!(std::ptr::eq(selected.inline_images, panes[active].inline_images.as_slice()));
+            assert_eq!(Arc::strong_count(&panes[active].inline_images), 1);
+            assert_eq!(Arc::strong_count(&selected.inline_images[0].bgra), 1);
+            assert!(views.get(panes.len()).is_none());
+        }
+    });
+    (construction, visits)
+}
+
+/// All supported split counts must lend live panes without allocating a per-frame view list.
+#[test]
+fn pane_view_storage_live_borrows_without_scratch() {
+    let calls = [1, 2, 4, 8, 16, 32].map(|count| measure_pane_views(count, false));
+    assert_eq!(calls, [(0, 0); 6], "(construction, visits) for live panes");
+}
+
+/// Frozen viewports must preserve the same layout and media borrows across assembly passes.
+#[test]
+fn pane_view_storage_frozen_borrows_without_scratch() {
+    let calls = [1, 2, 4, 8, 16, 32].map(|count| measure_pane_views(count, true));
+    assert_eq!(calls, [(0, 0); 6], "(construction, visits) for frozen panes");
 }

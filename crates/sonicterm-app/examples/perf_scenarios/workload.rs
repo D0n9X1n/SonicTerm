@@ -186,6 +186,12 @@ pub(crate) fn role_script(plan: &Plan, scratch: &str, nonce: &str) -> String {
 #[cfg(any(unix, test))]
 fn workload_lines(plan: &Plan, role: usize, nonce: &str, bound_s: u64) -> Vec<String> {
     let workload = plan.roles[role];
+    if plan.matrix.is_some_and(|cell| cell.duplex() && role == cell.foreground()) {
+        // When: role owns a duplex PTY, only the indexed writer may echo its raw input.
+        return vec![
+            r#"stty raw -echo min 1 time 0 && exec "$scratch/workload/matrix-duplex""#.into()
+        ];
+    }
     // When: zsh folds a long command in a narrow S13 pane, its redraw moves the echo off the predicted cell.
     if plan.scenario == "S13"
         && crate::scenarios::s13_wide_rows(plan.variant).is_some()
@@ -307,6 +313,7 @@ pub(crate) fn choose_nonce(seed: u64, fixtures: &[FixtureFile]) -> String {
 pub(crate) struct ProgramSpec {
     /// Scenario id, as `scenarios::plan` takes it.
     pub(crate) scenario: String,
+    matrix: Option<crate::scenarios::MatrixCell>,
     /// Variant name.
     pub(crate) variant: String,
     /// Whether the run is `--short`.
@@ -318,13 +325,18 @@ pub(crate) struct ProgramSpec {
 /// The `program.json` document naming `plan` and `nonce`, from which a pane's program rebuilds both.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn program_json(plan: &Plan, nonce: &str) -> String {
-    serde_json::json!({
+    let mut document = serde_json::json!({
         "scenario": plan.scenario,
         "variant": plan.variant,
         "short": plan.short,
         "nonce": nonce,
-    })
-    .to_string()
+    });
+    if let Some(cell) = plan.matrix {
+        // The child must not rebuild an ordinary plan if the matrix field is lost.
+        document["variant"] = cell.name().into();
+        document["pane_matrix"] = cell.name().into();
+    }
+    document.to_string()
 }
 
 /// Reads a `program.json` document, refusing a missing or mistyped field with a reason naming it.
@@ -344,12 +356,38 @@ pub(crate) fn parse_program_json(text: &str) -> Result<ProgramSpec, String> {
         .get("short")
         .and_then(serde_json::Value::as_bool)
         .ok_or_else(|| "program.json field `short` is missing or not a boolean".to_owned())?;
+    let matrix = object
+        .get("pane_matrix")
+        .map(|value| {
+            value
+                .as_str()
+                .and_then(crate::scenarios::MatrixCell::parse)
+                .ok_or("invalid program.json pane_matrix")
+        })
+        .transpose()?;
     Ok(ProgramSpec {
+        matrix,
         scenario: text_field("scenario")?,
         variant: text_field("variant")?,
         short,
         nonce: text_field("nonce")?,
     })
+}
+
+#[cfg(any(windows, test))]
+impl ProgramSpec {
+    fn plan(&self) -> Result<Plan, String> {
+        if let Some(cell) = self.matrix {
+            let plan = cell.plan();
+            if self.short || self.scenario != plan.scenario || self.variant != cell.name() {
+                return Err("program.json disagrees with pane_matrix".into());
+            }
+            return Ok(plan);
+        }
+        crate::scenarios::plan(&self.scenario, &self.variant, self.short).ok_or_else(|| {
+            format!("program.json names no plan: {} {}", self.scenario, self.variant)
+        })
+    }
 }
 
 /// One thing a pane's program does after GO; each step stands for one or two role-script lines.
@@ -619,6 +657,9 @@ pub(crate) mod playback;
 #[cfg(test)]
 #[path = "glyph_oracle.rs"]
 pub(crate) mod glyph_oracle;
+
+#[path = "workload_duplex.rs"]
+pub(crate) mod duplex;
 
 #[path = "workload_fixtures.rs"]
 mod fixtures;

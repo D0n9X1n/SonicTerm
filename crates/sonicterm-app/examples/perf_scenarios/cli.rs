@@ -18,6 +18,7 @@ pub(crate) const REFUSED: u8 = 2;
 const USAGE: &str =
     "usage: perf_scenarios --list\n       perf_scenarios --run <ID> [--variant <name>] \
 [--managed] [--short] [--laps] [--counters] [--harness-hash <hex>] <scratch>
+       perf_scenarios --pane-matrix <N:LOAD> --managed --harness-hash <hex> <scratch>
        perf_scenarios --run <ID> [--variant <name>] [--short] --capture-delivery <scratch>  (Windows only)";
 
 /// Run the command line; `allocation_counter` reads the counting allocator when one is installed.
@@ -32,6 +33,20 @@ pub(crate) fn run(allocation_counter: Option<fn() -> u64>) -> ExitCode {
                 return ExitCode::from(REFUSED);
             }
         }
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if args.is_empty()
+        && allocation_counter.is_none()
+        && hosted_runner()
+        && crate::workload::duplex::bound_role()
+    {
+        return match crate::workload::duplex::run(&mut std::io::stdout().lock()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("perf_scenarios: duplex failed: {error}");
+                ExitCode::FAILURE
+            }
+        };
     }
     // The short frame role sets the selector on its child alone. Normal harness commands
     // always have arguments and must never enter playback through the inherited environment.
@@ -75,6 +90,11 @@ fn run_code(args: &[String], allocation_counter: Option<fn() -> u64>) -> u8 {
             0
         }
         Some((flag, rest)) if flag == "--run" => run_scenario(rest, allocation_counter),
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        Some((flag, rest)) if flag == "--pane-matrix" => run_checked(
+            parse_matrix(rest, allocation_counter.is_some(), hosted_runner()),
+            allocation_counter,
+        ),
         _ => {
             eprintln!("{USAGE}");
             REFUSED
@@ -97,7 +117,52 @@ fn run_scenario(args: &[String], _allocation_counter: Option<fn() -> u64>) -> u8
 /// Validate a run, refusing with exit 2 before any window opens, then measure it.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn run_scenario(args: &[String], allocation_counter: Option<fn() -> u64>) -> u8 {
-    let checked = parse_run(args).and_then(|request| {
+    run_checked(parse_run(args), allocation_counter)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn hosted_runner() -> bool {
+    std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+        && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
+}
+
+/// Only a canonical full cell with explicit custody may use the separate hosted command.
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
+fn parse_matrix(args: &[String], allocating: bool, hosted: bool) -> Result<RunArgs, String> {
+    let [name, managed, flag, hash, scratch] = args else {
+        return Err("expected a cell, --managed, --harness-hash and scratch".into());
+    };
+    let cell = scenarios::MatrixCell::parse(name).ok_or("invalid pane matrix cell")?;
+    if !hosted
+        || allocating
+        || managed != "--managed"
+        || flag != "--harness-hash"
+        || hash.len() != 64
+        || !hash.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        || scratch.starts_with("--")
+    {
+        return Err(
+            "pane matrix requires a hosted managed timed run with a full harness hash".into()
+        );
+    }
+    let plan = cell.plan();
+    Ok(RunArgs {
+        scenario: plan.scenario,
+        variant: plan.variant,
+        managed: true,
+        short: false,
+        laps: false,
+        counters: false,
+        capture_delivery: false,
+        harness_hash: Some(hash.clone()),
+        scratch: scratch.clone(),
+        matrix: Some(cell),
+    })
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn run_checked(parsed: Result<RunArgs, String>, allocation_counter: Option<fn() -> u64>) -> u8 {
+    let checked = parsed.and_then(|request| {
         check_environment(
             std::env::var_os("NO_COLOR").as_deref(),
             std::env::var_os("RUST_LOG").as_deref(),
@@ -161,6 +226,8 @@ pub(crate) struct RunArgs {
     pub(crate) scratch: String,
     /// `--capture-delivery`: replay the delivery into `scratch` instead of measuring a run.
     pub(crate) capture_delivery: bool,
+    /// A dedicated hosted measurement, never selected by `--run`.
+    pub(crate) matrix: Option<scenarios::MatrixCell>,
 }
 
 /// The scenarios whose delivery `--capture-delivery` replays, as the comparison script lists them.
@@ -257,6 +324,7 @@ fn parse_run_on(args: &[String], host: scenarios::Host) -> Result<RunArgs, Strin
         harness_hash,
         scratch: scratch.ok_or("--run needs a scratch directory")?,
         capture_delivery,
+        matrix: None,
     };
     if request.capture_delivery {
         check_capture(&request, host)?;

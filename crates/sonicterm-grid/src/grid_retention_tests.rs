@@ -1,5 +1,75 @@
 use super::*;
 
+/// Make compaction worthwhile with two identical flat rows, one in history and one live.
+/// The hyperlink gives each row a rare-attribute box that must not be cloned to free slack.
+fn linked_rows_with_spare_capacity() -> Grid {
+    let mut grid = Grid::new(80, 2);
+    for row in 0..2 {
+        let mut cells =
+            Vec::with_capacity(CAPACITY_EXCESS_FLOOR_BYTES / std::mem::size_of::<Cell>() + 80);
+        cells.resize(80, Cell::default());
+        cells[79].set_hyperlink(Some(HyperlinkId(7)));
+        *grid.row_mut(row) = Line::from_flat(cells);
+    }
+    grid.scroll_up(1);
+    assert!(grid.capacity_excess_is_material());
+    grid
+}
+
+#[test]
+fn optional_compaction_only_shrinks_unpinned_rows() {
+    // Vary only the outstanding references. Releasing them must allow the next pass to compact.
+    for pinned in [false, true] {
+        let mut grid = linked_rows_with_spare_capacity();
+        let history = grid.freeze_row(0).unwrap();
+        let visible = grid.freeze_row(1).unwrap();
+        let reserved = history.approx_capacity_byte_size();
+        let live = history.approx_byte_size();
+        let before = grid.retained_amount();
+        assert!(reserved > live && history.fat_attribute_bytes() > 0);
+        assert_eq!(visible.approx_capacity_byte_size(), reserved);
+        let held = pinned.then_some([history, visible]);
+        grid.enforce_retained_capacity_budget();
+        for abs in 0..2 {
+            let current = grid.freeze_row(abs).unwrap();
+            if let Some(rows) = &held {
+                assert!(Arc::ptr_eq(&rows[abs as usize], &current), "absolute row {abs}");
+            }
+            assert_eq!(current.approx_capacity_byte_size(), if pinned { reserved } else { live });
+            assert_eq!(current[79].hyperlink(), Some(HyperlinkId(7)));
+        }
+        if pinned {
+            assert_eq!(grid.retained_amount(), before);
+        }
+        assert!(grid.scrollback.totals_match_rows());
+        assert_eq!(grid.retained_amount_by_region().total(), grid.retained_amount());
+        drop(held);
+        grid.enforce_retained_capacity_budget();
+        assert_eq!(grid.retained_amount().bytes, before.bytes - 2 * (reserved - live));
+        assert!(grid.scrollback.totals_match_rows());
+    }
+}
+
+#[test]
+fn pinned_history_remains_chargeable_and_evictable_under_the_byte_budget() {
+    // The reservation alone puts history over budget. A pinned allocation cannot be shrunk,
+    // but its history entry can be evicted while the frame continues to read the line.
+    let mut grid = Grid::new(80, 2);
+    let mut cells = Vec::with_capacity(MAX_GRID_CELLS as usize);
+    cells.resize(80, Cell::default());
+    cells[79].set_hyperlink(Some(HyperlinkId(7)));
+    *grid.row_mut(0) = Line::from_flat(cells);
+    grid.scroll_up(1);
+    let frozen = grid.freeze_row(0).unwrap();
+    let budget = MAX_GRID_CELLS as usize * std::mem::size_of::<Cell>();
+    assert!(grid.retained_amount().bytes > budget);
+    grid.enforce_retained_capacity_budget();
+    assert_eq!(grid.budget_trimmed_rows(), 1);
+    assert!(grid.retained_amount().bytes <= budget);
+    assert_eq!(grid.scrollback.totals(), RowCost::default());
+    assert_eq!(frozen[79].hyperlink(), Some(HyperlinkId(7)));
+}
+
 #[test]
 fn v120_grid_aggregate_retention_has_one_governor() {
     // The baseline invariant this sentinel was placed for: one figure covers
@@ -323,7 +393,7 @@ fn row_containers_are_counted_in_the_retained_figure() {
     }
     let full = grid.retained_amount().bytes;
 
-    let line = std::mem::size_of::<Line>();
+    let line = std::mem::size_of::<RowSlot>();
     let container = (grid.visible.capacity() + grid.scrollback.capacity()) * line
         + grid.dirty_rows.capacity() * std::mem::size_of::<bool>()
         + grid.dirty_stamps.capacity() * std::mem::size_of::<u64>()
@@ -387,7 +457,7 @@ fn entering_an_alternate_screen_counts_the_saved_primarys_containers() {
 
     let saved = grid.alt_screen.as_ref().expect("the alternate screen holds the saved primary");
     let saved_rows = saved.visible.capacity().saturating_add(saved.scrollback.capacity())
-        * std::mem::size_of::<Line>();
+        * std::mem::size_of::<RowSlot>();
     let saved_dirty = saved.dirty_rows.capacity() * std::mem::size_of::<bool>()
         + saved.dirty_stamps.capacity() * std::mem::size_of::<u64>();
     let saved_content_stamps = saved.row_content_seq.capacity() * std::mem::size_of::<u64>();
@@ -399,7 +469,7 @@ fn entering_an_alternate_screen_counts_the_saved_primarys_containers() {
         + std::mem::size_of::<Grid>();
 
     let live_rows = grid.visible.capacity().saturating_add(grid.scrollback.capacity())
-        * std::mem::size_of::<Line>();
+        * std::mem::size_of::<RowSlot>();
     let live_dirty = grid.dirty_rows.capacity() * std::mem::size_of::<bool>()
         + grid.dirty_stamps.capacity() * std::mem::size_of::<u64>();
     let live_content_stamps = grid.row_content_seq.capacity() * std::mem::size_of::<u64>();
@@ -507,12 +577,12 @@ fn history_totals_track_every_history_change() {
 #[test]
 fn reported_amounts_equal_a_full_walk() {
     let walk = |grid: &Grid| -> (usize, usize) {
-        let rows = grid.visible.iter().chain(grid.scrollback.iter());
+        let rows = grid.rows_iter().chain(grid.scrollback.iter());
         let saved = grid
             .alt_screen
             .as_deref()
             .into_iter()
-            .flat_map(|primary| primary.visible.iter().chain(primary.scrollback.iter()));
+            .flat_map(|primary| primary.rows_iter().chain(primary.scrollback.iter()));
         let all: Vec<&Line> = rows.chain(saved).collect();
         (
             all.iter().map(|row| row.approx_capacity_byte_size()).sum(),
@@ -548,4 +618,137 @@ fn reported_amounts_equal_a_full_walk() {
         .map(|row| row.approx_capacity_byte_size() + row.fat_attribute_bytes())
         .sum();
     assert_eq!(grid.retained_amount_by_region().history.bytes, history_walk, "primary: history");
+}
+
+/// A frozen screen still consumes the heap after a writer replaces all of its rows.
+/// The active grid fits by itself, but its history must yield to the displaced payload.
+#[test]
+fn leased_rows_reduce_the_history_budget() {
+    for alternate in [false, true] {
+        let mut grid = Grid::new(80, 3);
+        for _ in 0..100 {
+            grid.row_mut(0)[0].ch = 'h';
+            grid.scroll_up(1);
+        }
+        if alternate {
+            grid.enter_alt_screen();
+        }
+        let held = grid.freeze_view(None);
+        for row in 0..grid.rows {
+            grid.row_mut(row)[0].ch = 'x';
+        }
+        let grid_only = grid.retained_amount().bytes;
+        let history = grid.primary_screen().scrollback_len();
+        assert!(history > 0);
+        grid.trim_scrollback_to_reported_budget(grid_only + 1024);
+        assert!(grid.primary_screen().scrollback_len() < history, "leased rows escaped trim");
+        assert_eq!(held.row_at_abs(held.view_top_abs()).unwrap()[0].ch, ' ');
+        assert_eq!(grid.row(0)[0].ch, 'x');
+        let evicted = grid.scrollback_evicted();
+        assert!(evicted > 0);
+        if alternate {
+            grid.leave_alt_screen();
+            assert_eq!(grid.scrollback_evicted(), evicted);
+        }
+    }
+}
+
+/// Preflight must not promote rows or promise a second full screen fits beside pinned storage.
+#[test]
+fn view_admission_counts_new_headers_and_detects_irreducible_screens() {
+    let mut grid = Grid::new(80, 3);
+    let before = grid.retained_amount().bytes + grid.view_retention().retained_amount().bytes;
+    let first_cost = grid.view_allocation_bytes(None);
+    assert_eq!(
+        grid.retained_amount().bytes + grid.view_retention().retained_amount().bytes,
+        before
+    );
+    let view = grid.freeze_view(None);
+    let charged = grid.retained_amount().bytes + grid.view_retention().retained_amount().bytes;
+    assert_eq!(charged, before + first_cost);
+    let second_cost = grid.view_allocation_bytes(None);
+    assert!(second_cost < first_cost);
+    let next = grid.freeze_view(None);
+    assert_eq!(
+        grid.retained_amount().bytes + grid.view_retention().retained_amount().bytes,
+        charged + second_cost
+    );
+    drop((view, next));
+
+    let mut full = Grid::new(4096, 128);
+    let budget = MAX_GRID_CELLS as usize * std::mem::size_of::<Cell>();
+    let held = full.freeze_view(None);
+    for row in 0..full.rows {
+        full.row_mut(row)[0].ch = 'x';
+    }
+    full.enforce_retained_capacity_budget();
+    let primary = full.retained_amount().bytes + full.view_retention().retained_amount().bytes;
+    assert!(primary > budget && full.scrollback_len() == 0);
+    drop(held);
+    full.enter_alt_screen();
+    let both = full.retained_amount().bytes + full.view_retention().retained_amount().bytes;
+    assert!(both > budget && full.primary_screen().scrollback_len() == 0);
+}
+
+// A second RowSlot would transfer the same pinned allocation twice. The two implementations
+// make check ambiguous if the writer becomes Clone, including in a test-only build.
+const _: fn() = || {
+    trait AmbiguousIfClone<Marker> {
+        fn check() {}
+    }
+    impl<T> AmbiguousIfClone<()> for T {}
+    #[allow(dead_code)]
+    struct ImplementsClone;
+    impl<T: Clone> AmbiguousIfClone<ImplementsClone> for T {}
+    let _ = <RowSlot as AmbiguousIfClone<_>>::check;
+};
+
+/// A test snapshot of a visible row is not another writer. Dropping the snapshot and then
+/// the grid while a reader pins the row must transfer the backing allocation only once.
+#[test]
+fn pinned_row_snapshot_does_not_duplicate_the_writer_charge() {
+    let mut grid = Grid::new(80, 1);
+    grid.row_mut(0)[0].set_hyperlink(Some(HyperlinkId(7)));
+    let receipt = grid.view_retention();
+    let baseline = receipt.retained_amount();
+    let view = grid.freeze_view(None);
+    let snapshot = grid.row(0).clone();
+    assert_eq!(&snapshot, view.row_at_abs(0).unwrap());
+    drop(snapshot);
+    drop(grid);
+    assert_eq!(view.row_at_abs(0).unwrap()[0].hyperlink(), Some(HyperlinkId(7)));
+    drop(view);
+    assert_eq!(receipt.retained_amount(), baseline, "duplicate writer charge");
+}
+
+/// Start the final reader release and the writer's overwrite or teardown together. The
+/// shared gauge must return to its counter-only baseline regardless of which thread wins.
+#[test]
+fn final_view_release_races_overwrite_and_grid_drop() {
+    for overwrite in [true, false] {
+        let mut grid = Grid::new(80, 4);
+        grid.row_mut(0)[0].set_extras(Some("\u{0301}".into()));
+        let receipt = grid.view_retention();
+        let baseline = receipt.retained_amount();
+        let view = grid.freeze_view(None);
+        let start = std::sync::Barrier::new(2);
+        let surviving_grid = std::thread::scope(|scope| {
+            let barrier = &start;
+            scope.spawn(move || {
+                barrier.wait();
+                drop(view);
+            });
+            start.wait();
+            if overwrite {
+                grid.row_mut(0)[0] = Cell::default();
+                Some(grid)
+            } else {
+                drop(grid);
+                None
+            }
+        });
+        assert_eq!(receipt.retained_amount(), baseline, "overwrite={overwrite}");
+        drop(surviving_grid);
+        assert_eq!(receipt.retained_amount(), baseline);
+    }
 }

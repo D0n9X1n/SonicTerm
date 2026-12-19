@@ -1,8 +1,10 @@
+use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 
 use sonicterm_render_model::{
     boundary::{
         cfg::config::{ScrollbarMode, SubpixelAaMode},
+        grid::grid::MAX_GRID_AXIS,
         ui::{
             copy_mode::{CopyMode, CopyModeState, QuickSelectHint, QuickSelectState},
             pane::Rect as PaneRect,
@@ -115,6 +117,7 @@ pub(crate) struct WindowIdentity {
     pub subpixel_aa: SubpixelAaMode,
     pub background: [u64; 4],
     pub style_rev: u64,
+    pub device_generation: u64,
     pub renderer_hash: u64,
     pub overlay_active: bool,
     pub cursor_cell: Option<CursorCell>,
@@ -126,6 +129,11 @@ pub(crate) struct WindowIdentity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PaneIdentity {
     pub id: u64,
+    // A recreated grid or a rebased history can reuse the same dimensions and local revision.
+    pub grid_identity: u64,
+    pub screen_epoch: u64,
+    pub size_generation: u64,
+    pub scrollback_evicted: u64,
     pub revision: u64,
     /// The grid's dirty generation: dirt marked after a presented frame changes the key, so a pane
     /// with unacknowledged dirt never takes the unchanged-key shortcut.
@@ -220,6 +228,10 @@ pub fn __replacement_plans_noop(shape: &ReplacementShape, retained: bool) -> boo
     let input = |revision, dirty_rows: Vec<usize>| PaneMetadata {
         id: 1,
         revision,
+        grid_identity: 1,
+        screen_epoch: 0,
+        size_generation: 0,
+        scrollback_evicted: 0,
         dirty_generation: 0,
         rect: PixelRect { x: 0, y: 0, w: u32::from(shape.cols) * 10 + 4, h: rows_px },
         cols: shape.cols,
@@ -242,6 +254,11 @@ pub fn __replacement_plans_noop(shape: &ReplacementShape, retained: bool) -> boo
 #[derive(Debug, Clone)]
 pub(crate) struct PaneMetadata {
     pub id: u64,
+    // A recreated grid or a rebased history can reuse the same dimensions and local revision.
+    pub grid_identity: u64,
+    pub screen_epoch: u64,
+    pub size_generation: u64,
+    pub scrollback_evicted: u64,
     pub revision: u64,
     /// The grid's dirty generation when the plan was built.
     pub dirty_generation: u64,
@@ -258,6 +275,11 @@ pub(crate) struct PaneMetadata {
     /// describes the slot's current content; `None` when missing or stale.
     pub row_ink: Vec<Option<PixelRect>>,
 }
+
+// Uniform plans borrow the prefix matching each pane's height. Metadata can exceed the grid
+// limit, so the shared masks bound only the fast path, not the number of planned rows.
+static FULL_ROWS: [bool; MAX_GRID_AXIS as usize] = [true; MAX_GRID_AXIS as usize];
+static NOOP_ROWS: [bool; MAX_GRID_AXIS as usize] = [false; MAX_GRID_AXIS as usize];
 
 /// Resolved physical geometry and row slots consumed with the caller's original grid borrow.
 #[derive(Debug)]
@@ -282,8 +304,8 @@ pub(crate) struct PlannedPane {
     pub dirty_live_rows: Vec<usize>,
     /// Viewport slots that draw a dirty live row; damage and row emission read them.
     pub dirty_slots: Vec<u16>,
-    /// Per viewport slot, whether this frame assembles the row.
-    pub emit_rows: Vec<bool>,
+    /// One flag per viewport slot. Partial plans own the mask so fallback can fill it in place.
+    pub emit_rows: Cow<'static, [bool]>,
     /// Per viewport slot, the valid committed ink the planner was given.
     pub row_ink: Vec<Option<PixelRect>>,
 }
@@ -320,8 +342,11 @@ impl FramePlan {
     ) -> Self {
         let surface =
             PixelRect { x: 0, y: 0, w: facts.window.width.max(1), h: facts.window.height.max(1) };
-        let mut identities = Vec::new();
-        let mut panes = Vec::new();
+        let inputs = inputs.into_iter();
+        // The renderer maps a slice, so the lower bound is exact without over-reserving for filters.
+        let minimum_panes = inputs.size_hint().0;
+        let mut identities = Vec::with_capacity(minimum_panes);
+        let mut panes = Vec::with_capacity(minimum_panes);
         let mut dirt = DamageParts::default();
         let mut damaged_rows = 0;
         let geometry = DamageGeometry {
@@ -374,6 +399,10 @@ impl FramePlan {
             );
             identities.push(PaneIdentity {
                 id: input.id,
+                grid_identity: input.grid_identity,
+                screen_epoch: input.screen_epoch,
+                size_generation: input.size_generation,
+                scrollback_evicted: input.scrollback_evicted,
                 revision: input.revision,
                 dirty_generation: input.dirty_generation,
                 rect: input.rect,
@@ -444,7 +473,7 @@ impl FramePlan {
                 dirty_slots,
                 dirty_live_rows: input.dirty_rows,
                 // Filled once the mode is decided.
-                emit_rows: Vec::new(),
+                emit_rows: Cow::Borrowed(&[]),
                 row_ink: input.row_ink,
             });
         }
@@ -464,6 +493,8 @@ impl FramePlan {
             scrollbar_mode: facts.scrollbar_mode,
             degraded: facts.degraded,
         };
+        // A zero identity cannot prove the retained pixels belong to this incarnation.
+        let previous = previous.filter(|_| key.panes.iter().all(|pane| pane.grid_identity != 0));
         let first_frame = previous.is_none();
         let unchanged = previous.is_some_and(|previous| previous == &key);
         let change = previous
@@ -623,11 +654,17 @@ impl FramePlan {
         for pane in &mut panes {
             let rows = usize::from(pane.row_count);
             pane.emit_rows = match mode {
-                RenderMode::Full => vec![true; rows],
-                RenderMode::Noop => vec![false; rows],
-                RenderMode::Partial => {
-                    partial_emit_rows(pane, damage, [cursor_reach, recolor_reach], geometry)
+                RenderMode::Full if rows <= FULL_ROWS.len() => Cow::Borrowed(&FULL_ROWS[..rows]),
+                RenderMode::Noop if rows <= NOOP_ROWS.len() => Cow::Borrowed(&NOOP_ROWS[..rows]),
+                RenderMode::Full | RenderMode::Noop => {
+                    Cow::Owned(vec![mode == RenderMode::Full; rows])
                 }
+                RenderMode::Partial => Cow::Owned(partial_emit_rows(
+                    pane,
+                    damage,
+                    [cursor_reach, recolor_reach],
+                    geometry,
+                )),
             };
         }
         let damage_parts = if Some(damage) == composed {

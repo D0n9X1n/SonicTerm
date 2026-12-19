@@ -93,13 +93,6 @@ CI_ONLY = (
            "resource-baseline-tests covers the collector"),
     CiOnly("runtime-evidence",
            "python3 scripts/native-smoke-runner.py --timeout-seconds 45 "
-           "--state-dir \"$RUNNER_TEMP/sonicterm-macos-smoke-${{ matrix.arch }}\" "
-           "--log-file \"$RUNNER_TEMP/sonicterm-macos-smoke-${{ matrix.arch }}.log\" "
-           "-- target/release/sonicterm-mac --runtime-smoke",
-           ("macos-smoke",),
-           "runs the release-macos binary's native runtime smoke on the Intel image"),
-    CiOnly("runtime-evidence",
-           "python3 scripts/native-smoke-runner.py --timeout-seconds 45 "
            "--state-dir \"$RUNNER_TEMP/sonicterm-macos-smoke-aarch64\" "
            "--log-file \"$RUNNER_TEMP/sonicterm-macos-smoke-aarch64.log\" "
            "-- target/release/sonicterm-mac --runtime-smoke",
@@ -112,13 +105,6 @@ CI_ONLY = (
            "-- ./target/release/sonicterm-windows.exe --runtime-smoke",
            ("windows-smoke",),
            "runs the release-windows binary's native runtime smoke on the hosted runner"),
-    CiOnly("runtime-evidence",
-           "python3 scripts/native-smoke-runner.py --timeout-seconds 45 --scenario frame-validation "
-           "--state-dir \"$RUNNER_TEMP/sonicterm-macos-frame-validation-smoke-${{ matrix.arch }}\" "
-           "--log-file \"$RUNNER_TEMP/sonicterm-macos-frame-validation-smoke-${{ matrix.arch }}.log\" "
-           "-- target/release/sonicterm-mac --runtime-smoke",
-           ("macos-smoke",),
-           "runs the release-macos binary's persistent frame-validation smoke on the Intel image"),
     CiOnly("runtime-evidence",
            "python3 scripts/native-smoke-runner.py --timeout-seconds 45 --scenario frame-validation "
            "--state-dir \"$RUNNER_TEMP/sonicterm-macos-frame-validation-smoke-aarch64\" "
@@ -135,13 +121,6 @@ CI_ONLY = (
            "runs the release-windows binary's persistent frame-validation smoke on the hosted runner"),
     CiOnly("runtime-evidence",
            "python3 scripts/native-smoke-runner.py --timeout-seconds 45 --scenario device-recovery "
-           "--state-dir \"$RUNNER_TEMP/sonicterm-macos-device-recovery-smoke-${{ matrix.arch }}\" "
-           "--log-file \"$RUNNER_TEMP/sonicterm-macos-device-recovery-smoke-${{ matrix.arch }}.log\" "
-           "-- target/release/sonicterm-mac --runtime-smoke",
-           ("macos-smoke",),
-           "runs shared-device recovery in the release-macos binary on the Intel image"),
-    CiOnly("runtime-evidence",
-           "python3 scripts/native-smoke-runner.py --timeout-seconds 45 --scenario device-recovery "
            "--state-dir \"$RUNNER_TEMP/sonicterm-macos-device-recovery-smoke-aarch64\" "
            "--log-file \"$RUNNER_TEMP/sonicterm-macos-device-recovery-smoke-aarch64.log\" "
            "-- target/release/sonicterm-mac --runtime-smoke",
@@ -155,20 +134,9 @@ CI_ONLY = (
            ("windows-smoke",),
            "runs shared-device recovery in the release-windows binary on the hosted runner"),
     CiOnly("package-evidence",
-           "bash scripts/make-macos-dmg.sh target/release/sonicterm-mac ci mac-${{ matrix.arch }}",
-           ("macos-smoke",),
-           "packages the release-macos binary; workspace-crates runs the bundle tool tests"),
-    CiOnly("package-evidence",
            "bash scripts/make-macos-dmg.sh target/release/sonicterm-mac ci mac-aarch64",
            ("macos-core",),
            "packages the Apple Silicon release-macos binary; workspace-crates runs the bundle tool tests"),
-    CiOnly("package-evidence",
-           "python3 scripts/test-macos-package.py "
-           "--dmg \"dist/SonicTerm-ci-mac-${{ matrix.arch }}.dmg\" "
-           "--state-dir \"$RUNNER_TEMP/sonicterm-macos-package-${{ matrix.arch }}\" "
-           "--max-minimum-macos \"${{ matrix.minimum }}\"",
-           ("macos-smoke",),
-           "validates the packaged DMG; workspace-crates runs test-macos-package_tests.py"),
     CiOnly("package-evidence",
            "python3 scripts/test-macos-package.py "
            "--dmg \"dist/SonicTerm-ci-mac-aarch64.dmg\" "
@@ -178,7 +146,7 @@ CI_ONLY = (
            "validates the Apple Silicon packaged DMG; workspace-crates runs test-macos-package_tests.py"),
     CiOnly("package-evidence",
            "python3 scripts/check-macos-weak-hvf.py dist/SonicTerm.app/Contents/MacOS/sonicterm-mac",
-           ("macos-core", "macos-smoke"),
+           ("macos-core",),
            "reads the packaged executable's load commands; workspace-crates runs check-macos-weak-hvf_tests.py"),
     CiOnly("package-evidence",
            "python3 scripts/prepare-release-assets.py check-version --tag \"$tag\"",

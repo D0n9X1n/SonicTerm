@@ -93,7 +93,14 @@ back, never replaced) and leaves only through `detach` or `detach_all`, which re
 `App::retire_pane` or attached to a window: dropping it otherwise fails in debug
 builds. A tab in transit between windows holds its panes as `DetachedPanes`, through
 detach, a refused attach and rollback. A new window's first panes come from
-`PaneMap::founding`, checked by `insert_window`. A syntax-tree audit
+`PaneMap::founding`, checked by `insert_window`.
+
+Each new map and each change to its membership gets a process-wide, unique
+revision. A refused attach, a missing removal, a capacity change or an edit to a
+pane's contents or viewport leaves it unchanged. If the sequence runs out, frame
+collection checks membership on every hit instead of reusing a revision.
+
+A syntax-tree audit
 (`window_registry_panes_tests.rs`) fails when other code writes `.panes` directly,
 `mem::take`s, `replace`s or `swap`s it, or calls `into_retired` outside `retire_pane`;
 it reads names, not types, so it cannot see an alias. Tab order and pane trees stay in
@@ -150,9 +157,11 @@ shows new output or changed command chrome.
 #### Rendering
 
 Both window roles use the app-local `VisibleFrameSources` collector. It validates
-the active layout before cloning visible parser/image handles and viewport metadata.
-It acquires all visible parser guards with `try_lock`, then probes only those panes'
-image stores and takes a snapshot of each list: a shared `Arc`, not a copy of its
+the active layout or reuses its membership check for the same map revision. It
+always reads the current visible parser and image handles and viewport metadata.
+It probes visible parsers with `try_lock` and waits for busy ones under a shared
+2 ms deadline. It then probes only those panes' image stores and takes a snapshot
+of each list: a shared `Arc`, not a copy of its
 entries. The decoder copies a list only when it changes one a frame still holds. Inactive-tab and zoom-hidden image stores cannot defer
 the visible frame and are not cloned. The owned handles outlive the guards through
 ordinary borrows, without a lifetime cast. The shared builder creates real

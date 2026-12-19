@@ -16,25 +16,9 @@ impl App {
     /// position. Returns `true` when any pane crosses the threshold. The
     /// window's scrollbar wake asks for the frame a crossing needs, once.
     pub(crate) fn refresh_scrollbar_hover_from_cursor(&mut self) -> bool {
-        if !matches!(self.config.appearance.scrollbar, ScrollbarMode::Auto) {
-            // When: the configured scrollbar matches Always or Never there is no
-            // hover threshold to cross, so no state is touched and no redraw runs.
-            return false;
-        }
-        let pane_rects = self.compute_active_pane_rects();
-        if pane_rects.is_empty() {
-            // When: pane_rects is empty the active tab has no laid-out panes, so
-            // there is nothing for the cursor to be near.
-            return false;
-        }
-        let (cursor_x, cursor_y) = self.main().map(|main| main.cursor_pos).unwrap_or((0.0, 0.0));
-        let cursor = (cursor_x as f32, cursor_y as f32);
-        let rects: Vec<(u64, f32, f32, f32, f32)> =
-            pane_rects.iter().map(|(id, rect)| (*id, rect.x, rect.y, rect.w, rect.h)).collect();
         let mode = self.config.appearance.scrollbar;
-        self.main_mut()
-            .map(|main| main.update_scrollbar_hover(&rects, cursor, mode, Instant::now()))
-            .unwrap_or(false)
+        let viewport = self.testing.test_viewport_override.map(|(outer, _, _)| outer);
+        self.main_mut().is_some_and(|main| main.update_scrollbar_hover(viewport, mode))
     }
 
     /// Test-only shim for the CursorMoved scrollbar-hover branch. Tests set
@@ -55,31 +39,11 @@ impl App {
         &mut self,
         win_id: winit::window::WindowId,
     ) -> bool {
-        if !matches!(self.config.appearance.scrollbar, ScrollbarMode::Auto) {
-            // When: the configured scrollbar matches Always or Never the child
-            // window has no fade to drive, so its hover flags stay untouched.
-            return false;
-        }
-        let Some(child) = self.registry.windows.get(&win_id) else {
-            // When: windows no longer holds win_id the torn-out window closed
-            // before this cursor move was handled.
-            return false;
-        };
-        let pane_rects = Self::compute_pane_rects_for(child);
-        if pane_rects.is_empty() {
-            // When: pane_rects is empty the child window has no laid-out panes to
-            // test against its cursor position.
-            return false;
-        }
-        let cursor = (child.cursor_pos.0 as f32, child.cursor_pos.1 as f32);
-        let rects: Vec<(u64, f32, f32, f32, f32)> =
-            pane_rects.iter().map(|(id, rect)| (*id, rect.x, rect.y, rect.w, rect.h)).collect();
         let mode = self.config.appearance.scrollbar;
-        self.registry
-            .windows
-            .get_mut(&win_id)
-            .map(|child| child.update_scrollbar_hover(&rects, cursor, mode, Instant::now()))
-            .unwrap_or(false)
+        self.registry.windows.get_mut(&win_id).is_some_and(|child| {
+            let viewport = child.test_pane_viewport.map(|(outer, _, _)| outer);
+            child.update_scrollbar_hover(viewport, mode)
+        })
     }
 
     pub(crate) fn clear_scrollbar_hover(&mut self) -> bool {
@@ -206,18 +170,45 @@ impl super::super::WindowState {
         ended
     }
 
-    /// Update this window's right-edge hover flags from `cursor` over the
-    /// laid-out pane `rects`; true when a pane crossed the threshold.
-    pub(crate) fn update_scrollbar_hover(
+    /// Borrow this window's active layout for the hover pass, then wake it once after retargeting.
+    fn update_scrollbar_hover(
         &mut self,
-        rects: &[(u64, f32, f32, f32, f32)],
-        cursor: (f32, f32),
+        viewport: Option<sonicterm_ui::pane::Rect>,
         mode: ScrollbarMode,
-        now: Instant,
     ) -> bool {
+        if mode != ScrollbarMode::Auto {
+            // When: mode fixes visibility, cursor moves must not touch hover state or request frames.
+            return false;
+        }
+        let Some(tab) = self.tab_states.get(self.tabs.active_index()) else {
+            // When: the active tab is gone, no layout can qualify the cursor position.
+            return false;
+        };
+        let Some(outer) = viewport.or_else(|| self.renderer.as_ref().map(App::pane_area)) else {
+            // When: neither a viewport nor a renderer exists, leave the last hover state intact.
+            return false;
+        };
+        let cursor = (self.cursor_pos.0 as f32, self.cursor_pos.1 as f32);
         let drag_pane = self.scrollbar_drag_pane();
-        let changed =
-            update_hover_states(&mut self.scrollbar_vis, rects, cursor, mode, drag_pane, now);
+        let changed = tab.tree.with_layout(outer, |rects| {
+            if rects.is_empty() {
+                // When: rects is empty there is nothing to retarget and no wake is owed.
+                return None;
+            }
+            let panes = rects.iter().map(|(id, rect)| (*id, rect.x, rect.y, rect.w, rect.h));
+            Some(update_hover_states_iter(
+                &mut self.scrollbar_vis,
+                panes,
+                cursor,
+                mode,
+                drag_pane,
+                Instant::now(),
+            ))
+        });
+        let Some(changed) = changed else {
+            // When: changed is absent, the layout was empty and even a pending fade must not trigger a cursor wake.
+            return false;
+        };
         self.wake_scrollbar_if_animating();
         changed
     }

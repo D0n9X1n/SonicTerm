@@ -184,7 +184,7 @@ impl VisibleFrameSources {
             .get(tab_index)
             .ok_or(FrameUnavailable::StructuralInvalid(LayoutInvalid::MissingTabState))?;
         let exists = |id| window.panes.contains_key(&id);
-        // An unchanged tab lends its validated layout; the tree is walked only after a change.
+        // The same map supplies the proof and every leaf check, including the fresh debug layout.
         let compute = |tree: &sonicterm_ui::pane::PaneTree| {
             let leaves = tree.leaves();
             let rects = tree.layout(outer);
@@ -194,24 +194,31 @@ impl VisibleFrameSources {
         };
         let (entries, active_pos) = tab
             .tree
-            .visit_layout(outer, tab.active_pane, exists, compute, |layout| {
-                let mut entries = Vec::with_capacity(layout.rects.len());
-                for (id, rect) in &layout.rects {
-                    // Lookup is exact, not filter_map: a missing pane never becomes a partial frame.
-                    let pane = window.panes.get(id).ok_or(FrameUnavailable::StructuralInvalid(
-                        LayoutInvalid::MissingPane(*id),
-                    ))?;
-                    entries.push(VisibleSource {
-                        id: *id,
-                        rect: *rect,
-                        parser: Arc::clone(&pane.parser),
-                        images: Arc::clone(&pane.inline_images),
-                        viewport_top_abs: pane.viewport_top_abs,
-                        viewport_anchor: pane.viewport_anchor,
-                    });
-                }
-                Ok((entries, layout.active_pos))
-            })
+            .visit_validated_layout(
+                outer,
+                tab.active_pane,
+                window.panes.membership_revision(),
+                exists,
+                compute,
+                |layout| {
+                    let mut entries = Vec::with_capacity(layout.rects.len());
+                    for (id, rect) in &layout.rects {
+                        // Lookup is exact, not filter_map: a missing pane never becomes a partial frame.
+                        let pane = window.panes.get(id).ok_or(
+                            FrameUnavailable::StructuralInvalid(LayoutInvalid::MissingPane(*id)),
+                        )?;
+                        entries.push(VisibleSource {
+                            id: *id,
+                            rect: *rect,
+                            parser: Arc::clone(&pane.parser),
+                            images: Arc::clone(&pane.inline_images),
+                            viewport_top_abs: pane.viewport_top_abs,
+                            viewport_anchor: pane.viewport_anchor,
+                        });
+                    }
+                    Ok((entries, layout.active_pos))
+                },
+            )
             .map_err(FrameUnavailable::StructuralInvalid)??;
         Ok(Self {
             entries,
@@ -237,9 +244,14 @@ impl VisibleFrameSources {
         self.entries[self.active_pos].id
     }
 
-    /// Copy the visible geometry for scrollbar/native role-specific work.
-    pub(super) fn rects(&self) -> Vec<(u64, Rect)> {
-        self.entries.iter().map(|entry| (entry.id, entry.rect)).collect()
+    /// Lend captured logical rectangles in layout order without cloning handles or taking locks.
+    pub(super) fn scrollbar_rects(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (u64, f32, f32, f32, f32)> + Clone + '_ {
+        self.entries.iter().map(|entry| {
+            let rect = entry.rect;
+            (entry.id, rect.x, rect.y, rect.w, rect.h)
+        })
     }
 
     /// Capture scheduling identity before the first lock, then take parsers followed by images.
@@ -441,41 +453,43 @@ impl FrameSource for HeldFrameSource<'_, '_> {
 /// Build real PaneRender borrows from the held grids, moving each media snapshot exactly once.
 pub(super) fn pane_renders<'a>(
     guards: &'a mut ParserGuards<'_>,
-    images: &mut [super::media::MediaSnapshot],
+    images: &mut Vec<super::media::MediaSnapshot>,
     viewports: &FrameViewports,
     active: u64,
     broadcast: &BTreeSet<u64>,
     scrollbar_alpha: &HashMap<u64, f32>,
-) -> Vec<PaneRender<'a>> {
-    guards
-        .iter_mut()
-        .zip(images)
-        .map(|((id, parser, rect), images)| {
-            // Read before the grid is lent mutably for the frame.
-            let cursor_style =
-                sonicterm_render_model::CursorStyle::from_request(parser.cursor_request());
-            // The grid and the program's colors are lent together from the one held guard.
-            let (grid, colors) = parser.grid_and_color_overrides();
-            PaneRender {
-                id: *id,
-                rect_px: sonicterm_render_model::geometry::PixelRect {
-                    x: rect.x as i32,
-                    y: rect.y as i32,
-                    w: rect.w as u32,
-                    h: rect.h as u32,
-                },
-                grid,
-                viewport_top_abs: viewports.of(*id),
-                is_active: *id == active,
-                cursor_style,
-                is_broadcast_participant: broadcast.contains(id),
-                scrollbar_alpha: scrollbar_alpha.get(id).copied().unwrap_or(0.0),
-                inline_media_revision: images.revision,
-                inline_images: std::mem::take(&mut images.images),
-                colors,
-            }
-        })
-        .collect()
+) -> smallvec::SmallVec<[PaneRender<'a>; 8]> {
+    // Drain the lists without allocating replacement Arcs. The source keeps the buffer until
+    // after the parser guards are released.
+    let renders = guards.iter_mut().zip(images.drain(..)).map(|((id, parser, rect), images)| {
+        // Read before the grid is lent mutably for the frame.
+        let cursor_style =
+            sonicterm_render_model::CursorStyle::from_request(parser.cursor_request());
+        // The grid and the program's colors are lent together from the one held guard.
+        let (grid, colors) = parser.grid_and_color_overrides();
+        PaneRender {
+            id: *id,
+            rect_px: sonicterm_render_model::geometry::PixelRect {
+                x: rect.x as i32,
+                y: rect.y as i32,
+                w: rect.w as u32,
+                h: rect.h as u32,
+            },
+            grid,
+            viewport_top_abs: viewports.of(*id),
+            is_active: *id == active,
+            cursor_style,
+            is_broadcast_participant: broadcast.contains(id),
+            scrollbar_alpha: scrollbar_alpha.get(id).copied().unwrap_or(0.0),
+            inline_media_revision: images.revision,
+            inline_images: images.images,
+            colors,
+        }
+    });
+    // The zip's exact length keeps common splits inline and sizes a single spill to paired panes.
+    let mut panes = smallvec::SmallVec::with_capacity(renders.len());
+    panes.extend(renders);
+    panes
 }
 
 impl App {
@@ -537,6 +551,9 @@ impl App {
         was_dirty: bool,
         now: Instant,
     ) {
+        if let Some(window) = self.registry.windows.get_mut(&id) {
+            window.discard_sync_resets();
+        }
         match why {
             FrameUnavailable::Contended { .. } => {
                 // The miss itself is counted from the collection's note, which its caller recorded.

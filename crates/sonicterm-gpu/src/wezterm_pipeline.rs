@@ -130,6 +130,11 @@ pub struct WeztermPipeline {
     glyph_bind_group_layout: wgpu::BindGroupLayout,
     uniform_buf: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
+    /// Exact surface inputs last written to this uniform buffer, independent of vertex/index storage.
+    uniform_surface_bits: Option<[u32; 2]>,
+    /// Queue calls and bytes for this pipeline's uniform, isolated from concurrent headless tests.
+    #[cfg(test)]
+    uniform_writes: (usize, usize),
     vertex_buf: wgpu::Buffer,
     index_buf: wgpu::Buffer,
     /// Vertices the vertex buffer holds.
@@ -290,6 +295,9 @@ impl WeztermPipeline {
             glyph_bind_group_layout,
             uniform_buf,
             uniform_bind_group,
+            uniform_surface_bits: None,
+            #[cfg(test)]
+            uniform_writes: (0, 0),
             vertex_buf,
             index_buf,
             vertex_capacity,
@@ -366,12 +374,23 @@ impl WeztermPipeline {
         crate::frame_stats::note_buffer_writes(vertex_bytes.len(), index_bytes);
         queue.write_buffer(&self.vertex_buf, 0, vertex_bytes);
 
-        let uniform = ShaderUniform {
-            foreground_text_hsb: [1.0, 1.0, 1.0],
-            milliseconds: 0,
-            projection: orthographic_projection(surface_w, surface_h),
-        };
-        queue.write_buffer(&self.uniform_buf, 0, bytemuck::cast_slice(&[uniform]));
+        // Only the projection varies. Include HSB or time in the key if either becomes dynamic.
+        let surface_bits = [surface_w, surface_h].map(f32::to_bits);
+        if self.uniform_surface_bits != Some(surface_bits) {
+            let uniform = ShaderUniform {
+                foreground_text_hsb: [1.0, 1.0, 1.0],
+                milliseconds: 0,
+                projection: orthographic_projection(surface_w, surface_h),
+            };
+            let uniform_bytes = bytemuck::bytes_of(&uniform);
+            queue.write_buffer(&self.uniform_buf, 0, uniform_bytes);
+            self.uniform_surface_bits = Some(surface_bits);
+            #[cfg(test)]
+            {
+                self.uniform_writes.0 += 1;
+                self.uniform_writes.1 += uniform_bytes.len();
+            }
+        }
 
         let pipeline = match subpixel_aa {
             SubpixelAaMode::Off => &self.pipeline,

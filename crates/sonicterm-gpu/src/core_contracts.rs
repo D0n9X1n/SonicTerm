@@ -6,16 +6,29 @@ use super::*;
 /// grids it was assembled from. They carry no grid borrow, so they outlive the frame's source.
 pub(super) fn presented_receipts(
     plan: &FramePlan,
-    panes: &[sonicterm_render_model::PaneRender<'_>],
+    panes: &[FramePane<'_>],
 ) -> Vec<sonicterm_render_model::AckReceipt> {
-    panes
+    let mut receipts = panes.iter().enumerate().filter_map(|(index, pane)| {
+        let rows = plan.acknowledged_rows(index, pane.id, pane.grid.revision())?;
+        Some(sonicterm_render_model::AckReceipt::from_read(index, pane.id, pane.grid, rows))
+    });
+    if panes.len() <= 1 {
+        // When: panes holds at most one candidate, its result gives the exact size without a count pass.
+        return receipts.next().map_or_else(Vec::new, |receipt| vec![receipt]);
+    }
+    // Count only matching metadata while the grids are lent. Construct each row mask just once.
+    let count = panes
         .iter()
         .enumerate()
-        .filter_map(|(index, pane)| {
-            let rows = plan.acknowledged_rows(index, pane.id, pane.grid.revision())?;
-            Some(sonicterm_render_model::AckReceipt::of(index, pane.id, pane.grid, rows))
-        })
-        .collect()
+        .filter(|(index, pane)| plan.receipt_pane(*index, pane.id, pane.grid.revision()).is_some())
+        .count();
+    if count == 0 {
+        // When: count is zero, no receipt can be issued and a second walk would do no work.
+        return Vec::new();
+    }
+    let mut output = Vec::with_capacity(count);
+    output.extend(receipts);
+    output
 }
 
 /// Apply `receipts` to the panes a caller still borrows: each clears its rows only when the pane at
@@ -164,7 +177,10 @@ pub(super) fn settle_retained_frame(
 ) -> Vec<sonicterm_render_model::AckReceipt> {
     match (outcome, presented_plan) {
         (PresentOutcome::Presented, Some(plan)) => {
-            row_ink.commit(&plan.drawn_row_counts());
+            // Only the key survives settlement. Remove clipped panes once, not per ink record.
+            let mut panes = plan.panes;
+            panes.retain(|pane| pane.full_clip.is_some());
+            row_ink.commit(panes.iter().map(|pane| (pane.id, pane.row_count)));
             row_glyphs.commit_slots();
             crate::frame_stats::note_partial_frame(plan.mode == RenderMode::Partial);
             *last_frame_key = Some(plan.key);
@@ -198,15 +214,33 @@ pub(super) fn assemble_with_fallback(
     assembled
 }
 
+/// Convert legacy mutable borrows only for the duration of the source's single lend.
+pub(super) struct LegacySource<Source>(pub(super) Source);
+
+impl<Source: sonicterm_render_model::FrameSource> SnapshotSource for LegacySource<Source> {
+    fn lend<R>(
+        self,
+        assemble: impl for<'slice, 'grid> FnOnce(&'slice [FramePane<'grid>]) -> R,
+    ) -> R {
+        self.0.lend(|panes| match panes {
+            [pane] => assemble(std::slice::from_ref(&FramePane::from(&*pane))),
+            _ => {
+                // Keep common splits inline and size a single spill for larger descriptor lists.
+                let mut read = smallvec::SmallVec::<[FramePane<'_>; 8]>::with_capacity(panes.len());
+                read.extend(panes.iter().map(FramePane::from));
+                assemble(&read)
+            }
+        })
+    }
+}
+
 /// Lend `source` once and decide the exits that need no renderer, in their existing order: an empty
 /// source is `NoPanes`, then a device that no longer accepts work is `Unavailable`; only otherwise does
 /// `assemble` run. The source is dropped before this returns.
 pub(super) fn lend_and_assemble(
-    source: impl sonicterm_render_model::FrameSource,
+    source: impl SnapshotSource,
     accepts_gpu_work: bool,
-    assemble: impl for<'slice, 'grid> FnOnce(
-        &'slice mut [sonicterm_render_model::PaneRender<'grid>],
-    ) -> Result<Assembled>,
+    assemble: impl for<'slice, 'grid> FnOnce(&'slice [FramePane<'grid>]) -> Result<Assembled>,
 ) -> Result<Assembled> {
     source.lend(|panes| {
         if panes.is_empty() {
@@ -292,3 +326,7 @@ pub(super) struct AssembledLayers {
 #[cfg(test)]
 #[path = "core_contracts_tests.rs"]
 mod core_contracts_tests;
+
+#[cfg(test)]
+#[path = "core_contracts_legacy_tests.rs"]
+mod core_contracts_legacy_tests;

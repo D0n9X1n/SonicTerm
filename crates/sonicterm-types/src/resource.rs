@@ -243,8 +243,10 @@ impl ResourceClass {
             //
             // `the_tabled_software_frame_bound_is_this_clamp` in
             // `sonicterm-windows` fails if the clamp moves without this.
-            // The glyph atlas grows to at most 2048 square; its pending dirty list holds at most
-            // MAX_ATLAS_ENTRIES (16,384) rects of 20 bytes, doubled for Vec growth.
+            // Allow a 2048-square glyph atlas plus twice the entry cap in 20-byte dirty rects.
+            // This is not a hard bound on an undrained atlas: eviction can leave pending writes
+            // for slots that replacements do not reuse. If eviction invalidates an assembly,
+            // the renderer resets the glyph atlas before upload.
             Self::GlyphAtlas => ClassCoverage::UnchargedRetention {
                 per_owner_bytes: 2048 * 2048 * 4 + 2 * 16_384 * 20,
             },
@@ -314,9 +316,8 @@ impl ResourceClass {
             //
             // After every wgpu sync the buffer follows the shared scratch
             // release rule: once its capacity exceeds four times the sync's
-            // largest write and 1 MiB, it is cut to twice that write, so one
-            // full-atlas re-upload is held only until the next sync. A covered
-            // window's trim releases it, and both rect lists, entirely. The GDI
+            // largest staged write and 1 MiB, it is cut to twice that write.
+            // A covered window's trim releases the buffer and rect list. The GDI
             // presenter never syncs, so it releases staging only on that trim.
             //
             // What is recorded here is the ceiling during a sync. A dirty rect
@@ -331,9 +332,9 @@ impl ResourceClass {
             // policy (shrunk to twice a frame's use once its capacity exceeds
             // four times that use and 1 MiB), so it is not part of this figure.
             //
-            // Each of the two uploads also holds a dirty and a coalesced rect list. A sync releases
-            // both, but during one a list holds at most MAX_ATLAS_ENTRIES (16,384) rects of 20
-            // bytes, doubled for Vec growth: 2 uploads x 2 lists x 2 x 16,384 x 20.
+            // Each upload coalesces in one drained list. The in-sync allowance per upload is
+            // 4 x 16,384 rects x 20 bytes, including headroom. Live reporting counts actual
+            // capacities, not this allowance.
             Self::UploadStaging => ClassCoverage::UnchargedRetention {
                 per_owner_bytes: 2 * 2048 * 2048 * 4 + 2 * 2 * 2 * 16_384 * 20,
             },

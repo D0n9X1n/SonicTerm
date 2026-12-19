@@ -305,8 +305,6 @@ impl App {
     }
 }
 
-impl App {}
-
 #[cfg(test)]
 #[path = "window_event_tests.rs"]
 mod window_event_tests;
@@ -380,6 +378,9 @@ impl App {
         }
         let Some(renderer) = self.main_renderer() else {
             // When: `renderer` is absent, no native geometry exists for this frame.
+            if let Some(window) = self.registry.windows.get_mut(&win_id) {
+                window.discard_sync_resets();
+            }
             return;
         };
         let (width, height) = renderer.logical_size();
@@ -402,7 +403,6 @@ impl App {
         let tab_idx = sources.tab_index;
         let active_id = sources.active_id();
         let active_pos = sources.active_pos;
-        let pane_rects = sources.rects();
         // Scrollbar update/fade work uses geometry only and must be serviced even
         // when visible parser or image collection later encounters contention.
         let scrollbar_now = Instant::now();
@@ -418,12 +418,10 @@ impl App {
             let (cursor_x, cursor_y) =
                 self.main().map(|window| window.cursor_pos).unwrap_or((0.0, 0.0));
             let cursor = (cursor_x as f32, cursor_y as f32);
-            let rects: Vec<(u64, f32, f32, f32, f32)> =
-                pane_rects.iter().map(|(id, rect)| (*id, rect.x, rect.y, rect.w, rect.h)).collect();
             if let Some(window) = self.main_mut() {
-                crate::app::scrollbar_visibility::update_and_collect(
+                crate::app::scrollbar_visibility::update_and_collect_iter(
                     &mut window.scrollbar_vis,
-                    &rects,
+                    sources.scrollbar_rects(),
                     cursor,
                     active_id,
                     drag_pane,
@@ -484,11 +482,7 @@ impl App {
         };
         let frame_snapshot = frame.snapshot.take();
         // Recheck the synchronized-output hold under the guards; a held frame is abandoned unsettled.
-        let sync_states: Vec<_> = frame
-            .guards
-            .iter()
-            .map(|(id, parser, _)| (*id, parser.synchronized_output()))
-            .collect();
+        let sync_states = super::sync_frame::held_sync_states(&frame.guards);
         let now = self.dispatch_now();
         if self.abandon_synchronized_frame(win_id, &sync_states, now) {
             // When: `abandon_synchronized_frame` holds the frame, release the collection unsettled and unreceipted.
@@ -709,18 +703,8 @@ impl App {
             #[allow(clippy::min_ident_chars)]
             let r = renderer;
             let (cursor_rc, cursor_pane_rect, field_ime) = {
-                // `active_pos` comes from the validated layout, not an active-first assumption.
-                // Wezterm-style tab title: `#N icon parent/leaf`.
-                // Pull cwd from OSC 7, the foreground process from
-                // the pid probe (macOS only for now), and the OSC
-                // 0/2 title as the last-resort body (so `ssh
-                // user@host` still labels itself).
-                //
-                // Shared with `app/child_window_redraw.rs` via
-                // `refresh_active_tab_title` so Cmd+N / tear-out
-                // windows pick up cwd-based titles too instead of
-                // keeping the literal "shell N" placeholder set at
-                // spawn time.
+                // Both window roles derive titles from the validated active slot, not the first
+                // leaf. OSC 7 and the foreground probe take precedence over the OSC 0/2 title.
                 if let Some(probes) = fg_probes.as_deref() {
                     super::privilege::demand_frame_foreground(
                         probes,
@@ -753,10 +737,17 @@ impl App {
                 let search =
                     tab_states_mref.get(tab_idx).and_then(|tab_state| tab_state.search.as_ref());
                 // Every reader after the render call takes its copy here: the call releases the guards.
-                let cursor_copy = {
-                    let grid = frame.guards[active_pos].1.grid();
-                    (grid.cursor.row, grid.cursor.col)
-                };
+                let active_grid = frame.guards[active_pos].1.grid();
+                let cursor_copy = (active_grid.cursor.row, active_grid.cursor.col);
+                #[cfg(feature = "perf-presented-echo")]
+                let echo = self.diagnostics.matrix_echo.as_ref().and_then(|matrix_echo| {
+                    matrix_echo.capture(
+                        active_pos,
+                        active_id,
+                        active_grid.into(),
+                        frame_viewports.active,
+                    )
+                });
                 status_facts = Some(super::status_line::StatusPaneFacts::of(
                     &frame.guards[active_pos].1,
                     frame_viewports.active,
@@ -845,6 +836,10 @@ impl App {
                 if let Some(recovery) = self.services.gpu_recovery.as_mut() {
                     recovery.observe_frame(r.device_generation(), &outcome, Instant::now());
                 }
+                #[cfg(feature = "perf-presented-echo")]
+                if let Some(matrix_echo) = self.diagnostics.matrix_echo.as_mut() {
+                    matrix_echo.finish(echo, r, &outcome, &receipts);
+                }
                 presented_receipts = receipts;
                 if let (Some(smoke), Some(sample)) =
                     (self.services.runtime_smoke.as_mut(), recovery_sample.as_ref())
@@ -895,12 +890,6 @@ impl App {
                 );
                 (cursor_copy, cursor_rect_copy, field_ime)
             };
-            // refresh the OS-drag tab bar
-            // snapshot so cross-window drop hit-tests see the
-            // current layout. Cross-window drops read this; an
-            // empty registry means every drop resolves to
-            // `DroppedOnEmpty` instead of a concrete destination.
-            // (moved after the renderer borrow scope below)
             // Tell the OS where the active text cursor lives so the
             // IME candidate window (pinyin candidates, Japanese
             // romaji selector, Korean Hangul composer) appears
@@ -956,6 +945,9 @@ impl App {
         }
         if let (Some(snapshot), Some(outcome)) = (frame_snapshot.as_ref(), frame_completion) {
             self.complete_window_redraw(win_id, snapshot, outcome);
+        } else if let Some(window) = self.registry.windows.get_mut(&win_id) {
+            // When: no snapshot or frame_completion exists, the window cannot spend reset credits.
+            window.discard_sync_resets();
         }
         // Only a presented attempt emits its records, numbered by the main renderer's presented count.
         let presented_seq =
@@ -988,9 +980,8 @@ impl App {
                 }
             }
         }
-        // refresh OS-drag tab bar snapshot
-        // for the main window. Outside the renderer borrow scope
-        // so the immutable self borrow doesn't conflict with `r`.
+        // Publish the current tab layout after the renderer borrow ends. Without a registered
+        // bar, cross-window drag hit-tests resolve every destination to `DroppedOnEmpty`.
         self.publish_main_window_tab_bar();
         if let Some(timer) = timing {
             timer.finish();

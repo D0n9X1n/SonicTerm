@@ -4,7 +4,6 @@
 use std::collections::BTreeSet;
 use std::time::Instant;
 
-use sonicterm_cfg::{config::Config, theme::Theme};
 use sonicterm_gpu::core::GpuRenderer;
 use sonicterm_ui::tabbar_view::TabBarLayout;
 use winit::{event_loop::ActiveEventLoop, window::WindowId};
@@ -24,8 +23,6 @@ impl App {
         &mut self,
         event_loop: &ActiveEventLoop,
         win_id: WindowId,
-        theme: &Theme,
-        config: &Config,
         process_privileged: bool,
         palette_here: bool,
         was_dirty: bool,
@@ -71,6 +68,7 @@ impl App {
         child.tabs.clear_expired_command_badges(Instant::now());
         if self.services.commands_may_be_pending() {
             // When: commands_may_be_pending, drain markers before drawing even if no badge expired.
+            let config = &self.config;
             let _ = poll_command_events_for_child_window(child, config);
         }
         crate::app::refresh_window_tab_privileges(
@@ -85,6 +83,7 @@ impl App {
         }
         let Some(renderer) = child.renderer.as_ref() else {
             // When: `renderer` is absent, no child geometry is available yet.
+            child.discard_sync_resets();
             return;
         };
         let (surface_width, surface_height) = renderer.logical_size();
@@ -108,7 +107,6 @@ impl App {
         let tab_idx = sources.tab_index;
         let active_id = sources.active_id();
         let active_pos = sources.active_pos;
-        let pane_rects = sources.rects();
         // The scheduler captures generations before the first parser or image lock.
         // The collected frame stays one owning value, so an unwind drops its fields in declaration
         // order: every parser guard, then the custody, the dispatch clock and the images.
@@ -130,11 +128,7 @@ impl App {
         };
         let frame_snapshot = frame.snapshot.take();
         // Recheck the synchronized-output hold under the guards; a held frame is abandoned unsettled.
-        let sync_states: Vec<_> = frame
-            .guards
-            .iter()
-            .map(|(id, parser, _)| (*id, parser.synchronized_output()))
-            .collect();
+        let sync_states = super::sync_frame::held_sync_states(&frame.guards);
         let now = self.dispatch_now();
         if self.abandon_synchronized_frame(win_id, &sync_states, now) {
             // When: `abandon_synchronized_frame` holds the frame, release the collection unsettled and unreceipted.
@@ -172,6 +166,7 @@ impl App {
         let child =
             self.registry.windows.get_mut(&win_id).expect("the collected child remains registered");
         child.coherent_frame_collected();
+        let config = &self.config;
         let mut palette_for_render = palette_here.then_some(&mut self.interaction.command_palette);
         if let Some(timing) = timing.as_mut() {
             timing.lap("inline_images");
@@ -257,13 +252,9 @@ impl App {
                 let mode = config.appearance.scrollbar;
                 let drag_pane = child.scrollbar_drag.as_ref().map(|drag| drag.pane_id);
                 let cursor = (child.cursor_pos.0 as f32, child.cursor_pos.1 as f32);
-                let rects: Vec<(u64, f32, f32, f32, f32)> = pane_rects
-                    .iter()
-                    .map(|(id, rect)| (*id, rect.x, rect.y, rect.w, rect.h))
-                    .collect();
-                crate::app::scrollbar_visibility::update_and_collect(
+                crate::app::scrollbar_visibility::update_and_collect_iter(
                     &mut child.scrollbar_vis,
-                    &rects,
+                    sources.scrollbar_rects(),
                     cursor,
                     active_id,
                     drag_pane,
@@ -352,7 +343,7 @@ impl App {
                         broadcast: broadcast_participants,
                         scrollbar_alpha: &scrollbar_alpha_map,
                     },
-                    theme,
+                    &self.theme,
                     cursor_visible_now && !palette_here,
                     child.selection.as_ref(),
                     child.copy_mode.as_ref(),
@@ -448,6 +439,9 @@ impl App {
                 // The renderer ran for a captured snapshot: complete through the shared adapter, which
                 // stamps the dispatch clock and writes both clocks, pane generations and the surface probe.
                 self.complete_window_redraw(win_id, snapshot, settlement);
+            } else {
+                // When: no snapshot or frame_completion exists, the child cannot spend reset credits.
+                child.discard_sync_resets();
             }
             let Some(child) = self.registry.windows.get_mut(&win_id) else {
                 // When: completion found `win_id` gone, no child remains to anchor IME or a drag bar.
@@ -612,6 +606,9 @@ impl App {
             if scrollbar_needs_more_frames {
                 child.request_window_redraw();
             }
+        } else {
+            // When: active_id no longer names a pane, no renderer settlement will clear this attempt.
+            child.discard_sync_resets();
         }
         if let Some(facts) = status_facts {
             // The frame copied focused-pane facts; the next loop pass refreshes the strip.

@@ -335,6 +335,82 @@ fn redraw_handlers_reach_pacing_only_through_the_adapters() {
     assert_eq!(checked, 7, "six frame-unavailable sites and one contention site");
 }
 
+/// Non-redraw events must not prepare a frame. Capture pacing inputs before admission changes
+/// them, but build the broadcast set only for admitted redraws, never for pointer dispatch.
+#[test]
+fn child_event_route_keeps_frame_work_inside_the_redraw_branch() {
+    let compact = |source: &str, signature: &str| {
+        let bare = crate::app::source_scan_support::code_views(source).1;
+        method_body(&bare, signature).split_whitespace().collect::<String>()
+    };
+    let route = compact(include_str!("child_window.rs"), "fn handle_child_window_event(");
+    let redraw =
+        compact(include_str!("child_window_redraw.rs"), "fn handle_child_redraw_requested(");
+    let pointer = include_str!("child_window_pointer.rs");
+    // Pin direct clones in the router and its callees, not unrelated renderer or pane clones.
+    let consumers = [
+        redraw,
+        compact(pointer, "fn handle_child_cursor_moved_chrome("),
+        compact(pointer, "fn handle_child_cursor_moved("),
+        compact(pointer, "fn handle_child_mouse_wheel("),
+        compact(pointer, "fn handle_child_left_press_chrome("),
+        compact(pointer, "fn handle_child_left_mouse_input("),
+    ];
+    for body in std::iter::once(&route).chain(&consumers) {
+        for copy in
+            ["config.clone(", "theme.clone(", "event_loop_proxy.clone(", "pty_event_proxy.clone("]
+        {
+            assert!(!body.contains(copy), "child routing must borrow instead of {copy}");
+        }
+    }
+
+    // Balance the stripped braces so an early return elsewhere cannot satisfy either boundary.
+    let (before, branch) = route
+        .split_once("ifmatches!(event,WindowEvent::RedrawRequested){")
+        .expect("child redraw has a dedicated early branch");
+    let mut depth = 1;
+    let end = branch
+        .find(|character| {
+            match character {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        })
+        .expect("redraw branch closes");
+    let (branch, rest) = branch.split_at(end);
+    let (snapshots, admitted) = branch
+        .split_once("if!self.admit_window_redraw(win_id){return;}")
+        .expect("refused redraw returns before render-only work");
+    for input in [
+        "visible_output_advanced",
+        ".input_pending()",
+        ".process_privilege.is_privileged()",
+        ".palette_attached_window",
+        "window_scrollbar_motion(",
+    ] {
+        assert!(snapshots.contains(input), "missing pre-admission snapshot: {input}");
+        assert_eq!(route.matches(input).count(), 1, "redraw-only snapshot: {input}");
+        assert!(consumers.iter().all(|body| !body.contains(input)), "late snapshot: {input}");
+    }
+    let dispatch = "self.handle_child_redraw_requested(";
+    for call in ["self.admit_window_redraw(", "self.broadcast_participants(", dispatch] {
+        assert_eq!(route.matches(call).count(), 1, "one child call to {call}");
+        assert!(consumers.iter().all(|body| !body.contains(call)), "repeated call: {call}");
+    }
+    let (prepared, rendered) = admitted.split_once(dispatch).expect("route the admitted frame");
+    let (owner, _) = prepared.split_once("self.broadcast_participants()").expect("broadcast set");
+    assert!(owner.contains("self.registry.windows.contains_key(&win_id)"));
+    // A return inside the owner check alone still lets a missing window reach pointer dispatch.
+    assert!(
+        admitted.ends_with("return;") || (prepared.ends_with("return") && rendered.ends_with(");"))
+    );
+    for chrome in ["handle_child_left_press_chrome(", "handle_child_cursor_moved_chrome("] {
+        assert!(!before.contains(chrome) && !branch.contains(chrome) && rest.contains(chrome));
+    }
+}
+
 /// A timer wake services due frames at the dispatch clock's instant, not the wall clock's: with the
 /// fake clock ahead of real time, a Frame deadline the fake clock has not reached stays queued, and
 /// one it has passed is serviced. Any other start cause services nothing.

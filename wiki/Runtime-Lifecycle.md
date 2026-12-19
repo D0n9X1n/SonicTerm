@@ -106,6 +106,13 @@ privilege. The value participates in retained-frame identity.
 8. calls idempotent `App::finish_session` on both success and error, then returns
    `ShellRunResult` with the original result and a separate teardown-settled flag.
 
+During construction, `App` builds the closed command palette once from the
+active locale and keymap. Command labels, search text, first-binding shortcuts
+and display order are ready before the first open. Locale and keymap changes
+refresh the same palette even while it is closed, without opening a new session.
+When only command availability changes, the palette updates disabled reasons
+and execution checks without reranking results or moving the highlight.
+
 A startup tab payload cannot be installed before a `WindowState` exists.
 `new_tab_from_payload` therefore stores it in `pending_os_drag_payloads`.
 After `resumed` creates the default startup shell, the app drains that queue and
@@ -345,8 +352,14 @@ missing source never falls through to a different terminal.
 
 ### Redraw and wait lifecycle
 
-A pane VT worker coalesces output and, after 128 KiB, 8 ms maximum age, or 3 ms
-of quiet, sends `UserEvent::PaneOutput`; at most one is outstanding per pane. Each pane owns an `Arc<AtomicU64>` output generation and a plain observed
+Outside a synchronized-output hold, the pane VT worker checks pending output
+after each batch. It flushes at 128 KiB or 8 ms, or when a quiet wait expires.
+The worker requests at most 3 ms per wait, capped by the time left in the 8 ms
+since it received the first pending nonempty batch.
+This bounds the requested wait, not when the worker wakes or an echo appears.
+At most one `UserEvent::PaneOutput` is outstanding per pane.
+
+Each pane owns an `Arc<AtomicU64>` output generation and a plain observed
 generation; both travel with its `PaneState` on transfer. The worker publishes a
 Release increment only after a nonempty batch has returned from parser, media,
 and host-event processing. The event-loop thread acknowledges the pane in the window that holds it now,
@@ -398,7 +411,10 @@ one native request. A child-only wake never redraws main. Main cursor blink and
 main/child scrollbar and notification expiry keep explicit owners. Foreground
 sampling redraws only changed windows, including main. Quit confirmation, memory,
 pointer motion, OSC 52, and smoke maintenance do not suppress a coincident repaint.
-With no deadline, `ControlFlow::Wait` parks the loop.
+If no entry is due, servicing leaves the list intact. The next complete fold
+reuses storage for up to 256 entries and discards larger allocations before
+rebuilding. This does not limit how many deadlines can be armed. Command badge
+transitions feed the list directly. With no deadline, `ControlFlow::Wait` parks the loop.
 
 Command badges use the existing six-second threshold for inactive running tabs and
 three-second lifetime for completed commands, including the active tab. Each timer
@@ -537,9 +553,16 @@ The hidden warm-window pool reduces tear-out latency:
   at 1.
 
 `about_to_wait` removes excess entries and creates at most one missing warm
-window per pass. Adoption is last-in, first-out. A consumed or failed-adoption
-entry is replaced on a later idle pass. Warm windows stay outside the window registry
-and have no resource owner until promoted.
+window per eligible pass. Adoption is last-in, first-out. Warm windows stay
+outside the window registry and have no resource owner until promoted.
+
+The first pass and runtime smoke use ordinary sizing. On macOS, a zero target
+defers first registration but does not stop an existing monitor. Later passes
+apply pending [memory pressure](Memory) only when the device accepts work and
+the GPU coordinator is in `Active`, not waiting for a replacement. Warning pauses
+refill; critical also drops unused spares. The configured and software caps
+still apply. After 30 seconds at normal pressure, a later maintenance pass can
+replace missing spares without a dedicated timer.
 
 New-window tear-out holds the detached tab, tab state, panes, source index, and
 prior active-tab identity in one transaction. Native window creation, renderer

@@ -1,6 +1,57 @@
 use super::*;
 use sonicterm_ui::search::{SearchMode, SearchState};
 
+// Equal-width ASCII misses grow the matcher scratch only on the first scan. More changed
+// rows must not need extra allocations or a larger temporary buffer to track their order.
+#[test]
+fn search_changed_rows_refresh_allocations_are_independent_of_row_count() {
+    use crate::lib_tests::CountAllocations;
+
+    let control = CountAllocations::start();
+    let rows = std::hint::black_box(vec![0_usize; 128]);
+    assert!(control.count() > 0 && control.peak_bytes() >= std::mem::size_of_val(rows.as_slice()));
+    drop(control);
+    drop(rows);
+
+    // Vary height independently of edits so reserving the whole grid cannot hide the cost.
+    let cases = [(2, 1), (129, 1), (129, 128), (129, 0)];
+    let [short, single, many, cursor] = cases.map(|(height, changed)| {
+        let mut parser = Parser::new(Grid::new(16, height));
+        let mut search = SearchState::new();
+        search.bind_pane(7);
+        search.set_query("needle", parser.grid());
+        assert!(search.matches.is_empty());
+        if changed == 0 {
+            // Cursor motion forces a stamp pass without changing any searchable row.
+            parser.grid_mut().goto(height - 1, 1);
+        }
+        for row in 0..changed {
+            parser.grid_mut().goto(row, 0);
+            parser.advance(b"plain");
+        }
+        let grid = parser.grid();
+        assert_ne!(grid.revision(), search.last_revision);
+        let before = search.work();
+        let stamps = search.stamp_checks();
+        let counter = CountAllocations::start();
+        let refreshed = prepare_search(&mut search, 7, grid, 0);
+        let cost = (counter.count(), counter.peak_bytes());
+        drop(counter);
+
+        assert!(refreshed && search.matches.is_empty());
+        assert_eq!(search.work().rows_scanned - before.rows_scanned, u64::from(changed));
+        assert_eq!(search.work().scratch_growths - before.scratch_growths, u64::from(changed != 0));
+        assert_eq!(search.work().matcher_builds, before.matcher_builds);
+        assert_eq!(search.work().full_scans, before.full_scans);
+        assert_eq!(search.stamp_checks() - stamps, u64::from(grid.rows));
+        assert!(!prepare_search(&mut search, 7, grid, 0));
+        cost
+    });
+    assert_eq!(cursor, (0, 0), "cursor-only refresh needs no row storage");
+    assert_eq!(single, short, "one edit must not allocate by grid height");
+    assert_eq!(many, single, "refresh (allocations, peak bytes) for 128 rows versus one");
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn native_mac_search_deletion_uses_the_source_window_and_preserves_viewport() {
@@ -302,8 +353,12 @@ fn search_counters_separate_old_new_and_redraw_scan_work() {
     let history_rows = before.count("search_edit_apply_rows_scanned").unwrap();
     assert_eq!(history_rows, 257);
 
-    // The IME refinement reuses a current grid; a key refinement sees one newly written row first.
+    // The IME refinement skips the trailing blank. After output fills that row the key
+    // refinement must include it, so every row is a candidate and the scan is full.
     assert!(app.search_handle_ime_commit(owner, "l"));
+    let first = app.frame_counters_snapshot().unwrap().app.delta_since(&before);
+    assert_eq!(first.count("search_edit_apply_full_scans"), Some(0));
+    assert_eq!(first.count("search_edit_apply_rows_scanned"), Some(history_rows - 1));
     assert!(app.__test_advance_pane_parser(pane, b"needle"));
     let key = Key::Character("e".into());
     assert!(app.search_handle_key_parts(owner, &key, ModifiersState::empty(), None, Some("e")));
@@ -313,8 +368,10 @@ fn search_counters_separate_old_new_and_redraw_scan_work() {
     assert_eq!(record.count("search_edit_prepare_refreshes"), Some(1));
     assert_eq!(record.count("search_edit_prepare_full_scans"), Some(0));
     assert_eq!(record.count("search_edit_prepare_rows_scanned"), Some(1));
-    assert_eq!(record.count("search_edit_apply_full_scans"), Some(2));
-    assert_eq!(record.count("search_edit_apply_rows_scanned"), Some(2 * history_rows));
+    // Both edits touch the live bottom row; only the 24 live stamps need checking.
+    assert_eq!(record.count("search_edit_prepare_stamp_checks"), Some(24));
+    assert_eq!(record.count("search_edit_apply_full_scans"), Some(1));
+    assert_eq!(record.count("search_edit_apply_rows_scanned"), Some(2 * history_rows - 1));
 
     let before = app.frame_counters_snapshot().unwrap().app;
     assert!(app.__test_advance_pane_parser(pane, b"\rabsent"));
@@ -339,7 +396,7 @@ fn search_counters_separate_old_new_and_redraw_scan_work() {
     let record = app.frame_counters_snapshot().unwrap().app.delta_since(&before);
     assert_eq!(record.count("search_redraw_prepare_refreshes"), Some(1));
     assert_eq!(record.count("search_redraw_prepare_full_scans"), Some(0));
-    assert_eq!(record.count("search_redraw_prepare_stamp_checks"), Some(history_rows));
+    assert_eq!(record.count("search_redraw_prepare_stamp_checks"), Some(24));
     assert_eq!(record.count("search_redraw_prepare_rebased_matches"), Some(0));
     assert_eq!(record.count("search_redraw_prepare_rows_scanned"), Some(1));
     assert_eq!(record.count("search_edit_prepare_rows_scanned"), Some(0));
@@ -382,7 +439,8 @@ fn dense_search_dispatch_tracks_evictions_and_keeps_the_viewport() {
         assert_eq!(window.panes[&pane].resolved_view_top(grid), 64);
         assert_eq!(window.panes[&pane].viewport_top_abs, None);
         assert_eq!(record.histogram_count("search_edit_parser_hold"), Some(1));
-        assert_eq!(record.count("search_edit_prepare_stamp_checks"), Some(88));
+        // The ejected row is unchanged. Only live stamps are read, but all hits rebase.
+        assert_eq!(record.count("search_edit_prepare_stamp_checks"), Some(24));
         assert_eq!(record.count("search_edit_prepare_rebased_matches"), Some(87));
         assert_eq!(record.count("search_redraw_prepare_stamp_checks"), Some(0));
     }

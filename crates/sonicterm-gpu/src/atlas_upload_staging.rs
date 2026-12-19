@@ -3,12 +3,9 @@
 use super::*;
 
 impl UploadLists {
-    /// Drain `atlas`'s dirty rects, coalesce same-kind neighbours, and hand each staged rect to
-    /// `write`. The stats are computed before the lists are released, so they report the work
-    /// done; both lists are then cleared and shrunk when oversized, on the zero-dirty path too.
-    /// The staging buffer is cleared after the last write returns (the queue has copied each
-    /// slice) and released by the shared scratch rule against this sync's largest write, so a
-    /// full-atlas re-upload holds its staging for one sync only.
+    /// Drain `atlas`'s dirty rects, coalesce same-kind neighbours, and hand each tight payload
+    /// to `write`. Count all submitted bytes, but trim scratch by the largest staged write only.
+    /// The queue copies each slice before returning, so scratch can be reused for the next rect.
     pub(crate) fn sync_with(
         &mut self,
         atlas: &mut GlyphAtlas,
@@ -19,36 +16,44 @@ impl UploadLists {
         if dirty_rects == 0 {
             // When: `dirty_rects` is zero, skip queue writes, release any oversized list and
             // staging buffer, and report an idle synchronization.
-            self.release_rect_lists();
+            self.release_rect_list();
             self.release_staging(0);
             return AtlasUploadStats::default();
         }
-        coalesce_dirty_rects(&self.dirty_rects, &mut self.coalesced_rects);
+        // Keep the raw drain count above: filtering and merging leave only queue writes in the list.
+        coalesce_dirty_rects(&mut self.dirty_rects);
         let atlas_w = atlas.width();
         let pixels = atlas.pixels();
         let mut uploaded_bytes = 0usize;
-        let mut largest = 0usize;
-        for &rect in &self.coalesced_rects {
-            copy_rect_into_scratch(pixels, atlas_w, rect, &mut self.scratch);
-            uploaded_bytes = uploaded_bytes.saturating_add(self.scratch.len());
-            largest = largest.max(self.scratch.len());
-            write(rect, &self.scratch);
+        let mut largest_staged = 0usize;
+        for &rect in &self.dirty_rects {
+            let payload = if rect.kind == AtlasPixelKind::Coverage
+                && (rect.h == 1 || (rect.x == 0 && rect.w == atlas_w))
+            {
+                // One row or a full-width band has no stride gaps, and coverage needs no conversion.
+                let start = (rect.y * atlas_w + rect.x) as usize * BYTES_PER_PIXEL as usize;
+                let len = rect.w as usize * rect.h as usize * BYTES_PER_PIXEL as usize;
+                &pixels[start..start + len]
+            } else {
+                // When: rect needs packing or color conversion, only its staged bytes count toward scratch retention.
+                copy_rect_into_scratch(pixels, atlas_w, rect, &mut self.scratch);
+                largest_staged = largest_staged.max(self.scratch.len());
+                self.scratch.as_slice()
+            };
+            uploaded_bytes = uploaded_bytes.saturating_add(payload.len());
+            write(rect, payload);
         }
-        let stats = AtlasUploadStats {
-            dirty_rects,
-            upload_calls: self.coalesced_rects.len(),
-            uploaded_bytes,
-        };
-        self.release_rect_lists();
-        self.release_staging(largest);
+        let stats =
+            AtlasUploadStats { dirty_rects, upload_calls: self.dirty_rects.len(), uploaded_bytes };
+        self.release_rect_list();
+        self.release_staging(largest_staged);
         stats
     }
 }
 
 impl UploadLists {
-    /// Empty the staging buffer, then release its excess against `largest`, the biggest write of
-    /// the sync that just ended. Clearing first matters: the shared rule cannot shrink below the
-    /// buffer's length, so a buffer still holding its last write would never be released.
+    /// Release excess capacity against `largest`, the biggest staged write, or zero when all
+    /// writes borrowed atlas pixels. Clear first because shrinking cannot go below the length.
     pub(super) fn release_staging(&mut self, largest: usize) {
         self.scratch.clear();
         crate::wezterm_pipeline::release_excess(&mut self.scratch, largest);
@@ -56,50 +61,44 @@ impl UploadLists {
 }
 
 impl UploadLists {
-    /// Release the staging buffer and both rect lists entirely, for a covered window's trim. The
-    /// next sync allocates what it needs again.
+    /// Release the staging buffer and rect list entirely on a covered-window trim.
     pub(crate) fn release_scratch(&mut self) {
         self.scratch = Vec::new();
         self.dirty_rects = Vec::new();
-        self.coalesced_rects = Vec::new();
     }
 }
 
 impl UploadLists {
-    /// Clear both rect lists and shrink any whose capacity exceeds 1,024 rects back to 64.
-    pub(super) fn release_rect_lists(&mut self) {
-        for list in [&mut self.dirty_rects, &mut self.coalesced_rects] {
-            list.clear();
-            if list.capacity() > UPLOAD_LIST_SHRINK_ABOVE {
-                list.shrink_to(UPLOAD_LIST_RETAINED);
-            }
+    /// Clear the rect list and shrink capacities over 1,024 rects back to 64.
+    fn release_rect_list(&mut self) {
+        self.dirty_rects.clear();
+        if self.dirty_rects.capacity() > UPLOAD_LIST_SHRINK_ABOVE {
+            self.dirty_rects.shrink_to(UPLOAD_LIST_RETAINED);
         }
     }
 }
 
 impl UploadLists {
-    /// Bytes reserved by both rect lists.
+    /// Bytes reserved by the rect list, including unused capacity.
     pub(crate) fn retained_list_bytes(&self) -> usize {
-        (self.dirty_rects.capacity() + self.coalesced_rects.capacity())
-            * std::mem::size_of::<DirtyRect>()
+        self.dirty_rects.capacity() * std::mem::size_of::<DirtyRect>()
     }
 }
 
 impl UploadLists {
     /// Bytes this storage keeps between syncs, reported under `UploadStaging` with the vertex
-    /// scratch: both rect lists plus the staging buffer, which keeps its largest write's capacity
-    /// (at most one whole atlas, since a staged rect never exceeds the atlas it is copied from).
+    /// scratch: the rect list plus the buffer for packed or converted writes, bounded by one atlas.
     pub(crate) fn retained_bytes(&self) -> usize {
         self.retained_list_bytes() + self.scratch.capacity()
     }
 }
 
-pub(super) fn coalesce_dirty_rects(input: &[DirtyRect], out: &mut Vec<DirtyRect>) {
-    out.clear();
-    out.extend(input.iter().copied().filter(|rect| rect.w > 0 && rect.h > 0));
-    out.sort_unstable_by_key(|rect| (rect.kind, rect.y, rect.h, rect.x, rect.w));
+/// Merge horizontal runs before vertical bands, keeping pixel kinds separate in both passes.
+fn coalesce_dirty_rects(rects: &mut Vec<DirtyRect>) {
+    rects.retain(|rect| rect.w > 0 && rect.h > 0);
+    rects.sort_unstable_by_key(|rect| (rect.kind, rect.y, rect.h, rect.x, rect.w));
     merge_sorted_rects(
-        out,
+        rects,
         |left, right| {
             left.kind == right.kind
                 && left.y == right.y
@@ -110,9 +109,9 @@ pub(super) fn coalesce_dirty_rects(input: &[DirtyRect], out: &mut Vec<DirtyRect>
             left.w = left.x.saturating_add(left.w).max(right.x.saturating_add(right.w)) - left.x;
         },
     );
-    out.sort_unstable_by_key(|rect| (rect.kind, rect.x, rect.w, rect.y, rect.h));
+    rects.sort_unstable_by_key(|rect| (rect.kind, rect.x, rect.w, rect.y, rect.h));
     merge_sorted_rects(
-        out,
+        rects,
         |top, bottom| {
             top.kind == bottom.kind
                 && top.x == bottom.x
@@ -144,6 +143,12 @@ pub(super) fn merge_sorted_rects(
     rects.truncate(write);
 }
 
+#[cfg(test)]
+thread_local! {
+    // Count actual channel transfers on the staging thread, not pixels classified by alpha.
+    static CHANNEL_TRANSFERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) fn copy_rect_into_scratch(
     pixels: &[u8],
     atlas_width: u32,
@@ -173,9 +178,16 @@ pub(super) fn copy_rect_into_scratch(
                         scratch.extend_from_slice(&[0, 0, 0, 0]);
                         continue;
                     }
+                    if alpha == u8::MAX {
+                        // When: `alpha == u8::MAX`, premultiplication leaves RGB unchanged in either color space.
+                        scratch.extend_from_slice(pixel);
+                        continue;
+                    }
                     let alpha_linear = alpha as f64 / 255.0;
                     for &encoded_premul in &pixel[..3] {
                         let straight_srgb = (encoded_premul as f64 / alpha as f64).clamp(0.0, 1.0);
+                        #[cfg(test)]
+                        CHANNEL_TRANSFERS.set(CHANNEL_TRANSFERS.get().wrapping_add(1));
                         let premul_linear =
                             crate::color::srgb_channel_to_linear(straight_srgb) * alpha_linear;
                         scratch.push(crate::color::linear_channel_to_srgb_u8(premul_linear as f32));

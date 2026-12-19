@@ -17,6 +17,78 @@ pub(super) fn app_with_unavailable_shell() -> App {
     App::new(Theme::default(), config, Keymap::default())
 }
 
+/// On a warm, unpinned flat row, a printable ASCII run needs only the rare boxes its
+/// cells retain. Prime the parser and establish the prefix's retained cost before counting.
+#[test]
+fn printable_ascii_allocates_only_the_retained_linked_cell_boxes() {
+    use sonicterm_types::{CellFlags, Color, FatAttributes, UnderlineStyle};
+
+    let run = b"Abc 0123 xyz!?~";
+    for linked in [false, true] {
+        let mut parser =
+            Parser::new_with_staging_pool(Grid::new(40, 2), None, CaptureStagingPool::new());
+        parser.advance(b"warm flat storage\r");
+        if linked {
+            parser
+                .advance(b"\x1b[1;31;44m\x1b[4:3;58;2;0;255;255m\x1b]8;;https://example.com/\x07");
+        }
+        parser.advance(b">");
+        let link = parser.current_hyperlink();
+        assert_eq!(link.is_some(), linked);
+        if let Some(id) = link {
+            assert_eq!(
+                parser.hyperlinks().lookup(id).unwrap().uri.as_ref(),
+                "https://example.com/"
+            );
+        }
+        parser.grid_mut().clear_dirty();
+        let grid = parser.grid();
+        assert!(grid.row(0).storage().is_flat());
+        let retained = grid.row(0).fat_attribute_bytes();
+        let box_bytes = std::mem::size_of::<FatAttributes>();
+        assert_eq!(retained, if linked { box_bytes } else { 0 });
+        let content = grid.content_seq();
+        let dirty = grid.dirty_generation();
+        let revision = grid.revision();
+        let counter = crate::lib_tests::CountAllocations::start();
+        let events = parser.advance(run);
+        let allocations = counter.count();
+        drop(counter);
+
+        assert!(events.is_empty());
+        let grid = parser.grid();
+        let line = grid.row(0);
+        assert!(line.storage().is_flat());
+        assert_eq!(grid.cursor.row, 0);
+        assert_eq!(usize::from(grid.cursor.col), run.len() + 1);
+        assert!(!grid.pending_wrap());
+        assert_eq!(grid.revision(), revision + run.len() as u64);
+        assert_eq!(grid.dirty_generation(), dirty + run.len() as u64);
+        assert!(grid.dirty_rows().eq([0]));
+        assert_eq!(grid.row_content_seq_at_abs(0), Some(content + run.len() as u64));
+        assert_eq!(line[0].ch, '>');
+        for (offset, &byte) in run.iter().enumerate() {
+            let cell = &line[offset + 1];
+            assert_eq!(cell.ch, char::from(byte));
+            assert_eq!(cell.hyperlink(), link);
+            assert_eq!(cell.has_fat(), linked);
+            if linked {
+                assert_eq!(cell.flags, CellFlags::BOLD | CellFlags::UNDERLINE);
+                assert_eq!((cell.fg, cell.bg), (Color::Indexed(1), Color::Indexed(4)));
+                assert_eq!(cell.underline_style(), UnderlineStyle::Curly);
+                assert_eq!(cell.underline_color(), Some(Color::Rgb(0, 255, 255)));
+            } else {
+                assert!(cell.flags.is_empty());
+                assert_eq!(cell.underline_style(), UnderlineStyle::Single);
+                assert_eq!(cell.underline_color(), None);
+            }
+        }
+        let boxes = if linked { run.len() } else { 0 };
+        assert_eq!(line.fat_attribute_bytes(), retained + boxes * box_bytes);
+        assert_eq!(allocations, boxes as u64, "linked={linked}: only final cells need boxes");
+    }
+}
+
 /// A pane and its worker handles that stage captures and trim media in private
 /// pools, so a batch that opens a capture is admitted whatever sibling tests hold.
 pub(super) fn pane_and_worker_handles() -> (PaneState, PaneVtHandles) {

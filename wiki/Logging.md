@@ -564,10 +564,18 @@ whose token changed. With the gate off
 the worker reads the clock once per probed pane and records nothing. Linux and other
 platforms capture no process identity, start no worker, and report zeros.
 
-The three search stages record zero-work checks as well as scans. For example, an edit
-at rest can reuse the old matches and scan once for the new query. An output revision
-can rescan only changed rows, either during redraw or just before the edit. The latest
-unpresented edit in a tab replaces its predecessor; closing or replacing the search does
+The three search stages record zero-work checks as well as scans. On an unchanged
+grid, extending a literal can rescan just the rows that matched the previous query.
+The normalized needle must keep its full prefix under the same case setting. Each
+candidate row counts once, even with several hits. No candidates means zero rows;
+if every row is a candidate, the pass counts as a full scan. Regex edits do not
+use this shortcut. An output revision can rescan only changed rows, either during
+redraw or just before the edit. Incremental refresh checks every visible row stamp.
+If the upper bound on history stamps is at or below the previous scan's content
+sequence, it checks and counts no history stamps. Otherwise it checks and counts
+all retained history stamps, even if eviction left the bound high.
+
+The latest unpresented edit in a tab replaces its predecessor; closing or replacing the search does
 not create a presentation sample. Pure selection commands that bypass the parser are
 outside these lock-site histograms. These are app-side counts and bucket bounds (not
 exact p95/max), separate from the VT worker's lock histograms. The frame-counter gate
@@ -1112,7 +1120,7 @@ The nine seam fields are disjoint and sum to `total_bytes`:
 
 | Field | What it owns | First response |
 | --- | --- | --- |
-| `grid_visible_bytes` | current screen rows, prompt storage, rare attributes, and grid-container overhead | no action; this includes the screen |
+| `grid_visible_bytes` | current screen rows, prompts, rare attributes and grid containers, plus the shared view counter, viewport slots and rows held only by views; each allocation counts once | check again after views release their rows; the screen itself stays charged |
 | `grid_history_bytes` | retained scrollback | lower `scrollback` if needed |
 | `grid_alternate_bytes` | saved primary-screen rows and history while the alternate screen is active | leave the full-screen program |
 | `parser_bytes` | in-flight escape or media-capture buffers | recheck the next sample; normally transient |
@@ -1163,7 +1171,7 @@ renderer retention window="warm[<slot>]" role="warm" total_bytes=<bytes>
 | `row_quad_cache_bytes` | hash-table backing plus cached background/decoration quad vector capacities | compare with cached rows and pane/window churn |
 | `row_quad_cache_items` | cached quad rows | a falling count confirms row eviction even when table capacity is sticky |
 | `software_frame_bytes` | full-window Windows software-present buffer | reduce window size; zero outside that path |
-| `vertex_scratch_bytes` | the `UploadStaging` part: the presentation pipeline's reused CPU vertex-assembly buffer plus each atlas upload's dirty and coalesced rect lists and staging buffer | the vertex buffer follows the largest recent frame and shrinks to twice a frame's use once over four times that use and over 1 MiB; a sync releases the rect lists; a staging buffer holds at most one atlas during a sync and follows the vertex rule, keyed on that sync's largest write, after each wgpu sync; a covered-window trim releases all of it |
+| `vertex_scratch_bytes` | the `UploadStaging` part: the presentation pipeline's reused CPU vertex-assembly buffer plus each atlas upload's single dirty-rect list and staging buffer | the vertex buffer shrinks to twice a frame's use once over four times that use and over 1 MiB; a sync clears the list and shrinks capacity over 1,024 rectangles to 64; a staging buffer holds at most one atlas during a sync and follows the vertex rule based on the largest staged write after each wgpu sync; a covered-window trim releases all of it |
 | `vertex_scratch_items` | 1 while the vertex buffer holds an allocation, else 0 | — |
 | `row_ink_bytes` | the `RowInk` part: the allocated buckets of the per-row ink table (where each presented row drew, per pane and slot) plus one frame's staging buffer | bounded by the visible rows; a pane that shrinks or closes releases its records at the next presented frame |
 | `row_ink_items` | committed per-row ink records, one per visible row | — |

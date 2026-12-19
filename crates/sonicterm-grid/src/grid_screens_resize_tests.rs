@@ -6,6 +6,52 @@
 use super::*;
 use crate::hyperlink::{HyperlinkId, HyperlinkRegistry};
 
+#[test]
+fn height_only_resize_keeps_pinned_rows_that_need_no_line_edit() {
+    // Only live slot stamps change for an unwrapped survivor; width changes still detach it.
+    let mut grid = Grid::new(80, 2);
+    grid.row_mut(0)[0].set_hyperlink(Some(HyperlinkId(7)));
+    grid.set_soft_wrapped_from_previous(1, true);
+    let first = grid.freeze_row(0).unwrap();
+    let wrapped = grid.freeze_row(1).unwrap();
+    let sequence = grid.content_seq();
+    grid.resize(80, 3);
+    assert!(grid.row_content_seq_at_abs(0).unwrap() > sequence);
+    assert!(wrapped.soft_wrapped_from_previous());
+    assert!(!grid.row(1).soft_wrapped_from_previous());
+    assert!(Arc::ptr_eq(&first, &grid.freeze_row(0).unwrap()));
+    grid.resize(40, 3);
+    assert_eq!((grid.row(0).len(), first.len()), (40, 80));
+    assert_eq!(grid.row(0)[0].hyperlink(), Some(HyperlinkId(7)));
+}
+
+#[test]
+fn height_only_alternate_round_trip_preserves_the_pinned_primary() {
+    // Both the production and reference resizes also visit the saved primary. Its epoch and
+    // slot stamps must advance on return without detaching an unchanged linked line.
+    for reference in [false, true] {
+        let mut grid = Grid::new(80, 2);
+        grid.row_mut(0)[0].set_hyperlink(Some(HyperlinkId(7)));
+        let first = grid.freeze_row(0).unwrap();
+        let epoch = grid.screen_epoch();
+        let generation = grid.size_generation();
+        let sequence = grid.content_seq();
+        grid.enter_alt_screen();
+        if reference {
+            grid.reference_resize(80, 3);
+            grid.reference_leave_alt_screen();
+        } else {
+            grid.resize(80, 3);
+            grid.leave_alt_screen();
+        }
+        assert_eq!((grid.cols, grid.rows), (80, 3));
+        assert_eq!(grid.screen_epoch(), epoch + 2);
+        assert_eq!(grid.size_generation(), generation + 1);
+        assert!(grid.row_content_seq_at_abs(0).unwrap() > sequence);
+        assert!(Arc::ptr_eq(&first, &grid.freeze_row(0).unwrap()), "reference={reference}");
+    }
+}
+
 /// A small deterministic generator, so a failing seed reproduces.
 struct Seeded(u64);
 
@@ -104,8 +150,7 @@ fn ranked(stamps: &[u64]) -> Vec<usize> {
 /// bit), plus every row stamp, rows then the visible screen's metadata, [`ranked`].
 fn screen_rows(grid: &Grid) -> (Vec<(Vec<Cell>, bool, bool, bool)>, Vec<usize>) {
     let rows = grid
-        .visible
-        .iter()
+        .rows_iter()
         .chain(grid.scrollback.iter())
         .map(|line| {
             (
@@ -117,8 +162,7 @@ fn screen_rows(grid: &Grid) -> (Vec<(Vec<Cell>, bool, bool, bool)>, Vec<usize>) 
         })
         .collect();
     let stamps: Vec<u64> = grid
-        .visible
-        .iter()
+        .rows_iter()
         .chain(grid.scrollback.iter())
         .map(Line::content_seq)
         .chain(grid.row_content_seq.iter().copied())

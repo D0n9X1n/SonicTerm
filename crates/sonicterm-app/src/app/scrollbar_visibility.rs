@@ -364,6 +364,21 @@ pub fn expire_due_idle(
     changed
 }
 
+/// Prune by membership only; callers still process every rectangle in order.
+fn retain_visible_panes(
+    vis: &mut std::collections::HashMap<u64, ScrollbarVisState>,
+    ids: impl ExactSizeIterator<Item = u64> + Clone,
+) {
+    if ids.len() <= 4 {
+        // A bounded scan avoids allocating a set for small layouts.
+        vis.retain(|id, _| ids.clone().any(|pane_id| pane_id == *id));
+    } else {
+        // When: ids.len() exceeds four, index the IDs once to avoid quadratic pruning.
+        let live_ids: std::collections::HashSet<u64> = ids.collect();
+        vis.retain(|id, _| live_ids.contains(id));
+    }
+}
+
 /// One-shot helper used at the top of the render path: for the given
 /// pane list (id + logical rect), update each pane's
 /// `mouse_near_right_edge` from the current cursor, tick the alpha,
@@ -380,11 +395,34 @@ pub fn update_and_collect(
     motion: ScrollbarMotion,
     now: Instant,
 ) -> std::collections::HashMap<u64, f32> {
-    let live_ids: std::collections::HashSet<u64> = panes.iter().map(|(id, ..)| *id).collect();
-    vis.retain(|id, _| live_ids.contains(id));
+    update_and_collect_iter(
+        vis,
+        panes.iter().copied(),
+        cursor,
+        active_id,
+        drag_active_on_pane,
+        mode,
+        motion,
+        now,
+    )
+}
+
+/// Clone only the traversal for pruning. Tick every rectangle in captured order, not set order.
+#[allow(clippy::too_many_arguments, reason = "Mirror the public slice API for both redraw paths")]
+pub(super) fn update_and_collect_iter(
+    vis: &mut std::collections::HashMap<u64, ScrollbarVisState>,
+    panes: impl ExactSizeIterator<Item = (u64, f32, f32, f32, f32)> + Clone,
+    cursor: (f32, f32),
+    active_id: u64,
+    drag_active_on_pane: Option<u64>,
+    mode: ScrollbarMode,
+    motion: ScrollbarMotion,
+    now: Instant,
+) -> std::collections::HashMap<u64, f32> {
+    retain_visible_panes(vis, panes.clone().map(|(id, ..)| id));
 
     let mut out = std::collections::HashMap::with_capacity(panes.len());
-    for &(id, pane_x, pane_y, pane_w, pane_h) in panes {
+    for (id, pane_x, pane_y, pane_w, pane_h) in panes {
         let state = vis.entry(id).or_insert_with(|| ScrollbarVisState::new(now));
         let near = is_mouse_near_right_edge(pane_x, pane_y, pane_w, pane_h, cursor.0, cursor.1);
         if near && !state.mouse_near_right_edge {
@@ -411,11 +449,22 @@ pub fn update_hover_states(
     drag_active_on_pane: Option<u64>,
     now: Instant,
 ) -> bool {
-    let live_ids: std::collections::HashSet<u64> = panes.iter().map(|(id, ..)| *id).collect();
-    vis.retain(|id, _| live_ids.contains(id));
+    update_hover_states_iter(vis, panes.iter().copied(), cursor, mode, drag_active_on_pane, now)
+}
+
+/// Clone only the borrowed traversal for pruning; visit every rectangle in layout order.
+fn update_hover_states_iter(
+    vis: &mut std::collections::HashMap<u64, ScrollbarVisState>,
+    panes: impl ExactSizeIterator<Item = (u64, f32, f32, f32, f32)> + Clone,
+    cursor: (f32, f32),
+    mode: ScrollbarMode,
+    drag_active_on_pane: Option<u64>,
+    now: Instant,
+) -> bool {
+    retain_visible_panes(vis, panes.clone().map(|(id, ..)| id));
 
     let mut changed = false;
-    for &(id, pane_x, pane_y, pane_w, pane_h) in panes {
+    for (id, pane_x, pane_y, pane_w, pane_h) in panes {
         let state = vis.entry(id).or_insert_with(|| ScrollbarVisState::new(now));
         let near = is_mouse_near_right_edge(pane_x, pane_y, pane_w, pane_h, cursor.0, cursor.1);
         if state.mouse_near_right_edge != near {

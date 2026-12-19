@@ -331,10 +331,13 @@ correctness, not only speed.
   the row, so every plain-text target whose chain reaches the bottom row is refused),
   and the hard-wrap pre-pass treats that boundary as possibly wrapped. `rows_below` answers from the row count alone.
   Each window keeps one `HoverDetectionCache` entry: the detection's key (pane,
-  pointed cell, `view_top`, `rows_below`, `scrollback_evicted`, `screen_epoch`,
-  `size_generation`, alternate screen, OSC 7 CWD revision and the three
-  `clickable_*` settings) and the content stamp of every row in the span detection
-  read. A hover lookup whose key and stamps all match returns the cached result,
+  grid identity, pointed cell, `view_top`, `rows_below`, `scrollback_evicted`,
+  `screen_epoch`, `size_generation`, alternate screen, OSC 7 CWD revision and the
+  three `clickable_*` settings) and each row stamp in the span the scan read.
+  A zero grid identity prevents reuse. If the scan consulted an OSC 8 link, the
+  cache also checks whether that ID still resolves, even for a cached miss.
+  A terminal reset (RIS) can clear the registry without changing the history row.
+  Plain text needs no registry lookup. When all checks match, hover reuses the result,
   `PathProbeKey` and row fingerprints included, without reading a cell or hashing a
   row; any difference detects again and recomputes the fingerprints, so a same-value
   repaint, which advances a stamp, yields an equal key and keeps authorization. The
@@ -401,14 +404,30 @@ correctness, not only speed.
   Renderer surface, pane grids/PTYs, IME geometry, and redraw follow the same
   target before the native size commit.
 
+Before taking any frame locks, the scheduler reads the output generation of every
+pane in the window, including hidden panes. It matches each `PaneGeneration` by
+pane ID, so capture needs no sort and does not determine drawing order. A write
+after capture stays pending. Each window can reuse one generation buffer with
+capacity for at most 256 entries. An outstanding snapshot or clone keeps its own
+values; a new capture never overwrites them. Larger captures still include every
+pane, but the window does not keep the oversized buffer for reuse.
+
+Each window also reuses an empty buffer for up to 256 pending receipt tickets.
+This limit does not truncate a presented frame. Successful viewport reconciliation
+consumes the tickets, releases their weak parser references and frees oversized
+storage. Failed reconciliation leaves the pending batch intact.
+
 The event-loop thread collects a complete visible frame with a bounded wait on the
 VT worker. It waits for busy visible parsers under one shared 2 ms requested
 deadline, which scheduler preemption can overrun; image stores are only probed,
-and a miss settles through the unchanged contention retry. `VisibleFrameSources` validates unique live tree leaves, active-pane identity,
-and zoom agreement before owning handles for only the visible layout. Its source
-vector is declared before the separately borrowed parser-guard vector. Both roles use
-parsers → visible images; this changes main's former images-first order and retains
-child's parser-first order. Each image lock is released after taking its list's `Arc`
+and a miss settles through the contention retry. `VisibleFrameSources` validates
+unique live leaves, active-pane identity and zoom agreement before acquiring
+visible handles. The cached layout can reuse the leaf check only for the same
+`PaneMap` membership revision. A tab transfer requires a fresh check even at the
+same size. The cache holds no parser or image handles.
+
+The source vector is declared before the parser-guard vector that borrows it.
+Both window roles acquire parsers before visible images. Each image lock is released after taking its list's `Arc`
 snapshot, a reference count and no entries copied; a later decode that adds an image
 copies the list on write, so a frame keeps the list it collected. The
 snapshots are not an atomic grid/media generation: decoded media merges later, and

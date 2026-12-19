@@ -1,0 +1,180 @@
+name: Adjacent commit comparison
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+# Only an explicit request joins this PR's measurement queue. Never displace an ordinary comparison.
+concurrency:
+  group: >-
+    ${{ (github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+    github.event.label.name == 'perf-adjacent' &&
+    github.event.pull_request.head.repo.full_name == github.repository &&
+    github.event.pull_request.base.repo.full_name == github.repository &&
+    github.event.number == github.event.pull_request.number &&
+    github.ref == format('refs/pull/{0}/merge', github.event.number) &&
+    contains(github.event.pull_request.labels.*.name, 'perf-adjacent')) &&
+    format('adjacent-pr-{0}', github.event.number) || format('adjacent-unused-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    name: Verify the adjacent pair
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+      github.event.label.name == 'perf-adjacent' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.repo.full_name == github.repository &&
+      github.event.number == github.event.pull_request.number &&
+      github.ref == format('refs/pull/{0}/merge', github.event.number) &&
+      contains(github.event.pull_request.labels.*.name, 'perf-adjacent')
+    runs-on: ubuntu-latest
+    outputs:
+      campaign: ${{ steps.plan.outputs.campaign }}
+      parent: ${{ steps.plan.outputs.parent }}
+      candidate: ${{ steps.plan.outputs.candidate }}
+      harness_hash: ${{ steps.plan.outputs.harness_hash }}
+      run_id: ${{ steps.plan.outputs.run_id }}
+      attempt: ${{ steps.plan.outputs.attempt }}
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/pull/${{ github.event.pull_request.number }}/head
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Pin the current campaign and its first-parent pair
+        id: plan
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          [[ "$(git rev-parse --verify 'HEAD^{commit}')" == "$PR_HEAD" ]]
+          python3 -I scripts/perf_adjacent_workflow.py plan >>"$GITHUB_OUTPUT"
+
+  measure:
+    name: Adjacent ${{ matrix.platform }} (${{ matrix.partition }})
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.shards) }}
+    env:
+      PLAN_RESULT: ${{ needs.plan.result }}
+      PLAN_CAMPAIGN: ${{ needs.plan.outputs.campaign }}
+      PLAN_PARENT: ${{ needs.plan.outputs.parent }}
+      PLAN_CANDIDATE: ${{ needs.plan.outputs.candidate }}
+      PLAN_HARNESS_HASH: ${{ needs.plan.outputs.harness_hash }}
+      PLAN_RUN_ID: ${{ needs.plan.outputs.run_id }}
+      PLAN_ATTEMPT: ${{ needs.plan.outputs.attempt }}
+      PLATFORM: ${{ matrix.platform }}
+      PARTITION: ${{ matrix.partition }}
+      PERF_JOB_NAME: Adjacent ${{ matrix.platform }} (${{ matrix.partition }})
+      PERF_SHARD: ${{ matrix.partition }}
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_RELEASE_LTO: off
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+      RUST_BACKTRACE: short
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.campaign }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check campaign before setup
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          [[ "$PLAN_CAMPAIGN" == "$PR_HEAD" && "$(git rev-parse --verify 'HEAD^{commit}')" == "$PR_HEAD" ]]
+          [[ "$PLAN_RUN_ID" == "$GITHUB_RUN_ID" && "$PLAN_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]]
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - name: Install Cairo for macOS
+        if: runner.os == 'macOS'
+        run: brew install cairo pkg-config
+      - name: Install Cairo for Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\scripts\setup-windows-cairo.ps1
+      - name: Install Linux software rendering and private display dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config python3 \
+            libcairo2-dev libfontconfig1-dev libwayland-dev libx11-dev \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-0 \
+            mesa-vulkan-drivers libvulkan1 xvfb x11-utils openbox xdotool zsh fonts-dejavu-core
+      - name: Measure both revisions on this host
+        run: |
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          python=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
+          "$python" -I scripts/perf_adjacent_workflow.py measure "$RUNNER_TEMP/adjacent"
+      - name: Retain raw evidence even when a comparison is incomplete
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: adjacent-${{ github.run_id }}-${{ github.run_attempt }}-${{ needs.plan.outputs.campaign }}-${{ matrix.platform }}-${{ matrix.partition }}
+          path: ${{ runner.temp }}/adjacent
+          if-no-files-found: error
+
+  aggregate:
+    name: Adjacent evidence for ${{ github.event.pull_request.head.sha }}
+    needs: [plan, measure]
+    if: >-
+      always() && github.event_name == 'pull_request' && github.event.action == 'labeled' &&
+      github.event.label.name == 'perf-adjacent' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.repo.full_name == github.repository &&
+      github.event.number == github.event.pull_request.number &&
+      github.ref == format('refs/pull/{0}/merge', github.event.number) &&
+      contains(github.event.pull_request.labels.*.name, 'perf-adjacent')
+    runs-on: ubuntu-latest
+    env:
+      PLAN_RESULT: ${{ needs.plan.result }}
+      PLAN_CAMPAIGN: ${{ needs.plan.outputs.campaign }}
+      PLAN_PARENT: ${{ needs.plan.outputs.parent }}
+      PLAN_CANDIDATE: ${{ needs.plan.outputs.candidate }}
+      PLAN_HARNESS_HASH: ${{ needs.plan.outputs.harness_hash }}
+      PLAN_RUN_ID: ${{ needs.plan.outputs.run_id }}
+      PLAN_ATTEMPT: ${{ needs.plan.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/pull/${{ github.event.pull_request.number }}/head
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Reject stale or failed plans before downloading evidence
+        id: verify
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          [[ "$PLAN_RESULT" == success && "$PLAN_CAMPAIGN" == "$PR_HEAD" ]]
+          [[ "$(git rev-parse --verify 'HEAD^{commit}')" == "$PR_HEAD" ]]
+          [[ "$PLAN_RUN_ID" == "$GITHUB_RUN_ID" && "$PLAN_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]]
+          mkdir "$RUNNER_TEMP/adjacent-downloads"
+      - name: Download only this attempt
+        id: download
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: adjacent-${{ github.run_id }}-${{ github.run_attempt }}-${{ needs.plan.outputs.campaign }}-*
+          path: ${{ runner.temp }}/adjacent-downloads
+          merge-multiple: false
+      - name: Verify each shard against its raw trials
+        if: always() && steps.verify.outcome == 'success'
+        env:
+          MEASURE_RESULT: ${{ needs.measure.result }}
+          DOWNLOAD_RESULT: ${{ steps.download.outcome }}
+        run: |
+          python3 -I scripts/perf_adjacent_workflow.py aggregate "$RUNNER_TEMP/adjacent-downloads" >>"$GITHUB_STEP_SUMMARY"

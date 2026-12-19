@@ -144,8 +144,7 @@ fn a_child_cursor_follows_its_own_hovered_pane() {
     let pane_id = app.__test_child_active_pane(child).unwrap();
     publish(&app, child, pane_id, b"\x1b]22;wait\x07");
     enter(&mut app, child);
-    let config = app.config.clone();
-    app.handle_child_cursor_moved(child, PhysicalPosition::new(55.0, 85.0), &config);
+    app.handle_child_cursor_moved(child, PhysicalPosition::new(55.0, 85.0));
     app.sync_window_cursors();
     assert_eq!(applied(&app, child).0, Some(CursorIcon::Wait));
     // The child's CursorLeft handler parks the pointer off the window the same way.
@@ -273,8 +272,7 @@ fn only_the_window_under_the_pointer_writes_the_native_cursor() {
     assert_eq!(applied(&app, main), (Some(CursorIcon::Crosshair), 1));
     // One turn: the child reports its enter and motion before the main window reports its leave.
     enter(&mut app, child);
-    let config = app.config.clone();
-    app.handle_child_cursor_moved(child, PhysicalPosition::new(55.0, 85.0), &config);
+    app.handle_child_cursor_moved(child, PhysicalPosition::new(55.0, 85.0));
     leave(&mut app, main);
     app.handle_main_cursor_left();
     app.sync_window_cursors();

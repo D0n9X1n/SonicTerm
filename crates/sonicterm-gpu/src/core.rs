@@ -130,6 +130,7 @@ use sonicterm_render_model::boundary::ui::{
     tabs::{ContentWidthRefresh, TabBar, TabContent},
 };
 use sonicterm_render_model::geometry::PixelRect;
+use sonicterm_render_model::{FramePane, GridRead, SnapshotSource};
 use sonicterm_text::GlyphInstance;
 use sonicterm_text::{
     glyph_atlas::GlyphAtlas,
@@ -638,7 +639,7 @@ mod assemble_transients;
 mod assembly_context;
 #[path = "core_media_identity.rs"]
 mod media_identity;
-use assembly_context::{AssemblyFields, AssemblyGeometry, AssemblyPaneView, AssemblyUi};
+use assembly_context::{assembly_pane_views, AssemblyFields, AssemblyGeometry, AssemblyUi};
 
 #[path = "core_contracts.rs"]
 mod contracts;
@@ -788,6 +789,7 @@ use decorations::fold_u64_to_u32;
 use decorations::push_strikethrough_quad;
 use decorations::push_underline_quads;
 pub use decorations::selection_quad_rects;
+pub(crate) use decorations::selection_rect_iter;
 use decorations::splitter_rects_from_panes;
 use decorations::strikethrough_key;
 use decorations::underline_key;

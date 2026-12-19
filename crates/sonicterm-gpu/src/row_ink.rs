@@ -5,9 +5,9 @@
 //! outward-rounded union of what each row last presented, per `(pane, slot)`, and the content it
 //! drew it from, so a row whose content has since changed is never trusted.
 
-use sonicterm_render_model::boundary::grid::grid::Grid;
-use sonicterm_render_model::PixelRect;
+use sonicterm_render_model::{GridRead, PixelRect};
 use sonicterm_types::{retained_hash_table_bytes, ResourceAmount};
+use std::borrow::Borrow;
 
 /// A record's key: the pane id and the viewport slot the row was drawn at.
 pub(crate) type RowInkKey = (u64, u16);
@@ -100,13 +100,21 @@ impl RowInkTable {
     /// record whose pane is not in `surviving` (`(pane_id, row_count)`) or whose slot is at or past
     /// that pane's row count, and release capacity the table no longer needs. The staging buffer
     /// keeps its allocation for the next frame unless it exceeds four times the committed rows.
-    pub(crate) fn commit(&mut self, surviving: &[(u64, u16)]) {
+    pub(crate) fn commit(
+        &mut self,
+        surviving: impl IntoIterator<Item: Borrow<(u64, u16)>, IntoIter: Clone>,
+    ) {
         // Each slot was staged once, so its record replaces the committed one.
         for (key, ink) in self.staged.drain(..) {
             self.committed.insert(key, ink);
         }
+        // Replay the borrowed iterator for each slot without copying the survivor list.
+        let surviving = surviving.into_iter();
         self.committed.retain(|(pane_id, slot), _| {
-            surviving.iter().any(|(survivor, rows)| survivor == pane_id && slot < rows)
+            surviving.clone().any(|entry| {
+                let (survivor, rows) = entry.borrow();
+                survivor == pane_id && slot < rows
+            })
         });
         let len = self.committed.len();
         if shrink_target(len, self.committed.capacity()).is_some() {
@@ -121,28 +129,29 @@ impl RowInkTable {
 
     /// Stage the one record of the row at `slot` of a view whose top is `view_top_abs`, with the
     /// absolute row it showed and that row's content stamp in `grid`; returns its staging index.
-    pub(crate) fn stage_row(
+    pub(crate) fn stage_row<'grid>(
         &mut self,
         pane_id: u64,
         slot: u16,
-        grid: &Grid,
+        grid: impl Into<GridRead<'grid>>,
         view_top_abs: u64,
         rect: PixelRect,
     ) -> usize {
         let abs_row = view_top_abs.saturating_add(u64::from(slot));
-        let content_seq = grid.row_content_seq_at_abs(abs_row);
+        let content_seq = grid.into().row_content_seq_at_abs(abs_row);
         self.stage(pane_id, slot, RowInk { rect, abs_row, content_seq })
     }
 
     /// Per slot of a `rows`-row view whose top is `view_top_abs`, the committed record of
     /// `pane_id` that still describes the slot's content in `grid`; `None` when missing or stale.
-    pub(crate) fn valid_records(
+    pub(crate) fn valid_records<'grid>(
         &self,
         pane_id: u64,
-        grid: &Grid,
+        grid: impl Into<GridRead<'grid>>,
         view_top_abs: u64,
         rows: u16,
     ) -> Vec<Option<PixelRect>> {
+        let grid = grid.into();
         (0..rows)
             .map(|slot| {
                 let abs_row = view_top_abs.saturating_add(u64::from(slot));

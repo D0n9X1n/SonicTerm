@@ -13,81 +13,49 @@ import workflow_test_fixture
 class MacPackageGateTests(unittest.TestCase):
     """The macOS shipping artifact is the .dmg, so every gate must exercise that file."""
 
-    def test_ci_smoke_covers_both_mac_architectures_with_isolated_caches(self):
-        # One architecture's bundle cannot stand in for the other's: Intel and
-        # Apple Silicon resolve different Cairo and font binaries. Apple Silicon
-        # runs in macos-core on macos-15 and Intel in macos-smoke's one leg, and
-        # their distinct cache keys keep either from restoring the other's target.
-        job = workflow_test_fixture.job_block("ci.yml", "macos-smoke")
-        self.assertIn("name: macOS native runtime smoke (${{ matrix.arch }})", job)
-        self.assertIn("runs-on: ${{ matrix.runner }}", job)
-        self.assertIn("fail-fast: false", job)
-        self.assertEqual(re.findall(r"(?m)^          - runner: (\S+)$", job), ["macos-15-intel"])
-        self.assertIn("- runner: macos-15-intel\n            arch: x86_64", job)
-        self.assertIn(
-            "shared-key: ${{ env.CI_CACHE_NAMESPACE }}-unit-${{ matrix.runner }}", job
-        )
-        self.assertNotIn("shared-key: ${{ env.CI_CACHE_NAMESPACE }}-unit-macos-15", job)
+    def test_intel_runner_is_release_only(self):
+        # A renamed job must not silently reintroduce an Intel requirement on ordinary pushes.
+        workflows = workflow_test_fixture._HERE.parent / ".github" / "workflows"
+        for workflow in workflows.iterdir():
+            if workflow.suffix in (".yml", ".yaml") and workflow.name != "release.yml":
+                self.assertNotRegex(workflow.read_text(encoding="utf-8"), r"macos-[\w.-]*intel", workflow.name)
         core = workflow_test_fixture.job_block("ci.yml", "macos-core")
-        self.assertIn("runs-on: macos-15", core)
+        self.assertIn("    runs-on: macos-15\n", core)
         self.assertIn("shared-key: ${{ env.CI_CACHE_NAMESPACE }}-unit-macos-15", core)
-        # Each job's smoke evidence names its architecture, so the two jobs'
-        # artifacts never collide and each says which bundle it describes.
-        for job_name, arch in (("macos-core", "aarch64"), ("macos-smoke", "${{ matrix.arch }}")):
-            names = [
-                name
-                for name in re.findall(r"(?m)^          name: (.+)$", workflow_test_fixture.job_block("ci.yml", job_name))
-                if name.startswith("sonicterm-macos-")
-            ]
-            self.assertEqual(len(names), 4, f"smoke artifact names in {job_name}")
-            for name in names:
-                with self.subTest(job=job_name, artifact=name):
-                    self.assertIn(f"-{arch}-", name)
+        names = re.findall(r"(?m)^          name: (sonicterm-macos-\S+.*)$", core)
+        self.assertEqual(len(names), 4)
+        for name in names:
+            self.assertIn("-aarch64-", name)
+        intel = workflow_test_fixture.job_block("release.yml", "build-mac-x86_64")
+        self.assertIn("    runs-on: macos-15-intel\n", intel)
 
     def test_intel_native_setup_keeps_installed_formulae(self):
-        # Upgrading Cairo can pull in a Python build that conflicts with the runner's Python.
-        # Both Intel jobs must still install missing formulae and propagate install failures.
-        for workflow, job_name in (("ci.yml", "macos-smoke"), ("release.yml", "build-mac-x86_64")):
-            with self.subTest(workflow=workflow):
-                job = workflow_test_fixture.job_block(workflow, job_name)
-                steps = re.split(r"(?m)^      - ", job)[1:]
-                step, = (step for step in steps if step.startswith("name: Install native dependencies\n"))
-                self.assertIn('        env:\n          HOMEBREW_NO_INSTALL_UPGRADE: "1"\n', step)
-                self.assertIn("        run: brew install cairo pkg-config", step.splitlines())
-                self.assertNotIn("continue-on-error:", step)
+        # Upgrading Cairo can pull in a Python build that conflicts with the release runner's Python.
+        job = workflow_test_fixture.job_block("release.yml", "build-mac-x86_64")
+        steps = re.split(r"(?m)^      - ", job)[1:]
+        step, = (step for step in steps if step.startswith("name: Install native dependencies\n"))
+        self.assertIn('        env:\n          HOMEBREW_NO_INSTALL_UPGRADE: "1"\n', step)
+        self.assertIn("        run: brew install cairo pkg-config", step.splitlines())
+        self.assertNotIn("continue-on-error:", step)
 
     def test_ci_smoke_validates_the_packaged_dmg_after_the_raw_binary_smoke(self):
-        # The raw smoke proves the build tree runs where Homebrew's Cairo is on
-        # the loader path; only the relocated, signed .dmg proves what ships.
-        # Each architecture's job packages and validates its own bundle.
-        # Apple Silicon installs the pinned macOS 14 bottles, which stay within the package's 15.0
-        # floor whatever Homebrew's current bottles declare; the Intel job keeps Homebrew's Cairo.
-        installs = {"macos-core": "python3 scripts/setup-macos-native.py", "macos-smoke": "brew install cairo pkg-config"}
-        for job_name, arch in (("macos-core", "aarch64"), ("macos-smoke", "${{ matrix.arch }}")):
-            with self.subTest(job=job_name):
-                job = workflow_test_fixture.job_block("ci.yml", job_name)
-                self.assertIn(installs[job_name], job)
-                self.assertLess(job.index(installs[job_name]), job.index("cargo build --release -p sonicterm-mac"))
-                self.assertIn("-- target/release/sonicterm-mac --runtime-smoke", job)
-                self.assertIn(
-                    f"bash scripts/make-macos-dmg.sh target/release/sonicterm-mac ci mac-{arch}",
-                    job,
-                )
-                self.assertIn(f'--dmg "dist/SonicTerm-ci-mac-{arch}.dmg"', job)
-                self.assertIn(
-                    f'--state-dir "$RUNNER_TEMP/sonicterm-macos-package-{arch}"', job
-                )
-                self.assertLess(job.index("--runtime-smoke"), job.index("make-macos-dmg.sh"))
-                self.assertLess(job.index("make-macos-dmg.sh"), job.index("test-macos-package.py"))
+        # Only the relocated DMG proves the signed bundle runs with its own libraries.
+        job = workflow_test_fixture.job_block("ci.yml", "macos-core")
+        self.assertLess(job.index("python3 scripts/setup-macos-native.py"),
+                        job.index("cargo build --release -p sonicterm-mac"))
+        self.assertIn("-- target/release/sonicterm-mac --runtime-smoke", job)
+        self.assertIn("bash scripts/make-macos-dmg.sh target/release/sonicterm-mac ci mac-aarch64", job)
+        self.assertIn('--dmg "dist/SonicTerm-ci-mac-aarch64.dmg"', job)
+        self.assertIn('--state-dir "$RUNNER_TEMP/sonicterm-macos-package-aarch64"', job)
+        self.assertLess(job.index("--runtime-smoke"), job.index("make-macos-dmg.sh"))
+        self.assertLess(job.index("make-macos-dmg.sh"), job.index("test-macos-package.py"))
 
     def test_ci_package_validation_has_no_timeout_override(self):
-        # The validator retains its own process deadlines without a CI step override, in both macOS jobs.
-        for job_name in ("macos-core", "macos-smoke"):
-            with self.subTest(job=job_name):
-                job = workflow_test_fixture.job_block("ci.yml", job_name)
-                step = job.split("- name: Validate packaged macOS dmg", 1)[1]
-                step = re.split(r"(?m)^      - ", step, maxsplit=1)[0]
-                self.assertNotIn("timeout-minutes:", step)
+        # The validator retains its own process deadlines without a CI step override.
+        job = workflow_test_fixture.job_block("ci.yml", "macos-core")
+        step = job.split("- name: Validate packaged macOS dmg", 1)[1]
+        step = re.split(r"(?m)^      - ", step, maxsplit=1)[0]
+        self.assertNotIn("timeout-minutes:", step)
 
     def test_release_builds_and_validates_each_dmg_on_its_own_architecture(self):
         # Packaging Intel bytes on an Apple Silicon host cannot run the bundle
@@ -172,21 +140,10 @@ class MacPackageGateTests(unittest.TestCase):
         # or Homebrew bottle that raises LC_BUILD_VERSION fails the gate rather
         # than silently shipping a build that excludes supported hosts.
         # Both architectures ship a 15.0 floor, the deployment target FreeType's weak HVF load needs.
-        # macos-core packages the Apple Silicon bundle with a literal ceiling;
-        # macos-smoke's Intel leg reads its ceiling from the matrix.
         core = workflow_test_fixture.job_block("ci.yml", "macos-core")
         self.assertIn('SONICTERM_MAX_MACOS_MINIMUM: "15.0"', core)
         self.assertNotIn('"14.0"', core)
         self.assertIn('--max-minimum-macos "15.0"', workflow_test_fixture.shell_commands(core))
-        smoke = workflow_test_fixture.job_block("ci.yml", "macos-smoke")
-        self.assertIn('minimum: "15.0"', smoke)
-        self.assertNotIn('minimum: "14.0"', smoke)
-        self.assertIn(
-            "SONICTERM_MAX_MACOS_MINIMUM: ${{ matrix.minimum }}", smoke
-        )
-        self.assertIn(
-            '--max-minimum-macos "${{ matrix.minimum }}"', workflow_test_fixture.shell_commands(smoke)
-        )
 
         for job_name, ceiling in (
             ("build-mac-aarch64", "15.0"),
@@ -214,7 +171,6 @@ class MacPackageGateTests(unittest.TestCase):
         # PingFang, and each packaged executable must load libhvf weakly so macOS 15.0-15.3 still launch.
         gates = (
             ("ci.yml", "macos-core", "dist/SonicTerm.app/Contents/MacOS/sonicterm-mac"),
-            ("ci.yml", "macos-smoke", "dist/SonicTerm.app/Contents/MacOS/sonicterm-mac"),
             ("release.yml", "build-mac-aarch64", "dist/SonicTerm.app/Contents/MacOS/sonicterm-mac"),
             ("release.yml", "build-mac-x86_64", "dist/SonicTerm.app/Contents/MacOS/sonicterm-mac"),
         )
@@ -235,7 +191,6 @@ class MacPackageGateTests(unittest.TestCase):
         # self-contained Cairo and font payload actually failed.
         gates = (
             ("ci.yml", "macos-core"),
-            ("ci.yml", "macos-smoke"),
             ("release.yml", "build-mac-aarch64"),
             ("release.yml", "build-mac-x86_64"),
         )

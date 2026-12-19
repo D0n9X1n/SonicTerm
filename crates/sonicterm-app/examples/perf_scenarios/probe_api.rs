@@ -255,6 +255,16 @@ impl Probe {
                 invalid_reason = Some(reason);
             }
         }
+        if status == Status::Valid {
+            if let Some(trace) = &self.matrix {
+                let problem =
+                    if settled { trace.problem() } else { Some("unsettled matrix session".into()) };
+                if let Some(problem) = problem {
+                    status = Status::Invalid;
+                    invalid_reason = Some(problem);
+                }
+            }
+        }
         // The same measurements progress.json records, copied rather than taken.
         let measured = self.measurements();
         RunResult {

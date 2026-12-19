@@ -2,41 +2,136 @@
 
 use super::super::atlas_upload_tests::*;
 use super::*;
+use crate::lib_tests::allocations_of;
 
+/// Horizontal runs must be compacted before matching their width against the next row.
 #[test]
 fn coalesces_touching_rows_and_columns() {
-    let input = [
+    let mut rects = vec![
         coverage_rect(0, 0, 2, 1),
         coverage_rect(2, 0, 2, 1),
         coverage_rect(0, 1, 4, 1),
         coverage_rect(7, 7, 1, 1),
     ];
-    let mut output = Vec::new();
-
-    coalesce_dirty_rects(&input, &mut output);
-
-    assert_eq!(output, [coverage_rect(0, 0, 4, 2), coverage_rect(7, 7, 1, 1)]);
+    coalesce_dirty_rects(&mut rects);
+    assert_eq!(rects, [coverage_rect(0, 0, 4, 2), coverage_rect(7, 7, 1, 1)]);
 }
 
+/// Empty rectangles produce no writes, and a clean gap keeps the two real writes separate.
 #[test]
 fn separate_dirty_regions_remain_separate() {
-    let input = [coverage_rect(0, 0, 1, 1), coverage_rect(2, 0, 1, 1)];
-    let mut output = Vec::new();
-
-    coalesce_dirty_rects(&input, &mut output);
-
-    assert_eq!(output, input);
+    let mut rects = vec![
+        coverage_rect(0, 0, 1, 1),
+        coverage_rect(7, 0, 0, 1),
+        coverage_rect(8, 0, 1, 0),
+        coverage_rect(2, 0, 1, 1),
+    ];
+    coalesce_dirty_rects(&mut rects);
+    assert_eq!(rects, [coverage_rect(0, 0, 1, 1), coverage_rect(2, 0, 1, 1)]);
 }
 
 /// Touching writes coalesce within one interpretation but never across coverage and color.
 #[test]
 fn coalescing_keeps_touching_pixel_kinds_separate() {
-    let input = [coverage_rect(0, 0, 1, 1), coverage_rect(1, 0, 1, 1), color_rect(2, 0, 1, 1)];
-    let mut output = Vec::new();
+    let mut rects =
+        vec![coverage_rect(0, 0, 1, 1), coverage_rect(1, 0, 1, 1), color_rect(2, 0, 1, 1)];
+    coalesce_dirty_rects(&mut rects);
+    assert_eq!(rects, [coverage_rect(0, 0, 2, 1), color_rect(2, 0, 1, 1)]);
+}
 
-    coalesce_dirty_rects(&input, &mut output);
+/// Compare every queue payload with the tight row-copy oracle. The dirty drain leaves the live
+/// pixel allocation in place, so a slice starting there needs no intermediate staging copy.
+fn staged_pixel_bytes(
+    lists: &mut UploadLists,
+    atlas: &mut GlyphAtlas,
+    dirty_count: usize,
+    expected: &[DirtyRect],
+) -> usize {
+    let width = atlas.width();
+    let pixels = atlas.pixels().to_vec();
+    let base = atlas.pixels().as_ptr();
+    let mut oracle = Vec::new();
+    let mut writes = Vec::new();
+    let mut submitted = 0;
+    let mut staged = 0;
+    let stats = lists.sync_with(atlas, |rect, payload| {
+        writes.push(rect);
+        copy_rect_into_scratch(&pixels, width, rect, &mut oracle);
+        assert_eq!(payload, oracle.as_slice(), "{rect:?}");
+        submitted += payload.len();
+        let offset = ((rect.y * width + rect.x) * BYTES_PER_PIXEL) as usize;
+        if payload.as_ptr() != base.wrapping_add(offset) {
+            staged += payload.len();
+        }
+    });
+    assert_eq!(writes.as_slice(), expected);
+    assert_eq!(stats.dirty_rects, dirty_count);
+    assert_eq!((stats.upload_calls, stats.uploaded_bytes), (expected.len(), submitted));
+    assert_eq!(atlas.pixels(), pixels.as_slice(), "the software atlas must not change");
+    staged
+}
 
-    assert_eq!(output, [coverage_rect(0, 0, 2, 1), color_rect(2, 0, 1, 1)]);
+/// Four resident tiles cover the full texture. Growth keeps their positions but doubles the row
+/// stride, so the same upload must then pack only the resident square, never its clean margins.
+#[test]
+fn tight_coverage_upload_full_then_growth_retry_respects_the_new_stride() {
+    let mut atlas = GlyphAtlas::growable(8, 16);
+    let mut lists = UploadLists::default();
+    for index in 0..4 {
+        let tile = list_tile(4, false, [0, 0, 0, 40 + index as u8]);
+        assert!(atlas.get_or_insert(list_key(index), &mut TestTileRasterizer(tile)).is_some());
+    }
+    let square = [coverage_rect(0, 0, 8, 8)];
+    let full = staged_pixel_bytes(&mut lists, &mut atlas, 4, &square);
+    let full_capacity = lists.scratch.capacity();
+    assert!(atlas.grow_to(16));
+    let retry = staged_pixel_bytes(&mut lists, &mut atlas, 4, &square);
+    assert_eq!(retry, 8 * 8 * 4, "strided rows need tight staging");
+    assert_eq!(staged_pixel_bytes(&mut lists, &mut atlas, 0, &[]), 0);
+    assert_eq!((full, full_capacity), (0, 0), "a full coverage upload needs no scratch");
+}
+
+/// A sparse subpixel row starts inside a shelf. A color pixel splits it from another mask, so
+/// only that pixel needs staging and conversion, even when the same glyph is requested twice.
+#[test]
+fn tight_coverage_upload_sparse_rows_skip_staging_but_color_still_converts() {
+    let mut atlas = GlyphAtlas::new(8, 16);
+    insert_coverage(&mut atlas, 0, 8);
+    insert_coverage(&mut atlas, 1, 1);
+    atlas.clear_dirty_rects();
+    let mut subpixel = list_tile(1, true, [10, 20, 30, 40]);
+    subpixel.is_color = false;
+    subpixel.is_subpixel = true;
+    let mut rasterizer = TestTileRasterizer(subpixel);
+    for index in [2, 2, 3] {
+        assert!(atlas.get_or_insert(list_key(index), &mut rasterizer).is_some());
+    }
+    let color = list_tile(1, true, [40, 30, 20, 128]);
+    assert!(atlas.get_or_insert(list_key(4), &mut TestTileRasterizer(color)).is_some());
+    insert_coverage(&mut atlas, 5, 1);
+    let mut lists = UploadLists::default();
+    let writes = [coverage_rect(1, 8, 2, 1), coverage_rect(4, 8, 1, 1), color_rect(3, 8, 1, 1)];
+    assert_eq!(staged_pixel_bytes(&mut lists, &mut atlas, 4, &writes), 4, "only the color pixel");
+    assert_eq!(staged_pixel_bytes(&mut lists, &mut atlas, 0, &[]), 0);
+}
+
+/// Reset discards the failed pass's pending color write without clearing storage. A clean retry
+/// can submit a lower full-width band without resending the already synchronized rows above it.
+#[test]
+fn tight_coverage_upload_reset_retry_borrows_only_the_dirty_band() {
+    let mut atlas = GlyphAtlas::new(8, 16);
+    let color = list_tile(8, true, [40, 30, 20, 128]);
+    assert!(atlas.get_or_insert(list_key(0), &mut TestTileRasterizer(color)).is_some());
+    atlas.reset_in_place();
+    atlas.set_eviction_enabled(false);
+    insert_coverage(&mut atlas, 1, 8);
+    let mut lists = UploadLists::default();
+    let retry = staged_pixel_bytes(&mut lists, &mut atlas, 1, &[coverage_rect(0, 0, 8, 8)]);
+    let lower = list_tile(8, false, [0, 0, 0, 73]);
+    assert!(atlas.get_or_insert(list_key(2), &mut TestTileRasterizer(lower)).is_some());
+    let band = staged_pixel_bytes(&mut lists, &mut atlas, 1, &[coverage_rect(0, 8, 8, 8)]);
+    assert_eq!((retry, band, lists.scratch.capacity()), (0, 0, 0));
+    assert!(!atlas.eviction_enabled());
 }
 
 /// Coverage uploads preserve every CPU atlas byte while reusing retained staging.
@@ -82,6 +177,95 @@ fn premultiplied_srgb_converts_representative_pixels() {
         assert!(actual.abs_diff(expected) <= 1, "actual={actual}, expected about {expected}");
     }
     assert_eq!(&scratch[12..16], &[0, 0, 0, 0]);
+}
+
+/// Sweep each encoded byte in each channel for every alpha, including bytes above
+/// alpha. Distinct permutations expose channel swaps. Even opaque bytes use the full
+/// transfer formula in the oracle, and transparent pixels discard all hidden color.
+#[test]
+fn opaque_staging_matches_the_exact_channel_domain() {
+    let mut scratch = Vec::new();
+    for alpha in 0..=u8::MAX {
+        let pixels: [[u8; 4]; 256] = std::array::from_fn(|index| {
+            let value = index as u8;
+            [value, !value, value.wrapping_add(73), alpha]
+        });
+        copy_rect_into_scratch(pixels.as_flattened(), 256, color_rect(0, 0, 256, 1), &mut scratch);
+        assert_eq!(scratch.len(), pixels.as_flattened().len());
+        for (pixel, staged) in pixels.iter().zip(scratch.as_chunks::<4>().0) {
+            let mut expected = *pixel;
+            for channel in &mut expected[..3] {
+                *channel = if alpha == 0 {
+                    0
+                } else {
+                    let straight = (f64::from(*channel) / f64::from(alpha)).clamp(0.0, 1.0);
+                    let linear =
+                        crate::color::srgb_channel_to_linear(straight) * (f64::from(alpha) / 255.0);
+                    crate::color::linear_channel_to_srgb_u8(linear as f32)
+                };
+            }
+            assert_eq!(staged, &expected, "source {pixel:?}");
+        }
+    }
+}
+
+/// Measure only each copy's channel transfers. Translucent padding catches stride errors;
+/// subpixel coverage keeps its independent bytes even where color would erase hidden RGB.
+#[test]
+fn opaque_staging_skips_transfers_and_reuses_strided_scratch() {
+    let mut pixels = [[9, 17, 23, 67]; 12];
+    pixels[5] = [15, 127, 230, 255];
+    pixels[6] = [77, 88, 99, 0];
+    pixels[9] = [41, 29, 123, 0];
+    pixels[10] = [213, 32, 89, 255];
+    let saved = pixels;
+    let mut scratch = vec![0xff; 16];
+    let buffer = scratch.as_ptr();
+    let mut stage = |rect, expected: &[u8]| {
+        let before = CHANNEL_TRANSFERS.get();
+        copy_rect_into_scratch(pixels.as_flattened(), 4, rect, &mut scratch);
+        let transfers = CHANNEL_TRANSFERS.get().wrapping_sub(before);
+        assert_eq!(scratch, expected);
+        assert_eq!(scratch.as_ptr(), buffer);
+        transfers
+    };
+    let coverage = [pixels[4], pixels[5], pixels[8], pixels[9]];
+    assert_eq!(stage(coverage_rect(0, 1, 2, 2), coverage.as_flattened()), 0);
+    assert_eq!(stage(color_rect(2, 1, 1, 1), &[0; 4]), 0);
+    let color = [pixels[5], [0; 4], [0; 4], pixels[10]];
+    let transfers = stage(color_rect(1, 1, 2, 2), color.as_flattened());
+    assert_eq!(pixels, saved);
+    assert_eq!(transfers, 0);
+}
+
+/// A translucent pixel must reach the real transfer loop for all three color channels.
+#[test]
+fn opaque_staging_translucent_work_is_counted() {
+    let mut scratch = Vec::new();
+    let pixel = [16, 32, 64, 128];
+    let before = CHANNEL_TRANSFERS.get();
+    copy_rect_into_scratch(&pixel, 1, color_rect(0, 0, 1, 1), &mut scratch);
+    assert_eq!(CHANNEL_TRANSFERS.get().wrapping_sub(before), 3);
+    assert_ne!(scratch, pixel);
+}
+
+/// Only the two translucent pixels in a mixed row need three channel transfers each.
+#[test]
+fn opaque_staging_mixed_row_converts_only_translucent_neighbors() {
+    let pixels = [
+        [15, 127, 230, 255],
+        [16, 32, 64, 128],
+        [77, 88, 99, 0],
+        [12, 33, 57, 96],
+        [213, 32, 89, 255],
+    ];
+    let mut scratch = Vec::new();
+    let before = CHANNEL_TRANSFERS.get();
+    copy_rect_into_scratch(pixels.as_flattened(), 5, color_rect(0, 0, 5, 1), &mut scratch);
+    assert_eq!(CHANNEL_TRANSFERS.get().wrapping_sub(before), 2 * 3);
+    assert_eq!(&scratch[..4], &pixels[0]);
+    assert_eq!(&scratch[8..12], &[0; 4]);
+    assert_eq!(&scratch[16..], &pixels[4]);
 }
 
 /// Both encoding modes reuse one bounded staging allocation rather than retaining converted atlases.
@@ -175,11 +359,9 @@ fn the_recorded_class_figure_matches_the_atlas_constants() {
     let per_upload = ATLAS_DIM as usize * ATLAS_DIM as usize * BYTES_PER_PIXEL as usize;
     // One for glyphs, one for images; `GpuRenderer` holds both for its life.
     let uploads_per_renderer = 2;
-    // Each upload also holds a dirty and a coalesced rect list of at most MAX_ATLAS_ENTRIES rects,
-    // doubled for Vec growth, until its sync releases them.
+    // The class allows four entry sets per upload for rect capacity, not four live lists.
     let rect_lists = uploads_per_renderer
-        * 2
-        * 2
+        * 4
         * sonicterm_text::glyph_atlas::MAX_ATLAS_ENTRIES
         * std::mem::size_of::<DirtyRect>();
     let derived = per_upload * uploads_per_renderer + rect_lists;
@@ -225,8 +407,8 @@ fn a_growth_reupload_is_typed_and_equals_a_fresh_first_upload() {
     assert_ne!(reupload[1].1, [40, 30, 20, 128].repeat(16), "translucent color is converted");
 }
 
-/// A sync of 5,000 rects reports its work, then leaves both lists empty with capacity at most 64,
-/// so the reported figures fall; the glyph upload and the image upload behave alike.
+/// A sync reports all 5,000 rects, then leaves the atlas and upload lists empty with capacity
+/// at most 64, so both reported figures fall for glyphs and images.
 #[test]
 fn a_large_sync_reports_its_work_then_releases_both_lists() {
     let growable = GlyphAtlas::growable(sonicterm_text::glyph_atlas::MIN_ATLAS_DIM, ATLAS_DIM);
@@ -239,9 +421,8 @@ fn a_large_sync_reports_its_work_then_releases_both_lists() {
         let atlas_before = atlas.retained_amount().bytes;
         assert_eq!(atlas_before, dim * dim * 4 + atlas.dirty_capacity() * 20, "{name}");
         let mut lists = UploadLists::default();
-        // Lists left at 5,000 capacity, as a growth re-upload leaves them during its sync.
+        // Reserve the whole batch to compare list capacity before and after release.
         lists.dirty_rects.reserve(5000);
-        lists.coalesced_rects.reserve(5000);
         let lists_before = lists.retained_list_bytes();
         let (mut writes, mut written_bytes) = (0, 0);
         let stats = lists.sync_with(&mut atlas, |_, staged| {
@@ -251,9 +432,8 @@ fn a_large_sync_reports_its_work_then_releases_both_lists() {
         assert_eq!(stats.dirty_rects, 5000, "{name}");
         assert_eq!((stats.upload_calls, stats.uploaded_bytes), (writes, written_bytes), "{name}");
         assert!(stats.upload_calls > 0 && stats.uploaded_bytes >= 5000 * 8 * 8 * 4, "{name}");
-        assert!(lists.dirty_rects.is_empty() && lists.coalesced_rects.is_empty(), "{name}");
+        assert!(lists.dirty_rects.is_empty(), "{name}");
         assert!(lists.dirty_rects.capacity() <= UPLOAD_LIST_RETAINED, "{name}");
-        assert!(lists.coalesced_rects.capacity() <= UPLOAD_LIST_RETAINED, "{name}");
         assert!(atlas.dirty_capacity() <= UPLOAD_LIST_RETAINED, "{name}");
         assert!(lists.retained_list_bytes() < lists_before, "{name}: UploadStaging falls");
         assert!(atlas.retained_amount().bytes < atlas_before, "{name}: glyph_atlas falls");
@@ -264,23 +444,19 @@ fn a_large_sync_reports_its_work_then_releases_both_lists() {
     }
 }
 
-/// A sync with nothing dirty writes nothing, reports idle stats, and still releases lists left
-/// oversized by an earlier sync.
+/// An idle sync writes nothing but still releases excess rect capacity.
 #[test]
-fn a_zero_dirty_sync_releases_oversized_lists() {
+fn a_zero_dirty_sync_releases_an_oversized_list() {
     let mut lists = UploadLists::default();
     lists.dirty_rects.reserve(5000);
-    lists.coalesced_rects.reserve(5000);
     let mut atlas = GlyphAtlas::new(16, 16);
     let stats = lists.sync_with(&mut atlas, |_, _| panic!("nothing is dirty"));
     assert_eq!(stats, AtlasUploadStats::default());
     assert!(lists.dirty_rects.capacity() <= UPLOAD_LIST_RETAINED);
-    assert!(lists.coalesced_rects.capacity() <= UPLOAD_LIST_RETAINED);
 }
 
-/// The envelopes restate the growth maximum plus the rect lists: one atlas and its dirty list
-/// for `GlyphAtlas`; two atlas scratches and two uploads' two lists for `UploadStaging`. The
-/// renderer reports both uploads' lists inside the `UploadStaging` part.
+/// Check the recorded capacity allowances separately from live storage. Both uploads feed
+/// the renderer's `UploadStaging` report, including the rect list each keeps between syncs.
 #[test]
 fn envelopes_and_the_staging_report_include_the_rect_lists() {
     use sonicterm_text::glyph_atlas::MAX_ATLAS_ENTRIES;
@@ -293,7 +469,7 @@ fn envelopes_and_the_staging_report_include_the_rect_lists() {
     );
     assert_eq!(
         envelope_bytes(sonicterm_types::ResourceClass::UploadStaging),
-        2 * atlas_bytes + 2 * 2 * 2 * MAX_ATLAS_ENTRIES * rect_bytes
+        2 * atlas_bytes + 2 * 4 * MAX_ATLAS_ENTRIES * rect_bytes
     );
     let core: String = crate::core::CORE_SOURCE.split_whitespace().collect();
     assert!(core.contains("vertex_scratch:self.upload_staging_retained(),"));
@@ -302,6 +478,135 @@ fn envelopes_and_the_staging_report_include_the_rect_lists() {
     let call = "upload_staging_amount(self.present_pipeline.vertex_scratch_retained(),\
                 &self.glyph_upload,&self.image_upload,)";
     assert!(report.contains(call), "the renderer reports through the tested sum");
+}
+
+/// Even an empty upload owns just the drained rectangle vector and the pixel scratch vector.
+#[test]
+fn upload_lists_hold_only_one_rect_vector_and_pixel_scratch() {
+    assert_eq!(
+        std::mem::size_of::<UploadLists>(),
+        std::mem::size_of::<Vec<DirtyRect>>() + std::mem::size_of::<Vec<u8>>()
+    );
+}
+
+/// The cold sync is the counter's positive control. Equal work on the next two shelves must
+/// reuse both buffers, including during the merge where a temporary vector could escape reporting.
+#[test]
+fn warm_nonempty_sync_allocates_nothing() {
+    let mut atlas = GlyphAtlas::new(16, 16);
+    let mut lists = UploadLists::default();
+    let mut color = TestTileRasterizer(list_tile(4, true, [40, 30, 20, 128]));
+    for first in [0, 8] {
+        // Each shelf ends with a color tile, so both merged bands require staging.
+        for index in first..first + 8 {
+            if index % 4 == 3 {
+                assert!(atlas.get_or_insert(list_key(index), &mut color).is_some());
+            } else {
+                insert_coverage(&mut atlas, index, 4);
+            }
+        }
+        let (stats, allocations) = allocations_of(|| {
+            lists.sync_with(&mut atlas, |rect, payload| {
+                std::hint::black_box((rect, payload));
+            })
+        });
+        assert_eq!(
+            stats,
+            AtlasUploadStats { dirty_rects: 8, upload_calls: 2, uploaded_bytes: 16 * 8 * 4 }
+        );
+        if first == 0 {
+            assert!(allocations > 0, "the counter must observe cold storage allocation");
+        } else {
+            assert_eq!(allocations, 0, "a warm sync needs no transient list");
+        }
+    }
+}
+
+/// A larger replacement cannot reuse any evicted slot. The drain must count even the pending
+/// writes for those slots, not truncate at the resident entry limit.
+#[test]
+fn eviction_can_leave_more_dirty_rects_than_the_entry_limit() {
+    use sonicterm_text::glyph_atlas::MAX_ATLAS_ENTRIES;
+
+    let rows = MAX_ATLAS_ENTRIES as u32 / ATLAS_DIM;
+    let mut atlas = GlyphAtlas::new(ATLAS_DIM, rows + 2);
+    let mut rasterizer = TestTileRasterizer(list_tile(1, false, [0, 0, 0, 200]));
+    for index in 0..MAX_ATLAS_ENTRIES as u32 {
+        assert!(atlas.get_or_insert(list_key(index), &mut rasterizer).is_some());
+    }
+    insert_coverage(&mut atlas, MAX_ATLAS_ENTRIES as u32, 2);
+    assert!(atlas.evictions() > 0 && atlas.len() <= MAX_ATLAS_ENTRIES);
+    // At equal kind and left edge the vertical pass orders the narrow tile before the full band.
+    let writes = [coverage_rect(0, rows, 2, 2), coverage_rect(0, 0, ATLAS_DIM, rows)];
+    let mut lists = UploadLists::default();
+    let staged = staged_pixel_bytes(&mut lists, &mut atlas, MAX_ATLAS_ENTRIES + 1, &writes);
+    assert_eq!(staged, 2 * 2 * 4, "only the narrow replacement needs packing");
+    assert!(lists.dirty_rects.capacity() <= UPLOAD_LIST_RETAINED);
+}
+
+/// Two adjacent tiles force one strided glyph write and one converted image write. Both uploads
+/// reuse one drained list and scratch across equal work and idle, then release both on trim.
+#[test]
+fn small_glyph_and_image_syncs_retain_one_list_and_scratch_until_trim() {
+    let (device, queue) = headless_device();
+    let pipeline = crate::wezterm_pipeline::WeztermPipeline::new(
+        &device,
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+        1,
+    );
+    let mut glyphs = GlyphAtlas::new(64, 64);
+    let mut images = GlyphAtlas::new(64, 64);
+    let mut glyph_upload = AtlasUpload::new(
+        &device,
+        &glyphs,
+        pipeline.glyph_bind_group_layout(),
+        AtlasBindingKind::Glyph,
+    );
+    let mut image_upload = AtlasUpload::new(
+        &device,
+        &images,
+        pipeline.image_bind_group_layout(),
+        AtlasBindingKind::Image,
+    );
+    let vertex = pipeline.vertex_scratch_retained();
+    let pixels = [40, 30, 20, 128].repeat(16);
+    let mut warm = None;
+    for first in [Some(0), Some(2), None] {
+        let expected = if let Some(first) = first {
+            for index in first..first + 2 {
+                insert_coverage(&mut glyphs, index, 4);
+                images
+                    .get_or_insert_color_pixels_without_eviction(list_key(index), 4, 4, &pixels)
+                    .expect("image fits");
+            }
+            AtlasUploadStats { dirty_rects: 2, upload_calls: 1, uploaded_bytes: 8 * 4 * 4 }
+        } else {
+            AtlasUploadStats::default()
+        };
+        assert_eq!(glyph_upload.sync(&queue, &mut glyphs), expected);
+        assert_eq!(image_upload.sync(&queue, &mut images), expected);
+
+        let storage = [&glyph_upload, &image_upload].map(|upload| {
+            let rects = &upload.lists.dirty_rects;
+            let scratch = &upload.lists.scratch;
+            assert!(rects.is_empty() && scratch.is_empty());
+            assert!(rects.capacity() >= 2 && scratch.capacity() >= 8 * 4 * 4);
+            let bytes = rects.capacity() * std::mem::size_of::<DirtyRect>() + scratch.capacity();
+            assert_eq!(upload_retained_bytes(upload), bytes, "physical storage");
+            assert_eq!(upload.retained_bytes(), bytes, "reported storage");
+            (rects.as_ptr(), scratch.as_ptr(), bytes)
+        });
+        if let Some(previous) = warm {
+            assert_eq!(storage, previous, "reuse the warm allocations");
+        }
+        warm = Some(storage);
+        let reported = crate::core::upload_staging_amount(vertex, &glyph_upload, &image_upload);
+        assert_eq!(reported.bytes, vertex.bytes + storage[0].2 + storage[1].2);
+    }
+    glyph_upload.release_scratch();
+    image_upload.release_scratch();
+    assert_eq!(upload_retained_bytes(&glyph_upload) + upload_retained_bytes(&image_upload), 0);
+    assert_eq!(crate::core::upload_staging_amount(vertex, &glyph_upload, &image_upload), vertex);
 }
 
 /// The renderer's `UploadStaging` part counts every byte its two uploads keep after a real sync,
@@ -349,7 +654,7 @@ fn the_staging_part_counts_each_uploads_staging_buffer_after_a_large_sync() {
 }
 
 /// Releasing a promoted image atlas replaces its upload with a 1x1 mirror, which also frees the old
-/// upload's staging buffer and rect lists, so the renderer's `UploadStaging` part drops by them as
+/// upload's staging buffer and rect list, so the renderer's `UploadStaging` part drops by them as
 /// well as the image atlas part dropping. After a 32x32 image sync, the old upload keeps at least one
 /// 32x32 staged write and the 1x1 replacement keeps nothing, and the reported part moves by exactly
 /// what the old upload kept. A caller checking the aggregate must count both parts.
@@ -439,8 +744,32 @@ fn a_small_sync_after_a_large_one_shrinks_the_staging_buffer() {
     assert!(lists.scratch.capacity() <= 2 * SMALL_TILE_BYTES, "{}", lists.scratch.capacity());
 }
 
-/// The rule keys on the largest write, not the last: a sync whose large coverage write comes
-/// before a small colour write keeps the large capacity.
+/// A borrowed band as large as the shrink floor must not keep an earlier staging buffer
+/// alive. A small color tile alongside it needs scratch only for its converted pixels.
+#[test]
+fn tight_coverage_upload_releases_oversized_staging_even_when_submitting_a_large_band() {
+    for with_color in [false, true] {
+        let (mut lists, mut atlas) = after_large_sync();
+        assert!(lists.scratch.capacity() > MIB);
+        atlas.reset_in_place();
+        for index in 1..=4 {
+            insert_coverage(&mut atlas, index, 256);
+        }
+        let mut writes = vec![MIB];
+        let mut staged = 0;
+        if with_color {
+            let color = list_tile(32, true, [40, 30, 20, 128]);
+            assert!(atlas.get_or_insert(list_key(5), &mut TestTileRasterizer(color)).is_some());
+            staged = 32 * 32 * 4;
+            writes.push(staged);
+        }
+        assert_eq!(recorded_sync(&mut lists, &mut atlas), writes);
+        assert!(lists.scratch.capacity() <= 2 * staged, "retained={}", lists.scratch.capacity());
+    }
+}
+
+/// The rule keys on the largest staged write, not the last: a sync whose strided coverage
+/// write comes before a small colour write keeps the large capacity.
 #[test]
 fn the_staging_rule_keys_on_the_largest_write_not_the_last() {
     let mut atlas = GlyphAtlas::growable(1024, ATLAS_DIM);
@@ -479,12 +808,11 @@ fn a_staging_buffer_of_exactly_one_mib_is_kept() {
     assert_eq!(lists.scratch.capacity(), MIB);
 }
 
-/// A trim releases the staging buffer and both rect lists entirely.
+/// A trim releases both the oversized staging buffer and a warm rect list entirely.
 #[test]
 fn release_scratch_leaves_nothing_retained() {
     let (mut lists, _atlas) = after_large_sync();
     lists.dirty_rects.reserve(100);
-    lists.coalesced_rects.reserve(100);
     assert!(lists.retained_bytes() > MIB, "precondition: storage is retained");
     lists.release_scratch();
     assert_eq!(lists.retained_bytes(), 0);

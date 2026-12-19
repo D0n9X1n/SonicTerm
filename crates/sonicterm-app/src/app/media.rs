@@ -389,7 +389,7 @@ pub(super) fn trim_inline_images_charged(
         // pane trims to its fair share of the pool.
         pool.pane_budget()
     };
-    // One plan gives the figures before and after, so the list is scanned once.
+    // Use the plan's totals for charging and reporting without recounting the retained entries.
     let plan = TrimPlan::new(images.view(), budget);
     let evicted = plan.take(images);
 
@@ -466,8 +466,7 @@ fn take_trimmed_inline_images(images: &mut impl ImageList, byte_budget: usize) -
     TrimPlan::new(images.view(), byte_budget).take(images)
 }
 
-/// One trim, planned from a single scan: what the list retains before and after, and the newest
-/// pixel buffer to evict.
+/// What the list retains before and after a trim, and the newest pixel buffer to evict.
 struct TrimPlan {
     /// Distinct buffers and their bytes before the trim.
     before: ResourceAmount,
@@ -480,25 +479,33 @@ struct TrimPlan {
 impl TrimPlan {
     /// Plan the trim of `images` to `byte_budget` and the count cap, oldest buffer first.
     fn new(images: &[InlineImage], byte_budget: usize) -> Self {
-        // Kitty placements share their image's pixel buffer and `id`, so eviction works per pixel
-        // buffer: oldest first by id, and every entry of an evicted buffer goes with it.
-        let buffers = unique_pixel_buffers(images);
-        let before = ResourceAmount {
-            bytes: buffers.iter().fold(0usize, |total, (_, bytes)| total.saturating_add(*bytes)),
-            items: buffers.len(),
-        };
-        let mut retained_bytes = before.bytes;
-        let mut evict = 0usize;
-        while buffers.len() - evict > MAX_RETAINED_INLINE_IMAGES
-            || (retained_bytes > byte_budget && buffers.len() - evict > 1)
-        {
-            retained_bytes = retained_bytes.saturating_sub(buffers[evict].1);
-            evict += 1;
+        if images.is_sorted_by_key(|image| image.id) {
+            // When: images are in id order, all placements of each buffer are adjacent.
+            return Self::from_buffers(|| ordered_pixel_buffers(images), byte_budget);
         }
-        let after = ResourceAmount { bytes: retained_bytes, items: buffers.len() - evict };
-        // The evicted buffers are a prefix of the id-sorted list, so an entry is evicted exactly
-        // when its id is at or below the last evicted id.
-        let cutoff = evict.checked_sub(1).map(|last| buffers[last].0);
+        let buffers = sorted_pixel_buffers(images);
+        Self::from_buffers(|| buffers.iter().copied(), byte_budget)
+    }
+
+    // Replay only the oldest prefix needed to fit the limits, always keeping the newest buffer.
+    fn from_buffers<I: Iterator<Item = (u64, usize)>>(
+        buffers: impl Fn() -> I,
+        byte_budget: usize,
+    ) -> Self {
+        let before = pixel_amount(buffers());
+        let mut after = before;
+        let mut cutoff = None;
+        for (id, bytes) in buffers() {
+            if after.items <= MAX_RETAINED_INLINE_IMAGES
+                && (after.bytes <= byte_budget || after.items == 1)
+            {
+                // When: after fits both limits or only the newest buffer remains, stop evicting.
+                break;
+            }
+            after.bytes = after.bytes.saturating_sub(bytes);
+            after.items -= 1;
+            cutoff = Some(id);
+        }
         Self { before, after, cutoff }
     }
 
@@ -533,22 +540,32 @@ fn trim_inline_images_to(images: &mut Vec<InlineImage>, byte_budget: usize) {
 /// it is counted once, as one item.
 #[must_use]
 pub(super) fn retained_inline_media(images: &[InlineImage]) -> ResourceAmount {
-    let buffers = unique_pixel_buffers(images);
-    ResourceAmount {
-        bytes: buffers.iter().fold(0usize, |total, (_, bytes)| total.saturating_add(*bytes)),
-        items: buffers.len(),
+    if images.is_sorted_by_key(|image| image.id) {
+        // When: images are in id order, counting adjacent placements needs no scratch storage.
+        return pixel_amount(ordered_pixel_buffers(images));
     }
+    pixel_amount(sorted_pixel_buffers(images).into_iter())
 }
 
-/// Each distinct pixel buffer as `(id, bytes)`, oldest first.
-///
-/// Ids come from one increasing counter at decode, so ordering by id is ordering by pixel age.
-/// Entry order is not: re-placing an older kitty image moves its entry to the end of the vector.
-/// Entries that share an id share one buffer, so sorting and dropping repeated ids leaves each
-/// buffer once.
-fn unique_pixel_buffers(images: &[InlineImage]) -> Vec<(u64, usize)> {
-    let mut buffers: Vec<(u64, usize)> =
-        images.iter().map(|image| (image.id, image.bgra.len())).collect();
+fn pixel_amount(buffers: impl Iterator<Item = (u64, usize)>) -> ResourceAmount {
+    buffers.fold(ResourceAmount::default(), |total, (_, bytes)| ResourceAmount {
+        bytes: total.bytes.saturating_add(bytes),
+        items: total.items + 1,
+    })
+}
+
+// A nondecreasing list has one contiguous group per pixel buffer, oldest first by decode id.
+fn ordered_pixel_buffers(images: &[InlineImage]) -> impl Iterator<Item = (u64, usize)> + '_ {
+    images
+        .chunk_by(|left, right| left.id == right.id)
+        .map(|group| (group[0].id, group[0].bgra.len()))
+}
+
+// Re-placing an older kitty image can separate its entries. Sort only the metadata, not placements.
+fn sorted_pixel_buffers(images: &[InlineImage]) -> smallvec::SmallVec<[(u64, usize); 16]> {
+    // Size a single spill for all placements, since duplicates occupy space until deduplication.
+    let mut buffers = smallvec::SmallVec::with_capacity(images.len());
+    buffers.extend(images.iter().map(|image| (image.id, image.bgra.len())));
     buffers.sort_unstable_by_key(|(id, _)| *id);
     buffers.dedup_by_key(|(id, _)| *id);
     buffers

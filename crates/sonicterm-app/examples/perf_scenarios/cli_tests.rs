@@ -33,6 +33,7 @@ fn run_parses_every_flag_in_any_order_after_the_id() {
         counters: false,
         harness_hash: Some("0a1B2c".into()),
         scratch: "/tmp/perf-s2".into(),
+        matrix: None,
         capture_delivery: false,
     };
     assert_eq!(full, Ok(expected));
@@ -45,11 +46,95 @@ fn run_parses_every_flag_in_any_order_after_the_id() {
         counters: false,
         harness_hash: None,
         scratch: "/tmp/perf-s1".into(),
+        matrix: None,
         capture_delivery: false,
     };
     assert_eq!(parse_run(&args(&["S1", "/tmp/perf-s1"])), Ok(plain));
     let trailing = parse_run(&args(&["S1", "/tmp/perf-s1", "--short"]));
     assert!(matches!(trailing, Ok(RunArgs { short: true, .. })));
+}
+
+/// The dedicated command is hosted, full, timed and managed only; it never extends the catalog.
+#[test]
+fn pane_matrix_admits_only_the_exact_hosted_command() {
+    let hash = "af".repeat(32);
+    let command = args(&["4:multiple", "--managed", "--harness-hash", &hash, "/tmp/matrix"]);
+    let request = parse_matrix(&command, false, true).unwrap();
+    assert!(request.managed && !request.short && !request.laps && !request.counters);
+    assert_eq!(request.matrix.unwrap().name(), "4:multiple");
+    assert!(!scenarios::list_json().contains("matrix"));
+    assert!(parse_run(&command).is_err());
+    assert!(parse_matrix(&command, true, true).is_err());
+    assert!(parse_matrix(&command, false, false).is_err());
+    for flag in ["--short", "--laps", "--alloc", "--counters", "--capture-delivery", "--variant"] {
+        let mut bad = command.clone();
+        bad.push(flag.into());
+        assert!(parse_matrix(&bad, false, true).is_err());
+    }
+    for index in 0..command.len() {
+        let mut bad = command.clone();
+        bad.remove(index);
+        assert!(parse_matrix(&bad, false, true).is_err());
+    }
+    for invalid in ["ab", &"FF".repeat(32), &"gg".repeat(32)] {
+        let mut bad = command.clone();
+        bad[3] = invalid.into();
+        assert!(parse_matrix(&bad, false, true).is_err());
+    }
+}
+
+/// The foreground is role one in splits. The matrix reuses the full wide setups and control plans.
+#[test]
+fn pane_matrix_selects_only_physical_loads_and_full_control_workloads() {
+    use crate::scenarios::{Driver, Step, Workload};
+    let parse = |name: &str| {
+        parse_matrix(
+            &args(&[name, "--managed", "--harness-hash", &"af".repeat(32), "/tmp/run"]),
+            false,
+            true,
+        )
+    };
+    for bad in [
+        "",
+        "1:one",
+        "2:multiple",
+        "1:multiple",
+        "3:all",
+        "02:one",
+        "64:quiet",
+        "2:control-S2",
+        "1:unknown",
+    ] {
+        assert!(parse(bad).is_err(), "{bad}");
+    }
+    for count in [1, 2, 4, 8, 16, 32] {
+        for (load, writers) in [("quiet", 0), ("one", 1), ("multiple", 2), ("all", count)] {
+            let name = format!("{count}:{load}");
+            if writers >= count && load != "all" {
+                assert!(parse(&name).is_err());
+                continue;
+            }
+            let cell = parse(&name).unwrap().matrix.unwrap();
+            let plan = cell.plan();
+            assert_eq!(cell.name(), name);
+            assert_eq!(plan.roles.len(), count);
+            assert_eq!(
+                plan.roles.iter().filter(|role| **role == Workload::SustainedFlood).count(),
+                writers
+            );
+            assert_eq!(plan.roles[cell.foreground()] == Workload::SustainedFlood, load == "all");
+            assert!(matches!(&plan.steps[0], Step::Phase(phase) if matches!(phase.driver,
+                Driver::Typing { role, chars: 600, .. } if role == usize::from(count > 1))));
+        }
+    }
+    for scenario in ["S2", "S3"] {
+        let cell = parse(&format!("1:control-{scenario}")).unwrap().matrix.unwrap();
+        let plan = cell.plan();
+        let control = scenarios::plan(scenario, "default", false).unwrap();
+        assert_eq!(plan.scenario, scenario);
+        assert_eq!(plan.roles, control.roles);
+        assert_eq!(plan.steps, control.steps);
+    }
 }
 
 #[test]

@@ -670,9 +670,11 @@ pub(super) struct FrameHarness {
     glyph_upload: crate::atlas_upload::AtlasUpload,
 }
 
-/// What one harness frame produced: the columns drawn red and the counted buffer writes.
+/// Readback and buffer writes for one draw. Padding is not part of the BGRA pixels.
 pub(super) struct HarnessFrame {
     pub(super) red_columns: Vec<u32>,
+    pub(super) pixels: Vec<u8>,
+    pub(super) uniform_writes: (usize, usize),
     pub(super) stats: crate::frame_stats::FrameStats,
 }
 
@@ -705,13 +707,23 @@ impl FrameHarness {
         quads: &[QuadInstance],
         overlay_quads: &[QuadInstance],
     ) -> HarnessFrame {
+        self.draw_sized([HARNESS_WIDTH, HARNESS_HEIGHT], reset, quads, overlay_quads)
+    }
+
+    /// Resize the target and projection together while keeping the same pipeline and bindings.
+    pub(super) fn draw_sized(
+        &mut self,
+        [width, height]: [u32; 2],
+        reset: Option<QuadInstance>,
+        quads: &[QuadInstance],
+        overlay_quads: &[QuadInstance],
+    ) -> HarnessFrame {
+        // The fixed readback stride limits each fixture row to one alignment unit.
+        assert!(width <= HARNESS_STRIDE / 4, "one aligned row must hold the target width");
+        let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
         let target = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("frame harness target"),
-            size: wgpu::Extent3d {
-                width: HARNESS_WIDTH,
-                height: HARNESS_HEIGHT,
-                depth_or_array_layers: 1,
-            },
+            size,
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -722,7 +734,7 @@ impl FrameHarness {
         let view = target.create_view(&Default::default());
         let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame harness readback"),
-            size: u64::from(HARNESS_STRIDE) * u64::from(HARNESS_HEIGHT),
+            size: u64::from(HARNESS_STRIDE) * u64::from(height),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -752,8 +764,8 @@ impl FrameHarness {
                 &mut pass,
                 self.image_upload.image_bind_group(),
                 self.glyph_upload.glyph_bind_group(),
-                HARNESS_WIDTH as f32,
-                HARNESS_HEIGHT as f32,
+                width as f32,
+                height as f32,
                 SubpixelAaMode::Off,
                 reset,
                 &[],
@@ -771,14 +783,10 @@ impl FrameHarness {
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(HARNESS_STRIDE),
-                    rows_per_image: Some(HARNESS_HEIGHT),
+                    rows_per_image: Some(height),
                 },
             },
-            wgpu::Extent3d {
-                width: HARNESS_WIDTH,
-                height: HARNESS_HEIGHT,
-                depth_or_array_layers: 1,
-            },
+            size,
         );
         self.queue.submit([encoder.finish()]);
         let slice = readback.slice(..);
@@ -786,15 +794,19 @@ impl FrameHarness {
         self.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll harness readback");
         let mapped = slice.get_mapped_range().expect("mapped harness readback");
         // BGRA: a red pixel has its red byte at offset 2 and no green or blue.
-        let red_columns = (0..HARNESS_WIDTH)
+        let red_columns = (0..width)
             .filter(|column| {
                 let offset = *column as usize * 4;
                 mapped[offset + 2] > 200 && mapped[offset] < 50 && mapped[offset + 1] < 50
             })
             .collect();
+        let (rows, remainder) = mapped.as_chunks::<{ HARNESS_STRIDE as usize }>();
+        assert!(remainder.is_empty(), "readback must contain whole padded rows");
+        let pixels = rows.iter().flat_map(|row| &row[..width as usize * 4]).copied().collect();
         drop(mapped);
         readback.unmap();
-        HarnessFrame { red_columns, stats: sink.snapshot() }
+        let uniform_writes = std::mem::take(&mut self.pipeline.uniform_writes);
+        HarnessFrame { red_columns, pixels, uniform_writes, stats: sink.snapshot() }
     }
 
     /// Read the whole index buffer back as indices.

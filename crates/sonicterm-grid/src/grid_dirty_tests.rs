@@ -130,6 +130,51 @@ fn a_replaced_line_keeps_its_change_stamp_in_history() {
     assert_eq!(grid.scrollback_rows_changed_since(seq).collect::<Vec<_>>(), [0]);
 }
 
+/// Exhaust the real iterator and measure only its predicate reads, not the resulting hits.
+#[track_caller]
+fn check_history_stamps(grid: &Grid, seq: u64, expected: &[u64], reads: usize) {
+    let before = HISTORY_STAMP_READS.get();
+    let changed: Vec<_> = grid.scrollback_rows_changed_since(seq).collect();
+    assert_eq!(changed, expected);
+    assert_eq!(HISTORY_STAMP_READS.get().wrapping_sub(before), reads);
+}
+
+/// A stamp equal to the threshold is not newer. An earlier threshold still finds
+/// the edited first row even though the newest history row has an older stamp.
+#[test]
+fn search_ceiling_skips_proven_history_without_skipping_live_changes() {
+    let mut grid = Grid::new(8, 4);
+    grid.row_mut(0)[0].ch = 'x';
+    let seq = grid.content_seq();
+    grid.scroll_up(3);
+    assert_eq!(grid.scrollback_len(), 3);
+    assert_eq!(grid.scrollback.stamp_ceiling(), seq);
+    check_history_stamps(&grid, seq - 1, &[0], 3);
+    assert_eq!(content_rows_since(&grid, seq), [1, 2, 3]);
+    check_history_stamps(&grid, seq, &[], 0);
+    check_history_stamps(&grid, grid.content_seq(), &[], 0);
+}
+
+/// A donor can outrun the local clock. Draining it leaves a conservative high bound,
+/// so the remaining rows must still be checked even when none passes the predicate.
+#[test]
+fn search_ceiling_checks_high_donor_and_stale_bound() {
+    let mut donor = Grid::new(8, 1);
+    for _ in 0..10 {
+        donor.row_mut(0)[0].ch = 'x';
+    }
+    let mut grid = Grid::new(8, 3);
+    *grid.row_mut(0) = donor.row(0).clone();
+    grid.scroll_up(3);
+    let seq = grid.content_seq();
+    assert!(grid.scrollback.stamp_ceiling() > seq);
+    check_history_stamps(&grid, seq, &[0], 3);
+    grid.set_scrollback_limit(2);
+    assert_eq!(grid.scrollback_evicted(), 1);
+    assert!(grid.scrollback.stamp_ceiling() > seq);
+    check_history_stamps(&grid, seq, &[], 2);
+}
+
 /// Every dirty-bit mutation path advances `dirty_generation`, even when the bits it sets were
 /// already set; `clear_dirty` and `clear_dirty_rows` never do. A renderer's acknowledgement relies
 /// on this to tell the dirt it drew from dirt written after it assembled.

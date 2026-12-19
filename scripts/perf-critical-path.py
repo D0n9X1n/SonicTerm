@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Account for a Performance comparison run's time, from its creation to its last attempt's finish.
 
-A pull request's `core` comparison has 25 minutes measured that way, queue included, a `perf-full` one 45,
+A pull request's `core` comparison has 25 minutes measured that way, queue included, a `perf-full` one 60,
 and a release none (`--profile`; a pull request defaults to `core`, a tag push to `release`). This report reads the run, each
 attempt and each attempt's job rows and artifacts with `gh api` (or a recorded `--fixture`), and splits
 the time into the attempts and the waits between them, then, inside each attempt, each chain of needs
@@ -49,7 +49,7 @@ import zipfile
 
 DEFAULT_REPOSITORY = "D0n9X1n/SonicTerm"
 # Seconds from a run's creation to its last finish, by comparison profile; a release has no budget.
-PROFILE_BUDGETS_S = {"core": 25 * 60, "full": 45 * 60, "release": None}
+PROFILE_BUDGETS_S = {"core": 25 * 60, "full": 60 * 60, "release": None}
 # Timestamps are whole seconds, so sums and window checks allow one second of rounding.
 TOLERANCE_S = 1
 GH_TIMEOUT_S = 120

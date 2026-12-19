@@ -6,20 +6,47 @@
 //! held by two maps.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::PaneState;
 
+/// A tab can move between maps. Never let another map or a later edit reuse its proof.
+// Ordering: Relaxed suffices because NEXT only issues identities; it publishes no pane state.
+fn next_membership_revision() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let mut current = NEXT.load(Ordering::Relaxed);
+    while let Some(next) = current.checked_add(1) {
+        match NEXT.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => {
+                // When: compare_exchange_weak reserves current, no other map can claim it.
+                return current;
+            }
+            Err(observed) => current = observed,
+        }
+    }
+    // Exhaustion disables proof reuse rather than wrapping to a live revision.
+    0
+}
+
 /// The panes one window holds, by id.
 #[doc(hidden)]
-#[derive(Default)]
-pub struct PaneMap(HashMap<u64, PaneState>);
+pub struct PaneMap {
+    panes: HashMap<u64, PaneState>,
+    revision: u64,
+}
+
+impl Default for PaneMap {
+    fn default() -> Self {
+        Self::founding(HashMap::new())
+    }
+}
 
 impl std::ops::Deref for PaneMap {
     type Target = HashMap<u64, PaneState>;
 
     /// Every read of the map: `get`, `contains_key`, `keys`, `values`, `iter`, `len`, indexing.
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.panes
     }
 }
 
@@ -27,38 +54,44 @@ impl PaneMap {
     /// A new window's first panes, before the window joins the registry, which then checks that
     /// none belongs to another window.
     pub(in crate::app) fn founding(panes: HashMap<u64, PaneState>) -> Self {
-        Self(panes)
+        Self { panes, revision: next_membership_revision() }
+    }
+
+    /// Identity of this map's current membership, absent if the sequence is exhausted.
+    pub(in crate::app) fn membership_revision(&self) -> Option<std::num::NonZeroU64> {
+        std::num::NonZeroU64::new(self.revision)
     }
 
     /// The pane `id`'s state, mutably; the pane stays in the window.
     pub(in crate::app) fn get_mut(&mut self, id: &u64) -> Option<&mut PaneState> {
-        self.0.get_mut(id)
+        self.panes.get_mut(id)
     }
 
     /// Every pane's state, mutably; none can join or leave through this.
     pub(in crate::app) fn values_mut(&mut self) -> impl Iterator<Item = &mut PaneState> {
-        self.0.values_mut()
+        self.panes.values_mut()
     }
 
     /// Every (id, pane) pair, with the pane mutable.
     pub(in crate::app) fn iter_mut(&mut self) -> impl Iterator<Item = (&u64, &mut PaneState)> {
-        self.0.iter_mut()
+        self.panes.iter_mut()
     }
 
     /// Room for `additional` more panes, so a later attach cannot allocate.
     pub(in crate::app) fn reserve(&mut self, additional: usize) {
-        self.0.reserve(additional);
+        self.panes.reserve(additional);
     }
 
     /// Add `pane` to this window. A pane whose id the window already holds is handed back
     /// unchanged rather than replacing the held one, whose PTY would otherwise be dropped unretired.
     pub(in crate::app) fn attach(&mut self, mut pane: DetachedPane) -> Result<(), DetachedPane> {
-        if self.0.contains_key(&pane.id) {
+        if self.panes.contains_key(&pane.id) {
             // When: the window `contains_key` the id already, the caller keeps custody.
             return Err(pane);
         }
         let state = pane.state.take().expect("a detached pane holds its state until consumed");
-        self.0.insert(pane.id, *state);
+        self.panes.insert(pane.id, *state);
+        self.revision = next_membership_revision();
         Ok(())
     }
 
@@ -73,12 +106,17 @@ impl PaneMap {
 
     /// Take pane `id` out of this window, for retirement or a move.
     pub(in crate::app) fn detach(&mut self, id: u64) -> Option<DetachedPane> {
-        self.0.remove(&id).map(|state| DetachedPane::leaving(id, state))
+        let state = self.panes.remove(&id)?;
+        self.revision = next_membership_revision();
+        Some(DetachedPane::leaving(id, state))
     }
 
     /// Take every pane out, for a window that is going away; in no particular order.
     pub(in crate::app) fn detach_all(&mut self) -> Vec<DetachedPane> {
-        self.0.drain().map(|(id, state)| DetachedPane::leaving(id, state)).collect()
+        if !self.panes.is_empty() {
+            self.revision = next_membership_revision();
+        }
+        self.panes.drain().map(|(id, state)| DetachedPane::leaving(id, state)).collect()
     }
 
     /// Add `pane` as `id` directly, for a test fixture building a window's panes.
@@ -88,13 +126,17 @@ impl PaneMap {
         id: u64,
         pane: PaneState,
     ) -> Option<PaneState> {
-        self.0.insert(id, pane)
+        // A fixture can replace the state behind the same ID, unlike an ordinary attach.
+        self.revision = next_membership_revision();
+        self.panes.insert(id, pane)
     }
 
     /// Remove pane `id` directly, for a test that inspects or drops it.
     #[cfg(test)]
     pub(in crate::app) fn remove_for_test(&mut self, id: &u64) -> Option<PaneState> {
-        self.0.remove(id)
+        let state = self.panes.remove(id)?;
+        self.revision = next_membership_revision();
+        Some(state)
     }
 }
 
@@ -104,7 +146,7 @@ impl<'map> IntoIterator for &'map PaneMap {
 
     /// `for (id, pane) in &window.panes`, as on the map.
     fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
+        self.panes.iter()
     }
 }
 
@@ -114,7 +156,7 @@ impl<'map> IntoIterator for &'map mut PaneMap {
 
     /// `for (id, pane) in &mut window.panes`, as on the map; no pane joins or leaves.
     fn into_iter(self) -> Self::IntoIter {
-        self.0.iter_mut()
+        self.panes.iter_mut()
     }
 }
 

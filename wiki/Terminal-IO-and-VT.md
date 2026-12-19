@@ -234,8 +234,21 @@ a typed Ctrl+D still ends a canonical shell.
 ### VT parser and protocols
 
 `sonicterm-vt::Parser` wraps `vte::Parser` and a SonicTerm `Performer`. The
-performer owns the `Grid` and terminal attributes. In ground state, printable
-ASCII runs are inserted in bulk until an escape or control byte appears.
+performer owns the `Grid` and terminal attributes. In ground state, the parser
+searches for the next ESC, BEL or LF, using the end of the input slice if none
+is found. It checks each byte for printable ASCII before writing a run. A tab
+or a UTF-8 character can end the run without repeating the search. The parser
+handles the delimiter normally and searches again only after passing it.
+The bound never carries over to another call, even when resuming after a reply
+or media event. The parser writes each character with the current style.
+Within a row it skips preparing the styled blank used for scrolling. A pending
+wrap or a cursor past the last column uses the full scroll-region and fill rules.
+
+Wide-cell repair is separate from scroll fill. When a write splits a wide
+character, the grid fills only the exposed cells outside the new glyph with
+spaces in the current style, including the hyperlink and underline. It writes
+the new glyph directly. A repair reaching the last column breaks the soft wrap
+to the next row.
 
 Current protocol support includes:
 
@@ -266,7 +279,9 @@ Current protocol support includes:
 
 Synchronized output: `CSI ? 2026 h` opens an update and `CSI ? 2026 l` ends it.
 RIS also ends it; leaving the alternate screen does not. A repeated `h` keeps the
-update it opened, so it cannot extend its own bound. While an update is open, the
+update it opened, so it cannot extend its own bound. The worker reuses the
+published deadline only for the same full update epoch. A reset and reopen in
+one batch flushes once and starts a new deadline. While an update is open, the
 pane's worker keeps parsing but sends no output event, and a window that shows the
 pane presents no frame, until the update ends or 150 ms pass. Two limits apply. A
 reset that no successful frame has shown yet releases the pane even if a new update

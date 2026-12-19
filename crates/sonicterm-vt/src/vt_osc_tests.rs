@@ -343,9 +343,8 @@ fn reclamation_reaches_the_screen_behind_the_alt_buffer() {
 
 /// RIS drops every interned link.
 ///
-/// A full reset erases every screen and the alt buffer, so no cell can still
-/// reference an interned link. Retaining them would leave a fresh terminal
-/// carrying the previous session's entire link set against its cap.
+/// Scrollback may retain link IDs, but their destinations must not keep using
+/// the fresh terminal's registry budget.
 #[test]
 fn ris_clears_the_hyperlink_registry() {
     let mut parser = Parser::new(Grid::new(20, 4));

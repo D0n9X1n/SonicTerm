@@ -3,6 +3,52 @@
 use super::super::retention_tests::*;
 use super::*;
 
+// A pane's owner must see pinned rows even after COW removes them from the live grid.
+// Two projections can share one row; only releasing the last one retires its storage.
+#[test]
+fn grid_owner_charges_displaced_storage_once_until_the_last_view_drops() {
+    let mut app = App::new(Default::default(), Default::default(), Default::default());
+    let pane_id = app.__test_seed_tab("views");
+    app.reconcile_pane_owners();
+    let parser = Arc::clone(&app.registry.pane(pane_id).unwrap().parser);
+    let (first, second, retention) = {
+        let mut guard = parser.lock();
+        let grid = guard.grid_mut();
+        grid.set_scrollback_limit(4);
+        grid.scroll_up(2);
+        let first = grid.freeze_view(None);
+        let second = grid.freeze_view(None);
+        grid.row_mut(0)[0].ch = 'x';
+        (first, second, grid.view_retention())
+    };
+    let mut check = || {
+        let regions = parser.lock().grid().retained_amount_by_region();
+        let views = retention.retained_amount();
+        let expected = add(regions.visible, views);
+        let measured = measure_pane(app.registry.pane(pane_id).unwrap()).unwrap();
+        assert_eq!(measured.grid_visible, expected);
+        assert_eq!(measured.grid_history, regions.history);
+        assert_eq!(measured.grid_alternate, regions.alternate);
+        assert_eq!(expected.items, regions.visible.items);
+        app.__test_charge_pane_owners();
+        app.__test_charge_pane_owners();
+        let pane = app.registry.pane(pane_id).unwrap();
+        let owner = pane.owner.as_ref().unwrap().id();
+        let ledger = app.governor.snapshot(owner).unwrap();
+        assert_eq!(ledger.owner_class_bytes[ResourceClass::GridVisible], expected.bytes);
+        assert_eq!(ledger.owner_class_items[ResourceClass::GridVisible], expected.items);
+        views.bytes
+    };
+    let both = check();
+    drop(first);
+    let one = check();
+    assert_eq!(second.row_at_abs(second.view_top_abs()).unwrap()[0].ch, ' ');
+    drop(second);
+    let none = check();
+    // The first release drops just its slots. The second also drops the detached row.
+    assert!(both > one && one > none && one - none > both - one);
+}
+
 #[test]
 fn measured_inline_media_mixed_transitions_update_existing_charges() {
     // One larger image and several smaller images move bytes/items in opposite directions through real retention.

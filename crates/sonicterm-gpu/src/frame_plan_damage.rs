@@ -82,17 +82,18 @@ pub(super) fn add_class_damage(dirt: &mut DamageParts, inputs: ClassDamageInputs
     if change.selection {
         if let (Some(pane), Some(identity)) = (panes.get(active_index), key.panes.get(active_index))
         {
-            for slot in changed_selection_slots(
+            visit_changed_selection_slots(
                 previous.window.selection.as_ref(),
                 key.window.selection.as_ref(),
                 active_view_top_abs,
                 identity.rows,
                 identity.cols,
-            ) {
-                if let Some(rect) = slot_damage(pane, slot, geometry) {
-                    dirt.add_clipped(rect, surface);
-                }
-            }
+                |slot| {
+                    if let Some(rect) = slot_damage(pane, slot, geometry) {
+                        dirt.add_clipped(rect, surface);
+                    }
+                },
+            );
         }
     }
     if change.scrollbar {
@@ -193,54 +194,69 @@ pub(super) fn glide_damage(
     )
 }
 
-/// The viewport slots whose selection quads differ between `before` and `after`, computed with
-/// the draw's own `selection_quad_rects` in unit cells so each quad's y is its slot.
-pub(super) fn changed_selection_slots(
+/// Visit changed slots in order without a temporary list. Unit-cell rectangles make each top
+/// edge a viewport slot while retaining the highlight's position and width for comparison.
+fn visit_changed_selection_slots(
+    before: Option<&Selection>,
+    after: Option<&Selection>,
+    view_top_abs: u64,
+    rows: u16,
+    cols: u16,
+    mut visit: impl FnMut(u16),
+) {
+    let quads = |selection: Option<&Selection>| {
+        selection
+            .map(|selected| {
+                crate::core::selection_rect_iter(
+                    selected,
+                    view_top_abs,
+                    (rows, cols),
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                    &[],
+                )
+            })
+            .into_iter()
+            .flatten()
+            .map(|(left, top, width, _)| (top as u16, left.to_bits(), width.to_bits()))
+            .peekable()
+    };
+    // Each stream yields at most one rectangle per slot. Consume both sides of a shared slot
+    // together so a change in either geometry field damages that row only once.
+    let (mut left, mut right) = (quads(before), quads(after));
+    while let (Some(&first), Some(&second)) = (left.peek(), right.peek()) {
+        #[cfg(test)]
+        frame_plan_damage_tests::STEPS.set(frame_plan_damage_tests::STEPS.get() + 1);
+        if first != second {
+            // The earlier slot changed, or a shared slot moved or resized.
+            visit(first.0.min(second.0));
+        }
+        if first.0 <= second.0 {
+            // When: first is earlier or tied, its previous highlight has been compared.
+            let _ = left.next();
+        }
+        if second.0 <= first.0 {
+            // When: second is earlier or tied, consume it too so a shared slot appears once.
+            let _ = right.next();
+        }
+    }
+    // At most one stream has a tail, and every remaining slot changed.
+    for (slot, _, _) in left.chain(right) {
+        visit(slot);
+    }
+}
+
+/// Materialize the same walk only for tests that inspect the owned slot list and its allocations.
+#[cfg(test)]
+fn changed_selection_slots(
     before: Option<&Selection>,
     after: Option<&Selection>,
     view_top_abs: u64,
     rows: u16,
     cols: u16,
 ) -> Vec<u16> {
-    let quads = |selection: Option<&Selection>| -> Vec<(u16, u32, u32)> {
-        selection
-            .map(|selection| {
-                crate::core::selection_quad_rects(
-                    selection,
-                    view_top_abs,
-                    rows,
-                    cols,
-                    0.0,
-                    0.0,
-                    1.0,
-                    1.0,
-                    &[],
-                )
-            })
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(left, top, width, _)| (top as u16, left.to_bits(), width.to_bits()))
-            .collect()
-    };
-    // Unit-height selection_quad_rects emits at most one quad per slot in ascending order.
-    // Advance each side once, comparing both geometry fields for a shared row.
-    let (previous, current) = (quads(before), quads(after));
-    let (mut left, mut right) = (previous.as_slice(), current.as_slice());
     let mut slots = Vec::new();
-    while let (Some(first), Some(second)) = (left.first(), right.first()) {
-        #[cfg(test)]
-        frame_plan_damage_tests::STEPS.set(frame_plan_damage_tests::STEPS.get() + 1);
-        if first != second {
-            slots.push(first.0.min(second.0));
-        }
-        if first.0 <= second.0 {
-            left = &left[1..];
-        }
-        if second.0 <= first.0 {
-            right = &right[1..];
-        }
-    }
-    slots.extend(left.iter().chain(right).map(|quad| quad.0));
+    visit_changed_selection_slots(before, after, view_top_abs, rows, cols, |slot| slots.push(slot));
     slots
 }
 

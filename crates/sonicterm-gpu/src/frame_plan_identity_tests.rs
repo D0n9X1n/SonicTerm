@@ -598,3 +598,37 @@ fn scrolled_back_in_place_edit_damages_the_slot_that_draws_the_live_row() {
         edited.damage
     );
 }
+
+/// Equal pixels and revisions do not carry retained ink across grid, screen, size or device epochs.
+#[test]
+fn frame_epochs_require_a_full_paint_even_when_revisions_match() {
+    let first = FramePlan::build(facts(false), [live_pane(7, 1)], None);
+    for epoch in 0..5 {
+        let mut input = live_pane(7, 1);
+        let mut window = facts(false);
+        match epoch {
+            0 => input.grid_identity += 1,
+            1 => input.screen_epoch += 1,
+            2 => input.size_generation += 1,
+            3 => window.window.device_generation += 1,
+            _ => input.scrollback_evicted += 1,
+        }
+        let plan = FramePlan::build(window, [input], Some(&first.key));
+        assert_eq!(plan.mode, RenderMode::Full);
+        assert_ne!(plan.key, first.key);
+    }
+}
+
+/// Even two identical unknown incarnations cannot reuse retained hardware or software pixels.
+#[test]
+fn zero_grid_identity_always_requires_a_full_frame() {
+    for degraded in [false, true] {
+        let input = PaneMetadata { grid_identity: 0, ..live_pane(7, 1) };
+        let first = FramePlan::build(facts(degraded), [input.clone()], None);
+        let next = FramePlan::build(facts(degraded), [input], Some(&first.key));
+        assert!(!next.unchanged);
+        assert_eq!(next.mode, RenderMode::Full);
+        assert_eq!(next.damage, next.surface);
+        assert!(next.software_damage.is_none());
+    }
+}

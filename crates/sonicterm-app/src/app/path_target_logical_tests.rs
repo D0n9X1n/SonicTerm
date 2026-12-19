@@ -320,6 +320,129 @@ fn row_candidates_preserve_complete_spaced_path_span() {
     }
 }
 
+// Observe requests separately from allocation counting: the observer grows its own log.
+fn observed_logical_scan(grid: &Grid, col: u16, expected: &[u64]) -> Option<LogicalPathScan> {
+    let frame = FrameRows::new(grid, 0);
+    let pointed = AbsoluteCell { row: 0, col };
+    let (scan, reads) = frame_rows::read_observer::observe(|| {
+        logical_path_scan_in(&frame, pointed, PathStyle::Posix, false)
+    });
+    assert!(reads.iter().copied().eq(expected.iter().map(|&row| (row, true))), "{reads:?}");
+    assert_eq!(frame.rows_read(), expected.len() as u64);
+    assert_eq!(frame.read_span(), expected.iter().max().map(|&last| (0, last)));
+    scan
+}
+
+// A missing pointed cell inside the grid stops the real scan after gathering, before mapping.
+// Only the stored cells inside the pointed pane need a reference and an absolute position.
+#[test]
+fn logical_gather_single_segment_reserves_only_materialized_cells() {
+    use std::mem::size_of;
+
+    use crate::lib_tests::CountAllocations;
+
+    let counter = CountAllocations::start();
+    let control = std::hint::black_box(vec![0_u8; 80]);
+    let calibration = (counter.count(), counter.peak_bytes());
+    drop(counter);
+    assert_eq!(calibration, (1, control.len()));
+
+    let measure = |grid: &Grid, col, reads: &[u64]| {
+        assert!(col < grid.cols && usize::from(col) >= grid.row(0).len());
+        assert!(observed_logical_scan(grid, col, reads).is_none());
+        let frame = FrameRows::new(grid, 0);
+        let pointed = AbsoluteCell { row: 0, col };
+        let counter = CountAllocations::start();
+        let scan = logical_path_scan_in(&frame, pointed, PathStyle::Posix, false);
+        let cost = (counter.count(), counter.peak_bytes());
+        drop(counter);
+        assert!(scan.is_none());
+        assert_eq!(frame.rows_read(), reads.len() as u64);
+        cost
+    };
+    let short = |width, stored| {
+        let mut grid = Grid::new(width, 1);
+        grid.row_mut(0).truncate(stored);
+        measure(&grid, width - 1, &[0, 0])
+    };
+    // The empty scan can allocate the chain itself but neither gather vector.
+    let empty = short(4096, 0);
+    assert!(empty.0 <= 1 && empty.1 <= size_of::<PaneRowSegment>(), "{empty:?}");
+    let mut panes = Grid::new(11, 2);
+    panes.enter_alt_screen();
+    for row in 0..2 {
+        panes.goto(row, 6);
+        panes.put_char('│', Color::Default, Color::Default, CellFlags::empty());
+    }
+    panes.row_mut(0).truncate(10);
+    // The border at six leaves columns 7..10. Row one confirms the border, then supplies
+    // the recorded and inferred wrap checks. The final row-zero read gathers the segment.
+    let bordered = measure(&panes, 10, &[0, 0, 0, 0, 0, 1, 0, 0, 1, 1, 0, 0]);
+    let per_cell = size_of::<&Cell>() + size_of::<AbsoluteCell>();
+    let cases = [(80, short(81, 80)), (1, short(4096, 1)), (3, bordered)];
+    for (stored, (calls, peak)) in cases {
+        assert!(calls <= empty.0 + 2, "{stored} cells: {cases:?}, empty={empty:?}");
+        assert!(peak <= empty.1 + stored * per_cell, "{stored} cells: {cases:?}, empty={empty:?}");
+    }
+}
+
+// A shortened row and a real automatic wrap preserve the same target, ordered identities and spans.
+#[test]
+fn logical_gather_short_and_wrapped_hits_keep_read_and_span_order() {
+    let text = "./a.rs";
+    for (width, rows, reads) in [(9, 1, &[0, 0][..]), (4, 2, &[0, 1, 0, 1][..])] {
+        let mut grid = Grid::new(width, rows);
+        for character in text.chars() {
+            grid.put_char(character, Color::Default, Color::Default, CellFlags::empty());
+        }
+        if rows == 1 {
+            grid.row_mut(0).truncate(text.len());
+        }
+        let scan = observed_logical_scan(&grid, 2, reads).expect("complete path");
+        let candidate = scan
+            .candidates
+            .iter()
+            .find(|candidate| candidate.target == DetectedTarget::PathCandidate(text.into()))
+            .expect("exact path");
+        assert!(!candidate.joined);
+        assert_eq!(scan.rows.len(), usize::from(rows));
+        assert_eq!(candidate.spans.len(), scan.rows.len());
+        for row in 0..rows {
+            let index = usize::from(row);
+            let fingerprint = row_fingerprint(grid.row(row));
+            assert_eq!(scan.rows[index], PathRowIdentity { row: u64::from(row), fingerprint });
+            let end_col = width.min(text.len() as u16 - row * width);
+            assert_eq!(
+                candidate.spans[index],
+                AbsoluteCellSpan { row: u64::from(row), start_col: 0, end_col }
+            );
+        }
+    }
+}
+
+// Chain discovery sees every row, but the first excess row must stop gathering and refuse
+// even a valid target near the start. Write only the boundaries needed to prove each wrap.
+#[test]
+fn logical_gather_oversized_wrap_stops_at_first_excess_row() {
+    let width = 4096_u16;
+    let limit = 2 * MAX_LOGICAL_LINE_BYTES / usize::from(width);
+    let rows = u16::try_from(limit + 2).unwrap();
+    let mut grid = Grid::new(width, rows);
+    for character in "./a.rs".chars() {
+        grid.put_char(character, Color::Default, Color::Default, CellFlags::empty());
+    }
+    assert!(observed_logical_scan(&grid, 2, &[0, 1, 0]).is_some());
+    for row in 0..rows - 1 {
+        grid.goto(row, width - 1);
+        for character in ['a', '/'] {
+            grid.put_char(character, Color::Default, Color::Default, CellFlags::empty());
+        }
+    }
+    assert!(grid.rows_iter().skip(1).all(|line| line.soft_wrapped_from_previous()));
+    let reads = (0..u64::from(rows)).chain(0..=limit as u64).collect::<Vec<_>>();
+    assert!(observed_logical_scan(&grid, 2, &reads).is_none());
+}
+
 /// A proven automatic wrap reconstructs one complete target with ordered absolute spans.
 #[test]
 fn logical_path_scan_reconstructs_two_wrapped_rows_from_each_fragment() {

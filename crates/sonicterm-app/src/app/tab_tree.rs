@@ -3,10 +3,11 @@
 //! revision is never reused for a different tree, a changed tree, or a clone changed apart.
 //!
 //! Frame collection reuses the last validated layout while the revision, the outer rectangle and
-//! the active pane are unchanged and every cached leaf is still a live pane, which skips walking
-//! the tree and allocating its leaf list and layout on every frame of an unchanged tab.
+//! the active pane are unchanged. The pane map's revision proves every cached leaf is still live;
+//! a membership change requires another leaf check, not a new layout if the check succeeds.
 
 use std::cell::RefCell;
+use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use sonicterm_cfg::keymap::Direction;
@@ -30,6 +31,8 @@ pub(crate) struct CachedLayout {
     outer: Rect,
     /// The active pane it was validated for.
     active: PaneId,
+    /// The map revision that validated every leaf, including zoom-hidden panes.
+    membership: Option<NonZeroU64>,
     /// Every leaf, hidden ones included, so a removed hidden pane still invalidates it.
     pub(crate) leaves: Vec<PaneId>,
     /// The visible panes' rectangles, in tree order.
@@ -148,9 +151,8 @@ impl TabTree {
         self.visit_layout(outer, active, exists, compute, CachedLayout::clone)
     }
 
-    /// Lend `visit` the cached layout for `outer` and `active` when it was computed from this
-    /// revision and every cached leaf still `exists`; otherwise `compute` runs, its result, when
-    /// valid, is stored, and `visit` reads that. A hit copies and allocates nothing.
+    /// An arbitrary predicate has no lasting membership proof. Check every leaf on each hit.
+    #[cfg(test)]
     pub(crate) fn visit_layout<E, Value>(
         &self,
         outer: Rect,
@@ -159,11 +161,36 @@ impl TabTree {
         compute: impl FnOnce(&PaneTree) -> Result<CachedLayout, E>,
         visit: impl FnOnce(&CachedLayout) -> Value,
     ) -> Result<Value, E> {
-        let current = self.cache.borrow().as_ref().is_some_and(|cached| {
-            cached.revision == self.revision
-                && cached.outer == outer
-                && cached.active == active
-                && cached.leaves.iter().all(|id| exists(*id))
+        self.visit_validated_layout(outer, active, None, exists, compute, visit)
+    }
+
+    /// Lend a validated layout. Only a proof from the same pane map and revision skips the
+    /// leaf check. A failed check falls through to full validation for the structural error.
+    pub(super) fn visit_validated_layout<E, Value>(
+        &self,
+        outer: Rect,
+        active: PaneId,
+        membership: Option<NonZeroU64>,
+        exists: impl Fn(PaneId) -> bool,
+        compute: impl FnOnce(&PaneTree) -> Result<CachedLayout, E>,
+        visit: impl FnOnce(&CachedLayout) -> Value,
+    ) -> Result<Value, E> {
+        let current = self.cache.borrow_mut().as_mut().is_some_and(|cached| {
+            if cached.revision != self.revision || cached.outer != outer || cached.active != active
+            {
+                // When: the revision, outer area or active pane differs, membership cannot validate geometry.
+                return false;
+            }
+            if membership.is_some() && cached.membership == membership {
+                // When: membership still certifies every leaf, only visible handle lookups remain.
+                return true;
+            }
+            if !cached.leaves.iter().all(|id| exists(*id)) {
+                // When: a cached leaf no longer exists, never stamp the failed check as valid.
+                return false;
+            }
+            cached.membership = membership;
+            true
         });
         if current {
             // A current cache matches the tree, geometry and live panes exactly.
@@ -185,7 +212,7 @@ impl TabTree {
             // When: nothing current is cached, the layout is computed and stored for later frames.
             let fresh = compute(&self.tree)?;
             *self.cache.borrow_mut() =
-                Some(CachedLayout { revision: self.revision, outer, active, ..fresh });
+                Some(CachedLayout { revision: self.revision, outer, active, membership, ..fresh });
         }
         let cache = self.cache.borrow();
         // The cache was filled or found current above, and nothing between changes it.
@@ -235,6 +262,7 @@ impl CachedLayout {
             revision: 0,
             outer: Rect::new(0.0, 0.0, 0.0, 0.0),
             active: 0,
+            membership: None,
             leaves,
             rects,
             active_pos,

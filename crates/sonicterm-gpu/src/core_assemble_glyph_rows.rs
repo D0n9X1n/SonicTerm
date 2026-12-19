@@ -69,7 +69,7 @@ impl GpuRenderer {
             begin_glyph_pass(
                 &mut self.row_glyph_cache,
                 &mut self.row_ink,
-                pane_views.iter().map(|pane| (pane.planned, pane.grid.cols)),
+                pane_views.iter().map(|pane| (pane.planned, pane.grid.cols())),
             );
             if let Some(probe) = self.emitted_rows_probe.as_mut() {
                 // A test enabled the inspector: this pass records only what it emits itself.
@@ -93,7 +93,7 @@ impl GpuRenderer {
                     edge_slot,
                     pv.origin_x,
                     cell_w,
-                    pv.grid.cols,
+                    pv.grid.cols(),
                 );
                 let snapped_cell_x: &[f32] = &snapped[edge_slot];
                 // Hover recolor applies only to the pane named by the hit-test, so a split at the

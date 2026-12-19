@@ -1,6 +1,5 @@
 //! Child-window pointer handlers called from `handle_child_window_event`.
 
-use sonicterm_cfg::config::Config;
 use sonicterm_ui::tabbar_view::TabBarLayout;
 use winit::{
     dpi::PhysicalPosition,
@@ -273,7 +272,6 @@ impl App {
         &mut self,
         win_id: WindowId,
         position: PhysicalPosition<f64>,
-        config: &Config,
     ) {
         let Some(child) = self.registry.windows.get_mut(&win_id) else {
             // When: `windows` no longer holds `win_id`, so this child closed and
@@ -333,7 +331,7 @@ impl App {
                             )
                         });
                     super::window_event::pane_scrollbar_owns_pointer(
-                        config.appearance.scrollbar,
+                        self.config.appearance.scrollbar,
                         pane,
                         child.renderer.as_ref().map(super::window_event::ScrollbarMetrics::of),
                         (position.x as f32, position.y as f32),

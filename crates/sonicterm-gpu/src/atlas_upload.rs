@@ -26,13 +26,11 @@ pub(crate) const UPLOAD_LIST_SHRINK_ABOVE: usize = 1024;
 /// Capacity a released rect list keeps; ordinary frames dirty fewer rects than this.
 pub(crate) const UPLOAD_LIST_RETAINED: usize = 64;
 
-/// The upload's reusable CPU storage: the drained dirty rects, their same-kind coalescing, and
-/// the staging buffer each texture write is copied through. Device-free, so its release policy is
-/// testable without a queue.
+/// Device-free CPU storage: one list for draining and coalescing dirty rects in place,
+/// plus the staging buffer for strided coverage and color conversion.
 #[derive(Debug, Default)]
 pub(crate) struct UploadLists {
     dirty_rects: Vec<DirtyRect>,
-    coalesced_rects: Vec<DirtyRect>,
     scratch: Vec<u8>,
 }
 
@@ -207,7 +205,7 @@ impl AtlasUpload {
     /// Push every kind-bearing dirty rect since the last sync to the GPU.
     pub(crate) fn sync(&mut self, queue: &wgpu::Queue, atlas: &mut GlyphAtlas) -> AtlasUploadStats {
         let texture = &self.texture;
-        self.lists.sync_with(atlas, |rect, staged| {
+        self.lists.sync_with(atlas, |rect, payload| {
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture,
@@ -215,7 +213,7 @@ impl AtlasUpload {
                     origin: wgpu::Origin3d { x: rect.x, y: rect.y, z: 0 },
                     aspect: wgpu::TextureAspect::All,
                 },
-                staged,
+                payload,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(rect.w * BYTES_PER_PIXEL),
@@ -226,12 +224,12 @@ impl AtlasUpload {
         })
     }
 
-    /// Bytes this upload's CPU storage keeps: its rect lists and its staging buffer.
+    /// Bytes this upload's CPU storage keeps: its rect list and its staging buffer.
     pub(crate) fn retained_bytes(&self) -> usize {
         self.lists.retained_bytes()
     }
 
-    /// Release this upload's staging buffer and rect lists, for a covered window's trim.
+    /// Release this upload's staging buffer and rect list, for a covered window's trim.
     pub(crate) fn release_scratch(&mut self) {
         self.lists.release_scratch();
     }

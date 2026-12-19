@@ -50,7 +50,7 @@ fn atlas_frame_detector_production_capture_and_retry_precede_presentation() {
     let present = source.find("let outcome = outcome?;").unwrap();
     let acknowledge = source.find("self.finish_successful_frame(").unwrap();
     assert!(guard < retry && present < acknowledge);
-    let releasing = method_body(source, "    pub fn render_releasing(");
+    let releasing = method_body(source, "    fn render_from_read(");
     assert!(
         releasing.find("lend_and_assemble(").unwrap()
             < releasing.find("self.present_layers(").unwrap()

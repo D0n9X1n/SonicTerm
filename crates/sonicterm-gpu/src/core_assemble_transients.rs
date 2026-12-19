@@ -172,7 +172,7 @@ impl GpuRenderer {
                             hint,
                             grid.scrollback_evicted(),
                             plan.active_view_top_abs,
-                            grid.rows as usize,
+                            grid.rows() as usize,
                         ) else {
                             // When: quick_select_hint_display_row finds the hint evicted or off the displayed rows, its letter is not drawn.
                             continue;

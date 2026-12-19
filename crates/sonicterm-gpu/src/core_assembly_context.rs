@@ -4,7 +4,7 @@ use super::*;
 
 /// One planned pane borrowed only while the source holds its grid.
 pub(super) struct AssemblyPaneView<'frame> {
-    pub(super) grid: &'frame Grid,
+    pub(super) grid: GridRead<'frame>,
     pub(super) planned: &'frame PlannedPane,
     pub(super) pane_id: u64,
     pub(super) origin_x: f32,
@@ -17,12 +17,57 @@ pub(super) struct AssemblyPaneView<'frame> {
     pub(super) overrides: Option<&'frame sonicterm_types::ColorOverrides>,
 }
 
+/// The plan preserves input order, so each phase can borrow matching slots on demand.
+#[derive(Clone, Copy)]
+pub(super) struct AssemblyPaneViews<'frame> {
+    panes: &'frame [FramePane<'frame>],
+    planned: &'frame [PlannedPane],
+}
+
+/// Borrow both slices for this assembly without retaining the panes or their media.
+pub(super) fn assembly_pane_views<'frame>(
+    panes: &'frame [FramePane<'frame>],
+    plan: &'frame FramePlan,
+) -> AssemblyPaneViews<'frame> {
+    AssemblyPaneViews { panes, planned: &plan.panes }
+}
+
+impl<'frame> AssemblyPaneViews<'frame> {
+    fn view(
+        pane: &'frame FramePane<'frame>,
+        planned: &'frame PlannedPane,
+    ) -> AssemblyPaneView<'frame> {
+        AssemblyPaneView {
+            grid: pane.grid,
+            planned,
+            pane_id: planned.id,
+            origin_x: planned.layout.x,
+            origin_y: planned.layout.y,
+            rect_w: planned.layout.w,
+            rect_h: planned.layout.h,
+            scrollbar_alpha: planned.scrollbar_alpha,
+            inline_images: &pane.inline_images,
+            overrides: pane.colors,
+        }
+    }
+
+    /// Visit pairs in painter order, borrowing the same inputs on each pass.
+    pub(super) fn iter(self) -> impl Iterator<Item = AssemblyPaneView<'frame>> {
+        self.panes.iter().zip(self.planned).map(|(pane, planned)| Self::view(pane, planned))
+    }
+
+    /// Resolve the active pane only when both slices have its slot.
+    pub(super) fn get(self, index: usize) -> Option<AssemblyPaneView<'frame>> {
+        Some(Self::view(self.panes.get(index)?, self.planned.get(index)?))
+    }
+}
+
 /// Immutable inputs copied into each phase without cloning frame or terminal state.
 #[derive(Clone, Copy)]
 pub(super) struct AssemblyGeometry<'frame> {
     pub(super) fg_default: ChromeColor,
-    pub(super) pane_views: &'frame [AssemblyPaneView<'frame>],
-    pub(super) grid: &'frame Grid,
+    pub(super) pane_views: AssemblyPaneViews<'frame>,
+    pub(super) grid: GridRead<'frame>,
     pub(super) plan: &'frame FramePlan,
     pub(super) active_origin_x: f32,
     pub(super) active_origin_y: f32,

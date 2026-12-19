@@ -46,15 +46,10 @@ impl FramePlan {
         }
         let changed = previous != current;
         let class = self.change.cursor || self.change.focus;
-        let mut records = Vec::with_capacity(2);
-        if changed {
-            records.push(previous.bounds);
-        }
-        if changed || class {
-            records.push(current.bounds);
-        }
+        let records =
+            [changed.then_some(previous.bounds), (changed || class).then_some(current.bounds)];
         let active_clip = self.panes.get(self.active_index).and_then(|pane| pane.full_clip);
-        for bounds in records {
+        for bounds in records.into_iter().flatten() {
             let Some(rect) = resolve_recolor(bounds, active_clip, self.surface) else {
                 // When: the bounds are empty, nothing was recolored on that side.
                 continue;
@@ -103,23 +98,36 @@ impl FramePlan {
 }
 
 impl FramePlan {
-    /// The rows a presented frame acknowledges for the exact planned pane and revision: a `Full`
-    /// plan every row, a `Partial` plan each dirty live row whose slot it emitted, a `Noop` none. A
-    /// dirty live row below a scrolled view has no slot, so a partial frame keeps its bit.
+    /// Match the drawn pane without building its row mask. An empty mask still needs a receipt.
+    pub(crate) fn receipt_pane(
+        &self,
+        index: usize,
+        id: u64,
+        revision: u64,
+    ) -> Option<&PlannedPane> {
+        self.panes.get(index).filter(|pane| {
+            self.mode != RenderMode::Noop
+                && pane.full_clip.is_some()
+                && pane.id == id
+                && pane.expected_revision == revision
+        })
+    }
+
+    /// A live `Full` plan draws every row; pinned and `Partial` plans acknowledge only dirty live
+    /// rows whose slots they emitted. History slots cannot clear dirt below the viewport.
     pub(crate) fn acknowledged_rows(
         &self,
         index: usize,
         id: u64,
         revision: u64,
     ) -> Option<sonicterm_render_model::AckRows> {
-        let pane = self
-            .panes
-            .get(index)
-            .filter(|pane| pane.id == id && pane.expected_revision == revision)?;
+        let pane = self.receipt_pane(index, id, revision)?;
         match self.mode {
             RenderMode::Noop => None,
-            RenderMode::Full => Some(sonicterm_render_model::AckRows::All),
-            RenderMode::Partial => Some(sonicterm_render_model::AckRows::Rows(
+            RenderMode::Full if pane.view_top_abs == pane.scrollback_len => {
+                Some(sonicterm_render_model::AckRows::All)
+            }
+            RenderMode::Full | RenderMode::Partial => Some(sonicterm_render_model::AckRows::Rows(
                 pane.dirty_live_rows
                     .iter()
                     .copied()
@@ -142,8 +150,8 @@ impl FramePlan {
 }
 
 impl FramePlan {
-    /// `(pane id, row count)` of every planned pane with pixels on the surface: the rows whose ink
-    /// records a presented frame keeps.
+    /// Fixtures that reuse a borrowed plan need an owned list of its drawn panes.
+    #[cfg(test)]
     pub(crate) fn drawn_row_counts(&self) -> Vec<(u64, u16)> {
         self.panes
             .iter()
@@ -165,7 +173,8 @@ impl FramePlan {
         }
         self.mode = RenderMode::Full;
         for pane in &mut self.panes {
-            pane.emit_rows.fill(true);
+            // Partial masks are owned, so widening never copies a shared uniform mask.
+            pane.emit_rows.to_mut().fill(true);
         }
         crate::frame_stats::note_full_frame(true);
     }

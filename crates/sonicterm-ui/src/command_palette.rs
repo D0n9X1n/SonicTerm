@@ -328,31 +328,28 @@ impl Default for CommandPalette {
 impl CommandPalette {
     /// Build a closed palette holding canonical actions and the palette-only About entry.
     pub fn new() -> Self {
-        let mut all: Vec<_> = palette_actions().into_iter().map(PaletteEntry::Command).collect();
-        all.push(PaletteEntry::About);
-        let presentation: Vec<_> = all.iter().map(|entry| entry.presentation(None, None)).collect();
-        let text = PaletteText::new(None);
-        let mut hash = std::collections::hash_map::DefaultHasher::new();
-        presentation.hash(&mut hash);
-        text.hash(&mut hash);
-        let context = CommandContext::default();
-        context.hash(&mut hash);
-        let presentation_hash = hash.finish();
-        let mut items: Vec<_> = (0..all.len()).collect();
-        items.sort_by_key(|&index| all[index].category());
-        Self {
+        Self::build(None)
+    }
+
+    /// Build a closed palette with localized commands and live shortcut hints ready for first use.
+    pub fn with_keymap(keymap: &Keymap, i18n: &I18n) -> Self {
+        Self::build(Some((keymap, i18n)))
+    }
+
+    fn build(configured: Option<(&Keymap, &I18n)>) -> Self {
+        let mut palette = Self {
             open: false,
             mode: CommandPaletteMode::Commands,
             tabs_only: false,
             query: String::new(),
             selection: TextSelection::default(),
-            all,
-            presentation,
-            text,
-            presentation_hash,
-            items,
+            all: actions::command_entries(configured.map(|(keymap, _)| keymap)),
+            presentation: Vec::new(),
+            text: PaletteText::new(configured.map(|(_, i18n)| i18n)),
+            presentation_hash: 0,
+            items: Vec::new(),
             selected: 0,
-            context,
+            context: CommandContext::default(),
             scroll_offset: 0,
             visible_rows: 0,
             tab_color_title: String::new(),
@@ -369,7 +366,11 @@ impl CommandPalette {
             picker_items: Vec::new(),
             window_name_error: None,
             session: 0,
-        }
+        };
+        palette.refresh_commands(configured);
+        // Stable grouping puts the first canonical tab command ahead of any added bindings.
+        palette.refilter();
+        palette
     }
 
     /// Report whether the overlay is showing and should absorb key events.
@@ -597,37 +598,28 @@ impl CommandPalette {
         let selected = self.highlighted().cloned();
         let targets: Vec<_> =
             self.all.drain(..).filter(|entry| matches!(entry, PaletteEntry::Tab { .. })).collect();
-        self.all = palette_actions().into_iter().map(PaletteEntry::Command).collect();
-        for binding in &keymap.bindings {
-            let action = &binding.action.0;
-            if !palette_lists(action) {
-                // When: palette_lists is false, the binding still works but the palette hides it.
-                continue;
-            }
-            if !self
-                .all
-                .iter()
-                .any(|entry| matches!(entry, PaletteEntry::Command(existing) if existing == action))
-            {
-                self.all.push(PaletteEntry::Command(action.clone()));
-            }
-        }
-        self.all.push(PaletteEntry::About);
+        self.all = actions::command_entries(Some(keymap));
         self.all.extend(targets);
+        self.text = PaletteText::new(Some(i18n));
+        self.refresh_commands(Some((keymap, i18n)));
+        self.refilter_preserving_entry(selected);
+    }
+
+    fn refresh_commands(&mut self, configured: Option<(&Keymap, &I18n)>) {
         self.presentation = self
             .all
             .iter()
             .map(|entry| {
-                let hint = match entry {
-                    PaletteEntry::Command(action) => keybinding_hint(keymap, action),
-                    PaletteEntry::About | PaletteEntry::Tab { .. } => None,
+                let hint = match (configured, entry) {
+                    (Some((keymap, _)), PaletteEntry::Command(action)) => {
+                        keybinding_hint(keymap, action)
+                    }
+                    _ => None,
                 };
-                entry.presentation(Some(i18n), hint)
+                entry.presentation(configured.map(|(_, i18n)| i18n), hint)
             })
             .collect();
-        self.text = PaletteText::new(Some(i18n));
         self.refresh_identity();
-        self.refilter_preserving_entry(selected);
     }
 
     /// Refresh translated text without changing literal targets, input, or noncommand picker selection.
@@ -719,10 +711,10 @@ impl CommandPalette {
             // When: `context` is unchanged, retain the existing selection and presentation identity.
             return;
         }
-        let selected = self.highlighted().cloned();
+        // Availability affects row details and execution, not the search text or category order.
+        // Keep the ranked indices and highlight, but invalidate the painted presentation.
         self.context = context;
         self.refresh_identity();
-        self.refilter_preserving_entry(selected);
     }
 
     /// Replace the selection, or insert at the cursor, with one typed character and re-filter.

@@ -1,0 +1,174 @@
+name: Pane snapshot comparison
+
+on:
+  pull_request:
+    types: [labeled, synchronize]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    name: Pin the pane comparison
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.repo.full_name == github.repository &&
+      github.event.number == github.event.pull_request.number &&
+      github.ref == format('refs/pull/{0}/merge', github.event.number) &&
+      contains(github.event.pull_request.labels.*.name, 'perf-pane-snapshot') &&
+      ((github.event.action == 'labeled' && github.event.label.name == 'perf-pane-snapshot') ||
+      (github.event.action == 'synchronize' && github.event.after == github.event.pull_request.head.sha))
+    runs-on: ubuntu-latest
+    outputs:
+      base: ${{ steps.refs.outputs.base }}
+      head: ${{ steps.refs.outputs.head }}
+      harness_hash: ${{ steps.refs.outputs.harness_hash }}
+      shards: ${{ steps.refs.outputs.shards }}
+    steps:
+      # Fetch the PR's own ref, not its merge commit or an arbitrary event SHA.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/pull/${{ github.event.pull_request.number }}/head
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify release tag and PR association
+        id: refs
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          base=$(git rev-parse --verify 'refs/tags/v1.5.8^{commit}')
+          head=$(git rev-parse --verify 'HEAD^{commit}')
+          [[ "$base" == 21ab89c918ee73d1e8cf8426e62b000ffba46f90 ]]
+          [[ "$head" =~ ^[0-9a-f]{40}$ && "$head" == "$PR_HEAD" && "$head" != "$base" ]]
+          git merge-base --is-ancestor "$base" "$head"
+          {
+            printf 'base=%s\nhead=%s\n' "$base" "$head"
+            python3 -I scripts/perf_pane_workflow.py plan
+          } >>"$GITHUB_OUTPUT"
+
+  measure:
+    name: ${{ matrix.platform }} with ${{ matrix.panes }} panes
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.shards) }}
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_RELEASE_LTO: off
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+      RUST_BACKTRACE: short
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require the exact planned head
+        env:
+          HEAD_SHA: ${{ needs.plan.outputs.head }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          [[ "$HEAD_SHA" == "$PR_HEAD" && "$HEAD_SHA" == "$(git rev-parse --verify 'HEAD^{commit}')" ]]
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - name: Install Cairo for macOS
+        if: runner.os == 'macOS'
+        run: brew install cairo pkg-config
+      - name: Install Cairo for Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\scripts\setup-windows-cairo.ps1
+      - name: Install Linux software rendering and private display dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config python3 \
+            libcairo2-dev libfontconfig1-dev libwayland-dev libx11-dev \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-0 \
+            mesa-vulkan-drivers libvulkan1 xvfb x11-utils openbox xdotool zsh fonts-dejavu-core
+      # One driver invocation shares both builds and measures quiet and its loads serially on this host.
+      - name: Measure this pane count
+        env:
+          BASE_SHA: ${{ needs.plan.outputs.base }}
+          HEAD_SHA: ${{ needs.plan.outputs.head }}
+          SELECTION: ${{ matrix.selection }}
+        run: |
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          python=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
+          read -ra selection <<<"$SELECTION"
+          "$python" scripts/perf-compare.py --base "$BASE_SHA" --head "$HEAD_SHA" --require-base --runs 3 \
+            "${selection[@]}" --out "$RUNNER_TEMP/pane-evidence"
+      - name: Record the attempt even when setup failed
+        if: always()
+        env:
+          RESULT: ${{ job.status }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/pane-evidence"
+          printf '%s\n' "$RESULT" >"$RUNNER_TEMP/pane-evidence/job-status.txt"
+      - name: Upload the raw attempt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pane-${{ github.run_id }}-${{ github.run_attempt }}-${{ needs.plan.outputs.base }}-${{ needs.plan.outputs.head }}-${{ matrix.platform }}-${{ matrix.panes }}
+          path: ${{ runner.temp }}/pane-evidence
+          if-no-files-found: error
+
+  aggregate:
+    name: Pane snapshot result for ${{ github.event.pull_request.head.sha }}
+    needs: [plan, measure]
+    # Re-evaluate eligibility independently. A skipped plan must not count as a successful comparison.
+    if: >-
+      always() && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.repo.full_name == github.repository &&
+      github.event.number == github.event.pull_request.number &&
+      github.ref == format('refs/pull/{0}/merge', github.event.number) &&
+      contains(github.event.pull_request.labels.*.name, 'perf-pane-snapshot') &&
+      ((github.event.action == 'labeled' && github.event.label.name == 'perf-pane-snapshot') ||
+      (github.event.action == 'synchronize' && github.event.after == github.event.pull_request.head.sha))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/pull/${{ github.event.pull_request.number }}/head
+          persist-credentials: false
+      - name: Refuse a stale PR before reading any artifacts
+        id: verify
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          HEAD_SHA: ${{ needs.plan.outputs.head }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          [[ "$PLAN_RESULT" == success && "$HEAD_SHA" == "$PR_HEAD" ]]
+          [[ "$HEAD_SHA" == "$(git rev-parse --verify 'HEAD^{commit}')" ]]
+          mkdir "$RUNNER_TEMP/pane-downloads"
+      - name: Download only this attempt into separate artifact directories
+        id: download
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: pane-${{ github.run_id }}-${{ github.run_attempt }}-${{ needs.plan.outputs.base }}-${{ needs.plan.outputs.head }}-*
+          path: ${{ runner.temp }}/pane-downloads
+          merge-multiple: false
+      - name: Reconstruct the inventory and enforce all metric gates
+        if: always() && steps.verify.outcome == 'success'
+        env:
+          BASE: ${{ needs.plan.outputs.base }}
+          HEAD: ${{ needs.plan.outputs.head }}
+          HARNESS_HASH: ${{ needs.plan.outputs.harness_hash }}
+          MEASURE_RESULT: ${{ needs.measure.result }}
+          DOWNLOAD_RESULT: ${{ steps.download.outcome }}
+        run: |
+          python3 -I scripts/perf_pane_workflow.py aggregate "$RUNNER_TEMP/pane-downloads" >>"$GITHUB_STEP_SUMMARY"

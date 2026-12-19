@@ -79,11 +79,11 @@ impl App {
             clickable_bare_names: terminal.clickable_bare_names,
             clickable_path_max_chars: terminal.effective_clickable_path_max_chars(),
         };
-        let cached = self
-            .registry
-            .windows
-            .get(&window_id)
-            .and_then(|window| window.hover_detection.lookup(&context, grid));
+        let cached = self.registry.windows.get(&window_id).and_then(|window| {
+            window
+                .hover_detection
+                .lookup(&context, grid, |id| parser.hyperlinks().lookup(id).is_some())
+        });
         if let Some(target) = cached {
             // When: the key and every read row's stamp match, the cached result stands; apply still runs.
             self.note_hover(|hover| {
@@ -95,7 +95,7 @@ impl App {
         let target = self.detect_cell_target(window_id, pane_id, viewport_row, col, parser, &frame);
         let rows_read = frame.rows_read();
         if let Some(window) = self.registry.windows.get_mut(&window_id) {
-            window.hover_detection.store(context, grid, frame.read_span(), target.clone());
+            window.hover_detection.store(context, &frame, target.clone());
         }
         self.note_hover(|hover| {
             hover.lookups += 1;

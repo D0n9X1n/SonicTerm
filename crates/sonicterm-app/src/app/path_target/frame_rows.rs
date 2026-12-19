@@ -7,6 +7,14 @@
 use std::cell::Cell;
 
 use sonicterm_grid::grid::{Grid, Row};
+use sonicterm_types::HyperlinkId;
+
+/// The pointed cell is the only registry lookup in a scan. A missing ID is a dependency too.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LinkRead {
+    pub(super) id: HyperlinkId,
+    pub(super) resolved: bool,
+}
 
 /// The displayed frame of one pane's grid, and a record of the rows detection read from it.
 pub(in crate::app) struct FrameRows<'grid> {
@@ -17,6 +25,7 @@ pub(in crate::app) struct FrameRows<'grid> {
     rows_read: Cell<u64>,
     /// The lowest and highest absolute rows served, or `None` before the first.
     read_span: Cell<Option<(u64, u64)>>,
+    link: Cell<Option<LinkRead>>,
 }
 
 impl<'grid> FrameRows<'grid> {
@@ -28,7 +37,16 @@ impl<'grid> FrameRows<'grid> {
             view_end: view_top.saturating_add(u64::from(grid.rows)),
             rows_read: Cell::new(0),
             read_span: Cell::new(None),
+            link: Cell::new(None),
         }
+    }
+
+    pub(super) fn note_link(&self, id: HyperlinkId, resolved: bool) {
+        self.link.set(Some(LinkRead { id, resolved }));
+    }
+
+    pub(super) fn link_read(&self) -> Option<LinkRead> {
+        self.link.get()
     }
 
     /// The grid behind the frame, for its geometry and screen identity; never for its rows.

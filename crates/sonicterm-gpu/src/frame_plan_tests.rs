@@ -75,6 +75,10 @@ pub(super) fn pane(id: u64, revision: u64) -> PaneMetadata {
     PaneMetadata {
         id,
         revision,
+        grid_identity: 1,
+        screen_epoch: 0,
+        size_generation: 0,
+        scrollback_evicted: 0,
         dirty_generation: 0,
         rect: PixelRect { x: 0, y: 0, w: 100, h: 84 },
         cols: 8,

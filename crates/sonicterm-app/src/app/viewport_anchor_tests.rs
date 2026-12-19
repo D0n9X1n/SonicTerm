@@ -329,6 +329,162 @@ fn transferred_tab_keeps_its_pinned_row_after_activation() {
     assert_eq!(pane_text_at(&app, pane_id, view_top), pinned_text);
 }
 
+/// Count only reconciliation, not pane setup, locking, output or assertions. IDs share their
+/// low bits so indexing by layout position or a narrowed ID cannot substitute for exact lookup.
+#[test]
+fn held_frame_viewports_allocate_only_for_pins() {
+    use crate::app::{media::InlineMediaPool, PaneMap};
+    use crate::lib_tests::CountAllocations;
+    use parking_lot::Mutex;
+    use std::sync::Arc;
+
+    let costs = [1_u64, 4, 32].map(|count| {
+        let pool = InlineMediaPool::new();
+        let mut panes = PaneMap::default();
+        let parsers: Vec<_> = (1..=count)
+            .map(|index| {
+                let pane_id = (index << 32) | 7_u64;
+                let mut parser = bounded_parser(10);
+                print_lines(&mut parser, 0..18);
+                let parser = Arc::new(Mutex::new(parser));
+                panes.attach_new(
+                    pane_id,
+                    PaneState::new_with_media_pool(Arc::clone(&parser), None, &pool),
+                );
+                (pane_id, parser)
+            })
+            .collect();
+        let mut held: Vec<_> = parsers.iter().map(|(id, parser)| (*id, parser.lock())).collect();
+        let (active, parser) = held.last().unwrap();
+        let active = *active;
+        let first = held[0].0;
+        let unknown = 7;
+        let measure = |panes: &mut PaneMap, held: &[(u64, parking_lot::MutexGuard<'_, Parser>)]| {
+            let counter = CountAllocations::start();
+            let frame = reconcile_held_viewports(
+                panes,
+                held.iter().map(|(id, guard)| (*id, &**guard)),
+                active,
+            );
+            (std::hint::black_box(frame), counter.count())
+        };
+        let (tail, cold) = measure(&mut panes, &held);
+        assert_eq!(tail.active, None);
+        assert!(held.iter().all(|(id, _)| tail.of(*id).is_none()));
+        let (_, warm) = measure(&mut panes, &held);
+
+        // The active pane is last. A sibling pins row zero while the others follow the tail.
+        let pane = panes.get_mut(&active).unwrap();
+        pane.set_viewport_top_at(ViewportBaseline::of(parser.grid()), Some(4));
+        let original = text_at(parser.grid(), 4);
+        if first != active {
+            panes.get_mut(&first).unwrap().viewport_top_abs = Some(0);
+        }
+        print_lines(&mut held.last_mut().unwrap().1, 18..21);
+        let (mixed, pinned) = measure(&mut panes, &held);
+        assert!(pinned > 0, "a real pinned frame must exercise the counter");
+        assert_eq!(mixed.active, Some(1));
+        assert_eq!(mixed.of(unknown), None);
+        assert_eq!(text_at(held.last().unwrap().1.grid(), 1), original);
+        for &(id, _) in &held {
+            let expected = if id == active {
+                Some(1)
+            } else if id == first {
+                Some(0)
+            } else {
+                None
+            };
+            assert_eq!(mixed.of(id), expected);
+            assert_eq!(panes[&id].viewport_top_abs, expected);
+        }
+
+        // Erasing all history makes the active pin resolve to tail. A direct compatibility
+        // write releases the other pin. Both must commit, even if no row stays pinned.
+        held.last_mut().unwrap().1.advance(b"\x1b[3J");
+        let writes = panes[&first].viewport_anchor.write_generation();
+        if first != active {
+            panes.get_mut(&first).unwrap().viewport_top_abs = None;
+        }
+        let (restored, released) = measure(&mut panes, &held);
+        assert_eq!(restored.active, None);
+        for &(id, _) in &held {
+            assert_eq!(restored.of(id), None);
+            assert_eq!(panes[&id].viewport_top_abs, None);
+        }
+        if first != active {
+            assert_eq!(panes[&first].viewport_anchor.write_generation(), writes + 1);
+            assert_eq!(mixed.of(first), Some(0), "the earlier frame keeps its real zero pin");
+        }
+        assert_eq!(mixed.of(active), Some(1));
+        [cold, warm, released]
+    });
+    assert_eq!(costs, [[0; 3]; 3], "[initial tail, warm tail, restored tail] for 1, 4, 32 panes");
+}
+
+/// An alternate frame follows the tail without allocating, but it must still suspend the
+/// primary pin. Trimming the saved history moves that pin before the primary returns.
+#[test]
+fn held_frame_viewports_restore_a_suspended_pin_after_all_tail_frames() {
+    use crate::lib_tests::CountAllocations;
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    let active = app.__test_seed_tab("reading");
+    seed_history(&app, active, 10, 0..18);
+    let parser = app.pane_by_id(active).unwrap().parser.clone();
+    let panes = &mut app.main_mut().unwrap().panes;
+    panes.get_mut(&active).unwrap().pin_viewport_top(Some(6));
+    let mut held = parser.lock();
+    let original = text_at(held.grid(), 6);
+    assert_eq!(original, "line 012");
+    let primary = reconcile_held_viewports(panes, [(active, &*held)], active);
+    assert_eq!((primary.active, primary.of(active)), (Some(6), Some(6)));
+
+    held.advance(b"\x1b[?1049h");
+    assert!(held.grid().is_alt());
+    let costs = [false, true].map(|trim| {
+        if trim {
+            held.grid_mut().set_scrollback_limit(7);
+        }
+        let counter = CountAllocations::start();
+        let frame = reconcile_held_viewports(panes, [(active, &*held)], active);
+        let allocations = counter.count();
+        drop(counter);
+        assert_eq!((frame.active, frame.of(active)), (None, None));
+        assert_eq!(panes[&active].viewport_top_abs, None);
+        allocations
+    });
+    held.advance(b"\x1b[?1049l");
+    assert!(!held.grid().is_alt());
+    let restored = reconcile_held_viewports(panes, [(active, &*held)], active);
+    assert_eq!((restored.active, restored.of(active)), (Some(3), Some(3)));
+    assert_eq!(panes[&active].viewport_top_abs, Some(3));
+    assert_eq!(text_at(held.grid(), restored.active.unwrap()), original);
+    assert_eq!(costs, [0, 0], "alternate tail before and after primary trimming");
+}
+
+/// A sibling at the oldest history row is pinned, but neither a later active pane at the
+/// live tail nor an unknown ID may inherit that pin.
+#[test]
+fn held_frame_viewports_distinguish_an_active_tail_from_a_zero_pinned_sibling() {
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    let owner = app.__test_seed_child_window(&["reading"]);
+    let sibling = app.__test_child_active_pane(owner).unwrap();
+    assert!(app.__test_child_split_active_right(owner));
+    let active = app.__test_child_active_pane(owner).unwrap();
+    assert_ne!(active, sibling);
+    seed_history(&app, sibling, 10, 0..18);
+    let panes = &mut app.registry.windows.get_mut(&owner).unwrap().panes;
+    panes.get_mut(&sibling).unwrap().pin_viewport_top(Some(0));
+    let first = panes[&sibling].parser.clone();
+    let last = panes[&active].parser.clone();
+    let first = first.lock();
+    let last = last.lock();
+    let frame = reconcile_held_viewports(panes, [(sibling, &*first), (active, &*last)], active);
+    assert_eq!(frame.of(sibling), Some(0));
+    assert_eq!(frame.of(active), None);
+    assert_eq!(frame.active, None);
+    assert_eq!(frame.of(u64::MAX), None);
+}
+
 #[test]
 fn one_reconcile_pass_feeds_frame_selection_search_and_scrollbar_one_top() {
     // One held-frame reconcile returns the per-pane and window frame projections; hit-testing,

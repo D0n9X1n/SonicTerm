@@ -143,8 +143,11 @@ def execute_run(plan: perf_outcomes.RunPlan, host: perf_outcomes.Host, evidence:
         if watcher.harness_pid is not None:
             samples.append(perf_linux_focus.sample_x11(watcher, host.environ, host.gate.SMOKE_RUNNER.run_command))
 
-    argv = perf_scenarios.harness_argv(plan.binary, plan.scenario.id, plan.variant, plan.harness_hash, scratch,
-                        short=plan.short, laps=plan.laps, counters=plan.counters)
+    if plan.pane_matrix is not None:
+        argv = (str(plan.binary), "--pane-matrix", plan.pane_matrix, "--managed", "--harness-hash", plan.harness_hash, str(scratch))
+    else:
+        argv = perf_scenarios.harness_argv(plan.binary, plan.scenario.id, plan.variant, plan.harness_hash, scratch,
+                                           short=plan.short, laps=plan.laps, counters=plan.counters)
     step = host.gate.Step("harness", argv, perf_build_policy.gate_hosts(host.platform),
                           perf_scenarios.run_timeout_s(plan.scenario, plan.smoke, plan.short), "local", (), ())
     kept = evidence / "scratch"
@@ -165,7 +168,7 @@ def execute_run(plan: perf_outcomes.RunPlan, host: perf_outcomes.Host, evidence:
             step_result = host.gate.run_step(step, 1, plan.source_root, evidence, environment)
         finally:
             # Remain interruptible in the gate, then defer stops through the last evidence write.
-            if linux:
+            if linux or plan.pane_matrix is not None:
                 teardown.enter_context(perf_signals.defer_stops())
             stop.set()
             for thread in threads:
@@ -190,7 +193,7 @@ def execute_run(plan: perf_outcomes.RunPlan, host: perf_outcomes.Host, evidence:
                             "harness_pid": watcher.harness_pid, "renderer": perf_font_diagnostics.read_renderer(kept / "logs"),
                             "watcher_problems": thread_problems + watcher.problems})
                 if scratch.is_dir() and not scratch.is_symlink():
-                    shutil.rmtree(scratch, ignore_errors=not linux)
+                    shutil.rmtree(scratch, ignore_errors=not linux and plan.pane_matrix is None)
         leftover = step_result.leftover_processes
         if host.platform == "win32":
             leftover = perf_outcomes.windows_leftover_processes(custody, deadline_case=plan.kill_at_go and bool(watcher.deadline["sent"]))
@@ -216,12 +219,17 @@ def execute_run(plan: perf_outcomes.RunPlan, host: perf_outcomes.Host, evidence:
         data, schema = None, []
         if (kept / "result.json").is_file():
             try:
-                parsed = json.loads((kept / "result.json").read_text(encoding="utf-8"))
+                if plan.pane_matrix is not None:
+                    import perf_pane_driver
+                    parsed = perf_pane_driver.read_object(kept / "result.json")
+                    perf_pane_driver.check_native(parsed, plan.pane_matrix, plan.side, plan.harness_hash, watcher.harness_pid)
+                else:
+                    parsed = json.loads((kept / "result.json").read_text(encoding="utf-8"))
             except (OSError, ValueError) as error:
                 schema = [f"result.json cannot be parsed: {error}"]
             else:
                 # A run ended at GO is expected to leave no complete result, so its result is not judged.
-                if not (plan.kill_at_go and watcher.deadline["sent"]):
+                if plan.pane_matrix is None and not (plan.kill_at_go and watcher.deadline["sent"]):
                     exit_code = step_result.exit_code if step_result.status != "TIMEOUT" else None
                     # A base may predate a contract field; the head is the contract under test.
                     schema = perf_result_schema.validate_result(parsed, plan.harness_hash, exit_code, counters=plan.counters,
@@ -236,7 +244,7 @@ def execute_run(plan: perf_outcomes.RunPlan, host: perf_outcomes.Host, evidence:
                 data = parsed if isinstance(parsed, dict) else None
         typing_windows = {} if plan.counters and plan.scenario.id == "S13" else None
         typing_take = {} if release_bounds else None
-        phases = data.get("phases") if data is not None else None
+        phases = data.get("phases") if data is not None and plan.pane_matrix is None else None
         if isinstance(phases, list) and (plan.guard_correlation_schema is not None or any(
                 isinstance(phase, dict) and "guard_correlation" in phase for phase in phases)):
             # When: the harness declares the contract or wrote a field, every finalized phase gets a verdict.
@@ -257,7 +265,8 @@ def execute_run(plan: perf_outcomes.RunPlan, host: perf_outcomes.Host, evidence:
         else:
             focus = perf_focus.judge_focus(sampler.readings, watcher.harness_pid, user_session=perf_focus.has_user_session(host.environ))
         # Both platforms require proof of the adapter used for this attempt.
-        renderer = perf_font_diagnostics.read_renderer(kept / "logs") if host.platform in ("win32", "linux") else None
+        renderer = (perf_font_diagnostics.read_renderer(kept / "logs")
+                    if host.platform in ("win32", "linux") or plan.pane_matrix is not None else None)
         for failed in focus.failed:
             print(perf_focus.describe_sample(failed), flush=True)
         for note in focus.notes:

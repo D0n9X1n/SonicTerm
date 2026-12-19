@@ -117,6 +117,139 @@ fn the_retention_pass_schedules_the_trim_after_thirty_seconds_of_cover() {
     assert_eq!(app.diagnostics.trim_seq, 0, "nothing was released without a renderer");
 }
 
+/// Both maintenance walks must visit live owners without allocating a list of window IDs.
+/// Headless windows let eligible trims reach the renderer check without GPU work or a wake.
+#[test]
+fn trim_schedulers_allocate_no_temporary_window_ids() {
+    use crate::app::window_state::window_redraw_requests;
+    use crate::lib_tests::CountAllocations;
+
+    let mut app = app_with_private_pools();
+    app.__test_seed_tab("main");
+    let main = app.registry.main_window_id.expect("seeded main");
+    let mut ids = vec![main];
+    ids.extend((1..32).map(|_| app.__test_seed_child_window(&["child"])));
+    app.reconcile_pane_owners();
+    let covered_reasons = [
+        TrimSkip::NoRenderer,
+        TrimSkip::TooRecent,
+        TrimSkip::Parked,
+        TrimSkip::DeviceUnavailable,
+        TrimSkip::AlreadyTrimmed,
+    ];
+    let visible = &ids[covered_reasons.len()..];
+    let frontmost = visible[0];
+    // Four other visible windows each fail just one idle condition.
+    let due = &visible[5..];
+    assert!(!due.is_empty());
+    app.__test_set_frontmost_window(Some(frontmost));
+    let base = test_base();
+    let now = base + IDLE_FRAME_TRIM_AFTER;
+    let mut expected = Vec::new();
+    for (index, &window_id) in ids.iter().enumerate() {
+        let reason = covered_reasons.get(index).copied().unwrap_or(TrimSkip::NotOccluded);
+        let window = app.registry.windows.get_mut(&window_id).expect("seeded window");
+        let redraw = &mut window.redraw;
+        redraw.last_present = Some(base);
+        if reason != TrimSkip::NotOccluded {
+            let since = if reason == TrimSkip::TooRecent { now } else { base };
+            redraw.observe_native_occlusion(true, since);
+            redraw.parked = reason == TrimSkip::Parked;
+            redraw.stopped_generation = (reason == TrimSkip::DeviceUnavailable).then_some(4);
+            redraw.trimmed = reason == TrimSkip::AlreadyTrimmed;
+        } else if window_id == visible[1] {
+            redraw.focus_changed_at = Some(now);
+        } else if window_id == visible[2] {
+            redraw.last_present = Some(now);
+        } else if window_id == visible[3] {
+            redraw.last_present = None;
+        } else if window_id == visible[4] {
+            redraw.request_in_flight = true;
+        }
+        expected.push((window_id, TrimDecision::Skipped(reason)));
+        // Check the fixture independently of which owners the scheduler actually selects.
+        let facts = IdleFrameFacts {
+            quiescent: window.image_atlas_release_collectable(),
+            frontmost: window_id == frontmost,
+            warm: false,
+            last_present: window.redraw.last_present,
+            focus_changed_at: window.redraw.focus_changed_at,
+        };
+        assert_eq!(idle_frame_trim_due(facts, now), due.contains(&window_id), "{window_id:?}");
+    }
+
+    // A skipped pass must preserve an existing sample and trim receipt, not reset them.
+    app.diagnostics.last_retention_sample = Some(base);
+    app.diagnostics.trim_seq = 7;
+    app.diagnostics.last_trim_source = Some(TrimSource::Hook);
+    app.testing.test_scheduler_trims.reserve(ids.len());
+    app.testing.test_idle_trim_due = Some(Vec::with_capacity(ids.len()));
+    let owners = |app: &App| {
+        ids.iter()
+            .map(|&window_id| {
+                let window = &app.registry.windows[&window_id];
+                assert_eq!(window.panes.len(), 1);
+                let pane_id = *window.panes.keys().next().expect("seeded pane");
+                let redraw = &window.redraw;
+                (
+                    app.__test_window_owner(window_id).expect("window owner"),
+                    pane_id,
+                    app.__test_pane_owner(window_id, pane_id).expect("pane owner"),
+                    redraw.snapshot(),
+                    redraw.has_pending(),
+                    redraw.request_in_flight,
+                    redraw.deferred,
+                    redraw.trimmed,
+                    redraw.trim_released_requested_bytes,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = owners(&app);
+    let requests = window_redraw_requests();
+    let measure = |app: &mut App, schedule: fn(&mut App, Instant)| {
+        app.testing.test_scheduler_trims.clear();
+        app.testing.test_idle_trim_due.as_mut().expect("idle recorder").clear();
+        // Count a real ID copy separately, so an inactive allocator cannot satisfy the budget.
+        {
+            let control = CountAllocations::start();
+            let copied =
+                std::hint::black_box(app.registry.windows.keys().copied().collect::<Vec<_>>());
+            assert!(control.count() > 0);
+            assert_eq!(copied.len(), ids.len());
+        }
+        let allocations = {
+            let counter = CountAllocations::start();
+            schedule(app, now);
+            counter.count()
+        };
+        assert_eq!(app.registry.main_window_id, Some(main));
+        assert_eq!(app.registry.frontmost_window, Some(frontmost));
+        assert_eq!(app.registry.windows.len(), ids.len());
+        assert_eq!(owners(app), before);
+        assert_eq!(window_redraw_requests(), requests);
+        assert_eq!(app.diagnostics.last_retention_sample, Some(base));
+        assert_eq!(app.diagnostics.trim_seq, 7);
+        assert_eq!(app.diagnostics.last_trim_source, Some(TrimSource::Hook));
+        allocations
+    };
+    let covered = measure(&mut app, App::trim_covered_renderers);
+    let decisions = &app.testing.test_scheduler_trims;
+    assert_eq!(decisions.len(), expected.len());
+    for decision in expected {
+        assert!(decisions.contains(&decision), "missing {decision:?}");
+    }
+    assert!(app.testing.test_idle_trim_due.as_ref().expect("idle recorder").is_empty());
+    let idle = measure(&mut app, App::trim_idle_background_frames);
+    assert!(app.testing.test_scheduler_trims.is_empty());
+    let selected = app.testing.test_idle_trim_due.as_ref().expect("idle recorder");
+    assert_eq!(selected.len(), due.len(), "idle owners: {selected:?}");
+    for window_id in due {
+        assert!(selected.contains(window_id), "missing idle owner {window_id:?}");
+    }
+    assert_eq!((covered, idle), (0, 0), "allocations (covered, idle)");
+}
+
 /// The hook and the scheduler share one body: the hook applies every rule but the age, reports each
 /// exclusion as `Skipped` and releases nothing, and runs no retention pass, so the sample clock and
 /// every window's panes are exactly as they were.
@@ -216,6 +349,52 @@ fn a_focus_edge_stamps_the_window_at_the_dispatch_clock() {
         app.registry.windows[&child].redraw.focus_changed_at,
         Some(base + Duration::from_secs(5))
     );
+}
+
+/// Warm spares need a native window and renderer. Pin their exclusion and the single successful
+/// trim writer here; headless decisions alone cannot show which body a live renderer reaches.
+#[test]
+fn trim_schedulers_exclude_warm_windows_and_share_the_covered_trim_writer() {
+    let trim = include_str!("retention_trim.rs").replace("\r\n", "\n");
+    let method = |signature: &str| {
+        let (_, body) = trim.split_once(signature).expect(signature);
+        body.split_once("\n    }\n").expect("method end").0
+    };
+    let shared = method("fn trim_window_if_eligible(");
+    let covered = method("fn trim_covered_renderers(");
+    let hook = method("fn __trim_covered_now(");
+    let idle = method("fn trim_idle_background_frames(");
+    for (caller, rule) in [(covered, "TrimRule::After30s"), (hook, "TrimRule::IgnoreAge")] {
+        assert_eq!(caller.matches("trim_window_if_eligible(").count(), 1);
+        assert!(caller.contains(rule), "{rule}");
+    }
+    assert_eq!(trim.matches("fn trim_window_if_eligible(").count(), 1);
+    // A walk borrowing the live windows can query the disjoint pool directly instead of the App.
+    let checks_pool = |code: &str| {
+        code.contains("self.is_warm_window_id(window_id)")
+            || (code.contains("warm_window_pool") && code.contains("warm.window.id() == window_id"))
+    };
+    let skip = shared.find("return TrimDecision::Skipped(TrimSkip::Warm)").expect("spare skipped");
+    assert!(checks_pool(&shared[..skip]) || (checks_pool(covered) && checks_pool(hook)));
+    let device = shared.find("renderer.device_accepts_gpu_work()").expect("device guard");
+    let release = shared.find("renderer.trim_for_occlusion()").expect("covered release");
+    let refused = shared.find("if report.refused").expect("device refusal");
+    assert!(skip < device && device < release && release < refused);
+    assert_eq!(trim.matches(".trim_for_occlusion()").count(), 1);
+    assert_eq!(trim.matches(".trim_seq +=").count(), 1);
+    assert_eq!(trim.matches(".last_trim_source =").count(), 1);
+    assert!(shared[refused..].contains(".trim_seq += 1;"));
+    assert!(shared[refused..].contains(".last_trim_source = Some(rule.source());"));
+
+    let facts = idle.find("let facts = IdleFrameFacts {").expect("idle inputs");
+    assert!(checks_pool(&idle[..facts]), "idle warm check");
+    let guard = idle.find("if !idle_frame_trim_due(facts, now)").expect("idle guard");
+    let renderer = idle.find("window.renderer.as_mut()").expect("idle renderer");
+    let release = idle.find("renderer.trim_idle_frame_texture()").expect("idle release");
+    assert!(facts < guard && guard < renderer && renderer < release);
+    assert!(idle[facts..guard].lines().any(|line| line.trim() == "warm,"));
+    assert!(idle[guard..renderer].contains("continue;"));
+    assert_eq!(trim.matches(".trim_idle_frame_texture()").count(), 1);
 }
 
 /// The retention pass runs the idle background trim right after the covered trim, both above the

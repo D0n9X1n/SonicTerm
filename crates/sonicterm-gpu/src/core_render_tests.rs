@@ -154,7 +154,7 @@ fn a_partial_plan_reaching_unemitted_ink_is_reassembled_full() {
     assert!(call < layers, "the pass ends in the shared helper before the layers are built");
     assert!(assemble.contains("return Ok(early_exit);"), "its early exit leaves assembly");
     assert!(assemble.contains("plan.force_full();"), "the second pass plans Full");
-    let releasing = method_body(&source, "    pub fn render_releasing(");
+    let releasing = method_body(&source, "    fn render_from_read(");
     assert!(releasing.contains("assemble_with_fallback(|force_full|"), "one orchestration");
     let orchestration = source.split_once("fn assemble_with_fallback(").unwrap().1;
     assert!(orchestration.contains("Ok(Assembled::PartialFallback) =>"), "the fallback is caught");

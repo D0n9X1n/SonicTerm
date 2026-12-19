@@ -187,7 +187,15 @@ and line storage.
 
 **First-party dependencies:** `sonicterm-types`.
 
-**Read:** `src/{grid,line,hyperlink}.rs`.
+`Grid::freeze_view` shares only the displayed rows. `GridView` retains their
+absolute coordinates and content stamps. Dirty stamps refer to live rows;
+scrollback slots cannot acknowledge hidden live content.
+`Grid::view_retention` tracks the shared counter, viewport slot buffers and
+rows held only by views. Add its byte count once to the grid region totals,
+not once per view. `Grid::view_allocation_bytes` prices the next freeze under
+the same grid borrow; it does not reserve space for later writes.
+
+**Read:** `src/{grid,grid_view,line,hyperlink}.rs`.
 
 ### `sonicterm-vt`
 
@@ -197,7 +205,12 @@ decoded path separately for host-aware working-directory use.
 
 **First-party dependencies:** `sonicterm-grid`, `sonicterm-types`.
 
-**Read:** `src/vt.rs`, `tests/autowrap/main.rs`,
+`Parser::display_facts` captures the cursor, modes, titles, colors, directory
+and displayed OSC 8 links as `TerminalFacts`. Freeze the viewport and capture
+these facts under the same parser guard: a metadata change need not change the
+grid revision. A view does not retain the full link registry.
+
+**Read:** `src/{vt,vt_display}.rs`, `tests/autowrap/main.rs`,
 `tests/control_sequences/main.rs`.
 
 ### `sonicterm-io`
@@ -333,6 +346,12 @@ the GPU crate has one declared model boundary.
 
 **First-party dependencies:** `sonicterm-cfg`, `sonicterm-grid`,
 `sonicterm-types`, `sonicterm-ui`.
+
+`FramePane` reads either a live grid or a frozen viewport through `GridRead`.
+`SnapshotSource` lends the pane slice for assembly. `render_snapshot_releasing`
+and the mutable `PaneRender` adapter share the same assembly and presentation
+path. A presented frame returns `AckReceipt` metadata, not mutable grid handles.
+A receipt from a different grid, screen or size cannot clear damage.
 
 **Read:** `src/{pane_render,inputs,geometry,lib}.rs`.
 

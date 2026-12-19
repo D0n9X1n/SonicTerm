@@ -473,12 +473,13 @@ class WorkflowShapeTests(unittest.TestCase):
         workflow = (_HERE.parent / ".github" / "workflows" / "ci.yml").read_text(
             encoding="utf-8"
         )
-        self.assertIn("  macos-smoke:\n", workflow)
+        self.assertIn("  macos-core:\n", workflow)
+        self.assertNotIn("  macos-smoke:\n", workflow)
         self.assertIn("  windows-smoke:\n", workflow)
         # New dependencies must be checked, not merely scheduled: a failed portable gate or
         # helper producer must fail its platform aggregate even when every native smoke passed.
         for job, needs, variable, dependency in (
-            ("macos", "macos-core, macos-smoke, tooling", "TOOLING", "tooling"),
+            ("macos", "macos-core, tooling", "TOOLING", "tooling"),
             ("linux", "linux-core, linux-coverage, linux-packages", "COVERAGE", "linux-coverage"),
             ("windows", "windows-native, windows-glyph-oracle, windows-checks, windows-tests-workspace, "
              "windows-tests-harness, windows-tests-harness-features, windows-tests-harness-api, "
