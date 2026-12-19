@@ -169,7 +169,8 @@ impl FramePlan {
         }
         self.mode = RenderMode::Full;
         for pane in &mut self.panes {
-            pane.emit_rows.fill(true);
+            // Partial masks are owned, so widening never copies a shared uniform mask.
+            pane.emit_rows.to_mut().fill(true);
         }
         crate::frame_stats::note_full_frame(true);
     }

@@ -108,6 +108,11 @@ mutation remain in `GpuRenderer`. The same planner drives deterministic tests
 and both presenters. Pane padding may leave an empty image-content clip even
 though the existing cell layout retains its one-cell floor.
 
+For panes up to `MAX_GRID_AXIS` rows, `Full` and `Noop` borrow a prefix of a
+static row mask: all rows for `Full`, none for `Noop`. Taller inputs use an
+owned mask of the requested length. `Partial` owns its mask so a fallback to
+`Full` can mark every slot in place. Fully clipped panes draw nothing.
+
 Surface-acquisition paths that do not successfully present clear the cached
 frame key. `Outdated` and `Suboptimal` reconfigure the surface; `Lost` recreates
 and configures it, and a later frame acquires from it only while the device

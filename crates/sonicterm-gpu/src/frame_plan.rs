@@ -1,8 +1,10 @@
+use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 
 use sonicterm_render_model::{
     boundary::{
         cfg::config::{ScrollbarMode, SubpixelAaMode},
+        grid::grid::MAX_GRID_AXIS,
         ui::{
             copy_mode::{CopyMode, CopyModeState, QuickSelectHint, QuickSelectState},
             pane::Rect as PaneRect,
@@ -274,6 +276,11 @@ pub(crate) struct PaneMetadata {
     pub row_ink: Vec<Option<PixelRect>>,
 }
 
+// Uniform plans borrow the prefix matching each pane's height. Metadata can exceed the grid
+// limit, so the shared masks bound only the fast path, not the number of planned rows.
+static FULL_ROWS: [bool; MAX_GRID_AXIS as usize] = [true; MAX_GRID_AXIS as usize];
+static NOOP_ROWS: [bool; MAX_GRID_AXIS as usize] = [false; MAX_GRID_AXIS as usize];
+
 /// Resolved physical geometry and row slots consumed with the caller's original grid borrow.
 #[derive(Debug)]
 pub(crate) struct PlannedPane {
@@ -297,8 +304,8 @@ pub(crate) struct PlannedPane {
     pub dirty_live_rows: Vec<usize>,
     /// Viewport slots that draw a dirty live row; damage and row emission read them.
     pub dirty_slots: Vec<u16>,
-    /// Per viewport slot, whether this frame assembles the row.
-    pub emit_rows: Vec<bool>,
+    /// One flag per viewport slot. Partial plans own the mask so fallback can fill it in place.
+    pub emit_rows: Cow<'static, [bool]>,
     /// Per viewport slot, the valid committed ink the planner was given.
     pub row_ink: Vec<Option<PixelRect>>,
 }
@@ -463,7 +470,7 @@ impl FramePlan {
                 dirty_slots,
                 dirty_live_rows: input.dirty_rows,
                 // Filled once the mode is decided.
-                emit_rows: Vec::new(),
+                emit_rows: Cow::Borrowed(&[]),
                 row_ink: input.row_ink,
             });
         }
@@ -644,11 +651,17 @@ impl FramePlan {
         for pane in &mut panes {
             let rows = usize::from(pane.row_count);
             pane.emit_rows = match mode {
-                RenderMode::Full => vec![true; rows],
-                RenderMode::Noop => vec![false; rows],
-                RenderMode::Partial => {
-                    partial_emit_rows(pane, damage, [cursor_reach, recolor_reach], geometry)
+                RenderMode::Full if rows <= FULL_ROWS.len() => Cow::Borrowed(&FULL_ROWS[..rows]),
+                RenderMode::Noop if rows <= NOOP_ROWS.len() => Cow::Borrowed(&NOOP_ROWS[..rows]),
+                RenderMode::Full | RenderMode::Noop => {
+                    Cow::Owned(vec![mode == RenderMode::Full; rows])
                 }
+                RenderMode::Partial => Cow::Owned(partial_emit_rows(
+                    pane,
+                    damage,
+                    [cursor_reach, recolor_reach],
+                    geometry,
+                )),
             };
         }
         let damage_parts = if Some(damage) == composed {

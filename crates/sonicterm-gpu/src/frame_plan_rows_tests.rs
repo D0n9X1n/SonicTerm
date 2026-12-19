@@ -2,6 +2,91 @@
 
 use super::super::frame_plan_tests::*;
 use super::*;
+use sonicterm_render_model::boundary::grid::grid::MAX_GRID_AXIS;
+
+/// Zero rows remove just the emission payload. Keep the same clean panes, geometry and mode so
+/// the plan's key, pane and damage allocations cancel out of each comparison.
+#[test]
+fn full_and_noop_row_masks_add_no_per_pane_allocations() {
+    let measurements = [1_u32, 4, 32].map(|pane_count| {
+        let mut frame = facts(false);
+        frame.window.width = 100 * pane_count;
+        let counts = [0, 1, 24, MAX_GRID_AXIS].map(|rows| {
+            let inputs: Vec<_> = (0..pane_count)
+                .map(|index| PaneMetadata {
+                    rows,
+                    rect: PixelRect { x: (100 * index) as i32, y: 0, w: 100, h: 84 },
+                    is_active: index == 0,
+                    ..live_pane(u64::from(index) + 1, 1)
+                })
+                .collect();
+            let warm = FramePlan::build(frame.clone(), inputs.clone(), None);
+            [RenderMode::Full, RenderMode::Noop].map(|mode| {
+                let full = mode == RenderMode::Full;
+                let previous = (!full).then_some(&warm.key);
+                let (frame_facts, metadata) = (frame.clone(), inputs.clone());
+                let (plan, allocations) = crate::lib_tests::allocations_of(|| {
+                    FramePlan::build(frame_facts, metadata, previous)
+                });
+                assert_eq!(plan.mode, mode);
+                assert_eq!(plan.panes.len(), inputs.len());
+                for (index, pane) in plan.panes.iter().enumerate() {
+                    assert_eq!(pane.emit_rows.len(), usize::from(rows));
+                    assert!(pane.emit_rows.iter().all(|&emit| emit == full));
+                    assert_eq!(
+                        plan.acknowledged_rows(index, pane.id, 1),
+                        full.then_some(sonicterm_render_model::AckRows::All)
+                    );
+                }
+                allocations
+            })
+        });
+        eprintln!(
+            "panes={pane_count} rows=[0,1,24,{MAX_GRID_AXIS}] allocations[Full,Noop]={counts:?}"
+        );
+        counts
+    });
+    for counts in measurements {
+        assert!(counts[0].iter().all(|&count| count > 0), "the counter sees plan storage");
+        assert_eq!(counts, [counts[0]; 4]);
+    }
+}
+
+/// Planner metadata can exceed the grid limit. The last dirty slot still emits below the
+/// surface, but a wholly clipped sibling never earns a receipt, even after fallback.
+#[test]
+fn tall_row_masks_preserve_partial_edits_clipping_and_force_full() {
+    for rows in [MAX_GRID_AXIS, MAX_GRID_AXIS + 1, u16::MAX] {
+        let last = usize::from(rows) - 1;
+        let visible = PaneMetadata { rows, ..live_pane(7, 1) };
+        let clipped = PaneMetadata { rows, ..sixteen_row_pane(9, 300, None) };
+        let inputs = [visible.clone(), clipped.clone()];
+        let full = FramePlan::build(sixteen_row_facts(), inputs.clone(), None);
+        let noop = FramePlan::build(sixteen_row_facts(), inputs, Some(&full.key));
+        assert_eq!((full.mode, noop.mode), (RenderMode::Full, RenderMode::Noop));
+        for (plan, emit) in [(&full, true), (&noop, false)] {
+            for pane in &plan.panes {
+                assert_eq!(pane.emit_rows.len(), usize::from(rows));
+                assert!(pane.emit_rows.iter().all(|&value| value == emit));
+            }
+            assert_eq!(plan.acknowledged_rows(1, 9, 1), None);
+        }
+        let mut partial = seeded_edits(vec![(visible, vec![1, last]), (clipped, vec![last])]);
+        assert_eq!(partial.mode, RenderMode::Partial);
+        assert_eq!(emitted(&partial, 0), [1, last]);
+        assert!(emitted(&partial, 1).is_empty());
+        assert_eq!(partial.acknowledged_rows(0, 7, 2), Some(rows_ack([1, last])));
+        assert_eq!(partial.acknowledged_rows(1, 9, 2), None);
+        partial.force_full();
+        assert_eq!(partial.mode, RenderMode::Full);
+        for pane in &partial.panes {
+            assert_eq!(pane.emit_rows.len(), usize::from(rows));
+            assert!(pane.emit_rows.iter().all(|&emit| emit));
+        }
+        assert_eq!(partial.acknowledged_rows(0, 7, 2), Some(sonicterm_render_model::AckRows::All));
+        assert_eq!(partial.acknowledged_rows(1, 9, 2), None);
+    }
+}
 
 /// Coverage contract per mode: a Full plan emits every visible row; a Partial plan emits every
 /// row whose valid record meets the previous recolor bounds, so the tall glyph a block cursor

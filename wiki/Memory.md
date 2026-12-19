@@ -403,6 +403,11 @@ pane views, the per-row and per-run shaping buffers, and other unlisted host
 allocations remain outside `renderer_total_bytes`; the OS process reading
 includes memory beyond the charged classes.
 
+Frame plans share two static row masks, one for `Full` and one for `Noop`,
+each `MAX_GRID_AXIS` rows long. `Partial` plans and panes taller than that
+limit use masks owned by the transient plan. The renderer does not retain
+those masks between frames.
+
 While search is open, `SearchState` keeps the prepared matcher, including the
 compiled regex in regex mode. Changing the query, mode or case setting replaces
 the matcher. Literal search also stores one `u32` row number per matching row,
