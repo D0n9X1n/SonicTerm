@@ -56,16 +56,8 @@ impl GpuRenderer {
         // A frozen source owns its projection: cursor, search and selection must use the same top as its rows.
         let cursor_pane = panes.iter().find(|pane| pane.is_active).unwrap_or(&panes[0]);
         let viewport_top_abs = cursor_pane.grid.viewport_top_abs(viewport_top_abs);
-        // One pass over the panes collects the broadcast participants and the color identity, so
-        // a frame without program colors makes no extra pane scan for them.
-        let mut broadcast_participant_ids: Vec<u64> = Vec::new();
-        let mut pane_colors_digest = PaneColorsDigest::default();
-        for pane in panes.iter() {
-            if pane.is_broadcast_participant {
-                broadcast_participant_ids.push(pane.id);
-            }
-            pane_colors_digest.add(pane.id, pane.colors);
-        }
+        let (participants, pane_colors_digest) = broadcast_and_colors(panes);
+        let broadcast_participant_ids = participants.as_slice();
         // Reused while every pane's media revision matches the last frame's.
         let (retained_inline_media_bytes, inline_media_hash) = self.media_identity.figures(panes);
         self.retained_inline_media_bytes = retained_inline_media_bytes;
@@ -523,7 +515,7 @@ impl GpuRenderer {
         // currently hovered URL span.
 
         gpu_lap!("grid_walk");
-        self.assemble_decorations(geometry, inputs, scratch, &broadcast_participant_ids);
+        self.assemble_decorations(geometry, inputs, scratch, broadcast_participant_ids);
         self.assemble_status_line(geometry, inputs, scratch);
         let tab_ink = self.assemble_tabs(geometry, inputs, scratch);
         let AssemblyFields {
@@ -611,6 +603,45 @@ impl GpuRenderer {
     }
 }
 
+/// The frame key and safety borders share one ordered slice. The inline capacity limits
+/// stack storage, not the number of participants.
+#[derive(Default)]
+struct BroadcastParticipants {
+    inline: [u64; 32],
+    used: usize,
+    spill: Option<Vec<u64>>,
+}
+
+impl BroadcastParticipants {
+    fn as_slice(&self) -> &[u64] {
+        self.spill.as_deref().unwrap_or(&self.inline[..self.used])
+    }
+}
+
+/// Collect safety-border ids in draw order and fold every pane's program colors in the same pass.
+fn broadcast_and_colors(panes: &[FramePane<'_>]) -> (BroadcastParticipants, PaneColorsDigest) {
+    let mut participants = BroadcastParticipants::default();
+    let mut pane_colors_digest = PaneColorsDigest::default();
+    for pane in panes {
+        if pane.is_broadcast_participant {
+            if participants.used < participants.inline.len() {
+                participants.inline[participants.used] = pane.id;
+                participants.used += 1;
+            } else {
+                // When: inline is full, each pane can add at most one id, so one spill fits the entire frame.
+                let ids = participants.spill.get_or_insert_with(|| {
+                    let mut ids = Vec::with_capacity(panes.len());
+                    ids.extend_from_slice(&participants.inline);
+                    ids
+                });
+                ids.push(pane.id);
+            }
+        }
+        pane_colors_digest.add(pane.id, pane.colors);
+    }
+    (participants, pane_colors_digest)
+}
+
 /// Refresh diagnostic origins and hit-test geometry in plan order even when no drawing follows.
 fn record_pane_layout(
     origins: &mut Vec<(u64, [f32; 2])>,
@@ -644,6 +675,10 @@ fn record_pane_layout(
         });
     }
 }
+
+#[cfg(test)]
+#[path = "core_assemble_broadcast_tests.rs"]
+mod core_assemble_broadcast_tests;
 
 #[cfg(test)]
 #[path = "core_assemble_tests.rs"]
