@@ -188,10 +188,9 @@ impl LineStorage {
         if let LineStorage::Cluster(clusters) = self {
             let total: usize = clusters.iter().map(|cluster| cluster.count).sum();
             let mut flat = Vec::with_capacity(total);
-            for cluster in clusters.iter() {
-                for _ in 0..cluster.count {
-                    flat.push(cluster.cell.clone());
-                }
+            // Resize moves the representative into one column and clones only the other cells.
+            for cluster in clusters.drain(..) {
+                flat.resize(flat.len() + cluster.count, cluster.cell);
             }
             *self = LineStorage::Flat(flat);
         }

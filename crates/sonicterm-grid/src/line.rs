@@ -446,17 +446,7 @@ impl Line {
             // When: `matches!(self.storage, LineStorage::Flat(_))`, the write path needs no conversion.
             return;
         }
-        self.storage.expand_trimmed();
-        if let LineStorage::Cluster(clusters) = &self.storage {
-            let total: usize = clusters.iter().map(|cluster| cluster.count).sum();
-            let mut flat = Vec::with_capacity(total);
-            for cluster in clusters {
-                for _ in 0..cluster.count {
-                    flat.push(cluster.cell.clone());
-                }
-            }
-            self.storage = LineStorage::Flat(flat);
-        }
+        self.storage.to_flat();
     }
 
     /// Iterator over cells in logical order. Cluster-transparent: yields
