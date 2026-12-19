@@ -551,10 +551,12 @@ class TargetFootprintTests(unittest.TestCase):
         # Print both schemas through the public CLI, without opening any process handle.
         for args in [[], ["--live"], _TARGET]:
             with self.subTest(args=args):
-                output = io.BytesIO()
-                with mock.patch.object(soak.sys, "stdout", mock.Mock(buffer=output)):
-                    self.assertEqual(soak.main([*args, "--print-schema"]), 0)
-                schema = json.loads(output.getvalue())
+                # argparse probes the terminal; the CLI writes JSON to the binary buffer.
+                with io.TextIOWrapper(io.BytesIO(), encoding="utf-8") as stream:
+                    with mock.patch.object(soak.sys, "stdout", stream):
+                        self.assertEqual(soak.main([*args, "--print-schema"]), 0)
+                    stream.flush()
+                    schema = json.loads(stream.buffer.getvalue())
                 target = args == _TARGET
                 self.assertEqual(schema["schema_version"], "soak-harness/3" if target else "soak-harness/1")
                 for key in ("metric_fields", "sample_keys"):
