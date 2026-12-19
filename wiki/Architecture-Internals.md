@@ -433,6 +433,11 @@ transfer requires a fresh check even at the same size. The cache holds no parser
 or image handles. Each image probe releases the store after taking its list's
 `Arc`. A decoder copies the list on write only while a reader shares it.
 
+Each frame takes fresh publication handles. Up to eight entries fit inline.
+For 9–256 visible panes the window lends one empty buffer, not a cached set of
+handles. An overlapping frame gets separate storage. A rejected or dropped
+frame releases every handle before returning storage. Larger lists are temporary.
+
 A missing leaf, duplicate identity, or
 active/zoom disagreement is instead `StructuralInvalid`: no partial frame, no render
 call, and no new retry deadline. A window latch bounds its `frame_collection` warning

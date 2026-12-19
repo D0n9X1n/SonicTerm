@@ -216,7 +216,8 @@ pub(super) struct DisplayFrame {
     topology: u64,
     tree_revision: u64,
     outer: Rect,
-    pub(super) entries: smallvec::SmallVec<[DisplayEntry; 8]>,
+    pub(super) entries: layout::Entries,
+    entry_home: Option<std::rc::Rc<layout::EntryHome>>,
     pub(super) active_pos: usize,
     pub(super) tab_index: usize,
 }
@@ -235,8 +236,20 @@ impl DisplayFrame {
         outer: Rect,
     ) -> Result<Option<Self>, FrameUnavailable> {
         visit_visible_layout(window, outer, |layout| {
-            // Keep common splits inline and size a single spill to the visible panes, not hidden tabs.
-            let mut entries = smallvec::SmallVec::with_capacity(layout.rects.len());
+            // Build the lease first so a missing tail also returns empty storage.
+            let tab_index = window.tabs.active_index();
+            let (entries, entry_home) = layout::take_entries(window, layout.rects.len());
+            let mut frame = Self {
+                tab_id: window.tabs.active()?.id,
+                activation: window.tabs.activation(),
+                topology: window.redraw.cause_generation(super::redraw::RedrawCause::Topology),
+                tree_revision: window.tab_states[tab_index].tree.revision(),
+                outer,
+                entries,
+                entry_home,
+                active_pos: layout.active_pos,
+                tab_index,
+            };
             for &(id, rect) in &layout.rects {
                 let pane = window.panes.get(&id)?;
                 let view = pane.display_view()?;
@@ -246,19 +259,9 @@ impl DisplayFrame {
                     // When: display_key is staged, the next compatible publication owns the wake.
                     return None;
                 }
-                entries.push(DisplayEntry { id, rect, view: Arc::clone(view) });
+                frame.entries.push(DisplayEntry { id, rect, view: Arc::clone(view) });
             }
-            let tab_index = window.tabs.active_index();
-            Some(Self {
-                tab_id: window.tabs.active()?.id,
-                activation: window.tabs.activation(),
-                topology: window.redraw.cause_generation(super::redraw::RedrawCause::Topology),
-                tree_revision: window.tab_states[tab_index].tree.revision(),
-                outer,
-                entries,
-                active_pos: layout.active_pos,
-                tab_index,
-            })
+            Some(frame)
         })
     }
 }
@@ -993,3 +996,4 @@ mod receipts;
 #[path = "visible_frame_layout.rs"]
 mod layout;
 use layout::validate_layout;
+pub(super) use layout::EntryHome;

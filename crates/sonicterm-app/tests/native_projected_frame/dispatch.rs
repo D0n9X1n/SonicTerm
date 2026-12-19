@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[path = "allocations.rs"]
+mod allocations;
+
 impl Case {
     // Use the real App event entry on both owners. A live parser on the left is busy, while
     // the second leaf has a new installed row. The present hook must witness that same hold.
@@ -90,6 +93,9 @@ impl Case {
             "native receipt missing or serviced inside redraw: {after:?}"
         );
         ensure!(publication(&self.app, owner, sibling)? == peer, "unrelated sibling changed");
+        if std::env::var_os("SONICTERM_TEST_FRAME_ALLOCATIONS").as_deref() == Some("1".as_ref()) {
+            self.frame_allocations(deadline)?;
+        }
         Ok(Step::Done)
     }
 }

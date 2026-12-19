@@ -438,6 +438,11 @@ plan, per-row and per-run shaping buffers, and other unlisted host allocations
 remain outside `renderer_total_bytes`; the OS process reading
 includes memory beyond the charged classes.
 
+The App keeps at most one empty frame-entry buffer per window, for up to
+256 visible panes. It holds no publication handles between frames. Tab-width
+rollback is separate: a single tab fits inline, and two or more tabs use a
+temporary list. Neither buffer is part of the renderer's `frame_scratch`.
+
 Frame plans share two static row masks, one for `Full` and one for `Noop`,
 each `MAX_GRID_AXIS` rows long. `Partial` plans and panes taller than that
 limit use masks owned by the transient plan. The renderer does not retain

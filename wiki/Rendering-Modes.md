@@ -388,6 +388,14 @@ heartbeat or blocking lock is introduced. On GPU and GDI, the renderer borrows
 all visible panes together for assembly and releases the image lists before
 presentation. The retry floor stays one full frame period.
 
+The frame stores up to eight visible entries inline. Each window can reuse
+one empty buffer for 9–256 entries. It drops larger lists after the draw and
+always reads the current publication for each visible pane.
+
+Before measuring the tab bar, both roles save its displayed widths and limits.
+A single tab's record fits inline. If the frame does not present, the bar
+restores the saved geometry by tab ID and keeps the latest measurements.
+
 S13 release comparisons include 8, 16 and 32 panes beside one flood. The `Scaling`
 row reports the cost of whole-window assembly.
 

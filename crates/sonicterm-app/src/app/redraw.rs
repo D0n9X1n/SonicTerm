@@ -163,6 +163,8 @@ pub(crate) struct WindowRedrawState {
     pub(super) resize_pending: bool,
     /// A reconfigured or recreated surface not yet presented; it forces frames through a hold.
     pub(super) surface_recovery_pending: bool,
+    /// Only a visible split above inline capacity needs a home for an empty entry buffer.
+    pub(super) entry_home: std::cell::OnceCell<std::rc::Rc<super::visible_frame::EntryHome>>,
     /// Refill only when no attempt or clone still borrows the previous generations.
     generation_buffer: Option<sync::Arc<Vec<PaneGeneration>>>,
     /// Each visible pane's reset count read for the attempt in flight, credited on success.
@@ -219,6 +221,7 @@ impl Default for WindowRedrawState {
             sync_stretch_start: None,
             resize_pending: false,
             surface_recovery_pending: false,
+            entry_home: Default::default(),
             generation_buffer: None,
             attempt_sync_resets: Vec::new(),
             timeline: super::echo_timeline::WindowTimeline::default(),

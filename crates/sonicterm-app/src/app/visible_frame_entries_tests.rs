@@ -74,8 +74,34 @@ fn measured_capture(window: &WindowState) -> (Option<DisplayFrame>, u64) {
     (frame, calls.checked_sub(layout).unwrap())
 }
 
+// Inspect the first capture, not just warm allocation counts. Inline and oversized
+// frames never need a home, even if the same window draws them repeatedly.
+#[test]
+fn display_frame_entries_create_a_home_only_for_reusable_spills() {
+    use crate::app::redraw::RETAINED_PANES;
+    for child in [false, true] {
+        for visible in (1..=9).chain([RETAINED_PANES, RETAINED_PANES + 1]) {
+            let (app, owner) = split_owner(child, visible);
+            let window = &app.registry.windows[&owner];
+            assert!(window.redraw.entry_home.get().is_none(), "cold child={child} panes={visible}");
+            let reusable = (9..=RETAINED_PANES).contains(&visible);
+            for attempt in 1..=3 {
+                let frame = DisplayFrame::capture(window, OUTER).unwrap().unwrap();
+                assert_eq!(frame.entries.len(), visible);
+                assert_eq!(
+                    window.redraw.entry_home.get().is_some(),
+                    reusable,
+                    "child={child} panes={visible} attempt={attempt}"
+                );
+                drop(frame);
+                assert_eq!(window.redraw.entry_home.get().is_some(), reusable);
+            }
+        }
+    }
+}
+
 /// Ready captures own one handle per displayed pane. A missing final seed must drop
-/// every earlier handle. Only a displayed split above eight may require a heap list.
+/// every earlier handle. A warmed spill may retain storage but never a publication.
 #[test]
 fn display_frame_entries_allocate_by_visible_count_and_release_every_handle() {
     let control = CountAllocations::start();
@@ -135,12 +161,57 @@ fn display_frame_entries_allocate_by_visible_count_and_release_every_handle() {
         }
     }
     for (child, leaves, zoom, visible, ready, pending) in costs {
-        let expected = u64::from(visible > 8);
         assert_eq!(
             (ready, pending),
-            (expected, expected),
-            "child={child} leaves={leaves} zoom={zoom}"
+            (0, 0),
+            "child={child} leaves={leaves} zoom={zoom} visible={visible}"
         );
+    }
+}
+
+// A concurrent lease needs separate storage. A failed tail and an unwind must both
+// release the prefix, leaving at most one bounded empty spill for the next capture.
+#[test]
+fn display_frame_entries_reuse_after_rejection_and_unwind_but_not_while_lent() {
+    use crate::app::redraw::RETAINED_PANES;
+    for child in [false, true] {
+        for visible in [9, 16, 32, RETAINED_PANES, RETAINED_PANES + 1] {
+            let (mut app, owner) = split_owner(child, visible);
+            let window = app.registry.windows.get_mut(&owner).unwrap();
+            let first = DisplayFrame::capture(window, OUTER).unwrap().unwrap();
+            let first_id = first.entries[0].id;
+            let last_id = first.entries.last().unwrap().id;
+            let view = Arc::clone(&first.entries[0].view);
+            let owners = Arc::strong_count(&view);
+            let (second, calls) = measured_capture(window);
+            let second = second.unwrap();
+            assert_eq!(calls, 1, "the held list cannot be overwritten");
+            assert_ne!(first.entries.as_ptr(), second.entries.as_ptr());
+            assert_eq!(Arc::strong_count(&view), owners + 1);
+            drop(second);
+            let expected = u64::from(visible > RETAINED_PANES);
+            window.panes.get_mut(&last_id).unwrap().hide_display();
+            for _ in 0..2 {
+                let (pending, calls) = measured_capture(window);
+                assert!(pending.is_none());
+                assert_eq!(calls, expected, "pending child={child} panes={visible}");
+                assert_eq!(Arc::strong_count(&view), owners);
+            }
+            window.panes.get_mut(&last_id).unwrap().activate_display();
+            let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _frame = DisplayFrame::capture(window, OUTER).unwrap().unwrap();
+                panic!("renderer abandoned the frame");
+            }));
+            assert!(unwind.is_err());
+            assert_eq!(Arc::strong_count(&view), owners);
+            let (restored, calls) = measured_capture(window);
+            assert_eq!(calls, expected, "restored child={child} panes={visible}");
+            assert_eq!(restored.unwrap().entries.len(), visible);
+            assert_eq!(first.entries[0].id, first_id);
+            assert!(Arc::ptr_eq(&view, &first.entries[0].view));
+            drop(first);
+            assert_eq!(Arc::strong_count(&view), owners - 1);
+        }
     }
 }
 

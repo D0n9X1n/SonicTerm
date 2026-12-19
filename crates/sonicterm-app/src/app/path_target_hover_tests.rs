@@ -76,6 +76,102 @@ fn frozen_hover_rechecks_the_pointed_history_id_in_both_directions() {
     assert_eq!(drained_probes(&mailbox), 0);
 }
 
+// A live RIS can precede the next installed frame. Feedback follows the pixels, but
+// clicks must never borrow the old destination, even while a cached hit is visible.
+#[test]
+fn projected_history_link_hover_matches_the_registry_on_each_side_of_reset() {
+    use crate::app::redraw::redraw_dispatch_tests::{fake_now, set_fake_now, test_base};
+    use sonicterm_gpu::core::{FrameOutcome, PresentOutcome};
+    use sonicterm_render_model::SnapshotSource;
+    use sonicterm_ui::pane::Rect;
+
+    for child in [false, true] {
+        let (mut app, detached, child_pane, mailbox) = counted_hover_app(40, 4);
+        let (owner, pane) = if child {
+            (detached, child_pane)
+        } else {
+            let main = app.__test_seed_tab("hover");
+            (app.__test_main_window_id().unwrap(), main)
+        };
+        let outer = Rect::new(0.0, 0.0, 400.0, 80.0);
+        assert!(app.__test_set_child_pane_viewport(owner, outer, 10.0, 20.0));
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        window.cursor_pos = (15.0, 10.0);
+        let parser = Arc::clone(&window.panes[&pane].parser);
+        parser.lock().resize(40, 4);
+        app.__test_publish_pane_output(
+            owner,
+            pane,
+            b"\x1b]8;;https://shown.example/\x07https://label.example/\x1b]8;;\x07\r\n\r\n\r\n\r\n",
+        );
+        let shown = published_hover_view(&mut app, pane, Some(0));
+        let link = shown.payload.grid.row_at_abs(0).unwrap()[1].hyperlink().unwrap();
+        let target = app.cell_target_at(owner, pane, 0, 1).unwrap();
+        assert!(target.explicit_hyperlink);
+        assert_eq!(target.display, "https://shown.example/");
+        set_fake_now(test_base());
+        app.__test_set_dispatch_clock(fake_now);
+        let draw = |app: &mut App, resolved: bool, cached: bool| {
+            set_fake_now(fake_now() + std::time::Duration::from_secs(1));
+            let before = hover_counts(app);
+            let frame = app.capture_display_frame(owner, outer).unwrap().unwrap();
+            let view = &frame.entries[0].view.payload;
+            assert_eq!(view.grid.identity(), shown.payload.grid.identity());
+            assert_eq!(
+                view.grid.row_content_seq_at_abs(0),
+                shown.payload.grid.row_content_seq_at_abs(0)
+            );
+            assert_eq!(view.grid.row_at_abs(0).unwrap()[1].hyperlink(), Some(link));
+            assert_eq!(view.facts.hyperlink(link).is_some(), resolved);
+            assert!(app.admit_installed_redraw(owner));
+            let result = app
+                .present_projected(
+                    owner,
+                    &frame,
+                    &Default::default(),
+                    &Default::default(),
+                    |app, source| {
+                        let window = &app.registry.windows[&owner];
+                        assert_eq!(window.hover_link, resolved);
+                        assert_eq!(
+                            window.hovered_url.as_ref().map(|hit| hit.url.as_str()),
+                            resolved.then_some("https://shown.example/")
+                        );
+                        assert!(window.link_preview.is_none());
+                        source.lend(|panes| {
+                            assert_eq!(panes[0].id, pane);
+                            assert_eq!(
+                                panes[0].grid.row_at_abs(0).unwrap()[1].hyperlink(),
+                                Some(link)
+                            );
+                        });
+                        FrameOutcome { outcome: PresentOutcome::Presented, receipts: Vec::new() }
+                    },
+                    |_, _| panic!("no receipts"),
+                )
+                .unwrap();
+            assert!(matches!(result, Some(PresentOutcome::Presented)));
+            assert_eq!(
+                hover_counts(app),
+                (before.0 + 1, before.1 + u64::from(!cached), before.2 + u64::from(cached))
+            );
+        };
+        draw(&mut app, true, false);
+        draw(&mut app, true, true);
+        app.__test_publish_pane_output(owner, pane, b"\x1bc");
+        assert!(app.cell_target_at(owner, pane, 0, 1).is_none());
+        assert_eq!(app.hover_lookup(owner, pane, 0, 1), Ok(None));
+        // The live miss must not hide a destination still shown by the admitted lease.
+        draw(&mut app, true, false);
+        assert!(app.cell_target_at(owner, pane, 0, 1).is_none());
+        assert!(app.registry.pane_mut(pane).unwrap().adopt_display_view());
+        draw(&mut app, false, false);
+        draw(&mut app, false, true);
+        assert!(app.cell_target_at(owner, pane, 0, 1).is_none());
+        assert_eq!(drained_probes(&mailbox), 0);
+    }
+}
+
 /// Metadata alone changes which local path the same printed cells describe. A remote
 /// authority is not a trusted working directory, even when the display path looks local.
 #[test]

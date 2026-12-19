@@ -232,6 +232,45 @@ fn every_pointer_move_and_leave_is_recorded_before_any_handler() {
     assert!(record < overlay && overlay < child_route, "the pointer is recorded first");
 }
 
+// Every projected draw snapshots the tab bar before measuring it. A single tab must
+// retain full rollback semantics without needing a heap list, even when its title changes.
+#[test]
+fn projected_frame_allocations_single_tab_width_rollback() {
+    use crate::lib_tests::CountAllocations;
+    use sonicterm_ui::tabs::{Tab, TabBar};
+    let mut costs = Vec::new();
+    for count in [0, 1, 2, 32] {
+        let mut tabs = TabBar::new();
+        for index in 0..count {
+            tabs.push(Tab::new(format!("tab {index}")));
+        }
+        tabs.refresh_content_widths(Instant::now(), false, 1, false, ten_px_per_char);
+        let original = tabs.laid_out_widths();
+        let counter = CountAllocations::start();
+        let drawn = std::hint::black_box(tabs.laid_out_widths());
+        let cost = (counter.count(), counter.peak_bytes());
+        drop(counter);
+        costs.push((count, cost));
+        tabs.set_active_title("a different and much longer title");
+        tabs.refresh_content_widths(Instant::now(), false, 2, false, ten_px_per_char);
+        if count != 0 {
+            assert_ne!(tabs.laid_out_widths(), original);
+        }
+        let counter = CountAllocations::start();
+        settle_tab_widths(&mut tabs, drawn, &PresentOutcome::AtlasRetry);
+        assert_eq!((counter.count(), counter.peak_bytes()), (0, 0));
+        drop(counter);
+        assert_eq!(tabs.laid_out_widths(), original);
+        assert_eq!(tabs.has_held_content_widths(), count != 0);
+    }
+    eprintln!("TabBar::laid_out_widths (tabs, (calls, requested bytes)): {costs:?}");
+    assert_eq!(costs[0].1, (0, 0));
+    assert_eq!(costs[1].1, (0, 0));
+    let (pair_calls, pair_bytes) = costs[2].1;
+    assert_eq!(pair_calls, 1);
+    assert_eq!(costs[3].1, (1, pair_bytes * 16));
+}
+
 #[test]
 fn failed_remeasurement_keeps_both_windows_hit_and_drop_geometry() {
     // A failed draw on one window must neither move its hit targets nor discard the

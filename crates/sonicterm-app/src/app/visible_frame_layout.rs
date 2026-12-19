@@ -1,6 +1,45 @@
 //! Validate the entire visible layout before borrowing publications or probing images.
 
 use super::*;
+use std::rc::Rc;
+
+const INLINE_ENTRIES: usize = 8;
+pub(in crate::app) type Entries = smallvec::SmallVec<[DisplayEntry; INLINE_ENTRIES]>;
+
+// Only the event loop lends these buffers. The cell holds no publications between draws.
+#[derive(Default)]
+pub(in crate::app) struct EntryHome(std::cell::Cell<Vec<DisplayEntry>>);
+
+impl std::fmt::Debug for EntryHome {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("EntryHome")
+    }
+}
+
+// Taking the buffer, not a borrow, lets a second capture coexist with a held frame.
+pub(super) fn take_entries(
+    window: &WindowState,
+    visible: usize,
+) -> (Entries, Option<Rc<EntryHome>>) {
+    if !(INLINE_ENTRIES + 1..=crate::app::redraw::RETAINED_PANES).contains(&visible) {
+        // When: visible fits inline or exceeds the retained limit, leave the warm spill alone.
+        return (Entries::with_capacity(visible), None);
+    }
+    let home = window.redraw.entry_home.get_or_init(Rc::default);
+    let mut spare = home.0.take();
+    spare.reserve_exact(visible);
+    (Entries::from_vec(spare), Some(Rc::clone(home)))
+}
+
+// Lifecycle: DisplayFrame releases all entries before returning empty storage to entry_home, even on unwind.
+impl Drop for DisplayFrame {
+    fn drop(&mut self) {
+        if let Some(home) = &self.entry_home {
+            self.entries.clear();
+            home.0.set(std::mem::take(&mut self.entries).into_vec());
+        }
+    }
+}
 
 /// Validate live topology using ids only; hidden parser and image state is never read.
 pub(super) fn validate_layout(
