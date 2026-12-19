@@ -373,6 +373,30 @@ fn unbracketed_output_flushes_on_size_age_quiet_and_disconnect() {
     assert_eq!(sends.len(), 4, "a disconnect flushes pending output");
 }
 
+/// Sub-quiet batches keep one burst pending. The worker must not schedule a quiet wake past
+/// the oldest byte's age limit, even if the next wait is computed at or beyond that limit.
+#[test]
+fn unbracketed_pending_age_bounds_the_scheduled_quiet_wait() {
+    let (_pane, handles) = pane_and_worker_handles();
+    let mut flush = OutputFlush::new(1, &handles);
+    let mut sends = Vec::new();
+    let start = test_base();
+    let at = |micros| start + Duration::from_micros(micros);
+    let waits = [0, 2_000, 4_000, 5_000, 6_000, 7_000, 7_999].map(|micros| {
+        worker_step(&handles, &mut flush, b"x", at(micros), &mut sends);
+        flush.wait(at(micros))
+    });
+    assert!(sends.is_empty(), "no quiet gap or age threshold during the burst");
+    // No new batch: after_batch would itself flush at the limit, hiding an overdue wait.
+    let due = [8_000, 8_001].map(|micros| flush.wait(at(micros)));
+    assert_eq!(waits, [3_000, 3_000, 3_000, 3_000, 2_000, 1_000, 1].map(Duration::from_micros));
+    assert_eq!(due, [Duration::ZERO; 2]);
+    flush.on_quiet(&handles, at(8_001), || sends.push(0));
+    assert_eq!(sends.len(), 1);
+    assert_eq!(flush.wait(at(8_001)), PANE_IDLE_WAIT);
+    flush.on_quiet(&handles, at(8_001), || panic!("idle worker sent twice"));
+}
+
 /// An inconsistent deadline tag yields the expired fallback, not a cacheable deadline.
 /// An epoch with the same published low bits must also replace a valid earlier hold.
 #[test]

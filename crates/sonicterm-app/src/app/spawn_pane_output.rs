@@ -33,7 +33,10 @@ impl OutputFlush {
             return deadline.saturating_duration_since(now);
         }
         if self.pending {
-            crate::app::PTY_REDRAW_QUIESCENT
+            // A new quiet wait must not extend the oldest pending batch's deadline.
+            let age = now.saturating_duration_since(self.pending_since.unwrap_or(now));
+            let remaining = crate::app::PTY_REDRAW_MAX_LATENCY.saturating_sub(age);
+            crate::app::PTY_REDRAW_QUIESCENT.min(remaining)
         } else {
             // When: `self.pending` is false and nothing is held, park until output or exit arrives.
             PANE_IDLE_WAIT

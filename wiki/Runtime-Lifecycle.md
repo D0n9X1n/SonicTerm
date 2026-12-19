@@ -352,8 +352,14 @@ missing source never falls through to a different terminal.
 
 ### Redraw and wait lifecycle
 
-A pane VT worker coalesces output and, after 128 KiB, 8 ms maximum age, or 3 ms
-of quiet, sends `UserEvent::PaneOutput`; at most one is outstanding per pane. Each pane owns an `Arc<AtomicU64>` output generation and a plain observed
+Outside a synchronized-output hold, the pane VT worker checks pending output
+after each batch. It flushes at 128 KiB or 8 ms, or when a quiet wait expires.
+The worker requests at most 3 ms per wait, capped by the time left in the 8 ms
+since it received the first pending nonempty batch.
+This bounds the requested wait, not when the worker wakes or an echo appears.
+At most one `UserEvent::PaneOutput` is outstanding per pane.
+
+Each pane owns an `Arc<AtomicU64>` output generation and a plain observed
 generation; both travel with its `PaneState` on transfer. The worker publishes a
 Release increment only after a nonempty batch has returned from parser, media,
 and host-event processing. The event-loop thread acknowledges the pane in the window that holds it now,
