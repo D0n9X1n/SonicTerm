@@ -132,10 +132,16 @@ The callback records the peak and last pressure levels in one atomic byte. The f
 pending signal wakes the loop through the proxy without requesting a redraw.
 There is no polling or dedicated thread. The callback has no `App` pointer.
 
-Session shutdown closes the mailbox before cancelling and releasing the source.
-Dispatch frees the callback context after outstanding handlers finish. Runtime
-smoke runs without the source. If registration fails or the source is unavailable
-(Windows and Linux), ordinary pool sizing still applies. See [Memory](Memory).
+Linux uses the same registration gate. Two `/proc/pressure/memory` descriptors
+watch 200 ms of `some` or 100 ms of `full` stall time per two seconds. The shared
+async-io reactor watches an epoll set for priority events. No per-session thread
+or periodic poll is needed. Each wake carries a warning or critical pulse.
+
+Session shutdown closes the mailbox before releasing the source. Dispatch frees
+the callback context after outstanding handlers finish; Linux closes the trigger
+descriptors. Runtime smoke runs without the source. If registration fails or no
+listener is available (including Windows), ordinary pool sizing and sampled
+retention rules still apply. See [Memory](Memory).
 
 ### Display link
 

@@ -6,6 +6,12 @@ use sonicterm_gpu::recovery::RecoveryPhase;
 #[cfg(target_os = "macos")]
 #[path = "warm_window_pool_macos.rs"]
 mod native;
+#[cfg(target_os = "linux")]
+#[path = "warm_window_pool_linux.rs"]
+mod native;
+#[cfg(windows)]
+#[path = "warm_window_pool_windows.rs"]
+mod native;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum PressureLevel {
@@ -33,7 +39,7 @@ struct PressureMailbox(std::sync::atomic::AtomicU8);
 impl PressureMailbox {
     const CLOSED: u8 = 0x80;
 
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", target_os = "linux", test))]
     fn publish(&self, mask: usize) -> bool {
         let flags = (mask & 0x07) as u8;
         if flags == 0 {
@@ -86,6 +92,16 @@ impl PressureMailbox {
     }
 }
 
+/// Sampled retention and OS notifications recover independently. Neither grants permission
+/// to refill while the other still applies, and neither needs a separate wake.
+#[derive(Default)]
+enum RetentionPressure {
+    #[default]
+    Normal,
+    Elevated,
+    Cooling(Instant),
+}
+
 /// Only the event loop owns the pool, the active pressure level and its lazy return to normal.
 #[derive(Default)]
 pub(super) struct WarmPressure {
@@ -93,12 +109,35 @@ pub(super) struct WarmPressure {
     started: bool,
     attempted: bool,
     level: PressureLevel,
+    retention: RetentionPressure,
     normal_since: Option<Instant>,
-    #[cfg(target_os = "macos")]
+    // Record an allowance only for a new notification, never for an ordinary idle turn.
+    native_pass: Option<(Instant, usize)>,
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     source: Option<native::PressureSource>,
 }
 
 impl WarmPressure {
+    /// Use one process media envelope as the soft trigger and leave a quarter for regrowth.
+    /// A falling ledger is a policy input, never evidence of physical memory returned.
+    pub(super) fn sample_retention(&mut self, bytes: usize, now: Instant) -> bool {
+        use RetentionPressure::{Cooling, Elevated, Normal};
+        const HIGH: usize = media::MAX_PROCESS_INLINE_MEDIA_BYTES;
+        const LOW: usize = HIGH / 4 * 3;
+        self.retention = match self.retention {
+            Normal if bytes < HIGH => Normal,
+            _ if bytes > LOW => Elevated,
+            Cooling(since)
+                if now.saturating_duration_since(since) >= retention::RETENTION_SAMPLE_INTERVAL =>
+            {
+                Normal
+            }
+            Cooling(since) => Cooling(since),
+            _ => Cooling(now),
+        };
+        matches!(self.retention, Elevated)
+    }
+
     fn maintain<T>(
         &mut self,
         spares: &mut Vec<T>,
@@ -119,9 +158,22 @@ impl WarmPressure {
             // When: startup or smoke owns the topology, only the ordinary pool limits apply.
             return true;
         }
-        let (peak, last) = self.mailbox.take().unwrap_or((self.level, self.level));
-        if peak == PressureLevel::Critical {
-            // Critical also applies to a spare returned by a failed promotion between passes.
+        let batch = self.mailbox.take();
+        let (peak, last) = batch.unwrap_or((self.level, self.level));
+        if batch.is_some() && peak != PressureLevel::Normal {
+            // Escalation can spend only the difference inside the same cooldown.
+            let limit = if peak == PressureLevel::Critical { 2 } else { 1 };
+            let (start, spent) = self
+                .native_pass
+                .filter(|(start, _)| {
+                    now.saturating_duration_since(*start) < retention::RETENTION_SAMPLE_INTERVAL
+                })
+                .unwrap_or((now, 0));
+            self.native_pass = Some((start, spent.max(limit)));
+        }
+        if peak == PressureLevel::Critical || matches!(self.retention, RetentionPressure::Elevated)
+        {
+            // A spare returned by a failed promotion is also expendable while pressure persists.
             spares.clear();
         }
         if peak != PressureLevel::Normal || self.level != PressureLevel::Normal {
@@ -129,13 +181,14 @@ impl WarmPressure {
             self.normal_since = (last == PressureLevel::Normal).then_some(now);
         }
         self.level = last;
-        self.level == PressureLevel::Normal
+        matches!(self.retention, RetentionPressure::Normal)
+            && self.level == PressureLevel::Normal
             && self
                 .normal_since
                 .is_none_or(|since| now.saturating_duration_since(since) >= Duration::from_secs(30))
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn register(&mut self, wake: impl Fn() + Send + Sync + 'static) -> bool {
         if self.attempted {
             // When: attempted, a duplicate registration or shutdown must not replace the source.
@@ -146,7 +199,7 @@ impl WarmPressure {
         self.source.is_some()
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     fn register(&mut self, _wake: impl Fn()) -> bool {
         self.attempted = true;
         false
@@ -154,11 +207,11 @@ impl WarmPressure {
 
     #[cfg(test)]
     fn is_registered(&self) -> bool {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         {
             self.source.is_some()
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         {
             false
         }
@@ -167,8 +220,10 @@ impl WarmPressure {
     pub(super) fn shutdown(&mut self) {
         self.attempted = true;
         self.mailbox.0.store(PressureMailbox::CLOSED, Ordering::SeqCst);
-        #[cfg(target_os = "macos")]
-        drop(self.source.take());
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        {
+            self.source = None;
+        }
     }
 }
 
@@ -187,14 +242,31 @@ impl App {
         phase: RecoveryPhase,
     ) -> bool {
         let now = self.dispatch_now();
-        self.services.warm_pressure.maintain(
+        let service = &mut self.services.warm_pressure;
+        #[cfg(target_os = "linux")]
+        if let Some(source) = &service.source {
+            if let Err(error) = source.drain(&service.mailbox) {
+                // Close the descriptors rather than repeatedly waking on a failed source.
+                service.source = None;
+                tracing::debug!(target: "memory", %error, "memory pressure source stopped");
+            }
+        }
+        let previous = service.native_pass;
+        let allowed = service.maintain(
             &mut self.registry.warm_window_pool,
             target,
             device_ready,
             phase,
             self.services.runtime_smoke.is_some(),
             now,
-        )
+        );
+        if let Some((start, limit)) = service.native_pass.filter(|pass| Some(*pass) != previous) {
+            let spent = previous.filter(|prior| prior.0 == start).map_or(0, |prior| prior.1);
+            // Log the allowance, not a release: no covered owner may be eligible.
+            tracing::info!(target: "memory", owner_limit = limit - spent, critical = limit == 2, "native pressure admission");
+            self.reclaim_covered_owners(now, limit - spent);
+        }
+        allowed
     }
 
     pub(super) fn register_warm_pressure(&mut self) {

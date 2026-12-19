@@ -3,6 +3,191 @@
 use super::super::retention_tests::*;
 use super::*;
 
+/// Distinct charged classes contribute once, not once per ancestor. Synthetic reservations
+/// change the pressure signal without allocating the corresponding payloads.
+fn pressure_charge(
+    app: &App,
+    class: ResourceClass,
+    bytes: usize,
+) -> sonicterm_resource::Reservation {
+    app.governor
+        .try_reserve(app.governor.root_owner(), class, ResourceAmount { bytes, items: 1 })
+        .unwrap()
+}
+
+/// Enter at the high mark, stay latched through the band and require a full interval
+/// below the low mark. The fixture uses the native spare admission and real sample cadence.
+#[test]
+fn coordinated_reclaim_holds_regrowth_across_chatter_and_cooldown() {
+    use sonicterm_gpu::recovery::RecoveryPhase;
+    let mut app = app_with_private_pools();
+    let base = test_base();
+    app.__test_set_dispatch_clock(fake_now);
+    let allowed = |app: &mut App, seconds| {
+        let now = base + Duration::from_secs(seconds);
+        set_fake_now(now);
+        app.sample_pane_retention(now);
+        app.warm_pressure_admission(1, true, RecoveryPhase::Active)
+    };
+    let high = crate::app::media::MAX_PROCESS_INLINE_MEDIA_BYTES;
+    let low = high * 3 / 4;
+    let floor = pressure_charge(&app, ResourceClass::GridHistory, low);
+    let band = pressure_charge(&app, ResourceClass::PtyInput, high - low - 1);
+    assert!(allowed(&mut app, 0));
+    let peak = pressure_charge(&app, ResourceClass::GridVisible, 1);
+    assert!(allowed(&mut app, 29), "no extra sample between maintenance passes");
+    assert!(!allowed(&mut app, 30));
+    drop(peak);
+    assert!(!allowed(&mut app, 60), "inside the band");
+    drop(band);
+    assert!(!allowed(&mut app, 90), "first low sample starts cooldown");
+    let rebound = pressure_charge(&app, ResourceClass::PtyOutput, 1);
+    assert!(!allowed(&mut app, 120), "a rebound cancels the cooldown");
+    drop(rebound);
+    assert!(!allowed(&mut app, 150));
+    assert!(!allowed(&mut app, 179));
+    assert!(allowed(&mut app, 180));
+    drop(floor);
+    assert_eq!(app.__test_governor_snapshot_root().process_amount.bytes, 0);
+}
+
+/// Pressure can release rebuildable storage for covered owners. Never touch the foreground,
+/// a request in flight, or live reset credits. No history or parser mutation pays for this.
+#[test]
+fn coordinated_reclaim_only_releases_inactive_scratch() {
+    let mut app = app_with_private_pools();
+    let base = test_base();
+    let foreground = app.__test_seed_child_window(&["front"]);
+    let covered = app.__test_seed_child_window(&["covered"]);
+    let busy = app.__test_seed_child_window(&["busy"]);
+    app.__test_set_frontmost_window(Some(foreground));
+    for owner in [foreground, covered, busy] {
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        window.redraw.entry_home.get_or_init(Default::default);
+        window.redraw.attempt_sync_resets.reserve_exact(16);
+        window.redraw.observe_native_occlusion(true, base);
+        window.redraw.request_in_flight = owner == busy;
+        window.panes.values().next().unwrap().parser.lock().grid_mut().scroll_up(2);
+    }
+    let pending = app.registry.windows.get_mut(&busy).unwrap();
+    pending.redraw.attempt_sync_resets.push((pending.tab_states[0].active_pane, 3));
+    app.sample_pane_retention(base);
+    assert!(app.registry.windows[&covered].redraw.entry_home.get().is_some());
+    let _pressure = pressure_charge(
+        &app,
+        ResourceClass::PtyOutput,
+        crate::app::media::MAX_PROCESS_INLINE_MEDIA_BYTES,
+    );
+    app.sample_pane_retention(base + RETENTION_SAMPLE_INTERVAL);
+    for owner in [foreground, covered, busy] {
+        let window = &app.registry.windows[&owner];
+        assert_eq!(window.redraw.entry_home.get().is_none(), owner == covered);
+        assert_eq!(window.redraw.attempt_sync_resets.capacity() == 0, owner == covered);
+        let parser = window.panes.values().next().unwrap().parser.lock();
+        assert_eq!(parser.grid().scrollback_len(), 2);
+        assert_eq!(parser.grid().budget_trimmed_rows(), 0);
+    }
+    let busy = &app.registry.windows[&busy];
+    assert_eq!(busy.redraw.attempt_sync_resets, [(busy.tab_states[0].active_pane, 3)]);
+    assert!(busy.redraw.request_in_flight);
+}
+
+/// Moving a busy pane while two readers share displaced data must move its charge once.
+/// Dropping a ledger entry is not a physical release: both the pin and its bytes survive.
+#[test]
+fn coordinated_reclaim_reparenting_and_ledger_only_release_preserve_in_flight_rows() {
+    let mut app = app_with_private_pools();
+    let pane_id = app.__test_seed_tab("move");
+    let main = app.__test_main_window_id().unwrap();
+    let child = app.__test_seed_child_window(&[]);
+    let parser = Arc::clone(&app.registry.pane(pane_id).unwrap().parser);
+    // Detaching revokes the installed seed: its slots and the blank row displaced by
+    // 'x' leave together. The two later readers independently pin the row displaced by 'y'.
+    let empty = sonicterm_grid::grid::ViewRetention::default().retained_amount();
+    let (first, second, lease, seed_bytes, slots) = {
+        let mut parser = parser.lock();
+        let grid = parser.grid_mut();
+        let lease = grid.view_retention();
+        grid.scroll_up(1);
+        grid.row_mut(0)[0].ch = 'x';
+        let seed_bytes = lease.retained_amount().bytes - empty.bytes;
+        let first = grid.freeze_view(None);
+        let slots = grid.view_allocation_bytes(None);
+        assert!(seed_bytes > slots);
+        let second = grid.freeze_view(None);
+        grid.row_mut(0)[0].ch = 'y';
+        (first, second, lease, seed_bytes, slots)
+    };
+    let base = test_base();
+    let pressure = pressure_charge(
+        &app,
+        ResourceClass::PtyInput,
+        crate::app::media::MAX_PROCESS_INLINE_MEDIA_BYTES,
+    );
+    app.sample_pane_retention(base);
+    let held = lease.retained_amount();
+    let charges = app.__test_pane_charges(main, pane_id).unwrap();
+    let root = app.__test_governor_snapshot_root().process_amount;
+    let guard = parser.lock();
+    assert!(app.__test_move_pane_between_windows(main, child, pane_id));
+    assert_eq!(app.__test_pane_charges(child, pane_id), Some(charges));
+    assert_eq!(app.__test_governor_snapshot_root().process_amount, root);
+    drop(guard);
+    assert!(app.registry.pane(pane_id).unwrap().display_view().is_none());
+    let detached = ResourceAmount { bytes: held.bytes - seed_bytes, items: 0 };
+    assert_eq!(lease.retained_amount(), detached);
+    drop(pressure);
+    assert!(app.__test_governor_snapshot_root().process_amount.bytes < root.bytes);
+    assert_eq!(lease.retained_amount(), detached);
+    assert_eq!(first.row_at_abs(1).unwrap()[0].ch, 'x');
+    drop(first);
+    let one = lease.retained_amount().bytes;
+    assert_eq!(second.row_at_abs(1).unwrap()[0].ch, 'x');
+    drop(second);
+    assert_eq!(detached.bytes - one, slots);
+    assert_eq!(one - empty.bytes, seed_bytes, "the two displaced plain rows cost the same");
+    assert_eq!(lease.retained_amount(), empty);
+    app.sample_pane_retention(base + RETENTION_SAMPLE_INTERVAL);
+    let current = measure_pane(seeded_pane(&app, child, pane_id)).unwrap();
+    assert_eq!(app.__test_pane_charge_total(child, pane_id), Some(current.total().bytes));
+    assert_eq!(current.grid_history.items, 1);
+    assert_eq!(parser.lock().grid().row(0)[0].ch, 'y');
+}
+
+/// At most one newly covered owner gets early reclamation per sample. No GPU is
+/// attached, so only the actual scratch release can prove which owner was selected.
+#[test]
+fn coordinated_reclaim_bounds_early_covered_work_and_skips_busy_owners() {
+    let mut app = app_with_private_pools();
+    let base = test_base();
+    let main_pane = app.__test_seed_tab("focused");
+    let main = app.registry.main_window_id.unwrap();
+    let busy = app.__test_seed_child_window(&["retry"]);
+    let candidates = ["one", "two"].map(|title| app.__test_seed_child_window(&[title]));
+    app.__test_set_frontmost_window(Some(main));
+    for window in app.registry.windows.values_mut() {
+        window.redraw.observe_native_occlusion(true, base);
+        window.redraw.entry_home.get_or_init(Default::default);
+    }
+    app.registry.windows.get_mut(&busy).unwrap().redraw.request_in_flight = true;
+    let _pressure = pressure_charge(
+        &app,
+        ResourceClass::GridVisible,
+        crate::app::media::MAX_PROCESS_INLINE_MEDIA_BYTES,
+    );
+    app.sample_pane_retention(base);
+    let selected = candidates
+        .into_iter()
+        .filter(|id| app.registry.windows[id].redraw.entry_home.get().is_none())
+        .count();
+    assert_eq!(selected, 1);
+    for owner in [main, busy] {
+        assert!(app.registry.windows[&owner].redraw.entry_home.get().is_some());
+    }
+    assert!(app.registry.windows[&main].panes.contains_key(&main_pane));
+    assert_eq!(app.diagnostics.trim_seq, 0, "no successful device release");
+}
+
 /// The age rule: 29 s of cover is too recent, 30 s passes every rule up to the renderer, and the
 /// hook's rule ignores the age entirely. A covered window with a live device is eligible.
 #[test]

@@ -373,6 +373,22 @@ impl Probe {
 }
 
 impl Probe {
+    /// Sample the covered-window workload outside its meters. The lifetime peak may
+    /// predate GO; only a separate native pressure event establishes actual pressure.
+    fn recovery_footprint(&self, boundary: &str) {
+        if !CHECKPOINT_MEMORY || self.plan.scenario != "S12" {
+            // When: CHECKPOINT_MEMORY is off or the scenario has no S12 cover, skip diagnostic reads.
+            return;
+        }
+        let reading = sonicterm_logging::process_report::sample_footprint();
+        if reading.current_label == "physical footprint" {
+            tracing::info!(target: LOG_TARGET, boundary,
+                phys_footprint_bytes = ?reading.current.bytes(),
+                lifetime_peak_phys_footprint_bytes = ?reading.peak.bytes(),
+                "physical recovery checkpoint");
+        }
+    }
+
     /// Start a measured phase; the first one writes GO for every role just before it starts.
     pub(super) fn begin_phase(&mut self, event_loop: &ActiveEventLoop, phase: &PhaseSpec) {
         if let Some(updates) = phase.updates {
@@ -388,6 +404,7 @@ impl Probe {
             && matches!(phase.kind, scenarios::PhaseKind::Transition)
             && matches!(phase.end, PhaseEnd::Sentinels(_));
         if releasing {
+            self.recovery_footprint("before-load");
             if let Err(reason) = self.release_roles(awaits_output, Self::release_role) {
                 // When: a role's GO could not be written, the run cannot measure what it prints.
                 self.invalidate(event_loop, reason);
@@ -515,6 +532,7 @@ impl Probe {
         let ended_at = self.barrier.and_then(|barrier| barrier.done_at()).unwrap_or(now);
         let ended_unix_s = unix_now() - now.saturating_duration_since(ended_at).as_secs_f64();
         self.phase_ends.push((phase.name, ended_at, ended_unix_s));
+        self.recovery_footprint(phase.name);
         if self.efficiency.is_some() {
             let elapsed = self
                 .guard_window

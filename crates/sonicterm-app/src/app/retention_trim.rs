@@ -104,6 +104,82 @@ impl super::super::App {
         }
     }
 
+    /// Read the process ledger once, including still-owned teardown work, then add the
+    /// uncharged renderer heaps. Never sum window and pane charges into the root twice.
+    pub(super) fn reclaim_inactive_storage(&mut self, now: Instant) {
+        let Ok(root) = self.governor.snapshot(self.governor.root_owner()) else {
+            // When: a root snapshot fails, an unknown reading cannot clear a pressure hold.
+            return;
+        };
+        let renderers = self
+            .registry
+            .windows
+            .values()
+            .filter_map(|window| window.renderer.as_ref())
+            .chain(self.registry.warm_window_pool.iter().map(|warm| &warm.renderer));
+        let bytes = renderers.fold(root.process_amount.bytes, |sum, renderer| {
+            sum.saturating_add(renderer.retained_amounts().total().bytes)
+        });
+        if !self.services.warm_pressure.sample_retention(bytes, now)
+            || self.services.runtime_smoke.is_some()
+            || self.gpu_recovery_snapshot().is_some_and(|snapshot| {
+                snapshot.phase != sonicterm_gpu::recovery::RecoveryPhase::Active
+            })
+        {
+            // When: sample_retention is below pressure or smoke or recovery owns the topology, keep normal trim rules.
+            return;
+        }
+        self.reclaim_covered_owners(now, 1);
+    }
+
+    /// Both pressure sources spend a bounded allowance on the same eligible owners.
+    /// Ordinary aged trims still reach every covered window independently.
+    pub(in crate::app) fn reclaim_covered_owners(&mut self, now: Instant, mut remaining: usize) {
+        for (&id, window) in self.registry.windows.iter_mut() {
+            let redraw = &window.redraw;
+            if self.registry.frontmost_window == Some(id)
+                || !redraw.native_occluded
+                || redraw.request_in_flight
+                || redraw.deferred
+                || redraw.attempt_started.is_some()
+                || redraw.parked
+                || redraw.stopped_generation.is_some()
+                || self.registry.warm_window_pool.iter().any(|warm| warm.window.id() == id)
+            {
+                // When: id is active, in flight, parked, stopped or warm, its owner controls release.
+                continue;
+            }
+            // A lent frame keeps its return slot. Only an unshared home can release
+            // its empty projected-entry buffer without losing the next handback.
+            let entries =
+                redraw.entry_home.get().is_some_and(|home| std::rc::Rc::strong_count(home) == 1);
+            let resets = window.redraw.attempt_sync_resets.is_empty()
+                && window.redraw.attempt_sync_resets.capacity() != 0;
+            if entries {
+                window.redraw.entry_home.take();
+            }
+            if resets {
+                window.redraw.attempt_sync_resets = Vec::new();
+            }
+            let decision = Self::trim_window_if_eligible(
+                id,
+                Some(window),
+                &self.registry.warm_window_pool,
+                &mut self.diagnostics,
+                now,
+                TrimRule::Pressure,
+            );
+            if entries || resets || matches!(decision, TrimDecision::Trimmed { .. }) {
+                // When: entries, resets or a successful trim released storage, count this owner only once.
+                remaining -= 1;
+                if remaining == 0 {
+                    // When: remaining reaches zero, leave further owners to the ordinary retention pass.
+                    break;
+                }
+            }
+        }
+    }
+
     /// Trim window `window_id`'s renderer now, as the covered-window retention rule would but
     /// without its 30 s age, for a perf checkpoint. Every other rule applies; it runs no
     /// retention pass, reclamation or charge and leaves the sample cadence alone.

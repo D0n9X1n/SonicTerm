@@ -29,6 +29,7 @@ thread_local! {
 
 /// Count one allocation event on the calling thread; a thread already tearing down its locals is skipped.
 fn note_alloc_event() {
+    history_corpus::note_peak();
     let _ = ALLOC_EVENTS.try_with(|events| events.set(events.get() + 1));
 }
 
@@ -118,27 +119,22 @@ fn scroll_text(cols: u16, rows: u32, linked: bool, alternate: bool) -> Grid {
     grid
 }
 
-/// Fill a grid with text carrying grapheme extras, the way accented or ZWJ
-/// emoji output does.
-///
-/// Each lead character is followed by `marks` zero-width combining marks. Those
-/// do not advance the cursor; they are appended to the lead cell's extras
-/// string, one heap allocation per cell that the cell's own size does not
-/// describe.
-fn fill_with_extras(cols: u16, rows: u32, marks: usize) -> Grid {
-    let mut grid = Grid::new(cols, 24);
-    grid.set_scrollback_limit(usize::MAX);
-    for _ in 0..rows {
-        for _ in 0..cols {
-            grid.put_char('a', Color::Default, Color::Default, CellFlags::empty());
-            for _ in 0..marks {
-                // U+0301 COMBINING ACUTE ACCENT: zero width, 2 bytes UTF-8.
-                grid.put_char('\u{0301}', Color::Default, Color::Default, CellFlags::empty());
-            }
-        }
-        grid.put_char('\n', Color::Default, Color::Default, CellFlags::empty());
-    }
-    grid
+#[path = "support/history_corpus.rs"]
+mod history_corpus;
+use history_corpus::fill_with_extras;
+
+/// A transient allocation must raise the peak even if nothing survives the sample.
+#[test]
+fn history_corpus_peak_sees_released_scratch() {
+    let _serialised = MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    history_corpus::check_peak();
+}
+
+/// Compare the same deep history in flat, prefix-trimmed and production storage.
+#[test]
+fn history_corpus_equal_rows_and_allocator_totals() {
+    let _serialised = MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    history_corpus::compare();
 }
 
 /// Ordinary output must not grow the grid past its budget.

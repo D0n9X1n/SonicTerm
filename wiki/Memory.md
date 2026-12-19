@@ -74,6 +74,21 @@ images. The larger formula is the pre-convergence bound,
 and remains the bound when the required one-image-per-pane floor itself exceeds
 the target.
 
+On supported 64-bit targets, `size_of::<Cell>() = 24 B`. The character, colors
+and flags are inline. Plain text needs no per-cell allocation. A link, combining
+text or special underline uses one optional attribute box; the combining text
+also owns its bytes. This keeps flat rows directly mutable, including independent
+borrows of the character and flags.
+
+A 16-byte inline slot reduces plain-row storage but moves common fields into the
+rich-cell allocation. On equal 80-column rows with a pinned viewport, the inline
+variant saves about 32% for ASCII but costs about 12% more retained memory for
+dense links and increases peak memory there. Its indirect fields also prevent
+independent mutable borrows. A sparse attribute table saves about 31% for ASCII,
+but dense rows cost more and a mutable flat slice requires materialization. The
+24-byte layout avoids both trade-offs. These figures compare requested heap
+bytes, not process footprint or speed.
+
 The grid’s approximate 24 MiB figure is a shared trim target, not “24 MiB of
 scrollback plus the visible screen.” It is not a hard heap limit. A full live
 screen and a saved primary or pinned rows can exceed it even with no history
@@ -744,7 +759,31 @@ cooldown. Repeated normal signals do not extend it. A new warning or critical
 signal cancels it until normal returns. Expiry does not wake the app; ordinary maintenance refills the
 pool. See [Runtime Lifecycle](Runtime-Lifecycle) for the maintenance gates.
 
+A native warning can reclaim one covered background owner; critical pressure can
+reclaim two. The allowance is shared over 30 seconds: escalation spends only the
+difference. Linux memory-stall notifications are pulses; each starts the normal
+refill cooldown. The covered trim never deletes scrollback, PTY data or live views.
+
+For an isolated macOS S12 diagnostic with `perf-hook-checkpoint-memory`, the
+`physical recovery checkpoint` log records current physical footprint and the
+process lifetime peak before GO and after each phase, including print and the
+covered idle hold. A lifetime peak can predate GO. Cover alone is not evidence
+of OS pressure; correlate the native event before claiming pressure recovery.
+
+On all platforms, the 30-second retention pass also checks the governor's process
+bytes plus the CPU storage of live and spare renderers. At 256 MiB it pauses
+refill and releases unused spares on safe maintenance turns. Refill needs two
+samples at or below 192 MiB at least 30 seconds apart, with no higher sample
+between them. Native pressure can still block refill. These are soft thresholds,
+not a quota or a measurement of physical memory returned.
+
 ### Covered-window trim
+
+While above the low mark after crossing the high mark, each sample may also
+release unused projected-entry and reset buffers and trim one background window under
+native cover before the age threshold. In-flight, deferred, parked and stopped
+owners are excluded from this extra pass. It does not evict history or change
+media, capture or PTY limits.
 
 A window natively occluded for 30 s gives back what its renderer can rebuild.
 The retention pass checks every window once per 30 s interval, so the trim lands

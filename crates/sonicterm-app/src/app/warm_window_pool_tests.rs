@@ -48,6 +48,94 @@ fn pressure_mailbox_keeps_one_peak_and_last_level_per_drain() {
     assert_eq!(mailbox.take(), None);
 }
 
+/// Use real covered owners and a shared return slot, not a fake GPU. Count only
+/// actual releases; pressure must not consume a lent slot or change any grid.
+#[test]
+fn native_pressure_reclaims_one_covered_owner_and_two_on_critical_without_thrashing() {
+    let base = test_base();
+    for (mask, count) in [(WARNING, 1), (CRITICAL, 2)] {
+        let mut app = App::new(Theme::default(), Config::default(), Keymap::default())
+            .with_capture_staging_pool(sonicterm_vt::vt::CaptureStagingPool::new())
+            .with_inline_media_pool(crate::app::media::InlineMediaPool::new());
+        app.__test_set_dispatch_clock(fake_now);
+        set_fake_now(base);
+        let foreground = app.__test_seed_tab("foreground");
+        let main = app.registry.main_window_id.unwrap();
+        let children =
+            ["lent", "one", "two", "three"].map(|title| app.__test_seed_child_window(&[title]));
+        app.__test_set_frontmost_window(Some(main));
+        for (&id, window) in app.registry.windows.iter_mut() {
+            window.redraw.entry_home.get_or_init(Default::default);
+            if id != main {
+                window.redraw.observe_native_occlusion(true, base);
+            }
+            window.panes.values().next().unwrap().parser.lock().grid_mut().scroll_up(2);
+        }
+        let lent = app.registry.windows[&children[0]].redraw.entry_home.get().unwrap().clone();
+        let released = |app: &App| {
+            children
+                .iter()
+                .filter(|id| app.registry.windows[*id].redraw.entry_home.get().is_none())
+                .count()
+        };
+        let mailbox = Arc::clone(&app.services.warm_pressure.mailbox);
+        assert!(app.warm_pressure_admission(1, true, RecoveryPhase::Active));
+        assert!(mailbox.publish(mask));
+        assert!(!app.warm_pressure_admission(1, false, RecoveryPhase::Active));
+        assert_eq!(released(&app), 0);
+        assert!(!app.warm_pressure_admission(1, true, RecoveryPhase::Active));
+        assert_eq!(released(&app), count);
+        for elapsed in [1, 100, 29_999] {
+            set_fake_now(at_ms(base, elapsed));
+            assert!(mailbox.publish(mask | NORMAL));
+            assert!(!app.warm_pressure_admission(1, true, RecoveryPhase::Active));
+            assert_eq!(released(&app), count);
+        }
+        assert!(std::rc::Rc::ptr_eq(
+            &lent,
+            app.registry.windows[&children[0]].redraw.entry_home.get().unwrap()
+        ));
+        assert!(app.registry.windows[&main].redraw.entry_home.get().is_some());
+        assert!(app.registry.windows[&main].panes.contains_key(&foreground));
+        for window in app.registry.windows.values() {
+            let parser = window.panes.values().next().unwrap().parser.lock();
+            assert_eq!(parser.grid().scrollback_len(), 2);
+            assert_eq!(parser.grid().budget_trimmed_rows(), 0);
+        }
+        set_fake_now(at_ms(base, 59_998));
+        assert!(!app.warm_pressure_admission(1, true, RecoveryPhase::Active));
+        set_fake_now(at_ms(base, 59_999));
+        assert!(app.warm_pressure_admission(1, true, RecoveryPhase::Active));
+    }
+}
+
+/// A critical escalation may spend only the unused part of the same two-owner limit.
+#[test]
+fn native_pressure_escalation_does_not_repeat_the_warning_pass() {
+    let base = test_base();
+    set_fake_now(base);
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    app.__test_set_dispatch_clock(fake_now);
+    app.__test_seed_tab("front");
+    let ids = ["first", "second", "third"].map(|title| app.__test_seed_child_window(&[title]));
+    app.__test_set_frontmost_window(app.registry.main_window_id);
+    for id in ids {
+        let window = app.registry.windows.get_mut(&id).unwrap();
+        window.redraw.observe_native_occlusion(true, base);
+        window.redraw.attempt_sync_resets.reserve_exact(8);
+    }
+    assert!(app.warm_pressure_admission(1, true, RecoveryPhase::Active));
+    for (level, expected) in [(WARNING, 1), (CRITICAL, 2), (WARNING, 2), (CRITICAL, 2)] {
+        assert!(app.services.warm_pressure.mailbox.publish(level));
+        assert!(!app.warm_pressure_admission(1, true, RecoveryPhase::Active));
+        let released = ids
+            .iter()
+            .filter(|id| app.registry.windows[*id].redraw.attempt_sync_resets.capacity() == 0)
+            .count();
+        assert_eq!(released, expected);
+    }
+}
+
 /// The real service mutates only the supplied unused-spare list. Integers stand for stable window
 /// identities so no renderer, event loop, PTY reaper or native window is needed to observe a drop.
 fn ordinary_turn(service: &mut WarmPressure, spares: &mut Vec<u64>, now: Instant) -> bool {
@@ -435,11 +523,64 @@ fn pressure_macos_finalizer_releases_the_captured_wake() {
     }
 }
 
+/// Exercise the real reactor and epoll rearm even when the kernel denies PSI writes.
+/// Edge-triggered sockets model consumable pressure pulses without level-triggered replays.
+#[cfg(target_os = "linux")]
+#[test]
+fn native_pressure_linux_reactor_forwards_both_levels_without_a_timer() {
+    use std::io::{Read, Write};
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    let pairs = [(); 2].map(|_| UnixStream::pair().unwrap());
+    let [(mut read_warn, mut warn), (mut read_critical, mut critical)] = pairs;
+    let triggers = [&read_warn, &read_critical]
+        .map(|reader| std::fs::File::from(OwnedFd::from(reader.try_clone().unwrap())));
+    let (wake, receiver) = std::sync::mpsc::channel();
+    let source =
+        super::native::PressureSource::watch(triggers, libc::EPOLLIN | libc::EPOLLET, move || {
+            let _ = wake.send(());
+        })
+        .unwrap();
+    let mailbox = PressureMailbox::default();
+    for (reader, writer, level) in [
+        (&mut read_warn, &mut warn, PressureLevel::Warning),
+        (&mut read_critical, &mut critical, PressureLevel::Critical),
+    ] {
+        writer.write_all(&[1]).unwrap();
+        receiver.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        source.drain(&mailbox).unwrap();
+        assert_eq!(mailbox.take(), Some((level, PressureLevel::Normal)));
+        reader.read_exact(&mut [0]).unwrap();
+    }
+}
+
+/// Kernel policy may deny PSI writes. In either case registration is attempted once,
+/// and shutdown must disarm the source without requiring a pressure event.
+#[cfg(target_os = "linux")]
+#[test]
+fn native_pressure_linux_registration_is_optional_and_shutdown_is_terminal() {
+    let mut service = WarmPressure::default();
+    let registered = service.register(|| {});
+    assert_eq!(service.is_registered(), registered);
+    assert!(!service.register(|| {}));
+    assert!(service.attempted);
+    service.shutdown();
+    assert!(!service.is_registered());
+    assert!(!service.register(|| {}));
+    assert!(!service.mailbox.publish(CRITICAL));
+}
+
 /// A host without the native source keeps normal admission and creates no substitute monitor.
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn pressure_unavailable_source_keeps_ordinary_admission() {
     let mut service = WarmPressure::default();
+    // A Linux kernel may permit registration. Simulate a prior unavailable attempt
+    // so ordinary maintenance cannot retry it, regardless of this host's policy.
+    #[cfg(target_os = "linux")]
+    {
+        service.attempted = true;
+    }
     assert!(!service.register(|| {}));
     let mut spares = Vec::<u64>::new();
     let base = test_base();

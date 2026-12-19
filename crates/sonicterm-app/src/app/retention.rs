@@ -639,17 +639,11 @@ impl super::App {
         // between a wake and an interval.
         self.reclaim_stalled_captures();
 
-        // Above the gate for the same reason, and it is the only place the
-        // stale-budget case can be reached at all: a pane recomputes its
-        // inline-media budget only while decoding, so the pane still holding
-        // an early, generous share is precisely the one no other path visits.
-        self.trim_over_ceiling_inline_media();
-
-        // Covered renderers give back what they can rebuild, also above the gate: a user at the
-        // default log level has the same memory to get back. It runs before the snapshot below,
-        // so that snapshot already reports the lower renderer figures.
+        // Return rebuildable resources first. Only the independent media ceiling can
+        // authorize discarding placements, never aggregate pressure alone.
         self.trim_covered_renderers(now);
         self.trim_idle_background_frames(now);
+        self.trim_over_ceiling_inline_media();
 
         // Owner reattribution and charging also run before the gate, for the
         // same reason.
@@ -673,6 +667,7 @@ impl super::App {
         self.charge_pane_owners();
         self.charge_mcp_connections();
         self.charge_clipboard_staging();
+        self.reclaim_inactive_storage(now);
 
         // The aggregate snapshot, above the DEBUG gate and deliberately so.
         //
@@ -826,6 +821,8 @@ pub(super) const IDLE_FRAME_TRIM_AFTER: Duration = Duration::from_secs(60);
 pub(super) enum TrimRule {
     /// The retention pass: the window must have been covered for [`COVERED_TRIM_AFTER`].
     After30s,
+    /// One inactive covered owner per elevated sample may return its caches early.
+    Pressure,
     /// The perf hook: every other rule applies, the age does not.
     #[cfg(any(test, feature = "perf-hook-trim"))]
     IgnoreAge,
@@ -835,7 +832,7 @@ impl TrimRule {
     /// The source a trim under this rule is reported as.
     fn source(self) -> TrimSource {
         match self {
-            Self::After30s => TrimSource::Scheduler,
+            Self::After30s | Self::Pressure => TrimSource::Scheduler,
             #[cfg(any(test, feature = "perf-hook-trim"))]
             Self::IgnoreAge => {
                 // When: IgnoreAge exists only in builds with the hook, which alone requests it.
@@ -848,7 +845,7 @@ impl TrimRule {
 /// What requested a covered-window trim, as the tagged memory line names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrimSource {
-    /// The retention pass, after the window stayed covered for 30 s.
+    /// The retention pass, after sustained cover or under sampled pressure.
     Scheduler,
     /// The perf harness hook.
     Hook,

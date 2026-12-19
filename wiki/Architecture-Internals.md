@@ -120,6 +120,13 @@ allocation while the coverage table records conservative per-renderer high-water
 envelopes. No report invents GPU memory or presents an uncharged class as a
 governor reservation.
 
+After owner transfer and charging, the App samples the root once and adds each
+renderer’s uncharged CPU storage once. It never adds the window and pane totals
+again. This signal coordinates spare admission and early reclamation of
+rebuildable storage on one covered background owner per pass. It cannot cancel
+reaper work, invalidate outstanding receipts or evict history. A lower ledger
+balance alone proves no physical release. See [Memory](Memory).
+
 `ReapShutdownHandle` separates shutdown control from `ReaperSupervisor::run_until`.
 Closing admission wakes reservers and can only shorten the shared drain deadline;
 it does not set cancellation or run tasks on the control thread. A running loop
