@@ -625,6 +625,60 @@ fn rows_whose_records_meet_the_cursor_cell_or_previous_recolor_are_emitted() {
     assert_eq!(emitted(&plan, 0), [3, 5, 12, 15]);
 }
 
+/// Count only widening, not growth of the output list. Check the appended parts as well as
+/// their union: a union alone hides swapped, duplicated or missing bounds.
+#[test]
+fn recolor_widening_preserves_part_order_without_temporary_allocations() {
+    use crate::lib_tests::allocations_of;
+
+    let old = recolored(TALL_GLYPH, 1);
+    let current = recolored(SHORT_GLYPH, 2);
+    let empty = RecolorRecord::default();
+    let (mut cursor, control) = allocations_of(|| ten_row_edit(false));
+    assert!(control > 0, "the counter sees construction of a real plan");
+    cursor.change.cursor = true;
+    let mut focus = ten_row_edit(false);
+    focus.change.focus = true;
+    let noop = transition(facts(false), facts(false), live_pane(7, 1));
+    assert_eq!(noop.mode, RenderMode::Noop);
+    let check = |mut plan: FramePlan, next, expected: &[PixelRect]| {
+        let start = plan.damage_parts.len();
+        let damage = expected.iter().copied().fold(plan.damage, PixelRect::union);
+        plan.damage_parts.reserve(2);
+        let ((), calls) = allocations_of(|| plan.widen_for_recolor(old, next));
+        assert_eq!(&plan.damage_parts[start..], expected);
+        assert_eq!(plan.damage, damage);
+        calls
+    };
+    let counts = [
+        check(ten_row_edit(false), current, &[TALL_GLYPH, SHORT_GLYPH]),
+        check(ten_row_edit(false), empty, &[TALL_GLYPH]),
+        check(ten_row_edit(false), old, &[]),
+        check(cursor, old, &[TALL_GLYPH]),
+        check(focus, old, &[TALL_GLYPH]),
+        check(noop, current, &[]),
+    ];
+    assert_eq!(counts, [0; 6]);
+}
+
+/// Bounded ink clips to the surface, not the active pane. Unbounded ink uses the active
+/// pane's visible portion, falling back to the surface when that pane is entirely outside.
+#[test]
+fn recolor_parts_clip_to_surface_and_resolve_the_active_pane() {
+    let edge = recolored(PixelRect { x: -5, y: 10, w: 12, h: 8 }, 1);
+    let clipped = PixelRect { x: 0, y: 10, w: 7, h: 8 };
+    let unknown = RecolorRecord { bounds: RecolorBounds::Unbounded, hash: 2 };
+    for left in [200, 300] {
+        let panes = [sixteen_row_pane(9, 0, None), sixteen_row_pane(7, left, None)];
+        let mut plan = FramePlan::build(sixteen_row_facts(), panes, None);
+        let fallback =
+            if left == 200 { PixelRect { x: 200, y: 0, w: 40, h: 324 } } else { plan.surface };
+        let start = plan.damage_parts.len();
+        plan.widen_for_recolor(edge, unknown);
+        assert_eq!(plan.damage_parts[start..], [clipped, fallback]);
+    }
+}
+
 /// After assembly the damage can still grow by the recolor and tab-title ink. A partial plan
 /// whose final damage reaches a non-emitted row's record must be reassembled `Full`, which emits
 /// every row and acknowledges every row; damage that stays on emitted rows needs no fallback.

@@ -46,15 +46,10 @@ impl FramePlan {
         }
         let changed = previous != current;
         let class = self.change.cursor || self.change.focus;
-        let mut records = Vec::with_capacity(2);
-        if changed {
-            records.push(previous.bounds);
-        }
-        if changed || class {
-            records.push(current.bounds);
-        }
+        let records =
+            [changed.then_some(previous.bounds), (changed || class).then_some(current.bounds)];
         let active_clip = self.panes.get(self.active_index).and_then(|pane| pane.full_clip);
-        for bounds in records {
+        for bounds in records.into_iter().flatten() {
             let Some(rect) = resolve_recolor(bounds, active_clip, self.surface) else {
                 // When: the bounds are empty, nothing was recolored on that side.
                 continue;
