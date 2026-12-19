@@ -181,24 +181,10 @@ impl Grid {
         let start = col as usize;
         let cols = self.cols as usize;
         let cell_count = cell_count.min(cols - start);
-        // Shift right FIRST, reading from the pristine row: dest =
-        // start+cell_count..cols, src = start..cols-cell_count. Do NOT blank
-        // [start..start+cell_count] beforehand — those cells are the source
-        // for the first `cell_count` shifted destinations, so pre-clearing
-        // them destroys the very text being "inserted before" and only the
-        // originally-rightmost cell survives.
-        // Wide-pair integrity is preserved by the shift (adjacency is kept)
-        // and any half-pair split by the fill gap or pushed off the right
-        // edge is cleaned by `repair_wide_row` below — so no pre-clear is
-        // needed. (Contrast `delete_cells_with`, which also does not
-        // pre-clear and reads ahead safely.)
-        let line = self.visible[row_index].edit();
-        for dst in (start + cell_count..cols).rev() {
-            line[dst] = line[dst - cell_count].clone();
-        }
-        for column in start..start + cell_count {
-            line[column] = fill.clone();
-        }
+        // Move surviving cells with their payloads. Only the overflow rotates into the fill gap.
+        let cells = self.visible[row_index].edit().as_flat_slice_mut();
+        cells[start..cols].rotate_right(cell_count);
+        cells[start..start + cell_count].fill_with(|| fill.clone());
         self.repair_wide_row(row_index, fill);
         self.mark_row(row);
         self.content_changed_row(row);
@@ -226,13 +212,10 @@ impl Grid {
         let cell_count = cell_count.min(cols - start);
         let (start, end) = self.wide_expanded_range(row_index, start, cell_count);
         let cell_count = end.saturating_sub(start).min(cols - start);
-        let line = self.visible[row_index].edit();
-        for column in start..cols - cell_count {
-            line[column] = line[column + cell_count].clone();
-        }
-        for column in cols - cell_count..cols {
-            line[column] = fill.clone();
-        }
+        // Rotate the expanded deletion to the margin so surviving payloads move intact.
+        let cells = self.visible[row_index].edit().as_flat_slice_mut();
+        cells[start..cols].rotate_left(cell_count);
+        cells[cols - cell_count..cols].fill_with(|| fill.clone());
         self.repair_wide_row(row_index, fill);
         self.mark_row(row);
         self.content_changed_row(row);
