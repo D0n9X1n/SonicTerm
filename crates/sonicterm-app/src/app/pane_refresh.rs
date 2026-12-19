@@ -311,7 +311,7 @@ impl App {
     }
 
     /// The window-pixel area a tab's panes tile: the surface less the tab bar and title band.
-    fn pane_area(renderer: &GpuRenderer) -> sonicterm_ui::pane::Rect {
+    pub(super) fn pane_area(renderer: &GpuRenderer) -> sonicterm_ui::pane::Rect {
         let (width_px, height_px) = renderer.logical_size();
         let top = (renderer.top_inset() - renderer.padding_top_px()).max(0.0);
         let bottom = renderer.bottom_inset();

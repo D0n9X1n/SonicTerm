@@ -2,6 +2,257 @@
 
 use super::super::scrollbar_visibility_tests::*;
 use super::*;
+use crate::app::{
+    next_pane_id, redraw::RedrawCause, tab_tree::RECT_HITS,
+    window_state::window_redraw_requests_for, Grid, Mutex, PaneState, Parser,
+};
+use sonicterm_cfg::keymap::Direction;
+use sonicterm_ui::pane::Rect;
+use std::sync::Arc;
+
+// Split the headless tree without launching shells. Read a fresh layout for the oracle,
+// leaving the production rectangle cache to the cursor path.
+fn hover_layout(child: bool, count: usize) -> (App, WindowId, Vec<(u64, Rect)>) {
+    let (mut app, owner, first, outer) = edge_band_app(child);
+    let window = app.registry.windows.get_mut(&owner).unwrap();
+    let tree = &mut window.tab_states[0].tree;
+    let mut ids = vec![first];
+    while ids.len() < count {
+        let pane_id = next_pane_id();
+        assert!(tree.split(ids[ids.len() / 2], Direction::Right, pane_id));
+        let parser = Parser::new_with_staging_pool(
+            Grid::new(2, 1),
+            None,
+            Arc::clone(&app.capture_staging_pool),
+        );
+        window.panes.attach_new(
+            pane_id,
+            PaneState::new_with_media_pool(
+                Arc::new(Mutex::new(parser)),
+                None,
+                &app.inline_media_pool,
+            ),
+        );
+        ids.push(pane_id);
+    }
+    let rects = tree.tree().layout(outer);
+    assert_eq!(rects.len(), count);
+    (app, owner, rects)
+}
+
+fn gutter(rect: Rect) -> (f32, f32) {
+    (rect.x + rect.w - 5.0, rect.y + rect.h / 2.0)
+}
+
+// Measure both production cursor entry points, not the pure hover helper. The first away
+// move must allocate registry entries; subsequent crossings reuse those and the cached layout.
+#[test]
+fn warm_cursor_hover_reuses_geometry_in_main_and_child() {
+    let costs = [false, true].map(|child| {
+        [1, 2, 4].map(|count| {
+            let (mut app, owner, rects) = hover_layout(child, count);
+            // A split's first gutter is internal; the whole-window edge cannot stand in for it.
+            let (pane, rect) = rects[0];
+            let edge = gutter(rect);
+            let away = (rect.x + rect.w / 2.0, edge.1);
+            // Warm the headless redraw counter's own per-window map outside the measurement.
+            app.registry.windows[&owner].request_window_redraw();
+            app.registry.windows.get_mut(&owner).unwrap().scrollbar_vis = HashMap::new();
+            let measure = |app: &mut App, point, expected| {
+                let counter = crate::lib_tests::CountAllocations::start();
+                let result = std::hint::black_box(hover_to(app, owner, child, point));
+                let allocations = counter.count();
+                drop(counter);
+                assert_eq!(result, expected, "child={child} panes={count} point={point:?}");
+                allocations
+            };
+            assert!(measure(&mut app, away, (0, false)) > 0);
+            assert_eq!(app.registry.windows[&owner].scrollbar_vis.len(), count);
+            let hits = RECT_HITS.with(std::cell::Cell::get);
+            let entry = measure(&mut app, edge, (1, true));
+            let entered = app.registry.windows[&owner].scrollbar_vis[&pane];
+            assert!(entered.mouse_near_right_edge && entered.last_active.is_some());
+            assert_eq!(entered.target, 1.0);
+            let steady = measure(&mut app, edge, (0, false));
+            assert_eq!(app.registry.windows[&owner].scrollbar_vis[&pane], entered);
+            present(&mut app, owner, pane);
+            let window = app.registry.windows.get_mut(&owner).unwrap();
+            window.scrollbar_vis.get_mut(&pane).unwrap().last_active = Some(at(2, Instant::now()));
+            let exit = measure(&mut app, away, (1, true));
+            assert_eq!(app.registry.windows[&owner].scrollbar_vis[&pane].target, 0.0);
+            assert_eq!(RECT_HITS.with(std::cell::Cell::get) - hits, 3);
+            [entry, steady, exit]
+        })
+    });
+    assert_eq!(costs, [[[0; 3]; 3]; 2], "[main, child] × [1, 2, 4] × [entry, steady, exit]");
+}
+
+// Above four panes pruning may allocate one ID set. Measure that set independently so
+// a single, larger geometry copy cannot pass merely by replacing the set allocation.
+#[test]
+fn warm_large_cursor_hover_allocates_at_most_the_pruning_set() {
+    use crate::lib_tests::CountAllocations;
+    use std::collections::HashSet;
+
+    let costs = [false, true].map(|child| {
+        [5, 8].map(|count| {
+            let (mut app, owner, rects) = hover_layout(child, count);
+            let (pane, rect) = rects[count - 1];
+            let edge = gutter(rect);
+            let away = (rect.x + rect.w / 2.0, edge.1);
+            app.registry.windows[&owner].request_window_redraw();
+            assert_eq!(hover_to(&mut app, owner, child, away), (0, false));
+
+            let counter = CountAllocations::start();
+            let ids: HashSet<_> = rects.iter().map(|&(id, _)| id).collect();
+            let budget = (counter.count(), counter.peak_bytes());
+            drop(counter);
+            assert_eq!(budget.0, 1);
+            assert!(budget.1 > 0);
+            assert_eq!(ids.len(), count);
+            let hits = RECT_HITS.with(std::cell::Cell::get);
+            let measure = |app: &mut App, point, expected| {
+                let counter = CountAllocations::start();
+                let result = std::hint::black_box(hover_to(app, owner, child, point));
+                let cost = (counter.count(), counter.peak_bytes());
+                drop(counter);
+                assert_eq!(result, expected, "child={child} panes={count} point={point:?}");
+                cost
+            };
+            let entry = measure(&mut app, edge, (1, true));
+            let window = &app.registry.windows[&owner];
+            assert!(window.scrollbar_vis[&pane].mouse_near_right_edge);
+            assert_eq!(window.scrollbar_vis.keys().copied().collect::<HashSet<_>>(), ids);
+            let steady = measure(&mut app, edge, (0, false));
+            present(&mut app, owner, pane);
+            let window = app.registry.windows.get_mut(&owner).unwrap();
+            window.scrollbar_vis.get_mut(&pane).unwrap().last_active = Some(at(2, Instant::now()));
+            let exit = measure(&mut app, away, (1, true));
+            assert_eq!(app.registry.windows[&owner].scrollbar_vis[&pane].target, 0.0);
+            assert_eq!(RECT_HITS.with(std::cell::Cell::get) - hits, 3);
+            (budget, [entry, steady, exit])
+        })
+    });
+    assert!(
+        costs.iter().flatten().all(|(budget, moves)| {
+            moves.iter().all(|&(count, bytes)| count <= budget.0 && bytes <= budget.1)
+        }),
+        "[main, child] × [5, 8] (set, [entry, steady, exit]) allocations and peak bytes: {costs:?}"
+    );
+}
+
+// The two viewport overrides differ. A move must use just the addressed window's cursor,
+// retarget before asking it once, and leave the other window's registry and causes untouched.
+#[test]
+fn cursor_hover_uses_only_its_owner_and_ignores_fixed_modes() {
+    let (mut app, main, main_pane, main_rect) = edge_band_app(false);
+    let child = app.__test_seed_child_window(&["child"]);
+    let child_pane = app.__test_child_active_pane(child).unwrap();
+    let child_rect = Rect::new(80.0, 60.0, 420.0, 180.0);
+    assert!(app.__test_set_child_pane_viewport(child, child_rect, 10.0, 20.0));
+    for (owner, other, pane, rect) in
+        [(main, child, main_pane, main_rect), (child, main, child_pane, child_rect)]
+    {
+        let is_child = owner == child;
+        let peer = &app.registry.windows[&other];
+        let untouched = (peer.scrollbar_vis.clone(), peer.redraw.snapshot());
+        let before = window_redraw_requests_for(&app.registry.windows[&owner]);
+        for mode in [ScrollbarMode::Never, ScrollbarMode::Always] {
+            app.config.appearance.scrollbar = mode;
+            assert_eq!(hover_to(&mut app, owner, is_child, gutter(rect)), (0, false));
+            assert!(app.registry.windows[&owner].scrollbar_vis.is_empty());
+        }
+        app.config.appearance.scrollbar = ScrollbarMode::Auto;
+        let cause = app.registry.windows[&owner].redraw.cause_generation(RedrawCause::Scrollbar);
+        assert_eq!(hover_to(&mut app, owner, is_child, gutter(rect)), (1, true));
+        let window = &app.registry.windows[&owner];
+        assert_eq!(window.scrollbar_vis[&pane].target, 1.0);
+        assert_eq!(window.redraw.cause_generation(RedrawCause::Scrollbar), cause + 1);
+        assert_eq!(window_redraw_requests_for(window), before + 1);
+        let peer = &app.registry.windows[&other];
+        assert_eq!((peer.scrollbar_vis.clone(), peer.redraw.snapshot()), untouched);
+    }
+}
+
+// A tree revision and an outer-rectangle change each invalidate cached gutters. Zoom hides
+// siblings, and restoring a large layout must still process the last pane beyond four.
+#[test]
+fn cursor_hover_tracks_large_layout_zoom_resize_and_drag() {
+    for child in [false, true] {
+        let (mut app, owner, rects) = hover_layout(child, 5);
+        let (first, first_rect) = rects[0];
+        let (last, last_rect) = rects[4];
+        assert_eq!(hover_to(&mut app, owner, child, gutter(last_rect)), (1, true));
+        assert_eq!(app.registry.windows[&owner].scrollbar_vis.len(), 5);
+        assert!(app.registry.windows[&owner].scrollbar_vis[&last].mouse_near_right_edge);
+        present(&mut app, owner, last);
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        assert!(window.tab_states[0].tree.toggle_zoom(first));
+        assert_eq!(hover_to(&mut app, owner, child, gutter(first_rect)), (0, false));
+        let window = &app.registry.windows[&owner];
+        assert_eq!(window.scrollbar_vis.len(), 1);
+        assert!(!window.scrollbar_vis[&first].mouse_near_right_edge);
+        assert_eq!(hover_to(&mut app, owner, child, gutter(last_rect)), (1, true));
+        present(&mut app, owner, first);
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        let expired = at(2, Instant::now());
+        window.scrollbar_vis.get_mut(&first).unwrap().last_active = Some(expired);
+        window.begin_scrollbar_drag(drag_state(first), ScrollbarMode::Auto, Instant::now());
+        let wider = Rect::new(0.0, 0.0, 1200.0, 480.0);
+        if child {
+            assert!(app.__test_set_child_pane_viewport(owner, wider, 10.0, 20.0));
+        } else {
+            assert!(app.__test_set_main_pane_viewport(wider, 10.0, 20.0));
+        }
+        // The old edge is now text. Leaving it changes the flag, but the drag still holds alpha.
+        assert_eq!(hover_to(&mut app, owner, child, gutter(last_rect)), (0, true));
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        assert_eq!(window.scrollbar_vis[&first].target, 1.0);
+        assert_eq!(window.scrollbar_vis[&first].last_active, Some(expired));
+        assert!(window.end_scrollbar_drag(ScrollbarMode::Auto, Instant::now()));
+        assert_eq!(window.scrollbar_vis[&first].target, 0.0);
+        present(&mut app, owner, first);
+        assert!(app.registry.windows.get_mut(&owner).unwrap().tab_states[0]
+            .tree
+            .toggle_zoom(first));
+        assert_eq!(hover_to(&mut app, owner, child, gutter(wider)), (1, true));
+        let window = &app.registry.windows[&owner];
+        assert_eq!(window.scrollbar_vis.len(), 5);
+        assert!(window.scrollbar_vis[&last].mouse_near_right_edge);
+    }
+}
+
+// A missing renderer and viewport, an absent tab state, or a closed owner must not prune
+// the last valid registry or generate a redraw from an empty layout.
+#[test]
+fn cursor_hover_skips_missing_geometry_tabs_and_windows() {
+    for child in [false, true] {
+        let (mut app, owner, pane, rect) = edge_band_app(child);
+        assert_eq!(hover_to(&mut app, owner, child, gutter(rect)), (1, true));
+        present(&mut app, owner, pane);
+        let before = app.registry.windows[&owner].scrollbar_vis.clone();
+        if child {
+            app.registry.windows.get_mut(&owner).unwrap().test_pane_viewport = None;
+        } else {
+            app.testing.test_viewport_override = None;
+        }
+        assert_eq!(hover_to(&mut app, owner, child, AWAY), (0, false));
+        assert_eq!(app.registry.windows[&owner].scrollbar_vis, before);
+        // Restore geometry to isolate the absent-tab check from the no-renderer branch.
+        if child {
+            assert!(app.__test_set_child_pane_viewport(owner, rect, 10.0, 20.0));
+        } else {
+            assert!(app.__test_set_main_pane_viewport(rect, 10.0, 20.0));
+        }
+        app.registry.windows.get_mut(&owner).unwrap().tab_states.clear();
+        assert_eq!(hover_to(&mut app, owner, child, AWAY), (0, false));
+        assert_eq!(app.registry.windows[&owner].scrollbar_vis, before);
+    }
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    app.config.appearance.scrollbar = ScrollbarMode::Auto;
+    assert!(!app.refresh_scrollbar_hover_from_cursor());
+    assert!(!app.refresh_scrollbar_hover_from_cursor_in_child(WindowId::dummy()));
+}
 
 #[test]
 fn focus_loss_during_a_drag_and_a_drag_cancel_each_start_a_fade() {
@@ -245,11 +496,13 @@ fn every_scrollbar_retarget_caller_wakes_its_window() {
     // in this module, from window methods that then call
     // `wake_scrollbar_if_animating`, or from the three paths that request their
     // own frame: idle expiry (the deadline service) and the two render paths.
-    const RETARGETING: [&str; 7] = [
+    // Both the public slice entry and the borrowed layout traversal can retarget a bar.
+    const RETARGETING: [&str; 8] = [
         "retarget(",
         "retarget_panes(",
         "note_pane_activity(",
         "update_hover_states(",
+        "update_hover_states_iter(",
         "clear_hover_states(",
         "expire_due_idle(",
         "update_and_collect(",
@@ -307,7 +560,7 @@ fn every_scrollbar_retarget_caller_wakes_its_window() {
             "app/scrollbar_visibility_window.rs:clear_hover_states(",
             "app/scrollbar_visibility_window.rs:note_pane_activity(",
             "app/scrollbar_visibility_window.rs:retarget_panes(",
-            "app/scrollbar_visibility_window.rs:update_hover_states(",
+            "app/scrollbar_visibility_window.rs:update_hover_states_iter(",
         ]
     );
 }
