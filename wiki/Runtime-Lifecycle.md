@@ -106,6 +106,11 @@ privilege. The value participates in retained-frame identity.
 8. calls idempotent `App::finish_session` on both success and error, then returns
    `ShellRunResult` with the original result and a separate teardown-settled flag.
 
+During construction, `App` builds the closed command palette once from the
+active locale and keymap. Command labels, search text, first-binding shortcuts
+and display order are ready before the first open. Locale and keymap changes
+refresh the same palette even while it is closed, without opening a new session.
+
 A startup tab payload cannot be installed before a `WindowState` exists.
 `new_tab_from_payload` therefore stores it in `pending_os_drag_payloads`.
 After `resumed` creates the default startup shell, the app drains that queue and

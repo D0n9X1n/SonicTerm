@@ -90,8 +90,7 @@ impl App {
         sonicterm_ui::tabbar_view::set_min_tab_width(config.tab_min_width);
         sonicterm_ui::tabbar_view::set_max_tab_width(config.tab_max_width);
         let i18n = super::locale::app_translator(&config.locale);
-        let mut command_palette = CommandPalette::new();
-        command_palette.set_keymap(&keymap, &i18n);
+        let command_palette = CommandPalette::with_keymap(&keymap, &i18n);
         let configured_font_size = config.font.size;
         let configured_weight_scale = config.font.effective_weight_scale();
         let configured_font_family = config.font.family.clone();
@@ -454,3 +453,7 @@ impl App {
         self
     }
 }
+
+#[cfg(test)]
+#[path = "session_palette_tests.rs"]
+mod session_palette_tests;
