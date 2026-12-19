@@ -8,7 +8,7 @@ Download the package for your platform from
 [GitHub Releases](https://github.com/D0n9X1n/SonicTerm/releases):
 
 - macOS Apple Silicon: `SonicTerm-<tag>-mac-aarch64.dmg`
-- macOS Intel: `SonicTerm-<tag>-mac-x86_64.dmg`
+- macOS Intel (unsupported; built and tested only at release): `SonicTerm-<tag>-mac-x86_64.dmg`
 - Windows x64: `SonicTerm-<tag>-windows-x86_64.msi`
 - Linux x86_64: `SonicTerm-<tag>-linux-x86_64.deb` or
   `SonicTerm-<tag>-linux-x86_64.tar.gz`

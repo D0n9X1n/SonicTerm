@@ -82,7 +82,7 @@ class RepositoryTests(unittest.TestCase):
         contracts = {
             "macos": (
                 "macos-15 / unit tests",
-                ("macos-core", "macos-smoke", "tooling"),
+                ("macos-core", "tooling"),
             ),
             "windows": (
                 "windows-latest / unit tests",
@@ -161,7 +161,7 @@ class RepositoryTests(unittest.TestCase):
     def test_frame_validation_runs_after_default_with_own_deadline_and_state(self):
         # Every native smoke shard and all three release jobs need a fresh process and isolated evidence.
         for workflow, job_name, platform in (
-            ("ci.yml", "macos-core", "macOS"), ("ci.yml", "macos-smoke", "macOS"),
+            ("ci.yml", "macos-core", "macOS"),
             ("ci.yml", "windows-smoke", "Windows"),
             ("release.yml", "build-mac-x86_64", "macOS"),
             ("release.yml", "build-mac-aarch64", "macOS"),
@@ -335,11 +335,11 @@ jobs:
             encoding="utf-8"
         )
         self.assertIn("CI_CACHE_NAMESPACE: ci-v3", text)
-        # Thirteen restores, six main-only writers plus Intel smoke; check/test/release/instrumented are distinct.
-        self.assertEqual(text.count("uses: Swatinem/rust-cache@"), 13)
-        self.assertEqual(text.count("shared-key: ${{ env.CI_CACHE_NAMESPACE }}-"), 13)
-        self.assertEqual(text.count("add-job-id-key: false"), 13)
-        self.assertEqual(text.count("cache-workspace-crates: false"), 13)
+        # Twelve restores, six main-only writers; check/test/release/instrumented are distinct.
+        self.assertEqual(text.count("uses: Swatinem/rust-cache@"), 12)
+        self.assertEqual(text.count("shared-key: ${{ env.CI_CACHE_NAMESPACE }}-"), 12)
+        self.assertEqual(text.count("add-job-id-key: false"), 12)
+        self.assertEqual(text.count("cache-workspace-crates: false"), 12)
         self.assertEqual(
             text.count(
                 "save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
@@ -365,13 +365,11 @@ jobs:
         self.assertIn("key: ${{ env.CI_CACHE_NAMESPACE }}-vcpkg-cairo-", release)
 
     def test_each_rust_cache_has_one_architecture_specific_main_writer(self):
-        # Every restored key needs one main-only producer; PRs and Apple Silicon smoke cannot become extra writers.
+        # Every restored key needs one main-only producer; PRs cannot become extra writers.
         main = "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
-        intel = "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.runner == 'macos-15-intel' }}"
         contracts = {
             "macos-core": ("unit-macos-15", main),
             "linux-coverage": ("instrumented-ubuntu-22.04", main),
-            "macos-smoke": ("unit-${{ matrix.runner }}", intel),
             "windows-checks": ("check-windows-latest", main),
             "windows-tests-workspace": ("test-windows-latest", main),
             "windows-tests-harness": ("test-windows-latest", "false"),
@@ -401,13 +399,11 @@ jobs:
                 with self.assertRaises(AssertionError):
                     verify(block.replace(f"shared-key: ${{{{ env.CI_CACHE_NAMESPACE }}}}-{key}",
                                          "shared-key: shared-across-architectures"), key, policy)
-        block = workflow_test_fixture.job_block("ci.yml", "macos-smoke")
-        for bad in ("false", main, intel.replace("&&", "||", 1),
-                    intel.replace("'push'", "'pull_request'"),
-                    intel.replace("'refs/heads/main'", "'refs/heads/other'"),
-                    intel.replace("'macos-15-intel'", "'macos-15'")):
+        block = workflow_test_fixture.job_block("ci.yml", "macos-core")
+        for bad in ("false", main.replace("&&", "||", 1), main.replace("'push'", "'pull_request'"),
+                    main.replace("'refs/heads/main'", "'refs/heads/other'")):
             with self.subTest(invalid_policy=bad), self.assertRaises(AssertionError):
-                verify(block.replace(intel, bad), contracts["macos-smoke"][0], intel)
+                verify(block.replace(main, bad), contracts["macos-core"][0], main)
 
     def test_windows_cairo_installs_remain_without_ci_timeout_overrides(self):
         # A restored archive does not replace installation after image or package ABI changes.
@@ -535,16 +531,13 @@ jobs:
             for job in step.ci_jobs:
                 with self.subTest(command=command, job=job):
                     self.assertEqual(run_lines(job_body(job), command), 1)
-            # Each runs only in the jobs its step names, so on macOS the lint stays in macos-core and the
-            # tests in macos-smoke.
+            # No other job may run a second copy of the same configuration.
             self.assertEqual(run_lines(workflow, command), len(step.ci_jobs))
 
         # Each feature's tests run exactly once on each platform that runs the harness's plain tests, and its
-        # lint wherever the workspace lint runs; no job runs either twice. On macOS the Intel smoke leg runs the
-        # tests and macos-core the lints; on Windows the plain and feature tests sit in different parallel shards,
-        # so they are counted per platform.
+        # lint wherever the workspace lint runs. Windows splits the tests across parallel shards.
         plain_test = "cargo test --locked -p sonicterm-app --example perf_scenarios"
-        test_platforms = (("macos-smoke",), workflow_test_fixture.WINDOWS_TEST_SHARDS, ("linux-core",))
+        test_platforms = (("macos-core",), workflow_test_fixture.WINDOWS_TEST_SHARDS, ("linux-core",))
         for feature in feature_sets:
             targets = "--lib --example perf_scenarios" if feature == "perf-presented-echo" else "--example perf_scenarios"
             selection = f"--locked -p sonicterm-app {targets} --features {feature}"
@@ -562,8 +555,6 @@ jobs:
                     self.assertEqual(run_lines(body, feature_lint), 1)
                     self.assertIn("        run: cargo clippy --workspace --all-targets -- -D warnings\n", body)
             self.assertEqual(run_lines(workflow, feature_lint), len(lint_jobs))
-            self.assertEqual(run_lines(job_body("macos-smoke"), feature_lint), 0)
-            self.assertEqual(run_lines(job_body("macos-core"), feature_test), 0)
             # The plain lint and test in their three jobs each, plus the cfg runs that compile this set.
             cfg_runs = sum(len(step.ci_jobs) for step in cfg_steps
                            if f"--features {feature}" in gate.command_text(step))

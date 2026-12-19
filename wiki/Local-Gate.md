@@ -476,8 +476,7 @@ cause; later deadlines fail. Neither result satisfies native acceptance.
 
 macOS runs the same fixture through an example on the process main thread.
 Ordinary workspace tests and coverage do not execute the example, so the macOS
-local gate explicitly builds and runs it. Both required CI lanes, Apple Silicon
-in `macos-core` and Intel in `macos-smoke`, run the same commands before the
+local gate explicitly builds and runs it. On Apple Silicon, `macos-core` runs the same commands before the
 release build and packaging, without CI
 job or step timeout
 overrides. The local example-build budget remains 25 minutes; selection runtime
@@ -533,7 +532,7 @@ macOS execution, and a direct example invocation without `--run` is not acceptan
 ## Performance scenario smoke
 
 `perf-scenarios-tests` runs the harness's own unit tests,
-`cargo test --locked -p sonicterm-app --example perf_scenarios`, on every host and in `macos-smoke`,
+`cargo test --locked -p sonicterm-app --example perf_scenarios`, on every host and in `macos-core`,
 `windows-tests-harness` and `linux-core`, because the `cargo test --workspace --lib --bins --tests` that
 `workspace-crates` runs builds no example: `perf_scenarios` is declared `test = false`, so only its
 named steps build and run it, once each. `perf-scenarios-counters-tests` runs the same tests with
@@ -558,7 +557,7 @@ The S2 echo timeline's App accessor is named only with both `perf-echo-trace` an
 (`perf-scenarios-harness-api-clippy` and `-tests`, with every `HARNESS_API_CFGS` entry),
 and both (`perf-scenarios-harness-api-echo-trace-clippy` and `-tests`, the same cfgs with
 `perf-echo-trace` added). The last pair alone builds and tests the real adapter. Its lint
-runs in `macos-core`, `windows-checks` and `linux-core`, and its tests in `macos-smoke`
+runs in `macos-core`, `windows-checks` and `linux-core`, and its tests in `macos-core`
 and `linux-core` and, on Windows, in `windows-tests-harness-api` after the harness-API
 tests. The target-only launcher leaves dependency flags unchanged; every feature/cfg combination remains tested.
 
@@ -674,8 +673,7 @@ cases is retried up to 3 times. The 100 s is each run's `run_step` deadline.
 Outside the smoke, that deadline is 30 s past the harness's own deadline, at or
 just before the point where the harness's watchdog would abort the harness. The
 smoke caps it at 100 s, so for S1 and S3, whose deadline with `--short` is 80 s,
-it is 20 s past that deadline. Both required CI lanes, Apple Silicon in
-`macos-core` and Intel in `macos-smoke`, run the same command after the native
+it is 20 s past that deadline. On Apple Silicon, `macos-core` runs the same command after native
 split selection and before the release build,
 without CI job or step timeout overrides. The CI parity check fails when that
 step gains an `if:` or `continue-on-error:`, or moves out of that position.

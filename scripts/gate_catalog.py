@@ -20,11 +20,10 @@ _WINDOWS_HARNESS_FEATURES = "windows-tests-harness-features"
 _WINDOWS_HARNESS_API = "windows-tests-harness-api"
 _WINDOWS_RUNTIME = "windows-tests-runtime"
 _WORKSPACE_TESTS = ("macos-core", _WINDOWS_WORKSPACE, "linux-core")
-# The scenario harness checks are architecture independent, so on macOS the Intel smoke leg runs them beside
-# its own harness build; macos-core holds the critical path and a third macOS job would hold a perf runner slot.
-_HARNESS_TESTS = ("macos-smoke", _WINDOWS_HARNESS, "linux-core")
-_HARNESS_FEATURE_TESTS = ("macos-smoke", _WINDOWS_HARNESS_FEATURES, "linux-core")
-_HARNESS_API_TESTS = ("macos-smoke", _WINDOWS_HARNESS_API, "linux-core")
+# Apple Silicon runs the harness suites after the native selection and scenario smokes.
+_HARNESS_TESTS = ("macos-core", _WINDOWS_HARNESS, "linux-core")
+_HARNESS_FEATURE_TESTS = ("macos-core", _WINDOWS_HARNESS_FEATURES, "linux-core")
+_HARNESS_API_TESTS = ("macos-core", _WINDOWS_HARNESS_API, "linux-core")
 
 # Local timeouts are explicit command budgets independent of CI timeout policy.
 # They allow cold-cache runtime; commands grouped in CI retain their local
@@ -145,7 +144,7 @@ STEPS = (
     gate_model.Step("glyph-atlas-working-set",
          ("cargo", "test", "--locked", "-p", "sonicterm-app", "--example", "perf_scenarios",
           "glyph_atlas_working_set", "--", "--ignored", "--nocapture"),
-         ("macos", "windows"), 900, "local", ("rust", "native"), ("macos-smoke", "windows-glyph-oracle")),
+         ("macos", "windows"), 900, "local", ("rust", "native"), ("macos-core", "windows-glyph-oracle")),
     # The same unit tests with the frame-texture reading compiled in, wherever the plain ones run.
     gate_model.Step("perf-scenarios-frame-texture-tests",
          ("cargo", "test", "--locked", "-p", "sonicterm-app", "--example", "perf_scenarios",
@@ -236,14 +235,14 @@ STEPS = (
          ("windows",), 4200, "local", ("rust", "native"), (_WINDOWS_RUNTIME,)),
     gate_model.Step("macos-selection-build",
          ("cargo", "build", "--locked", "-p", "sonicterm-app", "--example", "native_split_selection"),
-         ("macos",), 1500, "local", ("rust", "native"), ("macos-core", "macos-smoke")),
+         ("macos",), 1500, "local", ("rust", "native"), ("macos-core",)),
     gate_model.Step("macos-selection-smoke", ("python3", "scripts/native-selection-smoke.py"),
-         ("macos",), 300, "local", ("rust", "native"), ("macos-core", "macos-smoke")),
+         ("macos",), 300, "local", ("rust", "native"), ("macos-core",)),
     # The smoke builds its own debug perf_scenarios example, then runs three short cases (S1, S3, and S1
     # ended as at its deadline), each retried up to 3 times: the selection build's 1500 s cold-build
     # allowance plus 100 s for each of up to 12 harness runs.
     gate_model.Step("macos-perf-smoke", ("python3", "scripts/perf-compare.py", "--smoke"),
-         ("macos",), 2700, "local", ("rust", "native"), ("macos-core", "macos-smoke")),
+         ("macos",), 2700, "local", ("rust", "native"), ("macos-core",)),
     # The MCP end-to-end smoke: locally it builds the release app and bridge (a cold build of both fits inside the
     # release steps' budgets); CI passes the packaged binaries through SONICTERM_SMOKE_APP and SONICTERM_SMOKE_BRIDGE,
     # so the command stays this one. The protocol run is bounded at 120 s.
@@ -260,7 +259,7 @@ STEPS = (
     gate_model.Step("windows-perf-previous-release", ("python", "scripts/perf-compare.py", "--check-previous-release"),
          ("windows",), 4200, "local", ("rust", "native"), ("windows-checks",)),
     gate_model.Step("release-macos", ("cargo", "build", "--release", "-p", "sonicterm-mac"), ("macos",), 1500,
-         "release", ("rust", "native"), ("macos-core", "macos-smoke")),
+         "release", ("rust", "native"), ("macos-core",)),
     gate_model.Step("release-windows", ("cargo", "build", "--release", "-p", "sonicterm-windows"),
          ("windows",), 1500, "release", ("rust", "native"), ("windows-smoke",), windows_policy=gate_model.WindowsPolicy.COMPILE_ONLY),
     gate_model.Step("release-linux", ("cargo", "build", "--release", "-p", "sonicterm-linux"), ("linux",),

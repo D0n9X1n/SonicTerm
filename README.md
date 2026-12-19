@@ -10,7 +10,7 @@
 
 **[Download](https://github.com/D0n9X1n/SonicTerm/releases/latest)** · **[Documentation](wiki/Home.md)** · [简体中文](wiki/Home-zh-CN.md)
 
-<sub>macOS 15+ (Apple Silicon and Intel) · Windows x64 · Linux x86_64 (.deb, .tar.gz)</sub>
+<sub>macOS 15+ (Apple Silicon; Intel DMG available without support) · Windows x64 · Linux x86_64 (.deb, .tar.gz)</sub>
 
 </div>
 

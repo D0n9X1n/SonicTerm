@@ -53,13 +53,13 @@ Release tag 会增加 `v` 前缀。`scripts/prepare-release-assets.py check-vers
 请在目标 macOS 架构上构建和打包，并使用链接该程序时提供 Homebrew 库的同一主机。
 `.cargo/config.toml` 为 macOS 构建中的 rustc 和每个由 `cc` 构建的 C 库设置
 `MACOSX_DEPLOYMENT_TARGET = "15.0"`。Bundle 的最低 macOS 版本取 15.0、可执行文件及全部内嵌
-dylib 的部署目标中的最大值。正式 Apple Silicon 与 Intel 安装包均支持 macOS 15+；CI 强制检查
-这一显式上限，依赖要求更新系统时打包失败。打包后的可执行文件以弱 dylib 方式加载系统
+dylib 的部署目标中的最大值。SonicTerm 支持运行 macOS 15+ 的 Apple Silicon 设备。Intel DMG 仅作为发布产物提供，不提供支持。
+发布时，两种架构都强制检查 15.0 的部署上限，依赖要求更新系统时打包失败。打包后的可执行文件以弱 dylib 方式加载系统
 `/usr/lib/libhvf.dylib`（FreeType 用它渲染苹方），因此缺少其渲染器的 macOS 15.0 至 15.3 仍能启动；
 该加载为强加载或缺失时，`scripts/check-macos-weak-hvf.py` 会让 CI 和发布打包失败。请检查 `LSMinimumSystemVersion` 和
 `Resources/native-libraries.json` 获取产物的实际要求。正式发布包由对应架构的 CI runner 组装。
 
-在 Intel 上，CI 和发布任务只在执行 `brew install cairo pkg-config` 时设置
+Intel 仅在发布时构建。发布任务只在执行 `brew install cairo pkg-config` 时设置
 `HOMEBREW_NO_INSTALL_UPGRADE=1`。Homebrew 会安装缺少的软件包，不升级 runner 上已有的包。
 这样可以避免升级 Cairo 时引入与 runner 自带的 Python 冲突的 Python 版本。
 
@@ -161,12 +161,12 @@ DMG 会校验失败。桥接程序在原生 bundle 步骤之后、bundle 封签�
 “无法验证开发者”提示；首次启动可使用 Finder
 右键菜单中的**打开**。
 
-CI 与 Release 会在二进制进入 DMG 打包前，对每个架构刚构建的
+Apple Silicon CI 和两种架构的原生发布任务都会在 DMG 打包前，对刚构建的
 `sonicterm-mac --runtime-smoke` 运行必需原生 smoke。有界 wrapper 使用分开的临时
 config/log 根目录，保留 `HOME`，移除继承的 `NO_COLOR`，并要求原生窗口、渲染器/设备、
 实时 grid 中的 PTY marker、之后的呈现和完整默认预热渲染器生命周期。
 
-Apple Silicon 与 Intel CI lane 还会在各自原生主机生成 DMG，然后运行
+这些任务还会在各自的原生主机上生成 DMG，然后运行
 `python3 scripts/test-macos-package.py --dmg <image> --state-dir <new-directory>`。
 验证器将只读挂载镜像中的 app 复制到临时安装路径，检查签名和依赖清单，再针对子进程
 拒绝 Homebrew 文件读取，运行应用和 Cairo 绘制。原生 LaunchServices 探针核对内置符号字体的

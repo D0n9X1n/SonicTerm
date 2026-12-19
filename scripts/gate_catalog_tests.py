@@ -96,7 +96,7 @@ class TableTests(unittest.TestCase):
     def test_perf_scenarios_unit_tests_run_on_every_host(self):
         # workspace-crates runs `cargo test --workspace --lib --bins --tests`, which builds no example, so the
         # scenario harness's unit tests need their own step on every host: right after the doctests locally,
-        # and in macOS CI right after the Intel leg's perf smoke, which already built the harness.
+        # and in macOS CI right after the Apple Silicon perf smoke, which already built the harness.
         step = next((step for step in gate_catalog.STEPS if step.id == "perf-scenarios-tests"), None)
         self.assertIsNotNone(step, "no perf-scenarios-tests step")
         self.assertEqual(gate_harness.command_text(step), "cargo test --locked -p sonicterm-app --example perf_scenarios")
@@ -104,21 +104,20 @@ class TableTests(unittest.TestCase):
         self.assertEqual(step.evidence, "local")
         self.assertEqual(step.prerequisites, ("rust", "native"))
         self.assertEqual(step.timeout_s, 900)
-        self.assertEqual(step.ci_jobs, ("macos-smoke", "windows-tests-harness", "linux-core"))
+        self.assertEqual(step.ci_jobs, ("macos-core", "windows-tests-harness", "linux-core"))
         for host in gate_model.HOSTS:
             chosen = [selected.id for selected in gate_cli.select_steps(host)]
             self.assertEqual(chosen.index("perf-scenarios-tests"), chosen.index("doctests") + 1, host)
         jobs = gate_workflow.ci_job_commands(gate_test_fixture.WORKFLOW)
         for job in step.ci_jobs:
             commands = [command for _label, command in jobs[job]]
-            # When: the job also runs the doctests, the harness tests follow them and reuse their build;
-            # the Windows harness shard runs no doctests, so the harness tests are its first cargo command.
-            if "cargo test --workspace --doc --no-fail-fast" in commands:
-                doctests = commands.index("cargo test --workspace --doc --no-fail-fast")
-                self.assertEqual(commands[doctests + 1], gate_harness.command_text(step), job)
-            elif "python3 scripts/perf-compare.py --smoke" in commands:
+            # Apple Silicon reuses the smoke build. Linux runs the harness after doctests.
+            if job == "macos-core":
                 smoke = commands.index("python3 scripts/perf-compare.py --smoke")
                 self.assertEqual(commands[smoke + 1], gate_harness.command_text(step), job)
+            elif "cargo test --workspace --doc --no-fail-fast" in commands:
+                doctests = commands.index("cargo test --workspace --doc --no-fail-fast")
+                self.assertEqual(commands[doctests + 1], gate_harness.command_text(step), job)
             else:
                 self.assertEqual(job, "windows-tests-harness")
                 cargo = [command for command in commands if command.startswith("cargo ")]
@@ -130,7 +129,7 @@ class TableTests(unittest.TestCase):
         common = "--locked -p sonicterm-app --lib --example perf_scenarios --features perf-presented-echo"
         for suffix, command, required in (
             ("clippy", f"cargo clippy {common} -- -D warnings", ("macos-core", "windows-checks", "linux-core")),
-            ("tests", f"cargo test {common}", ("macos-smoke", "windows-tests-harness-features", "linux-core")),
+            ("tests", f"cargo test {common}", ("macos-core", "windows-tests-harness-features", "linux-core")),
         ):
             with self.subTest(command=command):
                 name = f"perf-scenarios-presented-echo-{suffix}"
@@ -181,7 +180,7 @@ class TableTests(unittest.TestCase):
             self.assertEqual(gate_harness.command_text(step), command)
             self.assertEqual(step.hosts, ("macos",))
             self.assertEqual(step.evidence, "local")
-            self.assertEqual(step.ci_jobs, ("macos-core", "macos-smoke"))
+            self.assertEqual(step.ci_jobs, ("macos-core",))
             self.assertEqual(step.timeout_s, timeout)
             self.assertIn(step, gate_cli.select_steps("macos"))
         selected = [step.id for step in gate_cli.select_steps("macos")]

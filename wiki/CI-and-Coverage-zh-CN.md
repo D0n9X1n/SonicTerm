@@ -77,8 +77,7 @@ Watcher 运行期间，主 agent 只在基于当前默认分支的独立 worktre
 
 ### macOS 15 与 Windows latest
 
-稳定的必需检查是 fail-closed 汇总 job：`macos-15 / unit tests` 同时依赖 `macos-core`、
-`macos-smoke` 与 `tooling`，而 `windows-latest / unit tests` 同时依赖
+稳定的必需检查是 fail-closed 汇总 job：`macos-15 / unit tests` 同时依赖 `macos-core` 与 `tooling`，而 `windows-latest / unit tests` 同时依赖
 `windows-native`、`windows-glyph-oracle`、`windows-checks`、五个 Windows 测试 shard（`windows-tests-workspace`、
 `windows-tests-harness`、`windows-tests-harness-features`、`windows-tests-harness-api` 与
 `windows-tests-runtime`）以及 `windows-smoke`，其结果循环逐一检查它们。每个汇总 job
@@ -88,17 +87,14 @@ Watcher 运行期间，主 agent 只在基于当前默认分支的独立 worktre
 macOS core shard 在 Cargo 缓存恢复后先测量真实 PTY 关闭基线，再运行 Rust 检查、严格 Rustdoc、
 一次性 workspace 测试 gate、workspace doctest、host probe、macOS 专属进程组监管测试与真实
 resource baseline 采集。它还在 workspace doctest 之后，单独运行被忽略的原生文件复制粘贴测试，
-不与 workspace 测试同时访问通用粘贴板。scenario harness 的单元测试及其 feature 与 harness API
-变体以及 glyph atlas 工作集测量，改在 Intel `macos-smoke` 腿中、紧接其
-perf scenario smoke 构建好 harness 之后运行：它们与架构无关，移走后最长的 `macos-core` 变短，
-且不占用第三个 macOS runner。这个原生测试必须实际运行，不能跳过；本地运行的明确
+不与 workspace 测试同时访问通用粘贴板。`macos-core` 在性能场景 smoke 之后运行场景测试、各 feature 与 harness API
+变体以及字形图集工作集检查。原生粘贴测试必须实际运行，不能跳过；本地运行的明确
 许可方式见[本地 Gate](Local-Gate-zh-CN)。必需的 `tooling` job 在 Ubuntu 上运行 Rust 版本、raw-exit、window-owner、
 工作流供应链、注释与脚本标识符检查，以及发布说明、Wiki 发布、资源清单、soak 和资源基线脚本测试。
 这些命令仍是各支持主机的本地 gate；既有 macOS 汇总要求 tooling 成功，因此没有检查变为可选。
 tooling job 还会安装 runner 镜像自带的 Cairo 与 Fontconfig，并针对它们运行 COLR 绘制测试（`colr-tests`）：
 该 Cairo 比其它 Linux job 所用 `ubuntu:22.04` 容器中的更新，因此改变 COLR 字形绘制方式的 Cairo 更新会让 CI 失败。
-工作集测量在 `macos-smoke` 中运行，复用该腿已编译的 harness，不增加 macOS 冷构建，也不占用 perf 对比等待的 runner。logic coverage
-在独立的 `linux-coverage` job 中、`linux-core` 所用的 `ubuntu:22.04` 容器内运行，不占用性能对比等待的 macOS runner 池。
+逻辑覆盖率在独立的 `linux-coverage` job 中、`linux-core` 所用的 `ubuntu:22.04` 容器内运行，不占用性能对比等待的 macOS runner 池。
 容器让其测试使用与 workspace gate 相同的 Cairo、FreeType 与 Fontconfig，也就是其 baseline 测量时所用的库。runner 不会把镜像标识导出到容器中，因此该 job 以这个容器作为其镜像标识。它安装固定版本
 `cargo-llvm-cov` 发布的静态链接 x86_64 Linux 预编译二进制：由 `scripts/install-pinned-tool.sh` 安装，解包前先校验该 host 的 SHA-256（预计可省去源码构建所需的约一分钟），再运行确定性 logic coverage gate，并在 coverage 步骤开始后，于成功和失败后上传证据
 artifact。
@@ -113,22 +109,18 @@ macOS 专用逻辑（`sonicterm-ui` 的 `text_edit.rs` 中的 AppKit 单词边�
 `scripts/macos-logic-coverage.sh`，按 baseline 的 `macos` 段以同样 1 pp 容差检查每个文件，并在成功和失败后
 上传报告与 provenance 记录；只有经过验证的该记录才能修改该段。文件下限能发现超过容差的损失：失去 AppKit 边界的覆盖（`text_edit.rs` 160 行中的 7 行）会使该文件下降约 4 pp，而
 `command_label.rs` 的单个 macOS 分支不到该文件的 1 pp，无法被发现。
-原生运行时 smoke 分别在 macOS 15 Apple Silicon（作为 `macos-core` 末尾的步骤）和 macOS 15
-Intel（单分支的 `macos-smoke` 矩阵）上构建 release 二进制，使用不同依赖缓存键。Intel lane
-仅在推送到 `main` 时可保存依赖；Apple Silicon lane 共用 `macos-core` 的缓存条目。它不单独占用
-job，是因为本仓库同时最多运行五个 macOS job，单独的分支会占用一个性能对比 job 等待的槽位。这些
-步骤排在 core gates 之后，因此前面的 core gate 失败时会跳过它们；Intel lane 仍独立报告结果。
-在 release 构建之前，两个 lane 先构建并运行原生分屏选择 fixture（[原生分屏选择](Local-Gate-zh-CN#原生分屏选择)），
+常规 macOS CI 仅在 Apple Silicon（`macos-15`）上运行。`macos-core` 只在推送到 `main` 时保存依赖缓存。
+在 release 构建之前，该任务先构建并运行原生分屏选择 fixture（[原生分屏选择](Local-Gate-zh-CN#原生分屏选择)），
 再运行性能场景 smoke，它检查对比工具本身而不计时（[性能场景 smoke](Local-Gate-zh-CN#性能场景-smoke)）；
-任一 smoke 失败时，job 会上传其证据。release 构建之后，两个 lane 都要求原始二进制的有界 smoke 成功，
-然后在相同架构主机生成并挂载 DMG。
+任一 smoke 失败时，job 会上传其证据。release 构建之后，该任务要求原始二进制的有界 smoke 成功，
+然后生成并挂载 Apple Silicon DMG。
 另有带原生进程期限的独立步骤，要求原始二进制的 `frame-validation` 与 `device-recovery` 场景 smoke 成功。
 仅在 Apple Silicon 上，`macos-core` 还会构建 release 版 `sonicterm-mcp` 桥接程序并把它打入 bundle，在 DMG
 校验之后对 bundle `SonicTerm.app` 中的应用与桥接程序运行 MCP 端到端 smoke（[步骤说明](Local-Gate-zh-CN#步骤说明)）。
 安装后的 bundle 验证相对动态库依赖、签名、部署下限、拒绝 Homebrew 读取时的应用/Cairo
 绘制，以及实际 bundle 字体注册；同一可执行文件的镜像对比记录压缩后字体节省量。
-macOS 汇总 gate 要求两个 lane 都成功。Release job 同样在对应架构打包，最终 macOS
-产物 job 只汇集已经验证的 DMG。
+SonicTerm 不支持 Intel Mac。只有标签发布工作流会构建和验证 Intel DMG。发布打包要求两种架构的原生任务
+都成功后，才汇集各自已验证的 DMG。
 
 Windows 先通过 vcpkg 准备静态 Cairo。它先恢复 binary cache，冷 miss 时完成构建，并在七个依赖
 job 启动前立即保存结果。托管镜像或 vcpkg 版本变化后，恢复的回退归档可能不含任何 ABI
@@ -194,8 +186,7 @@ Windows 缓存分为 `check-windows-latest`（`windows-checks` 写入）、`test
 每个配置的 macOS 与 Windows 分区列在 `scripts/perf-shards.json` 中，在每个平台上恰好运行该配置的每个变体一次，并按各变体的实测时间均衡，
 使任何分区都不决定关键路径：`core` 有两个 macOS 与三个 Windows 分区，`full` 各有三个，`release` 各有四个，按实测的发布时间均衡到每个 job 约三小时，
 远低于 GitHub 的 6 小时 job 上限。每个对比 job 自行构建两个 ref，因此分区从不等待其他 job 的二进制。
-本仓库同时最多运行五个 macOS job，在 perf 运行的大部分时间里 CI 占用其中两个（同时运行 aarch64 smoke 的 core gates，以及 Intel
-smoke）。`core` 的 25 分钟与 `perf-full` 的 60 分钟预算都包含排队时间。后者算到 `perf-result` 与 `compare-linux` 中较晚结束的 job 为止。
+本仓库同时最多运行五个 macOS job，常规 CI 的 `macos-core` 只占用一个 macOS 槽位。`core` 的 25 分钟与 `perf-full` 的 60 分钟预算都包含排队时间。后者算到 `perf-result` 与 `compare-linux` 中较晚结束的 job 为止。
 余量由 exact-head CI 计时验证，而不是本地估算。release 每侧
 运行三次计时运行，只为其读取计数器的变体每侧运行两次计数器运行。
 
