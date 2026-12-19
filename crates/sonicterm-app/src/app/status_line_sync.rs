@@ -617,6 +617,29 @@ pub(super) fn band_view_for(
     build_view(band_settings, hide_sensitive, &inputs, i18n, numbers)
 }
 
+/// Share settings within this dispatch, but read each separate band's own applied title.
+fn title_band_view(
+    state: &StatusLineState,
+    integrated: bool,
+    window: &WindowState,
+    i18n: &sonicterm_ui::i18n::I18n,
+    prepared: &mut Option<(ResolvedStatusLine, NumberStyle)>,
+) -> StatusLineView {
+    let merged =
+        state.visible && state.resolved.position == sonicterm_cfg::status_line::StatusPosition::Top;
+    if !integrated || merged {
+        // When: the window is not integrated or the strip is merged, clear any prior band without preparing text.
+        return StatusLineView::default();
+    }
+    let (settings, numbers) = prepared.get_or_insert_with(|| {
+        (
+            sonicterm_ui::status_line::window_only(&state.resolved),
+            NumberStyle::for_locale(&i18n.locale()),
+        )
+    });
+    band_view_for(settings, true, state.hide_sensitive, window_title_input(window), i18n, *numbers)
+}
+
 impl App {
     /// Bring every integrated window's name band up to date: its view, built from the window's
     /// applied title alone, so it runs whether or not the status line is shown. A window whose
@@ -629,23 +652,19 @@ impl App {
             dispatch_redraws,
             ..
         } = self;
-        let locale = i18n.locale();
-        let numbers = NumberStyle::for_locale(&locale);
-        let band_settings = sonicterm_ui::status_line::window_only(&state.resolved);
+        // A reload or locale change must reach the first separate band of the next dispatch.
+        let mut prepared = None;
         for (window_id, window) in windows.iter_mut() {
             let Some(renderer) = window.renderer.as_ref() else {
                 // When: the window has no renderer, it draws no band.
                 continue;
             };
-            let merged = state.visible
-                && state.resolved.position == sonicterm_cfg::status_line::StatusPosition::Top;
-            let view = band_view_for(
-                &band_settings,
-                renderer.window_band().integrated && !merged,
-                state.hide_sensitive,
-                window_title_input(window),
+            let view = title_band_view(
+                state,
+                renderer.window_band().integrated,
+                window,
                 i18n,
-                numbers,
+                &mut prepared,
             );
             let Some(renderer) = window.renderer.as_mut() else {
                 // When: the renderer is gone after the view was built, there is nothing to draw.
