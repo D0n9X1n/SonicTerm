@@ -456,6 +456,23 @@ including the matched builds, foreground samples and process cleanup. The
 inventory check requires 63 workload cells and six controls across macOS,
 Windows and Linux. It compares medians of per-trial results, not pooled inputs.
 
+The aggregate adds two `INFO` rows where applicable. Neither changes a gate:
+
+- `cpu_s_per_mb`: for each trial, divide the measured process's user plus
+  system CPU seconds from GO to workload end (excluding child processes) by
+  the sum of verified parsed load bytes across all loaded roles divided by
+  1,000,000. Count the foreground writer in `all`, but not typing echoes.
+  Include S3; omit `quiet` and S2. Report the median, minimum and maximum of
+  the three ratios on each side. If any ratio is not finite and positive,
+  mark the row `MISSING` and leave only the affected side blank. Raw CPU and
+  peak RSS remain separate gates.
+- `loaded_p95_change_pct`: for `one`, `multiple` and `all`, compare the head's
+  median foreground p95 with the quiet head's median p95 on the same platform
+  and layout. Show `100 × (loaded − quiet) / quiet` with its sign. Negative
+  means faster. The `loaded_p95_ns` gate uses the unrounded medians: up to
+  and including 115% of quiet passes. A zero quiet p95, missing evidence or
+  an incomparable pair invalidates the comparison; the table shows `MISSING`.
+
 A full comparison runs for hours with measurement windows on screen. To run one
 locally, keep the host idle, on AC power, with the display awake and the screen unlocked, for
 example by running the script under `caffeinate -dis`:

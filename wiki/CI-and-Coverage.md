@@ -53,8 +53,14 @@ pane count on one platform. At most three run at once. Each job uploads its
 own attempt, including failures. The aggregate checks the head again and reads
 only that run and attempt. Missing or invalid evidence, a failed job or a missed
 metric threshold prevents a pass. This workflow does not replace either
-ordinary comparison profile. See [Development and Release](Development-and-Release)
-for the workloads and the two ways to verify an echo.
+ordinary comparison profile.
+
+The summary marks `cpu_s_per_mb` (process CPU seconds per decimal MB of parsed
+load) and `loaded_p95_change_pct` (signed foreground p95 change from the
+same-count quiet head) as `INFO`, not gates. A `MISSING` diagnostic alone does
+not fail valid trials. Read the raw CPU, peak RSS and latency rows for their
+verdicts. See [Development and Release](Development-and-Release) for the
+workloads, echo checks and calculations.
 
 `.github/workflows/perf-adjacent.yml` (`Adjacent commit comparison`) runs only
 when `perf-adjacent` is added to a same-repository pull request. It checks one

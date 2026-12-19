@@ -74,7 +74,8 @@ def verdict(inventory: dict, expected: dict, problems: list[str]) -> tuple[bool,
              f"Run {identity['run_id']}, attempt {identity['run_attempt']}. "
              f"Base `{identity['base_sha']}`, head `{identity['head_sha']}`.",
              f"Harness `{identity['harness_hash']}`. Three trials per side. "
-             "For loaded_p95_ns the reference is the same-count quiet head, not the base.", "",
+             "Both loaded p95 rows compare the foreground with the same-count quiet head, not the base. "
+             "INFO rows show signed p95 change or process CPU seconds per decimal MB of parsed load, not gates.", "",
              *(f"- {problem}" for problem in problems), "",
              "| Platform | Cell | Metric | Reference median [min, max] | Head median [min, max] | Verdict |",
              "|---|---|---|---:|---:|---|"]
@@ -86,13 +87,22 @@ def verdict(inventory: dict, expected: dict, problems: list[str]) -> tuple[bool,
             if load != "control-S3":
                 metrics.extend(("credited", "omitted", "p95_ns", "p99_ns"))
             if load not in ("quiet", "control-S2"):
-                metrics.append("throughput_bps")
+                metrics.extend(("throughput_bps", "cpu_s_per_mb"))
             if load in ("one", "multiple", "all"):
-                metrics.append("loaded_p95_ns")
+                metrics.extend(("loaded_p95_ns", "loaded_p95_change_pct"))
             for metric in metrics:
                 row = f"| {platform} | {cell} | {metric} |"
                 if report is None:
                     lines.append(f"{row} — | — | MISSING |")
+                    continue
+                if metric == "loaded_p95_change_pct":
+                    lines.append(f"{row} {count}:quiet head | {report[metric]:+.1f}% | INFO |")
+                    continue
+                if metric == "cpu_s_per_mb":
+                    # An unrepresentable ratio on one side does not invalidate the other side or the raw gates.
+                    state = "INFO" if metric in report["base"] and metric in report["head"] else "MISSING"
+                    values = [_value(report[side][metric]) if metric in report[side] else "—" for side in ("base", "head")]
+                    lines.append(f"{row} {values[0]} | {values[1]} | {state} |")
                     continue
                 if metric == "loaded_p95_ns":
                     reference = result["cells"][f"{platform}:{count}:quiet"]["head"]["p95_ns"]

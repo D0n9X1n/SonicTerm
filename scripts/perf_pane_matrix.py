@@ -209,6 +209,10 @@ def measured_facts(record: dict, cell: str, side: str) -> dict:
     if delivered:
         # The median and the 98% gate need the exact byte/time ratio, not its rounded display value.
         result["throughput_bps"] = Fraction(delivered * SECOND_NS, record["end_ns"] - record["go_ns"])
+        # Scale the verified bytes first: multiplying finite process seconds can overflow before division.
+        cpu_s_per_mb = record["cpu_s"] / (delivered / 1_000_000)
+        if 0 < cpu_s_per_mb <= sys.float_info.max:
+            result["cpu_s_per_mb"] = cpu_s_per_mb
     return result
 
 
@@ -231,7 +235,9 @@ def _summaries(records: list, expected: dict, cell: str) -> tuple[dict, tuple]:
             total = base["credited"] + base["omitted"]
             _require(perf_metrics.latency_acceptance((base["credited"], total), (head["credited"], total)),
                      f"{cell}: paired coverage gap")
-    return {side: {key: asdict(perf_statistics.run_summary(item[key] for item in trials)) for key in trials[0]}
+    # Never summarize just the representable ratios. All raw metrics remain mandatory.
+    return {side: {key: asdict(perf_statistics.run_summary(item[key] for item in trials)) for key in trials[0]
+                   if key != "cpu_s_per_mb" or all(key in item for item in trials)}
             for side, trials in sides.items()}, reference
 
 
@@ -256,18 +262,23 @@ def compare_cell(records: list, expected: dict, cell: str, *, quiet: list | None
         for key, limit_ns in (("p95_ns", 18_000_000), ("p99_ns", 33_000_000)):
             if head[key]["median"] > limit_ns:
                 failures.append(key)
+    diagnostics = {}
     panes, load = cell.split(":")
     if load in ("one", "multiple", "all"):
         reference, quiet_layout = _summaries(quiet, expected, f"{panes}:quiet")
         _require(layout == quiet_layout, "quiet and loaded grids or renderers differ")
-        if head["p95_ns"]["median"] * 100 > reference["head"]["p95_ns"]["median"] * 115:
+        loaded_ns = head["p95_ns"]["median"]
+        quiet_ns = reference["head"]["p95_ns"]["median"]
+        if loaded_ns * 100 > quiet_ns * 115:
             failures.append("loaded_p95_ns")
+        # Both medians are positive verified nanoseconds. Only the display uses the percentage.
+        diagnostics["loaded_p95_change_pct"] = (loaded_ns - quiet_ns) * 100 / quiet_ns
     # Convert only the report values, after every gate, so callers can serialize the verdict directly.
     for summary in summaries.values():
         if "throughput_bps" in summary:
             for key in ("median", "minimum", "maximum"):
                 summary["throughput_bps"][key] = float(summary["throughput_bps"][key])
-    return dict(**summaries, passed=not failures, failures=failures)
+    return dict(**summaries, **diagnostics, passed=not failures, failures=failures)
 
 
 def validate_inventory(inventory: dict, expected: dict) -> dict:

@@ -6,6 +6,7 @@ import contextlib
 import copy
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -302,6 +303,19 @@ esac
         self.assertEqual(table.count("| cpu_s |"), 69)
         self.assertEqual(table.count("| throughput_bps |"), 48)
         self.assertEqual(table.count("| loaded_p95_ns |"), 45)
+        # Informational metrics have their own rows and must not replace a resource or gate row.
+        self.assertEqual(table.count("| peak_rss_bytes |"), 69)
+        self.assertEqual(table.count("| cpu_s_per_mb |"), 48)
+        self.assertEqual(table.count("| loaded_p95_change_pct |"), 45)
+        self.assertEqual(table.count("| INFO |"), 48 + 45)
+        self.assertEqual(table.count("| OK |"), 495)
+        self.assertLess(len((table + "\n").encode("utf-8")), 1 << 20, "GitHub step summary byte limit")
+        for line in table.splitlines():
+            if "| cpu_s_per_mb |" in line or "| loaded_p95_change_pct |" in line:
+                self.assertTrue(line.endswith("| INFO |"), line)
+                self.assertNotRegex(line, r":(?:quiet|control-S2) \|")
+            if "| loaded_p95_change_pct |" in line:
+                self.assertNotIn(":control-S3 |", line)
         self.assertIn(BASE, table)
         self.assertIn(HEAD, table)
         self.assertIn("c" * 64, table)
@@ -320,7 +334,71 @@ esac
         passed, table = flow.verdict(inventory, expected, [])
         self.assertFalse(passed)
         self.assertIn("| macos | 32:all | loaded_p95_ns | — | — | MISSING |", table)
+        self.assertIn("| macos | 32:all | cpu_s_per_mb | — | — | MISSING |", table)
+        self.assertIn("| macos | 32:all | loaded_p95_change_pct | — | — | MISSING |", table)
         self.assertIn("| windows | 1:control-S2 | p99_ns | 10000000", table)
+
+    def test_unrepresentable_cpu_ratios_do_not_fail_a_complete_inventory(self):
+        # Only the derived value is unavailable. Exercise both sides without changing a raw median.
+        import perf_pane_workflow as flow
+        expected = {platform: receipts.expected(platform) for platform in RUNNERS}
+        inventory = {platform: [dict(cell=cell, trials=receipts.trials(cell, platform)) for cell in matrix.CELLS]
+                     for platform in RUNNERS}
+        cells = {entry["cell"]: entry["trials"] for entry in inventory["macos"]}
+        for cell, slot, seconds, size in (("4:one", 6, sys.float_info.max, 500_000),
+                                          ("2:one", 5, math.ulp(0.0), 2**64 - 1)):
+            record = cells[cell][slot - 1]
+            record["cpu_s"] = seconds
+            record["roles"][0]["load_bytes"] = size
+        passed, table = flow.verdict(inventory, expected, [])
+        self.assertTrue(passed)
+        self.assertEqual(table.count("| OK |"), 495)
+        self.assertEqual(table.count("| MISSING |"), 2)
+        self.assertRegex(table, r"\| macos \| 4:one \| cpu_s_per_mb \| 1(?:\.0+)? \[1(?:\.0+)?, 1(?:\.0+)?\] \| — \| MISSING \|")
+        self.assertRegex(table, r"\| macos \| 2:one \| cpu_s_per_mb \| — \| 1(?:\.0+)? \[1(?:\.0+)?, 1(?:\.0+)?\] \| MISSING \|")
+        self.assertRegex(table, r"\| macos \| 4:one \| loaded_p95_change_pct \| [^|]+ \| \+0(?:\.0+)?% \| INFO \|")
+
+    def test_invalid_load_bytes_leave_raw_and_diagnostic_rows_missing(self):
+        # A corrupt writer must not be salvaged as a comparable cell with just one unavailable ratio.
+        import perf_pane_workflow as flow
+        expected = {platform: receipts.expected(platform) for platform in RUNNERS}
+        records = receipts.trials("4:one")
+        cells = [dict(cell="4:quiet", trials=receipts.trials("4:quiet")), dict(cell="4:one", trials=records)]
+        for value in receipts.INVALID_LOAD_BYTES:
+            with self.subTest(value=value):
+                records[-1]["roles"][0]["load_bytes"] = value
+                passed, table = flow.verdict({"macos": cells}, expected, [])
+                self.assertFalse(passed)
+                for metric in ("cpu_s", "throughput_bps", "loaded_p95_ns", "cpu_s_per_mb", "loaded_p95_change_pct"):
+                    self.assertIn(f"| macos | 4:one | {metric} | — | — | MISSING |", table)
+
+    def test_ratio_diagnostics_are_signed_and_do_not_rescue_partial_evidence(self):
+        # Missing shards leave the verdict red. Valid cells still show actual per-side CPU
+        # ranges and a single signed change, even when the original loaded p95 gate fails.
+        import perf_pane_workflow as flow
+        expected = {platform: receipts.expected(platform) for platform in RUNNERS}
+        quiet = receipts.trials("4:quiet")
+        cells = [dict(cell="4:quiet", trials=quiet)]
+        for cell, latency in (("4:one", 8_000_000), ("4:multiple", 12_000_000)):
+            records = receipts.trials(cell)
+            for slot, seconds in ((2, 5), (3, 10), (6, 15)):
+                records[slot - 1] = dict(receipts.trial(cell, slot, latency_ns=latency), cpu_s=seconds)
+            cells.append(dict(cell=cell, trials=records))
+        passed, table = flow.verdict({"macos": cells}, expected, [])
+        self.assertFalse(passed)
+        self.assertIn("## Pane snapshot: FAIL", table)
+        rows = {line.split(" | ")[2]: line for line in table.splitlines() if line.startswith("| macos | 4:one |")}
+        self.assertRegex(rows["cpu_s_per_mb"], r"\| 1(?:\.0+)? \[1(?:\.0+)?, 1(?:\.0+)?\] \| 1(?:\.0+)? \[0\.50*, 1\.50*\] \| INFO \|")
+        self.assertRegex(rows["loaded_p95_change_pct"], r"\| -20(?:\.0+)?% \| INFO \|$")
+        slower = next(line for line in table.splitlines() if line.startswith("| macos | 4:multiple | loaded_p95_change_pct |"))
+        self.assertRegex(slower, r"\| \+20(?:\.0+)?% \| INFO \|$")
+        self.assertRegex(table, r"\| macos \| 4:multiple \| loaded_p95_ns \| .*\| FAIL \|")
+        self.assertIn("| linux | 1:control-S3 | cpu_s_per_mb | — | — | MISSING |", table)
+        # A zero reference is invalid raw evidence. No diagnostic may turn it into 0% or infinity.
+        quiet[1]["p95_ns"] = 0
+        passed, table = flow.verdict({"macos": cells}, expected, [])
+        self.assertFalse(passed)
+        self.assertIn("| macos | 4:one | loaded_p95_change_pct | — | — | MISSING |", table)
 
     def test_aggregate_isolated_cli_refuses_missing_jobs_and_recomputed_hash_drift(self):
         # Evidence paths cannot supply a Python module, the trusted checkout hash, or a successful job result.
@@ -374,7 +452,11 @@ esac
                     attempt = 3 if case == "stale" else 2
                     self.assertIn(f"## Pane snapshot: FAIL\n\nRun 123, attempt {attempt}. Base `{BASE}`, head `{HEAD}`.", summary)
                     self.assertIn(f"Harness `{digest}`", summary)
-                    self.assertEqual(summary.count("| MISSING |"), 495)
+                    # Missing diagnostics must not hide missing original evidence or imply success.
+                    self.assertEqual(summary.count("| MISSING |"), 495 + 48 + 45)
+                    self.assertEqual(summary.count("| cpu_s_per_mb | — | — | MISSING |"), 48)
+                    self.assertEqual(summary.count("| loaded_p95_change_pct | — | — | MISSING |"), 45)
+                    self.assertNotIn("| INFO |", summary)
                     self.assertIn("linux, 4 panes: missing, failed or invalid shard.", summary)
                     self.assertEqual("Unexpected evidence" in summary, case == "stale")
                     self.assertEqual("measurement jobs did not succeed" in summary, case == "measure")

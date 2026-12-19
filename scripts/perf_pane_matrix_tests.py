@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+import sys
 import unittest
 
 import perf_linux_validation_tests as linux
@@ -12,6 +14,7 @@ BASE = "21ab89c918ee73d1e8cf8426e62b000ffba46f90"
 BACKENDS = {"macos": "metal", "windows": "software", "linux": "lavapipe"}
 ORDER = ("base", "head", "head", "base", "base", "head")
 MILLISECOND = 1_000_000
+INVALID_LOAD_BYTES = (True, -1, 2**64, 10**400, math.nan, math.inf)
 
 
 def expected(platform="macos"):
@@ -236,6 +239,111 @@ class PaneMatrixTests(unittest.TestCase):
         self.assertEqual(set(report["failures"]), {"p95_ns", "p99_ns"})
         self.assertFalse(report["passed"])
 
+    def test_cpu_per_mb_summarizes_verified_trial_ratios_without_a_gate(self):
+        # Unequal role sizes include the foreground writer, never its typing echo. Dividing
+        # medians gives 4 and 8 instead of 2 and 4. The CPU gate still sees equal medians.
+        records = trials("4:all")
+        for slots, sizes in (((1, 4, 5), (1_000_000, 2_000_000, 8_000_000)),
+                             ((2, 3, 6), (500_000, 1_000_000, 4_000_000))):
+            for slot, size, seconds in zip(slots, sizes, (2, 12, 8)):
+                record = records[slot - 1]
+                record.update(cpu_s=seconds, cpu_s_per_mb=999, load_bytes=1)
+                for weight, role in enumerate(record["roles"], 1):
+                    role["load_bytes"] = weight * (size // 10)
+        report = matrix.compare_cell(records, expected(), "4:all", quiet=trials("4:quiet"))
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["failures"], [])
+        for side, scale in (("base", 1), ("head", 2)):
+            self.assertEqual(report[side]["cpu_s"], dict(median=8, minimum=2, maximum=12, runs=3))
+            self.assertEqual(report[side]["cpu_s_per_mb"],
+                             dict(median=2 * scale, minimum=scale, maximum=6 * scale, runs=3))
+        # A supplied diagnostic cannot rescue a missing writer receipt.
+        del records[-1]["roles"][1]["load_bytes"]
+        with self.assertRaises(ValueError):
+            matrix.compare_cell(records, expected(), "4:all", quiet=trials("4:quiet"))
+
+    def test_cpu_per_mb_uses_decimal_parsed_load_including_s3_but_not_typing_only(self):
+        # The S3 control has no latency samples, but its complete flood has a known byte count.
+        for cell, delivered in (("4:one", 10_000_000), ("4:multiple", 20_000_000),
+                                ("1:control-S3", 56_428_800), ("1:quiet", 0), ("1:control-S2", 0)):
+            with self.subTest(cell=cell):
+                quiet = trials("4:quiet") if cell.startswith("4:") else None
+                report = matrix.compare_cell(trials(cell), expected(), cell, quiet=quiet)
+                for side in ("base", "head"):
+                    if delivered:
+                        summary = report[side]["cpu_s_per_mb"]
+                        self.assertEqual(summary["runs"], 3)
+                        for statistic in ("median", "minimum", "maximum"):
+                            self.assertAlmostEqual(summary[statistic], 10 * 1_000_000 / delivered)
+                    else:
+                        self.assertNotIn("cpu_s_per_mb", report[side])
+                if quiet is None:
+                    self.assertNotIn("loaded_p95_change_pct", report)
+
+    def test_nonloaded_typing_and_s3_ignore_supplied_quiet_reference(self):
+        # Inventory supplies the same-count quiet reference even for quiet and both controls.
+        quiet = trials("1:quiet")
+        for cell in ("1:quiet", "1:control-S2", "1:control-S3"):
+            with self.subTest(cell=cell):
+                records = quiet if cell == "1:quiet" else trials(cell)
+                report = matrix.compare_cell(records, expected(), cell, quiet=quiet)
+                self.assertNotIn("loaded_p95_change_pct", report)
+
+    def test_invalid_writer_bytes_reject_the_whole_cell(self):
+        # A malformed last writer receipt invalidates the raw evidence, not just its ratio.
+        records = trials("4:one")
+        quiet = trials("4:quiet")
+        for value in INVALID_LOAD_BYTES:
+            records[-1]["roles"][0]["load_bytes"] = value
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                matrix.compare_cell(records, expected(), "4:one", quiet=quiet)
+
+    def test_cpu_per_mb_preserves_finite_results_and_requires_three_representable_trials(self):
+        # Multiplying CPU seconds by a million first would overflow even for a finite quotient.
+        quiet = trials("4:quiet")
+        with self.subTest(case="finite"):
+            records = trials("4:one")
+            records[-1]["cpu_s"] = sys.float_info.max
+            report = matrix.compare_cell(records, expected(), "4:one", quiet=quiet)
+            self.assertTrue(report["passed"])
+            summary = report["head"]["cpu_s_per_mb"]
+            self.assertEqual(summary["runs"], 3)
+            self.assertTrue(math.isclose(summary["maximum"], sys.float_info.max / 10))
+        # A single outlier leaves the raw medians intact. Never summarize just the two other ratios.
+        for slot, seconds, size, affected, intact in ((6, sys.float_info.max, 500_000, "head", "base"),
+                                                      (5, math.ulp(0.0), 2**64 - 1, "base", "head")):
+            with self.subTest(side=affected):
+                records = trials("4:one")
+                records[slot - 1]["cpu_s"] = seconds
+                records[slot - 1]["roles"][0]["load_bytes"] = size
+                report = matrix.compare_cell(records, expected(), "4:one", quiet=quiet)
+                self.assertTrue(report["passed"])
+                self.assertEqual(report["failures"], [])
+                self.assertEqual(report[affected]["cpu_s"]["runs"], 3)
+                self.assertEqual(report[affected]["throughput_bps"]["runs"], 3)
+                self.assertNotIn("cpu_s_per_mb", report[affected])
+                self.assertEqual(report[intact]["cpu_s_per_mb"], dict(median=1, minimum=1, maximum=1, runs=3))
+
+    def test_loaded_p95_change_uses_matched_head_medians_and_valid_quiet_evidence(self):
+        # The median of per-slot changes is -10%, not the -20% change between head medians.
+        # Neither the loaded base nor the quiet base is the reference for this diagnostic.
+        records = trials("4:multiple")
+        quiet = trials("4:quiet")
+        for slot, loaded_ms, quiet_ms in ((2, 8, 8), (3, 9, 10), (6, 7, 16)):
+            records[slot - 1] = trial("4:multiple", slot, latency_ns=loaded_ms * MILLISECOND)
+            quiet[slot - 1] = trial("4:quiet", slot, latency_ns=quiet_ms * MILLISECOND)
+        for slot in (1, 4, 5):
+            records[slot - 1] = trial("4:multiple", slot, latency_ns=12 * MILLISECOND)
+            quiet[slot - 1] = trial("4:quiet", slot, latency_ns=5 * MILLISECOND)
+        report = matrix.compare_cell(records, expected(), "4:multiple", quiet=quiet)
+        self.assertAlmostEqual(report["loaded_p95_change_pct"], -20.0)
+        self.assertTrue(report["passed"])
+        # Invalid receipts are not a zero-cost reference or a partial comparison.
+        for broken in (dict(quiet[1], p95_ns=0), dict(quiet[1], identity=expected("windows")),
+                       trial("4:quiet", 2, omitted=61)):
+            with self.assertRaises(ValueError):
+                matrix.compare_cell(records, expected(), "4:multiple", quiet=[quiet[0], broken, *quiet[2:]])
+
     def test_missing_duplicate_reordered_or_noncomparable_pairs_are_refused(self):
         # Coverage is paired by trial ordinal, never averaged across the healthy slots.
         records = trials("4:one")
@@ -265,10 +373,14 @@ class PaneMatrixTests(unittest.TestCase):
                 quiet[index] = trial("32:quiet", index + 1, latency_ns=5_000_000)
         with self.assertRaises(ValueError):
             matrix.compare_cell(records, expected(), "32:all")
-        self.assertTrue(matrix.compare_cell(records, expected(), "32:all", quiet=quiet)["passed"])
+        boundary = matrix.compare_cell(records, expected(), "32:all", quiet=quiet)
+        self.assertTrue(boundary["passed"])
+        self.assertAlmostEqual(boundary["loaded_p95_change_pct"], 15.0)
         for index in (1, 2):
             records[index] = trial("32:all", index + 1, latency_ns=11_500_001)
-        self.assertEqual(matrix.compare_cell(records, expected(), "32:all", quiet=quiet)["failures"], ["loaded_p95_ns"])
+        over = matrix.compare_cell(records, expected(), "32:all", quiet=quiet)
+        self.assertEqual(over["failures"], ["loaded_p95_ns"])
+        self.assertAlmostEqual(over["loaded_p95_change_pct"], 15.00001)
         for item in quiet:
             item["roles"][0]["cols"] += 1
         with self.assertRaises(ValueError):

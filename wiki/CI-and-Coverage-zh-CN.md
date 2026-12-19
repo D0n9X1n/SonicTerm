@@ -37,7 +37,11 @@ macOS 与 Windows runner 上运行，两个平台都运行帧计数器组。`pla
 和固定的 `v1.5.8` 基准。18 个测量任务各自在一个平台上测量一种窗格数，最多同时运行三个。
 每个任务都上传本次尝试的证据，包括失败的尝试。汇总任务再次核对 head，仅读取同一次运行、同一次
 尝试的证据。证据缺失或无效、任务失败或指标未达标都不能通过。该工作流不替代两个常规对比配置。
-负载和两种回显验证方法见[开发与发布](Development-and-Release-zh-CN)。
+
+汇总表将 `cpu_s_per_mb`（每解析 1 十进制 MB 负载所用的进程 CPU 秒数）和
+`loaded_p95_change_pct`（前台 p95 相对相同窗格数下 `quiet` 的 head 值的带符号变化百分比）
+标为 `INFO`，不作为门槛。仅诊断值为 `MISSING` 不会使有效试验失败。CPU、峰值 RSS 和延迟的
+判定见各自的原始指标行。负载、回显验证方法和计算方式见[开发与发布](Development-and-Release-zh-CN)。
 
 `.github/workflows/perf-adjacent.yml`（`Adjacent commit comparison`）只在给同仓库的 pull request
 添加 `perf-adjacent` 标签时运行。它在 `v1.5.8` 到该 pull request 的 head 之间，沿第一父提交链
