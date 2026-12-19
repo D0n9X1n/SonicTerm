@@ -412,6 +412,11 @@ capacity for at most 256 entries. An outstanding snapshot or clone keeps its own
 values; a new capture never overwrites them. Larger captures still include every
 pane, but the window does not keep the oversized buffer for reuse.
 
+Each window also reuses an empty buffer for up to 256 pending receipt tickets.
+This limit does not truncate a presented frame. Successful viewport reconciliation
+consumes the tickets, releases their weak parser references and frees oversized
+storage. Failed reconciliation leaves the pending batch intact.
+
 The event-loop thread collects a complete visible frame with a bounded wait on the
 VT worker. It waits for busy visible parsers under one shared 2 ms requested
 deadline, which scheduler preemption can overrun; image stores are only probed,
