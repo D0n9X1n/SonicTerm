@@ -678,10 +678,12 @@ fn cold_history_eject_allocates_only_the_final_row_buffer() {
     let mut grid = Grid::new(80, 1);
     grid.set_scrollback_limit(2);
     grid.scroll_up(1);
-    for span in [1, 10, 20, 40] {
+    // The full-width span is uniformly rich. The blank scroll fill needs none of those
+    // payloads, so only the single cluster buffer may allocate.
+    for span in [1, 10, 20, 40, 80] {
         let row = grid.row_mut(0);
         for (column, cell) in row.iter_mut().enumerate() {
-            if column < 40 {
+            if column < 40 || span == 80 {
                 cell.ch = 'x';
                 cell.set_hyperlink(Some(HyperlinkId(1 + (column / span % 2) as u64)));
                 cell.set_extras(Some("\u{0301}".into()));
@@ -691,6 +693,7 @@ fn cold_history_eject_allocates_only_the_final_row_buffer() {
         }
         assert!(row.storage().is_flat());
         let original = row.clone();
+        let stamp = grid.row_content_seq_at_abs(grid.scrollback_len() as u64).unwrap();
         let storage = grid.row_storage_allocs();
         let before = alloc_events();
         grid.scroll_up(1);
@@ -700,7 +703,15 @@ fn cold_history_eject_allocates_only_the_final_row_buffer() {
         let stored = grid.scrollback_row(1).unwrap();
         assert_eq!(stored, &original);
         assert!(stored.get_range(19, 42).eq(original.get_range(19, 42)));
-        assert_eq!(stored[79].hyperlink(), Some(HyperlinkId(3)));
+        assert_eq!(grid.row_content_seq_at_abs(1), Some(stamp));
+        if span == 80 {
+            assert_eq!(stored.len(), 80);
+            assert_eq!(stored[79].hyperlink(), Some(HyperlinkId(1)));
+            assert_eq!(stored[79].extras(), Some("\u{0301}"));
+            assert!(stored.iter().all(|cell| cell == &stored[0]));
+        } else {
+            assert_eq!(stored[79].hyperlink(), Some(HyperlinkId(3)));
+        }
         assert!(grid.row(0).iter().all(|cell| *cell == Cell::default()));
         assert_eq!(alloc_events(), reads);
         drop(original);

@@ -288,7 +288,7 @@ impl Line {
 
     /// Compact an unpinned eject, returning its full-capacity buffer with only fill copies left.
     pub(crate) fn compact_for_history(&mut self) -> Option<Vec<Cell>> {
-        self.compress_releasing().or_else(|| self.trim_releasing(true))
+        self.compress_uniform(true).or_else(|| self.trim_releasing(true))
     }
 
     fn trim_releasing(&mut self, allow_runs: bool) -> Option<Vec<Cell>> {
@@ -705,8 +705,12 @@ impl Line {
     }
 
     /// Compress a uniform flat row to one `Cluster`, as [`Line::try_compress`] does, and return
-    /// its old cell buffer for the caller to reuse. `None` leaves the row unchanged.
+    /// its original cell buffer intact for reuse. `None` leaves the row unchanged.
     pub fn compress_releasing(&mut self) -> Option<Vec<Cell>> {
+        self.compress_uniform(false)
+    }
+
+    fn compress_uniform(&mut self, for_history: bool) -> Option<Vec<Cell>> {
         let LineStorage::Flat(flat) = &mut self.storage else {
             // When: storage is already `Cluster` or `Trimmed`, compression does not apply.
             return None;
@@ -717,7 +721,13 @@ impl Line {
             return None;
         }
         let count = flat.len();
-        let cell = first.clone();
+        let cell = if for_history {
+            // Moving one equal cell keeps the buffer capacity even for a singleton.
+            flat.pop()?
+        } else {
+            // When: for_history is false, the public caller gets every original cell back.
+            first.clone()
+        };
         let released = std::mem::take(flat);
         self.storage = LineStorage::Cluster(vec![Cluster { cell, count }]);
         Some(released)

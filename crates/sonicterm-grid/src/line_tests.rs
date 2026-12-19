@@ -339,6 +339,64 @@ fn try_compress_requires_full_uniformity() {
     assert!(!empty.try_compress());
 }
 
+/// Public compression returns the full original buffer, not just spare capacity. Even a
+/// one-cell row must leave its rare attributes with the caller as well as in the cluster.
+#[test]
+fn compress_releasing_returns_the_intact_rich_buffer() {
+    for width in [1, 80] {
+        let mut cells = Vec::with_capacity(width + 3);
+        cells.resize(width, rich('A'));
+        let buffer = (cells.as_ptr(), cells.capacity());
+        let original = cells.clone();
+        let mut line = Line::from_flat(cells);
+        let released = line.compress_releasing().expect("uniform row");
+        assert_eq!((released.as_ptr(), released.capacity()), buffer);
+        assert_eq!(released.len(), width);
+        assert_eq!(released, original);
+        drop(released);
+        assert!(line.is_clustered());
+        assert!(line.iter().eq(&original));
+    }
+}
+
+/// A singleton has no spare cell after choosing the history representative. Its allocation
+/// still supplies the next blank row, and compaction must not reset the incoming wrap or stamp.
+#[test]
+fn cold_history_eject_preserves_a_single_rich_cell_and_its_buffer() {
+    let mut cell = plain_cell('x');
+    cell.set_hyperlink(Some(HyperlinkId((1 << 40) + 7)));
+    cell.set_extras(Some("\u{0301}".into()));
+    let cells = vec![cell.clone()];
+    let buffer = cells.as_ptr();
+    let mut line = Line::from_flat(cells);
+    line.set_content_seq(41);
+    line.set_soft_wrapped_from_previous(true);
+    let released = line.compact_for_history().expect("uniform singleton");
+    assert_eq!(released.as_ptr(), buffer);
+    assert!(released.capacity() >= 1);
+    drop(released);
+    assert_eq!(line.storage(), &LineStorage::Cluster(vec![Cluster { cell, count: 1 }]));
+    assert_eq!(line.content_seq(), 41);
+    assert!(line.soft_wrapped_from_previous());
+}
+
+/// A final cell differing only by hyperlink identity must prevent uniform compression.
+/// The short row cannot trim, so neither entry point may consume that cell on refusal.
+#[test]
+fn compress_releasing_and_history_leave_mixed_rich_cells_intact() {
+    let mut first = rich('A');
+    first.flags.remove(CellFlags::WIDE);
+    let mut last = first.clone();
+    last.set_hyperlink(Some(HyperlinkId((1 << 40) + 7)));
+    let original = Line::from_flat(vec![first, last]);
+    let mut line = original.clone();
+    assert!(line.compress_releasing().is_none());
+    assert_eq!(line, original);
+    assert!(line.compact_for_history().is_none());
+    assert!(line.storage().is_flat());
+    assert_eq!(line, original);
+}
+
 #[test]
 fn iter_mut_and_as_vec_mut_force_flat() {
     let mut line = clustered_uniform(plain_cell('a'), 3);

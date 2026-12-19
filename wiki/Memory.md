@@ -81,11 +81,13 @@ Writing a shared row detaches it from the view. A height-only resize keeps
 unchanged rows shared. Optional compaction skips pinned rows and accounts for
 their full capacity. A view can still read a row after the grid evicts it.
 
-An unpinned row can compact as it scrolls into history. A uniform row becomes one
-run of identical cells. For other rows the grid first checks whether trimming
-the repeated tail (the fill) saves at least 256 B and a quarter of the inline
-cell storage. The fill must span at least two columns and cannot be half of a
-wide character. A trimmed row stores the prefix, one fill cell and the width.
+An unpinned row can compact as it scrolls into history. If every cell is identical,
+the grid moves one cell into a single run without cloning its rare attributes or
+combining text. The original buffer keeps its capacity for the next row. For other
+rows the grid first checks whether trimming the repeated tail (the fill) saves at
+least 256 B and a quarter of the inline cell storage. The fill must span at least
+two columns and cannot be half of a wide character. A trimmed row stores the
+prefix, one fill cell and the width.
 
 If the entire row fits in two to four runs including the fill, the grid stores
 runs instead only when they save another 256 B and at least a quarter of the
