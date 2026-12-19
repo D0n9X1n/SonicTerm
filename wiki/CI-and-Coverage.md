@@ -55,6 +55,10 @@ only that run and attempt. Missing or invalid evidence, a failed job or a missed
 metric threshold prevents a pass. This workflow does not replace either
 ordinary comparison profile.
 
+Each shard writes `comparison.md`. The aggregate adds adjacent-count macOS
+physical footprint per added pane. Foreground p95/p99 ratios compare background
+writers with quiet panes on each side. These rows and the macOS S3 footprint
+recovery samples are informational; `n/a` means insufficient evidence.
 The summary marks `cpu_s_per_mb` (process CPU seconds per decimal MB of parsed
 load) and `loaded_p95_change_pct` (signed foreground p95 change from the
 same-count quiet head) as `INFO`, not gates. A `MISSING` diagnostic alone does

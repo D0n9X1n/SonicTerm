@@ -1,5 +1,6 @@
 //! Hosted Linux admission and evidence for the driver's isolated X11 display.
 
+use super::matrix::monotonic_ns;
 use super::*;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::{json, Value};
@@ -147,24 +148,6 @@ pub(super) fn cpu_times() -> (f64, f64) {
 
 pub(super) fn valid_cpu(user_s: f64, system_s: f64) -> bool {
     [user_s, system_s].into_iter().all(|delta| delta.is_finite() && delta >= 0.0)
-}
-
-/// The driver's monotonic clock domain, not wall time or an Instant relative to this process.
-fn monotonic_ns() -> Option<u64> {
-    let mut stamp = std::mem::MaybeUninit::<libc::timespec>::uninit();
-    let result =
-        // SAFETY: stamp points to writable timespec storage for the duration of clock_gettime.
-        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, stamp.as_mut_ptr()) };
-    if result != 0 {
-        return None;
-    }
-    let stamp =
-        // SAFETY: clock_gettime succeeded and initialized both members of stamp.
-        unsafe { stamp.assume_init() };
-    u64::try_from(stamp.tv_sec)
-        .ok()?
-        .checked_mul(1_000_000_000)?
-        .checked_add(u64::try_from(stamp.tv_nsec).ok()?)
 }
 
 #[derive(serde::Serialize)]

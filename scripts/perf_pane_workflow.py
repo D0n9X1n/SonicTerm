@@ -75,7 +75,7 @@ def verdict(inventory: dict, expected: dict, problems: list[str]) -> tuple[bool,
              f"Base `{identity['base_sha']}`, head `{identity['head_sha']}`.",
              f"Harness `{identity['harness_hash']}`. Three trials per side. "
              "Both loaded p95 rows compare the foreground with the same-count quiet head, not the base. "
-             "INFO rows show signed p95 change or process CPU seconds per decimal MB of parsed load, not gates.", "",
+             "INFO rows are diagnostics, not gates. CPU per MB uses decimal MB of parsed load.", "",
              *(f"- {problem}" for problem in problems), "",
              "| Platform | Cell | Metric | Reference median [min, max] | Head median [min, max] | Verdict |",
              "|---|---|---|---:|---:|---|"]
@@ -111,6 +111,10 @@ def verdict(inventory: dict, expected: dict, problems: list[str]) -> tuple[bool,
                     reference, head = report["base"][metric], report["head"][metric]
                 state = "FAIL" if metric in report["failures"] else "OK"
                 lines.append(f"{row} {_value(reference)} | {_value(head)} | {state} |")
+    shards = [dict(entries=entries, identity=expected[platform]) for platform, entries in inventory.items()]
+    diagnostics = driver.efficiency_table(shards, result["cells"])
+    if diagnostics:
+        lines.extend(("", diagnostics.rstrip()))
     return passed, "\n".join(lines)
 
 

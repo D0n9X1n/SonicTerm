@@ -538,6 +538,7 @@ struct Probe {
     plan: Arc<Plan>,
     request: RunArgs,
     matrix: Option<matrix::Matrix>,
+    efficiency: Option<efficiency::Efficiency>,
     #[cfg(target_os = "macos")]
     launch: Option<Box<startup::Launch>>,
     scratch: PathBuf,
@@ -873,6 +874,9 @@ mod probe_tests;
 #[cfg(target_os = "macos")]
 #[path = "probe_startup.rs"]
 mod startup;
+
+#[path = "probe_efficiency.rs"]
+mod efficiency;
 
 #[path = "probe_matrix.rs"]
 mod matrix;

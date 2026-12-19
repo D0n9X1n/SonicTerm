@@ -102,6 +102,83 @@ def trim_reading_problem(result: Mapping, label: str, sample: perf_memory.Memory
 CHECKPOINT_SAMPLING_STATES = ("complete", "exhausted", "active")
 
 
+def positive_sample(value: object) -> bool:
+    return type(value) is int and 0 < value < 1 << 64
+
+
+def bound_efficiency(trace: object, pid: object, start: object, phase: str, count: int, darwin: bool) -> bool:
+    """A process sample must name the live observer's launch and the planned, distinct pane owners."""
+    if (not isinstance(trace, dict) or not positive_sample(pid) or not 1 < pid < 2**31
+            or not positive_sample(trace.get("pid")) or trace["pid"] != pid or trace.get("phase") != phase):
+        return False
+    owners = trace.get("panes")
+    if (not isinstance(owners, list) or len(owners) != count or not all(map(positive_sample, owners))
+            or len(set(owners)) != count):
+        return False
+    if not darwin:
+        return True
+    return (isinstance(start, str) and re.fullmatch(r"[1-9][0-9]{0,10}\.[0-9]{6}", start) is not None
+            and positive_sample(trace.get("start_us")) and trace["start_us"] == int(start.replace(".", "")))
+
+
+def footprint_values(trace: dict, short: bool) -> dict:
+    """One finite S3 flood. Never replace a missing current sample with peak RSS or a later checkpoint."""
+    pre, peak, end, idle = (trace.get(key + "_bytes") for key in ("pre", "peak", "end", "idle"))
+    if (not all(map(positive_sample, (pre, peak, end, idle, trace.get("idle_ns"))))
+            or peak < end or trace["idle_ns"] < (5 if short else 60) * 1_000_000_000):
+        return {}
+    values = dict(pre=pre, peak=peak, end=end, idle=idle, recovered=peak - idle)
+    if peak > pre:
+        values["recovered_pct"] = (peak - idle) * 100 / (peak - pre)
+    return values
+
+
+def efficiency_metrics(outcome: perf_outcomes.RunOutcome) -> dict:
+    """Do not mix the typing, sweep and flood CPU intervals or use a partial producer's planned bytes."""
+    result = outcome.result or {}
+    trace = result.get("efficiency")
+    if not trace:
+        return {}
+    plan = outcome.plan
+    if plan.pane_matrix is not None:
+        return {}
+    key = plan.scenario.id, plan.variant
+    subjects = {("S2", "flood"): ("typing", 2), ("S6", "flood"): ("sweep", 3),
+                **{("S3", variant): ("flood", 1) for variant in ("default", "history", "resize")},
+                **{("S13", variant): ("typing", count) for variant, count in
+                   (("default", 2), ("sustained-4", 4), ("wide-8", 8), ("wide-16", 16), ("wide-32", 32))}}
+    if (key not in subjects or key != (result.get("scenario"), result.get("variant"))
+            or result.get("short") is not plan.short or result.get("harness_hash") != plan.harness_hash
+            or not positive_sample(result.get("harness_pid")) or result["harness_pid"] != outcome.harness_pid
+            or result.get("status") != "valid" or result.get("finish_session_settled") is not True):
+        return {}
+    phase, count = subjects[key]
+    darwin = outcome.platform == "darwin"
+    if not bound_efficiency(trace, outcome.harness_pid, outcome.harness_start, phase, count, darwin):
+        return {}
+    phases = result.get("phases") or []
+    measured = [item for item in phases if item.get("name") == phase]
+    if len(measured) != 1 or measured[0].get("kind") != "sustained":
+        return {}
+    metrics = {}
+    cpu, size = trace.get("cpu_ns"), trace.get("load_bytes")
+    finite = key[0] != "S13"
+    expected = 5_642_880 if plan.short else 56_428_800
+    if phase == "flood":
+        throughput = result.get("throughput")
+        if not isinstance(throughput, dict) or throughput.get("bytes") != expected:
+            return {}
+    if positive_sample(cpu) and positive_sample(size) and (not finite or size == expected):
+        metrics[("INFO flood CPU per MB", "s/MB", "run")] = cpu / (size * 1000)
+    if darwin and phase == "flood":
+        holds = [item for item in phases if item.get("name") == "idle"]
+        if len(holds) == 1 and holds[0].get("kind") == "hold" and phases.index(holds[0]) > phases.index(measured[0]):
+            for name, value in footprint_values(trace, plan.short).items():
+                label, unit = ("recovered", "%") if name == "recovered_pct" else (name, "B")
+                metrics[(f"INFO phys_footprint {label}", unit, "run")] = value
+    return metrics
+
+
 def run_metrics(outcome: perf_outcomes.RunOutcome) -> dict[tuple[str, str, str], object]:
     """Extract one valid run's metrics, keyed (name, unit, kind).
 
@@ -113,6 +190,7 @@ def run_metrics(outcome: perf_outcomes.RunOutcome) -> dict[tuple[str, str, str],
     import perf_result_schema
     result = outcome.result or {}
     metrics: dict[tuple[str, str, str], object] = {}
+    metrics.update(efficiency_metrics(outcome))
     if external := result.get("startup_external"):
         trace = result["startup"]
         origin = trace["origin_unix_ns"]

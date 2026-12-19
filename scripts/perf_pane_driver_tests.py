@@ -317,6 +317,33 @@ class PaneDriverTests(unittest.TestCase):
             stack.enter_context(contextlib.redirect_stderr(self.output))
             return perf_main.main(argv)
 
+    def test_efficiency_shard_writes_a_comparison_from_replayable_bound_samples(self):
+        # A replay may only use the process creation stamp the live observer actually saw.
+        original = perf_watcher_tests.harness_process
+        def encode(raw):
+            raw["efficiency"] = dict(pid=raw["harness_pid"], start_us=1_000_500_000, phase="typing",
+                                     panes=[role["pane"] for role in raw["roles"]], end_bytes=123456)
+            return json.dumps(raw)
+        self.raw_change = encode
+        with mock.patch.object(perf_watcher_tests, "harness_process", lambda: original(start="1000.500000")):
+            self.assertEqual(self.compare("2:quiet", "2:one"), 0, self.output.getvalue())
+        report = self.out / "comparison.md"
+        self.assertTrue(report.is_file())
+        table = report.read_text(encoding="utf-8")
+        for metric in ("isolation_p95_ratio", "isolation_p99_ratio", "cpu_s_per_mb", "phys_footprint_end_bytes"):
+            self.assertIn(f"| {metric} |", table)
+        document = driver.read_object(self.out / driver.SHARD)
+        entries = driver.load_shard(self.out, document["identity"], ["2:quiet", "2:one"])
+        trial = entries[0]["trials"][0]
+        self.assertEqual(trial["harness_start"], "1000.500000")
+        self.assertEqual(trial["efficiency"]["end_bytes"], 123456)
+        sample = self.out / "2-quiet/01-base/scratch/result.json"
+        raw = driver.read_object(sample)
+        raw["efficiency"]["end_bytes"] += 1
+        sample.write_text(json.dumps(raw), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "inventory differs"):
+            driver.load_shard(self.out, document["identity"], ["2:quiet", "2:one"])
+
     def test_driver_reuses_one_clean_pair_and_publishes_six_ordered_trials_per_cell(self):
         # Real CLI, overlay, scheduler, session acknowledgements, classification, cleanup and export.
         cells = ("1:quiet", "1:all", "1:control-S2", "1:control-S3")

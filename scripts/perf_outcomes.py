@@ -138,6 +138,8 @@ class RunOutcome:
     present_lines: list[PresentLine] = field(default_factory=list)
     # The single ICD forced in the Linux harness environment, not the analysis host's selection.
     linux_icd: str | None = None
+    # Creation token observed by the live watcher, never taken from the native result.
+    harness_start: str | None = None
 
 
 UNSETTLED_TEARDOWN = "finish_session did not settle, so the run fails before any retry"

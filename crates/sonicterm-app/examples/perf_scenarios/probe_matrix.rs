@@ -486,6 +486,62 @@ impl Probe {
     }
 }
 
+/// Match the clock behind Instant: raw uptime on Darwin, CLOCK_MONOTONIC on Linux.
+/// The Linux focus sampler also uses this clock for its independent observations.
+#[cfg(unix)]
+pub(super) fn monotonic_ns() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    let clock = libc::CLOCK_UPTIME_RAW;
+    #[cfg(not(target_os = "macos"))]
+    let clock = libc::CLOCK_MONOTONIC;
+    let mut stamp = std::mem::MaybeUninit::<libc::timespec>::uninit();
+    let result =
+        // SAFETY: stamp points to writable timespec storage for the duration of clock_gettime.
+        unsafe { libc::clock_gettime(clock, stamp.as_mut_ptr()) };
+    if result != 0 {
+        return None;
+    }
+    let stamp =
+        // SAFETY: clock_gettime succeeded and initialized both members of stamp.
+        unsafe { stamp.assume_init() };
+    u64::try_from(stamp.tv_sec)
+        .ok()?
+        .checked_mul(1_000_000_000)?
+        .checked_add(u64::try_from(stamp.tv_nsec).ok()?)
+}
+
+/// Widen before scaling: a machine-wide QPC tick count can overflow a u64 in the product.
+#[cfg(any(windows, test))]
+fn qpc_ns(ticks: i64, frequency: i64) -> Option<u64> {
+    let nanos = u128::try_from(ticks).ok()? * 1_000_000_000;
+    u64::try_from(nanos.checked_div(u128::try_from(frequency).ok()?)?).ok()
+}
+
+/// Both overlaid builds must use the same QPC domain as Instant without requiring a
+/// Windows feature in either revision's manifest. Kernel32 returns BOOL and writes LARGE_INTEGER.
+#[cfg(windows)]
+fn monotonic_ns() -> Option<u64> {
+    // SAFETY: Kernel32's two performance queries use the system ABI, one LARGE_INTEGER output and a BOOL result.
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn QueryPerformanceFrequency(frequency: *mut i64) -> i32;
+        fn QueryPerformanceCounter(ticks: *mut i64) -> i32;
+    }
+    let (mut frequency, mut ticks) = (0, 0);
+    let success =
+        // SAFETY: Both output pointers refer to distinct, aligned i64 values live through the calls.
+        unsafe { QueryPerformanceFrequency(&mut frequency) != 0 && QueryPerformanceCounter(&mut ticks) != 0 };
+    if !success {
+        return None;
+    }
+    qpc_ns(ticks, frequency)
+}
+
+fn matrix_origin() -> Result<(Instant, u64), String> {
+    let stamp = monotonic_ns().ok_or("missing monotonic clock at matrix GO")?;
+    Ok((Instant::now(), stamp))
+}
+
 fn lifetime_row(grid: &Grid) -> Option<u64> {
     grid.scrollback_evicted().checked_add(grid.cursor_absolute_row())
 }
@@ -546,10 +602,10 @@ impl Probe {
         #[cfg(any(target_os = "linux", all(test, unix)))]
         let (origin, go_ns) = match &self.linux {
             Some(linux) => linux.go_instant.zip(linux.go_ns).ok_or("missing Linux matrix GO")?,
-            None => (Instant::now(), 0),
+            None => matrix_origin()?,
         };
         #[cfg(not(any(target_os = "linux", all(test, unix))))]
-        let (origin, go_ns) = (Instant::now(), 0);
+        let (origin, go_ns) = matrix_origin()?;
         trace.start(origin, go_ns, sample_cpu_time().ok_or("missing matrix CPU baseline")?);
         Ok(())
     }
@@ -617,16 +673,18 @@ impl Probe {
         self.matrix_observe(Instant::now(), true)?;
         let trace = self.matrix.as_mut().ok_or("missing matrix")?;
         let (_, start, _) = trace.origin.ok_or("missing matrix GO")?;
-        let now = Instant::now();
+        // Cross-process ordering needs a direct end sample, independent of the pairing
+        // between the GO timestamp and the Instant used to interpolate in-trial events.
         let cpu = sample_cpu_time().ok_or("missing matrix CPU")?;
         let peak = peak_rss_bytes().ok_or("missing matrix peak RSS")?;
-        let end = trace.stamp(now).ok_or("invalid matrix end")?;
         #[cfg(any(target_os = "linux", all(test, unix)))]
         let end = if let Some(linux) = self.linux.as_mut() {
             linux.finish_matrix(&self.scratch)?
         } else {
-            end
+            monotonic_ns().ok_or("invalid matrix end")?
         };
+        #[cfg(not(any(target_os = "linux", all(test, unix))))]
+        let end = monotonic_ns().ok_or("invalid matrix end")?;
         trace.stop(end, cpu, peak)?;
         let panes = self.app.main_panes().ok_or("matrix lost its window")?;
         for role in &mut trace.roles {

@@ -51,6 +51,64 @@ def require(module, name, test):
 
 
 class PhaseKindReportTests(unittest.TestCase):
+    def efficiency_run(self, scenario="S3", variant="default", panes=1, phase="flood"):
+        from dataclasses import replace
+        outcome = kind_outcome(dict(name=phase, kind="sustained", start_unix_s=1, end_unix_s=2),
+                               dict(name="idle", kind="hold", start_unix_s=2, end_unix_s=7),
+                               throughput=dict(bytes=5_642_880, seconds=1) if scenario == "S3" else None)
+        spec = perf_scenarios.Scenario(scenario, (variant,), "flood", 400, 80)
+        outcome.plan = replace(outcome.plan, scenario=spec, variant=variant, short=True)
+        outcome.harness_start = "1000.500000"
+        receipt = dict(pid=outcome.harness_pid, start_us=1_000_500_000, panes=list(range(1, panes + 1)),
+                       phase=phase, cpu_ns=2_821_440_000, load_bytes=5_642_880, pre_bytes=100, peak_bytes=300,
+                       end_bytes=240, idle_bytes=150, idle_ns=5_000_000_000)
+        outcome.result.update(scenario=scenario, variant=variant, harness_pid=outcome.harness_pid,
+                              harness_hash=outcome.plan.harness_hash, short=True, efficiency=receipt)
+        return outcome
+
+    def test_efficiency_cpu_per_decimal_mb_uses_only_the_bound_flood_interval(self):
+        # Deliberately use process CPU different from elapsed time and vary the role population.
+        key = ("INFO flood CPU per MB", "s/MB", "run")
+        for scenario, variant, panes, phase in (("S3", "default", 1, "flood"), ("S2", "flood", 2, "typing"),
+                                                 ("S6", "flood", 3, "sweep"), ("S13", "sustained-4", 4, "typing")):
+            run = self.efficiency_run(scenario, variant, panes, phase)
+            self.assertEqual(perf_metrics.run_metrics(run).get(key), 0.5)
+            receipt = run.result["efficiency"]
+            for field, bad in (("pid", 1), ("start_us", 99), ("panes", []), ("panes", [1, 1]),
+                               ("phase", "idle"), ("cpu_ns", None), ("load_bytes", 0), ("cpu_ns", True)):
+                with self.subTest(scenario=scenario, field=field):
+                    run.result["efficiency"] = dict(receipt, **{field: bad})
+                    self.assertNotIn(key, perf_metrics.run_metrics(run))
+        run = self.efficiency_run()
+        run.result["throughput"]["bytes"] -= 1
+        self.assertNotIn(key, perf_metrics.run_metrics(run))
+        self.assertNotIn(key, perf_metrics.run_metrics(self.efficiency_run("S2", "default", 1, "typing")))
+
+    def test_efficiency_recovery_is_signed_requires_idle_and_never_uses_rss(self):
+        # End, sampled peak and post-idle footprints differ. Only growth over GO is recoverable.
+        run = self.efficiency_run()
+        side = side_with(run)
+        rows = perf_comparison_rows.comparison_rows("S3/default", side, side)
+        for metric, expected in (("peak", 300), ("end", 240), ("idle", 150), ("recovered", 150)):
+            row = perf_comparison_tests.row_for(rows, f"INFO phys_footprint {metric} (B)")
+            self.assertEqual(row[2], f"{expected:.2f} ({expected:.2f}–{expected:.2f})")
+        key = ("INFO phys_footprint recovered", "%", "run")
+        receipt = run.result["efficiency"]
+        self.assertEqual(perf_metrics.run_metrics(run).get(key), 75)
+        receipt["idle_bytes"] = 320
+        self.assertEqual(perf_metrics.run_metrics(run).get(key), -10)
+        for field, bad in (("pre_bytes", 300), ("peak_bytes", None), ("end_bytes", 301), ("idle_bytes", 0),
+                           ("idle_ns", 4_999_999_999), ("pid", True), ("start_us", 1), ("panes", [1, 2])):
+            with self.subTest(field=field):
+                run.result["efficiency"] = dict(receipt, **{field: bad}, peak_rss_bytes=500)
+                self.assertNotIn(key, perf_metrics.run_metrics(run))
+        run.result["efficiency"] = receipt
+        run.platform = "linux"
+        self.assertNotIn(key, perf_metrics.run_metrics(run))
+        run.platform = "darwin"
+        run.result["phases"].pop()
+        self.assertNotIn(key, perf_metrics.run_metrics(run))
+
     def test_a_transition_reports_its_completion_per_run_and_no_rates(self):
         # A transition's rows are its completion per accepted run (a value or the missing reason), the median and
         # range of those that completed, each side's contributing count, and its first present, presented frames

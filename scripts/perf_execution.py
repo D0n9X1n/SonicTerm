@@ -306,7 +306,7 @@ def execute_run(plan: perf_outcomes.RunPlan, host: perf_outcomes.Host, evidence:
                              watcher.harness_pid, leftover, step_result.detail, font_failures,
                              custody=custody if host.platform == "win32" else None,
                              deadline_exit_code=perf_outcomes.deadline_exit_code(host.platform), platform=host.platform,
-                             renderer=renderer, linux_icd=host.environ.get("VK_ICD_FILENAMES") if linux else None,
+                             harness_start=watcher.harness_start, renderer=renderer, linux_icd=host.environ.get("VK_ICD_FILENAMES") if linux else None,
                              fallback_log=perf_font_diagnostics.read_fallback_log(kept / "logs") if plan.laps else None,
                              present_lines=perf_memory.read_present_lines(kept / "logs") if plan.counters else [])
         kind, reasons = perf_outcomes.classify_outcome(outcome)
@@ -326,6 +326,7 @@ def execute_run(plan: perf_outcomes.RunPlan, host: perf_outcomes.Host, evidence:
             "kind": kind, "reasons": reasons, "side": plan.side, "scenario": plan.scenario.id, "variant": plan.variant,
             "argv": list(argv), "status": step_result.status, "exit_code": step_result.exit_code,
             "launch_unix_s": launch_unix_s, "harness_pid": watcher.harness_pid, "deadline": watcher.deadline, **external,
+            "harness_start": watcher.harness_start,
             "focus_problems": focus.problems, "focus_notes": focus.notes, "foreground_changes": focus.changes,
             "renderer": renderer, "watcher_problems": outcome.watcher_problems,
             "schema_problems": schema, "log": str(step_result.log_path)})

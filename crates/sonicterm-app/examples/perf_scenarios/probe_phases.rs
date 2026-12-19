@@ -273,6 +273,7 @@ impl Probe {
                         return;
                     }
                     self.observe_flood(phase);
+                    self.observe_efficiency();
                     if self.matrix.is_some() {
                         if let Err(reason) = self.matrix_observe(Instant::now(), false) {
                             self.invalidate(event_loop, reason);
@@ -514,6 +515,12 @@ impl Probe {
         let ended_at = self.barrier.and_then(|barrier| barrier.done_at()).unwrap_or(now);
         let ended_unix_s = unix_now() - now.saturating_duration_since(ended_at).as_secs_f64();
         self.phase_ends.push((phase.name, ended_at, ended_unix_s));
+        if self.efficiency.is_some() {
+            let elapsed = self
+                .guard_window
+                .map_or(Duration::ZERO, |(start, end)| end.saturating_duration_since(start));
+            self.finish_efficiency(phase.name, elapsed);
+        }
         self.barrier = None;
         tracing::info!(target: LOG_TARGET, phase = phase.name, "perf_scenarios phase ended");
         if let (Some(bytes), Some(go_at)) = (phase.throughput_bytes, self.go_at) {

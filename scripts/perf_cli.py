@@ -176,6 +176,7 @@ def compare_main(args: argparse.Namespace) -> int:
                 signals.check()
                 if failures or os.path.lexists(work):
                     raise ValueError("pane matrix worktree or build cleanup failed")
+                perf_report.write_atomically(out / "comparison.md", perf_pane_driver.efficiency_table([shard]))
                 perf_report.write_json_atomically(out / perf_pane_driver.SHARD, shard)
                 return perf_settings.EXIT_PASS
         if linux:

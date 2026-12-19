@@ -688,6 +688,216 @@ fn pane_matrix_role_progress_tracks_absent_stalled_and_regressing_writers() {
     assert_eq!(serde_json::to_value(quiet).unwrap()["max_gap_ns"], json!(null));
 }
 
+/// Each scheduled slot launches a fresh process. Its GO must share an epoch with prior slots,
+/// while the in-trial clock advances by the exact monotonic duration rather than coarse OS ticks.
+#[test]
+fn efficiency_matrix_go_has_a_cross_process_epoch() {
+    let (mut probe, _) = typing_probe("S13", "default");
+    probe.matrix = Some(Matrix::new(MatrixCell::parse("1:quiet").unwrap()));
+    probe.matrix_start().unwrap();
+    let trace = probe.matrix.as_ref().unwrap();
+    let (origin, stamp, _) = trace.origin.unwrap();
+    assert!(stamp > 0);
+    assert_eq!(trace.stamp(origin + Duration::from_nanos(37)), Some(stamp + 37));
+}
+
+/// Exercise the real GO/finish calls without a PTY. An empty role list isolates the clock;
+/// the CPU baseline is zero so even a short test turn has a positive process CPU delta.
+fn clock_trial() -> Probe {
+    let (mut probe, _) = typing_probe("S13", "default");
+    probe.matrix = Some(Matrix::new(MatrixCell::parse("1:quiet").unwrap()));
+    // Windows may report zero until the first accounting tick in a fresh test process.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while sample_cpu_time().unwrap().is_zero() {
+        assert!(Instant::now() < deadline, "process CPU clock never advanced");
+        std::hint::spin_loop();
+    }
+    probe.matrix_start().unwrap();
+    probe.matrix.as_mut().unwrap().origin.as_mut().unwrap().2 = Duration::ZERO;
+    probe
+}
+
+fn trial_go(probe: &Probe) -> u64 {
+    probe.matrix.as_ref().unwrap().origin.unwrap().1
+}
+
+fn trial_end(probe: &mut Probe) -> u64 {
+    probe.matrix_finish().unwrap();
+    probe.matrix.as_ref().unwrap().end_ns.unwrap()
+}
+
+/// Simulate a delayed pairing after the GO clock read. No event uses the paired Instant here;
+/// the end must come from a new absolute sample, not the interpolated event clock.
+#[test]
+fn efficiency_matrix_finish_is_independent_of_event_clock_pairing() {
+    let mut probe = clock_trial();
+    probe.matrix.as_mut().unwrap().origin.as_mut().unwrap().0 += Duration::from_secs(3600);
+    let earliest = monotonic_ns().unwrap();
+    let end = trial_end(&mut probe);
+    assert!((earliest..=monotonic_ns().unwrap()).contains(&end));
+}
+
+/// Consecutive launches share one timeline without a sleep or spacer tick between trials.
+#[test]
+fn efficiency_matrix_consecutive_trials_read_both_boundaries_directly() {
+    let mut first = clock_trial();
+    let first_go = trial_go(&first);
+    let earliest_end = monotonic_ns().unwrap();
+    let first_end = trial_end(&mut first);
+    let latest_end = monotonic_ns().unwrap();
+    let mut second = clock_trial();
+    let second_go = trial_go(&second);
+    assert!(first_go < first_end && first_end <= second_go);
+    assert!((earliest_end..=latest_end).contains(&first_end));
+    assert!(second_go < trial_end(&mut second));
+}
+
+/// The second launch really starts before the first ends. No coarse tick or rounding may
+/// turn these overlapping intervals into adjacent intervals accepted by the replay reader.
+#[test]
+fn efficiency_matrix_nested_trials_preserve_real_overlap() {
+    let mut first = clock_trial();
+    let mut second = clock_trial();
+    let second_go = trial_go(&second);
+    let second_end = trial_end(&mut second);
+    let first_end = trial_end(&mut first);
+    assert!(trial_go(&first) <= second_go && second_go < second_end && second_end <= first_end);
+    assert!(first_end > second_go);
+}
+
+/// Scale the whole counter exactly, including sub-millisecond ticks and products wider than u64.
+#[test]
+fn efficiency_matrix_qpc_scaling_is_checked_before_narrowing() {
+    assert_eq!(qpc_ns(10_000_000_000_001, 10_000_000), Some(1_000_000_000_000_100));
+    assert_eq!(qpc_ns(2, 3), Some(666_666_666));
+    for (ticks, frequency) in [(-1, 1), (1, -1), (1, 0), (i64::MAX, 1)] {
+        assert_eq!(qpc_ns(ticks, frequency), None);
+    }
+}
+
+/// Darwin's sleep-inclusive monotonic clock is not the uptime clock used by Instant and Python.
+#[cfg(target_os = "macos")]
+#[test]
+fn efficiency_matrix_darwin_go_and_end_are_inside_raw_uptime_brackets() {
+    fn raw_ns() -> u64 {
+        let mut stamp = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        let result =
+            // SAFETY: clock_gettime receives a live, writable timespec for the entire call.
+            unsafe { libc::clock_gettime(libc::CLOCK_UPTIME_RAW, &mut stamp) };
+        assert_eq!(result, 0);
+        stamp.tv_sec as u64 * 1_000_000_000 + stamp.tv_nsec as u64
+    }
+    let before = raw_ns();
+    let mut probe = clock_trial();
+    assert!((before..=raw_ns()).contains(&trial_go(&probe)));
+    let before = raw_ns();
+    let end = trial_end(&mut probe);
+    assert!((before..=raw_ns()).contains(&end));
+}
+
+/// A quiet trial and its stream counterpart must select the same foreground role and layout.
+/// Different tails exercise both nearest ranks after excluding missing credits.
+#[test]
+fn efficiency_isolation_uses_the_matched_foreground_tails() {
+    for count in [2, 4, 8, 16, 32] {
+        let quiet = MatrixCell::parse(&format!("{count}:quiet")).unwrap();
+        let loaded = MatrixCell::parse(&format!("{count}:one")).unwrap();
+        assert_eq!(quiet.foreground(), loaded.foreground());
+        assert_eq!(quiet.plan().roles.len(), count);
+        assert_eq!(loaded.plan().roles.len(), count);
+        assert_eq!(loaded.plan().roles[loaded.foreground()], Workload::IdleShell);
+        assert_eq!(loaded.plan().roles[0], Workload::SustainedFlood);
+        assert_eq!(quiet.plan().roles, vec![Workload::IdleShell; count]);
+    }
+    let mut quiet = (1..=100).collect::<Vec<u64>>();
+    let mut loaded = quiet.clone();
+    loaded[94..].copy_from_slice(&[190, 191, 192, 193, 297, 298]);
+    assert_eq!(percentiles(&mut quiet), Some((95, 99)));
+    assert_eq!(percentiles(&mut loaded), Some((190, 297)));
+    assert_eq!(percentiles(&mut []), None);
+}
+
+/// The throughput denominator counts completed two-byte lines and 128-byte payload lines,
+/// never the prompt, a partial wrapped line or a configured but undelivered flood.
+#[test]
+fn efficiency_flood_counts_only_verified_output_and_positive_process_cpu() {
+    use crate::probe::efficiency::{cpu_delta_ns, delivered_bytes};
+    let workload = Workload::Flood { lines: 10, bulk_bytes: 256 };
+    assert_eq!(delivered_bytes(workload, 14, 80), Some(276));
+    assert_eq!(delivered_bytes(workload, 12, 127), Some(276));
+    for rows in [0, 10, 12, 13, 15] {
+        assert_eq!(delivered_bytes(workload, rows, 80), None);
+    }
+    assert_eq!(delivered_bytes(Workload::SustainedFlood, 500_000, 80), Some(1_000_000));
+    assert_eq!(delivered_bytes(Workload::SustainedFlood, u64::MAX, 80), None);
+    assert_eq!(delivered_bytes(Workload::IdleShell, 500_000, 80), None);
+    let start = Duration::from_millis(250);
+    assert_eq!(cpu_delta_ns(Some(start), Some(Duration::from_secs(2))), Some(1_750_000_000));
+    for end in [None, Some(start), Some(Duration::ZERO)] {
+        assert_eq!(cpu_delta_ns(Some(start), end), None);
+    }
+    assert_eq!(cpu_delta_ns(None, Some(start)), None);
+}
+
+/// Physical samples belong to one process and one ordered set of role panes. A missing
+/// observation poisons the series even when both endpoint readings succeed.
+#[test]
+fn efficiency_footprint_binds_identity_and_excludes_idle_from_the_peak() {
+    use crate::probe::efficiency::Footprints;
+    let mut trace = Footprints::default();
+    trace.observe(Some(100));
+    trace.observe(Some(300));
+    trace.observe(Some(250));
+    assert_eq!(trace.peak(), Some(300));
+    trace.observe(None);
+    trace.observe(Some(400));
+    assert_eq!(trace.peak(), None);
+    let (mut probe, pane) = typing_probe("S2", "default");
+    probe.role_panes = vec![pane];
+    assert!(probe.efficiency_owners_match(&[pane]));
+    assert!(!probe.efficiency_owners_match(&[pane + 1]));
+    assert!(!probe.efficiency_owners_match(&[pane, pane]));
+    probe.role_panes.push(pane);
+    assert!(!probe.efficiency_owners_match(&[pane, pane]));
+}
+
+/// Drive the actual GO and terminal reads against one small flood. A missing sentinel
+/// must not become planned bytes, and an idle sample must never replace the workload peak.
+#[test]
+fn efficiency_flood_receipt_tracks_the_same_live_process_and_pane_through_idle() {
+    for complete in [false, true] {
+        let (mut probe, pane) = typing_probe("S3", "default");
+        Arc::make_mut(&mut probe.plan).roles[0] = Workload::Flood { lines: 2, bulk_bytes: 0 };
+        probe.role_panes = vec![pane];
+        probe.ready_rows[0] = Some(0);
+        probe.sentinels = vec![workload::sentinel_line(0, "nonce")];
+        let parser = Arc::clone(&probe.role_pane(0).unwrap().parser);
+        parser.lock().advance(b"READY 0\r\n");
+        probe.release_roles(false, |_, _| Ok(())).unwrap();
+        parser.lock().advance(b"y\r\ny\r\n");
+        if complete {
+            parser.lock().advance(b"PERF_DONE 0 nonce\r\n");
+        }
+        probe.finish_efficiency("flood", Duration::from_secs(1));
+        let receipt = serde_json::to_value(probe.efficiency.as_ref().unwrap()).unwrap();
+        assert_eq!(receipt["pid"], std::process::id());
+        assert_eq!(receipt["panes"], json!([pane]));
+        assert_eq!(receipt["load_bytes"].as_u64(), complete.then_some(4));
+        assert!(receipt["idle_ns"].is_null());
+        probe.finish_efficiency("idle", Duration::from_secs(60));
+        let settled = serde_json::to_value(probe.efficiency.as_ref().unwrap()).unwrap();
+        assert_eq!(settled["idle_ns"], 60_000_000_000_u64);
+        assert_eq!(settled["peak_bytes"], receipt["peak_bytes"]);
+        assert_eq!(settled["cpu_ns"], receipt["cpu_ns"]);
+        if !cfg!(target_os = "macos") {
+            assert!(settled["idle_bytes"].is_null());
+        }
+        probe.role_panes[0] += 1;
+        probe.finish_efficiency("idle", Duration::from_secs(60));
+        assert!(probe.efficiency.is_none());
+    }
+}
+
 /// Peak is a process high-water mark, not a current snapshot. CPU needs a strictly positive checked delta.
 #[test]
 fn pane_matrix_resources_and_percentiles_are_checked() {

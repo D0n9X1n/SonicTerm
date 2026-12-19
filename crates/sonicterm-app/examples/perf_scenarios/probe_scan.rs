@@ -239,6 +239,7 @@ impl Probe {
         if self.matrix.is_some() {
             self.matrix_prepare()?;
         }
+        self.begin_efficiency();
         #[cfg(any(target_os = "linux", all(test, unix)))]
         self.linux_go()?;
         if self.matrix.is_some() {

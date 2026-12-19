@@ -216,6 +216,43 @@ def measured_facts(record: dict, cell: str, side: str) -> dict:
     return result
 
 
+def _physical(record: dict, cell: str) -> dict:
+    """Only an externally bound quiet endpoint or a settled, finite S3 control has a memory reading."""
+    count, load = cell.split(":")
+    trace = record.get("efficiency")
+    phase = "typing" if load == "quiet" else "flood"
+    if (load not in ("quiet", "control-S3") or record["identity"]["platform"] != "macos"
+            or not perf_metrics.bound_efficiency(trace, record.get("harness_pid"), record.get("harness_start"),
+                                                 phase, int(count), True)
+            or trace["panes"] != [role["pane"] for role in record["roles"]]):
+        return {}
+    if load == "quiet":
+        return {"end_bytes": trace["end_bytes"]} if _positive(trace.get("end_bytes")) else {}
+    return {name if name.endswith("pct") else name + "_bytes": value
+            for name, value in perf_metrics.footprint_values(trace, False).items()}
+
+
+def marginal_bytes(small: list, large: list, expected: dict, panes: int) -> dict:
+    """Pair adjacent quiet slots on one revision and attempt. An absent trial never shrinks the sample."""
+    if expected.get("platform") != "macos" or not _positive(panes) or panes not in (1, 2, 4, 8, 16):
+        return {}
+    lower, upper = f"{panes}:quiet", f"{panes * 2}:quiet"
+    try:
+        _summaries(small, expected, lower)
+        _summaries(large, expected, upper)
+    except ValueError:
+        return {}
+    values = {"base": [], "head": []}
+    for side, first, second in zip(ORDER, small, large):
+        low = _physical(first, lower).get("end_bytes")
+        high = _physical(second, upper).get("end_bytes")
+        if low is None or high is None or (first["harness_pid"], first["harness_start"]) == (
+                second["harness_pid"], second["harness_start"]):
+            continue
+        values[side].append((high - low) / panes)
+    return {side: asdict(perf_statistics.run_summary(samples)) for side, samples in values.items() if len(samples) == 3}
+
+
 def _summaries(records: list, expected: dict, cell: str) -> tuple[dict, tuple]:
     """Exactly three comparable trials per side. Pair coverage by side ordinal, not by pooled samples."""
     _require(isinstance(records, list) and len(records) == len(ORDER), f"{cell}: need six interleaved trials")
@@ -229,6 +266,7 @@ def _summaries(records: list, expected: dict, cell: str) -> tuple[dict, tuple]:
         reference = layout
         _require(previous <= record["go_ns"], f"{cell}: overlapping or reordered trials")
         previous = record["end_ns"]
+        metrics.update({"phys_footprint_" + key: value for key, value in _physical(record, cell).items()})
         sides[ORDER[slot - 1]].append(metrics)
     for base, head in zip(sides["base"], sides["head"]):
         if "credited" in base:
@@ -237,7 +275,7 @@ def _summaries(records: list, expected: dict, cell: str) -> tuple[dict, tuple]:
                      f"{cell}: paired coverage gap")
     # Never summarize just the representable ratios. All raw metrics remain mandatory.
     return {side: {key: asdict(perf_statistics.run_summary(item[key] for item in trials)) for key in trials[0]
-                   if key != "cpu_s_per_mb" or all(key in item for item in trials)}
+                   if all(key in item for item in trials)}
             for side, trials in sides.items()}, reference
 
 
@@ -273,12 +311,68 @@ def compare_cell(records: list, expected: dict, cell: str, *, quiet: list | None
             failures.append("loaded_p95_ns")
         # Both medians are positive verified nanoseconds. Only the display uses the percentage.
         diagnostics["loaded_p95_change_pct"] = (loaded_ns - quiet_ns) * 100 / quiet_ns
+        if load in ("one", "multiple"):
+            # Duplex also loads the foreground and therefore cannot isolate background work.
+            for percentile in ("p95", "p99"):
+                key = percentile + "_ns"
+                diagnostics[f"isolation_{percentile}_ratio"] = {
+                    side: summary[key]["median"] / reference[side][key]["median"]
+                    for side, summary in summaries.items()}
     # Convert only the report values, after every gate, so callers can serialize the verdict directly.
     for summary in summaries.values():
         if "throughput_bps" in summary:
             for key in ("median", "minimum", "maximum"):
                 summary["throughput_bps"][key] = float(summary["throughput_bps"][key])
     return dict(**summaries, **diagnostics, passed=not failures, failures=failures)
+
+
+def efficiency_rows(entries: list, identity: dict, reports: dict | None = None) -> list[list[str]]:
+    """Render the same diagnostics in a single-count comparison and the cross-count aggregate."""
+    platform = identity["platform"]
+    cells = {entry["cell"]: entry["trials"] for entry in entries}
+    rows = []
+
+    def add(cell, name, readings):
+        def value(side):
+            reading = readings.get(side)
+            if reading is None:
+                return "n/a"
+            if isinstance(reading, dict):
+                return f"{reading['median']:.2f} [{reading['minimum']:.2f}, {reading['maximum']:.2f}]"
+            return f"{reading:.4f}"
+        rows.append([platform, cell, name, value("base"), value("head"), "INFO"])
+
+    for cell, trials in cells.items():
+        count, load = cell.split(":")
+        if reports is None:
+            try:
+                report = compare_cell(trials, identity, cell, quiet=cells.get(count + ":quiet"))
+            except ValueError:
+                # A standalone loaded cell may lack its quiet companion. Keep raw CPU rows independent.
+                report, _ = _summaries(trials, identity, cell)
+        else:
+            report = reports.get(f"{platform}:{cell}")
+            if not report:
+                continue
+        if load in ("one", "multiple"):
+            for name in ("isolation_p95_ratio", "isolation_p99_ratio"):
+                add(cell, name, report.get(name, {}))
+        if reports is None and load not in ("quiet", "control-S2"):
+            add(cell, "cpu_s_per_mb", {side: report[side].get("cpu_s_per_mb") for side in ("base", "head")})
+        if platform != "macos":
+            continue
+        if load in ("quiet", "control-S3"):
+            names = ("end_bytes",) if load == "quiet" else (
+                "pre_bytes", "peak_bytes", "end_bytes", "idle_bytes", "recovered_bytes", "recovered_pct")
+            for suffix in names:
+                name = "phys_footprint_" + suffix
+                add(cell, name, {side: report[side].get(name) for side in ("base", "head")})
+        if load == "quiet" and int(count) > 1 and reports is not None:
+            smaller = int(count) // 2
+            lower = f"{smaller}:quiet"
+            values = marginal_bytes(cells.get(lower), trials, identity, smaller)
+            add(f"{smaller}→{count}", "marginal_phys_footprint_bytes_per_pane", values)
+    return rows
 
 
 def validate_inventory(inventory: dict, expected: dict) -> dict:

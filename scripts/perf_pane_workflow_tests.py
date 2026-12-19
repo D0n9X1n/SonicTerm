@@ -291,6 +291,30 @@ esac
         self.assertIn("| macos | 1:control-S2 | p99_ns | — | — | MISSING |", table)
         self.assertNotIn(str(folder), table)
 
+    def test_efficiency_aggregate_renders_all_five_margins_without_gating_missing_samples(self):
+        import perf_pane_workflow as flow
+        expected = {platform: receipts.expected(platform) for platform in RUNNERS}
+        inventory = {platform: [dict(cell=cell, trials=receipts.trials(cell, platform)) for cell in matrix.CELLS]
+                     for platform in RUNNERS}
+        quiet = {int(entry["cell"].split(":")[0]): entry["trials"] for entry in inventory["macos"]
+                 if entry["cell"].endswith(":quiet")}
+        for count, records in quiet.items():
+            for record in records:
+                pid = count * 100 + record["slot"]
+                record.update(harness_pid=pid, harness_start="1000.500000",
+                              efficiency=dict(pid=pid, start_us=1_000_500_000, phase="typing",
+                                              panes=[role["pane"] for role in record["roles"]],
+                                              end_bytes=700 + 42 * count))
+        passed, table = flow.verdict(inventory, expected, [])
+        self.assertTrue(passed)
+        self.assertEqual(table.count("| marginal_phys_footprint_bytes_per_pane |"), 5)
+        self.assertIn("| 16→32 | marginal_phys_footprint_bytes_per_pane | 42.00", table)
+        self.assertEqual(table.count("| isolation_p99_ratio |"), 27)
+        del quiet[32][1]["efficiency"]
+        passed, table = flow.verdict(inventory, expected, [])
+        self.assertTrue(passed)
+        self.assertRegex(table, r"16→32 \| marginal_phys_footprint_bytes_per_pane \| 42.00[^|]*\| n/a \|")
+
     def test_strict_verdict_reports_median_ranges_and_every_failing_metric(self):
         # Keep the full three-platform inventory so neither a missing control nor a failed gate can pass.
         import perf_pane_workflow as flow
@@ -307,7 +331,11 @@ esac
         self.assertEqual(table.count("| peak_rss_bytes |"), 69)
         self.assertEqual(table.count("| cpu_s_per_mb |"), 48)
         self.assertEqual(table.count("| loaded_p95_change_pct |"), 45)
-        self.assertEqual(table.count("| INFO |"), 48 + 45)
+        # Nine background-only cells per platform, six quiet footprints, five margins and six S3 readings.
+        self.assertEqual(table.count("| isolation_p95_ratio |"), 27)
+        self.assertEqual(table.count("| isolation_p99_ratio |"), 27)
+        self.assertEqual(table.count("| phys_footprint_end_bytes |"), 7)
+        self.assertEqual(table.count("| INFO |"), 48 + 45 + 2 * 27 + 6 + 5 + 6)
         self.assertEqual(table.count("| OK |"), 495)
         self.assertLess(len((table + "\n").encode("utf-8")), 1 << 20, "GitHub step summary byte limit")
         for line in table.splitlines():

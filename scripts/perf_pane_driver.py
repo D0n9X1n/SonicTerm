@@ -347,6 +347,8 @@ def _trial(evidence: Path, identity: dict, cell: str, slot: int, binary: PurePat
     if platform == "macos":
         _require(renderer.get("backend") == "Metal", "macOS matrix requires Metal")
     trial = {key: raw[key] for key in OBSERVED if key in raw}
+    if "efficiency" in raw:
+        trial.update(efficiency=raw["efficiency"], harness_pid=pid, harness_start=outcome.get("harness_start"))
     trial.update(identity=identity, slot=slot, side=side, sha=identity[side + "_sha"], settings=matrix.SETTINGS,
                  cleanup=cleanup)
     if platform == "linux":
@@ -461,3 +463,16 @@ def measure(args, gate, out, work, worktrees, host_run, outer):
         _require(owned.get("display") == environ.get("DISPLAY") and owned.get("icd") == environ.get("VK_ICD_FILENAMES")
                  and str(owned.get("xvfb_pid")) == environ.get("SONICTERM_PERF_XVFB_PID"), "display identity changed")
     return dict(schema_version=1, identity=identity, entries=_finish(entries, identity, owned))
+
+
+def efficiency_table(shards: list, reports: dict | None = None) -> str:
+    """Only the workflow aggregate has both adjacent pane counts for a marginal comparison."""
+    rows = [row for shard in shards for row in matrix.efficiency_rows(shard["entries"], shard["identity"], reports)]
+    if not rows:
+        return ""
+    header = ("| Platform | Cell | Metric | Base | Head | Type |\n"
+              "|---|---|---|---:|---:|---|\n")
+    return ("### Pane efficiency (informational)\n\n"
+            "Isolation = foreground latency / same-count quiet latency on each side. "
+            "Ranges are trial minimum and maximum around the median.\n\n"
+            + perf_inventory.render_table(rows, header))

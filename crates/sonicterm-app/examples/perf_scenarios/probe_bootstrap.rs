@@ -245,6 +245,9 @@ pub(crate) fn run(request: &RunArgs, allocation_counter: Option<fn() -> u64>) ->
     #[cfg(not(any(target_os = "linux", all(test, unix))))]
     let mut document = result.to_json();
     probe.append_matrix(&mut document);
+    if let Some(trace) = &probe.efficiency {
+        document["efficiency"] = serde_json::json!(trace);
+    }
     #[cfg(target_os = "macos")]
     if let Some(launch) = &probe.launch {
         document["startup"] = launch.document();

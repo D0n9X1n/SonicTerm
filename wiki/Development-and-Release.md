@@ -483,7 +483,26 @@ including the matched builds, foreground samples and process cleanup. The
 inventory check requires 63 workload cells and six controls across macOS,
 Windows and Linux. It compares medians of per-trial results, not pooled inputs.
 
-The aggregate adds two `INFO` rows where applicable. Neither changes a gate:
+Each matrix shard writes a `comparison.md` efficiency table. The aggregate
+replays the raw receipts and can also compare adjacent counts. GO uses a
+machine-wide monotonic clock so sequential launches share an epoch. The
+following diagnostics are `INFO`, never gates:
+
+- `isolation_p95_ratio` and `isolation_p99_ratio`: on each side separately,
+  divide the median foreground percentile under `one` or `multiple` by that
+  side's median percentile under `quiet` on the same platform, count and layout.
+  A ratio of 1 means no change. `all` also loads the foreground, so it cannot
+  isolate background traffic.
+- On macOS, `phys_footprint_end_bytes` measures the harness at the end of
+  quiet typing. The aggregate pairs the same trial slot and revision across
+  1→2, 2→4, 4→8, 8→16 and 16→32 panes. `marginal_phys_footprint_bytes_per_pane`
+  is the signed difference in bytes divided by the number of added panes,
+  summarized as median [min, max] over three pairs. This includes layout and
+  window-size changes across hosted jobs, not just pane storage. Missing or
+  mismatched PID, creation token, role IDs or trial data leaves the affected
+  side `n/a`. RSS and private commit are not physical footprint.
+- The macOS `1:control-S3` rows use the same recovery calculation as ordinary
+  S3 below, with the full idle hold.
 
 - `cpu_s_per_mb`: for each trial, divide the measured process's user plus
   system CPU seconds from GO to workload end (excluding child processes) by
@@ -1055,6 +1074,19 @@ the columns Scenario, Metric (unit), Baseline, PR, and Change.
   never pooled with timed rows: the recovery hold's activity beside the Atlas
   retry recovery table. Counters-only runs of a harness without kinds
   go to the unclassified block, labelled `[counters]`.
+- `INFO flood CPU per MB` divides process CPU seconds from GO through S2/flood
+  typing, S6/flood sweep, S3 flood or S13 typing by the parsed source payload
+  in decimal MB. A finite flood needs its sentinel and exact wrapped row count;
+  a continuous writer contributes two bytes per complete line. These rows
+  exclude child CPU, typing echoes and CR expansion, not concurrent UI work.
+- On macOS, S3 records current libproc `phys_footprint` in bytes before GO,
+  during flood on existing turns at least 20 ms apart, at flood end and after
+  the existing idle hold (5 seconds short, 60 full; resize precedes idle in
+  S3/resize). Peak is the largest observed flood or end sample, not a lifetime
+  peak. Recovered bytes = peak − idle; percent = 100 × recovered / (peak − pre)
+  when peak exceeds pre. Neither is clipped. Missing samples do not become
+  zeros. These informational endpoints are not the stable windows of the
+  [offline soak analysis](Memory). They add no workload or candidate flags.
 - When a phase-kinds harness ran, a Candidate flags section follows the table.
   Each check reads the PR against the baseline's per-run range of the same
   statistic over accepted runs: the pooled median and p95 of attributed

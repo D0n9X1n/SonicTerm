@@ -76,6 +76,56 @@ def trials(cell, platform="macos"):
 
 
 class PaneMatrixTests(unittest.TestCase):
+    def test_efficiency_isolation_compares_each_side_to_its_own_quiet_tails(self):
+        # The foreground is not a writer. Its p99 changes independently of p95.
+        for cell in ("4:one", "4:multiple"):
+            quiet, busy = trials("4:quiet"), trials(cell)
+            for record in busy:
+                for sample in record["samples"][-12:]:
+                    sample["present"]["time_ns"] = sample["inject_ns"] + 30 * MILLISECOND
+                record["p99_ns"] = 30 * MILLISECOND
+            for slot in (1, 4, 5):
+                quiet[slot - 1] = trial("4:quiet", slot, latency_ns=5 * MILLISECOND)
+            report = matrix.compare_cell(busy, expected(), cell, quiet=quiet)
+            self.assertTrue(report["passed"])
+            self.assertEqual(report.get("isolation_p95_ratio"), {"base": 2, "head": 1})
+            self.assertEqual(report.get("isolation_p99_ratio"), {"base": 6, "head": 3})
+            for wrong in (trials("2:quiet"), quiet[:-1], trials("4:quiet", "windows")):
+                with self.assertRaises(ValueError):
+                    matrix.compare_cell(busy, expected(), cell, quiet=wrong)
+        duplex = matrix.compare_cell(trials("4:all"), expected(), "4:all", quiet=trials("4:quiet"))
+        self.assertNotIn("isolation_p95_ratio", duplex)
+
+    def test_efficiency_marginal_footprint_pairs_adjacent_quiet_slots_only(self):
+        # The median paired difference is not the difference of medians. Negative growth is kept.
+        compare = getattr(matrix, "marginal_bytes", None)
+        self.assertIsNotNone(compare)
+        for panes in (1, 2, 4, 8, 16):
+            small, large = trials(f"{panes}:quiet"), trials(f"{2 * panes}:quiet")
+            for group, count, values in ((small, panes, [100, 120, 200]), (large, panes * 2, [150, 100, 210])):
+                for index, record in enumerate(group):
+                    pid = count * 100 + index
+                    record.update(harness_pid=pid, harness_start="1000.500000",
+                                  efficiency=dict(pid=pid, start_us=1_000_500_000, phase="typing",
+                                                  panes=[role["pane"] for role in record["roles"]],
+                                                  end_bytes=values[ORDER[:index].count(record["side"])]))
+            result = compare(small, large, expected(), panes)
+            self.assertEqual(result["head"], dict(median=10 / panes, minimum=-20 / panes,
+                                                  maximum=50 / panes, runs=3))
+            self.assertEqual(compare(small, large, expected(), panes * 2), {})
+            self.assertEqual(compare(small, large, expected("windows"), panes), {})
+            receipt = large[1]["efficiency"]
+            for field, bad in (("pid", True), ("start_us", 123), ("panes", [10]), ("phase", "idle"),
+                               ("end_bytes", None), ("end_bytes", 0)):
+                large[1]["efficiency"] = dict(receipt, **{field: bad})
+                result = compare(small, large, expected(), panes)
+                self.assertNotIn("head", result)
+                self.assertIn("base", result)
+            large[1]["efficiency"] = receipt
+            large[1]["harness_pid"] = receipt["pid"] = small[1]["harness_pid"]
+            self.assertNotIn("head", compare(small, large, expected(), panes))
+            self.assertEqual(compare(small, large[:-1], expected(), panes), {})
+
     def test_trial_recomputes_nearest_ranks_from_credited_echo_present_pairs(self):
         # With 480 credits, ranks 456 and 476 straddle two different tails; omissions are not zero latency.
         record = trial(omitted=120)
@@ -223,6 +273,18 @@ class PaneMatrixTests(unittest.TestCase):
             matrix.validate_trial(record, identity, "4:quiet", slot)
         with self.assertRaisesRegex(ValueError, "overlapping"):
             matrix.compare_cell(records, identity, "4:quiet")
+
+    def test_efficiency_matrix_adjacent_and_overlapping_launches_use_exact_nanoseconds(self):
+        # All individual trials remain valid. Only a one-nanosecond overlap changes the verdict.
+        for platform in ("macos", "windows"):
+            records = trials("1:quiet", platform)
+            identity = expected(platform)
+            records[0]["end_ns"] = records[1]["go_ns"]
+            self.assertTrue(matrix.compare_cell(records, identity, "1:quiet")["passed"])
+            records[0]["end_ns"] += 1
+            matrix.validate_trial(records[0], identity, "1:quiet", 1)
+            with self.assertRaisesRegex(ValueError, "overlapping"):
+                matrix.compare_cell(records, identity, "1:quiet")
 
     def test_cell_uses_three_trial_medians_and_ranges_not_a_pool(self):
         # A single slow trial dominates a pooled tail but cannot move the median of three p95s.
