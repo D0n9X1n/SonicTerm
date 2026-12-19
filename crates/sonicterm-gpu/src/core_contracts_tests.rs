@@ -415,7 +415,7 @@ fn every_frame_outcome_settles_records_receipts_counts_and_the_key() {
             let rect = strip(i32::from(slot));
             table.stage(7, slot, RowInk { rect, abs_row: u64::from(slot), content_seq: Some(1) });
         }
-        table.commit(&[(7, 4)]);
+        table.commit([(7, 4)].as_slice());
         table.begin_frame();
         table.stage(7, 1, RowInk { rect: replacement, abs_row: 1, content_seq: Some(2) });
         table
@@ -464,7 +464,7 @@ fn every_frame_outcome_settles_records_receipts_counts_and_the_key() {
         assert_eq!(key, None, "{name}: the key is cleared");
         assert_eq!(sink.snapshot().partial_frames, 0, "{name}: nothing presented");
         assert_eq!(table.committed_rect(7, 1), Some(strip(1)), "{name}: records unchanged");
-        table.commit(&[(7, 4)]);
+        table.commit([(7, 4)].as_slice());
         assert_eq!(table.committed_rect(7, 1), Some(strip(1)), "{name}: the stage is discarded");
         let retry = edit(key.as_ref(), 2);
         assert!(retry.first_frame && retry.mode == RenderMode::Full, "{name}: the retry is Full");
@@ -494,6 +494,148 @@ fn every_frame_outcome_settles_records_receipts_counts_and_the_key() {
     assert_eq!(glyphs.committed_slot(7, 1), Some(22), "the staged glyph key commits");
     let next = edit(key.as_ref(), 3);
     assert!(!next.first_frame && next.mode == RenderMode::Partial, "the next edit is partial");
+}
+
+fn settlement_ink(rect: PixelRect, slot: u16, stamp: u64) -> crate::row_ink::RowInk {
+    crate::row_ink::RowInk { rect, abs_row: u64::from(slot), content_seq: Some(stamp) }
+}
+
+/// Measure only settlement. The cold pass grows the committed table; the second pass warms
+/// replacement even when the first pass filled the table exactly. The third must reuse storage.
+#[test]
+fn ink_settlement_storage_reuses_warm_survivors() {
+    use crate::row_ink::RowInkTable;
+    use sonicterm_render_model::{AckReceipt, AckRows};
+
+    let mut warm = Vec::new();
+    for count in 1..=32u16 {
+        let mut facts = fallback_facts();
+        facts.window.width = 100 * u32::from(count);
+        let mut table = RowInkTable::default();
+        let mut glyphs = sonicterm_text::row_glyph_cache::RowGlyphCache::new();
+        let mut key = None;
+        let grids: Vec<_> = (0..count).map(|_| Grid::new(8, 4)).collect();
+        let drawn: Vec<_> = (1..=u64::from(count)).map(|id| (id, 4, 8)).collect();
+        for stamp in 1..=3 {
+            let panes = grids.iter().enumerate().map(|(index, grid)| PaneMetadata {
+                id: index as u64 + 1,
+                grid_identity: grid.identity(),
+                dirty_generation: grid.dirty_generation(),
+                rect: PixelRect { x: 100 * index as i32, y: 0, w: 100, h: 84 },
+                is_active: index == 0,
+                ..fallback_pane(grid.revision(), Vec::new(), Vec::new())
+            });
+            let plan = FramePlan::build(facts.clone(), panes, None);
+            let expected_key = plan.key.clone();
+            let mut receipts = Vec::new();
+            glyphs.begin_frame(&drawn);
+            table.begin_frame();
+            for (index, pane) in plan.panes.iter().enumerate() {
+                receipts.push(AckReceipt::of(index, pane.id, &grids[index], AckRows::All));
+                for slot in 0..pane.row_count {
+                    table.stage(pane.id, slot, settlement_ink(pane.full_rect, slot, stamp));
+                    glyphs.stage_slot(pane.id, slot, stamp);
+                }
+            }
+            let expected = receipts.clone();
+            let (settled, allocations) = crate::lib_tests::allocations_of(|| {
+                settle_retained_frame(
+                    &mut key,
+                    &mut table,
+                    &mut glyphs,
+                    &PresentOutcome::Presented,
+                    Some(plan),
+                    receipts,
+                )
+            });
+            assert_eq!(settled, expected);
+            assert_eq!(key.as_ref(), Some(&expected_key));
+            assert_eq!(table.staged_len(), 0);
+            assert_eq!(table.len(), grids.len() * 4);
+            for &(id, rows, _) in &drawn {
+                for slot in 0..rows {
+                    assert!(table.valid_rect(id, slot, u64::from(slot), Some(stamp)).is_some());
+                    assert_eq!(glyphs.committed_slot(id, slot), Some(stamp));
+                    assert_eq!(glyphs.staged_slot(id, slot), Some(0));
+                }
+            }
+            if stamp == 1 {
+                assert!(allocations > 0, "cold ink storage must allocate");
+            } else if stamp == 3 {
+                warm.push(allocations);
+            }
+        }
+    }
+    assert_eq!(warm, [0; 32], "warm settlement allocations for 1 through 32 panes");
+}
+
+/// A retry discards the stage without pruning. Presentation keeps untouched slots, commits
+/// replacements and drops both committed and staged ink outside the drawn owners' new heights.
+#[test]
+fn ink_settlement_storage_prunes_only_on_presentation() {
+    use crate::row_ink::RowInkTable;
+    use sonicterm_render_model::{AckReceipt, AckRows};
+
+    let mut table = RowInkTable::default();
+    let mut glyphs = sonicterm_text::row_glyph_cache::RowGlyphCache::new();
+    let grid = Grid::new(8, 2);
+    let mut visible = fallback_pane(grid.revision(), Vec::new(), Vec::new());
+    visible.rows = 2;
+    visible.grid_identity = grid.identity();
+    let mut clipped = fallback_pane(1, Vec::new(), Vec::new());
+    clipped.id = 8;
+    clipped.is_active = false;
+    clipped.rect.x = 300;
+    let plan = FramePlan::build(fallback_facts(), [clipped, visible], None);
+    let receipts = vec![AckReceipt::of(1, 7, &grid, AckRows::All)];
+    let mut key = Some(plan.key.clone());
+    let old = PixelRect { x: 0, y: 0, w: 80, h: 20 };
+    let new = PixelRect { y: 20, ..old };
+    // Pane 7 shrinks, pane 8 lies wholly off the surface and pane 9 leaves the plan.
+    let owners = [(7, 4), (8, 4), (9, 4)];
+    for (id, rows) in owners {
+        for slot in 0..rows {
+            table.stage(id, slot, settlement_ink(old, slot, 1));
+        }
+    }
+    table.commit(owners.as_slice());
+    glyphs.begin_frame(&[(7, 2, 8)]);
+    glyphs.stage_slot(7, 1, 11);
+    glyphs.commit_slots();
+    glyphs.stage_slot(7, 1, 22);
+    table.stage(7, 0, settlement_ink(new, 0, 2));
+    let discarded = settle_retained_frame(
+        &mut key,
+        &mut table,
+        &mut glyphs,
+        &PresentOutcome::AtlasRetry,
+        None,
+        receipts.clone(),
+    );
+    assert!(discarded.is_empty());
+    assert!(key.is_none());
+    assert_eq!(table.staged_len(), 0);
+    assert_eq!(table.len(), 12);
+    assert_eq!(glyphs.committed_slot(7, 1), Some(11));
+    assert_eq!(glyphs.staged_slot(7, 1), Some(0));
+
+    for (id, slot) in [(7, 1), (7, 2), (8, 0), (9, 0)] {
+        table.stage(id, slot, settlement_ink(new, slot, 3));
+    }
+    let settled = settle_retained_frame(
+        &mut key,
+        &mut table,
+        &mut glyphs,
+        &PresentOutcome::Presented,
+        Some(plan),
+        receipts.clone(),
+    );
+    assert_eq!(settled, receipts);
+    assert_eq!(table.staged_len(), 0);
+    assert_eq!(table.len(), 2);
+    assert_eq!(table.valid_rect(7, 0, 0, Some(1)), Some(old));
+    assert_eq!(table.valid_rect(7, 1, 1, Some(3)), Some(new));
+    assert_eq!(glyphs.committed_slot(7, 1), Some(11));
 }
 
 /// The row glyph seam draws whatever was emitted before it: in a partial frame its owner row can

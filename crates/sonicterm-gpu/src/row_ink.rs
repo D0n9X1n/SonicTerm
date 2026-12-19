@@ -7,6 +7,7 @@
 
 use sonicterm_render_model::{GridRead, PixelRect};
 use sonicterm_types::{retained_hash_table_bytes, ResourceAmount};
+use std::borrow::Borrow;
 
 /// A record's key: the pane id and the viewport slot the row was drawn at.
 pub(crate) type RowInkKey = (u64, u16);
@@ -99,13 +100,21 @@ impl RowInkTable {
     /// record whose pane is not in `surviving` (`(pane_id, row_count)`) or whose slot is at or past
     /// that pane's row count, and release capacity the table no longer needs. The staging buffer
     /// keeps its allocation for the next frame unless it exceeds four times the committed rows.
-    pub(crate) fn commit(&mut self, surviving: &[(u64, u16)]) {
+    pub(crate) fn commit(
+        &mut self,
+        surviving: impl IntoIterator<Item: Borrow<(u64, u16)>, IntoIter: Clone>,
+    ) {
         // Each slot was staged once, so its record replaces the committed one.
         for (key, ink) in self.staged.drain(..) {
             self.committed.insert(key, ink);
         }
+        // Replay the borrowed iterator for each slot without copying the survivor list.
+        let surviving = surviving.into_iter();
         self.committed.retain(|(pane_id, slot), _| {
-            surviving.iter().any(|(survivor, rows)| survivor == pane_id && slot < rows)
+            surviving.clone().any(|entry| {
+                let (survivor, rows) = entry.borrow();
+                survivor == pane_id && slot < rows
+            })
         });
         let len = self.committed.len();
         if shrink_target(len, self.committed.capacity()).is_some() {

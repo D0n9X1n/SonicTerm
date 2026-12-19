@@ -141,8 +141,8 @@ impl FramePlan {
 }
 
 impl FramePlan {
-    /// `(pane id, row count)` of every planned pane with pixels on the surface: the rows whose ink
-    /// records a presented frame keeps.
+    /// Fixtures that reuse a borrowed plan need an owned list of its drawn panes.
+    #[cfg(test)]
     pub(crate) fn drawn_row_counts(&self) -> Vec<(u64, u16)> {
         self.panes
             .iter()

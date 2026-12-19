@@ -164,7 +164,10 @@ pub(super) fn settle_retained_frame(
 ) -> Vec<sonicterm_render_model::AckReceipt> {
     match (outcome, presented_plan) {
         (PresentOutcome::Presented, Some(plan)) => {
-            row_ink.commit(&plan.drawn_row_counts());
+            // Only the key survives settlement. Remove clipped panes once, not per ink record.
+            let mut panes = plan.panes;
+            panes.retain(|pane| pane.full_clip.is_some());
+            row_ink.commit(panes.iter().map(|pane| (pane.id, pane.row_count)));
             row_glyphs.commit_slots();
             crate::frame_stats::note_partial_frame(plan.mode == RenderMode::Partial);
             *last_frame_key = Some(plan.key);

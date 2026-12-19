@@ -557,7 +557,7 @@ pub(in crate::core) fn present_pass(
     plan: &FramePlan,
 ) {
     rig.cache.commit_slots();
-    ink.commit(&plan.drawn_row_counts());
+    ink.commit(plan.drawn_row_counts().as_slice());
 }
 
 /// How one fallback pass changes the glyph atlas while it assembles, as eviction, a reset or a
