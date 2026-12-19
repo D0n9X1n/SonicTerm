@@ -672,6 +672,22 @@ they reach the report. The report pane keeps 10,000 history rows regardless of
 grid. Keys and window behavior are on [Keybindings](Keybindings) and
 [Runtime Lifecycle](Runtime-Lifecycle).
 
+### Warm spares under memory pressure
+
+On macOS, a memory warning pauses refill of the hidden window pool. Existing
+spares remain available for adoption. Critical pressure also releases unused
+spares on the next safe maintenance pass, including spares returned while
+pressure stays critical. It never closes a live window, tab, pane or PTY.
+
+A burst keeps its highest pressure and its last level. If macOS combines
+critical and normal in one callback, the pool drops its spares first. The
+30-second cooldown starts on the monotonic clock when maintenance processes
+the return to normal. Once monitoring starts, maintenance still processes
+signals while the pool is disabled. Re-enabling the pool does not restart the
+cooldown. Repeated normal signals do not extend it. A new warning or critical
+signal cancels it until normal returns. Expiry does not wake the app; ordinary maintenance refills the
+pool. See [Runtime Lifecycle](Runtime-Lifecycle) for the maintenance gates.
+
 ### Covered-window trim
 
 A window natively occluded for 30 s gives back what its renderer can rebuild.

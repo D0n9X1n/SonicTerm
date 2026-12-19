@@ -72,6 +72,8 @@ pub enum UserEvent {
     /// `window.request_redraw()` so the next frame re-shapes through the newly
     /// available face and the user's tofu cells get replaced by real glyphs.
     ClearShapeCache,
+    /// Wake an idle loop for warm-pool maintenance. Pressure data stays in the session mailbox.
+    WarmPressure,
     /// The foreground-probe worker stored results, or stopped; drain its result map.
     ForegroundProbeReady,
     /// The font catalog worker enumerated the installed monospace families.

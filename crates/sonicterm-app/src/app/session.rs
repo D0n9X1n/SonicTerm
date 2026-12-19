@@ -155,6 +155,7 @@ impl App {
                 pty_reaper,
                 gpu_recovery: None,
                 font_catalog_worker: None,
+                warm_pressure: Default::default(),
                 runtime_smoke: None,
             },
             redraw_request_count: std::sync::atomic::AtomicUsize::new(0),
@@ -248,6 +249,7 @@ impl App {
             // When: session_finished is cached, no pane or driver may be shut down a second time.
             return settled;
         }
+        self.services.warm_pressure.shutdown();
         // A report walk still running must not outlive the session it describes.
         self.cancel_memory_report_sampling();
         // Agents lose the endpoint before their panes go, so no request races the teardown.

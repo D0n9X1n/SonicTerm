@@ -76,18 +76,24 @@ impl App {
         let configured = self.config.window.warm_window_pool;
         let target = super::super::warm_window_pool_target(configured, software_rendering);
         let count_before = self.registry.warm_window_pool.len();
-        if self.registry.warm_window_pool.len() > target {
-            self.registry.warm_window_pool.truncate(target);
-        }
-        if super::super::warm_window_pool_may_spawn(
-            device_accepts_gpu_work,
-            self.registry.warm_window_pool.len(),
-            configured,
-            software_rendering,
-        ) {
+        let phase = self
+            .gpu_recovery_snapshot()
+            .map_or(sonicterm_gpu::recovery::RecoveryPhase::Active, |snapshot| snapshot.phase);
+        if self.warm_pressure_admission(target, device_accepts_gpu_work, phase)
+            && super::super::warm_window_pool_may_spawn(
+                device_accepts_gpu_work,
+                self.registry.warm_window_pool.len(),
+                configured,
+                software_rendering,
+            )
+        {
             if let Some(warm) = self.create_warm_window(event_loop) {
                 self.registry.warm_window_pool.push(warm);
             }
+        }
+        // Defer first registration until enabled. An existing source still drains above at zero.
+        if target > 0 {
+            self.register_warm_pressure();
         }
         if self.registry.warm_window_pool.len() != count_before {
             tracing::debug!(

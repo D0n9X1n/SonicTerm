@@ -540,9 +540,16 @@ The hidden warm-window pool reduces tear-out latency:
   at 1.
 
 `about_to_wait` removes excess entries and creates at most one missing warm
-window per pass. Adoption is last-in, first-out. A consumed or failed-adoption
-entry is replaced on a later idle pass. Warm windows stay outside the window registry
-and have no resource owner until promoted.
+window per eligible pass. Adoption is last-in, first-out. Warm windows stay
+outside the window registry and have no resource owner until promoted.
+
+The first pass and runtime smoke use ordinary sizing. On macOS, a zero target
+defers first registration but does not stop an existing monitor. Later passes
+apply pending [memory pressure](Memory) only when the device accepts work and
+the GPU coordinator is in `Active`, not waiting for a replacement. Warning pauses
+refill; critical also drops unused spares. The configured and software caps
+still apply. After 30 seconds at normal pressure, a later maintenance pass can
+replace missing spares without a dedicated timer.
 
 New-window tear-out holds the detached tab, tab state, panes, source index, and
 prior active-tab identity in one transaction. Native window creation, renderer
