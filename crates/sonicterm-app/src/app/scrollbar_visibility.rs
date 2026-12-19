@@ -395,10 +395,34 @@ pub fn update_and_collect(
     motion: ScrollbarMotion,
     now: Instant,
 ) -> std::collections::HashMap<u64, f32> {
-    retain_visible_panes(vis, panes.iter().map(|(id, ..)| *id));
+    update_and_collect_iter(
+        vis,
+        panes.iter().copied(),
+        cursor,
+        active_id,
+        drag_active_on_pane,
+        mode,
+        motion,
+        now,
+    )
+}
+
+/// Clone only the traversal for pruning. Tick every rectangle in captured order, not set order.
+#[allow(clippy::too_many_arguments, reason = "Mirror the public slice API for both redraw paths")]
+pub(super) fn update_and_collect_iter(
+    vis: &mut std::collections::HashMap<u64, ScrollbarVisState>,
+    panes: impl ExactSizeIterator<Item = (u64, f32, f32, f32, f32)> + Clone,
+    cursor: (f32, f32),
+    active_id: u64,
+    drag_active_on_pane: Option<u64>,
+    mode: ScrollbarMode,
+    motion: ScrollbarMotion,
+    now: Instant,
+) -> std::collections::HashMap<u64, f32> {
+    retain_visible_panes(vis, panes.clone().map(|(id, ..)| id));
 
     let mut out = std::collections::HashMap::with_capacity(panes.len());
-    for &(id, pane_x, pane_y, pane_w, pane_h) in panes {
+    for (id, pane_x, pane_y, pane_w, pane_h) in panes {
         let state = vis.entry(id).or_insert_with(|| ScrollbarVisState::new(now));
         let near = is_mouse_near_right_edge(pane_x, pane_y, pane_w, pane_h, cursor.0, cursor.1);
         if near && !state.mouse_near_right_edge {

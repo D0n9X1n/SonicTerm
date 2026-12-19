@@ -403,7 +403,6 @@ impl App {
         let tab_idx = sources.tab_index;
         let active_id = sources.active_id();
         let active_pos = sources.active_pos;
-        let pane_rects = sources.rects();
         // Scrollbar update/fade work uses geometry only and must be serviced even
         // when visible parser or image collection later encounters contention.
         let scrollbar_now = Instant::now();
@@ -419,12 +418,10 @@ impl App {
             let (cursor_x, cursor_y) =
                 self.main().map(|window| window.cursor_pos).unwrap_or((0.0, 0.0));
             let cursor = (cursor_x as f32, cursor_y as f32);
-            let rects: Vec<(u64, f32, f32, f32, f32)> =
-                pane_rects.iter().map(|(id, rect)| (*id, rect.x, rect.y, rect.w, rect.h)).collect();
             if let Some(window) = self.main_mut() {
-                crate::app::scrollbar_visibility::update_and_collect(
+                crate::app::scrollbar_visibility::update_and_collect_iter(
                     &mut window.scrollbar_vis,
-                    &rects,
+                    sources.scrollbar_rects(),
                     cursor,
                     active_id,
                     drag_pane,

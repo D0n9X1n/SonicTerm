@@ -109,7 +109,6 @@ impl App {
         let tab_idx = sources.tab_index;
         let active_id = sources.active_id();
         let active_pos = sources.active_pos;
-        let pane_rects = sources.rects();
         // The scheduler captures generations before the first parser or image lock.
         // The collected frame stays one owning value, so an unwind drops its fields in declaration
         // order: every parser guard, then the custody, the dispatch clock and the images.
@@ -258,13 +257,9 @@ impl App {
                 let mode = config.appearance.scrollbar;
                 let drag_pane = child.scrollbar_drag.as_ref().map(|drag| drag.pane_id);
                 let cursor = (child.cursor_pos.0 as f32, child.cursor_pos.1 as f32);
-                let rects: Vec<(u64, f32, f32, f32, f32)> = pane_rects
-                    .iter()
-                    .map(|(id, rect)| (*id, rect.x, rect.y, rect.w, rect.h))
-                    .collect();
-                crate::app::scrollbar_visibility::update_and_collect(
+                crate::app::scrollbar_visibility::update_and_collect_iter(
                     &mut child.scrollbar_vis,
-                    &rects,
+                    sources.scrollbar_rects(),
                     cursor,
                     active_id,
                     drag_pane,

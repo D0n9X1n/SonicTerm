@@ -44,6 +44,147 @@ fn gutter(rect: Rect) -> (f32, f32) {
     (rect.x + rect.w - 5.0, rect.y + rect.h / 2.0)
 }
 
+/// Keep capture, fixture growth and assertions outside the measured geometry-to-alpha path.
+fn allocation_cost<Value>(action: impl FnOnce() -> Value) -> (Value, u64, usize) {
+    let counter = crate::lib_tests::CountAllocations::start();
+    let value = std::hint::black_box(action());
+    (value, counter.count(), counter.peak_bytes())
+}
+
+/// The result map and (above four visible panes) the pruning set are separate allocations.
+/// The set dies before the map is built, so a geometry copy cannot hide in their combined size.
+#[test]
+fn frame_scrollbar_geometry_allocates_only_the_map_and_large_pruning_set() {
+    use std::collections::HashSet;
+    let start = Instant::now();
+    let now = start + IDLE + FRAME;
+    let outer = Rect::new(11.0, 17.0, 2048.0, 480.0);
+    let mut costs = Vec::new();
+    for child in [false, true] {
+        for count in [1, 4, 5, 32] {
+            let (mut app, owner, panes) = hover_layout(child, count);
+            let active = panes[count - 1].0;
+            let window = app.registry.windows.get_mut(&owner).unwrap();
+            window.tab_states[0].active_pane = active;
+            for zoom in [false, true] {
+                let window = app.registry.windows.get_mut(&owner).unwrap();
+                let tree = &mut window.tab_states[0].tree;
+                if zoom {
+                    assert!(tree.toggle_zoom(active));
+                }
+                let layout = tree.tree().layout(outer);
+                let expected_rects: Vec<_> =
+                    layout.iter().map(|&(id, rect)| (id, rect.x, rect.y, rect.w, rect.h)).collect();
+                let sources = if child {
+                    app.child_visible_frame_sources(owner, outer)
+                } else {
+                    app.main_visible_frame_sources(outer)
+                }
+                .unwrap();
+                assert_eq!(sources.active_id(), active);
+                assert_eq!(sources.active_pos, layout.len() - 1);
+                assert!(sources.scrollbar_rects().eq(expected_rects.iter().copied()));
+                let visible = layout.len();
+                assert_eq!(visible, if zoom { 1 } else { count });
+                let (map, map_count, map_peak) = allocation_cost(|| {
+                    let mut map = HashMap::with_capacity(visible);
+                    for &(id, _) in &layout {
+                        map.insert(id, 1.0_f32);
+                    }
+                    map
+                });
+                assert_eq!((map.len(), map_count), (visible, 1));
+                let (ids, set_count, set_peak) =
+                    allocation_cost(|| layout.iter().map(|&(id, _)| id).collect::<HashSet<_>>());
+                assert_eq!((ids.len(), set_count), (visible, 1));
+                let budget = if visible > 4 {
+                    (map_count + set_count, map_peak.max(set_peak))
+                } else {
+                    (map_count, map_peak)
+                };
+                let vis = &mut app.registry.windows.get_mut(&owner).unwrap().scrollbar_vis;
+                // Warm every pane, including zoom-hidden siblings. The extra stale ID must
+                // disappear without changing the active drag or a sibling's fade.
+                *vis = panes.iter().map(|&(id, _)| (id, settled_visible(start))).collect();
+                vis.insert(next_pane_id(), settled_visible(start));
+                let mut oracle = vis.clone();
+                let mode = ScrollbarMode::Auto;
+                let motion = ScrollbarMotion::Animated;
+                let cursor = (-1.0, -1.0);
+                let expected = update_and_collect(
+                    &mut oracle,
+                    &expected_rects,
+                    cursor,
+                    active,
+                    Some(active),
+                    mode,
+                    motion,
+                    now,
+                );
+                let (alphas, allocations, peak) = allocation_cost(|| {
+                    update_and_collect_iter(
+                        vis,
+                        sources.scrollbar_rects(),
+                        cursor,
+                        sources.active_id(),
+                        Some(active),
+                        mode,
+                        motion,
+                        now,
+                    )
+                });
+                assert_eq!(alphas, expected);
+                assert_eq!(*vis, oracle);
+                assert_eq!(vis.len(), visible);
+                assert_eq!(alphas[&active], 1.0);
+                for &(id, _) in &layout {
+                    assert_eq!(is_animating(&vis[&id], mode, motion), id != active);
+                }
+                costs.push((child, count, zoom, budget, (allocations, peak)));
+
+                // An inactive drag cannot keep its bar visible. A real gutter crossing on the
+                // active pane must still retarget it in the same captured coordinate system.
+                let edge = gutter(layout[sources.active_pos].1);
+                let drag = Some(panes[0].0);
+                let later = now + FRAME;
+                let (next, allocations, peak) = allocation_cost(|| {
+                    update_and_collect_iter(
+                        vis,
+                        sources.scrollbar_rects(),
+                        edge,
+                        active,
+                        drag,
+                        mode,
+                        motion,
+                        later,
+                    )
+                });
+                let expected = update_and_collect(
+                    &mut oracle,
+                    &expected_rects,
+                    edge,
+                    active,
+                    drag,
+                    mode,
+                    motion,
+                    later,
+                );
+                assert_eq!(next, expected);
+                assert_eq!(*vis, oracle);
+                assert_eq!(vis[&active].last_active, Some(later));
+                if visible > 1 {
+                    assert!(next[&panes[0].0] < alphas[&panes[0].0]);
+                }
+                costs.push((child, count, zoom, budget, (allocations, peak)));
+            }
+        }
+    }
+    assert!(
+        costs.iter().all(|&(_, _, _, budget, actual)| actual.0 == budget.0 && actual.1 <= budget.1),
+        "(child, panes, zoom, budget, actual) in allocations and peak bytes: {costs:?}"
+    );
+}
+
 // Measure both production cursor entry points, not the pure hover helper. The first away
 // move must allocate registry entries; subsequent crossings reuse those and the cached layout.
 #[test]
@@ -497,7 +638,7 @@ fn every_scrollbar_retarget_caller_wakes_its_window() {
     // `wake_scrollbar_if_animating`, or from the three paths that request their
     // own frame: idle expiry (the deadline service) and the two render paths.
     // Both the public slice entry and the borrowed layout traversal can retarget a bar.
-    const RETARGETING: [&str; 8] = [
+    const RETARGETING: [&str; 9] = [
         "retarget(",
         "retarget_panes(",
         "note_pane_activity(",
@@ -506,11 +647,12 @@ fn every_scrollbar_retarget_caller_wakes_its_window() {
         "clear_hover_states(",
         "expire_due_idle(",
         "update_and_collect(",
+        "update_and_collect_iter(",
     ];
     const OWN_FRAME: [(&str, &str); 3] = [
         ("app/event_loop_wait.rs", "expire_due_idle("),
-        ("app/window_event.rs", "update_and_collect("),
-        ("app/child_window_redraw.rs", "update_and_collect("),
+        ("app/window_event.rs", "update_and_collect_iter("),
+        ("app/child_window_redraw.rs", "update_and_collect_iter("),
     ];
     let mut method_sites = Vec::new();
     for (name, text) in production_sources() {

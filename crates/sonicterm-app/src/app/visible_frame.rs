@@ -244,9 +244,14 @@ impl VisibleFrameSources {
         self.entries[self.active_pos].id
     }
 
-    /// Copy the visible geometry for scrollbar/native role-specific work.
-    pub(super) fn rects(&self) -> Vec<(u64, Rect)> {
-        self.entries.iter().map(|entry| (entry.id, entry.rect)).collect()
+    /// Lend captured logical rectangles in layout order without cloning handles or taking locks.
+    pub(super) fn scrollbar_rects(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (u64, f32, f32, f32, f32)> + Clone + '_ {
+        self.entries.iter().map(|entry| {
+            let rect = entry.rect;
+            (entry.id, rect.x, rect.y, rect.w, rect.h)
+        })
     }
 
     /// Capture scheduling identity before the first lock, then take parsers followed by images.

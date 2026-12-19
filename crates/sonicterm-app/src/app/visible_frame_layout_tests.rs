@@ -90,7 +90,7 @@ fn layout_membership_probes_only_on_change_in_both_roles() {
             let mut warm = [0; 3];
             for count in &mut warm {
                 let (frame, checks) = capture_probes(&mut app, owner, child, visible);
-                assert_eq!(frame.rects(), cold.rects());
+                assert!(frame.scrollbar_rects().eq(cold.scrollbar_rects()));
                 *count = checks;
             }
             let panes = &mut app.registry.windows.get_mut(&owner).unwrap().panes;
@@ -204,7 +204,7 @@ fn layout_membership_revalidates_a_transferred_tab_at_identical_geometry() {
     app.transfer_tab(None, 0, Some(child), 1).expect("transfer to child");
     let (moved, checks) = capture_probes(&mut app, child, true, 2);
     assert_eq!((moved.tab_index, moved.active_id(), checks), (1, active, 2));
-    assert_eq!(moved.rects(), before.rects());
+    assert!(moved.scrollbar_rects().eq(before.scrollbar_rects()));
     assert!(Arc::ptr_eq(&moved.entries[0].parser, &before.entries[0].parser));
     assert_eq!(capture_probes(&mut app, child, true, 2).1, 0);
 }
@@ -784,28 +784,43 @@ fn production_roles_share_the_visible_collector_and_guarded_pane_builder() {
     assert_eq!(production.matches("pane_renders(").count(), 1, "called only by lend");
 }
 
+/// Inspect actual redraw code rather than allowing a comment to satisfy a call-order check.
+fn scrollbar_source(source: &str) -> String {
+    source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(|line| line.chars().filter(|character| !character.is_whitespace()))
+        .collect()
+}
+
+/// Both adapters must tick exactly once from their own registry and the captured traversal.
+fn scrollbar_update(source: &str, owner: &str) -> usize {
+    let call = "scrollbar_visibility::update_and_collect_iter(";
+    assert_eq!(source.matches(call).count(), 1);
+    let args =
+        "sources.scrollbar_rects(),cursor,active_id,drag_pane,mode,scrollbar_motion,scrollbar_now";
+    source.find(&format!("{call}&mut{owner}.scrollbar_vis,{args}")).expect("direct geometry loan")
+}
+
 /// Main's geometry-only scrollbar update, fade tick, and redraw request survive visible lock contention.
 #[test]
 fn main_scrollbar_service_precedes_collection_and_contention_exit() {
-    let source: String = concat!(
+    let source = scrollbar_source(concat!(
         include_str!("window_event.rs"),
         "\n",
         include_str!("window_event_pointer.rs"),
         "\n",
         include_str!("window_event_redraw.rs")
-    )
-    .lines()
-    .filter(|line| !line.trim_start().starts_with("//"))
-    .flat_map(|line| line.chars().filter(|character| !character.is_whitespace()))
-    .collect();
-    let layout = source.find("letpane_rects=sources.rects();").unwrap();
+    ));
+    let layout = source.find("letsources=matchself.main_visible_frame_sources(outer)").unwrap();
     let collect = source[layout..]
         .find("letcollected=sources.try_collect(||self.snapshot_window_redraw(win_id));")
         .unwrap()
         + layout;
     let before_lock = &source[layout..collect];
     let tick = before_lock.find("letscrollbar_now=Instant::now();").unwrap();
-    let update = before_lock.find("scrollbar_visibility::update_and_collect(").unwrap();
+    assert!(!before_lock.contains("sources.rects()") && !before_lock.contains(".collect"));
+    let update = scrollbar_update(&source, "window") - layout;
     let fade = before_lock.find("scrollbar_visibility::is_animating(").unwrap();
     let redraw = before_lock
         .find("ifscrollbar_needs_more_frames{ifletSome(main_window)=self.main_window(){crate::app::frame_counters::request_native_redraw(main_window);}}")
@@ -813,7 +828,35 @@ fn main_scrollbar_service_precedes_collection_and_contention_exit() {
     assert!(tick < update && update < fade && fade < redraw);
     assert!(!before_lock.contains(".parser") && !before_lock.contains(".inline_images"));
     let retry = source[collect..].find("self.visible_frame_unavailable(").unwrap() + collect;
-    assert!(layout + redraw < collect && collect < retry);
+    let render = source.find("r.render_releasing(").unwrap();
+    let alpha = source.find("scrollbar_alpha:&scrollbar_alpha_map").unwrap();
+    assert!(layout + redraw < collect && collect < retry && retry < render && render < alpha);
+}
+
+/// Child opacity uses the captured order only after a successful collection and receipt
+/// reconciliation. A pending fade still wakes that child after its renderer consumes the map.
+#[test]
+fn child_scrollbar_service_follows_collection_and_reconciliation() {
+    let source = scrollbar_source(include_str!("child_window_redraw.rs"));
+    let capture =
+        source.find("letsources=matchself.child_visible_frame_sources(win_id,outer)").unwrap();
+    let collect = source
+        .find("letcollected=sources.try_collect(||self.snapshot_window_redraw(win_id));")
+        .unwrap();
+    let reconcile =
+        source.find("sources.reconcile_and_apply_receipts(child,&mutframe.guards)").unwrap();
+    let coherent = source.find("child.coherent_frame_collected();").unwrap();
+    let tick = source.find("letscrollbar_now=Instant::now();").unwrap();
+    let update = scrollbar_update(&source, "child");
+    let fade = source.find("scrollbar_visibility::is_animating(").unwrap();
+    let render = source.find("r.render_releasing(").unwrap();
+    let alpha = source.find("scrollbar_alpha:&scrollbar_alpha_map").unwrap();
+    let redraw =
+        source.find("ifscrollbar_needs_more_frames{child.request_window_redraw();}").unwrap();
+    assert!(capture < collect && collect < reconcile && reconcile < coherent && coherent < tick);
+    assert!(tick < update && update < fade && fade < render && render < alpha && alpha < redraw);
+    assert!(!source[capture..update].contains("sources.rects()"));
+    assert!(!source[tick..update].contains(".collect"));
 }
 
 /// Valid capture followed by malformed held guards stays one warning episode until reconciliation succeeds.
