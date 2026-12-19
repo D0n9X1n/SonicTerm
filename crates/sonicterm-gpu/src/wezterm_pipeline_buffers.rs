@@ -147,6 +147,7 @@ impl WeztermPipeline {
             mapped_at_creation: false,
         });
         self.index_buf = create_index_buffer(device, index_capacity, INDEX_BUFFER_USAGE);
+        self.vertex_initialized = false;
         self.vertex_capacity = vertex_capacity;
         self.index_capacity = index_capacity;
         self.index_pattern_quads = 0;
@@ -227,6 +228,7 @@ impl WeztermPipeline {
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
+            self.vertex_initialized = false;
             self.vertex_capacity = cap;
             self.record_vertex_request();
         }

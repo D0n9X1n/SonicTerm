@@ -1070,7 +1070,7 @@ The offscreen frame uses one attachment clear on first use or full-surface
 replacement, without a second background reset draw. Partial damage loads the
 retained frame, then replaces the damaged pixels with the premultiplied background
 through a non-blending reset under the damage scissor. Reset and content share one
-buffer upload with separate draw ranges; ordinary content retains source-over
+vertex buffer with separate draw ranges; ordinary content retains source-over
 and LCD text retains dual-source blending. Transparent resets erase old ink
 without accumulating alpha or changing pixels outside damage, and do not need a
 later redraw to finish. After the reset, GPU content draws in this order:

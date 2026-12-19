@@ -2,13 +2,42 @@
 
 use super::*;
 
-/// Append one frame's vertices to `out` and return how many the replacing draw takes: the reset
-/// quad, then the pane fills.
-///
-/// Degenerate primitives push nothing, so the returned count and `out.len()` are the
-/// only sources for draw ranges.
-pub(crate) fn assemble_vertices(
-    out: &mut Vec<Vertex>,
+#[cfg(test)]
+thread_local! {
+    // Count actual four-vertex expansions, not the number of input instances.
+    pub(super) static ENCODED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// The CPU scratch mirrors the vertex buffer at identical painter offsets. Track a
+// bounded number of changed runs; fragmented tails share one write instead of one per cell.
+#[derive(Default)]
+pub(super) struct VertexBatch {
+    pub(super) vertices: Vec<Vertex>,
+    used: usize,
+    pub(super) writes: smallvec::SmallVec<[std::ops::Range<usize>; 4]>,
+    pub(super) scissor: Option<sonicterm_render_model::PixelRect>,
+}
+
+impl VertexBatch {
+    pub(super) fn new(vertices: Vec<Vertex>) -> Self {
+        Self { vertices, ..Self::default() }
+    }
+
+    fn changed(&mut self, start: usize) {
+        let full = self.writes.len() == self.writes.inline_size();
+        if let Some(last) = self.writes.last_mut().filter(|last| full || last.end == start) {
+            last.end = self.used;
+        } else {
+            // When: writes still has room, keep unchanged gaps out of the upload.
+            self.writes.push(start..self.used);
+        }
+    }
+}
+
+/// Count only emitted vertices for the replacement and blended draws. Degenerate
+/// primitives and geometry outside a retained scissor consume no slots.
+pub(super) fn assemble_vertices(
+    out: &mut VertexBatch,
     reset: Option<&QuadInstance>,
     pane_fills: &[QuadInstance],
     layers: &PipelineLayers<'_>,
@@ -18,12 +47,13 @@ pub(crate) fn assemble_vertices(
 ) -> usize {
     push_quad_instances(out, reset.map(std::slice::from_ref).unwrap_or(&[]), surface_w, surface_h);
     push_quad_instances(out, pane_fills, surface_w, surface_h);
-    let reset_vertices = out.len();
+    let reset_vertices = out.used;
     push_quad_instances(out, layers.quads, surface_w, surface_h);
     push_image_instances(out, layers.images, surface_w, surface_h);
     push_glyph_instances(out, layers.glyphs, surface_w, surface_h, subpixel_aa);
     push_quad_instances(out, layers.overlay_quads, surface_w, surface_h);
     push_glyph_instances(out, layers.overlay_glyphs, surface_w, surface_h, subpixel_aa);
+    out.vertices.truncate(out.used);
     reset_vertices
 }
 
@@ -38,7 +68,7 @@ pub(crate) fn draw_index_ranges(
 }
 
 pub(super) fn push_image_instances(
-    out: &mut Vec<Vertex>,
+    out: &mut VertexBatch,
     images: &[ImageInstance],
     sw: f32,
     sh: f32,
@@ -49,8 +79,6 @@ pub(super) fn push_image_instances(
             // When: `w` or `h` is empty, no image fragments can be produced.
             continue;
         }
-        let [u0, v0, u1, v1] = image.uv;
-        let tex = [[u0, v0], [u1, v0], [u0, v1], [u1, v1]];
         push_rect_vertices(
             out,
             x,
@@ -61,14 +89,15 @@ pub(super) fn push_image_instances(
             sh,
             [1.0; 4],
             IS_IMAGE,
-            tex,
-            [image.sample_uv; VERTICES_PER_QUAD],
+            image.uv,
+            image.sample_uv,
+            0.0,
         );
     }
 }
 
 pub(super) fn push_glyph_instances(
-    out: &mut Vec<Vertex>,
+    out: &mut VertexBatch,
     glyphs: &[GlyphInstance],
     sw: f32,
     sh: f32,
@@ -100,25 +129,11 @@ pub(super) fn push_glyph_instances(
             // and the shader scales fg_color by it, then applies foreground_text_hsb.
             IS_GLYPH
         };
-        let [u0, v0, u1, v1] = g.uv;
-        let tex = [[u0, v0], [u1, v0], [u0, v1], [u1, v1]];
-        push_rect_vertices(
-            out,
-            x,
-            y,
-            w,
-            h,
-            sw,
-            sh,
-            color,
-            has_color,
-            tex,
-            [[0.0; 4]; VERTICES_PER_QUAD],
-        );
+        push_rect_vertices(out, x, y, w, h, sw, sh, color, has_color, g.uv, [0.0; 4], 0.0);
     }
 }
 
-pub(super) fn push_quad_instances(out: &mut Vec<Vertex>, quads: &[QuadInstance], sw: f32, sh: f32) {
+pub(super) fn push_quad_instances(out: &mut VertexBatch, quads: &[QuadInstance], sw: f32, sh: f32) {
     for q in quads {
         let Some((x, y, w, h)) = ndc_rect_to_pixels(q.rect, sw, sh) else {
             // When: ndc_rect_to_pixels returns None the surface has zero extent, so this
@@ -148,32 +163,20 @@ pub(super) fn push_quad_instances(out: &mut Vec<Vertex>, quads: &[QuadInstance],
             // distance field in the same units the vertices were built from.
             [w, h]
         };
-        let local = [
-            [-size[0] * 0.5, -size[1] * 0.5],
-            [size[0] * 0.5, -size[1] * 0.5],
-            [-size[0] * 0.5, size[1] * 0.5],
-            [size[0] * 0.5, size[1] * 0.5],
-        ];
-        let params = [
-            [size[0], size[1], q.radius_px, q.line_thickness_px],
-            [size[0], size[1], q.radius_px, q.line_thickness_px],
-            [size[0], size[1], q.radius_px, q.line_thickness_px],
-            [size[0], size[1], q.radius_px, q.line_thickness_px],
-        ];
-        push_rect_vertices(out, x, y, w, h, sw, sh, q.color, kind, local, params);
-        if kind == IS_LINE {
-            let n = out.len();
-            for v in &mut out[n - VERTICES_PER_QUAD..n] {
-                v.alt_color = [q.line_a[0], q.line_a[1], q.line_b[0], q.line_b[1]];
-                v.mix_value = q.line_thickness_px;
-            }
-        }
+        let local = [-size[0] * 0.5, -size[1] * 0.5, size[0] * 0.5, size[1] * 0.5];
+        let (params, mix_value) = if kind == IS_LINE {
+            ([q.line_a[0], q.line_a[1], q.line_b[0], q.line_b[1]], q.line_thickness_px)
+        } else {
+            // When: kind is not a line, the shader takes SDF dimensions rather than endpoints.
+            ([size[0], size[1], q.radius_px, q.line_thickness_px], 0.0)
+        };
+        push_rect_vertices(out, x, y, w, h, sw, sh, q.color, kind, local, params, mix_value);
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn push_rect_vertices(
-    out: &mut Vec<Vertex>,
+    out: &mut VertexBatch,
     x: f32,
     y: f32,
     w: f32,
@@ -182,24 +185,71 @@ pub(super) fn push_rect_vertices(
     sh: f32,
     color: [f32; 4],
     has_color: f32,
-    tex: [[f32; 2]; 4],
-    params: [[f32; 4]; 4],
+    [tex_left, tex_top, tex_right, tex_bottom]: [f32; 4],
+    params: [f32; 4],
+    mix_value: f32,
 ) {
+    if let Some(clip) = out.scissor {
+        // When: scissor is known, allow a pixel for projection rounding and test the
+        // primitive, not its pane: ink and decorations can reach across a split.
+        if x + w < clip.x as f32 - 1.0
+            || x > clip.right() as f32 + 1.0
+            || y + h < clip.y as f32 - 1.0
+            || y > clip.bottom() as f32 + 1.0
+        {
+            // When: the entire rectangle misses clip, the scissor would discard every fragment.
+            return;
+        }
+    }
     let left = x - sw * 0.5;
     let right = x + w - sw * 0.5;
     let top = y - sh * 0.5;
     let bottom = y + h - sh * 0.5;
+    let start = out.used;
+    out.used += VERTICES_PER_QUAD;
+    // All four corners share material and constant HSV. Opposite corners determine
+    // the other two positions and UVs exactly; compare bits, not hashes or tolerances.
+    if let Some(prior) = out.vertices.get(start..out.used) {
+        // When: prior covers the complete slot, both diagonal corners are available for comparison.
+        let first = &prior[0];
+        let last = &prior[3];
+        if first.position.map(f32::to_bits) == [left, top].map(f32::to_bits)
+            && last.position.map(f32::to_bits) == [right, bottom].map(f32::to_bits)
+            && first.tex.map(f32::to_bits) == [tex_left, tex_top].map(f32::to_bits)
+            && last.tex.map(f32::to_bits) == [tex_right, tex_bottom].map(f32::to_bits)
+            && first.fg_color.map(f32::to_bits) == color.map(f32::to_bits)
+            && first.alt_color.map(f32::to_bits) == params.map(f32::to_bits)
+            && first.has_color.to_bits() == has_color.to_bits()
+            && first.mix_value.to_bits() == mix_value.to_bits()
+        {
+            // When: first and last match every variable field, reuse this exact painter slot.
+            return;
+        }
+    }
+    out.changed(start);
+    #[cfg(test)]
+    ENCODED.set(ENCODED.get() + 1);
     let positions = [[left, top], [right, top], [left, bottom], [right, bottom]];
-    for i in 0..VERTICES_PER_QUAD {
-        out.push(Vertex {
-            position: positions[i],
-            tex: tex[i],
-            fg_color: color,
-            alt_color: params[i],
-            hsv: [1.0, 1.0, 1.0],
-            has_color,
-            mix_value: 0.0,
-        });
+    let tex = [
+        [tex_left, tex_top],
+        [tex_right, tex_top],
+        [tex_left, tex_bottom],
+        [tex_right, tex_bottom],
+    ];
+    let encoded: [Vertex; VERTICES_PER_QUAD] = std::array::from_fn(|index| Vertex {
+        position: positions[index],
+        tex: tex[index],
+        fg_color: color,
+        alt_color: params,
+        hsv: [1.0; 3],
+        has_color,
+        mix_value,
+    });
+    if start == out.vertices.len() {
+        out.vertices.extend_from_slice(&encoded);
+    } else {
+        // When: start names an existing quad, overwrite only its four vertices in place.
+        out.vertices[start..out.used].copy_from_slice(&encoded);
     }
 }
 

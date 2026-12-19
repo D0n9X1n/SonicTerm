@@ -367,8 +367,8 @@ Renderer memory is separate because it is window-owned rather than pane-owned:
 - `vertex_scratch_bytes` / `vertex_scratch_items`: the renderer's `UploadStaging`
   part, counted in `renderer_total_bytes`. It is the presentation pipeline's
   reused CPU vertex-assembly buffer plus, for each of the glyph and image atlas
-  uploads, one dirty-rect list and one staging buffer. The vertex buffer is
-  cleared and refilled every frame. After a frame, a capacity over four times
+  uploads, one dirty-rect list and one staging buffer. The CPU vertex buffer
+  keeps the queued prefix for exact reuse and drops the unused tail. After a frame, a capacity over four times
   that frame's vertices and over 1 MiB is shrunk to twice its use; a frame
   that emits no vertices releases a buffer over 1 MiB entirely. Each upload
   merges rectangles in place, clears the list after each sync and shrinks its
@@ -581,8 +581,8 @@ config:
 | SonicTerm idle window, no presentation | 28 MB |
 | Probe, 5 s after presentation stops | under 4 MB |
 
-SonicTerm uploads vertex data on every drawn frame, so it sits at the higher
-figure while it draws. The probe's memory had been released when it was read
+SonicTerm can draw without a vertex upload when all slots match. This does not
+rule out other copies. The probe's memory had been released when it was read
 5 s after presentation stopped; how soon it is released is not measured.
 Whether the higher figure persists after the last copy while presentation
 continues is also not measured. On this host, frame latency 1 and fewer warm

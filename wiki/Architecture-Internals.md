@@ -228,8 +228,10 @@ correctness, not only speed.
   A clean alternate-screen pane contributes no damage.
 - Full-surface replacement clears the retained attachment once; partial damage
   uses a non-blending background reset under its scissor. Reset and content share
-  one buffer upload and separate draw ranges, preserving content source-over and
-  LCD blending while erasing prior ink without alpha accumulation.
+  one vertex buffer and separate draw ranges, preserving content source-over and
+  LCD blending while erasing prior ink without alpha accumulation. The CPU scratch
+  mirrors queued geometry, not presented pixels. Exact matches at the same vertex
+  offset skip encoding. Replacing the buffer invalidates all upload credit.
 - Projected background-cache validity includes the viewport row slot. Each
   `(pane id, absolute row)` owns one projection, replaced when its hash changes;
   dirty invalidation remains absolute and pane-local with the same capacity cap.

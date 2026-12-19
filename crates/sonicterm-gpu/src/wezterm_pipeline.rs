@@ -144,8 +144,10 @@ pub struct WeztermPipeline {
     /// Quads whose index pattern the current index buffer holds: 0 after creation, growth,
     /// shrink and reset.
     index_pattern_quads: u64,
-    /// Per-frame vertex assembly storage, cleared and reused every frame.
+    /// Exact CPU mirror of the last queued prefix, not evidence that pixels were presented.
     vertex_scratch: Vec<Vertex>,
+    /// Buffer replacement invalidates the mirror even if all visible geometry matches.
+    vertex_initialized: bool,
     /// The quads both buffers hold at creation; a shrink or reset never goes below it.
     initial_quads: u64,
     /// The current 600-draw window of the shrink policy.
@@ -304,6 +306,7 @@ impl WeztermPipeline {
             index_capacity,
             index_pattern_quads: 0,
             vertex_scratch: Vec::new(),
+            vertex_initialized: false,
             initial_quads,
             shrink_window: ShrinkWindow::default(),
             graphics_ledger: None,
@@ -341,11 +344,46 @@ impl WeztermPipeline {
         overlay_quads: &[QuadInstance],
         overlay_glyphs: &[GlyphInstance],
     ) {
-        let mut vertices = std::mem::take(&mut self.vertex_scratch);
-        vertices.clear();
-        let layers = PipelineLayers { quads, images, glyphs, overlay_quads, overlay_glyphs };
+        // A caller-supplied reset does not imply a scissor. Only the retained pass
+        // supplies its actual damage bounds.
+        self.draw_clipped(
+            device,
+            queue,
+            pass,
+            image_atlas_bind_group,
+            glyph_atlas_bind_group,
+            surface_w,
+            surface_h,
+            subpixel_aa,
+            reset,
+            pane_fills,
+            PipelineLayers { quads, images, glyphs, overlay_quads, overlay_glyphs },
+            None,
+        );
+    }
+
+    /// Draw only primitives that can reach the pass's scissor, preserving painter order.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw_clipped<'p>(
+        &'p mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pass: &mut wgpu::RenderPass<'p>,
+        image_atlas_bind_group: &'p wgpu::BindGroup,
+        glyph_atlas_bind_group: &'p wgpu::BindGroup,
+        surface_w: f32,
+        surface_h: f32,
+        subpixel_aa: SubpixelAaMode,
+        reset: Option<QuadInstance>,
+        pane_fills: &[QuadInstance],
+        layers: PipelineLayers<'_>,
+        scissor: Option<sonicterm_render_model::PixelRect>,
+    ) {
+        // A panic while assembling or queueing must not leave an apparently valid mirror.
+        let mut batch = vertices::VertexBatch::new(std::mem::take(&mut self.vertex_scratch));
+        batch.scissor = scissor;
         let reset_vertices = assemble_vertices(
-            &mut vertices,
+            &mut batch,
             reset.as_ref(),
             pane_fills,
             &layers,
@@ -353,16 +391,16 @@ impl WeztermPipeline {
             surface_h,
             subpixel_aa,
         );
+        let mut vertices = batch.vertices;
         let (reset_range, main_range) = draw_index_ranges(reset_vertices, vertices.len());
         // The release policy runs once per frame, before either exit, so a frame that emits no
         // vertices (empty or all degenerate) still releases a large scratch. Shrinking keeps
         // the assembled vertices, since the target capacity is at least their count.
         let used_vertices = vertices.len();
         release_scratch_excess(&mut vertices, used_vertices);
-        self.vertex_scratch = vertices;
         if main_range.end == 0 {
-            // When: `main_range.end` is zero, nothing is drawn, but the call still counts toward the
-            // shrink window, so a run of empty frames releases buffers a large frame grew.
+            // When: main_range is empty, keep the released scratch and count the empty draw toward buffer shrink.
+            self.vertex_scratch = vertices;
             self.shrink_if_oversized(device, 0);
             return;
         }
@@ -370,9 +408,22 @@ impl WeztermPipeline {
         self.shrink_if_oversized(device, (used_vertices / VERTICES_PER_QUAD) as u64);
 
         let index_bytes = self.upload_index_pattern(queue);
-        let vertex_bytes: &[u8] = bytemuck::cast_slice(&self.vertex_scratch);
-        crate::frame_stats::note_buffer_writes(vertex_bytes.len(), index_bytes);
-        queue.write_buffer(&self.vertex_buf, 0, vertex_bytes);
+        if !self.vertex_initialized {
+            // A new buffer needs every visible slot even if the CPU mirror matched.
+            batch.writes.clear();
+            batch.writes.push(0..used_vertices);
+        }
+        let mut written = 0;
+        for range in batch.writes {
+            let offset = (range.start * std::mem::size_of::<Vertex>()) as u64;
+            let bytes = bytemuck::cast_slice(&vertices[range]);
+            queue.write_buffer(&self.vertex_buf, offset, bytes);
+            written += bytes.len();
+        }
+        // Queue order, not presentation success, determines this buffer's contents.
+        self.vertex_scratch = vertices;
+        self.vertex_initialized = true;
+        crate::frame_stats::note_buffer_writes(written, index_bytes);
 
         // Only the projection varies. Include HSB or time in the key if either becomes dynamic.
         let surface_bits = [surface_w, surface_h].map(f32::to_bits);
@@ -624,7 +675,7 @@ mod wezterm_pipeline_pane_colors_tests;
 
 #[path = "wezterm_pipeline_vertices.rs"]
 mod vertices;
-pub(crate) use vertices::{assemble_vertices, draw_index_ranges};
+use vertices::{assemble_vertices, draw_index_ranges};
 use vertices::{build_indices, orthographic_projection};
 #[path = "wezterm_pipeline_buffers.rs"]
 mod buffers;

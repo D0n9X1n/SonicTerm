@@ -511,6 +511,16 @@ that emits vertices and whenever the surface width or height differs from the
 last write. Empty draws leave it untouched. Content and overlay changes, or
 replacing the vertex and index buffers, do not require a write at the same size.
 
+The GPU path skips primitives that miss the damage scissor by more than one
+pixel. It tests the actual bounds, so ink crossing a pane edge can still draw.
+At each remaining position in draw order, matching corner coordinates, texture
+coordinates, colors, primitive kind and shader parameters reuse the uploaded
+quad. Changed slots form at most four vertex writes; further gaps are included
+in the last write. A replacement vertex buffer needs the entire used prefix.
+This saves vertex work, not presentation: a frame that must draw still uses
+the retained attachment and copies it to the acquired surface. Only a successful
+presentation retires damage. Software composition does not use this buffer.
+
 Grid dirty rows index the live buffer, so the frame plan maps each one to the
 viewport slot that draws it. Live row `r` is absolute row `scrollback_len + r`.
 A primary view scrolled back by `k` rows draws it at slot `r + k`, and draws it

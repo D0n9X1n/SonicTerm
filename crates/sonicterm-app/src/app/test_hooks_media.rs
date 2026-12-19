@@ -3,6 +3,13 @@
 use super::*;
 
 impl App {
+    /// Install an in-memory palette through the normal theme swap without reading user files.
+    #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn __test_install_projected_theme(&mut self, theme: Theme) {
+        self.install_theme(theme, "projected-palette");
+    }
+
     /// Test seam: a window renderer's image atlas sizes, as `(cpu, gpu_mirror)`.
     ///
     /// `None` when the window is unknown or has no renderer yet.

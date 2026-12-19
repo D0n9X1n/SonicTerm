@@ -133,7 +133,7 @@ fn frames_at_unchanged_capacity_write_no_index_bytes() {
         let frame = harness.draw(reset, &quads, &overlay);
         assert_eq!(frame.red_columns, expected);
         assert_eq!(frame.stats.index_bytes, 0);
-        assert!(frame.stats.vertex_bytes > 0, "vertices are still uploaded every frame");
+        assert!(frame.stats.vertex_bytes > 0, "each changed scene needs new vertices");
     }
 }
 
@@ -154,9 +154,9 @@ fn draw_ranges_follow_emitted_vertices() {
     let cases =
         [(None, 0_u32, 18_u32), (Some(black_reset()), 6, 24), (Some(degenerate_quad()), 0, 18)];
     for (reset, reset_end, main_end) in cases {
-        let mut vertices = Vec::new();
+        let mut batch = vertices::VertexBatch::default();
         let reset_vertices = assemble_vertices(
-            &mut vertices,
+            &mut batch,
             reset.as_ref(),
             &[],
             &layers,
@@ -164,7 +164,7 @@ fn draw_ranges_follow_emitted_vertices() {
             surface.1,
             SubpixelAaMode::Off,
         );
-        let (reset_range, main_range) = draw_index_ranges(reset_vertices, vertices.len());
+        let (reset_range, main_range) = draw_index_ranges(reset_vertices, batch.vertices.len());
         assert_eq!(reset_range, 0..reset_end);
         assert_eq!(main_range, reset_end..main_end);
     }
@@ -397,4 +397,74 @@ fn present_buffer_growth_and_reset_move_the_graphics_ledger() {
     let dropped = present(&ledger);
     assert_eq!((dropped.live_bytes, dropped.live_resources), (0, 0));
     assert_eq!(dropped.created_bytes, dropped.released_bytes);
+}
+
+// Six solid cells cover three rows of each split. A new target is cleared on each
+// draw, so matching a cold pipeline proves reuse of geometry, not stale pixels.
+#[test]
+fn retained_vertex_work_reuses_exact_slots_and_updates_only_changed_rows() {
+    let bytes = (VERTICES_PER_QUAD * std::mem::size_of::<Vertex>()) as u64;
+    let mut harness = FrameHarness::new(8);
+    let mut quads: [_; 6] = std::array::from_fn(|index| {
+        let left = if index < 3 { 0.0 } else { 4.0 };
+        let top = (index % 3) as f32 * 2.0;
+        QuadInstance::sharp(crate::quad::px_to_ndc(left, top, 4.0, 2.0, 8.0, 6.0), HARNESS_RED)
+    });
+    let mut work = Vec::new();
+    let mut size = [8, 6];
+    for stage in ["cold", "same", "edit", "scroll", "resize", "theme", "repaint"] {
+        match stage {
+            "edit" => quads[4].color = [0.0, 1.0, 0.0, 1.0],
+            "scroll" => {
+                quads[3].color = quads[4].color;
+                quads[4].color = quads[5].color;
+                quads[5].color = [0.0, 0.0, 1.0, 1.0];
+            }
+            "resize" => size = [16, 12],
+            "theme" => quads.iter_mut().for_each(|quad| quad.color = [1.0; 4]),
+            _ => {}
+        }
+        vertices::ENCODED.set(0);
+        let actual = harness.draw_sized(size, None, &quads, &[]);
+        work.push((stage, vertices::ENCODED.get(), actual.stats.vertex_bytes));
+        let cold = FrameHarness::new(8).draw_sized(size, None, &quads, &[]);
+        assert_eq!(actual.pixels, cold.pixels, "{stage}");
+        assert_eq!(actual.stats.index_bytes != 0, stage == "cold");
+    }
+    eprintln!("retained_vertex_work (stage, encoded quads, uploaded bytes): {work:?}");
+    assert_eq!(
+        work,
+        [
+            ("cold", 6, 6 * bytes),
+            ("same", 0, 0),
+            ("edit", 1, bytes),
+            ("scroll", 3, 3 * bytes),
+            ("resize", 6, 6 * bytes),
+            ("theme", 6, 6 * bytes),
+            ("repaint", 0, 0)
+        ]
+    );
+}
+
+// Valid bytes belong to one GPU buffer. A matching CPU prefix cannot initialize
+// replacement storage, and removing a suffix must not draw or upload the stale tail.
+#[test]
+fn retained_vertex_work_reinitializes_replaced_buffers_and_truncates_draws() {
+    let mut harness = FrameHarness::new(2);
+    let quads = [red_column(0), red_column(3), red_column(6)];
+    let bytes = (VERTICES_PER_QUAD * std::mem::size_of::<Vertex>()) as u64;
+    harness.draw(None, &quads[..2], &[]);
+    let grown = harness.draw(None, &quads, &[]);
+    assert_eq!(grown.stats.vertex_bytes, 3 * bytes);
+    assert_eq!(grown.red_columns, [0, 3, 6]);
+    harness.pipeline.recreate_buffers(&harness.device, 4);
+    let replaced = harness.draw(None, &quads, &[]);
+    assert_eq!(replaced.stats.vertex_bytes, 3 * bytes);
+    assert_eq!(replaced.pixels, grown.pixels);
+    let shortened = harness.draw(None, &quads[..1], &[]);
+    assert_eq!(shortened.red_columns, [0]);
+    assert_eq!(shortened.stats.vertex_bytes, 0);
+    let restored = harness.draw(None, &quads, &[]);
+    assert_eq!(restored.pixels, grown.pixels);
+    assert_eq!(restored.stats.vertex_bytes, 2 * bytes);
 }
