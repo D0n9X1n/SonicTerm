@@ -323,23 +323,13 @@ impl GpuRenderer {
             // With inline images, placeholder placement can depend on unrelated rows.
             plan.software_damage = None;
         }
-        self.last_emit_origins =
-            plan.panes.iter().map(|pane| (pane.id, [pane.layout.x, pane.layout.y])).collect();
-        self.last_pane_layout = plan
-            .panes
-            .iter()
-            .map(|pane| PaneLayoutSnapshot {
-                id: pane.id,
-                origin_x_logical: pane.layout.x,
-                origin_y_logical: pane.layout.y,
-                w_logical: pane.layout.w,
-                h_logical: pane.layout.h,
-                cell_w_logical: self.cell_w,
-                cell_h_logical: self.cell_h,
-                cols: pane.cols,
-                rows: pane.row_count,
-            })
-            .collect();
+        record_pane_layout(
+            &mut self.last_emit_origins,
+            &mut self.last_pane_layout,
+            &plan,
+            self.cell_w,
+            self.cell_h,
+        );
         if plan.unchanged {
             // When: `plan.unchanged` holds, retain the no-assembly fast path; the reblit runs after release.
             return Ok(Assembled::Unchanged { focus_flash: pane_focus_flash_bucket != 0 });
@@ -617,6 +607,40 @@ impl GpuRenderer {
             recolor: frame_recolor,
             tab_ink,
         })))
+    }
+}
+
+/// Refresh diagnostic origins and hit-test geometry in plan order even when no drawing follows.
+fn record_pane_layout(
+    origins: &mut Vec<(u64, [f32; 2])>,
+    layout: &mut Vec<PaneLayoutSnapshot>,
+    plan: &FramePlan,
+    cell_w: f32,
+    cell_h: f32,
+) {
+    let count = plan.panes.len();
+    if origins.capacity() != count || layout.capacity() != count {
+        // Size both buffers to the plan so a wider split leaves no excess after it closes.
+        *origins = Vec::with_capacity(count);
+        *layout = Vec::with_capacity(count);
+    } else {
+        // When: both capacities fit, refresh every entry even if only layout was invalidated.
+        origins.clear();
+        layout.clear();
+    }
+    for pane in &plan.panes {
+        origins.push((pane.id, [pane.layout.x, pane.layout.y]));
+        layout.push(PaneLayoutSnapshot {
+            id: pane.id,
+            origin_x_logical: pane.layout.x,
+            origin_y_logical: pane.layout.y,
+            w_logical: pane.layout.w,
+            h_logical: pane.layout.h,
+            cell_w_logical: cell_w,
+            cell_h_logical: cell_h,
+            cols: pane.cols,
+            rows: pane.row_count,
+        });
     }
 }
 

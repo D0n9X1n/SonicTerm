@@ -89,7 +89,12 @@ visible pane revisions, geometry, selection, tabs, overlays, hover, inline
 media, font/style state, and other image-affecting inputs. Effective scrollbar
 opacity is quantized in each keyed pane record: `Never`, panes without
 scrollback, and opacity at or below the shared emit floor all map to zero.
-Every frame plans one of three modes. `Noop` rebuilds and submits nothing: the
+
+The renderer refreshes pane origins for diagnostics and layout for hit testing
+in plan order, even on unchanged and `Noop` frames. It reuses both buffers at
+the same pane count and resizes them to the new count when it changes.
+
+Every frame plans one of three modes. `Noop` rebuilds and submits no draw data: the
 frame key is unchanged, the only change is pane revisions whose dirt is all
 scrolled out of view, or the key changed with empty damage and no dirty live
 row. Any other frame is `Partial` or `Full`. A hardware frame is `Partial` when

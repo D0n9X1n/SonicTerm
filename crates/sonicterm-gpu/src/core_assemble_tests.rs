@@ -3,6 +3,103 @@
 use super::super::core_tests::*;
 use super::*;
 
+/// Both outputs must refresh once before either draw-free exit, not just on frames that draw.
+#[test]
+fn pane_layout_storage_refreshes_before_both_early_exits() {
+    let assembly = method_body(crate::core::CORE_SOURCE, "    pub(super) fn assemble_frame(");
+    let compact: String = assembly.split_whitespace().collect();
+    let call = "record_pane_layout(&mutself.last_emit_origins,&mutself.last_pane_layout,\
+                &plan,self.cell_w,self.cell_h,);";
+    assert_eq!(compact.matches("record_pane_layout(").count(), 1);
+    let refresh = compact.find(call).expect("both renderer vectors use the measured helper");
+    assert!(refresh < compact.find("ifplan.unchanged{").unwrap());
+    assert!(refresh < compact.find("ifplan.mode==RenderMode::Noop{").unwrap());
+}
+
+/// Descending ids distinguish layout order from key order. Change every projected field at the
+/// same pane count so reusing storage cannot silently reuse the contents.
+fn pane_layout_plan(count: u16, edit: u16) -> FramePlan {
+    let mut facts = fallback_facts();
+    facts.window.width = 4096;
+    let panes = (0..count).map(|slot| PaneMetadata {
+        id: u64::from(count - slot) + 100 * u64::from(edit),
+        rect: PixelRect {
+            x: 120 * i32::from(slot) + i32::from(edit),
+            y: 3 * i32::from(edit),
+            w: 90 + u32::from(edit),
+            h: 84 + 20 * u32::from(edit),
+        },
+        cols: 8 + edit,
+        rows: 4 + edit,
+        is_active: slot == 0,
+        ..fallback_pane(1, Vec::new(), Vec::new())
+    });
+    FramePlan::build(facts, panes, None)
+}
+
+/// Exclude plan construction and all assertions from the thread-local allocation count.
+fn measure_pane_layout(
+    origins: &mut Vec<(u64, [f32; 2])>,
+    layout: &mut Vec<PaneLayoutSnapshot>,
+    count: u16,
+    edit: u16,
+) -> usize {
+    let plan = pane_layout_plan(count, edit);
+    let cell_w = 8.25 + f32::from(edit);
+    let cell_h = 17.5 + f32::from(edit);
+    let ((), allocations) = crate::lib_tests::allocations_of(|| {
+        record_pane_layout(origins, layout, &plan, cell_w, cell_h);
+    });
+    assert_eq!(origins.len(), usize::from(count));
+    assert_eq!(layout.len(), usize::from(count));
+    for (index, pane) in plan.panes.iter().enumerate() {
+        let saved = layout[index];
+        assert_eq!(origins[index], (pane.id, [pane.layout.x, pane.layout.y]));
+        assert_eq!(saved.id, pane.id);
+        assert_eq!(
+            (saved.origin_x_logical, saved.origin_y_logical),
+            (pane.layout.x, pane.layout.y)
+        );
+        assert_eq!((saved.w_logical, saved.h_logical), (pane.layout.w, pane.layout.h));
+        assert_eq!((saved.cell_w_logical, saved.cell_h_logical), (cell_w, cell_h));
+        assert_eq!((saved.cols, saved.rows), (pane.cols, pane.row_count));
+    }
+    allocations
+}
+
+/// Empty vectors must allocate both outputs. Rewriting an equal-size plan, including after a
+/// layout-only invalidation, must not allocate either output again.
+#[test]
+fn pane_layout_storage_reuses_warm_vectors() {
+    let counts = [1, 4, 32].map(|count| {
+        let mut origins = Vec::new();
+        let mut layout = Vec::new();
+        let cold = measure_pane_layout(&mut origins, &mut layout, count, 0);
+        assert_eq!(cold, 2, "one cold allocation per output for {count} panes");
+        let edited = measure_pane_layout(&mut origins, &mut layout, count, 1);
+        let diagnostics = origins.clone();
+        layout.clear();
+        assert_eq!(origins, diagnostics);
+        let restored = measure_pane_layout(&mut origins, &mut layout, count, 2);
+        (edited, restored)
+    });
+    assert_eq!(counts, [(0, 0); 3], "warm (edited, restored) allocations at 1, 4 and 32 panes");
+}
+
+/// A smaller plan must shed obsolete entries and the wide layout's capacity. Empty input
+/// exercises the helper directly; the renderer normally exits before assembly.
+#[test]
+fn pane_layout_storage_drops_stale_entries_on_shrink() {
+    let mut origins = Vec::new();
+    let mut layout = Vec::new();
+    measure_pane_layout(&mut origins, &mut layout, 32, 0);
+    let peak = (origins.capacity(), layout.capacity());
+    measure_pane_layout(&mut origins, &mut layout, 1, 1);
+    assert!(origins.capacity() < peak.0 && layout.capacity() < peak.1);
+    measure_pane_layout(&mut origins, &mut layout, 0, 2);
+    assert_eq!((origins.capacity(), layout.capacity()), (0, 0));
+}
+
 /// Frame assembly starts one glyph cache pass before the pane loop; each pane's pin phase pins
 /// every emitted row's key before its first admission; the cache-hit and miss paths of
 /// `emit_row_glyphs` each record exactly one span, through the shared projection; and the tab
