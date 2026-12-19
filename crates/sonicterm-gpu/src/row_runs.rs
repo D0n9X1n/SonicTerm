@@ -81,20 +81,17 @@ pub(crate) fn materialized_runs() -> u64 {
 pub(crate) fn materialize_run_text(cells: &[(u16, &Cell)]) -> (String, Vec<u16>) {
     #[cfg(test)]
     MATERIALIZED_RUNS.with(|count| count.set(count.get() + 1));
-    let mut text = String::with_capacity(cells.len() * 2);
-    let mut cell_cols: Vec<u16> = Vec::with_capacity(cells.len() * 2);
+    // Both buffers grow by the cluster's UTF-8 byte count, not its display width.
+    let byte_count =
+        cells.iter().map(|(_, cell)| cell.ch.len_utf8() + cell.extras().map_or(0, str::len)).sum();
+    let mut text = String::with_capacity(byte_count);
+    let mut cell_cols = Vec::with_capacity(byte_count);
     for (col, cell) in cells {
-        let start = text.len();
         text.push(cell.ch);
         if let Some(extras) = cell.extras() {
-            for ch in extras.chars() {
-                text.push(ch);
-            }
+            text.push_str(extras);
         }
-        let appended = text.len() - start;
-        for _ in 0..appended {
-            cell_cols.push(*col);
-        }
+        cell_cols.resize(text.len(), *col);
     }
     (text, cell_cols)
 }

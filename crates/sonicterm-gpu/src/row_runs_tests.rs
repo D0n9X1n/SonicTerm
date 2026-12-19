@@ -62,6 +62,79 @@ fn an_empty_row_has_no_runs_and_one_style_is_one_run() {
     assert_eq!(runs, [5]);
 }
 
+/// Measure only the two owned outputs, not fixture construction, run grouping or the oracle.
+#[track_caller]
+fn check_materialization(cells: &[(u16, &Cell)], expected: &str, expected_columns: &[u16]) {
+    assert!(cells.is_empty() || !run_is_ascii_fast(cells));
+    let ((text, columns), allocations) =
+        crate::lib_tests::allocations_of(|| materialize_run_text(cells));
+    assert_eq!(text, expected);
+    assert_eq!(columns, expected_columns);
+    assert_eq!(allocations, if cells.is_empty() { 0 } else { 2 }, "{expected:?}");
+    let bytes = expected.len();
+    assert_eq!((text.len(), text.capacity()), (bytes, bytes));
+    assert_eq!((columns.len(), columns.capacity()), (bytes, bytes));
+}
+
+/// Empty input owns no storage. A single scalar and a short ASCII ligature trigger still need
+/// exactly sized outputs on every call, even when the same input is materialized again.
+#[test]
+fn body_run_materialization_sizes_empty_and_short_inputs_exactly() {
+    check_materialization(&[], "", &[]);
+    let plain = CellFlags::empty();
+    let accent = cell('é', plain, Color::Default);
+    let dash = cell('-', plain, Color::Default);
+    let arrow = cell('>', plain, Color::Default);
+    for _ in 0..2 {
+        check_materialization(&[(2, &accent)], "é", &[2, 2]);
+        check_materialization(&[(4, &dash), (5, &arrow)], "->", &[4, 5]);
+    }
+}
+
+/// The plain run is the cold allocation control. Adding a combining mark to every cell must
+/// preserve the two allocations and map all four UTF-8 bytes to the same original column.
+#[test]
+fn body_run_materialization_allocates_only_text_and_columns() {
+    let plain = cell('é', CellFlags::empty(), Color::Default);
+    let mut marked = plain.clone();
+    marked.set_extras(Some("\u{301}".into()));
+    for (lead, cluster) in [(&plain, "é"), (&marked, "é\u{301}")] {
+        let cells: Vec<_> = (0u16..16).map(|column| (column, lead)).collect();
+        let expected: Vec<_> =
+            (0u16..16).flat_map(|column| std::iter::repeat_n(column, cluster.len())).collect();
+        check_materialization(&cells, &cluster.repeat(16), &expected);
+    }
+}
+
+/// Wide continuations disappear without renumbering columns. The four-byte emoji and its
+/// joiner, medical symbol and variation selector all belong to the same thirteen-byte cluster.
+#[test]
+fn body_run_materialization_keeps_mixed_cluster_columns() {
+    let plain = CellFlags::empty();
+    let mut emoji = cell('\u{1f469}', CellFlags::WIDE, Color::Default);
+    emoji.set_extras(Some("\u{200d}\u{2695}\u{fe0f}".into()));
+    let mut combining = cell('e', plain, Color::Default);
+    combining.set_extras(Some("\u{301}".into()));
+    let row = Row::from_flat(vec![
+        cell('a', plain, Color::Default),
+        cell('中', CellFlags::WIDE, Color::Default),
+        continuation(plain),
+        emoji,
+        continuation(plain),
+        combining,
+        cell('z', plain, Color::Default),
+    ]);
+    let cells = visible_cells(&row);
+    let mut runs = row_shape_runs(&cells);
+    let run = runs.next().expect("one mixed style run");
+    assert!(runs.next().is_none());
+    check_materialization(
+        run.cells,
+        "a中\u{1f469}\u{200d}\u{2695}\u{fe0f}e\u{301}z",
+        &[0, 1, 1, 1, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 5, 5, 5, 6],
+    );
+}
+
 /// The materializer appends each cell's character then its extras and records the cell's
 /// original column once per UTF-8 byte: `e` plus a combining acute (1 + 2 bytes) at column 3,
 /// then a wide `中` (3 bytes) at column 4 whose continuation is not a visible cell, then `z`.

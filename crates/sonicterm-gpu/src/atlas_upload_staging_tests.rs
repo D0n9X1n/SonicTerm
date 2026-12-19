@@ -1,52 +1,8 @@
 //! Dirty-rectangle coalescing and bounded staging retention.
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
 use super::super::atlas_upload_tests::*;
 use super::*;
-
-thread_local! {
-    // Staging is synchronous. Include worker threads if sync ever delegates the merge or packing.
-    static SYNC_ALLOCATIONS: Cell<Option<usize>> = const { Cell::new(None) };
-}
-
-struct Counting;
-
-#[global_allocator]
-static ALLOCATOR: Counting = Counting;
-
-// Ignore other tests and threads whose local storage is already torn down.
-fn note_allocation() {
-    let _ = SYNC_ALLOCATIONS.try_with(|count| {
-        if let Some(total) = count.get() {
-            count.set(Some(total.saturating_add(1)));
-        }
-    });
-}
-
-// SAFETY: Counting forwards every operation unchanged to System. Const TLS bookkeeping cannot allocate or unwind.
-unsafe impl GlobalAlloc for Counting {
-    // SAFETY: The caller supplies a valid nonzero layout for System.
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        note_allocation();
-        // SAFETY: System receives the original valid layout.
-        unsafe { System.alloc(layout) }
-    }
-
-    // SAFETY: The caller supplies the matching live allocation and layout.
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: System allocated ptr with this exact layout.
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    // SAFETY: The caller supplies a live allocation, matching layout and valid new size.
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        note_allocation();
-        // SAFETY: System receives its original ptr and layout and the caller's valid new_size.
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
+use crate::lib_tests::allocations_of;
 
 /// Horizontal runs must be compacted before matching their width against the next row.
 #[test]
@@ -460,11 +416,11 @@ fn warm_nonempty_sync_allocates_nothing() {
                 insert_coverage(&mut atlas, index, 4);
             }
         }
-        SYNC_ALLOCATIONS.set(Some(0));
-        let stats = lists.sync_with(&mut atlas, |rect, payload| {
-            std::hint::black_box((rect, payload));
+        let (stats, allocations) = allocations_of(|| {
+            lists.sync_with(&mut atlas, |rect, payload| {
+                std::hint::black_box((rect, payload));
+            })
         });
-        let allocations = SYNC_ALLOCATIONS.replace(None).unwrap();
         assert_eq!(
             stats,
             AtlasUploadStats { dirty_rects: 8, upload_calls: 2, uploaded_bytes: 16 * 8 * 4 }

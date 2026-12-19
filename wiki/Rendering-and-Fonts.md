@@ -436,6 +436,9 @@ White foreground and untinted color glyphs are normal rendering and produce no
 routine per-glyph warning. Genuine atlas and presentation diagnostics remain.
 
 Bold and italic select a face. Foreground color does not split shaping runs.
+For each body run that needs shaping, the renderer counts UTF-8 bytes, including
+combining marks, to reserve the text and one source column per byte. The ASCII
+fast path skips both buffers.
 After shaping, the renderer resolves theme defaults, 256-color indices, and
 24-bit RGB. Inverse swaps foreground and background. Dim blends foreground 45%
 toward the effective background in stored sRGB-encoded space before draw values

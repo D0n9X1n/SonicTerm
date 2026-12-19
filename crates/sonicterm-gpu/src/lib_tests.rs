@@ -3,6 +3,75 @@
 
 use crate::color::{chrome_color_to_linear_rgba, ChromeColor};
 use sonicterm_engine::FontStack;
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+thread_local! {
+    // Only synchronous work on the measuring thread contributes to the active scope.
+    static ALLOCATIONS: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+struct Counting;
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+// Ignore other tests and threads whose local storage is already torn down.
+fn note_allocation() {
+    let _ = ALLOCATIONS.try_with(|count| {
+        if let Some(total) = count.get() {
+            count.set(Some(total.saturating_add(1)));
+        }
+    });
+}
+
+// SAFETY: Counting forwards every operation unchanged to System. Const TLS bookkeeping cannot allocate or unwind.
+unsafe impl GlobalAlloc for Counting {
+    // SAFETY: The caller supplies a valid nonzero layout for System.
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        note_allocation();
+        // SAFETY: System receives the original valid layout.
+        unsafe { System.alloc(layout) }
+    }
+
+    // SAFETY: The caller supplies the matching live allocation and layout.
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: System allocated ptr with this exact layout.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    // SAFETY: The caller supplies a live allocation, matching layout and valid new size.
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        note_allocation();
+        // SAFETY: System receives its original ptr and layout and the caller's valid new_size.
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+/// Count allocations and reallocations on this thread, excluding any nested measurement.
+pub(crate) fn allocations_of<Output>(work: impl FnOnce() -> Output) -> (Output, usize) {
+    struct Restore(Option<usize>);
+
+    // Lifecycle: Restore reinstates the enclosing count even when the measured closure unwinds.
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ALLOCATIONS.set(self.0);
+        }
+    }
+
+    let _restore = Restore(ALLOCATIONS.replace(Some(0)));
+    let result = work();
+    (result, ALLOCATIONS.get().expect("active allocation scope"))
+}
+
+/// A panic must not leave counting enabled for later work on this thread.
+#[test]
+fn allocation_scope_restores_the_counter_after_unwind() {
+    assert_eq!(ALLOCATIONS.get(), None);
+    let failed = std::panic::catch_unwind(|| allocations_of(|| panic!("probe unwind")));
+    assert!(failed.is_err());
+    assert_eq!(ALLOCATIONS.get(), None);
+}
 
 pub(crate) static TRACKED_FONT_STACK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
