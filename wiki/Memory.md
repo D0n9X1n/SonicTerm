@@ -804,6 +804,53 @@ target exit prevents success. The report retains only verified samples up to
 that point. A successful collection alone does not prove an uninterrupted
 eight-hour workload. Synthetic and self-sampling reports use `soak-harness/1`.
 
+**Offline footprint recovery (macOS).** Use one complete `soak-harness/3`
+target report with `--cadence 10000`. Supplying the bounds to
+`perf_memory.footprint_recovery` attests that you independently verified the
+workload and quiet periods on the sampler's elapsed clock. The report alone
+cannot establish either. Use the launch PID and creation token, not values
+copied from the report. If you cannot verify the run, clock alignment or
+quiet periods, do not claim recovery.
+
+For example, from a trusted repository root, with a verified workload from 130 to
+160 seconds, quiet from sampler start until the workload and again from its
+end through the final reading, use at least 29 observations (ticks 0–28).
+Replace the example identity with the one recorded at launch:
+
+```sh
+python3 -I -B - <<'PY'
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path('scripts').resolve()))
+from perf_memory import footprint_recovery
+from perf_pane_driver import read_object
+
+trace = read_object(Path('target.json'))
+print(footprint_recovery(trace, expected_pid=4321, expected_start="1700000000.000042",
+                         workload_start_ms=130000, workload_end_ms=160000))
+PY
+```
+
+Both bounds must fall on 10-second ticks. The first pre-load tick must follow
+at least 60 seconds of quiet, so start at 130 seconds or later. Each sample
+must finish at its scheduled tick or less than 10 seconds late. The reader
+uses raw physical footprint, not RSS, a lifetime peak or the harness's trend
+analysis. `pre` covers seven ticks from 70 to 10 seconds before start; `post`
+covers seven from 60 to 120 seconds after end. `peak_bytes` is the largest
+**observed** value from start inclusive to end exclusive, not a continuous peak.
+
+Each window retains `values_bytes` in order, `median_bytes` and `spread_bytes`
+(maximum minus minimum). Both spreads must be at most 5% of their respective
+medians. For `ok`, `residual_bytes` is post minus pre using the medians.
+`recovered_fraction` is `(peak − post) / (peak − pre)` without clipping, or
+`None` if peak does not exceed pre. `stable_from_ms` and `confirmed_ms` are the
+actual elapsed times of the first and seventh scheduled post observations,
+not the true onset of stability. `unstable` retains both windows and the peak.
+`invalid`, `incomplete` and `unavailable` also give a reason, not a recovery
+claim. Keep the original trace. Marginal bytes per pane require separate
+workload and pane-count evidence; this reader does not compute them.
+
 ### Code locations
 
 | Topic | Primary paths |

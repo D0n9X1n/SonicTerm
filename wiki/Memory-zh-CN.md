@@ -595,6 +595,45 @@ macOS 与 Linux 报告常驻字节数和线程数。Windows 报告工作集、�
 报告只保留此前已验证的样本。仅采集成功不能证明负载不间断运行了八小时。
 合成数据和工具自身的采样报告使用 `soak-harness/1`。
 
+**离线分析物理内存回收情况（macOS）。** 使用一份以 `--cadence 10000` 采集的完整
+`soak-harness/3` 目标报告。向 `perf_memory.footprint_recovery` 传入起止时间，表示调用者
+已按采样工具的相对时钟独立核实了负载和空闲时段。仅凭报告无法证明这两点。请使用启动时
+记录的 PID 和创建标识，不要从报告中复制。若无法核实本次运行、时钟对齐或空闲时段，
+就不能据此断言内存已回收。
+
+例如，已核实负载从第 130 秒运行到第 160 秒，从采样开始到负载开始以及负载结束到最后一次
+读数均为空闲时段，至少需采集 29 次（第 0 至 28 个采样点）。在可信的仓库根目录运行以下示例，
+将示例中的进程身份替换为启动时的记录：
+
+```sh
+python3 -I -B - <<'PY'
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path('scripts').resolve()))
+from perf_memory import footprint_recovery
+from perf_pane_driver import read_object
+
+trace = read_object(Path('target.json'))
+print(footprint_recovery(trace, expected_pid=4321, expected_start="1700000000.000042",
+                         workload_start_ms=130000, workload_end_ms=160000))
+PY
+```
+
+起止时间都要对齐到 10 秒的采样点。负载前窗口的首个采样点之前至少要有 60 秒空闲时间，
+因此负载最早从第 130 秒开始。每次采样不得早于计划时刻完成，延迟必须小于 10 秒。
+读取的是原始物理内存占用，不是 RSS、进程生命周期峰值或采样工具的趋势分析结果。
+`pre` 取负载开始前 70 秒至前 10 秒的七个采样点，`post` 取负载结束后 60 秒至 120 秒的七个采样点。
+`peak_bytes` 是从负载开始（含）到结束（不含）期间**观测到**的最大值，不是连续测量的峰值。
+
+每个窗口保留原序读数 `values_bytes`、中位数 `median_bytes` 和极差 `spread_bytes`（最大值减最小值）。
+两个窗口的极差都不得超过各自中位数的 5%。状态为 `ok` 时，`residual_bytes` 为负载后中位数减去
+负载前中位数。`recovered_fraction` 为 `(峰值 − 后中位数) / (峰值 − 前中位数)`，不截断；峰值不高于
+前中位数时为 `None`。`stable_from_ms` 和 `confirmed_ms` 分别是负载后窗口第一个和第七个计划
+采样点的实际相对时间，不代表真正开始稳定的时刻。`unstable` 保留两个窗口和观测峰值。
+`invalid`、`incomplete` 和 `unavailable` 也会说明原因，不给出回收结论。请保留原始报告。
+每增加一个窗格所需的字节数需要单独的负载和窗格数证据，此函数不计算该值。
+
 ### 代码位置
 
 | 主题 | 主要路径 |

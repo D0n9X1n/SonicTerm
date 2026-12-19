@@ -1,6 +1,7 @@
 """Perf memory tests."""
 
 from __future__ import annotations
+from copy import deepcopy
 from pathlib import Path
 import tempfile
 import unittest
@@ -21,6 +22,26 @@ def memory_line(stamp=perf_processes_tests.STAMP, resident="123", renderer="456"
 
 GRID_FIELDS = ("grid_visible_bytes=3000000 grid_history_bytes=6000000 grid_alternate_bytes=0 "
                "panes_total=3 panes_sampled=3 panes_contended=0 ")
+
+
+FOOTPRINT = "physical_footprint_bytes"
+TARGET = dict(expected_pid=4321, expected_start="1700000000.000042", workload_start_ms=130_000, workload_end_ms=160_000)
+PRE = [101, 98, 99, 103, 100, 102, 100]
+POST = [126, 122, 124, 125, 128, 123, 127]
+
+
+def footprint_trace():
+    """One decoded Darwin target trace. Only an independent caller can attest the run and quiet periods."""
+    # At ten seconds per tick: pre 6..12, load 13..15, post 22..28. Larger neighbors expose window drift.
+    values = [900] * 6 + PRE + [180, 200, 190] + [800] * 6 + POST + [700]
+    samples = [dict(tick=tick, elapsed_ms=tick * 10_000 + 37, pid=4321, start="1700000000.000042",
+                    physical_footprint_bytes=value, rss_bytes=9000, thread_count=4, private_bytes=None,
+                    handle_or_fd_count=None, gpu_estimate_bytes=None, process_count=None, ledger_value=None)
+               for tick, value in enumerate(values)]
+    return dict(schema_version="soak-harness/3", status="ok", error=None, stop_reason=None, data_source="target",
+                scenario="control", environment=dict(platform="darwin"), sample_count=len(samples), samples=samples,
+                params=dict(target_pid=4321, target_start="1700000000.000042", cadence=10_000, duration=len(samples), warmup=0),
+                capabilities=dict(physical_footprint_bytes=True, rss_bytes=True, thread_count=True))
 
 
 class MemoryLineTests(unittest.TestCase):
@@ -93,6 +114,182 @@ class MemoryLineTests(unittest.TestCase):
             samples = perf_memory.read_memory_samples(logs)
         self.assertEqual([sample.renderer_total_bytes for sample in samples], [456, 2])
         self.assertEqual(perf_memory.read_memory_samples(Path(temporary) / "missing"), [])
+
+    def assert_no_recovery(self, trace, status, **overrides):
+        # A rejected reading keeps a reason and the source evidence, not an inferred recovery time.
+        original = deepcopy(trace)
+        report = perf_memory.footprint_recovery(trace, **dict(TARGET, **overrides))
+        self.assertEqual(trace, original)
+        self.assertEqual(report["status"], status)
+        self.assertIsInstance(report["reason"], str)
+        self.assertTrue(report["reason"].strip())
+        for field in ("residual_bytes", "recovered_fraction", "stable_from_ms", "confirmed_ms"):
+            self.assertIsNone(report.get(field), field)
+        return report
+
+    def test_footprint_recovery_uses_fixed_windows_and_observed_workload_peak(self):
+        # The last pre reading can finish just before start, never at start. The post window
+        # starts at end + 60 s; its seventh observation confirms stability, not its first.
+        trace = footprint_trace()
+        trace["samples"][12]["elapsed_ms"] = 129_999
+        trace["samples"][22]["elapsed_ms"] = 220_000
+        trace["samples"][28]["elapsed_ms"] = 289_999
+        original = deepcopy(trace)
+        report = perf_memory.footprint_recovery(trace, **TARGET)
+        self.assertEqual(trace, original)
+        self.assertEqual(report["status"], "ok")
+        for name, values, median, spread in (("pre", PRE, 100, 5), ("post", POST, 125, 6)):
+            self.assertEqual(report[name]["values_bytes"], values)
+            self.assertEqual(report[name]["median_bytes"], median)
+            self.assertEqual(report[name]["spread_bytes"], spread)
+        self.assertEqual(report["peak_bytes"], 200)
+        self.assertEqual(report["residual_bytes"], 25)
+        self.assertEqual(report["recovered_fraction"], 0.75)
+        self.assertEqual((report["stable_from_ms"], report["confirmed_ms"]), (220_000, 289_999))
+        self.assertNotIn("bytes_per_pane", report)
+
+    def test_footprint_recovery_uses_supplied_bounds_and_does_not_clip_signed_results(self):
+        # Moving both boundaries changes the window indices. A one-tick workload includes
+        # the start but not the end. The process can settle below pre or above the observed peak.
+        for peak, post, fraction in ((200, 75, 1.25), (200, 225, -0.25), (100, 75, None), (90, 75, None)):
+            with self.subTest(peak=peak, post=post):
+                trace = footprint_trace()
+                samples = trace["samples"]
+                for sample in samples[7:14]:
+                    sample[FOOTPRINT] = 100
+                samples[14].update(physical_footprint_bytes=peak, elapsed_ms=140_000)
+                samples[15].update(physical_footprint_bytes=999, elapsed_ms=150_000)
+                for sample in samples[21:28]:
+                    sample[FOOTPRINT] = post
+                bounds = dict(TARGET, workload_start_ms=140_000, workload_end_ms=150_000)
+                report = perf_memory.footprint_recovery(trace, **bounds)
+                self.assertEqual(report["status"], "ok")
+                self.assertEqual(report["peak_bytes"], peak)
+                self.assertEqual(report["residual_bytes"], post - 100)
+                self.assertEqual(report["recovered_fraction"], fraction)
+                self.assertEqual((report["stable_from_ms"], report["confirmed_ms"]), (210_037, 270_037))
+
+    def test_footprint_stability_uses_exact_unsigned_spread_in_both_windows(self):
+        # The inclusive five-percent boundary and one byte above it round to the same float.
+        median = 17_000_000_000_000_000_000
+        limit = median // 20
+        for name, first in (("pre", 6), ("post", 22)):
+            with self.subTest(window=name):
+                trace = footprint_trace()
+                samples = trace["samples"]
+                for sample in samples[first:first + 7]:
+                    sample[FOOTPRINT] = median
+                samples[first][FOOTPRINT] += limit
+                report = perf_memory.footprint_recovery(trace, **TARGET)
+                self.assertEqual(report["status"], "ok")
+                self.assertEqual(report[name]["spread_bytes"], limit)
+                samples[first][FOOTPRINT] += 1
+                report = self.assert_no_recovery(trace, "unstable")
+                self.assertEqual(report[name]["median_bytes"], median)
+                self.assertEqual(report[name]["spread_bytes"], limit + 1)
+                self.assertEqual(report["peak_bytes"], 200)
+                for window, offset in (("pre", 6), ("post", 22)):
+                    self.assertEqual(report[window]["values_bytes"],
+                                     [sample[FOOTPRINT] for sample in samples[offset:offset + 7]])
+
+    def test_footprint_recovery_requires_one_external_darwin_identity(self):
+        # A target label alone cannot bind the trace. Check even the ticks outside the selected windows.
+        for field, value in (("schema_version", "soak-harness/1"), ("schema_version", "soak-harness/2"),
+                             ("schema_version", "soak-harness/4"), ("data_source", "synthetic"),
+                             ("data_source", "live"), ("environment", dict(platform="linux"))):
+            with self.subTest(field=field, value=value):
+                self.assert_no_recovery(dict(footprint_trace(), **{field: value}), "invalid")
+        for field, value in (("pid", 4322), ("start", "1700000000.000043")):
+            with self.subTest(expected=field):
+                self.assert_no_recovery(footprint_trace(), "invalid", **{"expected_" + field: value})
+            trace = footprint_trace()
+            trace["params"]["target_" + field] = value
+            with self.subTest(params=field):
+                self.assert_no_recovery(trace, "invalid")
+            for tick in (0, 6, 14, 21, 28, 29):
+                with self.subTest(field=field, tick=tick):
+                    trace = footprint_trace()
+                    trace["samples"][tick][field] = value
+                    self.assert_no_recovery(trace, "invalid")
+        # Internally consistent but impossible Darwin identities are not independent evidence.
+        for field, value in (("pid", True), ("pid", 1), ("pid", 2**31), ("start", "1700000000"), ("start", "")):
+            with self.subTest(field=field, value=value):
+                trace = footprint_trace()
+                trace["params"]["target_" + field] = value
+                for sample in trace["samples"]:
+                    sample[field] = value
+                self.assert_no_recovery(trace, "invalid", **{"expected_" + field: value})
+
+    def test_footprint_recovery_rejects_invalid_bounds_and_samples_outside_their_tick(self):
+        # No rounding or sliding: the first pre tick must follow at least 60 s of prior quiet.
+        for start, end in ((120_000, 160_000), (130_001, 160_000), (130_000, 159_999), (130_000, 130_000),
+                           (140_000, 130_000), (True, 160_000), (130_000, 160_000.0), (130_000, 2**64)):
+            with self.subTest(start=start, end=end):
+                self.assert_no_recovery(footprint_trace(), "invalid", workload_start_ms=start, workload_end_ms=end)
+        for tick, elapsed in ((0, False), (6, 59_999), (12, 130_000), (14, 150_000), (22, 219_999),
+                              (28, 290_000), (29, 290_001.0)):
+            with self.subTest(tick=tick, elapsed=elapsed):
+                trace = footprint_trace()
+                trace["samples"][tick]["elapsed_ms"] = elapsed
+                self.assert_no_recovery(trace, "invalid")
+        for field, value in (("cadence", 9999), ("cadence", 10_000.0), ("duration", True)):
+            with self.subTest(field=field, value=value):
+                trace = footprint_trace()
+                trace["params"][field] = value
+                self.assert_no_recovery(trace, "invalid")
+        for tick, value in ((0, False), (1, True), (6, 6.0)):
+            with self.subTest(tick=tick, value=value):
+                trace = footprint_trace()
+                trace["samples"][tick]["tick"] = value
+                self.assert_no_recovery(trace, "invalid")
+
+    def test_footprint_recovery_never_repairs_partial_or_out_of_order_traces(self):
+        # Neither another tick nor a complete-looking prefix may replace a missing observation.
+        for tick in (6, 14, 22):
+            with self.subTest(tick=tick):
+                trace = footprint_trace()
+                samples = trace["samples"]
+                samples[tick], samples[tick + 1] = samples[tick + 1], samples[tick]
+                self.assert_no_recovery(trace, "invalid")
+                samples[tick] = samples[tick + 1].copy()
+                self.assert_no_recovery(trace, "invalid")
+                trace = footprint_trace()
+                del trace["samples"][tick]
+                trace["sample_count"] -= 1
+                self.assert_no_recovery(trace, "incomplete")
+                # Matching lengths still cannot legitimize a hole in the middle of the schedule.
+                trace["params"]["duration"] -= 1
+                self.assert_no_recovery(trace, "invalid")
+        for status in (dict(status="hard_stop", stop_reason="max_samples"), dict(status="error", error="lost target")):
+            with self.subTest(status=status):
+                self.assert_no_recovery(dict(footprint_trace(), **status), "incomplete")
+        trace = footprint_trace()
+        trace["sample_count"] -= 1
+        self.assert_no_recovery(trace, "incomplete")
+        # A successful shorter collection still lacks the seventh post sample.
+        trace["samples"] = trace["samples"][:28]
+        trace["params"]["duration"] = trace["sample_count"] = 28
+        self.assert_no_recovery(trace, "incomplete")
+
+    def test_footprint_recovery_never_substitutes_rss_or_peak_for_missing_measurements(self):
+        # A valid target may lack footprint support. A changing capability or invalid number is corrupt.
+        trace = footprint_trace()
+        trace["capabilities"][FOOTPRINT] = False
+        for sample in trace["samples"]:
+            sample.update(physical_footprint_bytes=None, peak_rss_bytes=99_999)
+        self.assert_no_recovery(trace, "unavailable")
+        trace = footprint_trace()
+        trace["capabilities"][FOOTPRINT] = False
+        self.assert_no_recovery(trace, "invalid")
+        for field in (FOOTPRINT, "rss_bytes", "thread_count"):
+            for value in (None, True, 0, -1, 1.5, 2**64):
+                with self.subTest(field=field, value=value):
+                    trace = footprint_trace()
+                    trace["samples"][14][field] = value
+                    self.assert_no_recovery(trace, "invalid")
+        trace = footprint_trace()
+        del trace["samples"][22][FOOTPRINT]
+        self.assert_no_recovery(trace, "invalid")
 
 
 class RenderTimingTests(unittest.TestCase):
