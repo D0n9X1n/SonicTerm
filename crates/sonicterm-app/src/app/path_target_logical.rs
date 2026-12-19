@@ -306,7 +306,18 @@ pub(super) fn logical_path_scan_in(
     for segment in &segments {
         let row = frame.row(segment.row)?;
         rows.push(PathRowIdentity { row: segment.row, fingerprint: row_fingerprint(row) });
-        for (column, cell) in row.iter().enumerate() {
+        let row_cells = row.iter();
+        if segments.len() == 1 {
+            // Reserve only stored cells inside the pane borders. Estimating other segments
+            // could overcount shortened rows or include rows beyond the gather cap.
+            let count = row_cells
+                .len()
+                .min(usize::from(segment.right))
+                .saturating_sub(usize::from(segment.left));
+            cells.reserve_exact(count);
+            positions.reserve_exact(count);
+        }
+        for (column, cell) in row_cells.enumerate() {
             let column = u16::try_from(column).ok()?;
             if !(segment.left..segment.right).contains(&column) {
                 // When: `column` lies outside `segment`, its cell is a border or another pane's text.
