@@ -130,11 +130,7 @@ impl App {
         };
         let frame_snapshot = frame.snapshot.take();
         // Recheck the synchronized-output hold under the guards; a held frame is abandoned unsettled.
-        let sync_states: Vec<_> = frame
-            .guards
-            .iter()
-            .map(|(id, parser, _)| (*id, parser.synchronized_output()))
-            .collect();
+        let sync_states = super::sync_frame::held_sync_states(&frame.guards);
         let now = self.dispatch_now();
         if self.abandon_synchronized_frame(win_id, &sync_states, now) {
             // When: `abandon_synchronized_frame` holds the frame, release the collection unsettled and unreceipted.

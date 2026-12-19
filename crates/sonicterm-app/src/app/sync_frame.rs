@@ -8,7 +8,10 @@
 
 use std::time::Instant;
 
-use sonicterm_vt::vt::SyncState;
+use parking_lot::MutexGuard;
+use smallvec::SmallVec;
+use sonicterm_ui::pane::Rect;
+use sonicterm_vt::vt::{Parser, SyncState};
 use winit::window::WindowId;
 
 use super::frame_counters::{for_each_shown_pane, DeferRule};
@@ -215,6 +218,14 @@ impl SyncAdmission {
     }
 }
 
+/// Read each held parser's synchronized output in layout order before sampling the recheck clock.
+pub(super) fn held_sync_states(
+    guards: &[(u64, MutexGuard<'_, Parser>, Rect)],
+) -> SmallVec<[(u64, SyncState); 32]> {
+    // Keep ordinary splits inline while guards are held; larger layouts still check every pane.
+    guards.iter().map(|(id, parser, _)| (*id, parser.synchronized_output())).collect()
+}
+
 /// Whether one guarded pane still holds at `now`: open, every reset presented, deadline ahead.
 fn guarded_sync_holds(pane: &PaneState, state: SyncState, now: Instant) -> bool {
     if !state.set || published_resets(state.resets) != published_resets(pane.presented_sync_resets)
@@ -281,3 +292,7 @@ impl App {
 #[cfg(test)]
 #[path = "sync_frame_tests.rs"]
 mod sync_frame_tests;
+
+#[cfg(test)]
+#[path = "sync_frame_storage_tests.rs"]
+mod sync_frame_storage_tests;
