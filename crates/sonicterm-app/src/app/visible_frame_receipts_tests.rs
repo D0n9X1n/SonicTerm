@@ -672,6 +672,39 @@ fn busy_and_immediate_thumb_moves_supersede_each_other_in_order() {
     }
 }
 
+/// A queued move to the live tail replaces the pin already reconciled for the press pane.
+/// Changing focus within the split must leave the new active pane's own pin untouched.
+#[test]
+fn queued_thumb_tail_clears_only_the_press_panes_frame_projection() {
+    for child in [false, true] {
+        for switch_focus in [false, true] {
+            let (mut app, owner, pane) = thumb_fixture(child);
+            let window = app.registry.windows.get_mut(&owner).unwrap();
+            let sibling = window.tab_states[0].tree.leaves()[0];
+            assert_ne!(sibling, pane);
+            let peer = window.panes.get_mut(&sibling).unwrap();
+            peer.parser.lock().grid_mut().scroll_up(1);
+            peer.pin_viewport_top(Some(0));
+            move_thumb_to(window, 25);
+            let parser = Arc::clone(&window.panes[&pane].parser);
+            let held = parser.lock();
+            move_thumb_to(window, 100);
+            assert!(window.thumb_binding.as_ref().unwrap().pending());
+            assert_eq!(window.panes[&pane].viewport_top_abs, Some(25));
+            drop(held);
+            if switch_focus {
+                let change = window.begin_pane_focus_change(sibling).unwrap();
+                window.finish_pane_focus_change(change);
+            }
+            let frame = thumb_frame(&mut app, owner, child);
+            assert_eq!(frame.of(pane), None);
+            assert_eq!(frame.of(sibling), Some(0));
+            assert_eq!(frame.active, switch_focus.then_some(0));
+            assert_eq!(app.registry.windows[&owner].panes[&pane].viewport_top_abs, None);
+        }
+    }
+}
+
 #[test]
 fn thumb_survives_eviction_and_commits_only_once_after_release() {
     // Eviction rebases a pin but does not represent a new user command. A later deliberate

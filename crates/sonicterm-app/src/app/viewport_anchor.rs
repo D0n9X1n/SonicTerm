@@ -300,7 +300,7 @@ impl PaneState {
 /// active window's frame viewport from this value, so the two cannot diverge.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct FrameViewports {
-    /// Rebased `viewport_top_abs` of each held pane.
+    /// Missing entries follow the live tail. A delayed thumb can overwrite a pin with `None`.
     pub(crate) per_pane: HashMap<u64, Option<u64>>,
     /// Rebased `viewport_top_abs` of the active pane, for the window's frame facts.
     pub(crate) active: Option<u64>,
@@ -327,7 +327,12 @@ pub(crate) fn reconcile_held_viewports<'a>(
     let mut frame = FrameViewports::default();
     for (pane_id, parser) in held {
         if let Some(pane) = panes.get_mut(&pane_id) {
-            frame.per_pane.insert(pane_id, pane.reconcile_viewport(parser.grid()));
+            // Reconcile even a tail follower: leaving the alternate screen can restore a pin.
+            // Held IDs are unique, so a tail needs no entry in this fresh frame.
+            let top = pane.reconcile_viewport(parser.grid());
+            if top.is_some() {
+                frame.per_pane.insert(pane_id, top);
+            }
         }
     }
     frame.active = frame.of(active_pane);
