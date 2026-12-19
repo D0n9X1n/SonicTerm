@@ -570,8 +570,12 @@ The normalized needle must keep its full prefix under the same case setting. Eac
 candidate row counts once, even with several hits. No candidates means zero rows;
 if every row is a candidate, the pass counts as a full scan. Regex edits do not
 use this shortcut. An output revision can rescan only changed rows, either during
-redraw or just before the edit. The latest
-unpresented edit in a tab replaces its predecessor; closing or replacing the search does
+redraw or just before the edit. Incremental refresh checks every visible row stamp.
+If the upper bound on history stamps is at or below the previous scan's content
+sequence, it checks and counts no history stamps. Otherwise it checks and counts
+all retained history stamps, even if eviction left the bound high.
+
+The latest unpresented edit in a tab replaces its predecessor; closing or replacing the search does
 not create a presentation sample. Pure selection commands that bypass the parser are
 outside these lock-site histograms. These are app-side counts and bucket bounds (not
 exact p95/max), separate from the VT worker's lock histograms. The frame-counter gate

@@ -543,14 +543,14 @@ impl SearchState {
                 None => false,
             });
         }
-        // Both changed-row iterators below exhaust their store, testing one stamp per row.
-        // Count the inputs once, not the much smaller set of rows that pass the filters.
-        self.stamp_checks = self.stamp_checks.wrapping_add(total as u64);
         let seq = stamp.content_seq;
-        // Each store enumerates rows once in order. Visible rows follow history, and the
-        // cutoff keeps both stamp streams disjoint from the appended rows, even after eviction.
-        let mut changed = grid
-            .scrollback_rows_changed_since(seq)
+        let (changed_history, history_checks) = grid.scrollback_rows_changed_since_counted(seq);
+        // The merge exhausts both iterators. Count every live stamp but only history inputs read.
+        let checks = history_checks + usize::from(grid.rows);
+        self.stamp_checks = self.stamp_checks.wrapping_add(checks as u64);
+        // Visible rows follow history, and the cutoff keeps both stamp streams disjoint
+        // from the appended rows, even after eviction.
+        let mut changed = changed_history
             .filter_map(|row| usize::try_from(row).ok())
             .chain(grid.visible_rows_changed_since(seq).map(|row| history + row))
             .filter(|&row| row < kept)

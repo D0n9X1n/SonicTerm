@@ -368,6 +368,8 @@ fn search_counters_separate_old_new_and_redraw_scan_work() {
     assert_eq!(record.count("search_edit_prepare_refreshes"), Some(1));
     assert_eq!(record.count("search_edit_prepare_full_scans"), Some(0));
     assert_eq!(record.count("search_edit_prepare_rows_scanned"), Some(1));
+    // Both edits touch the live bottom row; only the 24 live stamps need checking.
+    assert_eq!(record.count("search_edit_prepare_stamp_checks"), Some(24));
     assert_eq!(record.count("search_edit_apply_full_scans"), Some(1));
     assert_eq!(record.count("search_edit_apply_rows_scanned"), Some(2 * history_rows - 1));
 
@@ -394,7 +396,7 @@ fn search_counters_separate_old_new_and_redraw_scan_work() {
     let record = app.frame_counters_snapshot().unwrap().app.delta_since(&before);
     assert_eq!(record.count("search_redraw_prepare_refreshes"), Some(1));
     assert_eq!(record.count("search_redraw_prepare_full_scans"), Some(0));
-    assert_eq!(record.count("search_redraw_prepare_stamp_checks"), Some(history_rows));
+    assert_eq!(record.count("search_redraw_prepare_stamp_checks"), Some(24));
     assert_eq!(record.count("search_redraw_prepare_rebased_matches"), Some(0));
     assert_eq!(record.count("search_redraw_prepare_rows_scanned"), Some(1));
     assert_eq!(record.count("search_edit_prepare_rows_scanned"), Some(0));
@@ -437,7 +439,8 @@ fn dense_search_dispatch_tracks_evictions_and_keeps_the_viewport() {
         assert_eq!(window.panes[&pane].resolved_view_top(grid), 64);
         assert_eq!(window.panes[&pane].viewport_top_abs, None);
         assert_eq!(record.histogram_count("search_edit_parser_hold"), Some(1));
-        assert_eq!(record.count("search_edit_prepare_stamp_checks"), Some(88));
+        // The ejected row is unchanged. Only live stamps are read, but all hits rebase.
+        assert_eq!(record.count("search_edit_prepare_stamp_checks"), Some(24));
         assert_eq!(record.count("search_edit_prepare_rebased_matches"), Some(87));
         assert_eq!(record.count("search_redraw_prepare_stamp_checks"), Some(0));
     }

@@ -1,5 +1,11 @@
 use super::*;
 
+#[cfg(test)]
+thread_local! {
+    // Count predicate inputs on this thread, including stamps that reject a row.
+    static HISTORY_STAMP_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Grid {
     /// True if row `row` has been mutated since the last `clear_dirty()`.
     /// Out-of-range rows return `false` (the caller's bounds check has
@@ -187,10 +193,28 @@ impl Grid {
 
     /// Scrollback-absolute rows in history whose content changed after `seq`.
     pub fn scrollback_rows_changed_since(&self, seq: u64) -> impl Iterator<Item = u64> + '_ {
-        self.scrollback
-            .iter()
-            .enumerate()
-            .filter_map(move |(row, line)| (line.content_seq() > seq).then_some(row as u64))
+        self.scrollback_rows_changed_since_counted(seq).0
+    }
+
+    /// Return the changed history rows and the number of stamps checked if the iterator is exhausted.
+    pub fn scrollback_rows_changed_since_counted(
+        &self,
+        seq: u64,
+    ) -> (impl Iterator<Item = u64> + '_, usize) {
+        let checks = if self.scrollback.stamp_ceiling() <= seq {
+            0
+        } else {
+            // When: `stamp_ceiling() > seq`, check all rows because donor stamps can be
+            // unordered and eviction can leave the ceiling high.
+            self.scrollback.len()
+        };
+        let changed =
+            self.scrollback.iter().take(checks).enumerate().filter_map(move |(row, line)| {
+                #[cfg(test)]
+                HISTORY_STAMP_READS.set(HISTORY_STAMP_READS.get().wrapping_add(1));
+                (line.content_seq() > seq).then_some(row as u64)
+            });
+        (changed, checks)
     }
 
     #[inline]

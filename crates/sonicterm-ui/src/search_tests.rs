@@ -460,7 +460,8 @@ fn seeded_history_separates_revision_edit_and_caret_work() {
 }
 
 /// Dense matches shift on every eviction, but only the appended row needs a matcher pass.
-/// Compare every intermediate result, including the surviving focus, with a full scan.
+/// The ejected row was already scanned, so only live stamps are visited. Compare every
+/// intermediate result, including the surviving focus, with a full scan.
 #[test]
 fn dense_evictions_separate_stamp_visits_from_matches_and_rows() {
     for mode in [SearchMode::Substring, SearchMode::Regex] {
@@ -486,7 +487,7 @@ fn dense_evictions_separate_stamp_visits_from_matches_and_rows() {
             assert_eq!(search.work().rows_scanned - before.rows_scanned, step);
             assert_eq!(search.work().rebased_matches - before.rebased_matches, step * 136);
             assert!(!search.maybe_refresh_for_revision(&grid));
-            assert_eq!(search.stamp_checks(), step * 68);
+            assert_eq!(search.stamp_checks(), step * 4);
         }
     }
 }
@@ -836,3 +837,7 @@ pub(super) fn grid_with_lines(cols: u16, rows: u16, lines: &[&str]) -> Grid {
     }
     grid
 }
+
+#[cfg(test)]
+#[path = "search_tests_ceiling_tests.rs"]
+mod search_tests_ceiling_tests;
