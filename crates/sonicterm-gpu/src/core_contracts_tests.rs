@@ -755,3 +755,227 @@ fn frozen_full_receipt_keeps_hidden_and_newer_dirt() {
     assert!(drawn[0].try_apply(&mut grid));
     assert_eq!(grid.dirty_rows().collect::<Vec<_>>(), [1, 3]);
 }
+
+/// Descending ids distinguish source order from key order. Vary actual grid generations
+/// so copying the first pane's metadata into a later receipt cannot pass.
+fn receipt_grids(count: usize) -> Vec<Grid> {
+    (0..count)
+        .map(|index| {
+            let mut grid = Grid::new(7, 4);
+            if index.is_multiple_of(3) {
+                grid.resize(9, 4);
+            }
+            grid.resize(8, 4);
+            if index.is_multiple_of(2) {
+                grid.enter_alt_screen();
+                grid.leave_alt_screen();
+            }
+            for _ in 0..=index {
+                grid.row_mut(1)[0].ch = 'x';
+            }
+            grid
+        })
+        .collect()
+}
+
+fn receipt_panes(grids: &[Grid]) -> Vec<FramePane<'_>> {
+    grids
+        .iter()
+        .enumerate()
+        .map(|(index, grid)| FramePane {
+            id: (grids.len() - index) as u64,
+            rect_px: PixelRect { x: 80 * index as i32, y: 0, w: 80, h: 80 },
+            grid: GridRead::Live(grid),
+            viewport_top_abs: None,
+            is_active: index == 0,
+            cursor_style: Default::default(),
+            is_broadcast_participant: false,
+            scrollbar_alpha: 0.0,
+            inline_images: Default::default(),
+            inline_media_revision: 0,
+            colors: None,
+        })
+        .collect()
+}
+
+/// Give clean rows their own strips so a later edit can produce a genuine partial plan.
+fn receipt_plan(panes: &[FramePane<'_>], previous: Option<&FrameKey>) -> FramePlan {
+    let mut facts = fallback_facts();
+    facts.padding = [0.0; 4];
+    facts.window.width = 80 * panes.len() as u32;
+    let metadata = panes.iter().map(|pane| {
+        let grid = pane.grid;
+        let mut records = strip_records(4);
+        for rect in records.iter_mut().flatten() {
+            rect.x = pane.rect_px.x;
+        }
+        PaneMetadata {
+            id: pane.id,
+            rect: pane.rect_px,
+            is_active: pane.is_active,
+            viewport_top_abs: pane.viewport_top_abs,
+            scrollback_len: grid.scrollback_len() as u64,
+            grid_identity: grid.identity(),
+            dirty_generation: grid.dirty_generation(),
+            size_generation: grid.size_generation(),
+            screen_epoch: grid.screen_epoch(),
+            scrollback_evicted: grid.scrollback_evicted(),
+            ..fallback_pane(grid.revision(), grid.dirty_rows().collect(), records)
+        }
+    });
+    FramePlan::build(facts, metadata, previous)
+}
+
+/// Live full frames have no per-pane row masks. Only the returned vector may allocate,
+/// and it must not reserve slots for panes that cannot receive a receipt.
+fn measure_live_receipts(count: usize, eligible: &[usize]) -> (usize, usize) {
+    use sonicterm_render_model::{AckReceipt, AckRows};
+
+    let mut grids = receipt_grids(count);
+    let mut original = receipt_panes(&grids);
+    for (index, pane) in original.iter_mut().enumerate() {
+        if !eligible.contains(&index) && index.is_multiple_of(3) {
+            pane.rect_px.x = 80 * count as i32;
+        }
+    }
+    let plan = receipt_plan(&original, None);
+    assert_eq!(plan.mode, RenderMode::Full);
+    drop(original);
+    // Leave some ineligible panes on screen: a visible-only capacity estimate is too large.
+    for (index, grid) in grids.iter_mut().enumerate() {
+        if !eligible.contains(&index) && index % 3 == 2 {
+            grid.row_mut(1)[0].ch = 'y';
+            assert_ne!(grid.revision(), plan.panes[index].expected_revision);
+        }
+    }
+    let mut panes = receipt_panes(&grids);
+    for (index, pane) in panes.iter_mut().enumerate() {
+        pane.rect_px = plan.panes[index].full_rect;
+        if !eligible.contains(&index) && index % 3 == 1 {
+            pane.id += 100;
+        }
+    }
+    let (receipts, calls) = crate::lib_tests::allocations_of(|| presented_receipts(&plan, &panes));
+    assert_eq!(receipts.len(), eligible.len());
+    for (receipt, &index) in receipts.iter().zip(eligible) {
+        let grid = &grids[index];
+        assert_eq!(
+            receipt,
+            &AckReceipt {
+                index,
+                pane_id: (count - index) as u64,
+                grid_identity: grid.identity(),
+                revision: grid.revision(),
+                dirty_generation: grid.dirty_generation(),
+                size_generation: grid.size_generation(),
+                screen_epoch: grid.screen_epoch(),
+                rows: AckRows::All,
+            }
+        );
+    }
+    (calls, receipts.capacity())
+}
+
+/// One owned output is the positive control. Growth beyond the first capacity must not
+/// require reallocations, even for layouts wider than the usual pane matrix.
+#[test]
+fn receipt_output_storage_full_live_allocates_once() {
+    let counts = [1, 4, 8, 16, 32, 65];
+    let measured =
+        counts.map(|count| measure_live_receipts(count, &(0..count).collect::<Vec<_>>()));
+    assert!(measured[0].0 > 0, "the counter sees the returned receipt vector");
+    assert_eq!(measured, counts.map(|count| (1, count)));
+}
+
+/// Interleaved clips, wrong ids and stale revisions must leave the original indices intact.
+#[test]
+fn receipt_output_storage_sparse_capacity_tracks_only_eligible_panes() {
+    let single = measure_live_receipts(65, &[64]);
+    let scattered = measure_live_receipts(65, &[0, 7, 20, 33, 64]);
+    assert_eq!([single, scattered], [(1, 1), (1, 5)]);
+}
+
+/// A nonempty input slice need not issue anything. Neither the output nor a candidate
+/// index list should allocate on these paths.
+#[test]
+fn receipt_output_storage_empty_verdicts_allocate_nothing() {
+    let grids = receipt_grids(8);
+    let mut panes = receipt_panes(&grids);
+    let empty = |plan: &FramePlan, panes: &[FramePane<'_>]| {
+        let (receipts, calls) =
+            crate::lib_tests::allocations_of(|| presented_receipts(plan, panes));
+        assert_eq!((receipts.len(), receipts.capacity(), calls), (0, 0, 0));
+    };
+    let full = receipt_plan(&panes, None);
+    let noop = receipt_plan(&panes, Some(&full.key));
+    assert_eq!(noop.mode, RenderMode::Noop);
+    empty(&noop, &panes);
+    for pane in &mut panes {
+        pane.id += 100;
+    }
+    empty(&full, &panes);
+    for pane in &mut panes {
+        pane.rect_px.x = 640;
+    }
+    let clipped = receipt_plan(&panes, None);
+    assert_eq!(clipped.mode, RenderMode::Full);
+    assert!(clipped.panes.iter().all(|pane| pane.full_clip.is_none()));
+    empty(&clipped, &panes);
+}
+
+/// Pinned rows 0 and 2 map to slots 2 and 4. Only live row 0 is visible; the last pane
+/// has only hidden dirt but still needs an empty mask. Charge each nonempty mask once,
+/// separately from the output, so counting eligibility cannot build the masks twice.
+#[test]
+fn receipt_output_storage_partial_and_pinned_masks_keep_hidden_dirt() {
+    use sonicterm_render_model::{AckReceipt, AckRows};
+
+    let mut grids = receipt_grids(3);
+    for grid in &mut grids[1..] {
+        grid.scroll_up(2);
+    }
+    let pinned = |panes: &mut [FramePane<'_>]| {
+        for pane in &mut panes[1..] {
+            pane.viewport_top_abs = Some(0);
+        }
+    };
+    let mut original = receipt_panes(&grids);
+    pinned(&mut original);
+    let previous = receipt_plan(&original, None);
+    drop(original);
+    for grid in &mut grids {
+        grid.clear_dirty();
+    }
+    grids[0].row_mut(1)[0].ch = 'a';
+    grids[1].row_mut(0)[0].ch = 'b';
+    grids[1].row_mut(2)[0].ch = 'c';
+    grids[2].row_mut(2)[0].ch = 'd';
+    let mut panes = receipt_panes(&grids);
+    pinned(&mut panes);
+    for (mode, prior) in [(RenderMode::Partial, Some(&previous.key)), (RenderMode::Full, None)] {
+        let plan = receipt_plan(&panes, prior);
+        assert_eq!(plan.mode, mode);
+        let (masks, mask_calls) = crate::lib_tests::allocations_of(|| {
+            [
+                if mode == RenderMode::Full {
+                    AckRows::All
+                } else {
+                    AckRows::Rows([1].into_iter().collect())
+                },
+                AckRows::Rows([0].into_iter().collect()),
+                AckRows::Rows([].into_iter().collect()),
+            ]
+        });
+        let (receipts, calls) =
+            crate::lib_tests::allocations_of(|| presented_receipts(&plan, &panes));
+        assert_eq!(receipts.len(), 3);
+        assert_eq!(receipts.capacity(), 3);
+        for (index, mask) in masks.into_iter().enumerate() {
+            assert_eq!(
+                receipts[index],
+                AckReceipt::of(index, panes[index].id, &grids[index], mask)
+            );
+        }
+        assert_eq!(calls, mask_calls + 1);
+    }
+}

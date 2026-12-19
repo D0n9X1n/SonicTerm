@@ -8,14 +8,27 @@ pub(super) fn presented_receipts(
     plan: &FramePlan,
     panes: &[FramePane<'_>],
 ) -> Vec<sonicterm_render_model::AckReceipt> {
-    panes
+    let mut receipts = panes.iter().enumerate().filter_map(|(index, pane)| {
+        let rows = plan.acknowledged_rows(index, pane.id, pane.grid.revision())?;
+        Some(sonicterm_render_model::AckReceipt::from_read(index, pane.id, pane.grid, rows))
+    });
+    if panes.len() <= 1 {
+        // When: panes holds at most one candidate, its result gives the exact size without a count pass.
+        return receipts.next().map_or_else(Vec::new, |receipt| vec![receipt]);
+    }
+    // Count only matching metadata while the grids are lent. Construct each row mask just once.
+    let count = panes
         .iter()
         .enumerate()
-        .filter_map(|(index, pane)| {
-            let rows = plan.acknowledged_rows(index, pane.id, pane.grid.revision())?;
-            Some(sonicterm_render_model::AckReceipt::from_read(index, pane.id, pane.grid, rows))
-        })
-        .collect()
+        .filter(|(index, pane)| plan.receipt_pane(*index, pane.id, pane.grid.revision()).is_some())
+        .count();
+    if count == 0 {
+        // When: count is zero, no receipt can be issued and a second walk would do no work.
+        return Vec::new();
+    }
+    let mut output = Vec::with_capacity(count);
+    output.extend(receipts);
+    output
 }
 
 /// Apply `receipts` to the panes a caller still borrows: each clears its rows only when the pane at

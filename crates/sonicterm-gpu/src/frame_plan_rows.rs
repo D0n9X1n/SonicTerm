@@ -98,6 +98,21 @@ impl FramePlan {
 }
 
 impl FramePlan {
+    /// Match the drawn pane without building its row mask. An empty mask still needs a receipt.
+    pub(crate) fn receipt_pane(
+        &self,
+        index: usize,
+        id: u64,
+        revision: u64,
+    ) -> Option<&PlannedPane> {
+        self.panes.get(index).filter(|pane| {
+            self.mode != RenderMode::Noop
+                && pane.full_clip.is_some()
+                && pane.id == id
+                && pane.expected_revision == revision
+        })
+    }
+
     /// A live `Full` plan draws every row; pinned and `Partial` plans acknowledge only dirty live
     /// rows whose slots they emitted. History slots cannot clear dirt below the viewport.
     pub(crate) fn acknowledged_rows(
@@ -106,13 +121,7 @@ impl FramePlan {
         id: u64,
         revision: u64,
     ) -> Option<sonicterm_render_model::AckRows> {
-        let pane = self
-            .panes
-            .get(index)
-            // Both row emitters skip panes wholly outside the surface.
-            .filter(|pane| {
-                pane.full_clip.is_some() && pane.id == id && pane.expected_revision == revision
-            })?;
+        let pane = self.receipt_pane(index, id, revision)?;
         match self.mode {
             RenderMode::Noop => None,
             RenderMode::Full if pane.view_top_abs == pane.scrollback_len => {
