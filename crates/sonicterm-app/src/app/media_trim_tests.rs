@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use super::*;
+use crate::lib_tests::CountAllocations;
 
 /// The per-buffer oracle: the oldest distinct buffers by id until the rest fit, every entry of an
 /// evicted buffer removed.
@@ -38,6 +39,89 @@ fn entry(
 ) -> InlineImage {
     let bgra = Arc::clone(buffers.entry(id).or_insert_with(|| Arc::from(vec![0u8; bytes])));
     InlineImage { id, row: 0, col: 0, scroll_mark: 0, width: 1, height: 1, bgra, kitty: None }
+}
+
+// Give each placement a distinct row so reordering two entries of the same buffer is observable.
+fn check_media_plan(ids: &[u64], budget: usize) {
+    let mut buffers = std::collections::HashMap::new();
+    let mut images: Vec<_> = ids
+        .iter()
+        .enumerate()
+        .map(|(row, &id)| {
+            let mut image = entry(id, id as usize * 4, &mut buffers);
+            image.row = row as u16;
+            image
+        })
+        .collect();
+    let placements = |list: &[InlineImage]| {
+        list.iter().map(|image| (image.id, image.row, image.bgra.as_ptr())).collect::<Vec<_>>()
+    };
+    let original = placements(&images);
+    let mut kept = images.clone();
+    let removed = oracle_trim(&mut kept, budget);
+
+    // Only the two read-only scans are allocation-free on ordered inputs, not the eviction vector.
+    let counter = CountAllocations::start();
+    let retained = retained_inline_media(&images);
+    let count_allocs = counter.count();
+    drop(counter);
+    let counter = CountAllocations::start();
+    let plan = TrimPlan::new(&images, budget);
+    let plan_allocs = counter.count();
+    drop(counter);
+
+    assert_eq!(placements(&images), original);
+    let amount = |buffers: &std::collections::HashMap<u64, Arc<[u8]>>| ResourceAmount {
+        bytes: buffers.values().map(|pixels| pixels.len()).sum(),
+        items: buffers.len(),
+    };
+    assert_eq!(retained, amount(&buffers));
+    assert_eq!(plan.before, retained);
+    for image in &removed {
+        buffers.remove(&image.id);
+    }
+    assert_eq!(plan.after, amount(&buffers));
+    assert_eq!(plan.cutoff, removed.iter().map(|image| image.id).max());
+    assert_eq!(placements(&plan.take(&mut images)), placements(&removed));
+    assert_eq!(placements(&images), placements(&kept));
+    if ids.is_sorted() {
+        assert_eq!((count_allocs, plan_allocs), (0, 0), "ids={ids:?}, budget={budget}");
+    }
+}
+
+/// A real allocation verifies the counter before checking ordered growth across the count cap.
+#[test]
+fn media_ordered_counts_and_plans_without_scratch_allocations() {
+    let control = CountAllocations::start();
+    let allocation = std::hint::black_box(vec![0u8; 32]);
+    assert!(control.count() > 0);
+    drop(control);
+    drop(allocation);
+
+    let ids: Vec<_> = (1..=129).collect();
+    for count in [0, 1, 2, 16, 64, 128, 129] {
+        check_media_plan(&ids[..count], usize::MAX);
+        check_media_plan(&ids[..count], 0);
+    }
+    // A repeated placement at the count cap must not evict the oldest buffer.
+    let mut placements = ids[..128].to_vec();
+    placements.push(128);
+    check_media_plan(&placements, usize::MAX);
+    placements.push(129);
+    check_media_plan(&placements, usize::MAX);
+
+    // Three distinct buffers need 24 bytes; keep both placements of the newest even at zero.
+    for budget in [24, 23, 20, 19, 0] {
+        check_media_plan(&[1, 1, 2, 3, 3], budget);
+    }
+}
+
+/// Replacing an older image after a newer one must still evict by buffer age, not placement order.
+#[test]
+fn media_ordered_plan_matches_the_oracle_for_nonadjacent_repeated_ids() {
+    for budget in [usize::MAX, 28, 16, 0] {
+        check_media_plan(&[3, 1, 4, 2, 1, 4, 3], budget);
+    }
 }
 
 /// A deterministic generator, so a failing list replays exactly.
