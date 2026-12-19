@@ -239,6 +239,12 @@ scans runs of printable ASCII. It writes each character with the current style.
 Within a row it skips preparing the styled blank used for scrolling. A pending
 wrap or a cursor past the last column uses the full scroll-region and fill rules.
 
+Wide-cell repair is separate from scroll fill. When a write splits a wide
+character, the grid fills only the exposed cells outside the new glyph with
+spaces in the current style, including the hyperlink and underline. It writes
+the new glyph directly. A repair reaching the last column breaks the soft wrap
+to the next row.
+
 Current protocol support includes:
 
 - cursor movement, save/restore, insert/delete character and line, erase,

@@ -151,11 +151,17 @@ impl Grid {
         let (row, column) = (self.cursor.row as usize, self.cursor.col as usize);
         let mut clean_flags = flags;
         clean_flags.remove(CellFlags::WIDE | CellFlags::WIDE_CONT);
-        let mut fill = Cell::plain(' ', fg, bg, clean_flags);
-        Self::apply_rare_attrs(&mut fill, hyperlink, underline_style, underline_color);
-        // Writing at column 0 keeps this row's incoming wrap; only its last column carries the outgoing one.
-        let (_, cleared_end) =
-            self.clear_wide_intersections(row, column, effective_width as usize, fill);
+        let (repair_start, repair_end) =
+            self.wide_expanded_range(row, column, usize::from(effective_width));
+        let line = self.visible[row].edit();
+        // Skip only cells replaced below: the lead and, for width two, its continuation.
+        // A wider cursor advance still needs blanks in any remaining columns.
+        let write_end = column + if effective_width == 2 { 2 } else { 1 };
+        for index in (repair_start..column).chain(write_end..repair_end) {
+            let mut blank = Cell::plain(' ', fg, bg, clean_flags);
+            Self::apply_rare_attrs(&mut blank, hyperlink, underline_style, underline_color);
+            line[index] = blank;
+        }
 
         let cell_flags = if effective_width == 2 {
             clean_flags | CellFlags::WIDE
@@ -165,7 +171,6 @@ impl Grid {
         };
         let mut lead = Cell::plain(character, fg, bg, cell_flags);
         Self::apply_rare_attrs(&mut lead, hyperlink, underline_style, underline_color);
-        let line = self.visible[row].edit();
         line[column] = lead;
         if effective_width == 2 && column + 1 < self.cols as usize {
             let mut cont = Cell::plain(' ', fg, bg, clean_flags | CellFlags::WIDE_CONT);
@@ -184,8 +189,8 @@ impl Grid {
         }
         self.mark_row(row as u16);
         self.content_changed_row(row as u16);
-        // A write or wide-cell repair that reaches the last column revokes the outgoing wrap.
-        if cleared_end.max(column + usize::from(effective_width)) >= usize::from(self.cols) {
+        // Keep the incoming wrap. A write or repair reaching the last column revokes the outgoing one.
+        if repair_end.max(column + usize::from(effective_width)) >= usize::from(self.cols) {
             self.revoke_successor_wrap(row as u16);
         }
         self.bump();
@@ -222,21 +227,6 @@ impl Grid {
                 return (low, high);
             }
         }
-    }
-
-    fn clear_wide_intersections(
-        &mut self,
-        row: usize,
-        start: usize,
-        width: usize,
-        fill: Cell,
-    ) -> (usize, usize) {
-        let range = self.wide_expanded_range(row, start, width);
-        let line = self.visible[row].edit();
-        for column in range.0..range.1 {
-            line[column] = fill.clone();
-        }
-        range
     }
 
     pub(super) fn repair_wide_row(&mut self, row: usize, fill: Cell) {
