@@ -346,8 +346,8 @@ impl ParserAcquire for ReleaseAfterFailedProbe {
     }
 }
 
-/// Empty and populated snapshots must move into the output vector without allocating a
-/// replacement list or retaining an extra owner. Only count up to the renderer callback.
+/// Both window roles must lend the two panes without allocating a temporary pane list,
+/// replacing empty or populated snapshots, or retaining an extra owner. Count to callback entry.
 #[test]
 fn held_media_transfer_moves_each_captured_list_without_per_pane_allocations() {
     use crate::lib_tests::CountAllocations;
@@ -408,7 +408,118 @@ fn held_media_transfer_moves_each_captured_list_without_per_pane_allocations() {
         }
         calls
     });
-    assert!(allocations.iter().all(|&calls| calls <= 1), "main and child: {allocations:?}");
+    assert_eq!(allocations, [0, 0], "main and child");
+}
+
+/// Descending ids and a middle active pane distinguish layout order from map order. Build the
+/// guarded inputs first, then stop counting at callback entry, before inspecting any output.
+fn measure_held_lend(count: usize) -> u64 {
+    use crate::lib_tests::CountAllocations;
+    use sonicterm_render_model::geometry::PixelRect;
+
+    let staging = sonicterm_vt::vt::CaptureStagingPool::new();
+    let media = crate::app::media::InlineMediaPool::new();
+    let mut states = Vec::with_capacity(count);
+    let mut viewports = FrameViewports::default();
+    let mut broadcast = BTreeSet::new();
+    let mut alpha = HashMap::new();
+    for index in 0..count {
+        let id = (count - index) as u64 + 100;
+        let mut grid = Grid::new(8, 3);
+        grid.scroll_up(2);
+        let identity = grid.identity();
+        let parser = Parser::new_with_staging_pool(grid, None, staging.clone());
+        let state = PaneState::new_with_media_pool(Arc::new(Mutex::new(parser)), None, &media);
+        if index % 3 != 2 {
+            viewports.per_pane.insert(id, Some((index % 3) as u64));
+        }
+        if index % 5 != 2 {
+            broadcast.insert(id);
+        }
+        if index % 2 == 0 {
+            state.inline_images.lock().push(InlineImage {
+                id,
+                row: 0,
+                col: 0,
+                scroll_mark: 2,
+                width: 1,
+                height: 1,
+                bgra: Arc::from([0, 0, 0, 255]),
+                kitty: None,
+            });
+        }
+        if index % 4 != 3 {
+            alpha.insert(id, (index + 1) as f32 / 128.0);
+        }
+        states.push((id, identity, state));
+    }
+    let active = states[count / 2].0;
+    viewports.active = viewports.of(active);
+    let guards = states
+        .iter()
+        .enumerate()
+        .map(|(index, (id, _, state))| {
+            (*id, state.parser.lock(), Rect::new(index as f32 * 80.0, 0.0, 80.0, 60.0))
+        })
+        .collect();
+    let images: Vec<_> =
+        states.iter().map(|(_, _, state)| state.inline_images.try_snapshot().unwrap()).collect();
+    let captured: Vec<_> = images
+        .iter()
+        .map(|snapshot| (Arc::downgrade(&snapshot.images), snapshot.revision))
+        .collect();
+    let source = HeldFrameSource {
+        guards,
+        custody: None,
+        images,
+        viewports: &viewports,
+        active,
+        broadcast: &broadcast,
+        scrollbar_alpha: &alpha,
+    };
+    let counter = CountAllocations::start();
+    let calls = source.lend(|panes| {
+        let calls = counter.count();
+        drop(counter);
+        assert_eq!(panes.len(), count);
+        for (index, pane) in panes.iter().enumerate() {
+            let (id, identity, state) = &states[index];
+            let (list, revision) = &captured[index];
+            assert_eq!((pane.id, pane.is_active), (*id, index == count / 2));
+            assert_eq!(pane.grid.identity(), *identity);
+            assert_eq!(pane.rect_px, PixelRect { x: index as i32 * 80, y: 0, w: 80, h: 60 });
+            assert_eq!(pane.viewport_top_abs, viewports.of(*id));
+            assert_eq!(pane.is_broadcast_participant, broadcast.contains(id));
+            assert_eq!(pane.scrollbar_alpha, alpha.get(id).copied().unwrap_or_default());
+            assert_eq!(pane.inline_media_revision, *revision);
+            assert_eq!(Arc::as_ptr(&pane.inline_images), list.as_ptr());
+            assert_eq!(list.strong_count(), 2, "only store and lent pane");
+            assert_eq!(
+                pane.inline_images.first().map(|image| image.id),
+                (index % 2 == 0).then_some(*id)
+            );
+            assert!(state.parser.try_lock().is_none());
+        }
+        calls
+    });
+    for ((_, _, state), (list, _)) in states.iter().zip(captured) {
+        assert!(state.parser.try_lock().is_some());
+        assert_eq!(list.strong_count(), 1, "only the store after lend");
+    }
+    calls
+}
+
+/// Common splits need no temporary heap storage, including at the inline limit.
+#[test]
+fn held_lend_inline_has_no_allocations_through_eight_panes() {
+    assert_eq!([1, 4, 8].map(measure_held_lend), [0; 3], "calls for 1, 4 and 8 panes");
+}
+
+/// Crossing the inline limit may allocate one list, never one per pane or repeated growth.
+#[test]
+fn held_lend_spill_preserves_every_pane_with_at_most_one_allocation() {
+    let calls = [9, 32, 65].map(measure_held_lend);
+    assert!(calls.iter().all(|&count| count <= 1), "calls for 9, 32 and 65 panes: {calls:?}");
 }
 
 /// Through the real collection and the real `HeldFrameSource::lend` the renderer receives: two

@@ -458,38 +458,38 @@ pub(super) fn pane_renders<'a>(
     active: u64,
     broadcast: &BTreeSet<u64>,
     scrollbar_alpha: &HashMap<u64, f32>,
-) -> Vec<PaneRender<'a>> {
+) -> smallvec::SmallVec<[PaneRender<'a>; 8]> {
     // Drain the lists without allocating replacement Arcs. The source keeps the buffer until
     // after the parser guards are released.
-    guards
-        .iter_mut()
-        .zip(images.drain(..))
-        .map(|((id, parser, rect), images)| {
-            // Read before the grid is lent mutably for the frame.
-            let cursor_style =
-                sonicterm_render_model::CursorStyle::from_request(parser.cursor_request());
-            // The grid and the program's colors are lent together from the one held guard.
-            let (grid, colors) = parser.grid_and_color_overrides();
-            PaneRender {
-                id: *id,
-                rect_px: sonicterm_render_model::geometry::PixelRect {
-                    x: rect.x as i32,
-                    y: rect.y as i32,
-                    w: rect.w as u32,
-                    h: rect.h as u32,
-                },
-                grid,
-                viewport_top_abs: viewports.of(*id),
-                is_active: *id == active,
-                cursor_style,
-                is_broadcast_participant: broadcast.contains(id),
-                scrollbar_alpha: scrollbar_alpha.get(id).copied().unwrap_or(0.0),
-                inline_media_revision: images.revision,
-                inline_images: images.images,
-                colors,
-            }
-        })
-        .collect()
+    let renders = guards.iter_mut().zip(images.drain(..)).map(|((id, parser, rect), images)| {
+        // Read before the grid is lent mutably for the frame.
+        let cursor_style =
+            sonicterm_render_model::CursorStyle::from_request(parser.cursor_request());
+        // The grid and the program's colors are lent together from the one held guard.
+        let (grid, colors) = parser.grid_and_color_overrides();
+        PaneRender {
+            id: *id,
+            rect_px: sonicterm_render_model::geometry::PixelRect {
+                x: rect.x as i32,
+                y: rect.y as i32,
+                w: rect.w as u32,
+                h: rect.h as u32,
+            },
+            grid,
+            viewport_top_abs: viewports.of(*id),
+            is_active: *id == active,
+            cursor_style,
+            is_broadcast_participant: broadcast.contains(id),
+            scrollbar_alpha: scrollbar_alpha.get(id).copied().unwrap_or(0.0),
+            inline_media_revision: images.revision,
+            inline_images: images.images,
+            colors,
+        }
+    });
+    // The zip's exact length keeps common splits inline and sizes a single spill to paired panes.
+    let mut panes = smallvec::SmallVec::with_capacity(renders.len());
+    panes.extend(renders);
+    panes
 }
 
 impl App {
