@@ -39,7 +39,7 @@ from fractions import Fraction
 # Bumping any observable JSON contract (fields, semantics) requires a new
 # schema_version so downstream consumers can gate on it.
 SCHEMA_VERSION = "soak-harness/1"
-TARGET_SCHEMA = "soak-harness/2"
+TARGET_SCHEMA = "soak-harness/3"
 
 # SHA-256 of the canonical (deterministic-subset) bytes of the default control
 # run: `--scenario control --seed 0 --duration 64 --warmup 8 --cadence 10`.
@@ -82,6 +82,7 @@ METRIC_FIELDS = (
     "process_count",
     "ledger_value",
 )
+TARGET_METRIC_FIELDS = METRIC_FIELDS + ("physical_footprint_bytes",)
 
 SCENARIOS = ("control", "noop")
 
@@ -375,7 +376,23 @@ def _target_metrics(table, pid, start):
         if info is None or info.pid != pid or info.start != start:
             raise ProcessLookupError("target exited or replaced")
         task = struct.unpack_from("=6Q12i", buffer.raw, offset)
-        return dict(pid=info.pid, start=info.start, rss_bytes=task[1], thread_count=task[15])
+        # sys/resource.h rusage_info_v0: 16-byte UUID, then ten uint64s. Use aligned
+        # storage; ri_phys_footprint is the eighth counter, not the preceding resident size.
+        footprint = None
+        try:
+            query = table._libproc.proc_pid_rusage
+            query.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_uint64))
+            query.restype = ctypes.c_int
+            usage = (ctypes.c_uint64 * 12)()
+            if query(pid, 0, usage) == 0:  # RUSAGE_INFO_V0
+                footprint = usage[9] or None
+        except (AttributeError, OSError):
+            pass  # The optional probe may be unavailable; target identity is still mandatory.
+        after = table.read(pid)
+        if after is None or after.pid != pid or after.start != start:
+            raise ProcessLookupError("target exited or replaced during sample")
+        return dict(pid=info.pid, start=info.start, rss_bytes=task[1], thread_count=task[15],
+                    physical_footprint_bytes=footprint)
 
     if sys.platform.startswith("linux"):
         before = table.read(pid)
@@ -461,7 +478,7 @@ def _collect_target(config, samples):
             raise OSError("target interval missing during sample")
         if metrics["pid"] != config.target_pid or metrics["start"] != config.target_start:
             raise ProcessLookupError("target identity changed")
-        sample = {field: metrics.get(field) for field in METRIC_FIELDS}
+        sample = {field: metrics.get(field) for field in TARGET_METRIC_FIELDS}
         for field, value in sample.items():
             if value is None and field != "rss_bytes" and (not samples or samples[0][field] is None):
                 continue
@@ -600,7 +617,8 @@ def _analyze_field(window, field: str) -> dict:
 
 def _analyze(config, samples) -> dict:
     window = [sample for sample in samples if sample["tick"] >= config.warmup]
-    fields = {field: _analyze_field(window, field) for field in METRIC_FIELDS}
+    metrics = TARGET_METRIC_FIELDS if config.data_source == "target" else METRIC_FIELDS
+    fields = {field: _analyze_field(window, field) for field in metrics}
     return {
         "warmup_ticks": config.warmup,
         "analyzed_samples": len(window),
@@ -671,7 +689,7 @@ def _build_result(config, samples, status, reason, error) -> dict:
         "params": _result_params(config),
         "environment": _result_environment(),
         "capabilities": ({field: bool(samples) and samples[0][field] is not None
-                          for field in METRIC_FIELDS} if config.data_source == "target" else _capabilities()),
+                          for field in TARGET_METRIC_FIELDS} if config.data_source == "target" else _capabilities()),
         "sample_count": len(samples),
         "samples": samples,
         "analysis": _analyze(config, samples),
@@ -723,9 +741,10 @@ def canonical_sha256(result) -> str:
 
 def schema(target=False) -> dict:
     """Return a machine-readable description of the emitted result contract."""
+    metrics = list(TARGET_METRIC_FIELDS if target else METRIC_FIELDS)
     return {
         "schema_version": TARGET_SCHEMA if target else SCHEMA_VERSION,
-        "metric_fields": list(METRIC_FIELDS),
+        "metric_fields": metrics,
         "scenarios": list(SCENARIOS),
         "statuses": ["ok", "hard_stop", "error"],
         "stop_reasons": [
@@ -748,7 +767,7 @@ def schema(target=False) -> dict:
             "samples",
             "analysis",
         ],
-        "sample_keys": ["tick", "elapsed_ms"] + list(METRIC_FIELDS) + (["pid", "start"] if target else []),
+        "sample_keys": ["tick", "elapsed_ms"] + metrics + (["pid", "start"] if target else []),
         "field_analysis_keys": [
             "available",
             "count",

@@ -785,13 +785,22 @@ be the harness. The sampler does not launch a workload or include descendants.
 `--duration` counts observations, not seconds. The first observation is at tick
 zero. `--cadence` is the positive interval in milliseconds. Leave at least two
 observations after `--warmup`. Target mode does not support `--canonical`.
-Its `soak-harness/2` report identifies each sample by PID and creation token.
+Its `soak-harness/3` report identifies each sample by PID and creation token.
 macOS and Linux report resident bytes and thread count. Windows reports working
-set, private usage and handle count. Unavailable metrics are null. A missing
-interval, an identity change or target exit during sampling prevents success.
-Partial samples remain in the report. A successful collection alone does not
-prove an uninterrupted eight-hour workload. Synthetic and self-sampling reports
-use `soak-harness/1`.
+set, private usage and handle count. Unavailable metrics are `null`.
+
+Only target reports include `physical_footprint_bytes`. On macOS this is the
+target's current physical footprint from `proc_pid_rusage`
+(`RUSAGE_INFO_V0`), not RSS, Windows private usage or a lifetime peak. The
+sampler checks the PID and creation token before and after the probe, even if
+the metric is unavailable. On other platforms or when the probe is unavailable,
+the value is `null` and the capability is false. Target `--print-schema` lists
+the field; its analysis uses the same post-warmup samples as other metrics.
+
+A missing interval, a change in metric availability or process identity, or a
+target exit prevents success. The report retains only verified samples up to
+that point. A successful collection alone does not prove an uninterrupted
+eight-hour workload. Synthetic and self-sampling reports use `soak-harness/1`.
 
 ### Code locations
 
