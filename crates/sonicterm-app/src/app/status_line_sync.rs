@@ -194,7 +194,7 @@ impl App {
         let gpu_recovering = self.gpu_recovery_snapshot().is_some_and(|snapshot| {
             !matches!(snapshot.phase, sonicterm_gpu::recovery::RecoveryPhase::Active)
         });
-        let locale = self.config.locale.clone();
+        let numbers = self.status_number_style();
         let palette_window = self
             .interaction
             .command_palette
@@ -304,7 +304,6 @@ impl App {
         let mut minimums_changed = false;
         let mut redraws = 0;
         let mut shows = StripShows::default();
-        let numbers = NumberStyle::for_locale(if locale.is_empty() { "en" } else { &locale });
         for (window_id, window) in windows.iter_mut() {
             // Marks are recorded while a shown strip lists `alerts`, or a connected assistive
             // technology announces them, renderer or not.

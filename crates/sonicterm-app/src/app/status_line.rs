@@ -420,9 +420,13 @@ impl App {
                 }
             }
         }
+        build_view(&resolved, state.hide_sensitive, inputs, &self.i18n, self.status_number_style())
+    }
+
+    /// The strip and its spoken labels use the configured punctuation even when translations fall back.
+    fn status_number_style(&self) -> NumberStyle {
         let locale = self.config.locale.as_str();
-        let numbers = NumberStyle::for_locale(if locale.is_empty() { "en" } else { locale });
-        build_view(&resolved, state.hide_sensitive, inputs, &self.i18n, numbers)
+        NumberStyle::for_locale(if locale.is_empty() { "en" } else { locale })
     }
 
     /// The strip settings generation, bumped by every toggle, reload and locale change.

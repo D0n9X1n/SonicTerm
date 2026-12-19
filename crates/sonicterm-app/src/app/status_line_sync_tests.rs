@@ -182,6 +182,65 @@ fn reload_overrides_a_session_toggle_only_when_the_file_value_changed() {
     assert!(!app.status_line.hide_sensitive, "the file's changed value wins");
 }
 
+/// Recording windows run the full strip pass without formatting individual views. An explicit
+/// locale must cost no more than the empty fallback, even on the first pass after a change.
+#[test]
+fn status_sync_borrows_the_configured_locale() {
+    let mut app = app_with_strip(true);
+    app.force_frame_counters_on().unwrap();
+    let _windows = seed_recorded_windows(&mut app);
+    let now = Instant::now();
+    app.config.locale.clear();
+    assert_eq!(app.sync_status_line(now), None);
+    let mut readings = Vec::new();
+    for locale in ["", "fr-FR", "zh-CN", "de_DE", "en", ""] {
+        app.config.locale = locale.to_owned();
+        let control = crate::lib_tests::CountAllocations::start();
+        let owned = std::hint::black_box(app.config.locale.clone());
+        let copies = control.count();
+        drop(control);
+        assert_eq!(owned, locale);
+        assert_eq!(copies, u64::from(!locale.is_empty()));
+
+        let before = full_passes(&app);
+        let counter = crate::lib_tests::CountAllocations::start();
+        let first = app.sync_status_line(now);
+        let repeated = app.sync_status_line(now);
+        let allocations = counter.count();
+        drop(counter);
+        assert_eq!((first, repeated), (None, None));
+        assert_eq!(full_passes(&app), before + 2);
+        readings.push((locale, allocations));
+    }
+    assert!(readings.iter().all(|(_, count)| *count == 0), "{readings:?}");
+}
+
+/// Numeric punctuation follows the requested language even when translated labels fall back
+/// to English. Recording windows skip drawing, so also pin the style passed to the real strip.
+#[test]
+fn status_numbers_follow_the_current_config_not_the_translation_bundle() {
+    let mut app = app_with_strip(true);
+    for (locale, group, decimal) in [
+        ("", ',', '.'),
+        ("fr-FR", '\u{202f}', ','),
+        ("zh-CN", ',', '.'),
+        ("de_DE", '.', ','),
+        ("en", ',', '.'),
+        ("", ',', '.'),
+    ] {
+        app.config.locale = locale.to_owned();
+        assert_eq!(app.status_number_style(), NumberStyle { group, decimal }, "{locale}");
+    }
+    let source: String = include_str!("status_line_sync.rs").split_whitespace().collect();
+    let pass = source.split_once("fnsync_status_line(").unwrap().1;
+    let style = "letnumbers=self.status_number_style();";
+    assert_eq!(pass.matches(style).count(), 1);
+    assert!(
+        pass.find(style).unwrap() < pass.find("for(window_id,window)inwindows.iter_mut()").unwrap()
+    );
+    assert!(pass.contains("state.rebuild_window_strip(*window_id,inputs,role,i18n,numbers,"));
+}
+
 #[test]
 fn nothing_is_sampled_or_due_without_an_eligible_window() {
     // With the strip on but no terminal window, memory is never sampled and no wake is armed.
