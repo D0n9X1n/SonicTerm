@@ -478,6 +478,11 @@ follows the ordinary startup path, and recovery adds no new renderer backend.
 
 Damage and draw order are documented in [Rendering and Fonts](Rendering-and-Fonts).
 
+Each wgpu presentation pipeline writes its projection uniform on the first draw
+that emits vertices and whenever the surface width or height differs from the
+last write. Empty draws leave it untouched. Content and overlay changes, or
+replacing the vertex and index buffers, do not require a write at the same size.
+
 Grid dirty rows index the live buffer, so the frame plan maps each one to the
 viewport slot that draws it. Live row `r` is absolute row `scrollback_len + r`.
 A primary view scrolled back by `k` rows draws it at slot `r + k`, and draws it

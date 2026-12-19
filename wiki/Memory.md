@@ -464,8 +464,10 @@ Graphics memory is reported two ways, and the two answer different questions.
 (`crates/sonicterm-gpu/src/graphics_ledger.rs`) of what it asked the device for,
 by class: the surface (width x height x bytes per pixel x drawable count), the
 retained frame texture, the glyph atlas texture, the image atlas texture, and
-the present pipeline's vertex, index and uniform buffers. The ledger is updated
-where those resources are created, rebuilt, resized, trimmed and dropped, so a
+the present pipeline's vertex, index and uniform buffers. The uniform buffer
+remains allocated when the pipeline reuses its projection. Skipping a queue
+write does not change the requested bytes. The ledger is updated where those
+resources are created, rebuilt, resized, trimmed and dropped, so a
 covered-window trim moves it by exactly what it gave back, and a dropped
 renderer's ledger reads zero. The drawable count follows the configured frame
 latency as the backend applies it. It is exact on Metal, where wgpu clamps

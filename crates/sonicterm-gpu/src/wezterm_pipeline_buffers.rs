@@ -4,8 +4,9 @@ use super::*;
 
 /// Create the shader-uniform buffer without initial contents.
 ///
-/// `draw_frame` writes the uniform before every draw, so no initial contents
-/// are needed. A plain `create_buffer` also keeps an invalid descriptor a
+/// `draw_frame` writes the uniform before the first nonempty draw and before
+/// drawing at a different surface size, so no initial contents are needed.
+/// A plain `create_buffer` also keeps an invalid descriptor a
 /// contained wgpu error: `create_buffer_init` maps the new buffer and panics
 /// through `expect` when that buffer is invalid.
 pub(super) fn create_uniform_buffer(
