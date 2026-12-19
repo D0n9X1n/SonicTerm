@@ -16,16 +16,17 @@ impl UploadLists {
         if dirty_rects == 0 {
             // When: `dirty_rects` is zero, skip queue writes, release any oversized list and
             // staging buffer, and report an idle synchronization.
-            self.release_rect_lists();
+            self.release_rect_list();
             self.release_staging(0);
             return AtlasUploadStats::default();
         }
-        coalesce_dirty_rects(&self.dirty_rects, &mut self.coalesced_rects);
+        // Keep the raw drain count above: filtering and merging leave only queue writes in the list.
+        coalesce_dirty_rects(&mut self.dirty_rects);
         let atlas_w = atlas.width();
         let pixels = atlas.pixels();
         let mut uploaded_bytes = 0usize;
         let mut largest_staged = 0usize;
-        for &rect in &self.coalesced_rects {
+        for &rect in &self.dirty_rects {
             let payload = if rect.kind == AtlasPixelKind::Coverage
                 && (rect.h == 1 || (rect.x == 0 && rect.w == atlas_w))
             {
@@ -42,12 +43,9 @@ impl UploadLists {
             uploaded_bytes = uploaded_bytes.saturating_add(payload.len());
             write(rect, payload);
         }
-        let stats = AtlasUploadStats {
-            dirty_rects,
-            upload_calls: self.coalesced_rects.len(),
-            uploaded_bytes,
-        };
-        self.release_rect_lists();
+        let stats =
+            AtlasUploadStats { dirty_rects, upload_calls: self.dirty_rects.len(), uploaded_bytes };
+        self.release_rect_list();
         self.release_staging(largest_staged);
         stats
     }
@@ -63,49 +61,44 @@ impl UploadLists {
 }
 
 impl UploadLists {
-    /// Release the staging buffer and both rect lists entirely, for a covered window's trim. The
-    /// next sync allocates what it needs again.
+    /// Release the staging buffer and rect list entirely on a covered-window trim.
     pub(crate) fn release_scratch(&mut self) {
         self.scratch = Vec::new();
         self.dirty_rects = Vec::new();
-        self.coalesced_rects = Vec::new();
     }
 }
 
 impl UploadLists {
-    /// Clear both rect lists and shrink any whose capacity exceeds 1,024 rects back to 64.
-    pub(super) fn release_rect_lists(&mut self) {
-        for list in [&mut self.dirty_rects, &mut self.coalesced_rects] {
-            list.clear();
-            if list.capacity() > UPLOAD_LIST_SHRINK_ABOVE {
-                list.shrink_to(UPLOAD_LIST_RETAINED);
-            }
+    /// Clear the rect list and shrink capacities over 1,024 rects back to 64.
+    fn release_rect_list(&mut self) {
+        self.dirty_rects.clear();
+        if self.dirty_rects.capacity() > UPLOAD_LIST_SHRINK_ABOVE {
+            self.dirty_rects.shrink_to(UPLOAD_LIST_RETAINED);
         }
     }
 }
 
 impl UploadLists {
-    /// Bytes reserved by both rect lists.
+    /// Bytes reserved by the rect list, including unused capacity.
     pub(crate) fn retained_list_bytes(&self) -> usize {
-        (self.dirty_rects.capacity() + self.coalesced_rects.capacity())
-            * std::mem::size_of::<DirtyRect>()
+        self.dirty_rects.capacity() * std::mem::size_of::<DirtyRect>()
     }
 }
 
 impl UploadLists {
     /// Bytes this storage keeps between syncs, reported under `UploadStaging` with the vertex
-    /// scratch: both rect lists plus the buffer for packed or converted writes, bounded by one atlas.
+    /// scratch: the rect list plus the buffer for packed or converted writes, bounded by one atlas.
     pub(crate) fn retained_bytes(&self) -> usize {
         self.retained_list_bytes() + self.scratch.capacity()
     }
 }
 
-pub(super) fn coalesce_dirty_rects(input: &[DirtyRect], out: &mut Vec<DirtyRect>) {
-    out.clear();
-    out.extend(input.iter().copied().filter(|rect| rect.w > 0 && rect.h > 0));
-    out.sort_unstable_by_key(|rect| (rect.kind, rect.y, rect.h, rect.x, rect.w));
+/// Merge horizontal runs before vertical bands, keeping pixel kinds separate in both passes.
+fn coalesce_dirty_rects(rects: &mut Vec<DirtyRect>) {
+    rects.retain(|rect| rect.w > 0 && rect.h > 0);
+    rects.sort_unstable_by_key(|rect| (rect.kind, rect.y, rect.h, rect.x, rect.w));
     merge_sorted_rects(
-        out,
+        rects,
         |left, right| {
             left.kind == right.kind
                 && left.y == right.y
@@ -116,9 +109,9 @@ pub(super) fn coalesce_dirty_rects(input: &[DirtyRect], out: &mut Vec<DirtyRect>
             left.w = left.x.saturating_add(left.w).max(right.x.saturating_add(right.w)) - left.x;
         },
     );
-    out.sort_unstable_by_key(|rect| (rect.kind, rect.x, rect.w, rect.y, rect.h));
+    rects.sort_unstable_by_key(|rect| (rect.kind, rect.x, rect.w, rect.y, rect.h));
     merge_sorted_rects(
-        out,
+        rects,
         |top, bottom| {
             top.kind == bottom.kind
                 && top.x == bottom.x

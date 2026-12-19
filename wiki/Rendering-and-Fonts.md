@@ -846,8 +846,9 @@ subpixel tiles are linear coverage masks, while self-colored glyph pixels are
 premultiplied sRGB-encoded BGRA8. Every write records a tight dirty rectangle as
 `Coverage` or `Color`; a replacement in an evicted slot supersedes stale
 intersecting records so the newest bytes cannot be interpreted with the prior
-tile's kind. Synchronization coalesces only same-kind rectangles. A coverage
-rectangle one row tall or spanning complete atlas rows goes straight to the
+tile's kind. Each upload counts the drained rectangles before merging them
+in place, first horizontally and then vertically, only within the same pixel
+kind. A coverage rectangle one row tall or spanning complete atlas rows goes straight to the
 queue from the CPU atlas. Other coverage rectangles are packed row by row.
 Both paths preserve the bytes. Only color rectangles are converted from encoded
 premultiplication to the storage values that an sRGB view decodes as

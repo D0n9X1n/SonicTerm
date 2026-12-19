@@ -307,7 +307,7 @@ or reset of the sampling cadence. In a build with the trim hook it also carries
 
 Renderer memory is separate because it is window-owned rather than pane-owned:
 
-- `glyph_atlas_bytes`: CPU glyph atlas pixel capacity plus its dirty-rect list's capacity, so it rises as the atlas grows;
+- `glyph_atlas_bytes`: CPU glyph atlas pixel capacity plus its dirty-rect list's capacity. The 16,384-entry limit applies to resident keys, not pending writes. Eviction can leave writes for slots that are not reused. The renderer resets the glyph atlas before upload if eviction invalidates the frame;
 - per renderer, after `total=`: `glyph_atlas_dim`, `glyph_atlas_packed_pixels`, `glyph_atlas_growths`, `glyph_atlas_evictions`, `glyph_atlas_fit` and `glyph_atlas_max_tile`. The fit is the smallest of 256, 512, 1024 and 2048 that holds the resident tiles with a quarter of its height free. Otherwise it is `no_headroom` (every tile packs at 2048 but no size leaves that quarter free), `does_not_fit` (some tile cannot be placed even at 2048) or `evicted` (the atlas has evicted, so its resident set is no longer its working set). `glyph_atlas_growths` counts the renderer's doublings since it was built; a reset does not clear it;
 - `image_atlas_bytes`: CPU inline-image atlas capacity;
 - `row_glyph_cache_bytes` / `row_glyph_cache_items`: the payload of cached glyph
@@ -332,21 +332,22 @@ Renderer memory is separate because it is window-owned rather than pane-owned:
 - `vertex_scratch_bytes` / `vertex_scratch_items`: the renderer's `UploadStaging`
   part, counted in `renderer_total_bytes`. It is the presentation pipeline's
   reused CPU vertex-assembly buffer plus, for each of the glyph and image atlas
-  uploads, its dirty and coalesced rect lists and its staging buffer. The vertex
-  buffer is cleared and refilled every frame. After a frame, a capacity over four
-  times that frame's vertices and over 1 MiB is shrunk to twice its use; a frame
+  uploads, one dirty-rect list and one staging buffer. The vertex buffer is
+  cleared and refilled every frame. After a frame, a capacity over four times
+  that frame's vertices and over 1 MiB is shrunk to twice its use; a frame
   that emits no vertices releases a buffer over 1 MiB entirely. Each upload
-  clears both rect lists after a sync and shrinks a list over 1,024 rects to 64.
+  merges rectangles in place, clears the list after each sync and shrinks its
+  capacity to 64 if it exceeds 1,024 rectangles.
   During a sync the staging buffer holds at most one whole atlas; after each
   wgpu sync it follows the vertex buffer's rule using the largest staged write.
   Coverage bytes borrowed directly from the atlas count toward uploaded bytes,
-  not staging use. A covered-window trim releases staging entirely. The items
-  count only the vertex buffer: 1 while it holds an
-  allocation. Dropping the renderer frees all of them. The class's recorded
-  coverage figure, 34.5 MiB, is the upload envelope: two 16 MiB staging
-  buffers, plus 2 uploads × 2 lists × 2 × 16,384 rects × 20 bytes for the rect
-  lists during one sync. The vertex buffer is reported live beside it and has
-  no fixed ceiling, because it follows the frame's vertex count;
+  not staging use. A covered-window trim releases the lists and staging buffers.
+  The item count is 1 while the vertex buffer holds an allocation, otherwise 0.
+  Dropping the renderer frees all of them. The class's 34.5 MiB upload envelope
+  allows two 16 MiB staging buffers plus 2.5 MiB for rect capacity during sync
+  (2 uploads × 4 × 16,384 rectangles × 20 bytes). This includes headroom;
+  live bytes count actual capacities. The vertex buffer is reported alongside
+  them and has no fixed ceiling because it follows the frame's vertex count;
 - `frame_scratch_bytes` / `frame_scratch_items`: the renderer's `FrameScratch`
   part, counted in `renderer_total_bytes`. It holds the per-frame draw vectors
   one assembly pass fills (glyphs, quads, overlay glyphs and quads, pane fills, images, the
