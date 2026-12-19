@@ -109,6 +109,212 @@ fn custom_fill_is_used_for_scroll_rows() {
     assert_eq!(grid.row(0)[0].bg, fill.bg);
 }
 
+/// Nonempty marks give each rich fill a distinct allocation to track through a scroll.
+fn rich_scroll_fill() -> Cell {
+    let mut fill = Cell::plain('e', Color::Indexed(1), Color::Indexed(2), CellFlags::BOLD);
+    fill.set_hyperlink(Some(HyperlinkId((1 << 40) + 7)));
+    fill.set_extras(Some("\u{0301}\u{0300}".into()));
+    fill
+}
+
+/// Exercise recycled, compacted and pinned rows. The seed never matches the fill, so at
+/// least one column needs a new value regardless of which row receives the owned cell.
+fn check_scroll_fill_transfer(top: u16, bottom: u16, up: bool, scroll: fn(&mut Grid, u16, Cell)) {
+    for (limit, pinned) in [(0, false), (0, true), (1, false), (4, false), (4, true)] {
+        for requested in [0, 1, 2, u16::MAX] {
+            let mut grid = Grid::new(4, 5);
+            grid.set_scrollback_limit(limit);
+            for row in 0..grid.rows {
+                let label = plain(char::from(b'a' + row as u8));
+                grid.row_mut(row).fill_range(0, 4, label);
+                // A nonuniform short eject keeps its buffer in history until the next eviction.
+                if limit == 1 {
+                    grid.row_mut(row)[3] = plain('!');
+                }
+            }
+            grid.clear_dirty();
+            let before: Vec<_> = grid.rows_iter().cloned().collect();
+            let view = pinned.then(|| grid.freeze_view(None));
+            let seq = grid.content_seq();
+            let revision = grid.revision();
+            let fill = rich_scroll_fill();
+            let expected = fill.clone();
+            let original = fill.extras().unwrap().as_ptr();
+            scroll(&mut grid, requested, fill);
+
+            let count = requested.min(bottom - top + 1);
+            let ejected = if up && top == 0 && bottom == grid.rows - 1 { count } else { 0 };
+            let kept = usize::from(ejected).min(limit);
+            assert_eq!(grid.lines_scrolled(), u64::from(ejected));
+            assert_eq!(grid.scrollback_len(), kept);
+            assert!(grid
+                .scrollback_iter()
+                .eq(&before[usize::from(ejected) - kept..usize::from(ejected)]));
+            assert_eq!(grid.revision() != revision, count != 0);
+            assert_eq!(grid.content_seq() != seq, count != 0);
+            let mut payloads = HashSet::new();
+            let mut clone_location = None;
+            for row in 0..grid.rows {
+                let shifted = (top..=bottom).contains(&row) && count != 0;
+                assert_eq!(grid.is_row_dirty(row), shifted);
+                let source = if !shifted {
+                    Some(row)
+                } else if up {
+                    (row + count <= bottom).then_some(row + count)
+                } else {
+                    row.checked_sub(count).filter(|source| *source >= top)
+                };
+                let line = grid.row(row);
+                if let Some(source) = source {
+                    assert_eq!(line, &before[usize::from(source)]);
+                    continue;
+                }
+                assert!(!line.soft_wrapped_from_previous());
+                assert_eq!(
+                    grid.row_content_seq_at_abs(kept as u64 + u64::from(row)),
+                    Some(grid.content_seq())
+                );
+                for (column, cell) in line.iter().enumerate() {
+                    assert_eq!(cell, &expected);
+                    let payload = cell.extras().unwrap().as_ptr();
+                    assert!(payloads.insert(payload), "each exposed cell owns its marks");
+                    if payload != original {
+                        clone_location = Some((row, column));
+                    }
+                }
+            }
+            assert_eq!(payloads.len(), usize::from(count) * 4);
+            assert_eq!(
+                payloads.contains(&original),
+                count != 0,
+                "limit={limit} pinned={pinned} requested={requested}"
+            );
+            if let Some((row, column)) = clone_location {
+                let cell = &mut grid.row_mut(row)[column];
+                cell.set_hyperlink(None);
+                cell.set_extras(None);
+                assert_eq!(
+                    grid.rows_iter().flat_map(Line::iter).filter(|cell| **cell == expected).count(),
+                    payloads.len() - 1
+                );
+            }
+            if let Some(view) = view {
+                for (index, saved) in before.iter().enumerate() {
+                    assert_eq!(view.row_at_abs(index as u64), Some(saved));
+                    assert_eq!(
+                        view.row_content_seq_at_abs(index as u64),
+                        Some(saved.content_seq())
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Upward rotation transfers one payload across all exposed rows, including history ejects.
+#[test]
+fn scroll_fill_transfer_up() {
+    check_scroll_fill_transfer(0, 4, true, Grid::scroll_up_with);
+}
+
+/// Full-height margins must forward the owned fill and preserve upward history routing.
+#[test]
+fn scroll_fill_transfer_full_region_up() {
+    check_scroll_fill_transfer(0, 4, true, |grid, count, fill| {
+        grid.scroll_region_up_with(0, 4, count, fill)
+    });
+}
+
+/// Downward rotation reuses the fill without sending the discarded bottom rows to history.
+#[test]
+fn scroll_fill_transfer_down() {
+    check_scroll_fill_transfer(0, 4, false, Grid::scroll_down_with);
+}
+
+/// A partial upward scroll transfers the fill inside the margins only.
+#[test]
+fn scroll_fill_transfer_region_up() {
+    check_scroll_fill_transfer(1, 3, true, |grid, count, fill| {
+        grid.scroll_region_up_with(1, 3, count, fill)
+    });
+}
+
+/// A partial downward scroll transfers the fill inside the margins only.
+#[test]
+fn scroll_fill_transfer_region_down() {
+    check_scroll_fill_transfer(1, 3, false, |grid, count, fill| {
+        grid.scroll_region_down_with(1, 3, count, fill)
+    });
+}
+
+/// Writing past the margin wraps a real wide pair. It moves intact into history or
+/// recycles into a clean fill row, without changing the pair or wrap in a held view.
+#[test]
+fn scroll_fill_transfer_wide_wrap_geometry() {
+    for limit in [0, 2] {
+        for pinned in [false, true] {
+            let mut grid = Grid::new(4, 2);
+            grid.set_scrollback_limit(limit);
+            for character in "abcd界".chars() {
+                grid.put_char(character, Color::Default, Color::Default, CellFlags::empty());
+            }
+            let wide = grid.row(1).clone();
+            assert!(wide.soft_wrapped_from_previous());
+            assert!(wide[0].flags.contains(CellFlags::WIDE));
+            assert!(wide[1].flags.contains(CellFlags::WIDE_CONT));
+            let view = pinned.then(|| grid.freeze_view(None));
+            let fill = rich_scroll_fill();
+            grid.scroll_up_with(1, fill.clone());
+            assert_eq!(grid.row(0), &wide);
+            grid.scroll_up_with(1, fill.clone());
+            assert_eq!(grid.scrollback_len(), limit);
+            if limit != 0 {
+                assert_eq!(grid.scrollback_row(1), Some(&wide));
+            }
+            for row in grid.rows_iter() {
+                assert!(!row.soft_wrapped_from_previous());
+                assert_eq!(row.len(), 4);
+                assert!(row.iter().all(|cell| *cell == fill));
+            }
+            if let Some(view) = view {
+                assert_eq!(view.row_at_abs(1), Some(&wide));
+                assert_eq!(view.row_content_seq_at_abs(1), Some(wide.content_seq()));
+            }
+        }
+    }
+}
+
+/// A wide pair alone cannot pay for runs. Trimming keeps one suffix cell in history,
+/// leaving 77 matching payloads in the released buffer and three columns to fill.
+#[test]
+fn scroll_fill_transfer_matching_trim() {
+    let mut grid = Grid::new(80, 1);
+    grid.put_char('界', Color::Default, Color::Default, CellFlags::empty());
+    let fill = rich_scroll_fill();
+    grid.row_mut(0).fill_range(2, 80, fill.clone());
+    let seed = grid.row(0).clone();
+    assert!(seed[0].flags.contains(CellFlags::WIDE));
+    assert!(seed[1].flags.contains(CellFlags::WIDE_CONT));
+    let buffer = std::ptr::from_ref(&grid.row(0)[0]);
+    let marks = |cell: &Cell| cell.extras().unwrap().as_ptr();
+    let suffix: HashSet<_> = grid.row(0).iter().skip(2).map(marks).collect();
+    assert_eq!(suffix.len(), 78);
+    let original = marks(&fill);
+    grid.scroll_up_with(1, fill);
+
+    let stored = grid.scrollback_row(0).unwrap();
+    assert!(stored.is_trimmed());
+    assert_eq!(stored, &seed);
+    let blank = grid.row(0);
+    assert!(blank.storage().is_flat());
+    assert_eq!(std::ptr::from_ref(&blank[0]), buffer);
+    assert!(blank.iter().all(|cell| *cell == seed[2]));
+    let payloads: HashSet<_> = blank.iter().map(marks).collect();
+    assert_eq!(payloads.len(), 80);
+    assert_eq!(payloads.intersection(&suffix).count(), 77);
+    assert!(payloads.contains(&original), "new columns must retain the incoming marks");
+}
+
 /// A plain cell holding `character`.
 fn plain(character: char) -> Cell {
     Cell::plain(character, Color::Default, Color::Default, CellFlags::empty())
