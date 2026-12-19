@@ -158,6 +158,16 @@ The app then:
 6. replays queued OS-drag payloads;
 7. records `Ready` breadcrumbs.
 
+The performance harness's `startup` phase ends at the first `about_to_wait`
+after any successful main-window presentation. That barrier does not prove
+usable content or warm reuse. The hosted macOS [launch checkpoint](Development-and-Release#comparing-adjacent-commits)
+records process creation, native visibility, terminal content, shell readiness
+and echo separately. Content and echo require the same active pane, parser,
+row stamp and geometry around one successful native redraw, with the row emitted
+and the target cell inside the presented damage. This is a guarded observation,
+not a pixel readback. A new window creates its own renderer; warm tear-out must
+adopt the specific pooled window and transfer the same pane.
+
 ### Window, tab, and pane ownership
 
 ```mermaid

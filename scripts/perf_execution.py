@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import stat
 import threading
+import time
 
 import perf_focus
 import perf_font_diagnostics
@@ -113,6 +114,11 @@ def execute_run(plan: perf_outcomes.RunPlan, host: perf_outcomes.Host, evidence:
     # Resolve this runtime-only dependency after module initialization.
     import perf_build_policy
     import perf_result_schema
+    startup = (plan.scenario.id, plan.variant) == ("S1", "startup")
+    if startup and (host.platform != "darwin" or perf_focus.has_user_session(host.environ) or not plan.short or plan.smoke):
+        raise ValueError("startup requires the hosted macOS checkpoint")
+    windows = perf_watcher.mac_visible_windows() if startup else None
+    visible = {}
     evidence.mkdir(parents=True)
     scratch = perf_scenarios.new_scratch_path(host.temp_root, plan.scenario.id, plan.variant)
     # The snapshot comes before the sentinel, so a write between them reads as a change, never as an old file.
@@ -143,6 +149,16 @@ def execute_run(plan: perf_outcomes.RunPlan, host: perf_outcomes.Host, evidence:
         if watcher.harness_pid is not None:
             samples.append(perf_linux_focus.sample_x11(watcher, host.environ, host.gate.SMOKE_RUNNER.run_command))
 
+    def observe_startup() -> None:
+        # Stop sampling before teardown. A final scan cannot supply an external start identity.
+        watcher.poll()
+        if not watcher.footprints and not thread_problems:
+            try:
+                watcher.sample_startup(visible, windows, time.time_ns)
+            except Exception as error:
+                # Observation failure invalidates timing but must not stop serving session custody.
+                thread_problems.append(f"startup visibility failed: {error}")
+
     if plan.pane_matrix is not None:
         argv = (str(plan.binary), "--pane-matrix", plan.pane_matrix, "--managed", "--harness-hash", plan.harness_hash, str(scratch))
     else:
@@ -154,8 +170,9 @@ def execute_run(plan: perf_outcomes.RunPlan, host: perf_outcomes.Host, evidence:
     step_result = None
     with ExitStack() as teardown:
         try:
-            threads.append(perf_watcher.run_periodically(watcher.poll, perf_watcher.WATCH_INTERVAL_S, stop,
-                                                         thread_problems, "run watcher"))
+            threads.append(perf_watcher.run_periodically(observe_startup if startup else watcher.poll,
+                                                         0.005 if startup else perf_watcher.WATCH_INTERVAL_S,
+                                                         stop, thread_problems, "run watcher"))
             threads.append(perf_watcher.run_periodically(sample_linux if linux else sampler.sample,
                                                          perf_watcher.WATCH_INTERVAL_S if linux else perf_focus.FRONT_SAMPLE_INTERVAL_S,
                                                          stop, thread_problems, "front sampler"))
@@ -224,7 +241,8 @@ def execute_run(plan: perf_outcomes.RunPlan, host: perf_outcomes.Host, evidence:
                     parsed = perf_pane_driver.read_object(kept / "result.json")
                     perf_pane_driver.check_native(parsed, plan.pane_matrix, plan.side, plan.harness_hash, watcher.harness_pid)
                 else:
-                    parsed = json.loads((kept / "result.json").read_text(encoding="utf-8"))
+                    parsed = json.loads((kept / "result.json").read_text(encoding="utf-8"),
+                                        object_pairs_hook=perf_guard_release._unique if startup else None)
             except (OSError, ValueError) as error:
                 schema = [f"result.json cannot be parsed: {error}"]
             else:
@@ -242,6 +260,16 @@ def execute_run(plan: perf_outcomes.RunPlan, host: perf_outcomes.Host, evidence:
                                              guard_correlation_schema=plan.guard_correlation_schema,
                                              scope=(plan.scenario.id, plan.variant))
                 data = parsed if isinstance(parsed, dict) else None
+        external = {}
+        if startup:
+            external = dict(harness_pid=watcher.harness_pid, launch_unix_s=launch_unix_s,
+                            start=watcher.harness_start, visible_unix_ns=visible)
+            if not schema and data and data.get("status") == "valid":
+                schema.extend(perf_result_schema.bind_startup(data, external))
+                if set(watcher.acked) != {"0", "1", "2", "3"}:
+                    schema.append("startup did not acknowledge exactly four role sessions")
+                if not schema:
+                    data["startup_external"] = external
         typing_windows = {} if plan.counters and plan.scenario.id == "S13" else None
         typing_take = {} if release_bounds else None
         phases = data.get("phases") if data is not None and plan.pane_matrix is None else None
@@ -297,7 +325,7 @@ def execute_run(plan: perf_outcomes.RunPlan, host: perf_outcomes.Host, evidence:
         perf_outcomes._write_json(evidence / "outcome.json", {
             "kind": kind, "reasons": reasons, "side": plan.side, "scenario": plan.scenario.id, "variant": plan.variant,
             "argv": list(argv), "status": step_result.status, "exit_code": step_result.exit_code,
-            "launch_unix_s": launch_unix_s, "harness_pid": watcher.harness_pid, "deadline": watcher.deadline,
+            "launch_unix_s": launch_unix_s, "harness_pid": watcher.harness_pid, "deadline": watcher.deadline, **external,
             "focus_problems": focus.problems, "focus_notes": focus.notes, "foreground_changes": focus.changes,
             "renderer": renderer, "watcher_problems": outcome.watcher_problems,
             "schema_problems": schema, "log": str(step_result.log_path)})

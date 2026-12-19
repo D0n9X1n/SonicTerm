@@ -46,7 +46,8 @@ macOS 与 Windows runner 上运行，两个平台都运行帧计数器组。`pla
 `.github/workflows/perf-adjacent.yml`（`Adjacent commit comparison`）只在给同仓库的 pull request
 添加 `perf-adjacent` 标签时运行。它在 `v1.5.8` 到该 pull request 的 head 之间，沿第一父提交链
 选取两个相邻提交，用 head 的测试工具测量两者。七个任务覆盖 macOS 与 Windows 的全部 `full`
-分区以及固定的 Linux 软件渲染对比。汇总任务核对当前 head，重新验证同一次尝试的全部证据，
+分区以及固定的 Linux 软件渲染对比。仅相邻提交对比的 macOS S2 分区另测启动与创建标签页时的输入。
+汇总任务核对当前 head，重新验证同一次尝试的全部证据，
 包括 Linux 的结果。通过只表示证据完整，不表示某个版本更快。
 选择方式与结果解读见[开发与发布](Development-and-Release-zh-CN#对比相邻提交)。
 

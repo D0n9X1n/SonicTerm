@@ -107,6 +107,8 @@ pub(crate) fn run(request: &RunArgs, allocation_counter: Option<fn() -> u64>) ->
     #[cfg(not(windows))]
     let foreground_lock_failure: Option<String> = None;
     let started = Instant::now();
+    #[cfg(target_os = "macos")]
+    let launch = (request.variant == "startup").then(|| startup::Launch::new(started));
     let Some(plan) = request
         .matrix
         .map(scenarios::MatrixCell::plan)
@@ -174,6 +176,11 @@ pub(crate) fn run(request: &RunArgs, allocation_counter: Option<fn() -> u64>) ->
     let proxy = event_loop.create_proxy();
     let roles = plan.roles.len();
     let sentinels = (0..roles).map(|role| workload::sentinel_line(role, &prepared.nonce)).collect();
+    #[cfg(target_os = "macos")]
+    let launch = launch.map(|mut trace| {
+        trace.nonce = prepared.nonce;
+        trace
+    });
     // The shared clock epoch is set first, so startup's start converts; the boundary does not move.
     crate::guard_transport::api::bootstrap_epoch();
     // Startup is measured from just before the App is built.
@@ -194,6 +201,8 @@ pub(crate) fn run(request: &RunArgs, allocation_counter: Option<fn() -> u64>) ->
         install_counting_taskbar_progress(&mut app);
     }
     let mut probe = Probe {
+        #[cfg(target_os = "macos")]
+        launch,
         #[cfg(target_os = "linux")]
         linux: Some(linux::Linux::default()),
         sentinels,
@@ -236,10 +245,14 @@ pub(crate) fn run(request: &RunArgs, allocation_counter: Option<fn() -> u64>) ->
     #[cfg(not(any(target_os = "linux", all(test, unix))))]
     let mut document = result.to_json();
     probe.append_matrix(&mut document);
+    #[cfg(target_os = "macos")]
+    if let Some(launch) = &probe.launch {
+        document["startup"] = launch.document();
+    }
     let text = serde_json::to_string_pretty(&document).unwrap_or_else(|_| document.to_string());
     if let Err(error) = write_atomic(&probe.scratch.join("result.json"), text.as_bytes()) {
         eprintln!("perf_scenarios: cannot write result.json: {error}");
-        if cfg!(target_os = "linux") || request.matrix.is_some() {
+        if cfg!(target_os = "linux") || request.matrix.is_some() || request.variant == "startup" {
             return Status::Invalid.exit_code();
         }
     }
@@ -319,6 +332,10 @@ pub(super) fn prepare_scratch(
     }
     #[cfg(target_os = "macos")]
     for role in 0..plan.roles.len() {
+        if plan.variant == "startup" {
+            // When: startup shells launch independently, no GO FIFO is read or needed.
+            break;
+        }
         // Each role script blocks reading its GO FIFO, so GO releases it at once, with no poll.
         let marker = scratch.join(format!("go/{role}"));
         let made = std::process::Command::new("mkfifo").arg(&marker).status();

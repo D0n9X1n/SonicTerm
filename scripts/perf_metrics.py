@@ -113,6 +113,21 @@ def run_metrics(outcome: perf_outcomes.RunOutcome) -> dict[tuple[str, str, str],
     import perf_result_schema
     result = outcome.result or {}
     metrics: dict[tuple[str, str, str], object] = {}
+    if external := result.get("startup_external"):
+        trace = result["startup"]
+        origin = trace["origin_unix_ns"]
+        for case in trace["cases"]:
+            kind = case["kind"]
+            start = (perf_result_schema.startup_created_ns(external["start"]) - origin
+                     if kind == "cold" else case["start_ns"])
+            if kind != "tab":
+                visible = external["visible_unix_ns"][str(case["window"])] - origin
+                metrics[(f"{kind} visible", "ms", "run")] = (visible - start) / 1e6
+            for endpoint in ("content", "shell", "inject", "echo"):
+                metrics[(f"{kind} {endpoint}", "ms", "run")] = (case[endpoint + "_ns"] - start) / 1e6
+            metrics[(f"{kind} input to echo", "ms", "run")] = (case["echo_ns"] - case["inject_ns"]) / 1e6
+        existing = trace["existing"]
+        metrics[("existing input to echo", "ms", "run")] = (existing["echo_ns"] - existing["inject_ns"]) / 1e6
     trim_run = trim_experiment_run(result)
     for phase in result.get("phases") or []:
         name = phase.get("name")
@@ -143,6 +158,9 @@ def run_metrics(outcome: perf_outcomes.RunOutcome) -> dict[tuple[str, str, str],
                 metrics[(f"{name} CPU", "s", "run")] = phase["cpu_user_s"] + phase["cpu_system_s"]
             continue
         if kind == "transition":
+            if result.get("startup_external") and name == "startup" and phase.get("allocations_per_frame"):
+                # The launch-only plan has no sustained phase; keep the counting build's redraw samples separate.
+                metrics[("startup allocations per frame", "count", "frame")] = phase["allocations_per_frame"]
             receipt = phase.get("search_receipt")
             if isinstance(receipt, dict) and name in ("edit-only", "revision-only", "revision-edit"):
                 origin = "PTY trigger" if name == "revision-only" else "edit"
@@ -321,6 +339,22 @@ def _rows(label: str, base: SideRuns, head: SideRuns, extract: Callable[[perf_ou
             figures.append(summary.median)
         rows.append([label, f"{name} ({unit})", cells[0], cells[1], percent_change(*figures)])
     return rows
+
+
+def checkpoint_p99(label: str, base: SideRuns, head: SideRuns) -> list[str]:
+    """Use the same pooled credited samples and per-run range as the control's p95."""
+    cells, figures = [], []
+    for side in (base, head):
+        runs = [perf_latency_schema.latency_values((outcome.result or {}).get("latency")) for outcome in side.outcomes]
+        if side.blocked or side.failed or not runs or not all(runs):
+            cells.append(_missing_cell(side))
+            figures.append(None)
+            continue
+        value = perf_statistics.nearest_rank([sample for run in runs for sample in run], 99)
+        tails = [perf_statistics.nearest_rank(run, 99) for run in runs]
+        cells.append(f"{value:.2f} ({min(tails):.2f}–{max(tails):.2f})")
+        figures.append(value)
+    return [label, "keypress-to-present latency p99 (ms)", *cells, percent_change(*figures)]
 
 
 def latency_coverage(side: SideRuns) -> tuple[int, int] | None:

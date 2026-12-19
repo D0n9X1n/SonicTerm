@@ -197,6 +197,10 @@ class AdjacentTests(unittest.TestCase):
         expected.append(dict(platform="Linux", runner="ubuntu-latest", partition="full-software",
                              selection="--require-base --short --runs 2 --scenario S2 S3 S7"))
         self.assertEqual(len(expected), 7)
+        # Only the isolated macOS S2 control shard adds launch and foreground typing during spawn.
+        control, = [job for job in expected if job["platform"] == "macOS" and "S2" in job["selection"].split()]
+        self.assertEqual(control["partition"], "full-2")
+        control["selection"] += " --scenario S1/startup S2/spawn --laps-scenario S1/startup --laps-runs 2 --alloc"
         self.assertEqual(plan["shards"], expected)
 
     def test_merge_first_parent_and_campaign_tip_are_valid_candidates(self):

@@ -263,7 +263,8 @@ class AdjacentWorkflowTests(unittest.TestCase):
         receipt = self.populate()
         passed, text = self.aggregate()
         self.assertTrue(passed)
-        for field in ("111", "580", "campaign", self.outputs["harness_hash"], self.outputs["parent"], self.outputs["candidate"]):
+        # Six additional sets require 42 accepted trials without replacing a full-profile attempt.
+        for field in ("117", "622", "campaign", self.outputs["harness_hash"], self.outputs["parent"], self.outputs["candidate"]):
             self.assertIn(field, text)
         for job in self.planned["shards"]:
             self.assertIn(f"{job['platform']}/{job['partition']}", text)

@@ -187,6 +187,8 @@ impl Probe {
         Self {
             app,
             matrix: plan.matrix.map(matrix::Matrix::new),
+            #[cfg(target_os = "macos")]
+            launch: None,
             plan: Arc::new(plan),
             request,
             scratch,

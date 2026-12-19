@@ -72,6 +72,12 @@ impl Probe {
             let stage = self.stage;
             match stage {
                 Stage::Startup | Stage::Done => return,
+                #[cfg(target_os = "macos")]
+                Stage::Setup { .. } if self.launch.is_some() => {
+                    if let Err(reason) = self.advance_launch(event_loop) {
+                        self.invalidate(event_loop, reason.into());
+                    }
+                }
                 Stage::Setup { next_action } => self.advance_setup(event_loop, next_action),
                 Stage::Acks => self.advance_acks(event_loop),
                 Stage::Ready => self.advance_ready(event_loop),

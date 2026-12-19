@@ -43,6 +43,12 @@ def expected_sets(platform: str, partition: str) -> dict[tuple[str, str, str], i
         for dataset in perf_shards.permitted_datasets(part, variant):
             count = requested[dataset]
             expected[platform.lower(), label, dataset] = min(count, SHORT_CAPS.get(label, count))
+    if (platform, partition) == ("macOS", "full-2"):
+        for label in ("S1/startup", "S2/spawn"):
+            expected["macos", label, "timed"] = profile.runs
+            expected["macos", label, "counters"] = profile.counters_runs
+        expected["macos", "S1/startup", "alloc"] = profile.runs
+        expected["macos", "S1/startup", "laps"] = 2
     return expected
 
 

@@ -1,8 +1,8 @@
 //! Generated role scripts, deterministic fixtures and the scratch configuration.
 //!
 //! Every pane's shell is one generated `/bin/sh` script. It claims the next role, starts the
-//! cleanup anchor, records its session, waits for the acknowledgement and GO, runs its workload
-//! and prints a completion sentinel. Fixtures come from a seeded generator, so both sides of a
+//! cleanup anchor and records its session. Ordinary workloads wait for acknowledgement and GO;
+//! launch waits for acknowledgement before input. Fixtures come from a seeded generator, so both sides of a
 //! comparison read the same bytes without any fixture file being stored in the repository.
 //!
 //! On Windows there is no `/bin/sh`, so the harness binary itself is every pane's shell:
@@ -140,8 +140,8 @@ pub(crate) fn logging_filter(laps: bool, counters: bool) -> Option<String> {
 /// The `/bin/sh` script every pane runs as its shell.
 ///
 /// It ignores its arguments (macOS adds login arguments), claims the next role with `mkdir`,
-/// starts the cleanup anchor, records its session, waits for the acknowledgement and GO, then
-/// runs its role's workload. The anchor is double-forked: launchd becomes its parent while it
+/// starts the cleanup anchor and records its session before executing the role. Only the launch
+/// checkpoint starts its shell before ACK. The anchor is double-forked: launchd becomes its parent while it
 /// stays in the leader's process group and session, ignores SIGHUP and holds no PTY descriptor,
 /// so the session id cannot be reused while it lives.
 #[cfg(any(unix, test))]
@@ -160,6 +160,23 @@ pub(crate) fn role_script(plan: &Plan, scratch: &str, nonce: &str) -> String {
         "tty_name=$(tty 2>/dev/null) || tty_name=none".to_owned(),
         r#"printf '{"role":%s,"leader_pid":%s,"anchor_pid":%s,"tty":"%s"}\n' "$role" "$$" "$anchor_pid" "$tty_name" > "$scratch/sessions/$role.json.tmp""#.to_owned(),
         r#"mv "$scratch/sessions/$role.json.tmp" "$scratch/sessions/$role.json""#.to_owned(),
+    ] {
+        script.push_str(&line);
+        script.push('\n');
+    }
+    if variant == "startup" {
+        // When: startup measures the shell itself, publish custody first but gate only input on ACK.
+        // The role banner can present before zsh starts; the nonce prompt comes only from zsh.
+        script.push_str(&format!(
+            r#"[ "$role" -lt 4 ] || exit 1
+printf 'PERF_DONE %s {nonce}\n' "$role"
+export PS1="perf-$role-{nonce}> "
+exec /bin/zsh -f
+"#
+        ));
+        return script;
+    }
+    for line in [
         r#"while [ ! -e "$scratch/acks/$role" ]; do sleep 0.05; done"#.to_owned(),
         r#"printf 'READY %s\n' "$role""#.to_owned(),
         r#"if [ -p "$scratch/go/$role" ]; then read -r _go < "$scratch/go/$role"; else while [ ! -e "$scratch/go/$role" ]; do sleep 0.05; done; fi"#.to_owned(),

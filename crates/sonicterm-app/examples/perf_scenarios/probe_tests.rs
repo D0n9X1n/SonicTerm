@@ -706,6 +706,32 @@ pub(super) fn typing_probe(scenario: &'static str, variant: &'static str) -> (Pr
     (probe, pane)
 }
 
+/// An early blank present, the custody handshake, and even a later real shell prompt in the
+/// parser cannot certify content or input on a headless window without a presenting renderer.
+#[test]
+fn startup_checkpoint_rejects_blank_and_parser_only_success() {
+    for output in [b"".as_slice(), b"READY 0\r\n", b"PERF_DONE 0 0123456789abcdef\r\nperf$ a"] {
+        let (mut probe, pane) = typing_probe("S2", "default");
+        let main = sonicterm_app::app::synthetic_main_window_id();
+        probe.main_id = Some(main);
+        probe.role_panes = vec![pane];
+        probe.request.scenario = "S1";
+        probe.request.variant = "startup";
+        probe.request.managed = true;
+        probe.request.short = true;
+        let mut plan = scenarios::plan_for("S1", "default", true, Host::Posix).unwrap();
+        plan.variant = "startup";
+        probe.plan = Arc::new(plan);
+        probe.first_present = true;
+        probe.startup_endpoint = Some(Instant::now());
+        probe.app.__test_publish_pane_output(main, pane, output);
+        probe.outcome = Some((Status::Valid, None));
+        let result = probe.result(true);
+        assert_eq!(result.status, Status::Invalid);
+        assert!(result.invalid_reason.unwrap().contains("startup"));
+    }
+}
+
 /// Settle the open sample from a presenting dispatch observed now, with snapshots read now.
 pub(super) fn credit_now(probe: &mut Probe) {
     let started = Instant::now();

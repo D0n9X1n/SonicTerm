@@ -538,6 +538,8 @@ struct Probe {
     plan: Arc<Plan>,
     request: RunArgs,
     matrix: Option<matrix::Matrix>,
+    #[cfg(target_os = "macos")]
+    launch: Option<Box<startup::Launch>>,
     scratch: PathBuf,
     sentinels: Vec<String>,
     allocation_counter: Option<fn() -> u64>,
@@ -867,6 +869,10 @@ mod linux;
 #[cfg(test)]
 #[path = "probe_tests.rs"]
 mod probe_tests;
+
+#[cfg(target_os = "macos")]
+#[path = "probe_startup.rs"]
+mod startup;
 
 #[path = "probe_matrix.rs"]
 mod matrix;

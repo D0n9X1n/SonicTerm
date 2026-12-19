@@ -176,6 +176,33 @@ run and attempt, not the direction of the performance change. If a job fails,
 rerun the **whole** workflow. A changed head needs a fresh selection. This is
 separate from `perf-full` and `perf-pane-snapshot` and replaces neither.
 
+The adjacent macOS `full-2` job keeps the full S2 control. It adds `S2/spawn`
+and a private `S1/startup` checkpoint, each with five timed and two counters
+runs per side. Only startup adds two debug laps runs and five allocation runs
+per side. These are separate datasets, not timing samples. The seven jobs
+require 117 sets and 622 accepted trials. Ordinary PR and release profiles and
+budgets do not change.
+
+`S1/startup` starts a fresh example process, not a cold OS cache or the packaged
+application. The driver reads the live session leader's creation time from
+`libproc`. It samples WindowServer's on-screen list by PID and native window
+number, checking the same process before and after each sample. Visibility is
+the first observation, not scanout. `outcome.json` holds that evidence;
+`scratch/result.json` holds the Unix origin and monotonic offsets in ns.
+A clock mismatch, missing observation or incomplete shell invalidates the run.
+
+The four rows start at process creation, `NewTab`, `NewTab` followed by tear-out
+into a verified prewarmed window, and `NewWindow`, respectively. Prewarming is
+outside the warm interval. A tab reuses its window. Each role starts `/bin/zsh -f`
+after recording its anchored session. The first content is a guarded redraw of
+its role and nonce banner. The shell's own nonce prompt is observed separately
+in the grid. Neither waits for the driver to poll. Input waits for both and for
+session acknowledgement. The harness checks the first IME echo and a second
+input in the original pane after the other launches. Check prompt, injection,
+echo and retained-window latency alongside content, and S2 versus `S2/spawn`
+coverage, p95 and p99 alongside `pane_create_ms`. A faster blank frame or work
+shifted to input is not a gain. The aggregate checks evidence, not speed.
+
 ### Running a comparison
 
 On macOS or Windows, run it from the repository root:
@@ -1177,7 +1204,7 @@ display with its refresh rate and scale.
 | --- | --- |
 | `S2/flood` | S3's flood runs in the first pane while S2's typing goes to a split pane's shell. |
 | `S2/glide` | macOS only, one short run a side. S2's typing with `cursor_animation = "smooth"` in the scratch config, so every echo glides the cursor to its new cell. The counters set's `damage_permille_sum` over `damaged_frames` is the share of the surface a glide frame repaints. |
-| `S2/spawn` | Release comparisons only, on macOS. S2's typing with a tab opened through `Action::NewTab` after every tenth character, then `Action::ActivateTab(0)` back to the typing pane, so each pane is created on the event loop while that character's echo is pending. The counters set reports each creation as `pane_create_ms`; the echo p95 and p99 against `S2`'s are what creating panes cost typing. |
+| `S2/spawn` | Release and adjacent comparisons on macOS only. S2's typing with a tab opened through `Action::NewTab` after every tenth character, then `Action::ActivateTab(0)` back to the typing pane, so each pane is created on the event loop while that character's echo is pending. The counters set reports each creation as `pane_create_ms`; the echo p95 and p99 against `S2`'s are what creating panes cost typing. |
 | `S6/flood` | S6's pointer sweep during an S3 flood. |
 | `S6/selection-drag` | On a screen of static dense text, a repeated press, move across the grid, and release for 10 s, inside the grid area only. |
 | `S6/rest` | The role prints a URL and the absolute path of a file it creates, then streams `date` lines inside a scroll region (DECSTBM) that starts below those rows. The pointer rests on the path row for a 1 s `warmup` and a 10 s `rest` phase, so the hovered rows stay unchanged while other rows stream, then on a streaming row for a 10 s `tail` phase. Each parked phase starts only when the fixture is displayed on the live primary screen and the pointer resolves to its own cell (a path cell for `warmup` and `rest`, a streaming-region cell for `tail`). Each must present frames and see the streamed rows advance while its screen, viewport and fixture rows stay the ones it started on; a repaint of a fixture row, even with the same text, makes the run invalid. `tail`'s pointed row must change. With counters on, `rest` must hit the hover cache and run no detection and submit no probe after warm-up, and `tail` must run detections. The hover counters are App counters a base older than them lacks, so the comparison gives head-side counter evidence and a both-sides timing and CPU comparison, not a before/after detection delta. |

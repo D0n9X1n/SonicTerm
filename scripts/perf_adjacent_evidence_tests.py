@@ -31,6 +31,15 @@ class AdjacentEvidenceTests(unittest.TestCase):
         for platform, shards in sizes.items():
             for index, size in enumerate(shards, 1):
                 expected = self.reader.expected_sets(platform, f"full-{index}")
+                # Strip only the additional checkpoint sets; every ordinary partition must still match.
+                if platform == "macOS" and index == 2:
+                    for label in ("S1/startup", "S2/spawn"):
+                        self.assertEqual(expected.pop(("macos", label, "timed"), None), 5)
+                        self.assertEqual(expected.pop(("macos", label, "counters"), None), 2)
+                    self.assertEqual(expected.pop(("macos", "S1/startup", "laps"), None), 2)
+                    self.assertEqual(expected.pop(("macos", "S1/startup", "alloc"), None), 5)
+                    self.assertEqual(expected["macos", "S2/default", "timed"], 5)
+                    self.assertEqual(expected["macos", "S2/default", "counters"], 2)
                 self.assertEqual((len(expected), 2 * sum(expected.values())), size)
                 total_sets += len(expected)
                 total_trials += 2 * sum(expected.values())

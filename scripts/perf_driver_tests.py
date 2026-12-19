@@ -160,6 +160,38 @@ class CompareHarness:
 
 
 class CompareDriverTests(CompareHarness, unittest.TestCase):
+    def test_startup_shard_counts_allocations_only_for_launch_and_reports_both_typing_tails(self):
+        # Inject the verified edge at the tree-preparation boundary. Keep selection, sets, plans and report real.
+        from perf_adjacent import Edge
+        prepare = perf_driver.prepare_trees
+        listing = {"schema_version": 1, "scenarios": [perf_build_tests.LIST_JSON["scenarios"][0],
+                   dict(id="S2", variants=["default", "spawn"], title="Typing", timeout_s=120, short_timeout_s=30)]}
+        controls = ("S1/default", "S2/default", "S2/spawn")
+        for platform, partition, checkpoint in (("macOS", "full-2", True), ("macOS", "full-1", False),
+                                                 ("Windows", "full-2", False)):
+            def prepared(args, *rest):
+                shas, trees, digest = prepare(args, *rest)
+                args.adjacent = Edge("3" * 40, digest, shas["base"], shas["head"], platform, partition)
+                return shas, trees, digest
+
+            selected = (*controls, "S1/startup") if checkpoint else controls
+            with self.subTest(platform=platform, partition=partition), \
+                    mock.patch.object(perf_driver, "prepare_trees", side_effect=prepared):
+                code, _, _, plans, _, out = self.compare(options=("--short", "--alloc"), listing=listing,
+                                                         scenarios=selected)
+                self.assertEqual(code, 0)
+                counted = ("S1/startup",) if checkpoint else selected
+                self.assertCountEqual([(plan.side, f"{plan.scenario.id}/{plan.variant}", plan.binary.name)
+                                       for plan in plans],
+                                      [(side, label, example) for side in ("base", "head")
+                                       for example, labels in ((perf_settings.HARNESS_EXAMPLE, selected),
+                                                               (perf_settings.ALLOC_EXAMPLE, counted))
+                                       for label in labels])
+                report = (out / "comparison.md").read_text(encoding="utf-8")
+                tails = [line.split("|")[1].strip() for line in report.splitlines()
+                         if "keypress-to-present latency p99 (ms)" in line]
+                self.assertCountEqual(tails, ["S2/default", "S2/spawn"] if checkpoint else [])
+
     def test_the_counters_set_runs_on_the_head_only_after_the_timed_set(self):
         # Only the head declares perf-counters: it builds with it and runs a head-only counters set after the
         # timed set, and the base and change cells read n/a.

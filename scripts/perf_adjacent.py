@@ -86,7 +86,12 @@ def plan(event: dict, *, event_name: str, repository: str, ref: str, root: Path,
     shards = []
     for platform, runner in (("macOS", "macos-15"), ("Windows", "windows-latest")):
         for job in perf_shards.matrix(profile, platform):
-            shards.append(dict(job, runner=runner, selection="--require-base --short " + job["selection"]))
+            selection = "--require-base --short " + job["selection"]
+            if platform == "macOS" and job["partition"] == "full-2":
+                if "S2" not in selection.split():
+                    raise ValueError("startup checkpoint needs the S2 control on the same runner")
+                selection += " --scenario S1/startup S2/spawn --laps-scenario S1/startup --laps-runs 2 --alloc"
+            shards.append(dict(job, runner=runner, selection=selection))
     # Linux's private display accepts only the fixed timed software workload.
     shards.append(dict(platform="Linux", partition="full-software", runner="ubuntu-latest",
                        selection="--require-base --short --runs 2 --scenario S2 S3 S7"))

@@ -276,6 +276,16 @@ fn parse_run_on(args: &[String], host: scenarios::Host) -> Result<RunArgs, Strin
         match arg.as_str() {
             "--variant" => {
                 let name = rest.next().ok_or("--variant needs a name")?;
+                #[cfg(target_os = "macos")]
+                if spec.id == "S1"
+                    && name == "startup"
+                    && host == scenarios::Host::Posix
+                    && hosted_runner()
+                {
+                    // When: hosted_runner admits the private checkpoint, keep it out of the public catalogue.
+                    set_once(&mut variant, "startup", "--variant")?;
+                    continue;
+                }
                 let listed = spec
                     .variants
                     .iter()
@@ -326,6 +336,18 @@ fn parse_run_on(args: &[String], host: scenarios::Host) -> Result<RunArgs, Strin
         capture_delivery,
         matrix: None,
     };
+    if request.variant == "startup"
+        && (!request.short
+            || !request.managed
+            || request.capture_delivery
+            || (laps && counters)
+            || !request.harness_hash.as_ref().is_some_and(|hash| {
+                hash.len() == 64 && !hash.bytes().any(|byte| byte.is_ascii_uppercase())
+            }))
+    {
+        // When: startup lacks a canonical managed checkpoint, refuse before opening any window.
+        return Err("startup requires a short managed run with a full harness hash".into());
+    }
     if request.capture_delivery {
         check_capture(&request, host)?;
     }

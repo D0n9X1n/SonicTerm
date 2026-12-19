@@ -242,11 +242,14 @@ def _unlisted_sets(artifact: Path, sets: list) -> list[str]:
     return [f"{label_dir}/{set_dir}" for label_dir, set_dir in found if (label_dir, set_dir) not in listed]
 
 
-def _parsed(where: str, raw: bytes | None) -> object:
+def _parsed(where: str, raw: bytes | None, *, startup: bool = False) -> object:
     """One evidence file's JSON, refused when it is absent or not JSON."""
     if raw is None:
         raise NotComparable(f"{where} is missing")
     try:
+        if startup:
+            from perf_guard_release import _unique
+            return json.loads(raw, object_pairs_hook=_unique)
         return json.loads(raw)
     except ValueError as error:
         raise NotComparable(f"{where}: {error}") from error
@@ -277,12 +280,13 @@ def _accepted_result(where: str, identity: dict, label: str, dataset: str, side_
     """The result of one accepted attempt: its outcome must be a valid, exit-0 run of this label and side, and
     its result must pass perf-compare's own validator under the run's capabilities, then name this run."""
     scenario, variant = label.split("/", 1)
-    outcome = _parsed(f"{where} outcome", files["outcome.json"])
+    startup = label == "S1/startup"
+    outcome = _parsed(f"{where} outcome", files["outcome.json"], startup=startup)
     if not isinstance(outcome, dict) or outcome.get("kind") != "valid" or outcome.get("side") != side_name \
             or (outcome.get("scenario"), outcome.get("variant")) != (scenario, variant) \
             or not compare._is_int(outcome.get("exit_code")) or outcome["exit_code"] != 0:
         raise NotComparable(f"{where} has an outcome that is not a valid, exit-0 {side_name} run of {label}")
-    result = _parsed(f"{where} result", files["scratch/result.json"])
+    result = _parsed(f"{where} result", files["scratch/result.json"], startup=startup)
     capabilities = identity["capabilities"]
     try:
         problems = compare.validate_result(
@@ -296,6 +300,11 @@ def _accepted_result(where: str, identity: dict, label: str, dataset: str, side_
     except (TypeError, AttributeError, ValueError, KeyError, OverflowError) as error:
         # When: the validator itself cannot read the result, the evidence is malformed, never a crash.
         raise NotComparable(f"{where} result cannot be validated: {type(error).__name__}: {error}") from error
+    if not problems and startup:
+        import perf_result_schema
+        if (result.get("laps") is not (dataset == "laps") or result.get("alloc_counting") is not (dataset == "alloc")):
+            raise NotComparable(f"{where}: wrong startup instrumentation")
+        problems = perf_result_schema.bind_startup(result, outcome)
     if problems:
         raise NotComparable(f"{where} result breaks the result schema: {problems[0]}")
     if capabilities["guard_correlation_schema"] is not None:
