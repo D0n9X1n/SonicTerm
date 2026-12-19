@@ -421,8 +421,10 @@ Closing search releases both the matcher and the index. The resource governor
 does not charge either.
 
 Incremental search refresh streams changed and appended rows in document order
-without building a temporary list of row numbers. Matcher scratch space and
-match buffers can still allocate.
+without building a temporary list of row numbers. Literal scans size four temporary
+buffers from the first scanned row's lead cells, excluding wide continuations.
+They reuse the buffers for that scan, growing them as needed for later rows,
+combining marks or lowercase expansions. Match buffers can still allocate.
 
 Outside the pane seams, the App's foreground-probe map holds at most one entry and
 one stored result per live pane, released with the pane, and at most one worker

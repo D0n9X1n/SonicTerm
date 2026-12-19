@@ -234,6 +234,11 @@ mod counted {
             self.0.clear();
         }
 
+        /// Reserve space for the first row without rounding up to a growth step.
+        pub(super) fn reserve_exact(&mut self, additional: usize) {
+            self.0.reserve_exact(additional);
+        }
+
         /// Append one entry.
         pub(super) fn push(&mut self, value: usize) {
             self.0.push(value);
@@ -295,6 +300,16 @@ impl RowText {
     /// lowercased unless `case_sensitive`; wide continuation cells carry no text.
     fn fill_literal(&mut self, row: &Row, case_sensitive: bool) {
         self.clear();
+        if self.leads.capacity() == 0 {
+            // Size the buffers from the first row's lead count, excluding wide continuations.
+            // Later rows, marks and expanding folds can grow the buffers.
+            let leads =
+                row.iter().filter(|cell| !cell.flags.contains(CellFlags::WIDE_CONT)).count();
+            self.leads.reserve_exact(leads);
+            self.scalars.reserve_exact(leads);
+            self.owner.reserve_exact(leads);
+            self.starts.reserve_exact(leads);
+        }
         for (col, cell) in row.iter().enumerate() {
             if cell.flags.contains(CellFlags::WIDE_CONT) {
                 // When: cell is the trailing half of a wide glyph, whose text belongs to its lead.
