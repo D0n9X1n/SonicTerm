@@ -400,6 +400,29 @@ fn app_with_wide_about() -> (App, WindowId) {
     (app, about_id)
 }
 
+/// Reflow and scroll the report while covered, without waking the native window.
+/// The headless name band witnesses the one real visibility ask on reveal.
+#[test]
+fn projected_idle_about_refit_waits_for_one_reveal_request() {
+    use crate::app::{
+        status_line::TestStripSettings, window_state::window_redraw_requests_for as asks,
+    };
+    let (mut app, owner) = app_with_wide_about();
+    app.registry.windows.get_mut(&owner).unwrap().test_strip_settings =
+        Some(TestStripSettings { band_view: Some(Default::default()), ..Default::default() });
+    app.handle_window_occlusion(owner, true);
+    let before = asks(&app.registry.windows[&owner]);
+    let previous = app.reports.about.laid_out_size;
+    resize_about_pane(&app, owner, 74, 24);
+    app.relayout_about_if_resized();
+    assert_ne!(app.reports.about.laid_out_size, previous);
+    assert_eq!(drawn_button(&app, owner, 24).unwrap().1 + 8, 74);
+    assert_eq!(asks(&app.registry.windows[&owner]), before);
+    app.handle_window_occlusion(owner, false);
+    app.handle_window_occlusion(owner, false);
+    assert_eq!(asks(&app.registry.windows[&owner]), before + 1);
+}
+
 /// Contract: a height-only resize lays About out again. Shrinking the pane to 10 rows drops the
 /// bottom rows, and restoring it to 24 at the same width brings Copy back whole and clickable.
 #[test]

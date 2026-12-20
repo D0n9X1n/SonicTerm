@@ -257,6 +257,8 @@ impl WindowRedrawState {
         if occluded {
             // A repeated cover keeps the earlier `occluded_since`, so it cannot delay the trim.
             self.occluded_since.get_or_insert(now);
+            // The OS can discard a queued redraw on cover. Reveal needs fresh request credit.
+            self.request_in_flight = false;
             self.deferred = false;
             self.timeout_pending = false;
             self.invalidate_link_pacing();

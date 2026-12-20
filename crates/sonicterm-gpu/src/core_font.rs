@@ -147,12 +147,19 @@ impl GpuRenderer {
 impl GpuRenderer {
     /// Apply changed DPI by rebuilding glyph state and raster cell metrics; logical chrome sizes scale with it.
     pub fn set_scale_factor(&mut self, scale_factor: f32) {
+        if self.set_layout_scale_factor(scale_factor) {
+            self.request_window_redraw();
+        }
+    }
+
+    /// Rebuild changed DPI metrics without waking the window. Its layout owner schedules the frame.
+    pub fn set_layout_scale_factor(&mut self, scale_factor: f32) -> bool {
         if !scale_factor_rebuild_required(self.scale_factor, scale_factor) {
-            // When: `!scale_factor_rebuild_required` — the DPI is unchanged
-            // within epsilon, and `rebuild_for_sf` re-rasterizes every glyph.
-            return;
+            // When: scale_factor_rebuild_required is false, keep the current atlas and layout.
+            return false;
         }
         self.rebuild_for_sf(scale_factor);
+        true
     }
 }
 
@@ -169,6 +176,7 @@ impl GpuRenderer {
     /// nerd-font glyphs.
     pub fn force_rebuild_for_scale(&mut self, sf: f32) {
         self.rebuild_for_sf(sf);
+        self.request_window_redraw();
     }
 }
 
@@ -250,7 +258,6 @@ impl GpuRenderer {
         self.last_pane_layout.clear();
         // Field geometry was measured at the previous DPI.
         self.presented_fields.clear();
-        self.request_window_redraw();
         tracing::info!(
             "renderer.rebuild_for_sf: sf={sf} atlas={}x{} raster_px={}",
             self.glyph_atlas.width(),

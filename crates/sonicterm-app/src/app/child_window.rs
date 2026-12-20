@@ -108,8 +108,7 @@ pub fn resize_renderer_and_panes_if_present(
 
 /// Resize the child renderer to `width × height`, then size each pane to its
 /// own split sub-rect via [`resize_visible_panes_in_child`] rather than to the
-/// whole grid. Returns `true` if a renderer was present, so the caller can
-/// request a redraw.
+/// whole grid. A successful refit schedules its own eligible topology redraw.
 ///
 /// Sizing every pane to the full `(cols, rows)` — what
 /// [`resize_renderer_and_panes_if_present`] does — makes a split overlap: each
@@ -120,6 +119,10 @@ pub(super) fn resize_renderer_and_split_panes(
     width: u32,
     height: u32,
 ) -> bool {
+    if width == 0 || height == 0 {
+        // When: width or height vanishes on minimize, the next real size owns the refit.
+        return false;
+    }
     let Some(renderer) = child.renderer.as_mut() else {
         // When: this `child` has no `renderer`, so there is no surface to
         // resize and no cell metrics to lay the panes out against.
@@ -289,7 +292,7 @@ impl App {
                 // IME cursor area even if (row, col) is unchanged, else the OS
                 // candidate window stays at the pre-resize pixel location.
                 child.ime_cursor_throttle.reset();
-                child.request_window_redraw();
+                // Topology completion owns the resize request, including on reveal.
                 if self.is_about_window(win_id) {
                     self.relayout_about_if_resized();
                 }
@@ -433,6 +436,6 @@ pub(super) fn scroll_child_pane(
     // `entry().or_insert_with` (not `get_mut`) so a scroll BEFORE the first
     // render — common right after tear-out — still lights the bar.
     child.note_scrollbar_activity(pane_id, mode, Instant::now());
-    // The viewport is pane identity, so the frame plan repaints it without row dirt.
-    child.request_window_redraw();
+    // About also scrolls to the top during a covered refit; its reveal owns that redraw.
+    child.request_layout_redraw();
 }

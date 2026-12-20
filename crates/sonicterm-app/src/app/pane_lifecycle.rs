@@ -187,6 +187,11 @@ impl WindowState {
                 }
             });
         }
+        // A tab switch or zoom must retire invisible bars before the next wait,
+        // even if projection stalls. A covered window keeps its bars until reveal.
+        self.scrollbar_vis.retain(|id, _| {
+            self.panes.get(id).is_some_and(|pane| tab.is_none() || pane.display.active)
+        });
         for pane in self.panes.values_mut() {
             if !pane.display.active {
                 pane.hide_display();

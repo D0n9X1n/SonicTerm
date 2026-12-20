@@ -93,6 +93,7 @@ pub(super) fn run(path: &Path) -> Result<()> {
     // This standalone process has not started threads, logging, winit or AppKit yet.
     std::env::set_var(CONFIG_DIR_ENV, &config_dir);
     std::env::set_var(sonicterm_logging::path::LOG_DIR_ENV, &logs);
+    let idle_dpi = std::env::var_os("SONICTERM_TEST_IDLE_DPI").as_deref() == Some("1".as_ref());
     bounded(|| {
         std::fs::create_dir(&config_dir)?;
         let file = config_dir.join("sonicterm.toml");
@@ -112,6 +113,7 @@ pub(super) fn run(path: &Path) -> Result<()> {
             .with_default_menu(false)
             .build()?;
         let mut probe = Probe {
+            idle_dpi,
             config,
             child: false,
             active: None,
@@ -126,13 +128,18 @@ pub(super) fn run(path: &Path) -> Result<()> {
         Ok(())
     })?;
     scratch.close()?;
-    println!(
-        "PASS native projected frames: main and child; retained Metal pixels, not display scanout"
-    );
+    if idle_dpi {
+        println!("PASS native projected DPI: main and child; covered and minimized restore");
+    } else {
+        println!(
+            "PASS native projected frames: main and child; retained Metal pixels, not display scanout"
+        );
+    }
     Ok(())
 }
 
 struct Probe {
+    idle_dpi: bool,
     config: Config,
     child: bool,
     active: Option<Case>,
@@ -169,6 +176,9 @@ impl Probe {
 
     fn start(&mut self, events: &ActiveEventLoop) {
         match Case::new(events, &self.config, self.child) {
+            Ok(case) if self.idle_dpi && case.scale == 1.0 => {
+                self.finish(events, Err(anyhow::anyhow!("BLOCKED: DPI needs a scaled display")));
+            }
             Ok(case) => {
                 case.window.request_redraw();
                 self.active = Some(case);
@@ -190,6 +200,22 @@ impl ApplicationHandler for Probe {
             return;
         }
         let Some(case) = self.active.as_mut().filter(|case| case.window.id() == id) else { return };
+        // Only winit can construct a live InnerSizeWriter. On a scaled display it sends
+        // one after creation; use it synchronously, never after this callback returns.
+        if self.idle_dpi {
+            if let WindowEvent::ScaleFactorChanged { inner_size_writer, .. } = event {
+                match case.check_idle_dpi(events, inner_size_writer) {
+                    Err(error) => self.finish(events, Err(error)),
+                    Ok(()) if self.child => self.finish(events, Ok(())),
+                    Ok(()) => {
+                        self.active = None;
+                        self.child = true;
+                        self.deadline = Instant::now() + CASE_LIMIT;
+                    }
+                }
+            }
+            return;
+        }
         match event {
             WindowEvent::RedrawRequested if self.retry_at.is_none() => {
                 let stage = case.stage;
@@ -317,6 +343,7 @@ impl Case {
         let theme = Theme::default();
         let mut app =
             App::__test_new_projected_app(theme.clone(), config.clone(), Keymap::default());
+        app.force_frame_counters_on()?;
         let window = Arc::new(
             events.create_window(
                 Window::default_attributes()

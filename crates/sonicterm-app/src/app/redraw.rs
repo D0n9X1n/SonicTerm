@@ -134,7 +134,12 @@ pub(crate) struct WindowRedrawState {
     pub(super) request_in_flight: bool,
     pub(super) parked: bool,
     pub(super) stopped_generation: Option<u64>,
+    /// Effective native cover: either an explicit occlusion report or an empty client area.
     pub(super) native_occluded: bool,
+    reported_occluded: bool,
+    pub(super) zero_extent: bool,
+    /// The latest window scale awaits a nonempty resize; a native size writer cannot outlive its event.
+    pub(super) dpi_pending: bool,
     pub(super) backend_occluded: bool,
     /// When native occlusion began, at the dispatch clock; `None` while visible. Backend-only
     /// occlusion never sets it, so only a native cover can age into a trim.
@@ -207,6 +212,9 @@ impl Default for WindowRedrawState {
             parked: false,
             stopped_generation: None,
             native_occluded: false,
+            reported_occluded: false,
+            zero_extent: false,
+            dpi_pending: false,
             backend_occluded: false,
             occluded_since: None,
             trimmed: false,
@@ -435,6 +443,22 @@ impl App {
             return;
         }
         if let Some(window) = self.registry.windows.get_mut(&id) {
+            // When: window is registered, only its own size and monitor can affect its pacing.
+            if let WindowEvent::Resized(size) = event {
+                // When: Resized is the only sign of minimization, an empty size must suppress frames.
+                let zero_extent = size.width == 0 || size.height == 0;
+                if !zero_extent && window.redraw.dpi_pending {
+                    // Use the restored physical size for both roles, not a projection of an empty client.
+                    window.apply_pending_dpi();
+                }
+                if window.redraw.zero_extent != zero_extent {
+                    // When: zero_extent changes, reapply the native report; ordinary resizes preserve backend cover.
+                    window.redraw.zero_extent = zero_extent;
+                    let reported = window.redraw.reported_occluded;
+                    self.handle_window_occlusion(id, reported);
+                    return;
+                }
+            }
             window.refresh_monitor_period();
         }
     }
@@ -451,6 +475,8 @@ impl App {
             // When: `id` is stale, no other window may inherit its visibility transition.
             return;
         };
+        window.redraw.reported_occluded = occluded;
+        let occluded = occluded || window.redraw.zero_extent;
         if !occluded {
             // A window that reappears may be on another display, so read its rate first.
             window.refresh_monitor_period();

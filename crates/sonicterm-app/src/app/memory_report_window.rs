@@ -482,7 +482,7 @@ impl App {
         window.set_selection(None);
         super::child_window::scroll_child_pane(window, pane_id, i32::MIN, scrollbar);
         window.invalidate_visibility_frame();
-        window.request_window_redraw();
+        window.request_layout_redraw();
         true
     }
 

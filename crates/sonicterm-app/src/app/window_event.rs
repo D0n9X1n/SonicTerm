@@ -217,7 +217,10 @@ impl App {
             WindowEvent::Resized(size) => {
                 // When: WindowEvent::Resized supplies size, update geometry before scheduling.
 
-                // Resized updates renderer and pane geometry before scheduling the replacement frame.
+                if size.width == 0 || size.height == 0 {
+                    // When: size is empty, keep the last surface and PTY sizes instead of clamping to one pixel.
+                    return;
+                }
                 let outcome = self
                     .main_renderer_mut()
                     .map(|renderer| renderer.try_resize_outcome(size.width, size.height));
@@ -258,8 +261,13 @@ impl App {
                 // unchanged, otherwise the OS candidate window stays
                 // pinned to the pre-resize pixel location.
                 if let Some(window) = self.main_mut() {
+                    // When: window still exists, commit the refit even if reveal owns the redraw.
                     window.ime_cursor_throttle.reset();
                     window.adopt_display_changes();
+                    if !window.frame_deadlines_allowed() || window.redraw.request_in_flight {
+                        // When: frame_deadlines_allowed is false or a request_in_flight exists, no extra ask is due.
+                        return;
+                    }
                 }
                 if let Some(main_window) = self.main_window() {
                     crate::app::frame_counters::request_native_redraw(main_window);

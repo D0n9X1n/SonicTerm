@@ -307,8 +307,18 @@ and release the oversized buffer when the attempt ends.
 ### Occlusion and surface availability
 
 Native `Occluded` events are handled per window on macOS and X11, before either
-main or child collection. Occluded windows retain pending input/output identities
-and grid dirt, but contribute no frame, cursor, scrollbar, or notification
+main or child collection. A resize to zero width or height also counts as cover,
+including when minimization sends no `Occluded` event. A positive size cannot
+cancel a separate cover report, nor can a visible report restore an empty surface.
+An empty size leaves the surface and pane grids at their last real size and sends
+no PTY resize. While empty, the window stores the latest DPI scale without
+requesting a minimum size. The first nonempty resize applies that scale before
+fitting the panes. With a positive size, resize and DPI changes update geometry
+even under cover, without asking for a frame. Cover releases any outstanding
+redraw request because the OS may
+not deliver it. Reveal asks afresh and the resize uses that same frame.
+Occluded windows retain pending input/output identities and grid dirt, but
+contribute no frame, cursor, scrollbar, or notification
 deadlines and collect no parser/media state. PTY output and command maintenance
 continue. App-hidden main windows and unadopted warm windows remain separate.
 The device-refusal boundary, including smoke-only evidence and its one-time error

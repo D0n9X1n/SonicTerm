@@ -510,9 +510,10 @@ fn a_dpi_change_reaches_the_renderer_that_measures_the_tabs() {
         let next_arm = source[arm + 1..].find("WindowEvent::").expect("next arm");
         assert!(transition < next_arm, "{name} applies the DPI transition in its scale arm");
     }
-    assert!(
-        include_str!("window_setup.rs").contains("renderer.set_scale_factor(dpi_scale as f32);")
-    );
+    // The owner schedules the layout frame; updating the tab font must not request its own.
+    let setup = include_str!("window_setup.rs");
+    assert!(setup.contains("renderer.set_layout_scale_factor(dpi_scale as f32);"));
+    assert!(setup.contains("renderer.set_layout_scale_factor(self.dpi_scale as f32);"));
     let dispatcher = concat!(
         include_str!("window_event.rs"),
         "\n",

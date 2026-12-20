@@ -5,6 +5,9 @@
 #[cfg(target_os = "macos")]
 #[path = "native_projected_frame/macos.rs"]
 mod macos;
+#[cfg(target_os = "macos")]
+#[path = "support/projected_idle_resize.rs"]
+mod projected_idle_resize;
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();

@@ -495,7 +495,6 @@ impl WindowState {
         self.reconcile_pane_owners();
         self.ime_cursor_throttle.reset();
         self.invalidate_path_hover();
-        self.scrollbar_vis.retain(|id, _| self.panes.contains_key(id));
         if self
             .selection
             .as_ref()
@@ -516,7 +515,7 @@ impl WindowState {
             renderer.flash_pane_focus(pane);
         }
         self.mark_redraw(redraw::RedrawCause::Topology);
-        self.request_window_redraw();
+        self.request_layout_redraw();
         true
     }
 
@@ -640,6 +639,13 @@ impl WindowState {
         Some(pane)
     }
 
+    /// A covered layout waits for reveal; its pending visibility frame also carries the refit.
+    pub(super) fn request_layout_redraw(&self) {
+        if self.frame_deadlines_allowed() && !self.redraw.request_in_flight {
+            self.request_window_redraw();
+        }
+    }
+
     /// Ask the native window to redraw; does nothing once `window` is `None`.
     #[inline]
     pub fn request_window_redraw(&self) {
@@ -716,10 +722,9 @@ impl WindowState {
             | self.hover_link;
         self.hover_link = false;
         if changed {
-            // The redraw requested here re-detects the target; until then the hover is unresolved.
-            // The cleared `hover_link` hands the cursor back to the pane at the turn's cursor sync.
+            // Clear cursor ownership now. The next visible frame re-detects the target.
             self.hover_unresolved = true;
-            self.request_window_redraw();
+            self.request_layout_redraw();
         }
     }
 

@@ -452,8 +452,11 @@ retries. The same completion, shared by main and child windows, moves
 `stream_clock` too, except for a hardware Settled attempt for new input with no
 timeout or contention floor. Timeout is app-paced and backend Occluded suppresses frames with a
 macOS-only slow availability probe; atlas and other surface reasons retain renderer
-retry ownership. Native occlusion contributes no frame deadlines and visibility
-invalidates the retained frame key; see [Rendering Modes](Rendering-Modes).
+retry ownership. App-hidden windows, native cover and zero-size clients contribute
+no frame deadlines. Reveal invalidates the retained frame key and restores demand
+for the latest visible views. Switching tabs or zooming a pane drops idle scrollbar
+deadlines for panes no longer shown, without waiting for a successful frame.
+See [Rendering Modes](Rendering-Modes).
 Device-stop reporting runs before visibility/topology suppression through an assembly-free one-time report seam;
 a stopped generation contributes no frame deadlines.
 

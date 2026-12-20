@@ -6,6 +6,75 @@ use super::*;
 mod allocations;
 
 impl Case {
+    // Dispatch both transitions with the same live native writer. Keep the window's
+    // actual size unchanged after the callback, independent of the synthetic scale.
+    pub(super) fn check_idle_dpi(
+        &mut self,
+        events: &ActiveEventLoop,
+        mut writer: winit::event::InnerSizeWriter,
+    ) -> Result<()> {
+        use crate::projected_idle_resize::requests;
+        let owner = self.owner;
+        let pane = self.panes[1];
+        let app = &mut self.app;
+        let dispatch =
+            |app: &mut App, event| ApplicationHandler::window_event(app, events, owner, event);
+        let actual = self.window.inner_size();
+        let scale = self.scale;
+        let geometry = |app: &mut App| {
+            let grid = app.__test_child_pane_grid_size(owner, pane).unwrap();
+            let renderer = app.__test_window_renderer_mut(owner).unwrap();
+            (renderer.surface_size(), grid, renderer.scale_factor())
+        };
+        let initial = geometry(app);
+        let before = requests(app, owner);
+        dispatch(app, WindowEvent::Occluded(true));
+        dispatch(
+            app,
+            WindowEvent::ScaleFactorChanged {
+                scale_factor: 1.0,
+                inner_size_writer: writer.clone(),
+            },
+        );
+        let covered = geometry(app);
+        let covered_asks = requests(app, owner) - before;
+        ensure!(
+            covered.2 == 1.0 && covered.0 != initial.0,
+            "covered DPI did not refit: {covered:?}"
+        );
+        dispatch(app, WindowEvent::Occluded(false));
+        let revealed = requests(app, owner);
+        ensure!(revealed == before + covered_asks + 1, "missing covered reveal");
+        dispatch(app, WindowEvent::Resized(PhysicalSize::new(0, 0)));
+        dispatch(
+            app,
+            WindowEvent::ScaleFactorChanged {
+                scale_factor: scale,
+                inner_size_writer: writer.clone(),
+            },
+        );
+        // Only the initial winit event owns this writer; never resize the physical test window.
+        writer.request_inner_size(actual)?;
+        let minimized = geometry(app);
+        let minimized_asks = requests(app, owner) - revealed;
+        ensure!(covered_asks == 0 && minimized_asks == 0 && minimized == covered,
+            "{owner:?}: covered asks={covered_asks}, minimized asks={minimized_asks}, {covered:?} -> {minimized:?}");
+        dispatch(app, WindowEvent::Resized(actual));
+        ensure!(geometry(app) == initial, "{owner:?}: restore lost DPI or grid geometry");
+        ensure!(requests(app, owner) == revealed + 1, "{owner:?}: expected one restore request");
+        let frames = app.__test_window_successful_frames(owner).unwrap();
+        ensure!(
+            app.__test_set_window_last_render(owner, Instant::now() - Duration::from_secs(1)),
+            "missing owner"
+        );
+        dispatch(app, WindowEvent::RedrawRequested);
+        ensure!(
+            app.__test_window_successful_frames(owner) == Some(frames + 1),
+            "{owner:?}: first DPI restore did not present"
+        );
+        Ok(())
+    }
+
     // Use the real App event entry on both owners. A live parser on the left is busy, while
     // the second leaf has a new installed row. The present hook must witness that same hold.
     pub(super) fn dispatch_busy_sibling(
@@ -99,6 +168,8 @@ impl Case {
         if std::env::var_os("SONICTERM_TEST_VERTEX_WORK").as_deref() == Some("1".as_ref()) {
             self.retained_vertex_work(deadline)?;
         }
+        // Resize only after the retained-pixel comparisons have finished at their fixed size.
+        crate::projected_idle_resize::check(&mut self.app, events, owner, active);
         Ok(Step::Done)
     }
 
