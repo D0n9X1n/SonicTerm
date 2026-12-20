@@ -47,7 +47,6 @@ windows = { workspace = true, features = [
     "Win32_System_Threading",
     "Win32_System_Console",
 ] }
-windows-implement = "0.60"
 windows-core = "0.62"
 muda = "0.21"
 window-vibrancy = "0.8"

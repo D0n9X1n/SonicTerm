@@ -26,7 +26,6 @@ sonicterm-cfg.workspace = true
 sonicterm-grid.workspace = true
 sonicterm-vt.workspace = true
 sonicterm-io.workspace = true
-sonicterm-text.workspace = true
 sonicterm-gpu.workspace = true
 sonicterm-ui.workspace = true
 unicode-width.workspace = true
@@ -105,6 +104,7 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+sonicterm-text.workspace = true
 # Temporary directories for launch-argument and working-directory tests.
 tempfile = "3"
 # Parses this crate's own source in structural source tests (test-support gates, item cfgs), so

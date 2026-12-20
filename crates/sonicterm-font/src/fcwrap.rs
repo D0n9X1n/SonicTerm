@@ -2,7 +2,7 @@
 #![allow(clippy::mutex_atomic)]
 
 use anyhow::{anyhow, ensure, Error};
-use config::{FontStretch, FontWeight};
+use config::FontWeight;
 pub use fontconfig::*;
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int};
@@ -264,23 +264,6 @@ impl Pattern {
         }
     }
 
-    #[allow(dead_code)]
-    /// Adds a floating-point property to this pattern.
-    pub fn add_double(&mut self, key: &str, value: f64) -> Result<(), Error> {
-        let key = CString::new(key)?;
-        // SAFETY: the pattern is live and `key` is NUL-terminated for the synchronous call;
-        // Fontconfig copies the scalar property value.
-        unsafe {
-            ensure!(
-                FcPatternAddDouble(self.pat, key.as_ptr(), value) != 0,
-                "failed to set double property {:?} -> {}",
-                key,
-                value
-            );
-            Ok(())
-        }
-    }
-
     /// Adds an integer property to this pattern.
     pub fn add_integer(&mut self, key: &str, value: i32) -> Result<(), Error> {
         let key = CString::new(key)?;
@@ -334,17 +317,6 @@ impl Pattern {
         }
     }
 
-    /// Combines this request pattern with a matched font for rendering.
-    pub fn render_prepare(&self, pat: &Pattern) -> Result<Pattern, Error> {
-        // SAFETY: both pattern pointers are live; Fontconfig returns a newly owned pattern or null,
-        // and a null config selects the current global configuration without transferring ownership.
-        unsafe {
-            let pat = FcFontRenderPrepare(ptr::null_mut(), self.pat, pat.pat);
-            ensure!(!pat.is_null(), "failed to prepare pattern");
-            Ok(Pattern { pat })
-        }
-    }
-
     /// Applies current Fontconfig substitutions for the requested match kind.
     pub fn config_substitute(&mut self, match_kind: MatchKind) -> Result<(), Error> {
         // SAFETY: `self.pat` is live, null selects the current config, and `MatchKind` has the
@@ -355,14 +327,6 @@ impl Pattern {
                 "FcConfigSubstitute failed"
             );
             Ok(())
-        }
-    }
-
-    /// Fills unspecified pattern fields with Fontconfig defaults.
-    pub fn default_substitute(&mut self) {
-        // SAFETY: `self.pat` is a live mutable pattern pointer.
-        unsafe {
-            FcDefaultSubstitute(self.pat);
         }
     }
 
@@ -430,25 +394,6 @@ impl Pattern {
     /// Returns the first file-path property from this pattern.
     pub fn get_file(&self) -> Result<String, Error> {
         self.get_string("file")
-    }
-
-    #[allow(dead_code)]
-    /// Returns the first floating-point value for a named property.
-    pub fn get_double(&self, key: &str) -> Result<f64, Error> {
-        // SAFETY: the pattern and NUL-terminated key are live for the call; `fval` is writable
-        // output and is read only when Fontconfig reports `FcResultMatch`.
-        unsafe {
-            let key = CString::new(key)?;
-            let mut fval: f64 = 0.0;
-            let res =
-                FcResultWrap(FcPatternGetDouble(self.pat, key.as_ptr(), 0, &mut fval as *mut _));
-            if !res.succeeded() {
-                Err(res.as_err())
-            } else {
-                // When: `res.succeeded()` is true, Fontconfig initialized `fval`.
-                Ok(fval)
-            }
-        }
     }
 
     /// Returns the first integer value for a named property.
@@ -547,20 +492,5 @@ pub fn to_fc_weight(weight: FontWeight) -> c_int {
     } else {
         // When: `weight >= EXTRALIGHT` is false, use Fontconfig's thinnest class.
         FC_WEIGHT_THIN
-    }
-}
-
-/// Maps a configured font stretch to its exact Fontconfig width class.
-pub fn to_fc_width(stretch: FontStretch) -> c_int {
-    match stretch {
-        FontStretch::UltraCondensed => FC_WIDTH_ULTRACONDENSED,
-        FontStretch::ExtraCondensed => FC_WIDTH_EXTRACONDENSED,
-        FontStretch::Condensed => FC_WIDTH_CONDENSED,
-        FontStretch::SemiCondensed => FC_WIDTH_SEMICONDENSED,
-        FontStretch::Normal => FC_WIDTH_NORMAL,
-        FontStretch::SemiExpanded => FC_WIDTH_SEMIEXPANDED,
-        FontStretch::Expanded => FC_WIDTH_EXPANDED,
-        FontStretch::ExtraExpanded => FC_WIDTH_EXTRAEXPANDED,
-        FontStretch::UltraExpanded => FC_WIDTH_ULTRAEXPANDED,
     }
 }

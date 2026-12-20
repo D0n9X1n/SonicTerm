@@ -186,11 +186,6 @@ impl FontDataHandle {
         self.index
     }
 
-    /// Replaces the face index within the source font or collection.
-    pub fn set_index(&mut self, idx: u32) {
-        self.index = idx;
-    }
-
     /// Formats the source, face index, variation, and origin for diagnostics.
     pub fn diagnostic_string(&self) -> String {
         let source = match &self.source {

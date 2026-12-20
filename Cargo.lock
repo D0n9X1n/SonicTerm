@@ -3974,7 +3974,6 @@ dependencies = [
  "window-vibrancy",
  "windows",
  "windows-core",
- "windows-implement",
  "winit",
  "winresource",
 ]

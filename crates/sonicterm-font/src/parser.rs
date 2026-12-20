@@ -1,16 +1,9 @@
 use crate::locator::{FontDataHandle, FontDataSource, FontOrigin};
 use crate::rangeset::RangeSet;
-use crate::shaper::GlyphInfo;
 use config::{FontAttributes, FontStyle, FreeTypeLoadFlags, FreeTypeLoadTarget};
 pub use config::{FontStretch, FontWeight};
 use std::cmp::Ordering;
 use std::sync::Mutex;
-
-#[derive(Debug)]
-pub enum MaybeShaped {
-    Resolved(GlyphInfo),
-    Unresolved { raw: String, slice_start: usize },
-}
 
 #[derive(Debug, Clone)]
 pub struct FontPaletteInfo {
@@ -360,14 +353,6 @@ impl ParsedFont {
             // When: aliases are present, join them into the diagnostic AKA prefix.
             format!("(AKA: {}) ", self.names.aliases.join(", "))
         }
-    }
-
-    /// Formats this parsed font as a single WezTerm-style Lua font expression.
-    pub fn lua_name(&self) -> String {
-        format!(
-            "wezterm.font(\"{}\", {{weight={}, stretch=\"{}\", style=\"{}\"}})",
-            self.names.family, self.weight, self.stretch, self.style
-        )
     }
 
     /// Formats resolved font handles as a diagnostic Lua fallback expression.

@@ -753,18 +753,6 @@ impl GlyphAtlas {
         self.map.get(&key).map(|e| e.info)
     }
 
-    /// Hit rate as a percentage (0..=100). Returns 0 when no lookups
-    /// have been made yet.
-    pub fn hit_rate_pct(&self) -> f64 {
-        let total = self.hits + self.misses;
-        if total == 0 {
-            // When: total is zero no lookup has happened yet, so the ratio below would
-            // divide by zero and report a rate no measurement supports.
-            return 0.0;
-        }
-        (self.hits as f64 / total as f64) * 100.0
-    }
-
     /// Sample the alpha (`BGRA[3]`) channel of a single atlas pixel.
     /// Used in tests to assert that rasterized pixels actually landed
     /// where the GlyphInfo's UV says they should. We return the alpha

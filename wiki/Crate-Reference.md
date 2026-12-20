@@ -506,8 +506,9 @@ answer separate from the original application result.
 
 **First-party dependencies:** `sonicterm-cfg`,
 `sonicterm-gpu`, `sonicterm-grid`, `sonicterm-io`, `sonicterm-logging`,
-`sonicterm-render-model`, `sonicterm-resource`, `sonicterm-text`,
-`sonicterm-types`, `sonicterm-ui`, `sonicterm-vt`.
+`sonicterm-render-model`, `sonicterm-resource`, `sonicterm-types`,
+`sonicterm-ui`, `sonicterm-vt`. Only tests and examples depend directly on
+`sonicterm-text`.
 
 **Accessibility dependencies:** `accesskit` 0.25.1 and `accesskit_winit` 0.34.1
 with default features off and `accesskit_unix`, `async-io` and `rwh_06` on. They

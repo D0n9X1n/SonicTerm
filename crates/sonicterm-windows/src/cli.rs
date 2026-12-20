@@ -45,18 +45,13 @@ impl std::fmt::Display for CliError {
 
 impl std::error::Error for CliError {}
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(test)]
 pub fn parse_tearout_payload_from<I, S>(args: I) -> Result<Option<TabPayload>, CliError>
 where
     I: IntoIterator<Item = S>,
     S: Into<OsString>,
 {
     Ok(parse_cli_from(args)?.tearout)
-}
-
-#[cfg_attr(any(test, not(windows)), allow(dead_code))]
-pub fn parse_tearout_payload_from_env() -> Result<Option<TabPayload>, CliError> {
-    parse_tearout_payload_from(std::env::args_os())
 }
 
 /// Parse `args` (binary name first) with the process cwd for a relative `--dir`.

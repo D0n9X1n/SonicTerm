@@ -217,7 +217,6 @@ impl HarfbuzzShaper {
         // We deliberately omit setting the script and leave it to harfbuzz
         // to infer from the buffer contents so that it can correctly
         // enable appropriate preprocessing for eg: Hangul.
-        // buf.set_script(harfbuzz::hb_script_t::HB_SCRIPT_LATIN);
         buf.set_direction(match direction {
             Direction::LeftToRight => harfbuzz::hb_direction_t::HB_DIRECTION_LTR,
             Direction::RightToLeft => harfbuzz::hb_direction_t::HB_DIRECTION_RTL,

@@ -163,6 +163,8 @@ fn fallback_selection_prefers_text_for_shared_symbols_and_keeps_math_only_covera
     assert!(wanted.is_empty());
 }
 
+/// The single GDI font constructor must check its handle before extraction. Pin both
+/// the call count and the adjacent guard so an unrelated check cannot satisfy the test.
 #[test]
 fn gdi_font_creation_failures_are_rejected_before_use() {
     const SOURCE: &str = include_str!("locator/gdi.rs");
@@ -171,10 +173,12 @@ fn gdi_font_creation_failures_are_rejected_before_use() {
     assert!(SOURCE.contains("anyhow::ensure!(!hdc.is_null(), \"CreateCompatibleDC failed\")"));
     assert!(SOURCE.contains("if previous.is_null()"));
     assert!(SOURCE.contains("SelectObject(hdc, previous)"));
-    assert_eq!(
-        SOURCE.matches("anyhow::ensure!(!font.is_null(), \"CreateFontIndirectW failed\")").count(),
-        2
-    );
+    assert_eq!(SOURCE.matches("CreateFontIndirectW(").count(), 1);
+    let guard = "anyhow::ensure!(!font.is_null(), \"CreateFontIndirectW failed\");";
+    assert_eq!(SOURCE.matches(guard).count(), 1);
+    let (_, after_create) =
+        SOURCE.split_once("let font = CreateFontIndirectW(&log_font);").unwrap();
+    assert!(after_create.trim_start().starts_with(guard));
 }
 
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};

@@ -67,14 +67,6 @@ fn lookup(tag: isize) -> Option<MenuEntry> {
     entries.get(idx).cloned()
 }
 
-/// Test bridge: register a menu entry from outside the crate without
-/// constructing AppKit objects. Returns the assigned tag. Hidden from
-/// docs; used only by integration tests under `tests/`.
-#[doc(hidden)]
-pub fn __test_register(entry: MenuEntry) -> isize {
-    register(entry)
-}
-
 /// Dispatch the entry registered at `tag`. Public for the test bridge so
 /// we can simulate an AppKit click without spinning AppKit.
 pub fn dispatch_tag(tag: isize) -> bool {

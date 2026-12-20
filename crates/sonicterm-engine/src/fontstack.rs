@@ -19,7 +19,7 @@ use sonicterm_types::glyph_key::GlyphKey;
 /// Default primary font family: the host's preferred monospace face, the first of
 /// [`config::DEFAULT_MONOSPACE_FAMILIES`]. Matches `sonicterm_cfg::config::DEFAULT_FONT_FAMILY`,
 /// which `sonicterm-engine` does not import because it does not depend on `sonicterm-cfg`; a
-/// caller that needs another family invokes [`FontStack::try_new_with_family`].
+/// caller that needs another family invokes [`FontStack::try_new_full`].
 pub const DEFAULT_FONT_FAMILY: &str = config::DEFAULT_MONOSPACE_FAMILIES[0];
 
 /// The fallback chain appended after `primary_family`: every platform default monospace family
@@ -86,15 +86,6 @@ impl FontStack {
     /// `FontConfiguration::new(None, dpi)` selects the same primary family.
     pub fn try_new(dpi: usize) -> Result<Self> {
         Self::try_new_full(DEFAULT_FONT_FAMILY, 14.0, dpi)
-    }
-
-    /// Construct a [`FontStack`] with `primary_family` as the baseline
-    /// `[font] family` setting. The first call to this function (or
-    /// [`Self::try_new`]) installs a process-wide font configuration; later
-    /// calls still pass an explicit per-stack configuration so live family
-    /// changes build a stack for the requested family.
-    pub fn try_new_with_family(primary_family: &str, dpi: usize) -> Result<Self> {
-        Self::try_new_full(primary_family, 14.0, dpi)
     }
 
     /// Construct a [`FontStack`] with explicit primary family, point size, and

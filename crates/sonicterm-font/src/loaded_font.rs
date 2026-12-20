@@ -268,18 +268,6 @@ impl LoadedFont {
         self.shaper.borrow().metrics_for_idx(font_idx, self.font_size, self.dpi)
     }
 
-    /// Returns the brightness multiplier used for a resolved font index.
-    pub fn brightness_adjust(&self, font_idx: usize) -> f32 {
-        let synthesize_dim =
-            self.handles.borrow().get(font_idx).map(|p| p.synthesize_dim).unwrap_or(false);
-        if synthesize_dim {
-            0.5
-        } else {
-            // When: `synthesize_dim` is false, preserve the glyph's original brightness.
-            1.0
-        }
-    }
-
     /// Rasterizes a glyph, creating and caching its fallback-specific rasterizer on first use.
     pub fn rasterize_glyph(
         &self,
@@ -339,31 +327,6 @@ impl LoadedFont {
         let parsed = handles.get(fallback)?;
         let raster_px = self.font_size * parsed.scale.unwrap_or(1.0) * f64::from(self.dpi) / 72.0;
         Some((parsed.handle.clone(), raster_px))
-    }
-
-    /// Whether the handle at `font_idx` is a font the user configured, as
-    /// opposed to one resolved to cover a glyph the configured font lacked.
-    ///
-    /// Index alone cannot answer this. Resolution pushes a handle only when a
-    /// family actually matches, so a configured family that fails to load is
-    /// simply absent and the first fallback inherits index 0. A predicate
-    /// written as `font_idx == 0` therefore reports "configured" for a font
-    /// the user never named, in exactly the case where the distinction matters
-    /// most.
-    ///
-    /// Answered by asking the handle whether it matches any non-fallback entry
-    /// of the style this font was resolved from, which is what "the user
-    /// configured this" means.
-    pub fn is_configured_family(&self, font_idx: usize) -> bool {
-        let handles = self.handles.borrow();
-        let Some(handle) = handles.get(font_idx) else {
-            // When: `font_idx` is outside the resolved handle list, it cannot be configured.
-            return false;
-        };
-        self.text_style
-            .font_with_fallback()
-            .iter()
-            .any(|attr| !attr.is_fallback && handle.matches_name(attr))
     }
 }
 

@@ -440,8 +440,8 @@ FreeType 名称、尺寸与库/流操作放在私有 `ftwrap_*` 同级文件中�
 
 **第一方依赖：** `sonicterm-cfg`、`sonicterm-gpu`、
 `sonicterm-grid`、`sonicterm-io`、`sonicterm-logging`、
-`sonicterm-render-model`、`sonicterm-resource`、`sonicterm-text`、
-`sonicterm-types`、`sonicterm-ui`、`sonicterm-vt`。
+`sonicterm-render-model`、`sonicterm-resource`、`sonicterm-types`、
+`sonicterm-ui`、`sonicterm-vt`。只有测试和示例直接依赖 `sonicterm-text`。
 
 **辅助功能依赖：** `accesskit` 0.25.1 与 `accesskit_winit` 0.34.1，关闭默认 feature，启用
 `accesskit_unix`、`async-io` 和 `rwh_06`。它们引入 `accesskit_macos`、`accesskit_windows`（使用

@@ -121,13 +121,6 @@ impl GlyphKey {
         }
     }
 
-    /// Return a new key with `font_slot` replaced.
-    #[inline]
-    #[must_use]
-    pub fn with_font_slot(self, font_slot: u8) -> Self {
-        Self { font_slot, ..self }
-    }
-
     /// Return a new key assigned to a native raster role.
     #[inline]
     #[must_use]

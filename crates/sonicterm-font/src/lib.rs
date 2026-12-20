@@ -454,7 +454,6 @@ struct FontConfigInner {
     /// The current worker, kept so a test can join it; production never joins.
     fallback_worker: RefCell<Option<JoinHandle<()>>>,
     fallback_spawns: Cell<usize>,
-    fallback_send_failures: Cell<usize>,
     /// Calls to the public `resolve_font_at_size`, hit or miss; a test seam for the face memo.
     resolve_calls: Cell<u64>,
     /// Moves each time `fonts` is cleared, so a face memoized from this configuration knows it
@@ -499,7 +498,6 @@ impl FontConfigInner {
             hooks: RefCell::new(FallbackWorkerHooks::default()),
             fallback_worker: RefCell::new(None),
             fallback_spawns: Cell::new(0),
-            fallback_send_failures: Cell::new(0),
             resolve_calls: Cell::new(0),
             face_epoch: Cell::new(0),
         })
@@ -586,7 +584,6 @@ impl FontConfigInner {
             // The worker has ended: drop this request and clear the channel, so the next missing
             // character starts a new worker. The frame path never retries or waits.
             tracing::error!("Failed to schedule font fallback resolve: {:#}", error);
-            self.fallback_send_failures.set(self.fallback_send_failures.get() + 1);
             *fallback = None;
         } else if let Some(on_schedule) = on_schedule {
             // When: the worker accepted the request and a test installed `on_schedule`, count it.
@@ -707,12 +704,6 @@ impl FontConfiguration {
         self.inner.fallback_spawns.get()
     }
 
-    /// Test seam: how many requests were dropped because the worker had ended.
-    #[doc(hidden)]
-    pub fn fallback_send_failures_for_test(&self) -> usize {
-        self.inner.fallback_send_failures.get()
-    }
-
     /// Test seam: whether a sender to a fallback worker is held.
     #[doc(hidden)]
     pub fn has_fallback_channel_for_test(&self) -> bool {
@@ -806,21 +797,6 @@ impl FontConfiguration {
     /// Returns cached metrics for the baseline font at an explicit point size.
     pub fn default_font_metrics_at_size(&self, font_size: f64) -> Result<FontMetrics, Error> {
         self.inner.default_font_metrics_at_size(&self.inner, font_size)
-    }
-
-    /// Lists parsed fonts from configured directories and bundled font data.
-    pub fn list_fonts_in_font_dirs(&self) -> Vec<ParsedFont> {
-        let mut font_dirs = self.inner.font_dirs.borrow().list_available();
-        let mut built_in = self.inner.built_in.borrow().list_available();
-
-        font_dirs.append(&mut built_in);
-        font_dirs.sort();
-        font_dirs
-    }
-
-    /// Enumerates all fonts exposed by the platform font locator.
-    pub fn list_system_fonts(&self) -> anyhow::Result<Vec<ParsedFont>> {
-        self.inner.locator.enumerate_all_fonts()
     }
 }
 

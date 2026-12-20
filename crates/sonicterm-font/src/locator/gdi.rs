@@ -10,12 +10,11 @@ use dwrote::{FontDescriptor, FontStretch, FontStyle, FontWeight};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
-use winapi::shared::windef::{HDC, HFONT};
+use winapi::shared::windef::HFONT;
 use winapi::um::dwrite::*;
-use winapi::um::winbase::MulDiv;
 use winapi::um::wingdi::{
-    CreateCompatibleDC, CreateFontIndirectW, DeleteDC, DeleteObject, GetDeviceCaps, GetFontData,
-    SelectObject, FIXED_PITCH, GDI_ERROR, LF_FACESIZE, LOGFONTW, LOGPIXELSY, OUT_TT_ONLY_PRECIS,
+    CreateCompatibleDC, CreateFontIndirectW, DeleteDC, DeleteObject, GetFontData, SelectObject,
+    FIXED_PITCH, GDI_ERROR, LF_FACESIZE, LOGFONTW, OUT_TT_ONLY_PRECIS,
 };
 
 /// A FontLocator implemented using the system font loading
@@ -135,47 +134,6 @@ fn load_font(font_attr: &FontAttributes, pixel_size: u16) -> anyhow::Result<Pars
         let result = extract_font_data(font, font_attr, pixel_size);
         DeleteObject(font as *mut _);
         result
-    }
-}
-
-/// # Safety
-///
-/// `hdc` must be a valid device context for the lifetime of the call. It is
-/// passed to `GetDeviceCaps`, which dereferences it; an invalid or already
-/// released handle is undefined behaviour rather than an error return.
-// SAFETY: callers provide a live `HDC` and initialized `LOGFONTW`; every created `HFONT`
-// is deleted exactly once after synchronous extraction, while the caller retains HDC ownership.
-pub unsafe fn parse_log_font(log_font: &LOGFONTW, hdc: HDC) -> anyhow::Result<(ParsedFont, f64)> {
-    let name = String::from_utf16(&log_font.lfFaceName)?;
-    // SAFETY: the contract guarantees `hdc` and `log_font` are live; the created `HFONT` is
-    // checked and deleted after extraction, and `GetDeviceCaps` only borrows `hdc`.
-    unsafe {
-        let font = CreateFontIndirectW(log_font);
-        anyhow::ensure!(!font.is_null(), "CreateFontIndirectW failed");
-        let source = extract_raw_font_data(font, &name);
-        DeleteObject(font as *mut _);
-        let source = source?;
-
-        let point_size = MulDiv(-log_font.lfHeight, 72, GetDeviceCaps(hdc, LOGPIXELSY)) as f64;
-        // Saturating rather than `as`: `lfHeight` is i32, and a cast wraps a
-        // large value to a small one, turning an absurd height into a
-        // plausible-looking wrong one.
-        let pixel_size = u16::try_from(log_font.lfHeight.abs()).unwrap_or(u16::MAX);
-
-        let mut attr = FontAttributes::new(&name);
-        attr.weight = config::FontWeight::from_opentype_weight(log_font.lfWeight as u16);
-        if log_font.lfItalic == 1 {
-            attr.style = WTFontStyle::Italic;
-        }
-
-        let mut font_info = vec![];
-        parse_and_collect_font_info(&source, &mut font_info, FontOrigin::Gdi)?;
-        let matches = ParsedFont::best_match(&attr, pixel_size, font_info);
-
-        match matches {
-            Some(m) => Ok((m, point_size)),
-            None => anyhow::bail!("No font matching {:?} in {:?}", attr, source),
-        }
     }
 }
 
