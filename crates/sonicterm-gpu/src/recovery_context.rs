@@ -167,6 +167,7 @@ impl ContextRequest {
                 device: negotiated.device,
                 queue: negotiated.queue,
                 device_errors: negotiated.device_errors,
+                presentation: None,
             },
             surface,
         })

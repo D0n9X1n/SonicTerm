@@ -119,15 +119,24 @@ pub struct ImageInstance {
     pub sample_uv: [f32; 4],
 }
 
-/// Single final presentation pipeline for all atlas glyphs and colored
-/// geometry. Replaces the separate SonicTerm text/quad render pipelines at
-/// the final draw boundary.
-pub struct WeztermPipeline {
+/// Immutable device programs for a single target format. They contain no window bindings,
+/// retained pixels, buffer contents, upload leases or ledger ownership.
+pub(crate) struct PresentPrograms {
+    #[cfg(debug_assertions)]
+    device: wgpu::Device,
+    #[cfg(debug_assertions)]
+    format: wgpu::TextureFormat,
     pipeline: wgpu::RenderPipeline,
     reset_pipeline: wgpu::RenderPipeline,
     dual_source_pipeline: Option<wgpu::RenderPipeline>,
     image_bind_group_layout: wgpu::BindGroupLayout,
     glyph_bind_group_layout: wgpu::BindGroupLayout,
+    uniform_bind_group_layout: wgpu::BindGroupLayout,
+}
+
+/// Per-window presentation state for all atlas glyphs and colored geometry.
+pub struct WeztermPipeline {
+    programs: std::sync::Arc<PresentPrograms>,
     uniform_buf: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
     /// Exact surface inputs last written to this uniform buffer, independent of vertex/index storage.
@@ -271,6 +280,40 @@ impl WeztermPipeline {
             create_pipeline("sonic-wezterm-dual-source-pipeline", shader, dual_source_alpha_blend())
         });
 
+        let programs = std::sync::Arc::new(PresentPrograms {
+            #[cfg(debug_assertions)]
+            device: device.clone(),
+            #[cfg(debug_assertions)]
+            format,
+            pipeline,
+            reset_pipeline,
+            dual_source_pipeline,
+            image_bind_group_layout,
+            glyph_bind_group_layout,
+            uniform_bind_group_layout,
+        });
+        Self::from_programs(device, format, programs, initial_quads)
+    }
+
+    /// Borrow the compiled programs by shared ownership for another window on this device.
+    pub(crate) fn programs(&self) -> std::sync::Arc<PresentPrograms> {
+        std::sync::Arc::clone(&self.programs)
+    }
+
+    /// Allocate independent projection and draw buffers under the caller's device gate.
+    pub(crate) fn from_programs(
+        device: &wgpu::Device,
+        _format: wgpu::TextureFormat,
+        programs: std::sync::Arc<PresentPrograms>,
+        initial_quads: u64,
+    ) -> Self {
+        // Check the actual compile inputs before allocating buffers. The renderer also
+        // checks the device generation because wgpu device IDs are local to an instance.
+        #[cfg(debug_assertions)]
+        {
+            debug_assert_eq!(programs.format, _format, "presentation program format mismatch");
+            debug_assert_eq!(&programs.device, device, "presentation program device mismatch");
+        }
         let initial_quads = initial_quads.max(1);
         let uniform_buf = create_uniform_buffer(
             device,
@@ -278,7 +321,7 @@ impl WeztermPipeline {
         );
         let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sonic-wezterm-uniform-bg"),
-            layout: &uniform_bind_group_layout,
+            layout: &programs.uniform_bind_group_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
                 resource: uniform_buf.as_entire_binding(),
@@ -295,11 +338,7 @@ impl WeztermPipeline {
         let index_buf = create_index_buffer(device, index_capacity, INDEX_BUFFER_USAGE);
 
         Self {
-            pipeline,
-            reset_pipeline,
-            dual_source_pipeline,
-            image_bind_group_layout,
-            glyph_bind_group_layout,
+            programs,
             uniform_buf,
             uniform_bind_group,
             uniform_surface_bits: None,
@@ -323,12 +362,12 @@ impl WeztermPipeline {
 
     /// Image-atlas layout: one sRGB view and one linear sampler.
     pub(crate) fn image_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
-        &self.image_bind_group_layout
+        &self.programs.image_bind_group_layout
     }
 
     /// Glyph-atlas layout: unorm coverage and sRGB color views with nearest samplers.
     pub(crate) fn glyph_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
-        &self.glyph_bind_group_layout
+        &self.programs.glyph_bind_group_layout
     }
 
     /// Upload one batch, replace optional damage pixels and then `pane_fills` (program pane
@@ -497,8 +536,9 @@ impl WeztermPipeline {
             );
         }
         let pipeline = match subpixel_aa {
-            SubpixelAaMode::Off => &self.pipeline,
+            SubpixelAaMode::Off => &self.programs.pipeline,
             SubpixelAaMode::Rgb | SubpixelAaMode::Bgr => self
+                .programs
                 .dual_source_pipeline
                 .as_ref()
                 .expect("effective LCD mode requires a dual-source pipeline"),
@@ -511,7 +551,7 @@ impl WeztermPipeline {
         if !reset_range.is_empty() {
             // Retained ink and pane fills replace pixels independently of content alpha and LCD
             // mode.
-            pass.set_pipeline(&self.reset_pipeline);
+            pass.set_pipeline(&self.programs.reset_pipeline);
             pass.draw_indexed(reset_range, 0, 0..1);
         }
         pass.set_pipeline(pipeline);

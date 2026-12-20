@@ -146,9 +146,21 @@ pub struct GpuSharedContext {
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    /// Available only from a completed renderer on this exact device, never from a recovery request.
+    presentation: Option<SharedPresentation>,
     /// Containment state of `device`, shared by every renderer built from
     /// this context.
     device_errors: Arc<DeviceErrorState>,
+}
+
+/// Only immutable programs can cross windows. The format is part of both pipeline identities.
+#[derive(Clone)]
+struct SharedPresentation {
+    // Device IDs can alias across wgpu instances. Generations are process-unique.
+    generation: u64,
+    format: TextureFormat,
+    programs: Arc<crate::wezterm_pipeline::PresentPrograms>,
+    blitter: Arc<wgpu::util::TextureBlitter>,
 }
 
 /// Top-level GPU-backed terminal renderer. Owns the wgpu surface, the
@@ -203,7 +215,7 @@ pub struct GpuRenderer {
     present_pipeline: WeztermPipeline,
     frame_texture: Texture,
     frame_view: TextureView,
-    frame_blitter: wgpu::util::TextureBlitter,
+    frame_blitter: Arc<wgpu::util::TextureBlitter>,
 
     // B3 GPU text path for terminal and chrome glyphs.
     glyph_atlas: GlyphAtlas,

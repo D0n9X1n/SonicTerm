@@ -3,6 +3,53 @@
 use super::super::wezterm_pipeline_tests::*;
 use super::*;
 
+/// New and warm windows reuse the exact immutable pipelines, not the mutable uniform,
+/// index pattern or vertex storage. Interleaving two sizes must leave both projections intact.
+#[test]
+fn startup_latency_siblings_share_programs_but_own_all_frame_state() {
+    let mut first = FrameHarness::new(2);
+    let mut second = FrameHarness::new(2);
+    let programs = first.pipeline.programs();
+    second.pipeline = WeztermPipeline::from_programs(
+        &first.device,
+        wgpu::TextureFormat::Bgra8Unorm,
+        programs.clone(),
+        2,
+    );
+    assert!(Arc::ptr_eq(&programs, &second.pipeline.programs()));
+    assert_eq!(first.pipeline.image_bind_group_layout(), second.pipeline.image_bind_group_layout());
+    assert_eq!(first.pipeline.glyph_bind_group_layout(), second.pipeline.glyph_bind_group_layout());
+    assert_ne!(first.pipeline.uniform_buf, second.pipeline.uniform_buf);
+    assert_ne!(first.pipeline.vertex_buf, second.pipeline.vertex_buf);
+    assert_ne!(first.pipeline.index_buf, second.pipeline.index_buf);
+    let red = [red_column(2)];
+    let initial = first.draw(None, &red, &[]);
+    assert_eq!(initial.red_columns, vec![2]);
+    assert_eq!(second.pipeline.index_pattern_quads, 0);
+    assert_eq!(second.pipeline.uniform_surface_bits, None);
+    let other = second.draw_sized([16, 4], None, &red, &[]);
+    assert_eq!(other.uniform_writes.0, 1);
+    drop(second);
+    let again = first.draw(None, &red, &[]);
+    assert_eq!(again.uniform_writes.0, 0);
+    assert_eq!(again.pixels, initial.pixels);
+}
+
+/// Direct users of the buffer constructor must not bind a linear program to an sRGB target,
+/// even if they bypass the renderer's shared-presentation selection.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "presentation program format mismatch")]
+fn startup_latency_from_programs_checks_the_compiled_format() {
+    let harness = FrameHarness::new(1);
+    let _pipeline = WeztermPipeline::from_programs(
+        &harness.device,
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+        harness.pipeline.programs(),
+        1,
+    );
+}
+
 /// Three disjoint slices borrow only spare capacity in a single existing vertex buffer. The
 /// prefix remains the ordered-write fallback. Callbacks may complete out of order or be dropped.
 #[test]

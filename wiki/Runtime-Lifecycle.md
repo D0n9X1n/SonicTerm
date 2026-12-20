@@ -143,10 +143,22 @@ Normal startup treats native window or renderer creation failure as fatal and
 panics because there is no terminal window in which to report the failure.
 Native runtime smoke records `Display` or `Gpu` failure and exits instead.
 
-`GpuRenderer::new` creates or selects the shared wgpu context and builds the
-window-specific surface, retained frame, atlases, caches, and font stacks. The
-app resolves software-render degradation after the adapter is known and updates
-frame pacing.
+`GpuRenderer::new` creates the native surface on the event-loop thread. On
+macOS a scoped worker negotiates the adapter and device while the event-loop
+thread builds the font stacks and resolves cell metrics. Each configured
+CoreText family lookup parses a collection once even if several descriptors
+name it. The font picker enumerates installed families only when opened.
+If the worker cannot start, negotiation runs inline, as on Windows and Linux.
+Both jobs finish before surface configuration. The app resolves software
+rendering and frame pacing after the adapter is known.
+
+A new window or warm spare can reuse immutable presentation pipelines, their
+layouts and the blitter from a completed renderer on the same device and
+format. Each window owns its uniform, vertex and index buffers, atlas bindings,
+retained frame, caches and fonts. A replacement device builds new programs.
+A new tab uses its window's renderer. PTY launch still waits for the final
+cell geometry and successful native registration; no setup work waits for
+first input.
 
 The app then:
 

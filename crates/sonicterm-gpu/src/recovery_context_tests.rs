@@ -11,6 +11,32 @@ fn method(name: &str) -> String {
     source[start..start + end].to_owned()
 }
 
+/// Device loss breaks program and blitter ownership even when the target format stays the same.
+/// Check the request, the prepared bootstrap and the separate live renderer rebind path.
+#[test]
+fn startup_latency_recovery_never_imports_sibling_programs() {
+    let request = method("run").split_whitespace().collect::<String>();
+    let context =
+        request.split_once("context:GpuSharedContext{").unwrap().1.split_once('}').unwrap().0;
+    assert!(context.contains("presentation:None,"));
+    let source = include_str!("core_init.rs").split_whitespace().collect::<String>();
+    let constructor = source.split_once("asyncfnnew_async(").unwrap().1;
+    let (bootstrap, assembly) = constructor.split_once("letformat=TextureFormat::").unwrap();
+    let (before, shared) = bootstrap.split_once("RendererBootstrap::Shared(shared)=>{").unwrap();
+    let (shared, recovered) =
+        shared.split_once("RendererBootstrap::Recovered(prepared)=>{").unwrap();
+    assert!(before.contains("letmutpresentation=None;"));
+    assert!(shared.contains("presentation=shared.presentation;"));
+    assert!(!recovered.contains("presentation"));
+    assert!(assembly.contains("None=>WeztermPipeline::new(&device,format,4096)"));
+    assert!(assembly.contains("None=>Arc::new(wgpu::util::TextureBlitter::new(&device,format))"));
+    let rebind = include_str!("rebind.rs").split_whitespace().collect::<String>();
+    let prepare =
+        rebind.split_once("fnprepare_rebind(").unwrap().1.split_once("fncommit_rebind(").unwrap().0;
+    assert!(prepare.contains("WeztermPipeline::new(&context.device,format,4096)"));
+    assert!(!prepare.contains("from_programs("));
+}
+
 /// On macOS the recovery surface clones the window's own Metal layer into a local
 /// binding and drops the layer mutex guard inside the `as_hal` closure, and it
 /// refuses a surface that is not Metal-backed instead of wrapping the view again; the
