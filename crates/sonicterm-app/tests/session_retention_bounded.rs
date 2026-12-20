@@ -141,15 +141,27 @@ fn a_long_session_stays_within_a_one_pane_envelope() {
         retention.inline_media.bytes
     );
 
-    // The grid must be the dominant term. If something else overtakes it, the
-    // shape of the session has changed and this test's envelope no longer
-    // describes what it claims to.
-    // History specifically, not grid storage in aggregate: a scrolling session
-    // accumulates scrollback, and if the visible screen or a saved primary
-    // overtook it the shape of the session would have changed and this test's
-    // envelope would no longer describe what it claims to.
-    let (seam, _) = retention.largest_seam();
-    assert_eq!(seam, "grid_history", "scrollback must dominate a scrolling session's retention");
+    // Packed ASCII can cost less than the bounded link registry. Owner rank is diagnostic;
+    // check the full history charge independently of the running totals. This workerless
+    // pane never freezes a viewport, so no shared row headers enter the history sum.
+    let parser = pane.parser.lock();
+    let grid = parser.grid();
+    let history_bytes: usize = grid
+        .scrollback_iter()
+        .map(|row| row.approx_capacity_byte_size() + row.fat_attribute_bytes())
+        .sum();
+    assert_eq!(grid.scrollback_len(), SCROLLBACK_ROWS);
+    assert_eq!(retention.grid_history.items, SCROLLBACK_ROWS);
+    assert_eq!(retention.grid_history.bytes, history_bytes);
+    assert!(history_bytes > 0 && history_bytes < ONE_PANE_ENVELOPE);
+    assert!(history_bytes > retention.grid_visible.bytes);
+    assert_eq!(retention.grid_alternate.bytes, 0);
+
+    let links = parser.hyperlinks();
+    assert_eq!(retention.hyperlinks.items, links.len());
+    assert_eq!(retention.hyperlinks.bytes, links.retained_bytes());
+    assert!(!links.is_empty() && links.len() <= sonicterm_grid::hyperlink::MAX_HYPERLINKS);
+    assert!(links.retained_bytes() <= sonicterm_grid::hyperlink::MAX_HYPERLINK_METADATA_BYTES);
 }
 
 /// In-flight parser buffers do not survive the sequences that created them.

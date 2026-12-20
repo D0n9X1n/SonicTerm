@@ -180,7 +180,10 @@ impl Probe {
                 self.finish(events, Err(anyhow::anyhow!("BLOCKED: DPI needs a scaled display")));
             }
             Ok(case) => {
-                case.window.request_redraw();
+                if !self.idle_dpi {
+                    // The DPI case must earn its own redraw through visibility restoration.
+                    case.window.request_redraw();
+                }
                 self.active = Some(case);
             }
             Err(error) => self.finish(events, Err(error)),
@@ -200,18 +203,12 @@ impl ApplicationHandler for Probe {
             return;
         }
         let Some(case) = self.active.as_mut().filter(|case| case.window.id() == id) else { return };
-        // Only winit can construct a live InnerSizeWriter. On a scaled display it sends
-        // one after creation; use it synchronously, never after this callback returns.
-        if self.idle_dpi {
+        // Use winit's live writer synchronously. Only a subsequent native redraw can
+        // acquire the restored surface after winit has committed the requested size.
+        if self.idle_dpi && case.dpi_frames.is_none() {
             if let WindowEvent::ScaleFactorChanged { inner_size_writer, .. } = event {
-                match case.check_idle_dpi(events, inner_size_writer) {
-                    Err(error) => self.finish(events, Err(error)),
-                    Ok(()) if self.child => self.finish(events, Ok(())),
-                    Ok(()) => {
-                        self.active = None;
-                        self.child = true;
-                        self.deadline = Instant::now() + CASE_LIMIT;
-                    }
+                if let Err(error) = case.stage_idle_dpi(events, inner_size_writer) {
+                    self.finish(events, Err(error));
                 }
             }
             return;
@@ -219,14 +216,20 @@ impl ApplicationHandler for Probe {
         match event {
             WindowEvent::RedrawRequested if self.retry_at.is_none() => {
                 let stage = case.stage;
-                match case
-                    .redraw(events, self.deadline)
-                    .with_context(|| format!("child={} {stage:?}", self.child))
-                {
+                let step = if self.idle_dpi {
+                    case.present_idle_dpi(events, self.last_retry.is_some())
+                } else {
+                    case.redraw(events, self.deadline)
+                };
+                match step.with_context(|| format!("child={} {stage:?}", self.child)) {
                     Err(error) => self.finish(events, Err(error)),
                     Ok(Step::Next) => {
                         self.presented = true;
                         case.window.request_redraw();
+                    }
+                    Ok(Step::Probe(at)) => {
+                        self.last_retry = Some(SurfaceRetryReason::Occluded);
+                        self.retry_at = Some(at);
                     }
                     Ok(Step::Retry(reason)) => {
                         eprintln!(
@@ -274,7 +277,13 @@ impl ApplicationHandler for Probe {
             return;
         }
         let now = Instant::now();
-        if self.retry_at.is_some_and(|at| now >= at) {
+        if self.idle_dpi && self.retry_at.is_some_and(|at| now >= at) {
+            // The production probe owns the retry. Do not issue a fixture redraw here.
+            match self.active.as_mut().unwrap().service_dpi_probe() {
+                Ok(next) => self.retry_at = next,
+                Err(error) => return self.finish(events, Err(error)),
+            }
+        } else if self.retry_at.is_some_and(|at| now >= at) {
             self.retry_at = None;
             if let Some(case) = self.active.as_mut() {
                 // Backend occlusion withdraws the display slots and blocks admission. Service
@@ -321,6 +330,7 @@ enum Stage {
 
 enum Step {
     Next,
+    Probe(Instant),
     Retry(SurfaceRetryReason),
     Done,
 }
@@ -336,6 +346,7 @@ struct Case {
     baseline: Vec<u8>,
     narrow: Vec<u8>,
     edit_serial: Option<u64>,
+    dpi_frames: Option<u64>,
 }
 
 impl Case {
@@ -454,6 +465,7 @@ impl Case {
             baseline: Vec::new(),
             narrow: Vec::new(),
             edit_serial: None,
+            dpi_frames: None,
         })
     }
 

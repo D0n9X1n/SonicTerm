@@ -58,14 +58,31 @@ impl App {
             return String::from("unknown window");
         };
         format!(
-            "collectable={} allowed={} deferred={} in_flight={} pending={} deadline={:?}",
+            "collectable={} allowed={} deferred={} in_flight={} pending={} atlas_deadline={:?} native_occluded={} zero_extent={} backend_occluded={}",
             window.image_atlas_release_collectable(),
             window.frame_deadlines_allowed(),
             window.redraw.deferred,
             window.redraw.request_in_flight,
             window.redraw.has_pending(),
             window.image_atlas_release_deadline(),
+            window.redraw.native_occluded,
+            window.redraw.zero_extent,
+            window.redraw.backend_occluded,
         )
+    }
+
+    /// Fold and service actual frame deadlines in a counted dispatch. Only this owner's
+    /// live Metal probe can authorize a wait in the native DPI fixture.
+    #[doc(hidden)]
+    #[cfg(target_os = "macos")]
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn __test_refresh_surface_probe(&mut self, owner: WindowId) -> Option<Instant> {
+        let _dispatch = self.frame_dispatch_scope();
+        self.redraw_due = self.refresh_frame_due_work_at(self.dispatch_now());
+        self.redraw_due.iter().find_map(|work| {
+            (work.owner == Some(owner) && work.cause == redraw::DueCause::SurfaceProbe)
+                .then_some(work.deadline)
+        })
     }
 
     /// Test seam: one wake at `now` through production's order: collect the due work, then service it.

@@ -5,10 +5,44 @@ use super::*;
 #[path = "allocations.rs"]
 mod allocations;
 
+// Sample only after the failed dispatch so diagnosis cannot delay its first acquire.
+fn dpi_failure(app: &mut App, owner: WindowId, panes: [u64; 2]) -> String {
+    let snapshot = app.frame_counters_snapshot().expect("counting dispatch");
+    let (_, record) = snapshot.windows.iter().find(|(id, _)| *id == owner).expect("owner");
+    let counts = [
+        "redraw_requested",
+        "attempts",
+        "snapshot_collections",
+        "snapshot_pending",
+        "snapshot_image_misses",
+        "presented",
+        "cached",
+        "settled",
+        "retry",
+        "surface_retry",
+        "stopped",
+        "failed",
+        "defer_timeout",
+        "defer_contention",
+        "defer_sync",
+        "defer_streaming",
+    ]
+    .map(|name| (name, record.count(name)));
+    let views = panes.map(|pane| (pane, app.__test_projected_publication(owner, pane)));
+    let blockers = app.__test_window_release_blockers(owner);
+    let renderer = app.__test_window_renderer_mut(owner).unwrap();
+    format!(
+        "{counts:?} {blockers} views={views:?} presents={} usable={} size={:?}",
+        renderer.present_call_count(),
+        renderer.device_accepts_gpu_work(),
+        renderer.surface_size()
+    )
+}
+
 impl Case {
     // Dispatch both transitions with the same live native writer. Keep the window's
     // actual size unchanged after the callback, independent of the synthetic scale.
-    pub(super) fn check_idle_dpi(
+    pub(super) fn stage_idle_dpi(
         &mut self,
         events: &ActiveEventLoop,
         mut writer: winit::event::InnerSizeWriter,
@@ -62,17 +96,91 @@ impl Case {
         dispatch(app, WindowEvent::Resized(actual));
         ensure!(geometry(app) == initial, "{owner:?}: restore lost DPI or grid geometry");
         ensure!(requests(app, owner) == revealed + 1, "{owner:?}: expected one restore request");
-        let frames = app.__test_window_successful_frames(owner).unwrap();
-        ensure!(
-            app.__test_set_window_last_render(owner, Instant::now() - Duration::from_secs(1)),
-            "missing owner"
-        );
-        dispatch(app, WindowEvent::RedrawRequested);
+        self.dpi_frames = Some(app.__test_window_successful_frames(owner).unwrap());
+        Ok(())
+    }
+
+    // Forward the first real redraw. Only a backend cover with an actual probe deadline
+    // can postpone the presentation, and the first redraw after availability must succeed.
+    pub(super) fn present_idle_dpi(
+        &mut self,
+        events: &ActiveEventLoop,
+        retried: bool,
+    ) -> Result<Step> {
+        use crate::projected_idle_resize::requests;
+        let owner = self.owner;
+        let app = &mut self.app;
+        let frames = self.dpi_frames.context("DPI restore not staged")?;
+        ensure!(app.__test_window_successful_frames(owner) == Some(frames), "unexpected DPI draw");
+        if !retried {
+            ensure!(
+                app.__test_set_window_last_render(owner, Instant::now() - Duration::from_secs(1)),
+                "missing owner"
+            );
+        }
+        let before = requests(app, owner);
+        ApplicationHandler::window_event(app, events, owner, WindowEvent::RedrawRequested);
+        if !retried && app.__test_window_successful_frames(owner) == Some(frames) {
+            if let Some(at) = app.__test_refresh_surface_probe(owner) {
+                let snapshot = app.frame_counters_snapshot().context("missing counters")?;
+                let (_, counts) =
+                    snapshot.windows.iter().find(|(id, _)| *id == owner).context("owner")?;
+                ensure!(
+                    counts.count("surface_retry") == Some(1)
+                        && counts.count("attempts") == Some(1)
+                        && app.__test_window_pending_receipts(owner) == Some(0)
+                        && self
+                            .panes
+                            .iter()
+                            .all(|pane| app.__test_projected_publication(owner, *pane).is_none())
+                        && requests(app, owner) == before,
+                    "{owner:?}: occlusion consumed a receipt or requested a frame"
+                );
+                eprintln!("{owner:?}: backend occluded; surface_probe={at:?}");
+                return Ok(Step::Probe(at));
+            }
+        }
         ensure!(
             app.__test_window_successful_frames(owner) == Some(frames + 1),
-            "{owner:?}: first DPI restore did not present"
+            "{owner:?}: first available DPI restore did not present: {}",
+            dpi_failure(app, owner, self.panes)
         );
-        Ok(())
+        Ok(Step::Done)
+    }
+
+    // A still-covered surface may only rearm its slow probe. The first available
+    // probe must reinstall both views and issue exactly one owner-local request.
+    pub(super) fn service_dpi_probe(&mut self) -> Result<Option<Instant>> {
+        use crate::projected_idle_resize::requests;
+        let owner = self.owner;
+        let app = &mut self.app;
+        let before = requests(app, owner);
+        let now = Instant::now();
+        let next = app.__test_refresh_surface_probe(owner);
+        let asks = requests(app, owner) - before;
+        ensure!(
+            app.__test_window_successful_frames(owner) == self.dpi_frames
+                && app.__test_window_pending_receipts(owner) == Some(0),
+            "probe presented or acknowledged"
+        );
+        if let Some(at) = next {
+            ensure!(at > now && asks == 0, "{owner:?}: invalid probe rearm");
+        } else {
+            ensure!(
+                asks == 1,
+                "{owner:?}: probe issued {asks} requests: {}",
+                dpi_failure(app, owner, self.panes)
+            );
+            for pane in self.panes {
+                let view = publication(app, owner, pane)?;
+                ensure!(
+                    view.installed == view.live && view.observed == 0,
+                    "premature settlement: {view:?}"
+                );
+            }
+            eprintln!("{owner:?}: surface available; probe requests={asks}");
+        }
+        Ok(next)
     }
 
     // Use the real App event entry on both owners. A live parser on the left is busy, while
