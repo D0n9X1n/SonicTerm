@@ -422,7 +422,7 @@ fn the_process_total_stays_within_a_stateable_bound_as_panes_accumulate() {
     // was reached keep the generous budget they were admitted under, and this
     // test never runs the pass that revisits them — so measured here, the
     // earliest panes sit far above the per-pane residual: 64 MiB against 4 MiB.
-    // That is the stale-budget case `trim_panes_over_media_ceiling` exists to
+    // That is the stale-budget case `trim_panes_over_pool_ceiling` exists to
     // relieve, and it is asserted where that pass is driven, not here.
     //
     // The consequence for this test is that the aggregate below is the only

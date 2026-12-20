@@ -25,19 +25,20 @@ flowchart LR
 ```
 
 `sonicterm-render-model` 是与渲染器无关的边界。应用为每个可见窗格提供一个
-`PaneRender`，其中包含网格、窗格矩形、视口、光标、焦点、滚动条、广播状态和内联图像。
+`FramePane`，其中包含冻结的网格、窗格矩形、视口、光标、焦点、滚动条、广播状态和内联图像。
 生产路径用独立参数传递 UI 状态；`RenderInputs` 仍是公开兼容类型，不是生产入口。
 `sonicterm-gpu::core::GpuRenderer` 负责帧组装，并分派到其私有呈现器。网格、配置和界面类型
 通过未改动的整 crate `render_model::boundary` 重导出进入渲染器。公开的 `TextPipeline`、
 两个 `Painter` trait 和 `RenderInputs` 都保留为兼容接口；它们均不替代生产路径中的
-`PaneRender` 和独立参数。
+`FramePane` 和独立参数。
 新建的生产渲染器会把仅供兼容的异步 loader 槽保留为 `None`。显式调用
 `set_async_loader(())` 仍会记录 `Some(())`，并可通过 `async_loader()` 观察，但不会启动字体
 工作。FontStack 自身的回退解析和设备状态唤醒器保持不变。
 
-应用使用非阻塞 `try_lock` 获取所有可见窗格的解析器。只要有一个窗格正忙，就推迟
-整帧，而不是显示新旧状态混杂的窗格。渲染器仅含元数据的 `FramePlan` 在塑形前确定裁剪和
-视口行槽；组帧阶段保留借用网格和解析器保护对象，并在呈现前释放，CPU 图集/缓存修改仍然有状态。
+主窗口和子窗口在 `RedrawRequested` 中投影已安装的文本快照，既不探测也不锁定解析器。
+每个可见窗格的图像存储通过 `try_snapshot` 一次返回图像列表及其修订号。任一存储正忙就推迟整帧。
+`FramePlan` 在塑形前确定裁剪区域和视口行槽。`GpuRenderer::render_snapshot_releasing`
+在组帧时借用窗格，在呈现前释放图像快照。CPU 图集和缓存仍会更新并保留状态。
 
 ### 完整行对齐
 

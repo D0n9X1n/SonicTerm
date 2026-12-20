@@ -135,14 +135,6 @@ fn foreground_process_from_index(
     Some(ForegroundProcess { pid: leaf, name, privileged })
 }
 
-/// Best-effort `(pid, normalized_name)` of the deepest descendant of `pty_pid`.
-///
-/// Preserved for callers that need process identity but not privilege state.
-pub fn current_foreground_pid(pty_pid: u32) -> Option<(u32, String)> {
-    let foreground = current_foreground_process(pty_pid)?;
-    Some((foreground.pid, foreground.name))
-}
-
 fn foreground_process_is_privileged(
     name: &str,
     token_elevated: Option<bool>,

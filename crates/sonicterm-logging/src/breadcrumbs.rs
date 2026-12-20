@@ -294,12 +294,6 @@ pub enum BreadcrumbEvent {
 }
 
 impl BreadcrumbEvent {
-    /// Sample process memory through the crate's canonical OS sampler.
-    #[must_use]
-    pub fn sample_resources() -> Self {
-        Self::ResourceSnapshot(process_memory::sample())
-    }
-
     fn key(self) -> Option<EventKey> {
         match self {
             Self::Version(_) => Some(EventKey::Version),

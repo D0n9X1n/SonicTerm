@@ -5,9 +5,11 @@
 //! paced from the window's `stream_clock`, which a settled input attempt that presented nothing
 //! leaves in place; this state never turns retained grid dirt into a timer.
 
+#[cfg(test)]
+use std::sync;
 use std::{
     collections::HashMap,
-    sync::{self, atomic::Ordering},
+    sync::atomic::Ordering,
     time::{Duration, Instant},
 };
 
@@ -50,6 +52,7 @@ const CAUSES: usize = 12;
 pub(super) struct CauseSnapshot([u64; CAUSES]);
 
 /// One pane's published output identity, never a max or sum across panes.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PaneGeneration {
     pub(super) id: u64,
@@ -65,6 +68,7 @@ pub(super) struct FrameSnapshot {
     pub(super) causes: CauseSnapshot,
     /// Guarded capture records live generations. A frozen frame uses only its presentation
     /// receipts, so completion must never synthesize pane credit from the producer atomics.
+    #[cfg(test)]
     pub(super) panes: Option<sync::Arc<Vec<PaneGeneration>>>,
 }
 
@@ -176,6 +180,7 @@ pub(crate) struct WindowRedrawState {
     /// Empty opacity map between draws, never shared with another window.
     pub(super) scrollbar_alpha: HashMap<u64, f32>,
     /// Refill only when no attempt or clone still borrows the previous generations.
+    #[cfg(test)]
     generation_buffer: Option<sync::Arc<Vec<PaneGeneration>>>,
     /// Each visible pane's reset count read for the attempt in flight, credited on success.
     pub(super) attempt_sync_resets: Vec<(u64, u64)>,
@@ -238,6 +243,7 @@ impl Default for WindowRedrawState {
             surface_recovery_pending: false,
             entry_home: Default::default(),
             scrollbar_alpha: HashMap::new(),
+            #[cfg(test)]
             generation_buffer: None,
             attempt_sync_resets: Vec::new(),
             timeline: super::echo_timeline::WindowTimeline::default(),
@@ -309,6 +315,7 @@ pub(super) struct DueWork {
 }
 
 /// Record captured pane identities through a field-split borrow, not the whole window.
+#[cfg(test)]
 pub(super) fn settle_pane_generations(panes: &mut crate::app::PaneMap, snapshot: &FrameSnapshot) {
     let Some(generations) = &snapshot.panes else {
         // When: snapshot.panes is absent, only a complete receipt can advance this pane's output.
@@ -336,6 +343,7 @@ impl WindowState {
 
     /// Capture all panes, including hidden ones, before collection locks. Settlement looks up IDs, not positions.
     // Ordering: output_generation Acquire pairs with the worker's after-batch Release publication.
+    #[cfg(test)]
     pub(super) fn capture_redraw_snapshot(&mut self) -> FrameSnapshot {
         let generations = self.panes.iter().map(|(&id, pane)| PaneGeneration {
             id,
@@ -379,6 +387,7 @@ impl WindowState {
     }
 
     /// Preserve newly published output while acknowledging exactly the pre-lock snapshot.
+    #[cfg(test)]
     pub(super) fn settle_output_snapshot(&mut self, snapshot: &FrameSnapshot) {
         settle_pane_generations(&mut self.panes, snapshot);
     }

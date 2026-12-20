@@ -226,8 +226,8 @@ pub use frame_counters::{
 };
 mod frame_pacing;
 pub use frame_pacing::{
-    effective_frame_period, should_defer_streaming_redraw, should_degrade_for_software_render,
-    should_flush_pending_pty_redraw, software_render_frame_period,
+    effective_frame_period, should_degrade_for_software_render, should_flush_pending_pty_redraw,
+    software_render_frame_period,
 };
 mod display_link;
 #[cfg(target_os = "macos")]

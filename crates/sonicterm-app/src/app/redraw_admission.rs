@@ -310,7 +310,7 @@ impl App {
         id: WindowId,
         now: Instant,
     ) -> Option<FrameSnapshot> {
-        self.snapshot_attempt_at(id, now, None)
+        self.snapshot_attempt_at(id, now, |window| Some(window.capture_redraw_snapshot()))
     }
 
     /// An immutable lend supplies reset progress itself. The producer can already be on
@@ -321,18 +321,8 @@ impl App {
         frame: &crate::app::visible_frame::DisplayFrame,
         now: Instant,
     ) -> Option<FrameSnapshot> {
-        self.snapshot_attempt_at(id, now, Some(frame))
-    }
-
-    fn snapshot_attempt_at(
-        &mut self,
-        id: WindowId,
-        now: Instant,
-        frame: Option<&crate::app::visible_frame::DisplayFrame>,
-    ) -> Option<FrameSnapshot> {
-        let window = self.registry.windows.get_mut(&id)?;
-        let snapshot = if let Some(frame) = frame {
-            // When: frame supplies frozen resets, admission's live counts could acknowledge a later update.
+        self.snapshot_attempt_at(id, now, |window| {
+            // A live reset count could acknowledge an update newer than the frozen view.
             window.discard_sync_resets();
             if !frame.is_current(window) {
                 // When: is_current rejects the lease, discard admission credits without starting a frame.
@@ -345,11 +335,22 @@ impl App {
                 let frozen = entry.view.payload.facts.synchronized_output().resets;
                 resets.push((entry.id, prior.max(frozen)));
             }
-            FrameSnapshot { causes: window.redraw.snapshot(), panes: None }
-        } else {
-            // When: frame is absent, the guarded collector needs its pre-lock generation list.
-            window.capture_redraw_snapshot()
-        };
+            Some(FrameSnapshot {
+                causes: window.redraw.snapshot(),
+                #[cfg(test)]
+                panes: None,
+            })
+        })
+    }
+
+    fn snapshot_attempt_at(
+        &mut self,
+        id: WindowId,
+        now: Instant,
+        capture: impl FnOnce(&mut WindowState) -> Option<FrameSnapshot>,
+    ) -> Option<FrameSnapshot> {
+        let window = self.registry.windows.get_mut(&id)?;
+        let snapshot = capture(window)?;
         window.redraw.attempt_causes = Some(snapshot.causes);
         // `frame` measures CPU-side time from here to settlement, on the real clock.
         window.redraw.attempt_started = Some(Instant::now());
@@ -381,6 +382,7 @@ impl App {
             if window.hidden {
                 window.redraw.cancel_surface_probe();
             }
+            #[cfg(test)]
             if matches!(
                 outcome,
                 FrameSettlement::Presented | FrameSettlement::Cached | FrameSettlement::Settled

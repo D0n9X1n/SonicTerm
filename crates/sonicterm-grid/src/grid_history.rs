@@ -54,23 +54,6 @@ impl Grid {
         self.row_storage_allocs
     }
 
-    /// debug introspection — count (Cluster, other) lines in
-    /// scrollback; trimmed and flat rows are both "other".
-    #[doc(hidden)]
-    pub fn scrollback_storage_breakdown(&self) -> (usize, usize) {
-        let mut cluster = 0usize;
-        let mut flat = 0usize;
-        for row in &self.scrollback {
-            if row.is_clustered() {
-                cluster += 1;
-            } else {
-                // When: the row is not compressed as a cluster, count it as flat storage.
-                flat += 1;
-            }
-        }
-        (cluster, flat)
-    }
-
     /// sum of per-row `approx_byte_size` across scrollback. This
     /// is a payload-only metric used by internal compression policy tests.
     /// User-visible heap reporting should use [`Self::scrollback_heap_bytes`]

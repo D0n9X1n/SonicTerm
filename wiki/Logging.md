@@ -291,11 +291,11 @@ its path.
 ## Render and performance diagnostics
 
 `frame_collection` warns once per invalid-topology episode with `id` (window)
-and `reason` when duplicate/missing leaves or active/zoom disagreement prevent a
-complete frame. The latch resets only after a complete held frame passes viewport
-reconciliation, not after valid source capture alone. Repeated post-lock validation
-failures therefore stay in the same warning episode. Closing-tab `NoLayout` is
-silent; ordinary lock contention does not emit this structural warning.
+and `reason` when duplicate or missing leaves or an active/zoom disagreement
+prevent a complete frame. The latch resets only after the installed views,
+visible image snapshots and active overlay form a complete projection, before
+rendering. Valid layout alone does not reset it. Closing-tab `NoLayout`, pending
+publication and a busy image store do not emit this warning.
 
 Set `level = "debug"`, restart, and reproduce the problem. The
 `render_timing` target records frame phases including grid walking, overlay
