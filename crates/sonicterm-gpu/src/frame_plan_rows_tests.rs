@@ -304,7 +304,10 @@ fn dirty_slot_damage_allocates_no_vector_per_slot() {
         include_str!("frame_plan_rows.rs")
     )
     .replace("\r\n", "\n");
-    let build = source.split_once("    pub(crate) fn build(").expect("FramePlan::build exists").1;
+    let build = source
+        .split_once("    pub(crate) fn build_reusing<")
+        .expect("the production planner exists")
+        .1;
     let build = &build[..build.find("\n    }\n").expect("build ends")];
     assert!(!build.contains("vec![slot]"), "a Vec is built per dirty slot");
     assert!(!build.contains("Vec<Vec<u16>>"), "dirty slots are regrouped into vectors");
@@ -816,8 +819,8 @@ fn the_scene_ignores_only_dirt() {
     let scene = dirtied.key.scene();
     assert_eq!(scene.window, dirtied.key.window);
     assert_eq!(
-        scene.panes,
-        vec![PaneIdentity { revision: 0, dirty_generation: 0, ..dirtied.key.panes[0] }]
+        scene.panes.as_slice(),
+        &[PaneIdentity { revision: 0, dirty_generation: 0, ..dirtied.key.panes[0] }]
     );
     let changes: Vec<fn(&mut FrameFacts)> = vec![
         |input| input.window.viewport_top_abs = Some(9),

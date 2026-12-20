@@ -150,14 +150,15 @@ impl RowInkTable {
         grid: impl Into<GridRead<'grid>>,
         view_top_abs: u64,
         rows: u16,
+        mut records: Vec<Option<PixelRect>>,
     ) -> Vec<Option<PixelRect>> {
         let grid = grid.into();
-        (0..rows)
-            .map(|slot| {
-                let abs_row = view_top_abs.saturating_add(u64::from(slot));
-                self.valid_rect(pane_id, slot, abs_row, grid.row_content_seq_at_abs(abs_row))
-            })
-            .collect()
+        records.clear();
+        records.extend((0..rows).map(|slot| {
+            let abs_row = view_top_abs.saturating_add(u64::from(slot));
+            self.valid_rect(pane_id, slot, abs_row, grid.row_content_seq_at_abs(abs_row))
+        }));
+        records
     }
 
     /// Bound the one edited slot across both frames, including ink erased by the edit. The

@@ -22,6 +22,13 @@ fn next_revision() -> u64 {
     NEXT_REVISION.fetch_add(1, Ordering::Relaxed)
 }
 
+/// Reusable verification buffers; only debug builds retain these between layout hits.
+#[derive(Debug, Default)]
+pub(super) struct LayoutBuffers {
+    pub(super) leaves: Vec<PaneId>,
+    pub(super) rects: Vec<(PaneId, Rect)>,
+}
+
 /// A validated visible layout and what it was computed for.
 #[derive(Debug, Clone)]
 pub(crate) struct CachedLayout {
@@ -52,6 +59,8 @@ pub struct TabTree {
     revision: u64,
     /// The last validated layout; only the event loop reads or fills it.
     cache: RefCell<Option<CachedLayout>>,
+    #[cfg(debug_assertions)]
+    verification: RefCell<LayoutBuffers>,
     /// The last plain layout and the revision and outer rectangle it was computed for, which the
     /// pointer, splitter and resize paths read instead of walking the tree on every event.
     rects: RefCell<Option<(u64, Rect, Vec<(PaneId, Rect)>)>>,
@@ -65,6 +74,8 @@ impl Clone for TabTree {
             tree: self.tree.clone(),
             revision: self.revision,
             cache: RefCell::new(None),
+            #[cfg(debug_assertions)]
+            verification: RefCell::default(),
             rects: RefCell::new(None),
         }
     }
@@ -86,6 +97,8 @@ impl From<PaneTree> for TabTree {
             tree,
             revision: next_revision(),
             cache: RefCell::new(None),
+            #[cfg(debug_assertions)]
+            verification: RefCell::default(),
             rects: RefCell::new(None),
         }
     }
@@ -160,7 +173,7 @@ impl TabTree {
         compute: impl FnOnce(&PaneTree) -> Result<CachedLayout, E>,
         visit: impl FnOnce(&CachedLayout) -> Value,
     ) -> Result<Value, E> {
-        self.visit_validated_layout(outer, active, None, exists, compute, visit)
+        self.visit_validated_layout(outer, active, None, exists, |tree, _| compute(tree), visit)
     }
 
     /// Lend a validated layout. Only a proof from the same pane map and revision skips the
@@ -171,7 +184,7 @@ impl TabTree {
         active: PaneId,
         membership: Option<NonZeroU64>,
         exists: impl Fn(PaneId) -> bool,
-        compute: impl FnOnce(&PaneTree) -> Result<CachedLayout, E>,
+        compute: impl FnOnce(&PaneTree, LayoutBuffers) -> Result<CachedLayout, E>,
         visit: impl FnOnce(&CachedLayout) -> Value,
     ) -> Result<Value, E> {
         let current = self.cache.borrow_mut().as_mut().is_some_and(|cached| {
@@ -198,7 +211,7 @@ impl TabTree {
             // A debug build recomputes every hit and requires the same layout, so a change that
             // skipped the revision fails at once instead of drawing a stale frame.
             #[cfg(debug_assertions)]
-            if let Ok(fresh) = compute(&self.tree) {
+            if let Ok(mut fresh) = compute(&self.tree, self.verification.take()) {
                 let cache = self.cache.borrow();
                 let cached = cache.as_ref().expect("a current layout is cached");
                 debug_assert_eq!(
@@ -206,10 +219,18 @@ impl TabTree {
                     (&fresh.rects, fresh.active_pos),
                     "a cached layout differs from a fresh one"
                 );
+                // No pane handles survive a check, and a large split cannot pin a second layout.
+                let limit = super::redraw::RETAINED_PANES;
+                if fresh.leaves.capacity() <= limit && fresh.rects.capacity() <= limit {
+                    fresh.leaves.clear();
+                    fresh.rects.clear();
+                    self.verification
+                        .replace(LayoutBuffers { leaves: fresh.leaves, rects: fresh.rects });
+                }
             }
         } else {
             // When: nothing current is cached, the layout is computed and stored for later frames.
-            let fresh = compute(&self.tree)?;
+            let fresh = compute(&self.tree, LayoutBuffers::default())?;
             *self.cache.borrow_mut() =
                 Some(CachedLayout { revision: self.revision, outer, active, membership, ..fresh });
         }

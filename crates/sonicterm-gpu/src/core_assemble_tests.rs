@@ -30,7 +30,7 @@ fn overlay_ink_gate_skips_record_lists_when_partial_is_impossible() {
     let measure = |force_full, degraded, overlay, previous| {
         let (records, calls) = crate::lib_tests::allocations_of(|| {
             if partial_ink_possible(force_full, degraded, overlay, previous) {
-                ink.valid_records(7, &grid, 0, grid.rows)
+                ink.valid_records(7, &grid, 0, grid.rows, Vec::new())
             } else {
                 Vec::new()
             }
@@ -71,7 +71,7 @@ fn overlay_ink_omission_preserves_plans_and_presented_receipts() {
     let warm = metadata(GridRead::Live(&grid), vec![]);
     grid.row_mut(1)[0].ch = 'X';
     let read = GridRead::Live(&grid);
-    let valid = ink.valid_records(7, read, 0, read.rows());
+    let valid = ink.valid_records(7, read, 0, read.rows(), Vec::new());
     records[1] = None;
     assert_eq!(valid, records);
     let panes = [FramePane {
@@ -322,7 +322,7 @@ fn tab_title_ink_is_measured_widened_and_kept_only_by_a_presented_frame() {
     let widen = helper
         .find("plan.widen_for_tab_ink(pass.previous_tab_ink, pass.current_tab_ink);")
         .expect("widen");
-    let receipts = helper.find("Ok(presented_receipts(plan, panes))").expect("receipts");
+    let receipts = helper.find("Ok(fill_receipts(plan, panes, pass.receipts))").expect("receipts");
     assert!(widen < receipts, "damage is widened before the layers carry it");
     let present = source.split_once("    pub(super) fn present_layers(").expect("present_layers").1;
     let guard = present.find("if !matches!(outcome, PresentOutcome::Presented)").expect("guard");
@@ -355,7 +355,7 @@ fn a_partial_fallback_never_commits_its_first_pass() {
         let Ok(Assembled::Layers(layers)) = assembled else {
             panic!("{widening:?}: the forced-Full pass presents layers");
         };
-        let AssembledLayers { plan, receipts, .. } = *layers;
+        let AssembledLayers { mut plan, receipts, .. } = layers.expect("assembled layers");
         assert_eq!(plan.mode, RenderMode::Full, "{widening:?}: the layers carry the Full plan");
         assert_eq!(fixture.stages_at_pass_start[0], vec![0; 6], "{widening:?}: starts empty");
         assert_ne!(fixture.staged()[2], 0, "{widening:?}: the second pass staged the edit");
@@ -376,7 +376,7 @@ fn a_partial_fallback_never_commits_its_first_pass() {
             &mut fixture.ink,
             &mut fixture.rig.cache,
             &PresentOutcome::Presented,
-            Some(plan),
+            Some(&mut plan),
             receipts,
         );
         assert_eq!(settled, expected_receipts, "{widening:?}: one settlement returns them");
@@ -448,7 +448,7 @@ fn both_error_exits_discard_staged_glyph_slots() {
     assert_eq!(releasing.matches("self.row_glyph_cache.discard_staged();").count(), 3);
     let error_arm = releasing.find("Err(error) => {").unwrap();
     assert!(releasing[error_arm..error_arm + 400].contains("discard_staged()"));
-    let layers = releasing.find("self.present_layers(*layers).unwrap_or_else(|error| {").unwrap();
+    let layers = releasing.find("self.present_layers(layers).unwrap_or_else(|error| {").unwrap();
     assert!(releasing[layers..layers + 200].contains("discard_staged()"));
     let assemble = method_body(&source, "    pub(super) fn assemble_frame(");
     let staged = assemble.find("self.assemble_glyph_rows(").unwrap();
@@ -574,7 +574,7 @@ fn projected_damage_replaces_frozen_dirt_in_both_presenters() {
         let build = |pane: &FramePane<'_>, previous: Option<&FrameKey>| {
             FramePlan::build(
                 facts.clone(),
-                [pane_metadata(pane, strip_records(4))],
+                [pane_metadata(pane, strip_records(4), Vec::new())],
                 retained_key(previous, std::slice::from_ref(pane)),
             )
         };
@@ -601,7 +601,7 @@ fn check_damage_projection(
     expected_slots: &[u16],
     reuse: bool,
 ) {
-    let metadata = pane_metadata(pane, strip_records(4));
+    let metadata = pane_metadata(pane, strip_records(4), Vec::new());
     assert_eq!(metadata.dirty_rows, expected_live);
     let prior = FramePlan::build(fallback_facts(), [metadata.clone()], None);
     let retained = retained_key(Some(&prior.key), std::slice::from_ref(pane));
@@ -674,11 +674,13 @@ fn projected_damage_at_the_retained_generation_cannot_use_the_unchanged_exit() {
     let remaining: RowSet = [1].into_iter().collect();
     let mut pane = projected_pane(GridRead::Frozen(&view));
     pane.live_damage = Some(&remaining);
-    let prior = FramePlan::build(fallback_facts(), [pane_metadata(&pane, vec![])], None);
+    let prior =
+        FramePlan::build(fallback_facts(), [pane_metadata(&pane, vec![], Vec::new())], None);
     assert!(retained_key(Some(&prior.key), std::slice::from_ref(&pane)).is_none());
     // A fully clipped pane cannot issue a receipt; it must not force endless full repaints.
     pane.rect_px.x = 300;
-    let clipped = FramePlan::build(fallback_facts(), [pane_metadata(&pane, vec![])], None);
+    let clipped =
+        FramePlan::build(fallback_facts(), [pane_metadata(&pane, vec![], Vec::new())], None);
     assert!(retained_key(Some(&clipped.key), std::slice::from_ref(&pane)).is_some());
     pane.rect_px.x = 0;
     pane.live_damage = None;
@@ -689,8 +691,11 @@ fn projected_damage_at_the_retained_generation_cannot_use_the_unchanged_exit() {
     pane.live_damage = Some(&remaining);
     let retained = retained_key(Some(&prior.key), std::slice::from_ref(&pane));
     assert!(retained.is_some());
-    let edit =
-        FramePlan::build(fallback_facts(), [pane_metadata(&pane, strip_records(4))], retained);
+    let edit = FramePlan::build(
+        fallback_facts(),
+        [pane_metadata(&pane, strip_records(4), Vec::new())],
+        retained,
+    );
     assert_eq!(edit.mode, RenderMode::Partial);
     let receipts = presented_receipts(&edit, std::slice::from_ref(&pane));
     assert_eq!(receipts[0].rows, sonicterm_render_model::AckRows::Rows(remaining));
@@ -732,9 +737,10 @@ fn frozen_fallback_reuses_one_lend_and_discards_failed_or_retried_ink() {
         })
         .unwrap();
         assert_eq!(passes, 2);
-        let (outcome, plan, receipts) = match assembled {
+        let (outcome, mut plan, receipts) = match assembled {
             Assembled::AtlasRetry { .. } if retry => (PresentOutcome::AtlasRetry, None, Vec::new()),
             Assembled::Layers(layers) if !retry => {
+                let layers = layers.expect("assembled layers");
                 assert_eq!(layers.plan.mode, RenderMode::Full);
                 assert_eq!(layers.receipts[0].dirty_generation, view.dirty_generation());
                 assert_ne!(layers.receipts[0].dirty_generation, fixture.grid.dirty_generation());
@@ -752,7 +758,7 @@ fn frozen_fallback_reuses_one_lend_and_discards_failed_or_retried_ink() {
             &mut fixture.ink,
             &mut fixture.rig.cache,
             &outcome,
-            plan,
+            plan.as_mut(),
             receipts
         )
         .is_empty());
@@ -897,4 +903,73 @@ fn pane_view_storage_live_borrows_without_scratch() {
 fn pane_view_storage_frozen_borrows_without_scratch() {
     let calls = [1, 2, 4, 8, 16, 32].map(|count| measure_pane_views(count, true));
     assert_eq!(calls, [(0, 0); 6], "(construction, visits) for frozen panes");
+}
+
+/// Distinguish the text cache's pane table from the per-draw opacity table. A cold
+/// text cache must reserve both panes, but starting an unchanged pass must reuse them.
+#[test]
+fn steady_redraw_text_table_reuses_both_pane_reservations() {
+    let mut cache = sonicterm_text::row_glyph_cache::RowGlyphCache::new();
+    let drawn = [(7, 26, 80), (9, 26, 80)];
+    let ((), cold) = crate::lib_tests::allocations_of(|| cache.begin_frame(&drawn));
+    assert!(cold > 0);
+    let tracked = cache.tracking_bytes();
+    let ((), warm) = crate::lib_tests::allocations_of(|| cache.begin_frame(&drawn));
+    assert_eq!((warm, cache.tracking_bytes()), (0, tracked));
+    assert!(cache.is_tracked(7) && cache.is_tracked(9));
+}
+
+/// Prepare the source and draw lease outside the counter. Repeated handoffs of a
+/// one-row edit must issue the current receipt without reallocating either container.
+#[test]
+fn steady_redraw_edit_handoff_reuses_layers_and_receipts() {
+    use sonicterm_render_model::{AckReceipt, AckRows};
+    let mut grid = Grid::new(8, 4);
+    let home = frame_scratch::ScratchHome::new();
+    let mut costs = Vec::new();
+    let mut handoff = contracts::HandoffScratch::default();
+    for row in [1, 2, 1] {
+        grid.clear_dirty();
+        grid.row_mut(row)[0].ch = 'X';
+        let row = usize::from(row);
+        let pane = projected_pane(GridRead::Live(&grid));
+        let previous = fallback_pane(grid.revision().wrapping_sub(1), vec![], vec![]);
+        let prior = FramePlan::build(fallback_facts(), [previous], None);
+        let edit = fallback_pane(grid.revision(), vec![row], strip_records(4));
+        let plan = FramePlan::build(fallback_facts(), [edit], Some(&prior.key));
+        assert_eq!(plan.mode, RenderMode::Partial);
+        let scratch = home.lease();
+        let (receipts, receipt_calls) = crate::lib_tests::allocations_of(|| {
+            fill_receipts(&plan, std::slice::from_ref(&pane), std::mem::take(&mut handoff.receipts))
+        });
+        let layers = AssembledLayers {
+            surface_width: 240.0,
+            surface_height: 160.0,
+            subpixel_aa: SubpixelAaMode::Off,
+            scratch,
+            field_candidates: PresentedFields::default(),
+            missing_chars: Vec::new(),
+            missing_chrome_chars: Vec::new(),
+            gpu_timing: None,
+            plan,
+            receipts,
+            recolor: crate::cursor::RecolorRecord::default(),
+            tab_ink: crate::cursor::RecolorBounds::Empty,
+        };
+        let (assembled, layer_calls) = crate::lib_tests::allocations_of(|| handoff.pack(layers));
+        let Assembled::Layers(layers) = assembled else { panic!("missing edit layers") };
+        // While the payload travels, neither in-flight allocation counts as retained.
+        assert_eq!(handoff.retained(), amount(0, 0));
+        let layers = handoff.unpack(layers);
+        let slot_bytes = std::mem::size_of::<Option<AssembledLayers>>();
+        assert_eq!(handoff.retained(), amount(slot_bytes, 1));
+        let expected = AckReceipt::of(0, 7, &grid, AckRows::Rows([row].into_iter().collect()));
+        assert_eq!(layers.receipts, [expected]);
+        let receipt_bytes = layers.receipts.capacity() * std::mem::size_of::<AckReceipt>();
+        handoff.recycle_receipts(layers.receipts);
+        assert_eq!(handoff.retained(), amount(slot_bytes + receipt_bytes, 2));
+        assert!(handoff.receipts.is_empty());
+        costs.push((receipt_calls, layer_calls));
+    }
+    assert_eq!(costs, [(1, 1), (0, 0), (0, 0)]);
 }

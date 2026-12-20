@@ -711,13 +711,14 @@ impl FallbackFixture {
             current_recolor: crate::cursor::RecolorRecord::default(),
             previous_tab_ink,
             current_tab_ink: crate::cursor::RecolorBounds::Empty,
+            receipts: Vec::new(),
         };
         let ended = GpuRenderer::finish_assembly_pass(&mut plan, panes, pass_end);
         let receipts = match ended {
             Ok(receipts) => receipts,
             Err(early_exit) => return Ok(early_exit),
         };
-        Ok(Assembled::Layers(Box::new(AssembledLayers {
+        Ok(contracts::HandoffScratch::default().pack(AssembledLayers {
             surface_width: 240.0,
             surface_height: 200.0,
             subpixel_aa: SubpixelAaMode::Off,
@@ -737,6 +738,6 @@ impl FallbackFixture {
             receipts,
             recolor: crate::cursor::RecolorRecord::default(),
             tab_ink: crate::cursor::RecolorBounds::Empty,
-        })))
+        }))
     }
 }

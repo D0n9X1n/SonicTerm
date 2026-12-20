@@ -266,3 +266,59 @@ fn frame_scratch_and_chrome_cache_are_classified_parts_with_shared_envelopes() {
         }
     );
 }
+
+/// The largest whole receipt vector under the byte limit is reusable; the next
+/// element must release the returned allocation rather than pinning the peak.
+#[test]
+fn steady_redraw_receipts_obey_the_byte_cap_and_report_capacity() {
+    use sonicterm_render_model::AckReceipt;
+    let mut handoff = contracts::HandoffScratch::default();
+    let bytes = std::mem::size_of::<AckReceipt>();
+    let limit = frame_scratch::RECEIPTS_CAP_BYTES / bytes;
+    assert_eq!(handoff.retained(), amount(0, 0));
+    handoff.recycle_receipts(Vec::with_capacity(limit));
+    assert_eq!(handoff.retained(), amount(limit * bytes, 1));
+    let mut returned = std::mem::take(&mut handoff.receipts);
+    assert_eq!(handoff.retained(), amount(0, 0));
+    returned.reserve_exact(limit + 1);
+    let ((), calls) = crate::lib_tests::allocations_of(|| handoff.recycle_receipts(returned));
+    assert_eq!((calls, handoff.retained()), (0, amount(0, 0)));
+}
+
+/// A refused trim keeps the warm buffers. Only an admitted occlusion trim resets
+/// both reported owners; idle texture trim must not discard their allocations.
+#[test]
+fn steady_redraw_occlusion_trim_releases_both_reported_owners() {
+    let source = include_str!("core_retention.rs");
+    let report = method_body(source, "    pub fn retained_amounts(");
+    let trim = method_body(source, "    pub fn trim_for_occlusion(");
+    let idle = method_body(source, "    pub fn trim_idle_frame_texture(");
+    for line in [
+        "let handoff = self.handoff.retained();",
+        "scratch.bytes += handoff.bytes;",
+        "scratch.items += handoff.items;",
+        "let planner = self.plan_scratch.retained_bytes();",
+        "scratch.bytes += planner;",
+        "scratch.items += usize::from(planner > 0);",
+    ] {
+        assert_eq!(report.matches(line).count(), 1, "{line}");
+    }
+    let refused = trim.find("return TrimReport::refused();").unwrap();
+    let release = "release_redraw_scratch(&mut self.plan_scratch, &mut self.handoff);";
+    assert!(trim.find(release).expect("the admitted trim releases both owners") > refused);
+    assert!(!idle.contains("plan_scratch") && !idle.contains("handoff"));
+
+    // Exercise the same release without a GPU. Repeating trim must leave both
+    // owners empty, without allocating replacement storage.
+    let mut planner = crate::frame_plan::PlanScratch::default();
+    planner.recycle(revision_plan(7, 1));
+    let mut handoff = contracts::HandoffScratch::default();
+    handoff.recycle_receipts(Vec::with_capacity(2));
+    assert!(planner.retained_bytes() > 0 && handoff.retained().bytes > 0);
+    for _ in 0..2 {
+        let ((), calls) = crate::lib_tests::allocations_of(|| {
+            release_redraw_scratch(&mut planner, &mut handoff);
+        });
+        assert_eq!((calls, planner.retained_bytes(), handoff.retained()), (0, 0, amount(0, 0)));
+    }
+}

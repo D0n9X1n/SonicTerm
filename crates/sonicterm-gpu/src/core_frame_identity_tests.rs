@@ -826,10 +826,10 @@ fn damage_classes_are_wired_through_the_renderer() {
     let widen = helper
         .find("plan.widen_for_recolor(pass.previous_recolor, pass.current_recolor);")
         .expect("the helper widens by the recolors");
-    let receipts = helper.find("Ok(presented_receipts(plan, panes))").expect("receipts");
+    let receipts = helper.find("Ok(fill_receipts(plan, panes, pass.receipts))").expect("receipts");
     assert!(widen < receipts, "damage is widened before the receipts are read");
     let call = source.find("Self::finish_assembly_pass(&mut plan, panes, pass_end)").unwrap();
-    let layers = source.find("Ok(Assembled::Layers(Box::new(AssembledLayers {").unwrap();
+    let layers = source.find("Ok(self.handoff.pack(AssembledLayers {").unwrap();
     assert!(call < layers, "damage is widened before the layers carry it");
     // The record is stored after the presenter reports `Presented` and before the frame finishes.
     let present = function_body(&source, "    pub(super) fn present_layers(");

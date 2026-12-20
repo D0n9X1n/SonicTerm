@@ -44,7 +44,13 @@ pub(crate) const QUADS_CAP_BYTES: usize = 4 * MIB;
 /// Byte cap of each overlay list, the image list, the image sort's emitted list, row spans,
 /// underlines and missing tofu.
 pub(crate) const OVERLAY_CAP_BYTES: usize = MIB;
-/// Byte cap of the pane-rect and staged-range lists.
+/// Byte cap of the returned receipt vector. The fixed layer slot is bounded separately.
+pub(crate) const RECEIPTS_CAP_BYTES: usize = 64 * KIB;
+/// A fixed allowance for the one empty layer slot; every target verifies its payload fits.
+pub(crate) const LAYER_SLOT_CAP_BYTES: usize = 4 * KIB;
+const _: () =
+    assert!(std::mem::size_of::<Option<super::AssembledLayers>>() <= LAYER_SLOT_CAP_BYTES);
+/// Byte cap of the pane-fill, pane-rect and staged-range lists.
 pub(crate) const SMALL_CAP_BYTES: usize = 64 * KIB;
 /// Byte cap of the underline-owner, row-key and image allocation-order index lists.
 pub(crate) const INDEX_CAP_BYTES: usize = 256 * KIB;
@@ -57,7 +63,7 @@ pub(crate) const PLACEHOLDER_INDEX_CAP_BYTES: usize = 64 * KIB;
 /// the scratch.
 pub(crate) const MEDIA_REVISIONS_CAP_BYTES: usize = KIB;
 
-/// The most one renderer's frame scratch, with its media revision list, retains: the sum of every
+/// The most one renderer retains for draws, media revisions and planning: the sum of every
 /// cap. `sonicterm-types` records the same figure for the `FrameScratch` class; a test ties the two.
 #[cfg(test)]
 pub(crate) const FRAME_SCRATCH_CAP: usize = GLYPHS_CAP_BYTES
@@ -67,7 +73,10 @@ pub(crate) const FRAME_SCRATCH_CAP: usize = GLYPHS_CAP_BYTES
     + 3 * INDEX_CAP_BYTES
     + SNAPPED_CAP_BYTES
     + 2 * PLACEHOLDER_INDEX_CAP_BYTES
-    + MEDIA_REVISIONS_CAP_BYTES;
+    + MEDIA_REVISIONS_CAP_BYTES
+    + crate::frame_plan::PLAN_CAP_BYTES
+    + RECEIPTS_CAP_BYTES
+    + LAYER_SLOT_CAP_BYTES;
 
 /// Elements of `T` that fit in `cap_bytes`.
 pub(crate) const fn cap_elems<T>(cap_bytes: usize) -> usize {

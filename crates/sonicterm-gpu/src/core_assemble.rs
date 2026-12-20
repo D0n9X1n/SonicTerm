@@ -57,7 +57,12 @@ fn retained_key<'key>(
     })
 }
 
-fn pane_metadata(pane: &FramePane<'_>, row_ink: Vec<Option<PixelRect>>) -> PaneMetadata {
+fn pane_metadata(
+    pane: &FramePane<'_>,
+    row_ink: Vec<Option<PixelRect>>,
+    mut dirty_rows: Vec<usize>,
+) -> PaneMetadata {
+    pane.fill_dirty_live_rows(&mut dirty_rows);
     PaneMetadata {
         id: pane.id,
         grid_identity: pane.grid.identity(),
@@ -74,12 +79,19 @@ fn pane_metadata(pane: &FramePane<'_>, row_ink: Vec<Option<PixelRect>>) -> PaneM
         is_active: pane.is_active,
         is_alt: pane.grid.is_alt(),
         scrollbar_alpha: pane.scrollbar_alpha,
-        dirty_rows: pane.dirty_live_rows(),
+        dirty_rows,
         row_ink,
     }
 }
 
 impl GpuRenderer {
+    /// Recycle only storage, including the displaced key after a successful presentation.
+    pub(super) fn recycle_plan(&mut self, plan: FramePlan) {
+        if self.chrome_reuse {
+            self.plan_scratch.recycle(plan);
+        }
+    }
+
     // Same borrow shape as `render`, whose rationale covers this suppression too.
     /// Plan and assemble one frame from the lent panes, deciding the typed exits first in their
     /// existing order. The result borrows no grid. Fallible steps use `?`; `render_releasing` turns
@@ -287,7 +299,7 @@ impl GpuRenderer {
         #[cfg(windows)]
         let previous =
             previous.filter(|_| !self.software_render_degrade || self.software_frame.is_some());
-        let mut plan = FramePlan::build(
+        let mut plan = FramePlan::build_reusing(
             FrameFacts {
                 window: WindowIdentity {
                     selection: selection.copied(),
@@ -354,7 +366,10 @@ impl GpuRenderer {
                 scale: self.scale_factor,
                 previous_recolor: self.last_recolor,
             },
-            panes.iter().map(|pane| {
+            panes,
+            retained_key(previous, panes),
+            &mut self.plan_scratch,
+            |pane, spare| {
                 let records = if partial_possible {
                     row_ink.valid_records(
                         pane.id,
@@ -364,14 +379,14 @@ impl GpuRenderer {
                             pane.grid.scrollback_len() as u64,
                         ),
                         pane.grid.rows(),
+                        std::mem::take(&mut spare.ink),
                     )
                 } else {
                     // When: `partial_possible` is false, the plan cannot be partial and needs no record.
-                    Vec::new()
+                    std::mem::take(&mut spare.ink)
                 };
-                pane_metadata(pane, records)
-            }),
-            retained_key(previous, panes),
+                pane_metadata(pane, records, std::mem::take(&mut spare.dirty))
+            },
         );
         #[cfg(windows)]
         if plan.software_damage.is_some() && panes.iter().any(|pane| !pane.inline_images.is_empty())
@@ -388,11 +403,14 @@ impl GpuRenderer {
         );
         if plan.unchanged {
             // When: `plan.unchanged` holds, retain the no-assembly fast path; the reblit runs after release.
+            self.recycle_plan(plan);
             return Ok(Assembled::Unchanged { focus_flash: pane_focus_flash_bucket != 0 });
         }
         if plan.mode == RenderMode::Noop {
             // When: `plan.mode` is Noop, remember its identity without acknowledging unpresented grid dirt.
-            return Ok(Assembled::Noop(Box::new(plan.key)));
+            let key = std::mem::take(&mut plan.key);
+            self.recycle_plan(plan);
+            return Ok(Assembled::Noop(Box::new(key)));
         }
         if force_full {
             plan.force_full();
@@ -615,12 +633,14 @@ impl GpuRenderer {
             current_recolor: frame_recolor,
             previous_tab_ink: self.last_tab_ink,
             current_tab_ink: tab_ink,
+            receipts: std::mem::take(&mut self.handoff.receipts),
         };
         let receipts = match Self::finish_assembly_pass(&mut plan, panes, pass_end) {
             Ok(receipts) => receipts,
             Err(early_exit) => {
                 // When: the atlas changed or the partial plan reached unemitted ink, the helper
                 // decided the exit: `AtlasRetry` or `PartialFallback`.
+                self.recycle_plan(plan);
                 return Ok(early_exit);
             }
         };
@@ -634,7 +654,7 @@ impl GpuRenderer {
         // The pass assembled a drawable frame, so the restore trims by its use; the lease then
         // travels inside the layers, so no exit up to the end of presentation loses the scratch.
         scratch_lease.complete();
-        Ok(Assembled::Layers(Box::new(AssembledLayers {
+        Ok(self.handoff.pack(AssembledLayers {
             surface_width: sw,
             surface_height: sh,
             subpixel_aa,
@@ -647,7 +667,7 @@ impl GpuRenderer {
             receipts,
             recolor: frame_recolor,
             tab_ink,
-        })))
+        }))
     }
 }
 

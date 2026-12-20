@@ -237,3 +237,29 @@ fn a_debug_hit_refuses_a_stale_layout() {
     };
     let _ = tree.layout_for(OUTER, 1, |_| true, wrong);
 }
+
+/// A debug hit verifies the same one-leaf layout. Vary only spare capacities so
+/// either oversized vector must release the pair without disturbing the cache.
+#[cfg(debug_assertions)]
+#[test]
+fn steady_redraw_verification_drops_either_oversized_buffer() {
+    let limit = crate::app::redraw::RETAINED_PANES;
+    let tree = TabTree::from(PaneTree::leaf(1));
+    tree.layout_for(OUTER, 1, |_| true, |tree| fresh(tree, OUTER, 1)).unwrap();
+    for (leaves, rects) in [(limit, limit), (limit + 1, 1), (limit, limit), (1, limit + 1)] {
+        let compute = |tree: &PaneTree| {
+            let mut layout = fresh(tree, OUTER, 1)?;
+            layout.leaves.reserve_exact(leaves - 1);
+            layout.rects.reserve_exact(rects - 1);
+            Ok::<_, ()>(layout)
+        };
+        let start = hits();
+        let layout = tree.layout_for(OUTER, 1, |_| true, compute).unwrap();
+        assert_eq!(hits(), start + 1);
+        assert_eq!(layout.rects, [(1, OUTER)]);
+        let spare = tree.verification.borrow();
+        assert!(spare.leaves.is_empty() && spare.rects.is_empty());
+        let expected = if leaves > limit || rects > limit { 0 } else { limit };
+        assert_eq!((spare.leaves.capacity(), spare.rects.capacity()), (expected, expected));
+    }
+}

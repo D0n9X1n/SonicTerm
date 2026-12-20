@@ -108,7 +108,7 @@ fn ink_records_and_partial_frames_commit_only_on_a_presented_frame() {
     let settle = source.split_once("fn settle_retained_frame(").expect("settlement seam").1;
     let presented = settle.find("(PresentOutcome::Presented, Some(plan)) => {").expect("arm");
     let commit = settle.find("row_ink.commit(").expect("commit");
-    let key = settle.find("*last_frame_key = Some(plan.key);").expect("key");
+    let key = settle.find("last_frame_key.get_or_insert_default()").expect("key");
     let glyph_commit = settle.find("row_glyphs.commit_slots();").expect("glyph slot commit");
     let glyph_discard = settle.find("row_glyphs.discard_staged();").expect("glyph slot discard");
     assert!(presented < commit && commit < glyph_commit && glyph_commit < key);
@@ -145,12 +145,12 @@ fn a_partial_plan_reaching_unemitted_ink_is_reassembled_full() {
     let helper = method_body(&source, "    pub(super) fn finish_assembly_pass(");
     let widen = helper.find("plan.widen_for_tab_ink(").unwrap();
     let check = helper.find("plan.partial_reaches_unemitted_ink()").expect("checked");
-    let receipts = helper.find("Ok(presented_receipts(plan, panes))").unwrap();
+    let receipts = helper.find("Ok(fill_receipts(plan, panes, pass.receipts))").unwrap();
     assert!(widen < check && check < receipts);
     assert!(helper.contains("return Err(Assembled::PartialFallback);"));
     let assemble = method_body(&source, "    pub(super) fn assemble_frame(");
     let call = assemble.find("Self::finish_assembly_pass(&mut plan, panes, pass_end)").unwrap();
-    let layers = assemble.find("Ok(Assembled::Layers(Box::new(AssembledLayers {").unwrap();
+    let layers = assemble.find("Ok(self.handoff.pack(AssembledLayers {").unwrap();
     assert!(call < layers, "the pass ends in the shared helper before the layers are built");
     assert!(assemble.contains("return Ok(early_exit);"), "its early exit leaves assembly");
     assert!(assemble.contains("plan.force_full();"), "the second pass plans Full");

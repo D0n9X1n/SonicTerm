@@ -434,9 +434,14 @@ Renderer memory is separate because it is window-owned rather than pane-owned:
   completed assembly also shrinks a vector to twice its use once its capacity is
   over four times that use and over 1 MiB, and drops the column-edge slots above
   its peak. A failed or retried frame's use understates the frame, so it keeps
-  its warm capacity. The class's coverage figure is the sum, 17,892,352 bytes. An unchanged or no-op frame takes no scratch and
-  releases nothing. Items are the vectors that hold an allocation; the figure is
-  zero while a frame holds the scratch;
+  its warm capacity. Unchanged and `Noop` frames skip the draw lease but still
+  use the planner. Each renderer keeps up to 1 MiB of cleared pane identities,
+  geometry, damage parts and per-pane dirty rows, slots, ink rectangles and masks.
+  It drops vanished slots and discards the whole set if its capacity exceeds that
+  limit. It can also keep one empty layer slot (4 KiB allowance) and an empty
+  receipt vector up to 64 KiB. The class ceiling is 19,010,560 bytes. Only held
+  storage counts. The planner set, layer slot, receipt vector and media revision
+  list each count as one item when allocated, in addition to the draw buffers;
 - `chrome_cache_bytes` / `chrome_cache_items`: the renderer's `ChromeCache`
   part, counted in `renderer_total_bytes`: the 64-slot tab-title table and the
   32-slot chrome-run table (allocated on first use), each kept title's key text,
@@ -464,20 +469,23 @@ These fields are not a whole-renderer heap census. The per-frame draw vectors
 the renderer keeps in its frame scratch are retained and reported under
 `frame_scratch`. The assembly view borrows two slices: the source panes and
 the planned panes. Pairing them on demand needs no temporary per-frame list
-and adds no retained memory charge. Frame-key metadata, the transient frame
-plan, per-row and per-run shaping buffers, and other unlisted host allocations
+and adds no retained memory charge. The live frame key and certificate, the
+in-flight plan, per-row and per-run shaping buffers, and other unlisted host allocations
 remain outside `renderer_total_bytes`; the OS process reading
 includes memory beyond the charged classes.
 
 The App keeps at most one empty frame-entry buffer per window, for up to
-256 visible panes. It holds no publication handles between frames. Tab-width
-rollback is separate: a single tab fits inline, and two or more tabs use a
-temporary list. Neither buffer is part of the renderer's `frame_scratch`.
+256 visible panes. It holds no publication handles between frames. Each window
+can also keep an empty scrollbar opacity map. In debug builds each tab tree can
+keep empty leaf and rectangle vectors for independent layout checks. The map and
+each vector have a capacity limit of 256 entries. Tab-width rollback is separate:
+a single tab fits inline, and two or more tabs use a temporary list. These App
+buffers are outside the renderer's `frame_scratch`.
 
 Frame plans share two static row masks, one for `Full` and one for `Noop`,
 each `MAX_GRID_AXIS` rows long. `Partial` plans and panes taller than that
-limit use masks owned by the transient plan. The renderer does not retain
-those masks between frames.
+limit use masks owned by the transient plan. Only cleared capacity can return
+to the planner, never the previous frame's row decisions.
 
 While search is open, `SearchState` keeps the prepared matcher, including the
 compiled regex in regex mode. Changing the query, mode or case setting replaces

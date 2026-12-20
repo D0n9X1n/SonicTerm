@@ -691,6 +691,8 @@ impl GpuRenderer {
             chrome_caches: crate::chrome_cache::ChromeCaches::new(theme),
             chrome_reuse: true,
             frame_scratch: frame_scratch::ScratchHome::new(),
+            plan_scratch: Default::default(),
+            handoff: Default::default(),
             row_glyph_cache: sonicterm_text::row_glyph_cache::RowGlyphCache::new(),
             line_quad_cache: crate::row_quad_cache::LineQuadCache::new(),
             last_emit_origins: Vec::new(),

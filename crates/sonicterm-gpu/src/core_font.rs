@@ -486,6 +486,7 @@ impl GpuRenderer {
         if !reuse {
             // Reuse is turned off, so kept titles and runs are dropped at once.
             self.chrome_caches.clear_runs();
+            retention::release_redraw_scratch(&mut self.plan_scratch, &mut self.handoff);
         }
     }
 }

@@ -203,6 +203,7 @@ impl App {
             self.projected_scrollbars(owner, &frame, timing)
         };
         let mut animate_child = false;
+        let mut child_alpha = None;
         let outcome = self.present_projected(
             owner,
             &frame,
@@ -213,12 +214,11 @@ impl App {
                     // A single projected preparation now covers media, titles, fields and pane tickets.
                     timer.lap("layout");
                 }
-                let child_alpha;
                 let source = if child {
                     // Keep the child alpha map alive through both renderer passes.
-                    child_alpha = app.projected_scrollbars(owner, &frame, timing);
+                    let alpha = child_alpha.insert(app.projected_scrollbars(owner, &frame, timing));
                     animate_child = app.scrollbar_animating(owner);
-                    ProjectedSource { scrollbar_alpha: &child_alpha, ..source }
+                    ProjectedSource { scrollbar_alpha: alpha, ..source }
                 } else {
                     // When: child is false, main motion was ticked before the image probes.
                     source
@@ -227,6 +227,16 @@ impl App {
             },
             post,
         );
+        // The synchronous bridge has released all borrows, even on a rejected attempt.
+        let alpha = if child {
+            child_alpha
+        } else {
+            // When: child is false, main has already ticked even if the projection was rejected.
+            Some(scrollbar_alpha)
+        };
+        if let (Some(window), Some(alpha)) = (self.registry.windows.get_mut(&owner), alpha) {
+            window.redraw.scrollbar_alpha = super::scrollbar_visibility::recycle_alpha(alpha);
+        }
         if animate_child {
             self.registry.windows[&owner].request_window_redraw();
         }

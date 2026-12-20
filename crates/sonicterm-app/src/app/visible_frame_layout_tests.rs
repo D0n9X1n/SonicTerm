@@ -832,7 +832,7 @@ fn child_scrollbar_service_follows_collection_and_reconciliation() {
     let tick = source.find("app.projected_scrollbars(").unwrap();
     let draw = source.find("app.render_projected(").unwrap();
     assert!(source.find("self.present_projected(").unwrap() < tick && tick < draw);
-    assert!(source[tick..draw].contains("scrollbar_alpha:&child_alpha"));
+    assert!(source[tick..draw].contains("scrollbar_alpha:alpha"));
     assert!(source[draw..]
         .contains("ifanimate_child{self.registry.windows[&owner].request_window_redraw();"));
     let bridge = scrollbar_source(include_str!("visible_frame.rs"));

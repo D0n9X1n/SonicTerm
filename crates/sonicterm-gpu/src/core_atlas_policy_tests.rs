@@ -58,7 +58,7 @@ fn atlas_frame_detector_production_capture_and_retry_precede_presentation() {
     let assembly = method_body(source, "    pub(super) fn assemble_frame(");
     assert!(
         assembly.find("Self::finish_assembly_pass(").unwrap()
-            < assembly.find("Ok(Assembled::Layers(").unwrap()
+            < assembly.find("Ok(self.handoff.pack(").unwrap()
     );
     assert!(source.contains("let atlas_evictions_at_frame_start = self.glyph_atlas.evictions();"));
     let lifecycle = include_str!("atlas_lifecycle.rs").replace("\r\n", "\n");

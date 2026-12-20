@@ -49,8 +49,9 @@ fn production_frame_decisions_use_one_plan_and_preserve_retry_boundaries() {
         include_str!("core_assemble_backgrounds.rs"),
         include_str!("core_assemble_inline_images.rs")
     );
-    assert!(assembly.contains("FramePlan::build("));
-    assert_eq!(render.matches("FramePlan::build(").count(), 1);
+    assert!(assembly.contains("FramePlan::build_reusing("));
+    assert_eq!(render.matches("FramePlan::build_reusing(").count(), 1);
+    assert!(!render.contains("FramePlan::build("), "no second, cold plan");
     for redundant in [
         "Self::resolved_view_top_abs(",
         "pane_damage_rect_with_ink_pad(",
@@ -470,7 +471,7 @@ fn every_frame_outcome_settles_records_receipts_counts_and_the_key() {
         assert!(retry.first_frame && retry.mode == RenderMode::Full, "{name}: the retry is Full");
     }
 
-    let plan = edit(Some(&first.key), 2);
+    let mut plan = edit(Some(&first.key), 2);
     let plan_key = plan.key.clone();
     let mut key = Some(first.key.clone());
     let mut table = retained();
@@ -483,7 +484,7 @@ fn every_frame_outcome_settles_records_receipts_counts_and_the_key() {
             &mut table,
             &mut glyphs,
             &PresentOutcome::Presented,
-            Some(plan),
+            Some(&mut plan),
             receipts(),
         )
     };
@@ -525,7 +526,7 @@ fn ink_settlement_storage_reuses_warm_survivors() {
                 is_active: index == 0,
                 ..fallback_pane(grid.revision(), Vec::new(), Vec::new())
             });
-            let plan = FramePlan::build(facts.clone(), panes, None);
+            let mut plan = FramePlan::build(facts.clone(), panes, None);
             let expected_key = plan.key.clone();
             let mut receipts = Vec::new();
             glyphs.begin_frame(&drawn);
@@ -544,7 +545,7 @@ fn ink_settlement_storage_reuses_warm_survivors() {
                     &mut table,
                     &mut glyphs,
                     &PresentOutcome::Presented,
-                    Some(plan),
+                    Some(&mut plan),
                     receipts,
                 )
             });
@@ -586,7 +587,7 @@ fn ink_settlement_storage_prunes_only_on_presentation() {
     clipped.id = 8;
     clipped.is_active = false;
     clipped.rect.x = 300;
-    let plan = FramePlan::build(fallback_facts(), [clipped, visible], None);
+    let mut plan = FramePlan::build(fallback_facts(), [clipped, visible], None);
     let receipts = vec![AckReceipt::of(1, 7, &grid, AckRows::All)];
     let mut key = Some(plan.key.clone());
     let old = PixelRect { x: 0, y: 0, w: 80, h: 20 };
@@ -627,7 +628,7 @@ fn ink_settlement_storage_prunes_only_on_presentation() {
         &mut table,
         &mut glyphs,
         &PresentOutcome::Presented,
-        Some(plan),
+        Some(&mut plan),
         receipts.clone(),
     );
     assert_eq!(settled, receipts);

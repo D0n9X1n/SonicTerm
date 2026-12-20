@@ -491,7 +491,8 @@ pub struct GpuRenderer {
     unresolved_snapshot: Option<(u64, sonicterm_engine::UnresolvedSnapshot)>,
     /// What the last presented `Full` frame certified about missing characters, read by
     /// [`Self::completeness_checkpoint`]; only presented frames change it.
-    completeness: Option<crate::completeness::Certificate<FrameKey, GlyphContentStamp>>,
+    completeness:
+        Option<crate::completeness::Certificate<crate::frame_plan::FrameScene, GlyphContentStamp>>,
     // Row-cache hits skip style-run shaping; misses shape through the font stack before atlas insertion.
     /// Sonicterm-font driven shaper. Owns
     /// the cell metrics (`cell_metrics_raster_px()`), the resolved
@@ -514,6 +515,10 @@ pub struct GpuRenderer {
     chrome_reuse: bool,
     /// The per-frame draw vectors, kept between assembled frames; reported as `frame_scratch`.
     frame_scratch: frame_scratch::ScratchHome,
+    /// Empty working buffers for the next plan, separate from the last presented key.
+    plan_scratch: crate::frame_plan::PlanScratch,
+    /// At most one empty layer slot and one cleared receipt allocation.
+    handoff: contracts::HandoffScratch,
     /// Per-row glyph cache. Stores the shaped
     /// `GlyphInstance`s, underline coalescing, and missing-tofu list
     /// for each visible row, keyed by absolute row index + a content
@@ -659,7 +664,9 @@ use assembly_context::{assembly_pane_views, AssemblyFields, AssemblyGeometry, As
 mod contracts;
 pub use contracts::acknowledge_receipts;
 use contracts::assemble_with_fallback;
+use contracts::fill_receipts;
 use contracts::lend_and_assemble;
+#[cfg(test)]
 use contracts::presented_receipts;
 use contracts::push_injected_row_glyph;
 pub use contracts::settle_borrowed_frame;

@@ -51,6 +51,7 @@ fn metadata(grid: GridRead<'_>, top: Option<u64>, ink: &RowInkTable) -> PaneMeta
             grid,
             resolved_view_top(viewport_top_abs, scrollback_len),
             grid.rows(),
+            Vec::new(),
         ),
     }
 }
@@ -165,7 +166,10 @@ fn records_complete_ordered_membership_is_linear_and_preserves_partial_plans() {
             let view = grid.freeze_view(top);
             let mut edited = metadata(GridRead::Frozen(&view), top, &ink);
             assert!(GridRead::Live(&grid).dirty_rows().eq(edited.dirty_rows.iter().copied()));
-            assert_eq!(edited.row_ink, ink.valid_records(7, &grid, before.view_top_abs, rows));
+            assert_eq!(
+                edited.row_ink,
+                ink.valid_records(7, &grid, before.view_top_abs, rows, Vec::new())
+            );
             let mut peer = if clipped { peer } else { seeded(&frame, &prior, peer) };
             if clipped {
                 // A wholly clipped pane has neither committed ink nor drawable damage.

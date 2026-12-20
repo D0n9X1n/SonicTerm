@@ -358,6 +358,7 @@ impl App {
             self.config.appearance.scrollbar,
             motion,
             Instant::now(),
+            std::mem::take(&mut window.redraw.scrollbar_alpha),
         );
         if let Some(timer) = timing.as_mut() {
             timer.lap("scrollbar");

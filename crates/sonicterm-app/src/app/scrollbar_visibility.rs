@@ -404,6 +404,7 @@ pub fn update_and_collect(
         mode,
         motion,
         now,
+        std::collections::HashMap::new(),
     )
 }
 
@@ -418,10 +419,11 @@ pub(super) fn update_and_collect_iter(
     mode: ScrollbarMode,
     motion: ScrollbarMotion,
     now: Instant,
+    mut out: std::collections::HashMap<u64, f32>,
 ) -> std::collections::HashMap<u64, f32> {
     retain_visible_panes(vis, panes.clone().map(|(id, ..)| id));
-
-    let mut out = std::collections::HashMap::with_capacity(panes.len());
+    out.clear();
+    out.reserve(panes.len());
     for (id, pane_x, pane_y, pane_w, pane_h) in panes {
         let state = vis.entry(id).or_insert_with(|| ScrollbarVisState::new(now));
         let near = is_mouse_near_right_edge(pane_x, pane_y, pane_w, pane_h, cursor.0, cursor.1);
@@ -436,6 +438,19 @@ pub(super) fn update_and_collect_iter(
         out.insert(id, alpha);
     }
     out
+}
+
+/// Keep only an empty map within the window's pane budget. A large split must not
+/// pin its peak after closing, and a later draw must never see obsolete pane IDs.
+pub(super) fn recycle_alpha(
+    mut alpha: std::collections::HashMap<u64, f32>,
+) -> std::collections::HashMap<u64, f32> {
+    if alpha.capacity() > super::redraw::RETAINED_PANES {
+        // When: capacity exceeds the per-window limit, release the entire table.
+        return std::collections::HashMap::new();
+    }
+    alpha.clear();
+    alpha
 }
 
 /// Update only the right-edge hover flags from a cursor move, retargeting

@@ -94,6 +94,18 @@ The renderer refreshes pane origins for diagnostics and layout for hit testing
 in plan order, even on unchanged and `Noop` frames. It reuses both buffers at
 the same pane count and resizes them to the new count when it changes.
 
+The planner reuses cleared buffers, not decisions. Each attempt reads the current
+pane identities, damage and any required ink records. An explicit presentation
+mask overrides captured dirt even when empty. The App recomputes scrollbar
+opacity in draw order; debug builds still check cached layout against a fresh
+layout. Neither check relies on values left in a spare buffer.
+
+Assembly releases the source before presentation. Only the empty layer slot
+returns to the renderer when its payload moves to the presenter. After checking
+and consuming the receipts, the App returns their empty vector. The completeness
+certificate stores up to two pane identities inline and keeps larger lists in
+order; it ignores only pane revision and dirty generation when comparing scenes.
+
 Every frame plans one of three modes. `Noop` rebuilds and submits no draw data: the
 frame key is unchanged, the only change is pane revisions whose dirt is all
 scrolled out of view, or the key changed with empty damage and no dirty live

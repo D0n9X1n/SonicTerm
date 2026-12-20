@@ -131,6 +131,7 @@ fn frame_scrollbar_geometry_allocates_only_the_map_and_large_pruning_set() {
                         mode,
                         motion,
                         now,
+                        HashMap::new(),
                     )
                 });
                 assert_eq!(alphas, expected);
@@ -157,6 +158,7 @@ fn frame_scrollbar_geometry_allocates_only_the_map_and_large_pruning_set() {
                         mode,
                         motion,
                         later,
+                        HashMap::new(),
                     )
                 });
                 let expected = update_and_collect(
@@ -740,5 +742,60 @@ fn crossing_the_edge_band_asks_for_one_redraw_each_way_in_main_and_child() {
             (0, true),
             "child {child}: an exit within the idle window changes nothing drawn"
         );
+    }
+}
+
+/// The two-pane opacity table must not allocate on another draw. Alternate the active
+/// drag and replace one pane at equal cardinality to catch stale IDs or cached values.
+#[test]
+fn steady_redraw_scrollbar_table_reuses_capacity_and_refreshes_values() {
+    let mut vis = HashMap::new();
+    let now = Instant::now();
+    let mut costs = Vec::new();
+    let mut spare = HashMap::new();
+    for (pass, active) in [1, 2, 1, 3].into_iter().enumerate() {
+        let peer = if active == 1 { 2 } else { 1 };
+        let panes = [active, peer].map(|id| (id, 0.0, 0.0, 100.0, 100.0));
+        let (alpha, calls, bytes) = allocation_cost(|| {
+            update_and_collect_iter(
+                &mut vis,
+                panes.into_iter(),
+                (-1.0, -1.0),
+                active,
+                Some(active),
+                ScrollbarMode::Auto,
+                ScrollbarMotion::Snap,
+                now,
+                spare,
+            )
+        });
+        assert_eq!(alpha.len(), 2);
+        assert_eq!(alpha[&active], 1.0);
+        assert_eq!(alpha[&peer], 0.0);
+        assert_eq!(vis.len(), 2);
+        spare = recycle_alpha(alpha);
+        assert!(spare.is_empty());
+        if pass == 0 {
+            assert!(calls > 0);
+        } else {
+            costs.push((calls, bytes));
+        }
+    }
+    assert_eq!(costs, [(0, 0); 3]);
+}
+
+/// Hash table capacity can exceed the requested count. A sparse, oversized
+/// table is discarded; a small one keeps only its allocation, not the pane ID.
+#[test]
+fn steady_redraw_scrollbar_capacity_is_bounded_even_for_one_entry() {
+    let limit = crate::app::redraw::RETAINED_PANES;
+    for requested in [2, limit + 1] {
+        let mut table = HashMap::with_capacity(requested);
+        table.insert(7, 0.5);
+        let capacity = table.capacity();
+        let (empty, calls, bytes) = allocation_cost(|| recycle_alpha(table));
+        assert!(empty.is_empty());
+        assert_eq!((calls, bytes), (0, 0));
+        assert_eq!(empty.capacity(), if requested > limit { 0 } else { capacity });
     }
 }

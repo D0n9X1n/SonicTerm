@@ -2,6 +2,16 @@
 
 use super::*;
 
+/// Drop the renderer's spare plan and transport together without changing the
+/// presented identity or acquiring a device. The caller controls trim admission.
+pub(super) fn release_redraw_scratch(
+    planner: &mut crate::frame_plan::PlanScratch,
+    handoff: &mut contracts::HandoffScratch,
+) {
+    *planner = Default::default();
+    *handoff = Default::default();
+}
+
 /// What one covered-window trim released, as request sizes rather than residency.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TrimReport {
@@ -142,6 +152,12 @@ impl GpuRenderer {
             frame_scratch: {
                 // The media revision list is renderer working state kept beside the scratch.
                 let mut scratch = self.frame_scratch.retained_amount();
+                let handoff = self.handoff.retained();
+                scratch.bytes += handoff.bytes;
+                scratch.items += handoff.items;
+                let planner = self.plan_scratch.retained_bytes();
+                scratch.bytes += planner;
+                scratch.items += usize::from(planner > 0);
                 let revisions = self.media_identity.retained_bytes();
                 scratch.bytes += revisions;
                 scratch.items += usize::from(revisions > 0);
@@ -231,6 +247,7 @@ impl GpuRenderer {
         self.glyph_upload.release_scratch();
         self.image_upload.release_scratch();
         self.frame_scratch.release_held();
+        release_redraw_scratch(&mut self.plan_scratch, &mut self.handoff);
         self.media_identity.release();
         self.chrome_caches.release_runs();
         self.release_image_atlas_for_trim();

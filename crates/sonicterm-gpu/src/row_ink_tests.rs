@@ -243,16 +243,23 @@ fn valid_records_follow_the_grids_rows_and_content_stamps() {
         table.stage_row(7, slot, &grid, 0, strip);
     }
     table.commit([(7, 3)].as_slice());
-    assert_eq!(table.valid_records(7, &grid, 0, 3), strips.map(Some));
-    assert_eq!(table.valid_records(9, &grid, 0, 3), [None; 3], "another pane has none");
+    assert_eq!(table.valid_records(7, &grid, 0, 3, Vec::new()), strips.map(Some));
+    assert_eq!(table.valid_records(9, &grid, 0, 3, Vec::new()), [None; 3], "another pane has none");
 
     grid.goto(1, 0);
     grid.put_char('x', Color::Default, Color::Default, CellFlags::empty());
-    assert_eq!(table.valid_records(7, &grid, 0, 3), [Some(strips[0]), None, Some(strips[2])]);
+    assert_eq!(
+        table.valid_records(7, &grid, 0, 3, Vec::new()),
+        [Some(strips[0]), None, Some(strips[2])]
+    );
 
     grid.scroll_up(1);
-    assert_eq!(table.valid_records(7, &grid, 0, 3)[0], Some(strips[0]), "history keeps its stamp");
-    assert_eq!(table.valid_records(7, &grid, 1, 3), [None; 3], "the view top moved");
+    assert_eq!(
+        table.valid_records(7, &grid, 0, 3, Vec::new())[0],
+        Some(strips[0]),
+        "history keeps its stamp"
+    );
+    assert_eq!(table.valid_records(7, &grid, 1, 3, Vec::new()), [None; 3], "the view top moved");
 }
 
 /// A test reads one slot's committed record as it stands, whatever content it describes; staged
@@ -326,5 +333,43 @@ fn frozen_edit_ink_uses_the_captured_stamps() {
         table.stage_row(7, slot, frozen, 0, ink);
     }
     assert_eq!(table.software_edit_ink(7, 3, 0, 1), Some(rect(0, 15, 80, 27)));
-    assert_ne!(table.valid_records(7, frozen, 0, 3), table.valid_records(7, &grid, 0, 3));
+    assert_ne!(
+        table.valid_records(7, frozen, 0, 3, Vec::new()),
+        table.valid_records(7, &grid, 0, 3, Vec::new())
+    );
+}
+
+/// Refill one slot list while changing pane, content and height. A missing record must
+/// overwrite a previously valid slot, and the prior frozen view must keep its old ink.
+#[test]
+fn steady_redraw_ink_refills_pixel_rects_without_carrying_stale_rows() {
+    use sonicterm_render_model::boundary::grid::grid::Grid;
+    let mut grid = Grid::new(8, 26);
+    let mut table = RowInkTable::default();
+    let strip = rect(0, 0, 80, 20);
+    for slot in 0..26 {
+        table.stage_row(7, slot, &grid, 0, strip);
+    }
+    table.commit([(7, 26)]);
+    let frozen = grid.freeze_view(None);
+    grid.row_mut(3)[0].ch = 'X';
+    let mut costs = Vec::new();
+    let mut spare = Vec::new();
+    for (id, read, rows) in [
+        (7, GridRead::Frozen(&frozen), 26),
+        (9, GridRead::Live(&grid), 8),
+        (7, GridRead::Live(&grid), 26),
+        (7, GridRead::Frozen(&frozen), 26),
+    ] {
+        let (records, calls) =
+            crate::lib_tests::allocations_of(|| table.valid_records(id, read, 0, rows, spare));
+        assert_eq!(records.len(), usize::from(rows));
+        for (index, record) in records.iter().enumerate() {
+            let stale = matches!(read, GridRead::Live(_)) && index == 3;
+            assert_eq!(*record, (id == 7 && !stale).then_some(strip));
+        }
+        spare = records;
+        costs.push(calls);
+    }
+    assert_eq!(costs, [1, 0, 0, 0]);
 }

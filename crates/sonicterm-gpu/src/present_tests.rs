@@ -152,7 +152,9 @@ fn noop_and_atlas_retry_are_wired_to_unacknowledged_exits() {
     let core = compact(crate::core::CORE_SOURCE);
     // Assembly decides Noop and hands the key out; after release the key is stored and nothing finishes.
     let noop = source_between(&core, "ifplan.mode==RenderMode::Noop{", "letinline_media_changed=");
-    assert!(noop.contains("returnOk(Assembled::Noop(Box::new(plan.key)));"));
+    assert!(noop.contains(
+        "letkey=std::mem::take(&mutplan.key);self.recycle_plan(plan);returnOk(Assembled::Noop(Box::new(key)));"
+    ));
     let noop_arm = source_between(
         &core,
         "Assembled::Noop(key)=>{",

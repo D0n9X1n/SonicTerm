@@ -196,13 +196,19 @@ impl FrameKey {
     /// The key without its dirt fields, each pane's revision and dirty generation, which only say
     /// that rows changed. The completeness certificate compares scenes with it: a partial frame of the
     /// same scene adds its missing characters, and any other field change is a new scene.
-    pub(crate) fn scene(&self) -> Self {
-        let mut scene = self.clone();
-        for pane in &mut scene.panes {
-            pane.revision = 0;
-            pane.dirty_generation = 0;
+    pub(crate) fn scene(&self) -> FrameScene {
+        let Self { window, panes, metrics, padding, scrollbar_mode, degraded } = self;
+        FrameScene {
+            window: window.clone(),
+            panes: panes
+                .iter()
+                .map(|pane| PaneIdentity { revision: 0, dirty_generation: 0, ..*pane })
+                .collect(),
+            metrics: *metrics,
+            padding: *padding,
+            scrollbar_mode: *scrollbar_mode,
+            degraded: *degraded,
         }
-        scene
     }
 }
 

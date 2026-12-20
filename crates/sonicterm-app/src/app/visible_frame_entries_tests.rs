@@ -60,6 +60,8 @@ fn assert_hidden_unpublished(window: &WindowState) {
 // calls, so subtract allocation counts only; independent peaks are not additive.
 fn measured_capture(window: &WindowState) -> (Option<DisplayFrame>, u64) {
     assert_hidden_unpublished(window);
+    // Prime the independent debug check so the control and capture both reuse its buffers.
+    visit_visible_layout(window, OUTER, |_| ()).unwrap();
     let hits = HITS.get();
     let control = CountAllocations::start();
     visit_visible_layout(window, OUTER, |_| ()).unwrap();
@@ -394,5 +396,30 @@ fn projected_ticket_list_rejects_stale_tail_without_allocating_or_retaining_tick
             assert!(frame.entries.iter().map(ticket_owners).eq(owners));
             assert_hidden_unpublished(window);
         }
+    }
+}
+
+/// Count the whole validated layout hit, including the independent debug check rather
+/// than subtracting it. Neither leaf IDs nor visible rectangles need fresh vectors.
+#[test]
+fn steady_redraw_layout_hits_reuse_leaf_and_rect_storage() {
+    for child in [false, true] {
+        let (app, owner) = split_owner(child, 2);
+        let window = &app.registry.windows[&owner];
+        let fresh = window.tab_states[0].tree.tree().layout(OUTER);
+        let capture = || {
+            visit_visible_layout(window, OUTER, |layout| {
+                assert_eq!(layout.rects, fresh);
+                assert_eq!(layout.active_pos, 1);
+            })
+            .unwrap()
+        };
+        capture();
+        capture();
+        let counter = CountAllocations::start();
+        capture();
+        let cost = (counter.count(), counter.peak_bytes());
+        drop(counter);
+        assert_eq!(cost, (0, 0), "child={child}");
     }
 }

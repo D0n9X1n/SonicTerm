@@ -358,7 +358,12 @@ impl GpuRenderer {
             Assembled::Layers(layers) => {
                 // When: `Layers` carries owned batches, present them; only a presented frame returns
                 // receipts. A presenter `Err` skips settlement, so it discards staged slot keys here.
-                return self.present_layers(*layers).unwrap_or_else(|error| {
+                let layers = self.handoff.unpack(layers);
+                if !self.chrome_reuse {
+                    // The cold-draw control must also discard the empty transport slot.
+                    self.handoff = Default::default();
+                }
+                return self.present_layers(layers).unwrap_or_else(|error| {
                     self.row_ink.begin_frame();
                     self.row_glyph_cache.discard_staged();
                     FrameOutcome::without_receipts(PresentOutcome::Failed(error))
@@ -395,7 +400,7 @@ impl GpuRenderer {
             // When: `partial_reaches_unemitted_ink` holds, the scissor would erase a skipped row's ink.
             return Err(Assembled::PartialFallback);
         }
-        Ok(presented_receipts(plan, panes))
+        Ok(fill_receipts(plan, panes, pass.receipts))
     }
 }
 
@@ -507,6 +512,7 @@ impl GpuRenderer {
         if !matches!(outcome, PresentOutcome::Presented) {
             // When: `matches!` finds any outcome but `Presented`, no receipt is issued, so its dirty rows stay.
             self.finalize_growth_episodes_if_device_stopped();
+            self.recycle_plan(plan);
             let _discarded = settle_retained_frame(
                 &mut self.last_frame_key,
                 &mut self.row_ink,
@@ -575,7 +581,7 @@ impl GpuRenderer {
     /// the settlement keeps.
     pub(super) fn finish_successful_frame(
         &mut self,
-        plan: FramePlan,
+        mut plan: FramePlan,
         receipts: Vec<sonicterm_render_model::AckReceipt>,
         missing_chars_this_frame: Vec<char>,
         missing_chrome_chars: Vec<char>,
@@ -635,9 +641,10 @@ impl GpuRenderer {
             &mut self.row_ink,
             &mut self.row_glyph_cache,
             &PresentOutcome::Presented,
-            Some(plan),
+            Some(&mut plan),
             receipts,
         );
+        self.recycle_plan(plan);
         if !self.presented_missing.is_empty() {
             // The slots just settled, so records of released or replaced rows go now.
             let cache = &self.row_glyph_cache;

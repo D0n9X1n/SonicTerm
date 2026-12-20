@@ -21,7 +21,7 @@ use winit::window::WindowId;
 
 #[cfg(test)]
 use super::viewport_anchor::{reconcile_held_viewports, FrameViewports, ViewportAnchor};
-use super::{App, WindowState};
+use super::{frame_projection::ProjectedPane, App, WindowState};
 
 /// Event-loop-owned topology failures, never a reason to retry on a timer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,11 +190,12 @@ fn visit_visible_layout<Value>(
         .get(window.tabs.active_index())
         .ok_or(FrameUnavailable::StructuralInvalid(LayoutInvalid::MissingTabState))?;
     let exists = |id| window.panes.contains_key(&id);
-    let compute = |tree: &sonicterm_ui::pane::PaneTree| {
-        let leaves = tree.leaves();
-        let rects = tree.layout(outer);
-        let zoom = tree.zoomed_pane_id();
-        let valid = validate_layout(&leaves, rects, tab.active_pane, zoom, exists)?;
+    let compute = |tree: &sonicterm_ui::pane::PaneTree, buffers| {
+        let super::tab_tree::LayoutBuffers { mut leaves, mut rects } = buffers;
+        tree.for_each_leaf(&mut |id| leaves.push(id));
+        tree.fill_layout(outer, &mut rects);
+        let valid =
+            validate_layout(&leaves, rects, tab.active_pane, tree.zoomed_pane_id(), exists)?;
         Ok(super::tab_tree::CachedLayout::new(leaves, valid.rects, valid.active_pos))
     };
     tab.tree
@@ -275,7 +276,7 @@ impl DisplayEntry {
 }
 
 // Two inline tickets cover a common split while bounding stack use for these large entries.
-type ProjectedPanes<'view> = smallvec::SmallVec<[super::frame_projection::ProjectedPane<'view>; 2]>;
+type ProjectedPanes<'view> = smallvec::SmallVec<[ProjectedPane<'view>; 2]>;
 
 impl DisplayFrame {
     /// Tab and pointer-focus round trips can restore the same rectangles without changing the tree.
@@ -326,13 +327,8 @@ impl DisplayFrame {
         let mut projected = ProjectedPanes::with_capacity(self.entries.len());
         for (index, entry) in self.entries.iter().enumerate() {
             let pane = window.panes.get_mut(&entry.id)?;
-            projected.push(super::frame_projection::ProjectedPane::begin(
-                index,
-                entry.id,
-                entry.rect,
-                &entry.view,
-                &mut pane.display.damage,
-            )?);
+            let damage = &mut pane.display.damage;
+            projected.push(ProjectedPane::begin(index, entry.id, entry.rect, &entry.view, damage)?);
         }
         Some(projected)
     }
@@ -345,7 +341,7 @@ impl DisplayFrame {
         window: &mut WindowState,
         projected: ProjectedPanes<'_>,
         outcome: super::redraw::FrameSettlement,
-        receipts: Vec<AckReceipt>,
+        mut receipts: Vec<AckReceipt>,
         mut post: impl FnMut(u64, u64) -> bool,
     ) -> bool {
         use super::frame_damage::ReceiptCoverage;
@@ -362,7 +358,7 @@ impl DisplayFrame {
             return false;
         }
         let mut active_accepted = false;
-        let mut drawn = receipts.into_iter().peekable();
+        let mut drawn = receipts.drain(..).peekable();
         for (index, projected) in projected.into_iter().enumerate() {
             let Some(receipt) = drawn.next_if(|receipt| receipt.index == index) else {
                 // When: no receipt names this index, a clipped or skipped pane earned no credit.
@@ -390,6 +386,10 @@ impl DisplayFrame {
                 active_accepted |= index == self.active_pos;
                 pane.schedule_local_clearance(|ticket| post(entry.id, ticket));
             }
+        }
+        drop(drawn);
+        if let Some(renderer) = window.renderer.as_mut() {
+            renderer.recycle_receipts(receipts);
         }
         active_accepted
     }

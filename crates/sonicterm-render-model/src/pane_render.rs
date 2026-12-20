@@ -314,11 +314,19 @@ pub struct FramePane<'a> {
 impl FramePane<'_> {
     /// Materialize the live row indices used by the shared hardware and software planner.
     pub fn dirty_live_rows(&self) -> Vec<usize> {
+        let mut rows = Vec::new();
+        self.fill_dirty_live_rows(&mut rows);
+        rows
+    }
+
+    /// Refresh caller-owned row storage, respecting an explicitly empty presentation mask.
+    pub fn fill_dirty_live_rows(&self, output: &mut Vec<usize>) {
+        output.clear();
         match self.live_damage {
             Some(rows) => {
-                rows.iter().take_while(|&row| row < usize::from(self.grid.rows())).collect()
+                output.extend(rows.iter().take_while(|&row| row < usize::from(self.grid.rows())))
             }
-            None => self.grid.dirty_rows().collect(),
+            None => output.extend(self.grid.dirty_rows()),
         }
     }
 }

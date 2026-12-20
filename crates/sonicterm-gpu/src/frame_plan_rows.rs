@@ -275,8 +275,10 @@ pub(super) fn partial_emit_rows(
     damage: PixelRect,
     reach: [Option<PixelRect>; 2],
     geometry: DamageGeometry,
+    mut emit: Vec<bool>,
 ) -> Vec<bool> {
-    let mut emit = vec![false; usize::from(pane.row_count)];
+    emit.clear();
+    emit.resize(usize::from(pane.row_count), false);
     if pane.full_clip.is_none() {
         // When: `full_clip` is None, neither row loop draws this pane, so `emit` stays empty of rows.
         return emit;
