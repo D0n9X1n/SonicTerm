@@ -166,9 +166,8 @@ impl App {
         let mut renderer = match shared_gpu.map_or_else(
             || GpuRenderer::new(window.clone(), event_loop, &self.theme, settings),
             |ctx| {
-                GpuRenderer::new_with_shared_context(
+                GpuRenderer::new_warm_with_shared_context(
                     window.clone(),
-                    event_loop,
                     &self.theme,
                     settings,
                     ctx,

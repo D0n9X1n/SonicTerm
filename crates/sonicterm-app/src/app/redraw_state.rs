@@ -218,6 +218,15 @@ impl WindowRedrawState {
         // Read before `settle`, which records the snapshot's input generation as observed.
         let new_input = self.captures_new_input(snapshot.causes);
         *clocks.last_render = at;
+        #[cfg(target_os = "macos")]
+        {
+            // Read before settlement advances SurfaceRetry. A repeated cover cannot grant
+            // another early attempt, even when the first retry did not present.
+            self.first_drawable_retry = !software
+                && self.last_present.is_none()
+                && outcome == FrameSettlement::SurfaceRetry(SurfaceRetryReason::Occluded)
+                && self.cause_generation(RedrawCause::SurfaceRetry) == 0;
+        }
         self.settle(snapshot.causes, outcome, at);
         let exempt = outcome == FrameSettlement::Settled
             && new_input

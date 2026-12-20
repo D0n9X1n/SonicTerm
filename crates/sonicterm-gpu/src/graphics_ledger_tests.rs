@@ -381,8 +381,8 @@ fn hook_violations(sources: [&str; 5]) -> Vec<String> {
             configures += 1;
         }
     }
-    if configures != 7 {
-        violations.push(format!("{configures} surface configures, expected 7"));
+    if configures != 8 {
+        violations.push(format!("{configures} surface configures, expected 8"));
     }
     let frame = "self.frame_texture = frame_texture;";
     let frame_record = "record_frame_texture_request()";
@@ -444,7 +444,8 @@ fn every_production_install_site_records_in_the_ledger() {
 /// Each pinned hook: its source's index in [`SOURCES`], the unique text that opens the function
 /// holding it, and the call. The function anchor names the occurrence, so a call that appears in
 /// two functions is deleted where this case pins it, not wherever the text first appears.
-const PINNED_HOOKS: [(usize, &str, &str); 25] = [
+const PINNED_HOOKS: [(usize, &str, &str); 26] = [
+    (0, "fn activate_warm_surface(", "self.record_surface_request();"),
     (0, "fn new_async(", "present_pipeline.attach_graphics_ledger(graphics_ledger.clone());"),
     (0, "fn new_async(", "renderer.record_surface_request();"),
     (0, "fn new_async(", "renderer.record_frame_texture_request();"),

@@ -919,3 +919,51 @@ fn an_early_wake_keeps_a_held_window_off_the_link() {
         assert_eq!(link_counts(&app, owner).0, 0, "child={child_owner}: no tick counted");
     }
 }
+
+/// A cold Metal acquire can report cover before AppKit delivers its first visible edge.
+/// Retry the first drawable once without a link tick, never while covered or after success.
+#[cfg(target_os = "macos")]
+#[test]
+fn startup_warm_retry_after_initial_cover_does_not_wait_for_a_display_tick() {
+    for child in [false, true] {
+        let (mut app, owner, _log, base) = linked_owner(child);
+        let covered = FrameSettlement::SurfaceRetry(SurfaceRetryReason::Occluded);
+        complete_at(&mut app, owner, base, covered);
+        assert!(!admit_at(&mut app, owner, at_ms(base, 1)));
+        app.handle_window_occlusion(owner, false);
+        set_fake_now(at_ms(base, 2));
+        assert!(app.admit_installed_redraw(owner), "first visible retry, child={child}");
+        assert_eq!(link_counts(&app, owner), (0, 0, 0));
+        complete_at(&mut app, owner, at_ms(base, 3), FrameSettlement::Presented);
+        assert!(!admit_output(&mut app, owner, at_ms(base, 4)));
+        complete_at(&mut app, owner, at_ms(base, 5), covered);
+        app.handle_window_occlusion(owner, false);
+        set_fake_now(at_ms(base, 6));
+        assert!(!app.admit_installed_redraw(owner), "a visible frame already exists");
+    }
+}
+
+/// Repeated backend cover cannot renew the first retry privilege. Software still pays its
+/// normal period, and a contention floor outranks a hardware visibility edge.
+#[cfg(target_os = "macos")]
+#[test]
+fn startup_warm_retry_respects_software_contention_and_repeated_cover() {
+    for (software, contention) in [(true, false), (false, true), (false, false)] {
+        let (mut app, owner, _log, base) = linked_owner(false);
+        app.set_software_render_degrade(software);
+        let covered = FrameSettlement::SurfaceRetry(SurfaceRetryReason::Occluded);
+        complete_at(&mut app, owner, base, covered);
+        app.handle_window_occlusion(owner, false);
+        if contention {
+            app.registry.windows.get_mut(&owner).unwrap().retry_not_before = Some(at_ms(base, 10));
+        }
+        set_fake_now(at_ms(base, 2));
+        assert_eq!(app.admit_installed_redraw(owner), !software && !contention);
+        if !software && !contention {
+            complete_at(&mut app, owner, at_ms(base, 3), covered);
+            app.handle_window_occlusion(owner, false);
+            set_fake_now(at_ms(base, 4));
+            assert!(!app.admit_installed_redraw(owner));
+        }
+    }
+}

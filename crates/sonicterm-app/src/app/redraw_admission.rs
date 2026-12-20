@@ -170,7 +170,15 @@ impl App {
                 let input_pending = window.redraw.input_pending();
                 admission_check = window.watched_observation();
                 let output_advanced = window.visible_output_advanced();
-                streaming = !(early || local_edit && input_pending)
+                // A first drawable refused as covered used no presentation slot. Only a
+                // visibility edge may retry it early, after the timeout, contention and sync gates.
+                #[cfg(target_os = "macos")]
+                let first_drawable = !software
+                    && window.redraw.first_drawable_retry
+                    && window.redraw.cause_pending(RedrawCause::Visibility);
+                #[cfg(not(target_os = "macos"))]
+                let first_drawable = false;
+                streaming = !(first_drawable || early || local_edit && input_pending)
                     && super::super::frame_pacing::streaming_work(
                         input_pending,
                         output_advanced,
@@ -260,6 +268,11 @@ impl App {
         }
         window.redraw.deferred = defer;
         if !defer {
+            // A missing projection or another failed acquire must not create an unpaced loop.
+            #[cfg(target_os = "macos")]
+            {
+                window.redraw.first_drawable_retry = false;
+            }
             window.redraw.attempt_causes = Some(window.redraw.snapshot());
         }
         if self.registry.main_window_id == Some(id) {

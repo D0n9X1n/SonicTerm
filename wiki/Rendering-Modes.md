@@ -348,6 +348,11 @@ retry floor. A transition back to visible clears the retained renderer frame key
 marks one Visibility cause, and requests at most one frame on a usable device.
 Duplicate visible events add nothing; visibility cannot revive a stopped device.
 
+On macOS hardware, if the window’s first surface retry reports occlusion before
+any presentation, the next visibility frame may bypass streaming pacing once.
+Admission spends that opportunity even if no snapshot is ready. A second cover
+does not renew it. Software pacing, timeouts, contention and sync gates still apply.
+
 While a window is hidden or occluded, the status line and integrated titlebar
 keep the strip, separate name band, caption buttons and pending damage current
 without requesting a frame. Strip settings, titlebar switches and the resulting

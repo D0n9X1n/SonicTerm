@@ -55,6 +55,24 @@ impl SharedPresentation {
     }
 }
 
+/// Which windows can consume a drawable immediately after construction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SurfaceStart {
+    Immediate,
+    Spare,
+}
+
+impl SurfaceStart {
+    fn configure_initial(self, metal: bool, configure: impl FnOnce()) -> bool {
+        if metal && self == Self::Spare {
+            // When: metal and Spare coincide, configure would wait for the active window’s queue.
+            return false;
+        }
+        configure();
+        true
+    }
+}
+
 pub(super) enum RendererBootstrap<'a> {
     Fresh(&'a ActiveEventLoop),
     Shared(GpuSharedContext),
@@ -80,6 +98,7 @@ impl GpuRenderer {
             theme,
             settings,
             RendererBootstrap::Fresh(event_loop),
+            SurfaceStart::Immediate,
         ));
         InitTiming::finish(
             timing,
@@ -93,10 +112,8 @@ impl GpuRenderer {
     /// Build a renderer that shares an existing wgpu instance, adapter, device,
     /// and queue with another window.
     ///
-    /// Every window after the first takes this path, including New Window,
-    /// warm-pool, and tear-out windows: one device serves all of them, so opening
-    /// a window neither re-enumerates adapters nor allocates a second device. The
-    /// surface, pipelines, and atlases are still per-window.
+    /// A new visible destination configures its own surface immediately. Compatible
+    /// windows share immutable programs, never mutable buffers or atlases.
     pub fn new_with_shared_context(
         window: Arc<Window>,
         event_loop: &ActiveEventLoop,
@@ -104,15 +121,37 @@ impl GpuRenderer {
         settings: RendererSettings<'_>,
         shared: GpuSharedContext,
     ) -> Result<Self> {
+        let _ = event_loop;
+        Self::build_shared(window, theme, settings, shared, SurfaceStart::Immediate)
+    }
+
+    /// Prepare a hidden spare on the live device. On macOS Metal, call
+    /// [`Self::activate_warm_surface`] after sizing and before revealing the window.
+    pub fn new_warm_with_shared_context(
+        window: Arc<Window>,
+        theme: &Theme,
+        settings: RendererSettings<'_>,
+        shared: GpuSharedContext,
+    ) -> Result<Self> {
+        Self::build_shared(window, theme, settings, shared, SurfaceStart::Spare)
+    }
+
+    fn build_shared(
+        window: Arc<Window>,
+        theme: &Theme,
+        settings: RendererSettings<'_>,
+        shared: GpuSharedContext,
+        surface_start: SurfaceStart,
+    ) -> Result<Self> {
         let span = tracing::debug_span!(target: "render_timing", "renderer_init", window_id = ?window.id(), role = settings.role, shared = true);
         let _entered = span.enter();
         let timing = InitTiming::begin("renderer_new");
-        let _ = event_loop;
         let result = pollster::block_on(Self::new_async(
             window,
             theme,
             settings,
             RendererBootstrap::Shared(shared),
+            surface_start,
         ));
         InitTiming::finish(
             timing,
@@ -138,6 +177,7 @@ impl GpuRenderer {
             theme,
             settings,
             RendererBootstrap::Recovered(prepared),
+            SurfaceStart::Immediate,
         ));
         InitTiming::finish(
             timing,
@@ -195,6 +235,7 @@ impl GpuRenderer {
         theme: &Theme,
         settings: RendererSettings<'_>,
         bootstrap: RendererBootstrap<'_>,
+        surface_start: SurfaceStart,
     ) -> Result<Self> {
         let RendererSettings {
             font_family,
@@ -383,15 +424,28 @@ impl GpuRenderer {
         let init_scope = errors
             .enter_gpu_work("renderer.configure")
             .ok_or_else(|| anyhow!("GPU device stopped accepting work"))?;
-        let timing = InitTiming::begin("surface_configure");
-        surface.configure(&device, &config);
-        InitTiming::finish(timing, InitOutcome::Returned);
-        if !errors.accepts_gpu_work() {
-            // When: `accepts_gpu_work` fails after `configure`, the surface cannot be acquired.
-            tracing::debug!(target: "render_timing", operation = "surface_configure", phase = "gate", accepted = false, "renderer initialization");
-            return Err(anyhow!("initial surface configure raised a contained GPU error"));
+        let metal = surface_start == SurfaceStart::Spare
+            && cfg!(target_os = "macos")
+            && adapter.get_info().backend == wgpu::Backend::Metal;
+        let configured = surface_start.configure_initial(metal, || {
+            let timing = InitTiming::begin("surface_configure");
+            surface.configure(&device, &config);
+            InitTiming::finish(timing, InitOutcome::Returned);
+        });
+        let accepted = errors.accepts_gpu_work();
+        if configured {
+            tracing::debug!(
+                target: "render_timing",
+                operation = "surface_configure",
+                phase = "gate",
+                accepted,
+                "renderer initialization"
+            );
         }
-        tracing::debug!(target: "render_timing", operation = "surface_configure", phase = "gate", accepted = true, "renderer initialization");
+        if !accepted {
+            // When: accepted is false, neither a configured window nor a spare may be published.
+            return Err(anyhow!("GPU device stopped during initial surface setup"));
+        }
         init_scope.set_operation("renderer.init");
 
         // B3 GPU text path. Allocate independent glyph and inline-image
@@ -558,6 +612,7 @@ impl GpuRenderer {
             #[cfg(target_os = "windows")]
             fault_stop_before_cached_present: false,
             present_calls: 0,
+            warm_surface_pending: !configured,
             surface,
             config,
             hardware_present_mode,
@@ -704,7 +759,9 @@ impl GpuRenderer {
             drag_chip: None,
             async_loader: None,
         };
-        renderer.record_surface_request();
+        if configured {
+            renderer.record_surface_request();
+        }
         renderer.record_frame_texture_request();
         renderer.record_glyph_atlas_request();
         renderer.record_image_atlas_request();

@@ -121,3 +121,59 @@ fn production_instance_honours_wgpu_backend_selection() {
     assert!(CORE_SRC.contains("InstanceDescriptor::new_with_display_handle_from_env"));
     assert!(!CORE_SRC.contains("InstanceDescriptor::new_with_display_handle(Box::new"));
 }
+
+/// Count actual configure callbacks: cold and ordinary shared windows always configure,
+/// while a hidden Metal spare must not wait for the active renderer's outstanding work.
+#[test]
+fn startup_warm_surface_configuration_waits_only_for_metal_spares() {
+    use super::SurfaceStart::{Immediate, Spare};
+    for (start, metal, expected) in [
+        (Immediate, true, true),
+        (Immediate, false, true),
+        (Spare, false, true),
+        (Spare, true, false),
+    ] {
+        let mut calls = 0;
+        let configured = start.configure_initial(metal, || calls += 1);
+        assert_eq!(calls, usize::from(expected), "{start:?}, Metal={metal}");
+        assert_eq!(configured, expected);
+    }
+}
+
+/// A hidden surface is sized but not acquired. Pin both acquisition paths, the ledger,
+/// and the recovery commit to the same pending state, including same-size promotion.
+#[test]
+fn startup_warm_surface_activation_precedes_acquire_and_is_recorded_once() {
+    let compact = |text: &str| {
+        text.lines()
+            .map(|line| line.split("//").next().unwrap())
+            .flat_map(str::split_whitespace)
+            .collect::<String>()
+    };
+    let init = compact(include_str!("core_init.rs"));
+    assert!(init.contains("RendererBootstrap::Fresh(event_loop),SurfaceStart::Immediate,"));
+    assert!(init.contains("RendererBootstrap::Recovered(prepared),SurfaceStart::Immediate,"));
+    assert!(init.contains("Self::build_shared(window,theme,settings,shared,SurfaceStart::Spare)"));
+    assert!(init.contains("warm_surface_pending:!configured,"));
+    assert!(init.contains("ifconfigured{renderer.record_surface_request();}"));
+    let surface = compact(include_str!("core_surface.rs"));
+    let activate = surface.split_once("fnactivate_warm_surface(").unwrap().1;
+    let activate = activate.split_once("pubfntry_resize(").unwrap().0;
+    let configured = "self.surface.configure(&self.device,&self.config);";
+    let ledger = "self.record_surface_request();";
+    let done = "self.warm_surface_pending=false;";
+    let gate = activate.find(".enter_gpu_work(").unwrap();
+    assert!(activate.find("if!self.warm_surface_pending{").unwrap() < gate);
+    assert!(gate < activate.find(configured).unwrap());
+    let activation = format!("{configured}{ledger}{done}self.device_accepts_gpu_work()");
+    assert!(activate.contains(&activation));
+    assert_eq!(surface.matches("if!self.warm_surface_pending{self.surface.configure(").count(), 2);
+    let present = compact(include_str!("present.rs"));
+    let draw = present.split_once("fnpresent_wgpu_frame(").unwrap().1;
+    let acquire = "self.surface.get_current_texture()";
+    assert!(draw.find("!self.activate_warm_surface()").unwrap() < draw.find(acquire).unwrap());
+    let probe = present.split_once("fnprobe_surface_availability(").unwrap().1;
+    assert!(probe.find("ifself.warm_surface_pending{").unwrap() < probe.find(acquire).unwrap());
+    let rebind = compact(include_str!("rebind.rs"));
+    assert!(rebind.find(ledger).unwrap() < rebind.find(done).unwrap());
+}

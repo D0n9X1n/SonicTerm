@@ -170,8 +170,10 @@ The app then:
 6. replays queued OS-drag payloads;
 7. records `Ready` breadcrumbs.
 
-The performance harness's `startup` phase ends at the first `about_to_wait`
-after any successful main-window presentation. That barrier does not prove
+The performance harness starts `startup` just before building the App. First
+present ends when the first successful main redraw returns. Startup wall time
+also includes the first `about_to_wait` after that presentation, including any
+warm-pool work in that pass. That barrier does not prove
 usable content or warm reuse. The hosted macOS [launch checkpoint](Development-and-Release#comparing-adjacent-commits)
 records process creation, native visibility, terminal content, shell readiness
 and echo separately. Content and echo require the same active pane, parser,
@@ -594,6 +596,13 @@ was hidden before its first frame. Skipped or failed frames and presentations by
 About or Memory Usage windows do not count. No extra timer or thread is needed.
 Adoption is last-in, first-out. Warm windows stay
 outside the window registry and have no resource owner until promoted.
+
+On macOS Metal, a spare on the shared device builds its window, surface, fonts,
+atlases and renderer without configuring drawables. Configuring them can wait
+for the active window’s GPU work. Adoption configures the accepted size before
+commit, even when the size did not change. Device recovery configures every
+replacement surface, including pooled ones. A fresh child keeps its initial
+metrics at the same scale; a scale change or promotion forces a rebuild.
 
 The first pass and runtime smoke use ordinary sizing. On macOS, a zero target
 defers first registration but does not stop an existing monitor. Later passes

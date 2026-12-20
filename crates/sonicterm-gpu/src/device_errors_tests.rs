@@ -285,6 +285,8 @@ const GATED_METHODS: &[&str] = &[
     "new_async",
     // `try_resize` delegates here; this body configures the surface through the gate.
     "try_resize_outcome",
+    // A spare can request its first drawable chain only inside its own live device gate.
+    "activate_warm_surface",
     "set_software_render_degrade",
     "rebuild_glyph_upload_if_needed",
     "rebuild_image_upload_if_needed",

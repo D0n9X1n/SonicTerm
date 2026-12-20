@@ -427,6 +427,12 @@ impl GpuRenderer {
         layers: &FrameLayers<'_>,
         timing: &mut FrameTiming,
     ) -> anyhow::Result<PresentOutcome> {
+        // The App activates before reveal. Direct renderer users must never acquire an
+        // unconfigured spare, even if they skipped the explicit promotion step.
+        if self.warm_surface_pending && !self.activate_warm_surface() {
+            // When: activate_warm_surface fails, preserve the device stop instead of acquiring.
+            return Ok(self.rendering_unavailable());
+        }
         if !self.ensure_frame_texture() {
             // When: ensure_frame_texture is false, a trimmed texture could not be rebuilt; dirt stays for a retry.
             return Ok(self.rendering_unavailable());
@@ -609,6 +615,10 @@ impl GpuRenderer {
     /// release its image in the pinned backend. Every texture is dropped before surface recovery.
     #[cfg(target_os = "macos")]
     pub fn probe_surface_availability(&mut self) -> anyhow::Result<SurfaceAvailability> {
+        if self.warm_surface_pending {
+            // When: warm_surface_pending, no drawable exists and probing must not activate a spare.
+            return Ok(SurfaceAvailability::Unavailable);
+        }
         let Some(_scope) = self.device_errors.enter_gpu_work("surface.availability") else {
             // When: `enter_gpu_work` refuses, no native availability call is allowed.
             return Ok(SurfaceAvailability::Unavailable);

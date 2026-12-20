@@ -204,6 +204,8 @@ pub struct GpuRenderer {
     fault_stop_before_cached_present: bool,
     /// Frames handed to a native presenter, counted at the present call.
     present_calls: u64,
+    // Only a dormant Metal spare can own a surface without a configured drawable chain.
+    warm_surface_pending: bool,
     surface: wgpu::Surface<'static>,
     config: SurfaceConfiguration,
     hardware_present_mode: PresentMode,

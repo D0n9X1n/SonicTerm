@@ -129,6 +129,9 @@ pub(crate) struct WindowRedrawState {
     /// When the current attempt started collecting, on the real clock.
     pub(super) attempt_started: Option<Instant>,
     pub(super) last_present: Option<Instant>,
+    /// One unpaced admission after Metal refused the initial drawable as covered.
+    #[cfg(target_os = "macos")]
+    pub(super) first_drawable_retry: bool,
     pub(super) monitor_period: Duration,
     pub(super) deferred: bool,
     pub(super) request_in_flight: bool,
@@ -207,6 +210,8 @@ impl Default for WindowRedrawState {
             retry_content: false,
             attempt_started: None,
             last_present: None,
+            #[cfg(target_os = "macos")]
+            first_drawable_retry: false,
             monitor_period: Duration::from_micros(16_667),
             frame_counters: None,
             deferred: false,

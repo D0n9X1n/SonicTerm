@@ -583,7 +583,10 @@ use wgpu staging; these counters do not measure physical residency.
 The ledger is updated where those
 resources are created, rebuilt, resized, trimmed and dropped, so a
 covered-window trim moves it by exactly what it gave back, and a dropped
-renderer's ledger reads zero. The drawable count follows the configured frame
+renderer's ledger reads zero. A hidden Metal spare on the shared device has no
+surface request until adoption or recovery configures its drawables. Its frame
+texture, atlas textures and buffers are counted at creation.
+The drawable count follows the configured frame
 latency as the backend applies it. It is exact on Metal, where wgpu clamps
 latency to `1..=2` and sets `maximumDrawableCount` to latency + 1 (latency 2
 means 3 drawables, latency 1 means 2), and on DX12, which uses latency + 1 back
