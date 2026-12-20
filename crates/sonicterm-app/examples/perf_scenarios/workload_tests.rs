@@ -316,7 +316,7 @@ pub(super) const FIXTURE_PINS: &[(&str, &str)] = &[
     ),
     (
         "linked-history.txt 1443893",
-        "5ced320f01d3e8aa0c77f067e7c1966e07098a8dc142ed9ee3a37627ccf1b4cf",
+        "2cc21beddcd0df5fb3978e5596a989c3a63a232db7be18918a3044351e1360b2",
     ),
     ("scrollback.txt 960000", "80f85648d2537805c9ea6b138a622d3055972d18904232b35380473a8d4dd8a0"),
     (

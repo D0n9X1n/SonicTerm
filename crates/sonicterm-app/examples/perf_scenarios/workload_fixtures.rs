@@ -132,10 +132,14 @@ pub(super) fn numbered_lines(rng: &mut SeededRng, count: usize, text: &mut Strin
 
 /// `count` full-width lines, each wholly inside one OSC 8 hyperlink with its own target.
 pub(super) fn linked_lines(rng: &mut SeededRng, count: usize, text: &mut String) {
+    // Two foreground colors keep 190 distinct linked cells even in a packed row.
+    // The short target leaves room for both SGR sequences within the print byte budget.
+    let printable: String = (b' '..=b'~').map(char::from).collect();
+    let prefix_width = GRID_COLS - 2 * printable.len();
     for number in 1..=count {
-        let words = word_line(rng, WORDS, &format!("{number:05} "), GRID_COLS);
+        let words = word_line(rng, WORDS, &format!("{number:05} "), prefix_width);
         text.push_str(&format!(
-            "\x1b]8;;https://example.com/{number}\x1b\\{words}\x1b]8;;\x1b\\\n"
+            "\x1b]8;;https://s1/{number}\x1b\\{words}{printable}\x1b[31m{printable}\x1b[0m\x1b]8;;\x1b\\\n"
         ));
     }
 }

@@ -76,6 +76,86 @@ fn every_fixture_is_pinned() {
     assert_eq!(actual, expected, "FIXTURE_PINS:\n{}", render_pins(&actual));
 }
 
+/// A single advance checks the byte budget before cold packing. PTY-sized reads must
+/// also trim, and the first eviction must be a byte trim, not a full row FIFO.
+#[test]
+fn linked_history_chunked_print_reaches_a_real_byte_trim() {
+    use sonicterm_grid::grid::{bounded_scrollback_rows, Grid};
+    use sonicterm_vt::vt::{CaptureStagingPool, Parser};
+    let plan = plan("S1", "status-line", true).unwrap();
+    let files = fixtures(&plan);
+    let [fixture] = files.as_slice() else { panic!("one linked history") };
+    let FixtureBody::Bytes(bytes) = &fixture.body else { panic!("linked history bytes") };
+    assert_eq!(bytes.len(), 1_443_893);
+    let text = std::str::from_utf8(bytes).unwrap();
+    assert_eq!(text.lines().count(), 5_000);
+    let crlf = text.replace('\n', "\r\n");
+    for cols in [250, 237] {
+        let rows = plan.window_rows.unwrap();
+        let cap = bounded_scrollback_rows(cols, rows, plan.scrollback_rows);
+        let mut grid = Grid::new(cols, rows);
+        grid.set_scrollback_limit(plan.scrollback_rows);
+        let mut parser = Parser::new_with_staging_pool(grid, None, CaptureStagingPool::new());
+        let mut first_trim = None;
+        for chunk in crlf.as_bytes().chunks(4096) {
+            parser.advance(chunk);
+            let grid = parser.grid();
+            if first_trim.is_none() && grid.budget_trimmed_rows() != 0 {
+                assert_eq!(grid.scrollback_evicted(), grid.budget_trimmed_rows());
+                first_trim = Some(grid.scrollback_len() as u64 + grid.scrollback_evicted());
+            }
+        }
+        let grid = parser.grid();
+        eprintln!("linked history {cols}x{rows}: cap={cap} retained={} evicted={} byte_trim={} first_trim={first_trim:?} bytes={}",
+            grid.scrollback_len(), grid.scrollback_evicted(), grid.budget_trimmed_rows(), grid.retained_amount().bytes);
+        assert!(
+            first_trim.is_some_and(|depth| depth < cap as u64),
+            "{cols}: no byte trim before cell cap"
+        );
+        assert!(grid.budget_trimmed_rows() > grid.budget_trimmed_at_clear());
+    }
+}
+
+/// Price actual cold rows independently of the live budget's eviction. Reuse the same
+/// fixture prefix on flat and packed grids. Short batches of rows plus blank scrolls
+/// let each source row go cold without any one grid reaching the byte ceiling.
+#[test]
+fn linked_history_cold_payload_exceeds_byte_budget_before_cell_cap() {
+    use sonicterm_grid::grid::{bounded_scrollback_rows, Grid, MAX_GRID_CELLS};
+    use sonicterm_vt::vt::{CaptureStagingPool, Parser};
+    let text = String::from_utf8(fixture_bytes(Fixture::LinkedHistory)).unwrap();
+    let budget = MAX_GRID_CELLS as usize * std::mem::size_of::<sonicterm_types::Cell>();
+    assert_eq!(budget, 24 << 20);
+    for cols in [250u16, 237] {
+        let rows_per_line = GRID_COLS.div_ceil(usize::from(cols));
+        let measured_rows = 2_048 * rows_per_line;
+        assert!(measured_rows < bounded_scrollback_rows(cols, 40, 10_000));
+        let mut lines = text.lines();
+        let mut cold_bytes = 0;
+        for _ in 0..4 {
+            let mut grid = Grid::new(cols, 1);
+            grid.set_scrollback_limit(10_000);
+            let mut parser = Parser::new_with_staging_pool(grid, None, CaptureStagingPool::new());
+            for _ in 0..512 {
+                parser.advance(lines.next().unwrap().as_bytes());
+                parser.advance(b"\r\n");
+            }
+            // The hot suffix is not part of the measured payload.
+            for _ in 0..256 {
+                parser.advance(b"\r\n");
+            }
+            let grid = parser.grid();
+            assert_eq!(grid.scrollback_evicted(), 0);
+            assert_eq!(grid.scrollback_len(), 512 * rows_per_line + 256);
+            for row in grid.scrollback_iter().take(512 * rows_per_line) {
+                cold_bytes += row.approx_capacity_byte_size() + row.fat_attribute_bytes();
+            }
+        }
+        eprintln!("linked history cols={cols} cold_rows={measured_rows} payload={cold_bytes} budget={budget}");
+        assert!(cold_bytes > budget, "{cols}: cold payload {cold_bytes} must exceed {budget}");
+    }
+}
+
 #[test]
 fn fixtures_never_contain_protocol_text() {
     // A fixture holding a sentinel, a READY line or the prompt would end a phase early.
