@@ -152,8 +152,9 @@ is selected; otherwise the next match below it, or the last preceding match, is
 selected. The counter uses the full match list: four earlier matches, the current
 one, and two later matches show `5/7`.
 
-On large documents the counter shows `…` while search is in progress. Matches
-in the displayed rows can appear first. The number and wraparound navigation
+Short searches can show matches and the total together. If the scan needs more
+work, matches in the displayed rows can appear first, with `…` in place of the
+count, even when the terminal is idle. The number and wraparound navigation
 use only the complete list. While the counter is pending, search remembers the
 last navigation direction. Editing the query cancels that request.
 

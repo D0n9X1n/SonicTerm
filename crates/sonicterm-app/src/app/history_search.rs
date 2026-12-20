@@ -273,12 +273,12 @@ pub(super) fn start(
 /// Freeze under a bounded borrow and release fairly before examining any character.
 pub(super) fn step(
     scan: &mut HistorySearch,
-    view: &View,
+    view: &PaneView,
+    demand: Option<&OverlayDemand>,
     parser: &Mutex<Parser>,
     jobs: &SearchJobs,
     cancel: impl FnMut() -> bool,
 ) -> bool {
-    let demand = view.request().overlay.as_deref();
     let timing = demand.and_then(OverlayDemand::stats).map(|stats| {
         (stats, scan.state().work(), scan.state().stamp_checks(), std::time::Instant::now())
     });
@@ -294,7 +294,7 @@ pub(super) fn step(
         return true;
     };
     let mut guard = lock_parser(parser);
-    let rows = guard.grid_mut().freeze_search_rows(&view.payload.grid, first, end);
+    let rows = guard.grid_mut().freeze_search_rows(&view.grid, first, end);
     MutexGuard::unlock_fair(guard);
     let Some(rows) = rows else {
         // When: rows disappeared or the revision changed, no part of this scan can complete.
@@ -397,7 +397,14 @@ impl Job {
         let view = self.view.upgrade()?;
         let parser = self.parser.upgrade()?;
         let scan = if let Some(mut scan) = self.scan.take() {
-            let accepted = step(&mut scan, &view, &parser, &jobs, || !self.current());
+            let accepted = step(
+                &mut scan,
+                &view.payload,
+                view.request().overlay.as_deref(),
+                &parser,
+                &jobs,
+                || !self.current(),
+            );
             self.released();
             accepted.then_some(())?;
             scan

@@ -25,6 +25,10 @@ enum Service {
     Flush,
 }
 
+// Bound the first live turn to 2,048 offscreen rows at most, one loan at a time.
+// Clean merges spend the same credit as loans so dense unchanged results also yield.
+const INLINE_SEARCH_SEGMENTS: usize = 32;
+
 impl SnapshotWorker {
     /// Only the production VT worker takes the endpoint, never a cloned `PaneVtHandles`.
     pub(super) fn start(pane: &PaneState) -> Self {
@@ -57,11 +61,12 @@ impl SnapshotWorker {
             recv(policy) -> _ => None,
             recv(self.wakeups()) -> _ => {
                 if !flush.pending {
-                    self.service(handles, notify);
+                    let input_ready = || !output.is_empty() || !policy.is_empty();
+                    self.service_turn(handles, Service::Demand, input_ready, notify);
                 } else if flush.held.is_some() {
                     // A changed surface may need a new grid before reset. Check the actual
                     // request inside the capture so a superseding query cannot borrow its permit.
-                    self.service_turn(handles, Service::Refit, notify);
+                    self.service_turn(handles, Service::Refit, || true, notify);
                 }
                 None
             },
@@ -69,13 +74,20 @@ impl SnapshotWorker {
         }
     }
 
-    /// Serve an explicit request without synthesizing a flush if no publication is due.
+    /// Serve an explicit request with idle input channels.
+    #[cfg(test)]
     pub(super) fn service(&mut self, handles: &PaneVtHandles, notify: impl FnOnce()) {
-        self.service_turn(handles, Service::Demand, notify);
+        self.service_turn(handles, Service::Demand, || false, notify);
     }
 
     // Ordering: output_generation Acquire observes the last complete batch, including media actions.
-    fn service_turn(&mut self, handles: &PaneVtHandles, service: Service, notify: impl FnOnce()) {
+    fn service_turn(
+        &mut self,
+        handles: &PaneVtHandles,
+        service: Service,
+        input_ready: impl Fn() -> bool,
+        notify: impl FnOnce(),
+    ) {
         let generation = handles.output_generation.load(Ordering::Acquire);
         let jobs = self.producer.search_jobs().clone();
         let mut published = None;
@@ -102,12 +114,38 @@ impl SnapshotWorker {
                         return None;
                     };
                     let demand = request.overlay.as_ref()?;
-                    let (scan, visible) = history_search::start(&view, demand, cancelled)?;
+                    let (mut scan, visible) = history_search::start(&view, demand, cancelled)?;
+                    // When: service is not a held Refit, short literals can finish before publication.
+                    // Regex and long needles retain one segment per input turn.
+                    if service != Service::Refit
+                        && visible.mode == sonicterm_ui::search::SearchMode::Substring
+                        && visible.query.len() <= 256
+                    {
+                        for _ in 0..INLINE_SEARCH_SEGMENTS {
+                            if !scan.has_work() || input_ready() {
+                                // When: input_ready reports output or policy work, return to select with the visible result.
+                                break;
+                            }
+                            if cancelled()
+                                || !history_search::step(
+                                    &mut scan,
+                                    &view,
+                                    Some(demand),
+                                    &handles.parser,
+                                    &jobs,
+                                    cancelled,
+                                )
+                            {
+                                // When: cancelled or step lost its document, never publish a stale preview or suffix.
+                                return None;
+                            }
+                        }
+                    }
                     if scan.has_work() {
                         overlay.publish_search(visible);
                         next = Some(scan);
                     } else {
-                        // When: has_work is false, the viewport already covers every possible hit.
+                        // When: has_work is false, publish the complete ordering without an intermediate frame.
                         overlay.publish_search(scan.finish());
                     }
                 }
@@ -159,7 +197,14 @@ impl SnapshotWorker {
             self.search = Some(Continuation { view: weak, scan });
             return;
         };
-        if !history_search::step(&mut scan, &view, &handles.parser, &jobs, cancelled) {
+        if !history_search::step(
+            &mut scan,
+            &view.payload,
+            view.request().overlay.as_deref(),
+            &handles.parser,
+            &jobs,
+            cancelled,
+        ) {
             // When: step lost the revision or demand, new publication work owns recovery.
             return;
         }
@@ -185,10 +230,21 @@ impl SnapshotWorker {
         }
     }
 
-    /// A real flush always delivers its chrome, bell and command notification, even while hidden.
+    /// Flush without competing input, including the final batch on disconnect.
+    #[cfg(any(test, windows))]
     pub(super) fn flush(&mut self, handles: &PaneVtHandles, notify: impl FnOnce()) {
+        self.flush_with_input(handles, || false, notify);
+    }
+
+    /// A real flush always delivers its chrome, bell and command notification, even while hidden.
+    pub(super) fn flush_with_input(
+        &mut self,
+        handles: &PaneVtHandles,
+        input_ready: impl Fn() -> bool,
+        notify: impl FnOnce(),
+    ) {
         // A real output event acknowledges its generation before taking the display credit.
-        self.service_turn(handles, Service::Flush, || {});
+        self.service_turn(handles, Service::Flush, input_ready, || {});
         notify();
     }
 

@@ -397,7 +397,13 @@ pub(super) fn spawn_pane_workers(
                     worker_handles.settle_clipboard_intake(Instant::now(), &mut send_reply);
                     continue;
                 };
-                let mut publish = || views.flush(&worker_handles, send_output);
+                let mut publish = || {
+                    views.flush_with_input(
+                        &worker_handles,
+                        || !out_rx.is_empty() || !policy_wakeups.is_empty(),
+                        send_output,
+                    );
+                };
                 match received {
                     Ok(bytes) => output::turn(
                         bytes,
