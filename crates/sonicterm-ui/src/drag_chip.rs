@@ -37,14 +37,3 @@ pub struct DragChipOverlay {
     /// tab (D1).
     pub ghost_alpha: f32,
 }
-
-/// Diagnostic snapshot of the most recently rendered drag chip.
-/// Production code must not depend on it; tests read it through the renderer's
-/// `GpuRenderer::last_drag_chip_visual` accessor.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DragChipVisual {
-    /// Top-left of the chip in physical pixels.
-    pub top_left: (f32, f32),
-    /// Chip `(width, height)` in physical pixels.
-    pub size: (f32, f32),
-}

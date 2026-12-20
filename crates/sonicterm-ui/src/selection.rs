@@ -5,7 +5,7 @@
 //! a selection tracks the same TEXT as the viewport scrolls. The COLUMN is a
 //! plain cell column. The selection is anchored at `start` and extends to
 //! `end`; the pair may be in any order. The app layer converts the
-//! viewport-relative row returned by `pixel_to_cell` to an absolute row
+//! viewport-relative row returned by `pixel_to_pane_cell` to an absolute row
 //! (via `viewport_row_to_abs`) before building/extending a `Selection`, and
 //! the renderer maps the absolute row back to a viewport row for drawing.
 

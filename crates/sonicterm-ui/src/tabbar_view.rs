@@ -177,9 +177,6 @@ pub const TAB_INNER_PAD: f32 = 10.0;
 /// pill so the active tab's elevated BG visibly floats on the bar.
 pub const TAB_VERT_INSET: f32 = 2.0;
 
-/// Corner radius of the tab background pill, in logical pixels.
-pub const TAB_CORNER_RADIUS: f32 = 8.0;
-
 /// Height of the 2px top accent bar drawn on the active tab.
 pub const ACTIVE_TOP_ACCENT_H: f32 = 2.0;
 

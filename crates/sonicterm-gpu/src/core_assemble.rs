@@ -401,13 +401,7 @@ impl GpuRenderer {
             // With inline images, placeholder placement can depend on unrelated rows.
             plan.software_damage = None;
         }
-        record_pane_layout(
-            &mut self.last_emit_origins,
-            &mut self.last_pane_layout,
-            &plan,
-            self.cell_w,
-            self.cell_h,
-        );
+        record_pane_layout(&mut self.last_pane_layout, &plan, self.cell_w, self.cell_h);
         if plan.unchanged {
             // When: `plan.unchanged` holds, retain the no-assembly fast path; the reblit runs after release.
             self.recycle_plan(plan);
@@ -722,26 +716,22 @@ fn broadcast_and_colors(panes: &[FramePane<'_>]) -> (BroadcastParticipants, Pane
     (participants, pane_colors_digest)
 }
 
-/// Refresh diagnostic origins and hit-test geometry in plan order even when no drawing follows.
+/// Refresh pane origins and hit-test geometry in plan order even when no drawing follows.
 fn record_pane_layout(
-    origins: &mut Vec<(u64, [f32; 2])>,
     layout: &mut Vec<PaneLayoutSnapshot>,
     plan: &FramePlan,
     cell_w: f32,
     cell_h: f32,
 ) {
     let count = plan.panes.len();
-    if origins.capacity() != count || layout.capacity() != count {
-        // Size both buffers to the plan so a wider split leaves no excess after it closes.
-        *origins = Vec::with_capacity(count);
+    if layout.capacity() != count {
+        // Size the layout to the plan so a closed split leaves no excess capacity.
         *layout = Vec::with_capacity(count);
     } else {
-        // When: both capacities fit, refresh every entry even if only layout was invalidated.
-        origins.clear();
+        // When: layout capacity matches, reuse its storage even after a geometry change.
         layout.clear();
     }
     for pane in &plan.panes {
-        origins.push((pane.id, [pane.layout.x, pane.layout.y]));
         layout.push(PaneLayoutSnapshot {
             id: pane.id,
             origin_x_logical: pane.layout.x,

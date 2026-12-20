@@ -29,15 +29,6 @@ impl GpuRenderer {
 }
 
 impl GpuRenderer {
-    /// Diagnostic — visual rect of the most recently rendered drag
-    /// chip, or `None` if no chip was drawn. Test-only.
-    #[doc(hidden)]
-    pub fn last_drag_chip_visual(&self) -> Option<DragChipVisual> {
-        self.drag_chip_visual
-    }
-}
-
-impl GpuRenderer {
     /// Record where the pointer is, in the pixel space pointer events use
     /// (origin top-left), or `None` when it leaves the window. `tabs` is this
     /// window's tab bar, the one the next frame draws.

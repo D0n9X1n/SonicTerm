@@ -90,9 +90,9 @@ media, font/style state, and other image-affecting inputs. Effective scrollbar
 opacity is quantized in each keyed pane record: `Never`, panes without
 scrollback, and opacity at or below the shared emit floor all map to zero.
 
-The renderer refreshes pane origins for diagnostics and layout for hit testing
-in plan order, even on unchanged and `Noop` frames. It reuses both buffers at
-the same pane count and resizes them to the new count when it changes.
+The renderer stores pane origins and hit-test geometry in one layout buffer.
+It refreshes the entries in plan order, even on unchanged and `Noop` frames.
+It reuses the buffer until the pane count changes, then sizes it to the new count.
 
 The planner reuses cleared buffers, not decisions. Each attempt reads the current
 pane identities, damage and any required ink records. An explicit presentation

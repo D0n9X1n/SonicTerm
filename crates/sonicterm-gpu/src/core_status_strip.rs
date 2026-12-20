@@ -100,13 +100,6 @@ impl GpuRenderer {
 }
 
 impl GpuRenderer {
-    /// Whether the strip is shown.
-    pub fn status_line_visible(&self) -> bool {
-        self.status_line_visible
-    }
-}
-
-impl GpuRenderer {
     /// Replace the strip's segments. Returns `true` when its pixels change, so
     /// the caller requests a frame; that frame damages only the strip band.
     pub fn set_status_line_view(&mut self, view: StatusLineView) -> bool {
@@ -139,41 +132,10 @@ impl GpuRenderer {
 }
 
 impl GpuRenderer {
-    /// The segments the strip may present.
-    pub fn status_line_view(&self) -> &StatusLineView {
-        &self.status_line_view
-    }
-}
-
-impl GpuRenderer {
     /// The visible strip's band and the segments the last drawn frame presented; `None` while hidden.
     pub fn status_line_hit(&self) -> Option<crate::status_strip::StripHit> {
         // The band and segments are the committed unit, never the live geometry of a later resize.
         self.status_line_layouts.presented().filter(|_| self.status_line_visible).cloned()
-    }
-}
-
-impl GpuRenderer {
-    /// Whether raster-px `y` falls inside the visible strip band.
-    pub fn status_line_contains(&self, y: f32) -> bool {
-        self.status_line_visible
-            && self.status_line_layouts.presented().is_some_and(|strip| strip.contains(y))
-    }
-}
-
-impl GpuRenderer {
-    /// The presented segment under raster-px `(x, y)`, from the last drawn frame.
-    pub fn status_segment_at(
-        &self,
-        x: f32,
-        y: f32,
-    ) -> Option<&crate::status_strip::PresentedStatusSegment> {
-        if !self.status_line_contains(y) {
-            // When: `(x, y)` is outside the band, no segment is under it.
-            return None;
-        }
-        let strip = self.status_line_layouts.presented()?;
-        crate::status_strip::segment_at(&strip.segments, x)
     }
 }
 

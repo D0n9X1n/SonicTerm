@@ -43,33 +43,7 @@ impl GpuRenderer {
 }
 
 impl GpuRenderer {
-    /// Adjust a viewport after copy-mode movement so the scrollback-absolute
-    /// copy-mode cursor remains visible.
-    #[doc(hidden)]
-    pub fn copy_mode_view_top_after_move(
-        copy_mode: &CopyModeState,
-        grid: &Grid,
-        viewport_top_abs: Option<u64>,
-    ) -> Option<u64> {
-        let view_top_abs = Self::resolved_view_top_abs(grid, viewport_top_abs);
-        let cursor_row = copy_mode.cursor.1 as u64;
-        let viewport_height = u64::from(grid.rows);
-        if cursor_row < view_top_abs {
-            Some(cursor_row)
-        } else if cursor_row >= view_top_abs.saturating_add(viewport_height) {
-            // When: `cursor_row >= view_top_abs + viewport_height` — cursor
-            // below the viewport; scroll so it lands on the last row.
-            Some(cursor_row.saturating_add(1).saturating_sub(viewport_height))
-        } else {
-            // When: `cursor_row` is already inside the viewport — return the
-            // caller's `viewport_top_abs` so an explicit scroll survives.
-            viewport_top_abs
-        }
-    }
-}
-
-impl GpuRenderer {
-    /// Legacy-Grid variant. See `resolved_view_top_abs_legacy`.
+    /// Keep the copy-mode cursor visible after movement in the rebased viewport.
     #[doc(hidden)]
     pub fn copy_mode_view_top_after_move_legacy(
         copy_mode: &CopyModeState,
@@ -216,18 +190,6 @@ impl GpuRenderer {
             ..Default::default()
         });
         Some((cx, cy))
-    }
-}
-
-impl GpuRenderer {
-    /// Fix 1 test hook: number of panes the most recent
-    /// `render()` call received in its slice. The integration test
-    /// asserts this equals the active tab's pane count so a regression
-    /// to a single-element slice (the original bug) is caught
-    /// mechanically. Production code must not depend on this.
-    #[doc(hidden)]
-    pub fn last_panes_received(&self) -> usize {
-        self.last_emit_origins.len()
     }
 }
 

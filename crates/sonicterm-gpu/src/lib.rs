@@ -39,9 +39,7 @@ pub mod chrome_text;
 /// [`color::ChromeColor`] and keep GPU color conversion behind this crate's
 /// renderer-model boundary.
 pub mod color;
-/// Cursor-related rendering helpers for hollow rectangles, glyph recolouring,
-/// and inactive-pane cursor records. All helpers emit `QuadInstance` or
-/// `GlyphInstance` data on the GPU side of the renderer-model boundary.
+/// Cursor and selection recoloring, field marks and their ink bounds.
 pub mod cursor;
 /// Per-device containment of wgpu errors and device loss: the shared error
 /// state, the GPU-work gate, and the frame outcome decision.
