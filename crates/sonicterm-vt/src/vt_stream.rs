@@ -227,6 +227,8 @@ impl Parser {
             self.feed_vte_byte(bytes[offset]);
             offset += 1;
         }
+        // Keep cold allocation out of the scroll loop. Every consumer can borrow the packed rows.
+        self.performer.grid.compact_cold_history();
         // One summary per advance, after every change in it.
         self.performer.publish_program_status();
         (offset, std::mem::take(&mut self.performer.events))

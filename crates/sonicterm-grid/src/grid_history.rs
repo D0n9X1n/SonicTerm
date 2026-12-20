@@ -31,6 +31,11 @@ impl Grid {
         self.scrollback.drain_front(count)
     }
 
+    /// Run one bounded cold-history pass after a parser batch, outside scroll and redraw.
+    pub fn compact_cold_history(&mut self) {
+        self.scrollback.compact_cold();
+    }
+
     /// Number of rows currently stored in the scrollback buffer.
     pub fn scrollback_len(&self) -> usize {
         self.scrollback.len()

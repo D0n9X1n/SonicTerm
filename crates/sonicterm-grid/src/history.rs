@@ -27,9 +27,12 @@ pub(crate) struct RowCost {
 impl RowCost {
     /// The cost of `row` as it is stored now.
     pub(crate) fn of(slot: &RowSlot) -> Self {
-        let row = slot.read();
+        Self { shared: slot.shared_bytes(), ..Self::payload(slot.read()) }
+    }
+
+    fn payload(row: &Line) -> Self {
         Self {
-            shared: slot.shared_bytes(),
+            shared: 0,
             capacity: row.approx_capacity_byte_size(),
             fat: row.fat_attribute_bytes(),
             live: row.approx_byte_size(),
@@ -67,6 +70,8 @@ pub(crate) struct History {
     // A row cloned from another grid may arrive with a newer stamp than the local clock.
     // Removing a prefix can leave this high, which only disables an optional shortcut.
     stamp_ceiling: u64,
+    // Oldest row not yet considered. FIFO drains rebase it even at a constant history length.
+    next_cold: usize,
 }
 
 impl History {
@@ -137,6 +142,26 @@ impl History {
         self.rows.push_back(row);
     }
 
+    /// Pack at most one block per parser turn. Do not revisit declined or pinned rows
+    /// on every turn, or advance a stamp for a representation-only change.
+    pub(crate) fn compact_cold(&mut self) {
+        const HOT_ROWS: usize = 256;
+        const BLOCK_ROWS: usize = 64;
+        let end = self.rows.len().saturating_sub(HOT_ROWS).min(self.next_cold + BLOCK_ROWS);
+        for index in self.next_cold..end {
+            let slot = &mut self.rows[index];
+            let Some(line) = slot.unique() else {
+                // When: unique fails, a view owns the exact backing; do not copy it for packing.
+                continue;
+            };
+            let before = RowCost::payload(line);
+            if line.pack_cold() {
+                self.totals = self.totals.sub(before).add(RowCost::payload(line));
+            }
+        }
+        self.next_cold = end;
+    }
+
     /// Remove the oldest `count` rows, subtracting their cost first; the caller may reuse or drop
     /// them, and either way they no longer count.
     pub(crate) fn drain_front(
@@ -146,6 +171,7 @@ impl History {
         let removed =
             self.rows.range(..count).map(RowCost::of).fold(RowCost::default(), RowCost::add);
         self.totals = self.totals.sub(removed);
+        self.next_cold = self.next_cold.saturating_sub(count);
         self.rows.drain(..count)
     }
 
@@ -195,7 +221,7 @@ impl History {
         let rows: VecDeque<_> = rows.into_iter().map(RowSlot::Owned).collect();
         let totals = rows.iter().map(RowCost::of).fold(RowCost::default(), RowCost::add);
         let stamp_ceiling = rows.iter().map(|row| row.read().content_seq()).max().unwrap_or(0);
-        Self { rows, totals, stamp_ceiling }
+        Self { rows, totals, stamp_ceiling, next_cold: 0 }
     }
 }
 

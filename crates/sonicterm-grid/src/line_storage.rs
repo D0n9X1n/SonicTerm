@@ -30,7 +30,7 @@ impl LineStorage {
         match self {
             LineStorage::Flat(cells) => cells.len(),
             LineStorage::Cluster(clusters) => clusters.iter().map(|cluster| cluster.count).sum(),
-            LineStorage::Trimmed { len, .. } => *len,
+            LineStorage::Trimmed { len, .. } | LineStorage::Packed { len, .. } => *len,
         }
     }
 
@@ -47,6 +47,7 @@ impl LineStorage {
                 cells.len() * std::mem::size_of::<Cell>()
             }
             LineStorage::Cluster(clusters) => clusters.len() * std::mem::size_of::<Cluster>(),
+            LineStorage::Packed { row, .. } => row.bytes(),
         }
     }
 
@@ -59,6 +60,7 @@ impl LineStorage {
                 cells.capacity() * std::mem::size_of::<Cell>()
             }
             LineStorage::Cluster(clusters) => clusters.capacity() * std::mem::size_of::<Cluster>(),
+            LineStorage::Packed { row, .. } => row.bytes(),
         }
     }
 
@@ -93,6 +95,7 @@ impl LineStorage {
     /// full walk.
     pub fn fat_attribute_bytes(&self) -> usize {
         match self {
+            LineStorage::Packed { row, .. } => row.fat_bytes(),
             // A trimmed row stores its fill once, so a rare-attribute fill counts once.
             LineStorage::Flat(cells) | LineStorage::Trimmed { cells, .. } => {
                 cells.iter().map(cell_fat_bytes).sum()
@@ -206,6 +209,9 @@ impl LineStorage {
     /// Force the storage to `Flat`. No-op if already flat.
     #[allow(clippy::wrong_self_convention)]
     pub fn to_flat(&mut self) {
+        if let LineStorage::Packed { row, len } = self {
+            *self = LineStorage::Flat(LineIter::Packed(row, 0..*len).cloned().collect());
+        }
         self.expand_trimmed();
         if let LineStorage::Cluster(clusters) = self {
             let total: usize = clusters.iter().map(|cluster| cluster.count).sum();
@@ -223,6 +229,7 @@ impl LineStorage {
     pub fn get(&self, idx: usize) -> Option<Cell> {
         match self {
             LineStorage::Flat(cells) => cells.get(idx).cloned(),
+            LineStorage::Packed { row, len } => (idx < *len).then(|| row.cell(idx).clone()),
             LineStorage::Trimmed { cells, len } => {
                 // storage is `Trimmed`, columns past the prefix read as its fill.
                 (idx < *len).then(|| cells[idx.min(cells.len() - 1)].clone())
@@ -255,6 +262,9 @@ impl LineStorage {
 
         match self {
             LineStorage::Flat(cells) => StorageRangeIter::Flat(cells[start..end].iter()),
+            LineStorage::Packed { row, .. } => {
+                StorageRangeIter::Packed(LineIter::Packed(row, start..end))
+            }
             LineStorage::Cluster(clusters) => StorageRangeIter::cluster(clusters, start, end),
             LineStorage::Trimmed { cells, .. } => {
                 let (prefix, fill, fill_remaining) = trimmed_window(cells, start, end);
@@ -305,6 +315,10 @@ impl LineStorage {
         }
         match self {
             LineStorage::Trimmed { .. } => self.truncate_trimmed(new_len),
+            LineStorage::Packed { row, len } => {
+                row.clip(new_len, None);
+                *len = new_len;
+            }
             LineStorage::Flat(cells) => {
                 cells.truncate(new_len);
                 shrink_vec_if_excessive(cells);
@@ -355,6 +369,11 @@ impl LineStorage {
                 _ => clusters.push(Cluster { cell: fill, count: extra }),
             },
             LineStorage::Trimmed { .. } => self.grow_trimmed(new_len, fill),
+            LineStorage::Packed { .. } => {
+                if !self.resize_packed(new_len, &fill, false) {
+                    self.resize(new_len, fill);
+                }
+            }
         }
     }
 
@@ -367,6 +386,7 @@ impl LineStorage {
     pub fn iter(&self) -> StorageIter<'_> {
         match self {
             LineStorage::Flat(cells) => StorageIter::Flat(cells.iter()),
+            LineStorage::Packed { row, len } => StorageIter::Packed(LineIter::Packed(row, 0..*len)),
             LineStorage::Cluster(clusters) => {
                 StorageIter::Cluster { clusters: clusters.iter(), current: None, remaining: 0 }
             }
@@ -432,7 +452,7 @@ impl LineStorage {
     pub fn try_compress(&mut self) -> bool {
         let flat = match self {
             LineStorage::Flat(cells) => cells,
-            LineStorage::Cluster(_) | LineStorage::Trimmed { .. } => {
+            LineStorage::Cluster(_) | LineStorage::Trimmed { .. } | LineStorage::Packed { .. } => {
                 // When: storage is already `Cluster` or `Trimmed`, compression does not apply.
                 return false;
             }
@@ -455,6 +475,7 @@ impl LineStorage {
 /// Transparent iterator over either `LineStorage` form (clones cells for a
 /// uniform return type).
 pub enum StorageIter<'a> {
+    Packed(LineIter<'a>),
     Flat(std::slice::Iter<'a, Cell>),
     Cluster {
         clusters: std::slice::Iter<'a, Cluster>,
@@ -475,6 +496,7 @@ impl<'a> Iterator for StorageIter<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             StorageIter::Flat(it) => it.next().cloned(),
+            StorageIter::Packed(cells) => cells.next().cloned(),
             StorageIter::Trimmed { prefix, fill, fill_remaining } => {
                 // iterating `Trimmed` storage, the prefix comes first, then the fill.
                 prefix.next().cloned().or_else(|| {
@@ -500,6 +522,7 @@ impl<'a> Iterator for StorageIter<'a> {
 /// Transparent range iterator over either `LineStorage` form (clones cells for
 /// a uniform return type).
 pub enum StorageRangeIter<'a> {
+    Packed(LineIter<'a>),
     Empty,
     Flat(std::slice::Iter<'a, Cell>),
     /// A window of a trimmed row: part of its prefix, then its fill `fill_remaining` times.
@@ -547,6 +570,7 @@ impl<'a> Iterator for StorageRangeIter<'a> {
         match self {
             StorageRangeIter::Empty => None,
             StorageRangeIter::Flat(it) => it.next().cloned(),
+            StorageRangeIter::Packed(cells) => cells.next().cloned(),
             StorageRangeIter::Trimmed { prefix, fill, fill_remaining } => {
                 // iterating a `Trimmed` window, the prefix comes first, then the fill.
                 prefix.next().cloned().or_else(|| {

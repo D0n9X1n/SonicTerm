@@ -25,7 +25,7 @@ use crate::line::{Line, MAX_LINE_CONTENT_SEQ};
 /// `row_at_abs`) return `&Line` / `&mut Line` directly. Callers index cells
 /// via `Line::Index<usize>` / `Index<Range<usize>>`, iterate via
 /// `Line::iter`, and use `Line::len`. A row may be stored flat, as clusters or
-/// trimmed; the read API is the same for each.
+/// trimmed, or in a cold dictionary; the read API is the same for each.
 pub type Row = Line;
 
 /// Rows stay inline until a view needs an independent lifetime. The slot, not `Line`, owns sharing.
@@ -68,7 +68,7 @@ impl RowSlot {
     }
 
     /// Optional space savings must never copy a row held by a frame.
-    fn unique(&mut self) -> Option<&mut Line> {
+    pub(crate) fn unique(&mut self) -> Option<&mut Line> {
         match self {
             Self::Owned(line) => Some(line),
             Self::Shared(line) => Arc::get_mut(line).map(|shared| &mut shared.line),

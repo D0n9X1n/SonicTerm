@@ -12,7 +12,7 @@ This page explains what those figures count; protocol and atlas details are in
 | Owner | Exact bound | Behavior at the bound |
 | --- | --- | --- |
 | Grid geometry | axis ≤ 4,096; one visible screen ≤ 524,288 cells; visible + history + saved primary ≤ 1,048,576 cells | dimensions and requested history are clamped |
-| Grid retained storage | `MAX_GRID_CELLS × size_of::<Cell>()`, about 24 MiB on the current build, shared by visible rows, history, the saved primary and grid views; a history row is charged its stored cells, not its width | compact row capacity, then drop oldest history in 64-row blocks; scroll-path checks are amortized every 512 rows, and read history's running totals instead of summing its rows |
+| Grid retained storage | `MAX_GRID_CELLS × size_of::<Cell>()`, about 24 MiB on the current build, shared by visible rows, history, the saved primary and grid views; a history row is charged its stored cells and indexes, not its width | compact row capacity, then drop oldest history in 64-row blocks; scroll-path checks are amortized every 512 rows, and read history's running totals instead of summing its rows |
 | Cell combining extras | 64 UTF-8 bytes per cell | additional zero-width data is not retained |
 | OSC 8 registry | 16,384 links, 8 KiB per URI, 1 KiB per client id, 8 MiB of shared strings and tables | reclaim entries no retained cell references, then admit; otherwise refuse the new link |
 | Escape sequence | 1 MiB | discard through its terminator |
@@ -133,6 +133,22 @@ Scrolling unpinned rows reuses released buffers and allocates at most one row
 buffer per row. Recycling a pinned row allocates a blank buffer instead of
 copying discarded cells.
 
+After each VT batch the grid considers up to 64 cold rows, oldest first. The
+newest 256 keep their eject form. A FIFO cursor skips rows already considered,
+including rows still held by a view. Plain ASCII with default attributes uses
+literal bytes and a static table of 128 cells, with no per-row palette. Changing
+fixed-width counters then costs no extra dictionary entries. Other profitable
+flat or trimmed rows get a dictionary of up to 255 distinct styled cells. One byte per stored
+column selects the whole cell, including flags, link ID, underline, wide markers
+and combining text. The last code repeats through the tail. A row that needs
+more codes or would not save bytes stays intact. Existing runs stay compressed.
+
+Search and viewport snapshots borrow dictionary cells directly. There is no
+decoded history cache. Resizing clips or extends codes one row at a time and
+repairs a clipped wide lead. A frozen row keeps its own backing, not its neighbors.
+The grid charges the directory, codes, dictionary and rare payloads once. On
+displacement that charge follows the row until its final view drops.
+
 `CSI 3 J` releases active primary history and excess history-container capacity
 without lowering either configured history limit. It resets the budget-check
 cadence only for that explicit erasure; ordinary FIFO row reuse retains the
@@ -249,7 +265,7 @@ One pane report contains nine disjoint seams:
 | Field | Owned memory |
 | --- | --- |
 | `grid_visible_bytes` | Current screen rows, prompts, rare attributes and grid containers. The shared view counter, viewport slots, rows held only by views and the following slices add bytes, not rows. The UI’s presented stamp slice covers the live prefix, including holes. The coalesced queued clearance slice and any slice taken by the producer each hold one ceiling slot per live screen row at allocation. Each allocation counts once, including across handoff. |
-| `grid_history_bytes` | retained scrollback rows, each charged its stored cells (a trimmed row's prefix and one fill cell) |
+| `grid_history_bytes` | retained history, including packed directories, codes, stored cells and rare payloads |
 | `grid_alternate_bytes` | saved primary screen while the alternate screen is active |
 | `parser_bytes` | in-flight escape and media-capture buffers |
 | `hyperlink_bytes` | interned OSC 8 strings — one allocation per distinct URI and one per client id under it — and the lookup tables |
