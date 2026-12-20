@@ -65,11 +65,11 @@ fn production_frame_decisions_use_one_plan_and_preserve_retry_boundaries() {
     assert!(render.contains("pv.planned.rows()"));
     // The frame finishes once, and only after its presenter reports `Presented`; the strip layout
     // settles at the presenter's outcome, before an error propagates.
-    let presented = render.find("self.present_frame(&layers, &mut gpu_timing);").unwrap();
+    let presented = render.find("self.present_frame(&layers, &mut gpu_timing)").unwrap();
     let settled = render
         .find("self.status_line_layouts.settle(matches!(outcome, Ok(PresentOutcome::Presented)));")
         .unwrap();
-    let handoff = render.find("let outcome = outcome?;").unwrap();
+    let handoff = render.find("let outcome = match outcome {").unwrap();
     assert!(presented < settled && settled < handoff);
     let guard = render[handoff..].find("PresentOutcome::Presented)").unwrap() + handoff;
     let finish = render.find("self.finish_successful_frame(").unwrap();

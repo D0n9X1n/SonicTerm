@@ -307,7 +307,7 @@ pub(super) enum Assembled {
 /// What ending one assembly pass reads besides its plan and panes: the atlas content stamp when
 /// the pass started and now, the evictions when it started, and the recolors and tab-title ink of
 /// the last presented frame and of this pass.
-pub(super) struct PassEnd {
+pub(super) struct PassEnd<'pass> {
     pub(super) atlas_stamp_at_start: GlyphContentStamp,
     pub(super) atlas_stamp_now: GlyphContentStamp,
     pub(super) atlas_evictions_at_start: u64,
@@ -315,7 +315,8 @@ pub(super) struct PassEnd {
     pub(super) current_recolor: crate::cursor::RecolorRecord,
     pub(super) previous_tab_ink: crate::cursor::RecolorBounds,
     pub(super) current_tab_ink: crate::cursor::RecolorBounds,
-    pub(super) receipts: Vec<sonicterm_render_model::AckReceipt>,
+    /// Keep the output at home until the atlas and damage checks both pass.
+    pub(super) handoff: &'pass mut HandoffScratch,
 }
 
 /// Empty transport storage only. The box keeps the large draw lease off the stack
@@ -323,6 +324,7 @@ pub(super) struct PassEnd {
 #[derive(Default)]
 pub(super) struct HandoffScratch {
     layers: Option<Box<Option<AssembledLayers>>>,
+    lent_receipts: bool,
     pub(super) receipts: Vec<sonicterm_render_model::AckReceipt>,
 }
 
@@ -339,6 +341,19 @@ impl HandoffScratch {
         let layers = slot.take().expect("a drawable handoff carries its layers");
         self.layers = Some(slot);
         layers
+    }
+
+    /// Remember whether a failed presentation owes the renderer a warm vector.
+    pub(super) fn take_receipts(&mut self) -> Vec<sonicterm_render_model::AckReceipt> {
+        self.lent_receipts = self.receipts.capacity() != 0;
+        std::mem::take(&mut self.receipts)
+    }
+
+    /// Discard unpresented credit. A cold output would have left with the caller on success.
+    pub(super) fn discard_receipts(&mut self, receipts: Vec<sonicterm_render_model::AckReceipt>) {
+        if self.lent_receipts {
+            self.recycle_receipts(receipts);
+        }
     }
 
     /// Receipt contents are never reusable, even if the caller rejected the batch.

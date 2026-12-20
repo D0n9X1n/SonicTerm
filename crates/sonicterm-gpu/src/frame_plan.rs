@@ -353,6 +353,8 @@ pub(crate) struct PlanRows {
 #[derive(Debug, Default)]
 pub(crate) struct PlanScratch {
     identities: Vec<PaneIdentity>,
+    /// Only a loaned key buffer belongs back in scratch on a rejected pass.
+    lent_identities: bool,
     panes: Vec<PlannedPane>,
     parts: Vec<PixelRect>,
     rows: Vec<PlanRows>,
@@ -377,6 +379,14 @@ impl PlanScratch {
                     bytes(&row.dirty) + bytes(&row.ink) + bytes(&row.slots) + bytes(&row.emit)
                 })
                 .sum::<usize>()
+    }
+
+    /// Restore a rejected pass without retaining a fresh key allocated for presentation.
+    pub(crate) fn recycle_failed(&mut self, mut plan: FramePlan) {
+        if !self.lent_identities {
+            plan.key.panes = Vec::new();
+        }
+        self.recycle(plan);
     }
 
     /// Reclaim one finished plan. Drop disappeared slots and shed an oversized working set
@@ -449,6 +459,7 @@ impl FramePlan {
         let inputs = inputs.into_iter();
         // The renderer maps a slice, so the lower bound is exact without over-reserving for filters.
         let minimum_panes = inputs.size_hint().0;
+        scratch.lent_identities = scratch.identities.capacity() != 0;
         let mut identities = std::mem::take(&mut scratch.identities);
         let mut panes = std::mem::take(&mut scratch.panes);
         identities.reserve_exact(minimum_panes);

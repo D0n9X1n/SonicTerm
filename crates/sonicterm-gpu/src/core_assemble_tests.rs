@@ -322,7 +322,9 @@ fn tab_title_ink_is_measured_widened_and_kept_only_by_a_presented_frame() {
     let widen = helper
         .find("plan.widen_for_tab_ink(pass.previous_tab_ink, pass.current_tab_ink);")
         .expect("widen");
-    let receipts = helper.find("Ok(fill_receipts(plan, panes, pass.receipts))").expect("receipts");
+    let receipts = helper
+        .find("Ok(fill_receipts(plan, panes, pass.handoff.take_receipts()))")
+        .expect("receipts");
     assert!(widen < receipts, "damage is widened before the layers carry it");
     let present = source.split_once("    pub(super) fn present_layers(").expect("present_layers").1;
     let guard = present.find("if !matches!(outcome, PresentOutcome::Presented)").expect("guard");

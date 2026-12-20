@@ -47,7 +47,7 @@ fn atlas_frame_detector_production_capture_and_retry_precede_presentation() {
         .find("if atlas_changed_during_frame(pass.atlas_stamp_at_start, pass.atlas_stamp_now)")
         .unwrap();
     let retry = source[guard..].find("return Err(Assembled::AtlasRetry {").unwrap() + guard;
-    let present = source.find("let outcome = outcome?;").unwrap();
+    let present = source.find("let outcome = match outcome {").unwrap();
     let acknowledge = source.find("self.finish_successful_frame(").unwrap();
     assert!(guard < retry && present < acknowledge);
     let releasing = method_body(source, "    fn render_from_read(");

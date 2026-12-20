@@ -385,7 +385,7 @@ impl GpuRenderer {
     pub(super) fn finish_assembly_pass(
         plan: &mut FramePlan,
         panes: &[FramePane<'_>],
-        pass: PassEnd,
+        pass: PassEnd<'_>,
     ) -> std::result::Result<Vec<sonicterm_render_model::AckReceipt>, Assembled> {
         if atlas_changed_during_frame(pass.atlas_stamp_at_start, pass.atlas_stamp_now) {
             // When: atlas_changed_during_frame detects stale UVs, discard them after the source is released.
@@ -400,7 +400,7 @@ impl GpuRenderer {
             // When: `partial_reaches_unemitted_ink` holds, the scissor would erase a skipped row's ink.
             return Err(Assembled::PartialFallback);
         }
-        Ok(fill_receipts(plan, panes, pass.receipts))
+        Ok(fill_receipts(plan, panes, pass.handoff.take_receipts()))
     }
 }
 
@@ -492,18 +492,26 @@ impl GpuRenderer {
                 overlay_glyphs: &batches.overlay_glyphs,
             },
         };
-        if !self.uses_windows_software_presenter() && std::mem::take(&mut self.fault_present_error)
+        let outcome = if !self.uses_windows_software_presenter()
+            && std::mem::take(&mut self.fault_present_error)
         {
-            // When: fault_present_error targets wgpu, fail before submission. GDI faults at the blit.
-            self.status_line_layouts.settle(false);
-            self.band_layouts.settle(false);
-            return Err(anyhow!("injected presentation failure"));
-        }
-        let outcome = self.present_frame(&layers, &mut gpu_timing);
+            Err(anyhow!("injected presentation failure"))
+        } else {
+            // When: the Windows software presenter is active, fault_present_error belongs at its blit.
+            self.present_frame(&layers, &mut gpu_timing)
+        };
         // Only a presented frame's strip is what the user sees and may be routed or read aloud.
         self.status_line_layouts.settle(matches!(outcome, Ok(PresentOutcome::Presented)));
         self.band_layouts.settle(matches!(outcome, Ok(PresentOutcome::Presented)));
-        let outcome = outcome?;
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                // When: the presenter returns an error, no caller receives the plan or receipts.
+                self.recycle_failed_plan(plan);
+                self.handoff.discard_receipts(receipts);
+                return Err(error);
+            }
+        };
         // Only a presented frame's field geometry is what the user sees and may be hit-tested.
         self.presented_fields
             .settle(field_candidates, matches!(outcome, PresentOutcome::Presented));
@@ -512,14 +520,15 @@ impl GpuRenderer {
         if !matches!(outcome, PresentOutcome::Presented) {
             // When: `matches!` finds any outcome but `Presented`, no receipt is issued, so its dirty rows stay.
             self.finalize_growth_episodes_if_device_stopped();
-            self.recycle_plan(plan);
+            self.recycle_failed_plan(plan);
+            self.handoff.discard_receipts(receipts);
             let _discarded = settle_retained_frame(
                 &mut self.last_frame_key,
                 &mut self.row_ink,
                 &mut self.row_glyph_cache,
                 &outcome,
                 None,
-                receipts,
+                Vec::new(),
             );
             return Ok(FrameOutcome::without_receipts(outcome));
         }

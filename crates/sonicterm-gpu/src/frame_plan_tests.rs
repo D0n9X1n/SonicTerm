@@ -529,3 +529,75 @@ fn steady_redraw_scene_skips_allocations_for_one_or_two_panes() {
             .map(|pane| { PaneIdentity { revision: 0, dirty_generation: 0, ..*pane } })));
     }
 }
+
+/// A forced frame has no previous key. Warm with every row dirty, then fail a
+/// clean forced redraw. Only the row headers stay home while the plan is in use.
+#[test]
+fn scratch_survives_forced_frame_failure() {
+    let mut scratch = PlanScratch::default();
+    let build = |scratch: &mut PlanScratch, dirty: bool| {
+        let input = sixteen_row_pane(7, 0, None);
+        FramePlan::build_reusing(sixteen_row_facts(), [input], None, scratch, |mut pane, spare| {
+            pane.dirty_rows = std::mem::take(&mut spare.dirty);
+            pane.row_ink = std::mem::take(&mut spare.ink);
+            if dirty {
+                pane.dirty_rows.extend(0..usize::from(pane.rows));
+            }
+            pane
+        })
+    };
+    let mut warm = build(&mut scratch, true);
+    // Presented settlement moves the key into an empty retained slot. The next
+    // invalidation drops that key, so its allocation is not part of the spare.
+    drop(std::mem::take(&mut warm.key));
+    scratch.recycle(warm);
+    let before = scratch.retained_bytes();
+    let components = [
+        bytes(&scratch.identities),
+        bytes(&scratch.panes),
+        bytes(&scratch.parts),
+        bytes(&scratch.rows),
+        bytes(&scratch.rows[0].dirty),
+        bytes(&scratch.rows[0].slots),
+        bytes(&scratch.rows[0].ink),
+        bytes(&scratch.rows[0].emit),
+    ];
+    let (mut steady_plan, steady) = crate::lib_tests::allocations_of(|| build(&mut scratch, true));
+    drop(std::mem::take(&mut steady_plan.key));
+    scratch.recycle(steady_plan);
+    assert_eq!(scratch.retained_bytes(), before);
+    let failed = build(&mut scratch, false);
+    assert_eq!(failed.mode, RenderMode::Full);
+    let during = scratch.retained_bytes();
+    // The fault returns before presentation. No key or receipt should be committed.
+    scratch.recycle_failed(failed);
+    let after = scratch.retained_bytes();
+    let (recovered, calls) = crate::lib_tests::allocations_of(|| build(&mut scratch, true));
+    assert_eq!(recovered.panes[0].dirty_slots.len(), 16);
+    eprintln!("identity/panes/parts/headers/dirty/slots/ink/emit={components:?}; before={before} during={during} after={after} allocations={steady}->{calls}");
+    assert_eq!((after, calls), (before, steady));
+}
+
+/// A retry must not retain a newly allocated identity from a forced frame, or
+/// throw away a warm identity that the planner borrowed from this renderer.
+#[test]
+fn scratch_survives_retry_without_gaining_a_cold_key() {
+    for warm_key in [false, true] {
+        let mut scratch = PlanScratch::default();
+        let mut warm = FramePlan::build(facts(false), [live_pane(7, 1)], None);
+        if !warm_key {
+            drop(std::mem::take(&mut warm.key));
+        }
+        scratch.recycle(warm);
+        let before = scratch.retained_bytes();
+        let retry = FramePlan::build_reusing(
+            facts(false),
+            [live_pane(7, 1)],
+            None,
+            &mut scratch,
+            |pane, _| pane,
+        );
+        scratch.recycle_failed(retry);
+        assert_eq!(scratch.retained_bytes(), before, "warm identity: {warm_key}");
+    }
+}

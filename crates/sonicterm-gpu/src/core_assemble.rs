@@ -92,10 +92,17 @@ impl GpuRenderer {
         }
     }
 
+    /// Return only borrowed storage on failure. The cold control never retains a pass.
+    pub(super) fn recycle_failed_plan(&mut self, plan: FramePlan) {
+        if self.chrome_reuse {
+            self.plan_scratch.recycle_failed(plan);
+        }
+    }
+
     // Same borrow shape as `render`, whose rationale covers this suppression too.
     /// Plan and assemble one frame from the lent panes, deciding the typed exits first in their
-    /// existing order. The result borrows no grid. Fallible steps use `?`; `render_releasing` turns
-    /// an error into `PresentOutcome::Failed`.
+    /// existing order. The result borrows no grid. An error restores the planner buffers before
+    /// `render_releasing` reports `PresentOutcome::Failed`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn assemble_frame(
         &mut self,
@@ -429,7 +436,11 @@ impl GpuRenderer {
             (pane.id, PaneRect::new(rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32))
         }));
         let pane_views = assembly_pane_views(panes, &plan);
-        let active = pane_views.get(plan.active_index).context("missing active assembly pane")?;
+        let Some(active) = pane_views.get(plan.active_index) else {
+            // When: active_index has no matching pane, abandon the pass without losing warm storage.
+            self.recycle_failed_plan(plan);
+            return Err(anyhow!("missing active assembly pane"));
+        };
         let active_origin_x = active.origin_x;
         let active_origin_y = active.origin_y;
         let active_pane_x = active_origin_x;
@@ -542,6 +553,7 @@ impl GpuRenderer {
         if std::mem::take(&mut self.fault_assembly_error) {
             // When: `fault_assembly_error` is armed, assembly fails as a real `Err` would, after
             // its glyph rows were staged, so the error arm must discard them.
+            self.recycle_failed_plan(plan);
             return Err(anyhow!("injected assembly failure"));
         }
 
@@ -633,14 +645,14 @@ impl GpuRenderer {
             current_recolor: frame_recolor,
             previous_tab_ink: self.last_tab_ink,
             current_tab_ink: tab_ink,
-            receipts: std::mem::take(&mut self.handoff.receipts),
+            handoff: &mut self.handoff,
         };
         let receipts = match Self::finish_assembly_pass(&mut plan, panes, pass_end) {
             Ok(receipts) => receipts,
             Err(early_exit) => {
                 // When: the atlas changed or the partial plan reached unemitted ink, the helper
                 // decided the exit: `AtlasRetry` or `PartialFallback`.
-                self.recycle_plan(plan);
+                self.recycle_failed_plan(plan);
                 return Ok(early_exit);
             }
         };

@@ -711,7 +711,7 @@ impl FallbackFixture {
             current_recolor: crate::cursor::RecolorRecord::default(),
             previous_tab_ink,
             current_tab_ink: crate::cursor::RecolorBounds::Empty,
-            receipts: Vec::new(),
+            handoff: &mut contracts::HandoffScratch::default(),
         };
         let ended = GpuRenderer::finish_assembly_pass(&mut plan, panes, pass_end);
         let receipts = match ended {
