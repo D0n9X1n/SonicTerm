@@ -547,9 +547,14 @@ rectangle is used by GPU and Windows software presentation.
 
 ### Font file bytes
 
-Ordinary fonts stream from disk: a FreeType face opens on a callback stream that
-reads only the frames FreeType asks for, and a HarfBuzz blob reads the file
-into its own buffer. A font face whose table directory lists an `SVG `, `COLR`
+During discovery, FreeType reads static face metadata from the open face.
+Variable fonts keep their named instances. If enumeration fails, the parser
+reopens the base face so a partial instance change cannot affect its metadata.
+
+Ordinary fonts stream from disk. The FreeType callback serves a requested range
+from that stream’s read-ahead buffer only when the whole range fits. Otherwise
+it seeks to the requested offset and reads from there. A HarfBuzz blob reads
+the file into its own buffer. A font face whose table directory lists an `SVG `, `COLR`
 or `hvgl` table is different, because FreeType extracts those tables (and
 `CPAL`) whole and keeps them for the face's life; on a callback stream every face
 held its own copy, 18.55 MiB of `SVG ` for a colour emoji font, and 58.7 MB of

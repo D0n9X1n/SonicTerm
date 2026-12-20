@@ -3,6 +3,83 @@
 use super::super::tear_out_tests::*;
 use super::*;
 
+/// Count actual builder calls, not just pool entries. Failed or skipped redraws leave the
+/// main renderer's successful count at zero; the first success admits an adoptable spare.
+#[test]
+fn warm_spare_waits_for_main_presentation_then_allows_adoption_and_refill() {
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    app.__test_seed_tab("main");
+    let mut pool = Vec::new();
+    let builds = std::cell::Cell::new(0);
+    let maintain = |pool: &mut Vec<usize>, presentations| {
+        if crate::app::warm_window_pool_may_spawn(true, pool.len(), 1, false) {
+            let presented = app.terminal_has_presented(|_| presentations);
+            if let Some(spare) = build_warm_spare(presented, || {
+                builds.set(builds.get() + 1);
+                Some(builds.get())
+            }) {
+                pool.push(spare);
+            }
+        }
+    };
+    for _ in 0..3 {
+        maintain(&mut pool, 0);
+        assert_eq!(builds.get(), 0, "no hidden window before main presentation");
+    }
+    maintain(&mut pool, 1);
+    maintain(&mut pool, 1);
+    assert_eq!(builds.get(), 1);
+    assert_eq!(pool.pop(), Some(1));
+    maintain(&mut pool, 2);
+    assert_eq!(pool.pop(), Some(2));
+    assert_eq!(build_warm_spare(true, || None::<usize>), None);
+
+    // Only real successful frames may open the gate, not failed presentation attempts.
+    let body = source_method(include_str!("tear_out_warm.rs"), "warm_window_pool_maintain");
+    let (_, bare) = crate::app::source_scan_support::code_views(&body);
+    let code: String = bare.split_whitespace().collect();
+    assert!(code.contains("letSome(renderer)=self.main_renderer()else"));
+    assert!(code.contains("letpresented=self.terminal_has_presented(|window|{"));
+    let count = "window.renderer.as_ref().map_or(0,GpuRenderer::successful_frame_count)";
+    assert!(code.contains(count));
+    assert!(code.contains("build_warm_spare(presented,||self.create_warm_window(event_loop))"));
+    assert_eq!(code.matches("self.create_warm_window(").count(), 1);
+}
+
+/// Tearing off the only tab can hide main before it draws. Keep the real window registry
+/// and hide transition, injecting only the successful frame counts of the headless windows.
+#[test]
+fn warm_spare_waits_for_terminal_child_when_main_never_presents() {
+    use crate::app::WindowRole;
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    let child = app.__test_seed_child_window(&["detached"]);
+    app.tear_out_apply_source_side(0);
+    assert!(app.main().unwrap().hidden);
+    let builds = std::cell::Cell::new(0);
+    let maintain = |app: &App, child_frames| {
+        let presented = app.terminal_has_presented(|window| {
+            if std::ptr::eq(window, &app.registry.windows[&child]) {
+                child_frames
+            } else {
+                0
+            }
+        });
+        build_warm_spare(presented, || {
+            builds.set(builds.get() + 1);
+            Some(child)
+        })
+    };
+    assert_eq!(maintain(&app, 0), None);
+    for role in [WindowRole::About, WindowRole::MemoryReport] {
+        app.registry.windows.get_mut(&child).unwrap().role = role;
+        assert_eq!(maintain(&app, 1), None);
+    }
+    assert_eq!(builds.get(), 0);
+    app.registry.windows.get_mut(&child).unwrap().role = WindowRole::Terminal;
+    assert_eq!(maintain(&app, 1), Some(child), "a live terminal child admits the spare");
+    assert_eq!(builds.get(), 1);
+}
+
 /// A rolled-back tear-out leaves every pane charging the app's media pool,
 /// with no charge added or released.
 #[test]

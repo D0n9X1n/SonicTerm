@@ -2,6 +2,12 @@
 
 use super::*;
 
+#[cfg(test)]
+thread_local! {
+    // One thread owns the parser and every face open made during a discovery request.
+    static FACE_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Library {
     /// Initializes a FreeType library and applies SonicTerm's configured properties.
     pub fn new() -> anyhow::Result<Library> {
@@ -92,6 +98,8 @@ impl Library {
     }
 
     fn new_face(&self, source: &FontDataSource, face_index: FT_Long) -> anyhow::Result<FT_Face> {
+        #[cfg(test)]
+        FACE_OPENS.with(|opens| opens.set(opens.get() + 1));
         let mut face = ptr::null_mut();
 
         // A face that lists an `SVG `, `COLR` or `hvgl` table opens on the file's shared bytes, so
@@ -151,7 +159,9 @@ struct FreeTypeStream {
 
 #[allow(dead_code)]
 enum StreamBacking {
-    File(BufReader<File>),
+    // The offset names the first unread byte of BufReader::buffer(), independent of
+    // FreeType's own cursor. A miss invalidates it until a successful disk read.
+    File(BufReader<File>, Option<u64>),
     Static(&'static [u8]),
     Memory(Arc<Box<[u8]>>),
 }
@@ -233,7 +243,7 @@ impl FreeTypeStream {
                 cursor: ptr::null_mut(),
                 limit: ptr::null_mut(),
             },
-            backing: StreamBacking::File(BufReader::new(file)),
+            backing: StreamBacking::File(BufReader::new(file), None),
             name: path.to_string_lossy().to_string(),
         });
         let stream = Box::into_raw(stream);
@@ -266,23 +276,37 @@ impl FreeTypeStream {
                 log::error!("read called on memory data {} !?", myself.name);
                 0
             }
-            StreamBacking::File(file) => {
-                // When: the backing is a file, serve FreeType's requested range via seek/read.
+            StreamBacking::File(file, buffered_at) => {
+                // When: File backs the stream, offset is absolute even for overlapping requests.
                 #[cfg(windows)]
                 let seek_offset = u64::from(offset);
                 #[cfg(not(windows))]
                 let seek_offset = offset;
+                let buf =
+                    // SAFETY: nonzero `count` guarantees `buffer` names `count` writable bytes.
+                    unsafe { std::slice::from_raw_parts_mut(buffer, count as usize) };
+                // A range crossing the buffer end needs a fresh read, not a short prefix.
+                let cached = buffered_at
+                    .and_then(|start| seek_offset.checked_sub(start))
+                    .and_then(|delta| usize::try_from(delta).ok())
+                    .and_then(|start| file.buffer().get(start..))
+                    .and_then(|rest| rest.get(..buf.len()));
+                if let Some(bytes) = cached {
+                    // When: cached covers the whole request, no seek or refill is needed.
+                    buf.copy_from_slice(bytes);
+                    return count;
+                }
+                *buffered_at = None;
                 if let Err(err) = file.seek(SeekFrom::Start(seek_offset)) {
                     // When: `file.seek(...)` returns `Err`, report a zero-byte callback result.
                     log::error!("failed to seek {} to offset {}: {:#}", myself.name, offset, err);
                     return 0;
                 }
-
-                let buf =
-                    // SAFETY: nonzero `count` guarantees `buffer` names `count` writable bytes.
-                    unsafe { std::slice::from_raw_parts_mut(buffer, count as usize) };
                 match file.read(buf) {
-                    Ok(len) => len as c_ulong,
+                    Ok(len) => {
+                        *buffered_at = seek_offset.checked_add(len as u64);
+                        len as c_ulong
+                    }
                     Err(err) => {
                         log::error!(
                             "failed to read {} bytes @ offset {} of {}: {:#}",

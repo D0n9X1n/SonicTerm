@@ -587,8 +587,12 @@ The hidden warm-window pool reduces tear-out latency:
 - an actual software adapter or resolved degradation caps every nonzero target
   at 1.
 
-`about_to_wait` removes excess entries and creates at most one missing warm
-window per eligible pass. Adoption is last-in, first-out. Warm windows stay
+`about_to_wait` enforces pool limits even before the first frame. It creates
+at most one missing spare per eligible pass, and only if a live terminal window
+has successfully presented a frame. A child can qualify even if the main window
+was hidden before its first frame. Skipped or failed frames and presentations by
+About or Memory Usage windows do not count. No extra timer or thread is needed.
+Adoption is last-in, first-out. Warm windows stay
 outside the window registry and have no resource owner until promoted.
 
 The first pass and runtime smoke use ordinary sizing. On macOS, a zero target
