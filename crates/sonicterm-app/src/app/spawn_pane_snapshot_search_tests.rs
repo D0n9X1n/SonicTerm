@@ -4,6 +4,10 @@ use super::*;
 use crate::app::spawn_pane::spawn_pane_tests::pane_and_worker_handles;
 use sonicterm_ui::search::{find_in_grid, SearchState};
 
+#[cfg(all(test, any(windows, unix)))]
+#[path = "spawn_pane_snapshot_search_tests_revision_tests.rs"]
+mod revision_tests;
+
 fn setup(depth: usize) -> (PaneState, PaneVtHandles, SnapshotWorker, SearchState) {
     let (mut pane, handles) = pane_and_worker_handles();
     pane.activate_display();
@@ -459,9 +463,20 @@ fn record_search_present(
     presented: &mut Vec<SearchState>,
 ) {
     use crate::app::redraw::redraw_dispatch_tests::{at_ms, fake_now, set_fake_now};
+    set_fake_now(at_ms(fake_now(), 100));
+    record_search_present_now(app, owner, handles, presented);
+}
+
+// Keep the caller's virtual clock unchanged so a test can drive a redraw inside a pacing period.
+#[cfg(any(windows, unix))]
+fn record_search_present_now(
+    app: &mut App,
+    owner: WindowId,
+    handles: &PaneVtHandles,
+    presented: &mut Vec<SearchState>,
+) {
     use sonicterm_gpu::core::{FrameOutcome, PresentOutcome};
     use sonicterm_render_model::{AckReceipt, AckRows, SnapshotSource};
-    set_fake_now(at_ms(fake_now(), 100));
     let _guard = handles.parser.lock();
     assert!(app.admit_installed_redraw(owner));
     let outer = sonicterm_ui::pane::Rect::new(0.0, 0.0, 800.0, 480.0);

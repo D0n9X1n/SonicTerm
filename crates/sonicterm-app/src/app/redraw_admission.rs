@@ -135,8 +135,18 @@ impl App {
                         .get(window.tabs.active_index())
                         .is_some_and(|tab| tab.active_pane == pane && tab.search.is_some())
             });
+        // Replacing the query withdraws its old view. A callback can beat the worker's
+        // publication; pace it normally and save the bypass for the first installed view.
+        #[cfg(target_os = "macos")]
+        let edit_ready = local_edit
+            && (!matches!(candidate, RedrawCandidate::Installed)
+                || window.redraw.search_edit.is_some_and(|(pane, _)| {
+                    window.panes.get(&pane).is_some_and(|pane| {
+                        pane.display_view().is_some_and(|view| view.key() == pane.display_key())
+                    })
+                }));
         #[cfg(not(target_os = "macos"))]
-        let local_edit = false;
+        let edit_ready = false;
         // Reject stale visual predictions without revoking the worker's independent flush hint.
         let source = match foreground.then(|| window.priority_source(now)).flatten() {
             None if check_priority => {
@@ -178,7 +188,7 @@ impl App {
                     && window.redraw.cause_pending(RedrawCause::Visibility);
                 #[cfg(not(target_os = "macos"))]
                 let first_drawable = false;
-                streaming = !(first_drawable || early || local_edit && input_pending)
+                streaming = !(first_drawable || early || edit_ready && input_pending)
                     && super::super::frame_pacing::streaming_work(
                         input_pending,
                         output_advanced,
@@ -202,8 +212,8 @@ impl App {
             window.spend_priority(now, early);
         }
         #[cfg(target_os = "macos")]
-        if !defer || !local_edit {
-            // Spend priority at admission so a failed attempt cannot pass it on to a retry.
+        if !local_edit || (edit_ready && !defer) {
+            // Spend an installed edit at admission, even if its renderer attempt fails.
             window.redraw.search_edit = None;
         }
         if let Some(counters) = window.redraw.frame_counters.as_deref_mut() {

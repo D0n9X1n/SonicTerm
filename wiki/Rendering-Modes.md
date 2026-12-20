@@ -195,8 +195,9 @@ Hardware pure input may bypass pacing only for its live source window. Input wit
 visible output normally stays paced, including terminal echo. On macOS hardware,
 input that changes the search matcher can bypass streaming pacing once, even
 while output advances. The same pane and search must still be active without
-an intervening tab switch or newer input. The first admitted attempt spends
-this priority, even if it fails. Synchronized output, contention and surface
+an intervening tab switch or newer input. Until the edited view is installed,
+redraws follow ordinary pacing. The first admitted attempt with that view
+spends the priority, even if it fails. Synchronized output, contention and surface
 timeouts still take precedence. Software rendering keeps its usual frame cap.
 
 A scrolled-back frame can satisfy pacing for its installed output generation
