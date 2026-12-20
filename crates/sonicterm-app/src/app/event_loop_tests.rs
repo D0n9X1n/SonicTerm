@@ -625,4 +625,3 @@ pub(super) fn a_deferred_keystroke_waits_at_most_one_frame_period() {
 
 #[path = "test_hooks_event_loop_launch_fixture.rs"]
 mod test_hooks_event_loop_launch_fixture;
-pub(super) use test_hooks_event_loop_launch_fixture::*;

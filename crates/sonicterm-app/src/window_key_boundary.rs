@@ -1,61 +1,9 @@
-//! Platform boundary: translate winit-flavored input identifiers
-//! (`winit::window::WindowId`, `winit::keyboard::ModifiersState`) into the
-//! winit-free [`WindowKey`] / [`ModKey`] types from `sonicterm-types`.
-//!
-//! These translations live here (not in `sonicterm-types`) so the types
-//! crate stays free of any windowing dependency. Platform shells consult
-//! a [`WindowKeyRegistry`] to assign a stable monotonically-increasing
-//! `u64` to every distinct `winit::WindowId` on first sight.
-//!
-//! Keeping the registry at this boundary lets app code use stable identifiers
-//! without taking a dependency on winit's opaque window handles.
+//! Map opaque winit window IDs to stable, platform-independent keys.
 
 use std::collections::HashMap;
 
-use sonicterm_types::{ModKey, WindowKey};
-use winit::{keyboard::ModifiersState, window::WindowId};
-
-/// Translate a winit [`ModifiersState`] into the platform-agnostic
-/// [`ModKey`] bitflags.
-#[inline]
-pub fn mod_key_from_winit(modifiers: ModifiersState) -> ModKey {
-    let mut out = ModKey::empty();
-    if modifiers.shift_key() {
-        out |= ModKey::SHIFT;
-    }
-    if modifiers.control_key() {
-        out |= ModKey::CTRL;
-    }
-    if modifiers.alt_key() {
-        out |= ModKey::ALT;
-    }
-    if modifiers.super_key() {
-        out |= ModKey::SUPER;
-    }
-    out
-}
-
-/// Inverse of [`mod_key_from_winit`] — primarily useful in tests where a
-/// platform-agnostic [`ModKey`] needs to be re-injected into a winit
-/// event path.
-#[inline]
-pub fn winit_from_mod_key(modifiers: ModKey) -> ModifiersState {
-    let mut out = ModifiersState::empty();
-    if modifiers.contains(ModKey::SHIFT) {
-        out |= ModifiersState::SHIFT;
-    }
-    if modifiers.contains(ModKey::CTRL) {
-        out |= ModifiersState::CONTROL;
-    }
-    if modifiers.contains(ModKey::ALT) {
-        out |= ModifiersState::ALT;
-    }
-    if modifiers.contains(ModKey::SUPER) {
-        out |= ModifiersState::SUPER;
-    }
-    out
-}
-
+use sonicterm_types::WindowKey;
+use winit::window::WindowId;
 /// Monotonic translator from `winit::WindowId` → [`WindowKey`].
 ///
 /// Each new `WindowId` gets the next sequential `u64`. Lookups for an
@@ -108,15 +56,5 @@ impl WindowKeyRegistry {
     /// Remove a closed window's mapping without reusing its assigned key.
     pub fn remove(&mut self, id: WindowId) {
         self.map.remove(&id);
-    }
-
-    /// Number of distinct `winit::WindowId`s currently registered.
-    pub fn len(&self) -> usize {
-        self.map.len()
-    }
-
-    /// True if no `winit::WindowId` has been interned yet.
-    pub fn is_empty(&self) -> bool {
-        self.map.is_empty()
     }
 }

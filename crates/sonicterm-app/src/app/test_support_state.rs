@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
-#[allow(unused_imports)]
-use super::*;
+#[cfg(test)]
+use super::{pane_launch, retention, PtyInputSource, WindowId};
 
 /// Test-only App state, grouped so the `test-support` audit can see it in one place.
 #[derive(Default)]
@@ -52,21 +52,6 @@ pub struct TestSupportState {
     /// capturing writes with no per-test opt-in.
     #[doc(hidden)]
     pub(in crate::app) pty_write_log_enabled: bool,
-    /// Test-only callback fired
-    /// inside [`Self::cancel_drag_session`] AFTER the `self.registry.windows.keys()`
-    /// snapshot is collected but BEFORE the per-id iteration body runs.
-    /// Lets a regression test
-    /// mutate `self.registry.windows` in the exact race window that the
-    /// `get_mut(&id).else { continue }` arm is designed to tolerate.
-    /// Consumed (`take()`-d) at the call site so the closure is invoked
-    /// at most once per `cancel_drag_session` run and the mutable
-    /// borrow on `self.registry.windows` is not held while it runs. Compiled only
-    /// under `cfg(test)` or `test-support`, so release builds carry neither the
-    /// field nor the call; an integration test installs it through
-    /// `App::__test_set_post_snapshot_hook`.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::app) test_post_snapshot_hook: Option<Box<dyn FnOnce(&mut App) + Send>>,
     /// Unit-test observation of every scheduler trim decision, in pass order.
     #[cfg(test)]
     pub(in crate::app) test_scheduler_trims: Vec<(WindowId, retention::TrimDecision)>,

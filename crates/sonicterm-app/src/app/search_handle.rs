@@ -2,38 +2,36 @@
 //! `App`'s referenced fields are `pub(super)`; this submodule lives in
 //! the same `app` module tree, so direct field access works.
 
-#![allow(unused_imports)]
-
-use std::collections::HashMap;
+#[cfg(test)]
 use std::sync::{atomic::Ordering, Arc};
-use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::time::Duration;
+use std::time::Instant;
 
-use anyhow::Context;
-use parking_lot::Mutex;
-use sonicterm_cfg::config::Config;
-use sonicterm_cfg::keymap::{Action, Direction, Keymap, ScrollAction};
-use sonicterm_cfg::theme::Theme;
+#[cfg(test)]
+use sonicterm_cfg::{
+    config::Config,
+    keymap::{Action, Keymap},
+    theme::Theme,
+};
 use sonicterm_grid::grid::Grid;
-use sonicterm_io::pty::PtyHandle;
-use sonicterm_ui::pane::PaneTree;
 use sonicterm_ui::search::SearchState;
+#[cfg(test)]
 use sonicterm_ui::selection::Selection;
-use sonicterm_ui::tabbar_view::{TabBarLayout, TabHit};
-use sonicterm_ui::tabs::{Tab, TabBar};
-use sonicterm_vt::vt::{Parser, VtEvent};
+#[cfg(test)]
+use sonicterm_vt::vt::Parser;
+#[cfg(test)]
+use winit::event::Ime;
 use winit::{
-    event::{ElementState, Ime, KeyEvent, MouseButton, WindowEvent},
-    event_loop::{ActiveEventLoop, EventLoopProxy},
+    event::KeyEvent,
     keyboard::{Key, ModifiersState, NamedKey},
-    window::{CursorIcon, Window, WindowAttributes, WindowId},
+    window::WindowId,
 };
 
-use super::frame_counters::{search_lock_parser, SearchStage};
 use super::{
-    key_encoding::{encode_key, encode_logical, key_event_to_string, key_name},
-    next_pane_id, pick_prompt_target, resize_all_panes, shell_quote_posix,
+    frame_counters::{search_lock_parser, SearchStage},
     viewport_anchor::ViewportBaseline,
-    with_integrated_titlebar, wrap_paste, App, PaneState, TabState, UserEvent, WindowState,
+    App, WindowState,
 };
 
 impl WindowState {

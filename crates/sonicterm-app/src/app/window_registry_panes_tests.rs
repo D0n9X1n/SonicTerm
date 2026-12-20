@@ -131,9 +131,8 @@ fn dropping_a_detached_pane_fails() {
     let _leaked = map.detach(1);
 }
 
-/// Sources whose `.panes` is not a window's `PaneMap`: `TabContainer`'s map in the GPU-free
-/// transfer model, and a GPU recovery smoke probe's list of sampled panes.
-const OTHER_PANES_FIELDS: &[&str] = &["app/tab_transfer.rs", "app/gpu_recovery_smoke.rs"];
+/// The recovery smoke's `.panes` is a list of samples, not window membership.
+const OTHER_PANES_FIELDS: &[&str] = &["app/gpu_recovery_smoke.rs"];
 
 /// Every app source outside the membership module and tests goes through the membership API:
 /// no direct write to `.panes`, no in-place replacement of a pane's state, and `into_retired`

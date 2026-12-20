@@ -9,17 +9,6 @@ use super::*;
 type ImeAnchorReading = (&'static str, Option<((i32, i32), (u32, u32))>);
 
 impl App {
-    /// Test-only: resolve a chord string through the App's keymap.
-    /// Used by `child_window_tab_actions_dispatch.rs` to
-    /// pin down that the chords the child-window handler now dispatches
-    /// (cmd+1, cmd+2, cmd+Right, cmd+Left) actually resolve to their
-    /// expected Action variants.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_keymap_lookup(&self, keys: &str) -> Option<Action> {
-        self.keymap.lookup(keys).cloned()
-    }
-
     /// Test-only: read the window the command palette is currently
     /// attached to. `None` = main window OR closed; `Some(id)` = that
     /// child window. Used by overlay-routing regression tests.

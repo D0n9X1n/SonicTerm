@@ -30,15 +30,7 @@ pub(in crate::app) struct InteractionState {
     /// Windows whose cancelled field gesture still owes a left release after another window
     /// started a field gesture; bounded by live windows and cleared on release or close.
     pub(in crate::app) field_owed_releases: Vec<winit::window::WindowId>,
-    /// Set the moment a held-tab drag
-    /// crosses [`os_drag::OS_DRAG_THRESHOLD_PX`] from its press point,
-    /// before the user releases the button. Guards
-    /// [`Self::try_os_drag_handoff`] in the `CursorMoved` path so the
-    /// OS-level drag session starts mid-gesture (cursor still down)
-    /// rather than waiting until mouse-up — which was too late for
-    /// `DoDragDrop` to capture the cursor across windows. Cleared on
-    /// `cancel_drag_session` and at every fresh mouse-down so a new
-    /// gesture re-arms cleanly.
+    /// Start native handoff only once when a held tab crosses the drag threshold.
     pub(in crate::app) os_drag_handoff_started: bool,
     /// Platform OS-drag backend. Distinct from `os_drag_sink` (wire-format
     /// publication): Windows drives OLE `DoDragDrop`; macOS currently publishes
@@ -46,9 +38,7 @@ pub(in crate::app) struct InteractionState {
     /// Installed by the platform bin (`sonicterm-mac` / `sonicterm-windows`)
     /// at startup. `None` in tests + on platforms without an impl.
     pub(in crate::app) os_drag_backend: Option<Box<dyn os_drag::OsTabDragBackend>>,
-    /// Shared mailbox the [`os_drag::OsTabDragBackend`] writes pending
-    /// drag outcomes into. Drained by `do_user_event` on every
-    /// `UserEvent::DragMoved` / `DragEnded` wake.
+    /// The native backend posts the outcome here before waking the loop with `DragEnded`.
     pub(in crate::app) os_drag_pending: Arc<os_drag::PendingDragOutcome>,
     /// Shared tab-bar snapshot registry. The App publishes the live
     /// per-window tab bar layout into this on every redraw (see

@@ -2,40 +2,32 @@
 //! `App`'s referenced fields are `pub(super)`; this submodule lives in
 //! the same `app` module tree, so direct field access works.
 
-#![allow(unused_imports)]
+#[cfg(test)]
+use std::sync::Arc;
+use std::time::Instant;
 
-use std::collections::HashMap;
-use std::sync::{atomic::Ordering, Arc};
-use std::time::{Duration, Instant};
-
-use super::config_apply::{WEIGHT_SCALE_MAX, WEIGHT_SCALE_MIN};
-use anyhow::Context;
+#[cfg(test)]
 use parking_lot::Mutex;
-use sonicterm_cfg::config::Config;
-use sonicterm_cfg::keymap::{Action, Direction, Keymap, ScrollAction};
-use sonicterm_cfg::theme::Theme;
-use sonicterm_gpu::core::GpuRenderer;
+use sonicterm_cfg::keymap::{Action, Direction, ScrollAction};
+#[cfg(test)]
+use sonicterm_cfg::{config::Config, keymap::Keymap, theme::Theme};
+#[cfg(test)]
 use sonicterm_grid::grid::Grid;
-use sonicterm_io::pty::PtyHandle;
-use sonicterm_ui::pane::PaneTree;
-use sonicterm_ui::selection::Selection;
-use sonicterm_ui::tabbar_view::{TabBarLayout, TabHit};
-use sonicterm_ui::tabs::{Tab, TabBar};
-use sonicterm_vt::vt::{Parser, VtEvent};
-use winit::{
-    event::{ElementState, Ime, KeyEvent, MouseButton, WindowEvent},
-    event_loop::{ActiveEventLoop, EventLoopProxy},
-    keyboard::{Key, ModifiersState, NamedKey},
-    window::{CursorIcon, Window, WindowAttributes, WindowId},
-};
+#[cfg(test)]
+use sonicterm_ui::{pane::PaneTree, selection::Selection, tabs::Tab};
+#[cfg(test)]
+use sonicterm_vt::vt::Parser;
+#[cfg(test)]
+use winit::keyboard::{Key, NamedKey};
+use winit::window::{Window, WindowId};
 
-use super::{child_window, redraw};
 use super::{
-    key_encoding::{encode_key, encode_logical, key_event_to_string, key_name},
-    mark_all_panes_dirty, next_pane_id, pick_prompt_target, resize_all_panes, shell_quote_posix,
-    with_integrated_titlebar, wrap_paste, App, FrontmostKind, PaneState, TabState, UserEvent,
-    WindowState,
+    child_window,
+    config_apply::{WEIGHT_SCALE_MAX, WEIGHT_SCALE_MIN},
+    redraw, App, FrontmostKind, UserEvent,
 };
+#[cfg(test)]
+use super::{next_pane_id, PaneState, TabState};
 
 mod explicit_source;
 mod notifications;

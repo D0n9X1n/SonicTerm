@@ -21,15 +21,6 @@ impl App {
         self.main_mut().is_some_and(|main| main.update_scrollbar_hover(viewport, mode))
     }
 
-    /// Test-only shim for the CursorMoved scrollbar-hover branch. Tests set
-    /// `WindowState::cursor_pos`, provide `test_viewport_override`, then call
-    /// this to exercise the same production state update and scrollbar wake.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_refresh_scrollbar_hover_from_cursor(&mut self) -> bool {
-        self.refresh_scrollbar_hover_from_cursor()
-    }
-
     /// Child-window mirror of [`Self::refresh_scrollbar_hover_from_cursor`].
     /// Torn-out windows own their own `WindowState`, cursor position, pane
     /// layout, and redraw target, but the Auto-mode hover math must be shared

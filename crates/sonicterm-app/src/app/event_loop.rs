@@ -7,31 +7,25 @@
 //! lets us keep the event-loop logic in its own file without breaking
 //! the trait-impl rule that all methods must live in one `impl` block.
 
-#![allow(unused_imports)]
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::Context;
 use sonicterm_gpu::core::GpuRenderer;
-use winit::{
-    event::{ElementState, Ime, KeyEvent, MouseButton, WindowEvent},
-    event_loop::{ActiveEventLoop, EventLoopProxy},
-    keyboard::{Key, ModifiersState, NamedKey},
-    window::{CursorIcon, Window, WindowAttributes, WindowId},
-};
-
+use sonicterm_ui::selection::SelectMode;
+#[cfg(test)]
+use winit::event::WindowEvent;
 #[cfg(target_os = "macos")]
 use winit::platform::macos::ActiveEventLoopExtMacOS;
+use winit::{
+    event_loop::{ActiveEventLoop, ControlFlow},
+    keyboard::ModifiersState,
+    window::{Window, WindowId},
+};
 
 use super::{
-    mark_all_panes_dirty, runtime_smoke::RuntimeSmokeFailure, window_dpi, with_integrated_titlebar,
-    App, UserEvent,
+    output_event::OutputEvent, runtime_smoke::RuntimeSmokeFailure, window_dpi,
+    with_integrated_titlebar, App, UserEvent,
 };
-use sonicterm_ui::selection::SelectMode;
-use winit::event_loop::ControlFlow;
-
-use super::output_event::OutputEvent;
 
 // Not named `windows`: a module of that name here would collide with the
 // `windows` crate's paths on Windows builds.
@@ -128,9 +122,7 @@ impl App {
             }
             UserEvent::OsDrag => self.drain_os_drag(),
             UserEvent::DragMoved => {
-                // When: DragMoved arrives; handle_os_drag_moved only drains the
-                // cursor mailbox, and the drag chip renders from tab_drag state.
-                let _ = self.handle_os_drag_moved();
+                // When: DragMoved arrives, the tab gesture already owns cursor feedback.
             }
             UserEvent::DragEnded => {
                 // When: DragEnded arrives; handle_os_drag_ended routes the drop

@@ -1,44 +1,13 @@
 //! `App`'s referenced fields are `pub(super)`; this submodule lives in
 //! the same `app` module tree, so direct field access works.
 
-#![allow(unused_imports)]
+use std::sync::Arc;
 
-use std::collections::HashMap;
-use std::sync::{atomic::Ordering, Arc};
-use std::time::{Duration, Instant};
-
-use anyhow::Context;
-use parking_lot::Mutex;
-use sonicterm_cfg::config::Config;
-use sonicterm_cfg::keymap::{Action, Direction, Keymap, ScrollAction};
-use sonicterm_cfg::theme::Theme;
-use sonicterm_gpu::core::GpuRenderer;
 use sonicterm_grid::grid::Grid;
-use sonicterm_io::pty::PtyHandle;
-use sonicterm_ui::command_palette::{CommandPaletteMode, PaletteEntry, TabColorChoice};
-use sonicterm_ui::overlays::{
-    command_palette_query_caret_prefix, PaletteLayout, PALETTE_ROW_PAD_X,
-};
-use sonicterm_ui::pane::PaneTree;
-use sonicterm_ui::search::SearchState;
-use sonicterm_ui::selection::Selection;
-use sonicterm_ui::tabbar_view::{TabBarLayout, TabHit};
-use sonicterm_ui::tabs::{Tab, TabBar};
-use sonicterm_vt::vt::{Parser, VtEvent};
-use winit::{
-    event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent},
-    event_loop::{ActiveEventLoop, EventLoopProxy},
-    keyboard::{Key, ModifiersState, NamedKey},
-    window::{CursorIcon, Window, WindowAttributes, WindowId},
-};
+use sonicterm_ui::{search::SearchState, tabs::TabBar};
+use winit::window::WindowId;
 
-use super::text_edit;
-use super::{
-    key_encoding::{encode_key, encode_logical, key_event_to_string, key_name},
-    mark_all_panes_dirty, next_pane_id, pick_prompt_target, resize_all_panes, shell_quote_posix,
-    with_integrated_titlebar, wrap_paste, App, FrontmostKind, PaneState, TabState, UserEvent,
-    WindowState,
-};
+use super::{text_edit, App, FrontmostKind, PaneState, WindowState};
 
 mod agents_page;
 pub(in crate::app) use agents_page::AgentDisconnect;

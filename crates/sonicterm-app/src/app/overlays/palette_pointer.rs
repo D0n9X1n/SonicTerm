@@ -3,7 +3,7 @@ use sonicterm_ui::overlays::PaletteLayout;
 use winit::{
     event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     keyboard::{Key, NamedKey},
-    window::{CursorIcon, WindowId},
+    window::WindowId,
 };
 
 use crate::app::App;

@@ -28,7 +28,7 @@ pub const SCROLLBAR_WIDTH_PX: f32 = 8.0;
 /// Active drag gesture on a pane's scrollbar thumb.
 ///
 /// Captured on mouse-down on a thumb; consumed on mouse-up. While set,
-/// `CursorMoved` events route to `apply_drag` instead of extending a
+/// `CursorMoved` events route to `apply_drag_at` instead of extending a
 /// selection.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScrollbarDragState {
@@ -45,9 +45,9 @@ pub struct ScrollbarDragState {
     /// Offset from `thumb_rect.y` to `press_y` — preserves the
     /// "grab point" so the thumb doesn't jump under the cursor.
     pub grab_offset: f32,
-    /// Viewport height (rows) at press; used by `apply_drag`.
+    /// Viewport height (rows) at press; used by `apply_drag_at`.
     pub viewport_rows: u16,
-    /// Total rows (scrollback + viewport) at press; used by `apply_drag`.
+    /// Total rows (scrollback + viewport) at press; used by `apply_drag_at`.
     pub total_rows: u64,
 }
 
@@ -109,13 +109,6 @@ pub fn hit(
 pub fn apply_drag_at(state: &ScrollbarDragState, cursor: Point) -> u64 {
     let thumb_y = cursor.y - state.grab_offset;
     scrollbar::thumb_to_view_top(&state.geometry, thumb_y, state.viewport_rows, state.total_rows)
-}
-
-/// Translate a `CursorMoved` y (logical px) during a drag back into a
-/// `view_top` row. The thumb's `grab_offset` keeps the cursor's pixel
-/// position constant relative to the thumb.
-pub fn apply_drag(state: &ScrollbarDragState, cursor_y: f32) -> u64 {
-    apply_drag_at(state, Point::new(state.geometry.thumb_rect.x, cursor_y))
 }
 
 /// Track-click jump: page up by the viewport size, clamped to 0.
@@ -474,12 +467,5 @@ impl App {
         // hidden until something else rendered. Create-on-demand fixes that.
         child.note_scrollbar_activity(pane_id, mode, std::time::Instant::now());
         child.request_window_redraw();
-    }
-
-    /// Test-only inspector for the live scrollbar-drag state.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_scrollbar_drag(&self) -> Option<ScrollbarDragState> {
-        self.main().and_then(|main| main.scrollbar_drag)
     }
 }

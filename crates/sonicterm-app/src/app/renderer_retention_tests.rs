@@ -337,10 +337,8 @@ fn the_window_label_identifies_which_renderer_the_line_is_about() {
 
 /// Renderer-owning pane removals route through the cache-eviction chokepoint.
 ///
-/// The sole raw `WindowState.panes.remove` belongs inside `remove_pane`; the
-/// GPU-free `TabContainer` primitive is intentionally excluded because it owns
-/// no renderer or cache. This inventory prevents a new close/detach path from
-/// dropping a pane while leaving its row payload retained.
+/// Check the entire transfer module as well as close paths so no pane can
+/// leave a window while its renderer still holds cached rows.
 #[test]
 fn window_pane_removals_use_the_renderer_cache_chokepoint() {
     let sources = [
@@ -372,8 +370,7 @@ fn window_pane_removals_use_the_renderer_cache_chokepoint() {
         ("selection_gesture.rs", include_str!("selection_gesture.rs")),
         ("session.rs", include_str!("session.rs")),
         ("shared_gpu.rs", include_str!("shared_gpu.rs")),
-        // Only the App wrapper; the GPU-free TabContainer primitive above it stays excluded.
-        ("tab_transfer.rs", include_str!("tab_transfer.rs").split("impl App {").nth(1).unwrap()),
+        ("tab_transfer.rs", include_str!("tab_transfer.rs")),
         (
             "tear_out.rs",
             concat!(
