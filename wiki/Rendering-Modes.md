@@ -551,8 +551,10 @@ The GPU path skips primitives that miss the damage scissor by more than one
 pixel. It tests the actual bounds, so ink crossing a pane edge can still draw.
 At each remaining position in draw order, matching corner coordinates, texture
 coordinates, colors, primitive kind and shader parameters reuse the uploaded
-quad. Changed slots form at most four vertex writes; further gaps are included
-in the last write. A replacement vertex buffer needs the entire used prefix.
+quad. If only positions or texture coordinates change, the CPU updates those
+fields in place and uploads the whole changed quad. Changed slots form at most
+four vertex writes; further gaps are included in the last write. A replacement
+vertex buffer needs the entire used prefix.
 This saves vertex work, not presentation: a frame that must draw still uses
 the retained attachment and copies it to the acquired surface. Only a successful
 presentation retires damage. Software composition does not use this buffer.

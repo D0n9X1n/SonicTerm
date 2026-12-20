@@ -859,6 +859,44 @@ fn the_cursor_shape_follows_the_active_panes_request() {
     assert!(!compact.contains("cursor_shape:self.cursor_shapeasu8"), "no key reads it either");
 }
 
+// A frozen frame needs no second cell hash for tracked rows. Refuse tracking as a
+// positive control: even without a staged key, a background-only change must miss.
+#[test]
+fn present_work_background_uses_only_this_pass_content() {
+    use crate::row_quad_cache::BACKGROUND_HASH_CELLS;
+    use sonicterm_render_model::GridRead;
+    use sonicterm_text::row_glyph_cache::RowGlyphCache;
+
+    let mut grid = parity_grid(8);
+    let before = grid.freeze_view(None);
+    grid.row_mut(1)[2].bg = Color::Rgb(1, 2, 3);
+    let after = grid.freeze_view(None);
+    let frame = ParityFrame {
+        view_top_abs: grid.scrollback_len() as u64,
+        origin_x: 0.0,
+        selection: None,
+        focused: false,
+        scale: 1.0,
+    };
+    let stack = rec_mono_font_stack();
+    let mut atlas = GlyphAtlas::new(1024, 1024);
+    let mut untracked = ParityCaches::new();
+    untracked.glyph_rows = RowGlyphCache::with_budgets(0, 0);
+    let mut render = |mut caches: ParityCaches, expected_hashes| {
+        let (initial, _, _) =
+            render_parity_frame(&stack, &mut atlas, &mut caches, GridRead::Frozen(&before), frame);
+        BACKGROUND_HASH_CELLS.set(0);
+        let (changed, _, hits) =
+            render_parity_frame(&stack, &mut atlas, &mut caches, GridRead::Frozen(&after), frame);
+        assert_ne!(initial.quads, changed.quads);
+        assert_eq!(hits, 3);
+        assert_eq!(BACKGROUND_HASH_CELLS.get(), expected_hashes);
+        changed
+    };
+    let fallback = render(untracked, 4 * 8);
+    assert_eq!(render(ParityCaches::new(), 0), fallback);
+}
+
 /// A pinned viewport keeps its wide row, decorations, and glyph content keys after the live
 /// grid changes. Its offscreen cursor must never read an uncaptured row.
 #[test]

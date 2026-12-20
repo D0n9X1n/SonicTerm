@@ -665,8 +665,11 @@ untracked (it draws and caches nothing), so the cache's reported storage stays
 within its 512 MiB per-renderer envelope after every change. Dirt drops no glyph
 row: changed content misses by itself. `LineQuadCache` keeps one
 background/decoration projection per `(pane id, absolute row)`, validated by a
-row hash that includes the viewport slot and selection overlap; dirty rows
-invalidate their absolute entries and it clears at capacity.
+row hash that includes the viewport slot and selection overlap. It reuses the
+nonzero content key staged by the glyph pass for this pane and slot, including
+background colors and inverse video. If the slot is empty or the pane is
+untracked, it hashes the cells directly. Dirty rows invalidate their absolute
+entries and the cache clears at capacity.
 
 There is no shape-result cache below the row cache: the content-keyed row cache
 already replays a repeated row, and a row it misses is shaped again. Two chrome

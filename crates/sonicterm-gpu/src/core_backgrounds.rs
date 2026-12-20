@@ -326,6 +326,7 @@ pub(crate) struct RowBackgroundRow<'grid> {
     pub(crate) grid: GridRead<'grid>,
     pub(crate) view_top_abs: u64,
     pub(crate) slot: u16,
+    pub(crate) glyph_rows: &'grid sonicterm_text::row_glyph_cache::RowGlyphCache,
 }
 
 /// Append one row's background quads to `out`, replaying them from `cache` when the row's key
@@ -346,10 +347,13 @@ where
 {
     let row_abs = row.view_top_abs + u64::from(row.slot);
     // Cell dimensions already encode DPI in raster pixels; the separate scale key stays 1.0.
-    let key = crate::row_quad_cache::row_quad_hash_cells(
+    // The glyph pass clears staging before it hashes this same pane, slot and grid.
+    // A committed key describes presented pixels, not necessarily this row's cells.
+    let key = crate::row_quad_cache::row_quad_hash_with_staged_key(
         row.view_top_abs,
         row.slot as usize,
         cells,
+        row.glyph_rows.staged_slot(row.pane_id, row.slot),
         style_rev,
         geometry.cell_size.0,
         geometry.cell_size.1,

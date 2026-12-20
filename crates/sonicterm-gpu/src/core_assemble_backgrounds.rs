@@ -73,8 +73,7 @@ impl GpuRenderer {
                 .iter()
                 .find(|(staged_pane, _)| *staged_pane == pane_id)
                 .map(|(_, range)| range.clone());
-            // Mirror RowGlyphCache's dirty-row invalidation: drop the absolute
-            // rows of every live row the VT thread mutated since the last frame.
+            // Invalidate dirty absolute rows even when they lie outside the current viewport.
             invalidate_planned_quad_rows(&mut self.line_quad_cache, pv.planned);
             let colors = PaneColors::new(theme, pv.overrides);
             // The pane's row-cache revision, resolved once for all of its rows.
@@ -128,6 +127,7 @@ impl GpuRenderer {
                         grid: pv_grid,
                         view_top_abs: view_top_abs_bg,
                         slot: r,
+                        glyph_rows: &self.row_glyph_cache,
                     },
                     row_cells.iter(),
                     (style_rev, colors, sel_bbox_for_quads),

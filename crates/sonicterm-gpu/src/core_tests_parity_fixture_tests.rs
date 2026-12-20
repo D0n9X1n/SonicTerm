@@ -206,9 +206,17 @@ pub(in crate::core) fn render_parity_frame<'grid>(
     shaping.row_cache.pin(7, &keys);
     for slot in 0..grid.rows() {
         let row = grid.row_at_abs(frame.view_top_abs + u64::from(slot)).expect("retained row");
+        // Production completes glyph staging before the background pass reads any slots.
+        shaping.row_cache.stage_slot(7, slot, keys[usize::from(slot)]);
         background_replays += usize::from(emit_row_background(
             &mut caches.background_rows,
-            RowBackgroundRow { pane_id: 7, grid, view_top_abs: frame.view_top_abs, slot },
+            RowBackgroundRow {
+                pane_id: 7,
+                grid,
+                view_top_abs: frame.view_top_abs,
+                slot,
+                glyph_rows: shaping.row_cache,
+            },
             row.iter(),
             (0, (&theme).into(), sel_bbox),
             &background_geometry,
@@ -235,7 +243,6 @@ pub(in crate::core) fn render_parity_frame<'grid>(
                 row_spans: &mut row_spans,
             },
         ));
-        shaping.row_cache.stage_slot(7, slot, keys[usize::from(slot)]);
     }
     // Every parity frame is presented, so its slot keys commit.
     caches.glyph_rows.commit_slots();

@@ -97,6 +97,39 @@ pub(super) fn subpixel_vertex_kind_respects_mode_and_primitive_precedence() {
     assert_eq!(vertices[3].tex, [0.5, 0.75]);
 }
 
+// A scrolling glyph and an atlas remap change the upload but not the shared material.
+// Signed zero in the foreground makes a bitwise material change without changing its value.
+#[test]
+fn present_work_patches_only_coordinates_for_matching_material() {
+    let glyph = GlyphInstance {
+        rect: crate::quad::px_to_ndc(1.0, 1.0, 6.0, 6.0, 16.0, 16.0),
+        uv: [0.0, 0.0, 0.5, 0.5],
+        color: [0.0, 1.0, 1.0, 1.0],
+        flags: [0.0; 4],
+    };
+    let build = |prior, glyphs: &[GlyphInstance]| {
+        let mut batch = VertexBatch::new(prior);
+        MATERIAL_QUADS.set(0);
+        push_glyph_instances(&mut batch, glyphs, 16.0, 16.0, SubpixelAaMode::Off);
+        (batch, MATERIAL_QUADS.get())
+    };
+    let (before, cold_count) = build(Vec::new(), &[glyph; 4]);
+    assert_eq!(cold_count, 4);
+    let mut changed = [glyph; 4];
+    changed[0].rect[1] += 0.25;
+    changed[1].uv[2] = 0.75;
+    changed[2].color[0] = -0.0;
+    let (warm, material_count) = build(before.vertices, &changed);
+    let (fresh, _) = build(Vec::new(), &changed);
+    assert_eq!(
+        bytemuck::cast_slice::<_, u8>(&warm.vertices),
+        bytemuck::cast_slice::<_, u8>(&fresh.vertices)
+    );
+    assert_eq!(warm.writes.len(), 1);
+    assert_eq!(warm.writes[0], 0..3 * VERTICES_PER_QUAD);
+    assert_eq!(material_count, 1);
+}
+
 // Verify each material independently. A match on position and color alone would
 // replay obsolete texture samples, LCD masks or a line with different endpoints.
 #[test]
