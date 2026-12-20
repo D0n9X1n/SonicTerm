@@ -113,7 +113,9 @@ combining text. The original buffer keeps its capacity for the next row. For oth
 rows the grid first checks whether trimming the repeated tail (the fill) saves at
 least 256 B and a quarter of the inline cell storage. The fill must span at least
 two columns and cannot be half of a wide character. A trimmed row stores the
-prefix, one fill cell and the width.
+prefix, one fill cell and the width. When the remaining fill can replace the
+entire prefix, the grid moves the prefix into history in order and takes cells
+from the end to fill the gaps, leaving the intervening cells in place.
 
 If the entire row fits in two to four runs including the fill, the grid stores
 runs instead only when they save another 256 B and at least a quarter of the

@@ -2,6 +2,8 @@ use super::*;
 
 #[cfg(test)]
 thread_local! {
+    // A contiguous graphic run needs only its final dirty stamp to become visible.
+    pub(super) static ROW_STAMP_STORES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // Count predicate inputs on this thread, including stamps that reject a row.
     static HISTORY_STAMP_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -91,10 +93,19 @@ impl Grid {
 
     #[inline]
     pub(super) fn mark_row(&mut self, row: u16) {
+        self.mark_row_writes(row, 1);
+    }
+
+    /// Consecutive writes to one row publish only the last stamp, but every
+    /// write advances the generation used to reject stale presentations.
+    #[inline]
+    pub(super) fn mark_row_writes(&mut self, row: u16, writes: u64) {
         if let Some(slot) = self.dirty_rows.get_mut(row as usize) {
             *slot = true;
-            self.dirty_generation = self.dirty_generation.wrapping_add(1);
+            self.dirty_generation = self.dirty_generation.wrapping_add(writes);
             if let Some(stamp) = self.dirty_stamps.get_mut(row as usize) {
+                #[cfg(test)]
+                ROW_STAMP_STORES.set(ROW_STAMP_STORES.get() + 1);
                 *stamp = self.dirty_generation;
             }
         }

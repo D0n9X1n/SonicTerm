@@ -291,3 +291,121 @@ fn zero_width_cluster_bytes_are_bounded_per_cell() {
         grid.row(0)[0].extras().expect("combining marks retained").len() <= MAX_CELL_EXTRAS_BYTES
     );
 }
+
+/// Scalar fallback needs the original cells and cursor, with no change visible to a renderer.
+fn assert_ascii_run_rejected(grid: &mut Grid, bytes: &[u8]) {
+    grid.clear_dirty();
+    let rows: Vec<_> = grid.rows_iter().cloned().collect();
+    let cursor = grid.cursor;
+    let pending_wrap = grid.pending_wrap();
+    let revision = grid.revision();
+    let content_seq = grid.content_seq();
+    let row_content_seq = grid.row_content_seq.clone();
+    let generation = grid.dirty_generation();
+    let stamps = grid.dirty_stamps.clone();
+
+    assert!(!grid.try_put_ascii_run(bytes, Color::Indexed(3), Color::Default, CellFlags::BOLD));
+    assert!(grid.rows_iter().eq(&rows));
+    assert_eq!(grid.cursor, cursor);
+    assert_eq!(grid.pending_wrap(), pending_wrap);
+    assert_eq!(grid.revision(), revision);
+    assert_eq!(grid.content_seq(), content_seq);
+    assert_eq!(grid.row_content_seq, row_content_seq);
+    assert_eq!(grid.dirty_generation(), generation);
+    assert_eq!(grid.dirty_stamps, stamps);
+    assert!(grid.dirty_rows().next().is_none());
+}
+
+/// Keep the wrap armed with room for the run so the length check cannot mask it.
+#[test]
+fn ascii_run_rejects_pending_wrap() {
+    let mut grid = Grid::new(8, 2);
+    grid.goto(0, 7);
+    grid.put_char('Z', Color::Default, Color::Default, CellFlags::empty());
+    grid.cursor.col = 0;
+    assert!(grid.pending_wrap());
+    assert_ascii_run_rejected(&mut grid, b"XY");
+}
+
+/// A run spilling past the margin must not write even the prefix that fits.
+#[test]
+fn ascii_run_rejects_row_overflow() {
+    let mut grid = Grid::new(8, 2);
+    grid.goto(0, 7);
+    assert_ascii_run_rejected(&mut grid, b"XY");
+}
+
+/// A control or non-ASCII byte inside the span rules out the whole write.
+#[test]
+fn ascii_run_rejects_non_printable_bytes() {
+    let mut grid = Grid::new(8, 2);
+    for bytes in [b"X\x1fY", b"X\x7fY", b"X\x80Y"] {
+        assert_ascii_run_rejected(&mut grid, bytes);
+    }
+}
+
+/// Rejecting non-flat storage must not expand the row as a side effect.
+#[test]
+fn ascii_run_rejects_clustered_row() {
+    let mut grid = Grid::new(8, 2);
+    assert!(grid.row_mut(0).try_compress());
+    assert_ascii_run_rejected(&mut grid, b"XY");
+    assert!(grid.row(0).is_clustered());
+}
+
+/// End on the lead or start on the continuation, leaving the other half outside the span.
+#[test]
+fn ascii_run_rejects_either_half_of_a_wide_cell() {
+    let mut grid = Grid::new(8, 2);
+    grid.goto(0, 2);
+    grid.put_char('界', Color::Default, Color::Default, CellFlags::empty());
+    assert!(grid.row(0)[2].flags.contains(CellFlags::WIDE));
+    assert!(grid.row(0)[3].flags.contains(CellFlags::WIDE_CONT));
+    for column in [1, 3] {
+        grid.goto(0, column);
+        assert_ascii_run_rejected(&mut grid, b"XY");
+    }
+}
+
+/// A pinned row detaches once. Replacing its final column must revoke the
+/// successor wrap with the same stamps as scalar writes, including rollover.
+#[test]
+fn ascii_run_stamps_once_per_changed_row_without_touching_the_snapshot() {
+    use super::super::grid_dirty::ROW_STAMP_STORES;
+    for autowrap in [true, false] {
+        let prepare = || {
+            let mut grid = Grid::new(16, 2);
+            grid.set_autowrap(autowrap);
+            grid.row_mut(0)[0].set_extras(Some("mark".into()));
+            grid.set_soft_wrapped_from_previous(1, true);
+            grid.clear_dirty();
+            grid.revision = u64::MAX - 3;
+            grid.dirty_generation = u64::MAX - 3;
+            grid.content_seq = MAX_LINE_CONTENT_SEQ - 3;
+            grid
+        };
+        let mut grid = prepare();
+        let mut scalar = prepare();
+        let pinned = grid.freeze_view(None);
+        let bytes = b"0123456789abcdef";
+        let flags = CellFlags::BOLD | CellFlags::PROMPT_INPUT;
+        ROW_STAMP_STORES.set(0);
+        for &byte in bytes {
+            scalar.put_char(char::from(byte), Color::Indexed(3), Color::Default, flags);
+        }
+        let control = ROW_STAMP_STORES.replace(0);
+        assert!(grid.try_put_ascii_run(bytes, Color::Indexed(3), Color::Default, flags));
+        let stores = ROW_STAMP_STORES.get();
+        assert!(grid.rows_iter().eq(scalar.rows_iter()));
+        assert_eq!(grid.cursor, scalar.cursor);
+        assert_eq!(grid.pending_wrap(), scalar.pending_wrap());
+        assert_eq!(grid.revision(), scalar.revision());
+        assert_eq!(grid.content_seq(), scalar.content_seq());
+        assert_eq!(grid.dirty_generation(), scalar.dirty_generation());
+        assert_eq!(grid.dirty_stamps, scalar.dirty_stamps);
+        assert_eq!(grid.row_content_seq, scalar.row_content_seq);
+        assert_eq!(pinned.row_at_abs(0).unwrap()[0].extras(), Some("mark"));
+        assert!(pinned.row_at_abs(1).unwrap().soft_wrapped_from_previous());
+        assert_eq!((control, stores), (17, 2));
+    }
+}

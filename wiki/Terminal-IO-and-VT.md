@@ -249,7 +249,15 @@ is found. It checks each byte for printable ASCII before writing a run. A tab
 or a UTF-8 character can end the run without repeating the search. The parser
 handles the delimiter normally and searches again only after passing it.
 The bound never carries over to another call, even when resuming after a reply
-or media event. The parser writes each character with the current style.
+or media event. The parser preserves the current style on every character.
+
+A printable ASCII run of two or more characters can update one flat row in a
+single edit. It must fit without wrapping or touching a wide pair and have no
+hyperlink, special underline style or underline color. Every character still
+advances the revision, dirty generation and content sequence. The row records
+the final stamp, the output tap receives the full run, and REP uses its last
+character. Other runs use individual writes.
+
 Printable ASCII runs skip the styled scroll blank when a cell fits. Non-ASCII
 characters skip it when at least three columns remain, enough for the widest
 scalar. The grid still determines the exact width. A pending wrap or a cursor

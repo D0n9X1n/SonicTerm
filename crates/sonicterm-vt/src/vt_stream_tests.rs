@@ -193,6 +193,17 @@ fn ascii_runs_match_scalar_dispatch_across_every_split() {
     );
 }
 
+/// XY overlaps only the lead or only the continuation of 界. Scalar repair must clear
+/// the exposed half whether the parser receives XY together or across a chunk boundary.
+#[test]
+fn ascii_run_overwriting_wide_cell_matches_scalar_dispatch() {
+    for input in ["ab界cd\x1b[2GXY", "ab界cd\x1b[4GXY"] {
+        for split in 0..=input.len() {
+            compare_ascii_chunks(input.as_bytes(), split, 8);
+        }
+    }
+}
+
 /// An oversized semantic OSC is refused by its own collector, retaining nothing, and swallowed
 /// through its terminator, after which output prints again.
 #[test]
@@ -910,4 +921,39 @@ fn ascii_bound_host_cancel_discards_the_tail_before_fresh_ground() {
         assert_eq!(work, (2, fresh.len() - 1), "the ST backslash is not ground");
         check_cancelled_suffix(&parser, &events);
     }
+}
+
+/// Plain rows enter the grid as one span, not one scalar call per byte. The
+/// scalar oracle includes the same CR/LF, scroll, tap and generation effects.
+#[test]
+fn printable_stream_plain_rows_skip_scalar_dispatch() {
+    use crate::vt::vt_performer::SCALAR_GRAPHICS;
+    let mut line = b"compile output ".repeat(9);
+    line.truncate(127);
+    line.extend_from_slice(b"\r\n");
+    let input = line.repeat(64);
+    let mut scalar = ascii_parser(160);
+    let mut runs = ascii_parser(160);
+    let _scalar_tap = scalar.arm_output_tap();
+    let _runs_tap = runs.arm_output_tap();
+    SCALAR_GRAPHICS.set(0);
+    for &byte in &input {
+        scalar.feed_vte_byte(byte);
+    }
+    let control = SCALAR_GRAPHICS.replace(0);
+    let (taken, events, replies) = runs.advance_with_replies(&input);
+    let calls = SCALAR_GRAPHICS.get();
+    assert_eq!(taken, input.len());
+    assert!(events.is_empty() && replies.is_empty());
+    assert_eq!(runs.output_tap_since(0), scalar.output_tap_since(0));
+    let (actual, expected) = (runs.grid(), scalar.grid());
+    assert_eq!(actual.cursor, expected.cursor);
+    assert_eq!(actual.content_seq(), expected.content_seq());
+    assert_eq!(actual.revision(), expected.revision());
+    assert_eq!(actual.dirty_generation(), expected.dirty_generation());
+    assert_eq!(actual.lines_scrolled(), expected.lines_scrolled());
+    assert!(actual.rows_iter().eq(expected.rows_iter()));
+    assert!(actual.scrollback_iter().eq(expected.scrollback_iter()));
+    assert_eq!(control, 64 * 127);
+    assert_eq!(calls, 0, "scalar dispatches for {control} plain graphics");
 }

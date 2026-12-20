@@ -337,8 +337,18 @@ impl Line {
         } else {
             // When: runs are disabled or unprofitable, move the prefix and one fill into the trim.
             let mut trimmed = Vec::with_capacity(stored + 1);
-            trimmed.extend(cells.drain(..stored));
-            trimmed.push(cells.pop()?);
+            let fill = cells.pop()?;
+            if stored <= cells.len() - stored {
+                // Each removed prefix cell can be replaced by an equal tail copy. Taking
+                // them in ascending order preserves the prefix without sliding the fill.
+                for column in 0..stored {
+                    trimmed.push(cells.swap_remove(column));
+                }
+            } else {
+                // When: stored exceeds the remaining fill, the tail cannot cover the prefix.
+                trimmed.extend(cells.drain(..stored));
+            }
+            trimmed.push(fill);
             LineStorage::Trimmed { cells: trimmed, len: row_len }
         };
         let released = std::mem::take(cells);

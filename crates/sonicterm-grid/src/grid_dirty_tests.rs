@@ -419,11 +419,11 @@ fn clear_dirty_rows_through_ceilings_matches_single_row_clears() {
 }
 
 /// The problems with `source`'s writers of `dirty_rows`: every write that sets a bit sits in
-/// `mark_row`, `mark_all`, `mark_range` or `resize`, each of which advances the generation, or in
+/// `mark_row_writes`, `mark_all`, `mark_range` or `resize`, each of which advances the generation, or in
 /// the two struct literals that start a grid at generation 0. Clearers only store `false` and
 /// preserve the generation and stamps; nothing else writes the bits or their metadata.
 fn dirty_writer_problems(source: &str) -> Vec<String> {
-    const SETTERS: [&str; 4] = ["mark_row", "mark_all", "mark_range", "resize"];
+    const SETTERS: [&str; 4] = ["mark_row_writes", "mark_all", "mark_range", "resize"];
     const CLEARERS: [&str; 5] = [
         "clear_dirty",
         "clear_dirty_rows",

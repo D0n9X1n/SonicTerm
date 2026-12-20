@@ -2,6 +2,8 @@ use super::*;
 
 #[cfg(test)]
 thread_local! {
+    // Count per-character grid dispatches, not the number of cells a run paints.
+    pub(super) static SCALAR_GRAPHICS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // Count actual erase-cell constructions independently of concurrent parser tests.
     pub(super) static ERASE_FILL_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -208,6 +210,22 @@ impl Performer {
     /// The stream has verified width-one ASCII. Only a wrap can consume the scroll region
     /// and styled erase cell, whose hyperlink otherwise costs a discarded allocation per byte.
     pub(super) fn print_ascii_run(&mut self, bytes: &[u8]) {
+        if bytes.len() > 1
+            && self.current_hyperlink.is_none()
+            && self.underline_style == UnderlineStyle::Single
+            && self.underline_color.is_none()
+            && self.grid.try_put_ascii_run(bytes, self.fg, self.bg, self.graphic_flags())
+        {
+            // When: try_put_ascii_run accepts the whole span, REP sees its last character
+            // and an armed tap still observes every graphic in order.
+            self.last_printed_char = bytes.last().copied().map(char::from);
+            if let Some(tap) = self.tap.as_mut() {
+                for &byte in bytes {
+                    tap.push(char::from(byte));
+                }
+            }
+            return;
+        }
         for &byte in bytes {
             let character = char::from(byte);
             if self.grid.pending_wrap() || self.grid.cursor.col >= self.grid.cols {
@@ -235,17 +253,23 @@ impl Performer {
         self.write_graphic(character, region, self.erase_fill_cell());
     }
 
-    fn write_graphic(&mut self, character: char, region: Option<(u16, u16)>, fill: Cell) {
+    fn graphic_flags(&self) -> CellFlags {
         let mut flags = self.flags;
         // A cell printed while the shell's OSC 133 state is input is typed input click-to-move counts.
         if matches!(self.grid.semantic().mode, SemanticMode::Input { .. }) {
             flags |= CellFlags::PROMPT_INPUT;
         }
+        flags
+    }
+
+    fn write_graphic(&mut self, character: char, region: Option<(u16, u16)>, fill: Cell) {
+        #[cfg(test)]
+        SCALAR_GRAPHICS.set(SCALAR_GRAPHICS.get() + 1);
         self.grid.put_char_styled_in_region(
             character,
             self.fg,
             self.bg,
-            flags,
+            self.graphic_flags(),
             self.current_hyperlink,
             self.underline_style,
             self.underline_color,

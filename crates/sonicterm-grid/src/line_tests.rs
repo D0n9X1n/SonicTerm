@@ -913,3 +913,34 @@ fn prompt_input_flag_is_absent_from_the_line_hash() {
     assert_eq!(hash_of(&plain_flat), hash_of(&typed_flat));
     assert_eq!(hash_of(&plain_cluster), hash_of(&typed_cluster));
 }
+
+/// A short prefix can move into history without sliding every retained fill
+/// cell toward column zero. Equal marks in separate boxes expose that movement.
+#[test]
+fn short_history_prefix_keeps_interior_fill_cells_in_place() {
+    for prefix in [1, 3, 17] {
+        let mut fill = rich(' ');
+        fill.flags.remove(CellFlags::WIDE);
+        let mut cells = vec![fill.clone(); 128];
+        for (column, cell) in cells[..prefix].iter_mut().enumerate() {
+            *cell = plain_cell(if column % 2 == 0 { 'a' } else { 'b' });
+        }
+        let original = cells.clone();
+        let buffer = cells.as_ptr();
+        let address = |cell: &Cell| cell.extras().unwrap().as_ptr();
+        let interior: Vec<_> = cells[prefix..128 - prefix - 1].iter().map(address).collect();
+        let mut line = Line::from_flat(cells);
+        let released = line.compact_for_history().expect("profitable trim");
+        assert!(line.iter().eq(original.iter()));
+        assert_eq!(released.as_ptr(), buffer);
+        assert_eq!(released.len(), 128 - prefix - 1);
+        assert!(released.iter().all(|cell| *cell == fill));
+        let moved = released[prefix..]
+            .iter()
+            .map(address)
+            .zip(&interior)
+            .filter(|(after, before)| after != *before)
+            .count();
+        assert_eq!(moved, 0, "interior fill moves for prefix {prefix}");
+    }
+}

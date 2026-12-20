@@ -1,6 +1,61 @@
 use super::*;
 
 impl Grid {
+    /// Write a printable ASCII run that fits on this row without wide-cell repair.
+    /// Return false without changing the grid when the scalar writer must handle it.
+    pub fn try_put_ascii_run(
+        &mut self,
+        bytes: &[u8],
+        fg: Color,
+        bg: Color,
+        flags: CellFlags,
+    ) -> bool {
+        if bytes.is_empty()
+            || self.pending_wrap
+            || bytes.len() > usize::from(self.cols.saturating_sub(self.cursor.col))
+            || !bytes.iter().all(|byte| (0x20..=0x7e).contains(byte))
+        {
+            // When: bytes are not a single printable span, leave wrap and controls to the parser.
+            return false;
+        }
+        let row = self.cursor.row;
+        let start = usize::from(self.cursor.col);
+        let end = start + bytes.len();
+        let line = self.visible[usize::from(row)].read();
+        let crate::line::LineStorage::Flat(cells) = line.storage() else {
+            // When: the line is not Flat, let the scalar writer expand it on demand.
+            return false;
+        };
+        let wide = CellFlags::WIDE | CellFlags::WIDE_CONT;
+        if cells[start..end].iter().any(|cell| cell.flags.intersects(wide)) {
+            // When: a wide pair intersects the run, scalar repair can reach a neighboring column.
+            return false;
+        }
+        let line = self.visible[usize::from(row)].edit();
+        let cells = line.as_flat_slice_mut();
+        let flags = flags.difference(wide);
+        for (cell, &byte) in cells[start..end].iter_mut().zip(bytes) {
+            *cell = Cell::plain(char::from(byte), fg, bg, flags);
+        }
+        // Each graphic advances all three counters. Only the final stamp can
+        // be observed, because this span never yields or changes rows.
+        let writes = bytes.len() as u64;
+        self.revision = self.revision.wrapping_add(writes);
+        self.content_seq = self.content_seq.saturating_add(writes).min(MAX_LINE_CONTENT_SEQ);
+        self.row_content_seq[usize::from(row)] = self.content_seq;
+        line.set_content_seq(self.content_seq);
+        self.mark_row_writes(row, writes);
+        self.cursor.col = end as u16;
+        if self.cursor.col == self.cols {
+            self.pending_wrap = self.autowrap;
+            if !self.autowrap {
+                self.cursor.col -= 1;
+            }
+            self.revoke_successor_wrap(row);
+        }
+        true
+    }
+
     /// Put a character at cursor, advancing cursor by character width.
     pub fn put_char(&mut self, character: char, fg: Color, bg: Color, flags: CellFlags) {
         self.put_char_linked(character, fg, bg, flags, None);
