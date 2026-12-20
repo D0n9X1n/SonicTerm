@@ -209,7 +209,8 @@ fn foreground_echo_uses_native_read_order_not_dequeue_order() {
     let before = input - Duration::from_nanos(1);
     let after = input + Duration::from_nanos(1);
     let mut observed = Vec::new();
-    for (read_at, dequeued) in [(before, after), (after, before)] {
+    // An equal read cannot prove ordering. A later read must still be able to claim the hint.
+    for (read_at, dequeued) in [(before, after), (input, after), (after, before)] {
         let mut flush = OutputFlush::new(1, &handles);
         handles.change_signal.arm_input_flush(input);
         flush.receive(1, dequeued);
@@ -228,7 +229,7 @@ fn foreground_echo_uses_native_read_order_not_dequeue_order() {
         flush.after_batch(&handles, after, || sent = true);
         observed.push((sent, handles.change_signal.take_input_flush(after)));
     }
-    assert_eq!(observed, [(false, true), (true, false)]);
+    assert_eq!(observed, [(false, true), (false, true), (true, false)]);
 }
 
 /// The latest write buys one flush, not an unpaced stream. A pending older read cannot
@@ -239,24 +240,25 @@ fn foreground_echo_flush_is_single_use_and_respects_synchronized_output() {
     let mut flush = OutputFlush::new(1, &handles);
     let base = test_base();
     let input = base + Duration::from_millis(1);
+    let read = input + Duration::from_micros(1);
     let mut sends = Vec::new();
     handles.change_signal.arm_input_flush(base);
     handles.change_signal.arm_input_flush(input);
     worker_step(&handles, &mut flush, b"older", base, &mut sends);
     assert!(sends.is_empty());
-    worker_step(&handles, &mut flush, b"edit", input, &mut sends);
+    worker_step(&handles, &mut flush, b"edit", read, &mut sends);
     assert_eq!(sends, [2]);
-    worker_step(&handles, &mut flush, b"tail", input, &mut sends);
+    worker_step(&handles, &mut flush, b"tail", read, &mut sends);
     assert_eq!(sends, [2]);
-    assert_eq!(flush.wait(input), crate::app::PTY_REDRAW_QUIESCENT);
+    assert_eq!(flush.wait(read), crate::app::PTY_REDRAW_QUIESCENT);
     handles.change_signal.arm_input_flush(input);
-    worker_step(&handles, &mut flush, b"\x1b[?2026hheld", input, &mut sends);
+    worker_step(&handles, &mut flush, b"\x1b[?2026hheld", read, &mut sends);
     assert_eq!(sends, [2]);
-    worker_step(&handles, &mut flush, b"\x1b[?2026l", input, &mut sends);
+    worker_step(&handles, &mut flush, b"\x1b[?2026l", read, &mut sends);
     assert_eq!(sends, [2, 5]);
-    worker_step(&handles, &mut flush, b"more", input, &mut sends);
+    worker_step(&handles, &mut flush, b"more", read, &mut sends);
     assert_eq!(sends, [2, 5]);
-    assert_eq!(flush.wait(input), crate::app::PTY_REDRAW_QUIESCENT);
+    assert_eq!(flush.wait(read), crate::app::PTY_REDRAW_QUIESCENT);
 }
 
 /// A silent write expires without scheduling work. A refusal can restore a prior write,
@@ -273,12 +275,12 @@ fn foreground_echo_expiry_and_refusal_preserve_the_latest_unspent_write() {
     let (refused, previous) = signal.arm_input_flush(later);
     assert_eq!(previous, older);
     signal.restore_input_flush(refused, previous);
-    assert!(handles.change_signal.take_input_flush(base));
+    assert!(handles.change_signal.take_input_flush(base + Duration::from_micros(1)));
     signal.arm_input_flush(base);
     let (refused, previous) = signal.arm_input_flush(later);
-    assert!(handles.change_signal.take_input_flush(later));
+    assert!(handles.change_signal.take_input_flush(later + Duration::from_micros(1)));
     signal.restore_input_flush(refused, previous);
-    assert!(!handles.change_signal.take_input_flush(later));
+    assert!(!handles.change_signal.take_input_flush(later + Duration::from_micros(1)));
 }
 
 /// A refused send and a suppressed send are not notifications. The high-water mark

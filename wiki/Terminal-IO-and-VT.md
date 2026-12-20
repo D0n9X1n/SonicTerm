@@ -112,7 +112,8 @@ its own clipboard deadline check, parser sections, replies and publication.
 Outside synchronized output, a pending event can cover a new tail immediately.
 A foreground hardware terminal key or IME write can also flush the active pane's
 first nonempty batch read within 150 ms. The reader stamps the native read before
-queueing, so a buffered earlier chunk cannot take this hint. A held update consumes
+queueing. Only a strictly later read can take this hint, not an earlier or tied
+read. A held update consumes
 it without releasing text. Otherwise 3 ms of quiet, 128 KiB or 8 ms of pending age
 triggers a flush. Every pane constructor uses the same host-event processor. Parser advancement and mode
 snapshots run under the pane's parser lock; clipboard and command dispatch,

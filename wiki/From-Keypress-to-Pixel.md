@@ -309,7 +309,8 @@ Outside a synchronized-output hold, the worker coalesces redraw requests:
 
 - A foreground hardware terminal's keyboard or IME write can flush the next
   nonempty batch received by the active pane within 150 ms. Only the latest hint
-  counts. The native read time, not the dequeue time, determines eligibility.
+  counts. The native read must be strictly later than the write. A tied or
+  earlier timestamp leaves the hint for another read. Dequeue time does not count.
   An input redraw does not cancel the hint. Losing focus, covering or hiding the
   window does. It stores no text, wakes no worker and does not prove an echo.
 - If a pane event is outstanding, the worker publishes the tail to that event

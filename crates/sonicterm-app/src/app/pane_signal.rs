@@ -66,12 +66,14 @@ impl PaneSignal {
             return false;
         }
         let written = super::sync_clock::origin() + std::time::Duration::from_nanos(stamp - 1);
-        let Some(age) = received.checked_duration_since(written) else {
-            // When: received predates the write, keep the hint for a subsequent batch.
+        // Windows duration subtraction can report zero for a read up to one QPC tick
+        // before the write. Compare instants directly before measuring the age.
+        if received <= written {
+            // When: received is earlier or tied, keep the hint for a strictly later batch.
             return false;
-        };
+        }
         self.input_flush.compare_exchange(stamp, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok()
-            && age < super::spawn_pane::SYNC_OUTPUT_TIMEOUT
+            && received.duration_since(written) < super::spawn_pane::SYNC_OUTPUT_TIMEOUT
     }
 
     /// Arm before probing the parser: a concurrent release either sees demand or precedes the probe.

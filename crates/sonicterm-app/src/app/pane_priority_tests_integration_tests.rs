@@ -290,8 +290,9 @@ fn foreground_echo_replacement_at_the_same_instant_tracks_the_new_source() {
         let (stamp, _) = signal.arm_input_flush(now);
         priority.replace_flush(Some((Arc::downgrade(signal), stamp)));
     }
-    assert!(!first.take_input_flush(now));
-    assert!(second.take_input_flush(now));
+    let read = now + Duration::from_micros(1);
+    assert!(!first.take_input_flush(read));
+    assert!(second.take_input_flush(read));
 }
 
 // Geometry drift invalidates the visual prediction, not the accepted foreground write.
@@ -310,7 +311,12 @@ fn foreground_echo_own_redraw_can_reject_a_visual_edit_without_cancelling_the_fl
     app.mark_window_redraw(owner, RedrawCause::Input);
     assert!(admit_installed(&mut app, owner));
     assert_eq!(priority(&app, owner), (false, false));
-    assert!(app.registry.pane(pane_id).unwrap().change_signal.take_input_flush(base));
+    assert!(app
+        .registry
+        .pane(pane_id)
+        .unwrap()
+        .change_signal
+        .take_input_flush(base + Duration::from_micros(1)));
 }
 
 // At exactly one period since presentation, an idle link can lead without a tick.

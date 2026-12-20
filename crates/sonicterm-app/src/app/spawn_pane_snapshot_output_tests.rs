@@ -79,9 +79,9 @@ fn foreground_echo_publishes_before_quiet_and_presents_on_first_redraw() {
     }
     let (mut app, windows) = private_input_test_windows();
     let base = test_base();
-    set_fake_now(base);
     app.__test_set_dispatch_clock(fake_now);
     for (owner, pane_id) in windows.into_iter().take(2) {
+        set_fake_now(base);
         app.registry.frontmost_window = Some(owner);
         let pane = app.registry.pane(pane_id).unwrap();
         pane.read_identity.set_incarnation(pane.pty.as_ref().unwrap().incarnation());
@@ -93,23 +93,25 @@ fn foreground_echo_publishes_before_quiet_and_presents_on_first_redraw() {
         assert_eq!(submitted.take(), vec![(pane_id, vec![b'a'])]);
         assert!(app.registry.windows[&owner].redraw.priority.has_pending());
         let mut event = None;
-        flush.receive(1, base);
+        let read = base + Duration::from_micros(1);
+        set_fake_now(read);
+        flush.receive(1, read);
         process_pane_vt_batch_and_publish(
             &handles,
             b"a",
-            Some(base),
+            Some(read),
             &mut None,
             &mut flush.sync_latch,
             None,
             |_| {},
         );
-        flush.after_batch(&handles, base, || {
+        flush.after_batch(&handles, read, || {
             worker.flush(&handles, || event = send(&handles, pane_id));
         });
         let event = event.expect("the first echo must publish before the worker parks");
-        app.service_output_event(event, base);
+        app.service_output_event(event, read);
         present_echo(&mut app, owner, pane_id);
-        flush.on_quiet(&handles, base, || panic!("duplicate echo flush"));
+        flush.on_quiet(&handles, read, || panic!("duplicate echo flush"));
         worker.finish();
     }
 }
@@ -141,13 +143,13 @@ fn foreground_echo_flush_follows_only_the_focused_source() {
     // The input's own redraw runs before any output. It cannot cancel the worker hint.
     assert!(app.admit_installed_redraw(owner));
     assert!(app.write_to_pane(sibling, vec![b'a'], PtyInputSource::Ime));
-    assert!(!peer.change_signal.take_input_flush(base));
-    assert!(handles.change_signal.take_input_flush(base));
+    assert!(!peer.change_signal.take_input_flush(base + Duration::from_micros(1)));
+    assert!(handles.change_signal.take_input_flush(base + Duration::from_micros(1)));
     assert!(app.write_source_input(owner, source, vec![b'b'], None));
     app.handle_window_focus_changed(owner, false);
-    assert!(!handles.change_signal.take_input_flush(base));
+    assert!(!handles.change_signal.take_input_flush(base + Duration::from_micros(1)));
     assert!(app.write_source_input(owner, source, vec![b'c'], None));
-    assert!(!handles.change_signal.take_input_flush(base));
+    assert!(!handles.change_signal.take_input_flush(base + Duration::from_micros(1)));
 }
 
 /// Only ownership changes revoke the one-shot worker hint. Cover, hiding, programmatic
@@ -162,15 +164,23 @@ fn foreground_echo_revokes_unspent_hints_on_owner_changes() {
     if crate::app::pty_test_support::isolated() {
         return;
     }
-    let (mut app, windows) = private_input_test_windows();
-    let (owner, source) = windows[0];
-    let (child, _) = windows[1];
-    let base = test_base();
-    set_fake_now(base);
-    app.__test_set_dispatch_clock(fake_now);
-    let (_, handles, _worker) = start(&mut app, owner);
     let mut leaked = Vec::new();
     for cause in ["cover", "hide", "focus", "report", "about", "replace"] {
+        // Use a fresh channel per case. Even a writer that has not run yet must have room
+        // for every asserted submission, including the empty replacement.
+        let (mut app, windows) = private_input_test_windows();
+        let (owner, source) = windows[0];
+        let (child, _) = windows[1];
+        let base = test_base();
+        set_fake_now(base);
+        app.__test_set_dispatch_clock(fake_now);
+        let (_, handles, _worker) = start(&mut app, owner);
+        let pty = app.registry.pane(source).unwrap().pty.as_ref().unwrap();
+        let queue = pty.input_diagnostics();
+        let writes = if cause == "replace" { 2 } else { 1 };
+        assert_eq!(queue.queued_messages, 0, "{cause}: {queue:?}");
+        assert!(queue.queue_capacity >= writes, "{cause}: {queue:?}");
+        assert_ne!(queue.writer_phase, sonicterm_io::pty::PtyWriterPhase::Stopped, "{cause}");
         app.registry.frontmost_window = Some(owner);
         assert!(app.write_source_input(owner, source, vec![b'a'], None));
         match cause {
@@ -185,7 +195,7 @@ fn foreground_echo_revokes_unspent_hints_on_owner_changes() {
             }
             _ => assert!(app.write_source_input(owner, source, Vec::new(), None)),
         }
-        if handles.change_signal.take_input_flush(base) {
+        if handles.change_signal.take_input_flush(base + Duration::from_micros(1)) {
             leaked.push(cause);
         }
         match cause {
@@ -234,9 +244,10 @@ fn foreground_echo_reveal_uses_the_next_link_frame() {
     app.handle_window_occlusion(owner, true);
     let mut flush = OutputFlush::new(pane_id, &handles);
     let mut sends = Vec::new();
-    super::super::spawn_pane_tests::worker_step(&handles, &mut flush, b"a", base, &mut sends);
+    let read = base + Duration::from_micros(1);
+    super::super::spawn_pane_tests::worker_step(&handles, &mut flush, b"a", read, &mut sends);
     assert!(sends.is_empty(), "covered output waits for quiet");
-    let wake = at_ms(base, 3);
+    let wake = at_ms(read, 3);
     set_fake_now(wake);
     flush.on_quiet(&handles, wake, || worker.flush(&handles, || {}));
     assert!(!app.registry.pane(pane_id).unwrap().publication.has_ready());
