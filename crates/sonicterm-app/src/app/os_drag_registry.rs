@@ -4,14 +4,6 @@ use super::*;
 
 impl TabBarSnapshot {
     /// Returns `true` iff the screen point `(screen_x, screen_y)` is inside this
-    /// window's outer rect (inclusive of left/top, exclusive of
-    /// right/bottom — matches Win32 `RECT` semantics).
-    pub fn window_contains(&self, screen_x: i32, screen_y: i32) -> bool {
-        let (left, top, right, bottom) = self.window_rect;
-        screen_x >= left && screen_x < right && screen_y >= top && screen_y < bottom
-    }
-
-    /// Returns `true` iff the screen point `(screen_x, screen_y)` is inside this
     /// window's tab bar rect.
     pub fn bar_contains(&self, screen_x: i32, screen_y: i32) -> bool {
         let (left, top, right, bottom) = self.bar_rect;

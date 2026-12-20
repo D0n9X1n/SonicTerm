@@ -24,11 +24,7 @@ pub enum UserEvent {
     /// [`Self::MenuAction`] so a noisy drag stream does not flood the
     /// menubar drain path.
     OsDrag,
-    /// A platform drag backend reported a cursor move. Windows OLE can produce
-    /// these during a native session; the current macOS pasteboard backend does
-    /// not. The
-    /// actual position is in the [`os_drag::PendingDragOutcome`]
-    /// mailbox shared with the backend.
+    /// Reserved drag-motion wake recognized by the cross-version performance harness.
     DragMoved,
     /// A platform drag backend terminated (drop or cancel). The outcome
     /// (drop target, tear-out, or cancel) is in

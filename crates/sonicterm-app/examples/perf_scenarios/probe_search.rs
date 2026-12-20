@@ -40,7 +40,7 @@ fn dense_grid_matches(grid: &Grid, startup: Option<(u16, u16)>, viewport: Option
         && viewport.is_none()
 }
 
-/// A dense marker's newline can arrive separately and evict one more row. Compare the
+/// A marker's newline can arrive separately and scroll one more row. Compare the
 /// marker and cursor in retained coordinates while the same parser guard covers both.
 pub(super) fn marker_line_complete(grid: &Grid, lifetime_row: u64) -> bool {
     lifetime_row
@@ -238,8 +238,8 @@ impl Probe {
         let Some(row) = line_row_on_screen(grid, workload::SEARCH_PULSES[1]) else {
             return Ok(None);
         };
-        if trial.dense.is_some() && !marker_line_complete(grid, row) {
-            // When: the marker's newline is still pending, its output wake must precede the edit.
+        if !marker_line_complete(grid, row) {
+            // When: marker_line_complete is false, a separate newline can still change the edit's revision.
             return Ok(None);
         }
         if self.main_search().is_none_or(|search| search.last_revision == grid.revision()) {

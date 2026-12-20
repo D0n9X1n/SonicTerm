@@ -133,11 +133,6 @@ impl GpuRenderer {
                     quads_overlay.extend(layout.missing_boxes);
                 }
             }
-            self.drag_chip_visual = Some(DragChipVisual { top_left: (x0, y0), size: (w, h) });
-        } else {
-            // When: `self.drag_chip` is None — no tab is being dragged, so the
-            // recorded visual is cleared rather than left stale for tests.
-            self.drag_chip_visual = None;
         }
 
         // Glyphon `Resolution` / `TextArea` / `TextBounds` /

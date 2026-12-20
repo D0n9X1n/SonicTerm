@@ -149,12 +149,6 @@ pub const PALETTE_BORDER: f32 = 1.0;
 /// Height of the query input field.
 pub const PALETTE_QUERY_HEIGHT: f32 = 42.0;
 
-/// Horizontal padding inside the query field.
-pub const PALETTE_QUERY_PAD_X: f32 = 16.0;
-
-/// Vertical padding inside the query field.
-pub const PALETTE_QUERY_PAD_Y: f32 = 6.0;
-
 /// Search icon size + offset inside the query field.
 pub const PALETTE_QUERY_ICON_SIZE: f32 = 16.0;
 pub const PALETTE_QUERY_ICON_X: f32 = 16.0;

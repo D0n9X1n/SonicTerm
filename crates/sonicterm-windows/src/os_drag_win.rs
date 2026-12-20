@@ -12,14 +12,14 @@ use sonicterm_app::app::os_drag::{BackendWindowId as WindowId, DragOutcome};
 use sonicterm_app::os_drag::{DragAck, OsDragSink, TabPayload};
 
 use windows::core::HRESULT;
-use windows::core::{implement, w, BOOL, PCWSTR};
+use windows::core::{implement, w, BOOL};
 use windows::Win32::Foundation::{
     GlobalFree, CO_E_NOTINITIALIZED, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DV_E_FORMATETC,
-    DV_E_TYMED, E_INVALIDARG, E_NOTIMPL, HWND, OLE_E_ADVISENOTSUPPORTED, POINTL, S_OK, WPARAM,
+    E_INVALIDARG, E_NOTIMPL, HWND, OLE_E_ADVISENOTSUPPORTED, POINTL, S_OK,
 };
 use windows::Win32::System::Com::{
-    IDataObject, IDataObject_Impl, IEnumFORMATETC, DATADIR_GET, DVASPECT_CONTENT, FORMATETC,
-    STGMEDIUM, TYMED_HGLOBAL,
+    IDataObject, IDataObject_Impl, IEnumFORMATETC, DVASPECT_CONTENT, FORMATETC, STGMEDIUM,
+    TYMED_HGLOBAL,
 };
 use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
 use windows::Win32::System::Memory::{
@@ -745,15 +745,6 @@ pub unsafe fn unregister_for_window(hwnd: HWND) -> windows::core::Result<()> {
     }
     // SAFETY: the caller owns this live HWND registration on the OLE-initialized thread.
     unsafe { RevokeDragDrop(hwnd) }
-}
-
-// Suppress unused warnings for items consumed only by test/external entries.
-#[allow(dead_code)]
-fn _suppress() {
-    let _ = WPARAM(0);
-    let _ = DATADIR_GET;
-    let _ = DV_E_TYMED;
-    let _ = PCWSTR::null();
 }
 
 #[cfg(test)]

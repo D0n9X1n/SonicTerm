@@ -6,7 +6,7 @@
 //! * [`crate::os_drag`] (top-level) defines the **wire payload**
 //!   ([`crate::os_drag::TabPayload`], [`crate::os_drag::PASTEBOARD_TYPE`])
 //!   carried between two SonicTerm *processes* via NSPasteboard / OLE
-//!   clipboard. That part already shipped.
+//!   clipboard.
 //!
 //! * **This module** ([`crate::app::os_drag`]) defines the
 //!   [`OsTabDragBackend`] trait for platform handoff. Windows uses it for a
@@ -14,12 +14,8 @@
 //!   implementation publishes to NSPasteboard and immediately cancels the
 //!   backend gesture; same-process merging stays in the in-process path.
 //!
-//! [`crate::app::tab_transfer`] added the pure
-//! [`crate::app::App::transfer_tab`] primitive — given a `(src_window,
-//! src_tab_idx, dst_window, dst_tab_idx)` 4-tuple, move a tab. Phase
-//! C1 added the cross-process wire format. This file provides the shared
-//! outcome/registry contract used by the full Windows OLE backend and the
-//! pasteboard-only macOS backend.
+//! [`crate::app::App::transfer_tab`] moves a live tab between windows in
+//! this process. Native backends report the outcome through the shared mailbox.
 //!
 //! ## Why a trait
 //!
@@ -46,7 +42,7 @@
 //! `event_loop.run_app(&mut app)` owns it. A backend therefore cannot poke
 //! `App` directly — it must hop through the winit
 //! [`winit::event_loop::EventLoopProxy`] to wake the main loop and
-//! deliver a `UserEvent::DragMoved` / `UserEvent::DragEnded`. The
+//! deliver a `UserEvent::DragEnded`. The
 //! [`AppHandle`] shim wraps that proxy + the bookkeeping the backend
 //! needs to identify *which* session is ending (source window, source
 //! tab index, payload).
@@ -80,17 +76,6 @@ pub use winit::window::Window as BackendWindow;
 pub use winit::window::WindowId as BackendWindowId;
 
 use super::{os_drag, window_event, App, PendingTearOut, UserEvent};
-
-/// Mouse-down → drag-start hysteresis, in logical pixels. Identical
-/// to [`crate::tab_drag::DRAG_START_THRESHOLD_PX`] — duplicated here
-/// only because the OS-drag trigger path doesn't want a cyclic dep
-/// on the pure tab_drag module just for one constant.
-///
-/// Below this floor a mouse-down + mouse-up is a click, not a drag.
-/// The threshold matches Cocoa's `kDragViewMovementThreshold` and
-/// GTK's default — anything smaller flickers the OS drag chrome on
-/// every accidental jitter.
-pub const OS_DRAG_THRESHOLD_PX: f32 = 5.0;
 
 /// What a real OS-level drag did when the user released the button.
 ///
@@ -223,14 +208,9 @@ pub struct TabBarSnapshot {
     /// Identifies the destination window. `None` means "the App's main
     /// window" (mirrors the convention in [`DragOutcome::DroppedOnBar`]).
     pub window: Option<WindowId>,
-    /// Window's outer rect in **screen** coordinates (origin top-left,
-    /// y-down — same convention as Win32 `GetWindowRect` and macOS
-    /// `screen.frame()` after CG-flip). The dispatcher hit-tests the
-    /// drop point against this first to pick a window.
+    /// Screen-space client bounds supplied by the native window.
     pub window_rect: (i32, i32, i32, i32),
-    /// Tab bar's rect in **screen** coordinates. A drop inside
-    /// `window_rect` but outside `bar_rect` resolves to "in window but
-    /// not on bar" — see [`TabBarRegistry::resolve_screen_pos`].
+    /// Screen-space tab bar bounds used for drop hit testing.
     pub bar_rect: (i32, i32, i32, i32),
     /// Integer screen thresholds matching the live layout's fractional midpoint comparisons.
     pub tab_midpoints: Vec<i32>,
@@ -262,7 +242,6 @@ pub struct TabBarRegistry {
 /// Wraps the winit [`EventLoopProxy`] plus a one-slot mailbox for the
 /// pending [`DragOutcome`] — the proxy itself only carries a unit-y
 /// `UserEvent` wake signal; richer data has to ride a side channel.
-/// Pattern matches `crate::os_drag::PendingPayloadSlot`.
 #[derive(Clone)]
 pub struct AppHandle {
     proxy: EventLoopProxy<UserEvent>,
@@ -280,16 +259,6 @@ impl AppHandle {
             bars: Arc::new(TabBarRegistry::default()),
             main_window_id: None,
         }
-    }
-
-    /// Reuse an existing mailbox — used by the App-side dispatcher so
-    /// the same `Arc<PendingDragOutcome>` is shared between the
-    /// backend's [`AppHandle`] clone and the App's own drain path.
-    pub fn with_pending(
-        proxy: EventLoopProxy<UserEvent>,
-        pending: Arc<PendingDragOutcome>,
-    ) -> Self {
-        Self { proxy, pending, bars: Arc::new(TabBarRegistry::default()), main_window_id: None }
     }
 
     /// Reuse both the mailbox and a shared [`TabBarRegistry`]. The App
@@ -320,18 +289,6 @@ impl AppHandle {
         self.bars.clone()
     }
 
-    /// Convenience: same hit-test as
-    /// [`TabBarRegistry::resolve_screen_pos`] against the shared
-    /// registry. Backends typically call this from their drop
-    /// callback.
-    pub fn query_tab_bar_slot(
-        &self,
-        screen_x: i32,
-        screen_y: i32,
-    ) -> Option<(Option<WindowId>, usize)> {
-        self.bars.resolve_screen_pos(screen_x, screen_y)
-    }
-
     /// Resolve the receiving native window's tab slot without borrowing another overlapping window.
     pub fn query_window_tab_bar_slot(
         &self,
@@ -343,17 +300,6 @@ impl AppHandle {
         self.bars.resolve_window_screen_pos(target, screen_x, screen_y)
     }
 
-    /// Backend-side: cursor moved during a live drag. Posts a
-    /// [`UserEvent::DragMoved`] wake; the App's `do_user_event` reads
-    /// the latest position from the mailbox. Old positions are
-    /// overwritten — only the most-recent matters.
-    pub fn post_drag_moved(&self, screen_pos: (i32, i32)) {
-        self.pending.set_moved(screen_pos);
-        // send_event returns Err only when the event loop is gone; in
-        // that case a wake is meaningless anyway, so swallow silently.
-        let _ = self.proxy.send_event(UserEvent::DragMoved);
-    }
-
     /// Backend-side: drag finished. Posts a [`UserEvent::DragEnded`]
     /// and parks the outcome in the mailbox.
     pub fn post_drag_ended(&self, outcome: DragOutcome) {
@@ -361,9 +307,7 @@ impl AppHandle {
         let _ = self.proxy.send_event(UserEvent::DragEnded);
     }
 
-    /// App-side: clone of the shared mailbox so the dispatcher in
-    /// `event_loop.rs` can drain pending outcomes on each
-    /// `UserEvent::DragMoved` / `DragEnded` wake.
+    /// Share the terminal outcome with the native drop callback.
     pub fn pending_handle(&self) -> Arc<PendingDragOutcome> {
         self.pending.clone()
     }
@@ -371,34 +315,16 @@ impl AppHandle {
 
 /// One-slot mailbox shared between an [`AppHandle`] (backend writer)
 /// and the App's user-event dispatcher (reader).
-///
-/// Two slots: the latest cursor position (overwritten each
-/// `post_drag_moved`) and the terminal outcome (set once on
-/// `post_drag_ended`). The dispatcher drains both; the App's main
-/// loop is responsible for actioning whatever it drains.
 #[derive(Debug, Default)]
 pub struct PendingDragOutcome {
-    moved: Mutex<Option<(i32, i32)>>,
     ended: Mutex<Option<DragOutcome>>,
 }
 
 impl PendingDragOutcome {
-    /// Public so tests can populate the mailbox without needing to
-    /// construct a real [`EventLoopProxy`] (which requires a live
-    /// display on most platforms). In production this is only called
-    /// through [`AppHandle::post_drag_moved`] / [`AppHandle::post_drag_ended`].
-    pub fn set_moved(&self, pos: (i32, i32)) {
-        let mut moved = self.moved.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        *moved = Some(pos);
-    }
-    /// Public for the same reason as [`Self::set_moved`].
+    /// Store the terminal outcome before waking the event loop.
     pub fn set_ended(&self, outcome: DragOutcome) {
         let mut ended = self.ended.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         *ended = Some(outcome);
-    }
-    /// Drain the latest cursor position (if any).
-    pub fn take_moved(&self) -> Option<(i32, i32)> {
-        self.moved.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take()
     }
     /// Drain the terminal outcome (if any).
     pub fn take_ended(&self) -> Option<DragOutcome> {
@@ -429,7 +355,7 @@ impl App {
     /// event-loop proxy and the shared pending-outcome mailbox. The
     /// returned handle is what gets passed to
     /// [`os_drag::OsTabDragBackend::begin_session`] so the backend can
-    /// post `DragMoved` / `DragEnded` events back to the main loop.
+    /// post the terminal outcome back to the main loop.
     ///
     /// Returns `None` when no event-loop proxy has been wired. In that
     /// case the OS drag is not startable, which the caller treats as
@@ -501,12 +427,6 @@ impl App {
             &layout,
         );
         self.publish_os_drag_bar_snapshot(snap);
-    }
-
-    /// Remove a window's snapshot from the registry (called on window
-    /// close). Safe to call with `None` (matches main-window convention).
-    pub fn remove_os_drag_bar_snapshot(&self, window: Option<WindowId>) {
-        self.interaction.os_drag_bars.remove(window);
     }
 
     /// Publish the tab bar snapshot for the child window keyed by `id`.
@@ -697,19 +617,6 @@ impl App {
         }
     }
 
-    /// dispatcher entry point for `UserEvent::DragMoved`.
-    /// Drains the mailbox; currently a no-op beyond logging — the
-    /// drag-chip overlay is rendered from `tab_drag` state, not from
-    /// the OS cursor stream. Reserved for future "highlight drop
-    /// target in destination bar" feedback.
-    pub fn handle_os_drag_moved(&mut self) -> Option<(i32, i32)> {
-        let pos = self.interaction.os_drag_pending.take_moved();
-        if let Some(position) = pos {
-            tracing::trace!(target: "sonicterm_app::app", p = ?position, "os_drag_session: cursor moved");
-        }
-        pos
-    }
-
     /// dispatcher entry point for `UserEvent::DragEnded`.
     /// Drains the mailbox outcome and routes it: `DroppedOnBar` →
     /// [`Self::transfer_tab`]; `Cancelled` → [`Self::cancel_drag_session`];
@@ -819,40 +726,9 @@ impl App {
     #[doc(hidden)]
     pub fn cancel_drag_session(&mut self) -> bool {
         let mut had = false;
-        // (defensive): snapshot window-id keys BEFORE the
-        // mutation loop. The loop body calls `clear_drag_chip` /
-        // `request_redraw`, neither of which mutate `self.registry.windows`
-        // today, but a future per-window handler (or a winit reentrant
-        // callback on Windows under heavy load) could
-        // insert/remove a window mid-iteration. Iterating a snapshot of
-        // `Vec<WindowId>` is panic-free and matches intent: cancel
-        // residue on the set of windows that exist RIGHT NOW. The
-        // all-windows loop runs UNCONDITIONALLY — never short-circuit, so a
-        // second invocation after the session is re-armed still clears
-        // every window.
+        // Snapshot the IDs before cancellation: a native callback may remove a window.
+        // Clear every surviving window even when the drag began in a different one.
         let ids: Vec<_> = self.registry.windows.keys().copied().collect();
-        // Invoke the test-only
-        // post-snapshot hook AFTER `ids` is collected but BEFORE the
-        // iteration body starts. The `take()` releases the hook so it
-        // never re-fires, and (more importantly) leaves no live borrow
-        // on `self` — the closure can freely mutate `self.registry.windows`,
-        // which is the exact race we need to exercise to prove the
-        // `get_mut(&id).else { continue }` arm below fires. Release builds
-        // compile none of it: the field and this call need `test-support`.
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(hook) = self.testing.test_post_snapshot_hook.take() {
-            hook(self);
-        }
-        // clear ALL per-window drag residue, not just
-        // drag_session / drag_target. Previously `pressed_tab` and
-        // `mouse_down` were only cleared on the main window, and the
-        // renderer's `drag_chip` overlay was never cleared by this path
-        // at all — so an OS-drag end (which bypasses the normal
-        // MouseInput::Released handlers in window_pointer.rs / child_window_pointer.rs
-        // that DO clear drag_chip) left a stale grey chip rectangle
-        // floating in empty pane space until the next render forced a
-        // refresh. Iterate every WindowState (main + children) and wipe
-        // the lot.
         for id in ids {
             let Some(window) = self.registry.windows.get_mut(&id) else {
                 // When: `windows` dropped `id` between the snapshot and this
@@ -873,15 +749,7 @@ impl App {
             window.cancel_thumb();
             window.end_scrollbar_drag(self.config.appearance.scrollbar, std::time::Instant::now());
             window.splitter_drag = None;
-            // Clear the renderer's persistent
-            // drag-chip overlay AND the headless-test marker via a single
-            // helper so production and test paths can never diverge. The
-            // per-frame emitter keeps drawing
-            // whatever Some(_) value sits in the renderer, so leaving it
-            // behind ships a stale chip until something else triggers a
-            // set_drag_chip(None). For headless test windows the renderer
-            // is None — the `test_drag_chip_marker` mirror is what
-            // the cleanup tests assert against.
+            // Native drag completion can bypass the pointer release that clears the chip.
             window.clear_drag_chip();
             // Force a repaint so the cleared chip actually leaves the
             // screen instead of waiting for the next external event.
@@ -923,17 +791,7 @@ impl TabBarRegistry {
 }
 
 impl TabBarRegistry {
-    /// Translate a screen-coordinate drop into a `(window, slot)` pair.
-    /// Returns:
-    ///   * `Some((window, slot))` if `(screen_x, screen_y)` falls inside any
-    ///     window's tab bar — `slot` is an absolute visible-gap index or overflow's global append slot.
-    ///   * `None` if no window contains the point, OR a window contains
-    ///     the point but the point isn't on its bar — in the latter case
-    ///     the caller (Windows IDropTarget::Drop) treats it as
-    ///     `DroppedOnEmpty` so the source tab tears out at the drop
-    ///     point. Distinguishing those is the caller's job (it knows
-    ///     `(screen_x, screen_y)` and can re-run `window_contains` on each
-    ///     snapshot).
+    /// Return the first tab bar and slot under this screen point, or `None` outside the bars.
     pub fn resolve_screen_pos(
         &self,
         screen_x: i32,
@@ -963,17 +821,6 @@ impl TabBarRegistry {
             .iter()
             .find(|snapshot| snapshot.window == window && snapshot.bar_contains(screen_x, screen_y))
             .map(|snapshot| snapshot.drop_slot(screen_x))
-    }
-}
-
-impl TabBarRegistry {
-    /// Returns `true` iff any registered window's outer rect (not bar)
-    /// contains `(screen_x, screen_y)`. Used by the Windows IDropTarget::Drop
-    /// fallback to decide whether to treat "in window but not on bar"
-    /// as `DroppedOnEmpty` (tear out at drop point) vs an unknown drop.
-    pub fn any_window_contains(&self, screen_x: i32, screen_y: i32) -> bool {
-        let snapshots = self.snapshots.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        snapshots.iter().any(|snapshot| snapshot.window_contains(screen_x, screen_y))
     }
 }
 

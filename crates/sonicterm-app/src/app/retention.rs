@@ -21,7 +21,7 @@
 //! recover memory that the seam owning it cannot recover for itself, because
 //! the seam has no clock and no view above the pane.
 //! `App::reclaim_stalled_captures` cancels captures that stopped receiving,
-//! and [`trim_panes_over_media_ceiling`] revisits panes still holding an
+//! and `trim_panes_over_pool_ceiling` revisits panes still holding an
 //! inline-media budget sized for an earlier, smaller session. A pane only
 //! re-evaluates that budget while it is *decoding*, so an idle pane never
 //! revisits it — this walk is what does.
@@ -98,50 +98,9 @@ pub struct PaneRetention {
     pub program_metadata: ResourceAmount,
 }
 
-/// Bring every pane's inline media back inside the process ceiling.
-///
-/// Returns the bytes reclaimed, so a caller can log the figure and a test can
-/// assert the pass did work rather than merely ran.
-///
-/// # The gap this closes
-///
-/// A pane's inline-media budget is the process ceiling divided by the live
-/// pane count, so it *shrinks* as panes are created. But a pane only
-/// recomputes it while decoding: the trim runs on the pane's own PTY thread,
-/// driven by images arriving. A pane admitted when four panes existed takes a
-/// quarter of the ceiling, goes idle, and holds that quarter forever — no
-/// matter how many panes arrive afterwards, because nothing on an idle pane's
-/// behalf ever looks again.
-///
-/// Measured against a 256 MiB ceiling: four panes filled early hold 64 MiB
-/// each, and every pane created afterwards adds its own floor on top — 260 MiB
-/// at five panes, 320 MiB at twenty, 496 MiB at sixty-four. The early four
-/// keep 256 MiB between them throughout, where 16 MiB renders every image they
-/// can actually show.
-///
-/// This walk is the missing revisit. It runs over *every* pane rather than
-/// only the one decoding, which is the whole difference: the pane holding the
-/// stale budget is by definition the one that is not decoding.
-///
-/// # What it will not do
-///
-/// Only runs when the process is actually over its ceiling, and trims toward
-/// each pane's most recent image — never below the floor that renders one
-/// image whole, and never to nothing. Reclaiming unused memory is always
-/// correct; reclaiming memory in use is refusing what the user asked to see.
-/// A pane trimmed here still renders.
-///
-/// Panes whose image lock is contended are skipped rather than waited on. A
-/// contended pane is one actively merging a decode batch, which re-trims
-/// itself on that same thread; blocking here would put the reclamation pass in
-/// front of the render path, which takes the same lock.
-pub fn trim_panes_over_media_ceiling<'a>(panes: impl IntoIterator<Item = &'a PaneState>) -> usize {
-    trim_panes_over_pool_ceiling(&super::media::InlineMediaPool::process_default(), panes)
-}
-
-/// Reclaim inline media from `panes` charged to `pool` while `pool` is over
-/// its ceiling; the pass behind [`trim_panes_over_media_ceiling`] and the
-/// app's idle-pane walk.
+/// Reclaim inline media from idle panes while their pool exceeds its ceiling.
+/// A pane only revisits its share on decode, so a growing session can leave idle panes
+/// above their current share. Skip busy panes and return the bytes reclaimed.
 pub(crate) fn trim_panes_over_pool_ceiling<'a>(
     pool: &super::media::InlineMediaPool,
     panes: impl IntoIterator<Item = &'a PaneState>,
@@ -195,11 +154,7 @@ pub const STALL_SAMPLES_BEFORE_CANCEL: u8 = 2;
 
 /// Whether a sample is due, advancing the timestamp when it is.
 ///
-/// Split out from [`sample_retention_if_due`] so the cadence is testable
-/// without a tracing subscriber. Folding it into the caller made both its
-/// tests pass vacuously: with no subscriber installed the level guard is
-/// false, so every assertion sat behind an early return and the tests stayed
-/// green against any interval bug.
+/// Reclaim and accounting follow this cadence even when memory logging is off.
 #[must_use]
 pub fn retention_sample_due(last_sample: &mut Option<Instant>, now: Instant) -> bool {
     if last_sample.is_some_and(|last| now.duration_since(last) < RETENTION_SAMPLE_INTERVAL) {
@@ -315,43 +270,6 @@ pub fn charge_classes(
     }
 }
 
-/// Sample and log retention if the interval has elapsed.
-///
-/// Returns `true` when a sample was taken, so callers can pin the cadence in
-/// tests without waiting on a wall clock.
-///
-/// Two guards keep this off the hot path. It runs only when the `memory`
-/// target is actually recording at debug level, so a caller pays one level
-/// check and nothing else; and it samples on an interval rather than every
-/// call.
-///
-/// `App::sample_pane_retention` does not route through this. That path
-/// applies the same interval to a wider pass — one that reclaims memory and
-/// charges the governor as well as logging — so it takes the cadence itself
-/// and keeps the level check around the log lines alone. This entry point
-/// remains for callers that want logging only, with both guards attached.
-///
-/// Panes whose parser lock is contended are skipped rather than waited on: a
-/// diagnostic must never stall the thread it is reporting from.
-pub fn sample_retention_if_due<'a>(
-    last_sample: &mut Option<Instant>,
-    now: Instant,
-    panes: impl IntoIterator<Item = (&'a str, &'a PaneState)>,
-) -> bool {
-    if !tracing::enabled!(target: "memory", tracing::Level::DEBUG) {
-        // When: tracing has no memory-target reader at debug level; this walk
-        // exists only to produce those lines, so it would measure for nobody.
-        return false;
-    }
-    if !retention_sample_due(last_sample, now) {
-        // When: retention_sample_due says the interval has not elapsed; the walk
-        // takes every parser lock and is far too costly to repeat per call.
-        return false;
-    }
-    log_sampled_panes(panes);
-    true
-}
-
 /// Measure and log each pane, then the session total.
 ///
 /// Separate from the gating so it can be exercised directly: contended panes
@@ -406,16 +324,6 @@ pub fn log_sampled_panes<'a>(
 }
 
 impl super::App {
-    /// Sample every window's panes into the memory log, at most once per
-    /// [`RETENTION_SAMPLE_INTERVAL`].
-    ///
-    /// Called from the idle-wake path, which is also what governs idle CPU, so
-    /// both guards in [`sample_retention_if_due`] matter here: a default
-    /// session pays a single level check per wake and nothing more.
-    ///
-    /// Labels carry the window and pane id so a line identifies which pane it
-    /// describes — a total with no owner tells an operator a number without
-    /// telling them where to look.
     /// Charge every owned pane's retention into the governor.
     ///
     /// Measure and charge are the same figure by construction: the amount

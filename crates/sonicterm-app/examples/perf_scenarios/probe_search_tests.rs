@@ -182,6 +182,47 @@ fn dense_pulses_require_cursor_progress_for_receipts_and_edit_admission() {
     assert!(probe.search_trial.as_ref().unwrap().receipt.is_none());
 }
 
+/// A sparse edit must not race a separately delivered final newline. The marker text and
+/// carriage return leave the cursor on the same row; only the line feed finishes the burst.
+#[test]
+fn search_history_revision_edit_waits_for_the_last_scroll() {
+    let (mut probe, pane) = super::super::probe_tests::typing_probe("S8", "history");
+    probe.role_panes.push(pane);
+    let parser = Arc::clone(&probe.role_pane(0).unwrap().parser);
+    // Match the sparse plan's retention so the final scroll grows history rather than evicting.
+    parser.lock().grid_mut().set_scrollback_limit(10_000);
+    assert!(probe.app.__test_advance_pane_parser(pane, &b"seed\r\n".repeat(2048)));
+    assert!(probe.app.run_action(&Action::OpenSearch));
+    let main = probe.app.main_mut().unwrap();
+    let tab = main.tabs.active_index();
+    let field = main.tab_states[tab].search.as_mut().unwrap();
+    field.set_query("~s", parser.lock().grid());
+    let before = field.work();
+    probe.search_trial = Some(SearchTrial {
+        case: SearchCase::RevisionEdit,
+        before,
+        dense: None,
+        stimulus: None,
+        redraw_withheld: false,
+        deadline: Instant::now() + Duration::from_secs(5),
+        presented: None,
+        receipt: None,
+    });
+    let start = parser.lock().grid().scrollback_len();
+    let batch =
+        format!("\r\nbatch-a\r\nbatch-b\r\nbatch-c\r\nbatch-d\r\n{}", workload::SEARCH_PULSES[1]);
+    for part in [batch.as_bytes(), b"\r"] {
+        assert!(probe.app.__test_advance_pane_parser(pane, part));
+        assert!(probe.defer_search_redraw());
+        assert_eq!(parser.lock().grid().scrollback_len(), start + 5);
+        assert_eq!(probe.ready_search_edit(), Ok(None), "the marker line is not complete");
+    }
+    assert!(probe.app.__test_advance_pane_parser(pane, b"\n"));
+    assert_eq!(parser.lock().grid().scrollback_len(), start + 6);
+    assert_eq!(probe.ready_search_edit(), Ok(Some(true)));
+    assert!(probe.search_trial.as_ref().unwrap().receipt.is_none());
+}
+
 /// Feed the complete role stream through a real parser. The absolute sentinel stays fixed
 /// while every marker and the selected match move relative to the retained history.
 #[test]

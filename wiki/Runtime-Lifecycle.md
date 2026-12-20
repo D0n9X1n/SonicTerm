@@ -170,8 +170,10 @@ The app then:
 6. replays queued OS-drag payloads;
 7. records `Ready` breadcrumbs.
 
-The performance harness's `startup` phase ends at the first `about_to_wait`
-after any successful main-window presentation. That barrier does not prove
+The performance harness starts `startup` just before building the App. First
+present ends when the first successful main redraw returns. Startup wall time
+also includes the first `about_to_wait` after that presentation, including any
+warm-pool work in that pass. That barrier does not prove
 usable content or warm reuse. The hosted macOS [launch checkpoint](Development-and-Release#comparing-adjacent-commits)
 records process creation, native visibility, terminal content, shell readiness
 and echo separately. Content and echo require the same active pane, parser,
@@ -407,10 +409,9 @@ is the last-attempt clock. On hardware, streaming is paced from `stream_clock`,
 which a settled input attempt that presented nothing does not advance; timeout,
 contention, software and every other outcome stay paced by attempts.
 `request_redraw(&self)` remains a native pass-through. Software degradation is resolved from global policy at decision time.
-A pre-lock collector callback Acquire-loads pane identities before either lock
-family. Completion consumes only its owner's captured cause/output identities,
-never a sibling's or a later publication. Visible output controls burst pacing;
-hidden generations can be observed without visiting parser/media state.
+Visible output controls burst pacing. Each attempt captures its window's cause
+generations and the synchronized-output reset counts from the projected views.
+Completion cannot spend another window's causes or credit a later publication.
 
 `RedrawRequested` can still be delayed to the next frame boundary. Hardware
 uses the monitor period. Resolved degradation uses 25 ms, or 83.333 ms during
@@ -451,8 +452,8 @@ or frames actually presented.
 Command badges use the existing six-second threshold for inactive running tabs and
 three-second lifetime for completed commands, including the active tab. Each timer
 captures its window, stable tab id, and command identity; a close, transfer, status
-replacement, or activation cannot spend another tab's old deadline. The pre-lock
-frame snapshot also captures future badge transitions before rendering samples them;
+replacement, or activation cannot spend another tab's old deadline. The attempt
+also captures future badge transitions before rendering samples them;
 the wait fold consumes due entries before replacing them. A transition crossed
 during rendering or an unrelated event therefore still schedules its owner, without
 re-arming a past deadline. Each transition marks only its owner's
@@ -476,21 +477,22 @@ See [Rendering Modes](Rendering-Modes).
 Device-stop reporting runs before visibility/topology suppression through an assembly-free one-time report seam;
 a stopped generation contributes no frame deadlines.
 
-Both roles collect only validated visible frame sources, with owned handles
-outliving the parser guards through ordinary borrows. Hidden image lists are not
-visited or copied; all-pane retention/accounting walks are unchanged. Parser guards
-are acquired first, followed by separate visible-image snapshots. One unavailable
-visible lock defers the complete frame and sets that window's `retry_not_before` to the failed
-attempt time plus its effective frame period. This floor is separate from the
-last-frame timestamp and is combined with normal pacing. Input or redraw events
-before it cannot bypass or extend it. A due failed attempt rearms from that
-attempt; coherent collection clears it before renderer-specific retries, and
-window removal discards it. Successful guards are lent to
-`GpuRenderer::render_releasing` and released when assembly ends, before
-presentation. A presented frame's receipts become the window's single pending set,
-applied at its next successful collection after viewport reconciliation. Every
-other outcome, a hidden, parked or stopped window, and a contended or invalid
-collection keep the set. No blocking lock or unconditional heartbeat is added.
+Main and child windows validate the visible layout and project installed text
+snapshots without probing a parser. They use `try_snapshot` only for visible
+image stores. A missing text view or images ahead of the matching text leave
+the frame pending without a contention retry. A busy image store defers the
+whole frame and sets `retry_not_before` to the attempt time plus the window's
+effective frame period. This floor is separate from normal pacing. Early input
+or redraw events cannot bypass or extend it. Another miss when due rearms it.
+A complete projection clears it before renderer-specific retries; removing the
+window discards it. Hidden image lists are not visited during redraw.
+
+`GpuRenderer::render_snapshot_releasing` releases image snapshots after assembly,
+before presentation. Only a newly presented frame can acknowledge drawn rows.
+The app checks receipts against the submitted views and passes per-row dirty
+generation limits to the producer. The producer checks the live owner and screen
+before clearing rows. Newer writes remain dirty. No blocking redraw lock or
+unconditional heartbeat is needed.
 
 ### Config reload and save
 
@@ -595,6 +597,13 @@ About or Memory Usage windows do not count. No extra timer or thread is needed.
 Adoption is last-in, first-out. Warm windows stay
 outside the window registry and have no resource owner until promoted.
 
+On macOS Metal, a spare on the shared device builds its window, surface, fonts,
+atlases and renderer without configuring drawables. Configuring them can wait
+for the active window’s GPU work. Adoption configures the accepted size before
+commit, even when the size did not change. Device recovery configures every
+replacement surface, including pooled ones. A fresh child keeps its initial
+metrics at the same scale; a scale change or promotion forces a rebuild.
+
 The first pass and runtime smoke use ordinary sizing. On macOS, a zero target
 defers first registration but does not stop an existing monitor. Later passes
 apply pending [memory pressure](Memory) only when the device accepts work and
@@ -693,7 +702,7 @@ without this key-chord guard.
 
 A queued redraw from a closed pane contains only `WindowId`. If that window
 still exists, it may request one harmless extra frame. If the id is stale, the
-event loop ignores it. The removed pane can no longer contribute `PaneRender`.
+event loop ignores it. The removed pane can no longer contribute a `FramePane`.
 
 ### Clean process exit
 

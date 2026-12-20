@@ -78,16 +78,6 @@ impl Color {
         )
     }
 
-    /// Return channels as straight sRGB RGBA floats with the supplied alpha.
-    pub fn to_rgba_f32(self, alpha: f32) -> [f32; 4] {
-        [
-            f32::from(self.red) / 255.0,
-            f32::from(self.green) / 255.0,
-            f32::from(self.blue) / 255.0,
-            alpha,
-        ]
-    }
-
     /// Return channels as linear-light RGBA floats with the supplied alpha.
     pub fn to_rgba_f32_linear(self, alpha: f32) -> [f32; 4] {
         fn srgb_to_linear(channel: u8) -> f32 {

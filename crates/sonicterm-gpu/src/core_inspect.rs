@@ -529,20 +529,6 @@ impl GpuRenderer {
 }
 
 impl GpuRenderer {
-    /// Test hook: resident glyph tiles that hold colour pixels, so a native test can tell a colour
-    /// face resolved before it compares colour tiles.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn __test_resident_color_tiles(&self) -> usize {
-        self.glyph_atlas
-            .resident_tile_keys()
-            .into_iter()
-            .filter(|key| self.glyph_atlas.get(*key).is_some_and(|info| info.is_color))
-            .count()
-    }
-}
-
-impl GpuRenderer {
     /// Test hook: the alpha census of `character`'s resident colour tile, read from the CPU atlas,
     /// so a native test can assert the colour glyph it selected holds translucent edge pixels.
     #[doc(hidden)]

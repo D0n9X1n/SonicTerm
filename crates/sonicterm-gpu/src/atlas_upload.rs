@@ -63,9 +63,6 @@ pub struct AtlasUpload {
     color_view: wgpu::TextureView,
     #[allow(dead_code)] // The glyph bind group owns nearest-filtering policy for both views.
     nearest_sampler: wgpu::Sampler,
-    #[allow(dead_code)]
-    // The image bind group owns linear-filtering policy independently of glyphs.
-    linear_sampler: wgpu::Sampler,
     binding_kind: AtlasBindingKind,
     bind_group: wgpu::BindGroup,
     width: u32,
@@ -193,7 +190,6 @@ impl AtlasUpload {
             coverage_view,
             color_view,
             nearest_sampler,
-            linear_sampler,
             binding_kind,
             bind_group,
             width,

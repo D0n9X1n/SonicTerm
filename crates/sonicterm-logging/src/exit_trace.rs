@@ -203,19 +203,6 @@ pub fn exit_with(code: i32, reason: &str) -> ! {
     std::process::exit(code);
 }
 
-#[doc(hidden)]
-/// Test bridge: reset the recorded reason. Used by exit_trace tests
-/// to avoid cross-test leakage of the global atomic.
-pub fn __test_reset_reason() {
-    REASON.store(ExitReason::Clean as u8, Ordering::SeqCst);
-}
-
-#[doc(hidden)]
-/// Test bridge: read the recorded reason without consuming it.
-pub fn __test_reason() -> u8 {
-    REASON.load(Ordering::SeqCst)
-}
-
 #[cfg(test)]
 #[path = "exit_trace_tests.rs"]
 mod exit_trace_tests;

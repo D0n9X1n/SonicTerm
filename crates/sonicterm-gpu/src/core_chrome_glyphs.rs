@@ -11,7 +11,7 @@ pub struct TabTitleGlyphDebug {
 }
 
 /// Snapshot of one pane's layout in raster pixels, captured at the
-/// end of each `render()` call. Used by [`GpuRenderer::pixel_to_cell`]
+/// end of each `render()` call. Used by [`GpuRenderer::pixel_to_pane_cell`]
 /// to (a) figure out which pane was clicked and (b) reconstruct
 /// that pane's `snapped_cell_x` edge cache on-demand so the column
 /// search uses the same device-pixel-snapped edges the renderer drew.

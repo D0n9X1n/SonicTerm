@@ -1,26 +1,13 @@
-//! Debug-only invariant probes for the concurrency land-mines documented in
-//! CLAUDE.md §4.
-//!
-//! These helpers exist so that violations of the rules trip in tests rather
-//! than as production deadlocks / CPU pin / dropped frames. Projection probes are
-//! test-only; the other debug assertions compile out of shipping builds.
-//!
-//! Three invariants are guarded:
+//! Guard native redraw and PTY coalescing in tests and debug builds.
 //!
 //! 1. **Native redraw never acquires a parser.** Test and test-support builds scope
 //!    the entire event and reject even an unsuccessful parser probe. The renderer
 //!    reads installed text and takes only nonblocking image snapshots.
 //!
-//! 2. **PTY-thread redraw coalescer respects a minimum interval.** §4 /
-//!    bound consecutive redraw requests apart so the OS does not flag the app
-//!    as unresponsive. [`RedrawCoalescerProbe`] is a debug-only tracker that
+//! 2. **Timer-driven PTY redraws respect a minimum interval.** Space requests apart so the OS
+//!    stays responsive. [`RedrawCoalescerProbe`] is a debug-only tracker that
 //!    panics if two consecutive `note_redraw()` calls land closer than the
 //!    configured minimum.
-//!
-//! 3. **PTY burst flag is a monotonically-increasing generation counter.** §4
-//!    replaced the original `bool input_dirty` with a `AtomicU32`
-//!    that only ever goes up. [`debug_assert_burst_gen_monotonic`] verifies
-//!    that a sampled generation value never went backwards.
 
 use std::time::Duration;
 #[cfg(debug_assertions)]
@@ -61,17 +48,6 @@ impl Drop for ProjectionScope {
 #[cfg(any(test, feature = "test-support"))]
 pub(super) fn parser_attempt() {
     assert!(!PROJECTING.get(), "parser acquisition during projection");
-}
-
-/// Type-check a nonblocking mutex result for compatibility callers. Native redraws
-/// cannot use this helper as authorization to probe a parser.
-#[inline]
-pub fn assert_render_try_lock<T>(_guard_result: &Option<parking_lot::MutexGuard<'_, T>>) {}
-
-/// Reject a blocking render-path parser lock in debug builds.
-#[inline]
-pub fn assert_render_lock_forbidden() {
-    debug_assert!(false, "lock() called from render path is forbidden — use installed text");
 }
 
 // ---------------------------------------------------------------------------
@@ -156,24 +132,4 @@ impl RedrawCoalescerProbe {
             self.last = Some(now);
         }
     }
-}
-
-// ---------------------------------------------------------------------------
-// 3. PTY burst generation counter monotonicity invariant
-// ---------------------------------------------------------------------------
-
-/// Check the legacy 32-bit burst-counter contract for callers that still use it.
-///
-/// Production output identities are pane-owned 64-bit generations published
-/// after complete VT batches; this compatibility helper does not own them.
-///
-/// Release builds skip the check.
-#[inline]
-#[allow(unused_variables)]
-pub fn debug_assert_burst_gen_monotonic(prev: u32, new: u32) {
-    debug_assert!(
-        new >= prev,
-        "PTY burst generation counter went backwards: {prev} -> {new} \
-         (the counter must be monotonic)"
-    );
 }

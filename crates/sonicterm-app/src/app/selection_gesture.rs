@@ -492,21 +492,8 @@ impl WindowState {
         count
     }
 
-    /// Compute the selection for a multi-click `count` (1 = point, 2 =
-    /// word, 3 = line) at grid `(row, col)` using THIS window's active
-    /// pane grid. Locks that pane's parser only long enough to read the
-    /// grid and build the (Copy) `Selection`, then drops it — so the
-    /// caller never holds a grid lock across the selection assignment /
-    /// redraw (CLAUDE.md §4). Falls back to a point selection when there
-    /// is no active pane or the parser is busy. A local press binds through
-    /// `begin_local_selection` instead, which fails closed on a busy parser.
-    /// Convert a VIEWPORT row (0 = top visible row, from `pixel_to_cell`) to
-    /// a scrollback-ABSOLUTE row for THIS window's active pane, so a
-    /// `Selection` tracks the same TEXT as the viewport scrolls. Same
-    /// `try_lock`-then-drop discipline as [`Self::multi_click_selection`]
-    /// (CLAUDE.md §4). Returns `None` when the pane is missing or the parser
-    /// is busy; a caller must then bind nothing rather than treat the
-    /// viewport row as absolute.
+    /// Resolve a viewport row and its selection identity under one nonblocking parser guard.
+    /// A missing or busy pane cannot supply an absolute row.
     pub fn viewport_row_selection_state(
         &self,
         viewport_row: u16,
@@ -526,54 +513,6 @@ impl WindowState {
         );
         drop(guard);
         Some(state)
-    }
-
-    /// Absolute scrollback row under a viewport row of the active pane.
-    ///
-    /// Selections are anchored in absolute coordinates so they survive the
-    /// viewport scrolling underneath them. `None` once the pane or its grid is
-    /// unavailable.
-    pub fn viewport_row_to_abs(&self, viewport_row: u16) -> Option<u64> {
-        self.viewport_row_selection_state(viewport_row).map(|state| state.0)
-    }
-
-    /// Selection produced by a click streak: word at two, line at three.
-    ///
-    /// The result carries the grid's content state, so a later paste can tell
-    /// whether the text it covers still stands. Any pane or lock failure
-    /// degrades to a bare caret selection rather than a stale range.
-    pub fn multi_click_selection(&self, count: u8, abs_row: u64, col: u16) -> Selection {
-        let Some(pane_id) =
-            self.tab_states.get(self.tabs.active_index()).map(|tab_state| tab_state.active_pane)
-        else {
-            // When: no `tab_states` entry backs the active index, so there is no
-            // pane whose grid could widen the click into a word or line.
-            return Selection::new(abs_row, col);
-        };
-        let Some(pane) = self.panes.get(&pane_id) else {
-            // When: `pane_id` no longer resolves in `panes`, so the grid it named
-            // is gone and only the caret position stays meaningful.
-            return Selection::new(abs_row, col);
-        };
-        let Some(guard) = pane.parser.try_lock() else {
-            // When: `try_lock` finds the parser busy with PTY output; yield rather
-            // than block the input path, keeping the click a plain caret.
-            return Selection::new(abs_row, col);
-        };
-        let grid = guard.grid();
-        let sel = match count {
-            2 => Selection::word_at(grid, abs_row, col),
-            3 => Selection::line_at(grid, abs_row),
-            _ => Selection::new(abs_row, col),
-        }
-        .with_content_state(
-            pane_id,
-            grid.content_seq(),
-            grid.is_alt(),
-            grid.scrollback_evicted(),
-        );
-        drop(guard);
-        sel
     }
 
     /// Cell-mode drag for this window's active pane with an exact content fingerprint.
@@ -602,63 +541,6 @@ impl WindowState {
             .with_content_fingerprint(grid);
         drop(guard);
         Some(selection)
-    }
-
-    /// Word-mode drag for THIS window's active pane: union of the word at the
-    /// scrollback-ABSOLUTE `anchor` cell and the word at the cursor cell.
-    /// `cursor_viewport_row` is converted to an absolute row inside the same
-    /// lock. Returns `None` when there is no active pane or the parser is
-    /// busy, so the child-window mouse path SKIPS the move rather than
-    /// shrinking an anchored word/line selection. Same `try_lock`-then-drop
-    /// discipline as [`Self::multi_click_selection`] (CLAUDE.md §4).
-    pub fn word_drag_selection(
-        &self,
-        anchor: (u64, u16),
-        cursor_viewport_row: u16,
-        col: u16,
-    ) -> Option<Selection> {
-        let pane_id =
-            self.tab_states.get(self.tabs.active_index()).map(|tab_state| tab_state.active_pane)?;
-        let pane = self.panes.get(&pane_id)?;
-        let guard = pane.parser.try_lock()?;
-        let grid = guard.grid();
-        let view_top = pane.resolved_view_top(grid);
-        let cursor_abs = view_top + cursor_viewport_row as u64;
-        let sel = Selection::word_drag(grid, anchor, (cursor_abs, col)).with_content_state(
-            pane_id,
-            grid.content_seq(),
-            grid.is_alt(),
-            grid.scrollback_evicted(),
-        );
-        drop(guard);
-        Some(sel)
-    }
-
-    /// Line-mode drag for THIS window's active pane: whole rows from the
-    /// scrollback-ABSOLUTE `anchor_row` to the cursor row inclusive.
-    /// `cursor_viewport_row` is converted to an absolute row inside the lock.
-    /// Returns `None` when the pane is missing or the parser is busy (see
-    /// [`Self::word_drag_selection`]).
-    pub fn line_drag_selection(
-        &self,
-        anchor_row: u64,
-        cursor_viewport_row: u16,
-    ) -> Option<Selection> {
-        let pane_id =
-            self.tab_states.get(self.tabs.active_index()).map(|tab_state| tab_state.active_pane)?;
-        let pane = self.panes.get(&pane_id)?;
-        let guard = pane.parser.try_lock()?;
-        let grid = guard.grid();
-        let view_top = pane.resolved_view_top(grid);
-        let cursor_abs = view_top + cursor_viewport_row as u64;
-        let sel = Selection::line_drag(grid, anchor_row, cursor_abs).with_content_state(
-            pane_id,
-            grid.content_seq(),
-            grid.is_alt(),
-            grid.scrollback_evicted(),
-        );
-        drop(guard);
-        Some(sel)
     }
 }
 

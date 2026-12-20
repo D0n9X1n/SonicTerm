@@ -26,24 +26,26 @@ flowchart LR
 ```
 
 `sonicterm-render-model` is the renderer-independent boundary. For each visible
-pane, the app supplies a `PaneRender` with grid, pane rectangle, viewport,
+pane, the app supplies a `FramePane` with a frozen grid, pane rectangle, viewport,
 cursor, focus, scrollbar, broadcast, and inline-image state. Production passes
 UI state as explicit arguments; `RenderInputs` remains a public compatibility
 type, not the production entrypoint. `sonicterm-gpu::core::GpuRenderer` owns frame
 assembly and dispatches its private presenter. Grid, config, and UI types reach it
 through the unchanged whole-crate `render_model::boundary` re-exports. The public
 `TextPipeline`, both `Painter` traits, and `RenderInputs` remain compatibility
-surfaces; none replaces the production `PaneRender` and explicit-argument path.
+surfaces; none replaces the production `FramePane` and explicit-argument path.
 Fresh production renderers leave the compatibility-only async-loader slot as `None`.
 An explicit `set_async_loader(())` still records `Some(())`, observable through
 `async_loader()`, but starts no font work. FontStack's own fallback resolution and
 the device-state wakers remain unchanged.
 
-The app uses non-blocking `try_lock` for every visible pane parser. If any pane
-is busy, it defers the frame instead of presenting a mixture of old and new pane
-state. The renderer's metadata-only `FramePlan` fixes clips and viewport row
-slots before shaping; assembly keeps the borrowed grids and parser guards and
-releases them before presentation, and CPU atlas/cache mutation remains stateful.
+Main and child windows project installed text snapshots on `RedrawRequested`.
+Neither probes nor locks a parser. Each visible pane's image store supplies its
+list and revision together through `try_snapshot`. A busy store defers the whole
+frame. `FramePlan` fixes clips and viewport row slots before shaping.
+`GpuRenderer::render_snapshot_releasing` borrows the panes for assembly and
+releases the image snapshots before presentation. CPU atlas and cache updates
+remain stateful.
 
 ### Complete-row alignment
 
@@ -665,8 +667,11 @@ untracked (it draws and caches nothing), so the cache's reported storage stays
 within its 512 MiB per-renderer envelope after every change. Dirt drops no glyph
 row: changed content misses by itself. `LineQuadCache` keeps one
 background/decoration projection per `(pane id, absolute row)`, validated by a
-row hash that includes the viewport slot and selection overlap; dirty rows
-invalidate their absolute entries and it clears at capacity.
+row hash that includes the viewport slot and selection overlap. It reuses the
+nonzero content key staged by the glyph pass for this pane and slot, including
+background colors and inverse video. If the slot is empty or the pane is
+untracked, it hashes the cells directly. Dirty rows invalidate their absolute
+entries and the cache clears at capacity.
 
 There is no shape-result cache below the row cache: the content-keyed row cache
 already replays a repeated row, and a row it misses is shaped again. Two chrome

@@ -17,6 +17,25 @@ fn row_quad_hash_cells_accepts_cluster_storage() {
     assert_ne!(hash, 0);
 }
 
+// An unstaged slot is Some(0), not None. Both require the full cell walk,
+// even for a wide viewport; a nonzero key must skip that walk on every row.
+#[test]
+fn present_work_zero_slot_falls_back_to_full_width_cell_hashing() {
+    let row = vec![Cell::default(); 281];
+    let hashes = |staged_key| {
+        BACKGROUND_HASH_CELLS.set(0);
+        for slot in 0..56 {
+            let _ = row_quad_hash_with_staged_key(
+                0, slot, &row, staged_key, 1, 10.0, 20.0, 0.0, 0.0, 2810.0, 1120.0, None,
+            );
+        }
+        BACKGROUND_HASH_CELLS.get()
+    };
+    assert_eq!(hashes(None), 56 * row.len());
+    assert_eq!(hashes(Some(0)), 56 * row.len());
+    assert_eq!(hashes(Some(1)), 0);
+}
+
 /// Projected background rows cannot reuse screen coordinates from a different viewport slot.
 #[test]
 fn projected_row_hash_distinguishes_viewport_slots_for_the_same_absolute_row() {

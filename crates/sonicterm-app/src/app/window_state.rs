@@ -62,12 +62,7 @@ pub struct WindowState {
     /// `if let Some(w) = ws.window.as_ref()` or early-returns via
     /// `ws.window.as_ref()?` when the window is gone.
     pub window: Option<Arc<Window>>,
-    /// Per-window wgpu renderer. `Some(_)` once `do_resumed` (main
-    /// window) or `create_child_window` (torn-out) populates it.
-    /// the main window's renderer now lives here too —
-    /// the legacy `App.renderer` field was deleted. Read through
-    /// [`Self::renderer`] / [`Self::renderer_mut`] which unwrap (always
-    /// safe after `do_resumed`).
+    /// The renderer is absent until the native window has been initialized.
     pub renderer: Option<GpuRenderer>,
     pub tabs: TabBar,
     pub tab_states: Vec<TabState>,
@@ -224,17 +219,7 @@ pub struct WindowState {
     /// pruned opportunistically on the next render.
     pub scrollbar_vis: HashMap<u64, scrollbar_visibility::ScrollbarVisState>,
     pub pending_tear_out_timing: Option<TearOutTiming>,
-    /// Test-only mirror of the renderer's `drag_chip` overlay.
-    /// Production code leaves this `None`. Headless tests use
-    /// `App::__test_set_window_drag_chip_marker` to flip it `Some(true)`
-    /// before calling [`App::cancel_drag_session`], then assert it is
-    /// `Some(false)` afterward via `App::__test_window_drag_chip_marker`.
-    /// `cancel_drag_session` flips this in lock-step with the real
-    /// `renderer.set_drag_chip(None)` call (when `Some(_)`), so the test
-    /// observes the SAME loop iteration the production path runs — if
-    /// someone deletes the per-window iteration the marker stays `Some(true)`
-    /// and the test fails. Headless windows have `renderer: None`, so this seam
-    /// is their only way to observe `set_drag_chip(None)`.
+    /// Optional headless mirror cleared in the same pass as the renderer drag chip.
     pub test_drag_chip_marker: Option<bool>,
     /// Test-only renderer-focus marker. Headless child windows have
     /// `renderer: None`, so focus lifecycle regression tests seed this marker
@@ -610,15 +595,6 @@ impl WindowState {
             .expect("WindowState::renderer() called before do_resumed populated it")
     }
 
-    /// Mutable counterpart of [`Self::renderer`]. Same panic semantics.
-    #[inline]
-    #[track_caller]
-    pub fn renderer_mut(&mut self) -> &mut GpuRenderer {
-        self.renderer
-            .as_mut()
-            .expect("WindowState::renderer_mut() called before do_resumed populated it")
-    }
-
     /// Remove a pane from this renderer owner and release both row-cache parts.
     ///
     /// Detach paths use the same seam as permanent close: once a pane leaves this
@@ -760,12 +736,7 @@ impl WindowState {
         }
     }
 
-    /// — intra-window tab reorder that keeps `tabs` and
-    /// `tab_states` in lock-step. Extracted from `window_event.rs`'s
-    /// main-window `ReorderTab` branch so the production path and the
-    /// regression tests exercise the SAME code.
-    ///
-    /// Semantics match `tab_transfer::reorder_within`:
+    /// Reorder tabs and their pane trees together within this window.
     /// - `from` out of range → no-op.
     /// - `to` clamped to `len - 1` (— drop-past-last must land at
     ///   the end, not silently no-op like `TabBar::reorder` does).

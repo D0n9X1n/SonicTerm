@@ -322,7 +322,6 @@ pub(super) const NON_PARSER_LOCKS: &[(&str, &str, usize)] = &[
     ("os_drag_bridge.rs", "proxy_slot()", 2),
     ("os_drag_bridge.rs", "tab_queue()", 2),
     ("os_drag_bridge.rs", "file_queue()", 2),
-    ("os_drag.rs", "inner", 2),
     ("taskbar_progress.rs", "slot", 2),
     ("taskbar_progress.rs", "thread_slot", 1),
     // A posted clipboard job's one-shot slot: `take` and the length-only `Debug`.
@@ -373,8 +372,8 @@ pub(super) const NON_PARSER_LOCKS: &[(&str, &str, usize)] = &[
     ("app/mcp/dispatch.rs", "inbox", 2),
     // A test's replacement recheck interval, read once per `wait_for`.
     ("app/mcp/tools_read.rs", "recheck_override", 1),
-    ("app/os_drag.rs", "snapshots", 6),
-    ("app/os_drag.rs", "moved", 2),
+    // The native drop registry protects published bar geometry, not pane parsers.
+    ("app/os_drag.rs", "snapshots", 5),
     ("app/os_drag.rs", "ended", 3),
     ("app/pty_test_support.rs", "output", 3),
     ("app/redraw_target.rs", "redraw_target", 1),

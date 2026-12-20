@@ -60,8 +60,10 @@ impl App {
                         DestinationUnwind::warm(warm, DestinationDisposition::RetireWarm),
                     ));
                 }
-                if !warm.renderer.device_accepts_gpu_work() {
-                    // When: `device_accepts_gpu_work` fails, retire the adopted spare.
+                if !warm.renderer.activate_warm_surface()
+                    || !warm.renderer.device_accepts_gpu_work()
+                {
+                    // When: activation or device_accepts_gpu_work fails, retire the hidden spare.
                     return Err(DestinationFailure::new(
                         ChildRendererOrigin::WarmPool,
                         TearOutStage::RendererConfigure,

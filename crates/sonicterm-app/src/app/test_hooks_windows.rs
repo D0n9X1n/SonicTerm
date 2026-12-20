@@ -185,16 +185,6 @@ impl App {
         id
     }
 
-    /// Test-only: inspect drag-gesture residue on a specific
-    /// child window so an integration test can assert
-    /// [`Self::cancel_drag_session`] clears EVERY window's state, not
-    /// just the main one.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_child_pressed_tab(&self, id: WindowId) -> Option<Option<usize>> {
-        self.registry.windows.get(&id).map(|child| child.pressed_tab)
-    }
-
     /// Test seam: whether a window is tracking a held mouse button.
     ///
     /// `None` when `id` names no tracked window, which distinguishes an
@@ -203,125 +193,6 @@ impl App {
     #[cfg(any(test, feature = "test-support"))]
     pub fn __test_child_mouse_down(&self, id: WindowId) -> Option<bool> {
         self.registry.windows.get(&id).map(|window| window.mouse_down)
-    }
-
-    /// Test seam: whether a window has a tab drag in progress.
-    ///
-    /// `None` when `id` names no tracked window.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_child_has_drag_session(&self, id: WindowId) -> Option<bool> {
-        self.registry.windows.get(&id).map(|window| window.drag_session.is_some())
-    }
-
-    /// Test seam: whether a window is a drop target for the current drag.
-    ///
-    /// `None` when `id` names no tracked window.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_child_has_drag_target(&self, id: WindowId) -> Option<bool> {
-        self.registry.windows.get(&id).map(|window| window.drag_target.is_some())
-    }
-
-    /// Test-only: seed the headless drag-chip
-    /// marker on a window so a subsequent [`Self::cancel_drag_session`]
-    /// can be observed to have cleared it. Returns `false` if the window
-    /// id is unknown. The marker is the cross-platform stand-in for
-    /// `renderer.set_drag_chip(_)` on `renderer: None` test windows —
-    /// production code flips it in the same loop iteration as the real
-    /// renderer call, so the assertion fails if the per-window iteration
-    /// is ever removed.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_set_window_drag_chip_marker(&mut self, id: WindowId, present: bool) -> bool {
-        if let Some(window) = self.registry.windows.get_mut(&id) {
-            window.test_drag_chip_marker = Some(present);
-            true
-        } else {
-            // When: `windows` tracks no entry for this id, so no drag-chip marker
-            // could be seeded and the caller is told the seam did nothing.
-            false
-        }
-    }
-
-    /// Test-only: read the drag-chip marker for
-    /// a window. `None` ⇒ window absent OR marker never seeded;
-    /// `Some(true)` ⇒ marker set & not yet cleared by cancel;
-    /// `Some(false)` ⇒ marker was set and cancel ran on this window.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_window_drag_chip_marker(&self, id: WindowId) -> Option<bool> {
-        self.registry.windows.get(&id).and_then(|window| window.test_drag_chip_marker)
-    }
-
-    /// Test-only convenience: same as
-    /// `Self::__test_set_window_drag_chip_marker` but for the
-    /// synthetic main window (id from [`synthetic_main_window_id`]).
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_set_main_drag_chip_marker(&mut self, present: bool) -> bool {
-        self.__test_set_window_drag_chip_marker(synthetic_main_window_id(), present)
-    }
-
-    /// Test-only convenience: read the main window's drag-chip marker.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_main_drag_chip_marker(&self) -> Option<bool> {
-        self.__test_window_drag_chip_marker(synthetic_main_window_id())
-    }
-
-    /// Test-only: seed drag-gesture residue on a specific child
-    /// window — `pressed_tab`, `mouse_down`, and a synthetic
-    /// `drag_session` — without driving a real winit pointer event
-    /// sequence. Returns true on success.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_seed_child_drag_residue(
-        &mut self,
-        id: WindowId,
-        pressed_tab: Option<usize>,
-        mouse_down: bool,
-        with_drag_session: bool,
-    ) -> bool {
-        let Some(child) = self.registry.windows.get_mut(&id) else {
-            // When: `windows` tracks no entry for this id, so there is no child
-            // state to seed drag residue onto.
-            return false;
-        };
-        child.pressed_tab = pressed_tab;
-        child.mouse_down = mouse_down;
-        if with_drag_session {
-            child.drag_session = child
-                .tabs
-                .tabs()
-                .get(pressed_tab.unwrap_or(0))
-                .map(|tab| crate::tab_drag::DragSession::new(id, tab.id, (0.0, 0.0)));
-        }
-        true
-    }
-
-    /// Test-only: install a frontmost child id without going through a
-    /// real `WindowEvent::Focused(true)` (which requires a winit window).
-    /// `frontmost_window` subsumes a separate focused-child field;
-    /// this kept the old name so the existing regression tests don't
-    /// need touching, but it now drives the unified tracker.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_set_focused_child(&mut self, id: Option<WindowId>) {
-        self.__test_synthetic_main();
-        self.registry.frontmost_window = id;
-    }
-
-    /// Test-only: read back the current frontmost-child id.
-    /// returns `Some(id)` when `frontmost_window` points
-    /// at a non-main entry, mirroring the old `focused_child` semantics.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_focused_child(&self) -> Option<WindowId> {
-        match self.frontmost_kind() {
-            FrontmostKind::Child(id) => Some(id),
-            _ => None,
-        }
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -651,17 +522,6 @@ impl App {
         self.reap_empty_child(id);
     }
 
-    /// Test-only: read the `pending_new_window` flag. Set by the
-    /// `Action::NewWindow` dispatcher arm; consumed by
-    /// `drain_pending_window_creates` (which needs a live
-    /// `ActiveEventLoop` and so can't run in a unit test). The flag
-    /// is the testable seam.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_pending_new_window(&self) -> bool {
-        self.pending_new_window.is_some()
-    }
-
     /// Test seam for deferred in-process tear-out requests.
     #[doc(hidden)]
     #[cfg(any(test, feature = "test-support"))]
@@ -669,23 +529,6 @@ impl App {
         self.pending_tear_out.as_ref().map(|tear_out| {
             (tear_out.source_window, tear_out.source_tab_idx, tear_out.drop_screen_pos)
         })
-    }
-
-    /// test seam: read the `pending_os_teardown` flag set
-    /// by `handle_os_drag_ended` on the `DroppedOnEmpty` branch.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_pending_os_teardown(&self) -> bool {
-        self.pending_os_teardown
-    }
-
-    /// test seam: directly set `pending_os_teardown` so
-    /// the race test can simulate the `DroppedOnEmpty` branch without
-    /// forging a full OS-drag pending state.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_set_pending_os_teardown(&mut self, pending: bool) {
-        self.pending_os_teardown = pending;
     }
 
     /// test seam: drive `drain_pending_os_teardown` from
@@ -713,31 +556,6 @@ impl App {
         self.registry.windows.len().saturating_sub(self.shadow_main_count())
     }
 
-    /// Test-only: install a synthetic `drag_target` so the
-    /// cross-window-merge gate can be exercised without driving a
-    /// live winit cursor through `CursorMoved`.
-    /// Pure decision used by the CursorMoved tear-out branch: would a
-    /// call to `tear_out_tab` right now be a guaranteed no-op (because
-    /// we have only one tab AND no cross-window drop target)? Hoisted
-    /// out of `tear_out_tab` so the CursorMoved caller can decide
-    /// *whether to invoke at all* and, crucially, leave gesture state
-    /// (`pressed_tab`, `mouse_down`) intact when the answer is "yes".
-    /// Without this gate, the production sequence (lone tab → cursor
-    /// crosses tear-out threshold → cursor finally enters another
-    /// window's bar) is impossible: the threshold trip would clear the
-    /// gesture before the user ever reaches a sibling bar.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_set_drag_target(
-        &mut self,
-        target: Option<crate::tab_drag::DropTarget<WindowId>>,
-    ) {
-        self.__test_synthetic_main();
-        if let Some(main) = self.main_mut() {
-            main.drag_target = target;
-        }
-    }
-
     /// Test-only: remove a window from `self.registry.windows` without going through
     /// the production teardown paths, releasing its resource-governor owner
     /// first. Overlay and governor tests use it to model a window that
@@ -763,21 +581,6 @@ impl App {
     #[cfg(any(test, feature = "test-support"))]
     pub fn __test_drop_window_without_release(&mut self, id: WindowId) -> bool {
         self.registry.remove_window(id).is_some()
-    }
-
-    /// Test-only: install a callback
-    /// that fires INSIDE [`Self::cancel_drag_session`], AFTER the
-    /// `self.registry.windows.keys()` snapshot is collected but BEFORE the
-    /// per-id iteration body runs. Lets tests exercise the exact
-    /// `get_mut(&id).else { continue }` race-tolerance branch by
-    /// removing (or inserting) a window in between.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_set_post_snapshot_hook<F>(&mut self, hook: F)
-    where
-        F: FnOnce(&mut App) + Send + 'static,
-    {
-        self.testing.test_post_snapshot_hook = Some(Box::new(hook));
     }
 
     /// Test-only: seed a synthetic tab with one pane that has no PTY
@@ -884,22 +687,6 @@ impl App {
         self.registry.main_window_id = Some(id);
     }
 
-    /// Test-only: pending OS-drag payload count.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_pending_os_drag_payload_count(&self) -> usize {
-        self.interaction.pending_os_drag_payloads.len()
-    }
-
-    /// Test-only: drain queued OS-drag payloads after a synthetic main has
-    /// been inserted. Mirrors the production `do_resumed` drain point without
-    /// constructing a real winit window.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_drain_pending_os_drag_payloads(&mut self) {
-        self.drain_pending_os_drag_payloads();
-    }
-
     /// Test-only: install an `OsDragSink` so [`Self::try_os_drag_handoff`]
     /// can be exercised without going through the platform entry point.
     #[doc(hidden)]
@@ -935,28 +722,6 @@ impl App {
             .and_then(|(window, index)| self.tab_id_at(window, index).map(|tab| (window, tab)));
     }
 
-    /// Test-only: drive the OS-drag handoff path with a forced "cursor
-    /// is outside any window" precondition (trivially true in tests
-    /// since no winit window is created). Returns the same bool as the
-    /// internal implementation: `true` = source-tab was detached,
-    /// `false` = source tab preserved.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_try_os_drag_handoff(&mut self, index: usize) -> bool {
-        self.try_os_drag_handoff(index)
-    }
-
-    /// Test-only: inspect and mutate the drag-gesture state
-    /// (`pressed_tab`, `mouse_down`) so an integration test can
-    /// reproduce the production sequence "tab pressed → cursor
-    /// crosses tear-out threshold → eventually drops on sibling
-    /// window" without needing a live winit `ActiveEventLoop`.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_pressed_tab(&self) -> Option<usize> {
-        self.main().and_then(|main| main.pressed_tab)
-    }
-
     /// Test seam: whether the main window is tracking a held mouse button.
     ///
     /// Reports `false` when no main window exists, so a caller sees the same
@@ -965,31 +730,5 @@ impl App {
     #[cfg(any(test, feature = "test-support"))]
     pub fn __test_mouse_down(&self) -> bool {
         self.main().map(|main| main.mouse_down).unwrap_or(false)
-    }
-
-    /// Test seam: set which tab the main window treats as pressed.
-    ///
-    /// Seeds a synthetic main window first, so a test can drive tab-press
-    /// behavior without a live winit window.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_set_pressed_tab(&mut self, pressed_tab: Option<usize>) {
-        self.__test_synthetic_main();
-        if let Some(main) = self.main_mut() {
-            main.pressed_tab = pressed_tab;
-        }
-    }
-
-    /// Test seam: set whether the main window holds a mouse button.
-    ///
-    /// Seeds a synthetic main window first, so drag gestures can be driven
-    /// without real pointer events.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_set_mouse_down(&mut self, mouse_down: bool) {
-        self.__test_synthetic_main();
-        if let Some(main) = self.main_mut() {
-            main.mouse_down = mouse_down;
-        }
     }
 }

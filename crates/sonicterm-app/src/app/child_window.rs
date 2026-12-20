@@ -3,45 +3,16 @@
 //! operations and the child PTY/VT wiring in `child_tabs`, pointer handling in
 //! `child_window_pointer`, and pane-divider input in `splitter_input`.
 
-#![allow(unused_imports)]
+use std::{collections::HashMap, time::Instant};
 
-use std::{
-    collections::HashMap,
-    sync::{atomic::Ordering, Arc},
-    time::{Duration, Instant},
-};
-
-use anyhow::Context;
-use parking_lot::Mutex;
-use sonicterm_cfg::keymap::{Action, Direction, Keymap, ScrollAction};
 use sonicterm_gpu::core::GpuRenderer;
-use sonicterm_grid::grid::Grid;
-use sonicterm_io::pty::PtyHandle;
-use sonicterm_ui::{
-    overlays::{
-        command_palette_query_caret_prefix, search_bar_label, search_query_caret_prefix,
-        PaletteLayout, SearchBarLayout, PALETTE_ROW_PAD_X, SEARCH_BAR_ICON_GAP,
-        SEARCH_BAR_PAD_LEFT, SEARCH_BAR_PAD_RIGHT,
-    },
-    pane::PaneTree,
-    selection::{SelectMode, Selection},
-    tabbar_view::{TabBarLayout, TabHit},
-    tabs::{Tab, TabBar},
-};
-use sonicterm_vt::vt::Parser;
 use winit::{
-    event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
-    event_loop::{ActiveEventLoop, EventLoopProxy},
-    keyboard::ModifiersState,
-    window::{CursorIcon, Window, WindowAttributes, WindowId},
+    event::{ElementState, MouseButton, WindowEvent},
+    event_loop::ActiveEventLoop,
+    window::WindowId,
 };
 
-use super::{
-    invalidate_selection_for_content, next_pane_id, pane_id_at_point, pick_prompt_target,
-    poll_command_events_for_child_window, resize_all_panes, scrollbar_input::HitOutcome,
-    shell_quote_posix, with_integrated_titlebar, wrap_paste, App, FrontmostKind, PaneState,
-    PointerCell, PointerGestureOwner, RuntimeSmokeFailure, TabState, UserEvent, WindowState,
-};
+use super::{App, PaneState, PointerCell, WindowState};
 
 /// Route live child-window motion after applying every child chrome owner.
 pub(super) fn child_no_button_motion_report(

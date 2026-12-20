@@ -106,17 +106,6 @@ impl GpuRenderer {
 }
 
 impl GpuRenderer {
-    /// The titlebar inset alone (logical px) — the y-offset at which the
-    /// tab bar strip itself begins, regardless of whether the bar is
-    /// visible. Used by hit-testing / tab-bar layout to shift their
-    /// rectangles down so clicks under the OS titlebar are not consumed
-    /// as tab activations.
-    pub fn titlebar_inset(&self) -> f32 {
-        self.titlebar_inset
-    }
-}
-
-impl GpuRenderer {
     /// Set the reserved OS titlebar band height (logical px). Called once
     /// from `app.rs` after creating each window so the renderer knows
     /// whether the macOS integrated-titlebar style is in effect.
@@ -170,15 +159,6 @@ impl GpuRenderer {
         self.log_subpixel_aa_policy();
         self.request_window_redraw();
         true
-    }
-}
-
-impl GpuRenderer {
-    /// Requested LCD subpixel coverage order before platform/capability fallback.
-    #[doc(hidden)]
-    #[must_use]
-    pub const fn subpixel_aa_mode(&self) -> SubpixelAaMode {
-        self.subpixel_aa
     }
 }
 
@@ -250,16 +230,6 @@ impl GpuRenderer {
 }
 
 impl GpuRenderer {
-    /// Current scrollbar visibility policy. Test-only inspector for the
-    /// live-reload path; production code pushes updates via
-    /// [`Self::set_scrollbar_mode`].
-    #[doc(hidden)]
-    pub fn scrollbar_mode(&self) -> sonicterm_render_model::boundary::cfg::config::ScrollbarMode {
-        self.scrollbar_mode
-    }
-}
-
-impl GpuRenderer {
     /// Update overlay panel padding from live config reload.
     pub fn set_panel_padding(&mut self, padding: f32) -> bool {
         let padding = padding.max(0.0);
@@ -279,13 +249,6 @@ impl GpuRenderer {
     /// render damages only the cursor row rather than the whole surface.
     pub fn set_cursor_shape(&mut self, shape: CursorShape) {
         self.cursor_shape = shape;
-    }
-}
-
-impl GpuRenderer {
-    /// Current cursor shape.
-    pub fn cursor_shape(&self) -> CursorShape {
-        self.cursor_shape
     }
 }
 
@@ -310,11 +273,6 @@ impl GpuRenderer {
     /// grid cursor, so only the cursor's pixels change.
     pub fn set_cursor_blink_off(&mut self, off: bool) {
         self.cursor_blink_off = off && self.cursor_blink;
-    }
-
-    /// Whether the next frame draws the terminal cursor in its blink's off phase.
-    pub fn cursor_blink_off(&self) -> bool {
-        self.cursor_blink_off
     }
 
     /// Allow or forbid the cursor to glide this frame. The app allows it only with
@@ -374,18 +332,6 @@ impl GpuRenderer {
 }
 
 impl GpuRenderer {
-    /// Accept the historical per-frame inactive-pane cursor list.
-    /// Inactive panes no longer draw cursors, so any previously cached
-    /// cursor records are cleared and new records are ignored.
-    pub fn set_inactive_pane_cursors(&mut self, _cursors: Vec<InactivePaneCursor>) {
-        if !self.inactive_pane_cursors.is_empty() {
-            self.inactive_pane_cursors.clear();
-            self.last_frame_key = None;
-        }
-    }
-}
-
-impl GpuRenderer {
     pub(super) fn pane_focus_flash_bucket(&mut self, now: Instant) -> u8 {
         let Some((_, started_at)) = self.pane_focus_flash else {
             // When: `self.pane_focus_flash` is None — no flash is running, and
@@ -426,50 +372,7 @@ impl GpuRenderer {
 }
 
 impl GpuRenderer {
-    /// Left padding (logical px). Kept for backward compatibility with
-    /// callers that pre-date per-side padding; new code should prefer
-    /// the per-side accessors below.
-    pub fn padding(&self) -> f32 {
-        self.padding_left
-    }
-}
-
-impl GpuRenderer {
-    /// Left padding in logical pixels.
-    pub fn padding_left(&self) -> f32 {
-        self.padding_left
-    }
-}
-
-impl GpuRenderer {
-    /// Right padding in logical pixels.
-    pub fn padding_right(&self) -> f32 {
-        self.padding_right
-    }
-}
-
-impl GpuRenderer {
-    /// Top padding in logical pixels (above any tab bar / titlebar inset).
-    pub fn padding_top(&self) -> f32 {
-        self.padding_top
-    }
-}
-
-impl GpuRenderer {
-    /// Bottom padding in logical pixels.
-    pub fn padding_bottom(&self) -> f32 {
-        self.padding_bottom
-    }
-}
-
-impl GpuRenderer {
-    /// Left padding scaled to **raster px**, i.e. the same coordinate
-    /// system as `config.width`/`config.height` and the rest of the
-    /// renderer. Prefer this over [`Self::padding_left`] when
-    /// building geometry that will be handed back to the renderer (e.g.
-    /// the per-pane rect in `compute_pane_rects_for`). Mixing the
-    /// logical-px accessor with raster surface dims off-by-ones the row
-    /// count and leaves a dead strip below the last painted row.
+    /// Left padding in raster pixels, matching the surface and pane rectangles.
     pub fn padding_left_px(&self) -> f32 {
         self.padding_left * self.scale_factor
     }
@@ -523,14 +426,6 @@ impl GpuRenderer {
     #[doc(hidden)]
     pub fn pane_layout(&self, pane_id: u64) -> Option<PaneLayoutSnapshot> {
         self.last_pane_layout.iter().find(|pane| pane.id == pane_id).copied()
-    }
-}
-
-impl GpuRenderer {
-    /// Test-only raster-pixel pane origins from the last render; production code must not depend on this diagnostic.
-    #[doc(hidden)]
-    pub fn last_emitted_origins(&self) -> Vec<(u64, [f32; 2])> {
-        self.last_emit_origins.clone()
     }
 }
 
@@ -632,31 +527,6 @@ impl GpuRenderer {
     /// real hardware and `Off` declines to degrade on a CPU rasterizer.
     pub fn is_software_render_degraded(&self) -> bool {
         self.software_render_degrade
-    }
-}
-
-impl GpuRenderer {
-    /// Translate physical-pixel `(px, py)` (as winit reports) into a
-    /// `(row, col)` cell address inside the grid, or `None` if the point
-    /// falls outside the grid (in the tab bar, padding, etc.).
-    ///
-    /// Winit physical pixels match renderer raster pixels; no DPI division is needed.
-    ///
-    /// pane-aware. After the first `render` call, this resolves
-    /// the click against the per-pane layout captured in
-    /// `last_pane_layout` and uses that pane's reconstructed
-    /// `snapped_cell_x` cache to pick a column. This matters at
-    /// fractional DPI (1.25/1.5/1.75) where naive `(x / cell_w).floor()`
-    /// disagrees with the device-pixel-snapped edges the renderer
-    /// actually drew on — off-by-one column near the right side of wide
-    /// grids — and at split layouts where the right pane's column 0 is
-    /// not at `padding_left`.
-    ///
-    /// Before the first render the layout snapshot is empty and we fall
-    /// back to the single-grid arithmetic, so a hit-test from a test or an
-    /// early input event before the first render still maps to a cell.
-    pub fn pixel_to_cell(&self, px: f32, py: f32) -> Option<(u16, u16)> {
-        self.pixel_to_pane_cell(px, py).map(|(_, row, col)| (row, col))
     }
 }
 

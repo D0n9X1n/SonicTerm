@@ -361,54 +361,6 @@ impl Face {
         }
     }
 
-    /// Decodes one SFNT naming record by table index.
-    pub fn get_sfnt_name(&self, name_index: FT_UInt) -> anyhow::Result<NameRecord> {
-        // SAFETY: `self.face` is live; a successful query initializes `sfnt_name`, whose
-        // string pointer refers to `string_len` face-owned readable bytes.
-        unsafe {
-            let mut sfnt_name = MaybeUninit::<FT_SfntName>::zeroed();
-            ft_result(FT_Get_Sfnt_Name(self.face, name_index, sfnt_name.as_mut_ptr()), ())
-                .context("FT_Get_Sfnt_Name")?;
-            let sfnt_name = sfnt_name.assume_init();
-            let bytes =
-                from_raw_parts(sfnt_name.string as *const u8, sfnt_name.string_len as usize);
-
-            let encoding = match (sfnt_name.platform_id as u32, sfnt_name.encoding_id as u32) {
-                (TT_PLATFORM_MACINTOSH, TT_MAC_ID_JAPANESE)
-                | (TT_PLATFORM_MICROSOFT, TT_MS_ID_SJIS) => encoding_rs::SHIFT_JIS,
-                (TT_PLATFORM_MACINTOSH, TT_MAC_ID_SIMPLIFIED_CHINESE)
-                | (TT_PLATFORM_MICROSOFT, TT_MS_ID_PRC) => encoding_rs::GBK,
-                (TT_PLATFORM_MACINTOSH, TT_MAC_ID_TRADITIONAL_CHINESE)
-                | (TT_PLATFORM_MICROSOFT, TT_MS_ID_BIG_5) => encoding_rs::BIG5,
-                (
-                    TT_PLATFORM_MICROSOFT,
-                    TT_MS_ID_UCS_4 | TT_MS_ID_UNICODE_CS | TT_MS_ID_SYMBOL_CS,
-                ) => encoding_rs::UTF_16BE,
-                (TT_PLATFORM_MICROSOFT, TT_MS_ID_WANSUNG) => encoding_rs::EUC_KR,
-                (TT_PLATFORM_APPLE_UNICODE | TT_PLATFORM_ISO, _) => encoding_rs::UTF_16BE,
-                (TT_PLATFORM_MACINTOSH, TT_MAC_ID_ROMAN) => encoding_rs::MACINTOSH,
-                _ => {
-                    anyhow::bail!(
-                        "Skipping name_id={} because platform_id={} encoding_id={}",
-                        sfnt_name.name_id,
-                        sfnt_name.platform_id,
-                        sfnt_name.encoding_id
-                    );
-                }
-            };
-
-            let (name, _) = encoding.decode_with_bom_removal(bytes);
-
-            Ok(NameRecord {
-                platform_id: sfnt_name.platform_id,
-                encoding_id: sfnt_name.encoding_id,
-                name_id: sfnt_name.name_id,
-                language_id: sfnt_name.language_id,
-                name: name.to_string(),
-            })
-        }
-    }
-
     /// Advances a face-owned COLR layer iterator and returns its next paint handle.
     ///
     /// # Safety

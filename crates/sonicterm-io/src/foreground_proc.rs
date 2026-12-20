@@ -20,8 +20,7 @@
 //!    and inspect its token elevation. A batch entry point reuses one process
 //!    snapshot and ancestry index for every visible tab that needs a refresh.
 //!
-//! Returns typed process identity and privilege state; the preserved
-//! `(pid, normalized_name)` API remains available to identity-only callers.
+//! Returns typed process identity and privilege state.
 //!
 //! Failures (process gone, ACL denies query, ntdll returns an unexpected
 //! status, etc.) all collapse to `None`; the tab title just falls back to
@@ -133,14 +132,6 @@ fn foreground_process_from_index(
     let privileged =
         foreground_process_is_privileged(&name, process_token_is_elevated(leaf), gsudo_ancestor);
     Some(ForegroundProcess { pid: leaf, name, privileged })
-}
-
-/// Best-effort `(pid, normalized_name)` of the deepest descendant of `pty_pid`.
-///
-/// Preserved for callers that need process identity but not privilege state.
-pub fn current_foreground_pid(pty_pid: u32) -> Option<(u32, String)> {
-    let foreground = current_foreground_process(pty_pid)?;
-    Some((foreground.pid, foreground.name))
 }
 
 fn foreground_process_is_privileged(

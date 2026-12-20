@@ -5,7 +5,7 @@ use crate::parser::{parse_and_collect_font_info, ParsedFont};
 use crate::rangeset::RangeSet;
 use anyhow::Context;
 use config::{Config, FontAttributes};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 pub struct FontDatabase {
     by_full_name: HashMap<String, Vec<ParsedFont>>,
@@ -83,22 +83,6 @@ impl FontDatabase {
         Ok(Self::new())
     }
 
-    /// Resolves multiple requested attributes and records each successful match.
-    pub fn resolve_multiple(
-        &self,
-        fonts: &[FontAttributes],
-        handles: &mut Vec<ParsedFont>,
-        loaded: &mut HashSet<FontAttributes>,
-        pixel_size: u16,
-    ) {
-        for attr in fonts {
-            if let Some(handle) = self.resolve(attr, pixel_size) {
-                handles.push(handle.clone().synthesize(attr));
-                loaded.insert(attr.clone());
-            }
-        }
-    }
-
     /// Equivalent to FontLocator::locate_fallback_for_codepoints
     pub fn locate_fallback_for_codepoints(
         &self,
@@ -140,25 +124,6 @@ impl FontDatabase {
             }
         }
         fonts
-    }
-
-    /// Returns the best matching parsed font for requested attributes and pixel size.
-    pub fn resolve(&self, font_attr: &FontAttributes, pixel_size: u16) -> Option<&ParsedFont> {
-        let mut candidates = vec![];
-        for parsed_list in self.by_full_name.values() {
-            for parsed in parsed_list {
-                if parsed.matches_name(font_attr) {
-                    candidates.push(parsed);
-                }
-            }
-        }
-
-        if let Some(idx) = ParsedFont::best_matching_index(font_attr, &candidates, pixel_size) {
-            // When: `best_matching_index(...)` is `Some`, return that candidate when present.
-            return candidates.get(idx).copied();
-        }
-
-        None
     }
 }
 

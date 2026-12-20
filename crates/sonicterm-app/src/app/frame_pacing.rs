@@ -3,29 +3,8 @@
 
 use super::*;
 
-/// Vsync coalescing gate shared by the main-window (`window_event.rs`) and
-/// torn-out child-window (`child_window.rs`) `RedrawRequested` arms.
-///
-/// Returns `true` when a `RedrawRequested` should be DEFERRED to the next
-/// frame boundary instead of rendering now. A redraw is deferred only when
-/// both hold:
-/// - it is *streaming-driven* — a fresh PTY burst, or not input-driven at
-///   all. A PURE input redraw (`was_dirty` with no concurrent `pty_burst`:
-///   resize/selection-drag/IME/theme) renders immediately; gating those adds
-///   perceptible latency. Crucially a typing echo is BOTH dirty and
-///   a burst, and counts as streaming so it coalesces rather
-///   than rendering per echo chunk.
-/// - `since_last_render < frame_period` — we already drew inside this vsync
-///   window, so another draw now would just burn a frame. Callers pass the
-///   time since the window's pacing clock: every attempt on the software path,
-///   and on hardware the streaming clock, which a settled keypress frame that
-///   presented nothing does not move.
-///
-/// Extracted as a pure fn so main and child use byte-identical
-/// coalescing logic AND it is unit-testable without a winit loop. Deferral
-/// is what lets a bursty `ls -al` coalesce to one frame per vsync; on a
-/// torn-out child the same gate also stops the render path from busy-spinning
-/// and starving the VT thread's parser lock.
+/// Exercise the streaming gate at a fixed elapsed time without a native redraw event.
+#[cfg(test)]
 #[must_use]
 pub fn should_defer_streaming_redraw(
     was_dirty: bool,
@@ -34,14 +13,6 @@ pub fn should_defer_streaming_redraw(
     since_last_render: std::time::Duration,
     frame_period: std::time::Duration,
 ) -> bool {
-    // A typing echo remains streaming work even while this owner's input cause is pending.
-    // `software_render`: on a CPU rasterizer EVERY frame is
-    // expensive (full-screen software raster), so even *pure* input redraws
-    // are coalesced to the frame cap — fast typing in a TUI like Claude Code
-    // would otherwise force a full-screen raster per keystroke and peg the
-    // CPU. Costs at most one frame (25 ms) of extra input latency, which is
-    // an acceptable trade only because rendering is already slow here. The
-    // hardware-GPU path passes `false` and keeps input redraws immediate.
     streaming_work(was_dirty, pty_burst, software_render) && since_last_render < frame_period
 }
 
@@ -131,7 +102,7 @@ pub fn should_degrade_for_software_render(
 
 impl App {
     /// Preserve pending input and arm a future main-window collection retry without changing frame timestamps.
-    #[doc(hidden)]
+    #[cfg(test)]
     pub fn defer_redraw_on_lock_contention(&mut self, was_dirty: bool) {
         if let Some(id) = self.registry.main_window_id {
             let now = self.dispatch_now();
@@ -173,7 +144,7 @@ impl App {
     }
 
     /// Preserve a child redraw delayed by pacing without extending an existing contention deadline.
-    #[doc(hidden)]
+    #[cfg(test)]
     pub fn defer_child_redraw(&mut self, win_id: WindowId, was_dirty: bool) {
         self.pending_redraw_windows.insert(win_id);
         if let Some(window) = self.registry.windows.get_mut(&win_id) {

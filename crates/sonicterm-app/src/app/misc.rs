@@ -2,43 +2,47 @@
 //! `App`'s referenced fields are `pub(super)`; this submodule lives in
 //! the same `app` module tree, so direct field access works.
 
-#![allow(unused_imports)]
-
-use sonicterm_ui::ime::ImeState;
-use sonicterm_ui::status_line::InputState;
 use std::collections::HashMap;
-use std::sync::{atomic::Ordering, Arc};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+#[cfg(test)]
+use std::time::Duration;
+use std::time::Instant;
 
-use anyhow::Context;
-use parking_lot::Mutex;
-use sonicterm_cfg::config::Config;
-use sonicterm_cfg::keymap::{Action, Direction, Keymap, ScrollAction};
-use sonicterm_cfg::theme::Theme;
+#[cfg(test)]
+use sonicterm_cfg::{
+    config::Config,
+    keymap::{Action, Keymap},
+    theme::Theme,
+};
 use sonicterm_gpu::core::GpuRenderer;
+#[cfg(test)]
 use sonicterm_grid::grid::Grid;
-use sonicterm_io::pty::{PtyHandle, MAX_PTY_INPUT_MESSAGE_BYTES};
+#[cfg(all(test, windows))]
+use sonicterm_io::pty::PtyHandle;
+use sonicterm_io::pty::MAX_PTY_INPUT_MESSAGE_BYTES;
 use sonicterm_types::{
     classify_shell, encode_payload, PasteRefusal, PasteTarget, ShellDialect, UserPayload,
 };
-use sonicterm_ui::pane::PaneTree;
-use sonicterm_ui::selection::{SelectMode, Selection};
-use sonicterm_ui::tabbar_view::{TabBarLayout, TabHit};
-use sonicterm_ui::tabs::{Tab, TabBar};
-use sonicterm_vt::vt::{Parser, VtEvent};
+use sonicterm_ui::{
+    ime::ImeState,
+    pane::PaneTree,
+    selection::SelectMode,
+    status_line::InputState,
+    tabs::{Tab, TabBar},
+};
+#[cfg(test)]
+use sonicterm_vt::vt::Parser;
+#[cfg(all(test, windows))]
+use winit::event::WindowEvent;
 use winit::{
-    event::{ElementState, Ime, KeyEvent, MouseButton, WindowEvent},
-    event_loop::{ActiveEventLoop, EventLoopProxy},
-    keyboard::{Key, ModifiersState, NamedKey},
-    window::{CursorIcon, Window, WindowAttributes, WindowId},
+    event_loop::ActiveEventLoop,
+    keyboard::ModifiersState,
+    window::{Window, WindowId},
 };
 
-use super::viewport_anchor::ViewportBaseline;
 use super::{
-    invalidate_selection_for_content,
-    key_encoding::{encode_key, encode_logical, key_event_to_string, key_name},
-    next_pane_id, pick_prompt_target, resize_all_panes, shell_quote_posix, window_dpi,
-    with_integrated_titlebar, wrap_paste, App, FrontmostKind, PaneState, TabState, UserEvent,
+    invalidate_selection_for_content, next_pane_id, pick_prompt_target,
+    viewport_anchor::ViewportBaseline, with_integrated_titlebar, App, FrontmostKind, TabState,
     WindowState,
 };
 

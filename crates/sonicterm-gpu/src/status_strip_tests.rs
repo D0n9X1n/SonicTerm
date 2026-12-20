@@ -379,15 +379,18 @@ pub(super) fn committed_strip_fixtures(source: &str) {
     committed_strip_readers(&normalized.replace('\n', "\r\n"));
 }
 
-/// `status_line_hit` and `status_line_contains` in `core` read the committed strip, never live
-/// geometry.
+/// Each hit snapshot has one reader, so band and segment tests share the committed geometry.
 pub(super) fn committed_strip_readers(core: &str) {
     let core = core.replace("\r\n", "\n");
-    for reader in ["pub fn status_line_hit(", "pub fn status_line_contains("] {
+    for (reader, presented) in [
+        ("pub fn status_line_hit(", "status_line_layouts.presented()"),
+        ("pub fn band_hit(", "band_layouts.presented()"),
+    ] {
         let start = core.find(reader).unwrap();
         let body = &core[start..start + core[start..].find("\n    }\n").unwrap()];
         assert!(!body.contains("status_line_top()"), "{reader} reads live geometry");
-        assert!(body.contains("status_line_layouts.presented()"), "{reader}");
+        assert!(body.contains(presented), "{reader}");
+        assert_eq!(core.matches(presented).count(), 1, "{reader} must be the only reader");
     }
 }
 

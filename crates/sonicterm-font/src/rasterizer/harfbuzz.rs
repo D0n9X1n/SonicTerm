@@ -263,7 +263,6 @@ fn record_to_cairo_surface(paint_ops: Vec<PaintOp>) -> anyhow::Result<(Recording
                     // Cairo wants ARGB. Walk through the pixels and
                     // premultiply and get into that form
                     rgba_to_argb_and_multiply(&mut data);
-                    // premultiply(&mut data);
 
                     let width = width as i32;
                     let height = height as i32;
@@ -317,34 +316,6 @@ fn multiply_alpha(alpha: u8, color: u8) -> u8 {
     let temp: u32 = alpha as u32 * (color as u32 + 0x80);
 
     ((temp + (temp >> 8)) >> 8) as u8
-}
-
-#[allow(dead_code)]
-fn demultiply_alpha(alpha: u8, color: u8) -> u8 {
-    if alpha == 0 {
-        // When: alpha is zero, the premultiplied channel carries no recoverable
-        // colour and dividing by it would trap.
-        return 0;
-    }
-    let demultiplied = ((color as u32) * 255) / alpha as u32;
-    if demultiplied > 255 {
-        255
-    } else {
-        // When: `demultiplied` stayed inside the channel range, so the value
-        // needs no saturation before narrowing.
-        demultiplied as u8
-    }
-}
-
-#[allow(dead_code)]
-fn premultiply(data: &mut [u8]) {
-    for pixel in data.as_chunks_mut::<4>().0 {
-        let (red, green, blue, alpha) = (pixel[0], pixel[1], pixel[2], pixel[3]);
-        pixel[0] = multiply_alpha(alpha, red);
-        pixel[1] = multiply_alpha(alpha, green);
-        pixel[2] = multiply_alpha(alpha, blue);
-        pixel[3] = alpha;
-    }
 }
 
 fn rgba_to_argb_and_multiply(data: &mut [u8]) {

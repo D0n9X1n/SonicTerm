@@ -37,28 +37,6 @@ impl App {
         }
     }
 
-    /// Test seam: the command status a tab currently reports.
-    ///
-    /// `None` when no main window or no tab sits at `tab_idx`.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_command_status_for_tab(&self, tab_idx: usize) -> Option<CommandStatus> {
-        self.main_tab_states()?.get(tab_idx).map(|tab| tab.command.clone())
-    }
-
-    /// Test seam: the badge a tab would render at `now`.
-    ///
-    /// Badge text depends on whether the tab is the active one, so this
-    /// resolves activeness the same way the tab bar does.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_tab_badge(&self, tab_idx: usize, now: Instant) -> Option<&'static str> {
-        let tabs = self.main_tabs()?;
-        tabs.tabs()
-            .get(tab_idx)
-            .and_then(|tab| tab.command.clone().badge(now, tab_idx == tabs.active_index()))
-    }
-
     /// Test-only mirror of the normal KeyboardInput dispatch order: try every
     /// keymap spelling before encoding bytes for PTY forwarding.
     #[doc(hidden)]
@@ -402,20 +380,6 @@ impl App {
         self.close_active_pane_or_tab_in_child(id)
     }
 
-    /// Test-only invoker for [`Self::next_tab_in_child`].
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_invoke_next_tab_in_child(&mut self, id: WindowId) -> bool {
-        self.next_tab_in_child(id)
-    }
-
-    /// Test-only invoker for [`Self::prev_tab_in_child`].
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_invoke_prev_tab_in_child(&mut self, id: WindowId) -> bool {
-        self.prev_tab_in_child(id)
-    }
-
     /// Test-only: the active pane of each tab of window `id`, in tab order.
     #[doc(hidden)]
     #[cfg(any(test, feature = "test-support"))]
@@ -698,14 +662,6 @@ impl App {
         rows
     }
 
-    /// Test-only: viewport rows of a pane.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_pane_viewport_rows(&self, pane_id: u64) -> Option<u16> {
-        let pane = self.main()?.panes.get(&pane_id)?;
-        Some(pane.parser.lock().grid().rows)
-    }
-
     /// Test-only: deliver a pane's child exit to the live exit handler, as the event loop does.
     #[doc(hidden)]
     #[cfg(any(test, feature = "test-support"))]
@@ -802,13 +758,6 @@ impl App {
         };
         pane.pty = pty;
         true
-    }
-
-    /// Test-only: report whether a pane still has a PTY handle.
-    #[doc(hidden)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn __test_pane_pty_present(&self, id: u64) -> Option<bool> {
-        self.main()?.panes.get(&id).map(|pane| pane.pty.is_some())
     }
 }
 

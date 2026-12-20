@@ -4,7 +4,9 @@ use super::*;
 
 #[cfg(test)]
 thread_local! {
-    // Count actual four-vertex expansions, not the number of input instances.
+    // Count full material initializations separately from changes to vertex coordinates.
+    static MATERIAL_QUADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Count changed slots, not the number of input instances.
     pub(super) static ENCODED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -24,6 +26,8 @@ impl VertexBatch {
     }
 
     fn changed(&mut self, start: usize) {
+        #[cfg(test)]
+        ENCODED.set(ENCODED.get() + 1);
         let full = self.writes.len() == self.writes.inline_size();
         if let Some(last) = self.writes.last_mut().filter(|last| full || last.end == start) {
             last.end = self.used;
@@ -207,28 +211,6 @@ pub(super) fn push_rect_vertices(
     let bottom = y + h - sh * 0.5;
     let start = out.used;
     out.used += VERTICES_PER_QUAD;
-    // All four corners share material and constant HSV. Opposite corners determine
-    // the other two positions and UVs exactly; compare bits, not hashes or tolerances.
-    if let Some(prior) = out.vertices.get(start..out.used) {
-        // When: prior covers the complete slot, both diagonal corners are available for comparison.
-        let first = &prior[0];
-        let last = &prior[3];
-        if first.position.map(f32::to_bits) == [left, top].map(f32::to_bits)
-            && last.position.map(f32::to_bits) == [right, bottom].map(f32::to_bits)
-            && first.tex.map(f32::to_bits) == [tex_left, tex_top].map(f32::to_bits)
-            && last.tex.map(f32::to_bits) == [tex_right, tex_bottom].map(f32::to_bits)
-            && first.fg_color.map(f32::to_bits) == color.map(f32::to_bits)
-            && first.alt_color.map(f32::to_bits) == params.map(f32::to_bits)
-            && first.has_color.to_bits() == has_color.to_bits()
-            && first.mix_value.to_bits() == mix_value.to_bits()
-        {
-            // When: first and last match every variable field, reuse this exact painter slot.
-            return;
-        }
-    }
-    out.changed(start);
-    #[cfg(test)]
-    ENCODED.set(ENCODED.get() + 1);
     let positions = [[left, top], [right, top], [left, bottom], [right, bottom]];
     let tex = [
         [tex_left, tex_top],
@@ -236,6 +218,38 @@ pub(super) fn push_rect_vertices(
         [tex_left, tex_bottom],
         [tex_right, tex_bottom],
     ];
+    // All four corners share material and constant HSV. Opposite corners determine
+    // the other two positions and UVs exactly; compare bits, not hashes or tolerances.
+    if let Some(prior) = out.vertices.get_mut(start..out.used) {
+        // When: prior covers the complete slot, reuse any identical material in place.
+        let first = &prior[0];
+        let last = &prior[3];
+        if first.fg_color.map(f32::to_bits) == color.map(f32::to_bits)
+            && first.alt_color.map(f32::to_bits) == params.map(f32::to_bits)
+            && first.has_color.to_bits() == has_color.to_bits()
+            && first.mix_value.to_bits() == mix_value.to_bits()
+        {
+            // When: first matches all material fields, only the coordinates can differ.
+            if first.position.map(f32::to_bits) == positions[0].map(f32::to_bits)
+                && last.position.map(f32::to_bits) == positions[3].map(f32::to_bits)
+                && first.tex.map(f32::to_bits) == tex[0].map(f32::to_bits)
+                && last.tex.map(f32::to_bits) == tex[3].map(f32::to_bits)
+            {
+                // When: first and last also match in position and tex, no upload is needed.
+                return;
+            }
+            for (index, vertex) in prior.iter_mut().enumerate() {
+                vertex.position = positions[index];
+                vertex.tex = tex[index];
+            }
+            // The GPU still needs the entire changed slot, including its retained material.
+            out.changed(start);
+            return;
+        }
+    }
+    out.changed(start);
+    #[cfg(test)]
+    MATERIAL_QUADS.set(MATERIAL_QUADS.get() + 1);
     let encoded: [Vertex; VERTICES_PER_QUAD] = std::array::from_fn(|index| Vertex {
         position: positions[index],
         tex: tex[index],

@@ -48,6 +48,12 @@ pub(super) enum ChildRendererOrigin {
     WarmPool,
 }
 
+// A fresh renderer has just measured this exact scale. A promoted spare must refresh
+// all destination metrics and atlas state even if its hidden scale happens to match.
+fn child_scale_rebuild(origin: ChildRendererOrigin, initial: f32, actual: f32) -> bool {
+    origin == ChildRendererOrigin::WarmPool || initial != actual
+}
+
 /// Window that must receive a detached tab again if destination setup fails.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TearOutSource {
@@ -910,7 +916,9 @@ impl App {
             renderer.set_theme(theme);
         }
         let real_sf = window_dpi(window);
-        renderer.force_rebuild_for_scale(real_sf);
+        if child_scale_rebuild(origin, renderer.scale_factor(), real_sf) {
+            renderer.force_rebuild_for_scale(real_sf);
+        }
         let target = super::apply_terminal_window_minimum(window, renderer);
         // A configured child presents its first frame, which no synchronized hold can keep back.
         renderer.try_resize_outcome(target.width.max(1), target.height.max(1))

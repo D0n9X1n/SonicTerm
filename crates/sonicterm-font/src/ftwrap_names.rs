@@ -83,27 +83,6 @@ impl Face {
         }
     }
 
-    /// Returns FreeType's name for a glyph index when the face provides one.
-    pub fn get_glyph_name(&self, glyph_index: u32) -> Option<String> {
-        let mut buf = [0u8; 128];
-        let res =
-            // SAFETY: `self.face` is live; `buf` provides `buf.len()` initialized writable bytes.
-            unsafe {
-                FT_Get_Glyph_Name(
-                    self.face,
-                    glyph_index,
-                    buf.as_mut_ptr() as *mut _,
-                    buf.len() as _,
-                )
-            };
-        if res != 0 {
-            None
-        } else {
-            // When: `res != 0` is false, FreeType successfully copied the glyph name into `buf`.
-            Some(String::from_utf8_lossy(&buf).into_owned())
-        }
-    }
-
     /// Collects supported SFNT naming records grouped by their name identifier.
     pub fn get_sfnt_names(&self) -> HashMap<u32, Vec<NameRecord>> {
         let mut names = HashMap::new();

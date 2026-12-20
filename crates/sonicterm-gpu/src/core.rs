@@ -43,12 +43,12 @@ use crate::color::{
     chrome_color_to_linear_rgba, dim_toward, hex_to_chrome_color, hex_to_premultiplied_rgba,
     hex_to_wgpu_with_alpha, ChromeColor,
 };
-use crate::cursor::{recolor_cursor_glyphs_in, InactivePaneCursor, RecolorOutcome, RowGlyphSpan};
+use crate::cursor::{recolor_cursor_glyphs_in, RecolorOutcome, RowGlyphSpan};
 use crate::device_errors::{
     create_frame_fault_probe, destroy_and_await_loss, install_device_error_handlers,
     run_isolated_validation, DeviceErrorSnapshot, DeviceErrorState, DeviceStateWaker, GpuFaultKind,
 };
-use sonicterm_render_model::boundary::ui::drag_chip::{DragChipOverlay, DragChipVisual};
+use sonicterm_render_model::boundary::ui::drag_chip::DragChipOverlay;
 use sonicterm_render_model::boundary::ui::status_line::{
     PlacedPart, PlacedSegment, StatusLineView,
 };
@@ -204,6 +204,8 @@ pub struct GpuRenderer {
     fault_stop_before_cached_present: bool,
     /// Frames handed to a native presenter, counted at the present call.
     present_calls: u64,
+    // Only a dormant Metal spare can own a surface without a configured drawable chain.
+    warm_surface_pending: bool,
     surface: wgpu::Surface<'static>,
     config: SurfaceConfiguration,
     hardware_present_mode: PresentMode,
@@ -342,11 +344,6 @@ pub struct GpuRenderer {
     /// very first frame, before winit has a chance to deliver
     /// `Focused(true)`.
     window_focused: bool,
-    /// Cursor positions inside inactive panes (panes that share the
-    /// window with the active pane but don't currently own keyboard
-    /// focus). Kept as a compatibility sink for the app-side plumbing;
-    /// inactive pane cursors are no longer drawn.
-    inactive_pane_cursors: Vec<InactivePaneCursor>,
     /// Short-lived focus confirmation animation for the pane that just
     /// became active. Cleared automatically after
     /// [`PANE_FOCUS_FLASH_DURATION`].
@@ -385,8 +382,6 @@ pub struct GpuRenderer {
     // `overlay_glyph_instances` (modal chrome — palette,
     // IME preedit, drag-chip title). No per-renderer glyphon buffer
     // state survives.
-    /// Last rendered drag-chip rect in raster pixels; absent when no chip was drawn.
-    drag_chip_visual: Option<DragChipVisual>,
     /// Last rendered frame key — when the next frame would produce an
     /// identical key, render() short-circuits before any GPU work.
     last_frame_key: Option<FrameKey>,
@@ -532,8 +527,6 @@ pub struct GpuRenderer {
     /// hit we splice the cached `Vec<QuadInstance>` straight into the
     /// frame's quad vector and skip the per-cell run-length-encode.
     line_quad_cache: crate::row_quad_cache::LineQuadCache,
-    /// Test-only `(pane_id, [origin_x_px, origin_y_px])` records for every rendered pane; not a production contract.
-    last_emit_origins: Vec<(u64, [f32; 2])>,
     /// Raster-pixel pane layouts for hit-testing with the same snapped column edges; empty before the first layout.
     last_pane_layout: Vec<PaneLayoutSnapshot>,
     /// Monotonic counter bumped on theme / default-fg / default-bg
@@ -738,8 +731,7 @@ pub(crate) use theme::glyph_flags;
 #[path = "core_font.rs"]
 mod font;
 pub(crate) use font::renderer_font_stacks;
-// Preserve the existing crate-visible path after moving its implementation.
-#[allow(unused_imports)]
+#[cfg(test)]
 pub(crate) use font::renderer_font_views;
 pub(crate) use font::RendererFontStacks;
 
@@ -839,17 +831,11 @@ use atlas_policy::PLACEHOLDER_ATLAS_DIM;
 #[path = "core_surface.rs"]
 mod surface;
 use surface::build_frame_texture;
-// Preserve the existing crate-visible path after moving its implementation.
-#[allow(unused_imports)]
-pub(crate) use surface::classify_resize;
 use surface::draw_retained_frame;
 use surface::frame_texture_extent;
 use surface::frame_texture_payload_bytes;
 pub(crate) use surface::validated_surface_size;
 pub use surface::ResizeOutcome;
-// Preserve the existing crate-visible path after moving its implementation.
-#[allow(unused_imports)]
-pub(crate) use surface::ValidatedSurfaceSize;
 use surface::MAX_SURFACE_BYTES;
 pub(crate) use surface::MAX_SURFACE_DIMENSION;
 
@@ -948,9 +934,6 @@ use row_projection::inject_shape_failure;
 #[cfg(not(test))]
 use row_projection::inject_shape_failure;
 pub(crate) use row_projection::project_cached_row;
-// Preserve the existing crate-visible path after moving its implementation.
-#[allow(unused_imports)]
-pub(crate) use row_projection::project_row_glyph;
 use row_projection::run_cell_at;
 use row_projection::set_shaped_bits;
 pub(crate) use row_projection::software_blocks_fit;
@@ -961,15 +944,12 @@ pub(crate) use row_projection::RowPlacement;
 mod row_glyphs;
 pub(crate) use row_glyphs::assemble_pane_glyph_rows;
 pub(crate) use row_glyphs::begin_glyph_pass;
-// Preserve the existing crate-visible path after moving its implementation.
-#[allow(unused_imports)]
+#[cfg(test)]
 pub(crate) use row_glyphs::emit_row_glyphs;
-// Preserve the existing crate-visible path after moving its implementation.
-#[allow(unused_imports)]
+#[cfg(test)]
 pub(crate) use row_glyphs::emitted_row_key;
 pub(crate) use row_glyphs::GlyphFrame;
-// Preserve the existing crate-visible path after moving its implementation.
-#[allow(unused_imports)]
+#[cfg(test)]
 pub(crate) use row_glyphs::GlyphRow;
 pub(crate) use row_glyphs::GlyphShaping;
 pub(crate) use row_glyphs::PaneGlyphRows;

@@ -556,17 +556,6 @@ impl CursorShape {
             CursorShape::Underline => "underline",
         }
     }
-
-    /// Parse a cursor-shape name case-insensitively. Returns `None` for
-    /// unrecognized values.
-    pub fn from_str_ci(name: &str) -> Option<Self> {
-        match name.to_ascii_lowercase().as_str() {
-            "block" => Some(CursorShape::Block),
-            "bar" | "beam" => Some(CursorShape::Bar),
-            "underline" | "underscore" => Some(CursorShape::Underline),
-            _ => None,
-        }
-    }
 }
 
 impl Default for Config {

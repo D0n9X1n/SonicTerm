@@ -306,6 +306,8 @@ impl GpuRenderer {
         commit_scope.set_operation("recovery.configure");
         self.surface.configure(&self.device, &self.config);
         self.record_surface_request();
+        // Recovery commits every surface, including an unadopted spare on the replacement device.
+        self.warm_surface_pending = false;
         Ok(self.device_errors.gate())
     }
 

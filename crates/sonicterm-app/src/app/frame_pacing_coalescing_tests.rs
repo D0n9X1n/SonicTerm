@@ -1,11 +1,8 @@
-//! the vsync coalescing gate shared by the main and child
-//! `RedrawRequested` arms. These pin the exact deferral policy that
-//! lets a bursty `ls -al` coalesce to one frame per vsync and stops a
-//! torn-out child from busy-spinning the VT thread's parser lock. The
-//! same predicate now backs BOTH windows, so this one spec covers
-//! main/child parity for the gate.
+//! Streaming and input pacing decisions, including per-window deferral bookkeeping.
 
+use super::App;
 use super::{should_defer_streaming_redraw, should_flush_pending_pty_redraw};
+use sonicterm_cfg::{config::Config, keymap::Keymap, theme::Theme};
 use std::time::Duration;
 
 const FRAME: Duration = Duration::from_micros(16_667); // ~60Hz
@@ -79,4 +76,46 @@ fn pty_redraw_flush_waits_for_burst_window() {
 #[test]
 fn pty_redraw_flushes_large_bursts_without_waiting() {
     assert!(should_flush_pending_pty_redraw(super::PTY_REDRAW_FLUSH_BYTES, Duration::ZERO,));
+}
+
+/// Deferring a child queues only that window, without losing an earlier child's request.
+#[test]
+fn defer_child_redraw_records_then_is_independent_per_window() {
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    let first_child = app.__test_seed_child_window(&["a"]);
+    let second_child = app.__test_seed_child_window(&["b"]);
+
+    // Nothing deferred initially.
+    assert!(!app.__test_child_redraw_deferred(first_child));
+    assert!(!app.__test_child_redraw_deferred(second_child));
+
+    // Defer a streaming redraw on `first_child` (was_dirty=false → coalescing path).
+    app.defer_child_redraw(first_child, false);
+    assert!(
+        app.__test_child_redraw_deferred(first_child),
+        "first_child must be queued for the next frame boundary"
+    );
+    assert!(
+        !app.__test_child_redraw_deferred(second_child),
+        "deferral is per-window, second_child untouched"
+    );
+
+    // Defer on `second_child` too; both tracked independently.
+    app.defer_child_redraw(second_child, false);
+    assert!(app.__test_child_redraw_deferred(first_child));
+    assert!(app.__test_child_redraw_deferred(second_child));
+}
+
+/// Deferred input stays dirty so the next hardware frame can bypass streaming coalescing.
+#[test]
+fn deferred_input_driven_redraw_preserves_dirty_flag() {
+    // When an input-driven redraw is deferred (e.g. lost a try_lock race),
+    // the was_dirty flag must be preserved so it bypasses the coalescing
+    // gate when it re-fires — input must never get stuck behind the vsync
+    // deadline.
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    let child = app.__test_seed_child_window(&["w"]);
+    app.defer_child_redraw(child, true);
+    assert!(app.__test_child_redraw_deferred(child));
+    assert!(app.__test_input_dirty(), "input-driven deferral must keep input_dirty set");
 }

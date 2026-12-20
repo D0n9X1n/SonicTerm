@@ -12,7 +12,7 @@ It loads config/theme/keymap, installs logging, then runs
 - `cli.rs` - Windows CLI entry handling over the shared `sonicterm_app::launch_cli` grammar,
   plus `--refresh-shell-associations` and the private `--tear-out-payload`.
 - `startup.rs` - queues the startup script draft or terminal launch before the shell runs.
-- `chrome.rs`, `backdrop.rs` - window chrome and DWM backdrop.
+- `backdrop.rs` - DWM backdrop.
 - `menubar.rs` - native menu integration.
 - `os_drag_win.rs`, `tab_drag_os.rs` - OLE drag/drop and tab transfer.
 

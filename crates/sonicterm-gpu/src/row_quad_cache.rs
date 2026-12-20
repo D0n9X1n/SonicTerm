@@ -206,6 +206,12 @@ pub fn row_quad_hash(
     )
 }
 
+#[cfg(test)]
+thread_local! {
+    // Count only cells actually visited to form background keys, not quad emission.
+    pub(crate) static BACKGROUND_HASH_CELLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Hash row cells and every geometry/style input that changes cached background quads.
 #[allow(clippy::too_many_arguments)]
 #[must_use]
@@ -226,12 +232,57 @@ where
     I: IntoIterator<Item = C>,
     C: Borrow<Cell>,
 {
+    row_quad_hash_with_staged_key(
+        view_top_abs,
+        r,
+        row_cells,
+        None,
+        style_rev,
+        cell_w,
+        cell_h,
+        origin_x,
+        origin_y,
+        pane_w,
+        pane_h,
+        selection,
+    )
+}
+
+/// Use this pass's glyph content hash when available, keeping projection inputs independent.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn row_quad_hash_with_staged_key<I, C>(
+    view_top_abs: u64,
+    slot: usize,
+    row_cells: I,
+    staged_key: Option<u64>,
+    style_rev: u64,
+    cell_w: f32,
+    cell_h: f32,
+    origin_x: f32,
+    origin_y: f32,
+    pane_w: f32,
+    pane_h: f32,
+    selection: Option<(u64, u16, u64, u16)>,
+) -> u64
+where
+    I: IntoIterator<Item = C>,
+    C: Borrow<Cell>,
+{
     let mut h = DefaultHasher::new();
-    let row_abs = view_top_abs + r as u64;
+    let row_abs = view_top_abs + slot as u64;
     row_abs.hash(&mut h);
-    r.hash(&mut h);
-    for cell in row_cells {
-        cell.borrow().hash(&mut h);
+    slot.hash(&mut h);
+    // A glyph key covers the complete cell hash, including inverse and background colors.
+    // Tag the two forms so a key never has the same input encoding as a raw cell sequence.
+    let content = staged_key.filter(|key| *key != 0);
+    content.hash(&mut h);
+    if content.is_none() {
+        // An untracked pane or an unstaged slot still needs a content-sensitive key.
+        for cell in row_cells {
+            #[cfg(test)]
+            BACKGROUND_HASH_CELLS.set(BACKGROUND_HASH_CELLS.get() + 1);
+            cell.borrow().hash(&mut h);
+        }
     }
     style_rev.hash(&mut h);
     cell_w.to_bits().hash(&mut h);

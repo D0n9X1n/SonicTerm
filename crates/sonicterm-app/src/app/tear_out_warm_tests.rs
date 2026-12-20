@@ -449,3 +449,34 @@ fn warm_renderers_start_their_glyph_atlas_at_the_floor() {
     let create = create.split_once("\n    }\n").unwrap().0;
     assert!(create.contains("let settings = self.warm_renderer_settings();"));
 }
+
+/// Fresh renderers already own real font metrics. A different scale or promotion still
+/// needs the destination rebuild even when a spare's initial and final scales match.
+#[test]
+fn startup_warm_preserves_fresh_metrics_without_skipping_adoption() {
+    use ChildRendererOrigin::{Fresh, WarmPool};
+    assert!(child_scale_rebuild(Fresh, 1.0, 2.0));
+    assert!(child_scale_rebuild(Fresh, 2.0, 1.0));
+    assert!(child_scale_rebuild(WarmPool, 1.0, 2.0));
+    assert!(child_scale_rebuild(WarmPool, 2.0, 2.0));
+    assert!(!child_scale_rebuild(Fresh, 2.0, 2.0));
+    assert!(!child_scale_rebuild(Fresh, 1.0, 1.0));
+}
+
+/// Pool creation must select the dormant constructor, and promotion must activate after the
+/// destination request even when resizing reports Unchanged. A refusal retires the spare.
+#[test]
+fn startup_warm_adoption_activates_after_sizing_before_commit() {
+    let create = source_method(include_str!("tear_out_warm.rs"), "create_warm_window");
+    assert!(create.contains("GpuRenderer::new_warm_with_shared_context("));
+    assert!(!create.contains("activate_warm_surface("));
+    let prepare =
+        source_method(include_str!("tear_out_destination.rs"), "prepare_tear_out_destination");
+    let warm = prepare.split_once("Some(mut warm) =>").unwrap().1;
+    let warm = warm.split_once("None =>").unwrap().0;
+    let activate = warm.find("!warm.renderer.activate_warm_surface()").unwrap();
+    assert!(warm.find("apply_window_request(").unwrap() < activate);
+    let failure = &warm[activate..warm.find("let resize_ms =").unwrap()];
+    assert!(failure.contains("!warm.renderer.device_accepts_gpu_work()"));
+    assert!(failure.contains("DestinationDisposition::RetireWarm"));
+}

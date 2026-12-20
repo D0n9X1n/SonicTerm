@@ -23,7 +23,7 @@ flowchart LR
     parser["Parser::advance_with_replies / Performer"]
     grid["网格单元 A<br/>脏行 + revision"]
     event["PaneOutput(window_id, pane_id)"]
-    frame["完整 PaneRender 帧"]
+    frame["投影的 FramePane 视图"]
     font["FontStack + GlyphAtlas"]
     choice{"呈现器"}
     wgpu["wgpu 保留帧"]
@@ -279,30 +279,28 @@ screen incarnation、viewport、准确 pane CWD、候选 span 和鼠标指向的
 
 第二层帧节奏控制可能把持续输出推迟到下一个帧边界。硬件路径让纯输入重绘立即发生。
 终端回显仍按帧节奏处理。在 macOS 硬件路径上，改变本地搜索匹配器后，即使窗口收到新输出，
-也可请求一次立即尝试，但不能绕过同步输出或重试下限。软件渲染仍会将输入合并到软件帧周期。
+也可请求一次立即尝试。编辑后的视图安装前到达的回调不会用掉这次机会。它不能绕过同步输出或
+重试下限。软件渲染仍会将输入合并到软件帧周期。
 定时器或显示链接的节拍会唤醒推迟的工作。
 
 ### 9. 事件循环构建完整帧
 
-收到 `RedrawRequested` 后，应用先计算活动标签页的窗格矩形。它对每个必需的内联图像存储
-和活动标签页解析器使用 `try_lock`，并把所有解析器锁守卫移入渲染器组帧所用的帧源；组帧一结束、
-呈现之前，它们就被释放。任一锁
-不可用时，应用会释放已经取得的全部锁守卫，记录待重绘状态，并在不调用渲染器的情况下
-返回。帧要么完整，要么不存在；SonicTerm 不会呈现新旧窗格状态混合的画面。
+收到 `RedrawRequested` 后，主窗口或子窗口先检查重绘准入条件，再校验活动标签页的可见布局，
+读取已安装的文本视图。整个过程既不探测也不锁定解析器。缺少视图时，帧等待发布。
 
-应用为每个可见窗格构建 `PaneRender`，其中包含：
+`try_snapshot` 以非阻塞方式读取每个可见窗格的内联图像列表和修订号。任一存储正忙就丢弃
+已收集的部分，将整帧推迟到该窗口的重试期限。若图像比匹配的文本更新，则等待兼容视图。
+应用在绘制前校验活动窗格的叠加层。
 
-- 稳定窗格编号；
-- 可变网格视图；
-- 像素矩形和视口；
-- 活动状态和光标样式；
-- 广播接收状态；
-- 滚动条透明度；
-- 浅复制的内联图像记录，像素仍由共享 `Arc<[u8]>` 持有。
+投影源为每个可见窗格借出一个 `FramePane` 供组帧使用，其中包括：
 
-生产调用把窗格数组，以及独立的主题、光标、选区、复制模式、标签页、搜索、命令面板、
-输入法、视口、通知和悬停 URL 数据交给 `GpuRenderer::render_releasing`，窗格由帧源借出。它不会构建一个总的
-`RenderInputs` 对象。
+- 稳定窗格编号、像素矩形和视口；
+- 冻结网格（`GridRead::Frozen`）、实时行损伤和颜色覆盖；
+- 活动状态、光标样式、广播参与状态和滚动条透明度；
+- 内联图像及其修订号。
+
+`GpuRenderer::render_snapshot_releasing` 接收该投影源和独立的界面参数，不使用聚合的
+`RenderInputs`。它在呈现前释放图像快照。
 
 ### 10. 损伤区域和行缓存选择工作量
 
@@ -349,7 +347,9 @@ Windows CPU 呈现只有在 `SetDIBitsToDevice` 成功后才调用 `finish_succe
 wgpu 在提交命令并调用 `queue.present(frame)` 后调用它。wgpu present 本身没有可表示后续
 合成器失败的返回值。
 
-`finish_successful_frame` 保存新的 `FrameKey` 并增加成功帧计数，不清除脏行。已呈现帧的回执在窗口下一次收集时应用：当持有同一解析器且窗格的尺寸代次和屏幕纪元仍然一致时，清除该窗格除组帧后再次被标脏之外的脏行。
+`finish_successful_frame` 保存新的 `FrameKey` 并增加成功帧计数，不清除脏行。呈现后，应用对照
+提交的窗格校验回执，为每个已确认的实时行记录脏代际上限。只有视图请求、窗格、网格、屏幕纪元和
+尺寸代次仍然匹配时，生产者才会应用这些上限。较新的写入保持脏状态。
 
 wgpu 绘制前：
 
@@ -391,7 +391,7 @@ wgpu 绘制前：
 | 子程序 | 关闭了回显、画了其它内容，或没有输出 |
 | PTY 输入 | 消息过大、队列已满或 writer 已断开；应用会显示错误 |
 | 窗格进程 | PTY 启动失败，因此可见窗格没有工作线程 |
-| 帧收集 | 解析器或图像锁正忙；整帧被推迟 |
+| 帧收集 | 匹配的视图尚未就绪或可见窗格的图像存储正忙，整帧被推迟 |
 | 渲染器 | 表面或图集恢复路径要求稍后重画 |
 | 缓存 | 复用了已有工作；可见结果不变 |
 
@@ -406,7 +406,7 @@ wgpu 绘制前：
 | VT 工作线程与重绘合并 | `crates/sonicterm-app/src/app/{spawn_pane,child_tabs,child_window,child_window_redraw,redraw_target}.rs` |
 | VT 解析 | `crates/sonicterm-vt/src/vt.rs` |
 | 单元格插入与脏行 | `crates/sonicterm-grid/src/grid.rs` |
-| 帧收集 | `crates/sonicterm-app/src/app/{window_event,child_window_redraw}.rs` |
+| 帧收集 | `crates/sonicterm-app/src/app/{window_event,child_window_redraw,visible_frame,frame_projection,frame_damage}.rs` |
 | 窗格帧类型 | `crates/sonicterm-render-model/src/pane_render.rs` |
 | 损伤区域、缓存、字形实例和呈现 | `crates/sonicterm-gpu/src/{core,row_quad_cache,software_frame,software_windows}.rs` |
 | 字体 | `crates/sonicterm-engine/src/fontstack.rs`、`crates/sonicterm-font/src/` |

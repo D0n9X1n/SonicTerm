@@ -90,9 +90,9 @@ media, font/style state, and other image-affecting inputs. Effective scrollbar
 opacity is quantized in each keyed pane record: `Never`, panes without
 scrollback, and opacity at or below the shared emit floor all map to zero.
 
-The renderer refreshes pane origins for diagnostics and layout for hit testing
-in plan order, even on unchanged and `Noop` frames. It reuses both buffers at
-the same pane count and resizes them to the new count when it changes.
+The renderer stores pane origins and hit-test geometry in one layout buffer.
+It refreshes the entries in plan order, even on unchanged and `Noop` frames.
+It reuses the buffer until the pane count changes, then sizes it to the new count.
 
 The planner reuses cleared buffers, not decisions. Each attempt reads the current
 pane identities, damage and any required ink records. An explicit presentation
@@ -195,8 +195,9 @@ Hardware pure input may bypass pacing only for its live source window. Input wit
 visible output normally stays paced, including terminal echo. On macOS hardware,
 input that changes the search matcher can bypass streaming pacing once, even
 while output advances. The same pane and search must still be active without
-an intervening tab switch or newer input. The first admitted attempt spends
-this priority, even if it fails. Synchronized output, contention and surface
+an intervening tab switch or newer input. Until the edited view is installed,
+redraws follow ordinary pacing. The first admitted attempt with that view
+spends the priority, even if it fails. Synchronized output, contention and surface
 timeouts still take precedence. Software rendering keeps its usual frame cap.
 
 A scrolled-back frame can satisfy pacing for its installed output generation
@@ -347,6 +348,11 @@ report, runs first; suppression changes neither pacing clock nor the contention
 retry floor. A transition back to visible clears the retained renderer frame key,
 marks one Visibility cause, and requests at most one frame on a usable device.
 Duplicate visible events add nothing; visibility cannot revive a stopped device.
+
+On macOS hardware, if the window’s first surface retry reports occlusion before
+any presentation, the next visibility frame may bypass streaming pacing once.
+Admission spends that opportunity even if no snapshot is ready. A second cover
+does not renew it. Software pacing, timeouts, contention and sync gates still apply.
 
 While a window is hidden or occluded, the status line and integrated titlebar
 keep the strip, separate name band, caption buttons and pending damage current
@@ -546,8 +552,10 @@ The GPU path skips primitives that miss the damage scissor by more than one
 pixel. It tests the actual bounds, so ink crossing a pane edge can still draw.
 At each remaining position in draw order, matching corner coordinates, texture
 coordinates, colors, primitive kind and shader parameters reuse the uploaded
-quad. Changed slots form at most four vertex writes; further gaps are included
-in the last write. A replacement vertex buffer needs the entire used prefix.
+quad. If only positions or texture coordinates change, the CPU updates those
+fields in place and uploads the whole changed quad. Changed slots form at most
+four vertex writes; further gaps are included in the last write. A replacement
+vertex buffer needs the entire used prefix.
 This saves vertex work, not presentation: a frame that must draw still uses
 the retained attachment and copies it to the acquired surface. Only a successful
 presentation retires damage. Software composition does not use this buffer.

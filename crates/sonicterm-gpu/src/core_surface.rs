@@ -210,6 +210,24 @@ pub(super) fn build_frame_texture(
 }
 
 impl GpuRenderer {
+    /// Configure a dormant spare at its accepted destination size, including an unchanged size.
+    /// Refuse a stopped device before exposure, even when no configuration is needed.
+    #[must_use]
+    pub fn activate_warm_surface(&mut self) -> bool {
+        if !self.warm_surface_pending {
+            // When: warm_surface_pending is false, creation or recovery already configured it.
+            return self.device_accepts_gpu_work();
+        }
+        let Some(_scope) = self.device_errors.enter_gpu_work("warm.configure") else {
+            // When: enter_gpu_work refuses activation, the destination must remain hidden.
+            return false;
+        };
+        self.surface.configure(&self.device, &self.config);
+        self.record_surface_request();
+        self.warm_surface_pending = false;
+        self.device_accepts_gpu_work()
+    }
+
     /// Checked resize used by window-event paths that must react to rejection.
     ///
     /// While the device is stopped, a valid size is recorded and `true` is
@@ -273,8 +291,11 @@ impl GpuRenderer {
         self.config.height = size.height;
         if let Some(_scope) = self.device_errors.enter_gpu_work("try_resize") {
             // A stopped device records the size only; the surface is not reconfigured.
-            self.surface.configure(&self.device, &self.config);
-            self.record_surface_request();
+            if !self.warm_surface_pending {
+                // A dormant spare carries the final settings into its first configure at adoption.
+                self.surface.configure(&self.device, &self.config);
+                self.record_surface_request();
+            }
             self.rebuild_frame_texture();
         }
         // Geometry change → force the next frame to actually render.
@@ -330,8 +351,11 @@ impl GpuRenderer {
         }
         if let Some(_scope) = self.device_errors.enter_gpu_work("set_software_render_degrade") {
             // A stopped device records the flag only; the surface is not reconfigured.
-            self.surface.configure(&self.device, &self.config);
-            self.record_surface_request();
+            if !self.warm_surface_pending {
+                // A dormant spare carries the final settings into its first configure at adoption.
+                self.surface.configure(&self.device, &self.config);
+                self.record_surface_request();
+            }
         }
         let uses_software_presenter = self.uses_windows_software_presenter();
         if used_software_presenter != uses_software_presenter {

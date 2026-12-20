@@ -45,7 +45,7 @@ drag/tear-out, and the platform shell abstractions.
   `path_target/unix.rs` is the command runner the macOS and Linux openers share;
   `path_target/macos.rs`, `path_target/linux.rs` and `path_target/windows.rs` hold each
   platform's probes and direct-open.
-- `src/app/tab_transfer.rs` - pure GPU-free `TabContainer` transfer/reorder helper for tab movement tests, and the `App::transfer_tab` wrapper.
+- `src/app/tab_transfer.rs` - `App::transfer_tab`, which moves a tab between windows and rolls back on failure.
 - `src/app/tab_state.rs` - `TabState`, main-tab navigation, and production `App` tab-state attach/detach helpers for main and child windows.
 - `src/app/tab_widths.rs` - the hold rule for measured tab widths: the window pointer it reads, the frame outcome that keeps or restores them, and the redraw that applies held widths after a release.
 - `src/app/tab_gesture.rs` - tab-bar press, motion and release routing (`WindowState::route_tab_*`) and the `App::apply_tab_*` steps both pointer handlers share.

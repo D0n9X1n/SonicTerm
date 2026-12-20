@@ -25,7 +25,7 @@ flowchart LR
     parser["Parser::advance_with_replies / Performer"]
     grid["Grid cell A<br/>dirty row + revision"]
     event["PaneOutput(window_id, pane_id)"]
-    frame["complete PaneRender frame"]
+    frame["projected FramePane views"]
     font["FontStack + GlyphAtlas"]
     choice{"presenter"}
     wgpu["retained wgpu frame"]
@@ -357,35 +357,32 @@ Zoom-hidden siblings keep their prior size until they become visible.
 A second pacing gate may defer streaming output to the next frame boundary.
 Hardware keeps pure input redraws immediate. Terminal echo stays paced. On
 macOS hardware a change to the local search matcher can request one immediate
-attempt despite new output in that window. It cannot bypass synchronized output
+attempt despite new output in that window. A callback before the edited view
+is installed does not spend that attempt. It cannot bypass synchronized output
 or a retry floor. Software rendering still coalesces input to the software
 frame period. A timer or a display-link tick wakes deferred work.
 
 ### 9. The event loop builds a complete frame
 
-On `RedrawRequested`, the app computes the active tab's pane rectangles. It
-uses `try_lock` for every required inline-image store and every active-tab
-parser, and moves all parser guards into the frame source the renderer assembles
-from; they are released as soon as assembly ends, before presentation. If one lock is
-unavailable, it drops every collected guard, records a pending redraw, and
-returns without calling the renderer. The frame is complete or absent;
-SonicTerm does not present a mix of old and new pane state.
+On `RedrawRequested`, the main or child window checks admission, validates the
+active tab's visible layout and reads the installed text views. It never probes
+or locks a parser. If a view is missing, the frame waits for publication.
 
-For each visible pane, the app builds `PaneRender` with:
+For each visible pane, `try_snapshot` reads the inline-image list and revision
+without waiting. A busy store drops the partial collection and defers the whole
+frame until the window's retry deadline. Images ahead of the matching text wait
+for a compatible view instead. The app checks the active overlay before drawing.
 
-- stable pane id;
-- mutable grid view;
-- pixel rectangle and viewport;
-- active status and cursor style;
-- broadcast-receiver status;
-- scrollbar alpha;
-- shallow-cloned inline-image records with shared `Arc<[u8]>` pixels.
+The projected source lends one `FramePane` per visible pane for assembly:
 
-The production call passes the pane slice plus explicit theme, cursor,
-selection, copy mode, tabs, search, palette, IME, viewport, notification, and
-hovered-URL data to `GpuRenderer::render_releasing`, with the panes lent by the
-frame source. It does not construct one
-aggregate `RenderInputs` value.
+- stable pane ID, pixel rectangle and viewport;
+- frozen grid (`GridRead::Frozen`), live-row damage and color overrides;
+- active status, cursor style, broadcast participation and scrollbar alpha;
+- inline images and their revision.
+
+`GpuRenderer::render_snapshot_releasing` takes this source and explicit UI
+arguments, not an aggregate `RenderInputs`. It releases the image snapshots
+before presentation.
 
 ### 10. Damage and row caches select work
 
@@ -444,9 +441,10 @@ Windows CPU presentation calls `finish_successful_frame` only after
 later compositor failure.
 
 `finish_successful_frame` stores the new `FrameKey` and increments the successful
-frame count; it clears no dirt. The presented frame's receipts are applied at the
-window's next collection: when the same parser is held and the pane's size generation and
-screen epoch still match, it clears the pane's dirty rows except those dirtied after assembly.
+frame count; it clears no dirt. After presentation the app matches receipts to
+the submitted panes and records a dirty generation limit for each acknowledged
+live row. The producer applies those limits only if the view request, pane, grid,
+screen epoch and size generation still match. Later writes stay dirty.
 
 Before a wgpu draw:
 
@@ -496,7 +494,7 @@ Validation and release evidence are described in
 | Child program | echo is off, the program drew something else, or it emitted nothing |
 | PTY input | the message was too large, the queue was full, or the writer disconnected; the app shows an error |
 | Pane process | PTY spawn failed, so the visible pane has no worker |
-| Frame collection | a parser or image lock was busy; the whole frame was deferred |
+| Frame collection | a matching view was not ready or a visible image store was busy; the whole frame was deferred |
 | Renderer | a surface or atlas recovery path requested a later frame |
 | Cache | work was reused; the visible result is unchanged |
 
@@ -511,7 +509,7 @@ Validation and release evidence are described in
 | VT workers and redraw coalescing | `crates/sonicterm-app/src/app/{spawn_pane,child_tabs,child_window,child_window_redraw,redraw_target}.rs` |
 | VT parsing | `crates/sonicterm-vt/src/vt.rs` |
 | Cell insertion and dirty rows | `crates/sonicterm-grid/src/grid.rs` |
-| Frame collection | `crates/sonicterm-app/src/app/{window_event,child_window_redraw}.rs` |
+| Frame collection | `crates/sonicterm-app/src/app/{window_event,child_window_redraw,visible_frame,frame_projection,frame_damage}.rs` |
 | Pane frame type | `crates/sonicterm-render-model/src/pane_render.rs` |
 | Damage, caches, glyph instances, and presentation | `crates/sonicterm-gpu/src/{core,row_quad_cache,software_frame,software_windows}.rs` |
 | Fonts | `crates/sonicterm-engine/src/fontstack.rs`, `crates/sonicterm-font/src/` |

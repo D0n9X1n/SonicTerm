@@ -7,7 +7,6 @@ use crate::locator::{FontDataHandle, FontDataSource};
 use crate::rasterizer::colr::{ColorLine, ColorStop, DrawOp};
 use anyhow::{ensure, Context, Error};
 use cairo::Extend;
-use std::ffi::CStr;
 use std::io::Read;
 use std::mem;
 use std::ops::Range;
@@ -19,8 +18,6 @@ extern "C" {
 }
 
 pub const IS_PNG: hb_tag_t = hb_tag(b'p', b'n', b'g', b' ');
-#[allow(unused)]
-pub const IS_SVG: hb_tag_t = hb_tag(b's', b'v', b'g', b' ');
 pub const IS_BGRA: hb_tag_t = hb_tag(b'B', b'G', b'R', b'A');
 
 fn checked_blob_len(len: usize) -> anyhow::Result<c_uint> {
@@ -250,7 +247,7 @@ impl Face {
         Ok(Self { face })
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn get_upem(&self) -> c_uint {
         // SAFETY: `self.face` is a live HarfBuzz face pointer.
         unsafe { hb_face_get_upem(self.face) }
@@ -301,7 +298,7 @@ impl Font {
         Ok(Self { font })
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn get_face(&self) -> Face {
         let face =
             // SAFETY: `self.font` is live; the returned face pointer is borrowed from it.
@@ -318,14 +315,6 @@ impl Font {
         // SAFETY: `self.font` is live and HarfBuzz mutates only its function table.
         unsafe {
             hb_ot_font_set_funcs(self.font);
-        }
-    }
-
-    #[allow(dead_code)]
-    pub fn set_ft_funcs(&mut self) {
-        // SAFETY: `self.font` is live and backed by the referenced FreeType face.
-        unsafe {
-            hb_ft_font_set_funcs(self.font);
         }
     }
 
@@ -390,84 +379,6 @@ impl Font {
         // initialized records for this synchronous shaping call.
         unsafe { hb_shape(self.font, buf.buf, features.as_ptr(), features.len() as u32) }
     }
-
-    /// Fetches a list of the caret positions defined for a ligature glyph in the GDEF table of the
-    /// font. The list returned will begin at the offset provided.
-    /// Note that a ligature that is formed from n characters will have n-1 caret positions. The
-    /// first character is not represented in the array, since its caret position is the glyph
-    /// position.
-    /// The positions returned by this function are 'unshaped', and will have to be fixed up for
-    /// kerning that may be applied to the ligature glyp
-    #[allow(dead_code)]
-    pub fn get_ligature_carets(
-        &self,
-        direction: hb_direction_t,
-        glyph_pos: u32,
-    ) -> Vec<hb_position_t> {
-        let mut positions = [0 as hb_position_t; 8];
-
-        // SAFETY: `self.font` is live and each positions buffer supplies its declared
-        // writable element count for the duration of the synchronous HarfBuzz calls.
-        unsafe {
-            let mut array_size = positions.len() as c_uint;
-            let n_carets = hb_ot_layout_get_ligature_carets(
-                self.font,
-                direction,
-                glyph_pos,
-                0,
-                &mut array_size,
-                positions.as_mut_ptr(),
-            ) as usize;
-
-            if n_carets > positions.len() {
-                // When: `n_carets > positions.len()`, allocate the complete reported result.
-                let mut positions = vec![0 as hb_position_t; n_carets];
-                array_size = positions.len() as c_uint;
-                hb_ot_layout_get_ligature_carets(
-                    self.font,
-                    direction,
-                    glyph_pos,
-                    0,
-                    &mut array_size,
-                    positions.as_mut_ptr(),
-                );
-
-                return positions;
-            }
-
-            positions[..n_carets].to_vec()
-        }
-    }
-
-    #[allow(unused)]
-    pub fn draw_glyph(&self, glyph_pos: u32, funcs: &DrawFuncs, draw_data: *mut c_void) {
-        // SAFETY: the font and callback table are live; callers keep `draw_data` valid for every
-        // synchronous callback made by `hb_font_draw_glyph`.
-        unsafe { hb_font_draw_glyph(self.font, glyph_pos, funcs.funcs, draw_data) }
-    }
-
-    #[allow(unused)]
-    pub fn paint_glyph(
-        &self,
-        glyph_pos: u32,
-        funcs: &FontFuncs,
-        paint_data: *mut c_void,
-        palette_index: ::std::os::raw::c_uint,
-        foreground: hb_color_t,
-    ) {
-        // SAFETY: the font and callback table are live; callers keep `paint_data` valid for every
-        // synchronous callback made by `hb_font_paint_glyph`.
-        unsafe {
-            hb_font_paint_glyph(
-                self.font,
-                glyph_pos,
-                funcs.funcs,
-                paint_data,
-                palette_index,
-                foreground,
-            )
-        }
-    }
 }
 
 pub struct Buffer {
@@ -482,24 +393,6 @@ impl Drop for Buffer {
             hb_buffer_destroy(self.buf);
         }
     }
-}
-
-#[allow(dead_code)]
-extern "C" fn log_buffer_message(
-    _buf: *mut hb_buffer_t,
-    _font: *mut hb_font_t,
-    message: *const c_char,
-    _user_data: *mut c_void,
-) -> i32 {
-    // SAFETY: HarfBuzz supplies either null or a callback-scoped NUL-terminated message pointer.
-    unsafe {
-        if !message.is_null() {
-            let message = CStr::from_ptr(message);
-            log::info!("{message:?}");
-        }
-    }
-
-    1
 }
 
 impl Buffer {
@@ -519,19 +412,8 @@ impl Buffer {
                 buf,
                 harfbuzz::hb_buffer_content_type_t::HB_BUFFER_CONTENT_TYPE_UNICODE,
             );
-
-            // hb_buffer_set_message_func(buf, Some(log_buffer_message), std::ptr::null_mut(), None);
         };
         Ok(Buffer { buf })
-    }
-
-    /// Reset the buffer back to its initial post-creation state
-    #[allow(dead_code)]
-    pub fn reset(&mut self) {
-        // SAFETY: `self.buf` is a live HarfBuzz buffer.
-        unsafe {
-            hb_buffer_reset(self.buf);
-        }
     }
 
     pub fn set_cluster_level(&mut self, level: hb_buffer_cluster_level_t) {
@@ -548,34 +430,10 @@ impl Buffer {
         }
     }
 
-    #[allow(dead_code)]
-    pub fn set_script(&mut self, script: hb_script_t) {
-        // SAFETY: `self.buf` is live and `script` is copied into its segment properties.
-        unsafe {
-            hb_buffer_set_script(self.buf, script);
-        }
-    }
-
     pub fn set_language(&mut self, lang: hb_language_t) {
         // SAFETY: `self.buf` is live and `lang` is HarfBuzz-managed interned language storage.
         unsafe {
             hb_buffer_set_language(self.buf, lang);
-        }
-    }
-
-    #[allow(dead_code)]
-    pub fn add(&mut self, codepoint: hb_codepoint_t, cluster: u32) {
-        // SAFETY: `self.buf` is live and both scalar values are copied into the buffer.
-        unsafe {
-            hb_buffer_add(self.buf, codepoint, cluster);
-        }
-    }
-
-    #[allow(dead_code)]
-    pub fn reverse(&mut self) {
-        // SAFETY: `self.buf` is live and HarfBuzz mutates only its owned contents.
-        unsafe {
-            hb_buffer_reverse_clusters(self.buf);
         }
     }
 
@@ -618,7 +476,6 @@ impl Buffer {
         }
     }
 
-    #[allow(dead_code)]
     pub fn serialize(&self, font: Option<&Font>) -> String {
         // SAFETY: the buffer and optional font are live; `text` supplies `buf_len` writable bytes
         // and HarfBuzz initializes at most the returned `text_len` prefix synchronously.

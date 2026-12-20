@@ -336,13 +336,6 @@ impl GpuSharedContext {
         self.device_errors.gate()
     }
 
-    /// Install the waker for this context's device. The first waker on a device wins,
-    /// so the generation-tagged waker goes in before any renderer installs its own.
-    /// Returns whether this call installed it.
-    pub fn set_state_waker(&self, waker: DeviceStateWaker) -> bool {
-        self.device_errors.set_waker(waker)
-    }
-
     /// Close the gate and destroy the device of a context whose generation was
     /// retired, such as a discarded recovery candidate. Nothing is polled.
     ///

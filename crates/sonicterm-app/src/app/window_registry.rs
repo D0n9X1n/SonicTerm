@@ -271,29 +271,6 @@ impl App {
         Some(&self.registry.windows.get(&self.registry.main_window_id?)?.selection)
     }
 
-    /// Lend the main selection for editing. Use [`Self::main_selection`] for reads.
-    #[doc(hidden)]
-    pub fn main_selection_mut(&mut self) -> Option<&mut Option<Selection>> {
-        let main = self.main_mut()?;
-        // shortcut: a raw mutable loan can hide an edit and restore. Invalidate on loan;
-        // use a guarded setter if callers need non-editing mutable access without invalidation.
-        main.bump_selection_epoch();
-        Some(&mut main.selection)
-    }
-
-    /// borrow the main window's
-    /// `ModifiersState` from its [`WindowState`]. Returns
-    /// `ModifiersState::empty()` if the main window does not yet
-    /// exist (safe default — no modifiers held).
-    #[doc(hidden)]
-    pub fn main_modifiers(&self) -> ModifiersState {
-        self.registry
-            .main_window_id
-            .and_then(|id| self.registry.windows.get(&id))
-            .map(|main| main.modifiers)
-            .unwrap_or_else(ModifiersState::empty)
-    }
-
     /// replace the main window's selection.
     /// No-op when the main window does not yet exist.
     #[doc(hidden)]
@@ -405,27 +382,6 @@ impl App {
             Some(id) if self.registry.windows.contains_key(&id) => 1,
             _ => 0,
         }
-    }
-
-    /// number of windows in the unified
-    /// [`Self::windows`] map.
-    /// Used by the regression suite to pin the rename + role tagging.
-    #[doc(hidden)]
-    pub fn unified_window_count(&self) -> usize {
-        self.registry.windows.len().saturating_sub(self.shadow_main_count())
-    }
-
-    /// count entries in [`Self::windows`] whose
-    /// role matches the argument. Today every entry is `Terminal`;
-    #[doc(hidden)]
-    pub fn windows_with_role(&self, role: crate::app::WindowRole) -> usize {
-        self.registry
-            .windows
-            .iter()
-            .filter(|(id, window)| {
-                window.role == role && Some(**id) != self.registry.main_window_id
-            })
-            .count()
     }
 
     /// Read-only accessor used by tests and (eventually) the
