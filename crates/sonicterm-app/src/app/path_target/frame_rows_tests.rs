@@ -273,6 +273,7 @@ fn frozen_hover_detection_has_no_live_resource_probe() {
                 | "adopt_display_view"
                 | "adopt_display_view_at"
                 | "freeze_view"
+                | "freeze_display_view"
                 | "display_facts" => panic!("{name}: {function} reaches {token}"),
                 _ => {}
             }

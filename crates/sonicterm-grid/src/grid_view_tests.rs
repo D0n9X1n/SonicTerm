@@ -168,3 +168,43 @@ fn history_search_resized_grid_rejects_a_second_loan_before_row_access() {
     assert_eq!((fresh.cols(), fresh.rows()), (8, 4));
     assert!(grid.freeze_search_rows(&fresh, 64, 128).is_some());
 }
+
+/// A display publication can pack only the live rows it actually shows. A raw pin
+/// prevents conversion; a styled blank, link, wide pair or combining mark is not plain.
+#[test]
+fn stream_snapshot_packing_respects_ownership_visibility_and_styles() {
+    let mut grid = Grid::new(120, 8);
+    grid.scroll_up(1);
+    for row in 0..grid.rows {
+        grid.row_mut(row)[0].ch = 'a';
+    }
+    grid.row_mut(1)[119].bg = Color::Indexed(3);
+    grid.row_mut(2)[0].set_hyperlink(Some(HyperlinkId(7)));
+    grid.row_mut(3)[0].set_extras(Some("\u{301}".into()));
+    grid.row_mut(4)[0].flags.insert(CellFlags::PROMPT_INPUT);
+    grid.goto(5, 0);
+    grid.put_char('界', Color::Default, Color::Default, CellFlags::empty());
+    grid.row_mut(6)[0].set_underline_color(Some(Color::Indexed(4)));
+    let raw = grid.freeze_view(None);
+    let pinned = grid.freeze_display_view(None);
+    for index in 1..=8 {
+        assert!(std::ptr::eq(raw.row_at_abs(index).unwrap(), pinned.row_at_abs(index).unwrap()));
+        assert!(raw.row_at_abs(index).unwrap().storage().is_flat());
+    }
+    drop((raw, pinned));
+    let original = grid.rows_iter().cloned().collect::<Vec<_>>();
+    let stamps = grid.row_content_seq.clone();
+    let dirty = grid.dirty_stamps.clone();
+    let view = grid.freeze_display_view(Some(0));
+    assert!(view.matches_grid(&grid));
+    assert_eq!(grid.row_content_seq, stamps);
+    assert_eq!(grid.dirty_stamps, dirty);
+    assert!(grid.rows_iter().eq(&original));
+    assert!(matches!(grid.row(0).storage(), crate::line::LineStorage::Packed { .. }));
+    assert!(grid.rows_iter().skip(1).all(|row| row.storage().is_flat()));
+    grid.enter_alt_screen();
+    grid.row_mut(0)[0].ch = 'z';
+    let alternate = grid.freeze_display_view(None);
+    assert!(alternate.row_at_abs(0).unwrap().storage().is_flat());
+    assert_eq!(view.row_at_abs(1).unwrap()[0].ch, 'a');
+}

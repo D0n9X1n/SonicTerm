@@ -941,3 +941,20 @@ fn view_heap_oldest_pins_stay_bounded_across_byte_trims() {
     drop((grid, receipt));
     assert_eq!(LOCAL_BYTES.with(CountCell::get), baseline);
 }
+
+/// Actual allocation deltas distinguish a smaller pinned backing from moving its charge.
+/// Compare identical streams with only the publication path changed. The narrow output
+/// and longer numbered rows cover both sides of the display packing cutoff.
+#[test]
+fn stream_snapshot_heap_matches_ledger_and_never_increases_retention() {
+    let _serialised = MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    grid_view_bound::stream_snapshot_heap();
+}
+
+/// A single direct expansion per edited packed line must cover every cell surgery path,
+/// including clearing incoming wrap provenance on the cursor line during erase-above.
+#[test]
+fn stream_snapshot_packed_edits_match_flat_rows_without_temporary_copies() {
+    let _serialised = MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    grid_view_bound::packed_edits();
+}

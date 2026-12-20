@@ -46,10 +46,21 @@ impl RowSlot {
 
     #[inline]
     pub(crate) fn edit(&mut self) -> &mut Line {
+        self.detach_with(Line::clone)
+    }
+
+    /// Cell writes can expand packed rows directly. Stamp-only edits and resizes must not.
+    #[inline]
+    fn edit_cells(&mut self) -> &mut Line {
+        self.detach_with(Line::clone_for_write)
+    }
+
+    #[inline]
+    fn detach_with(&mut self, copy: impl FnOnce(&Line) -> Line) -> &mut Line {
         if let Self::Shared(shared) = self {
             if Arc::strong_count(shared) > 1 {
                 // A pinned payload needs a new writable row, but no Arc until the next freeze.
-                *self = Self::Owned(shared.line.clone());
+                *self = Self::Owned(copy(&shared.line));
             }
         }
         // Only this slot can create a reader of a unique line, and no Weak handles escape.

@@ -309,3 +309,77 @@ fn image_burst_holds_ten_decodable_pngs_and_its_twin_the_same_text() {
     assert!(widths[1..].iter().all(|width_px| *width_px == 1_024));
     assert_eq!(text.iter().filter(|byte| **byte == b'\n').count(), 1_000);
 }
+
+/// Feed the same wheel, search and split-flood fixtures through plain and display
+/// captures. Compression may save bytes, never rows, stamps or searchable cells.
+#[test]
+fn stream_snapshot_keeps_history_and_flood_payloads_bounded() {
+    use sonicterm_grid::grid::Grid;
+    use sonicterm_vt::vt::{CaptureStagingPool, Parser};
+
+    for (scenario, variant, geometries) in [
+        ("S7", "default", [(125, 30), (321, 59)]),
+        ("S8", "history", [(90, 20), (102, 20)]),
+        ("S2", "flood", [(62, 30), (160, 59)]),
+    ] {
+        let plan = plan(scenario, variant, true).unwrap();
+        let files = fixtures(&plan);
+        let [fixture] = files.as_slice() else { panic!("one text fixture") };
+        let mut input = Vec::new();
+        if let Workload::Flood { lines, .. } = plan.roles[0] {
+            input = b"y\r\n".repeat(lines as usize);
+        }
+        let text = match &fixture.body {
+            FixtureBody::Bytes(bytes) => std::str::from_utf8(bytes).unwrap().to_owned(),
+            FixtureBody::Repeated { block, count } => {
+                std::str::from_utf8(block).unwrap().repeat(*count)
+            }
+        };
+        input.extend_from_slice(text.replace('\n', "\r\n").as_bytes());
+        for (cols, rows) in geometries {
+            let replay = |display: bool| {
+                let mut grid = Grid::new(cols, rows);
+                grid.set_scrollback_limit(plan.scrollback_rows);
+                let mut parser =
+                    Parser::new_with_staging_pool(grid, None, CaptureStagingPool::new());
+                let mut pinned = None;
+                for chunk in input.chunks(4096) {
+                    parser.advance(chunk);
+                    let grid = parser.grid_mut();
+                    pinned = Some(if display {
+                        grid.freeze_display_view(None)
+                    } else {
+                        grid.freeze_view(None)
+                    });
+                }
+                (parser, pinned.unwrap())
+            };
+            let (raw, raw_view) = replay(false);
+            let (published, published_view) = replay(true);
+            let (raw, published) = (raw.grid(), published.grid());
+            assert_eq!(raw.scrollback_len(), published.scrollback_len());
+            assert_eq!(raw.scrollback_evicted(), published.scrollback_evicted());
+            assert_eq!(raw.budget_trimmed_rows(), 0);
+            assert_eq!(published.budget_trimmed_rows(), 0);
+            assert!(raw.scrollback_iter().eq(published.scrollback_iter()));
+            assert!(raw.rows_iter().eq(published.rows_iter()));
+            assert!(raw_view.matches_grid(raw) && published_view.matches_grid(published));
+            for index in 0..raw.scrollback_len() as u64 + u64::from(rows) {
+                assert_eq!(
+                    raw.row_content_seq_at_abs(index),
+                    published.row_content_seq_at_abs(index)
+                );
+            }
+            let bytes = |grid: &Grid| {
+                grid.retained_amount().bytes + grid.view_retention().retained_amount().bytes
+            };
+            eprintln!(
+                "{scenario}/{variant} {cols}x{rows} rows={} raw={} published={}",
+                published.scrollback_len(),
+                bytes(raw),
+                bytes(published)
+            );
+            assert!(bytes(published) <= bytes(raw));
+        }
+    }
+}

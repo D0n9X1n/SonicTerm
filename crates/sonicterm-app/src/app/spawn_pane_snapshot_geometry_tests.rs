@@ -157,3 +157,119 @@ fn native_refits_stage_display_changes_after_all_pty_writes() {
     }
     assert!(missing.is_empty(), "expected one adoption in each refit: {missing:?}");
 }
+
+const DATE: &[u8] = b"Thu Jan  1 00:00:00 UTC 1970\r\n";
+
+// Take every completed generation: the last installed view still pins the rows which
+// the next batch scrolls or overwrites. No native clock or output timing is involved.
+fn publish_stream(
+    pane: &mut PaneState,
+    handles: &PaneVtHandles,
+    worker: &mut SnapshotWorker,
+    bytes: &[u8],
+) {
+    super::process_pane_vt_batch_and_publish(
+        handles,
+        bytes,
+        None,
+        &mut None,
+        &mut super::SyncLatch::default(),
+        None,
+        |_| {},
+    );
+    worker.flush(handles, || {});
+    let key = pane.display_key();
+    let ready = pane.take_ready_view(key).expect("stream generation");
+    assert!(ready.payload.grid.matches_grid(pane.parser.lock().grid()));
+}
+
+/// Full-screen streams eject pinned rows. One tight prefix plus one shared header per
+/// history row must suffice even before the cold window, without dropping any output.
+#[test]
+fn stream_snapshot_history_keeps_short_lines_bounded_at_both_widths() {
+    for (cols, rows, depth) in [(321, 59, 425usize), (125, 30, 47)] {
+        let (mut pane, handles) =
+            crate::app::spawn_pane::spawn_pane_tests::pane_and_worker_handles();
+        pane.parser.lock().resize(cols, rows);
+        let mut worker = SnapshotWorker::start(&pane);
+        pane.request_view(pane.display_key());
+        for _ in 0..depth + usize::from(rows) - 1 {
+            publish_stream(&mut pane, &handles, &mut worker, DATE);
+        }
+        let retained = crate::app::retention::measure_pane(&pane).unwrap();
+        let parser = pane.parser.lock();
+        let grid = parser.grid();
+        assert_eq!(grid.scrollback_len(), depth);
+        assert_eq!(grid.scrollback_evicted(), 0);
+        assert_eq!(retained.grid_history.items, depth);
+        assert_eq!(retained.grid_alternate.bytes, 0);
+        let date = &DATE[..DATE.len() - 2];
+        for row in grid.scrollback_iter() {
+            assert!(row
+                .iter()
+                .take(date.len())
+                .map(|cell| cell.ch)
+                .eq(date.iter().copied().map(char::from)));
+            assert!(row
+                .iter()
+                .skip(date.len())
+                .all(|cell| *cell == sonicterm_grid::grid::Cell::default()));
+        }
+        let flat = grid.scrollback_iter().filter(|row| row.storage().is_flat()).count();
+        let per_row = (date.len() + 1) * size_of::<sonicterm_grid::grid::Cell>();
+        eprintln!(
+            "stream {cols}x{rows} depth={depth} flat={flat} history={} visible={} views={}",
+            retained.grid_history.bytes,
+            retained.grid_visible.bytes,
+            grid.view_retention().retained_amount().bytes
+        );
+        assert!(retained.grid_history.bytes <= depth * per_row);
+        drop(parser);
+        worker.finish();
+    }
+}
+
+/// A console can repaint the whole scrolling region instead of moving rows. Hold its
+/// previous projection through the repaint and price the displaced rows separately.
+#[test]
+fn stream_snapshot_region_repaint_keeps_only_compact_displaced_rows() {
+    let (mut pane, handles) = crate::app::spawn_pane::spawn_pane_tests::pane_and_worker_handles();
+    pane.parser.lock().resize(321, 59);
+    let mut worker = SnapshotWorker::start(&pane);
+    let key = pane.display_key();
+    pane.request_view(key);
+    let mut repaint = b"\x1b[6r".to_vec();
+    for row in 6..=59 {
+        repaint.extend_from_slice(format!("\x1b[{row};1H").as_bytes());
+        repaint.extend_from_slice(&DATE[..DATE.len() - 2]);
+        repaint.extend_from_slice(b"\x1b[K");
+    }
+    publish_stream(&mut pane, &handles, &mut worker, &repaint);
+    let previous = Arc::clone(pane.committed_view(key).unwrap());
+    let lease = pane.parser.lock().grid().view_retention();
+    let before = lease.retained_amount().bytes;
+    for byte in &mut repaint {
+        if *byte == b'T' {
+            *byte = b'X';
+        }
+    }
+    publish_stream(&mut pane, &handles, &mut worker, &repaint);
+    let retained = crate::app::retention::measure_pane(&pane).unwrap();
+    let displaced = lease.retained_amount().bytes - before;
+    assert_eq!(retained.grid_history.items, 0);
+    assert_eq!(retained.grid_alternate.bytes, 0);
+    let current = pane.committed_view(key).unwrap();
+    for index in 5..59 {
+        assert_eq!(previous.payload.grid.row_at_abs(index).unwrap()[0].ch, 'T');
+        assert_eq!(current.payload.grid.row_at_abs(index).unwrap()[0].ch, 'X');
+    }
+    eprintln!(
+        "region visible={} views={before} displaced_and_slots={displaced}",
+        retained.grid_visible.bytes
+    );
+    assert!(retained.grid_visible.bytes <= 321 * 59 * size_of::<sonicterm_grid::grid::Cell>());
+    assert!(displaced <= 54 * DATE.len() * size_of::<sonicterm_grid::grid::Cell>());
+    drop(previous);
+    assert_eq!(lease.retained_amount().bytes, before);
+    worker.finish();
+}

@@ -102,6 +102,14 @@ Writing a shared row detaches it from the view. A height-only resize keeps
 unchanged rows shared. Optional compaction skips pinned rows and accounts for
 their full capacity. A view can still read a row after the grid evicts it.
 
+Before a display publication pins a primary-screen row, the grid can store
+nonempty plain ASCII text as bytes with one trailing blank code. The prefix
+and blank must fit in half the row. This keeps a short row compact if it
+scrolls into history while pinned or a repaint displaces it. A cell write
+copies a pinned packed row directly into a writable buffer. Empty, styled,
+wide, alternate-screen and already pinned rows skip this packing step.
+Raw viewport captures and search loans do not request it.
+
 Each viewport slot packs the displayed row's 63-bit content stamp and a dirty
 bit into one 64-bit integer. The dirty bit and a separate 64-bit dirty stamp refer to the
 live row at the same index, even when it is offscreen. The shared line keeps

@@ -164,7 +164,7 @@ impl Grid {
                 // When: `existing_len + character.len_utf8()` exceeds `MAX_CELL_EXTRAS_BYTES`, drop `character`.
                 return;
             }
-            let lead = &mut self.visible[row].edit()[column];
+            let lead = &mut self.visible[row].edit_cells()[column];
             let mut extras = match lead.take_extras() {
                 Some(boxed) => String::from(boxed),
                 None => String::new(),
@@ -208,7 +208,7 @@ impl Grid {
         clean_flags.remove(CellFlags::WIDE | CellFlags::WIDE_CONT);
         let (repair_start, repair_end) =
             self.wide_expanded_range(row, column, usize::from(effective_width));
-        let line = self.visible[row].edit();
+        let line = self.visible[row].edit_cells();
         // Skip only cells replaced below: the lead and, for width two, its continuation.
         // A wider cursor advance still needs blanks in any remaining columns.
         let write_end = column + if effective_width == 2 { 2 } else { 1 };
@@ -286,7 +286,7 @@ impl Grid {
 
     pub(super) fn repair_wide_row(&mut self, row: usize, fill: Cell) {
         let cols = self.cols as usize;
-        let line = self.visible[row].edit();
+        let line = self.visible[row].edit_cells();
         for column in 0..cols {
             let flags = line[column].flags;
             if flags.contains(CellFlags::WIDE) {

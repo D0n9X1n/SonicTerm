@@ -160,6 +160,17 @@ impl Grid {
     /// Release excessive spare capacity before pinning unique rows. Cells and stamps are unchanged.
     #[must_use]
     pub fn freeze_view(&mut self, top: Option<u64>) -> GridView {
+        self.capture_view(top, false)
+    }
+
+    /// Freeze a display publication, packing short plain text before its first pin.
+    /// Search loans and raw captures do not change live row storage for a transient reader.
+    #[must_use]
+    pub fn freeze_display_view(&mut self, top: Option<u64>) -> GridView {
+        self.capture_view(top, !self.is_alt())
+    }
+
+    fn capture_view(&mut self, top: Option<u64>, pack_text: bool) -> GridView {
         let scrollback_len = self.scrollback_len();
         let live = scrollback_len as u64;
         let view_top_abs = top.unwrap_or(live).min(live);
@@ -172,7 +183,16 @@ impl Grid {
                 self.scrollback.compact_for_view(abs as usize);
             } else {
                 // When: `abs` is at or beyond `live`, the row has no history charge to adjust.
-                self.visible[(abs - live) as usize].compact_for_view();
+                let index = (abs - live) as usize;
+                let slot = &mut self.visible[index];
+                // A published row can enter history still pinned, or survive a console repaint.
+                // A batch may end before the line feed. Never detach an existing reader to save space.
+                if pack_text {
+                    if let Some(line) = slot.unique() {
+                        line.pack_display_text();
+                    }
+                }
+                slot.compact_for_view();
             }
             // Clamping to live guarantees a full viewport. Visible stamps belong to the slot,
             // not necessarily to its line: row_mut permits assignment of a whole donor line.

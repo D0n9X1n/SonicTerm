@@ -48,13 +48,17 @@ impl PackedRow {
         }
     }
 
+    fn ascii(cells: &[Cell]) -> Box<Self> {
+        let codes = cells.iter().map(|cell| cell.ch as u8).collect();
+        Box::new(Self { cells: Box::default(), codes })
+    }
+
     /// Price the exact payload on the stack. Full equality, including prompt provenance,
     /// resolves both hash collisions and the same glyph in different attribute runs.
     fn pack(input: &mut [Cell], stored: usize) -> Option<Box<Self>> {
         if input[..stored].iter().all(plain_ascii) {
             // When: every stored cell is plain_ascii, the codes need no row-local dictionary.
-            let codes = input[..stored].iter().map(|cell| cell.ch as u8).collect();
-            return Some(Box::new(Self { cells: Box::default(), codes }));
+            return Some(Self::ascii(&input[..stored]));
         }
         let mut slots = [0u16; 512];
         let mut representatives = [0usize; 256];
@@ -211,6 +215,42 @@ impl LineStorage {
 }
 
 impl Line {
+    /// Pack only short plain output before display readers can pin the entire blank tail.
+    /// Leave empty rows writable and avoid a dictionary trial on the publication path.
+    pub(crate) fn pack_display_text(&mut self) {
+        let LineStorage::Flat(cells) = &self.storage else {
+            // When: storage is not Flat, the row already has a compact representation.
+            return;
+        };
+        let len = cells.len();
+        if !(3..=usize::from(MAX_GRID_AXIS)).contains(&len) || cells[len / 2].ch != ' ' {
+            // When: len is outside packing bounds or the midpoint contains text, skip the tail scan.
+            return;
+        }
+        let blank = &ASCII_CELLS[usize::from(b' ')];
+        let Some(last) = cells.iter().rposition(|cell| !same_as_fill(cell, blank)) else {
+            // When: all cells equal blank, the next write can reuse this empty row.
+            return;
+        };
+        let stored = last + 2;
+        if stored <= len / 2 && cells[..stored].iter().all(plain_ascii) {
+            self.storage = LineStorage::Packed { row: PackedRow::ascii(&cells[..stored]), len };
+        }
+    }
+
+    /// A cell edit needs a writable buffer, not a second copy of the packed codes.
+    pub(crate) fn clone_for_write(&self) -> Self {
+        if matches!(self.storage, LineStorage::Packed { .. }) {
+            Self {
+                storage: LineStorage::Flat(self.to_vec()),
+                content_seq_and_flags: self.content_seq_and_flags,
+            }
+        } else {
+            // When: matches! excludes Packed, preserve the ordinary copy-on-write representation.
+            self.clone()
+        }
+    }
+
     /// Keep each row separately addressable. A rejected encoding has not moved any cells.
     pub(crate) fn pack_cold(&mut self) -> bool {
         let (cells, len) = match &mut self.storage {

@@ -51,11 +51,13 @@ cargo test -p sonicterm-grid
   trimmed row including rare attributes, not the flat input. `try_trim` itself
   still only trims. Keep eject at most one row-buffer allocation per scrolled
   row (`row_storage_allocs`); never allocate a trial encoding or clone a prefix.
-  Cold packing runs separately at VT batch boundaries. Keep its byte codes
+  Cold history packing runs separately at VT batch boundaries. Keep its byte codes
   and exact styled cells row-local so readers never need a decoded cache.
 - `Grid::freeze_view` shares only displayed rows. `RowSlot` promotes a row
   on first capture. Edit through its COW path, but use `unique` for optional
   compaction. Never detach a pinned row just to recover spare capacity.
+  `freeze_display_view` may also pack short plain ASCII on unique primary
+  rows before pinning. Raw captures and search loans skip this work.
   Each shared row has one owning grid slot. When it leaves that slot, account
   for its storage in `ViewRetention` until the final view drops. Add the view
   charge once per grid family, including its saved primary. History trimming

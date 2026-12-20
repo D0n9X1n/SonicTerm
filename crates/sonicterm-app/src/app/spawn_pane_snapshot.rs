@@ -223,7 +223,7 @@ fn capture_worker_view(handles: &PaneVtHandles, work: WorkerView<'_>) -> Option<
             // When: Refine proves the original revision, reuse selection and recovery proof
             // without preparing the completed overlay again under the parser guard.
             let replacement = original.grid.matches_search(parser.grid()).then(|| {
-                let grid = parser.grid_mut().freeze_view(request.top);
+                let grid = parser.grid_mut().freeze_display_view(request.top);
                 let facts = parser.display_facts(&grid);
                 PaneView {
                     grid,
@@ -292,7 +292,7 @@ fn freeze(parser: &mut Parser, request: &mut ViewRequest) -> Capture {
         .overlay
         .as_ref()
         .and_then(|demand| demand.capture(request.key.owner_epoch, parser.grid()));
-    let grid = parser.grid_mut().freeze_view(viewport_top_abs);
+    let grid = parser.grid_mut().freeze_display_view(viewport_top_abs);
     let facts = parser.display_facts(&grid);
     let immediate = overlay
         .as_ref()
