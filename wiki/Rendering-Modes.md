@@ -199,6 +199,12 @@ an intervening tab switch or newer input. The first admitted attempt spends
 this priority, even if it fails. Synchronized output, contention and surface
 timeouts still take precedence. Software rendering keeps its usual frame cap.
 
+A scrolled-back frame can satisfy pacing for its installed output generation
+without acknowledging hidden live rows. Its receipt must cover all visible live
+damage and name no hidden rows. An empty row mask counts only when the entire
+view is history. While the pane stays scrolled back, further wheel input alone
+does not wait for another display-link tick. New output still follows the streaming rules.
+
 A foreground hardware terminal can also spend one early streaming attempt on a
 verified local edit. The active pane must still own the exact request and tab
 activation. Its installed view must show the edit at a newer output generation,

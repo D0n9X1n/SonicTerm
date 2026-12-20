@@ -155,6 +155,8 @@ pub(super) struct PaneDamage {
     attempt: u64,
     latest: Option<Publication>,
     presented: Option<Presented>,
+    /// A presented pin paces its batch once, but cannot acknowledge hidden live rows.
+    pub(super) pinned_generation: Option<u64>,
 }
 
 /// One assembly's metadata, never an owning reference to the published view or its rows.
@@ -273,7 +275,8 @@ impl PaneDamage {
             projection,
             rows: vec![None; live_count].into_boxed_slice(),
         });
-        let mut complete = projection.top == projection.live_top;
+        // Check visible coverage independently of whether the pin hides a live suffix.
+        let mut complete = true;
         let mut drawn_count = 0;
         for (row, stamp) in stamps.enumerate() {
             let Some(stamp) = stamp else {
@@ -294,6 +297,13 @@ impl PaneDamage {
             presented.rows[row] = Some(stamp);
         }
         self.presented = Some(presented);
+        if let AckRows::Rows(mask) = &receipt.rows {
+            // An empty mask proves a history-only presentation, not a live draw.
+            // No bit may name a live row hidden below the viewport.
+            complete &= mask.last().map_or(live_count == 0, |highest| highest < live_count);
+        }
+        let pinned = projection.top < projection.live_top;
+        self.pinned_generation = (pinned && complete).then_some(publication.output_generation);
         let generation = receipt.dirty_generation;
         match receipt.rows {
             AckRows::All if live_count > 0 => {
@@ -301,9 +311,7 @@ impl PaneDamage {
                 clearance.merge(ticket.request, projection.authority, 0..live_count, generation);
             }
             AckRows::Rows(mask) if drawn_count > 0 => {
-                // RowSet yields unique rows in ascending order, so the validated rows form a
-                // prefix. Extra bits deny complete coverage without making us walk the suffix.
-                complete &= mask.last().is_some_and(|highest| highest < live_count);
+                // RowSet is ordered, so only the first drawn_count bits name visible rows.
                 clearance.merge(
                     ticket.request,
                     projection.authority,
@@ -316,10 +324,10 @@ impl PaneDamage {
                 return ReceiptCoverage::Partial;
             }
         }
-        if complete {
+        if complete && !pinned {
             ReceiptCoverage::Complete { output_generation: publication.output_generation }
         } else {
-            // When: `complete` is false, keep row retirement separate from generation credit.
+            // When: `pinned` hides live rows or coverage is incomplete, retire only drawn rows.
             ReceiptCoverage::Partial
         }
     }

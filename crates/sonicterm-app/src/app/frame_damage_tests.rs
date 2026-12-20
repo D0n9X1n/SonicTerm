@@ -710,6 +710,10 @@ fn a_presented_attempt_cannot_be_spent_twice() {
     assert_eq!(source.grid().dirty_rows().collect::<Vec<_>>(), [0, 2, 3]);
 }
 
+#[cfg(test)]
+#[path = "frame_damage_tests_pacing_tests.rs"]
+mod pacing_tests;
+
 // A viewport wholly in history has no live rows to clear, even after evicting its first line.
 #[test]
 fn history_only_presentations_cannot_settle_unseen_dirt() {

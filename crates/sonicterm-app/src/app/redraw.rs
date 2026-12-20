@@ -364,8 +364,10 @@ impl WindowState {
             // The visitor walks the tree, but one positive result ends the atomic reads.
             advanced = advanced
                 || self.panes.get(&id).is_some_and(|pane| {
-                    pane.output_generation.load(Ordering::Acquire)
-                        != pane.observed_output_generation
+                    let generation = pane.output_generation.load(Ordering::Acquire);
+                    generation != pane.observed_output_generation
+                        && !(pane.viewport_top_abs.is_some()
+                            && pane.display.damage.pinned_generation == Some(generation))
                 });
         });
         advanced
