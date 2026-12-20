@@ -75,6 +75,190 @@ class IsolationTests(unittest.TestCase):
                 self.assertEqual(json.loads(server.recv(4096))["method"], "ping")
 
 
+class LaunchTests(unittest.TestCase):
+    def test_fresh_foreground_bundle_with_private_environment_for_each_instance(self):
+        import plistlib
+        with tempfile.TemporaryDirectory() as directory:
+            scratch = Path(directory)
+            binary = scratch / 'release binary'
+            binary.write_bytes(b'fixture binary')
+            binary.chmod(0o755)
+            identifiers = set()
+            for name in ('main', 'window 1'):
+                root = scratch / name
+                root.mkdir()
+                env = physical.environment(dict(os.environ, NO_COLOR='1', SONICTERM_CONTROL='foreign'), root)
+                bundle, argv = physical.launch_plan(binary, root, env)
+                self.assertEqual(bundle.parent, root)
+                self.assertEqual(bundle.suffix, '.app')
+                contents = bundle / 'Contents'
+                info = plistlib.loads((contents / 'Info.plist').read_bytes())
+                self.assertEqual(info['CFBundlePackageType'], 'APPL')
+                self.assertFalse(info.get('LSUIElement'))
+                self.assertTrue(info['CFBundleIdentifier'].startswith('org.sonicterm.qualification.'))
+                identifiers.add(info['CFBundleIdentifier'])
+                executable = contents / 'MacOS' / info['CFBundleExecutable']
+                self.assertEqual(executable.read_bytes(), binary.read_bytes())
+                self.assertFalse(executable.samefile(binary))
+                self.assertTrue(os.access(executable, os.X_OK))
+                self.assertEqual({path for path in bundle.rglob('*') if path.is_file()},
+                                 {contents / 'Info.plist', executable})
+                # Expand the fixed exec wrapper with a printf in place of open. No UI is launched.
+                self.assertEqual(argv[:2], ['/bin/sh', '-c'])
+                self.assertTrue(argv[2].startswith('exec /usr/bin/open '))
+                expanded = [*argv[:2], argv[2].replace('exec /usr/bin/open ', 'printf \'%s\\n\' '), *argv[3:]]
+                result = physical.command(expanded, root, dict(env, SONICTERM_SMOKE_RUN='private-token'))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                args = result.stdout.decode().splitlines()
+                self.assertEqual(args[:3], ['-n', '-F', '-W'])
+                self.assertEqual(args[-1], str(bundle))
+                self.assertTrue(all(item == '--env' for item in args[3:-1:2]))
+                values = dict(item.split('=', 1) for item in args[4:-1:2])
+                for key in ('SONICTERM_CONFIG_DIR', 'SONICTERM_LOG_DIR', 'XDG_RUNTIME_DIR', 'ZDOTDIR', 'WGPU_BACKEND'):
+                    self.assertEqual(values[key], env[key])
+                self.assertEqual(values['SONICTERM_SMOKE_RUN'], 'private-token')
+                self.assertFalse({'HOME', 'NO_COLOR', 'SONICTERM_CONTROL', 'SONICTERM_PANE_ID'} & values.keys())
+            self.assertEqual(len(identifiers), 2)
+
+    def test_launch_identity_refuses_another_app_or_a_mismatched_environment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = physical.environment(os.environ, root)
+            expected = root / 'Probe.app/Contents/MacOS/sonicterm-mac'
+            entries = [os.fsencode(f'{key}={value}') for key, value in env.items()] + [b'SONICTERM_SMOKE_RUN=mine']
+            physical.verify_launch(expected, expected, entries, env, 'mine')
+            for actual, values, token in [(Path('/Applications/SonicTerm.app/Contents/MacOS/sonicterm-mac'), entries, 'mine'),
+                                          (expected, entries, 'foreign'), (expected, [], 'mine'),
+                                          (expected, entries + [b'NO_COLOR=1'], 'mine'),
+                                          (expected, entries + [b'SONICTERM_CONTROL=other'], 'mine'),
+                                          (expected, entries + [b'HOME=/tmp/other'], 'mine')]:
+                with self.assertRaises(physical.Failure):
+                    physical.verify_launch(expected, actual, values, env, token)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS foreground process API')
+    def test_native_front_query_only_returns_a_pid_or_no_desktop(self):
+        # Read-only: a headless test host may have no foreground application at all.
+        observed = physical.front_pid()
+        self.assertTrue(observed is None or (type(observed) is int and observed > 1))
+
+    def test_foreground_wait_rejects_a_late_positive_observation(self):
+        ticks = iter([0.0, 0.1, 1.1, 1.2, 1.3])
+        with self.assertRaisesRegex(physical.Failure, 'timed out'):
+            physical.wait_foreground(42, lambda: (42, [(42, 7)]), seconds=1,
+                                     clock=lambda: next(ticks), pause=lambda _: None)
+
+    def test_foreground_wait_requires_both_conditions_in_the_same_sample(self):
+        states = iter([(42, [(7, 3)]), (7, [(42, 5)]), (42, [(7, 4), (42, 9)])])
+        self.assertEqual(physical.wait_foreground(42, lambda: next(states), pause=lambda _: None), [9])
+
+    def test_foreground_timeout_identifies_missing_focus_and_visibility(self):
+        for front, windows, detail in [(7, [(42, 1)], 'frontmost=False visible=True'),
+                                       (42, [(7, 1)], 'frontmost=True visible=False'),
+                                       (None, [], 'frontmost=False visible=False')]:
+            ticks = iter([0.0, 0.25, 0.5, 1.0, 1.25])
+            with self.assertRaisesRegex(physical.Failure, 'timed out.*pid=42.*' + detail):
+                physical.wait_foreground(42, lambda: (front, windows), seconds=1,
+                                         clock=lambda: next(ticks), pause=lambda _: None)
+
+    def test_launch_method_is_in_both_ledgers_even_on_startup_failure(self):
+        ledger = physical.Ledger('a' * 40, {})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ledger.write(root)
+            report = json.loads((root / 'coverage.json').read_text())
+            method = report['versions']['launch_method']
+            self.assertIn('open -n -F -W', method)
+            self.assertIn(method, (root / 'coverage.md').read_text())
+
+
+@unittest.skipUnless(sys.platform == 'darwin', 'macOS bundle identity and kernel process table')
+class BundleIdentityTests(unittest.TestCase):
+    def setUp(self):
+        import subprocess
+        scratch = tempfile.TemporaryDirectory(dir='/tmp')
+        self.addCleanup(scratch.cleanup)
+        root = Path(scratch.name).resolve()
+        self.env = physical.environment(os.environ, root)
+        self.directory = physical.smoke.endpoint_dir(self.env, 'macos')
+        self.directory.mkdir(mode=0o700)
+        self.table = physical.perf_processes.MacProcessTable()
+        # Copy the actual interpreter image, not a launcher that re-execs a different path.
+        binary = self.table.executable_path(os.getpid())
+        self.bundle, _ = physical.launch_plan(binary, root, self.env)
+        self.executable = self.bundle / 'Contents' / 'MacOS' / physical.BUNDLE_BINARY
+        # Like LaunchServices, the fixture starts outside the waiting launcher's session.
+        self.owned = physical.smoke.Owned()
+        self.addCleanup(self.reap)
+        self.launcher = self.owned.launch([sys.executable, '-I', '-c', 'import time; time.sleep(45)'], env=self.env)
+        program = ('import os, socket, sys, time; listener = socket.socket(socket.AF_UNIX); '
+                   'listener.bind(os.path.join(sys.argv[1], str(os.getpid()) + ".sock")); time.sleep(45)')
+        self.target = subprocess.Popen([str(self.executable), '-S', '-c', program, str(self.directory)],
+                                       env=dict(self.env, PYTHONHOME=sys.base_prefix,
+                                                SONICTERM_SMOKE_RUN=self.launcher.token), start_new_session=True)
+        self.addCleanup(self.stop_target)
+        endpoint = self.directory / f'{self.target.pid}.sock'
+        physical.smoke.wait_until('fixture', endpoint.is_socket, 5, physical.smoke.Deadline(5),
+                                  self.target, 'private PID socket')
+
+    def reap(self):
+        self.assertEqual(self.owned.cleanup(), [])
+
+    def stop_target(self):
+        self.target.kill()
+        self.target.wait(timeout=5)
+
+    def bind(self, stem):
+        listener = socket.socket(socket.AF_UNIX)
+        self.addCleanup(listener.close)
+        listener.bind(str(self.directory / (stem + '.sock')))
+
+    def identify(self):
+        return physical.bundle_identity(self.bundle, self.env, self.launcher, self.table)
+
+    def test_verified_bundle_joins_custody_and_returns_its_kernel_identity(self):
+        self.assertNotIn(self.target.pid, self.launcher.known_pids())
+        self.assertEqual(self.identify(), self.table.read(self.target.pid))
+        self.assertIn(self.target.pid, self.launcher.known_pids())
+        self.assertNotEqual(self.target.pid, self.launcher.process.pid)
+
+    def test_public_marker_walk_finds_the_independent_session_only_when_requested(self):
+        self.assertTrue(self.launcher.walk())
+        self.assertNotIn(self.target.pid, self.launcher.known_pids())
+        self.assertTrue(self.launcher.walk(include_marker=True))
+        self.assertIn(self.target.pid, self.launcher.known_pids())
+
+    def test_wrong_executable_is_rejected_before_attribution(self):
+        self.bundle = self.bundle.with_name('Other.app')
+        with self.assertRaisesRegex(physical.Failure, 'private bundle executable'):
+            self.identify()
+        self.assertNotIn(self.target.pid, self.launcher.known_pids())
+
+    def test_wrong_environment_is_rejected_before_attribution(self):
+        self.env['SONICTERM_LOG_DIR'] += '-foreign'
+        with self.assertRaisesRegex(physical.Failure, 'environment mismatch: SONICTERM_LOG_DIR'):
+            self.identify()
+        self.assertNotIn(self.target.pid, self.launcher.known_pids())
+
+    def test_two_numeric_sockets_are_ambiguous(self):
+        self.bind(str(self.launcher.process.pid))
+        with self.assertRaisesRegex(physical.Failure, 'ambiguous private MCP endpoint'):
+            self.identify()
+
+    def test_single_nonnumeric_socket_is_rejected(self):
+        (self.directory / f'{self.target.pid}.sock').unlink()
+        self.bind('foreign')
+        with self.assertRaisesRegex(physical.Failure, 'ambiguous private MCP endpoint'):
+            self.identify()
+
+    def test_numeric_regular_file_is_not_a_socket(self):
+        endpoint = self.directory / f'{self.target.pid}.sock'
+        endpoint.unlink()
+        endpoint.touch()
+        with self.assertRaisesRegex(physical.Failure, 'private MCP endpoint'):
+            self.identify()
+        self.assertNotIn(self.target.pid, self.launcher.known_pids())
+
+
 class EvidenceTests(unittest.TestCase):
     def test_sample_arithmetic_distinguishes_missing_zero_and_growth(self):
         self.assertEqual(physical.summary([100, 325, 75]),
@@ -279,4 +463,4 @@ class RunnerTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(verbosity=2)

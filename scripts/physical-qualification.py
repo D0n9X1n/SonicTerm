@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import plistlib
 import re
 import shutil
 import signal
@@ -25,8 +26,8 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 
-import perf_focus
 import perf_font_diagnostics
 import perf_memory
 import perf_processes
@@ -47,6 +48,10 @@ CASES = ('hardware', 'nvim', 'tmux', 'ssh', 'compile_log', 'concurrent_streams',
          'upload', 'idle', 'churn', 'metal_current_allocated_bytes', 'cleanup')
 TEXT = {'chinese': '中文终端测试', 'japanese': '日本語かなカナ', 'emoji': '😀🚀🌍'}
 PHASES = ('upload', 'idle', 'churn')
+LAUNCH_METHOD = 'private macOS bundle via /usr/bin/open -n -F -W'
+BUNDLE_BINARY = 'sonicterm-mac'
+LAUNCH_KEYS = ('SONICTERM_CONFIG_DIR', 'SONICTERM_LOG_DIR', 'XDG_RUNTIME_DIR', 'ZDOTDIR',
+               'WGPU_BACKEND', 'RUST_LOG', 'PATH', 'SHELL', 'LANG', 'LC_CTYPE')
 
 
 class Failure(Exception):
@@ -80,6 +85,101 @@ def environment(base, root):
         output.write('isolation = "session"\nmax_connections = 1\n\n[terminal]\nshell = "/bin/zsh"\n'
                      'scrollback = 9000\n\n[window]\ncols = 96\nrows = 30\n')
     return env
+
+
+def launch_plan(app, root, env):
+    """Use a fresh bundle identity so LaunchServices cannot reuse a user's app or saved state."""
+    bundle = root / 'Qualification.app'
+    bundle.mkdir(mode=0o700)
+    contents = bundle / 'Contents'
+    binary = contents / 'MacOS' / BUNDLE_BINARY
+    binary.parent.mkdir(parents=True)
+    shutil.copyfile(app, binary)
+    binary.chmod(0o700)
+    info = {'CFBundleName': 'SonicTerm Qualification', 'CFBundlePackageType': 'APPL',
+            'CFBundleExecutable': BUNDLE_BINARY, 'CFBundleVersion': '1', 'NSHighResolutionCapable': True,
+            'CFBundleIdentifier': 'org.sonicterm.qualification.' + uuid.uuid4().hex}
+    (contents / 'Info.plist').write_bytes(plistlib.dumps(info))
+    # Owned injects a unique marker after argv is built. Expand only that marker in the
+    # launcher; paths and environment values are positional arguments, never shell code.
+    wrapper = 'exec /usr/bin/open -n -F -W --env "SONICTERM_SMOKE_RUN=${SONICTERM_SMOKE_RUN:?}" "$@"'
+    argv = ['/bin/sh', '-c', wrapper, 'qualification']
+    for key in LAUNCH_KEYS:
+        argv.extend(['--env', f'{key}={env[key]}'])
+    return bundle, [*argv, str(bundle)]
+
+
+def verify_launch(expected, actual, entries, env, token):
+    """Require an exact executable and unique, unambiguous private settings before MCP traffic."""
+    require(actual == expected, 'control peer is not the private bundle executable')
+    required = {key: env[key] for key in (*LAUNCH_KEYS, 'HOME')}
+    required[smoke.PROCESS.MARKER_NAME] = token
+    for key, value in required.items():
+        prefix = os.fsencode(key + '=')
+        require([item for item in entries if item.startswith(prefix)] == [prefix + os.fsencode(value)],
+                f'private application environment mismatch: {key}')
+    blocked = (b'NO_COLOR=', b'SONICTERM_CONTROL=', b'SONICTERM_PANE_ID=', b'SONICTERM_SHELL_TOKEN=', b'TMUX=')
+    require(not any(item.startswith(blocked) for item in entries), 'foreign pane, color or shell environment')
+
+
+def bundle_identity(bundle, env, child, table):
+    """LaunchServices owns the app's parentage. Pin its path, private socket and start token."""
+    directory = smoke.endpoint_dir(env, 'macos')
+    def endpoint_pid():
+        require(child.process.poll() is None, f'open exited before the private socket: {child.process.returncode}')
+        entries = list(directory.glob('*.sock'))
+        if not entries:
+            return None
+        require(len(entries) == 1 and entries[0].stem.isdecimal() and stat.S_ISSOCK(entries[0].lstat().st_mode),
+                'ambiguous private MCP endpoint')
+        pid = int(entries[0].stem)
+        require(pid > 1 and pid not in (os.getpid(), child.process.pid), 'invalid application PID')
+        return pid
+    pid = until(endpoint_pid, 'timed out waiting for the private bundle MCP socket', 45)
+    identity = table.read(pid)
+    require(identity is not None, 'private application exited before verification')
+    actual = table.executable_path(pid)
+    require(actual is not None, 'cannot verify the private executable path')
+    expected = bundle / 'Contents' / 'MacOS' / BUNDLE_BINARY
+    entries = smoke.PROCESS.parse_procargs2(smoke.PROCESS.read_procargs2(pid) or b'')
+    verify_launch(expected, actual, entries or [], env, child.token)
+    # Seed the existing descendant tracker from the inherited launch marker. This also
+    # covers pane shells that do not expose their environment to the process scanner.
+    require(child.walk(include_marker=True), 'cannot verify private application custody')
+    require(pid in child.known_pids() and table.read(pid) == identity, 'app identity changed during launch')
+    return identity
+
+
+def front_pid():
+    """Read only the foreground PID. No process names, Apple events or activation requests."""
+    import ctypes
+    services = ctypes.CDLL('/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices')
+    # Processes.h: ProcessSerialNumber is two UInt32s; OSErr and OSStatus have different widths.
+    serial = (ctypes.c_uint32 * 2)()
+    pid = ctypes.c_int32()
+    services.GetFrontProcess.argtypes = (ctypes.POINTER(ctypes.c_uint32),)
+    services.GetFrontProcess.restype = ctypes.c_int16
+    services.GetProcessPID.argtypes = (ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_int32))
+    services.GetProcessPID.restype = ctypes.c_int32
+    if services.GetFrontProcess(serial) or services.GetProcessPID(serial, ctypes.byref(pid)):
+        return None
+    return pid.value if pid.value > 1 else None
+
+
+def wait_foreground(pid, sample, seconds=20, clock=time.monotonic, pause=time.sleep):
+    """Only startup tolerates delayed activation. Never activate or send input to a bystander."""
+    deadline = smoke.Deadline(seconds, clock)
+    frontmost = False
+    visible = []
+    while not deadline.expired():
+        front, windows = sample()
+        frontmost = front == pid
+        visible = [number for owner, number in windows if owner == pid and number > 0]
+        if frontmost and visible and not deadline.expired():
+            return visible
+        pause(deadline.bound(0.2))
+    raise Failure(f'foreground launch timed out after {seconds}s: pid={pid} '
+                  f'frontmost={frontmost} visible={bool(visible)}')
 
 
 def pane_map(listing, pid):
@@ -167,7 +267,7 @@ def upload_totals(lines, begin, end):
 class Ledger:
     def __init__(self, tree, versions):
         self.tree = tree
-        self.versions = versions
+        self.versions = dict(versions, launch_method=LAUNCH_METHOD)
         self.coverage = {}
         self.samples = []
         self.events = []
@@ -326,13 +426,13 @@ def until(check, reason, seconds=10):
 
 
 class Session:
-    """Never discover an endpoint. Verify the launched PID at the socket and protocol levels."""
+    """Use only the private bundle's verified PID, never the waiting open process or a global endpoint."""
 
-    def __init__(self, root, env, process, connection, table, windows):
+    def __init__(self, root, env, process, connection, table, windows, identity):
         self.root = root
         self.env = env
         self.process = process
-        self.pid = process.pid
+        self.pid = identity.pid
         self.table = table
         self.windows = windows
         self.connection = connection
@@ -343,7 +443,6 @@ class Session:
         self.anchor = None
         self.next_focus = 0.0
         endpoint = smoke.endpoint_entry(smoke.endpoint_dir(env, 'macos'), self.pid, 'macos')
-        smoke.wait_until('start', endpoint.exists, 45, smoke.Deadline(45), process, 'own MCP socket')
         metadata = endpoint.lstat()
         require(stat.S_ISSOCK(metadata.st_mode) and metadata.st_uid == os.getuid()
                 and stat.S_IMODE(metadata.st_mode) == 0o600, 'untrusted control socket')
@@ -351,8 +450,7 @@ class Session:
         connection.connect(str(endpoint))
         # Darwin sys/un.h: SOL_LOCAL / LOCAL_PEERPID. Do not send even initialize to a different PID.
         require(connection.getsockopt(0, 2) == self.pid and process.poll() is None, 'wrong socket peer')
-        identity = table.read(self.pid)
-        require(identity and identity.ppid == os.getpid() and identity.sid == self.pid, 'foreign process')
+        require(table.read(self.pid) == identity, 'application identity changed before MCP initialization')
         self.start = identity.start
         response = request(connection, self.sequence, 'initialize', {
             'protocolVersion': smoke.PROTOCOL_VERSION, 'capabilities': {},
@@ -367,15 +465,16 @@ class Session:
         self.adapter = until(lambda: next((adapter for line in log_lines(self.logs)
                                          if (adapter := perf_font_diagnostics.parse_adapter_line(line))), None),
                              'no wgpu adapter diagnostic')
+        wait_foreground(self.pid, self.foreground_sample)
         self.front()
 
+    def foreground_sample(self):
+        require(self.process.poll() is None, 'private application exited during focus check')
+        return front_pid(), self.windows()
+
     def front(self):
-        def lookup(argv, timeout):
-            return perf_focus.bounded_command(smoke.SMOKE_RUNNER.run_command,
-                                              ['/usr/bin/lsappinfo', *argv[1:]], timeout, cwd=self.root)
-        front = perf_focus.sample_front(lookup)
-        windows = self.windows()
-        require_hardware(self.adapter, self.pid, front.pid, windows)
+        front, windows = self.foreground_sample()
+        require_hardware(self.adapter, self.pid, front, windows)
         return [number for owner, number in windows if owner == self.pid]
 
     def call(self, name, **arguments):
@@ -445,10 +544,14 @@ class Session:
 def application(app, root, owned, table, windows):
     root.mkdir(mode=0o700)
     env = environment(os.environ, root)
-    child = smoke.start_app(app, env, root, root / 'app.log', owned)
+    bundle, argv = launch_plan(app, root, env)
+    with (root / 'open.log').open('wb') as output:
+        child = owned.launch(argv, cwd=root, env=env, stdin=subprocess.DEVNULL,
+                             stdout=output, stderr=subprocess.STDOUT)
     try:
+        identity = bundle_identity(bundle, env, child, table)
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-            yield Session(root, env, child.process, connection, table, windows)
+            yield Session(root, env, child.process, connection, table, windows, identity)
     finally:
         smoke.stop_app(child, owned, 'application cleanup')
 

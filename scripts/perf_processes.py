@@ -44,6 +44,15 @@ class MacProcessTable:
         self._libproc.proc_pidinfo.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_uint64,
                                                ctypes.c_void_p, ctypes.c_int)
         self._libproc.proc_pidinfo.restype = ctypes.c_int
+        self._libproc.proc_pidpath.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32)
+        self._libproc.proc_pidpath.restype = ctypes.c_int
+
+    def executable_path(self, pid: int) -> Path | None:
+        """Read the kernel executable path, or None when the image cannot be verified."""
+        buffer = self._ctypes.create_string_buffer(4096)  # PROC_PIDPATHINFO_MAXSIZE on macOS.
+        if self._libproc.proc_pidpath(pid, buffer, len(buffer)) <= 0:
+            return None
+        return Path(os.fsdecode(buffer.value))
 
     def pids(self) -> list[int] | None:
         """List every pid, or None when the list cannot be read whole."""
