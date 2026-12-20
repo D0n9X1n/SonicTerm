@@ -352,6 +352,45 @@ impl App {
         writes: Vec<(u64, keyboard_protocol::EncodedKey)>,
         acknowledge: bool,
     ) -> keyboard_protocol::KeyRoutes {
+        self.dispatch_key_routes(writes, acknowledge, None)
+    }
+
+    /// Only a real press or retained repeat has a source; release and cleanup use ordinary writes.
+    pub(super) fn dispatch_pressed_keys(
+        &mut self,
+        owner: WindowId,
+        physical: PhysicalKey,
+        repeat: bool,
+        synthetic: bool,
+        writes: Vec<(u64, keyboard_protocol::EncodedKey)>,
+    ) -> keyboard_protocol::KeyRoutes {
+        let source = self.registry.windows.get_mut(&owner).and_then(|window| {
+            let pane_id = window.priority_key_source(physical, repeat)?;
+            (!synthetic).then_some((owner, pane_id, physical))
+        });
+        let delivered = self.dispatch_key_routes(writes, !synthetic, source);
+        if repeat && !synthetic && source.is_none() {
+            // An ambiguous repeat cannot earn priority, but an admitted active write changes the
+            // expected edit. Only accepted routes count, not a refused source or its siblings.
+            if let Some(window) = self.registry.windows.get_mut(&owner) {
+                if window
+                    .tab_states
+                    .get(window.tabs.active_index())
+                    .is_some_and(|tab| delivered.contains_key(&tab.active_pane))
+                {
+                    window.redraw.priority.invalidate();
+                }
+            }
+        }
+        delivered
+    }
+
+    fn dispatch_key_routes(
+        &mut self,
+        writes: Vec<(u64, keyboard_protocol::EncodedKey)>,
+        acknowledge: bool,
+        source: Option<(WindowId, u64, PhysicalKey)>,
+    ) -> keyboard_protocol::KeyRoutes {
         keyboard_protocol::dispatch_key_writes(writes, |pane_id, bytes| {
             let acknowledged = acknowledge
                 && self
@@ -361,7 +400,12 @@ impl App {
             if acknowledged {
                 self.redraw_window_of_pane(pane_id);
             }
-            self.write_to_pane(pane_id, bytes, PtyInputSource::Keyboard)
+            if let Some((owner, _, physical)) = source.filter(|(_, active, _)| *active == pane_id) {
+                self.write_source_input(owner, pane_id, bytes, Some(physical))
+            } else {
+                // When: pane_id is not the active source, a broadcast or release gets no priority.
+                self.write_to_pane(pane_id, bytes, PtyInputSource::Keyboard)
+            }
         })
     }
 
@@ -406,14 +450,65 @@ impl App {
         bytes: Vec<u8>,
         source: PtyInputSource,
     ) -> bool {
+        self.submit_discrete(pane_id, bytes, source, &mut None)
+    }
+
+    /// Submit the original keyboard press or IME commit. Its copies use ordinary discrete writes.
+    pub(super) fn write_source_input(
+        &mut self,
+        owner: WindowId,
+        pane_id: u64,
+        bytes: Vec<u8>,
+        physical: Option<PhysicalKey>,
+    ) -> bool {
+        let source =
+            if physical.is_some() { PtyInputSource::Keyboard } else { PtyInputSource::Ime };
+        // Publication need not predict a visible insertion. Only the separate verified edit
+        // can bypass frame pacing; neither hint proves what a shell printed.
+        let mut demand = None;
+        let flush = self.input_source(owner, pane_id).filter(|_| !bytes.is_empty()).map(|pane| {
+            let now = self.dispatch_now();
+            demand = self.input_demand(owner, pane_id, pane, &bytes, now);
+            let (stamp, previous) = pane.change_signal.arm_input_flush(now);
+            (Arc::clone(&pane.change_signal), stamp, previous)
+        });
+        let queued = self.submit_discrete(pane_id, bytes, source, &mut demand);
+        if queued {
+            // A successful control write also supersedes any earlier, still pending edit.
+            if let Some(window) = self.registry.windows.get_mut(&owner) {
+                window.redraw.priority.replace_flush(
+                    flush.map(|(signal, stamp, _)| (Arc::downgrade(&signal), stamp)),
+                );
+                window.accepted_source(demand, physical);
+            }
+        } else if let Some((signal, stamp, previous)) = flush {
+            // When: flush was armed but the queue refused this write, preserve any unspent earlier hint.
+            signal.restore_input_flush(stamp, previous);
+        }
+        queued
+    }
+
+    fn submit_discrete(
+        &mut self,
+        pane_id: u64,
+        bytes: Vec<u8>,
+        source: PtyInputSource,
+        demand: &mut Option<pane_priority::Demand>,
+    ) -> bool {
         debug_assert_ne!(source, PtyInputSource::PointerMotion, "motion carries its profile");
         self.log_test_write(pane_id, &bytes, source);
         let Some(pane) = self.registry.pane_mut(pane_id) else {
             // When: find_map cannot resolve pane_id, its input has no live destination.
             return false;
         };
-        let queued =
-            Self::queue_pane_input(self.event_loop_proxy.as_ref(), pane, pane_id, source, bytes);
+        let queued = Self::queue_discrete(
+            self.event_loop_proxy.as_ref(),
+            pane,
+            pane_id,
+            source,
+            bytes,
+            demand,
+        );
         if queued {
             // Accepted discrete input may stay outstanding; the status line checks on it later.
             self.arm_held_input(pane_id);
@@ -451,6 +546,18 @@ impl App {
         source: PtyInputSource,
         bytes: Vec<u8>,
     ) -> bool {
+        Self::queue_discrete(proxy, pane, pane_id, source, bytes, &mut None)
+    }
+
+    // Ordering: output_generation Acquire samples completed VT batches before the writer sees the input.
+    fn queue_discrete(
+        proxy: Option<&EventLoopProxy<UserEvent>>,
+        pane: &mut PaneState,
+        pane_id: u64,
+        source: PtyInputSource,
+        bytes: Vec<u8>,
+        demand: &mut Option<pane_priority::Demand>,
+    ) -> bool {
         if pane.pending_pointer_motion.len != 0 {
             // Queued motion is checked against the parser's live modes; the check never blocks
             // discrete input behind parser output.
@@ -475,6 +582,9 @@ impl App {
         let sent = pane.pending_pointer_motion.send_ordered(bytes, |bytes| {
             #[cfg(test)]
             let submitted = mod_tests::submission_snapshot(&bytes);
+            // A newer completed batch makes the committed cursor stale before this submission.
+            demand
+                .take_if(|input| input.watermark != pane.output_generation.load(Ordering::Acquire));
             pty.send_input_nonblocking(bytes)?;
             #[cfg(test)]
             if let Some(bytes) = submitted {

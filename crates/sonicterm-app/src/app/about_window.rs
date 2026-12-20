@@ -70,7 +70,7 @@ impl App {
         {
             window.focus_window();
         }
-        self.registry.frontmost_window = Some(about_id);
+        self.registry.set_frontmost(Some(about_id));
         self.refresh_about();
     }
 

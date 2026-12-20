@@ -19,7 +19,7 @@ fn child_motion_over_each_panes_gutter_belongs_to_the_scrollbar() {
     // Ordering: pointer_input stores Relaxed; this thread is the handler's only reader.
     let mut config = Config::default();
     config.appearance.scrollbar = ScrollbarMode::Always;
-    let mut app = App::new(Theme::default(), config.clone(), Keymap::default());
+    let mut app = App::new(Theme::default(), config, Keymap::default());
     app.__test_seed_tab("main");
     let child = app.__test_seed_child_window(&["child"]);
     // A 10×10-pixel cell grid over 805 px, so the right pane keeps a fractional remainder.
@@ -48,7 +48,6 @@ fn child_motion_over_each_panes_gutter_belongs_to_the_scrollbar() {
             app.handle_child_cursor_moved(
                 child,
                 PhysicalPosition::new(f64::from(pixel_x), f64::from(row_y)),
-                &config,
             );
             let reported = app.__test_pty_write_log().len() > before;
             assert_eq!(reported, !owned, "pane {pane_id} at x {pixel_x}: scrollbar owned {owned}");

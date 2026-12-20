@@ -76,7 +76,7 @@ impl GpuRenderer {
     /// A compatibility wrapper over [`Self::render_releasing`] with a [`BorrowedSource`]: the caller
     /// keeps its grids, so on [`PresentOutcome::Presented`] the frame's receipts are applied to them
     /// here. A skip, a cached reblit, an atlas or surface retry, a stopped device, and a failure all
-    /// keep the dirty rows. It opens no counter scope of its own; `render_releasing` opens one.
+    /// keep the dirty rows. It opens no counter scope of its own; the shared read path opens one.
     ///
     /// [`BorrowedSource`]: sonicterm_render_model::BorrowedSource
     #[allow(clippy::too_many_arguments)]
@@ -134,6 +134,85 @@ impl GpuRenderer {
         &mut self,
         fonts: &FrameFonts,
         source: impl sonicterm_render_model::FrameSource,
+        theme: &Theme,
+        cursor_visible: bool,
+        selection: Option<&Selection>,
+        copy_mode: Option<&CopyModeState>,
+        tabs: &TabBar,
+        process_privileged: bool,
+        search: Option<&SearchState>,
+        palette: Option<&mut CommandPalette>,
+        ime: Option<&ImeState>,
+        viewport_top_abs: Option<u64>,
+        notification: Option<&NotificationBubble>,
+        hovered_url_cells: Option<sonicterm_render_model::inputs::HoveredUrlCells>,
+        link_preview: Option<&sonicterm_render_model::inputs::LinkPreview>,
+    ) -> FrameOutcome {
+        self.render_from_read(
+            fonts,
+            contracts::LegacySource(source),
+            theme,
+            cursor_visible,
+            selection,
+            copy_mode,
+            tabs,
+            process_privileged,
+            search,
+            palette,
+            ime,
+            viewport_top_abs,
+            notification,
+            hovered_url_cells,
+            link_preview,
+        )
+    }
+
+    /// Assemble an immutable frame, release its source, then present and return only drawn receipts.
+    /// Both passes of a partial fallback read the same lend. The caller applies receipts separately.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_snapshot_releasing(
+        &mut self,
+        fonts: &FrameFonts,
+        source: impl SnapshotSource,
+        theme: &Theme,
+        cursor_visible: bool,
+        selection: Option<&Selection>,
+        copy_mode: Option<&CopyModeState>,
+        tabs: &TabBar,
+        process_privileged: bool,
+        search: Option<&SearchState>,
+        palette: Option<&mut CommandPalette>,
+        ime: Option<&ImeState>,
+        viewport_top_abs: Option<u64>,
+        notification: Option<&NotificationBubble>,
+        hovered_url_cells: Option<sonicterm_render_model::inputs::HoveredUrlCells>,
+        link_preview: Option<&sonicterm_render_model::inputs::LinkPreview>,
+    ) -> FrameOutcome {
+        self.render_from_read(
+            fonts,
+            source,
+            theme,
+            cursor_visible,
+            selection,
+            copy_mode,
+            tabs,
+            process_privileged,
+            search,
+            palette,
+            ime,
+            viewport_top_abs,
+            notification,
+            hovered_url_cells,
+            link_preview,
+        )
+    }
+
+    // Both source types share the same counter scope, retry policy and device gate.
+    #[allow(clippy::too_many_arguments)]
+    fn render_from_read(
+        &mut self,
+        fonts: &FrameFonts,
+        source: impl SnapshotSource,
         theme: &Theme,
         cursor_visible: bool,
         selection: Option<&Selection>,
@@ -279,7 +358,12 @@ impl GpuRenderer {
             Assembled::Layers(layers) => {
                 // When: `Layers` carries owned batches, present them; only a presented frame returns
                 // receipts. A presenter `Err` skips settlement, so it discards staged slot keys here.
-                return self.present_layers(*layers).unwrap_or_else(|error| {
+                let layers = self.handoff.unpack(layers);
+                if !self.chrome_reuse {
+                    // The cold-draw control must also discard the empty transport slot.
+                    self.handoff = Default::default();
+                }
+                return self.present_layers(layers).unwrap_or_else(|error| {
                     self.row_ink.begin_frame();
                     self.row_glyph_cache.discard_staged();
                     FrameOutcome::without_receipts(PresentOutcome::Failed(error))
@@ -300,8 +384,8 @@ impl GpuRenderer {
     /// the same guards the plan was built from. `Err` carries the early exit.
     pub(super) fn finish_assembly_pass(
         plan: &mut FramePlan,
-        panes: &[sonicterm_render_model::PaneRender<'_>],
-        pass: PassEnd,
+        panes: &[FramePane<'_>],
+        pass: PassEnd<'_>,
     ) -> std::result::Result<Vec<sonicterm_render_model::AckReceipt>, Assembled> {
         if atlas_changed_during_frame(pass.atlas_stamp_at_start, pass.atlas_stamp_now) {
             // When: atlas_changed_during_frame detects stale UVs, discard them after the source is released.
@@ -316,7 +400,7 @@ impl GpuRenderer {
             // When: `partial_reaches_unemitted_ink` holds, the scissor would erase a skipped row's ink.
             return Err(Assembled::PartialFallback);
         }
-        Ok(presented_receipts(plan, panes))
+        Ok(fill_receipts(plan, panes, pass.handoff.take_receipts()))
     }
 }
 
@@ -408,18 +492,26 @@ impl GpuRenderer {
                 overlay_glyphs: &batches.overlay_glyphs,
             },
         };
-        if !self.uses_windows_software_presenter() && std::mem::take(&mut self.fault_present_error)
+        let outcome = if !self.uses_windows_software_presenter()
+            && std::mem::take(&mut self.fault_present_error)
         {
-            // When: fault_present_error targets wgpu, fail before submission. GDI faults at the blit.
-            self.status_line_layouts.settle(false);
-            self.band_layouts.settle(false);
-            return Err(anyhow!("injected presentation failure"));
-        }
-        let outcome = self.present_frame(&layers, &mut gpu_timing);
+            Err(anyhow!("injected presentation failure"))
+        } else {
+            // When: the Windows software presenter is active, fault_present_error belongs at its blit.
+            self.present_frame(&layers, &mut gpu_timing)
+        };
         // Only a presented frame's strip is what the user sees and may be routed or read aloud.
         self.status_line_layouts.settle(matches!(outcome, Ok(PresentOutcome::Presented)));
         self.band_layouts.settle(matches!(outcome, Ok(PresentOutcome::Presented)));
-        let outcome = outcome?;
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                // When: the presenter returns an error, no caller receives the plan or receipts.
+                self.recycle_failed_plan(plan);
+                self.handoff.discard_receipts(receipts);
+                return Err(error);
+            }
+        };
         // Only a presented frame's field geometry is what the user sees and may be hit-tested.
         self.presented_fields
             .settle(field_candidates, matches!(outcome, PresentOutcome::Presented));
@@ -428,13 +520,15 @@ impl GpuRenderer {
         if !matches!(outcome, PresentOutcome::Presented) {
             // When: `matches!` finds any outcome but `Presented`, no receipt is issued, so its dirty rows stay.
             self.finalize_growth_episodes_if_device_stopped();
+            self.recycle_failed_plan(plan);
+            self.handoff.discard_receipts(receipts);
             let _discarded = settle_retained_frame(
                 &mut self.last_frame_key,
                 &mut self.row_ink,
                 &mut self.row_glyph_cache,
                 &outcome,
                 None,
-                receipts,
+                Vec::new(),
             );
             return Ok(FrameOutcome::without_receipts(outcome));
         }
@@ -496,7 +590,7 @@ impl GpuRenderer {
     /// the settlement keeps.
     pub(super) fn finish_successful_frame(
         &mut self,
-        plan: FramePlan,
+        mut plan: FramePlan,
         receipts: Vec<sonicterm_render_model::AckReceipt>,
         missing_chars_this_frame: Vec<char>,
         missing_chrome_chars: Vec<char>,
@@ -556,9 +650,10 @@ impl GpuRenderer {
             &mut self.row_ink,
             &mut self.row_glyph_cache,
             &PresentOutcome::Presented,
-            Some(plan),
+            Some(&mut plan),
             receipts,
         );
+        self.recycle_plan(plan);
         if !self.presented_missing.is_empty() {
             // The slots just settled, so records of released or replaced rows go now.
             let cache = &self.row_glyph_cache;

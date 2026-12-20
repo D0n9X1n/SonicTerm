@@ -3,6 +3,222 @@
 use super::super::redraw_tests::*;
 use super::*;
 
+/// A backend retry revokes demand without acknowledging output. Only a usable replacement
+/// outside admission can refresh the projection, and native cover still wins over recovery.
+#[test]
+fn backend_occlusion_and_device_recovery_follow_window_visibility() {
+    use sonicterm_gpu::device_errors::DeviceErrorState;
+    for covered in [false, true] {
+        let (mut app, main, _) = owners();
+        let pane_id = app.registry.windows[&main].tab_states[0].active_pane;
+        let before = app.registry.pane(pane_id).unwrap().display_view().unwrap().clone();
+        assert_eq!(app.__test_publish_pane_output(main, pane_id, b"pending"), [main]);
+        let frame = app.snapshot_window_redraw(main).unwrap();
+        app.complete_window_redraw(
+            main,
+            &frame,
+            FrameSettlement::SurfaceRetry(SurfaceRetryReason::Occluded),
+        );
+        assert!(!app.admit_window_redraw(main));
+        assert!(app.registry.pane(pane_id).unwrap().display_view().is_none());
+        let stopped = DeviceErrorState::new().snapshot();
+        let replacement = DeviceErrorState::new().snapshot();
+        app.complete_window_redraw(main, &frame, FrameSettlement::Stopped(stopped.generation));
+        if covered {
+            app.handle_window_occlusion(main, true);
+        }
+        let window = app.registry.windows.get_mut(&main).unwrap();
+        assert!(!window.request_device_recovery(&stopped));
+        assert!(window.panes[&pane_id].display_view().is_none());
+        assert!(window.request_device_recovery(&replacement));
+        assert_eq!(window.panes[&pane_id].display_view().is_none(), covered);
+        if covered {
+            app.handle_window_occlusion(main, false);
+        }
+        let pane = app.registry.pane(pane_id).unwrap();
+        let after = pane.display_view().unwrap();
+        assert!(after.serial > before.serial);
+        assert_eq!(after.output_generation, 1);
+        assert_eq!(pane.observed_output_generation, 0);
+        assert!(pane.output_outstanding.load(Ordering::Acquire));
+    }
+}
+
+/// A drawable restore can hit Metal occlusion even after native cover clears. Only the
+/// availability probe may wake the suppressed owner, and it must restore demand before asking.
+#[cfg(target_os = "macos")]
+#[test]
+fn projected_idle_backend_probe_restores_one_retry_for_each_role() {
+    use crate::app::{
+        redraw::redraw_dispatch_tests::{counters_of, paced_owners, set_fake_now, test_base},
+        status_line::TestStripSettings,
+        window_state::window_redraw_requests_for as asks,
+    };
+    use sonicterm_gpu::core::{FrameOutcome, SurfaceAvailability};
+    use sonicterm_render_model::SnapshotSource;
+    use sonicterm_ui::pane::Rect;
+    for child_owner in [false, true] {
+        let base = test_base();
+        let (mut app, main, child) = paced_owners(base);
+        let owner = if child_owner { child } else { main };
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        window.test_strip_settings =
+            Some(TestStripSettings { band_view: Some(Default::default()), ..Default::default() });
+        let pane = window.tab_states[0].active_pane;
+        app.handle_window_occlusion(owner, true);
+        assert_eq!(app.__test_publish_pane_output(owner, pane, b"pending"), [owner]);
+        app.handle_window_occlusion(owner, false);
+        let attempt = base + Duration::from_secs(1);
+        set_fake_now(attempt);
+        assert!(app.admit_installed_redraw(owner));
+        let outer = Rect::new(0.0, 0.0, 800.0, 480.0);
+        let frame = app.capture_display_frame(owner, outer).unwrap().unwrap();
+        let outcome = app
+            .present_projected(
+                owner,
+                &frame,
+                &Default::default(),
+                &Default::default(),
+                |_, source| {
+                    source.lend(|panes| {
+                        assert_eq!(panes[0].id, pane);
+                        FrameOutcome {
+                            outcome: PresentOutcome::SurfaceRetry(SurfaceRetryReason::Occluded),
+                            receipts: Vec::new(),
+                        }
+                    })
+                },
+                |_, _| panic!("occlusion earned no receipt"),
+            )
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            Some(PresentOutcome::SurfaceRetry(SurfaceRetryReason::Occluded))
+        ));
+        drop(frame);
+        let window = &app.registry.windows[&owner];
+        assert!(!window.redraw.native_occluded && !window.redraw.zero_extent);
+        assert!(window.redraw.backend_occluded && !window.frame_deadlines_allowed());
+        assert!(window.panes[&pane].display_view().is_none());
+        assert_eq!(app.__test_window_pending_receipts(owner), Some(0));
+        let before = asks(window);
+        let first = attempt + SURFACE_PROBE_PERIOD;
+        app.redraw_due = app.refresh_frame_due_work_at(attempt);
+        let probes = |app: &App| {
+            app.redraw_due
+                .iter()
+                .filter(|work| work.owner == Some(owner))
+                .map(|work| (work.cause, work.deadline))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(probes(&app), [(DueCause::SurfaceProbe, first)]);
+        // Substitute only the Metal result. The real wait fold must discard the stale identity.
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        window.finish_surface_probe(Ok(SurfaceAvailability::Retry), true, first);
+        assert_eq!(asks(window), before);
+        let second = first + SURFACE_PROBE_PERIOD;
+        app.redraw_due = app.refresh_frame_due_work_at(first);
+        assert_eq!(probes(&app), [(DueCause::SurfaceProbe, second)]);
+        set_fake_now(second);
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        window.finish_surface_probe(Ok(SurfaceAvailability::Available), true, second);
+        assert!(window.frame_deadlines_allowed());
+        assert_eq!(asks(window), before + 1);
+        assert!(window.redraw.request_in_flight);
+        assert_eq!(window.panes[&pane].display_view().unwrap().output_generation, 1);
+        assert_eq!(window.panes[&pane].observed_output_generation, 0);
+        app.redraw_due = app.refresh_frame_due_work_at(second);
+        assert!(probes(&app).is_empty());
+        assert_eq!(asks(&app.registry.windows[&owner]), before + 1);
+        assert_eq!(counters_of(&app, owner).surface_retry, 1);
+        assert!(app.admit_installed_redraw(owner));
+    }
+}
+
+/// Redraw admission may see a new device before its owner callback. The headless handler has
+/// no renderer, so supply that snapshot at the production gate and verify the admitted frame
+/// leaves pending local changes and clean live rows alone.
+#[test]
+fn recovery_admission_does_not_refresh_or_dirty_live_panes() {
+    use sonicterm_gpu::device_errors::DeviceErrorState;
+    let (mut app, main, _) = owners();
+    let pane_id = app.registry.windows[&main].tab_states[0].active_pane;
+    let stopped = DeviceErrorState::new().snapshot();
+    let frame = app.snapshot_window_redraw(main).unwrap();
+    app.complete_window_redraw(main, &frame, FrameSettlement::Stopped(stopped.generation));
+    assert!(!app.admit_window_redraw(main));
+    let window = app.registry.windows.get_mut(&main).unwrap();
+    let pane = &window.panes[&pane_id];
+    pane.parser.lock().grid_mut().clear_dirty();
+    pane.display_changed();
+    let before = pane.display_view().unwrap().clone();
+    assert!(window.accept_device_recovery(&DeviceErrorState::new().snapshot()));
+    app.__test_set_window_last_render(main, Instant::now() - Duration::from_secs(1));
+    assert!(app.admit_window_redraw(main));
+    let pane = app.registry.pane(pane_id).unwrap();
+    assert_eq!(pane.parser.lock().grid().dirty_count(), 0);
+    assert!(std::sync::Arc::ptr_eq(&before, pane.display_view().unwrap()));
+}
+
+/// The bounded subprocess catches blocking recovery. A missed nonblocking local capture
+/// would arm a reader-release ticket, so check that witness against a deliberate miss too.
+#[cfg(any(windows, unix))]
+#[test]
+fn recovery_admission_never_probes_a_busy_parser() {
+    use sonicterm_gpu::device_errors::DeviceErrorState;
+    if crate::app::pty_test_support::isolated() {
+        return;
+    }
+    let (mut app, main, _) = owners();
+    let pane_id = app.registry.windows[&main].tab_states[0].active_pane;
+    let frame = app.snapshot_window_redraw(main).unwrap();
+    let stopped = DeviceErrorState::new().snapshot();
+    app.complete_window_redraw(main, &frame, FrameSettlement::Stopped(stopped.generation));
+    let pane = app.registry.pane(pane_id).unwrap();
+    let parser = pane.parser.clone();
+    let held = parser.lock();
+    pane.display_changed();
+    let demand = pane.publication.requested_view().unwrap();
+    let window = app.registry.windows.get_mut(&main).unwrap();
+    assert!(window.accept_device_recovery(&DeviceErrorState::new().snapshot()));
+    app.__test_set_window_last_render(main, Instant::now() - Duration::from_secs(1));
+    assert!(app.admit_window_redraw(main));
+    let pane = app.registry.pane_mut(pane_id).unwrap();
+    assert!(demand.ptr_eq(&pane.publication.requested_view().unwrap()));
+    pane.change_signal.reader_released(|_| panic!("admission armed a parser retry"));
+    assert!(!pane.adopt_display_view());
+    drop(held);
+    let mut retry = None;
+    pane.change_signal.reader_released(|ticket| {
+        retry = Some(ticket);
+        true
+    });
+    assert!(pane.change_signal.take_local_view_wake(retry.unwrap()));
+    assert!(pane.adopt_display_view());
+}
+
+/// Invalidating a retained frame during admission cannot spend a replacement credit. The
+/// actual native cover and uncover handlers still release and restore display ownership.
+#[test]
+fn visibility_invalidation_does_not_adopt_a_ready_view() {
+    let (mut app, main, _) = owners();
+    let pane_id = app.registry.windows[&main].tab_states[0].active_pane;
+    let pane = app.registry.pane_mut(pane_id).unwrap();
+    let before = pane.display_view().unwrap().clone();
+    crate::app::spawn_pane::publish_grid_change(&pane.output_generation, &pane.change_signal);
+    assert!(pane.service_local_view());
+    app.registry.windows.get_mut(&main).unwrap().invalidate_visibility_frame();
+    app.__test_set_window_last_render(main, Instant::now() - Duration::from_secs(1));
+    assert!(app.admit_window_redraw(main));
+    let pane = app.registry.pane(pane_id).unwrap();
+    assert!(pane.publication.has_ready());
+    assert!(std::sync::Arc::ptr_eq(&before, pane.display_view().unwrap()));
+    app.handle_window_occlusion(main, true);
+    assert!(app.registry.pane(pane_id).unwrap().display_view().is_none());
+    app.handle_window_occlusion(main, false);
+    assert_eq!(app.registry.pane(pane_id).unwrap().display_view().unwrap().output_generation, 1);
+}
+
 /// A due frame and a due release together: the frame implies `deferred`, so the release is skipped and
 /// the frame is requested, in either order.
 #[test]
@@ -300,18 +516,18 @@ pub(super) fn main_and_child_completions_share_one_clock_writer() {
         include_str!("redraw_window.rs")
     )
     .replace("\r\n", "\n");
-    let child_call = "self.complete_window_redraw(win_id, snapshot, settlement);";
-    assert_eq!(child_source.matches("complete_window_redraw(").count(), 1, "one child completion");
-    assert!(child_source.contains(child_call), "the child passes its own snapshot and outcome");
-    assert!(!child_source.contains("finish_window_redraw("), "the child uses the adapter");
-    assert!(
-        child_source.contains("let settlement = super::redraw::FrameSettlement::of(&outcome);"),
-        "the child's outcome is the renderer's"
-    );
-    assert!(
-        child_source.contains("frame_completion = Some(settlement);"),
-        "the child records only the settlement; the adapter takes the instant"
-    );
+    // Both native owners delegate clock and settlement ownership to one typed callback.
+    let projection = include_str!("visible_frame.rs").replace("\r\n", "\n");
+    let bridge = method_body(&projection, "fn present_projected(");
+    assert_eq!(bridge.matches("complete_window_redraw(").count(), 1);
+    assert!(bridge.contains("self.complete_window_redraw(owner, &snapshot, settlement);"));
+    assert!(bridge.contains("let settlement = FrameSettlement::of(&outcome);"));
+    for role in [&main_source, &child_source] {
+        assert_eq!(role.matches("self.draw_projected(").count(), 1);
+        assert!(
+            !role.contains("complete_window_redraw(") && !role.contains("finish_window_redraw(")
+        );
+    }
     for inline in [
         ".complete_attempt(",
         "last_render =",
@@ -321,11 +537,6 @@ pub(super) fn main_and_child_completions_share_one_clock_writer() {
     ] {
         assert!(!child_source.contains(inline), "the child adapter must not use {inline} itself");
     }
-    assert_eq!(
-        main_source.matches("self.complete_window_redraw(win_id, snapshot, outcome);").count(),
-        1
-    );
-    assert!(!main_source.contains("finish_window_redraw("), "the main handler uses the adapter");
     assert!(
         method_body(&redraw_source, "fn complete_window_redraw(")
             .contains("let at = self.dispatch_now();"),

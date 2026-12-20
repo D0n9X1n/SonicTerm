@@ -10,6 +10,12 @@ pub(in crate::app) struct DiagnosticsState {
     pub(in crate::app) accessibility_tree_builds: u64,
     /// The token the next `arm_echo_watch` issues; starts at 1, so 0 never names an arming.
     pub(in crate::app) next_echo_arm: u64,
+    /// Per-App arming identity; a callback can rearm even the same cell and character.
+    #[cfg(feature = "perf-presented-echo")]
+    pub(in crate::app) matrix_arming: u64,
+    /// One dispatch's requested echo and the proof returned by the main presenter.
+    #[cfg(feature = "perf-presented-echo")]
+    pub(in crate::app) matrix_echo: Option<super::snapshot_echo::MatrixEcho>,
     /// Nonblocking recorder for bounded postmortem breadcrumbs.
     ///
     /// The platform binary owns the writer thread; the app only holds this cheap

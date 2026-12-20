@@ -22,13 +22,18 @@ impl Grid {
     pub(super) fn drain_scrollback_prefix(
         &mut self,
         count: usize,
-    ) -> std::collections::vec_deque::Drain<'_, Line> {
+    ) -> std::collections::vec_deque::Drain<'_, RowSlot> {
         let removed = count as u64;
         self.scrollback_evicted = self.scrollback_evicted.saturating_add(removed);
         self.rebase_prompts_after_drain(removed);
         self.rebase_semantic(removed);
         // Returning the drain lets the scroll path reuse an evicted row without allocating a replacement.
         self.scrollback.drain_front(count)
+    }
+
+    /// Run one bounded cold-history pass after a parser batch, outside scroll and redraw.
+    pub fn compact_cold_history(&mut self) {
+        self.scrollback.compact_cold();
     }
 
     /// Number of rows currently stored in the scrollback buffer.
@@ -84,16 +89,17 @@ impl Grid {
     /// Approximate the scrollback heap footprint for diagnostics.
     ///
     /// Counts the scrollback `VecDeque` ring, reserved outer row slots, one
-    /// inner `Vec` header per live row, plus each inner storage buffer's
+    /// inner `Vec` header per live row, shared line headers and each storage buffer's
     /// reserved capacity. This intentionally reports user-visible heap shape
     /// rather than the smaller payload-only byte count used by compaction
     /// decisions.
     #[doc(hidden)]
     pub fn scrollback_heap_bytes(&self) -> usize {
-        std::mem::size_of::<std::collections::VecDeque<Line>>()
-            + self.scrollback_capacity() * std::mem::size_of::<Line>()
+        std::mem::size_of::<std::collections::VecDeque<RowSlot>>()
+            + self.scrollback_capacity() * std::mem::size_of::<RowSlot>()
             + self.scrollback.len() * std::mem::size_of::<Vec<Cell>>()
             + self.scrollback.totals().capacity
+            + self.scrollback.totals().shared
     }
 
     /// Set the maximum number of scrollback rows retained. When the new

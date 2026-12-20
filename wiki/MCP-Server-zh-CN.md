@@ -192,6 +192,12 @@ agent 对话的任何东西）都能用它认领，其能力与以你的身份�
 `seq` 即可读取该命令的输出。两者都需要 shell 集成，读取的是终端保留的文本，而不是 shell 自己的历史。它们的参数、上限和加锁方式见
 [平台集成](Platform-Integration-zh-CN)。
 
+只有同时设置 `read = "any"` 和 `include_memory: true` 时，`list_panes` 才会在
+`structuredContent` 中添加 `metal_current_allocated_bytes`。在 macOS 上，它表示整个应用的
+[共享 Metal 设备的已分配内存](Memory-zh-CN)，单位为字节。
+无法获取读数时（包括使用非 Metal 后端时），该字段为 `null`。
+若 `read = "agent"` 或未启用此选项，结果中没有该字段，SonicTerm 也不会查询设备。
+
 `tools/list` 中 `list_panes` 的 `outputSchema` 描述了 `structuredContent.panes` 的每个条目。
 每个条目都含有 `pane_id`、`window_index`、`tab_index`、`active`、`readonly`、`agent_owned`、`owner` 和 `tab_title`。
 如果解析器正忙（`busy: true`）或探测被跳过（`details: "skipped"`），条目中**没有** `rows`、`cols`、`program_status`

@@ -145,6 +145,9 @@ pub(crate) const FIELDS: &[FieldSpec] = &[
     count(Section::Window, "surface_retry"),
     count(Section::Window, "stopped"),
     count(Section::Window, "failed"),
+    count(Section::Window, "snapshot_collections"),
+    count(Section::Window, "snapshot_pending"),
+    count(Section::Window, "snapshot_image_misses"),
     count(Section::Window, "contention_parser"),
     count(Section::Window, "contention_images"),
     count(Section::Window, "contention_budget_expired"),
@@ -246,6 +249,9 @@ pub(crate) const FIELDS: &[FieldSpec] = &[
     count(Section::VtParser, "flushes_untargeted"),
     count(Section::VtParser, "flushes_coalesced"),
     count(Section::VtParser, "flushes_suppressed"),
+    count(Section::VtParser, "output_notifications"),
+    count(Section::VtParser, "output_queue_peak"),
+    count(Section::VtParser, "ready_turns"),
     count(Section::VtParser, "sync_timeouts"),
     count(Section::VtParser, "parser_lock_wait_ns"),
     count(Section::VtParser, "parser_sections"),
@@ -262,6 +268,15 @@ pub(crate) const FIELDS: &[FieldSpec] = &[
     histogram(Section::VtParser, "kitty_store_hold_us", Unit::Micros, "kitty_store_hold"),
     count(Section::Renderer, "vertex_bytes"),
     count(Section::Renderer, "index_bytes"),
+    count(Section::Renderer, "uniform_bytes"),
+    count(Section::Renderer, "buffer_write_calls"),
+    count(Section::Renderer, "glyph_vertex_bytes"),
+    count(Section::Renderer, "glyph_upload_bytes"),
+    count(Section::Renderer, "glyph_upload_calls"),
+    count(Section::Renderer, "image_upload_bytes"),
+    count(Section::Renderer, "image_upload_calls"),
+    count(Section::Renderer, "upload_slot_uses"),
+    count(Section::Renderer, "upload_slot_fallbacks"),
     count(Section::Renderer, "damage_permille_sum"),
     count(Section::Renderer, "damaged_frames"),
     count(Section::Renderer, "damage_waste_permille_sum"),
@@ -434,7 +449,10 @@ impl CounterTotals {
             .values
             .iter()
             .zip(&start.values)
-            .map(|(end, begin)| match (end.as_ref()?, begin.as_ref()) {
+            .zip(FIELDS)
+            .map(|((end, begin), field)| match (end.as_ref()?, begin.as_ref()) {
+                // The largest sampled backlog through this phase is a level, not a sum.
+                (end, _) if field.name == "output_queue_peak" => Some(end.clone()),
                 (end, None) => Some(end.clone()),
                 (FieldValue::Count(end), Some(FieldValue::Count(begin))) => {
                     Some(FieldValue::Count(end.saturating_sub(*begin)))

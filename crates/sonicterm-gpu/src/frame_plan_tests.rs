@@ -75,6 +75,10 @@ pub(super) fn pane(id: u64, revision: u64) -> PaneMetadata {
     PaneMetadata {
         id,
         revision,
+        grid_identity: 1,
+        screen_epoch: 0,
+        size_generation: 0,
+        scrollback_evicted: 0,
         dirty_generation: 0,
         rect: PixelRect { x: 0, y: 0, w: 100, h: 84 },
         cols: 8,
@@ -354,4 +358,246 @@ pub(super) fn seeded_edits(inputs: Vec<(PaneMetadata, Vec<usize>)>) -> FramePlan
 /// Facts with a 20 px tab bar at 140 and a 12 px status line band directly above it at 128.
 pub(super) fn strip_facts(degraded: bool) -> FrameFacts {
     FrameFacts { status_band: Some((128.0, 12.0)), ..facts(degraded) }
+}
+
+/// Measure the production mapped-slice planner, not construction of its source metadata.
+/// Repeated idle and edited plans must own fresh decisions without new working storage.
+#[test]
+fn steady_redraw_plan_reuses_identity_geometry_damage_and_partial_masks() {
+    let mut costs = Vec::new();
+    for count in [1, 2, 4, 32] {
+        let mut frame = facts(false);
+        frame.window.width = count * 100;
+        let clean: Vec<_> = (0..count)
+            .map(|slot| PaneMetadata {
+                rect: PixelRect { x: (slot * 100) as i32, y: 0, w: 100, h: 84 },
+                is_active: slot == 0,
+                ..live_pane(u64::from(slot) + 1, 1)
+            })
+            .collect();
+        let first = FramePlan::build(frame.clone(), clean.iter().cloned(), None);
+        for edit in [false, true] {
+            let mut inputs = clean.clone();
+            if edit {
+                for input in &mut inputs {
+                    *input = seeded(&frame, &first, input.clone());
+                }
+                inputs[0].revision += 1;
+                inputs[0].dirty_rows.push(1);
+            }
+            let expected = FramePlan::build(frame.clone(), inputs.clone(), Some(&first.key));
+            assert_eq!(expected.mode, if edit { RenderMode::Partial } else { RenderMode::Noop });
+            let mut scratch = PlanScratch::default();
+            for pass in 0..3 {
+                // As in production, the iterator has an exact lower bound. Supplying owned
+                // metadata outside the scope isolates plan storage from the separate ink test.
+                let metadata = inputs.clone();
+                let (plan, calls) = crate::lib_tests::allocations_of(|| {
+                    FramePlan::build_reusing(
+                        frame.clone(),
+                        metadata,
+                        Some(&first.key),
+                        &mut scratch,
+                        |input, _| input,
+                    )
+                });
+                assert_eq!(plan.key, expected.key);
+                assert_eq!(plan.damage_parts, expected.damage_parts);
+                assert_eq!((plan.unchanged, plan.mode), (!edit, expected.mode));
+                for (pane, oracle) in plan.panes.iter().zip(&expected.panes) {
+                    assert_eq!(pane.dirty_slots, oracle.dirty_slots);
+                    assert_eq!(pane.emit_rows, oracle.emit_rows);
+                }
+                scratch.recycle(plan);
+                if pass == 0 {
+                    assert!(calls > 0, "cold plan storage");
+                } else {
+                    costs.push((count, edit, calls));
+                }
+            }
+        }
+    }
+    assert!(costs.iter().all(|entry| entry.2 == 0), "(panes, edit, calls) {costs:?}");
+}
+
+/// Oversized backing allocations can be empty. Even the first recycle must reject
+/// the whole set before growing the row headers, regardless of which buffer dominates.
+#[test]
+fn steady_redraw_oversized_plans_release_storage_without_growing_it() {
+    use std::mem::size_of;
+    let cases =
+        ["panes", "identity", "damage", "dirty", "ink", "slots", "emit", "combined", "headers"];
+    let costs = cases.map(|case| {
+        let mut scratch = PlanScratch::default();
+        let mut plan = FramePlan::build(facts(false), [live_pane(7, 1)], None);
+        let pane = &mut plan.panes[0];
+        match case {
+            "panes" => plan.panes.reserve_exact(PLAN_CAP_BYTES / size_of::<PlannedPane>() + 1),
+            "identity" => {
+                plan.key.panes.reserve_exact(PLAN_CAP_BYTES / size_of::<PaneIdentity>() + 1)
+            }
+            "damage" => {
+                plan.damage_parts.reserve_exact(PLAN_CAP_BYTES / size_of::<PixelRect>() + 1)
+            }
+            "dirty" => pane.dirty_live_rows.reserve_exact(PLAN_CAP_BYTES / size_of::<usize>() + 1),
+            "ink" => {
+                pane.row_ink.reserve_exact(PLAN_CAP_BYTES / size_of::<Option<PixelRect>>() + 1)
+            }
+            "slots" => pane.dirty_slots.reserve_exact(PLAN_CAP_BYTES / size_of::<u16>() + 1),
+            "emit" => pane.emit_rows = Cow::Owned(Vec::with_capacity(PLAN_CAP_BYTES + 1)),
+            "combined" => {
+                pane.dirty_slots.reserve_exact(PLAN_CAP_BYTES / 4);
+                pane.emit_rows = Cow::Owned(Vec::with_capacity(PLAN_CAP_BYTES / 2));
+            }
+            "headers" => {
+                // Fill the budget exactly before accounting for the first PlanRows.
+                let outer = plan.panes.capacity() * size_of::<PlannedPane>()
+                    + plan.key.panes.capacity() * size_of::<PaneIdentity>()
+                    + plan.damage_parts.capacity() * size_of::<PixelRect>();
+                plan.panes[0].emit_rows = Cow::Owned(Vec::with_capacity(PLAN_CAP_BYTES - outer));
+            }
+            _ => unreachable!(),
+        }
+        let ((), calls) = crate::lib_tests::allocations_of(|| scratch.recycle(plan));
+        (case, calls, scratch.retained_bytes())
+    });
+    assert_eq!(costs, cases.map(|case| (case, 0, 0)));
+}
+
+/// A cold exact fit needs just one row header. Geometric growth would allocate
+/// more than the budget and immediately discard an otherwise reusable plan.
+#[test]
+fn steady_redraw_exact_fit_reserves_only_the_required_headers() {
+    use std::mem::size_of;
+    let mut plan = FramePlan::build(facts(false), [live_pane(7, 1)], None);
+    let outer = plan.panes.capacity() * size_of::<PlannedPane>()
+        + plan.key.panes.capacity() * size_of::<PaneIdentity>()
+        + plan.damage_parts.capacity() * size_of::<PixelRect>();
+    let mut scratch = PlanScratch::default();
+    plan.panes[0].emit_rows =
+        Cow::Owned(Vec::with_capacity(PLAN_CAP_BYTES - outer - size_of::<PlanRows>()));
+    let ((), calls) = crate::lib_tests::allocations_of(|| scratch.recycle(plan));
+    assert_eq!((calls, scratch.retained_bytes()), (1, PLAN_CAP_BYTES));
+}
+
+/// A borrowed mask preserves the corresponding partial mask's capacity. Account
+/// for it before growing the row list, but ignore a replaced mask and vanished slots.
+#[test]
+fn steady_redraw_recycle_counts_only_surviving_masks_and_row_capacity() {
+    use std::mem::size_of;
+    let mut scratch = PlanScratch::default();
+    let mut first = FramePlan::build(facts(false), [live_pane(7, 1)], None);
+    first.panes[0].emit_rows = Cow::Owned(Vec::with_capacity(PLAN_CAP_BYTES / 2));
+    scratch.recycle(first);
+    let count = scratch.rows.capacity() + 1;
+    let mut next =
+        FramePlan::build(facts(false), (0..count).map(|id| live_pane(id as u64, 2)), None);
+    assert!(matches!(next.panes[0].emit_rows, Cow::Borrowed(_)));
+    next.panes[0].dirty_slots.reserve_exact(PLAN_CAP_BYTES / 2 / size_of::<u16>());
+    let ((), calls) = crate::lib_tests::allocations_of(|| scratch.recycle(next));
+    assert_eq!((calls, scratch.retained_bytes()), (0, 0));
+
+    // Exact fits are admitted. The existing spare header capacity, not the new
+    // length, still counts after a shrink to a single pane.
+    let mut plan = FramePlan::build(facts(false), [live_pane(7, 3)], None);
+    scratch.rows.resize_with(4, PlanRows::default);
+    scratch.rows[0].emit.reserve_exact(20);
+    scratch.rows[1].emit.reserve_exact(20);
+    let outer = plan.panes.capacity() * size_of::<PlannedPane>()
+        + plan.key.panes.capacity() * size_of::<PaneIdentity>()
+        + plan.damage_parts.capacity() * size_of::<PixelRect>()
+        + scratch.rows.capacity() * size_of::<PlanRows>();
+    plan.panes[0].emit_rows = Cow::Owned(Vec::with_capacity(PLAN_CAP_BYTES - outer));
+    let ((), calls) = crate::lib_tests::allocations_of(|| scratch.recycle(plan));
+    assert_eq!((calls, scratch.retained_bytes()), (0, PLAN_CAP_BYTES));
+}
+
+/// The completeness check needs a dirt-free scene even on edits. Keep the common
+/// split inline and verify a third pane survives the spill in exact draw order.
+#[test]
+fn steady_redraw_scene_skips_allocations_for_one_or_two_panes() {
+    for count in 1..=3 {
+        let panes = (0..count).map(|index| live_pane(9 - index, 2));
+        let plan = FramePlan::build(facts(false), panes, None);
+        let (scene, calls) = crate::lib_tests::allocations_of(|| plan.key.scene());
+        assert_eq!(calls, usize::from(count > 2));
+        assert_eq!(scene.window, plan.key.window);
+        assert!(scene.panes.iter().copied().eq(plan
+            .key
+            .panes
+            .iter()
+            .map(|pane| { PaneIdentity { revision: 0, dirty_generation: 0, ..*pane } })));
+    }
+}
+
+/// A forced frame has no previous key. Warm with every row dirty, then fail a
+/// clean forced redraw. Only the row headers stay home while the plan is in use.
+#[test]
+fn scratch_survives_forced_frame_failure() {
+    let mut scratch = PlanScratch::default();
+    let build = |scratch: &mut PlanScratch, dirty: bool| {
+        let input = sixteen_row_pane(7, 0, None);
+        FramePlan::build_reusing(sixteen_row_facts(), [input], None, scratch, |mut pane, spare| {
+            pane.dirty_rows = std::mem::take(&mut spare.dirty);
+            pane.row_ink = std::mem::take(&mut spare.ink);
+            if dirty {
+                pane.dirty_rows.extend(0..usize::from(pane.rows));
+            }
+            pane
+        })
+    };
+    let mut warm = build(&mut scratch, true);
+    // Presented settlement moves the key into an empty retained slot. The next
+    // invalidation drops that key, so its allocation is not part of the spare.
+    drop(std::mem::take(&mut warm.key));
+    scratch.recycle(warm);
+    let before = scratch.retained_bytes();
+    let components = [
+        bytes(&scratch.identities),
+        bytes(&scratch.panes),
+        bytes(&scratch.parts),
+        bytes(&scratch.rows),
+        bytes(&scratch.rows[0].dirty),
+        bytes(&scratch.rows[0].slots),
+        bytes(&scratch.rows[0].ink),
+        bytes(&scratch.rows[0].emit),
+    ];
+    let (mut steady_plan, steady) = crate::lib_tests::allocations_of(|| build(&mut scratch, true));
+    drop(std::mem::take(&mut steady_plan.key));
+    scratch.recycle(steady_plan);
+    assert_eq!(scratch.retained_bytes(), before);
+    let failed = build(&mut scratch, false);
+    assert_eq!(failed.mode, RenderMode::Full);
+    let during = scratch.retained_bytes();
+    // The fault returns before presentation. No key or receipt should be committed.
+    scratch.recycle_failed(failed);
+    let after = scratch.retained_bytes();
+    let (recovered, calls) = crate::lib_tests::allocations_of(|| build(&mut scratch, true));
+    assert_eq!(recovered.panes[0].dirty_slots.len(), 16);
+    eprintln!("identity/panes/parts/headers/dirty/slots/ink/emit={components:?}; before={before} during={during} after={after} allocations={steady}->{calls}");
+    assert_eq!((after, calls), (before, steady));
+}
+
+/// A retry must not retain a newly allocated identity from a forced frame, or
+/// throw away a warm identity that the planner borrowed from this renderer.
+#[test]
+fn scratch_survives_retry_without_gaining_a_cold_key() {
+    for warm_key in [false, true] {
+        let mut scratch = PlanScratch::default();
+        let mut warm = FramePlan::build(facts(false), [live_pane(7, 1)], None);
+        if !warm_key {
+            drop(std::mem::take(&mut warm.key));
+        }
+        scratch.recycle(warm);
+        let before = scratch.retained_bytes();
+        let retry = FramePlan::build_reusing(
+            facts(false),
+            [live_pane(7, 1)],
+            None,
+            &mut scratch,
+            |pane, _| pane,
+        );
+        scratch.recycle_failed(retry);
+        assert_eq!(scratch.retained_bytes(), before, "warm identity: {warm_key}");
+    }
 }

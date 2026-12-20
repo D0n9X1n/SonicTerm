@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import math
+import re
 from typing import Callable, Iterable, Mapping, NamedTuple, Sequence
 
 import perf_attribution_schema
@@ -134,6 +135,7 @@ FRAME_COUNTER_STATES = ("unsupported", "off", "on")
 # unit is its name's suffix, and the unit fixes its bucket bounds; the last bucket is the overflow.
 FRAME_COUNTER_FIELDS = {
     "window": (("attempts", "presented", "cached", "settled", "retry", "surface_retry", "stopped", "failed",
+                "snapshot_collections", "snapshot_pending", "snapshot_image_misses",
                 "contention_parser", "contention_images",
                 # contention_budget_expired counts collections whose deadline passed before a later pane was
                 # probed, disjoint from the parser and image misses; miss_pane_* attribute every failed
@@ -187,6 +189,7 @@ FRAME_COUNTER_FIELDS = {
              "search_edit_prepare_us", "search_edit_apply_us", "search_redraw_prepare_us",
              "search_edit_to_present_ms")),
     "vt": (("parse_bytes", "batches", "flushes", "flushes_untargeted", "flushes_coalesced", "flushes_suppressed",
+            "output_notifications", "output_queue_peak", "ready_turns",
             # sync_timeouts counts synchronized updates released at the 150 ms bound; a base older than it shows n/a.
             "sync_timeouts",
             # The workers' parser-lock wait summed in ns, and the sections it sums over; a base older shows n/a.
@@ -200,7 +203,9 @@ FRAME_COUNTER_FIELDS = {
            # resize_hold_us is the parser hold of each event-loop grid resize.
            ("parser_lock_wait_us", "parser_lock_hold_us", "parse_us", "media_decode_dus",
             "resize_hold_us", "kitty_store_hold_us")),
-    "renderer": (("vertex_bytes", "index_bytes", "damage_permille_sum", "damaged_frames",
+    "renderer": (("vertex_bytes", "index_bytes", "uniform_bytes", "buffer_write_calls", "glyph_vertex_bytes",
+                  "glyph_upload_bytes", "glyph_upload_calls", "image_upload_bytes", "image_upload_calls",
+                  "upload_slot_uses", "upload_slot_fallbacks", "damage_permille_sum", "damaged_frames",
                   # damage_waste_permille_sum is the union rect's share minus what its parts cover, over
                   # damaged_frames; a base older than it shows n/a.
                   "damage_waste_permille_sum", "software_frames",
@@ -283,16 +288,25 @@ def frame_counter_problems(counters: object, partial: bool = False) -> list[str]
         if not isinstance(body, dict):
             problems.append(f"the {section} section is {type(body).__name__}, not an object")
             continue
+        # An older base may omit the snapshot group, never part of it. Compare only valid counts.
+        snapshots = ("snapshot_collections", "snapshot_pending", "snapshot_image_misses") if section == "window" else ()
         for field_name in counts + histograms:
             if field_name not in body:
-                if not partial:
+                if not partial or (field_name in snapshots and any(name in body for name in snapshots)):
                     problems.append(f"lacks {section}.{field_name}")
             elif field_name in counts and not _count_ok(body[field_name]):
                 problems.append(f"{section}.{field_name} is not a non-negative integer")
+            elif field_name in snapshots and body[field_name] > perf_attribution_schema.U64_MAX:
+                problems.append(f"window.{field_name} exceeds u64")
             elif field_name in histograms:
                 problem = _histogram_problem(body[field_name], field_name.rsplit("_", 1)[1])
                 if problem:
                     problems.append(f"{section}.{field_name} {problem}")
+        if snapshots and all(perf_attribution_schema._is_count(body.get(name)) for name in snapshots):
+            if body["snapshot_pending"] > body["snapshot_collections"]:
+                problems.append("window.snapshot_pending exceeds window.snapshot_collections")
+            elif body["snapshot_pending"] + body["snapshot_image_misses"] > body["snapshot_collections"]:
+                problems.append("window.snapshot_pending plus window.snapshot_image_misses exceeds window.snapshot_collections")
     return problems
 
 
@@ -508,6 +522,79 @@ def phase_kind_problems(phases: Sequence[dict]) -> list[str]:
     return problems
 
 
+def _startup_count(value: object) -> bool:
+    return type(value) is int and 0 < value < 2**64 - 1
+
+
+def _startup_problem(data: dict) -> str | None:
+    """Verify the four new shells and the independent second input on the retained original pane."""
+    trace = data.get("startup")
+    if (not isinstance(trace, dict) or set(trace) != {"origin_unix_ns", "cases", "adopted_window", "existing"}
+            or not _startup_count(trace["origin_unix_ns"]) or not _startup_count(trace["adopted_window"])
+            or not _startup_count(data.get("harness_pid")) or data.get("short") is not True
+            or data.get("finish_session_settled") is not True or "startup_external" in data):
+        return "missing or invalid startup identity"
+    cases = trace["cases"]
+    if not isinstance(cases, list) or len(cases) != 4:
+        return "incomplete startup cases"
+    fields = {"window", "pane", "visible_ns", "content_ns", "shell_ns", "inject_ns", "echo_ns",
+              "content_seq", "echo_seq", "content_stamp", "echo_stamp"}
+    previous = 0
+    for role, (kind, case) in enumerate(zip(("cold", "tab", "warm", "window"), cases)):
+        if (not isinstance(case, dict) or set(case) != fields | {"kind", "role", "start_ns"}
+                or case["kind"] != kind or type(case["role"]) is not int or case["role"] != role
+                or type(case["start_ns"]) is not int or not all(_startup_count(case[key]) for key in fields)
+                or (case["start_ns"] != 0 if not role else case["start_ns"] < previous)
+                or not case["start_ns"] < case["visible_ns"] <= case["content_ns"] <= case["inject_ns"] < case["echo_ns"]
+                or not case["start_ns"] < case["shell_ns"] <= case["inject_ns"]
+                or case["content_seq"] >= case["echo_seq"] or case["content_stamp"] >= case["echo_stamp"]):
+            return f"invalid startup {kind} milestones"
+        previous = case["echo_ns"]
+    cold, tab, warm, _window = cases
+    if (len({case["pane"] for case in cases}) != 4 or len({case["window"] for case in cases}) != 3
+            or tab["window"] != cold["window"] or tab["content_seq"] <= cold["echo_seq"]
+            or trace["adopted_window"] != warm["window"]):
+        return "wrong startup owner or warm adoption"
+    existing = trace["existing"]
+    if (not isinstance(existing, dict) or set(existing) != {"window", "pane", "inject_ns", "echo_ns", "echo_seq", "echo_stamp"}
+            or not all(_startup_count(value) for value in existing.values())
+            or existing["window"] != cold["window"] or existing["pane"] != cold["pane"]
+            or not previous <= existing["inject_ns"] < existing["echo_ns"] <= 80_000_000_000
+            or existing["echo_seq"] <= tab["echo_seq"] or existing["echo_stamp"] <= cold["echo_stamp"]):
+        return "invalid retained startup window echo"
+    return None
+
+
+def startup_created_ns(token: str) -> int:
+    """Decode libproc seconds and microseconds without passing through a floating-point epoch."""
+    seconds, micros = token.split(".")
+    return int(seconds) * 1_000_000_000 + int(micros) * 1000
+
+
+def bind_startup(result: dict, external: object) -> list[str]:
+    """Join the native trace to the driver's live leader and on-screen window observations."""
+    if (not isinstance(external, dict) or not _startup_count(external.get("harness_pid"))
+            or result.get("harness_pid") != external["harness_pid"] or not isinstance(external.get("start"), str)
+            or not re.fullmatch(r"[1-9][0-9]{0,10}\.[0-9]{6}", external["start"])):
+        return ["invalid startup process identity"]
+    trace = result["startup"]
+    created = startup_created_ns(external["start"])
+    launch = external.get("launch_unix_s")
+    if (not perf_latency_schema._is_number(launch) or not 0 < launch <= created / 1e9
+            or not created <= trace["origin_unix_ns"] < created + 80_000_000_000):
+        return ["startup process outside launch bounds"]
+    visible = external.get("visible_unix_ns")
+    if not isinstance(visible, dict):
+        return ["missing external startup visibility"]
+    for case in trace["cases"]:
+        if case["kind"] == "tab":
+            continue  # The same window was already on screen before the new tab request.
+        stamp = visible.get(str(case["window"]))
+        if not _startup_count(stamp) or not case["start_ns"] < stamp - trace["origin_unix_ns"] <= case["echo_ns"]:
+            return ["missing or stale startup window observation"]
+    return []
+
+
 def validate_result(data: object, harness_hash: str, process_exit_code: int | None, *,
                     counters: bool = False, partial_counters: bool = False,
                     platform_name: str = "darwin", latency_split_schema: int | None = None,
@@ -582,6 +669,13 @@ def validate_result(data: object, harness_hash: str, process_exit_code: int | No
         if linux_problems := perf_linux_validation.result_problems(data, scope):
             return problems + linux_problems
     subject = scope or (data.get("scenario"), data.get("variant"))
+    if subject == ("S1", "startup"):
+        if platform_name != "darwin" or (data.get("scenario"), data.get("variant")) != subject:
+            problems.append("startup requires its managed macOS checkpoint")
+        elif status == "valid" and (problem := _startup_problem(data)):
+            problems.append(problem)
+    elif "startup" in data or "startup_external" in data:
+        problems.append("startup evidence outside the checkpoint")
     if status == "valid" and subject in (("S8", "history"), ("S8", "dense-stream")):
         if problem := search_receipt_problem(phases, dense=subject[1] == "dense-stream", grid=data.get("grid")):
             problems.append(problem)

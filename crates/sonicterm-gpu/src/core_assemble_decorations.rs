@@ -162,14 +162,14 @@ impl GpuRenderer {
                     // When: `h.active` is false, render the non-clickable hover hint in the theme's yellow rather than the action accent.
                     hex_to_premultiplied_rgba(theme.colors.ansi.yellow.0.as_str(), 0.9)
                 };
-                let hovered_grid_cols = hovered_view.grid.cols;
+                let hovered_grid_cols = hovered_view.grid.cols();
                 let hcache =
                     build_snapped_cell_x(hovered_view.origin_x, self.cell_w, hovered_grid_cols);
                 for span in h.spans() {
                     let Some((x, y, width, height)) = hovered_url_span_rect(
                         *span,
                         hovered_grid_cols,
-                        hovered_view.grid.rows,
+                        hovered_view.grid.rows(),
                         hovered_view.origin_x,
                         hovered_view.origin_y,
                         self.cell_w,

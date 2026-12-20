@@ -120,7 +120,7 @@ pub(super) fn draw_retained_frame(
         damage.w.max(1),
         damage.h.max(1),
     );
-    pipeline.draw_frame(
+    pipeline.draw_clipped(
         device,
         queue,
         &mut pass,
@@ -131,11 +131,15 @@ pub(super) fn draw_retained_frame(
         subpixel_aa,
         reset,
         pane_fills,
-        quads,
-        images,
-        glyphs,
-        overlay_quads,
-        overlay_glyphs,
+        crate::wezterm_pipeline::PipelineLayers {
+            quads,
+            images,
+            glyphs,
+            overlay_quads,
+            overlay_glyphs,
+        },
+        (!full && damage.w != 0 && damage.h != 0 && damage.x >= 0 && damage.y >= 0)
+            .then_some(damage),
     );
 }
 

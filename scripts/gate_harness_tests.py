@@ -1,8 +1,10 @@
 """Gate harness tests."""
 
 from __future__ import annotations
+from dataclasses import replace
 from pathlib import Path
 import re
+import tempfile
 import textwrap
 import unittest
 from unittest import mock
@@ -13,6 +15,8 @@ import gate_harness
 import gate_model
 import gate_preparations
 import gate_test_fixture
+import perf_harness_sources
+import perf_scenarios
 
 
 # The `--check-cfg` tokens every composed build carries: one per entry of the harness API cfg table.
@@ -241,11 +245,64 @@ class HarnessFlagTests(unittest.TestCase):
         with mock.patch.object(Path, "read_text", legacy_read):
             self.test_cfg_on_lint_preserves_every_consuming_target_cfg_pair()
 
+    def test_presented_echo_has_one_reviewed_matrix_head_build_only(self):
+        # The matrix driver appends its feature to the ordinary head set, never the pinned base or allocator.
+        feature = "perf-presented-echo"
+        ordinary = perf_harness_sources.PERF_FEATURES
+        self.assertNotIn(feature, ordinary)
+        cfgs = gate_harness.HARNESS_API_CFG_NAMES
+        key = (cfgs, (*ordinary, feature))
+        catalog = gate_preparations.PERF_CFG_BUILDS
+        self.assertEqual([entry for entry in catalog if feature in entry[1]], [key])
+        self.assertEqual(list(catalog[key]), ["build-head-perf_scenarios"])
+        step = catalog[key]["build-head-perf_scenarios"]
+        self.assertEqual(step.argv, perf_scenarios.build_argv("perf_scenarios", True, features=key[1]))
+        self.assertEqual((step.harness_cfgs, step.timeout_s, step.windows_policy),
+                         (cfgs, 3600, gate_model.WindowsPolicy.COMPILE_ONLY))
+        self.assertTrue(gate_preparations._reviewed_step(step))
+        self.assertFalse(gate_preparations._reviewed_step(replace(step)))
+        compiled, = gate_harness.target_compile_steps(step)
+        self.assertEqual(compiled.argv[compiled.argv.index("--features") + 1], ",".join(key[1]))
+        self.assertNotIn(key, gate_preparations.PREVIOUS_RELEASE_CHECKS)
+        self.assertNotIn(key[1], gate_preparations.PERF_FEATURE_BUILDS)
+        self.assertNotIn(feature, catalog[cfgs, ordinary]["build-base-perf_scenarios"].argv[-1])
+
+    def test_presented_echo_requires_both_production_app_methods_and_a_declaration(self):
+        # Old overlays and ordinary profiles must not acquire the head-only feature by discovery.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / perf_harness_sources.APP_SOURCE_DIRECTORY / "echo.rs"
+            source.parent.mkdir(parents=True)
+            manifest = root / "crates/sonicterm-app/Cargo.toml"
+            manifest.write_text("[features]\nperf-presented-echo = []\n", encoding="utf-8")
+            arm = "    pub fn arm_pane_matrix_echo(&mut self) {}"
+            present = "    pub fn pane_matrix_presented(&self) {}"
+            production = f"impl App {{\n{arm}\n{present}\n}}\n"
+            source.write_text(production, encoding="utf-8")
+            self.assertTrue(perf_harness_sources.tree_supports_presented_echo(root))
+            self.assertEqual(perf_harness_sources.tree_features(root), ())
+            for missing in (arm, present):
+                for replacement in ("", "// " + missing, "#[cfg(test)]\n" + missing):
+                    source.write_text(production.replace(missing, replacement), encoding="utf-8")
+                    self.assertFalse(perf_harness_sources.tree_supports_presented_echo(root))
+            for owner in ("Other", "Trait for App"):
+                source.write_text(production.replace("impl App", f"impl {owner}"), encoding="utf-8")
+                self.assertFalse(perf_harness_sources.tree_supports_presented_echo(root))
+            source.write_text(production, encoding="utf-8")
+            manifest.write_text("[features]\n# perf-presented-echo = []\n", encoding="utf-8")
+            self.assertFalse(perf_harness_sources.tree_supports_presented_echo(root))
+
     def test_every_comparison_build_composes_its_cfgs_and_no_step_fixes_its_flags(self):
         # Each comparison build and previous-release check carries its cfg subset for launch-time composition, the
         # catalogs cover every cfg and feature subset, and no step replaces the inherited flags with a fixed env.
         subsets = gate_preparations._feature_subsets(gate_harness.HARNESS_API_CFG_NAMES)
-        self.assertEqual(len(gate_preparations.PERF_CFG_BUILDS), len(subsets) * 32)
+        # Keep the entire five-feature cross product; a single head-only matrix build is separate.
+        ordinary = {(cfgs, features) for cfgs in subsets
+                    for features in gate_preparations._feature_subsets(gate_preparations.PERF_FEATURES)}
+        self.assertEqual(len(ordinary), len(subsets) * 32)
+        self.assertEqual(set(gate_preparations.PREVIOUS_RELEASE_CHECKS), ordinary)
+        matrix = (gate_harness.HARNESS_API_CFG_NAMES, (*gate_preparations.PERF_FEATURES, "perf-presented-echo"))
+        self.assertEqual(set(gate_preparations.PERF_CFG_BUILDS), ordinary | {matrix})
         for (cfgs, _features), steps in gate_preparations.PERF_CFG_BUILDS.items():
             self.assertTrue(all(step.harness_cfgs == cfgs and gate_preparations._reviewed_step(step) for step in steps.values()))
         for (cfgs, _features), step in gate_preparations.PREVIOUS_RELEASE_CHECKS.items():

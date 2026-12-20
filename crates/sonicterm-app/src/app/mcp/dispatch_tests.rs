@@ -143,7 +143,7 @@ fn moving_lines_into_the_result_changes_nothing() {
         [(ReadMode::Tail, None), (ReadMode::Screen, None), (ReadMode::Tail, Some(1))]
     {
         let limits = ReadLimits::clamped(max_lines, None);
-        let copied: Vec<String> = crate::app::mcp::read::read_pane(&entry.parser, mode, limits)
+        let copied: Vec<String> = crate::app::mcp::read::read_pane(&entry, mode, limits)
             .lines
             .into_iter()
             .map(|line| line.text)

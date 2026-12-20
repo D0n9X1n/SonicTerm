@@ -27,7 +27,7 @@ class CiParityTests(unittest.TestCase):
         self.assertEqual(
             set(jobs),
             {
-                "macos-core", "macos-smoke", "macos", "tooling",
+                "macos-core", "macos", "tooling",
                 "windows-native", "windows-glyph-oracle", "windows-checks", "windows-tests-workspace", "windows-tests-harness",
                 "windows-tests-harness-features", "windows-tests-harness-api", "windows-tests-runtime",
                 "windows-smoke", "windows",
@@ -56,48 +56,40 @@ class CiParityTests(unittest.TestCase):
         self.assertEqual(gate_ci_checks.ci_only_problems(gate_test_fixture.ROOT, gate_test_fixture.WORKFLOW), [])
 
     def test_macos_smoke_gates_cannot_be_skipped_or_made_advisory(self):
-        # Both architectures inherit the mandatory selection build, selection smoke and perf scenario smoke:
-        # Apple Silicon in macos-core, Intel in macos-smoke. No job- or step-level `if:` or
-        # `continue-on-error:` may bypass any of them in either job.
-        self.assertEqual(gate_workflow.macos_smoke_ci_problems(gate_test_fixture.WORKFLOW), [])
-        for command in (
+        # Selection, scenario smoke and each harness variant must run unconditionally on ARM.
+        workflow = gate_test_fixture.WORKFLOW
+        self.assertEqual(gate_workflow.macos_smoke_ci_problems(workflow), [])
+        harness = [gate_harness.command_text(step) for step in gate_catalog.STEPS
+                   if step.id.startswith("perf-scenarios-") and step.id.endswith("-tests")
+                   or step.id == "glyph-atlas-working-set"]
+        self.assertEqual(len(harness), 8)
+        commands = [
             "cargo build --locked -p sonicterm-app --example native_split_selection",
             "python3 scripts/native-selection-smoke.py",
             "python3 scripts/perf-compare.py --smoke",
-        ):
-            line = "        run: " + command
-            # One step in each job: macos-core's is the file's first, macos-smoke's its last.
-            self.assertEqual(gate_test_fixture.WORKFLOW.count(line), 2)
-            for job, occurrence in (("macos-core", 0), ("macos-smoke", 1)):
-                def mutate(new_line: str) -> str:
-                    """Replace only this job's occurrence of the step's run line."""
-                    pieces = gate_test_fixture.WORKFLOW.split(line)
-                    return line.join(pieces[:occurrence + 1]) + new_line + line.join(pieces[occurrence + 1:])
-                for bypass in ("if: false", "continue-on-error: true"):
-                    mutated = mutate("        " + bypass + "\n" + line)
-                    self.assertTrue(gate_workflow.ci_parity_problems(mutated))
-                    # The guard itself names the bypassed job and step, not only some other parity finding.
-                    self.assertIn(f"{job} step `{command}` must not be conditional or advisory",
-                                  gate_workflow.macos_smoke_ci_problems(mutated))
-                self.assertTrue(gate_workflow.ci_parity_problems(mutate("        run: echo omitted")))
-        for job in ("macos-core", "macos-smoke"):
+            *harness,
+        ]
+        core = gate_workflow._job_body(workflow, "macos-core")
+        self.assertIsNotNone(core)
+        for command in commands:
+            line = "        run: " + command + "\n"
+            self.assertEqual(core.count(line), 1, command)
             for bypass in ("if: false", "continue-on-error: true"):
-                mutated = gate_test_fixture.WORKFLOW.replace(f"  {job}:\n", f"  {job}:\n    " + bypass + "\n", 1)
-                self.assertTrue(gate_workflow.ci_parity_problems(mutated))
-                self.assertIn(f"{job} must not be conditional or advisory", gate_workflow.macos_smoke_ci_problems(mutated))
-        # Neither architecture may drop out, and the Intel matrix may not regain an Apple Silicon leg that
-        # would run that architecture twice.
-        message = "the macOS smoke gates must run on both macOS architectures"
+                mutated = workflow.replace(line, "        " + bypass + "\n" + line, 1)
+                self.assertIn(f"macos-core step `{command}` must not be conditional or advisory",
+                              gate_workflow.macos_smoke_ci_problems(mutated))
+            self.assertTrue(gate_workflow.ci_parity_problems(workflow.replace(line, "", 1)))
+        for bypass in ("if: false", "continue-on-error: true"):
+            mutated = workflow.replace("  macos-core:\n", f"  macos-core:\n    {bypass}\n", 1)
+            self.assertIn("macos-core must not be conditional or advisory",
+                          gate_workflow.macos_smoke_ci_problems(mutated))
         for mutated in (
-            gate_test_fixture.WORKFLOW.replace("arch: x86_64", "arch: omitted", 1),
-            gate_test_fixture.WORKFLOW.replace("ci mac-aarch64\n", "ci mac-omitted\n", 1),
-            gate_test_fixture.WORKFLOW.replace("          - runner: macos-15-intel\n",
-                             "          - runner: macos-15\n            arch: aarch64\n"
-                             "          - runner: macos-15-intel\n", 1),
+            workflow.replace("runs-on: macos-15\n", "runs-on: macos-15-intel\n", 1),
+            workflow.replace("ci mac-aarch64\n", "ci mac-omitted\n", 1),
+            workflow + "\n  extra-mac:\n    runs-on: macos-15-intel\n    steps:\n      - run: true\n",
         ):
-            self.assertNotEqual(mutated, gate_test_fixture.WORKFLOW)
-            self.assertIn(message, gate_workflow.macos_smoke_ci_problems(mutated))
-            self.assertTrue(gate_workflow.ci_parity_problems(mutated))
+            self.assertNotEqual(mutated, workflow)
+            self.assertTrue(gate_workflow.macos_smoke_ci_problems(mutated))
 
     def test_native_selection_build_and_run_precede_release_packaging(self):
         # A retained executable must never stand in for the current source's fixture build.
@@ -109,20 +101,17 @@ class CiParityTests(unittest.TestCase):
             "      - name: Require macOS native split selection\n"
             "        run: python3 scripts/native-selection-smoke.py\n\n"
         )
-        self.assertEqual(gate_test_fixture.WORKFLOW.count(build + smoke), 2)
+        self.assertEqual(gate_test_fixture.WORKFLOW.count(build + smoke), 1)
         message = "native selection must build then run before the release build and packaging"
-        # The first occurrence is macos-core's Apple Silicon steps, the last macos-smoke's Intel ones.
         reversed_steps = gate_test_fixture.WORKFLOW.replace(build + smoke, smoke + build, 1)
         self.assertIn(f"macos-core: {message}", gate_workflow.macos_smoke_ci_problems(reversed_steps))
         late_steps = gate_test_fixture.WORKFLOW.replace(build + smoke, "", 1).replace(
             "      - name: Upload macOS package evidence\n",
             build + smoke + "      - name: Upload macOS package evidence\n", 1)
         self.assertIn(f"macos-core: {message}", gate_workflow.macos_smoke_ci_problems(late_steps))
-        intel_reversed = (smoke + build).join(gate_test_fixture.WORKFLOW.rsplit(build + smoke, 1))
-        self.assertIn(f"macos-smoke: {message}", gate_workflow.macos_smoke_ci_problems(intel_reversed))
 
     def test_perf_smoke_runs_after_the_selection_smoke_and_before_the_release_build(self):
-        # Both architectures run the perf scenario smoke between the native selection smoke and the release build;
+        # Apple Silicon runs scenario smoke between the native selection smoke and the release build;
         # moving it before the selection smoke or after the release build fails the guard.
         selection = (
             "      - name: Require macOS native split selection\n"
@@ -133,10 +122,10 @@ class CiParityTests(unittest.TestCase):
             "        run: python3 scripts/perf-compare.py --smoke\n\n"
         )
         release = "      - name: Build macOS release binary for runtime smoke\n"
-        self.assertIn(selection + perf + release, gate_test_fixture.WORKFLOW)
+        self.assertIn(selection + perf, gate_test_fixture.WORKFLOW)
+        self.assertLess(gate_test_fixture.WORKFLOW.index(perf), gate_test_fixture.WORKFLOW.index(release))
         message = ("the perf scenario smoke must run after the native selection smoke "
                    "and before the release build")
-        # The first occurrence is macos-core's Apple Silicon steps, the last macos-smoke's Intel ones.
         early = gate_test_fixture.WORKFLOW.replace(selection + perf, perf + selection, 1)
         self.assertIn(f"macos-core: {message}", gate_workflow.macos_smoke_ci_problems(early))
         late = gate_test_fixture.WORKFLOW.replace(perf, "", 1).replace(
@@ -144,8 +133,6 @@ class CiParityTests(unittest.TestCase):
             perf + "      - name: Upload macOS package evidence\n", 1)
         self.assertIn(f"macos-core: {message}", gate_workflow.macos_smoke_ci_problems(late))
         self.assertTrue(gate_workflow.ci_parity_problems(late))
-        intel_early = (perf + selection).join(gate_test_fixture.WORKFLOW.rsplit(selection + perf, 1))
-        self.assertIn(f"macos-smoke: {message}", gate_workflow.macos_smoke_ci_problems(intel_early))
 
     def test_windows_perf_smoke_is_required_locally_on_windows(self):
         # The scenario harness must build and run on Windows: the compile-only build first, then the smoke,

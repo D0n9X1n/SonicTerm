@@ -231,6 +231,33 @@ fn retained_first_frame_does_not_blend_a_second_background_reset() {
     assert!(failures.is_empty(), "first-frame background mismatch: {failures:?}");
 }
 
+// A retained scissor can exclude an entire sibling. Keep the crossing primitive
+// even though its origin is outside damage; compare against a full fresh render.
+#[test]
+fn retained_vertex_work_omits_disjoint_geometry_but_keeps_overhang() {
+    let mut fixture = RetainedPixelFixture::sized(32, 8);
+    let mut oracle = RetainedPixelFixture::sized(32, 8);
+    let full = full_surface_rect(32, 8);
+    let damage = PixelRect { x: 16, y: 2, w: 16, h: 4 };
+    let red = [1.0, 0.0, 0.0, 1.0];
+    let peer = QuadInstance::sharp(px_to_ndc(0.0, 0.0, 8.0, 8.0, 32.0, 8.0), red);
+    let crossing = QuadInstance::sharp(px_to_ndc(14.0, 2.0, 6.0, 4.0, 32.0, 8.0), red);
+    let mut edit = QuadInstance::sharp(px_to_ndc(22.0, 2.0, 6.0, 4.0, 32.0, 8.0), red);
+    let mode = SubpixelAaMode::Off;
+    fixture.draw(true, full, wgpu::Color::BLACK, mode, &[peer, crossing, edit]);
+    edit.color = [0.0, 1.0, 0.0, 1.0];
+    let sink = crate::frame_stats::FrameStatsSink::default();
+    {
+        let _guard = crate::frame_stats::CollectGuard::enter(Some(&sink));
+        fixture.draw(false, damage, wgpu::Color::BLACK, mode, &[peer, crossing, edit]);
+    }
+    oracle.draw(true, full, wgpu::Color::BLACK, mode, &[peer, crossing, edit]);
+    assert_eq!(fixture.pixels(), oracle.pixels());
+    let quad_bytes = 4 * std::mem::size_of::<crate::wezterm_pipeline::Vertex>() as u64;
+    assert!(sink.snapshot().vertex_bytes <= 3 * quad_bytes, "only reset and intersecting geometry");
+    assert_eq!(sink.snapshot().index_bytes, 0, "no growth for a hidden sibling");
+}
+
 /// Partial resets erase old ink once, preserve peer pixels, and cannot rely on later redraws to decay.
 #[test]
 fn retained_partial_resets_replace_pixels_and_remain_idempotent() {
@@ -371,6 +398,10 @@ fn opacity_plan(
     let pane = |id: u64, pane_x: i32| PaneMetadata {
         id,
         revision: 1,
+        grid_identity: 1,
+        screen_epoch: 0,
+        size_generation: 0,
+        scrollback_evicted: 0,
         dirty_generation: 0,
         rect: PixelRect { x: pane_x, y: 0, w: 2, h: 2 },
         cols: 2,
@@ -558,6 +589,10 @@ fn selection_plan(
     let pane = PaneMetadata {
         id: 7,
         revision: 1,
+        grid_identity: 1,
+        screen_epoch: 0,
+        size_generation: 0,
+        scrollback_evicted: 0,
         dirty_generation: 0,
         rect: PixelRect { x: 0, y: 0, w: 40, h: 60 },
         cols: 4,

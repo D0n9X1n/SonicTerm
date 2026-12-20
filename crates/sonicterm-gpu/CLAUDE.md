@@ -1,7 +1,7 @@
 # sonicterm-gpu
 
 ## Purpose
-`core::GpuRenderer` assembles borrowed `PaneRender` inputs and explicit UI state
+`core::GpuRenderer` assembles borrowed `FramePane` snapshots and explicit UI state
 into quads and glyph batches. Its private presenter dispatches wgpu or Windows
 GDI presentation. `TextPipeline` remains a callable compatibility pipeline, not
 the production glyph path.
@@ -54,8 +54,8 @@ cargo build -p sonicterm-gpu
   tolerances, including the headless wgpu comparisons. Only the Windows bridge
   receives a borrowed `BgraFrame`; non-Windows production has no CPU presenter.
 - Production consumes `FramePlan` decisions once; keep grids, UI controllers, native handles, and copied rows out of the plan.
-- Assembly, the release of the frame source and presentation happen in one `render_releasing` call; no assembled frame leaves the renderer, and assembly never reaches the device or a presenter.
-- The renderer clears no grid dirt. A presented frame issues metadata `AckReceipt`s; production applies them at the window's next collection, and the `render_with_outcome` compatibility wrapper applies them through its borrowed grids. Retry and failure paths issue none.
+- Native assembly, source release and presentation happen in one `render_snapshot_releasing` call. Assembly never reaches the device or a presenter. `render_releasing` remains available for borrowed live inputs.
+- The renderer clears no grid dirt. `Presented` issues metadata `AckReceipt`s; the App validates tickets immediately and the owning producer clears eligible dirt separately. The `render_with_outcome` compatibility wrapper applies receipts through its borrowed grids. Retry and failure paths issue none.
 - Only `PresentOutcome::Presented` acknowledges a plan. A stopped device is always
   `RenderingUnavailable`, never a surface retry or a presented frame; `render`
   keeps its `Result<()>` by mapping the outcome.

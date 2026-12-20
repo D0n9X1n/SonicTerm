@@ -36,7 +36,129 @@ def valid_result(**overrides):
     return result
 
 
+def startup_result():
+    """The tab shares its native owner. Warm tear-out and fresh creation must not share one."""
+    cases = []
+    for index, (kind, window) in enumerate((("cold", 7), ("tab", 7), ("warm", 8), ("window", 9))):
+        start = index * 100_000_000
+        seq = 10 * index + 2
+        cases.append(dict(kind=kind, window=window, pane=index + 1, role=index, start_ns=start,
+                          visible_ns=start + 1_000_000, shell_ns=start + 3_000_000,
+                          content_ns=start + 5_000_000, inject_ns=start + 7_000_000, echo_ns=start + 9_000_000,
+                          content_seq=seq, echo_seq=seq + 1, content_stamp=11, echo_stamp=12))
+    trace = dict(origin_unix_ns=1_000_505_000_000, cases=cases, adopted_window=8,
+                 existing=dict(window=7, pane=1, inject_ns=310_000_000, echo_ns=312_000_000, echo_seq=45, echo_stamp=13))
+    return valid_result(scenario="S1", variant="startup", short=True, harness_pid=900, startup=trace,
+                        laps=False, alloc_counting=False)
+
+
+def startup_external():
+    """Driver observations for the three distinct native windows in startup_result."""
+    return dict(harness_pid=900, start="1000.500000", launch_unix_s=1000.0,
+                visible_unix_ns={"7": 1_000_507_000_000, "8": 1_000_708_000_000, "9": 1_000_810_000_000})
+
+
 class ResultSchemaTests(unittest.TestCase):
+    def test_startup_requires_all_owners_and_both_presentations_on_either_ref(self):
+        # An early blank frame, a shell without input, a different pane, or an unproven reuse is not a win.
+        for partial in (False, True):
+            result = startup_result()
+            trace = result["startup"]
+            cold, tab, warm, window = trace["cases"]
+            def check():
+                return perf_result_schema.validate_result(result, perf_memory_tests.HARNESS_HASH, 0,
+                                                          scope=("S1", "startup"), partial_counters=partial)
+            self.assertEqual(check(), [])
+            for record, field, bad in ((result, "startup", None), (result, "harness_pid", True),
+                                        (trace, "cases", trace["cases"][:-1]), (trace, "adopted_window", 9),
+                                        (cold, "visible_ns", None), (cold, "shell_ns", True), (cold, "content_seq", 0),
+                                        (cold, "content_ns", 0), (cold, "echo_ns", 6_000_000),
+                                        (cold, "echo_seq", 2), (cold, "echo_stamp", 11), (cold, "shell_ns", 8_000_000),
+                                        (tab, "window", 10), (tab, "pane", 1), (tab, "start_ns", 5),
+                                        (warm, "window", 7), (window, "window", 8), (window, "role", 2),
+                                        (trace["existing"], "pane", 4), (trace["existing"], "echo_stamp", 12),
+                                        (trace["existing"], "echo_seq", 3), (trace, "existing", None)):
+                with self.subTest(field=field, bad=bad, partial=partial):
+                    original = record[field]
+                    record[field] = bad
+                    self.assertTrue(check())
+                    record[field] = original
+            # The shell may take longer than the first confirmed terminal content.
+            cold["shell_ns"] = 6_000_000
+            self.assertEqual(check(), [])
+            del result["startup"]
+            self.assertTrue(check())
+            result.update(status="invalid", exit_code=3)
+            self.assertEqual(perf_result_schema.validate_result(result, perf_memory_tests.HARNESS_HASH, 3,
+                                                               scope=("S1", "startup")), [])
+
+    def test_startup_clock_and_visibility_are_bound_to_external_process_identity(self):
+        # Exercise actual live/replay validation; the pre-watcher launch bound is not the creation time.
+        import perf_result_schema
+        bind = getattr(perf_result_schema, "bind_startup", None)
+        self.assertIsNotNone(bind)
+        result = startup_result()
+        external = startup_external()
+        self.assertEqual(bind(result, external), [])
+        for field, bad in (("harness_pid", 901), ("start", None), ("start", "999.999999"),
+                           ("start", "1000.507000"), ("launch_unix_s", float("nan")), ("visible_unix_ns", {}),
+                           ("visible_unix_ns", dict(external["visible_unix_ns"], **{"8": 1_000_506_000_000}))):
+            with self.subTest(field=field, bad=bad):
+                self.assertTrue(bind(result, dict(external, **{field: bad})))
+
+    def test_startup_reports_external_cold_and_action_relative_latencies_separately(self):
+        # No elapsed time begins at the warm-pool barrier or substitutes zero for missing data.
+        import perf_metrics
+        import perf_outcomes_tests
+        result = startup_result()
+        result["startup_external"] = startup_external()
+        metrics = perf_metrics.run_metrics(perf_outcomes_tests.make_outcome(result=result))
+        for name, expected in (("cold visible", 7), ("cold content", 10), ("cold shell", 8), ("cold inject", 12),
+                               ("cold echo", 14), ("tab content", 5), ("warm visible", 3), ("window shell", 3),
+                               ("existing input to echo", 2)):
+            self.assertEqual(metrics.get((name, "ms", "run")), expected, name)
+
+    def test_startup_transition_keeps_only_bound_nonempty_frame_allocations(self):
+        # Transition samples are not a sustained workload or a per-run total.
+        import perf_metrics
+        import perf_outcomes_tests
+        result = startup_result()
+        result["startup_external"] = startup_external()
+        phase = dict(name="startup", kind="transition", allocations_per_frame=[7, 0, 23])
+        result["phases"] = [phase]
+        key = ("startup allocations per frame", "count", "frame")
+
+        def metrics():
+            return perf_metrics.run_metrics(perf_outcomes_tests.make_outcome(result=result))
+
+        self.assertEqual(metrics().get(key), [7, 0, 23])
+        for name, samples in (("startup", []), ("startup", None), ("other", [7])):
+            phase.update(name=name, allocations_per_frame=samples)
+            self.assertNotIn(key, metrics())
+        phase.update(name="startup", allocations_per_frame=[7])
+        del result["startup_external"]
+        self.assertNotIn(key, metrics())
+
+    def test_startup_checkpoint_p99_pools_credited_samples_and_ranges_run_tails(self):
+        # Unequal runs put the pooled p99 below the maximum but above p95. Missing credits are not zeros.
+        import perf_metrics
+        import perf_outcomes_tests
+
+        def side(*runs, **state):
+            return perf_metrics.SideRuns(outcomes=[perf_outcomes_tests.make_outcome(
+                result={"latency": {"samples": samples}}) for samples in runs], **state)
+
+        missing = {"latency_ms": None}
+        base = side([1] * 97 + [10, 20], [90])
+        head = side([2] * 98 + [{"latency_ms": 15}, 80] + [missing] * 100)
+        for label in ("S2/default", "S2/spawn"):
+            self.assertEqual(perf_metrics.checkpoint_p99(label, base, head),
+                             [label, "keypress-to-present latency p99 (ms)", "20.00 (20.00–90.00)",
+                              "15.00 (15.00–15.00)", "-25.0%"])
+            for unavailable, text in ((side([1], [missing]), "n/a"), (side(), "n/a"),
+                                      (side([1], failed="exit"), "failed"), (side([1], blocked="build"), "blocked")):
+                self.assertEqual(perf_metrics.checkpoint_p99(label, base, unavailable)[3:], [text, "n/a"])
+
     def test_linux_valid_requires_receipts_but_invalid_and_timeout_can_be_partial(self):
         # Early exits cannot always record a window or GO. Do not turn their evidence into a valid sample.
         for state, code in (("invalid", 3), ("timeout", 4), ("valid", 0)):

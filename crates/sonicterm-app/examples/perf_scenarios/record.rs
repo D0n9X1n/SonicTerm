@@ -953,7 +953,7 @@ pub(crate) use grid::{
 };
 pub(crate) use grid::{
     echo_target, line_row_near_cursor, missing_wide_tokens, prompt_origin, protocol_rows,
-    sentinel_row, snapshot_echo, wide_tokens,
+    sentinel_row, snapshot_echo, typed_character, wide_tokens,
 };
 
 #[path = "record_latency.rs"]

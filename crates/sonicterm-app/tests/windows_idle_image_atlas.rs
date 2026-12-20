@@ -163,6 +163,7 @@ impl Fixture {
     /// Dispatch redraws until one is presented, retrying briefly as the link-preview fixture does, since
     /// a frame can be skipped while the swapchain settles.
     fn present_one(&mut self, active: &ActiveEventLoop) -> Result<(), String> {
+        self.app.__test_install_local_views(self.id).map_err(|error| error.to_string())?;
         let started = Instant::now();
         loop {
             self.app.__test_set_window_last_render(self.id, started - Duration::from_secs(1));

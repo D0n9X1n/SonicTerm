@@ -2,16 +2,112 @@
 
 use super::*;
 
+/// Whether assembly should gather committed row ink for a possible partial pass.
+fn partial_ink_possible(
+    force_full: bool,
+    degraded: bool,
+    overlay_active: bool,
+    previous: Option<&FrameKey>,
+) -> bool {
+    // FramePlan rejects Partial if either key has an overlay, including the frame that closes it.
+    !force_full
+        && !degraded
+        && !overlay_active
+        && previous.is_some_and(|key| !key.window.overlay_active)
+}
+
+// A partial receipt can leave live damage on the very same publication. The retained key
+// carries generations, not the mask, so it cannot prove those pixels were presented. New
+// generations already invalidate equality and must remain eligible for normal partial planning.
+fn retained_key<'key>(
+    previous: Option<&'key FrameKey>,
+    panes: &[FramePane<'_>],
+) -> Option<&'key FrameKey> {
+    previous.filter(|key| {
+        // A fully clipped pane cannot earn a receipt. If the surface or layout changes, the
+        // normal key comparison already prevents reuse, so the retained bounds suffice here.
+        let surface =
+            PixelRect { x: 0, y: 0, w: key.window.width.max(1), h: key.window.height.max(1) };
+        !panes.iter().zip(&key.panes).any(|(pane, prior)| {
+            let Some(row) = pane.live_damage.and_then(|rows| rows.iter().next()) else {
+                // When: `live_damage` is absent or empty, the normal key comparison suffices.
+                return false;
+            };
+            // RowSet is ascending and the viewport shows a prefix of the live screen.
+            // If the first index has no slot, every later index is hidden or out of range.
+            let live = pane.grid.scrollback_len() as u64;
+            let top = crate::frame_plan::resolved_view_top(
+                pane.grid.viewport_top_abs(pane.viewport_top_abs),
+                live,
+            );
+            pane.id == prior.id
+                && pane.grid.identity() == prior.grid_identity
+                && pane.grid.revision() == prior.revision
+                && pane.grid.dirty_generation() == prior.dirty_generation
+                && crate::frame_plan::live_row_slot(
+                    pane.grid.is_alt(),
+                    live,
+                    top,
+                    pane.grid.rows(),
+                    row,
+                )
+                .is_some()
+                && pane.rect_px.intersect(surface).is_some()
+        })
+    })
+}
+
+fn pane_metadata(
+    pane: &FramePane<'_>,
+    row_ink: Vec<Option<PixelRect>>,
+    mut dirty_rows: Vec<usize>,
+) -> PaneMetadata {
+    pane.fill_dirty_live_rows(&mut dirty_rows);
+    PaneMetadata {
+        id: pane.id,
+        grid_identity: pane.grid.identity(),
+        screen_epoch: pane.grid.screen_epoch(),
+        size_generation: pane.grid.size_generation(),
+        scrollback_evicted: pane.grid.scrollback_evicted(),
+        revision: pane.grid.revision(),
+        dirty_generation: pane.grid.dirty_generation(),
+        rect: pane.rect_px,
+        cols: pane.grid.cols(),
+        rows: pane.grid.rows(),
+        scrollback_len: pane.grid.scrollback_len() as u64,
+        viewport_top_abs: pane.grid.viewport_top_abs(pane.viewport_top_abs),
+        is_active: pane.is_active,
+        is_alt: pane.grid.is_alt(),
+        scrollbar_alpha: pane.scrollbar_alpha,
+        dirty_rows,
+        row_ink,
+    }
+}
+
 impl GpuRenderer {
+    /// Recycle only storage, including the displaced key after a successful presentation.
+    pub(super) fn recycle_plan(&mut self, plan: FramePlan) {
+        if self.chrome_reuse {
+            self.plan_scratch.recycle(plan);
+        }
+    }
+
+    /// Return only borrowed storage on failure. The cold control never retains a pass.
+    pub(super) fn recycle_failed_plan(&mut self, plan: FramePlan) {
+        if self.chrome_reuse {
+            self.plan_scratch.recycle_failed(plan);
+        }
+    }
+
     // Same borrow shape as `render`, whose rationale covers this suppression too.
     /// Plan and assemble one frame from the lent panes, deciding the typed exits first in their
-    /// existing order. The result borrows no grid. Fallible steps use `?`; `render_releasing` turns
-    /// an error into `PresentOutcome::Failed`.
+    /// existing order. The result borrows no grid. An error restores the planner buffers before
+    /// `render_releasing` reports `PresentOutcome::Failed`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn assemble_frame(
         &mut self,
         subpixel_aa: SubpixelAaMode,
-        panes: &mut [sonicterm_render_model::PaneRender<'_>],
+        panes: &[FramePane<'_>],
         theme: &Theme,
         cursor_visible: bool,
         selection: Option<&Selection>,
@@ -39,16 +135,11 @@ impl GpuRenderer {
             };
         }
         let now = Instant::now();
-        // One pass over the panes collects the broadcast participants and the color identity, so
-        // a frame without program colors makes no extra pane scan for them.
-        let mut broadcast_participant_ids: Vec<u64> = Vec::new();
-        let mut pane_colors_digest = PaneColorsDigest::default();
-        for pane in panes.iter() {
-            if pane.is_broadcast_participant {
-                broadcast_participant_ids.push(pane.id);
-            }
-            pane_colors_digest.add(pane.id, pane.colors);
-        }
+        // A frozen source owns its projection: cursor, search and selection must use the same top as its rows.
+        let cursor_pane = panes.iter().find(|pane| pane.is_active).unwrap_or(&panes[0]);
+        let viewport_top_abs = cursor_pane.grid.viewport_top_abs(viewport_top_abs);
+        let (participants, pane_colors_digest) = broadcast_and_colors(panes);
+        let broadcast_participant_ids = participants.as_slice();
         // Reused while every pane's media revision matches the last frame's.
         let (retained_inline_media_bytes, inline_media_hash) = self.media_identity.figures(panes);
         self.retained_inline_media_bytes = retained_inline_media_bytes;
@@ -68,10 +159,9 @@ impl GpuRenderer {
         // `FramePlan::build` resolves, so the search identity hashes that slice.
         let search_hash = search
             .map(|s| {
-                let active = panes.iter().find(|pane| pane.is_active).unwrap_or(&panes[0]);
-                let live_top = active.grid.scrollback_len() as u64;
+                let live_top = cursor_pane.grid.scrollback_len() as u64;
                 let view_top = viewport_top_abs.unwrap_or(live_top).min(live_top);
-                s.presentation_hash(view_top, active.grid.rows)
+                s.presentation_hash(view_top, cursor_pane.grid.rows())
             })
             .unwrap_or(0);
         // Per-component dirty flag for the command palette so that a
@@ -187,14 +277,12 @@ impl GpuRenderer {
             }
             hash.finish()
         };
-        // The active pane and view the cursor is drawn from, resolved as `FramePlan::build` does.
-        let cursor_pane = panes.iter().find(|pane| pane.is_active).unwrap_or(&panes[0]);
         // The frame keys on and draws the shape the active pane's program asked for, if any.
         self.frame_cursor_shape = cursor_pane.cursor_style.shape_or(self.cursor_shape);
         let cursor_live_top = cursor_pane.grid.scrollback_len() as u64;
         let cursor_view_top = viewport_top_abs.unwrap_or(cursor_live_top).min(cursor_live_top);
         let drawn_cell = drawn_cursor_cell(
-            &*cursor_pane.grid,
+            cursor_pane.grid,
             cursor_pane.id,
             cursor_view_top,
             cursor_visible,
@@ -206,17 +294,19 @@ impl GpuRenderer {
         let glide_now = self.pinned_glide_clock.unwrap_or(now);
         let cursor_glide =
             self.sample_cursor_glide(drawn_cell, cursor_pane, glide_now, overlay_active);
-        // Records are read only when a partial plan is possible: never on the degraded path, on a
-        // first frame, or on the forced-Full pass of a fallback.
-        let partial_possible =
-            !force_full && !self.software_render_degrade && self.last_frame_key.is_some();
-        let row_ink = &self.row_ink;
         let previous = self.last_frame_key.as_ref();
+        let partial_possible = partial_ink_possible(
+            force_full,
+            self.software_render_degrade,
+            overlay_active,
+            previous,
+        );
+        let row_ink = &self.row_ink;
         // A key alone cannot satisfy an expose if a failed GDI transfer retired the buffer.
         #[cfg(windows)]
         let previous =
             previous.filter(|_| !self.software_render_degrade || self.software_frame.is_some());
-        let mut plan = FramePlan::build(
+        let mut plan = FramePlan::build_reusing(
             FrameFacts {
                 window: WindowIdentity {
                     selection: selection.copied(),
@@ -256,6 +346,7 @@ impl GpuRenderer {
                         self.bg.a.to_bits(),
                     ],
                     style_rev: self.style_rev,
+                    device_generation: self.device_errors.generation(),
                     renderer_hash,
                     overlay_active,
                     cursor_cell: drawn_cell,
@@ -282,35 +373,27 @@ impl GpuRenderer {
                 scale: self.scale_factor,
                 previous_recolor: self.last_recolor,
             },
-            panes.iter().map(|pane| PaneMetadata {
-                id: pane.id,
-                revision: pane.grid.revision(),
-                dirty_generation: pane.grid.dirty_generation(),
-                rect: pane.rect_px,
-                cols: pane.grid.cols,
-                rows: pane.grid.rows,
-                scrollback_len: pane.grid.scrollback_len() as u64,
-                viewport_top_abs: pane.viewport_top_abs,
-                is_active: pane.is_active,
-                is_alt: pane.grid.is_alt(),
-                scrollbar_alpha: pane.scrollbar_alpha,
-                dirty_rows: pane.grid.dirty_rows().collect(),
-                row_ink: if partial_possible {
+            panes,
+            retained_key(previous, panes),
+            &mut self.plan_scratch,
+            |pane, spare| {
+                let records = if partial_possible {
                     row_ink.valid_records(
                         pane.id,
                         pane.grid,
                         crate::frame_plan::resolved_view_top(
-                            pane.viewport_top_abs,
+                            pane.grid.viewport_top_abs(pane.viewport_top_abs),
                             pane.grid.scrollback_len() as u64,
                         ),
-                        pane.grid.rows,
+                        pane.grid.rows(),
+                        std::mem::take(&mut spare.ink),
                     )
                 } else {
                     // When: `partial_possible` is false, the plan cannot be partial and needs no record.
-                    Vec::new()
-                },
-            }),
-            previous,
+                    std::mem::take(&mut spare.ink)
+                };
+                pane_metadata(pane, records, std::mem::take(&mut spare.dirty))
+            },
         );
         #[cfg(windows)]
         if plan.software_damage.is_some() && panes.iter().any(|pane| !pane.inline_images.is_empty())
@@ -318,30 +401,23 @@ impl GpuRenderer {
             // With inline images, placeholder placement can depend on unrelated rows.
             plan.software_damage = None;
         }
-        self.last_emit_origins =
-            plan.panes.iter().map(|pane| (pane.id, [pane.layout.x, pane.layout.y])).collect();
-        self.last_pane_layout = plan
-            .panes
-            .iter()
-            .map(|pane| PaneLayoutSnapshot {
-                id: pane.id,
-                origin_x_logical: pane.layout.x,
-                origin_y_logical: pane.layout.y,
-                w_logical: pane.layout.w,
-                h_logical: pane.layout.h,
-                cell_w_logical: self.cell_w,
-                cell_h_logical: self.cell_h,
-                cols: pane.cols,
-                rows: pane.row_count,
-            })
-            .collect();
+        record_pane_layout(
+            &mut self.last_emit_origins,
+            &mut self.last_pane_layout,
+            &plan,
+            self.cell_w,
+            self.cell_h,
+        );
         if plan.unchanged {
             // When: `plan.unchanged` holds, retain the no-assembly fast path; the reblit runs after release.
+            self.recycle_plan(plan);
             return Ok(Assembled::Unchanged { focus_flash: pane_focus_flash_bucket != 0 });
         }
         if plan.mode == RenderMode::Noop {
             // When: `plan.mode` is Noop, remember its identity without acknowledging unpresented grid dirt.
-            return Ok(Assembled::Noop(Box::new(plan.key)));
+            let key = std::mem::take(&mut plan.key);
+            self.recycle_plan(plan);
+            return Ok(Assembled::Noop(Box::new(key)));
         }
         if force_full {
             plan.force_full();
@@ -359,30 +435,19 @@ impl GpuRenderer {
             let rect = pane.full_rect;
             (pane.id, PaneRect::new(rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32))
         }));
-        let pane_views: Vec<_> = panes
-            .iter()
-            .zip(&plan.panes)
-            .map(|(pane, planned)| AssemblyPaneView {
-                grid: &*pane.grid,
-                planned,
-                pane_id: planned.id,
-                origin_x: planned.layout.x,
-                origin_y: planned.layout.y,
-                rect_w: planned.layout.w,
-                rect_h: planned.layout.h,
-                scrollbar_alpha: planned.scrollbar_alpha,
-                inline_images: &pane.inline_images,
-                overrides: pane.colors,
-            })
-            .collect();
-        let active = &plan.panes[plan.active_index];
-        let active_origin_x = active.layout.x;
-        let active_origin_y = active.layout.y;
+        let pane_views = assembly_pane_views(panes, &plan);
+        let Some(active) = pane_views.get(plan.active_index) else {
+            // When: active_index has no matching pane, abandon the pass without losing warm storage.
+            self.recycle_failed_plan(plan);
+            return Err(anyhow!("missing active assembly pane"));
+        };
+        let active_origin_x = active.origin_x;
+        let active_origin_y = active.origin_y;
         let active_pane_x = active_origin_x;
         let active_pane_y = active_origin_y;
-        let active_pane_w = active.layout.w;
-        let active_pane_h = active.layout.h;
-        let grid = pane_views[plan.active_index].grid;
+        let active_pane_w = active.rect_w;
+        let active_pane_h = active.rect_h;
+        let grid = active.grid;
         gpu_lap!("frame_key");
         // CPU frame assembly runs from here to the overlays lap: one clock pair per assembled frame.
         let assembly_started = crate::frame_stats::assembly_clock();
@@ -449,7 +514,7 @@ impl GpuRenderer {
         let raster_px = self.raster_px(self.font_size);
         let geometry = AssemblyGeometry {
             fg_default,
-            pane_views: &pane_views,
+            pane_views,
             grid,
             plan: &plan,
             active_origin_x,
@@ -488,6 +553,7 @@ impl GpuRenderer {
         if std::mem::take(&mut self.fault_assembly_error) {
             // When: `fault_assembly_error` is armed, assembly fails as a real `Err` would, after
             // its glyph rows were staged, so the error arm must discard them.
+            self.recycle_failed_plan(plan);
             return Err(anyhow!("injected assembly failure"));
         }
 
@@ -503,27 +569,18 @@ impl GpuRenderer {
             inline_media_changed,
         );
 
-        // build the active pane's shared device-pixel-snapped
-        // column-edge cache once per frame, hoisted above every overlay
-        // path. Every overlay anchored to the active pane (selection,
-        // cursor, copy-mode, quick-select, hyperlink, search-highlight,
-        // underline-decoration, IME preedit) reads its x edges from
-        // this cache so it stays edge-aligned with adjacent glyph cells
-        // at fractional DPI. Integer scales (1.0/2.0) are an identity
-        // fast path inside `snap_to_device_pixels`, so mac dHash
-        // baselines stay green by construction. Per diagnosis,
-        // per-pane bg fill builds its OWN cache (see the per-pane bg
-        // loop below) — it MUST NOT share the active pane's cache.
-        let active_snapped_cell_x: Vec<f32> =
-            build_snapped_cell_x(active_origin_x, self.cell_w, grid.cols);
-
         self.assemble_backgrounds(geometry, inputs, scratch, now);
+
+        // Backgrounds use their own per-pane slots. Selection, search and preedit share the
+        // active glyph edges so their cell boundaries agree even at fractional scale.
+        let (scratch, active_snapped_cell_x) =
+            scratch_lease.overlay_parts(plan.active_index, active_origin_x, cell_w, grid.cols());
 
         self.assemble_selection(
             geometry,
             inputs,
             scratch,
-            &active_snapped_cell_x,
+            active_snapped_cell_x,
             active_rows,
             &mut frame_recolor,
         );
@@ -536,7 +593,7 @@ impl GpuRenderer {
         // currently hovered URL span.
 
         gpu_lap!("grid_walk");
-        self.assemble_decorations(geometry, inputs, scratch, &broadcast_participant_ids);
+        self.assemble_decorations(geometry, inputs, scratch, broadcast_participant_ids);
         self.assemble_status_line(geometry, inputs, scratch);
         let tab_ink = self.assemble_tabs(geometry, inputs, scratch);
         let AssemblyFields {
@@ -547,7 +604,7 @@ impl GpuRenderer {
             field_selection_bg,
             field_selection_fg,
             search_ime_anchor,
-        } = self.assemble_search(geometry, inputs, scratch, &active_snapped_cell_x);
+        } = self.assemble_search(geometry, inputs, scratch, active_snapped_cell_x);
 
         self.assemble_messages(geometry, inputs, scratch, read_only_badge, search_bar_layout);
 
@@ -566,7 +623,7 @@ impl GpuRenderer {
             geometry,
             inputs,
             scratch,
-            &active_snapped_cell_x,
+            active_snapped_cell_x,
             search_ime_anchor,
             &palette_layout,
         );
@@ -588,12 +645,14 @@ impl GpuRenderer {
             current_recolor: frame_recolor,
             previous_tab_ink: self.last_tab_ink,
             current_tab_ink: tab_ink,
+            handoff: &mut self.handoff,
         };
         let receipts = match Self::finish_assembly_pass(&mut plan, panes, pass_end) {
             Ok(receipts) => receipts,
             Err(early_exit) => {
                 // When: the atlas changed or the partial plan reached unemitted ink, the helper
                 // decided the exit: `AtlasRetry` or `PartialFallback`.
+                self.recycle_failed_plan(plan);
                 return Ok(early_exit);
             }
         };
@@ -607,7 +666,7 @@ impl GpuRenderer {
         // The pass assembled a drawable frame, so the restore trims by its use; the lease then
         // travels inside the layers, so no exit up to the end of presentation loses the scratch.
         scratch_lease.complete();
-        Ok(Assembled::Layers(Box::new(AssembledLayers {
+        Ok(self.handoff.pack(AssembledLayers {
             surface_width: sw,
             surface_height: sh,
             subpixel_aa,
@@ -620,9 +679,86 @@ impl GpuRenderer {
             receipts,
             recolor: frame_recolor,
             tab_ink,
-        })))
+        }))
     }
 }
+
+/// The frame key and safety borders share one ordered slice. The inline capacity limits
+/// stack storage, not the number of participants.
+#[derive(Default)]
+struct BroadcastParticipants {
+    inline: [u64; 32],
+    used: usize,
+    spill: Option<Vec<u64>>,
+}
+
+impl BroadcastParticipants {
+    fn as_slice(&self) -> &[u64] {
+        self.spill.as_deref().unwrap_or(&self.inline[..self.used])
+    }
+}
+
+/// Collect safety-border ids in draw order and fold every pane's program colors in the same pass.
+fn broadcast_and_colors(panes: &[FramePane<'_>]) -> (BroadcastParticipants, PaneColorsDigest) {
+    let mut participants = BroadcastParticipants::default();
+    let mut pane_colors_digest = PaneColorsDigest::default();
+    for pane in panes {
+        if pane.is_broadcast_participant {
+            if participants.used < participants.inline.len() {
+                participants.inline[participants.used] = pane.id;
+                participants.used += 1;
+            } else {
+                // When: inline is full, each pane can add at most one id, so one spill fits the entire frame.
+                let ids = participants.spill.get_or_insert_with(|| {
+                    let mut ids = Vec::with_capacity(panes.len());
+                    ids.extend_from_slice(&participants.inline);
+                    ids
+                });
+                ids.push(pane.id);
+            }
+        }
+        pane_colors_digest.add(pane.id, pane.colors);
+    }
+    (participants, pane_colors_digest)
+}
+
+/// Refresh diagnostic origins and hit-test geometry in plan order even when no drawing follows.
+fn record_pane_layout(
+    origins: &mut Vec<(u64, [f32; 2])>,
+    layout: &mut Vec<PaneLayoutSnapshot>,
+    plan: &FramePlan,
+    cell_w: f32,
+    cell_h: f32,
+) {
+    let count = plan.panes.len();
+    if origins.capacity() != count || layout.capacity() != count {
+        // Size both buffers to the plan so a wider split leaves no excess after it closes.
+        *origins = Vec::with_capacity(count);
+        *layout = Vec::with_capacity(count);
+    } else {
+        // When: both capacities fit, refresh every entry even if only layout was invalidated.
+        origins.clear();
+        layout.clear();
+    }
+    for pane in &plan.panes {
+        origins.push((pane.id, [pane.layout.x, pane.layout.y]));
+        layout.push(PaneLayoutSnapshot {
+            id: pane.id,
+            origin_x_logical: pane.layout.x,
+            origin_y_logical: pane.layout.y,
+            w_logical: pane.layout.w,
+            h_logical: pane.layout.h,
+            cell_w_logical: cell_w,
+            cell_h_logical: cell_h,
+            cols: pane.cols,
+            rows: pane.row_count,
+        });
+    }
+}
+
+#[cfg(test)]
+#[path = "core_assemble_broadcast_tests.rs"]
+mod core_assemble_broadcast_tests;
 
 #[cfg(test)]
 #[path = "core_assemble_tests.rs"]

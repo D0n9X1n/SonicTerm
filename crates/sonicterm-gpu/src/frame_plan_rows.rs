@@ -46,15 +46,10 @@ impl FramePlan {
         }
         let changed = previous != current;
         let class = self.change.cursor || self.change.focus;
-        let mut records = Vec::with_capacity(2);
-        if changed {
-            records.push(previous.bounds);
-        }
-        if changed || class {
-            records.push(current.bounds);
-        }
+        let records =
+            [changed.then_some(previous.bounds), (changed || class).then_some(current.bounds)];
         let active_clip = self.panes.get(self.active_index).and_then(|pane| pane.full_clip);
-        for bounds in records {
+        for bounds in records.into_iter().flatten() {
             let Some(rect) = resolve_recolor(bounds, active_clip, self.surface) else {
                 // When: the bounds are empty, nothing was recolored on that side.
                 continue;
@@ -103,23 +98,36 @@ impl FramePlan {
 }
 
 impl FramePlan {
-    /// The rows a presented frame acknowledges for the exact planned pane and revision: a `Full`
-    /// plan every row, a `Partial` plan each dirty live row whose slot it emitted, a `Noop` none. A
-    /// dirty live row below a scrolled view has no slot, so a partial frame keeps its bit.
+    /// Match the drawn pane without building its row mask. An empty mask still needs a receipt.
+    pub(crate) fn receipt_pane(
+        &self,
+        index: usize,
+        id: u64,
+        revision: u64,
+    ) -> Option<&PlannedPane> {
+        self.panes.get(index).filter(|pane| {
+            self.mode != RenderMode::Noop
+                && pane.full_clip.is_some()
+                && pane.id == id
+                && pane.expected_revision == revision
+        })
+    }
+
+    /// A live `Full` plan draws every row; pinned and `Partial` plans acknowledge only dirty live
+    /// rows whose slots they emitted. History slots cannot clear dirt below the viewport.
     pub(crate) fn acknowledged_rows(
         &self,
         index: usize,
         id: u64,
         revision: u64,
     ) -> Option<sonicterm_render_model::AckRows> {
-        let pane = self
-            .panes
-            .get(index)
-            .filter(|pane| pane.id == id && pane.expected_revision == revision)?;
+        let pane = self.receipt_pane(index, id, revision)?;
         match self.mode {
             RenderMode::Noop => None,
-            RenderMode::Full => Some(sonicterm_render_model::AckRows::All),
-            RenderMode::Partial => Some(sonicterm_render_model::AckRows::Rows(
+            RenderMode::Full if pane.view_top_abs == pane.scrollback_len => {
+                Some(sonicterm_render_model::AckRows::All)
+            }
+            RenderMode::Full | RenderMode::Partial => Some(sonicterm_render_model::AckRows::Rows(
                 pane.dirty_live_rows
                     .iter()
                     .copied()
@@ -142,8 +150,8 @@ impl FramePlan {
 }
 
 impl FramePlan {
-    /// `(pane id, row count)` of every planned pane with pixels on the surface: the rows whose ink
-    /// records a presented frame keeps.
+    /// Fixtures that reuse a borrowed plan need an owned list of its drawn panes.
+    #[cfg(test)]
     pub(crate) fn drawn_row_counts(&self) -> Vec<(u64, u16)> {
         self.panes
             .iter()
@@ -165,7 +173,8 @@ impl FramePlan {
         }
         self.mode = RenderMode::Full;
         for pane in &mut self.panes {
-            pane.emit_rows.fill(true);
+            // Partial masks are owned, so widening never copies a shared uniform mask.
+            pane.emit_rows.to_mut().fill(true);
         }
         crate::frame_stats::note_full_frame(true);
     }
@@ -220,11 +229,41 @@ pub(super) fn meets(left: PixelRect, right: PixelRect) -> bool {
 /// Whether every row of `pane` a partial frame could leave unemitted has a valid record. Dirty
 /// slots are always emitted, and a pane with no pixels on the surface draws no row.
 pub(super) fn records_complete(pane: &PlannedPane) -> bool {
-    pane.full_clip.is_none()
-        || (0..pane.row_count).all(|slot| {
-            pane.row_ink.get(usize::from(slot)).is_some_and(Option::is_some)
-                || pane.dirty_slots.contains(&slot)
-        })
+    if pane.full_clip.is_none() {
+        // When: full_clip is absent, no row can contribute pixels to this frame.
+        return true;
+    }
+    let mut missing = (0..pane.row_count)
+        .filter(|&slot| pane.row_ink.get(usize::from(slot)).is_none_or(Option::is_none))
+        .peekable();
+    if missing.peek().is_none() {
+        // When: missing is empty, valid ink proves every row without reading dirty slots.
+        return true;
+    }
+    // Grid dirt maps in ascending order, but caller-supplied metadata need not. Preserve
+    // its order and duplicates for the emission and acknowledgement passes.
+    let ordered = pane.dirty_slots.is_sorted_by(|left, right| {
+        #[cfg(test)]
+        records_tests::count(1);
+        left <= right
+    });
+    if !ordered {
+        // When: ordered is false, an earlier entry may still cover a later missing slot.
+        return missing.all(|slot| {
+            #[cfg(test)]
+            records_tests::count_lookup(&pane.dirty_slots, slot);
+            pane.dirty_slots.contains(&slot)
+        });
+    }
+    // Missing slots strictly increase, so each match and every smaller candidate are spent.
+    let mut dirty = pane.dirty_slots.iter().copied();
+    missing.all(|slot| {
+        dirty.find(|&candidate| {
+            #[cfg(test)]
+            records_tests::count(1);
+            candidate >= slot
+        }) == Some(slot)
+    })
 }
 
 /// The rows a partial plan assembles for `pane`: every dirty slot, every slot whose padded strip
@@ -236,8 +275,10 @@ pub(super) fn partial_emit_rows(
     damage: PixelRect,
     reach: [Option<PixelRect>; 2],
     geometry: DamageGeometry,
+    mut emit: Vec<bool>,
 ) -> Vec<bool> {
-    let mut emit = vec![false; usize::from(pane.row_count)];
+    emit.clear();
+    emit.resize(usize::from(pane.row_count), false);
     if pane.full_clip.is_none() {
         // When: `full_clip` is None, neither row loop draws this pane, so `emit` stays empty of rows.
         return emit;
@@ -263,6 +304,10 @@ pub(super) fn partial_emit_rows(
     }
     emit
 }
+
+#[cfg(test)]
+#[path = "frame_plan_rows_records_tests.rs"]
+mod records_tests;
 
 #[cfg(test)]
 #[path = "frame_plan_rows_tests.rs"]

@@ -1,6 +1,10 @@
 //! Per-pane runtime state: the parser, PTY handle, redraw target and command-event
 //! queue, plus pane id allocation and hit testing.
 
+use super::pane_overlay::{CopyRange, OverlayDemand, OverlayRequest, OverlayTarget, OverlayWork};
+use super::pane_publication::{
+    PanePublication, PaneView, PublishedView, RecoveryMarker, ViewKey, ViewProducer, ViewRequest,
+};
 use super::*;
 
 static NEXT_PANE_ID: AtomicU64 = AtomicU64::new(1);
@@ -55,6 +59,14 @@ pub struct PaneState {
     /// charges, so the reservations must release first.
     pub(crate) owner: Option<OwnerGuard>,
     pub parser: Arc<Mutex<Parser>>,
+    /// The UI owns demand and the committed projection; only the sole producer may freeze a view.
+    pub(super) publication: PanePublication<PaneView>,
+    pub(super) search_jobs: super::history_search::SearchJobs,
+    /// Window-owned projection identity, independent of the output event's acknowledgement.
+    pub(super) display: super::pane_lifecycle::DisplayLifecycle,
+    /// Empty while the VT worker owns the producer. A local or held pane can borrow it without waiting.
+    pub(super) view_producer: crossbeam_channel::Receiver<ViewProducer<PaneView>>,
+    pub(super) return_producer: crossbeam_channel::Sender<ViewProducer<PaneView>>,
     /// Completed nonempty VT batches; travels with this pane across window transfers.
     pub(crate) output_generation: Arc<AtomicU64>,
     /// PTY output bytes received while `output_counting` is on; travels with the pane.
@@ -358,7 +370,15 @@ impl PaneState {
                 parser.program_status_unseen_flag(),
             )
         };
-        Self {
+        let (publication, producer) = PanePublication::new();
+        let (return_producer, view_producer) = crossbeam_channel::bounded(1);
+        return_producer.try_send(producer).expect("empty producer slot");
+        let mut pane = Self {
+            display: Default::default(),
+            search_jobs: publication.search_jobs(),
+            publication,
+            view_producer,
+            return_producer,
             // Assigned when the pane is inserted into a window.
             owner: None,
             charges: HashMap::new(),
@@ -417,7 +437,212 @@ impl PaneState {
             last_input_at: None,
             agent_run: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             read_identity: Arc::default(),
+        };
+        // A live worker takes the sole producer immediately after construction. Establish the
+        // initial projection first; workerless panes seed when the window gives them visibility.
+        if pane.pty.is_some() {
+            pane.activate_display();
         }
+        pane
+    }
+
+    fn owns_view(&self, key: ViewKey) -> bool {
+        // Tab numbering revokes clipboard consent, not the display binding. A staged viewport
+        // may still lend the prior geometry, but a detached or replaced pane never may.
+        let current = self.display_key();
+        current.incarnation == key.incarnation && current.owner_epoch == key.owner_epoch
+    }
+
+    /// Stage a viewport without recapturing the field on redraw.
+    pub(super) fn request_view(&mut self, key: ViewKey) {
+        if self.owns_view(key) {
+            self.stage_view(key, self.publication.overlay_for(key), false);
+        }
+    }
+
+    /// Call on field, focus, selection and copy-mode changes, outside rendering. Passing no active
+    /// overlay revokes the seed. Bind the tab's live field before taking a snapshot for this pane.
+    pub(super) fn request_overlay_view(
+        &mut self,
+        key: ViewKey,
+        pane_id: u64,
+        search: Option<&mut sonicterm_ui::search::SearchState>,
+        selection_epoch: u64,
+        selection: Option<Selection>,
+        copy_range: Option<CopyRange>,
+    ) {
+        self.request_overlay_for_status(
+            key,
+            pane_id,
+            search,
+            selection_epoch,
+            (selection, copy_range),
+            true,
+        );
+    }
+
+    /// Bind the window's selection and copy range together with its current extent policy.
+    pub(super) fn request_overlay_for_status(
+        &mut self,
+        key: ViewKey,
+        pane_id: u64,
+        mut search: Option<&mut sonicterm_ui::search::SearchState>,
+        selection_epoch: u64,
+        ranges: (Option<Selection>, Option<CopyRange>),
+        counts_selection: bool,
+    ) {
+        let (selection, copy_range) = ranges;
+        if !self.owns_view(key) {
+            // When: key belongs to a previous owner, the request cannot rebind a live field.
+            return;
+        }
+        if let Some(field) = search.as_deref_mut() {
+            field.bind_pane(pane_id);
+        }
+        let search = search.as_deref();
+        let overlay = if search.is_none() && selection.is_none() && copy_range.is_none() {
+            None
+        } else if let Some(active) = self.publication.overlay_for(key).filter(|active| {
+            active.matches(
+                pane_id,
+                search,
+                selection_epoch,
+                selection,
+                copy_range,
+                counts_selection,
+            )
+        }) {
+            // When: active still matches the UI inputs, preserve an in-flight capture and its credit.
+            Some(active)
+        } else {
+            // When: overlay_for has no matching demand, copy the query and share its scanned ranges.
+            let mut request =
+                OverlayRequest::capture(search, selection_epoch, selection, copy_range);
+            request.counts_selection = counts_selection;
+            let stats = self.frame_counters.as_ref().map(|counters| Arc::clone(&counters.vt));
+            Some(Arc::new(OverlayDemand::new(pane_id, request, stats)))
+        };
+        // Repeating unchanged overlay inputs must not replace a pending thumb with the
+        // viewport still on screen. An actual edit or owner change supersedes its demand.
+        if self.publication.pending_thumb().is_some_and(|request| {
+            let base = ViewKey { viewport_write: request.anchor.write_generation(), ..request.key };
+            base == key && request.same_overlay(&overlay)
+        }) {
+            // When: pending_thumb already carries this overlay, keep the producer's current credit.
+            return;
+        }
+        self.stage_view(key, overlay, self.publication.pending_refit());
+    }
+
+    /// Unscoped marker input is reserved for standalone publication fixtures.
+    #[cfg(test)]
+    pub(super) fn request_recovery_marker(
+        &mut self,
+        key: ViewKey,
+        pane_id: u64,
+        marker: Option<&str>,
+    ) {
+        self.set_recovery_marker(key, pane_id, marker, None);
+    }
+
+    /// Preserve the active overlay and leave a press's pending write to its owning window.
+    pub(super) fn set_recovery_marker(
+        &mut self,
+        key: ViewKey,
+        pane_id: u64,
+        marker: Option<&str>,
+        scope: Option<&std::sync::Weak<()>>,
+    ) {
+        if key != self.display_key()
+            || self.publication.requested_view().is_none()
+            || self.publication.pending_thumb().is_some()
+            || pane_id == 0
+            || marker == Some("")
+        {
+            // When: requested_view is absent or pending_thumb owns the credit, wait for the next proof tick.
+            return;
+        }
+        if let Some(bound) = self.publication.raw_marker_for(key) {
+            // When: raw_marker_for finds even an expired scope, only its issuer may withdraw it.
+            let same = RecoveryMarker::same_scope(bound.scope.as_ref(), scope);
+            if bound.pane != pane_id
+                || (marker.is_none() && !same)
+                || (same && marker == Some(bound.text.as_ref()))
+            {
+                // When: bound belongs to another pane, withdrawal targets another scope or marker is unchanged, preserve demand.
+                return;
+            }
+        } else if marker.is_none() {
+            // When: no owner marker exists, withdrawal must not create demand for a hidden pane.
+            return;
+        }
+        self.publication.request_owner_view(ViewRequest {
+            key,
+            anchor: self.viewport_anchor,
+            top: self.viewport_top_abs,
+            force_refit: self.publication.pending_refit(),
+            overlay: self.publication.overlay_for(key),
+            recovery_marker: marker.map(|text| RecoveryMarker {
+                pane: pane_id,
+                text: Arc::from(text),
+                scope: scope.cloned(),
+            }),
+        });
+    }
+
+    /// Stage current owner inputs; only a forced refit may release held geometry.
+    pub(super) fn stage_view(
+        &mut self,
+        key: ViewKey,
+        overlay: Option<Arc<OverlayDemand>>,
+        force_refit: bool,
+    ) {
+        self.publication.request_owner_view(ViewRequest {
+            key,
+            anchor: self.viewport_anchor,
+            top: self.viewport_top_abs,
+            overlay,
+            force_refit,
+            recovery_marker: self.publication.marker_for(key),
+        });
+    }
+
+    /// Apply only the exact committed overlay. An error means stale or absent demand; work is returned once.
+    pub(super) fn apply_view_overlay(
+        &self,
+        key: ViewKey,
+        view: &Arc<PublishedView<PaneView>>,
+        target: OverlayTarget<'_>,
+    ) -> Result<Option<Arc<OverlayWork>>, ()> {
+        if !self.owns_view(key) {
+            // When: key has been revoked, even a held commit cannot update the new owner.
+            return Err(());
+        }
+        self.publication.apply_overlay(key, view, target)
+    }
+
+    /// Commit the matching replacement and return build credit to its producer.
+    pub(super) fn take_ready_view(&mut self, key: ViewKey) -> Option<Arc<PublishedView<PaneView>>> {
+        self.owns_view(key).then(|| self.publication.take_ready(key)).flatten()
+    }
+
+    /// Borrow the previously committed projection while a new viewport is being staged.
+    pub(super) fn committed_view(&self, key: ViewKey) -> Option<&Arc<PublishedView<PaneView>>> {
+        self.publication.committed(key).filter(|_| self.owns_view(key))
+    }
+
+    /// Revoke demand and release both views when hidden or detached from an owner.
+    pub(super) fn deactivate_view(&mut self) {
+        self.change_signal.cancel_local_view();
+        self.change_signal.cancel_local_clearance();
+        self.publication.deactivate();
+    }
+
+    /// Permanently revoke this pane's display before its transport is retired.
+    pub(super) fn close_view(&mut self) {
+        self.change_signal.cancel_local_view();
+        self.change_signal.cancel_local_clearance();
+        self.publication.close();
     }
 
     /// Decode the pointer-routing modes the VT worker last published, without the parser lock.
@@ -465,6 +690,7 @@ impl PaneState {
     /// fails; there is no rollback and no automatic retry.
     // Ordering: `resize_warned` uses `Relaxed`; it gates one log line and guards no other state.
     pub(super) fn resize_pty(&self, pane_id: u64, cols: u16, rows: u16) {
+        self.display_resized();
         let Some(pty) = self.pty.as_ref() else {
             // When: `self.pty` is `None`, this pane has no native geometry to resize.
             return;

@@ -81,17 +81,11 @@ impl EscapeFamily {
 }
 
 impl Parser {
-    /// Feed raw bytes from the pty. Drains any queued events for the caller.
+    /// Feed raw PTY bytes and drain queued events.
     ///
-    /// Implements an ASCII SWAR fast-path: while the underlying vte state
-    /// machine is in the Ground state (no escape sequence in flight), we
-    /// scan the input via `memchr` for the next byte that vte would actually
-    /// need to dispatch (ESC `0x1B`, BEL `0x07`, or anything outside the
-    /// `[0x20, 0x7E]` printable-ASCII range), bulk-print the safe ASCII run
-    /// straight into the grid, and only hand the remainder to vte. Hot
-    /// payloads like `cat largefile` are ~99 % printable ASCII, so this
-    /// bypasses vte's byte-at-a-time state machine for the common case while
-    /// keeping behaviour identical to feeding the whole slice through vte.
+    /// In ground state, the ASCII fast path searches for ESC, BEL or LF and reuses
+    /// that bound within this call. It writes only verified printable runs (`0x20` to
+    /// `0x7e`) directly to the grid. Other bytes still go through the parser.
     pub fn advance(&mut self, bytes: &[u8]) -> Vec<VtEvent> {
         self.advance_prefix(bytes).1
     }
@@ -109,6 +103,8 @@ impl Parser {
         self.release_idle_tap();
         let mut offset = 0;
         let len = bytes.len();
+        // Absolute within this slice only: a yield can resume with a different buffer.
+        let mut next_delimiter = None;
         while offset < len {
             if self
                 .performer
@@ -197,12 +193,21 @@ impl Parser {
             }
             // When: escape_family is Ground and performer permits it, choose the printable ASCII bypass rather than vte.
             if self.escape_family == EscapeFamily::Ground && self.performer.fast_path_ready {
-                // memchr3 for ESC / BEL / LF — the three commonest break
-                // bytes — gives us a cheap upper bound on the run length.
-                // We then scalar-verify the prefix is entirely printable
-                // [0x20, 0x7E]; the first non-printable byte ends the run.
-                let upper =
-                    memchr::memchr3(0x1B, 0x07, 0x0A, &bytes[offset..]).unwrap_or(len - offset);
+                // At equality the delimiter still needs scalar dispatch. A control or UTF-8
+                // character before it ends a printable run without invalidating the search.
+                let bound = match next_delimiter {
+                    Some(bound) if offset <= bound => bound,
+                    _ => {
+                        let relative = memchr::memchr3(0x1B, 0x07, 0x0A, &bytes[offset..])
+                            .unwrap_or(len - offset);
+                        #[cfg(test)]
+                        vt_stream_tests::note_search(relative, len - offset);
+                        let bound = offset + relative;
+                        next_delimiter = Some(bound);
+                        bound
+                    }
+                };
+                let upper = bound - offset;
                 let mut run_end = 0;
                 while run_end < upper {
                     let byte = bytes[offset + run_end];
@@ -214,9 +219,7 @@ impl Parser {
                 }
                 // When: run_end covers printable ASCII, so direct graphic dispatch preserves the same cells while skipping vte.
                 if run_end > 0 {
-                    for &byte in &bytes[offset..offset + run_end] {
-                        self.performer.print_graphic(byte as char);
-                    }
+                    self.performer.print_ascii_run(&bytes[offset..offset + run_end]);
                     offset += run_end;
                     continue;
                 }
@@ -224,6 +227,8 @@ impl Parser {
             self.feed_vte_byte(bytes[offset]);
             offset += 1;
         }
+        // Keep cold allocation out of the scroll loop. Every consumer can borrow the packed rows.
+        self.performer.grid.compact_cold_history();
         // One summary per advance, after every change in it.
         self.performer.publish_program_status();
         (offset, std::mem::take(&mut self.performer.events))

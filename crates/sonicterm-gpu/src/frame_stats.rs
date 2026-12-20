@@ -70,6 +70,24 @@ pub struct FrameStats {
     pub vertex_bytes: u64,
     /// Bytes written to the index buffer.
     pub index_bytes: u64,
+    /// Projection bytes actually queued, excluding unchanged uniforms.
+    pub uniform_bytes: u64,
+    /// Vertex, index and uniform write calls, not queue submissions.
+    pub buffer_write_calls: u64,
+    /// Subset of vertex bytes belonging to emitted body and overlay glyphs.
+    pub glyph_vertex_bytes: u64,
+    /// Tight payload bytes queued to the glyph atlas.
+    pub glyph_upload_bytes: u64,
+    /// Glyph texture writes after coalescing.
+    pub glyph_upload_calls: u64,
+    /// Tight payload bytes queued to the image atlas.
+    pub image_upload_bytes: u64,
+    /// Image texture writes after coalescing.
+    pub image_upload_calls: u64,
+    /// Vertex writes into a reserved slice of the existing buffer.
+    pub upload_slot_uses: u64,
+    /// Nonempty vertex writes using queue ordering instead of a reserved slice.
+    pub upload_slot_fallbacks: u64,
     /// Sum of each frame's damaged share of the surface, in permille.
     pub damage_permille_sum: u64,
     /// Frames whose damage was recorded.
@@ -176,6 +194,15 @@ impl FrameStats {
     pub const ZERO: Self = Self {
         vertex_bytes: 0,
         index_bytes: 0,
+        uniform_bytes: 0,
+        buffer_write_calls: 0,
+        glyph_vertex_bytes: 0,
+        glyph_upload_bytes: 0,
+        glyph_upload_calls: 0,
+        image_upload_bytes: 0,
+        image_upload_calls: 0,
+        upload_slot_uses: 0,
+        upload_slot_fallbacks: 0,
         damage_permille_sum: 0,
         damaged_frames: 0,
         damage_waste_permille_sum: 0,
@@ -224,6 +251,15 @@ impl FrameStats {
     pub fn add(&mut self, other: &Self) {
         self.vertex_bytes += other.vertex_bytes;
         self.index_bytes += other.index_bytes;
+        self.uniform_bytes += other.uniform_bytes;
+        self.buffer_write_calls += other.buffer_write_calls;
+        self.glyph_vertex_bytes += other.glyph_vertex_bytes;
+        self.glyph_upload_bytes += other.glyph_upload_bytes;
+        self.glyph_upload_calls += other.glyph_upload_calls;
+        self.image_upload_bytes += other.image_upload_bytes;
+        self.image_upload_calls += other.image_upload_calls;
+        self.upload_slot_uses += other.upload_slot_uses;
+        self.upload_slot_fallbacks += other.upload_slot_fallbacks;
         self.damage_permille_sum += other.damage_permille_sum;
         self.damaged_frames += other.damaged_frames;
         self.damage_waste_permille_sum += other.damage_waste_permille_sum;
@@ -285,6 +321,13 @@ pub struct FrameStatsSink {
 }
 
 impl FrameStatsSink {
+    /// Whether two handles share the same renderer's counters, without locking them.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn same_sink(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.stats, &other.stats)
+    }
+
     /// The statistics so far; every closed scope's notes are already in.
     pub fn snapshot(&self) -> FrameStats {
         *self.stats.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -400,6 +443,52 @@ impl Drop for CollectGuard {
             sink.absorb(&collected);
         }
     }
+}
+
+/// Only instrumented draws reserve upload slices; ordinary draws keep the same queue path.
+#[inline]
+pub(crate) fn collecting_uploads() -> bool {
+    COLLECTING.with(Cell::get)
+}
+
+/// Charge actual texture payloads and commands separately for the two atlas roles.
+pub(crate) fn note_texture_writes(
+    kind: crate::atlas_upload::AtlasBindingKind,
+    writes: crate::atlas_upload::AtlasUploadStats,
+) {
+    use crate::atlas_upload::AtlasBindingKind;
+    record(|stats| match kind {
+        AtlasBindingKind::Glyph => {
+            stats.glyph_upload_bytes += writes.uploaded_bytes as u64;
+            stats.glyph_upload_calls += writes.upload_calls as u64;
+        }
+        AtlasBindingKind::Image => {
+            stats.image_upload_bytes += writes.uploaded_bytes as u64;
+            stats.image_upload_calls += writes.upload_calls as u64;
+        }
+    });
+}
+
+/// Count queued ranges, not draws: an unchanged batch can still write its projection.
+pub(crate) fn note_upload_batch(
+    vertex_writes: usize,
+    glyph_bytes: usize,
+    index: bool,
+    uniform_bytes: usize,
+    reserved: bool,
+) {
+    record(|stats| {
+        stats.glyph_vertex_bytes += glyph_bytes as u64;
+        stats.uniform_bytes += uniform_bytes as u64;
+        stats.buffer_write_calls +=
+            vertex_writes as u64 + u64::from(index) + u64::from(uniform_bytes != 0);
+        if reserved {
+            stats.upload_slot_uses += vertex_writes as u64;
+        } else {
+            // When: no slice was reserved, only actual prefix writes count as fallbacks.
+            stats.upload_slot_fallbacks += vertex_writes as u64;
+        }
+    });
 }
 
 /// Apply `update` to the collector when a counting scope is open.

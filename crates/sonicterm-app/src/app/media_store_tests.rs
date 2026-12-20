@@ -32,6 +32,28 @@ fn snapshots_of_an_unchanged_list_share_one_allocation() {
     assert!(Arc::ptr_eq(&first, &second));
 }
 
+// Converting the guard takes the same immutable list and revision as a nonblocking frame. A later
+// mutation detaches only the list; the held snapshot and the pixel allocation survive it.
+#[test]
+fn guard_snapshot_matches_the_frame_revision_without_copying_entries_or_pixels() {
+    let store = InlineImageStore::default();
+    store.lock().push(image(17));
+    let first = store.lock().snapshot();
+    let frame = store.try_snapshot().unwrap();
+    assert_eq!(first.revision, frame.revision);
+    assert!(Arc::ptr_eq(&first.images, &frame.images));
+    assert_eq!(Arc::strong_count(&first[0].bgra), 1);
+    store.lock().push(image(18));
+    let second = store.lock().snapshot();
+    let current = store.try_snapshot().unwrap();
+    assert_ne!(first.revision, second.revision);
+    assert_eq!(second.revision, current.revision);
+    assert!(Arc::ptr_eq(&second.images, &current.images));
+    assert_eq!((first.len(), first[0].id), (1, 17));
+    assert_eq!((second.len(), second[1].id), (2, 18));
+    assert!(Arc::ptr_eq(&first[0].bgra, &second[0].bgra));
+}
+
 #[test]
 fn a_write_after_a_snapshot_leaves_the_held_frame_unchanged() {
     // The decoder adds an image while a frame still holds the old list: the frame keeps what it
@@ -230,4 +252,19 @@ fn capacity_refusals_keep_the_revision() {
         assert_eq!(now.revision, held.revision, "{label} drew a revision");
         assert!(Arc::ptr_eq(&now.images, &held.images), "{label} copied the list");
     }
+}
+
+// Early echo admission must check occupancy without a second image probe or a held list.
+#[test]
+fn draw_media_priority_hint_tracks_placement_and_removal() {
+    let store = InlineImageStore::default();
+    assert!(!store.has_images());
+    store.lock().push(image(1));
+    let held = store.try_snapshot().unwrap();
+    let mut writer = store.lock();
+    assert!(store.has_images());
+    writer.clear();
+    drop(writer);
+    assert!(!store.has_images());
+    assert_eq!(held.len(), 1);
 }

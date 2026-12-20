@@ -6,7 +6,10 @@ use super::{claims, keys, run, PaneEntry};
 /// Work only the event loop may do, with the reply it owes.
 pub(crate) enum LoopCall {
     /// Every pane in every window, with the handles a read needs.
-    ListPanes,
+    ListPanes {
+        /// Also read the shared device's allocation counter on the event loop.
+        include_memory: bool,
+    },
     /// One pane's read handles, if it exists.
     ResolvePane {
         /// The pane to resolve.
@@ -98,8 +101,8 @@ pub(crate) enum LoopCall {
 
 /// What the loop answered.
 pub(crate) enum LoopReply {
-    /// The panes [`LoopCall::ListPanes`] found.
-    Panes(Vec<PaneEntry>),
+    /// Readable panes and the optional Metal allocation in bytes, once per listing.
+    Panes(Vec<PaneEntry>, Option<u64>),
     /// The pane [`LoopCall::ResolvePane`] found.
     Pane(PaneEntry),
     /// The request was refused, with a stable code and a message.

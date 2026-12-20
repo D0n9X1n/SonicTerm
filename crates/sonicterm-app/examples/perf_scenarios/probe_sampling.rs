@@ -186,6 +186,10 @@ impl Probe {
         let counters_mode = CountersMode::for_run(request.counters);
         Self {
             app,
+            matrix: plan.matrix.map(matrix::Matrix::new),
+            efficiency: None,
+            #[cfg(target_os = "macos")]
+            launch: None,
             plan: Arc::new(plan),
             request,
             scratch,
@@ -284,7 +288,11 @@ impl Probe {
             (atlas_retry_counts(&self.app), self.atlas_retry_scene(), self.atlas_retry_cached())
         });
         // The snapshot is released before the dispatch; whether it advanced is known only after.
-        let before = self.open_sample.is_some().then(|| self.echo_snapshot());
+        let before = self.open_sample.is_some().then(|| self.echo_read());
+        if let (Some(trace), Some((snapshot, _))) = (&mut self.matrix, before) {
+            trace.observe_echo(snapshot, Instant::now());
+            self.matrix_arm();
+        }
         let allocations_before = match kind {
             Dispatch::Redraw => self.allocation_counter.map(|counter| counter()),
             Dispatch::Native | Dispatch::Harness => None,
@@ -335,10 +343,23 @@ impl Probe {
                 allocations,
             );
         }
-        if let Some(before) = before {
+        if let Some((before, first_slot)) = before {
             if self.open_sample.is_some() {
-                let after = self.echo_snapshot();
-                self.attribute(&DispatchObservation { before, after, advanced }, started, ended);
+                let (after, last_slot) = self.echo_read();
+                let observation = DispatchObservation { before, after, advanced };
+                if self.matrix.is_some() {
+                    // When: a matrix sample is open, bind its row to this one successful main presentation.
+                    let marker = self.matrix_marker(
+                        &observation,
+                        kind,
+                        invocation,
+                        frames_before,
+                        (first_slot, last_slot),
+                    );
+                    self.matrix_attribute(&observation, started, ended, marker);
+                } else {
+                    self.attribute(&observation, started, ended);
+                }
             }
         }
         if matches!(self.stage, Stage::Steps(_)) {
@@ -424,6 +445,9 @@ impl Probe {
     /// discarded, so a closed sample costs the worker nothing more.
     pub(super) fn close_sample(&mut self, reason: UnattributedReason) {
         if let Some(sample) = self.open_sample.take() {
+            if let Some(trace) = self.matrix.as_mut() {
+                trace.omit(&sample, reason);
+            }
             if let ArmState::Armed(token) = sample.arm {
                 echo_api::discard(&mut self.app, sample.pane, token);
             }

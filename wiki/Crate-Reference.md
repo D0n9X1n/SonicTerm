@@ -100,7 +100,7 @@ Compatibility traits need not drive production, and this is not an unsafe-call a
 | `sonicterm-cfg` | Callers own loaded `Config`, `Theme`, and `Keymap` values and decide when to replace them. | TOML/asset/URI APIs in `src/{config,theme,keymap,assets,url_scan,url_open}.rs`; `LoggingConfig` is re-exported from logging, and filesystem targets do not enter the URI opener. |
 | `sonicterm-logging` | Process subscriber, panic/exit hooks, ring, and artifact workers are logging-owned; the binary retains `LoggingGuard` to keep the appender alive. | `init`, `init_in`, `LoggingConfig`, `install_panic_hook`, and breadcrumb/session APIs; initialization is process-wide, not one subscriber per window. See [Logging](Logging) for persistence scope. |
 | `sonicterm-ui` | `App` and `WindowState` hold UI controllers; `CommandPalette` owns its cached text and filtered selection, `TabBar` owns tab identities and each tab's measured title width, and the active tab-width limits are process scalars, while each `TabBar` records the limits it was last laid out with. | `CommandPalette`, `PaletteLayout`, `TabBarLayout`, `PaneTree`, `Selection`, and `I18n`; these compute state/layout without owning native windows or executing actions. |
-| `sonicterm-render-model` | Caller-owned frame records borrow live grid state; `InlineImage` shares decoded bytes with `Arc`. No renderer or native lifecycle is owned here. | `PaneRender<'a>`, `PixelRect`, and `HoveredUrlCells`; production lends parser guards to one releasing call and releases them before presentation; `FrameSource`, `BorrowedSource` and the metadata `AckReceipt` live here. `boundary::{grid,cfg,ui}` re-exports concrete types unchanged; `RenderInputs` and the dormant `Painter` do not replace the production entrypoint. |
+| `sonicterm-render-model` | Caller-owned frame records borrow frozen or live grid state; `InlineImage` shares decoded bytes with `Arc`. No renderer or native lifecycle is owned here. | `PaneRender<'a>`, `PixelRect`, and `HoveredUrlCells`; production lends frozen `FramePane` records through `SnapshotSource`; `FrameSource`, `BorrowedSource` and the metadata `AckReceipt` live here. `boundary::{grid,cfg,ui}` re-exports concrete types unchanged; `RenderInputs` and the dormant `Painter` do not replace the production entrypoint. |
 | `sonicterm-text` | CPU `GlyphAtlas` and `RowGlyphCache` own pixels, metadata, and cached instances; their containing renderer controls lifetime and invalidation. | `Rasterizer`, `RasterTile`, `GlyphInstance`, `ShapedGlyph`, and atlas/cache methods; native discovery/shaping/raster objects live in font/engine, not this crate. |
 | `sonicterm-font-config` | `ConfigHandle` shares immutable `Arc<Config>` snapshots; a process mutex stores the current handle and generations distinguish replacements. | `configuration`, `use_this_configuration`, `TextStyle`, font attributes, and rasterizer policy; library alias `config` is distinct from `sonicterm-cfg`, and owns no native face. |
 | `sonicterm-fontconfig` | Raw Fontconfig ABI exposes native objects; matching wrappers in `sonicterm-font::fcwrap` own references and destruction. | `Fc*` types/functions in `src/lib.rs`; system linking is build-time and the font consumer is target-gated, not a Windows/macOS discovery path. |
@@ -109,8 +109,8 @@ Compatibility traits need not drive production, and this is not an unsafe-call a
 | `sonicterm-font` | `FontConfiguration` shares thread-confined `Rc` state; `LoadedFont` owns `RefCell` shaping/raster/fallback caches and native wrappers own handle lifetimes. | `FontConfiguration`, `LoadedFont`, locator/shaper/rasterizer traits, `FontMetrics`, and `RasterizedGlyph`; raw `ftwrap` re-exports remain an explicit low-level surface, not a blanket safe-API claim. |
 | `sonicterm-engine` | `FontStack` shares `Rc<FontConfiguration>` and owns per-stack size/weight/metric state; the renderer retains the stack. | `FontStack`, `CellMetricsPx`, shaping and atlas-tile conversion; the direct text dependency carries CPU data, not another terminal state owner. |
 | `sonicterm-block-glyph` | Callers own returned CPU bitmap tiles; block geometry uses transient raster state, not a shared renderer or font-face owner. | `BlockKey`, `SizedBlockKey`, `block_sprite_with_cell_metrics`, and `glue::BlockRasterTile`; no first-party dependency, with preserved WezTerm attribution. |
-| `sonicterm-gpu` | `GpuRenderer` owns per-window surfaces, retained frame, pipelines, atlases, caches, software frame, and font stacks. `GpuSharedContext` shares wgpu-refcounted device/queue handles, not a second device. | `GpuRenderer::new`, `new_with_shared_context`, `render`, `render_releasing`, `render_with_outcome`, `try_resize`, `retained_amounts`, and `live_renderer_count`; UI/grid types cross render-model. The retained report describes this instance, while the live count tracks lifecycle. CPU success is observable; wgpu success here is submit/present invocation. |
-| `sonicterm-app` | `App` owns live `WindowState` objects, warm renderers, routing, and resource coordination. Each window owns tabs/panes; each pane owns parser/PTY/image state. | `App`, `WindowState`, `PaneState`, `run_action_for_window`, and platform `Shell` wrappers; redraw collects visible parser guards with `try_lock` and moves them into a frame source that is held only through assembly; the source and its guards drop before presentation, and a presented frame's receipts are acknowledged at the next collection. Native workers do not resolve UI windows. |
+| `sonicterm-gpu` | `GpuRenderer` owns per-window surfaces, retained frame, pipelines, atlases, caches, software frame, and font stacks. `GpuSharedContext` shares wgpu-refcounted device/queue handles, not a second device. | `GpuRenderer::new`, `new_with_shared_context`, `render`, `render_snapshot_releasing`, `render_releasing`, `render_with_outcome`, `try_resize`, `retained_amounts`, and `live_renderer_count`; UI/grid types cross render-model. The retained report describes this instance, while the live count tracks lifecycle. CPU success is observable; wgpu success here is submit/present invocation. |
+| `sonicterm-app` | `App` owns live `WindowState` objects, warm renderers, routing, and resource coordination. Each window owns tabs/panes; each pane owns parser/PTY/image state. | `App`, `WindowState`, `PaneState`, `run_action_for_window`, and platform `Shell` wrappers; redraw borrows installed text without parser locks and probes visible images at draw time. Presented receipts are matched immediately; producers clear eligible rows outside redraw. Native workers do not resolve UI windows. |
 | `sonicterm-mac` | Binary startup retains logging/session guards, installs AppKit hooks, and hands event-loop ownership to `MacShell`. | `src/main.rs` and menu/open-document/drag modules; AppKit calls remain on the main thread, terminal behavior stays in shared app/IO crates. |
 | `sonicterm-windows` | Binary startup retains logging/session guards, installs Win32 menu/backdrop/OLE hooks, and runs `WindowsShell`. | `src/main.rs`, CLI and native GUI modules, and WiX assets; PTY/ConPTY process ownership remains in `sonicterm-io`. |
 | `sonicterm-linux` | Binary startup owns Linux capability normalization and packaged-font preflight, retains logging/session guards, then runs `LinuxShell`. | `src/main.rs` (launcher arguments through the shared `launch_cli` grammar) and package resources (terminal and open-script desktop entries, man page); the direct engine dependency serves font preflight, while X11/Wayland windows and terminal state remain app-owned. |
@@ -187,7 +187,15 @@ and line storage.
 
 **First-party dependencies:** `sonicterm-types`.
 
-**Read:** `src/{grid,line,hyperlink}.rs`.
+`Grid::freeze_view` shares only the displayed rows. `GridView` retains their
+absolute coordinates and content stamps. Dirty stamps refer to live rows;
+scrollback slots cannot acknowledge hidden live content.
+`Grid::view_retention` tracks the shared counter, viewport slot buffers and
+rows held only by views. Add its byte count once to the grid region totals,
+not once per view. `Grid::view_allocation_bytes` prices the next freeze under
+the same grid borrow; it does not reserve space for later writes.
+
+**Read:** `src/{grid,grid_view,line,hyperlink}.rs`.
 
 ### `sonicterm-vt`
 
@@ -197,7 +205,12 @@ decoded path separately for host-aware working-directory use.
 
 **First-party dependencies:** `sonicterm-grid`, `sonicterm-types`.
 
-**Read:** `src/vt.rs`, `tests/autowrap/main.rs`,
+`Parser::display_facts` captures the cursor, modes, titles, colors, directory
+and displayed OSC 8 links as `TerminalFacts`. Freeze the viewport and capture
+these facts under the same parser guard: a metadata change need not change the
+grid revision. A view does not retain the full link registry.
+
+**Read:** `src/{vt,vt_display}.rs`, `tests/autowrap/main.rs`,
 `tests/control_sequences/main.rs`.
 
 ### `sonicterm-io`
@@ -313,8 +326,8 @@ The palette separates metadata, presentation, and execution:
 - `highlighted` preserves row identity; `current` excludes disabled entries.
   `PaletteEntry` distinguishes commands from `TabId` targets. App resolves a live
   target's current index in the attached window; closure never selects a replacement.
-- App refreshes context before input and from the already-held rendering grid.
-  Input selection validation uses `try_lock`, never re-locking a render guard.
+- App refreshes context before input and from the installed display during redraw.
+  Input selection validation uses `try_lock` outside redraw.
   Overflow and native/local drop snapshots keep absolute indices. Tab-only mode
   uses the same palette; one modal pointer capture revalidates identity/availability
   on release without stealing an earlier terminal or chrome gesture.
@@ -333,6 +346,12 @@ the GPU crate has one declared model boundary.
 
 **First-party dependencies:** `sonicterm-cfg`, `sonicterm-grid`,
 `sonicterm-types`, `sonicterm-ui`.
+
+`FramePane` reads either a live grid or a frozen viewport through `GridRead`.
+`SnapshotSource` lends the pane slice for assembly. `render_snapshot_releasing`
+and the mutable `PaneRender` adapter share the same assembly and presentation
+path. A presented frame returns `AckReceipt` metadata, not mutable grid handles.
+A receipt from a different grid, screen or size cannot clear damage.
 
 **Read:** `src/{pane_render,inputs,geometry,lib}.rs`.
 
@@ -447,12 +466,12 @@ and Windows CPU presentation data.
 
 The private `FramePlan` composes frame identity, mode, damage, pane clips,
 viewport slots, and expected revisions from metadata. Production consumes it
-during assembly, while the borrowed grids and parser guards are held, with stateful
-atlas/cache work; presentation runs after they are released. It is not a snapshot or
+during assembly, with frozen rows and stateful atlas/cache work; presentation
+runs after the frame descriptors are released. It is not a snapshot or
 threaded renderer boundary.
 
 `present.rs` holds the presentation seam: the wgpu and Windows GDI presenters
-behind one hand-off, and the typed `PresentOutcome` that `render_releasing`
+behind one hand-off, and the typed `PresentOutcome` that `render_snapshot_releasing`
 returns in its `FrameOutcome`, with a presented frame's receipts. The
 `render_with_outcome` compatibility wrapper returns the outcome alone, and `render`
 maps it back to its `Result<()>`.

@@ -1,14 +1,22 @@
 //! The S10 attribution watch: per-present records a perf harness arms for one pane. Each presented
 //! main-window attempt emits one `sonic::perf_present` WARN line per watched pane in the frame,
-//! carrying the update identity, cursor-relative markers and admission copied under the frame's
-//! guards. A failed or retried attempt emits nothing.
+//! carrying the update identity, cursor-relative markers and admission of the sampled frame.
+//! A failed or retried attempt emits nothing.
 
+use std::collections::HashMap;
 use std::time::Instant;
 
-use sonicterm_grid::grid::Grid;
-use sonicterm_vt::vt::{Parser, SyncState};
+use sonicterm_gpu::frame_stats::FrameStatsSink;
+use sonicterm_render_model::GridRead;
+#[cfg(test)]
+use sonicterm_vt::vt::Parser;
+use sonicterm_vt::vt::SyncState;
+use winit::window::WindowId;
 
+use super::redraw::FrameSettlement;
 use super::sync_frame::SyncAdmission;
+use super::visible_frame::DisplayFrame;
+use super::WindowState;
 
 /// The longest sentinel or prompt a watch accepts, in bytes.
 const MARKER_MAX_BYTES: usize = 128;
@@ -54,35 +62,48 @@ impl super::App {
         }
     }
 
-    /// The candidate records of main window `id`'s admitted attempt at `now`, one per watched pane in
-    /// `guarded`, copied while the frame's parser guards are held. Empty, and nothing is read, when no
-    /// watch is armed.
-    pub(super) fn s10_candidates<'guard>(
+    /// Check the counter gate and watches before walking either kind of frame.
+    fn s10_context(&self, id: WindowId) -> Option<(&WindowState, &HashMap<u64, S10Watch>)> {
+        let watches = &self.frame_counters.as_ref()?.s10_watches;
+        if watches.is_empty() {
+            // When: watches is empty, ordinary redraws have no attribution work.
+            return None;
+        }
+        Some((self.registry.windows.get(&id)?, watches))
+    }
+
+    /// Attribute only the exact displayed publications in draw order, never newer live output.
+    pub(super) fn frozen_s10_candidates(
         &self,
-        id: winit::window::WindowId,
-        guarded: impl Iterator<Item = (u64, &'guard Parser)>,
+        id: WindowId,
+        frame: &DisplayFrame,
         now: Instant,
     ) -> Vec<S10Candidate> {
-        let Some(watches) = self
-            .frame_counters
-            .as_ref()
-            .map(|counters| &counters.s10_watches)
-            .filter(|watches| !watches.is_empty())
-        else {
-            // When: `frame_counters` is None or its `watches` is empty, the attempt records nothing.
+        if self.registry.main_window_id != Some(id) {
+            // When: id is not main, its renderer cannot supply the main presentation sequence.
+            return Vec::new();
+        }
+        let Some((window, watches)) = self.s10_context(id) else {
+            // When: s10_context is absent, skip even the publication identity walk.
             return Vec::new();
         };
-        let Some(window) = self.registry.windows.get(&id) else {
-            // When: `self.registry.windows` no longer holds `id`, the window closed and has no frame to record.
+        if !frame.is_current(window) {
+            // When: is_current rejects any binding, even a watched sibling cannot represent this frame.
             return Vec::new();
-        };
-        guarded
-            .filter_map(|(pane_id, parser)| {
-                let watch = watches.get(&pane_id)?;
-                let state = parser.synchronized_output();
-                let admission = window.sync_admission(pane_id, state, now)?;
-                let (sentinel, prompt) = watch.markers(parser.grid());
-                Some(S10Candidate { pane_id, state, sentinel, prompt, admission })
+        }
+        frame
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                let watch = watches.get(&entry.id)?;
+                let view = &entry.view.payload;
+                watch.candidate(
+                    window,
+                    entry.id,
+                    view.facts.synchronized_output(),
+                    GridRead::Frozen(&view.grid),
+                    now,
+                )
             })
             .collect()
     }
@@ -107,6 +128,34 @@ impl super::App {
                 line.emit(seq);
             }
         }
+    }
+}
+
+#[cfg(test)]
+impl crate::app::App {
+    /// Compare frozen attribution against the same watches on guarded live grids.
+    pub(super) fn s10_candidates<'guard>(
+        &self,
+        id: WindowId,
+        guarded: impl Iterator<Item = (u64, &'guard Parser)>,
+        now: Instant,
+    ) -> Vec<S10Candidate> {
+        let Some((window, watches)) = self.s10_context(id) else {
+            // When: s10_context is absent, leave the guarded iterator untouched.
+            return Vec::new();
+        };
+        guarded
+            .filter_map(|(pane_id, parser)| {
+                let watch = watches.get(&pane_id)?;
+                watch.candidate(
+                    window,
+                    pane_id,
+                    parser.synchronized_output(),
+                    GridRead::Live(parser.grid()),
+                    now,
+                )
+            })
+            .collect()
     }
 }
 
@@ -135,12 +184,19 @@ impl S10Watch {
         }
     }
 
-    /// Whether `grid` shows the sentinel and the prompt, from the cursor's row up to 8 rows above it.
-    fn markers(&self, grid: &Grid) -> (bool, bool) {
-        (
-            line_near_cursor(grid, &self.sentinel, MARKER_ROWS_ABOVE),
-            line_near_cursor(grid, &self.prompt, MARKER_ROWS_ABOVE),
-        )
+    /// Admission and both marker checks describe the same guarded or published pane state.
+    fn candidate(
+        &self,
+        window: &WindowState,
+        pane_id: u64,
+        state: SyncState,
+        grid: GridRead<'_>,
+        now: Instant,
+    ) -> Option<S10Candidate> {
+        let admission = window.sync_admission(pane_id, state, now)?;
+        let sentinel = line_near_cursor(grid, &self.sentinel, MARKER_ROWS_ABOVE);
+        let prompt = line_near_cursor(grid, &self.prompt, MARKER_ROWS_ABOVE);
+        Some(S10Candidate { pane_id, state, sentinel, prompt, admission })
     }
 
     /// The line `candidate` emits under this watch: a present line within capacity, then one overflow
@@ -166,17 +222,28 @@ impl S10Watch {
 
 /// Whether a visible row from the cursor's row up to `rows_above` rows above it starts with `text`;
 /// each row compares at most `text`'s character count of columns.
-pub(super) fn line_near_cursor(grid: &Grid, text: &str, rows_above: u16) -> bool {
-    let cursor_row = grid.cursor.row.min(grid.rows.saturating_sub(1));
-    (cursor_row.saturating_sub(rows_above)..=cursor_row).any(|row| {
-        let line = grid.row(row);
-        text.chars()
-            .enumerate()
-            .all(|(column, expected)| line.get(column).is_some_and(|cell| cell.ch == expected))
-    })
+pub(super) fn line_near_cursor<'grid>(
+    grid: impl Into<GridRead<'grid>>,
+    text: &str,
+    rows_above: u16,
+) -> bool {
+    #[cfg(test)]
+    perf_present_tests::projected_tests::SCANS.with(|scans| scans.set(scans.get() + 1));
+    let grid = grid.into();
+    let cursor_row = grid.cursor().row.min(grid.rows().saturating_sub(1));
+    // Cursor rows start at the live screen, not the pinned viewport. A pin can hide the
+    // cursor but still show earlier live rows, so skip missing rows individually.
+    let live_top = grid.scrollback_len() as u64;
+    (cursor_row.saturating_sub(rows_above)..=cursor_row)
+        .filter_map(|row| grid.row_at_abs(live_top + u64::from(row)))
+        .any(|line| {
+            text.chars()
+                .enumerate()
+                .all(|(column, expected)| line.get(column).is_some_and(|cell| cell.ch == expected))
+        })
 }
 
-/// One watched pane's record of an admitted attempt, copied under its parser guard.
+/// One watched pane's record of an admitted attempt, independent of subsequent output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct S10Candidate {
     pane_id: u64,
@@ -225,6 +292,107 @@ impl S10Line {
                 "perf_present"
             ),
         }
+    }
+}
+
+// Keep the counting sink alive across render. Sibling renderers can share a device,
+// and a replacement renderer can start at the same successful frame count.
+struct S10Evidence {
+    sink: FrameStatsSink,
+    device: u64,
+    sequence: u64,
+}
+
+pub(super) struct ProjectedS10 {
+    before: S10Evidence,
+    next_arming: u64,
+    candidates: Vec<S10Candidate>,
+}
+
+impl WindowState {
+    fn projected_s10_evidence(&self, _owner: WindowId) -> Option<S10Evidence> {
+        #[cfg(test)]
+        if self.renderer.is_none() {
+            // When: renderer is absent, only a headless fixture can supply an observation.
+            let sample = perf_present_tests::projected_tests::sample(_owner)?;
+            return sample.usable.then_some(S10Evidence {
+                sink: sample.sink?,
+                device: sample.device,
+                sequence: sample.sequence,
+            });
+        }
+        let renderer = self.renderer.as_ref()?;
+        if !renderer.device_accepts_gpu_work() {
+            // When: device_accepts_gpu_work is false, the count cannot prove a successful presentation.
+            return None;
+        }
+        Some(S10Evidence {
+            sink: renderer.frame_stats_sink()?.clone(),
+            device: renderer.device_generation(),
+            sequence: renderer.successful_frame_count(),
+        })
+    }
+}
+
+impl crate::app::App {
+    /// Sample watched main panes before rendering changes their admission context.
+    pub(super) fn begin_projected_s10(
+        &self,
+        owner: WindowId,
+        frame: &DisplayFrame,
+        now: Instant,
+    ) -> Option<ProjectedS10> {
+        let counters = self.frame_counters.as_ref()?;
+        if counters.s10_watches.is_empty() || self.registry.main_window_id != Some(owner) {
+            // When: no watches are armed or owner is a child, skip renderer reads and frame scans.
+            return None;
+        }
+        let before = self.registry.windows.get(&owner)?.projected_s10_evidence(owner)?;
+        let candidates = self.frozen_s10_candidates(owner, frame, now);
+        (!candidates.is_empty()).then_some(ProjectedS10 {
+            before,
+            next_arming: counters.next_s10_arming,
+            candidates,
+        })
+    }
+
+    /// Attribute only a single successful advance of this attempt's main renderer.
+    pub(super) fn finish_projected_s10(
+        &mut self,
+        owner: WindowId,
+        frame: &DisplayFrame,
+        settlement: FrameSettlement,
+        attempt: Option<ProjectedS10>,
+    ) {
+        let Some(mut attempt) = attempt else {
+            // When: attempt is absent, ordinary frames owe no attribution work.
+            return;
+        };
+        if settlement != FrameSettlement::Presented || self.registry.main_window_id != Some(owner) {
+            // When: settlement or owner differs, even renderer progress cannot credit this frame.
+            return;
+        }
+        let Some((window, watches)) = self.s10_context(owner) else {
+            // When: s10_context disappeared during rendering, the attempt has no live target.
+            return;
+        };
+        let Some(after) = window.projected_s10_evidence(owner) else {
+            // When: projected_s10_evidence is missing, a scheduler outcome alone is not proof.
+            return;
+        };
+        if !attempt.before.sink.same_sink(&after.sink)
+            || attempt.before.device != after.device
+            || attempt.before.sequence.checked_add(1) != Some(after.sequence)
+            || !frame.is_current(window)
+        {
+            // When: renderer, device, sequence or frame no longer agrees, the sample is ambiguous.
+            return;
+        }
+        // Arming ids never wrap. A replacement watch cannot inherit a sample, even for identical text.
+        attempt.candidates.retain(|candidate| {
+            watches.get(&candidate.pane_id).is_some_and(|watch| watch.arming < attempt.next_arming)
+        });
+        self.commit_s10_candidates(attempt.candidates, Some(after.sequence));
     }
 }
 

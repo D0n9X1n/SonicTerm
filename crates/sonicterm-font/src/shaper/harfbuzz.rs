@@ -7,9 +7,10 @@ use anyhow::{anyhow, Context};
 use config::ConfigHandle;
 use log::error;
 use ordered_float::NotNan;
-use std::cell::{RefCell, RefMut};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -93,7 +94,13 @@ fn restore_replacement_cluster(glyphs: &mut [GlyphInfo], source_start: usize, so
     }
 }
 
+#[path = "harfbuzz_slots.rs"]
+mod slots;
+pub(super) use slots::set_attempt;
+
 struct FontPair {
+    serial: u64,
+    load: slots::Load,
     face: ftwrap::Face,
     font: RefCell<harfbuzz::Font>,
     shaped_any: bool,
@@ -111,9 +118,11 @@ struct MetricsKey {
 
 pub struct HarfbuzzShaper {
     handles: Vec<ParsedFont>,
-    fonts: Vec<RefCell<Option<FontPair>>>,
+    // One allocation identifies this immutable chain and its configuration, even if the shaper moves.
+    fonts: Rc<[RefCell<Option<FontPair>>]>,
+    next_serial: Cell<u64>,
     /// Handles below this index are the configured chain, whose opened faces stay resident;
-    /// handles at or above it were appended by fallback discovery and keep WezTerm's unload rule.
+    /// handles at or above it were appended by fallback discovery.
     configured_handle_count: usize,
     lib: ftwrap::Library,
     metrics: RefCell<HashMap<MetricsKey, FontMetrics>>,
@@ -168,10 +177,7 @@ impl HarfbuzzShaper {
     ) -> anyhow::Result<Self> {
         let lib = ftwrap::Library::new()?;
         let handles = handles.to_vec();
-        let mut fonts = vec![];
-        for _ in 0..handles.len() {
-            fonts.push(RefCell::new(None));
-        }
+        let fonts = handles.iter().map(|_| RefCell::new(None)).collect();
 
         let lang = harfbuzz::language_from_string("en")?;
 
@@ -183,6 +189,7 @@ impl HarfbuzzShaper {
 
         Ok(Self {
             fonts,
+            next_serial: Cell::new(0),
             configured_handle_count,
             handles,
             lib,
@@ -192,88 +199,7 @@ impl HarfbuzzShaper {
         })
     }
 
-    fn load_fallback(
-        &self,
-        font_idx: FallbackIdx,
-        dpi: u32,
-    ) -> anyhow::Result<Option<RefMut<'_, FontPair>>> {
-        if font_idx >= self.handles.len() {
-            // When: font_idx ran past the configured handles, so the fallback
-            // chain is exhausted rather than missing a face.
-            return Ok(None);
-        }
-        match self.fonts.get(font_idx) {
-            None => Ok(None),
-            Some(opt_pair) => {
-                // When: `self.fonts.get(font_idx)` returns `Some`, inspect that
-                // fallback slot rather than treating the index as absent.
-                let mut opt_pair = opt_pair.borrow_mut();
-                if opt_pair.is_none() {
-                    // When: `opt_pair.is_none()` is true, load and cache the
-                    // requested fallback before returning its mutable borrow.
-                    let handle = &self.handles[font_idx];
-                    // The handle array identifies this shaper's load configuration across slot unloads.
-                    let mut cold = super::body_diagnostics::OperationTimer::cold(
-                        &handle.handle,
-                        self.handles.as_ptr() as usize,
-                        dpi,
-                    );
-                    log::trace!(target: "sonicterm_font::payload","shaper wants {} {:?}", font_idx, handle);
-                    let face = self.lib.face_from_locator(&handle.handle)?;
-
-                    let font = if USE_OT_FACE {
-                        harfbuzz::Font::from_locator(&handle.handle)?
-                    } else {
-                        // When: USE_OT_FACE is off, so the face is driven
-                        // through FreeType with config-derived load flags.
-                        let (load_flags, _) = ftwrap::compute_load_flags_from_config(
-                            handle.freetype_load_flags,
-                            handle.freetype_load_target,
-                            handle.freetype_render_target,
-                            Some(dpi),
-                        );
-                        let mut font =
-                            // SAFETY: `face` owns a live FreeType face and remains
-                            // in the FontPair after HarfBuzz takes its reference.
-                            unsafe { harfbuzz::Font::new(face.face) };
-                        font.set_load_flags(load_flags);
-                        font
-                    };
-
-                    let features = match &handle.harfbuzz_features {
-                        Some(features) => features
-                            .iter()
-                            .filter_map(|feature| harfbuzz::feature_from_string(feature).ok())
-                            .collect(),
-                        None => self.features.clone(),
-                    };
-
-                    *opt_pair = Some(FontPair {
-                        face,
-                        font: RefCell::new(font),
-                        shaped_any: false,
-                        presentation: if handle.assume_emoji_presentation {
-                            Presentation::Emoji
-                        } else {
-                            Presentation::Text
-                        },
-                        features,
-                        last_size_and_dpi: RefCell::new(None),
-                    });
-                    if let Some(timer) = cold.as_mut() {
-                        timer.opened();
-                    }
-                    #[cfg(test)]
-                    FACES_OPENED.with(|count| count.set(count.get() + 1));
-                }
-
-                Ok(Some(RefMut::map(opt_pair, |opt_pair| opt_pair.as_mut().unwrap())))
-            }
-        }
-    }
-
-    // Lock order: font before last_size_and_dpi while shaping, then opt_pair
-    // alone during cleanup, after both of those are dropped.
+    // Lock order: font before last_size_and_dpi while shaping; release the pair before recursion and finish_shape.
     #[allow(clippy::too_many_arguments)]
     fn do_shape(
         &self,
@@ -304,7 +230,7 @@ impl HarfbuzzShaper {
             harfbuzz::hb_buffer_cluster_level_t::HB_BUFFER_CLUSTER_LEVEL_MONOTONE_GRAPHEMES,
         );
 
-        let shaped_any;
+        let unused_pair;
 
         // We set this to true when we've run out of fallback fonts to try.
         // In that case, we accept shaper info with codepoint==0 and
@@ -312,7 +238,7 @@ impl HarfbuzzShaper {
         let mut no_more_fallbacks = false;
 
         loop {
-            match self.load_fallback(font_idx, dpi).context("load_fallback")? {
+            match self.load_fallback(font_idx, dpi, Some(font_size)).context("load_fallback")? {
                 Some(mut pair) => {
                     // When: load_fallback produced a pair, so this font_idx has
                     // a usable face to attempt shaping with.
@@ -364,7 +290,7 @@ impl HarfbuzzShaper {
                     }
 
                     let mut font = pair.font.borrow_mut();
-                    shaped_any = pair.shaped_any;
+                    unused_pair = (!pair.shaped_any).then_some(pair.serial);
                     {
                         let _native = super::body_diagnostics::Operation::Native.start();
                         font.shape(&mut buf, pair.features.as_slice());
@@ -657,29 +583,8 @@ impl HarfbuzzShaper {
             }
         }
 
-        if !shaped_any {
-            if let Some(opt_pair) = self.fonts.get(font_idx) {
-                if direct_clusters == 0 && font_idx < self.configured_handle_count {
-                    // When: `direct_clusters` is 0 and `font_idx` is configured, keep the face
-                    // resident, so the next run that reaches it does not reopen it.
-                } else if direct_clusters == 0 {
-                    // When: `direct_clusters` is 0 for a discovered face, unload it as WezTerm does;
-                    // a system fallback that drew nothing is unlikely to be needed again.
-                    log::trace!(target: "sonicterm_font::payload",
-                        "Shaper didn't resolve glyphs from {:?}, so unload it",
-                        self.handles[font_idx]
-                    );
-                    if opt_pair.borrow_mut().take().is_some() {
-                        super::body_diagnostics::note_discovered_unload();
-                    }
-                } else if let Some(pair) = &mut *opt_pair.borrow_mut() {
-                    // When: opt_pair still holds a face that did resolve glyphs,
-                    // so it is marked to survive this unload pass.
-
-                    // We shaped something: mark this pair up so that it sticks around
-                    pair.shaped_any = true;
-                }
-            }
+        if let Some(serial) = unused_pair {
+            self.finish_shape(font_idx, serial, direct_clusters, dpi);
         }
 
         Ok(cluster)
@@ -734,7 +639,7 @@ impl FontShaper for HarfbuzzShaper {
 
     fn metrics_for_idx(&self, font_idx: usize, size: f64, dpi: u32) -> anyhow::Result<FontMetrics> {
         let mut pair = self
-            .load_fallback(font_idx, dpi)?
+            .load_fallback(font_idx, dpi, None)?
             .ok_or_else(|| anyhow!("metrics_for_idx: there is no font with idx={font_idx}!?"))?;
 
         let key = MetricsKey { font_idx, size: NotNan::new(size).unwrap(), dpi };
@@ -811,7 +716,7 @@ impl FontShaper for HarfbuzzShaper {
             theoretical_height,
             self.handles
         );
-        while let Ok(Some(mut pair)) = self.load_fallback(metrics_idx, dpi) {
+        while let Ok(Some(mut pair)) = self.load_fallback(metrics_idx, dpi, None) {
             let selected_size = pair
                 .face
                 .set_font_size(size * self.handles[metrics_idx].scale.unwrap_or(1.), dpi)?;

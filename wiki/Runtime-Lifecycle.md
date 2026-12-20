@@ -106,6 +106,13 @@ privilege. The value participates in retained-frame identity.
 8. calls idempotent `App::finish_session` on both success and error, then returns
    `ShellRunResult` with the original result and a separate teardown-settled flag.
 
+During construction, `App` builds the closed command palette once from the
+active locale and keymap. Command labels, search text, first-binding shortcuts
+and display order are ready before the first open. Locale and keymap changes
+refresh the same palette even while it is closed, without opening a new session.
+When only command availability changes, the palette updates disabled reasons
+and execution checks without reranking results or moving the highlight.
+
 A startup tab payload cannot be installed before a `WindowState` exists.
 `new_tab_from_payload` therefore stores it in `pending_os_drag_payloads`.
 After `resumed` creates the default startup shell, the app drains that queue and
@@ -136,10 +143,22 @@ Normal startup treats native window or renderer creation failure as fatal and
 panics because there is no terminal window in which to report the failure.
 Native runtime smoke records `Display` or `Gpu` failure and exits instead.
 
-`GpuRenderer::new` creates or selects the shared wgpu context and builds the
-window-specific surface, retained frame, atlases, caches, and font stacks. The
-app resolves software-render degradation after the adapter is known and updates
-frame pacing.
+`GpuRenderer::new` creates the native surface on the event-loop thread. On
+macOS a scoped worker negotiates the adapter and device while the event-loop
+thread builds the font stacks and resolves cell metrics. Each configured
+CoreText family lookup parses a collection once even if several descriptors
+name it. The font picker enumerates installed families only when opened.
+If the worker cannot start, negotiation runs inline, as on Windows and Linux.
+Both jobs finish before surface configuration. The app resolves software
+rendering and frame pacing after the adapter is known.
+
+A new window or warm spare can reuse immutable presentation pipelines, their
+layouts and the blitter from a completed renderer on the same device and
+format. Each window owns its uniform, vertex and index buffers, atlas bindings,
+retained frame, caches and fonts. A replacement device builds new programs.
+A new tab uses its window's renderer. PTY launch still waits for the final
+cell geometry and successful native registration; no setup work waits for
+first input.
 
 The app then:
 
@@ -150,6 +169,16 @@ The app then:
 5. creates startup script tabs or one default shell tab;
 6. replays queued OS-drag payloads;
 7. records `Ready` breadcrumbs.
+
+The performance harness's `startup` phase ends at the first `about_to_wait`
+after any successful main-window presentation. That barrier does not prove
+usable content or warm reuse. The hosted macOS [launch checkpoint](Development-and-Release#comparing-adjacent-commits)
+records process creation, native visibility, terminal content, shell readiness
+and echo separately. Content and echo require the same active pane, parser,
+row stamp and geometry around one successful native redraw, with the row emitted
+and the target cell inside the presented damage. This is a guarded observation,
+not a pixel readback. A new window creates its own renderer; warm tear-out must
+adopt the specific pooled window and transfer the same pane.
 
 ### Window, tab, and pane ownership
 
@@ -345,8 +374,18 @@ missing source never falls through to a different terminal.
 
 ### Redraw and wait lifecycle
 
-A pane VT worker coalesces output and, after 128 KiB, 8 ms maximum age, or 3 ms
-of quiet, sends `UserEvent::PaneOutput`; at most one is outstanding per pane. Each pane owns an `Arc<AtomicU64>` output generation and a plain observed
+Outside a synchronized-output hold, the pane VT worker checks pending output
+after each batch. The latest keyboard or IME write to the foreground hardware
+terminal can flush the first nonempty batch read on the active pane strictly after
+that write and less than 150 ms later, without waiting for quiet. A focus transfer,
+cover or hide revokes this hint.
+Otherwise it flushes at 128 KiB, at 8 ms or on a quiet timeout.
+The worker requests at most 3 ms per wait, capped by the time left in the 8 ms
+since it received the first pending nonempty batch.
+This bounds the requested wait, not when the worker wakes or an echo appears.
+At most one `UserEvent::PaneOutput` is outstanding per pane.
+
+Each pane owns an `Arc<AtomicU64>` output generation and a plain observed
 generation; both travel with its `PaneState` on transfer. The worker publishes a
 Release increment only after a nonempty batch has returned from parser, media,
 and host-event processing. The event-loop thread acknowledges the pane in the window that holds it now,
@@ -390,6 +429,7 @@ The event loop combines these deadlines into one `ControlFlow::WaitUntil`:
 - Windows OSC 52 clipboard reassertion when pending;
 - Windows foreground-process sampling when armed;
 - pending pointer-motion retries;
+- status line samples and transient segment deadlines;
 - 30-second memory sampling.
 
 The fold keeps each deadline's owner and kind in `DueWork`; it services only entries
@@ -398,7 +438,15 @@ one native request. A child-only wake never redraws main. Main cursor blink and
 main/child scrollbar and notification expiry keep explicit owners. Foreground
 sampling redraws only changed windows, including main. Quit confirmation, memory,
 pointer motion, OSC 52, and smoke maintenance do not suppress a coincident repaint.
-With no deadline, `ControlFlow::Wait` parks the loop.
+If no entry is due, servicing leaves the list intact. The next complete fold
+reuses storage for up to 256 entries and discards larger allocations before
+rebuilding. This does not limit how many deadlines can be armed. Command badge
+transitions feed the list directly. With no deadline, `ControlFlow::Wait` parks the loop.
+
+A visible sibling or an active accessibility client can keep status line sampling
+running. A sample is not a redraw. `status_line_redraws` counts strip content
+changes that request a frame for an eligible window, not changes held for reveal
+or frames actually presented.
 
 Command badges use the existing six-second threshold for inactive running tabs and
 three-second lifetime for completed commands, including the active tab. Each timer
@@ -420,8 +468,11 @@ retries. The same completion, shared by main and child windows, moves
 `stream_clock` too, except for a hardware Settled attempt for new input with no
 timeout or contention floor. Timeout is app-paced and backend Occluded suppresses frames with a
 macOS-only slow availability probe; atlas and other surface reasons retain renderer
-retry ownership. Native occlusion contributes no frame deadlines and visibility
-invalidates the retained frame key; see [Rendering Modes](Rendering-Modes).
+retry ownership. App-hidden windows, native cover and zero-size clients contribute
+no frame deadlines. Reveal invalidates the retained frame key and restores demand
+for the latest visible views. Switching tabs or zooming a pane drops idle scrollbar
+deadlines for panes no longer shown, without waiting for a successful frame.
+See [Rendering Modes](Rendering-Modes).
 Device-stop reporting runs before visibility/topology suppression through an assembly-free one-time report seam;
 a stopped generation contributes no frame deadlines.
 
@@ -536,10 +587,21 @@ The hidden warm-window pool reduces tear-out latency:
 - an actual software adapter or resolved degradation caps every nonzero target
   at 1.
 
-`about_to_wait` removes excess entries and creates at most one missing warm
-window per pass. Adoption is last-in, first-out. A consumed or failed-adoption
-entry is replaced on a later idle pass. Warm windows stay outside the window registry
-and have no resource owner until promoted.
+`about_to_wait` enforces pool limits even before the first frame. It creates
+at most one missing spare per eligible pass, and only if a live terminal window
+has successfully presented a frame. A child can qualify even if the main window
+was hidden before its first frame. Skipped or failed frames and presentations by
+About or Memory Usage windows do not count. No extra timer or thread is needed.
+Adoption is last-in, first-out. Warm windows stay
+outside the window registry and have no resource owner until promoted.
+
+The first pass and runtime smoke use ordinary sizing. On macOS, a zero target
+defers first registration but does not stop an existing monitor. Later passes
+apply pending [memory pressure](Memory) only when the device accepts work and
+the GPU coordinator is in `Active`, not waiting for a replacement. Warning pauses
+refill; critical also drops unused spares. The configured and software caps
+still apply. After 30 seconds at normal pressure, a later maintenance pass can
+replace missing spares without a dedicated timer.
 
 New-window tear-out holds the detached tab, tab state, panes, source index, and
 prior active-tab identity in one transaction. Native window creation, renderer

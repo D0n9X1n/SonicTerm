@@ -1,5 +1,13 @@
 use super::*;
 
+#[cfg(test)]
+thread_local! {
+    // A contiguous graphic run needs only its final dirty stamp to become visible.
+    pub(super) static ROW_STAMP_STORES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Count predicate inputs on this thread, including stamps that reject a row.
+    static HISTORY_STAMP_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Grid {
     /// True if row `row` has been mutated since the last `clear_dirty()`.
     /// Out-of-range rows return `false` (the caller's bounds check has
@@ -57,6 +65,19 @@ impl Grid {
         }
     }
 
+    /// Clear each live row only if its last dirty write is at or below its presented ceiling.
+    /// Missing entries and `None` leave dirt intact; `Some(0)` covers initial dirt. Extra entries
+    /// are ignored. Clearing changes neither the generation nor the row stamps.
+    pub fn clear_dirty_rows_through_ceilings(&mut self, ceilings: &[Option<u64>]) {
+        for ((dirty, &stamp), &ceiling) in
+            self.dirty_rows.iter_mut().zip(&self.dirty_stamps).zip(ceilings)
+        {
+            if ceiling.is_some_and(|limit| stamp <= limit) {
+                *dirty = false;
+            }
+        }
+    }
+
     /// The count of dirty-bit writes so far; see the `dirty_generation` field.
     #[inline]
     pub fn dirty_generation(&self) -> u64 {
@@ -72,10 +93,19 @@ impl Grid {
 
     #[inline]
     pub(super) fn mark_row(&mut self, row: u16) {
+        self.mark_row_writes(row, 1);
+    }
+
+    /// Consecutive writes to one row publish only the last stamp, but every
+    /// write advances the generation used to reject stale presentations.
+    #[inline]
+    pub(super) fn mark_row_writes(&mut self, row: u16, writes: u64) {
         if let Some(slot) = self.dirty_rows.get_mut(row as usize) {
             *slot = true;
-            self.dirty_generation = self.dirty_generation.wrapping_add(1);
+            self.dirty_generation = self.dirty_generation.wrapping_add(writes);
             if let Some(stamp) = self.dirty_stamps.get_mut(row as usize) {
+                #[cfg(test)]
+                ROW_STAMP_STORES.set(ROW_STAMP_STORES.get() + 1);
                 *stamp = self.dirty_generation;
             }
         }
@@ -187,10 +217,28 @@ impl Grid {
 
     /// Scrollback-absolute rows in history whose content changed after `seq`.
     pub fn scrollback_rows_changed_since(&self, seq: u64) -> impl Iterator<Item = u64> + '_ {
-        self.scrollback
-            .iter()
-            .enumerate()
-            .filter_map(move |(row, line)| (line.content_seq() > seq).then_some(row as u64))
+        self.scrollback_rows_changed_since_counted(seq).0
+    }
+
+    /// Return the changed history rows and the number of stamps checked if the iterator is exhausted.
+    pub fn scrollback_rows_changed_since_counted(
+        &self,
+        seq: u64,
+    ) -> (impl Iterator<Item = u64> + '_, usize) {
+        let checks = if self.scrollback.stamp_ceiling() <= seq {
+            0
+        } else {
+            // When: `stamp_ceiling() > seq`, check all rows because donor stamps can be
+            // unordered and eviction can leave the ceiling high.
+            self.scrollback.len()
+        };
+        let changed =
+            self.scrollback.iter().take(checks).enumerate().filter_map(move |(row, line)| {
+                #[cfg(test)]
+                HISTORY_STAMP_READS.set(HISTORY_STAMP_READS.get().wrapping_add(1));
+                (line.content_seq() > seq).then_some(row as u64)
+            });
+        (changed, checks)
     }
 
     #[inline]
@@ -206,7 +254,7 @@ impl Grid {
             *changed_at = seq;
         }
         if let Some(line) = self.visible.get_mut(row as usize) {
-            line.set_content_seq(seq);
+            line.edit().set_content_seq(seq);
         }
     }
 
@@ -217,13 +265,14 @@ impl Grid {
     /// itself, keep it, so a shell that repaints a wrapped line keeps one logical line.
     pub(super) fn revoke_successor_wrap(&mut self, row: u16) {
         let successor = usize::from(row).saturating_add(1);
-        if !self.visible.get(successor).is_some_and(Line::soft_wrapped_from_previous) {
+        if !self.visible.get(successor).is_some_and(|slot| slot.read().soft_wrapped_from_previous())
+        {
             // When: no `successor` row carries a wrap from `row`, there is no boundary to revoke.
             return;
         }
         let seq = self.next_content_seq();
         self.visible[successor].set_soft_wrapped_from_previous(false);
-        self.visible[successor].set_content_seq(seq);
+        self.visible[successor].edit().set_content_seq(seq);
         self.row_content_seq[successor] = seq;
         self.mark_row(u16::try_from(successor).unwrap_or(u16::MAX));
     }
@@ -239,7 +288,7 @@ impl Grid {
             return;
         }
         let seq = self.next_content_seq();
-        self.visible[index].set_content_seq(seq);
+        self.visible[index].edit().set_content_seq(seq);
         self.row_content_seq[index] = seq;
         self.mark_row(row);
         self.bump();
@@ -247,14 +296,22 @@ impl Grid {
 
     pub(super) fn clear_soft_wraps_in_visible_range(&mut self, start: usize, end: usize) {
         let end = end.min(self.visible.len());
-        if start >= end || !self.visible.range(start..end).any(Line::soft_wrapped_from_previous) {
+        if start >= end
+            || !self
+                .visible
+                .range(start..end)
+                .map(RowSlot::read)
+                .any(Line::soft_wrapped_from_previous)
+        {
             // When: the clamped range is empty or carries no wrap bit, preserve its identities.
             return;
         }
         let seq = self.next_content_seq();
         for index in start..end {
-            if self.visible[index].set_soft_wrapped_from_previous(false) {
-                self.visible[index].set_content_seq(seq);
+            if self.visible[index].read().soft_wrapped_from_previous() {
+                let line = self.visible[index].scroll_edit(&mut self.row_storage_allocs);
+                line.set_soft_wrapped_from_previous(false);
+                line.set_content_seq(seq);
                 self.row_content_seq[index] = seq;
                 self.mark_row(index as u16);
             }
@@ -276,7 +333,7 @@ impl Grid {
             // The pass stamped with the sequence it previewed; claim it now.
             self.content_seq = wrap_seq;
         }
-        let visible_has_wrap = self.visible.iter().any(Line::soft_wrapped_from_previous);
+        let visible_has_wrap = self.rows_iter().any(Line::soft_wrapped_from_previous);
         if !visible_has_wrap && !history_cleared {
             // When: neither `visible_has_wrap` nor `history_cleared`, wrap identities are unchanged.
             return;
@@ -290,7 +347,7 @@ impl Grid {
         };
         for index in 0..self.visible.len() {
             if self.visible[index].set_soft_wrapped_from_previous(false) {
-                self.visible[index].set_content_seq(seq);
+                self.visible[index].edit().set_content_seq(seq);
                 self.row_content_seq[index] = seq;
                 self.mark_row(index as u16);
             }
@@ -311,11 +368,12 @@ impl Grid {
             let unwrapped = row.set_soft_wrapped_from_previous(false);
             if let Some(cols) = history_cols {
                 // The columns changed, so every row is resized and restamped.
-                row.resize(cols, Cell::default());
-                row.set_content_seq(seq);
+                let line = row.edit();
+                line.resize(cols, Cell::default());
+                line.set_content_seq(seq);
             } else if unwrapped {
                 // When: `unwrapped` without a column change, only that row's identity moves.
-                row.set_content_seq(seq);
+                row.edit().set_content_seq(seq);
             }
             unwrapped
         });
@@ -339,7 +397,7 @@ impl Grid {
         let seq = self.next_content_seq();
         for row in low..=high {
             self.row_content_seq[row] = seq;
-            self.visible[row].set_content_seq(seq);
+            self.visible[row].stamp_live_position(seq);
         }
     }
 
@@ -352,7 +410,7 @@ impl Grid {
         let seq = self.next_content_seq();
         for (changed_at, row) in self.row_content_seq.iter_mut().zip(self.visible.iter_mut()) {
             *changed_at = seq;
-            row.set_content_seq(seq);
+            row.stamp_live_position(seq);
         }
     }
 

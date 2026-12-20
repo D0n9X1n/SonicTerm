@@ -78,16 +78,20 @@ thread_local! {
 /// each contained font to figure out which one is the one that
 /// the descriptor is referencing.
 fn handles_from_descriptor(descriptor: &CTFontDescriptor) -> Vec<ParsedFont> {
-    let mut result = vec![];
-    if let Some(path) = descriptor.font_path() {
-        // When: `descriptor.font_path()` is `Some`, parse every face in that file or collection.
-        #[cfg(test)]
-        FILES_PARSED.with(|parsed| parsed.borrow_mut().push(path.clone()));
-        let source = FontDataSource::OnDisk(path);
-        let _ =
-            crate::parser::parse_and_collect_font_info(&source, &mut result, FontOrigin::CoreText);
-    }
+    descriptor.font_path().map_or_else(Vec::new, handles_from_file)
+}
 
+fn handles_from_file(path: std::path::PathBuf) -> Vec<ParsedFont> {
+    #[cfg(test)]
+    FILES_PARSED.with(|parsed| parsed.borrow_mut().push(path.clone()));
+    let mut result = Vec::new();
+    // CoreText can return private or inaccessible files. Keep any readable faces and
+    // let the remaining descriptors and fallback chain handle an unavailable file.
+    let _ = crate::parser::parse_and_collect_font_info(
+        &FontDataSource::OnDisk(path),
+        &mut result,
+        FontOrigin::CoreText,
+    );
     result
 }
 
@@ -103,9 +107,19 @@ impl FontLocator for CoreTextFontLocator {
         for attr in fonts_selection {
             match descriptor_from_attr(attr) {
                 Ok(descriptors) => {
+                    // When: descriptors match attr, resolve the family from every distinct collection in CoreText order.
                     let mut handles = vec![];
+                    // Each file parse yields every face and variation. Keep first-file order
+                    // for matching ties, and start a new set for every attribute and lookup.
+                    let mut parsed_files = HashSet::new();
                     for descriptor in descriptors.iter() {
-                        handles.append(&mut handles_from_descriptor(&descriptor));
+                        let Some(path) = descriptor.font_path() else {
+                            // When: descriptor has no font_path, it names no file FreeType can open.
+                            continue;
+                        };
+                        if parsed_files.insert(path.clone()) {
+                            handles.append(&mut handles_from_file(path));
+                        }
                     }
                     log::trace!("core text matched {:?} to {:#?}", attr, handles);
 

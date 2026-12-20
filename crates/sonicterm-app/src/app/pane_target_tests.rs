@@ -168,7 +168,7 @@ fn an_agent_launch_is_held_and_names_its_pane() {
     let launches = app.testing.test_pane_launches.borrow();
     let (_, recorded) = launches.iter().find(|(id, _)| *id == created.pane_id).expect("launched");
     assert!(recorded.command.is_some() && recorded.hold);
-    let opts = app.pane_spawn_opts(created.pane_id, recorded, false);
+    let opts = app.pane_spawn_opts(created.pane_id, recorded);
     assert_eq!(
         opts.extra_env.first(),
         Some(&("SONICTERM_PANE_ID".to_owned(), created.pane_id.to_string())),

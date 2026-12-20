@@ -65,6 +65,20 @@ pub enum UserEvent {
         /// The pane whose output was flushed.
         pane_id: u64,
     },
+    /// A local search produced visible or final results. Revalidate the current pane before use.
+    SearchReady {
+        /// Target pane, or zero to return queue admission credit.
+        pane_id: u64,
+        /// Only the queued event holds a strong reference to a local progress notice.
+        notice: Option<Arc<()>>,
+    },
+    /// A local pane needs a service turn for a receipt or a retry after parser release.
+    LocalViewReleased {
+        /// The pane whose producer may be available.
+        pane_id: u64,
+        /// The unique outstanding release notice, not an output generation.
+        ticket: u64,
+    },
     /// A previously-deferred font fallback family finished loading in the
     /// `sonicterm_text::async_fallback` background thread. The handler walks
     /// every live window's `GpuRenderer`, calls `clear_shape_cache()` (which
@@ -72,6 +86,8 @@ pub enum UserEvent {
     /// `window.request_redraw()` so the next frame re-shapes through the newly
     /// available face and the user's tofu cells get replaced by real glyphs.
     ClearShapeCache,
+    /// Wake an idle loop for warm-pool maintenance. Pressure data stays in the session mailbox.
+    WarmPressure,
     /// The foreground-probe worker stored results, or stopped; drain its result map.
     ForegroundProbeReady,
     /// The font catalog worker enumerated the installed monospace families.

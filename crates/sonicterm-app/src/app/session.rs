@@ -59,7 +59,26 @@ impl App {
             event_loop_proxy,
             identity_config_normalizer(),
             GuardRecording::WithRecords,
+            #[cfg(any(test, feature = "test-support"))]
+            true,
         )
+    }
+
+    /// Build a workerless fixture with private capture and media pools and no native clipboard.
+    #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn __test_new_projected_app(theme: Theme, config: Config, keymap: Keymap) -> Self {
+        Self::new_with_proxy_and_normalizer(
+            theme,
+            config,
+            keymap,
+            None,
+            identity_config_normalizer(),
+            GuardRecording::WithRecords,
+            false,
+        )
+        .with_capture_staging_pool(CaptureStagingPool::new())
+        .with_inline_media_pool(media::InlineMediaPool::new())
     }
 
     /// Build an app after applying the supplied native capability policy.
@@ -70,6 +89,7 @@ impl App {
         event_loop_proxy: Option<EventLoopProxy<UserEvent>>,
         config_normalizer: ConfigNormalizer,
         recording: GuardRecording,
+        #[cfg(any(test, feature = "test-support"))] open_clipboard: bool,
     ) -> Self {
         let config = Self::normalize_config(&config_normalizer, config);
         // The process staging is sized once by the first config; each App then sets the limit new
@@ -90,8 +110,7 @@ impl App {
         sonicterm_ui::tabbar_view::set_min_tab_width(config.tab_min_width);
         sonicterm_ui::tabbar_view::set_max_tab_width(config.tab_max_width);
         let i18n = super::locale::app_translator(&config.locale);
-        let mut command_palette = CommandPalette::new();
-        command_palette.set_keymap(&keymap, &i18n);
+        let command_palette = CommandPalette::with_keymap(&keymap, &i18n);
         let configured_font_size = config.font.size;
         let configured_weight_scale = config.font.effective_weight_scale();
         let configured_font_family = config.font.family.clone();
@@ -155,6 +174,7 @@ impl App {
                 pty_reaper,
                 gpu_recovery: None,
                 font_catalog_worker: None,
+                warm_pressure: Default::default(),
                 runtime_smoke: None,
             },
             redraw_request_count: std::sync::atomic::AtomicUsize::new(0),
@@ -163,6 +183,10 @@ impl App {
                 frame_counters_sealed: std::cell::Cell::new(false),
                 accessibility_tree_builds: 0,
                 next_echo_arm: 1,
+                #[cfg(feature = "perf-presented-echo")]
+                matrix_arming: 0,
+                #[cfg(feature = "perf-presented-echo")]
+                matrix_echo: None,
                 breadcrumb_recorder: None,
                 last_retention_sample: None,
                 trim_seq: 0,
@@ -195,7 +219,11 @@ impl App {
                 live_font_log: Vec::new(),
             },
             keymap,
+            #[cfg(not(any(test, feature = "test-support")))]
             clipboard: Clipboard::new().ok(),
+            // A proxy-less App can still use the real clipboard. Only an explicit fixture opts out.
+            #[cfg(any(test, feature = "test-support"))]
+            clipboard: open_clipboard.then(|| Clipboard::new().ok()).flatten(),
             // No event-loop proxy ⇒ headless/test construction ⇒ record PTY writes for assertions.
             // Production always passes `Some(proxy)`, so the ledger stays off and costs nothing.
             testing: super::test_support_state::TestSupportState {
@@ -246,6 +274,7 @@ impl App {
             // When: session_finished is cached, no pane or driver may be shut down a second time.
             return settled;
         }
+        self.services.warm_pressure.shutdown();
         // A report walk still running must not outlive the session it describes.
         self.cancel_memory_report_sampling();
         // Agents lose the endpoint before their panes go, so no request races the teardown.
@@ -303,6 +332,7 @@ impl App {
         let mut pane = pane.into_retired();
         // Closed first, so an MCP wait on this pane ends with `pane_closed` instead of its timeout.
         pane.change_signal.close();
+        pane.retire_display();
         *pane.redraw_target.lock() = None;
         // The pane already left its window; the next status line sync prunes its records.
         self.status_line.panes_retired = true;
@@ -426,7 +456,7 @@ impl App {
     /// process-default pool, so a test measuring media budgets or totals
     /// observes only its own panes. Call before any pane exists: panes already
     /// created keep the pool they were built with.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn with_inline_media_pool(mut self, pool: Arc<media::InlineMediaPool>) -> Self {
         debug_assert!(
             self.registry.windows.values().all(|window| window.panes.is_empty()),
@@ -440,7 +470,7 @@ impl App {
     /// process-default pool, so a test that needs a capture admitted depends
     /// only on its own captures. Call before any pane exists: panes already
     /// created keep the pool they were built with.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn with_capture_staging_pool(mut self, pool: Arc<CaptureStagingPool>) -> Self {
         debug_assert!(
             self.registry.windows.values().all(|window| window.panes.is_empty()),
@@ -450,3 +480,7 @@ impl App {
         self
     }
 }
+
+#[cfg(test)]
+#[path = "session_palette_tests.rs"]
+mod session_palette_tests;

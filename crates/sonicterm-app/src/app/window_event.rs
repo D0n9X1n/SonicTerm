@@ -7,8 +7,8 @@
 use std::time::Instant;
 
 use sonicterm_cfg::{config::ScrollbarMode, keymap::Action};
-use sonicterm_gpu::core::GpuRenderer;
 use sonicterm_ui::copy_mode::CopyModeState;
+#[cfg(test)]
 use sonicterm_ui::selection::Selection;
 use sonicterm_vt::vt::{MouseFormat, MouseTracking};
 use winit::{
@@ -19,9 +19,7 @@ use winit::{
 };
 
 use super::{
-    invalidate_selection_for_content,
-    runtime_smoke::{grid_contains_marker, RuntimeSmokeFailure},
-    App, PointerCell, PointerGesture, PointerGestureOwner, TabState, WindowState,
+    App, PointerCell, PointerGesture, PointerGestureOwner, RuntimeSmokeFailure, WindowState,
 };
 
 /// Pointer event encoded for a terminal mouse protocol.
@@ -73,7 +71,6 @@ pub(super) fn is_quit_chord(key_str: &str, bound: Option<&Action>) -> bool {
 }
 
 impl App {
-    // Ordering: cursor_visible and the coherent keyboard_input word are Relaxed snapshots; output is read in the owner adapter.
     pub(super) fn do_window_event(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -220,7 +217,10 @@ impl App {
             WindowEvent::Resized(size) => {
                 // When: WindowEvent::Resized supplies size, update geometry before scheduling.
 
-                // Resized updates renderer and pane geometry before scheduling the replacement frame.
+                if size.width == 0 || size.height == 0 {
+                    // When: size is empty, keep the last surface and PTY sizes instead of clamping to one pixel.
+                    return;
+                }
                 let outcome = self
                     .main_renderer_mut()
                     .map(|renderer| renderer.try_resize_outcome(size.width, size.height));
@@ -261,7 +261,13 @@ impl App {
                 // unchanged, otherwise the OS candidate window stays
                 // pinned to the pre-resize pixel location.
                 if let Some(window) = self.main_mut() {
+                    // When: window still exists, commit the refit even if reveal owns the redraw.
                     window.ime_cursor_throttle.reset();
+                    window.adopt_display_changes();
+                    if !window.frame_deadlines_allowed() || window.redraw.request_in_flight {
+                        // When: frame_deadlines_allowed is false or a request_in_flight exists, no extra ask is due.
+                        return;
+                    }
                 }
                 if let Some(main_window) = self.main_window() {
                     crate::app::frame_counters::request_native_redraw(main_window);
@@ -305,8 +311,6 @@ impl App {
     }
 }
 
-impl App {}
-
 #[cfg(test)]
 #[path = "window_event_tests.rs"]
 mod window_event_tests;
@@ -329,9 +333,43 @@ pub(super) use pointer::headless_pane_cell;
 pub(super) use pointer::begin_pointer_gesture;
 
 impl App {
-    /// Collect one parser snapshot for `RedrawRequested` before resolving hover and presenting.
-    // Ordering: the active pane's cursor_visible flag is a Relaxed per-frame snapshot; no other
-    // state is ordered by it.
+    // Use the very same validated entries as the lend, never another layout walk.
+    pub(super) fn projected_scrollbars(
+        &mut self,
+        owner: WindowId,
+        frame: &super::visible_frame::DisplayFrame,
+        timing: &mut Option<super::render_timing::RenderTiming>,
+    ) -> std::collections::HashMap<u64, f32> {
+        let window = self.registry.windows.get_mut(&owner).expect("admitted scrollbar owner");
+        let motion = super::scrollbar_visibility::window_scrollbar_motion(
+            Some(window.renderer().is_software_render_degraded()),
+            self.software_render_degrade,
+        );
+        let drag = window.scrollbar_drag.as_ref().map(|drag| drag.pane_id);
+        let alpha = super::scrollbar_visibility::update_and_collect_iter(
+            &mut window.scrollbar_vis,
+            frame.entries.iter().map(|entry| {
+                let rect = entry.rect;
+                (entry.id, rect.x, rect.y, rect.w, rect.h)
+            }),
+            (window.cursor_pos.0 as f32, window.cursor_pos.1 as f32),
+            frame.entries[frame.active_pos].id,
+            drag,
+            self.config.appearance.scrollbar,
+            motion,
+            Instant::now(),
+            std::mem::take(&mut window.redraw.scrollbar_alpha),
+        );
+        if let Some(timer) = timing.as_mut() {
+            timer.lap("scrollbar");
+        }
+        if self.registry.main_window_id == Some(owner) && self.scrollbar_animating(owner) {
+            self.registry.windows[&owner].request_window_redraw();
+        }
+        alpha
+    }
+
+    /// Admit the main owner before preparing chrome or borrowing its installed display.
     fn handle_main_redraw_requested(&mut self, event_loop: &ActiveEventLoop, win_id: WindowId) {
         let process_privileged = self.process_privilege.is_privileged();
         // The bar holds its widths while a tab gesture runs in any window or this window's own
@@ -343,626 +381,74 @@ impl App {
             .and_then(|window| window.renderer.as_ref())
             .and_then(|renderer| renderer.tab_bar_band());
         let hold_tab_widths = self.tab_widths_held_in(win_id, tab_bar_band);
-        if !self.admit_window_redraw(win_id) {
-            // When: `admit_window_redraw` refuses this owner, no parser or image collection follows.
+        if !self.admit_installed_redraw(win_id) {
+            // When: `admit_installed_redraw` refuses this owner, no display or image collection follows.
             return;
         }
         let was_dirty = self.main().is_some_and(|window| window.redraw.input_pending());
         let pty_burst = self.main().is_some_and(WindowState::visible_output_advanced);
         let mut timing = crate::app::render_timing::RenderTiming::start("main");
         self.pending_redraw = false;
-        let main_id_opt = self.registry.main_window_id;
-        if let Some(id) = main_id_opt {
-            if let Some(window) = self.registry.windows.get_mut(&id) {
-                window.tabs.clear_expired_command_badges(Instant::now());
-            }
+        if let Some(window) = self.registry.windows.get_mut(&win_id) {
+            window.tabs.clear_expired_command_badges(Instant::now());
         }
         self.poll_command_events_for_all_tabs();
         // A burst or strip-only frame reads the cache only; other frames set demand, never probe.
         let status_only = self.main().is_some_and(|window| window.redraw.status_only_attempt());
         let fg_probes = super::redraw::sets_fg_demand(pty_burst, status_only)
-            .then(|| std::sync::Arc::clone(&self.services.fg_probes));
-        if let Some(id) = main_id_opt {
-            // Focus acknowledges before the markers are read, so a seen record is not drawn.
-            self.acknowledge_focused_status_in(id);
-            if let Some(window) = self.registry.windows.get_mut(&id) {
-                crate::app::refresh_window_tab_privileges(
-                    &mut window.tabs,
-                    &window.tab_states,
-                    &mut window.panes,
-                    fg_probes.as_deref(),
-                    Instant::now(),
-                );
-            }
+            .then_some(self.services.fg_probes.as_ref());
+        if let Some(window) = self.registry.windows.get_mut(&win_id) {
+            crate::app::refresh_window_tab_privileges(
+                &mut window.tabs,
+                &window.tab_states,
+                &mut window.panes,
+                fg_probes,
+                Instant::now(),
+            );
         }
         if let Some(timer) = timing.as_mut() {
             timer.lap("poll");
         }
-        let Some(renderer) = self.main_renderer() else {
-            // When: `renderer` is absent, no native geometry exists for this frame.
+        let broadcast = self.broadcast_participants();
+        let mut posts = smallvec::SmallVec::<[(u64, u64); 8]>::new();
+        let result = self.draw_projected(
+            win_id,
+            process_privileged,
+            hold_tab_widths,
+            &broadcast,
+            &mut timing,
+            |pane, ticket| {
+                posts.push((pane, ticket));
+                true
+            },
+        );
+        self.post_local_clearances(posts);
+        let Some(outcome) = self.native_draw_outcome(win_id, result, was_dirty) else {
+            // When: no outcome exists, the renderer never ran; leave presentation evidence untouched.
             return;
         };
-        let (width, height) = renderer.logical_size();
-        let top = (renderer.top_inset() - renderer.padding_top_px()).max(0.0);
-        let outer = sonicterm_ui::pane::Rect::new(
-            0.0,
-            top,
-            width.max(0.0),
-            (height - top - renderer.bottom_inset()).max(0.0),
-        );
-        let sources = match self.main_visible_frame_sources(outer) {
-            Ok(sources) => sources,
-            Err(why) => {
-                // When: `why` rejects topology, skip all assembly without treating it as contention.
-                let now = self.dispatch_now();
-                self.visible_frame_unavailable(win_id, why, was_dirty, now);
-                return;
-            }
-        };
-        let tab_idx = sources.tab_index;
-        let active_id = sources.active_id();
-        let active_pos = sources.active_pos;
-        let pane_rects = sources.rects();
-        // Scrollbar update/fade work uses geometry only and must be serviced even
-        // when visible parser or image collection later encounters contention.
-        let scrollbar_now = Instant::now();
-        let scrollbar_motion = crate::app::scrollbar_visibility::window_scrollbar_motion(
-            self.main_renderer().map(GpuRenderer::is_software_render_degraded),
-            self.software_render_degrade,
-        );
-        let scrollbar_alpha_map: std::collections::HashMap<u64, f32> = {
-            let mode = self.config.appearance.scrollbar;
-            let drag_pane = self
-                .main()
-                .and_then(|window| window.scrollbar_drag.as_ref().map(|drag| drag.pane_id));
-            let (cursor_x, cursor_y) =
-                self.main().map(|window| window.cursor_pos).unwrap_or((0.0, 0.0));
-            let cursor = (cursor_x as f32, cursor_y as f32);
-            let rects: Vec<(u64, f32, f32, f32, f32)> =
-                pane_rects.iter().map(|(id, rect)| (*id, rect.x, rect.y, rect.w, rect.h)).collect();
-            if let Some(window) = self.main_mut() {
-                crate::app::scrollbar_visibility::update_and_collect(
-                    &mut window.scrollbar_vis,
-                    &rects,
-                    cursor,
-                    active_id,
-                    drag_pane,
-                    mode,
-                    scrollbar_motion,
-                    scrollbar_now,
-                )
-            } else {
-                // When: main_mut is None, no scrollbar visibility state can be collected.
-                std::collections::HashMap::new()
-            }
-        };
-        // Keep redrawing while any pane's scrollbar fade is
-        // animating so a paused mouse-leave still completes the
-        // 300 ms fade-out (otherwise the bar would stay frozen
-        // mid-fade until the next external event).
-        let scrollbar_needs_more_frames = {
-            let mode = self.config.appearance.scrollbar;
-            self.main()
-                .map(|window| {
-                    window.scrollbar_vis.values().any(|visibility| {
-                        crate::app::scrollbar_visibility::is_animating(
-                            visibility,
-                            mode,
-                            scrollbar_motion,
-                        )
-                    })
-                })
-                .unwrap_or(false)
-        };
-        if let Some(timer) = timing.as_mut() {
-            timer.lap("scrollbar");
-        }
-        if scrollbar_needs_more_frames {
-            if let Some(main_window) = self.main_window() {
-                crate::app::frame_counters::request_native_redraw(main_window);
-            }
-        }
-
-        // The callback is the scheduler generation snapshot slot, before either lock family.
-        // The collected frame stays one owning value, so an unwind drops its fields in declaration
-        // order: every parser guard, then the custody, the dispatch clock and the images.
-        let mut frame = {
-            // End the Result's drop scope before later branches release its borrowed sources.
-            let collected = sources.try_collect(|| self.snapshot_window_redraw(win_id));
-            self.note_collection(win_id, sources.take_note());
-            match collected {
-                Ok(frame) => frame,
-                Err(why) => {
-                    // When: `why` is contention, the collector already released every partial guard and image clone.
-                    drop(collected);
-                    drop(sources);
-                    let now = self.dispatch_now();
-                    self.visible_frame_unavailable(win_id, why, was_dirty, now);
-                    return;
-                }
-            }
-        };
-        let frame_snapshot = frame.snapshot.take();
-        // Recheck the synchronized-output hold under the guards; a held frame is abandoned unsettled.
-        let sync_states: Vec<_> = frame
-            .guards
-            .iter()
-            .map(|(id, parser, _)| (*id, parser.synchronized_output()))
-            .collect();
-        let now = self.dispatch_now();
-        if self.abandon_synchronized_frame(win_id, &sync_states, now) {
-            // When: `abandon_synchronized_frame` holds the frame, release the collection unsettled and unreceipted.
-            drop(frame);
-            drop(sources);
-            return;
-        }
-        // Each watched pane's attribution record is copied here, under the guards the frame presents.
-        let s10_candidates = self.s10_candidates(
-            win_id,
-            frame.guards.iter().map(|(id, parser, _)| (*id, &**parser)),
-            now,
-        );
-        // One anchored viewport projection feeds both the per-pane and active-frame viewports.
-        // Reconcile, then apply the previous frame's receipts under these guards, before planning.
-        // Focused-pane facts for the status line, copied under the frame's parser guard.
-        let mut status_facts = None;
-        let frame_viewports = match self
-            .main_mut()
-            .map(|window| sources.reconcile_and_apply_receipts(window, &mut frame.guards))
-        {
-            Some(Ok(viewports)) => viewports,
-            result => {
-                // When: `result` has no coherent owner, release the complete collection before handling it.
-                let why = result
-                    .and_then(|result| result.err())
-                    .unwrap_or(super::visible_frame::FrameUnavailable::NoLayout);
-                drop(frame);
-                drop(sources);
-                let now = self.dispatch_now();
-                self.visible_frame_unavailable(win_id, why, was_dirty, now);
-                return;
-            }
-        };
-        let broadcast_participants = self.broadcast_participants();
-        if let Some(timer) = timing.as_mut() {
-            timer.lap("layout");
-        }
-
-        self.refresh_target_hover_from_parsers(
-            win_id,
-            frame.guards.iter().map(|(id, parser, _)| (*id, &**parser)),
-        );
-        if let Some(window) = self.main_mut() {
-            window.coherent_frame_collected();
-        }
-        let marker_observed = self.services.runtime_smoke.as_ref().is_some_and(|smoke| {
-            smoke.is_waiting_for_marker()
-                && frame
-                    .guards
-                    .iter()
-                    .any(|(_, parser, _)| grid_contains_marker(parser.grid(), smoke.marker()))
-        });
-        if marker_observed {
-            let baseline =
-                self.main_renderer().map(GpuRenderer::successful_frame_count).unwrap_or(0);
-            if let Some(smoke) = self.services.runtime_smoke.as_mut() {
-                smoke.begin_present_wait(baseline);
-            }
-        }
         let smoke_waiting_for_present = self
             .services
             .runtime_smoke
             .as_ref()
             .is_some_and(|smoke| smoke.is_waiting_for_present());
         let mut smoke_presented_count = None;
-        let mut frame_completion = None;
-        // A presented frame's receipts; bound and stored as the window's pending set after the call.
-        let mut presented_receipts = Vec::new();
-
-        // lift the main window Arc clone before the
-        // mut borrow on `self.renderer` below, so the IME
-        // cursor-area branch can still touch
-        // `window.ime_cursor_throttle` (mut) without re-borrowing
-        // `self`.
-        let main_window_for_ime = self.main_window().cloned();
-        // An owned handle for the watched dispatch's render pair; it holds no lock or borrow.
-        let render_marker = self.render_marker(win_id);
-        // Borrow-split: pull the renderer out via direct
-        // map-lookup on `self.registry.windows` (NOT through `main_renderer_mut`,
-        // which would borrow all of `self`). That keeps
-        // `self.interaction.command_palette`, `self.ime` available for the
-        // disjoint mut borrows the render call needs in the same
-        // expression scope.
-        // panes live in the main `WindowState` too, so they're
-        // pulled from the same field-disjoint split borrow.
-        let main_id_opt = self.registry.main_window_id;
-        let counts_selection = self.counts_selection();
-        let mut ws_opt = main_id_opt.and_then(|id| self.registry.windows.get_mut(&id));
-        if let Some(main) = ws_opt.as_deref_mut() {
-            // The collector validated the actual active position before taking any lock.
-            invalidate_selection_for_content(
-                &mut main.selection,
-                &mut main.select_anchor,
-                active_id,
-                frame.guards[active_pos].1.grid(),
-            );
-            if counts_selection {
-                // Counted under the guard already held, after validation; a cached identity is free.
-                let cells_read = super::status_line::refresh_sel_status(
-                    &mut main.sel_status,
-                    main.selection.as_ref(),
-                    main.copy_mode.as_ref(),
-                    active_id,
-                    frame.guards[active_pos].1.grid(),
-                );
-                if let (Some(cells_read), Some(counters)) =
-                    (cells_read, self.frame_counters.as_mut())
-                {
-                    // The gate is on, so the count and the cells it read are recorded.
-                    counters.status_line.sel_counts += 1;
-                    counters.status_line.sel_cells += cells_read;
-                }
+        if let Err(error) = outcome.into_render_result() {
+            tracing::warn!("render error: {error}");
+            if smoke_waiting_for_present {
+                smoke_presented_count = Some(Err(RuntimeSmokeFailure::Present));
             }
-            if self.interaction.command_palette.is_open()
-                && self.interaction.palette_attached_window.is_none()
-            {
-                self.interaction.command_palette.set_context(
-                    super::overlays::command_palette_context(
-                        main,
-                        Some(frame.guards[active_pos].1.grid()),
-                    ),
-                );
-                self.interaction.command_palette.set_tabs(&main.tabs, &self.i18n);
-            }
-            // One blink phase and glide permission per frame, before the renderer is borrowed.
-            super::cursor_blink::sample_frame_cursor(
-                main,
-                &frame.guards[active_pos].1,
-                active_id,
-                frame_viewports.active.is_none(),
-                self.config.terminal.cursor_animation
-                    == sonicterm_cfg::config::CursorAnimation::Smooth,
-            );
+        } else if smoke_waiting_for_present {
+            // When: smoke_waiting_for_present, only actual progress past the marker baseline counts.
+            smoke_presented_count =
+                self.main_renderer().map(|renderer| Ok(renderer.successful_frame_count()));
         }
-        #[allow(clippy::type_complexity)]
-        let (
-            renderer_opt,
-            tabs_opt,
-            tab_states_opt,
-            panes_opt,
-            cursor_visible_now,
-            _last_render_slot,
-            ws_selection_ref,
-            ws_copy_mode_ref,
-            ws_ime_ref,
-            ws_ime_throttle_ref,
-            ws_hovered_url_cells,
-            ws_notification_ref,
-            ws_link_preview_ref,
-        ): (
-            Option<&mut GpuRenderer>,
-            Option<&mut sonicterm_ui::tabs::TabBar>,
-            Option<&mut Vec<TabState>>,
-            Option<&mut crate::app::PaneMap>,
-            bool,
-            Option<&mut Instant>,
-            Option<&Selection>,
-            Option<&CopyModeState>,
-            Option<&sonicterm_ui::ime::ImeState>,
-            Option<&mut sonicterm_ui::ime::ImeCursorThrottle>,
-            Option<sonicterm_render_model::inputs::HoveredUrlCells>,
-            Option<&sonicterm_ui::overlays::NotificationBubble>,
-            Option<&sonicterm_render_model::inputs::LinkPreview>,
-        ) = match ws_opt {
-            Some(window) => {
-                // Split the available WindowState render inputs into disjoint borrows.
-                // cursor_visible is now per-pane; read
-                // it from the active pane before splitting the
-                // mut borrow of `window.panes`. Bool read, no
-                // lasting borrow.
-                let cursor_visible = window
-                    .panes
-                    .get(&active_id)
-                    .map(|pane| pane.cursor_visible.load(std::sync::atomic::Ordering::Relaxed))
-                    .unwrap_or(true);
-                // selection + copy_mode now live on
-                // `window`. Pull immutable refs disjoint from the mut
-                // borrows of `window.{renderer,tabs,tab_states,panes,last_render}`.
-                // ime + ime_cursor_throttle also live
-                // on `window`; split-borrow disjointly too.
-                let sel_ref = window.selection.as_ref();
-                let cm_ref = window.copy_mode.as_ref();
-                // Shared URI and OSC 8 fragments retain hint/accent state independently of glyph-row dirt.
-                let hovered_url_cells =
-                    window.hovered_url.as_ref().map(|hovered| hovered.to_cells());
-                let notification_ref = window.notification.as_ref();
-                (
-                    window.renderer.as_mut(),
-                    Some(&mut window.tabs),
-                    Some(&mut window.tab_states),
-                    Some(&mut window.panes),
-                    cursor_visible,
-                    Some(&mut window.last_render),
-                    sel_ref,
-                    cm_ref,
-                    Some(&window.ime),
-                    Some(&mut window.ime_cursor_throttle),
-                    hovered_url_cells,
-                    notification_ref,
-                    window.link_preview.as_ref(),
-                )
-            }
-            None => {
-                // An absent WindowState produces empty render inputs without borrowing self.
-                (None, None, None, None, true, None, None, None, None, None, None, None, None)
-            }
-        };
-        if let (Some(renderer), Some(pane), Some(tabs_mref), Some(tab_states_mref)) = (
-            renderer_opt,
-            panes_opt.and_then(|panes| panes.get_mut(&active_id)),
-            tabs_opt,
-            tab_states_opt,
-        ) {
-            // When: renderer_opt, pane, tabs_mref, and tab_states_mref are Some, render one coherent frame.
-
-            // Named by crates/sonicterm-gpu/src/lib_tests.rs, which pins the render call's text.
-            #[allow(clippy::min_ident_chars)]
-            let r = renderer;
-            let (cursor_rc, cursor_pane_rect, field_ime) = {
-                // `active_pos` comes from the validated layout, not an active-first assumption.
-                // Wezterm-style tab title: `#N icon parent/leaf`.
-                // Pull cwd from OSC 7, the foreground process from
-                // the pid probe (macOS only for now), and the OSC
-                // 0/2 title as the last-resort body (so `ssh
-                // user@host` still labels itself).
-                //
-                // Shared with `app/child_window_redraw.rs` via
-                // `refresh_active_tab_title` so Cmd+N / tear-out
-                // windows pick up cwd-based titles too instead of
-                // keeping the literal "shell N" placeholder set at
-                // spawn time.
-                if let Some(probes) = fg_probes.as_deref() {
-                    super::privilege::demand_frame_foreground(
-                        probes,
-                        active_id,
-                        pane,
-                        Instant::now(),
-                    );
-                }
-                let _ = crate::app::refresh_active_tab_title(
-                    tabs_mref,
-                    active_id,
-                    pane,
-                    &frame.guards[active_pos].1,
-                    tab_idx,
-                );
-                if let Some(search) =
-                    tab_states_mref.get_mut(tab_idx).and_then(|tab_state| tab_state.search.as_mut())
-                {
-                    let grid = frame.guards[active_pos].1.grid();
-                    let view_top =
-                        GpuRenderer::resolved_view_top_abs_legacy(grid, frame_viewports.active);
-                    super::search_handle::prepare_measured(
-                        search,
-                        active_id,
-                        grid,
-                        view_top,
-                        self.frame_counters.as_mut().map(|app| &mut app.search.redraw_prepare),
-                    );
-                }
-                let search =
-                    tab_states_mref.get(tab_idx).and_then(|tab_state| tab_state.search.as_ref());
-                // Every reader after the render call takes its copy here: the call releases the guards.
-                let cursor_copy = {
-                    let grid = frame.guards[active_pos].1.grid();
-                    (grid.cursor.row, grid.cursor.col)
-                };
-                status_facts = Some(super::status_line::StatusPaneFacts::of(
-                    &frame.guards[active_pos].1,
-                    frame_viewports.active,
-                    active_id,
-                ));
-                let cursor_rect_copy = frame.guards[active_pos].2;
-                let recovery_sample = self.services.runtime_smoke.as_ref().and_then(|smoke| {
-                    smoke.recovery_marker_sample(
-                        win_id,
-                        frame
-                            .guards
-                            .iter()
-                            .map(|(id, parser, _)| (*id, parser.grid(), frame_viewports.of(*id))),
-                    )
-                });
-                // Keep the widths on screen, then measure changed titles with the tab font right
-                // before drawing; hit-testing reads the stored widths of the frame on screen.
-                let drawn_tab_widths = tabs_mref.laid_out_widths();
-                // Prepare fonts first: a published fallback face invalidates placeholders and
-                // stored tab widths before anything is measured or planned.
-                let fonts = r.begin_frame_fonts();
-                r.measure_tab_widths(
-                    &fonts,
-                    tabs_mref,
-                    process_privileged,
-                    hold_tab_widths,
-                    Instant::now(),
-                );
-                r.set_render_timing_label("main");
-                // Acquisition order here is parser guards, then the echo slot: the marker takes the slot only
-                // inside enter and exit_at and releases it before the renderer runs, never across presentation.
-                if let Some(marker) = render_marker.as_ref() {
-                    marker.enter();
-                }
-                // The source owns the guards and media; they are released before presentation.
-                let sonicterm_gpu::core::FrameOutcome { outcome, receipts } = r.render_releasing(
-                    &fonts,
-                    super::visible_frame::HeldFrameSource {
-                        guards: std::mem::take(&mut frame.guards),
-                        custody: frame.custody.take(),
-                        images: std::mem::take(&mut frame.images),
-                        viewports: &frame_viewports,
-                        active: active_id,
-                        broadcast: &broadcast_participants,
-                        scrollbar_alpha: &scrollbar_alpha_map,
-                    },
-                    &self.theme,
-                    cursor_visible_now
-                        && !(self.interaction.command_palette.is_open()
-                            && self.interaction.palette_attached_window.is_none()),
-                    ws_selection_ref,
-                    ws_copy_mode_ref,
-                    tabs_mref,
-                    process_privileged,
-                    search,
-                    // Feed the palette only to its attached window;
-                    // `None` denotes main, and routing it elsewhere
-                    // would paint the overlay on the wrong window.
-                    self.interaction
-                        .palette_attached_window
-                        .is_none()
-                        .then_some(&mut self.interaction.command_palette),
-                    ws_ime_ref,
-                    frame_viewports.active,
-                    ws_notification_ref,
-                    ws_hovered_url_cells,
-                    ws_link_preview_ref,
-                );
-                // The renderer's return is read once, before either recorder works, and closes both.
-                let dispatch = frame.dispatch.take();
-                let returned_at =
-                    (render_marker.is_some() || dispatch.is_some()).then(Instant::now);
-                // An unwind skips the exit, leaving an unpaired enter that the analysis rejects.
-                if let (Some(marker), Some(returned_at)) = (render_marker.as_ref(), returned_at) {
-                    marker.exit_at(returned_at);
-                }
-                // The dispatch interval ends at the render call's return, in the rendered population.
-                if let (Some(dispatch), Some(returned_at)) = (dispatch, returned_at) {
-                    dispatch.rendered_at(returned_at);
-                }
-                // The frame now holds no guard and no timing; release it before the sources it borrowed.
-                drop(frame);
-                // Keep the new widths only if this frame reached the screen, so hit-testing
-                // matches the bar the user sees.
-                super::tab_widths::settle_tab_widths(tabs_mref, drawn_tab_widths, &outcome);
-                if let Some(recovery) = self.services.gpu_recovery.as_mut() {
-                    recovery.observe_frame(r.device_generation(), &outcome, Instant::now());
-                }
-                presented_receipts = receipts;
-                if let (Some(smoke), Some(sample)) =
-                    (self.services.runtime_smoke.as_mut(), recovery_sample.as_ref())
-                {
-                    smoke.observe_recovery_frame(win_id, r.device_generation(), sample, &outcome);
-                }
-                frame_completion = Some(super::redraw::FrameSettlement::of(&outcome));
-                // Map the typed outcome back to the compatibility result: only a
-                // failure or the device's first stopped frame is an error here.
-                if let Err(error) = outcome.into_render_result() {
-                    tracing::warn!("render error: {error}");
-                    if smoke_waiting_for_present {
-                        smoke_presented_count = Some(Err(RuntimeSmokeFailure::Present));
-                    }
-                } else if smoke_waiting_for_present {
-                    // When: `smoke_waiting_for_present` is true, retain the post-render native-present count.
-                    smoke_presented_count = Some(Ok(r.successful_frame_count()));
-                }
-                if let Some(smoke) = self.services.runtime_smoke.as_mut() {
-                    smoke.note_render_attempt();
-                }
-                if let Some(timer) = timing.as_mut() {
-                    timer.lap("render");
-                }
-                // A field that owns IME anchors to the caret this frame presented; a field
-                // whose caret is not on screen yet suppresses the terminal anchor.
-                let preedit = ws_ime_ref.map(|ime| ime.preedit()).unwrap_or("");
-                let field_ime = super::overlays::field_ime_anchor(
-                    r,
-                    self.interaction
-                        .palette_attached_window
-                        .is_none()
-                        .then_some(&self.interaction.command_palette),
-                    search,
-                    preedit,
-                );
-                super::frame_counters::note_search_present(
-                    self.frame_counters.as_mut(),
-                    tab_states_mref.get_mut(tab_idx),
-                    active_id,
-                    matches!(frame_completion, Some(super::redraw::FrameSettlement::Presented)),
-                    returned_at,
-                    |_| {
-                        matches!(field_ime, super::overlays::FieldImeAnchor::Field(_))
-                            && !(self.interaction.palette_attached_window.is_none()
-                                && self.interaction.command_palette.is_open())
-                    },
-                );
-                (cursor_copy, cursor_rect_copy, field_ime)
-            };
-            // refresh the OS-drag tab bar
-            // snapshot so cross-window drop hit-tests see the
-            // current layout. Cross-window drops read this; an
-            // empty registry means every drop resolves to
-            // `DroppedOnEmpty` instead of a concrete destination.
-            // (moved after the renderer borrow scope below)
-            // Tell the OS where the active text cursor lives so the
-            // IME candidate window (pinyin candidates, Japanese
-            // romaji selector, Korean Hangul composer) appears
-            // immediately below the cell being edited — not
-            // pinned to the top-left corner of the screen as
-            // happens when the area is never set.
-            if let Some(main_window) = main_window_for_ime {
-                let mut ws_ime_throttle_ref = ws_ime_throttle_ref;
-                if field_ime != super::overlays::FieldImeAnchor::Terminal {
-                    if let Some(throttle) = ws_ime_throttle_ref.as_deref_mut() {
-                        throttle.reset();
-                    }
-                }
-                if let super::overlays::FieldImeAnchor::Field(caret) = field_ime {
-                    // A palette or search field owns IME, so the candidate window follows the
-                    // caret this frame presented.
-                    let (pos, size) = super::overlays::field_ime_area(caret);
-                    main_window.set_ime_cursor_area(pos, size);
-                } else if field_ime == super::overlays::FieldImeAnchor::Pending {
-                    // When: `field_ime` is Pending, a field owns IME but its caret is unpresented; wait for the next frame.
-                } else if let Some(throttle) = ws_ime_throttle_ref {
-                    // When: ws_ime_throttle_ref is Some(throttle), use terminal cell IME geometry.
-                    if let Some([origin_x, origin_y]) = r.pane_grid_origin(active_id) {
-                        // IME follows the planned text origin rather than raw pane padding.
-                        let rect = sonicterm_ui::pane::Rect::new(
-                            origin_x,
-                            origin_y,
-                            cursor_pane_rect.w,
-                            cursor_pane_rect.h,
-                        );
-                        super::update_terminal_ime_cursor_area(
-                            throttle,
-                            (active_id, rect),
-                            cursor_rc,
-                            (r.cell_w, r.cell_h),
-                            (0.0, 0.0),
-                            |pos, size| main_window.set_ime_cursor_area(pos, size),
-                        );
-                    }
-                }
-            }
-        } else {
-            // When: the main window has no renderer, nothing renders; release the guards, then close the timing.
-            drop(frame);
+        if let Some(smoke) = self.services.runtime_smoke.as_mut() {
+            smoke.note_render_attempt();
         }
-        if let Some(facts) = status_facts {
-            // The frame copied focused-pane facts; the next loop pass refreshes the strip.
-            self.observe_status_pane(win_id, facts);
+        if let Some(timer) = timing.as_mut() {
+            timer.lap("render");
         }
-        if let Some(window) = self.main_mut() {
-            // A presented frame's receipts replace the pending set emptied at collection.
-            sources.store_presented(&mut window.pending_receipts, presented_receipts);
-        }
-        if let (Some(snapshot), Some(outcome)) = (frame_snapshot.as_ref(), frame_completion) {
-            self.complete_window_redraw(win_id, snapshot, outcome);
-        }
-        // Only a presented attempt emits its records, numbered by the main renderer's presented count.
-        let presented_seq =
-            matches!(frame_completion, Some(super::redraw::FrameSettlement::Presented))
-                .then(|| self.main_renderer().map(GpuRenderer::successful_frame_count))
-                .flatten();
-        self.commit_s10_candidates(s10_candidates, presented_seq);
         if let Some(presented) = smoke_presented_count {
             // When: `smoke_presented_count` contains `presented`, classify the marker-bearing frame.
             match presented {
@@ -988,9 +474,8 @@ impl App {
                 }
             }
         }
-        // refresh OS-drag tab bar snapshot
-        // for the main window. Outside the renderer borrow scope
-        // so the immutable self borrow doesn't conflict with `r`.
+        // Publish the current tab layout after the renderer borrow ends. Without a registered
+        // bar, cross-window drag hit-tests resolve every destination to `DroppedOnEmpty`.
         self.publish_main_window_tab_bar();
         if let Some(timer) = timing {
             timer.finish();

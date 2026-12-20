@@ -106,7 +106,7 @@ pub(super) fn spans_join_across_pane_border(
 /// Return the columns `[left, right)` of the pane that holds `column` of absolute `row`: the cells
 /// between the nearest pane borders on either side, or the grid's edges where there is none.
 pub(super) fn pane_columns_at(frame: &FrameRows<'_>, row: u64, column: u16) -> (u16, u16) {
-    let cols = frame.grid().cols;
+    let cols = frame.grid().cols();
     let border = |edge_column: &u16| pane_border_at(frame, row, *edge_column);
     let left = (0..column).rev().find(border).map_or(0, |edge_column| edge_column + 1);
     let right = (column..cols).find(border).unwrap_or(cols);
@@ -146,14 +146,14 @@ pub(super) fn wrap_joins_one_pane(frame: &FrameRows<'_>, upper_row: u64) -> bool
         // When: `upper_row` has no successor, no wrap leaves it.
         return false;
     };
-    let last_column = grid.cols.saturating_sub(1);
+    let last_column = grid.cols().saturating_sub(1);
     if pane_border_at(frame, upper_row, last_column) || pane_border_at(frame, lower_row, 0) {
         // When: a pane border fills `upper_row`'s last column or `lower_row`'s first, no text crosses the wrap.
         return false;
     }
     let (upper_left, _) = pane_columns_at(frame, upper_row, last_column);
     let (_, lower_right) = pane_columns_at(frame, lower_row, 0);
-    upper_left == 0 || lower_right == grid.cols
+    upper_left == 0 || lower_right == grid.cols()
 }
 
 /// Return the next visible row's segment of `upper`'s pane when `upper`'s text fills the pane's
@@ -165,7 +165,7 @@ pub(super) fn inferred_continuation_below(
 ) -> Option<PaneRowSegment> {
     let grid = frame.grid();
     let lower_row = upper.row.checked_add(1).filter(|row| *row < frame.view_end())?;
-    if (upper.left == 0 || upper.right == grid.cols)
+    if (upper.left == 0 || upper.right == grid.cols())
         && frame.row(lower_row)?.soft_wrapped_from_previous()
         && !wrap_joins_one_pane(frame, upper.row)
     {
@@ -196,7 +196,7 @@ pub(super) fn inferred_continuation_above(
 ) -> Option<PaneRowSegment> {
     let grid = frame.grid();
     let upper_row = lower.row.checked_sub(1).filter(|row| *row >= frame.view_top())?;
-    if (lower.left == 0 || lower.right == grid.cols)
+    if (lower.left == 0 || lower.right == grid.cols())
         && frame.row(lower.row)?.soft_wrapped_from_previous()
         && !wrap_joins_one_pane(frame, upper_row)
     {
@@ -225,12 +225,12 @@ pub(super) fn inferred_continuation_above(
 /// it relays only the active pane's directory, and the screen cannot show which pane holds the
 /// text: pane borders may be box drawing, ASCII or blank, or look like a program's own rule. So
 /// such text gets no directory there. The primary screen shows the reporting shell's own output.
-pub(super) fn relative_text_cwd(parser: &sonicterm_vt::vt::Parser) -> Option<Osc7Cwd> {
-    if parser.grid().is_alt() {
-        // When: parser.grid().is_alt(), the reported directory may belong to another pane, so none applies.
+pub(super) fn relative_text_cwd(frame: &FrameRows<'_>, cwd: Option<&Osc7Cwd>) -> Option<Osc7Cwd> {
+    if frame.grid().is_alt() {
+        // When: frame.grid().is_alt(), the reported directory may belong to another pane, so none applies.
         return None;
     }
-    parser.osc7_cwd().cloned()
+    cwd.cloned()
 }
 
 /// Report whether plain-text `spans` touch a pane edge that a multiplexer may have cut.
@@ -255,7 +255,7 @@ pub(super) fn spans_reach_cut_pane_edge(
     // `chain_rows` holds every row the scan joined, by a recorded wrap or an inferred pane-edge
     // continuation, so text continues past an edge exactly when the next chain row exists.
     let tail_pane_right =
-        (tail.end_col..grid.cols).find(|column| border(tail.row, *column)).unwrap_or(grid.cols);
+        (tail.end_col..grid.cols()).find(|column| border(tail.row, *column)).unwrap_or(grid.cols());
     let wrapped_below = chain_rows.contains(&(tail.row + 1));
     let tail_cut =
         !wrapped_below && (tail.end_col..tail_pane_right).all(|column| text(tail.row, column));
@@ -266,7 +266,7 @@ pub(super) fn spans_reach_cut_pane_edge(
     let wrapped_above = head.row.checked_sub(1).is_some_and(|above| chain_rows.contains(&above));
     let starts_line = head.row > view_top && !wrapped_above;
     let head_pane_right =
-        (head.end_col..grid.cols).find(|column| border(head.row, *column)).unwrap_or(grid.cols);
+        (head.end_col..grid.cols()).find(|column| border(head.row, *column)).unwrap_or(grid.cols());
     let head_cut = starts_line
         && (head_pane_left..head.start_col).all(|column| text(head.row, column))
         && head

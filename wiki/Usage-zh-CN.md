@@ -7,7 +7,7 @@
 从 [GitHub Releases](https://github.com/D0n9X1n/SonicTerm/releases) 下载当前平台的安装包：
 
 - macOS Apple Silicon：`SonicTerm-<tag>-mac-aarch64.dmg`
-- macOS Intel：`SonicTerm-<tag>-mac-x86_64.dmg`
+- macOS Intel（不提供支持，仅在发布时构建和测试）：`SonicTerm-<tag>-mac-x86_64.dmg`
 - Windows x64：`SonicTerm-<tag>-windows-x86_64.msi`
 - Linux x86_64：`SonicTerm-<tag>-linux-x86_64.deb` 或
   `SonicTerm-<tag>-linux-x86_64.tar.gz`
@@ -119,6 +119,10 @@ shell 不会重启。关闭分屏会关闭对应 PTY；关闭最后一个 pane �
 搜索覆盖活动窗格保留的回滚历史与当前屏幕，不只覆盖可见行。修改查询后优先选中当前视口中
 的第一个匹配；若没有，则选中视口下方的下一个匹配，或上方最后一个匹配。计数使用完整匹配
 列表：上方四个、当前一个、下方两个时显示 `5/7`。
+
+较快完成的搜索可以同时显示匹配项和总数。如果扫描仍在继续，即使终端没有新输出，视口内的
+匹配项也可以先显示，此时计数器显示 `…`。只有完整的匹配
+列表才能用于计数和循环导航。等待期间，搜索会记住最后一次导航的方向。编辑查询会取消该请求。
 
 搜索读取每个单元格保存的完整文本，包括组合符号和其它零宽字符。子串模式先把查询和每个单元格的
 文本转换为 NFC，再在不区分大小写时转为小写，因此预组合的 `é` 与 `e` 后接 U+0301 可以互相

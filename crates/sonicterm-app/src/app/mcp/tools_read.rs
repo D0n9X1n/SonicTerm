@@ -1,8 +1,8 @@
 //! The read tools: `list_panes`, `read_pane` and `wait_for`; `search_pane` and `command_history`
 //! live in `history.rs`.
 //!
-//! The event loop only resolves panes to handles ([`LoopCall`]); everything else here runs on
-//! the connection's worker thread: bounded parser reads, regex matching and serialization.
+//! The event loop resolves panes and optional device diagnostics. The connection worker
+//! performs bounded parser reads, regex matching and serialization.
 
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -47,7 +47,7 @@ pub(crate) fn call(
     let empty = json!({});
     let arguments = params.get("arguments").unwrap_or(&empty);
     let mut result = match name {
-        "list_panes" => list_panes(shared, caller, scope),
+        "list_panes" => list_panes(shared, caller, scope, arguments["include_memory"] == true),
         "read_pane" => read_pane_tool(shared, arguments, scope),
         "wait_for" => wait_for(shared, arguments, scope),
         "search_pane" => history::search_pane_tool(shared, arguments, scope),
@@ -88,17 +88,16 @@ pub(crate) fn resolve(
     }
 }
 
-/// `list_panes`: the loop resolves the panes; titles, directories and sizes are read here with
-/// one bounded attempt per parser.
-fn list_panes(shared: &McpShared, caller: &Caller, scope: &CallScope) -> Value {
-    let entries = match shared.ask(LoopCall::ListPanes, scope) {
-        LoopReply::Panes(entries) => entries,
+/// Resolve panes on the loop, then read their live fields under a shared parser budget.
+fn list_panes(shared: &McpShared, caller: &Caller, scope: &CallScope, memory: bool) -> Value {
+    let (entries, metal) = match shared.ask(LoopCall::ListPanes { include_memory: memory }, scope) {
+        LoopReply::Panes(entries, metal) => (entries, metal),
         LoopReply::Refused(code, message) => {
-            // When: the loop `Refused` the request, its `code` and `message` are the result.
+            // When: Refused carries the loop's reason, preserve its code and message for the client.
             return tool_error(code, &message);
         }
         _ => {
-            // When: the `ask` answered with any other `LoopReply`, it does not fit the question.
+            // When: the ask answered with another LoopReply, it cannot supply a pane listing.
             return tool_error("internal", "unexpected reply");
         }
     };
@@ -108,21 +107,24 @@ fn list_panes(shared: &McpShared, caller: &Caller, scope: &CallScope) -> Value {
     // One byte budget for every pane's program-supplied text, so many long values share it.
     let mut text_budget = ReplyBudget::new();
     let status_text = shared.program_status_text();
+    // Use one scope for the reply budget, the reported permission and the optional field.
+    let read = shared.read();
     let live = |session| shared.sessions.contains(session);
     let self_pane = caller.self_pane.filter(|id| entries.iter().any(|entry| entry.pane_id == *id));
     let listing = |panes: Vec<Value>, partial: bool, truncated_panes: usize| {
-        tool_result(
-            &format!("{} pane(s)", panes.len()),
-            json!({
-                "self_pane_id": self_pane.map(|id| id.to_string()),
-                "instance_pid": std::process::id(),
-                "control": super::lifecycle::control_name(shared.control()),
-                "read": shared.read().as_str(),
-                "partial": partial,
-                "truncated_panes": truncated_panes,
-                "panes": panes,
-            }),
-        )
+        let mut content = json!({
+            "self_pane_id": self_pane.map(|id| id.to_string()),
+            "instance_pid": std::process::id(),
+            "control": super::lifecycle::control_name(shared.control()),
+            "read": read.as_str(),
+            "partial": partial,
+            "truncated_panes": truncated_panes,
+            "panes": panes,
+        });
+        if memory && read == super::McpRead::Any {
+            content["metal_current_allocated_bytes"] = json!(metal);
+        }
+        tool_result(&format!("{} pane(s)", panes.len()), content)
     };
     // The whole result stays within its bound: the result without panes, with `false` and every
     // count at its widest (the summary's digits added), leaves the room the pane records may take.
@@ -184,8 +186,8 @@ fn pane_summary(
         pane["details"] = json!("skipped");
         return pane;
     }
-    let Some(guard) = entry.parser.try_lock_for(wait) else {
-        // When: `try_lock_for` misses, the pane is listed without its live details.
+    let Some(guard) = entry.try_parser_for(wait) else {
+        // When: `try_parser_for` misses, the pane is listed without its live details.
         pane["busy"] = json!(true);
         return pane;
     };
@@ -301,7 +303,7 @@ pub(crate) fn read_with_generation(
     let generation = entry.output_generation.load(Ordering::Acquire);
     #[cfg(test)]
     READ_HOOK.with_borrow(|hook| hook.as_ref().map(|hook| hook()));
-    let mut snapshot = read_pane(&entry.parser, mode, limits);
+    let mut snapshot = read_pane(entry, mode, limits);
     // The JSON is built after the parser was released; each line's text moves into it, and the
     // snapshot keeps its row tokens and counts for the caller's summary.
     let lines = snapshot.lines.iter_mut().map(|line| std::mem::take(&mut line.text)).collect();
@@ -863,8 +865,8 @@ pub(crate) fn inspect(
         }
         return check;
     }
-    let Some(guard) = entry.parser.try_lock_for(super::read::PARSER_WAIT) else {
-        // When: `try_lock_for` misses within `PARSER_WAIT`, the scan waits for the next check.
+    let Some(guard) = entry.try_parser_for(super::read::PARSER_WAIT) else {
+        // When: `try_parser_for` misses within `PARSER_WAIT`, the scan waits for the next check.
         return TailCheck::Busy;
     };
     let grid = guard.grid();
@@ -938,7 +940,7 @@ fn match_tail(
     regex: &regex::Regex,
     after: Option<RowToken>,
 ) -> (TailCheck, Option<super::scan::ScanCursor>) {
-    let snapshot = read_pane(&entry.parser, ReadMode::Tail, ReadLimits::clamped(None, None));
+    let snapshot = read_pane(entry, ReadMode::Tail, ReadLimits::clamped(None, None));
     // The scan rereads the tail's newest line, which output may still extend; a pane with no text
     // yet reads from its oldest row, so output written anywhere on the screen is scanned. Rows
     // above the cursor were examined and can no longer change; the cursor's row and below may.

@@ -139,7 +139,12 @@ pub(in crate::app) fn attach_idle_pty(app: &mut App, window: WindowId, pane: u64
 
 #[cfg(any(windows, unix))]
 pub(in crate::app) fn input_test_app() -> (InputTestApp, WindowId, u64) {
-    let mut app = InputTestApp(App::new(Theme::default(), Config::default(), Keymap::default()));
+    seed_input_app(App::new(Theme::default(), Config::default(), Keymap::default()))
+}
+
+#[cfg(any(windows, unix))]
+fn seed_input_app(app: App) -> (InputTestApp, WindowId, u64) {
+    let mut app = InputTestApp(app);
     let pane = app.__test_seed_tab("input");
     let window = app.registry.main_window_id.unwrap();
     attach_idle_pty(&mut app, window, pane);
@@ -149,7 +154,22 @@ pub(in crate::app) fn input_test_app() -> (InputTestApp, WindowId, u64) {
 /// Main, child, and sibling windows retain independent real PTYs for admission assertions.
 #[cfg(any(windows, unix))]
 pub(in crate::app) fn input_test_windows() -> (InputTestApp, [(WindowId, u64); 3]) {
-    let (mut app, main, main_pane) = input_test_app();
+    add_input_windows(input_test_app())
+}
+
+/// Install private pools before even the main pane can take a parser or media handle.
+#[cfg(any(windows, unix))]
+pub(in crate::app) fn private_input_test_windows() -> (InputTestApp, [(WindowId, u64); 3]) {
+    let app = App::new(Theme::default(), Config::default(), Keymap::default())
+        .with_capture_staging_pool(sonicterm_vt::vt::CaptureStagingPool::new())
+        .with_inline_media_pool(crate::app::media::InlineMediaPool::new());
+    add_input_windows(seed_input_app(app))
+}
+
+#[cfg(any(windows, unix))]
+fn add_input_windows(
+    (mut app, main, main_pane): (InputTestApp, WindowId, u64),
+) -> (InputTestApp, [(WindowId, u64); 3]) {
     let child = app.__test_seed_child_window(&["child"]);
     let sibling = app.__test_seed_child_window(&["sibling"]);
     let child_pane = app.registry.windows[&child].tab_states[0].active_pane;

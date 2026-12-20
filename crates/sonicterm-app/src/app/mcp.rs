@@ -121,6 +121,8 @@ pub(crate) struct PaneEntry {
     pub(crate) creator: agents::PaneOwner,
     /// The pane's parser, read with one bounded attempt.
     pub(crate) parser: Arc<Mutex<Parser>>,
+    /// A late release still needs the proxy after the server has stopped accepting requests.
+    server: Option<Arc<McpShared>>,
     /// Bumped after each batch of output; read without any lock.
     pub(crate) output_generation: Arc<AtomicU64>,
     /// The process's exit status once known.
@@ -180,6 +182,12 @@ pub(crate) struct McpShared {
     wake_pending: AtomicBool,
     /// Wakes the event loop; `None` in tests, where the inbox is drained directly.
     proxy: Mutex<Option<EventLoopProxy<UserEvent>>>,
+    /// Headless tests observe actual event submissions without starting a native event loop.
+    #[cfg(test)]
+    events: OnceLock<SyncSender<UserEvent>>,
+    /// Probe the real parser synchronously at the headless send boundary, before delivery can race it.
+    #[cfg(test)]
+    probe_on_send: OnceLock<Arc<Mutex<Parser>>>,
     /// Live connections, at most `connection_limit`.
     pub(crate) connections: AtomicU64,
     /// The most connections served at once; a further one is refused. A change applies to new
@@ -237,6 +245,10 @@ impl McpShared {
             stopped: AtomicBool::new(false),
             wake_pending: AtomicBool::new(false),
             proxy: Mutex::new(proxy),
+            #[cfg(test)]
+            events: OnceLock::new(),
+            #[cfg(test)]
+            probe_on_send: OnceLock::new(),
             connections: AtomicU64::new(0),
             connection_limit: AtomicU64::new(MAX_CONNECTIONS as u64),
             pending_notices: Arc::new(AtomicU64::new(0)),
@@ -398,11 +410,24 @@ impl McpShared {
             // When: `wake_pending` was already set, a queued wake-up will drain this request too.
             return true;
         }
+        self.post_event(UserEvent::McpRequest)
+    }
+
+    /// Share the Windows-safe proxy lock, not the MCP inbox token, with parser release notices.
+    fn post_event(&self, event: UserEvent) -> bool {
+        #[cfg(test)]
+        if let Some(events) = self.events.get() {
+            // When: headless tests install events, its bounded channel models accepted and refused sends.
+            if let Some(parser) = self.probe_on_send.get() {
+                assert!(parser.try_lock().is_some(), "parser still locked at release send");
+            }
+            return events.try_send(event).is_ok();
+        }
         let proxy = self.proxy.lock();
         match proxy.as_ref() {
-            Some(proxy) => proxy.send_event(UserEvent::McpRequest).is_ok(),
-            // Without a proxy (tests), the test drains the inbox itself.
-            None => true,
+            Some(proxy) => proxy.send_event(event).is_ok(),
+            // Headless callers drain the MCP inbox directly, but a release has no such fallback.
+            None => matches!(event, UserEvent::McpRequest),
         }
     }
 

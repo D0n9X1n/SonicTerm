@@ -83,6 +83,10 @@ impl App {
                         for pane in panes.into_panes() {
                             self.retire_pane(pane);
                         }
+                        // No in-process transfer will refresh the tab selected by close.
+                        if let Some(window) = self.registry.windows.get_mut(&source_window) {
+                            window.reconcile_display_views();
+                        }
                     }
                 }
                 tracing::info!(

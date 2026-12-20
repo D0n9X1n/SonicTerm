@@ -33,6 +33,7 @@ fn run_parses_every_flag_in_any_order_after_the_id() {
         counters: false,
         harness_hash: Some("0a1B2c".into()),
         scratch: "/tmp/perf-s2".into(),
+        matrix: None,
         capture_delivery: false,
     };
     assert_eq!(full, Ok(expected));
@@ -45,11 +46,203 @@ fn run_parses_every_flag_in_any_order_after_the_id() {
         counters: false,
         harness_hash: None,
         scratch: "/tmp/perf-s1".into(),
+        matrix: None,
         capture_delivery: false,
     };
     assert_eq!(parse_run(&args(&["S1", "/tmp/perf-s1"])), Ok(plain));
     let trailing = parse_run(&args(&["S1", "/tmp/perf-s1", "--short"]));
     assert!(matches!(trailing, Ok(RunArgs { short: true, .. })));
+}
+
+/// The checkpoint launches one controlled shell for each new owner. The retained window reuses
+/// its original shell; its second input cannot be counted as a fresh process launch.
+#[test]
+fn startup_checkpoint_keeps_private_shells_and_the_spawn_control() {
+    use crate::scenarios::{Driver, Step, Workload};
+    let plan = scenarios::plan_for("S1", "startup", true, Host::Posix).unwrap();
+    assert_eq!(plan.roles, vec![Workload::IdleShell; 4]);
+    assert!(matches!(plan.steps.as_slice(), [Step::Checkpoint("end")]));
+    assert!(scenarios::plan_for("S1", "startup", true, Host::Windows).is_none());
+    assert!(scenarios::plan_for("S1", "startup", false, Host::Posix).is_none());
+    assert!(!scenarios::find("S1").unwrap().variants.contains(&"startup"));
+    let nonce = "0123456789abcdef";
+    let script = crate::workload::role_script(&plan, "/tmp/startup", nonce);
+    // The real shell emits its own prompt, without waiting for the driver's polling interval.
+    let session = script.find("mv \"$scratch/sessions/").unwrap();
+    let prompt = script.find("export PS1=").unwrap();
+    assert!(session < prompt && script[prompt..].contains(nonce));
+    assert!(script[prompt..].contains("exec /bin/zsh -f"));
+    assert!(!script[..prompt].contains("$scratch/acks/"));
+    assert!(!script[..prompt].contains("$scratch/go/"));
+    for (variant, cadence) in [("default", 0), ("spawn", 10)] {
+        let control = scenarios::plan_for("S2", variant, true, Host::Posix).unwrap();
+        let Step::Phase(phase) = &control.steps[0] else { panic!("missing typing control") };
+        assert!(matches!(phase.driver, Driver::Typing {
+            chars: 200, per_second: 10, spawn_every, ..
+        } if spawn_every == cadence));
+    }
+}
+
+/// Each libtest child has its own runner identity; no other test sees hosted admission flags.
+#[test]
+fn startup_parser_requires_a_hosted_managed_checkpoint() {
+    const CHILD: &str = "SONICTERM_TEST_STARTUP_PARSER";
+    let Ok(mode) = std::env::var(CHILD) else {
+        let name = concat!(module_path!(), "::startup_parser_requires_a_hosted_managed_checkpoint");
+        let test = name.split_once("::").unwrap().1;
+        for (mode, actions, runner) in [
+            ("hosted", "true", "github-hosted"),
+            ("private", "true", "self-hosted"),
+            ("local", "false", "github-hosted"),
+        ] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([test, "--exact"])
+                .env(CHILD, mode)
+                .env("GITHUB_ACTIONS", actions)
+                .env("RUNNER_ENVIRONMENT", runner)
+                .output()
+                .unwrap();
+            let report = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && report.contains("1 passed"), "{mode}: {report}");
+        }
+        return;
+    };
+    let hash = "a9".repeat(32);
+    let valid = args(&[
+        "S1",
+        "--variant",
+        "startup",
+        "--short",
+        "--managed",
+        "--harness-hash",
+        &hash,
+        "scratch",
+    ]);
+    let parse = |command: &[String]| parse_run_on(command, Host::Posix);
+    assert_eq!(parse_run_on(&valid, Host::Windows).unwrap_err(), "S1 has no variant startup");
+    if mode != "hosted" || !cfg!(target_os = "macos") {
+        assert_eq!(parse(&valid).unwrap_err(), "S1 has no variant startup");
+        return;
+    }
+    let request = parse(&valid).unwrap();
+    assert_eq!((request.scenario, request.variant), ("S1", "startup"));
+    assert!(request.short && request.managed && !request.capture_delivery);
+    assert_eq!(request.harness_hash.as_ref(), Some(&hash));
+    let refusal = "startup requires a short managed run with a full harness hash";
+    let mut other = valid.clone();
+    other[0] = "S2".into();
+    assert_eq!(parse(&other).unwrap_err(), "S2 has no variant startup");
+    for flag in ["--short", "--managed", "--harness-hash"] {
+        let mut command = valid.clone();
+        command.retain(|arg| arg != flag && !(flag == "--harness-hash" && arg == &hash));
+        assert_eq!(parse(&command).unwrap_err(), refusal, "{flag}");
+    }
+    for bad in [hash[..63].to_owned(), format!("{hash}0"), hash.to_uppercase()] {
+        let mut command = valid.clone();
+        command[6] = bad;
+        assert_eq!(parse(&command).unwrap_err(), refusal);
+    }
+    let mut nonhex = valid.clone();
+    nonhex[6] = "g".repeat(64);
+    assert!(parse(&nonhex).unwrap_err().ends_with("is not hex"));
+    let mut capture = valid.clone();
+    capture.insert(capture.len() - 1, "--capture-delivery".into());
+    assert_eq!(parse(&capture).unwrap_err(), refusal);
+    let mut laps = valid.clone();
+    laps.push("--laps".into());
+    assert!(parse(&laps).unwrap().laps);
+    laps.push("--counters".into());
+    if cfg!(feature = "perf-counters") {
+        assert_eq!(parse(&laps).unwrap_err(), refusal);
+        let mut counters = valid;
+        counters.push("--counters".into());
+        assert!(parse(&counters).unwrap().counters);
+    } else {
+        assert!(parse(&laps).unwrap_err().contains("lacks the perf-counters feature"));
+    }
+}
+
+/// The dedicated command is hosted, full, timed and managed only; it never extends the catalog.
+#[test]
+fn pane_matrix_admits_only_the_exact_hosted_command() {
+    let hash = "af".repeat(32);
+    let command = args(&["4:multiple", "--managed", "--harness-hash", &hash, "/tmp/matrix"]);
+    let request = parse_matrix(&command, false, true).unwrap();
+    assert!(request.managed && !request.short && !request.laps && !request.counters);
+    assert_eq!(request.matrix.unwrap().name(), "4:multiple");
+    assert!(!scenarios::list_json().contains("matrix"));
+    assert!(parse_run(&command).is_err());
+    assert!(parse_matrix(&command, true, true).is_err());
+    assert!(parse_matrix(&command, false, false).is_err());
+    for flag in ["--short", "--laps", "--alloc", "--counters", "--capture-delivery", "--variant"] {
+        let mut bad = command.clone();
+        bad.push(flag.into());
+        assert!(parse_matrix(&bad, false, true).is_err());
+    }
+    for index in 0..command.len() {
+        let mut bad = command.clone();
+        bad.remove(index);
+        assert!(parse_matrix(&bad, false, true).is_err());
+    }
+    for invalid in ["ab", &"FF".repeat(32), &"gg".repeat(32)] {
+        let mut bad = command.clone();
+        bad[3] = invalid.into();
+        assert!(parse_matrix(&bad, false, true).is_err());
+    }
+}
+
+/// The foreground is role one in splits. The matrix reuses the full wide setups and control plans.
+#[test]
+fn pane_matrix_selects_only_physical_loads_and_full_control_workloads() {
+    use crate::scenarios::{Driver, Step, Workload};
+    let parse = |name: &str| {
+        parse_matrix(
+            &args(&[name, "--managed", "--harness-hash", &"af".repeat(32), "/tmp/run"]),
+            false,
+            true,
+        )
+    };
+    for bad in [
+        "",
+        "1:one",
+        "2:multiple",
+        "1:multiple",
+        "3:all",
+        "02:one",
+        "64:quiet",
+        "2:control-S2",
+        "1:unknown",
+    ] {
+        assert!(parse(bad).is_err(), "{bad}");
+    }
+    for count in [1, 2, 4, 8, 16, 32] {
+        for (load, writers) in [("quiet", 0), ("one", 1), ("multiple", 2), ("all", count)] {
+            let name = format!("{count}:{load}");
+            if writers >= count && load != "all" {
+                assert!(parse(&name).is_err());
+                continue;
+            }
+            let cell = parse(&name).unwrap().matrix.unwrap();
+            let plan = cell.plan();
+            assert_eq!(cell.name(), name);
+            assert_eq!(plan.roles.len(), count);
+            assert_eq!(
+                plan.roles.iter().filter(|role| **role == Workload::SustainedFlood).count(),
+                writers
+            );
+            assert_eq!(plan.roles[cell.foreground()] == Workload::SustainedFlood, load == "all");
+            assert!(matches!(&plan.steps[0], Step::Phase(phase) if matches!(phase.driver,
+                Driver::Typing { role, chars: 600, .. } if role == usize::from(count > 1))));
+        }
+    }
+    for scenario in ["S2", "S3"] {
+        let cell = parse(&format!("1:control-{scenario}")).unwrap().matrix.unwrap();
+        let plan = cell.plan();
+        let control = scenarios::plan(scenario, "default", false).unwrap();
+        assert_eq!(plan.scenario, scenario);
+        assert_eq!(plan.roles, control.roles);
+        assert_eq!(plan.steps, control.steps);
+    }
 }
 
 #[test]

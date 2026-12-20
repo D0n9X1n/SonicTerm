@@ -550,6 +550,9 @@ impl GpuRenderer {
             layers.batches.overlay_quads,
             layers.batches.overlay_glyphs,
         );
+        // Keep the slice reserved through submit. Early exit drops it locally; a stopped device
+        // cannot issue more draws and a rebind installs an independent pipeline.
+        let upload = self.present_pipeline.pending_upload.take();
         self.frame_blitter.copy(&self.device, &mut encoder, &self.frame_view, &view);
         if let Some(probe) = self.fault_frame_probe.as_ref() {
             // The armed frame fault adds an invalid command, so this submission fails validation.
@@ -564,6 +567,10 @@ impl GpuRenderer {
             // When: `presents` is false, submission stopped the device; the texture is dropped.
             drop(frame);
             return Ok(self.rendering_unavailable());
+        }
+        if let Some(lease) = upload {
+            // Queue progress releases only this slice. No polling or device calls in the callback.
+            self.queue.on_submitted_work_done(move || drop(lease));
         }
         frame_scope.set_operation("render.present");
         self.present_calls = self.present_calls.saturating_add(1);

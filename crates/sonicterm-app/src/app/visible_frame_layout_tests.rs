@@ -3,6 +3,212 @@
 use super::super::visible_frame_tests::*;
 use super::*;
 
+thread_local! {
+    // Count id validation separately from the lookups that lend fresh live handles.
+    static EXISTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// In the test binary only, count the two operations normally reached through PaneMap's
+// Deref. Delegate to the same backing map; a missing pane must still fail real validation.
+impl crate::app::PaneMap {
+    pub(in crate::app) fn contains_key(&self, id: &u64) -> bool {
+        EXISTS.set(EXISTS.get() + 1);
+        HashMap::contains_key(self, id)
+    }
+
+    pub(in crate::app) fn get(&self, id: &u64) -> Option<&crate::app::PaneState> {
+        LOOKUPS.set(LOOKUPS.get() + 1);
+        HashMap::get(self, id)
+    }
+}
+
+/// A debug hit independently validates every leaf in the fresh-layout oracle. Charge those
+/// probes only to the oracle, never to the membership check under test.
+fn capture_probes(
+    app: &mut App,
+    owner: WindowId,
+    child: bool,
+    leaves: usize,
+) -> (VisibleFrameSources, usize) {
+    use crate::app::tab_tree::HITS;
+    let hits = HITS.get();
+    EXISTS.set(0);
+    LOOKUPS.set(0);
+    let frame = sources(app, owner, child).unwrap();
+    let oracle = if cfg!(debug_assertions) { (HITS.get() - hits) * leaves } else { 0 };
+    assert_eq!(LOOKUPS.get(), frame.entries.len(), "one fresh lookup per visible handle");
+    (frame, EXISTS.get().checked_sub(oracle).expect("debug oracle visits every leaf"))
+}
+
+/// Small headless panes keep a large hidden-tab fixture independent of native PTYs and media.
+fn layout_pane(app: &App) -> crate::app::PaneState {
+    let parser =
+        Parser::new_with_staging_pool(Grid::new(8, 3), None, Arc::clone(&app.capture_staging_pool));
+    crate::app::PaneState::new_with_media_pool(
+        Arc::new(Mutex::new(parser)),
+        None,
+        &app.inline_media_pool,
+    )
+}
+
+/// A stable hit needs no membership walk. Changing even an inactive member costs one
+/// active-tree validation, not a walk of all hidden tabs, and establishes the next proof.
+#[test]
+fn layout_membership_probes_only_on_change_in_both_roles() {
+    let mut readings = Vec::new();
+    for child in [false, true] {
+        for visible in [1, 4, 32] {
+            let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+            app.__test_seed_tab("main");
+            let owner = if child {
+                app.__test_seed_child_window(&["child"])
+            } else {
+                app.registry.main_window_id.unwrap()
+            };
+            let mut ids = vec![app.registry.windows[&owner].tab_states[0].active_pane];
+            for index in 1..visible + 100 {
+                let id = next_pane_id();
+                let pane = layout_pane(&app);
+                let window = app.registry.windows.get_mut(&owner).unwrap();
+                window.panes.attach_new(id, pane);
+                if index < visible {
+                    assert!(window.tab_states[0].tree.split(ids[index / 2], Direction::Right, id));
+                    ids.push(id);
+                } else {
+                    window
+                        .tabs
+                        .insert_inactive(window.tab_states.len(), crate::app::Tab::new("hidden"));
+                    window.tab_states.push(TabState::new(PaneTree::leaf(id), id));
+                }
+            }
+            let state = &app.registry.windows[&owner];
+            assert_eq!((state.tabs.len(), state.panes.len()), (101, visible + 100));
+            let hidden = state.tab_states[100].active_pane;
+            let (cold, checks) = capture_probes(&mut app, owner, child, visible);
+            assert_eq!((cold.entries.len(), checks), (visible, visible));
+            let mut warm = [0; 3];
+            for count in &mut warm {
+                let (frame, checks) = capture_probes(&mut app, owner, child, visible);
+                assert!(frame.scrollbar_rects().eq(cold.scrollbar_rects()));
+                *count = checks;
+            }
+            let panes = &mut app.registry.windows.get_mut(&owner).unwrap().panes;
+            let detached = panes.detach(hidden).unwrap();
+            assert!(panes.attach(detached).is_ok());
+            let (_, changed) = capture_probes(&mut app, owner, child, visible);
+            let (_, repeated) = capture_probes(&mut app, owner, child, visible);
+            readings.push((child, visible, warm, changed, repeated));
+        }
+    }
+    assert!(
+        readings.iter().all(|&(_, visible, warm, changed, repeated)| {
+            warm == [0; 3] && changed == visible && repeated == 0
+        }),
+        "(child, visible, warm, changed, repeated): {readings:?}"
+    );
+}
+
+/// A different map in the same window can have the same cardinality and visible pane but
+/// lack the zoom-hidden leaf. A failed validation must never certify that map for a retry.
+#[test]
+fn layout_membership_rejects_foreign_and_missing_zoom_hidden_panes() {
+    use crate::app::PaneMap;
+    for child in [false, true] {
+        let (mut app, owner, hidden, active, inactive) = fixture(child, true);
+        let (initial, checks) = capture_probes(&mut app, owner, child, 2);
+        assert_eq!((initial.active_id(), checks), (active, 2));
+        let foreign = PaneMap::founding(HashMap::from([
+            (active, layout_pane(&app)),
+            (inactive, layout_pane(&app)),
+            (next_pane_id(), layout_pane(&app)),
+        ]));
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        assert_eq!(window.panes.len(), foreign.len());
+        let original = std::mem::replace(&mut window.panes, foreign);
+        let missing = FrameUnavailable::StructuralInvalid(LayoutInvalid::MissingPane(hidden));
+        for _ in 0..2 {
+            LOOKUPS.set(0);
+            assert_eq!(sources(&mut app, owner, child).err(), Some(missing));
+            assert_eq!(LOOKUPS.get(), 0, "no visible handle before complete validation");
+        }
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        window.panes = original;
+        assert_eq!(sources(&mut app, owner, child).unwrap().active_id(), active);
+        let panes = &mut app.registry.windows.get_mut(&owner).unwrap().panes;
+        let removed = panes.remove_for_test(&hidden).unwrap();
+        assert_eq!(sources(&mut app, owner, child).err(), Some(missing));
+        let panes = &mut app.registry.windows.get_mut(&owner).unwrap().panes;
+        assert!(panes.insert_for_test(hidden, removed).is_none());
+        assert_eq!(capture_probes(&mut app, owner, child, 2).1, 2);
+        assert_eq!(capture_probes(&mut app, owner, child, 2).1, 0);
+    }
+}
+
+/// The proof covers IDs only. Every capture must read the current viewport and live parser
+/// and image handles, even if a same-ID replacement leaves the tree and geometry unchanged.
+#[test]
+fn layout_membership_keeps_live_handles_and_viewport_fresh() {
+    for child in [false, true] {
+        let (mut app, owner, _, active, _) = fixture(child, false);
+        let pane = &app.registry.windows[&owner].panes[&active];
+        let parser_refs = Arc::strong_count(&pane.parser);
+        let image_refs = Arc::strong_count(&pane.inline_images);
+        let (first, _) = capture_probes(&mut app, owner, child, 2);
+        let pane = app.registry.windows.get_mut(&owner).unwrap().panes.get_mut(&active).unwrap();
+        pane.parser.lock().advance(b"old\r\nline\r\nnext\r\nlast");
+        pane.pin_viewport_top(Some(0));
+        let (second, checks) = capture_probes(&mut app, owner, child, 2);
+        let entry = &second.entries[second.active_pos];
+        assert_eq!(checks, 0);
+        assert_eq!(entry.viewport_top_abs, Some(0));
+        assert_eq!(
+            entry.viewport_anchor.write_generation(),
+            app.registry.windows[&owner].panes[&active].viewport_anchor.write_generation()
+        );
+        assert_eq!(entry.parser.lock().grid().scrollback_len(), 1);
+        assert_eq!(first.entries[first.active_pos].viewport_top_abs, None);
+        drop((first, second));
+        // The cache stays warm but must not retain any parser or media handle of its own.
+        let pane = &app.registry.windows[&owner].panes[&active];
+        assert_eq!(Arc::strong_count(&pane.parser), parser_refs);
+        assert_eq!(Arc::strong_count(&pane.inline_images), image_refs);
+        let replacement = layout_pane(&app);
+        replacement.parser.lock().advance(b"new");
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        let old = window.panes.insert_for_test(active, replacement).unwrap();
+        let (current, checks) = capture_probes(&mut app, owner, child, 2);
+        assert_eq!(checks, 2);
+        let entry = &current.entries[current.active_pos];
+        let live = &app.registry.windows[&owner].panes[&active];
+        assert!(Arc::ptr_eq(&entry.parser, &live.parser));
+        assert!(Arc::ptr_eq(&entry.images, &live.inline_images));
+        assert!(!Arc::ptr_eq(&entry.parser, &old.parser));
+        assert!(!Arc::ptr_eq(&entry.images, &old.inline_images));
+        assert_eq!(entry.viewport_top_abs, None);
+        assert_eq!(entry.parser.lock().grid().row(0)[0].ch, 'n');
+        assert_eq!(capture_probes(&mut app, owner, child, 2).1, 0);
+    }
+}
+
+/// A real transfer moves the warm tree without changing its geometry. Destination membership
+/// must still be validated once, including the hidden sibling, before lending the layout again.
+#[test]
+fn layout_membership_revalidates_a_transferred_tab_at_identical_geometry() {
+    let (mut app, main, _, active, _) = fixture(false, true);
+    let child = app.__test_seed_child_window(&["destination"]);
+    let outer = Rect::new(0.0, 0.0, 400.0, 120.0);
+    assert!(app.__test_set_child_pane_viewport(child, outer, 10.0, 20.0));
+    let (before, _) = capture_probes(&mut app, main, false, 2);
+    assert_eq!(capture_probes(&mut app, main, false, 2).1, 0);
+    app.transfer_tab(None, 0, Some(child), 1).expect("transfer to child");
+    let (moved, checks) = capture_probes(&mut app, child, true, 2);
+    assert_eq!((moved.tab_index, moved.active_id(), checks), (1, active, 2));
+    assert!(moved.scrollbar_rects().eq(before.scrollbar_rects()));
+    assert!(Arc::ptr_eq(&moved.entries[0].parser, &before.entries[0].parser));
+    assert_eq!(capture_probes(&mut app, child, true, 2).1, 0);
+}
+
 /// Parser and media barriers in inactive tabs and zoom-hidden siblings never block either role.
 #[test]
 fn hidden_parser_and_image_barriers_do_not_block_visible_assembly_in_either_role() {
@@ -277,6 +483,84 @@ fn scheduling_snapshot_slot_precedes_every_collection_lock() {
     }
 }
 
+/// On a cache miss only the uniqueness set may allocate during validation. Build the actual
+/// rectangles first and compare the returned storage and active index to a fresh tree walk.
+#[test]
+fn layout_validation_reuses_rects_and_allocates_at_most_one_set() {
+    let outer = Rect::new(12.0, 8.0, 2048.0, 768.0);
+    // Count leaves, not rectangles: a zoomed layout still validates its hidden siblings.
+    let costs = [1, 2, 3, 4, 5, 32].map(|leaf_count| {
+        let mut tree = PaneTree::leaf(1);
+        for pane_id in 2..=leaf_count {
+            assert!(tree.split(pane_id / 2, Direction::Right, pane_id));
+        }
+        let leaves = tree.leaves();
+        assert_eq!(leaves.len() as u64, leaf_count);
+        let active = leaves[leaves.len() / 2];
+        [false, true].map(|zoomed| {
+            if zoomed {
+                assert!(tree.toggle_zoom(active));
+            }
+            let zoom = tree.zoomed_pane_id();
+            assert_eq!(zoom, zoomed.then_some(active));
+            let rects = tree.layout(outer);
+            let storage = (rects.as_ptr(), rects.capacity());
+            let exists = |pane_id| (1..=leaf_count).contains(&pane_id);
+            let counter = crate::lib_tests::CountAllocations::start();
+            let result = validate_layout(&leaves, rects, active, zoom, exists);
+            let allocations = counter.count();
+            drop(counter);
+
+            let valid = result.unwrap();
+            let fresh = tree.layout(outer);
+            assert_eq!(valid.rects, fresh);
+            assert_eq!((valid.rects.as_ptr(), valid.rects.capacity()), storage);
+            assert_eq!(Some(valid.active_pos), fresh.iter().position(|(id, _)| *id == active));
+            allocations
+        })
+    });
+    assert_eq!(
+        costs,
+        [[0, 0], [0, 0], [0, 0], [0, 0], [1, 1], [1, 1]],
+        "validation allocations [full, zoom] for 1, 2, 3, 4, 5, 32 leaves"
+    );
+}
+
+/// Full and zoomed layouts must match exactly, not just their common prefix. Even malformed
+/// rectangles cannot mask an earlier leaf, active-pane or zoom-owner error.
+#[test]
+fn layout_validation_preserves_order_and_checks_zoom_hidden_leaves() {
+    use LayoutInvalid::*;
+    let check = |leaves: &[u64], visible: &[u64], active, zoom, missing, expected| {
+        let rects = visible.iter().map(|&id| (id, Rect::new(0.0, 0.0, 20.0, 10.0))).collect();
+        let result = validate_layout(leaves, rects, active, zoom, |id| id != missing);
+        assert_eq!(result.unwrap_err(), expected, "leaves={leaves:?} visible={visible:?}");
+    };
+    let leaves = &[8, 3, 5];
+    check(leaves, &[8, 3], 5, None, 0, VisibleDisagrees);
+    check(leaves, &[8, 3, 5, 9], 3, None, 0, VisibleDisagrees);
+    check(leaves, &[3, 8, 5], 3, None, 0, VisibleDisagrees);
+    check(leaves, &[], 3, Some(3), 0, VisibleDisagrees);
+    check(leaves, &[8], 3, Some(3), 0, VisibleDisagrees);
+    check(leaves, &[3, 5], 3, Some(3), 0, VisibleDisagrees);
+    check(leaves, &[], 3, Some(5), 0, ZoomDisagrees(5));
+    check(leaves, &[], 9, Some(5), 0, ActiveNotLeaf(9));
+    check(leaves, &[3], 3, Some(3), 5, MissingPane(5));
+    check(&[3, 8, 8], &[3], 3, Some(3), 0, DuplicatePane(8));
+    check(&[8, 8, 5], &[], 9, Some(3), 5, DuplicatePane(8));
+    check(&[5, 8, 8], &[], 9, Some(3), 5, MissingPane(5));
+    // The scan and set must reject a hidden duplicate or missing pane before bad geometry.
+    for ids in [&[8, 3, 5, 8][..], &[8, 3, 5, 2, 8][..]] {
+        check(ids, &[3], 3, Some(3), 0, DuplicatePane(8));
+        check(ids, &[], 9, Some(3), 5, MissingPane(5));
+    }
+    check(&[8, 8, 3, 2, 5], &[], 9, Some(3), 5, DuplicatePane(8));
+    let large = &[8, 3, 5, 2, 4];
+    check(large, &[], 9, Some(5), 0, ActiveNotLeaf(9));
+    check(large, &[], 3, Some(5), 0, ZoomDisagrees(5));
+    check(large, &[3, 5], 3, Some(3), 0, VisibleDisagrees);
+}
+
 /// Layout validation distinguishes each structural defect before any parser/media state is visited.
 #[test]
 fn layout_classifier_rejects_missing_duplicate_active_and_zoom_disagreement() {
@@ -453,9 +737,9 @@ fn active_tab_index_is_captured_in_both_role_adapters() {
     }
 }
 
-/// Both native-role handlers use the collector and its guarded PaneRender builder with no lifetime extension.
+/// The shared source must lend the exact validated layout without lifetime extension.
 #[test]
-fn production_roles_share_the_visible_collector_and_guarded_pane_builder() {
+fn production_roles_share_the_installed_display_and_snapshot_lend() {
     let main = concat!(
         concat!(
             include_str!("window_event.rs"),
@@ -475,73 +759,87 @@ fn production_roles_share_the_visible_collector_and_guarded_pane_builder() {
         include_str!("child_window_pointer.rs"),
         include_str!("child_window_redraw.rs")
     );
-    assert!(main.contains("self.main_visible_frame_sources(outer)"));
-    assert!(child.contains("self.child_visible_frame_sources(win_id, outer)"));
     for source in [main, child] {
-        assert!(source.contains("sources.try_collect(|| self.snapshot_window_redraw(win_id))"));
-        // Each adapter reconciles and applies receipts through the one helper, and lends its guards
-        // through `HeldFrameSource`, whose `lend` alone builds the pane renders.
-        assert!(source.contains("sources.reconcile_and_apply_receipts("));
-        assert!(!source.contains("reconcile_viewports("));
-        assert!(source.contains("HeldFrameSource {"));
-        assert!(!source.contains("pane_renders("));
-        assert!(!source.contains("std::mem::transmute"));
-        assert!(!source.contains("inline_images_by_pane"));
-        assert!(!source.contains("active pane guard collected above"));
+        assert_eq!(source.matches("self.draw_projected(").count(), 1);
+        for forbidden in [
+            ".try_collect(",
+            "reconcile_viewports(",
+            "HeldFrameSource",
+            "pane_renders(",
+            "std::mem::transmute",
+            "inline_images_by_pane",
+        ] {
+            assert!(!source.contains(forbidden));
+        }
     }
-    let collector = concat!(
-        include_str!("visible_frame.rs"),
-        "\n",
-        include_str!("visible_frame_acquire.rs"),
-        "\n",
-        include_str!("visible_frame_layout.rs"),
-        "\n",
-        include_str!("visible_frame_receipts.rs")
-    )
-    .replace("\r\n", "\n");
-    let production = collector.as_str();
-    assert_eq!(
-        production.matches("self.reconcile_viewports(").count(),
-        1,
-        "only the helper reconciles"
-    );
-    let lend =
-        production.split_once("    fn lend<R>(").unwrap().1.split_once("\n    }\n").unwrap().0;
-    assert!(lend.contains("pane_renders("));
-    assert_eq!(production.matches("fn pane_renders<").count(), 1, "defined once");
-    assert_eq!(production.matches("pane_renders(").count(), 1, "called only by lend");
+    let shared = include_str!("frame_projection.rs");
+    assert_eq!(shared.matches(".render_snapshot_releasing(").count(), 1);
+    assert_eq!(shared.matches("fn lend<R>(").count(), 1);
+    assert!(shared.contains("self.panes.iter().zip(self.images)"));
+    assert!(shared.contains("grid: GridRead::Frozen(&view.grid)"));
+    assert!(!shared.contains("transmute"));
 }
 
-/// Main's geometry-only scrollbar update, fade tick, and redraw request survive visible lock contention.
-#[test]
-fn main_scrollbar_service_precedes_collection_and_contention_exit() {
-    let source: String = concat!(
+/// Inspect actual redraw code rather than allowing a comment to satisfy a call-order check.
+fn scrollbar_source(source: &str) -> String {
+    source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(|line| line.chars().filter(|character| !character.is_whitespace()))
+        .collect()
+}
+
+/// The tick borrows the validated logical rectangles directly, with no layout clone.
+fn scrollbar_update(source: &str) {
+    let call = "scrollbar_visibility::update_and_collect_iter(";
+    assert_eq!(source.matches(call).count(), 1);
+    let args = source.split_once(call).unwrap().1.split_once(");").unwrap().0;
+    assert!(args.starts_with("&mutwindow.scrollbar_vis,frame.entries.iter().map("));
+    assert!(args.contains("(entry.id,rect.x,rect.y,rect.w,rect.h)"));
+    assert!(args.contains("frame.entries[frame.active_pos].id"));
+    assert!(!args.contains(".collect"));
+    assert!(source.contains("scrollbar_visibility::is_animating("));
+}
+
+// Both native adapters share the retarget in window_event and the draw order in frame_projection.
+fn native_scrollbar_source() -> String {
+    scrollbar_source(concat!(
         include_str!("window_event.rs"),
         "\n",
-        include_str!("window_event_pointer.rs"),
+        include_str!("child_window_redraw.rs"),
         "\n",
-        include_str!("window_event_redraw.rs")
-    )
-    .lines()
-    .filter(|line| !line.trim_start().starts_with("//"))
-    .flat_map(|line| line.chars().filter(|character| !character.is_whitespace()))
-    .collect();
-    let layout = source.find("letpane_rects=sources.rects();").unwrap();
-    let collect = source[layout..]
-        .find("letcollected=sources.try_collect(||self.snapshot_window_redraw(win_id));")
-        .unwrap()
-        + layout;
-    let before_lock = &source[layout..collect];
-    let tick = before_lock.find("letscrollbar_now=Instant::now();").unwrap();
-    let update = before_lock.find("scrollbar_visibility::update_and_collect(").unwrap();
-    let fade = before_lock.find("scrollbar_visibility::is_animating(").unwrap();
-    let redraw = before_lock
-        .find("ifscrollbar_needs_more_frames{ifletSome(main_window)=self.main_window(){crate::app::frame_counters::request_native_redraw(main_window);}}")
-        .unwrap();
-    assert!(tick < update && update < fade && fade < redraw);
-    assert!(!before_lock.contains(".parser") && !before_lock.contains(".inline_images"));
-    let retry = source[collect..].find("self.visible_frame_unavailable(").unwrap() + collect;
-    assert!(layout + redraw < collect && collect < retry);
+        include_str!("frame_projection.rs")
+    ))
+}
+
+/// Main animation is ticked and rearmed even when a visible image store is busy.
+#[test]
+fn main_scrollbar_service_precedes_collection_and_contention_exit() {
+    let source = native_scrollbar_source();
+    scrollbar_update(&source);
+    let capture = source.find("self.capture_projected_draw(").unwrap();
+    let tick = source.find("self.projected_scrollbars(").unwrap();
+    assert!(capture < tick && tick < source.find("self.present_projected(").unwrap());
+    assert!(source[capture..tick].contains("ifchild{HashMap::new()}else{"));
+    assert!(source.contains("self.registry.main_window_id==Some(owner)&&self.scrollbar_animating(owner){self.registry.windows[&owner].request_window_redraw();"));
+}
+
+/// Child scrollbar motion starts only inside the admitted callback and continues after render.
+#[test]
+fn child_scrollbar_service_follows_collection_and_reconciliation() {
+    let source = native_scrollbar_source();
+    scrollbar_update(&source);
+    let tick = source.find("app.projected_scrollbars(").unwrap();
+    let draw = source.find("app.render_projected(").unwrap();
+    assert!(source.find("self.present_projected(").unwrap() < tick && tick < draw);
+    assert!(source[tick..draw].contains("scrollbar_alpha:alpha"));
+    assert!(source[draw..]
+        .contains("ifanimate_child{self.registry.windows[&owner].request_window_redraw();"));
+    let bridge = scrollbar_source(include_str!("visible_frame.rs"));
+    assert!(
+        bridge.find("window.coherent_frame_collected()").unwrap()
+            < bridge.find("render(self,source)").unwrap()
+    );
 }
 
 /// Valid capture followed by malformed held guards stays one warning episode until reconciliation succeeds.
@@ -593,7 +891,7 @@ fn postlock_structural_invalidity_stays_latched_until_valid_reconciliation() {
     }
 }
 
-/// Both roles reset the warning through successful held-frame completion, never from capture alone.
+/// Only a complete display lease resets the warning, never a missing seed or image miss.
 #[test]
 fn warning_reset_is_after_reconciliation_in_both_production_roles() {
     let compact = |text: &str| -> String {
@@ -616,43 +914,17 @@ fn warning_reset_is_after_reconciliation_in_both_production_roles() {
         .contains("if!std::mem::replace(&mutwindow.visible_frame_invalid,true){tracing::warn!"));
     let owner = compact(include_str!("window_state.rs"));
     assert!(owner.contains("fncoherent_frame_collected(&mutself){self.retry_not_before=None;self.visible_frame_invalid=false;}"));
-    for source in [
-        concat!(
-            concat!(
-                include_str!("window_event.rs"),
-                "\n",
-                include_str!("window_event_pointer.rs"),
-                "\n",
-                include_str!("window_event_redraw.rs")
-            ),
-            concat!(
-                include_str!("window_keyboard.rs"),
-                "\n",
-                include_str!("window_keyboard_ime.rs")
-            ),
-            include_str!("splitter_input.rs"),
-            include_str!("window_pointer.rs")
-        ),
-        concat!(
-            include_str!("child_window.rs"),
-            include_str!("child_tabs.rs"),
-            include_str!("splitter_input.rs"),
-            include_str!("child_window_pointer.rs"),
-            include_str!("child_window_redraw.rs")
-        ),
-    ] {
-        let source = compact(source);
-        let reconcile = source.find("sources.reconcile_and_apply_receipts(").unwrap();
-        let complete =
-            source[reconcile..].find(".coherent_frame_collected();").unwrap() + reconcile;
-        let error = source[reconcile..complete].find("self.visible_frame_unavailable(").unwrap()
-            + reconcile;
-        assert!(
-            source[error..complete].contains("return;"),
-            "invalid reconciliation cannot reach completion"
-        );
-        assert_eq!(source.matches(".coherent_frame_collected();").count(), 1);
-        assert!(!source[..reconcile].contains(".coherent_frame_collected();"));
+    for source in [include_str!("window_event.rs"), include_str!("child_window_redraw.rs")] {
+        assert!(source.contains("self.draw_projected("));
+        assert!(!source.contains("coherent_frame_collected("));
+    }
+    let complete = collector.find("window.coherent_frame_collected();").unwrap();
+    assert_eq!(collector.matches(".coherent_frame_collected();").count(), 1);
+    for step in
+        ["self.collect_draw_media(", "!frame.apply_draw_overlay(", "frame.project(window)else{"]
+    {
+        let gate = collector.find(step).unwrap();
+        assert!(collector[gate..complete].contains("returnOk(None);"));
     }
     let collector = concat!(
         include_str!("visible_frame.rs"),

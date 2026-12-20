@@ -284,7 +284,7 @@ impl GpuRenderer {
         // The candidate texture is surface-sized, so a trim before the stop no longer applies.
         self.frame_texture_trimmed = false;
         self.frame_texture_installs += 1;
-        self.frame_blitter = frame_blitter;
+        self.frame_blitter = Arc::new(frame_blitter);
         self.glyph_upload = glyph_upload;
         self.image_upload = image_upload;
         // The candidate's resources replace the old device's in the ledger, slot by slot.

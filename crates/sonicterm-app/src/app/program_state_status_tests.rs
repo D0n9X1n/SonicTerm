@@ -308,36 +308,35 @@ fn focus_loss_key_cleanup_never_acknowledges() {
     assert_eq!(markers(&mut app, child)[0], Some(StatusMarker::Error));
 }
 
-/// Both redraw paths acknowledge focus before they refresh the tab markers.
+/// Focus changes acknowledge on the input turn; marker refresh must not lock a parser.
 #[test]
-fn both_redraw_paths_acknowledge_focus_before_refreshing_markers() {
+fn both_redraw_paths_read_acknowledged_focus_without_parser_access() {
     for (name, source) in [
         ("main", include_str!("window_event.rs")),
         ("child", include_str!("child_window_redraw.rs")),
     ] {
-        let acknowledged = source.find("acknowledge_focused_status_in(").expect(name);
-        let refreshed = source.find("refresh_window_tab_privileges(").expect(name);
-        assert!(acknowledged < refreshed, "{name} acknowledges after refreshing");
+        assert!(!source.contains("acknowledge_focused_status_in("), "{name}");
+        assert!(
+            source.find("refresh_window_tab_privileges(").unwrap()
+                < source.find("self.draw_projected(").unwrap()
+        );
     }
 }
 
-/// The production handlers settle focus after every event: both the window-event and the
-/// user-event wrapper call `after_dispatch` right after their dispatch, so the focus tests above
-/// exercise the hook the real event loop runs.
+/// The focus hook runs after user and non-render window events even with counters disabled.
 #[test]
 fn every_dispatch_wrapper_settles_focus_after_its_event() {
-    let source = include_str!("application_handler.rs");
-    for dispatch in ["self.do_window_event(", "self.do_user_event("] {
-        let at = source.find(dispatch).expect(dispatch);
-        let after = &source[at..];
-        // The statement ends at its `;`; the next one follows after any whitespace, so a CRLF
-        // checkout (Windows) reads the same as an LF one.
-        let next_statement = after.find(';').map(|end| &after[end + 1..]).expect(dispatch);
-        assert!(
-            next_statement.trim_start().starts_with("self.after_dispatch();"),
-            "{dispatch} is not followed by after_dispatch"
-        );
-    }
+    let (_, bare) =
+        crate::app::source_scan_support::code_views(include_str!("application_handler.rs"));
+    let code: String = bare.split_whitespace().collect();
+    assert!(code.contains("letdrawing=matches!(event,WindowEvent::RedrawRequested);"));
+    assert!(code.contains(
+        "self.do_window_event(event_loop,win_id,event);if!drawing{self.after_dispatch();}"
+    ));
+    assert!(code.contains("self.do_user_event(event_loop,event);self.after_dispatch();"));
+    assert!(
+        include_str!("program_state.rs").contains("self.acknowledge_focused_status_in(win_id);")
+    );
 }
 
 /// A shared in-memory log sink.

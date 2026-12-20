@@ -502,13 +502,26 @@ fn multiplexer_titles_take_precedence_over_cwd() {
     }
 }
 
+/// The generated label keeps the root marker or the last two nonempty components, with
+/// exactly one separator between them. Isolate the default folder glyph from policy reloads.
 #[test]
 fn cwd_reduction_handles_root_single_and_repeated_separators() {
-    assert_eq!(cwd_two_components("/"), "/");
-    assert_eq!(cwd_two_components("////"), "/");
-    assert_eq!(cwd_two_components("/tmp/"), "tmp");
-    assert_eq!(cwd_two_components("//srv///repo//src///"), "repo/src");
-    assert_eq!(cwd_two_components("relative/path"), "relative/path");
+    use crate::tab_icons::{set_tab_icon_policy, with_scoped_tab_icons, TabIconPolicy};
+    with_scoped_tab_icons(|| {
+        set_tab_icon_policy(TabIconPolicy::default());
+        for (cwd, expected) in [
+            ("/", "/"),
+            ("////", "/"),
+            ("/tmp/", "tmp"),
+            ("//srv///repo//src///", "repo/src"),
+            ("relative/path", "relative/path"),
+        ] {
+            assert_eq!(
+                format_tab_title(0, Some(cwd), None, None),
+                format!("#1 \u{f07b} {expected}")
+            );
+        }
+    });
 }
 
 #[test]

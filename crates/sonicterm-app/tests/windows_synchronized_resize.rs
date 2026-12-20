@@ -24,6 +24,9 @@ use winit::{
     window::{Window, WindowId},
 };
 
+#[path = "support/projected_idle_resize.rs"]
+mod projected_idle_resize;
+
 /// The dispatch clock this test controls; it stays below every hold deadline and window cap.
 static FIXED_NOW: OnceLock<Instant> = OnceLock::new();
 
@@ -209,6 +212,9 @@ fn run(active: &ActiveEventLoop) -> Result<(), String> {
     let (main_pane, child_pane) = (main_pane.ok_or("main pane")?, child_pane.ok_or("child pane")?);
     first_present(&mut app, active, main)?;
     first_present(&mut app, active, child)?;
+    // Check both native routing paths before the fixed-clock synchronized holds begin.
+    projected_idle_resize::check(&mut app, active, main, main_pane);
+    projected_idle_resize::check(&mut app, active, child, child_pane);
     FIXED_NOW.get_or_init(Instant::now);
     app.__test_set_dispatch_clock(fixed_now);
     exercise(&mut app, active, main, main_pane, "main")?;

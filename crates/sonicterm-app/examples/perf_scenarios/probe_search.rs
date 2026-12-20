@@ -277,7 +277,8 @@ impl Probe {
         let Some(sentinel) = self.sentinel_rows.first().copied().flatten() else { return };
         let mut dense_counts = None;
         let correct = self.role_grid(0, |grid| {
-            if grid.revision() != search.last_revision {
+            // A viewport-only field cannot certify an edit even when all sparse hits are visible.
+            if grid.revision() != search.last_revision || search.count_label() == "…" {
                 return false;
             }
             let Some(pulses) = search_pulses(grid, trial.dense.is_some()) else {

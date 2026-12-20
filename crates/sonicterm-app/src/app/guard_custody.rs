@@ -1,13 +1,11 @@
 //! Parser-guard custody and frame dispatch timing for the frame counters.
-//!
-//! A counting frame takes one [`GuardCustody`] and one [`DispatchClock`] right after its first parser guard
-//! is acquired. The custody token travels with the guards and records first-guard-to-last-release when it
-//! drops after them; the dispatch clock records first-guard-to-render-return for a rendered frame, or the
-//! interval to its release for a frame that never rendered, which is its own population. A frame whose
-//! window does not count takes neither, so the only cost left is the branch that declines them.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
+#[cfg(test)]
+use std::sync::atomic::Ordering;
+#[cfg(test)]
 use std::sync::Arc;
+#[cfg(test)]
 use std::time::Instant;
 
 /// Sums and counts of every counting frame's guard custody and dispatch, App-wide.
@@ -29,6 +27,7 @@ pub(crate) struct CustodyTotals {
 
 /// One frame's guard custody; it records when it drops, which its owner arranges right after the last guard.
 /// With the guard correlation on it also carries the frame's span collection, closed at the same release.
+#[cfg(test)]
 #[derive(Debug)]
 pub(crate) struct GuardCustody {
     totals: Arc<CustodyTotals>,
@@ -38,6 +37,7 @@ pub(crate) struct GuardCustody {
 }
 
 /// One frame's dispatch interval; `rendered` closes it in the rendered population, a drop in the failed one.
+#[cfg(test)]
 #[derive(Debug)]
 pub(crate) struct DispatchClock {
     totals: Arc<CustodyTotals>,
@@ -49,11 +49,13 @@ pub(crate) struct DispatchClock {
 }
 
 /// Start a counting frame's custody and dispatch at its first guard, now.
+#[cfg(test)]
 pub(crate) fn start(totals: &Arc<CustodyTotals>) -> (GuardCustody, DispatchClock) {
     start_at(totals, Instant::now())
 }
 
 /// Start them at `first_guard`, so a test can place the first guard in the past.
+#[cfg(test)]
 pub(crate) fn start_at(
     totals: &Arc<CustodyTotals>,
     first_guard: Instant,
@@ -64,6 +66,7 @@ pub(crate) fn start_at(
     )
 }
 
+#[cfg(test)]
 impl GuardCustody {
     /// Carry `spans`, so this custody's single release read closes them too.
     pub(crate) fn with_spans(
@@ -82,9 +85,9 @@ impl GuardCustody {
     }
 }
 
+#[cfg(test)]
 impl DispatchClock {
     /// Close the interval at the return of `render_releasing`, read now, in the rendered population.
-    #[cfg(test)]
     pub(crate) fn rendered(mut self) {
         self.rendered = true;
     }
@@ -99,6 +102,7 @@ impl DispatchClock {
 
 /// Add one interval from `first_guard` to `ended`, or to now, into `sum_ns`, and one to `count`.
 // Ordering: sum_ns and count use Relaxed; they are statistics a later snapshot reads, ordering nothing.
+#[cfg(test)]
 fn add_interval(
     sum_ns: &AtomicU64,
     count: &AtomicU64,
@@ -121,9 +125,9 @@ thread_local! {
 
 // Lifecycle: dropping GuardCustody after the last parser guard reads correlation_clock once; add_interval
 // and the span collection's close both end at that released_at.
+#[cfg(test)]
 impl Drop for GuardCustody {
     fn drop(&mut self) {
-        #[cfg(test)]
         CUSTODY_DROP_PROBE.with(|probe| {
             if let Some(probe) = probe.borrow_mut().as_mut() {
                 probe();
@@ -144,6 +148,7 @@ impl Drop for GuardCustody {
 }
 
 // Lifecycle: dropping DispatchClock calls add_interval once, failed unless `rendered` was set.
+#[cfg(test)]
 impl Drop for DispatchClock {
     fn drop(&mut self) {
         let totals = &self.totals;

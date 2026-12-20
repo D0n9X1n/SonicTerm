@@ -36,6 +36,27 @@ use super::{
     with_integrated_titlebar, wrap_paste, App, PaneState, TabState, UserEvent, WindowState,
 };
 
+impl WindowState {
+    /// Stage the finished edit after releasing its guard. An idle local pane has no worker
+    /// wake to service it; live producers keep sole custody of their pending replacement.
+    pub(super) fn stage_search_overlay(&mut self, pane_id: u64, counts_selection: bool) {
+        if self.hidden || self.redraw.native_occluded || self.redraw.backend_occluded {
+            // When: a hidden window must not service a local capture before demand withdrawal.
+            return;
+        }
+        self.request_active_overlay(self.redraw.selection_epoch, counts_selection);
+        if let Some(pane) = self.panes.get_mut(&pane_id).filter(|pane| {
+            // A refreshed document can retain the prior commit until replacement. A detached
+            // pane has no demand; an unchanged current capture already owns its progress.
+            !pane.view_producer.is_empty()
+                && pane.display_view().is_none_or(|view| view.key() != pane.display_key())
+                && pane.publication.requested_view().is_some()
+        }) {
+            pane.adopt_display_view();
+        }
+    }
+}
+
 impl App {
     /// Apply committed text to the source window's search without changing its viewed rows.
     pub(super) fn search_handle_ime_commit(&mut self, win_id: WindowId, text: &str) -> bool {
@@ -115,13 +136,14 @@ impl App {
         })
     }
 
-    /// Prepare the old query, then apply input under the same guard; only navigation may move the viewport.
+    /// Capture edit identity and bounded small inputs together. No matcher runs under the edit guard.
     fn dispatch_search_edit(
         &mut self,
         win_id: WindowId,
         apply: impl FnOnce(&mut SearchState, &Grid, u64) -> (bool, bool, Option<Option<u64>>),
     ) -> bool {
         let started = self.frame_clock_start();
+        let counts_selection = self.counts_selection();
         let Some(window) = self.registry.windows.get_mut(&win_id) else {
             // When: win_id is gone, search input cannot select another window.
             return false;
@@ -142,35 +164,95 @@ impl App {
         };
         let mut counters = self.frame_counters.as_mut().map(|app| &mut app.search);
         let mut lock_times = None;
-        let guard = search_lock_parser(&pane.parser, counters.as_ref().map(|_| &mut lock_times));
+        let mut guard =
+            search_lock_parser(&pane.parser, counters.as_ref().map(|_| &mut lock_times));
         let grid = guard.grid();
         let view_top = pane.resolved_view_top(grid);
-        let refreshed = prepare_measured(
-            search,
-            pane_id,
-            grid,
-            view_top,
-            counters.as_deref_mut().map(|site| &mut site.edit_prepare),
-        );
-        // A refresh of the previous query is not an edit. Observe matcher identity only across
-        // input application, even when instrumentation is off and SearchStage skips its snapshots.
-        #[cfg(target_os = "macos")]
-        let previous_builds = search.work().matcher_builds;
-        let ((handled, keep_search, requested_view_top), edited) = SearchStage::measure(
-            counters.as_deref_mut().map(|site| &mut site.edit_apply),
-            search,
-            |search| apply(search, grid, view_top),
-        );
-        let viewport_change = requested_view_top.map(|target| (ViewportBaseline::of(grid), target));
+        let baseline = ViewportBaseline::of(grid);
+        let (rows, live_top) = (grid.rows, grid.scrollback_len() as u64);
+        search.bind_pane(pane_id);
+        pane.adopt_edit_prefix(search, grid, view_top);
+        let stale = !search.current_document(grid) && !search.query.is_empty();
+        let mut previous = (stale && search.immediate_search(grid)).then(|| search.clone());
+        search.prepare_pending(grid, view_top);
+        // A local write can change the document without an output generation or a new edit.
+        // Do not revoke a pending job whose frozen viewport already covers this revision.
+        let refresh_local = search.history_pending()
+            && !pane.view_producer.is_empty()
+            && pane.display_view().is_some_and(|view| {
+                view.key() == pane.display_key() && !view.payload.grid.matches_search(grid)
+            });
+        search.defer_history(true);
+        let previous_query = search.query_epoch();
+        // Editor work and bounded matching form one apply sample, excluding row acquisition.
+        let apply_started = started.map(|_| Instant::now());
+        let (handled, keep_search, mut requested_view_top) = apply(search, grid, view_top);
+        let editor_duration = apply_started.map(|start| start.elapsed());
+        let edited = previous_query != search.query_epoch();
+        let small = if keep_search
+            && !search.query.is_empty()
+            && (edited || stale)
+            && search.immediate_search(grid)
+        {
+            guard.grid_mut().freeze_small_search(view_top)
+        } else {
+            // When: keep_search is false or input is caret-only, a new document loan is unnecessary.
+            None
+        };
         drop(guard);
         let released = started.map(|_| Instant::now());
+        let refreshed = previous.is_some() && small.is_some();
+        let mut preparation = counters.as_deref_mut().map(|site| &mut site.edit_prepare);
+        let prefix = previous.as_mut().unwrap_or(&mut *search);
+        SearchStage::measure(preparation.as_deref_mut(), prefix, |field| {
+            if let Some(input) = small.as_ref().filter(|_| refreshed) {
+                field.complete_small(input);
+            }
+        });
+        if let Some(stage) = preparation {
+            stage.refreshes += u64::from(refreshed);
+        }
+        if let Some(prefix) = previous.filter(|_| refreshed) {
+            // When: refreshed supplies an exact prefix, preserve its work and candidate proof.
+            if edited {
+                search.use_refreshed_prefix(&prefix);
+            } else {
+                // When: edited is false, preserve live caret and selection through refresh.
+                let _ = search.adopt_prepared(&prefix, view_top);
+            }
+        }
+        SearchStage::measure_edit(
+            counters.as_deref_mut().map(|site| &mut site.edit_apply),
+            editor_duration.unwrap_or_default(),
+            search,
+            |field| {
+                if let Some(input) = small.as_ref().filter(|_| edited) {
+                    field.complete_small(input);
+                }
+            },
+        );
+        drop(small);
+        search.defer_history(false);
+        if let Some(backwards) = search.take_navigation() {
+            navigate_search(search, view_top, rows, backwards);
+            requested_view_top = scroll_target(search, rows, live_top, view_top);
+        }
+        let viewport_change = requested_view_top.map(|target| (baseline, target));
         #[cfg(target_os = "macos")]
         {
             window.redraw.search_edit = (keep_search
-                && previous_builds != search.work().matcher_builds
+                && edited
                 && window.redraw.input_pending()
                 && !self.software_render_degrade)
                 .then(|| (pane_id, window.tabs.activation()));
+        }
+        let demand_changed = !keep_search || edited || search.history_pending();
+        if refresh_local && !edited && keep_search && search.history_pending() {
+            // Same query and output generation would otherwise coalesce with the stale commit.
+            pane.display_changed();
+        }
+        if demand_changed && keep_search {
+            pane.search_jobs.bind(self.event_loop_proxy.as_ref());
         }
         if !keep_search {
             // Closing the field discards any unpresented edit.
@@ -188,6 +270,11 @@ impl App {
             }
             // The search hash and viewport identity both invalidate an otherwise clean frame.
         }
+        // Viewport-only navigation carries the existing overlay through set_viewport_top_at.
+        // A stale non-edit also needs a publication. Identical live demand retains worker credit.
+        if demand_changed {
+            window.stage_search_overlay(pane_id, counts_selection);
+        }
         window.request_window_redraw();
         if let (Some(site), Some(started), Some(lock_times), Some(released)) =
             (counters, started, lock_times, released)
@@ -198,7 +285,7 @@ impl App {
     }
 }
 
-/// Account only for work inside the already-acquired parser guard, including a zero-work cache check.
+/// Match an admitted immediate input. Capture chooses deferred work before reaching this seam.
 pub(super) fn prepare_measured(
     search: &mut SearchState,
     pane_id: u64,
@@ -238,12 +325,17 @@ fn search_row_visible(row: u32, view_top: u64, rows: u16) -> bool {
     (view_top..view_top.saturating_add(u64::from(rows))).contains(&u64::from(row))
 }
 
-fn navigate_search(
+pub(super) fn navigate_search(
     search: &mut sonicterm_ui::search::SearchState,
     view_top: u64,
     rows: u16,
     backwards: bool,
 ) {
+    if search.history_pending() {
+        // When: history_pending, wrapping within the viewport would skip offscreen matches.
+        search.postpone_navigation(backwards);
+        return;
+    }
     anchor_unfocused_search(search, view_top);
     if let Some(current) = search.current_match() {
         // When: current exists, first check visibility to avoid skipping an unseen query result.
@@ -261,20 +353,41 @@ fn navigate_search(
     }
 }
 
+/// Consume at most one postponed movement after a complete publication. Both event and
+/// draw adoption use the viewport that supplied the hits, never a newer parser baseline.
+pub(super) fn replay_navigation(
+    search: &mut SearchState,
+    grid: &sonicterm_grid::grid::GridView,
+) -> Option<(ViewportBaseline, Option<u64>)> {
+    let backwards = search.take_navigation()?;
+    let top = grid.view_top_abs();
+    navigate_search(search, top, grid.rows(), backwards);
+    scroll_target(search, grid.rows(), grid.scrollback_len() as u64, top)
+        .map(|target| (ViewportBaseline::from_search(grid), target))
+}
+
 fn take_search_scroll(
     search: &mut sonicterm_ui::search::SearchState,
     grid: &Grid,
     view_top: u64,
 ) -> Option<Option<u64>> {
-    let row = search.requested_scroll_row.take()?;
-    (!search_row_visible(row, view_top, grid.rows)).then(|| centered_search_view_top(grid, row))
+    scroll_target(search, grid.rows, grid.scrollback_len() as u64, view_top)
 }
 
-fn centered_search_view_top(grid: &Grid, row: u32) -> Option<u64> {
-    let live_top = grid.scrollback_len() as u64;
-    let half = u64::from(grid.rows) / 2;
+pub(super) fn scroll_target(
+    search: &mut SearchState,
+    rows: u16,
+    live_top: u64,
+    view_top: u64,
+) -> Option<Option<u64>> {
+    let row = search.requested_scroll_row.take()?;
+    if search_row_visible(row, view_top, rows) {
+        // When: search_row_visible already includes row, preserve the user's viewport.
+        return None;
+    }
+    let half = u64::from(rows) / 2;
     let desired = u64::from(row).saturating_sub(half).min(live_top);
-    (desired < live_top).then_some(desired)
+    Some((desired < live_top).then_some(desired))
 }
 
 /// Return (handled, keep_search, viewport update); an inner None restores live output.
@@ -366,3 +479,11 @@ fn apply_search_key(
 #[cfg(test)]
 #[path = "search_handle_tests.rs"]
 mod search_handle_tests;
+
+#[cfg(test)]
+#[path = "search_handle_history_tests.rs"]
+mod search_handle_history_tests;
+
+#[cfg(test)]
+#[path = "search_handle_scratch_tests.rs"]
+mod search_handle_scratch_tests;

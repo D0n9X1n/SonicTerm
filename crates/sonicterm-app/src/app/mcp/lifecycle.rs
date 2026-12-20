@@ -246,7 +246,7 @@ impl App {
         // `read = "agent"`; the creator is SonicTerm's own record, so nothing a client sends widens it.
         let readable = |entry: &PaneEntry| access.reads(shared.read(), entry.creator);
         match &request.call {
-            LoopCall::ListPanes => {
+            LoopCall::ListPanes { include_memory } => {
                 let mut entries = self.mcp_pane_entries();
                 entries.retain(readable);
                 for entry in &mut entries {
@@ -263,7 +263,11 @@ impl App {
                         }
                     }
                 }
-                LoopReply::Panes(entries)
+                // A device-wide figure covers unreadable panes too. Only the full read scope may request it.
+                let metal = (*include_memory && shared.read() == McpRead::Any)
+                    .then(|| self.metal_current_allocated_bytes())
+                    .flatten();
+                LoopReply::Panes(entries, metal)
             }
             LoopCall::Notice { text, .. } => {
                 self.show_notification_for_kind(
@@ -271,7 +275,7 @@ impl App {
                     sonicterm_ui::overlays::NotificationLevel::Info,
                     text.clone(),
                 );
-                LoopReply::Panes(Vec::new())
+                LoopReply::Panes(Vec::new(), None)
             }
             LoopCall::CreatePane { anchor, placement, launch } => {
                 self.mcp_create_pane(access, *anchor, *placement, launch.clone())
@@ -339,7 +343,7 @@ impl App {
             }
             for (tab_index, tab_state) in window.tab_states.iter().enumerate() {
                 tab_state.tree.for_each_leaf(&mut |pane_id| {
-                    entries.extend(Self::mcp_entry(
+                    entries.extend(self.mcp_entry(
                         window,
                         Some((window_index, tab_index)),
                         pane_id,
@@ -359,7 +363,7 @@ impl App {
             // When: the `window` holding the pane is a report window, it is no terminal pane.
             return None;
         }
-        Self::mcp_entry(window, None, pane_id)
+        self.mcp_entry(window, None, pane_id)
     }
 
     /// The UI position `list_panes` would report for `pane_id`, for tests that check both paths
@@ -373,12 +377,13 @@ impl App {
             return None;
         }
         let window_index = self.mcp_window_order().iter().position(|id| *id == slot.window_id)?;
-        Self::mcp_entry(window, Some((window_index, slot.tab_index)), pane_id)?.metadata
+        self.mcp_entry(window, Some((window_index, slot.tab_index)), pane_id)?.metadata
     }
 
     /// One pane's entry, cloning only its own shared handles; `None` when `pane_id` is a leaf
     /// whose pane is already gone, as during teardown.
     fn mcp_entry(
+        &self,
         window: &crate::app::WindowState,
         position: Option<(usize, usize)>,
         pane_id: u64,
@@ -417,6 +422,7 @@ impl App {
             tab_title,
             creator: pane.creator,
             parser: Arc::clone(&pane.parser),
+            server: self.services.mcp_server.as_ref().map(|server| Arc::clone(&server.shared)),
             output_generation: Arc::clone(&pane.output_generation),
             exit_status: Arc::clone(&pane.exit_status),
             change_signal: Arc::clone(&pane.change_signal),

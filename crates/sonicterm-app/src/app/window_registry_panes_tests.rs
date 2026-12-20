@@ -13,6 +13,67 @@ fn pane() -> PaneState {
     PaneState::new_with_media_pool(parser, None, &crate::app::media::InlineMediaPool::new())
 }
 
+/// A proof names a particular membership, not a length or a per-map edit count. Moving a
+/// pane out and back, replacing a test pane in place and refounding a map all need fresh keys.
+#[test]
+fn layout_membership_revisions_cover_construction_moves_and_fixture_replacement() {
+    let mut map = PaneMap::default();
+    let mut seen = std::collections::HashSet::new();
+    assert!(seen.insert(map.membership_revision()));
+    assert!(seen.insert(PaneMap::default().membership_revision()));
+    assert!(seen.insert(PaneMap::founding(HashMap::from([(7, pane())])).membership_revision()));
+    assert!(seen.insert(PaneMap::founding(HashMap::from([(8, pane())])).membership_revision()));
+    map.attach_new(7, pane());
+    assert!(seen.insert(map.membership_revision()));
+    let detached = map.detach(7).unwrap();
+    assert!(seen.insert(map.membership_revision()));
+    assert!(map.attach(detached).is_ok());
+    assert!(seen.insert(map.membership_revision()));
+    assert!(map.insert_for_test(8, pane()).is_none());
+    assert!(seen.insert(map.membership_revision()));
+    assert!(map.insert_for_test(8, pane()).is_some());
+    assert!(seen.insert(map.membership_revision()));
+    assert!(map.remove_for_test(&8).is_some());
+    assert!(seen.insert(map.membership_revision()));
+    let mut moved = DetachedPanes::default();
+    for detached in map.detach_all() {
+        moved.push(detached);
+    }
+    assert!(seen.insert(map.membership_revision()));
+    let mut destination = PaneMap::from_detached(moved);
+    assert!(seen.insert(destination.membership_revision()));
+    let mut returning = DetachedPanes::default();
+    returning.push(destination.detach(7).unwrap());
+    assert!(seen.insert(destination.membership_revision()));
+    assert_eq!(map.attach_set(returning).len(), 0);
+    assert!(seen.insert(map.membership_revision()));
+}
+
+/// A failed membership edit cannot revoke a valid proof. Neither capacity nor mutable
+/// access to state, including a viewport write, changes the set of pane IDs.
+#[test]
+fn layout_membership_revision_ignores_refusals_and_content_edits() {
+    let mut map = PaneMap::default();
+    let empty = map.membership_revision();
+    assert!(map.detach_all().is_empty());
+    assert_eq!(map.membership_revision(), empty);
+    map.attach_new(7, pane());
+    let current = map.membership_revision();
+    let refused = map.attach(DetachedPane::unattached(7, pane())).expect_err("duplicate");
+    drop(refused.into_state_for_test());
+    assert!(map.detach(8).is_none());
+    assert!(map.remove_for_test(&8).is_none());
+    map.reserve(64);
+    map.get_mut(&7).unwrap().parser.lock().advance(b"new");
+    for held in map.values_mut() {
+        held.pin_viewport_top(Some(0));
+    }
+    for (_, held) in map.iter_mut() {
+        held.parser.lock().grid_mut().mark_all_dirty();
+    }
+    assert_eq!(map.membership_revision(), current);
+}
+
 /// Attach adds a pane; an id the window already holds comes back untouched, and the held pane
 /// stays.
 #[test]

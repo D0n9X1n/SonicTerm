@@ -38,7 +38,7 @@ fn regex_wait(pattern: &str, after: Option<RowToken>, timeout_ms: u64) -> WaitCo
 
 /// The row token of the pane's newest written line, as `read_pane`'s `end_row` reports it.
 fn end_row(entry: &PaneEntry) -> RowToken {
-    let snapshot = read_pane(&entry.parser, ReadMode::Tail, ReadLimits::clamped(None, None));
+    let snapshot = read_pane(entry, ReadMode::Tail, ReadLimits::clamped(None, None));
     snapshot.lines.last().expect("the pane has text").row
 }
 
@@ -267,6 +267,19 @@ fn the_tool_list_names_the_read_tools() {
     assert_eq!(search["inputSchema"]["required"], json!(["pane_id", "regex"]));
 }
 
+/// Older callers need no new argument. A diagnostic caller can distinguish a missing reading
+/// from a numeric zero without interpreting the free-text tool summary.
+#[test]
+fn metal_current_allocated_bytes_has_a_nullable_integer_schema() {
+    let list = crate::app::mcp::tool_schemas::tool_list();
+    let tools = list["tools"].as_array().unwrap();
+    let listing = tools.iter().find(|tool| tool["name"] == "list_panes").unwrap();
+    assert_eq!(listing["inputSchema"]["properties"]["include_memory"]["type"], "boolean");
+    let field = &listing["outputSchema"]["properties"]["metal_current_allocated_bytes"];
+    assert_eq!(field["type"], json!(["integer", "null"]));
+    assert_eq!(field["minimum"], 0);
+}
+
 /// The listed item declares every field the live producer supplies and requires no live field
 /// of a skipped probe. A refused listing fits the same output schema without a `panes` array.
 #[test]
@@ -295,7 +308,7 @@ fn list_panes_declares_live_fields_without_requiring_them_on_a_missed_probe() {
     let shared = McpShared::new(McpControl::Agent, None);
     let admitted = scope(&shared);
     shared.stop();
-    let result = list_panes(&shared, &Caller::default(), &admitted);
+    let result = list_panes(&shared, &Caller::default(), &admitted, false);
     let refusal = result["structuredContent"].as_object().unwrap();
     assert_eq!(result["isError"], true);
     for (field, value) in refusal {

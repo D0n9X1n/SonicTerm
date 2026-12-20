@@ -72,57 +72,55 @@ pub fn emit_pane_scrollbar(
     2
 }
 
+/// Stream interior seams in pane-pair order, without storing a frame's splitter list.
 pub(super) fn splitter_rects_from_panes(
     pane_rects: &[(u64, PaneRect)],
     thickness: f32,
-) -> Vec<SplitterRect> {
-    let mut out = Vec::new();
+) -> impl IntoIterator<Item = SplitterRect> + '_ {
     let thickness = thickness.max(0.0);
     let eps = 0.5_f32;
 
-    for (i, (_, a)) in pane_rects.iter().enumerate() {
-        for (_, b) in pane_rects.iter().skip(i + 1) {
-            let vertical_overlap = a.y.max(b.y) < (a.y + a.h).min(b.y + b.h) - eps;
-            if vertical_overlap && ((a.x + a.w) - b.x).abs() <= eps {
-                let y = a.y.max(b.y);
-                let h = (a.y + a.h).min(b.y + b.h) - y;
-                out.push(SplitterRect {
+    pane_rects.iter().enumerate().flat_map(move |(index, (_, first))| {
+        // Visit each unordered pair once. Test both axes independently, vertical first.
+        pane_rects[index + 1..].iter().flat_map(move |(_, second)| {
+            let top = first.y.max(second.y);
+            let bottom = (first.y + first.h).min(second.y + second.h);
+            let left = first.x.max(second.x);
+            let right = (first.x + first.w).min(second.x + second.w);
+            // Contact tolerates half a pixel, but a shared span must exceed it.
+            let vertical_overlap = top < bottom - eps;
+            let vertical = if vertical_overlap && ((first.x + first.w) - second.x).abs() <= eps {
+                Some(second.x)
+            } else if vertical_overlap && ((second.x + second.w) - first.x).abs() <= eps {
+                // When: second ends at first's left edge, center the seam on first.x.
+                Some(first.x)
+            } else {
+                // When: vertical_overlap or edge contact is absent, no vertical seam belongs to this pair.
+                None
+            };
+            let horizontal_overlap = left < right - eps;
+            let horizontal = if horizontal_overlap && ((first.y + first.h) - second.y).abs() <= eps
+            {
+                Some(second.y)
+            } else if horizontal_overlap && ((second.y + second.h) - first.y).abs() <= eps {
+                // When: second ends at first's top edge, center the seam on first.y.
+                Some(first.y)
+            } else {
+                // When: horizontal_overlap or edge contact is absent, no horizontal seam belongs to this pair.
+                None
+            };
+            vertical
+                .map(|edge| SplitterRect {
                     axis: SplitAxis::Vertical,
-                    rect: PaneRect::new(b.x - thickness * 0.5, y, thickness, h),
-                });
-            } else if vertical_overlap && ((b.x + b.w) - a.x).abs() <= eps {
-                // When: `(b.x + b.w) - a.x` is the contact instead — the pair
-                // walk is unordered, so the splitter straddles a's left edge.
-                let y = a.y.max(b.y);
-                let h = (a.y + a.h).min(b.y + b.h) - y;
-                out.push(SplitterRect {
-                    axis: SplitAxis::Vertical,
-                    rect: PaneRect::new(a.x - thickness * 0.5, y, thickness, h),
-                });
-            }
-
-            let horizontal_overlap = a.x.max(b.x) < (a.x + a.w).min(b.x + b.w) - eps;
-            if horizontal_overlap && ((a.y + a.h) - b.y).abs() <= eps {
-                let x = a.x.max(b.x);
-                let w = (a.x + a.w).min(b.x + b.w) - x;
-                out.push(SplitterRect {
+                    rect: PaneRect::new(edge - thickness * 0.5, top, thickness, bottom - top),
+                })
+                .into_iter()
+                .chain(horizontal.map(|edge| SplitterRect {
                     axis: SplitAxis::Horizontal,
-                    rect: PaneRect::new(x, b.y - thickness * 0.5, w, thickness),
-                });
-            } else if horizontal_overlap && ((b.y + b.h) - a.y).abs() <= eps {
-                // When: `(b.y + b.h) - a.y` is the contact — mirrored pair
-                // order, so the splitter straddles a's top edge.
-                let x = a.x.max(b.x);
-                let w = (a.x + a.w).min(b.x + b.w) - x;
-                out.push(SplitterRect {
-                    axis: SplitAxis::Horizontal,
-                    rect: PaneRect::new(x, a.y - thickness * 0.5, w, thickness),
-                });
-            }
-        }
-    }
-
-    out
+                    rect: PaneRect::new(left, edge - thickness * 0.5, right - left, thickness),
+                }))
+        })
+    })
 }
 
 pub(super) fn emit_broadcast_borders(
@@ -419,74 +417,68 @@ pub fn selection_quad_rects(
     cell_h: f32,
     snapped_cell_x: &[f32],
 ) -> Vec<(f32, f32, f32, f32)> {
-    if sel.is_empty() {
-        // When: sel covers no cells, returning an empty vec drops the previous frame's highlight rather than leaving a stale rect on screen.
-        return Vec::new();
-    }
-    let (a, b) = sel.normalized();
-    let mut out = Vec::with_capacity(usize::from(rows));
-    // derive each row's x/w from the shared snapped-edge cache so
-    // selection rects share device-pixel edges with adjacent glyph
-    // cells at fractional DPI. Empty-cache fallback preserves the old
-    // raw-arithmetic behavior for callers (debug/test helpers) that
-    // don't carry a real cache; integer scales make the two identical.
-    let raw_fallback = snapped_cell_x.is_empty();
-    // Selection rows are scrollback-ABSOLUTE. Only the absolute rows that
-    // intersect the viewport produce quads, so bound the walk to
-    // `[max(a.0, view_top_abs) ..= min(b.0, view_top_abs + rows - 1)]`.
-    // This keeps per-frame cost O(viewport rows) even when the selection
-    // spans a huge multi-screen region of scrollback. The first/last-row
-    // column tests still compare against the true `a.0`/`b.0` (which may
-    // sit off-screen), so partial first/last rows render correctly.
-    if rows == 0 {
-        // When: rows is zero the viewport has no line to highlight, and `rows as u64 - 1` below would underflow into a bogus bottom bound.
-        return out;
-    }
-    let view_bottom_abs = view_top_abs + (rows as u64 - 1);
-    let first_abs = a.0.max(view_top_abs);
-    let last_abs = b.0.min(view_bottom_abs);
-    if first_abs > last_abs {
-        // When: first_abs passes last_abs, no absolute selection row intersects the viewport, so a selection deep in scrollback costs no per-row walk.
-        return out; // selection entirely above or below the viewport
-    }
-    for abs_r in first_abs..=last_abs {
-        let vr = (abs_r - view_top_abs) as u16;
-        // When: abs_r is past a.0 the row starts mid-selection, so col_a falls back to 0 and the highlight spans from the left edge.
-        let col_a = if abs_r == a.0 { a.1 } else { 0 };
-        // Note: do NOT clamp `col_b` to `cols - 1` here. The selection may
-        // legitimately reach the grid's last column, and the per-pane clip
-        // below trims any pixel overhang. Clamping pre-clip would silently
-        // shrink the selection on the last row when the user dragged past
-        // the rightmost cell — which is precisely the path that hides
-        // bugs like the split-pane bleed-through.
+    selection_rect_iter(
+        sel,
+        view_top_abs,
+        (rows, cols),
+        (origin_x, origin_y),
+        (cell_w, cell_h),
+        snapped_cell_x,
+    )
+    .collect()
+}
 
-        // When: abs_r sits before b.0 the row ends mid-selection, so col_b runs to the last column and the highlight reads as continuous.
-        let col_b = if abs_r == b.0 { b.1 } else { cols.saturating_sub(1) };
-        if col_b < col_a {
-            // When: col_b lands left of col_a the row holds no selected span, and `end_exclusive - col_a` would wrap on u16.
-            continue;
-        }
-        let end_exclusive = col_b.saturating_add(1);
-        let (x, w) = if raw_fallback {
-            (origin_x + f32::from(col_a) * cell_w, f32::from(end_exclusive - col_a) * cell_w)
+/// Yield unclipped highlights in viewport order, at most one per visible selection row.
+pub(crate) fn selection_rect_iter<'edges>(
+    sel: &Selection,
+    view_top_abs: u64,
+    (rows, cols): (u16, u16),
+    (origin_x, origin_y): (f32, f32),
+    (cell_w, cell_h): (f32, f32),
+    snapped_cell_x: &'edges [f32],
+) -> impl Iterator<Item = (f32, f32, f32, f32)> + 'edges {
+    let (start, end) = sel.normalized();
+    // Bound the walk to the viewport, but keep the true endpoints for partial first and last rows.
+    let visible = (!sel.is_empty() && rows != 0).then(|| {
+        let bottom = view_top_abs.saturating_add(u64::from(rows - 1));
+        start.0.max(view_top_abs)..=end.0.min(bottom)
+    });
+    visible.into_iter().flatten().filter_map(move |absolute| {
+        let slot = (absolute - view_top_abs) as u16;
+        let first = if absolute == start.0 {
+            start.1
         } else {
-            // When: raw_fallback is off, the rect takes its edges from the shared snapped cache so selection meets the glyph cells exactly at fractional DPI.
-
-            // Clamp the right edge to the cache bounds (`cols + 1`); a
-            // selection that touches col `cols - 1` reads `snapped[cols]`.
-            let cache_end = end_exclusive.min((snapped_cell_x.len() - 1) as u16);
-            if cache_end <= col_a {
-                // When: the cache clamp pulls cache_end back to or before col_a, the row's span falls outside the cached edges and would be zero-width.
-                continue;
-            }
-            let lo = snapped_cell_x[col_a as usize];
-            let hi = snapped_cell_x[cache_end as usize];
-            (lo, hi - lo)
+            // When: absolute is past start, the selection continues from the left edge.
+            0
         };
-        let y = origin_y + f32::from(vr) * cell_h;
-        out.push((x, y, w, cell_h));
-    }
-    out
+        let last = if absolute == end.0 {
+            // Leave a drag past the last column to the pane clip, not an early grid clamp.
+            end.1
+        } else {
+            // When: absolute precedes end, the highlight extends to the last column.
+            cols.saturating_sub(1)
+        };
+        if last < first {
+            // When: last precedes first, this row has no span and subtracting first could wrap.
+            return None;
+        }
+        let exclusive = last.saturating_add(1);
+        let (left, width) = if snapped_cell_x.is_empty() {
+            (origin_x + f32::from(first) * cell_w, f32::from(exclusive - first) * cell_w)
+        } else {
+            // When: snapped_cell_x has edges, use the glyphs' exact pixel boundaries at fractional DPI.
+            let cache_end = usize::from(exclusive).min(snapped_cell_x.len() - 1);
+            let first = usize::from(first);
+            if cache_end <= first {
+                // When: cache_end cannot reach beyond first, no positive span fits the edge cache.
+                return None;
+            }
+            let left = snapped_cell_x[first];
+            (left, snapped_cell_x[cache_end] - left)
+        };
+        let top = origin_y + f32::from(slot) * cell_h;
+        Some((left, top, width, cell_h))
+    })
 }
 
 /// Clip a quad rect (in physical pixels) to the active pane's bounding box.

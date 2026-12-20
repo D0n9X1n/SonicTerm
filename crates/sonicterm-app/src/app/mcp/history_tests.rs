@@ -22,7 +22,7 @@ fn every_call(entry: &PaneEntry, pattern: &str, max_results: usize) -> Vec<Searc
     let mut pages = Vec::new();
     let mut before = None;
     for _ in 0..1_000 {
-        let page = search_history(&entry.parser, &regex, max_results, before);
+        let page = search_history(entry, &regex, max_results, before);
         assert!(!page.busy && page.refused.is_none());
         let done = page.scan_complete;
         before = page.next_before_row;
@@ -137,9 +137,9 @@ fn an_oversized_overlap_row_does_not_stall_search() {
     let cell = format!("x{}", "\u{301}".repeat(32));
     emit(&entry, format!("HEAD{}", cell.repeat(8192 - 4)).as_bytes());
     let regex = Regex::new("HEAD").unwrap();
-    let first = search_history(&entry.parser, &regex, DEFAULT_RESULTS, None);
+    let first = search_history(&entry, &regex, DEFAULT_RESULTS, None);
     assert!(!first.scan_complete && first.matches.is_empty());
-    let second = search_history(&entry.parser, &regex, DEFAULT_RESULTS, first.next_before_row);
+    let second = search_history(&entry, &regex, DEFAULT_RESULTS, first.next_before_row);
     assert!(second.scan_complete, "{second:?}");
     assert_eq!(second.matches.len(), 1);
     assert!(second.matches[0].line.starts_with("HEAD"));
@@ -170,7 +170,7 @@ fn a_cursor_inside_a_wrap_matches_the_start_cut() {
     // Rows: "first", "NEEDLExxxx", "yyyyyyyyyy", "zz"; the search ends before the third.
     let before = entry.parser.lock().grid().row_token(2);
     let regex = Regex::new("NEEDLE").unwrap();
-    let page = search_history(&entry.parser, &regex, DEFAULT_RESULTS, Some(before));
+    let page = search_history(&entry, &regex, DEFAULT_RESULTS, Some(before));
     assert_eq!(page.matches.len(), 1);
     assert_eq!(page.matches[0].line, "NEEDLExxxx");
     assert!(page.matches[0].cut);
@@ -183,7 +183,7 @@ fn a_blank_overlap_row_keeps_match_offsets_in_bounds() {
     emit(&entry, b"NEEDLE              ");
     let before = entry.parser.lock().grid().row_token(1);
     let regex = Regex::new("NEEDLE").unwrap();
-    let page = search_history(&entry.parser, &regex, DEFAULT_RESULTS, Some(before));
+    let page = search_history(&entry, &regex, DEFAULT_RESULTS, Some(before));
     assert_eq!(matched(&[page]), vec!["NEEDLE"]);
 }
 
@@ -204,7 +204,7 @@ fn a_busy_parser_keeps_the_cursor() {
     });
     wait_for_lock.recv().unwrap();
     let regex = Regex::new("one").unwrap();
-    let page = search_history(&entry.parser, &regex, DEFAULT_RESULTS, Some(before));
+    let page = search_history(&entry, &regex, DEFAULT_RESULTS, Some(before));
     release.send(()).unwrap();
     holder.join().unwrap();
     assert!(page.busy && page.matches.is_empty() && !page.scan_complete);

@@ -244,3 +244,170 @@ fn an_inert_name_in_the_band_is_titlebar_space() {
         "space beside the name is titlebar space either way"
     );
 }
+
+// Isolate each request site in a fresh dispatch. Give both owners the same change so
+// the visible sibling is a positive control, then inspect the state at the reveal snapshot.
+fn check_band_reveal(
+    cause: Option<RedrawCause>,
+    change: impl Fn(&mut App, [WindowId; 2]),
+    check: impl Fn(&WindowState),
+) {
+    use crate::app::{
+        redraw::{
+            redraw_dispatch_tests::{at_ms, paced_owners, set_fake_now, test_base},
+            FrameSettlement,
+        },
+        status_line::TestStripSettings,
+        window_state::window_redraw_requests_for as asks,
+    };
+
+    for hidden_main in [false, true] {
+        let base = test_base();
+        let (mut app, main, child) = paced_owners(base);
+        let ids = if hidden_main { [main, child] } else { [child, main] };
+        let [covered, visible] = ids;
+        app.__test_set_frontmost_window(Some(visible));
+        for id in ids {
+            let window = app.registry.windows.get_mut(&id).unwrap();
+            window.test_strip_settings = Some(TestStripSettings {
+                band_view: Some(Default::default()),
+                ..Default::default()
+            });
+        }
+        if hidden_main {
+            app.hide_main_window();
+        } else {
+            app.handle_window_occlusion(covered, true);
+        }
+        set_fake_now(at_ms(base, 20));
+        let before = ids.map(|id| asks(&app.registry.windows[&id]));
+        let generations = cause
+            .map(|cause| ids.map(|id| app.registry.windows[&id].redraw.cause_generation(cause)));
+        {
+            let _dispatch = app.frame_dispatch_scope();
+            change(&mut app, ids);
+        }
+        for (index, id) in ids.into_iter().enumerate() {
+            let window = &app.registry.windows[&id];
+            check(window);
+            if let Some(cause) = cause {
+                assert_eq!(window.redraw.cause_generation(cause), generations.unwrap()[index] + 1);
+                assert!(window.redraw.cause_pending(cause));
+            }
+        }
+        let after = ids.map(|id| asks(&app.registry.windows[&id]));
+        let drops = app.registry.windows[&covered].redraw.retained_frame_drops;
+        set_fake_now(at_ms(base, 40));
+        if hidden_main {
+            app.show_main_window();
+        } else {
+            app.handle_window_occlusion(covered, false);
+        }
+        let window = &app.registry.windows[&covered];
+        assert_eq!(window.redraw.retained_frame_drops, drops + 1);
+        assert!(window.redraw.request_in_flight);
+        assert!(window.redraw.cause_pending(RedrawCause::Visibility));
+        assert_eq!(asks(window), after[0] + 1);
+        assert_eq!(asks(&app.registry.windows[&visible]), after[1]);
+        assert!(app.admit_window_redraw(covered));
+        let snapshot = app.snapshot_window_redraw_at(covered, app.dispatch_now()).unwrap();
+        check(&app.registry.windows[&covered]);
+        app.complete_window_redraw(covered, &snapshot, FrameSettlement::Presented);
+        let redraw = &app.registry.windows[&covered].redraw;
+        assert_eq!(redraw.last_present, Some(at_ms(base, 40)));
+        assert!(!redraw.cause_pending(RedrawCause::Visibility));
+        if let Some(cause) = cause {
+            assert!(!redraw.cause_pending(cause));
+        }
+        assert_eq!(
+            [after[0] - before[0], after[1] - before[1]],
+            [0, 1],
+            "hidden_main={hidden_main}"
+        );
+    }
+}
+
+/// A live mode switch reaches both windows even without a simultaneous native refit.
+#[cfg(target_os = "macos")]
+#[test]
+fn idle_caption_toggle_keeps_the_new_mode_until_reveal() {
+    use sonicterm_cfg::config::TitlebarMode::{Integrated, Native};
+    check_band_reveal(
+        None,
+        |app, ids| {
+            for id in ids {
+                app.registry.windows.get_mut(&id).unwrap().titlebar = Native;
+            }
+            app.toggle_integrated_titlebar();
+        },
+        |window| assert_eq!(window.titlebar, Integrated),
+    );
+}
+
+/// A wait pass records focus loss once. Re-reading the same focus adds no damage.
+#[test]
+fn idle_caption_refresh_retains_the_dimmed_buttons_until_reveal() {
+    check_band_reveal(
+        Some(RedrawCause::StatusLine),
+        |app, ids| {
+            for id in ids {
+                let window = app.registry.windows.get_mut(&id).unwrap();
+                window.caption.focused = true;
+                window.test_strip_settings.as_mut().unwrap().caption = Some(window.caption);
+                window.test_renderer_focus_marker = Some(false);
+            }
+            app.refresh_window_bands();
+            app.refresh_window_bands();
+        },
+        |window| {
+            assert!(!window.caption.focused);
+            assert_eq!(window.test_strip_settings.as_ref().unwrap().caption, Some(window.caption));
+        },
+    );
+}
+
+/// A new band inset still resizes the active terminal before the next visibility frame.
+#[test]
+fn idle_caption_refit_retains_grid_geometry_until_reveal() {
+    use sonicterm_ui::pane::Rect;
+    check_band_reveal(
+        Some(RedrawCause::Topology),
+        |app, ids| {
+            for id in ids {
+                let window = app.registry.windows.get_mut(&id).unwrap();
+                window.test_pane_viewport = Some((Rect::new(0.0, 32.0, 640.0, 320.0), 10.0, 20.0));
+                app.refit_window_panes(id);
+            }
+        },
+        |window| {
+            let active = window.tab_states[window.tabs.active_index()].active_pane;
+            let parser = window.panes[&active].parser.try_lock().unwrap();
+            assert_eq!((parser.grid().cols, parser.grid().rows), (64, 16));
+        },
+    );
+}
+
+/// Band tracking cancels both hover and press on blur without losing release ownership.
+#[test]
+fn idle_caption_cancel_retains_the_released_buttons_until_reveal() {
+    use winit::event::WindowEvent;
+    check_band_reveal(
+        Some(RedrawCause::StatusLine),
+        |app, ids| {
+            for id in ids {
+                let window = app.registry.windows.get_mut(&id).unwrap();
+                window.caption.pressed = Some(CaptionButton::Close);
+                window.caption.hovered = Some(CaptionButton::Close);
+                window.band_press_consumed = true;
+                window.test_strip_settings.as_mut().unwrap().caption = Some(window.caption);
+                app.track_window_band(id, &WindowEvent::Focused(false));
+                assert_eq!(app.release_window_band(id, 0.0, 0.0), (true, false));
+            }
+        },
+        |window| {
+            assert_eq!((window.caption.pressed, window.caption.hovered), (None, None));
+            assert_eq!(window.test_strip_settings.as_ref().unwrap().caption, Some(window.caption));
+            assert!(!window.band_press_consumed);
+        },
+    );
+}

@@ -2,6 +2,8 @@
 //! bookkeeping.
 
 use super::*;
+#[cfg(any(test, feature = "test-support"))]
+use anyhow::Context;
 
 impl App {
     /// Test-only: `true` if `win_id` has a deferred redraw queued in
@@ -110,6 +112,7 @@ impl App {
         let child = WindowState {
             // Registered when the window is inserted.
             owner: None,
+            #[cfg(test)]
             pending_receipts: Vec::new(),
             role: WindowRole::Terminal,
             custom_window_name: String::new(),
@@ -355,6 +358,7 @@ impl App {
         };
         state.window = Some(window);
         state.renderer = Some(renderer);
+        state.reconcile_display_views();
         true
     }
 
@@ -377,11 +381,79 @@ impl App {
         true
     }
 
-    /// Test seam: how many receipts wait in a window's pending set.
+    /// Reconcile this owner's visible projections on an explicit local service turn.
+    #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn __test_install_local_views(&mut self, owner: WindowId) -> Result<()> {
+        let window = self.registry.windows.get_mut(&owner).context("missing display owner")?;
+        window.reconcile_display_views();
+        Ok(())
+    }
+
+    /// Read installed serial, installed/live/observed generations and pending clearance without servicing the pane.
+    // Ordering: Acquire pairs with the producer's output_generation publication, not a presentation receipt.
+    #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn __test_projected_publication(
+        &self,
+        owner: WindowId,
+        pane_id: u64,
+    ) -> Option<(u64, u64, u64, u64, bool)> {
+        let pane = self.registry.windows.get(&owner)?.panes.get(&pane_id)?;
+        let view = pane.display_view()?;
+        Some((
+            view.serial,
+            view.output_generation,
+            pane.output_generation.load(Ordering::Acquire),
+            pane.observed_output_generation,
+            pane.publication.has_pending_clearance(),
+        ))
+    }
+
+    /// Admit and draw the installed split, queuing local clearance tickets for explicit delivery.
+    #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn __test_draw_projected(
+        &mut self,
+        owner: WindowId,
+        posts: &mut Vec<(u64, u64)>,
+    ) -> Result<sonicterm_gpu::core::PresentOutcome> {
+        anyhow::ensure!(self.admit_installed_redraw(owner), "installed redraw not admitted");
+        let post = |pane, ticket| {
+            posts.push((pane, ticket));
+            true
+        };
+        self.draw_projected(owner, false, false, &BTreeSet::new(), &mut None, post)
+            .map_err(|error| anyhow::anyhow!("projected frame unavailable: {error:?}"))?
+            .context("no projected presentation attempt")
+    }
+
+    /// Consume the posted wake and apply only its clearance, without adopting newer live output.
+    #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn __test_retire_local_clearance(
+        &mut self,
+        owner: WindowId,
+        pane_id: u64,
+        ticket: u64,
+    ) -> Result<()> {
+        let window = self.registry.windows.get_mut(&owner).context("missing clearance owner")?;
+        let pane = window.panes.get_mut(&pane_id).context("missing clearance pane")?;
+        anyhow::ensure!(
+            pane.publication.has_pending_clearance() && !pane.view_producer.is_empty(),
+            "no local clearance"
+        );
+        anyhow::ensure!(pane.change_signal.take_local_view_wake(ticket), "stale local wake");
+        pane.service_local_clearance(pane_id);
+        Ok(())
+    }
+
+    /// Number of panes with accepted rows still awaiting producer clearance.
     #[doc(hidden)]
     #[cfg(any(test, feature = "test-support"))]
     pub fn __test_window_pending_receipts(&self, id: WindowId) -> Option<usize> {
-        Some(self.registry.windows.get(&id)?.pending_receipts.len())
+        let panes = &self.registry.windows.get(&id)?.panes;
+        Some(panes.values().filter(|pane| pane.publication.has_pending_clearance()).count())
     }
 
     /// Test seam: the frames a window's renderer has presented successfully.
@@ -739,6 +811,7 @@ impl App {
         let main = WindowState {
             // Registered when the window is inserted.
             owner: None,
+            #[cfg(test)]
             pending_receipts: Vec::new(),
             role: WindowRole::Terminal,
             custom_window_name: String::new(),

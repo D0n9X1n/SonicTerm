@@ -8,7 +8,7 @@ Download the package for your platform from
 [GitHub Releases](https://github.com/D0n9X1n/SonicTerm/releases):
 
 - macOS Apple Silicon: `SonicTerm-<tag>-mac-aarch64.dmg`
-- macOS Intel: `SonicTerm-<tag>-mac-x86_64.dmg`
+- macOS Intel (unsupported; built and tested only at release): `SonicTerm-<tag>-mac-x86_64.dmg`
 - Windows x64: `SonicTerm-<tag>-windows-x86_64.msi`
 - Linux x86_64: `SonicTerm-<tag>-linux-x86_64.deb` or
   `SonicTerm-<tag>-linux-x86_64.tar.gz`
@@ -151,6 +151,12 @@ its visible rows. After editing the query, the first match in the current viewpo
 is selected; otherwise the next match below it, or the last preceding match, is
 selected. The counter uses the full match list: four earlier matches, the current
 one, and two later matches show `5/7`.
+
+Short searches can show matches and the total together. If the scan needs more
+work, matches in the displayed rows can appear first, with `…` in place of the
+count, even when the terminal is idle. The number and wraparound navigation
+use only the complete list. While the counter is pending, search remembers the
+last navigation direction. Editing the query cancels that request.
 
 Search reads each cell's full stored text, including combining marks and other
 zero-width characters. Substring mode converts the query and each cell's text

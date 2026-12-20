@@ -21,6 +21,67 @@ fn linked_cell(id: u64) -> Cell {
     cell
 }
 
+/// Read the actual stored representatives, not the clones returned by `LineStorage::get`.
+fn check_cluster_transfer(expand: impl Fn(&mut Line)) {
+    for runs in [
+        vec![(rich('a'), 1)],
+        vec![(rich('b'), 3), (plain_cell(' '), 2), (rich('c'), 2)],
+        vec![(plain_cell('x'), 4)],
+    ] {
+        let (mut expected, mut line) = flat_and_cluster(&runs);
+        line.set_content_seq(41);
+        line.set_soft_wrapped_from_previous(true);
+        let LineStorage::Cluster(clusters) = line.storage() else { panic!("expected runs") };
+        let payload = |cell: &Cell| cell.extras().map(str::as_ptr);
+        let originals: Vec<_> = clusters.iter().map(|run| payload(&run.cell)).collect();
+        expand(&mut line);
+        assert!(line.storage().is_flat());
+        assert!(line.iter().eq(expected.iter()));
+        assert_eq!(line.content_seq(), 41);
+        assert!(line.soft_wrapped_from_previous());
+
+        // Repeating the operation on flat storage must preserve the buffer and every payload.
+        let buffer = line.as_vec().as_ptr();
+        let expanded: Vec<_> = line.iter().map(payload).collect();
+        expand(&mut line);
+        assert_eq!(line.as_vec().as_ptr(), buffer);
+        assert!(line.iter().map(payload).eq(expanded.iter().copied()));
+
+        let mut start = 0;
+        let mut unique = std::collections::HashSet::new();
+        for ((_, count), original) in runs.into_iter().zip(originals) {
+            let end = start + count;
+            if let Some(original) = original {
+                // Any column of this run may own the original; all others need independent boxes.
+                let pointers = &expanded[start..end];
+                assert!(pointers.contains(&Some(original)), "lost representative at {start}");
+                assert!(pointers.iter().all(|pointer| unique.insert(pointer.unwrap())));
+                if count > 1 {
+                    let offset = pointers.iter().position(|ptr| *ptr != Some(original)).unwrap();
+                    for row in [&mut line, &mut expected] {
+                        row[start + offset].set_extras(None);
+                        row[start + offset].set_hyperlink(None);
+                    }
+                    assert!(line.iter().eq(expected.iter()));
+                }
+            }
+            start = end;
+        }
+    }
+}
+
+/// The row facade must transfer each representative without changing wrap or content stamps.
+#[test]
+fn cluster_transfer_through_line() {
+    check_cluster_transfer(Line::degrade_to_flat);
+}
+
+/// Direct storage expansion must preserve the same ownership and independent mutation contract.
+#[test]
+fn cluster_transfer_through_storage() {
+    check_cluster_transfer(|line| line.storage.to_flat());
+}
+
 /// Cluster form must charge one box per *stored* cell, not per logical column.
 ///
 /// A run of N identical linked cells collapses to one `Cluster` holding one

@@ -12,6 +12,158 @@ fn counting(app: &mut App, window: WindowId) -> VisibleFrameSources {
     counted
 }
 
+/// A child fixture already has a main window. Give a main fixture a child to catch cross-credit.
+fn count_display_captures(app: &mut App, owner: WindowId) -> WindowId {
+    let main = app.registry.main_window_id.unwrap();
+    let peer = if owner == main { app.__test_seed_child_window(&["peer"]) } else { main };
+    assert_ne!(owner, peer);
+    let mut counters = crate::app::frame_counters::AppFrameCounters::new();
+    for (id, window) in app.registry.windows.iter_mut() {
+        window.redraw.frame_counters = Some(counters.window_counters(*id == main));
+    }
+    app.frame_counters = Some(counters);
+    peer
+}
+
+/// A lease lookup is neither a renderer attempt nor a guarded collection, even when pending.
+fn check_display_counts(
+    app: &App,
+    owner: WindowId,
+    peer: WindowId,
+    collections: u64,
+    pending: u64,
+) {
+    let snapshot = app.frame_counters_snapshot().expect("counters enabled");
+    assert_eq!(snapshot.app.count("ui_parser_locks"), Some(0));
+    assert_eq!(snapshot.app.histogram_count("ui_parser_wait"), Some(0));
+    assert_eq!(snapshot.app.count("ui_guard_custodies"), Some(0));
+    assert!(snapshot.windows.len() >= 2);
+    for expected in [owner, peer] {
+        assert!(snapshot.windows.iter().any(|(id, _)| *id == expected));
+    }
+    for (id, record) in snapshot.windows {
+        let expected = if id == owner { (collections, pending) } else { (0, 0) };
+        assert_eq!(record.count("snapshot_collections"), Some(expected.0));
+        assert_eq!(record.count("snapshot_pending"), Some(expected.1));
+        assert_eq!(record.histogram_count("parser_lock_wait"), Some(0));
+        for name in [
+            "attempts",
+            "contention_parser",
+            "contention_images",
+            "contention_budget_expired",
+            "miss_pane_0",
+            "miss_pane_1",
+            "miss_pane_2",
+            "miss_pane_3_plus",
+            "defer_contention",
+            "contention_retry_armed",
+        ] {
+            assert_eq!(record.count(name), Some(0), "{name}");
+        }
+        let window = &app.registry.windows[&id];
+        assert!(window.redraw.attempt_started.is_none());
+        assert!(window.retry_not_before.is_none());
+    }
+}
+
+/// A split counts once even with both producers busy. Bound the test in a subprocess so a
+/// blocking lock regression fails instead of hanging the suite on a guard held by this thread.
+#[cfg(any(windows, unix))]
+#[test]
+fn projected_collection_counts_complete_and_pending_leases_per_owner() {
+    if crate::app::pty_test_support::isolated() {
+        return;
+    }
+    for child in [false, true] {
+        let (mut app, owner, back, front, _) = fixture(child, false);
+        let peer = count_display_captures(&mut app, owner);
+        let outer = Rect::new(0.0, 0.0, 400.0, 120.0);
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        window.reconcile_display_views();
+        let committed = Arc::clone(window.panes[&back].display_view().unwrap());
+        let parsers = [back, front].map(|id| Arc::clone(&window.panes[&id].parser));
+        let images = [back, front].map(|id| Arc::clone(&window.panes[&id].inline_images));
+        // Lock order: both parsers in layout order before either image store, through all three captures.
+        let live = parsers.each_ref().map(|parser| parser.lock());
+        let media = images.each_ref().map(|store| store.lock());
+        let scope = app.frame_dispatch_scope();
+        let frame = app.capture_display_frame(owner, outer).unwrap().expect("compatible split");
+        assert_eq!(frame.entries.len(), 2);
+        assert!(Arc::ptr_eq(&frame.entries[0].view, &committed));
+        assert_eq!(frame.entries[frame.active_pos].id, front);
+        drop(scope);
+        check_display_counts(&app, owner, peer, 1, 0);
+
+        app.registry.windows[&owner].panes[&front].display_changed();
+        let scope = app.frame_dispatch_scope();
+        assert!(app.capture_display_frame(owner, outer).unwrap().is_none());
+        drop(scope);
+        check_display_counts(&app, owner, peer, 2, 1);
+
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        window.panes.get_mut(&front).unwrap().hide_display();
+        let scope = app.frame_dispatch_scope();
+        assert!(app.capture_display_frame(owner, outer).unwrap().is_none());
+        drop(scope);
+        drop(media);
+        drop(live);
+        check_display_counts(&app, owner, peer, 3, 2);
+    }
+}
+
+/// The missing owner, broken hidden leaf under zoom and closing tab all fail before acquisition.
+#[test]
+fn projected_collection_excludes_missing_and_invalid_layouts() {
+    for child in [false, true] {
+        let (mut app, owner, back, _, _) = fixture(child, true);
+        let outer = Rect::new(0.0, 0.0, 400.0, 120.0);
+        let peer = count_display_captures(&mut app, owner);
+        let scope = app.frame_dispatch_scope();
+        let absent = WindowId::from(987654321_u64);
+        assert!(!app.registry.windows.contains_key(&absent));
+        assert_eq!(
+            app.capture_display_frame(absent, outer).err(),
+            Some(FrameUnavailable::NoLayout)
+        );
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        let _removed = window.panes.remove_for_test(&back).unwrap();
+        assert_eq!(
+            app.capture_display_frame(owner, outer).err(),
+            Some(FrameUnavailable::StructuralInvalid(LayoutInvalid::MissingPane(back)))
+        );
+        app.registry.windows.get_mut(&owner).unwrap().tabs = Default::default();
+        assert_eq!(app.capture_display_frame(owner, outer).err(), Some(FrameUnavailable::NoLayout));
+        drop(scope);
+        check_display_counts(&app, owner, peer, 0, 0);
+    }
+}
+
+/// Neither a successful capture nor a pending one may turn on accounting for an uncounted App.
+#[test]
+fn projected_collection_leaves_disabled_counters_absent() {
+    for child in [false, true] {
+        let (mut app, owner, _, front, _) = fixture(child, false);
+        let outer = Rect::new(0.0, 0.0, 400.0, 120.0);
+        app.frame_counters = None;
+        for window in app.registry.windows.values_mut() {
+            window.redraw.frame_counters = None;
+        }
+        app.registry.windows.get_mut(&owner).unwrap().reconcile_display_views();
+        for pending in [false, true] {
+            if pending {
+                app.registry.windows[&owner].panes[&front].display_changed();
+            }
+            assert_eq!(app.capture_display_frame(owner, outer).unwrap().is_none(), pending);
+            assert!(app.frame_counters.is_none());
+            assert!(app
+                .registry
+                .windows
+                .values()
+                .all(|window| window.redraw.frame_counters.is_none()));
+        }
+    }
+}
+
 /// A collection that takes both parsers notes its wait and no miss.
 #[test]
 fn a_held_collection_notes_its_parser_wait_and_no_miss() {
@@ -140,22 +292,21 @@ fn window_counters_attribute_each_kind_and_index() {
 }
 
 /// Both redraw paths, main and child, take each collection's note into the window's counters right
-/// after collecting, success or miss; a path that skipped it would leave its window's attribution
-/// and collection count silently empty (read as LF on any checkout).
+/// Every native draw counts its immutable collection, including pending seeds. Only a
+/// failed store probe adds an image miss, never a parser sample.
 #[test]
-fn both_redraw_paths_record_every_collection_note() {
-    for (name, source) in [
-        ("main", include_str!("window_event.rs")),
-        ("child", include_str!("child_window_redraw.rs")),
-    ] {
-        let compact: String =
-            source.replace("\r\n", "\n").lines().map(str::trim).collect::<Vec<_>>().join("\n");
-        let collect =
-            "let collected = sources.try_collect(|| self.snapshot_window_redraw(win_id));";
-        let record = "self.note_collection(win_id, sources.take_note());";
-        assert_eq!(compact.matches(collect).count(), 1, "{name}: one collection");
-        assert!(compact.contains(&format!("{collect}\n{record}")), "{name}: the note follows it");
+fn both_redraw_paths_record_every_snapshot_collection() {
+    for source in [include_str!("window_event.rs"), include_str!("child_window_redraw.rs")] {
+        assert_eq!(source.matches("self.draw_projected(").count(), 1);
+        assert!(!source.contains("note_collection("));
     }
+    let projection = include_str!("frame_projection.rs");
+    assert_eq!(projection.matches(".capture_display_frame(").count(), 1);
+    assert_eq!(projection.matches("counters.snapshot_image_misses += 1").count(), 1);
+    assert!(!projection.contains("parser_wait_us"));
+    let bridge = include_str!("visible_frame.rs");
+    assert_eq!(bridge.matches("counters.snapshot_collections += 1").count(), 1);
+    assert!(bridge.contains("counters.snapshot_pending += u64::from(frame.is_none())"));
 }
 
 /// A collection in an App that does not count reads the clock only for its deadline: no extra

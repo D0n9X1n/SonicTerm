@@ -60,6 +60,31 @@ fn a_publication_in_the_gap_between_phases_is_credited_to_neither() {
     assert_eq!(published.get() - credited(&first) - credited(&second), 5, "the gap's work");
 }
 
+/// Recovery samples bracket the load and follow completed phases. They must not
+/// become latency work or mistake a lifetime peak or a different OS metric for current bytes.
+#[test]
+fn native_pressure_footprint_brackets_the_load_outside_phase_meters() {
+    let start = method("begin_phase");
+    let before = start.find("self.recovery_footprint(\"before-load\")").expect("before load");
+    assert!(before < start.find("self.release_roles(").unwrap());
+    let end = method("finalize_phase");
+    let sample = end.find("self.recovery_footprint(phase.name)").expect("after load and idle");
+    assert!(end.find("self.finish_meter();").unwrap() < sample);
+    let probe = method("recovery_footprint");
+    for token in [
+        "CHECKPOINT_MEMORY",
+        "S12",
+        "sample_footprint()",
+        "current.bytes()",
+        "peak.bytes()",
+        "lifetime_peak",
+        "physical footprint",
+    ] {
+        assert!(probe.contains(token), "missing {token}");
+    }
+    assert!(!probe.contains("unwrap_or(0)"));
+}
+
 #[test]
 fn checkpoint_and_progress_work_falls_between_phase_snapshots() {
     // A phase's finish snapshot is taken before its progress write, a checkpoint records

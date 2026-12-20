@@ -100,8 +100,7 @@ impl WindowRedrawState {
         CauseSnapshot(self.pending)
     }
 
-    /// Test-only: the pending generation of one cause, so a test can tell which cause was marked.
-    #[cfg(test)]
+    /// Read one pending cause generation without observing or settling other causes.
     pub(in crate::app) fn cause_generation(&self, cause: RedrawCause) -> u64 {
         self.pending[cause as usize]
     }
@@ -258,6 +257,8 @@ impl WindowRedrawState {
         if occluded {
             // A repeated cover keeps the earlier `occluded_since`, so it cannot delay the trim.
             self.occluded_since.get_or_insert(now);
+            // The OS can discard a queued redraw on cover. Reveal needs fresh request credit.
+            self.request_in_flight = false;
             self.deferred = false;
             self.timeout_pending = false;
             self.invalidate_link_pacing();

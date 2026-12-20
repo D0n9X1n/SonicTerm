@@ -264,6 +264,16 @@ impl SearchStage {
         search: &mut SearchState,
         operation: impl FnOnce(&mut SearchState) -> Result,
     ) -> (Result, bool) {
+        Self::measure_edit(stage, std::time::Duration::ZERO, search, operation)
+    }
+
+    /// Include editor time even when the immutable input is captured between editing and matching.
+    pub(in crate::app) fn measure_edit<Result>(
+        stage: Option<&mut Self>,
+        editor: std::time::Duration,
+        search: &mut SearchState,
+        operation: impl FnOnce(&mut SearchState) -> Result,
+    ) -> (Result, bool) {
         let Some(stage) = stage else {
             // When: stage is absent, skip both clock reads and the work snapshots.
             return (operation(search), false);
@@ -274,12 +284,64 @@ impl SearchStage {
         let result = operation(search);
         let ended = Instant::now();
         let after = search.work();
-        stage.duration.record_us(micros_between(started, ended));
+        stage.duration.record_us(micros_between(started, ended + editor));
         stage.full_scans += after.full_scans.wrapping_sub(before.full_scans);
         stage.rows_scanned += after.rows_scanned.wrapping_sub(before.rows_scanned);
         stage.stamp_checks += search.stamp_checks().wrapping_sub(checks_before);
         stage.rebased_matches += after.rebased_matches.wrapping_sub(before.rebased_matches);
         (result, before.matcher_builds != after.matcher_builds)
+    }
+}
+
+impl VtFrameStats {
+    /// Record one matcher turn. Deltas retain work from cancelled scans without charging adoption.
+    pub(in crate::app) fn note_history_turn(
+        &self,
+        before: sonicterm_ui::search::SearchWork,
+        checks: u64,
+        started: Instant,
+        search: &SearchState,
+        first: bool,
+    ) {
+        let after = search.work();
+        let mut stage = SearchStage {
+            full_scans: after.full_scans.wrapping_sub(before.full_scans),
+            rows_scanned: after.rows_scanned.wrapping_sub(before.rows_scanned),
+            stamp_checks: search.stamp_checks().wrapping_sub(checks),
+            rebased_matches: after.rebased_matches.wrapping_sub(before.rebased_matches),
+            refreshes: u64::from(first),
+            ..Default::default()
+        };
+        stage.duration.record_us(micros_between(started, Instant::now()));
+        self.note_overlay(Some(&stage), None);
+    }
+
+    /// Count completed preparation on the producing thread, independently of UI adoption.
+    // Ordering: counter, overlay_sel_counts and overlay_sel_cells use Relaxed for totals, not view publication.
+    pub(in crate::app) fn note_overlay(
+        &self,
+        search: Option<&SearchStage>,
+        cells_read: Option<u64>,
+    ) {
+        if let Some(stage) = search {
+            self.overlay_search.add(&stage.duration);
+            for (counter, amount) in [
+                (&self.overlay_refreshes, stage.refreshes),
+                (&self.overlay_full_scans, stage.full_scans),
+                (&self.overlay_stamp_checks, stage.stamp_checks),
+                (&self.overlay_rebased_matches, stage.rebased_matches),
+                (&self.overlay_rows_scanned, stage.rows_scanned),
+            ] {
+                if amount != 0 {
+                    counter.fetch_add(amount, Ordering::Relaxed);
+                }
+            }
+        }
+        if let Some(cells) = cells_read {
+            // A capped extent can cost zero cells. Only None means no count was performed.
+            self.overlay_sel_counts.fetch_add(1, Ordering::Relaxed);
+            self.overlay_sel_cells.fetch_add(cells, Ordering::Relaxed);
+        }
     }
 }
 
@@ -343,7 +405,11 @@ impl SearchCounters {
     }
 
     /// Publish supported empty fields as zeros, so snapshots distinguish no work from missing evidence.
-    pub(super) fn append_to(&self, record: &mut CounterRecord) {
+    // Ordering: counter loads Relaxed because each producer total is an independent observation.
+    pub(super) fn append_to(&self, record: &mut CounterRecord, vt: &VtFrameStats) {
+        // Combine both preparation sites only in the snapshot. Reading it never drains either source.
+        let mut duration = vt.overlay_search.snapshot();
+        duration.add(&self.redraw_prepare.duration);
         for (name, value) in [
             ("search_query_edits", self.query_edits),
             ("search_edits_after_refresh", self.refreshed_edits),
@@ -354,13 +420,22 @@ impl SearchCounters {
             ("search_edit_prepare_rows_scanned", self.edit_prepare.rows_scanned),
             ("search_edit_apply_full_scans", self.edit_apply.full_scans),
             ("search_edit_apply_rows_scanned", self.edit_apply.rows_scanned),
-            ("search_redraw_prepare_refreshes", self.redraw_prepare.refreshes),
-            ("search_redraw_prepare_full_scans", self.redraw_prepare.full_scans),
-            ("search_redraw_prepare_stamp_checks", self.redraw_prepare.stamp_checks),
-            ("search_redraw_prepare_rebased_matches", self.redraw_prepare.rebased_matches),
-            ("search_redraw_prepare_rows_scanned", self.redraw_prepare.rows_scanned),
         ] {
             record.push_count(name, value);
+        }
+        let local = &self.redraw_prepare;
+        for (name, value, counter) in [
+            ("search_redraw_prepare_refreshes", local.refreshes, &vt.overlay_refreshes),
+            ("search_redraw_prepare_full_scans", local.full_scans, &vt.overlay_full_scans),
+            ("search_redraw_prepare_stamp_checks", local.stamp_checks, &vt.overlay_stamp_checks),
+            (
+                "search_redraw_prepare_rebased_matches",
+                local.rebased_matches,
+                &vt.overlay_rebased_matches,
+            ),
+            ("search_redraw_prepare_rows_scanned", local.rows_scanned, &vt.overlay_rows_scanned),
+        ] {
+            record.push_count(name, value + counter.load(Ordering::Relaxed));
         }
         for (name, histogram) in [
             ("search_edit_parser_wait", &self.parser_wait),
@@ -368,7 +443,7 @@ impl SearchCounters {
             ("search_edit_dispatch", &self.dispatch),
             ("search_edit_prepare", &self.edit_prepare.duration),
             ("search_edit_apply", &self.edit_apply.duration),
-            ("search_redraw_prepare", &self.redraw_prepare.duration),
+            ("search_redraw_prepare", &duration),
             ("search_edit_to_present", &self.to_present),
         ] {
             record.push_histogram(name, histogram.clone());
@@ -397,7 +472,9 @@ pub(in crate::app) fn note_search_present(
     if edited_pane != pane_id {
         // Another pane's grid cannot present a result for the edited pane.
         tab.pending_search_edit = None;
-    } else if fresh_frame && tab.search.as_ref().is_some_and(visible) {
+    } else if fresh_frame
+        && tab.search.as_ref().is_some_and(|field| !field.history_pending() && visible(field))
+    {
         // When: fresh_frame contains the visible search field, consume its observation only once.
         counters.search.to_present.record_us(micros_between(started, ended));
         tab.pending_search_edit = None;

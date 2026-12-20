@@ -1,6 +1,50 @@
 //! Visible-frame cell target detection and source-owned pointer lookup.
 
 use super::*;
+use crate::app::pane_publication::PaneView;
+use sonicterm_grid::hyperlink::Hyperlink;
+use sonicterm_types::HyperlinkId;
+use sonicterm_vt::vt::Parser;
+
+/// Rows, directory provenance and OSC 8 availability must all describe the same pane state.
+pub(super) enum TargetSource<'a> {
+    Live { parser: &'a Parser, viewport_top_abs: Option<u64> },
+    Frozen(&'a PaneView),
+}
+
+impl TargetSource<'_> {
+    pub(super) fn frame(&self) -> FrameRows<'_> {
+        match self {
+            Self::Live { parser, viewport_top_abs } => {
+                let grid = parser.grid();
+                let top = GpuRenderer::resolved_view_top_abs_legacy(grid, *viewport_top_abs);
+                FrameRows::new(grid, top)
+            }
+            Self::Frozen(view) => FrameRows::frozen(&view.grid),
+        }
+    }
+
+    pub(super) fn hyperlink(&self, id: HyperlinkId) -> Option<&Hyperlink> {
+        match self {
+            Self::Live { parser, .. } => parser.hyperlinks().lookup(id),
+            Self::Frozen(view) => view.facts.hyperlink(id),
+        }
+    }
+
+    pub(super) fn cwd_revision(&self) -> u64 {
+        match self {
+            Self::Live { parser, .. } => parser.cwd_revision(),
+            Self::Frozen(view) => view.facts.cwd_revision(),
+        }
+    }
+
+    fn osc7_cwd(&self) -> Option<&Osc7Cwd> {
+        match self {
+            Self::Live { parser, .. } => parser.osc7_cwd(),
+            Self::Frozen(view) => view.facts.osc7_cwd(),
+        }
+    }
+}
 
 impl App {
     pub(in crate::app) fn cell_target_at(
@@ -43,13 +87,11 @@ impl App {
         pane_id: u64,
         viewport_row: u16,
         col: u16,
-        parser: &sonicterm_vt::vt::Parser,
+        parser: &Parser,
         viewport_top_abs: Option<u64>,
     ) -> Option<CellTargetSnapshot> {
-        let grid = parser.grid();
-        let view_top = GpuRenderer::resolved_view_top_abs_legacy(grid, viewport_top_abs);
-        let frame = FrameRows::new(grid, view_top);
-        self.detect_cell_target(window_id, pane_id, viewport_row, col, parser, &frame)
+        let source = TargetSource::Live { parser, viewport_top_abs };
+        self.detect_cell_target(window_id, pane_id, viewport_row, col, &source, &source.frame())
     }
 
     /// Detect the target at displayed cell (`viewport_row`, `col`), reading rows only through `frame`.
@@ -59,12 +101,12 @@ impl App {
         pane_id: u64,
         viewport_row: u16,
         col: u16,
-        parser: &sonicterm_vt::vt::Parser,
+        source: &TargetSource<'_>,
         frame: &FrameRows<'_>,
     ) -> Option<CellTargetSnapshot> {
         let grid = frame.grid();
         let view_top = frame.view_top();
-        if viewport_row >= grid.rows {
+        if viewport_row >= grid.rows() {
             // When: `viewport_row` is past the frame's rows, the pointer is on no displayed cell.
             return None;
         }
@@ -90,7 +132,7 @@ impl App {
                     // When: clickable_local_targets is false, an OSC 8 wrapper cannot bypass local-target policy.
                     return rejected(destination, "path-error-disabled");
                 }
-                let cwd = relative_text_cwd(parser);
+                let cwd = relative_text_cwd(frame, source.osc7_cwd());
                 let resolved_path = resolve_detected_path(
                     &local,
                     PathStyle::native(),
@@ -139,7 +181,7 @@ impl App {
                     }],
                     rows,
                     cwd,
-                    cwd_revision: parser.cwd_revision(),
+                    cwd_revision: source.cwd_revision(),
                     link_destination: Some(destination.to_owned()),
                     scrollback_evicted: grid.scrollback_evicted(),
                     screen_epoch: grid.screen_epoch(),
@@ -156,7 +198,10 @@ impl App {
             };
         if let Some(hyperlink_id) = cell.hyperlink() {
             // When: `cell` carries `hyperlink_id`, preserve its OSC 8 URI provenance instead of scanning the displayed text as a path.
-            let uri = parser.hyperlinks().lookup(hyperlink_id)?.uri.to_string();
+            let link = source.hyperlink(hyperlink_id);
+            // Record the lookup before returning a miss: reset leaves history cells intact.
+            frame.note_link(hyperlink_id, link.is_some());
+            let uri = link?.uri.to_string();
             let local = match sonicterm_cfg::url_scan::local_link_target(&uri, PathStyle::native())
             {
                 Ok(local) => local,
@@ -274,7 +319,7 @@ impl App {
             return None;
         }
 
-        let cwd = relative_text_cwd(parser);
+        let cwd = relative_text_cwd(frame, source.osc7_cwd());
         let max_chars = self.config.terminal.effective_clickable_path_max_chars();
         let mut candidates = logical
             .candidates
@@ -319,7 +364,7 @@ impl App {
             candidates,
             rows: logical.rows,
             cwd,
-            cwd_revision: parser.cwd_revision(),
+            cwd_revision: source.cwd_revision(),
             link_destination: None,
             scrollback_evicted: grid.scrollback_evicted(),
             screen_epoch: grid.screen_epoch(),

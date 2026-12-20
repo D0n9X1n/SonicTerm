@@ -437,6 +437,45 @@ fn a_tab_shows_its_leaves_or_only_its_zoomed_pane() {
     assert_eq!(shown(&tree), vec![2]);
 }
 
+/// Separate buffer calls and atlas traffic must survive renderer folding and window retirement.
+#[test]
+fn upload_counts_reach_the_window_record() {
+    use sonicterm_gpu::frame_stats::FrameStats;
+    let mut stats = FrameStats::ZERO;
+    let batch = FrameStats {
+        vertex_bytes: 544,
+        index_bytes: 48,
+        uniform_bytes: 80,
+        buffer_write_calls: 3,
+        glyph_vertex_bytes: 272,
+        glyph_upload_bytes: 96,
+        glyph_upload_calls: 2,
+        image_upload_bytes: 120,
+        image_upload_calls: 4,
+        upload_slot_uses: 1,
+        upload_slot_fallbacks: 5,
+        ..FrameStats::ZERO
+    };
+    stats.add(&batch);
+    stats.add(&batch);
+    let record = WindowFrameCounters::default().record(Some(stats), 0);
+    for (name, value) in [
+        ("vertex_bytes", 544),
+        ("index_bytes", 48),
+        ("uniform_bytes", 80),
+        ("buffer_write_calls", 3),
+        ("glyph_vertex_bytes", 272),
+        ("glyph_upload_bytes", 96),
+        ("glyph_upload_calls", 2),
+        ("image_upload_bytes", 120),
+        ("image_upload_calls", 4),
+        ("upload_slot_uses", 1),
+        ("upload_slot_fallbacks", 5),
+    ] {
+        assert_eq!(record.count(name), Some(value * 2), "{name}");
+    }
+}
+
 #[test]
 fn renderer_work_counters_join_the_window_record_with_assembly_in_us_buckets() {
     // The renderer work counters, glyph atlas growth counts included, reach the window's line,

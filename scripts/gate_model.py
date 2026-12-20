@@ -121,7 +121,7 @@ class WindowsPolicy(str, Enum):
 
 
 _COMPILE_ONLY_STEPS = frozenset(("clippy", "app-library-clippy", "perf-scenarios-counters-clippy", "perf-scenarios-frame-texture-clippy",
-                                 "perf-scenarios-echo-trace-clippy", "perf-scenarios-harness-api-clippy",
+                                 "perf-scenarios-echo-trace-clippy", "perf-scenarios-presented-echo-clippy", "perf-scenarios-harness-api-clippy",
                                  "perf-scenarios-harness-api-echo-trace-clippy", "doc",
                                  "doc-resource-features", "release-windows", "windows-perf-build",
                                  "check-previous-release"))

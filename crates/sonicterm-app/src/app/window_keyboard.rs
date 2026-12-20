@@ -80,6 +80,7 @@ impl App {
         if event.state == ElementState::Released {
             // When: event is Released, complete only destinations that admitted its physical press.
             let targets = self.registry.windows.get_mut(&win_id).and_then(|window| {
+                window.redraw.priority.release();
                 super::keyboard_protocol::take_release_routes(
                     &mut window.pty_pressed_keys,
                     event.physical_key,
@@ -119,7 +120,7 @@ impl App {
             if let Some(window) = self.registry.windows.get_mut(&win_id) {
                 window.pty_pressed_keys.insert(event.physical_key, targets);
             }
-            self.dispatch_terminal_key_writes(writes, !is_synthetic);
+            self.dispatch_pressed_keys(win_id, event.physical_key, true, is_synthetic, writes);
             return;
         }
         if let Some(chord) = key_event_to_string(event, modifiers) {
@@ -266,7 +267,8 @@ impl App {
         let targets = self.terminal_key_targets(active_pane);
         let writes =
             self.encoded_terminal_key_writes(event, modifiers, &targets, None, is_synthetic);
-        let delivered = self.dispatch_terminal_key_writes(writes, !is_synthetic);
+        let delivered =
+            self.dispatch_pressed_keys(win_id, event.physical_key, false, is_synthetic, writes);
         if delivered.is_empty() {
             // When: delivered is empty, refused input must not clear selection or move the viewport.
             return;
@@ -285,7 +287,7 @@ impl App {
         }
         if !matches!(event.logical_key, Key::Named(key) if super::key_encoding::is_modifier_key(key))
         {
-            window.selection = None;
+            window.set_selection(None);
         }
     }
 
@@ -319,16 +321,18 @@ impl App {
         if !focused {
             self.release_window_native_keys(win_id);
         }
+        if focused {
+            self.registry.set_frontmost(Some(win_id));
+        } else if self.registry.frontmost_window == Some(win_id) {
+            // When: win_id still owns focus, clear it without cancelling a sibling's newer focus event.
+            self.registry.set_frontmost(None);
+        }
         let mut pointer_release = None;
         let mut secondary_release = None;
         let mut focus_report = None;
         if let Some(window) = self.registry.windows.get_mut(&win_id) {
             if focused {
                 window.ime_cursor_throttle.reset();
-                self.registry.frontmost_window = Some(win_id);
-            } else if self.registry.frontmost_window == Some(win_id) {
-                // When: win_id still owns focus, clear it without cancelling a sibling's newer focus event.
-                self.registry.frontmost_window = None;
             }
             window.ime.cancel();
             if !focused {
@@ -340,7 +344,7 @@ impl App {
                         });
                 secondary_release = window.take_secondary_release();
                 // Focus loss ends the drag's hold, so the bar's fade can start.
-                window.thumb_binding = None;
+                window.cancel_thumb();
                 window.end_scrollbar_drag(
                     self.config.appearance.scrollbar,
                     std::time::Instant::now(),
@@ -355,6 +359,10 @@ impl App {
             // A focus edge restarts the idle background trim's wait, so a window just left behind
             // is not trimmed and redrawn at once.
             window.redraw.focus_changed_at = Some((self.dispatch_clock)());
+            if !focused {
+                // A late blur may arrive after a sibling has already taken ownership.
+                window.redraw.priority.invalidate();
+            }
             if window.test_renderer_focus_marker.is_some() {
                 window.test_renderer_focus_marker = Some(focused);
             }
@@ -408,7 +416,8 @@ impl App {
             // When: win_id has disappeared, copy navigation cannot select a peer's grid.
             return;
         };
-        let Some(mut state) = window.copy_mode.take() else {
+        // Navigation continues the current owner; only a fresh entry revokes prior input.
+        let Some(state) = window.copy_mode.as_mut() else {
             // When: copy_mode is absent, this window has no copy input owner.
             return;
         };
@@ -416,16 +425,15 @@ impl App {
             window.tab_states.get(window.tabs.active_index()).map(|tab| tab.active_pane)
         else {
             // When: the active tab is absent, retain state until the source topology is available.
-            window.copy_mode = Some(state);
             return;
         };
         let Some(pane) = window.panes.get_mut(&active_pane) else {
             // When: active_pane is absent, preserve copy ownership rather than dropping it or choosing another pane.
-            window.copy_mode = Some(state);
             return;
         };
         let guard = crate::app::frame_counters::lock_parser(&pane.parser);
         let grid = guard.grid();
+        let previous_range = state.selected_range();
         let mut should_copy = false;
         let mut should_exit = false;
         let mut copied_text = None;
@@ -471,12 +479,12 @@ impl App {
                 }
             }
             if should_copy {
-                copied_text = copy_mode_selected_text(&state, grid);
+                copied_text = copy_mode_selected_text(state, grid);
                 should_exit = true;
             } else {
                 // When: should_copy is false, follow the source copy cursor without changing another viewport.
                 let current = pane.resolved_viewport(grid);
-                let next = GpuRenderer::copy_mode_view_top_after_move_legacy(&state, grid, current);
+                let next = GpuRenderer::copy_mode_view_top_after_move_legacy(state, grid, current);
                 if next != current {
                     // Only a real move repins, so a suspended primary pin survives copy mode.
                     let at = super::viewport_anchor::ViewportBaseline::of(grid);
@@ -485,14 +493,26 @@ impl App {
             }
         }
         drop(guard);
-        // A copy that exits keeps its state until the clipboard answers, so a refusal can return it.
-        let kept_for_copy = if should_exit {
-            copied_text.is_some().then_some(state)
-        } else {
-            // When: should_exit is false, the window keeps copy mode with the moved cursor.
-            window.copy_mode = Some(state);
+        // Cursor-only copy navigation can repin the viewport without editing the selection.
+        if pane.display_view().is_none_or(|view| view.key() != pane.display_key()) {
+            pane.adopt_display_view();
+        }
+        let next_range = if should_exit {
+            // An exit withdraws the range before any clipboard callback can restore it.
             None
+        } else {
+            // When: should_exit is false, cursor-only navigation and clamped moves keep the same range.
+            state.selected_range()
         };
+        if previous_range != next_range {
+            window.bump_selection_epoch();
+        }
+        if !should_exit {
+            // When: should_exit is false, copy mode keeps the moved cursor and its ownership.
+            return;
+        }
+        // Escape and empty yanks also exit. Only a pending copy can return the state.
+        let kept_for_copy = window.copy_mode.take();
         if let Some(text) = copied_text {
             // When: copied_text is Some, parser and window borrows have ended before the shared
             // clipboard boundary; the result is noted once the clipboard has answered.
@@ -522,7 +542,8 @@ impl App {
             // name the wrong owner or grid, so it is not returned.
             return;
         }
-        window.copy_mode = Some(state);
+        // Input may have reached the PTY while the clipboard was deciding. Reclaim ownership.
+        window.set_copy_mode(Some(state));
         window.request_window_redraw();
     }
 }

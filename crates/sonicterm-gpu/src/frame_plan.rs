@@ -1,8 +1,10 @@
+use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 
 use sonicterm_render_model::{
     boundary::{
         cfg::config::{ScrollbarMode, SubpixelAaMode},
+        grid::grid::MAX_GRID_AXIS,
         ui::{
             copy_mode::{CopyMode, CopyModeState, QuickSelectHint, QuickSelectState},
             pane::Rect as PaneRect,
@@ -115,6 +117,7 @@ pub(crate) struct WindowIdentity {
     pub subpixel_aa: SubpixelAaMode,
     pub background: [u64; 4],
     pub style_rev: u64,
+    pub device_generation: u64,
     pub renderer_hash: u64,
     pub overlay_active: bool,
     pub cursor_cell: Option<CursorCell>,
@@ -126,6 +129,11 @@ pub(crate) struct WindowIdentity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PaneIdentity {
     pub id: u64,
+    // A recreated grid or a rebased history can reuse the same dimensions and local revision.
+    pub grid_identity: u64,
+    pub screen_epoch: u64,
+    pub size_generation: u64,
+    pub scrollback_evicted: u64,
     pub revision: u64,
     /// The grid's dirty generation: dirt marked after a presented frame changes the key, so a pane
     /// with unacknowledged dirt never takes the unchanged-key shortcut.
@@ -142,15 +150,19 @@ pub(crate) struct PaneIdentity {
 }
 
 /// Retained pixel identity after transient placement and dirty-row metadata are released.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FrameKey {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct FrameKey<Panes = Vec<PaneIdentity>> {
     pub window: WindowIdentity,
-    pub panes: Vec<PaneIdentity>,
+    pub panes: Panes,
     metrics: [u32; 3],
     padding: [u32; 4],
     scrollbar_mode: ScrollbarMode,
     degraded: bool,
 }
+
+/// A certificate needs its own identity after the plan's buffers return to the renderer.
+/// Keep single panes and ordinary splits inline; larger scenes retain the complete order.
+pub(crate) type FrameScene = FrameKey<smallvec::SmallVec<[PaneIdentity; 2]>>;
 
 /// Renderer policy and physical metrics captured before stateful frame assembly.
 #[derive(Debug, Clone)]
@@ -220,6 +232,10 @@ pub fn __replacement_plans_noop(shape: &ReplacementShape, retained: bool) -> boo
     let input = |revision, dirty_rows: Vec<usize>| PaneMetadata {
         id: 1,
         revision,
+        grid_identity: 1,
+        screen_epoch: 0,
+        size_generation: 0,
+        scrollback_evicted: 0,
         dirty_generation: 0,
         rect: PixelRect { x: 0, y: 0, w: u32::from(shape.cols) * 10 + 4, h: rows_px },
         cols: shape.cols,
@@ -242,6 +258,11 @@ pub fn __replacement_plans_noop(shape: &ReplacementShape, retained: bool) -> boo
 #[derive(Debug, Clone)]
 pub(crate) struct PaneMetadata {
     pub id: u64,
+    // A recreated grid or a rebased history can reuse the same dimensions and local revision.
+    pub grid_identity: u64,
+    pub screen_epoch: u64,
+    pub size_generation: u64,
+    pub scrollback_evicted: u64,
     pub revision: u64,
     /// The grid's dirty generation when the plan was built.
     pub dirty_generation: u64,
@@ -258,6 +279,11 @@ pub(crate) struct PaneMetadata {
     /// describes the slot's current content; `None` when missing or stale.
     pub row_ink: Vec<Option<PixelRect>>,
 }
+
+// Uniform plans borrow the prefix matching each pane's height. Metadata can exceed the grid
+// limit, so the shared masks bound only the fast path, not the number of planned rows.
+static FULL_ROWS: [bool; MAX_GRID_AXIS as usize] = [true; MAX_GRID_AXIS as usize];
+static NOOP_ROWS: [bool; MAX_GRID_AXIS as usize] = [false; MAX_GRID_AXIS as usize];
 
 /// Resolved physical geometry and row slots consumed with the caller's original grid borrow.
 #[derive(Debug)]
@@ -282,8 +308,8 @@ pub(crate) struct PlannedPane {
     pub dirty_live_rows: Vec<usize>,
     /// Viewport slots that draw a dirty live row; damage and row emission read them.
     pub dirty_slots: Vec<u16>,
-    /// Per viewport slot, whether this frame assembles the row.
-    pub emit_rows: Vec<bool>,
+    /// One flag per viewport slot. Partial plans own the mask so fallback can fill it in place.
+    pub emit_rows: Cow<'static, [bool]>,
     /// Per viewport slot, the valid committed ink the planner was given.
     pub row_ink: Vec<Option<PixelRect>>,
 }
@@ -311,18 +337,135 @@ pub(crate) struct FramePlan {
     pub damage_parts: Vec<PixelRect>,
 }
 
+/// At most one MiB of cleared planner storage per renderer, including nested row lists.
+pub(crate) const PLAN_CAP_BYTES: usize = 1024 * 1024;
+
+/// A pane's reusable storage, indexed by draw position, never by retained content.
+#[derive(Debug, Default)]
+pub(crate) struct PlanRows {
+    pub(crate) dirty: Vec<usize>,
+    pub(crate) ink: Vec<Option<PixelRect>>,
+    slots: Vec<u16>,
+    emit: Vec<bool>,
+}
+
+/// Working allocations only. No frame key, grid, row contents or renderer is retained.
+#[derive(Debug, Default)]
+pub(crate) struct PlanScratch {
+    identities: Vec<PaneIdentity>,
+    /// Only a loaned key buffer belongs back in scratch on a rejected pass.
+    lent_identities: bool,
+    panes: Vec<PlannedPane>,
+    parts: Vec<PixelRect>,
+    rows: Vec<PlanRows>,
+}
+
+/// Allocated bytes, including unused capacity in an empty working vector.
+fn bytes<T>(list: &Vec<T>) -> usize {
+    list.capacity() * std::mem::size_of::<T>()
+}
+
+impl PlanScratch {
+    /// Count reserved storage, including each cleared row vector's backing allocation.
+    pub(crate) fn retained_bytes(&self) -> usize {
+        bytes(&self.identities)
+            + bytes(&self.panes)
+            + bytes(&self.parts)
+            + bytes(&self.rows)
+            + self
+                .rows
+                .iter()
+                .map(|row| {
+                    bytes(&row.dirty) + bytes(&row.ink) + bytes(&row.slots) + bytes(&row.emit)
+                })
+                .sum::<usize>()
+    }
+
+    /// Restore a rejected pass without retaining a fresh key allocated for presentation.
+    pub(crate) fn recycle_failed(&mut self, mut plan: FramePlan) {
+        if !self.lent_identities {
+            plan.key.panes = Vec::new();
+        }
+        self.recycle(plan);
+    }
+
+    /// Reclaim one finished plan. Drop disappeared slots and shed an oversized working set
+    /// rather than allocating replacement buffers on a failed or unusually large pass.
+    pub(crate) fn recycle(&mut self, mut plan: FramePlan) {
+        // reserve_exact below keeps the row headers at their current capacity or the new length.
+        let headers = self.rows.capacity().max(plan.panes.len()) * std::mem::size_of::<PlanRows>();
+        let mut total =
+            headers + bytes(&plan.key.panes) + bytes(&plan.panes) + bytes(&plan.damage_parts);
+        for (index, pane) in plan.panes.iter().enumerate() {
+            // A uniform borrowed mask leaves the spare at this position intact. Owned
+            // masks replace it, and slots beyond the incoming count disappear.
+            let emit = match &pane.emit_rows {
+                Cow::Owned(mask) => bytes(mask),
+                Cow::Borrowed(_) => self.rows.get(index).map_or(0, |row| bytes(&row.emit)),
+            };
+            total += bytes(&pane.dirty_live_rows)
+                + bytes(&pane.row_ink)
+                + bytes(&pane.dirty_slots)
+                + emit;
+        }
+        if total > PLAN_CAP_BYTES {
+            // When: total exceeds PLAN_CAP_BYTES, discard all storage before growing the row list.
+            *self = Self::default();
+            return;
+        }
+        plan.key.panes.clear();
+        self.identities = plan.key.panes;
+        plan.damage_parts.clear();
+        self.parts = plan.damage_parts;
+        self.rows.reserve_exact(plan.panes.len().saturating_sub(self.rows.len()));
+        self.rows.resize_with(plan.panes.len(), PlanRows::default);
+        for (row, pane) in self.rows.iter_mut().zip(plan.panes.drain(..)) {
+            row.dirty = pane.dirty_live_rows;
+            row.dirty.clear();
+            row.ink = pane.row_ink;
+            row.ink.clear();
+            row.slots = pane.dirty_slots;
+            row.slots.clear();
+            if let Cow::Owned(mut mask) = pane.emit_rows {
+                mask.clear();
+                row.emit = mask;
+            }
+        }
+        self.panes = plan.panes;
+        debug_assert_eq!(self.retained_bytes(), total);
+    }
+}
+
 impl FramePlan {
-    /// Compose all frame decisions from bounded metadata before stateful assembly begins.
+    /// Plan with fresh storage for standalone callers that have no renderer owner.
     pub(crate) fn build(
         facts: FrameFacts,
         inputs: impl IntoIterator<Item = PaneMetadata>,
         previous: Option<&FrameKey>,
     ) -> Self {
+        Self::build_reusing(facts, inputs, previous, &mut PlanScratch::default(), |input, _| input)
+    }
+
+    /// Compose all frame decisions from bounded metadata before stateful assembly begins.
+    pub(crate) fn build_reusing<Input>(
+        facts: FrameFacts,
+        inputs: impl IntoIterator<Item = Input>,
+        previous: Option<&FrameKey>,
+        scratch: &mut PlanScratch,
+        mut metadata: impl FnMut(Input, &mut PlanRows) -> PaneMetadata,
+    ) -> Self {
         let surface =
             PixelRect { x: 0, y: 0, w: facts.window.width.max(1), h: facts.window.height.max(1) };
-        let mut identities = Vec::new();
-        let mut panes = Vec::new();
-        let mut dirt = DamageParts::default();
+        let inputs = inputs.into_iter();
+        // The renderer maps a slice, so the lower bound is exact without over-reserving for filters.
+        let minimum_panes = inputs.size_hint().0;
+        scratch.lent_identities = scratch.identities.capacity() != 0;
+        let mut identities = std::mem::take(&mut scratch.identities);
+        let mut panes = std::mem::take(&mut scratch.panes);
+        identities.reserve_exact(minimum_panes);
+        panes.reserve_exact(minimum_panes);
+        let mut dirt =
+            DamageParts { parts: std::mem::take(&mut scratch.parts), ..Default::default() };
         let mut damaged_rows = 0;
         let geometry = DamageGeometry {
             cell_w: facts.cell_w,
@@ -335,6 +478,9 @@ impl FramePlan {
         let scale = facts.scale;
         let previous_recolor = facts.previous_recolor;
         for input in inputs {
+            let mut cold = PlanRows::default();
+            let spare = scratch.rows.get_mut(panes.len()).unwrap_or(&mut cold);
+            let input = metadata(input, spare);
             let geometry = sonicterm_render_model::pane_content_geometry(
                 input.rect,
                 facts.padding,
@@ -374,6 +520,10 @@ impl FramePlan {
             );
             identities.push(PaneIdentity {
                 id: input.id,
+                grid_identity: input.grid_identity,
+                screen_epoch: input.screen_epoch,
+                size_generation: input.size_generation,
+                scrollback_evicted: input.scrollback_evicted,
                 revision: input.revision,
                 dirty_generation: input.dirty_generation,
                 rect: input.rect,
@@ -386,13 +536,10 @@ impl FramePlan {
                 is_alt: input.is_alt,
                 scrollbar_bucket,
             });
-            let dirty_slots: Vec<u16> = input
-                .dirty_rows
-                .iter()
-                .filter_map(|&row| {
-                    live_row_slot(input.is_alt, input.scrollback_len, view_top_abs, input.rows, row)
-                })
-                .collect();
+            let mut dirty_slots = std::mem::take(&mut spare.slots);
+            dirty_slots.extend(input.dirty_rows.iter().filter_map(|&row| {
+                live_row_slot(input.is_alt, input.scrollback_len, view_top_abs, input.rows, row)
+            }));
             // One part per dirty slot (one for an alternate pane, which damages whole), so the
             // waste counter sees the gaps between dirty rows. Each group is a borrowed slice, so
             // the loop allocates nothing per dirty row.
@@ -444,7 +591,7 @@ impl FramePlan {
                 dirty_slots,
                 dirty_live_rows: input.dirty_rows,
                 // Filled once the mode is decided.
-                emit_rows: Vec::new(),
+                emit_rows: Cow::Borrowed(&[]),
                 row_ink: input.row_ink,
             });
         }
@@ -464,6 +611,8 @@ impl FramePlan {
             scrollbar_mode: facts.scrollbar_mode,
             degraded: facts.degraded,
         };
+        // A zero identity cannot prove the retained pixels belong to this incarnation.
+        let previous = previous.filter(|_| key.panes.iter().all(|pane| pane.grid_identity != 0));
         let first_frame = previous.is_none();
         let unchanged = previous.is_some_and(|previous| previous == &key);
         let change = previous
@@ -620,14 +769,25 @@ impl FramePlan {
             key.window.cursor_cell.and_then(|cell| cursor_cell_rect(&panes, cell, geometry));
         let active_clip = panes.get(active_index).and_then(|pane| pane.full_clip);
         let recolor_reach = resolve_recolor(previous_recolor.bounds, active_clip, surface);
-        for pane in &mut panes {
+        for (index, pane) in panes.iter_mut().enumerate() {
             let rows = usize::from(pane.row_count);
             pane.emit_rows = match mode {
-                RenderMode::Full => vec![true; rows],
-                RenderMode::Noop => vec![false; rows],
-                RenderMode::Partial => {
-                    partial_emit_rows(pane, damage, [cursor_reach, recolor_reach], geometry)
+                RenderMode::Full if rows <= FULL_ROWS.len() => Cow::Borrowed(&FULL_ROWS[..rows]),
+                RenderMode::Noop if rows <= NOOP_ROWS.len() => Cow::Borrowed(&NOOP_ROWS[..rows]),
+                RenderMode::Full | RenderMode::Noop => {
+                    Cow::Owned(vec![mode == RenderMode::Full; rows])
                 }
+                RenderMode::Partial => Cow::Owned(partial_emit_rows(
+                    pane,
+                    damage,
+                    [cursor_reach, recolor_reach],
+                    geometry,
+                    scratch
+                        .rows
+                        .get_mut(index)
+                        .map(|row| std::mem::take(&mut row.emit))
+                        .unwrap_or_default(),
+                )),
             };
         }
         let damage_parts = if Some(damage) == composed {
@@ -635,7 +795,9 @@ impl FramePlan {
         } else {
             // When: `damage` is not the `composed` union (first frame, degraded, fallback or empty),
             // the damage itself is its only part, so it is measured as wasting nothing.
-            vec![damage]
+            dirt.parts.clear();
+            dirt.parts.push(damage);
+            dirt.parts
         };
         Self {
             key,

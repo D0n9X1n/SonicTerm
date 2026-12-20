@@ -131,6 +131,57 @@ class PerfFlagsTests(unittest.TestCase):
         self.second = ArtifactTree(Path(self.temporary.name) / "second")
         self.cases = 0
 
+    def startup_attempt(self, dataset="timed"):
+        """Replay actual encoded files under the capabilities of the startup schema fixture."""
+        from perf_result_tests import startup_external, startup_result
+        result = startup_result()
+        result.update(laps=dataset == "laps", alloc_counting=dataset == "alloc")
+        outcome = dict(startup_external(), kind="valid", side="head", scenario="S1", variant="startup", exit_code=0)
+        identity = dict(settings=SETTINGS, harness_hash=result["harness_hash"], platform="macos",
+                        capabilities=dict.fromkeys(CAPABILITIES))
+
+        def replay(duplicate=None):
+            files = {"outcome.json": json.dumps(outcome).encode(), "scratch/result.json": json.dumps(result).encode()}
+            if duplicate:
+                # Identical duplicate values keep the rest of the record valid under a last-key-wins reader.
+                key = b'"harness_pid": 900'
+                self.assertIn(key, files[duplicate])
+                files[duplicate] = files[duplicate].replace(key, key + b", " + key, 1)
+            return flags._accepted_result("attempt", identity, "S1/startup", dataset, "head", files)
+
+        return result, outcome, replay
+
+    def test_startup_replay_rejects_duplicate_keys_in_either_file(self):
+        result, _, replay = self.startup_attempt()
+        self.assertEqual(replay(), result)
+        for filename in ("outcome.json", "scratch/result.json"):
+            with self.subTest(filename=filename), self.assertRaisesRegex(flags.NotComparable, "duplicate field"):
+                replay(filename)
+
+    def test_startup_replay_requires_the_exact_instrumentation_for_each_set(self):
+        for dataset in ("timed", "laps", "alloc"):
+            result, _, replay = self.startup_attempt(dataset)
+            self.assertEqual(replay(), result)
+            for field in ("laps", "alloc_counting"):
+                original = result[field]
+                for wrong in (not original, int(original), None):
+                    with self.subTest(dataset=dataset, field=field, wrong=wrong):
+                        result[field] = wrong
+                        with self.assertRaisesRegex(flags.NotComparable, "wrong startup instrumentation"):
+                            replay()
+                result[field] = original
+
+    def test_startup_replay_binds_process_and_visibility_to_the_native_trace(self):
+        result, outcome, replay = self.startup_attempt()
+        self.assertEqual(replay(), result)
+        outcome["harness_pid"] += 1
+        with self.assertRaisesRegex(flags.NotComparable, "invalid startup process identity"):
+            replay()
+        outcome["harness_pid"] = result["harness_pid"]
+        outcome["visible_unix_ns"]["8"] = result["startup"]["origin_unix_ns"]
+        with self.assertRaisesRegex(flags.NotComparable, "missing or stale startup window observation"):
+            replay()
+
     def fresh_tree(self):
         """A new empty run directory, for a subtest that must not see another's artifacts."""
         self.cases += 1

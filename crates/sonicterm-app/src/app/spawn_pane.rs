@@ -76,19 +76,9 @@ pub(super) use super::pane_exit::observe_child_exit_status;
 
 /// How long a quiescent VT loop parks before looking around.
 ///
-/// On unix the pty reader reaches EOF once the child's last slave fd closes,
-/// so a loop learns of an exit by its channel disconnecting and never needs to
-/// wake on its own. An hour is "effectively forever": idle panes cost no
-/// wakeups at all.
-///
-/// Windows cannot use that signal. The ConPTY master is held open by our own
-/// `PtyHandle`, whose `HPCON` is released only when that handle drops — which
-/// happens when the pane closes. The reader therefore never reaches EOF while
-/// the pane lives, so the disconnect that would report the exit sits
-/// *downstream of the close it is supposed to cause*. Measured: the channel
-/// stayed open for a full 10s after a clean exit with the handle held. Polling
-/// the exit probe is the only way out of that circle, so the loop wakes
-/// periodically and pays two wakeups per second per idle pane to get it.
+/// On Unix the last slave close disconnects the reader, so no periodic poll is needed.
+/// On Windows the pane's `PtyHandle` keeps ConPTY open until the pane closes. Poll the
+/// exit probe twice per second so the event that closes the pane cannot wait for EOF.
 #[cfg(not(windows))]
 pub(super) const PANE_IDLE_WAIT: Duration = Duration::from_secs(3600);
 #[cfg(windows)]
@@ -166,7 +156,7 @@ pub(in crate::app) struct PublishedSync {
 /// The deadline is matched to the word by a 16-bit epoch tag, so a reader that loads a word and
 /// then a deadline published 65,536 epochs later accepts that later deadline. A later epoch's
 /// deadline is never earlier, so this can only extend a hold, which the window's 150 ms cap
-/// bounds; the recheck under the parser guard reads both words where the writer cannot run.
+/// bounds. The frame rechecks the published epoch against its frozen update.
 // Ordering: word loads Acquire, pairing with its Release store; deadline_word loads Relaxed,
 // and its epoch tag rejects any other epoch's deadline.
 pub(in crate::app) fn read_published_sync(
@@ -205,12 +195,14 @@ pub(in crate::app) fn set_publish_pause(pause: Option<Box<dyn FnMut()>>) {
     PUBLISH_PAUSE.with(|slot| *slot.borrow_mut() = pause);
 }
 
-/// The worker's record of synchronized-output resets across the parser sections of a batch.
+/// The worker's native read stamp and synchronized-output state across one batch's sections.
 ///
 /// Each section only sets `reset_pending`, so a reset in any section of a batch survives later
 /// sections that see none; the flush decision clears it after it has sent for the whole batch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::app) struct SyncLatch {
+    /// Native read time of the complete nonempty batch, never a worker dequeue timestamp.
+    batch_read: Option<Instant>,
     /// The parser reset count the worker has already seen.
     pub(in crate::app) seen_resets: u64,
     /// A reset arrived since the last flush decision sent.
@@ -225,7 +217,7 @@ impl SyncLatch {
     /// A latch that has seen every reset and the epoch of the pane's parser as it is now.
     pub(in crate::app) fn for_pane(handles: &PaneVtHandles) -> Self {
         let state = super::frame_counters::lock_parser(&handles.parser).synchronized_output();
-        Self { seen_resets: state.resets, reset_pending: false, epoch: state.epoch, set: state.set }
+        Self { seen_resets: state.resets, epoch: state.epoch, set: state.set, ..Self::default() }
     }
 
     /// Note the parser's state after one section; a new reset sets `reset_pending`.
@@ -375,12 +367,13 @@ pub(super) fn spawn_pane_workers(
     // The staging keeps this receiver's sender while the worker lives, so it never disconnects.
     let policy_wakeups = worker_handles.kitty_clipboard.borrow().staging().register_policy_waker();
     let redraw_proxy = proxy.clone();
+    let mut views = snapshot::SnapshotWorker::start(pane);
 
     std::thread::Builder::new()
         .name(vt_thread_name.into())
         .spawn(move || {
             let mut command_started: Option<Instant> = None;
-            let mut replies = super::reply_delivery::ReplyDelivery::default();
+            let mut send_reply = vt::reply_sink(pane_id, input_state, in_tx_reply);
             let mut flush = OutputFlush::new(pane_id, &worker_handles);
             let send_output = || {
                 if let Some(proxy) = redraw_proxy.as_ref() {
@@ -388,75 +381,75 @@ pub(super) fn spawn_pane_workers(
                     send_pane_output(&worker_handles, proxy, pane_id);
                 }
             };
-            let mut send_reply = |reply: Vec<u8>| {
-                if !replies.accepting() {
-                    // When: `replies` is not accepting after a failure, keep consuming output and observing exit without repeated errors.
-                    return;
-                }
-                let rejected_bytes = reply.len();
-                let result = in_tx_reply.send(reply);
-                let closing = input_state.is_closing();
-                replies.report(pane_id, rejected_bytes, &result, closing, || in_tx_reply.stats());
-            };
             loop {
                 let now = Instant::now();
                 let wait = worker_handles.clipboard_wait(now, flush.wait(now));
-                // The wait also wakes for a policy change and an open OSC 5522 write's deadline,
-                // so both act while the child prints nothing.
-                let received = crossbeam_channel::select! {
-                    recv(out_rx) -> message => {
-                        Some(message.map_err(|_| crossbeam_channel::RecvTimeoutError::Disconnected))
-                    }
-                    recv(policy_wakeups) -> _ => None,
-                    default(wait) => Some(Err(crossbeam_channel::RecvTimeoutError::Timeout)),
-                };
+                let received = views.wait_for_input(
+                    &out_rx,
+                    &policy_wakeups,
+                    wait,
+                    &worker_handles,
+                    &flush,
+                    send_output,
+                );
                 let Some(received) = received else {
-                    // When: received is None, the policy wakeup fired and the open OSC 52 stream
-                    // and OSC 5522 write are rechecked now.
+                    // When: received is None, a policy or display wake also rechecks clipboard deadlines.
                     worker_handles.settle_clipboard_intake(Instant::now(), &mut send_reply);
                     continue;
                 };
+                let mut publish = || {
+                    views.flush_with_input(
+                        &worker_handles,
+                        || !out_rx.is_empty() || !policy_wakeups.is_empty(),
+                        send_output,
+                    );
+                };
                 match received {
-                    Ok(bytes) => {
-                        // Output arrived: parse and coalesce the batch. The chunk's read stamp is
-                        // read before the chunk moves into the batch.
-                        let read_at = bytes.read_at();
-                        worker_handles.count_output(bytes.len());
-                        flush.receive(bytes.len(), Instant::now());
-                        let sync_latch = &mut flush.sync_latch;
-                        let started = &mut command_started;
-                        let proxy = redraw_proxy.as_ref();
-                        worker_handles.take_ready_output(
-                            Instant::now(),
-                            &mut send_reply,
-                            |send_reply| {
-                                process_pane_vt_batch_and_publish(
-                                    &worker_handles,
-                                    bytes,
-                                    read_at,
-                                    started,
-                                    sync_latch,
-                                    proxy,
-                                    send_reply,
-                                );
-                            },
-                        );
-                        flush.after_batch(&worker_handles, Instant::now(), send_output);
-                    }
+                    Ok(bytes) => output::turn(
+                        bytes,
+                        &out_rx,
+                        &policy_wakeups,
+                        &worker_handles,
+                        Instant::now,
+                        |bytes, received_at| {
+                            let read_at = bytes.read_at();
+                            worker_handles.count_output(bytes.len());
+                            flush.receive(bytes.len(), received_at);
+                            worker_handles.take_ready_output(
+                                Instant::now(),
+                                &mut send_reply,
+                                |send_reply| {
+                                    process_pane_vt_batch_and_publish(
+                                        &worker_handles,
+                                        bytes,
+                                        read_at,
+                                        &mut command_started,
+                                        &mut flush.sync_latch,
+                                        redraw_proxy.as_ref(),
+                                        send_reply,
+                                    );
+                                },
+                            );
+                            flush.after_batch(&worker_handles, Instant::now(), &mut publish);
+                        },
+                    ),
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
                         // When: recv_timeout returns Timeout, flush any trailing pending redraw.
-                        flush.on_quiet(&worker_handles, Instant::now(), send_output);
+                        flush.on_quiet(&worker_handles, Instant::now(), publish);
                         worker_handles.settle_clipboard_intake(Instant::now(), &mut send_reply);
                         #[cfg(windows)]
                         if exit_probe.has_exited().unwrap_or(false) {
                             // When: exit_probe reports the child exited on Windows, report it and stop polling.
+                            flush.on_disconnect(|| views.flush(&worker_handles, send_output));
+                            views.finish();
                             report_pane_exit(redraw_proxy.as_ref(), &exit_probe, pane_id);
                             break;
                         }
                     }
                     Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
                         // When: recv_timeout returns Disconnected, flush output and report exit.
-                        flush.on_disconnect(send_output);
+                        flush.on_disconnect(publish);
+                        views.finish();
                         report_pane_exit(redraw_proxy.as_ref(), &exit_probe, pane_id);
                         break;
                     }
@@ -591,20 +584,16 @@ impl App {
         }
     }
 
-    /// The shell spawn options for a new pane, main or child: the launch's own options, clean
-    /// startup under the runtime smoke, and output read timestamps exactly when the pane's frame
-    /// counters are on. The gate is fixed by then, so the reader's flag is fixed for its life.
-    /// The child environment names the pane (`SONICTERM_PANE_ID`), so an agent inside it can find
-    /// itself.
+    /// Main and child readers timestamp every native read for foreground flush ordering,
+    /// independently of diagnostics. The environment identifies the pane to its child.
     pub(super) fn pane_spawn_opts(
         &self,
         pane_id: u64,
         launch: &super::pane_launch::PaneLaunch,
-        frame_counters_on: bool,
     ) -> sonicterm_io::pty::ShellSpawnOpts {
         sonicterm_io::pty::ShellSpawnOpts {
             clean_e2e: self.services.runtime_smoke.is_some(),
-            diagnostic_timestamps: frame_counters_on,
+            diagnostic_timestamps: true,
             extra_env: self.pane_control_env(pane_id),
             ..launch.shell_spawn_opts(
                 self.config.terminal.term_program.clone(),
@@ -664,9 +653,8 @@ impl App {
             super::seed_parser_theme_colors(&mut parser_guard, &self.theme);
         }
         let redraw_target = Arc::new(Mutex::new(self.registry.main_window_id));
-        // The gate is read before the PTY exists, so its reader stamps reads from the first one.
         let frame_counters = self.pane_frame_counters();
-        let mut shell_opts = self.pane_spawn_opts(pane_id, launch, frame_counters.is_some());
+        let mut shell_opts = self.pane_spawn_opts(pane_id, launch);
         super::shell_token::arm_shell_token(&parser, &mut shell_opts, launch);
         let pty = match self.spawn_launch_pty(pane_id, &parser, launch, cols, rows, &shell_opts) {
             Ok(pty) => {
@@ -699,6 +687,7 @@ impl App {
             Err(()) => None,
         };
         let mut state = PaneState::new_with_media_pool(parser, pty, &self.inline_media_pool);
+        state.search_jobs.bind(self.event_loop_proxy.as_ref());
         state.command_pending = self.command_signal();
         state.hold_on_exit = launch.hold;
         state.launched_program =
@@ -737,6 +726,8 @@ mod commands;
 
 #[path = "spawn_pane_media.rs"]
 mod media_batch;
+#[path = "spawn_pane_snapshot.rs"]
+mod snapshot;
 
 // Lock order: parser -> echo slot; then, one at a time after the parser releases: clipboard,
 // inline_images -> inline_media_charge, command_events.
@@ -779,6 +770,7 @@ fn process_pane_vt_batch_with<Bytes, Decode, Emit, Now, Send>(
             .and_then(|log| log.register());
         // The optional unlock bounds are separate from the four scalar timestamps.
         let before_lock = counters.map(|_| now());
+        let media_origin;
         let (result, section, section_commands, clipboard_open, clipboard_inbox, kitty_inbox) = {
             let mut parser = handles.parser.lock();
             let locked_at = before_lock.map(|_| now());
@@ -791,9 +783,7 @@ fn process_pane_vt_batch_with<Bytes, Decode, Emit, Now, Send>(
             if let (Some(counters), Some(before), Some(parsed_at)) =
                 (counters, echo_before, parsed_at)
             {
-                // the watch was armed at the pre-read, so this section's facts are derived now.
-                // The worker is output_generation's sole writer while it runs (the app writes only after
-                // the worker reported the exit and stopped), so the batch publishes this load plus one.
+                // The worker alone advances output_generation until handback, after the whole batch.
                 let section = super::echo_watch::SectionFacts {
                     consumed: result.0,
                     parsed_at,
@@ -813,6 +803,12 @@ fn process_pane_vt_batch_with<Bytes, Decode, Emit, Now, Send>(
             let sync_state = parser.synchronized_output();
             publish_sync_output(handles, sync_state, &mut now);
             sync_latch.note_section(sync_state);
+            // Only media sections need a store fence. The batch commits after moves and replies.
+            media_origin =
+                result.1.iter().any(|event| matches!(event, VtEvent::Media(_))).then(|| {
+                    let next = handles.output_generation.load(Ordering::Relaxed).saturating_add(1);
+                    super::media::MediaBatch::capture(&parser, next)
+                });
             let released_at = before_lock.map(|_| now());
             // Read under the lock: the stream still open, and the inbox only when this section
             // raised clipboard events, so a section without them takes no extra reference.
@@ -957,8 +953,9 @@ fn process_pane_vt_batch_with<Bytes, Decode, Emit, Now, Send>(
         handles.post_kitty_tickets(kitty.tickets, &mut emit_event);
         let kitty_status = kitty.status;
 
-        let (kitty_replies, cursor_moves) =
-            media_batch::apply_batch_media(handles, media_events, &mut decode_media);
+        let (kitty_replies, cursor_moves) = media_origin.map_or_else(Default::default, |origin| {
+            media_batch::apply_batch_media(handles, media_events, &mut decode_media, origin)
+        });
         if !cursor_moves.is_empty() {
             // The image lock is released, so the parser is locked alone, before the next prefix is
             // parsed, so text after an image starts below it.

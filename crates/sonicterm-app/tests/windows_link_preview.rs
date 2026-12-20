@@ -34,6 +34,7 @@ impl ApplicationHandler for Probe {
 }
 
 fn render(app: &mut App, active: &ActiveEventLoop, id: WindowId) {
+    app.__test_install_local_views(id).expect("publish preview text");
     let started = Instant::now();
     loop {
         app.__test_set_window_last_render(id, started - Duration::from_secs(1));

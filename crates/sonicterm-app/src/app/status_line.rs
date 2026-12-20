@@ -43,8 +43,7 @@ use super::window_state::WindowState;
 use super::CommandPhase;
 use super::{resize_panes_to_rects, App};
 
-/// Focused-pane facts copied in the frame pass, which already holds the
-/// pane's parser guard, so the status line timer never reads a parser.
+/// Focused-pane facts copied from the frame so the status line timer never reads a parser.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct StatusPaneFacts {
     /// A program enabled DEC mouse reporting.
@@ -70,7 +69,26 @@ pub(crate) struct StatusPaneFacts {
 }
 
 impl StatusPaneFacts {
+    /// Read the focused pane's published modes and geometry without consulting live state.
+    pub(super) fn of_view(view: &super::pane_publication::PaneView, pane_id: u64) -> Self {
+        let grid = &view.grid;
+        Self {
+            mouse_captured: view.facts.mouse_tracking() != sonicterm_vt::vt::MouseTracking::Off,
+            // The captured top already accounts for eviction and clamps to this frame's history.
+            scroll_lines: (grid.scrollback_len() as u64).saturating_sub(grid.view_top_abs()),
+            bracketed_paste: view.facts.bracketed_paste_enabled(),
+            alt_screen: grid.is_alt(),
+            pane_id,
+            budget_trimmed: grid.budget_trimmed_rows(),
+            trim_cleared: grid.budget_trimmed_at_clear(),
+            size_generation: grid.size_generation(),
+            cols: grid.cols(),
+            rows: grid.rows(),
+        }
+    }
+
     /// Facts of pane `pane_id`, whose parser is `parser`, viewed from `viewport_top_abs`.
+    #[cfg(test)]
     pub(crate) fn of(
         parser: &sonicterm_vt::vt::Parser,
         viewport_top_abs: Option<u64>,
@@ -420,9 +438,13 @@ impl App {
                 }
             }
         }
+        build_view(&resolved, state.hide_sensitive, inputs, &self.i18n, self.status_number_style())
+    }
+
+    /// The strip and its spoken labels use the configured punctuation even when translations fall back.
+    fn status_number_style(&self) -> NumberStyle {
         let locale = self.config.locale.as_str();
-        let numbers = NumberStyle::for_locale(if locale.is_empty() { "en" } else { locale });
-        build_view(&resolved, state.hide_sensitive, inputs, &self.i18n, numbers)
+        NumberStyle::for_locale(if locale.is_empty() { "en" } else { locale })
     }
 
     /// The strip settings generation, bumped by every toggle, reload and locale change.
@@ -753,6 +775,12 @@ pub(crate) struct TestStripSettings {
     pub(crate) position: sonicterm_cfg::status_line::StatusPosition,
     pub(crate) font_scale: f32,
     pub(crate) visible: bool,
+    /// Opt into content sync as well as settings, retaining only the last pixel identity.
+    pub(crate) pixel_hash: Option<u64>,
+    /// An integrated headless renderer keeps its last separate name band, even when empty.
+    pub(crate) band_view: Option<StatusLineView>,
+    /// Opt into caption changes independently of the name band's text.
+    pub(crate) caption: Option<sonicterm_ui::window_band::CaptionState>,
 }
 
 #[cfg(test)]
@@ -762,6 +790,9 @@ impl Default for TestStripSettings {
             position: sonicterm_cfg::status_line::StatusPosition::default(),
             font_scale: sonicterm_gpu::status_strip::default_font_scale(),
             visible: false,
+            pixel_hash: None,
+            band_view: None,
+            caption: None,
         }
     }
 }
@@ -789,19 +820,23 @@ impl StripSettings for TestStripSettings {
 }
 
 #[cfg(test)]
+#[path = "status_line_frozen_tests.rs"]
+mod status_line_frozen_tests;
+#[cfg(test)]
 #[path = "status_line_tests.rs"]
 mod status_line_tests;
 
 #[path = "status_line_inputs.rs"]
 mod inputs;
+#[cfg(test)]
+pub(crate) use inputs::refresh_sel_status;
 use inputs::{
-    alert_input, ime_input, marked_window_count, render_health, sel_input, size_input, wall_now_ms,
-    window_health,
+    alert_input, ime_input, marked_window_count, sel_input, size_input, wall_now_ms, window_health,
 };
 pub(crate) use inputs::{
     classify_render, glyphs_input, held_step, history_input, input_state, mem_without_graphics,
-    not_sent_reason, paste_is_raw, presenter_kind, refresh_sel_status, size_changed, strip_link,
-    tab_mem_input, waits_on_gpu_recovery, wall_clock_jumped,
+    not_sent_reason, paste_is_raw, presenter_kind, size_changed, strip_link, tab_mem_input,
+    wall_clock_jumped,
 };
 #[path = "status_line_actions.rs"]
 mod actions;

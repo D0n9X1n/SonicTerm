@@ -768,14 +768,16 @@ impl App {
     /// it, so a pane focused and left again before the next redraw still sees its records end.
     pub(super) fn after_dispatch(&mut self) {
         self.acknowledge_tab_activations();
+        if let Some(smoke) = &self.services.runtime_smoke {
+            smoke.refresh_startup_marker(&mut self.registry);
+        }
         // Only the frontmost window has a focused pane; others lost theirs on their blur.
         if let Some(win_id) = self.registry.frontmost_window {
             self.acknowledge_focused_status_in(win_id);
         }
     }
 
-    /// Acknowledge focus in window `win_id`: after an event, and before its markers are read for a
-    /// frame.
+    /// Acknowledge a focus transition before a subsequent frame reads its markers.
     pub(super) fn acknowledge_focused_status_in(&mut self, win_id: WindowId) {
         let frontmost = self.registry.frontmost_window == Some(win_id);
         if let Some(window) = self.registry.windows.get_mut(&win_id) {

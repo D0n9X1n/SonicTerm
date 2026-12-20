@@ -188,7 +188,7 @@ impl App {
             .expect("theme asset kind is fixed");
             match Theme::load_strict(&theme_path) {
                 Ok(mut theme) => {
-                    // When: load_strict parsed theme_path, so adopt theme and re-seed every
+                    // Adopt the parsed theme and re-seed every
                     // renderer and pane parser before OSC replies quote stale colors.
                     theme.apply_accessibility(&new_cfg.accessibility);
                     tracing::info!("reload: theme -> {}", theme.name);
@@ -206,13 +206,11 @@ impl App {
                     // Theme swap changes presentation (colors) without
                     // mutating cell contents — mark every pane dirty so
                     // the renderer re-shapes with the new palette.
-                    for child in self.registry.windows.values() {
-                        // When: child.renderer is None for test-seeded entries, which
-                        // never present a frame, so the palette dirty rows go unread.
-                        if child.renderer.is_none() {
-                            continue;
+                    for child in self.registry.windows.values_mut() {
+                        if child.renderer.is_some() {
+                            mark_all_panes_dirty(&child.panes);
                         }
-                        mark_all_panes_dirty(&child.panes);
+                        child.display_style_changed();
                     }
                 }
                 Err(error) => {
@@ -273,6 +271,7 @@ impl App {
                         renderer.padding_bottom_px(),
                     ];
                     resize_panes_to_rects(&child.panes, &rects, cell_width, cell_height, inset);
+                    child.reconcile_display_views();
                 }
             }
             tracing::info!(
@@ -357,6 +356,7 @@ impl App {
                     renderer.padding_bottom_px(),
                 ];
                 resize_panes_to_rects(&child.panes, &rects, cell_width, cell_height, inset);
+                child.reconcile_display_views();
             }
             tracing::info!(
                 "live-reload: padding -> l={} r={} t={} b={}",
@@ -594,6 +594,9 @@ impl App {
                     parser.grid_mut().set_scrollback_limit(limit);
                     // Rebase a scrolled-back view onto the trimmed history before anyone reads it.
                     pane.reconcile_viewport(parser.grid());
+                    drop(parser);
+                    pane.display_changed();
+                    pane.adopt_display_view();
                 }
             }
         }
@@ -699,13 +702,11 @@ impl App {
         // Theme swap changes presentation (colors) without mutating
         // cell contents — mark every pane dirty so the renderer
         // re-shapes with the new palette.
-        for child in self.registry.windows.values() {
-            // When: child.renderer is None for test-seeded entries, where nothing
-            // will ever consume the dirty rows mark_all_panes_dirty would set.
-            if child.renderer.is_none() {
-                continue;
+        for child in self.registry.windows.values_mut() {
+            if child.renderer.is_some() {
+                mark_all_panes_dirty(&child.panes);
             }
-            mark_all_panes_dirty(&child.panes);
+            child.display_style_changed();
         }
         if let Some(window) = self.main_window() {
             crate::app::frame_counters::request_native_redraw(window);
@@ -783,14 +784,12 @@ impl App {
             }
         }
         self.mark_all_window_inputs();
-        for child in self.registry.windows.values() {
-            // When: child.renderer is None only for test-seeded entries, where no
-            // renderer will consume the dirty rows and request_redraw is a no-op.
-            if child.renderer.is_none() {
-                continue;
+        for child in self.registry.windows.values_mut() {
+            if child.renderer.is_some() {
+                mark_all_panes_dirty(&child.panes);
+                child.request_window_redraw();
             }
-            mark_all_panes_dirty(&child.panes);
-            child.request_window_redraw();
+            child.display_style_changed();
         }
         tracing::info!("font weight_scale -> {weight_scale}");
     }
@@ -880,6 +879,7 @@ impl App {
                     renderer.padding_bottom_px(),
                 ];
                 resize_panes_to_rects(&child.panes, &rects, cell_width, cell_height, inset);
+                child.reconcile_display_views();
             }
         }
         self.refresh_all_window_minimums();

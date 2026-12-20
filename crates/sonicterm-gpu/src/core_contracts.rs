@@ -4,18 +4,46 @@ use super::*;
 
 /// The metadata receipts a presented `plan` issues: one per pane the plan acknowledges, read from the
 /// grids it was assembled from. They carry no grid borrow, so they outlive the frame's source.
+#[cfg(test)]
 pub(super) fn presented_receipts(
     plan: &FramePlan,
-    panes: &[sonicterm_render_model::PaneRender<'_>],
+    panes: &[FramePane<'_>],
 ) -> Vec<sonicterm_render_model::AckReceipt> {
-    panes
+    fill_receipts(plan, panes, Vec::new())
+}
+
+/// Issue fresh metadata into an empty output returned by the previous draw.
+pub(super) fn fill_receipts(
+    plan: &FramePlan,
+    panes: &[FramePane<'_>],
+    mut output: Vec<sonicterm_render_model::AckReceipt>,
+) -> Vec<sonicterm_render_model::AckReceipt> {
+    output.clear();
+    let mut receipts = panes.iter().enumerate().filter_map(|(index, pane)| {
+        let rows = plan.acknowledged_rows(index, pane.id, pane.grid.revision())?;
+        Some(sonicterm_render_model::AckReceipt::from_read(index, pane.id, pane.grid, rows))
+    });
+    if panes.len() <= 1 {
+        // When: panes holds at most one candidate, its result gives the exact size without a count pass.
+        if let Some(receipt) = receipts.next() {
+            output.reserve_exact(1);
+            output.push(receipt);
+        }
+        return output;
+    }
+    // Count only matching metadata while the grids are lent. Construct each row mask just once.
+    let count = panes
         .iter()
         .enumerate()
-        .filter_map(|(index, pane)| {
-            let rows = plan.acknowledged_rows(index, pane.id, pane.grid.revision())?;
-            Some(sonicterm_render_model::AckReceipt::of(index, pane.id, pane.grid, rows))
-        })
-        .collect()
+        .filter(|(index, pane)| plan.receipt_pane(*index, pane.id, pane.grid.revision()).is_some())
+        .count();
+    if count == 0 {
+        // When: count is zero, no receipt can be issued and a second walk would do no work.
+        return output;
+    }
+    output.reserve_exact(count);
+    output.extend(receipts);
+    output
 }
 
 /// Apply `receipts` to the panes a caller still borrows: each clears its rows only when the pane at
@@ -159,15 +187,19 @@ pub(super) fn settle_retained_frame(
     row_ink: &mut crate::row_ink::RowInkTable,
     row_glyphs: &mut sonicterm_text::row_glyph_cache::RowGlyphCache,
     outcome: &PresentOutcome,
-    presented_plan: Option<FramePlan>,
+    presented_plan: Option<&mut FramePlan>,
     receipts: Vec<sonicterm_render_model::AckReceipt>,
 ) -> Vec<sonicterm_render_model::AckReceipt> {
     match (outcome, presented_plan) {
         (PresentOutcome::Presented, Some(plan)) => {
-            row_ink.commit(&plan.drawn_row_counts());
+            // Only the key survives settlement. Remove clipped panes once, not per ink record.
+            let panes = &mut plan.panes;
+            panes.retain(|pane| pane.full_clip.is_some());
+            row_ink.commit(panes.iter().map(|pane| (pane.id, pane.row_count)));
             row_glyphs.commit_slots();
             crate::frame_stats::note_partial_frame(plan.mode == RenderMode::Partial);
-            *last_frame_key = Some(plan.key);
+            // Return the displaced identity storage with the plan, never the newly presented key.
+            std::mem::swap(last_frame_key.get_or_insert_default(), &mut plan.key);
             receipts
         }
         _ => {
@@ -198,15 +230,33 @@ pub(super) fn assemble_with_fallback(
     assembled
 }
 
+/// Convert legacy mutable borrows only for the duration of the source's single lend.
+pub(super) struct LegacySource<Source>(pub(super) Source);
+
+impl<Source: sonicterm_render_model::FrameSource> SnapshotSource for LegacySource<Source> {
+    fn lend<R>(
+        self,
+        assemble: impl for<'slice, 'grid> FnOnce(&'slice [FramePane<'grid>]) -> R,
+    ) -> R {
+        self.0.lend(|panes| match panes {
+            [pane] => assemble(std::slice::from_ref(&FramePane::from(&*pane))),
+            _ => {
+                // Keep common splits inline and size a single spill for larger descriptor lists.
+                let mut read = smallvec::SmallVec::<[FramePane<'_>; 8]>::with_capacity(panes.len());
+                read.extend(panes.iter().map(FramePane::from));
+                assemble(&read)
+            }
+        })
+    }
+}
+
 /// Lend `source` once and decide the exits that need no renderer, in their existing order: an empty
 /// source is `NoPanes`, then a device that no longer accepts work is `Unavailable`; only otherwise does
 /// `assemble` run. The source is dropped before this returns.
 pub(super) fn lend_and_assemble(
-    source: impl sonicterm_render_model::FrameSource,
+    source: impl SnapshotSource,
     accepts_gpu_work: bool,
-    assemble: impl for<'slice, 'grid> FnOnce(
-        &'slice mut [sonicterm_render_model::PaneRender<'grid>],
-    ) -> Result<Assembled>,
+    assemble: impl for<'slice, 'grid> FnOnce(&'slice [FramePane<'grid>]) -> Result<Assembled>,
 ) -> Result<Assembled> {
     source.lend(|panes| {
         if panes.is_empty() {
@@ -251,13 +301,13 @@ pub(super) enum Assembled {
     /// A partial plan's final damage reached a row it did not emit; assemble it again as Full.
     PartialFallback,
     /// Drawable batches and their plan.
-    Layers(Box<AssembledLayers>),
+    Layers(Box<Option<AssembledLayers>>),
 }
 
 /// What ending one assembly pass reads besides its plan and panes: the atlas content stamp when
 /// the pass started and now, the evictions when it started, and the recolors and tab-title ink of
 /// the last presented frame and of this pass.
-pub(super) struct PassEnd {
+pub(super) struct PassEnd<'pass> {
     pub(super) atlas_stamp_at_start: GlyphContentStamp,
     pub(super) atlas_stamp_now: GlyphContentStamp,
     pub(super) atlas_evictions_at_start: u64,
@@ -265,6 +315,81 @@ pub(super) struct PassEnd {
     pub(super) current_recolor: crate::cursor::RecolorRecord,
     pub(super) previous_tab_ink: crate::cursor::RecolorBounds,
     pub(super) current_tab_ink: crate::cursor::RecolorBounds,
+    /// Keep the output at home until the atlas and damage checks both pass.
+    pub(super) handoff: &'pass mut HandoffScratch,
+}
+
+/// Empty transport storage only. The box keeps the large draw lease off the stack
+/// through the typed exits, but never retains a lease or plan between frames.
+#[derive(Default)]
+pub(super) struct HandoffScratch {
+    layers: Option<Box<Option<AssembledLayers>>>,
+    lent_receipts: bool,
+    pub(super) receipts: Vec<sonicterm_render_model::AckReceipt>,
+}
+
+impl HandoffScratch {
+    /// Move the owned payload out of the renderer before releasing the source.
+    pub(super) fn pack(&mut self, layers: AssembledLayers) -> Assembled {
+        let mut slot = self.layers.take().unwrap_or_default();
+        *slot = Some(layers);
+        Assembled::Layers(slot)
+    }
+
+    /// Recover only the empty slot; presentation takes the entire payload.
+    pub(super) fn unpack(&mut self, mut slot: Box<Option<AssembledLayers>>) -> AssembledLayers {
+        let layers = slot.take().expect("a drawable handoff carries its layers");
+        self.layers = Some(slot);
+        layers
+    }
+
+    /// Remember whether a failed presentation owes the renderer a warm vector.
+    pub(super) fn take_receipts(&mut self) -> Vec<sonicterm_render_model::AckReceipt> {
+        self.lent_receipts = self.receipts.capacity() != 0;
+        std::mem::take(&mut self.receipts)
+    }
+
+    /// Discard unpresented credit. A cold output would have left with the caller on success.
+    pub(super) fn discard_receipts(&mut self, receipts: Vec<sonicterm_render_model::AckReceipt>) {
+        if self.lent_receipts {
+            self.recycle_receipts(receipts);
+        }
+    }
+
+    /// Receipt contents are never reusable, even if the caller rejected the batch.
+    pub(super) fn recycle_receipts(
+        &mut self,
+        mut receipts: Vec<sonicterm_render_model::AckReceipt>,
+    ) {
+        receipts.clear();
+        if receipts.capacity()
+            <= frame_scratch::cap_elems::<sonicterm_render_model::AckReceipt>(
+                frame_scratch::RECEIPTS_CAP_BYTES,
+            )
+        {
+            self.receipts = receipts;
+        }
+    }
+
+    /// Each retained allocation contributes one item to the renderer's scratch report.
+    pub(super) fn retained(&self) -> ResourceAmount {
+        let slot = usize::from(self.layers.is_some());
+        let receipts = self.receipts.capacity();
+        ResourceAmount {
+            bytes: slot * std::mem::size_of::<Option<AssembledLayers>>()
+                + receipts * std::mem::size_of::<sonicterm_render_model::AckReceipt>(),
+            items: slot + usize::from(receipts > 0),
+        }
+    }
+}
+
+impl GpuRenderer {
+    /// Return a consumed frame's receipt allocation without carrying any row credit forward.
+    pub fn recycle_receipts(&mut self, receipts: Vec<sonicterm_render_model::AckReceipt>) {
+        if self.chrome_reuse && receipts.capacity() != 0 {
+            self.handoff.recycle_receipts(receipts);
+        }
+    }
 }
 
 /// An assembled frame's owned batches, geometry, plan and receipts.
@@ -292,3 +417,7 @@ pub(super) struct AssembledLayers {
 #[cfg(test)]
 #[path = "core_contracts_tests.rs"]
 mod core_contracts_tests;
+
+#[cfg(test)]
+#[path = "core_contracts_legacy_tests.rs"]
+mod core_contracts_legacy_tests;

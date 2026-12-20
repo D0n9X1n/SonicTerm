@@ -13,7 +13,9 @@ impl super::super::App {
         let mut smoke = RuntimeSmokeState::from_spec(spec, renderer_baseline);
         smoke.verify_fresh_drop_target = self.owns_native_drop_target();
         smoke.scenario = scenario;
-        self.services.runtime_smoke = Some(smoke);
+        if let Some(mut previous) = self.services.runtime_smoke.replace(smoke) {
+            previous.revoke_recovery_markers(&mut self.registry.windows);
+        }
     }
 
     pub(in crate::app) fn smoke_check_native_title(

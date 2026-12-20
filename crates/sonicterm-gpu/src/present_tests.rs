@@ -152,7 +152,9 @@ fn noop_and_atlas_retry_are_wired_to_unacknowledged_exits() {
     let core = compact(crate::core::CORE_SOURCE);
     // Assembly decides Noop and hands the key out; after release the key is stored and nothing finishes.
     let noop = source_between(&core, "ifplan.mode==RenderMode::Noop{", "letinline_media_changed=");
-    assert!(noop.contains("returnOk(Assembled::Noop(Box::new(plan.key)));"));
+    assert!(noop.contains(
+        "letkey=std::mem::take(&mutplan.key);self.recycle_plan(plan);returnOk(Assembled::Noop(Box::new(key)));"
+    ));
     let noop_arm = source_between(
         &core,
         "Assembled::Noop(key)=>{",
@@ -500,6 +502,26 @@ fn presenters_read_no_grid() {
             .min()
             .unwrap_or(body.len());
         assert!(!body[..end].contains("grid"), "{name} reads a grid");
+    }
+}
+
+/// Never reserve an upload before acquisition, arm a completion before submission, or
+/// register device work after a failed submit. Queue completion must be inside the live gate.
+#[test]
+fn upload_slots_follow_the_device_and_submission_boundary() {
+    let source = include_str!("present.rs").replace("\r\n", "\n");
+    let body = source.split_once("fn present_wgpu_frame(").unwrap().1;
+    let mut rest = body.split_once("enter_gpu_work(\"render.upload\")").unwrap().1;
+    for step in [
+        "self.surface.get_current_texture()",
+        "draw_retained_frame(",
+        "self.queue.submit(",
+        "if !decide_frame_outcome(",
+        "self.queue.on_submitted_work_done(",
+        "self.queue.present(frame)",
+        "drop(frame_scope)",
+    ] {
+        rest = rest.split_once(step).unwrap_or_else(|| panic!("missing or misplaced {step}")).1;
     }
 }
 

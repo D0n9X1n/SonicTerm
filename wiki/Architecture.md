@@ -93,7 +93,14 @@ back, never replaced) and leaves only through `detach` or `detach_all`, which re
 `App::retire_pane` or attached to a window: dropping it otherwise fails in debug
 builds. A tab in transit between windows holds its panes as `DetachedPanes`, through
 detach, a refused attach and rollback. A new window's first panes come from
-`PaneMap::founding`, checked by `insert_window`. A syntax-tree audit
+`PaneMap::founding`, checked by `insert_window`.
+
+Each new map and each change to its membership gets a process-wide, unique
+revision. A refused attach, a missing removal, a capacity change or an edit to a
+pane's contents or viewport leaves it unchanged. If the sequence runs out, frame
+collection checks membership on every hit instead of reusing a revision.
+
+A syntax-tree audit
 (`window_registry_panes_tests.rs`) fails when other code writes `.panes` directly,
 `mem::take`s, `replace`s or `swap`s it, or calls `into_retired` outside `retire_pane`;
 it reads names, not types, so it cannot see an alias. Tab order and pane trees stay in
@@ -149,29 +156,24 @@ shows new output or changed command chrome.
 
 #### Rendering
 
-Both window roles use the app-local `VisibleFrameSources` collector. It validates
-the active layout before cloning visible parser/image handles and viewport metadata.
-It acquires all visible parser guards with `try_lock`, then probes only those panes'
-image stores and takes a snapshot of each list: a shared `Arc`, not a copy of its
-entries. The decoder copies a list only when it changes one a frame still holds. Inactive-tab and zoom-hidden image stores cannot defer
-the visible frame and are not cloned. The owned handles outlive the guards through
-ordinary borrows, without a lifetime cast. The shared builder creates real
-`PaneRender` grid borrows and moves each image snapshot once, inside the frame source
-(`HeldFrameSource`) that owns the parser guards. `GpuRenderer::render_releasing` borrows the
-panes from that source exactly once, to assemble the frame. The guards drop as soon as
-assembly ends, before the surface is acquired, the retained frame blitted, or the frame
-submitted and presented, so the VT worker can parse during presentation. A presented frame
-returns metadata receipts. The window applies them at its next successful collection, under
-the guards that collection holds. Any visible lock miss discards the whole collection before
-entering the existing contention retry.
+Both roles use `DisplayFrame` to validate the active layout and borrow installed
+text, terminal facts, overlays and viewport projections. A cached membership check
+requires the same map revision. No parser lock is taken during redraw. The draw
+probes visible image stores without waiting and shares each list by `Arc` until
+assembly ends. Inactive and zoom-hidden stores cannot defer the frame. A busy
+store defers the whole window. A missing view or a newer incompatible image
+batch waits for publication. Decoders copy a shared list only on mutation.
 
-`GpuRenderer::render_releasing` receives a frame source that lends visible `PaneRender` records,
-plus explicit UI arguments. A metadata-only `FramePlan` selects identity, mode, damage, clips,
+`GpuRenderer::render_snapshot_releasing` borrows visible `FramePane` records once
+through `SnapshotSource` with explicit UI arguments. The VT worker can parse during
+assembly and presentation. The App settles presented receipts against the installed
+views and sends row ceilings to their producers for clearance outside redraw.
+A metadata-only `FramePlan` selects identity, mode, damage, clips,
 viewport slots, and expected revisions; it is not a copied-grid or threaded
-renderer boundary. Production uses `PaneRender` and `WeztermPipeline`, not the
+renderer boundary. Production uses `FramePane` and `WeztermPipeline`, not the
 public compatibility `RenderInputs`/`Painter` seams. See
 [Rendering and Fonts](Rendering-and-Fonts) for frame assembly and
-[Architecture Internals](Architecture-Internals) for guard and revision rules.
+[Architecture Internals](Architecture-Internals) for publication and revision rules.
 
 #### Fonts
 

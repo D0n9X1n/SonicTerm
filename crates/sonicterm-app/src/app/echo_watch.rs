@@ -723,7 +723,7 @@ impl super::App {
             return ArmOutcome::Exhausted;
         };
         let watch = std::sync::Arc::clone(&counters.echo);
-        // The PTY stamps reads exactly when it was created with the gate on, as every pane here was.
+        // App PTYs timestamp reads for publication ordering. A local pane has no reader.
         let chunk_timestamps = pane.pty.is_some();
         let valid_permit = window.redraw.link_permit.filter(|_| window.redraw.link_permit_valid());
         let timeline = window.redraw.timeline.admit(

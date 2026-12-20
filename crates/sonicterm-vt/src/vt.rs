@@ -381,11 +381,12 @@ pub struct SyncState {
     pub resets: u64,
 }
 
-/// Streaming parser wrapping `vte::Parser` and an internal performer that owns
-/// the grid plus the current SGR attributes.
+/// Streaming `vte::Parser` with a performer that owns the grid and current SGR attributes.
 pub struct Parser {
     inner: vte::Parser,
     performer: Performer,
+    facts_bytes: std::sync::OnceLock<Arc<std::sync::atomic::AtomicUsize>>,
+    frozen_links: std::cell::RefCell<Vec<std::sync::Weak<vt_display::FrozenLinks>>>,
     /// The kitty APC in flight: its bounded control section and, for an image, its payload.
     apc_scratch: Option<Box<vt_kitty_stream::ApcScratch>>,
     /// Set when a kitty event needs the host's reply, or the clipboard inboxes reach their
@@ -495,6 +496,8 @@ impl Parser {
         Self {
             inner: vte::Parser::new(),
             performer,
+            facts_bytes: Default::default(),
+            frozen_links: Default::default(),
             apc_scratch: None,
             kitty_yield: false,
             pending_esc: false,
@@ -834,6 +837,8 @@ struct Performer {
     /// The cursor shape and steadiness the program asked for with DECSCUSR; `None` draws the
     /// configured cursor.
     cursor_request: Option<sonicterm_types::CursorRequest>,
+    /// Last DEC 25 visibility sent to the host; frame capture cannot wait for event delivery.
+    cursor_visible: bool,
     /// OSC 99 notifications still receiving chunks, bounded.
     kitty_notifications: kitty_notify::KittyNotifications,
     /// The cell size in pixels the host last reported, answering `CSI 16 t`; mirrors the parser's.
@@ -895,6 +900,9 @@ mod vt_tests;
 #[cfg(test)]
 #[path = "vt_resize_tests.rs"]
 mod vt_resize_tests;
+
+#[path = "vt_display.rs"]
+mod vt_display;
 
 #[path = "vt_modes.rs"]
 mod vt_modes;
@@ -961,6 +969,7 @@ mod vt_user_vars;
 
 #[path = "vt_program_status.rs"]
 mod vt_program_status;
+pub use vt_display::TerminalFacts;
 use vt_host_reports::ThemeFingerprint;
 pub use vt_kitty::{KittyAction, KittyCommand, KittyCommandError, KittyDelete, KittyMedium};
 pub use vt_kitty_clipboard::{

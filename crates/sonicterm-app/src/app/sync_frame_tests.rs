@@ -512,21 +512,11 @@ fn the_recheck_under_the_guards_abandons_a_newly_held_frame() {
     assert_eq!(window.redraw.deferred_rule, Some(DeferRule::Sync));
     assert_eq!(defer_sync(&app, main), 1);
 
-    let scan = |source: &str| {
-        let source = source.replace("\r\n", "\n");
-        let collect = source.find("sources.try_collect(").expect("collects");
-        let recheck = source.find("abandon_synchronized_frame(").expect("rechecks");
-        let receipts = source.find("reconcile_and_apply_receipts(").expect("applies receipts");
-        assert!(collect < recheck && recheck < receipts);
-    };
-    scan(concat!(
-        include_str!("window_event.rs"),
-        "\n",
-        include_str!("window_event_pointer.rs"),
-        "\n",
-        include_str!("window_event_redraw.rs")
-    ));
-    scan(include_str!("child_window_redraw.rs"));
+    let bridge = include_str!("visible_frame.rs");
+    let recheck = bridge.find("window.projected_sync_defers(frame, now)").unwrap();
+    assert!(bridge.find("frame.can_project(window)").unwrap() < recheck);
+    assert!(recheck < bridge.find("self.collect_draw_media(").unwrap());
+    assert!(recheck < bridge.find("frame.settle_projected(").unwrap());
 }
 
 /// Only a changed surface size arms `resize_pending`: a `Resized` at the configured size
@@ -856,22 +846,21 @@ fn the_recheck_abandons_a_held_frame_on_both_roles_without_touching_state() {
         assert_eq!(defer_sync(&app, owner), 1, "child={child_owner}");
         assert_eq!(app.registry.windows[&owner].redraw.deferred_rule, Some(DeferRule::Sync));
     }
-    for source in [
-        concat!(
-            include_str!("window_event.rs"),
-            "\n",
-            include_str!("window_event_pointer.rs"),
-            "\n",
-            include_str!("window_event_redraw.rs")
-        ),
-        include_str!("child_window_redraw.rs"),
-    ] {
-        let source = source.replace("\r\n", "\n");
-        let recheck = source.find("abandon_synchronized_frame(").expect("the adapter rechecks");
-        let branch = &source[recheck..recheck + source[recheck..].find("return;").unwrap()];
-        assert!(!branch.contains("reconcile_and_apply_receipts"), "{branch}");
-        assert!(!branch.contains("complete_window_redraw"), "{branch}");
-        assert!(!branch.contains("coherent_frame_collected"), "{branch}");
+    for role in [include_str!("window_event.rs"), include_str!("child_window_redraw.rs")] {
+        assert!(role.contains("self.draw_projected("));
+        assert!(!role.contains("complete_window_redraw("));
+    }
+    let bridge = include_str!("visible_frame.rs");
+    let branch = bridge
+        .split_once("window.projected_sync_defers(")
+        .unwrap()
+        .1
+        .split_once("return Ok(None);")
+        .unwrap()
+        .0;
+    assert!(branch.contains("self.defer_synchronized_frame(owner, now);"));
+    for forbidden in ["settle_projected(", "complete_window_redraw(", "coherent_frame_collected("] {
+        assert!(!branch.contains(forbidden));
     }
 }
 

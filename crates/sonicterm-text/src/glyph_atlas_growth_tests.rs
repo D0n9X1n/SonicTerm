@@ -49,6 +49,22 @@ fn a_growable_atlas_starts_at_its_start_size() {
     }
 }
 
+/// A resident hit after the mirror drained its writes must not arm the trim guard again.
+#[test]
+fn adaptive_atlas_pending_uploads_track_insert_and_drain() {
+    let mut atlas = GlyphAtlas::growable(MIN_ATLAS_DIM, ATLAS_DIM);
+    let mut raster = ShapedRasterizer { width: 4, height: 4, is_color: false };
+    assert!(!atlas.has_pending_uploads());
+    atlas.get_or_insert(numbered_key(0), &mut raster).unwrap();
+    assert!(atlas.has_pending_uploads());
+    let mut writes = Vec::new();
+    atlas.drain_dirty_rects_into(&mut writes);
+    assert_eq!(writes.len(), 1);
+    assert!(!atlas.has_pending_uploads());
+    atlas.get_or_insert(numbered_key(0), &mut raster).unwrap();
+    assert!(!atlas.has_pending_uploads());
+}
+
 /// Growth copies every tile to the same pixel position, recomputes UVs from the tile size,
 /// advances identity and the growth count, and replaces the dirty list with one rect per resident
 /// tile typed by its own pixel kind. Nothing is rasterized again.
@@ -269,6 +285,35 @@ fn fit_outcome_replays_resident_tiles() {
     assert_eq!(atlas.packed_pixels(), 3 * 129 * 100);
     assert_eq!(atlas.max_tile_dims(), [129, 100]);
     assert_eq!(atlas.resident_tile_keys().len(), 3, "sentinels own no pixels");
+}
+
+/// Eviction of smaller slots leaves writes that a larger replacement cannot supersede. Count
+/// pending bytes and kinds independently of live entries, and release excess list capacity on drain.
+#[test]
+fn adaptive_atlas_undrained_writes_survive_two_eviction_waves() {
+    let mut atlas = GlyphAtlas::default_size();
+    let limit = MAX_ATLAS_ENTRIES as u32;
+    for (first, count, side) in [(0, limit, 1), (limit, limit, 2), (2 * limit, 1, 3)] {
+        let mut raster = ShapedRasterizer { width: side, height: side, is_color: side == 2 };
+        for index in first..first + count {
+            let key = GlyphKey::new(char::from_u32(0xf0000 + index).unwrap(), false, false);
+            assert!(atlas.get_or_insert(key, &mut raster).is_some());
+        }
+    }
+    assert!(atlas.evictions() > u64::from(limit));
+    assert!(atlas.len() <= MAX_ATLAS_ENTRIES);
+    assert!(atlas.dirty_capacity() > 2 * MAX_ATLAS_ENTRIES);
+    assert_eq!(atlas.retained_amount().bytes, expected_retained_bytes(&atlas));
+    let mut writes = Vec::new();
+    atlas.drain_dirty_rects_into(&mut writes);
+    assert_eq!(writes.len(), 2 * MAX_ATLAS_ENTRIES + 1);
+    assert_eq!(
+        writes.iter().filter(|rect| rect.kind == AtlasPixelKind::Color).count(),
+        MAX_ATLAS_ENTRIES
+    );
+    assert_eq!(writes.iter().map(|rect| rect.w * rect.h).sum::<u32>(), 5 * limit + 9);
+    assert!(atlas.dirty_capacity() <= DIRTY_LIST_RETAINED);
+    assert_eq!(atlas.retained_amount().bytes, expected_retained_bytes(&atlas));
 }
 
 /// After growth to 5,000 entries, the governor sees the dirty list's capacity, and one drain

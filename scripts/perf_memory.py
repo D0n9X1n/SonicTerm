@@ -6,6 +6,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 import re
+from statistics import median
 from typing import Callable, Iterable, Mapping, NamedTuple, Sequence
 
 import perf_attribution_schema
@@ -222,6 +223,121 @@ def read_memory_samples(log_dir: Path) -> list[MemorySample]:
     """Return a run's memory samples in time order; a short run may have none."""
     samples = [sample for sample in map(parse_memory_line, _log_lines(log_dir)) if sample]
     return sorted(samples, key=lambda sample: sample.unix_s)
+
+
+def footprint_recovery(trace: object, *, expected_pid: int, expected_start: str,
+                       workload_start_ms: int, workload_end_ms: int) -> dict:
+    """Read one decoded Darwin target report, not a self sample or a checkpoint log.
+
+    Supplying the bounds attests to the workload and surrounding quiet on the sampler's
+    elapsed clock. The caller must verify both independently; the trace cannot prove them.
+    Keep the original trace for diagnosis. Only an ok result supports a recovery reading.
+    """
+    cadence = 10_000
+    footprint = "physical_footprint_bytes"
+    count = perf_attribution_schema._is_count
+    if (not count(expected_pid) or not 1 < expected_pid < 2**31 or not isinstance(expected_start, str)
+            or not re.fullmatch(r"[1-9][0-9]{0,19}\.[0-9]{6}", expected_start)
+            or not count(int(expected_start.split(".")[0]))):
+        return dict(status="invalid", reason="invalid Darwin target identity")
+    if (not count(workload_start_ms) or not count(workload_end_ms)
+            or not 130_000 <= workload_start_ms < workload_end_ms <= perf_attribution_schema.U64_MAX - 120_000
+            or workload_start_ms % cadence or workload_end_ms % cadence):
+        return dict(status="invalid", reason="invalid workload bounds or insufficient prior quiet")
+    if (not isinstance(trace, dict) or trace.get("schema_version") != "soak-harness/3"
+            or trace.get("data_source") != "target" or not isinstance(trace.get("environment"), dict)
+            or trace["environment"].get("platform") != "darwin"):
+        return dict(status="invalid", reason="expected a Darwin soak-harness/3 target report")
+    params = trace.get("params")
+    if (not isinstance(params, dict) or not count(params.get("target_pid")) or params["target_pid"] != expected_pid
+            or params.get("target_start") != expected_start or not count(params.get("cadence"))
+            or params["cadence"] != cadence or not count(params.get("duration")) or not count(params.get("warmup"))
+            or params["duration"] < params["warmup"] + 2):
+        return dict(status="invalid", reason="wrong target or invalid sampling schedule")
+    if trace.get("status") in ("hard_stop", "error"):
+        return dict(status="incomplete", reason="target collection stopped early or failed")
+    samples = trace.get("samples")
+    if (trace.get("status") != "ok" or trace.get("error", True) is not None or trace.get("stop_reason", True) is not None
+            or not isinstance(samples, list) or not count(trace.get("sample_count"))):
+        return dict(status="invalid", reason="malformed target report")
+    start, end = workload_start_ms // cadence, workload_end_ms // cadence
+    if not trace["sample_count"] == len(samples) == params["duration"] or end + 12 >= len(samples):
+        return dict(status="incomplete", reason="missing observations or incomplete post window")
+    capabilities = trace.get("capabilities")
+    if (not isinstance(capabilities, dict) or not isinstance(capabilities.get(footprint), bool)
+            or capabilities.get("rss_bytes") is not True or capabilities.get("thread_count") is not True):
+        return dict(status="invalid", reason="invalid Darwin metric capabilities")
+    # Verify the entire series before selecting windows. Never sort, join or backfill a trace.
+    for tick, sample in enumerate(samples):
+        if (not isinstance(sample, dict) or not count(sample.get("pid")) or sample["pid"] != expected_pid
+                or sample.get("start") != expected_start or not count(sample.get("tick")) or sample["tick"] != tick
+                or not count(sample.get("elapsed_ms")) or sample["elapsed_ms"] // cadence != tick):
+            return dict(status="invalid", reason=f"wrong target or interval at tick {tick}")
+        for metric in ("rss_bytes", "thread_count", footprint):
+            if capabilities[metric]:
+                if not count(sample.get(metric)) or not sample[metric]:
+                    return dict(status="invalid", reason=f"invalid {metric} at tick {tick}")
+            elif metric not in sample or sample[metric] is not None:
+                return dict(status="invalid", reason=f"inconsistent {metric} availability at tick {tick}")
+    if not capabilities[footprint]:
+        return dict(status="unavailable", reason="target physical footprint unavailable")
+
+    def window(first: int) -> dict:
+        values = [sample[footprint] for sample in samples[first:first + 7]]
+        return dict(values_bytes=values, median_bytes=median(values), spread_bytes=max(values) - min(values))
+
+    pre, post = window(start - 7), window(end + 6)
+    peak = max(samples[tick][footprint] for tick in range(start, end))
+    report = dict(pre=pre, post=post, peak_bytes=peak)
+    # Cross-multiply to keep a one-byte excess visible even for very large unsigned readings.
+    for name, reading in (("pre", pre), ("post", post)):
+        if 20 * reading["spread_bytes"] > reading["median_bytes"]:
+            return dict(report, status="unstable", reason=f"{name} spread exceeds 5% of its median")
+    baseline, settled = pre["median_bytes"], post["median_bytes"]
+    return dict(report, status="ok", reason=None, residual_bytes=settled - baseline,
+                recovered_fraction=(peak - settled) / (peak - baseline) if peak > baseline else None,
+                stable_from_ms=samples[end + 6]["elapsed_ms"], confirmed_ms=samples[end + 12]["elapsed_ms"])
+
+
+def marginal_footprint(first: dict, second: dict, *, smaller: dict, larger: dict) -> dict:
+    """Compare one independently attested trial at two adjacent pane counts.
+
+    The caller verifies each launch, workload, quiet periods and fixed layout. Target
+    samples can confirm identity and schedule, not the supplied comparison context.
+    """
+    target = ("expected_pid", "expected_start", "workload_start_ms", "workload_end_ms")
+    context = ("revision", "runner", "workload", "config", "window_count", "trial")
+    required = {*target, *context, "pane_count", "attested"}
+    for side in (smaller, larger):
+        if (not isinstance(side, dict) or side.keys() != required or side["attested"] is not True
+                or not all(isinstance(side[key], str) and side[key].strip()
+                           for key in ("revision", "runner", "workload", "config"))
+                or not re.fullmatch(r"[0-9a-f]{40}", side["revision"])
+                or not all(perf_attribution_schema._is_count(side[key]) and side[key] > 0
+                           for key in ("pane_count", "window_count", "trial"))):
+            return dict(status="invalid", reason="invalid or unattested comparison metadata")
+    panes = smaller["pane_count"]
+    if panes not in (1, 2, 4, 8, 16) or larger["pane_count"] != 2 * panes:
+        return dict(status="invalid", reason="expected adjacent increasing pane counts from 1 to 32")
+    if any(smaller[key] != larger[key] for key in context):
+        return dict(status="invalid", reason="different comparison contexts")
+
+    # Keep both readings on a rejected pair. Inspect trace parameters only after both validate.
+    low = footprint_recovery(first, **{key: smaller[key] for key in target})
+    high = footprint_recovery(second, **{key: larger[key] for key in target})
+    pair = dict(smaller=low, larger=high)
+    if low["status"] != "ok" or high["status"] != "ok":
+        return dict(pair, status="invalid", reason="both launches need stable footprint readings")
+    if smaller["expected_pid"] == larger["expected_pid"] and smaller["expected_start"] == larger["expected_start"]:
+        return dict(pair, status="invalid", reason="same process identity on both sides")
+    if (any(smaller[key] != larger[key] for key in ("workload_start_ms", "workload_end_ms"))
+            or any(first["params"][key] != second["params"][key] for key in ("cadence", "duration", "warmup"))):
+        return dict(pair, status="invalid", reason="different sampling schedules or workload bounds")
+    # Subtract integer bytes before scaling so a small signed difference survives large medians.
+    scale = (larger["pane_count"] - panes) * (1 << 20)
+    return dict(pair, status="ok", reason=None,
+                pre_mib_per_pane=(high["pre"]["median_bytes"] - low["pre"]["median_bytes"]) / scale,
+                post_mib_per_pane=(high["post"]["median_bytes"] - low["post"]["median_bytes"]) / scale)
 
 
 # The App's per-present attribution line: WARN on `sonic::perf_present`, fields after the message.

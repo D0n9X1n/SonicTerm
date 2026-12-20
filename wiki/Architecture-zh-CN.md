@@ -83,7 +83,12 @@ governor owner；`scripts/check-window-owner-registration.sh` 强制这一点。
 加入，只能通过 `detach` 或 `detach_all` 离开，二者返回 `DetachedPane`。该值带有窗格 id，必须经
 `App::retire_pane` 退役或挂到某个窗口上；否则在 debug 构建中丢弃它会失败。在窗口之间转移的标签页以
 `DetachedPanes` 持有其窗格，贯穿分离、被拒绝的挂接与回滚。新窗口的初始窗格来自 `PaneMap::founding`，
-由 `insert_window` 检查。一个语法树审计（`window_registry_panes_tests.rs`）在其他代码直接写入 `.panes`、
+由 `insert_window` 检查。
+
+每次创建窗格表或更改其成员时，都会取得进程内唯一的修订号。挂接被拒、移除不存在的窗格、改变表容量、
+更新窗格内容或视口都不会改变修订号。若序列耗尽，帧采集每次命中缓存时都会检查成员，不会重用修订号。
+
+语法树审计（`window_registry_panes_tests.rs`）在其他代码直接写入 `.panes`、
 对其 `mem::take`、`replace` 或 `swap`，或在 `retire_pane` 之外调用 `into_retired` 时失败；它按名称而非类型
 读取，因此看不到别名。标签页顺序与窗格树仍在 `WindowState` 的 `tabs` 与 `tab_states` 中。一个带种子的状态机测试
 （`window_registry_state_lifecycle_tests.rs`）以随机顺序执行拆分、关闭、标签页转移、拆出、等待、输出和退出，
@@ -127,21 +132,16 @@ governor owner；`scripts/check-window-owner-registration.sh` 强制这一点。
 
 #### 渲染
 
-主窗口和子窗口共用应用内的 `VisibleFrameSources` 收集器。它先验证活动布局，再克隆可见
-窗格的解析器/图像句柄及视口元数据。先用 `try_lock` 取得所有可见解析器保护对象，再只探测
-这些窗格的图像存储并为每个列表取快照：共享的 `Arc`，不复制其中的条目。只有当解码器修改仍被
-某一帧持有的列表时，才会复制该列表。非活动标签页和缩放隐藏的图像存储不会推迟可见帧，也不会被克隆。
-拥有所有权的句柄通过普通借用活得比保护对象更久，无需转换生命周期。共享构建器创建真正的
-`PaneRender` 网格借用，并且每份图像快照只移动一次，这一过程发生在持有解析器保护对象的帧源
-（`HeldFrameSource`）内部。`GpuRenderer::render_releasing` 只从该帧源借用一次窗格，用于组帧。
-组帧一结束保护对象就被释放，早于获取表面、位块传输保留帧以及提交和呈现，因此 VT 工作线程可以在
-呈现期间继续解析。已呈现的帧返回元数据回执，窗口在下一次成功收集时、在该次收集持有的保护对象下
-应用它们。任一可见锁获取失败都会先丢弃整份收集，再进入现有锁争用重试。
+两种窗口都用 `DisplayFrame` 验证活动布局，借用已安装的文本、终端状态、覆盖层和视口投影。只有窗格表修订号相同，
+才可复用成员检查。重绘不获取解析器锁。绘制对可见图像存储进行非阻塞试探，通过 `Arc` 共享各列表直到组帧结束。
+非活动标签页和缩放隐藏的存储不会推迟该帧。存储忙碌时推迟整个窗口。视图缺失或更新的图像批次不兼容时等待发布。
+解码器仅在修改共享列表时复制它。
 
-`GpuRenderer::render_releasing` 接收借出可见窗格 `PaneRender` 的帧源及独立 UI 参数。仅含元数据的
+`GpuRenderer::render_snapshot_releasing` 通过 `SnapshotSource` 一次借用可见窗格的 `FramePane` 记录，并接收独立 UI 参数。
+组帧和呈现期间 VT 工作线程均可解析。应用根据已安装视图结算呈现回执，并把每行上限发给生产者，在重绘之外清除脏标记。仅含元数据的
 `FramePlan` 选择帧身份、模式、损伤、裁剪、视口槽和预期修订号；它不是网格快照或多线程
-渲染边界。生产使用 `PaneRender` 和 `WeztermPipeline`，而不是公开的兼容
-`RenderInputs`/`Painter` 接缝。组帧见[渲染与字体](Rendering-and-Fonts-zh-CN)，锁守卫和
+渲染边界。生产使用 `FramePane` 和 `WeztermPipeline`，而不是公开的兼容
+`RenderInputs`/`Painter` 接缝。组帧见[渲染与字体](Rendering-and-Fonts-zh-CN)，发布和
 修订号规则见[架构内部机制](Architecture-Internals-zh-CN)。
 
 #### 字体

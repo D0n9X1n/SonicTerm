@@ -125,6 +125,30 @@ class RunWatcherTests(unittest.TestCase):
         (self.scratch / relative).parent.mkdir(parents=True, exist_ok=True)
         (self.scratch / relative).write_text(content, encoding="utf-8")
 
+    def test_startup_visibility_needs_a_live_matching_leader_on_both_sides_of_the_sample(self):
+        # A final-scan PID, an unrelated window, and a reused PID cannot supply launch evidence.
+        watcher = self.watcher(platform="darwin")
+        self.table.processes[HARNESS_PID].start = "1000.500000"
+        self.write("harness.pid", str(HARNESS_PID))
+        watcher.poll()
+        sample = getattr(watcher, "sample_startup", None)
+        self.assertIsNotNone(sample)
+        visible = {}
+        sample(visible, lambda: [(999, 7), (HARNESS_PID, 8)], lambda: 1_000_510_000_000)
+        sample(visible, lambda: [(HARNESS_PID, 8)], lambda: 1_000_520_000_000)
+        self.assertEqual(visible, {"8": 1_000_510_000_000})
+
+        def reused():
+            self.table.processes[HARNESS_PID].start = "1000.530000"
+            return [(HARNESS_PID, 9)]
+        with self.assertRaises(ValueError):
+            sample(visible, reused, lambda: 1_000_540_000_000)
+        self.assertNotIn("9", visible)
+        late = self.watcher(platform="darwin")
+        late.final_scan()
+        with self.assertRaises(ValueError):
+            late.sample_startup({}, lambda: [(HARNESS_PID, 8)], lambda: 1_000_550_000_000)
+
     def test_sessions_wait_for_harness_pid_then_are_acknowledged(self):
         # Records are validated once harness.pid exists, then acknowledged with an empty file.
         watcher = self.watcher()

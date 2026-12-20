@@ -162,6 +162,17 @@ pub(in crate::app) struct WindowRegistry {
 }
 
 impl WindowRegistry {
+    /// Programmatic activation may precede or replace native focus loss. Revoke the old
+    /// owner's input before publishing the new identity, not on a duplicate focus event.
+    pub(in crate::app) fn set_frontmost(&mut self, next: Option<WindowId>) {
+        if self.frontmost_window != next {
+            if let Some(window) = self.frontmost_window.and_then(|id| self.windows.get_mut(&id)) {
+                window.redraw.priority.invalidate();
+            }
+            self.frontmost_window = next;
+        }
+    }
+
     /// Add `window` as `id`; returns a window it replaced. Only the App's registration chokepoint
     /// calls it, so every window also gets its governor owner. Debug builds check that none of
     /// its panes already belongs to another window.

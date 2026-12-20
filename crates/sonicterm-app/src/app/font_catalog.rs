@@ -57,6 +57,8 @@ where
 /// Whether the config file at `path` names `[font] family`. A missing file names none; a file that
 /// cannot be read for another reason counts as naming one, so a read error never replaces a family.
 pub(crate) fn config_sets_family(path: &Path) -> bool {
+    #[cfg(test)]
+    font_catalog_tests::record_read(path);
     // A missing file is a fresh install; any other read failure keeps whatever family it may name.
     match std::fs::read_to_string(path) {
         Ok(text) => sonicterm_cfg::config::Config::sets_font_family(&text),
@@ -101,18 +103,12 @@ impl App {
     /// family and the baseline, in memory only. Logs the session family.
     pub(super) fn adopt_resolved_font_family(&mut self) {
         let resolved = self.main_renderer().and_then(|renderer| renderer.resolved_font_family());
-        let config_path = self
-            .configs
-            .runtime_config_path
-            .clone()
-            .or_else(sonicterm_cfg::config::Config::default_path);
-        let family_configured = config_path.as_deref().is_some_and(config_sets_family);
-        let generation = self.fonts.font_family_generation;
+        #[cfg(test)]
+        let resolved = resolved.or_else(font_catalog_tests::headless_family);
         self.adopt_resolved_family_from(
             sonicterm_gpu::DEFAULT_MONOSPACE_FAMILIES[0],
             resolved,
-            family_configured,
-            generation,
+            self.fonts.font_family_generation,
         );
     }
 
@@ -122,20 +118,28 @@ impl App {
         &mut self,
         default: &str,
         resolved: Option<String>,
-        family_configured: bool,
         generation: u64,
     ) {
-        // Only the platform default may be replaced, only when the config names no family, and only
-        // while no reload, save or picker choice has moved the family since the reading was taken.
-        let untouched = !family_configured
-            && generation == self.fonts.font_family_generation
-            && self.config.font.family == default
-            && self.fonts.configured_font_family == default;
-        let adopted = resolved.filter(|family| untouched && *family != self.config.font.family);
-        if let Some(family) = adopted {
-            // A face other than the default stood in for it, so it becomes the session's family.
-            self.fonts.configured_font_family = family.clone();
-            self.set_font_family(&family);
+        // Only a different face for an untouched default needs a disk check: the file may
+        // explicitly name the platform default, which the loaded family alone cannot tell us.
+        if let Some(family) = resolved.filter(|family| {
+            generation == self.fonts.font_family_generation
+                && self.config.font.family == default
+                && self.fonts.configured_font_family == default
+                && family != default
+        }) {
+            #[cfg(not(test))]
+            let default_path = sonicterm_cfg::config::Config::default_path;
+            #[cfg(test)]
+            let default_path = font_catalog_tests::default_path;
+            let configured = match self.configs.runtime_config_path.as_deref() {
+                Some(path) => config_sets_family(path),
+                None => default_path().as_deref().is_some_and(config_sets_family),
+            };
+            if !configured {
+                self.fonts.configured_font_family = family.clone();
+                self.set_font_family(&family);
+            }
         }
         tracing::info!(family = %self.config.font.family, "font family resolved");
     }

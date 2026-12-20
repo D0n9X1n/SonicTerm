@@ -1,6 +1,42 @@
 //! Atlas allocation, content invalidation, upload mirrors and bounded frame retries.
 
 use super::*;
+use sonicterm_text::glyph_atlas::FitOutcome;
+
+/// History is per renderer and scale start, never shared by a device or another window.
+#[derive(Default)]
+pub(super) struct GlyphTrim {
+    last: Option<(u32, u64)>,
+}
+
+impl GlyphTrim {
+    /// Keep the first covered release. After regrowth, only replay the resident tiles at trim,
+    /// not on a draw: row-cache hits bypass atlas lookup and cannot be aged as unused glyphs.
+    fn target(&self, start: u32, presented: u64, fit: impl FnOnce() -> FitOutcome) -> Option<u32> {
+        let Some((scale_start, last)) = self.last else {
+            // When: last is absent, no covered trim has caused regrowth, so release to the scale start.
+            return Some(start);
+        };
+        if scale_start != start {
+            // When: the scale start changes, the prior strike's demand is not a sizing observation.
+            return Some(start);
+        }
+        if presented.saturating_sub(last) < u64::from(crate::wezterm_pipeline::SHRINK_WINDOW_CALLS)
+        {
+            // When: fewer than a full window of frames presented, keep the regrown storage.
+            return None;
+        }
+        match fit() {
+            FitOutcome::Fits(dim) => Some(start.max(dim)),
+            // Evictions hide demand; an incomplete replay or a fit without headroom is not safe to shrink.
+            FitOutcome::Evicted | FitOutcome::DoesNotFit | FitOutcome::FitsWithoutHeadroom => None,
+        }
+    }
+
+    fn shrunk(&mut self, start: u32, presented: u64) {
+        self.last = Some((start, presented));
+    }
+}
 
 impl GpuRenderer {
     /// Discard stale UV state and schedule one eviction-disabled retry.
@@ -104,8 +140,8 @@ impl GpuRenderer {
         self.preedit_glyph_cache = None;
     }
 
-    /// Shrink a glyph atlas larger than the start for the window's current scale back to that
-    /// start, returning the side before and after; `None` when it is kept.
+    /// Shrink a grown glyph atlas toward the current scale start, respecting recent regrowth.
+    /// Return the side before and after, or `None` when the atlas is kept.
     ///
     /// Kept while an atlas retry is armed (its eviction mode must settle first) or a growth is
     /// still waiting to be timed, and never grown toward the target. Called inside the device
@@ -114,17 +150,21 @@ impl GpuRenderer {
     /// seam, which records the ledger. The next frame rasterizes only what it shows.
     pub(super) fn shrink_glyph_atlas_to_start(&mut self) -> Option<(u32, u32)> {
         let before = self.glyph_atlas.width();
-        let target = start_dim(self.window.scale_factor() as f32, GlyphAtlasStart::Normal);
+        let start = start_dim(self.window.scale_factor() as f32, GlyphAtlasStart::Normal);
         let pending = self.glyph_atlas_retry_without_eviction
+            || self.glyph_atlas.has_pending_uploads()
             || self.growth_episodes.has_pending(self.glyph_atlas.growths());
-        if !glyph_atlas_shrink_due(before, target, pending) {
-            // When: glyph_atlas_shrink_due is false, the atlas is at its start or a retry is pending.
+        if !glyph_atlas_shrink_due(before, start, pending) {
+            // When: glyph_atlas_shrink_due is false, never consume pending work or grow at trim.
             return None;
         }
+        let presented = self.successful_frame_count;
+        let target = self.glyph_trim.target(start, presented, || self.glyph_atlas.fit_outcome())?;
         if !self.glyph_atlas.shrink_to(target) {
-            // When: shrink_to refuses (a fixed atlas), the atlas is kept as it is.
+            // When: shrink_to refuses a fixed atlas or a target no smaller than before, keep the mirror.
             return None;
         }
+        self.glyph_trim.shrunk(start, presented);
         self.mark_glyph_atlas_replaced();
         self.row_glyph_cache.invalidate_all();
         self.last_frame_key = None;
@@ -136,7 +176,7 @@ impl GpuRenderer {
             before,
             after = target,
             cpu_payload_bytes = atlas_payload_bytes(target, target),
-            "glyph atlas shrank to its start"
+            "glyph atlas shrank on covered trim"
         );
         Some((before, target))
     }

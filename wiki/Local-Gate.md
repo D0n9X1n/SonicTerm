@@ -127,10 +127,13 @@ before assignment remains outside the parent-crash containment guarantee.
 
 The Windows policy defaults to strict: surviving descendants fail mixed tests,
 doctests, workspace scripts, and native steps, including compiler helpers in
-those steps. Among standalone commands, only `clippy`, `doc`,
-`doc-resource-features`, `release-windows`, `windows-perf-build`, `perf-scenarios-counters-clippy`, and
-`perf-scenarios-frame-texture-clippy` permit forced compilation cleanup after target exit 0, complete capture and
-protocol, and verified job emptiness. `perf-compare.py`'s own Cargo builds, the
+those steps. Only these standalone table steps permit forced compilation cleanup:
+`clippy`, `app-library-clippy`, `perf-scenarios-counters-clippy`,
+`perf-scenarios-frame-texture-clippy`, `perf-scenarios-echo-trace-clippy`,
+`perf-scenarios-presented-echo-clippy`, `perf-scenarios-harness-api-clippy`,
+`perf-scenarios-harness-api-echo-trace-clippy`, `doc`, `doc-resource-features`,
+`release-windows` and `windows-perf-build`. Acceptance requires target exit 0,
+complete capture and protocol, a reaped bootstrap and a verified empty job without errors. `perf-compare.py`'s own Cargo builds, the
 gate's `PERF_BUILDS` outside the table, permit it too: MSVC's linker can leave
 its `vctip.exe` helper running after Cargo exits. Their result is `CLEANED_NOT_NATURAL`, not
 `PASS`. Logs and JSON preserve the original unsigned target exit, policy, job
@@ -141,7 +144,8 @@ Mixed cold steps can still fail; no process-name exemption changes that boundary
 
 On Windows, `pty-close-baseline`, `windows-warp-allocator`, `windows-conpty-forms`,
 `perf-scenarios-tests`, `perf-scenarios-counters-tests`,
-`perf-scenarios-frame-texture-tests`, and `perf-scenarios-echo-trace-tests` first
+`perf-scenarios-frame-texture-tests`, `perf-scenarios-echo-trace-tests` and
+`perf-scenarios-presented-echo-tests` first
 compile the same selected tests with `--no-run` inserted before `--`, or appended
 when there is no `--`. Feature arguments remain unchanged. The harness-API test
 steps keep their separate target-only compilation path; they do not use this
@@ -472,8 +476,7 @@ cause; later deadlines fail. Neither result satisfies native acceptance.
 
 macOS runs the same fixture through an example on the process main thread.
 Ordinary workspace tests and coverage do not execute the example, so the macOS
-local gate explicitly builds and runs it. Both required CI lanes, Apple Silicon
-in `macos-core` and Intel in `macos-smoke`, run the same commands before the
+local gate explicitly builds and runs it. On Apple Silicon, `macos-core` runs the same commands before the
 release build and packaging, without CI
 job or step timeout
 overrides. The local example-build budget remains 25 minutes; selection runtime
@@ -529,7 +532,7 @@ macOS execution, and a direct example invocation without `--run` is not acceptan
 ## Performance scenario smoke
 
 `perf-scenarios-tests` runs the harness's own unit tests,
-`cargo test --locked -p sonicterm-app --example perf_scenarios`, on every host and in `macos-smoke`,
+`cargo test --locked -p sonicterm-app --example perf_scenarios`, on every host and in `macos-core`,
 `windows-tests-harness` and `linux-core`, because the `cargo test --workspace --lib --bins --tests` that
 `workspace-crates` runs builds no example: `perf_scenarios` is declared `test = false`, so only its
 named steps build and run it, once each. `perf-scenarios-counters-tests` runs the same tests with
@@ -541,6 +544,11 @@ in the harness's frame-texture reading. On Windows the feature tests run in the
 `windows-tests-harness-features` shard instead, consuming the exact-run `windows-glyph-oracle` artifact, so CI runs each
 feature's tests exactly once per platform rather than in the plain tests' job.
 
+`perf-scenarios-presented-echo-clippy` and `perf-scenarios-presented-echo-tests`
+lint and test both the App library and `perf_scenarios` with `perf-presented-echo`.
+Among performance workloads, only the pane matrix's timed head build enables it.
+The pinned base, allocation example, ordinary comparisons and previous-release checks do not.
+
 The S2 echo timeline's App accessor is named only with both `perf-echo-trace` and
 `perf_echo_timeline_api`, and every other build compiles the side that reports
 `cfg-off`. Each of the four combinations has a maintained lint and test step: neither
@@ -549,7 +557,7 @@ The S2 echo timeline's App accessor is named only with both `perf-echo-trace` an
 (`perf-scenarios-harness-api-clippy` and `-tests`, with every `HARNESS_API_CFGS` entry),
 and both (`perf-scenarios-harness-api-echo-trace-clippy` and `-tests`, the same cfgs with
 `perf-echo-trace` added). The last pair alone builds and tests the real adapter. Its lint
-runs in `macos-core`, `windows-checks` and `linux-core`, and its tests in `macos-smoke`
+runs in `macos-core`, `windows-checks` and `linux-core`, and its tests in `macos-core`
 and `linux-core` and, on Windows, in `windows-tests-harness-api` after the harness-API
 tests. The target-only launcher leaves dependency flags unchanged; every feature/cfg combination remains tested.
 
@@ -665,8 +673,7 @@ cases is retried up to 3 times. The 100 s is each run's `run_step` deadline.
 Outside the smoke, that deadline is 30 s past the harness's own deadline, at or
 just before the point where the harness's watchdog would abort the harness. The
 smoke caps it at 100 s, so for S1 and S3, whose deadline with `--short` is 80 s,
-it is 20 s past that deadline. Both required CI lanes, Apple Silicon in
-`macos-core` and Intel in `macos-smoke`, run the same command after the native
+it is 20 s past that deadline. On Apple Silicon, `macos-core` runs the same command after native
 split selection and before the release build,
 without CI job or step timeout overrides. The CI parity check fails when that
 step gains an `if:` or `continue-on-error:`, or moves out of that position.

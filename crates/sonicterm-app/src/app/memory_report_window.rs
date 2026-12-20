@@ -109,7 +109,7 @@ impl App {
         {
             window.focus_window();
         }
-        self.registry.frontmost_window = Some(report_id);
+        self.registry.set_frontmost(Some(report_id));
         self.refresh_memory_report();
     }
 
@@ -294,7 +294,7 @@ impl App {
             title,
         );
         self.insert_window_registered(window_id, state);
-        self.registry.frontmost_window = Some(window_id);
+        self.registry.set_frontmost(Some(window_id));
     }
 
     /// Take a fresh sample: counted figures now, OS figures from the one sampling worker.
@@ -477,11 +477,12 @@ impl App {
             let _ = parser.advance(&report_feed_bytes(text));
             parser.grid_mut().mark_all_dirty();
         }
+        pane.display_changed();
         let _ = pane.release_viewport();
-        window.selection = None;
+        window.set_selection(None);
         super::child_window::scroll_child_pane(window, pane_id, i32::MIN, scrollbar);
         window.invalidate_visibility_frame();
-        window.request_window_redraw();
+        window.request_layout_redraw();
         true
     }
 
@@ -545,7 +546,7 @@ impl App {
             // When: `frontmost_window` is another window, focus does not need repairing.
             return;
         }
-        self.registry.frontmost_window = self.memory_report_redirect_target();
+        self.registry.set_frontmost(self.memory_report_redirect_target());
         if let Some(window) = self
             .registry
             .frontmost_window
@@ -791,6 +792,7 @@ impl App {
             },
             snapshot,
             graphics,
+            metal_current_allocated_bytes: self.metal_current_allocated_bytes(),
             windows,
             panes,
             roots,
@@ -915,6 +917,7 @@ fn report_window_state(
     WindowState {
         // Registered when the window is inserted.
         owner: None,
+        #[cfg(test)]
         pending_receipts: Vec::new(),
         role,
         custom_window_name: title,

@@ -481,11 +481,11 @@ fn command_badge_role_capture_and_wait_fold_preserve_due_order() {
         ),
     ] {
         let poll = source.find(command_poll).unwrap();
-        let capture = source
-            .find("sources.try_collect(|| self.snapshot_window_redraw(win_id))")
-            .expect("each production role uses the scheduler snapshot before its parser locks");
-        let render = source.find("r.render_releasing(").unwrap();
-        assert!(poll < capture && capture < render);
+        let draw = source.find("self.draw_projected(").unwrap();
+        assert!(poll < draw);
+        let bridge = include_str!("visible_frame.rs");
+        let capture = bridge.find(".snapshot_projected_redraw_at(").unwrap();
+        assert!(capture < bridge.find("render(self, source)").unwrap());
     }
     let source = concat!(include_str!("event_loop.rs"), "\n", include_str!("event_loop_wait.rs"));
     let about = source.split_once("pub(in crate::app) fn do_about_to_wait(").unwrap().1;
@@ -493,10 +493,13 @@ fn command_badge_role_capture_and_wait_fold_preserve_due_order() {
     let arm = about.find("self.redraw_due = due").unwrap();
     assert!(fold < arm, "the real event loop must preserve captured elapsed deadlines");
     let refresh = source.split_once("pub(in crate::app) fn refresh_frame_due_work_at(").unwrap().1;
-    assert!(
-        refresh.find("self.service_redraw_due(now)").unwrap()
-            < refresh.find("self.frame_due_work_at(now)").unwrap()
-    );
+    // The old wake list still owns elapsed transitions until service finishes. Limit the
+    // source-order check to this function so a later test helper cannot satisfy it.
+    let refresh = refresh.split_once("\n    }").unwrap().0;
+    let service = refresh.find("self.service_redraw_due(now)").unwrap();
+    let take = refresh.find("std::mem::take(&mut self.redraw_due)").unwrap();
+    let refill = refresh.find("self.collect_frame_due_work(now, &mut due)").unwrap();
+    assert!(service < take && take < refill);
 }
 
 /// Failed and paced retries retain one captured transition without repeatedly waking an already pending frame.

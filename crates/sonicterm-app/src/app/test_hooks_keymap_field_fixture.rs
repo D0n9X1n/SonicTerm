@@ -16,7 +16,7 @@ pub(super) fn seed_terminal_selection(app: &mut App, window: WindowId, pane: u64
             .with_content_state(pane, grid.content_seq(), grid.is_alt(), grid.scrollback_evicted())
             .with_content_fingerprint(grid)
     };
-    app.registry.windows.get_mut(&window).unwrap().selection = Some(selection);
+    app.registry.windows.get_mut(&window).unwrap().set_selection(Some(selection));
 }
 
 /// Open the requested editable palette mode through the owner's public action route.
@@ -43,7 +43,7 @@ pub(super) fn close_field_palette(app: &mut App) {
     app.interaction.tab_edit_target = None;
     app.interaction.window_rename_target = None;
     for window in app.registry.windows.values_mut() {
-        window.copy_mode = None;
+        window.set_copy_mode(None);
     }
 }
 

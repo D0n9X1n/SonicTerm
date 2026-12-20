@@ -76,6 +76,8 @@ class RunPlan:
     guard_correlation_schema: int | None = None
     # Whether the comparison built both sides with `perf_guard_spans_api`; None when nothing decided it.
     guard_api: bool | None = None
+    # Dedicated managed matrix runs never enter the ordinary scenario catalog.
+    pane_matrix: str | None = None
 
 
 @dataclass
@@ -136,6 +138,8 @@ class RunOutcome:
     present_lines: list[PresentLine] = field(default_factory=list)
     # The single ICD forced in the Linux harness environment, not the analysis host's selection.
     linux_icd: str | None = None
+    # Creation token observed by the live watcher, never taken from the native result.
+    harness_start: str | None = None
 
 
 UNSETTLED_TEARDOWN = "finish_session did not settle, so the run fails before any retry"
@@ -306,7 +310,7 @@ def classify_outcome(outcome: RunOutcome) -> tuple[str, list[str]]:
             return "blocked", [blocked]
         if outcome.platform == "linux":
             # Bind the actual outcome to this plan before the set learns its display and adapter.
-            if problems := perf_linux_validation.result_problems(result, (plan.scenario.id, plan.variant)):
+            if plan.pane_matrix is None and (problems := perf_linux_validation.result_problems(result, (plan.scenario.id, plan.variant))):
                 return "schema", problems
             record = {"harness_pid": outcome.harness_pid, "renderer": outcome.renderer}
             problems = perf_linux_validation.attempt_problems(result, record, outcome.focus, asdict(outcome.cleanup),

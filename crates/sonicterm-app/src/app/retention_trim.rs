@@ -1,5 +1,6 @@
 //! Covered-window trim eligibility and the matching explicit trim hook.
 
+use super::super::{DiagnosticsState, WarmWindow, WindowState};
 use super::*;
 
 /// Every eligibility rule of a covered-window trim except the renderer itself, device-free.
@@ -46,18 +47,20 @@ impl super::super::App {
     ///
     /// The one production body behind both the retention pass and the perf hook. A skipped or
     /// refused trim changes nothing; a trim numbers itself in `trim_seq` and marks the stretch.
-    pub(in crate::app) fn trim_window_if_eligible(
-        &mut self,
+    fn trim_window_if_eligible(
         window_id: WindowId,
+        window: Option<&mut WindowState>,
+        warm_window_pool: &[WarmWindow],
+        diagnostics: &mut DiagnosticsState,
         now: Instant,
         rule: TrimRule,
     ) -> TrimDecision {
-        if self.is_warm_window_id(window_id) {
-            // When: is_warm_window_id names a warm spare, it was never shown and is never trimmed.
+        if warm_window_pool.iter().any(|warm| warm.window.id() == window_id) {
+            // When: window_id belongs to the warm_window_pool, the hook must report Warm even for an unregistered spare.
             return TrimDecision::Skipped(TrimSkip::Warm);
         }
-        let Some(window) = self.registry.windows.get_mut(&window_id) else {
-            // When: window_id names no live window, there is nothing to trim.
+        let Some(window) = window else {
+            // When: the hook names no live window, there is nothing to trim.
             return TrimDecision::Skipped(TrimSkip::NoWindow);
         };
         let device_accepts =
@@ -77,20 +80,103 @@ impl super::super::App {
         }
         window.redraw.trimmed = true;
         window.redraw.trim_released_requested_bytes = report.gpu_released_requested_bytes;
-        self.diagnostics.trim_seq += 1;
-        self.diagnostics.last_trim_source = Some(rule.source());
-        TrimDecision::Trimmed { trim_seq: self.diagnostics.trim_seq }
+        diagnostics.trim_seq += 1;
+        diagnostics.last_trim_source = Some(rule.source());
+        TrimDecision::Trimmed { trim_seq: diagnostics.trim_seq }
     }
 
     /// The retention pass's trim: every live window covered for 30 s gives back what it can rebuild.
     pub(in crate::app) fn trim_covered_renderers(&mut self, now: Instant) {
-        let window_ids: Vec<WindowId> = self.registry.windows.keys().copied().collect();
-        for window_id in window_ids {
-            let decision = self.trim_window_if_eligible(window_id, now, TrimRule::After30s);
+        // Borrow each window in place: trimming cannot change registry membership.
+        for (&window_id, window) in self.registry.windows.iter_mut() {
+            let decision = Self::trim_window_if_eligible(
+                window_id,
+                Some(window),
+                &self.registry.warm_window_pool,
+                &mut self.diagnostics,
+                now,
+                TrimRule::After30s,
+            );
             #[cfg(test)]
             self.testing.test_scheduler_trims.push((window_id, decision));
             #[cfg(not(test))]
             let _ = decision;
+        }
+    }
+
+    /// Read the process ledger once, including still-owned teardown work, then add the
+    /// uncharged renderer heaps. Never sum window and pane charges into the root twice.
+    pub(super) fn reclaim_inactive_storage(&mut self, now: Instant) {
+        let Ok(root) = self.governor.snapshot(self.governor.root_owner()) else {
+            // When: a root snapshot fails, an unknown reading cannot clear a pressure hold.
+            return;
+        };
+        let renderers = self
+            .registry
+            .windows
+            .values()
+            .filter_map(|window| window.renderer.as_ref())
+            .chain(self.registry.warm_window_pool.iter().map(|warm| &warm.renderer));
+        let bytes = renderers.fold(root.process_amount.bytes, |sum, renderer| {
+            sum.saturating_add(renderer.retained_amounts().total().bytes)
+        });
+        if !self.services.warm_pressure.sample_retention(bytes, now)
+            || self.services.runtime_smoke.is_some()
+            || self.gpu_recovery_snapshot().is_some_and(|snapshot| {
+                snapshot.phase != sonicterm_gpu::recovery::RecoveryPhase::Active
+            })
+        {
+            // When: sample_retention is below pressure or smoke or recovery owns the topology, keep normal trim rules.
+            return;
+        }
+        self.reclaim_covered_owners(now, 1);
+    }
+
+    /// Both pressure sources spend a bounded allowance on the same eligible owners.
+    /// Ordinary aged trims still reach every covered window independently.
+    pub(in crate::app) fn reclaim_covered_owners(&mut self, now: Instant, mut remaining: usize) {
+        for (&id, window) in self.registry.windows.iter_mut() {
+            let redraw = &window.redraw;
+            if self.registry.frontmost_window == Some(id)
+                || !redraw.native_occluded
+                || redraw.request_in_flight
+                || redraw.deferred
+                || redraw.attempt_started.is_some()
+                || redraw.parked
+                || redraw.stopped_generation.is_some()
+                || self.registry.warm_window_pool.iter().any(|warm| warm.window.id() == id)
+            {
+                // When: id is active, in flight, parked, stopped or warm, its owner controls release.
+                continue;
+            }
+            // A lent frame keeps its return slot. Only an unshared home can release
+            // its empty projected-entry buffer without losing the next handback.
+            let entries =
+                redraw.entry_home.get().is_some_and(|home| std::rc::Rc::strong_count(home) == 1);
+            let resets = window.redraw.attempt_sync_resets.is_empty()
+                && window.redraw.attempt_sync_resets.capacity() != 0;
+            if entries {
+                window.redraw.entry_home.take();
+            }
+            if resets {
+                window.redraw.attempt_sync_resets = Vec::new();
+            }
+            let decision = Self::trim_window_if_eligible(
+                id,
+                Some(window),
+                &self.registry.warm_window_pool,
+                &mut self.diagnostics,
+                now,
+                TrimRule::Pressure,
+            );
+            if entries || resets || matches!(decision, TrimDecision::Trimmed { .. }) {
+                // When: entries, resets or a successful trim released storage, count this owner only once.
+                remaining -= 1;
+                if remaining == 0 {
+                    // When: remaining reaches zero, leave further owners to the ordinary retention pass.
+                    break;
+                }
+            }
         }
     }
 
@@ -101,7 +187,14 @@ impl super::super::App {
     #[doc(hidden)]
     pub fn __trim_covered_now(&mut self, window_id: WindowId) -> TrimDecision {
         let now = (self.dispatch_clock)();
-        self.trim_window_if_eligible(window_id, now, TrimRule::IgnoreAge)
+        Self::trim_window_if_eligible(
+            window_id,
+            self.registry.windows.get_mut(&window_id),
+            &self.registry.warm_window_pool,
+            &mut self.diagnostics,
+            now,
+            TrimRule::IgnoreAge,
+        )
     }
 }
 
@@ -139,13 +232,9 @@ impl super::super::App {
     /// nothing, so repeated passes over a still idle window release nothing more.
     pub(in crate::app) fn trim_idle_background_frames(&mut self, now: Instant) {
         let frontmost = self.registry.frontmost_window;
-        let window_ids: Vec<WindowId> = self.registry.windows.keys().copied().collect();
-        for window_id in window_ids {
-            let warm = self.is_warm_window_id(window_id);
-            let Some(window) = self.registry.windows.get_mut(&window_id) else {
-                // When: window_id names no live window, there is nothing to trim.
-                continue;
-            };
+        let warm_window_pool = &self.registry.warm_window_pool;
+        for (&window_id, window) in self.registry.windows.iter_mut() {
+            let warm = warm_window_pool.iter().any(|warm| warm.window.id() == window_id);
             let facts = IdleFrameFacts {
                 quiescent: window.image_atlas_release_collectable(),
                 frontmost: frontmost == Some(window_id),
@@ -156,6 +245,10 @@ impl super::super::App {
             if !idle_frame_trim_due(facts, now) {
                 // When: idle_frame_trim_due is false, the window is busy, focused or recent.
                 continue;
+            }
+            #[cfg(test)]
+            if let Some(due) = &mut self.testing.test_idle_trim_due {
+                due.push(window_id);
             }
             if let Some(renderer) = window.renderer.as_mut() {
                 let _released = renderer.trim_idle_frame_texture();

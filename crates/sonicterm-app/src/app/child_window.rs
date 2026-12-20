@@ -13,11 +13,7 @@ use std::{
 
 use anyhow::Context;
 use parking_lot::Mutex;
-use sonicterm_cfg::{
-    config::Config,
-    keymap::{Action, Direction, Keymap, ScrollAction},
-    theme::Theme,
-};
+use sonicterm_cfg::keymap::{Action, Direction, Keymap, ScrollAction};
 use sonicterm_gpu::core::GpuRenderer;
 use sonicterm_grid::grid::Grid;
 use sonicterm_io::pty::PtyHandle;
@@ -112,8 +108,7 @@ pub fn resize_renderer_and_panes_if_present(
 
 /// Resize the child renderer to `width × height`, then size each pane to its
 /// own split sub-rect via [`resize_visible_panes_in_child`] rather than to the
-/// whole grid. Returns `true` if a renderer was present, so the caller can
-/// request a redraw.
+/// whole grid. A successful refit schedules its own eligible topology redraw.
 ///
 /// Sizing every pane to the full `(cols, rows)` — what
 /// [`resize_renderer_and_panes_if_present`] does — makes a split overlap: each
@@ -124,6 +119,10 @@ pub(super) fn resize_renderer_and_split_panes(
     width: u32,
     height: u32,
 ) -> bool {
+    if width == 0 || height == 0 {
+        // When: width or height vanishes on minimize, the next real size owns the refit.
+        return false;
+    }
     let Some(renderer) = child.renderer.as_mut() else {
         // When: this `child` has no `renderer`, so there is no surface to
         // resize and no cell metrics to lay the panes out against.
@@ -198,35 +197,34 @@ impl App {
     }
 
     /// Route child-local presentation and pointer events after shared source-window input dispatch.
-    // Ordering: cursor_visible and the coherent keyboard_input word use Relaxed snapshots.
     pub(super) fn handle_child_window_event(
         &mut self,
         event_loop: &ActiveEventLoop,
         win_id: WindowId,
         event: WindowEvent,
     ) {
-        let theme = self.theme.clone();
-        let config = self.config.clone();
-        let process_privileged = self.process_privilege.is_privileged();
-        // Snapshot the app-level overlay attachment before the mutable `child`
-        // borrow below pins `self.registry.windows` for the rest of the match. Used only
-        // by the `RedrawRequested` arm but cheap enough to compute once.
-        let palette_here = self.interaction.palette_attached_window == Some(win_id);
-        let was_dirty =
-            self.registry.windows.get(&win_id).is_some_and(|window| window.redraw.input_pending());
-        let pty_burst =
-            self.registry.windows.get(&win_id).is_some_and(WindowState::visible_output_advanced);
-        let software_render_degrade = self.software_render_degrade;
-        let scrollbar_motion = crate::app::scrollbar_visibility::window_scrollbar_motion(
-            self.registry
-                .windows
-                .get(&win_id)
-                .and_then(|window| window.renderer.as_ref())
-                .map(GpuRenderer::is_software_render_degraded),
-            software_render_degrade,
-        );
-        if matches!(event, WindowEvent::RedrawRequested) && !self.admit_window_redraw(win_id) {
-            // When: `admit_window_redraw` refuses `win_id`, no child parser or image collection follows.
+        if matches!(event, WindowEvent::RedrawRequested) {
+            // When: the event matches `WindowEvent::RedrawRequested`, snapshot pacing inputs before admission.
+            let process_privileged = self.process_privilege.is_privileged();
+            let child = self.registry.windows.get(&win_id);
+            let was_dirty = child.is_some_and(|window| window.redraw.input_pending());
+            let pty_burst = child.is_some_and(WindowState::visible_output_advanced);
+            if !self.admit_installed_redraw(win_id) {
+                // When: `admit_installed_redraw` refuses `win_id`, no child display or image collection follows.
+                return;
+            }
+            if self.registry.windows.contains_key(&win_id) {
+                // A missing child has no frame to draw, so skip building its broadcast set.
+                let broadcast_participants = self.broadcast_participants();
+                self.handle_child_redraw_requested(
+                    event_loop,
+                    win_id,
+                    process_privileged,
+                    was_dirty,
+                    pty_burst,
+                    &broadcast_participants,
+                );
+            }
             return;
         }
         // Scrollbar input is handled HERE, before the long-lived `child` borrow
@@ -270,8 +268,6 @@ impl App {
                 // falls through to the main match below.
             }
         }
-        let broadcast_participants = self.broadcast_participants();
-        let pty_event_proxy = self.event_loop_proxy.clone();
         let Some(child) = self.registry.windows.get_mut(&win_id) else {
             // When: `windows` no longer holds `win_id`, so the child was reaped
             // between the pre-match and here and has no state left to touch.
@@ -289,18 +285,6 @@ impl App {
                     event_loop.exit();
                 }
             }
-            WindowEvent::RedrawRequested => self.handle_child_redraw_requested(
-                event_loop,
-                win_id,
-                &theme,
-                &config,
-                process_privileged,
-                palette_here,
-                was_dirty,
-                pty_burst,
-                scrollbar_motion,
-                &broadcast_participants,
-            ),
             WindowEvent::Resized(size)
                 if resize_renderer_and_split_panes(child, size.width, size.height) =>
             {
@@ -308,7 +292,10 @@ impl App {
                 // IME cursor area even if (row, col) is unchanged, else the OS
                 // candidate window stays at the pre-resize pixel location.
                 child.ime_cursor_throttle.reset();
-                child.request_window_redraw();
+                // Topology completion owns the resize request, including on reveal.
+                if self.is_about_window(win_id) {
+                    self.relayout_about_if_resized();
+                }
             }
             WindowEvent::ScaleFactorChanged { scale_factor: dpi_scale, mut inner_size_writer } => {
                 // When: ScaleFactorChanged arrives for a child, commit the same synchronous physical target as the main path.
@@ -317,6 +304,9 @@ impl App {
                     dpi_scale,
                     &mut inner_size_writer,
                 );
+                if self.is_about_window(win_id) {
+                    self.relayout_about_if_resized();
+                }
             }
             WindowEvent::CursorLeft { .. } => {
                 // The pointer left this child, so every hover highlight it owns
@@ -325,7 +315,9 @@ impl App {
                 // Drop path authorization and all target visuals when the pointer leaves.
                 child.cursor_pos = (-1.0, -1.0);
                 child.invalidate_path_hover();
-                if child.clear_scrollbar_hover_states(config.appearance.scrollbar, Instant::now()) {
+                if child
+                    .clear_scrollbar_hover_states(self.config.appearance.scrollbar, Instant::now())
+                {
                     child.request_window_redraw();
                 }
                 if let Some(renderer) = child.renderer.as_mut() {
@@ -337,13 +329,13 @@ impl App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.handle_child_cursor_moved(win_id, position, &config)
+                self.handle_child_cursor_moved(win_id, position)
             }
             WindowEvent::MouseWheel { delta, .. } => Self::handle_child_mouse_wheel(
                 child,
                 delta,
-                &pty_event_proxy,
-                config.appearance.scrollbar,
+                &self.event_loop_proxy,
+                self.config.appearance.scrollbar,
             ),
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 self.handle_child_left_mouse_input(event_loop, win_id, state);
@@ -444,6 +436,6 @@ pub(super) fn scroll_child_pane(
     // `entry().or_insert_with` (not `get_mut`) so a scroll BEFORE the first
     // render — common right after tear-out — still lights the bar.
     child.note_scrollbar_activity(pane_id, mode, Instant::now());
-    // The viewport is pane identity, so the frame plan repaints it without row dirt.
-    child.request_window_redraw();
+    // About also scrolls to the top during a covered refit; its reveal owns that redraw.
+    child.request_layout_redraw();
 }

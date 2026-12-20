@@ -14,8 +14,9 @@ pub(super) fn cached_foreground_privileged(pane: &PaneState) -> bool {
         .is_some_and(|process| process.privileged)
 }
 
-/// Set frame demand for one tab's active pane and wake the worker if the pane now wants a sample.
-pub(super) fn demand_frame_foreground(
+/// Set frame demand for the active pane where background tabs need no privilege probes.
+#[cfg(not(windows))]
+fn demand_frame_foreground(
     probes: &fg_probe::ForegroundProbes,
     pane_id: u64,
     pane: &mut PaneState,
@@ -91,7 +92,11 @@ pub(super) fn refresh_window_tab_privileges(
     probes: Option<&fg_probe::ForegroundProbes>,
     now: Instant,
 ) -> bool {
-    let _ = (probes, now);
+    if let (Some(probes), Some(tab)) = (probes, tab_states.get(tabs.active_index())) {
+        if let Some(pane) = panes.get_mut(&tab.active_pane) {
+            demand_frame_foreground(probes, tab.active_pane, pane, now);
+        }
+    }
     refresh_window_program_status(tabs, tab_states, panes)
 }
 

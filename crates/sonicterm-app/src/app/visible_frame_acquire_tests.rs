@@ -40,8 +40,7 @@ fn a_counting_collection_times_custody_from_its_first_guard() {
     }
 }
 
-/// The held source closes the custody after its guards, and every early exit of a redraw
-/// releases the guards before the custody and dispatch timing close (read as LF on any checkout).
+/// The real-mutex comparator records release in order; native draws must record no guard custody.
 #[test]
 fn every_collection_exit_releases_guards_before_closing_the_timing() {
     let collector = concat!(
@@ -59,43 +58,17 @@ fn every_collection_exit_releases_guards_before_closing_the_timing() {
         collector.contains("drop(panes);\ndrop(self.guards);\ndrop(self.custody);"),
         "lend: the custody closes only after every guard is released"
     );
-    for (name, source) in [
-        (
-            "main",
-            concat!(
-                include_str!("window_event.rs"),
-                "\n",
-                include_str!("window_event_pointer.rs"),
-                "\n",
-                include_str!("window_event_redraw.rs")
-            ),
-        ),
-        ("child", include_str!("child_window_redraw.rs")),
+    for source in [
+        include_str!("window_event.rs"),
+        include_str!("child_window_redraw.rs"),
+        include_str!("frame_projection.rs"),
     ] {
-        let source = source.replace("\r\n", "\n");
-        let compact: String = source.lines().map(str::trim).collect::<Vec<_>>().join("\n");
-        // The sync hold, the reconcile failure, the no-renderer exit and the post-render release.
-        assert!(
-            compact.matches("drop(frame);").count() >= 4,
-            "{name}: every exit drops the whole frame"
-        );
-        assert!(
-            compact.contains(
-                "guards: std::mem::take(&mut frame.guards),\ncustody: frame.custody.take(),"
-            ),
-            "{name}: the render source carries the guards, then the custody"
-        );
-        assert!(
-            compact.contains(
-                "let dispatch = frame.dispatch.take();\nlet returned_at =\n(render_marker.is_some() || dispatch.is_some()).then(Instant::now);"
-            ),
-            "{name}: a render closes the rendered population"
-        );
+        assert!(!source.contains("frame.custody") && !source.contains("frame.dispatch"));
+        assert!(!source.contains("HeldFrameSource") && !source.contains(".try_collect("));
     }
 }
 
-/// Both collectors hand the App's own custody totals to the sources when the App counts, and none when
-/// it does not, so production frames reach the exported totals.
+/// The guarded oracle reports to the same App totals as the public counter snapshot.
 #[test]
 fn the_collectors_count_into_the_apps_custody_totals_only_when_counting() {
     for child in [false, true] {
@@ -145,61 +118,32 @@ fn an_unwinding_collection_records_custody_only_after_every_guard_is_released() 
     }
 }
 
-/// Both redraw adapters keep the collected frame as one owning binding and move only its snapshot out, so
-/// an unwind between collection and render drops every guard before the custody and dispatch clock.
+/// Each native owner delegates one whole frame. Only the shared bridge may lend or settle it.
 #[test]
 fn the_redraw_adapters_keep_the_collected_frame_whole() {
-    for (name, source) in [
-        (
-            "main",
-            concat!(
-                include_str!("window_event.rs"),
-                "\n",
-                include_str!("window_event_pointer.rs"),
-                "\n",
-                include_str!("window_event_redraw.rs")
-            ),
-        ),
-        ("child", include_str!("child_window_redraw.rs")),
-    ] {
-        let source = source.replace("\r\n", "\n");
-        let compact: String = source.lines().map(str::trim).collect::<Vec<_>>().join("\n");
-        assert!(
-            !compact.contains("let super::visible_frame::HeldVisibleFrame {"),
-            "{name}: never destructured"
-        );
-        assert!(compact.contains("let mut frame = {"), "{name}: one owning binding");
-        assert!(
-            compact.contains("let frame_snapshot = frame.snapshot.take();"),
-            "{name}: the snapshot is taken"
-        );
-        // Each timing field leaves the frame only by `take` (once, at render); an early exit drops the whole
-        // frame, so no field is ever a separate local that could drop out of order.
-        for field in ["frame.custody", "frame.dispatch"] {
-            let uses = compact.matches(field).count();
-            assert_eq!(
-                uses,
-                compact.matches(&format!("{field}.take()")).count(),
-                "{name}: {field}"
-            );
+    for source in [include_str!("window_event.rs"), include_str!("child_window_redraw.rs")] {
+        assert_eq!(source.matches("self.draw_projected(").count(), 1);
+        for forbidden in [
+            "HeldVisibleFrame",
+            "frame.guards",
+            "frame.images",
+            "frame.project(",
+            ".settle_projected(",
+        ] {
+            assert!(!source.contains(forbidden));
         }
-        // The guards move out only into the render source; every other use borrows them.
-        for moved in
-            ["drop(frame.guards)", "= frame.guards;", "guards: frame.guards,", "drop(frame.images)"]
-        {
-            assert!(!compact.contains(moved), "{name}: {moved}");
-        }
-        assert_eq!(compact.matches("frame.custody.take()").count(), 1, "{name}: custody");
-        assert_eq!(compact.matches("frame.dispatch.take()").count(), 1, "{name}: dispatch");
-        assert_eq!(
-            compact.matches("std::mem::take(&mut frame.guards)").count(),
-            1,
-            "{name}: guards"
-        );
     }
+    let bridge = include_str!("visible_frame.rs");
+    let project = bridge.find("frame.project(window)").unwrap();
+    let render = bridge.find("render(self, source)").unwrap();
+    let settle = bridge
+        .find("frame.settle_projected(window, projected, settlement, receipts, post)")
+        .unwrap();
+    assert!(project < render && render < settle);
+    assert!(bridge[project..render].contains("panes: &projected"));
 }
 
-/// A frame held the way the adapters hold it (snapshot moved out, guards borrowed mutably) that unwinds
+/// A guarded comparison frame (snapshot moved out, guards borrowed mutably) that unwinds
 /// before render drops its guards before the custody records: the field order is the drop order.
 #[test]
 fn an_unwind_after_collection_releases_the_held_frames_guards_first() {
@@ -225,7 +169,7 @@ fn an_unwind_after_collection_releases_the_held_frames_guards_first() {
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut frame = counted.try_collect(|| Some(())).ok().unwrap();
             let _snapshot = frame.snapshot.take();
-            // The adapters borrow the guards mutably (receipts, viewports) while the frame still owns them.
+            // The comparator borrows the guards mutably (receipts, viewports) while the frame still owns them.
             let held = &mut frame.guards;
             assert_eq!(held.len(), 2);
             panic!("unwind between collection and render");
@@ -303,7 +247,7 @@ fn a_counting_collection_records_spans_ending_at_the_custody_release() {
     }
 }
 
-/// The production connection: with the App's own counters, the main and child collectors' sources carry the
+/// With the App's own counters, the main and child guarded sources carry the
 /// App's span store, so a collection's guards reach `App::take_guard_correlation_v1` as one span per pane,
 /// with no store installed by hand.
 #[test]
@@ -593,7 +537,7 @@ fn a_failed_probe_falls_through_to_the_timed_wait_that_takes_the_released_parser
     }
 }
 
-/// The production collector takes every parser through the deadline-checked timed helper, and the VT
+/// The guarded comparator takes every parser through the deadline-checked timed helper, and the VT
 /// worker releases each section's parser fairly. These pins support the behaviour tests above.
 #[test]
 fn collection_waits_with_a_deadline_and_the_worker_releases_fairly() {
@@ -658,7 +602,7 @@ fn a_parked_collection_takes_a_parser_its_holder_releases() {
     assert!(collected, "the parked collection takes the parser once it is released");
 }
 
-/// The production budget expires on a parser held past it, and the holder releases on a watchdog if the
+/// The comparator budget expires on a parser held past it, and the holder releases on a watchdog if the
 /// collector never returns, so a regression to an unbounded lock fails by assertion rather than hanging.
 #[test]
 fn a_parser_held_past_the_production_budget_is_contended_without_hanging() {

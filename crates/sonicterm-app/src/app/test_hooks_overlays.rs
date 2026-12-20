@@ -215,6 +215,8 @@ impl App {
             return false;
         };
         search.set_query(query, pane.parser.lock().grid());
+        main.redraw.overlay_dirty = true;
+        self.acknowledge_tab_activations();
         true
     }
 
@@ -249,6 +251,8 @@ impl App {
             return false;
         };
         search.set_query(query, pane.parser.lock().grid());
+        child.redraw.overlay_dirty = true;
+        self.acknowledge_tab_activations();
         true
     }
 
@@ -300,6 +304,8 @@ impl App {
             return false;
         };
         search.apply_text_edit(edit, pane.parser.lock().grid());
+        window.redraw.overlay_dirty = true;
+        self.acknowledge_tab_activations();
         true
     }
 
@@ -408,7 +414,8 @@ impl App {
             // bound selection has nowhere to be stored.
             return false;
         };
-        window.selection = selection;
+        window.set_selection(selection);
+        self.acknowledge_tab_activations();
         true
     }
 
@@ -431,7 +438,8 @@ impl App {
             // bound selection has nowhere to be stored.
             return false;
         };
-        window.selection = selection;
+        window.set_selection(selection);
+        self.acknowledge_tab_activations();
         true
     }
 

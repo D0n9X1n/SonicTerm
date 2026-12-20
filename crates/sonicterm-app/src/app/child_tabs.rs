@@ -93,6 +93,7 @@ impl App {
         }
         if let Some(window) = self.main_mut() {
             window.hidden = true;
+            window.reconcile_display_views();
             window.redraw.invalidate_link_pacing();
             window.redraw.cancel_surface_probe();
             window.redraw.request_in_flight = false;
@@ -154,9 +155,8 @@ impl App {
         let redraw_target = Arc::new(Mutex::new(Some(child_window.id())));
         #[cfg(test)]
         self.testing.test_pane_launches.borrow_mut().push((pane_id, launch.clone()));
-        // The gate is read before the PTY exists, so its reader stamps reads from the first one.
         let frame_counters = self.pane_frame_counters();
-        let mut shell_opts = self.pane_spawn_opts(pane_id, launch, frame_counters.is_some());
+        let mut shell_opts = self.pane_spawn_opts(pane_id, launch);
         super::shell_token::arm_shell_token(&parser, &mut shell_opts, launch);
         let pty = self.spawn_launch_pty(pane_id, &parser, launch, cols, rows, &shell_opts).ok();
         let mut pane_state = PaneState::new_with_media_pool(parser, pty, &self.inline_media_pool);

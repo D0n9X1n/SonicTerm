@@ -537,6 +537,10 @@ struct Probe {
     app: App,
     plan: Arc<Plan>,
     request: RunArgs,
+    matrix: Option<matrix::Matrix>,
+    efficiency: Option<efficiency::Efficiency>,
+    #[cfg(target_os = "macos")]
+    launch: Option<Box<startup::Launch>>,
     scratch: PathBuf,
     sentinels: Vec<String>,
     allocation_counter: Option<fn() -> u64>,
@@ -773,6 +777,11 @@ struct GoFifos {
 impl Drop for GoFifos {
     fn drop(&mut self) {
         use std::os::unix::fs::FileTypeExt;
+        let player = self.scratch.join("workload/matrix-duplex");
+        if player.is_symlink() {
+            // When: the player link remains at shutdown, remove only the link; the shard rejects leftovers.
+            let _ = std::fs::remove_file(player);
+        }
         for role in 0..self.roles {
             let marker = self.scratch.join(format!("go/{role}"));
             let fifo =
@@ -861,6 +870,16 @@ mod linux;
 #[cfg(test)]
 #[path = "probe_tests.rs"]
 mod probe_tests;
+
+#[cfg(target_os = "macos")]
+#[path = "probe_startup.rs"]
+mod startup;
+
+#[path = "probe_efficiency.rs"]
+mod efficiency;
+
+#[path = "probe_matrix.rs"]
+mod matrix;
 
 #[path = "probe_callbacks.rs"]
 mod callbacks;

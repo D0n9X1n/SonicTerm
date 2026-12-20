@@ -550,3 +550,94 @@ fn space_runs_a_focused_segment_while_mouse_clicks_are_off() {
         assert!(!app.status_line_shown(), "{key:?} ran the segment's click");
     }
 }
+
+/// A tab switch invalidates the covered owner's ring at the wait-pass flush. Clear the
+/// keyboard target immediately but retain the damage for the first visible frame.
+#[test]
+fn idle_strip_stale_focus_waits_for_reveal_without_suppressing_visible_focus() {
+    use crate::app::{
+        redraw::{
+            redraw_dispatch_tests::{at_ms, paced_owners, set_fake_now, test_base},
+            FrameSettlement,
+        },
+        status_line::TestStripSettings,
+        window_state::window_redraw_requests_for as asks,
+    };
+
+    for hidden_main in [false, true] {
+        let base = test_base();
+        let (mut app, main, child) = paced_owners(base);
+        if hidden_main {
+            // The child already has two tabs; the synthetic main starts with just one.
+            app.__test_seed_tab("second");
+        }
+        let ids = if hidden_main { [main, child] } else { [child, main] };
+        let [covered, visible] = ids;
+        app.config.status_line.enabled = true;
+        let _ = app.sync_status_line(base);
+        for id in ids {
+            present(&mut app, id, &[(StatusSegmentId::Mem, 0.0, true)]);
+        }
+        app.registry.windows.get_mut(&covered).unwrap().test_strip_settings =
+            Some(TestStripSettings { band_view: Some(Default::default()), ..Default::default() });
+        let counts = |app: &App| ids.map(|id| asks(&app.registry.windows[&id]));
+        let before = counts(&app);
+        {
+            let _dispatch = app.frame_dispatch_scope();
+            app.focus_status_line(covered);
+        }
+        assert_eq!(counts(&app), [before[0] + 1, before[1]]);
+        let focused = access(&app, covered);
+        assert_eq!(focused.focus, Some(StatusSegmentId::Mem));
+        assert!(focused.ring.is_some());
+        let original_tab = focused.focus_tab.unwrap();
+        app.__test_set_frontmost_window(Some(visible));
+        if hidden_main {
+            app.hide_main_window();
+        } else {
+            app.handle_window_occlusion(covered, true);
+        }
+        app.registry.windows.get_mut(&covered).unwrap().tabs.next();
+        assert_ne!(app.registry.windows[&covered].tabs.active().unwrap().id, original_tab);
+        assert_eq!(access(&app, covered).focus_tab, Some(original_tab));
+        let cause = RedrawCause::StatusLine;
+        let generation = app.registry.windows[&covered].redraw.cause_generation(cause);
+        let prior = counts(&app);
+        set_fake_now(at_ms(base, 20));
+        {
+            // Separate dispatch from the initial focus so deduplication cannot mask an ask.
+            let _dispatch = app.frame_dispatch_scope();
+            app.focus_status_line(visible);
+            assert_eq!(counts(&app), [prior[0], prior[1] + 1]);
+            assert_eq!(app.flush_accessibility(app.dispatch_now()), None);
+        }
+        let cleared = access(&app, covered);
+        assert_eq!((cleared.focus, cleared.focus_tab, cleared.ring), (None, None, None));
+        assert_eq!(access(&app, visible).focus, Some(StatusSegmentId::Mem));
+        assert!(access(&app, visible).ring.is_some());
+        let redraw = &app.registry.windows[&covered].redraw;
+        assert_eq!(redraw.cause_generation(cause), generation + 1);
+        assert!(redraw.cause_pending(cause));
+        let drops = redraw.retained_frame_drops;
+        let after = counts(&app);
+        set_fake_now(at_ms(base, 40));
+        if hidden_main {
+            app.show_main_window();
+        } else {
+            app.handle_window_occlusion(covered, false);
+        }
+        let redraw = &app.registry.windows[&covered].redraw;
+        assert_eq!(redraw.retained_frame_drops, drops + 1);
+        assert!(redraw.request_in_flight && redraw.cause_pending(RedrawCause::Visibility));
+        assert_eq!(counts(&app), [after[0] + 1, after[1]]);
+        assert!(app.admit_window_redraw(covered));
+        let snapshot = app.snapshot_window_redraw_at(covered, app.dispatch_now()).unwrap();
+        assert_eq!(access(&app, covered).ring, None);
+        app.complete_window_redraw(covered, &snapshot, FrameSettlement::Presented);
+        let redraw = &app.registry.windows[&covered].redraw;
+        assert_eq!(redraw.last_present, Some(at_ms(base, 40)));
+        assert!(!redraw.cause_pending(cause));
+        assert!(!redraw.cause_pending(RedrawCause::Visibility));
+        assert_eq!([after[0] - prior[0], after[1] - prior[1]], [0, 1], "hidden_main={hidden_main}");
+    }
+}

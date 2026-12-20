@@ -70,6 +70,9 @@ pub struct TestSupportState {
     /// Unit-test observation of every scheduler trim decision, in pass order.
     #[cfg(test)]
     pub(in crate::app) test_scheduler_trims: Vec<(WindowId, retention::TrimDecision)>,
+    /// Opt-in record of idle trim selections, including headless windows without a renderer.
+    #[cfg(test)]
+    pub(in crate::app) test_idle_trim_due: Option<Vec<WindowId>>,
     /// Test-only viewport override. When
     /// `Some((outer, cell_w, cell_h))`, [`App::compute_active_pane_rects`]
     /// uses `outer` instead of fetching the renderer's logical size and

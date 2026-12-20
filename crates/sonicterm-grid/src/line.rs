@@ -1,20 +1,23 @@
-//! Row storage in three forms, read through one transparent API.
+//! Row storage in four forms, read through one transparent API.
 //!
 //! A terminal row frequently ends in a long run of identical cells (the
 //! blanks after a short prompt), and is sometimes uniform throughout (an empty
 //! alt-screen page). Storing every column as a 24-byte `Cell` wastes memory
 //! once the row has left the screen.
 //!
-//! `LineStorage` has three forms:
+//! `LineStorage` has four forms:
 //!
 //! * `Flat(Vec<Cell>)` — the dense form. Every row is Flat while the parser
 //!   writes it, and any in-place edit of another form expands it to Flat first.
 //! * `Cluster(Vec<Cluster>)` — RLE runs of identical cells. `Grid` stores a
-//!   uniform row ejected into scrollback as one cluster.
+//!   uniform row as one cluster. On eject, up to four runs including the fill
+//!   can replace a trim if they save another quarter and 256 bytes. Widening
+//!   a trimmed row with different padding can produce up to eight runs.
 //! * `Trimmed { cells, len }` — the cells up to the last one that differs from
 //!   the row's fill (its last cell), then the fill once, plus the logical
 //!   width. `Grid` stores other ejected rows this way when that saves at least
 //!   a quarter of the row and 256 bytes.
+//! * `Packed` — a cold row of byte indices into exact styled cells, with an implicit tail.
 //!
 //! `Line` exposes a transparent `iter`/`get`/`len`/`set` API, and equality,
 //! hashing and debug output that ignore the form, so callers never see which
@@ -46,13 +49,19 @@ pub struct Cluster {
     pub count: usize,
 }
 
-/// Two-form storage for a row of cells.
+#[path = "line_packed.rs"]
+mod line_packed;
+pub use line_packed::PackedRow;
+
+/// Storage for a row of cells.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LineStorage {
     /// RLE form. Invariant: every `Cluster.count > 0`, no two adjacent
     /// clusters are equal-cell (otherwise they'd be merged). Sum of counts
     /// equals the logical line length.
     Cluster(Vec<Cluster>),
+    /// Independently addressable cold payload; each byte selects an immutable cell.
+    Packed { row: Box<PackedRow>, len: usize },
     /// Dense form. Length equals the logical line length.
     Flat(Vec<Cell>),
     /// History form. `cells` holds the stored prefix, then the row's fill cell
@@ -92,7 +101,52 @@ fn trimmed_window(cells: &[Cell], start: usize, end: usize) -> (&[Cell], &Cell, 
     (prefix, &cells[stored], end.saturating_sub(start.max(stored)))
 }
 
-/// A line of cells with transparent flat, cluster or trimmed storage.
+/// Price a trim-eligible prefix against its trim, leaving the buffer untouched on rejection.
+fn history_runs(cells: &mut Vec<Cell>, stored: usize) -> Option<Vec<Cluster>> {
+    // The fill is the fourth possible run. Stop at the start of any excess prefix run
+    // so indexed reads stay bounded and ordinary text needs only a few comparisons.
+    let mut lengths = [0; 3];
+    let mut run_count = 0;
+    let mut start = 0;
+    let fill_bytes = line_storage::cell_fat_bytes(&cells[stored]);
+    let mut trimmed_bytes = (stored + 1) * std::mem::size_of::<Cell>() + fill_bytes;
+    let mut run_bytes = std::mem::size_of::<Cluster>() + fill_bytes;
+    while start < stored {
+        let length = lengths.get_mut(run_count)?;
+        let cell = &cells[start];
+        let mut end = start + 1;
+        while end < stored && same_as_fill(&cells[end], cell) {
+            end += 1;
+        }
+        *length = end - start;
+        let fat = line_storage::cell_fat_bytes(cell);
+        trimmed_bytes += *length * fat;
+        run_bytes += std::mem::size_of::<Cluster>() + fat;
+        run_count += 1;
+        start = end;
+    }
+    let saving = trimmed_bytes.saturating_sub(run_bytes);
+    if saving < MIN_TRIM_SAVING_BYTES || saving < trimmed_bytes.div_ceil(4) {
+        // When: saving misses either floor, keep the ordinary trim without allocating a trial buffer.
+        return None;
+    }
+
+    // Move the last cell of each measured run, dropping its duplicates and leaving only fills.
+    let mut runs = Vec::with_capacity(run_count + 1);
+    let fill_columns = cells.len() - stored;
+    let mut prefix = cells.drain(..=stored);
+    for &count in &lengths[..run_count] {
+        let cell = prefix.nth(count - 1).expect("run lengths partition the prefix");
+        runs.push(Cluster { cell, count });
+    }
+    runs.push(Cluster {
+        cell: prefix.next().expect("trim includes one fill"),
+        count: fill_columns,
+    });
+    Some(runs)
+}
+
+/// A line with storage-independent borrowed cell access.
 #[derive(Clone)]
 pub struct Line {
     storage: LineStorage,
@@ -215,6 +269,9 @@ impl Line {
         match &mut self.storage {
             LineStorage::Flat(cells) | LineStorage::Trimmed { cells, .. } => cells.shrink_to_fit(),
             LineStorage::Cluster(clusters) => clusters.shrink_to_fit(),
+            LineStorage::Packed { .. } => {
+                // When: Packed uses boxed slices, it has no spare capacity to reclaim.
+            }
         }
     }
 
@@ -237,6 +294,15 @@ impl Line {
     /// buffer, which now holds only fill copies, for the caller to reuse; `None` leaves the row
     /// unchanged.
     pub fn try_trim(&mut self) -> Option<Vec<Cell>> {
+        self.trim_releasing(false)
+    }
+
+    /// Compact an unpinned eject, returning its full-capacity buffer with only fill copies left.
+    pub(crate) fn compact_for_history(&mut self) -> Option<Vec<Cell>> {
+        self.compress_uniform(true).or_else(|| self.trim_releasing(true))
+    }
+
+    fn trim_releasing(&mut self, allow_runs: bool) -> Option<Vec<Cell>> {
         let LineStorage::Flat(cells) = &mut self.storage else {
             // When: the row is not `Flat`, it is already in a compact form.
             return None;
@@ -260,11 +326,33 @@ impl Line {
             // When: `fill_columns` is under two or `saving` is under a quarter of the row or 256 bytes, keep `Flat`.
             return None;
         }
-        let mut trimmed = Vec::with_capacity(stored + 1);
-        trimmed.extend(cells.drain(..stored));
-        trimmed.push(cells.pop()?);
+        let runs = if allow_runs {
+            history_runs(cells, stored)
+        } else {
+            // When: allow_runs is false, public try_trim must produce Trimmed even for long repeats.
+            None
+        };
+        let storage = if let Some(runs) = runs {
+            LineStorage::Cluster(runs)
+        } else {
+            // When: runs are disabled or unprofitable, move the prefix and one fill into the trim.
+            let mut trimmed = Vec::with_capacity(stored + 1);
+            let fill = cells.pop()?;
+            if stored <= cells.len() - stored {
+                // Each removed prefix cell can be replaced by an equal tail copy. Taking
+                // them in ascending order preserves the prefix without sliding the fill.
+                for column in 0..stored {
+                    trimmed.push(cells.swap_remove(column));
+                }
+            } else {
+                // When: stored exceeds the remaining fill, the tail cannot cover the prefix.
+                trimmed.extend(cells.drain(..stored));
+            }
+            trimmed.push(fill);
+            LineStorage::Trimmed { cells: trimmed, len: row_len }
+        };
         let released = std::mem::take(cells);
-        self.storage = LineStorage::Trimmed { cells: trimmed, len: row_len };
+        self.storage = storage;
         Some(released)
     }
 
@@ -272,6 +360,7 @@ impl Line {
     pub fn get(&self, idx: usize) -> Option<&Cell> {
         match &self.storage {
             LineStorage::Flat(cells) => cells.get(idx),
+            LineStorage::Packed { row, len } => (idx < *len).then(|| row.cell(idx)),
             LineStorage::Trimmed { cells, len } => {
                 // storage is `Trimmed`, columns past the prefix read as its fill.
                 (idx < *len).then(|| &cells[idx.min(cells.len() - 1)])
@@ -379,17 +468,7 @@ impl Line {
             // When: `matches!(self.storage, LineStorage::Flat(_))`, the write path needs no conversion.
             return;
         }
-        self.storage.expand_trimmed();
-        if let LineStorage::Cluster(clusters) = &self.storage {
-            let total: usize = clusters.iter().map(|cluster| cluster.count).sum();
-            let mut flat = Vec::with_capacity(total);
-            for cluster in clusters {
-                for _ in 0..cluster.count {
-                    flat.push(cluster.cell.clone());
-                }
-            }
-            self.storage = LineStorage::Flat(flat);
-        }
+        self.storage.to_flat();
     }
 
     /// Iterator over cells in logical order. Cluster-transparent: yields
@@ -413,6 +492,7 @@ impl Line {
     pub fn iter_storage(&self) -> LineIter<'_> {
         match &self.storage {
             LineStorage::Flat(cells) => LineIter::Flat(cells.iter()),
+            LineStorage::Packed { row, len } => LineIter::Packed(row, 0..*len),
             LineStorage::Cluster(clusters) => {
                 let total: usize = clusters.iter().map(|cluster| cluster.count).sum();
                 LineIter::new_cluster(clusters, total)
@@ -442,6 +522,7 @@ impl Line {
         let take = end - start;
         match &self.storage {
             LineStorage::Flat(cells) => LineIter::Flat(cells[start..end].iter()),
+            LineStorage::Packed { row, .. } => LineIter::Packed(row, start..end),
             LineStorage::Cluster(clusters) => LineIter::cluster_range(clusters, start, take),
             LineStorage::Trimmed { cells, .. } => {
                 let (prefix, fill, fill_remaining) = trimmed_window(cells, start, end);
@@ -473,10 +554,8 @@ impl Line {
     // directly, so the lifetime chain
     // `&Grid → &VecDeque<Line> → &Line → &Vec<Cell>` works without copies.
     //
-    // Forcing is not free: `Grid` compresses lines on scrollback eject
-    // (`grid.rs`, `row.try_compress()`), so any line in history may be
-    // Cluster and calling one of these decompresses it in place. Prefer the
-    // cluster-aware accessors above on any path that walks scrollback.
+    // History can hold clustered and trimmed rows. Prefer the borrowing accessors
+    // above to avoid expanding either form when walking scrollback.
 
     /// Borrow the underlying flat `Vec<Cell>`. **PANICS** on Cluster storage:
     /// there is no `Vec<Cell>` to lend without first materialising into
@@ -493,9 +572,9 @@ impl Line {
     pub fn as_vec(&self) -> &Vec<Cell> {
         match &self.storage {
             LineStorage::Flat(cells) => cells,
-            LineStorage::Cluster(_) | LineStorage::Trimmed { .. } => {
+            LineStorage::Cluster(_) | LineStorage::Trimmed { .. } | LineStorage::Packed { .. } => {
                 unreachable!(
-                    "Line::as_vec()/as_flat_slice() requires Flat storage, not Cluster or Trimmed; \
+                    "Line::as_vec()/as_flat_slice() requires Flat storage; \
                      call iter()/get()/get_range() for transparent access"
                 )
             }
@@ -529,12 +608,19 @@ impl Line {
             // When: `new_len == cur`, resizing would leave the logical length unchanged.
             return;
         }
+        if let LineStorage::Packed { .. } = &self.storage {
+            // When: Packed codes can be resized directly, avoid expanding history to repair the right edge.
+            if self.storage.resize_packed(new_len, &fill, true) {
+                // When: resize_packed succeeds, the codes already describe the resized row.
+                return;
+            }
+        }
         if new_len < cur {
             // When: `new_len < cur`, truncation may remove the continuation of the new trailing cell.
             self.truncate(new_len);
             match &mut self.storage {
-                LineStorage::Trimmed { .. } => {
-                    // When: storage is `Trimmed`, its last logical cell is the fill, never a `WIDE` lead to repair.
+                LineStorage::Trimmed { .. } | LineStorage::Packed { .. } => {
+                    // When: Trimmed ends at a safe fill and Packed repairs its own edge, no flat repair is needed.
                 }
                 LineStorage::Flat(cells) => {
                     if let Some(edge) =
@@ -573,6 +659,7 @@ impl Line {
                 }
             }
             LineStorage::Trimmed { .. } => self.storage.grow_trimmed(new_len, fill),
+            LineStorage::Packed { .. } => unreachable!("packed resize handles growth or flattens"),
         }
     }
 
@@ -596,6 +683,7 @@ impl Line {
                 shrink_vec_if_excessive(cells);
             }
             LineStorage::Trimmed { .. } => self.storage.truncate_trimmed(new_len),
+            LineStorage::Packed { .. } => self.storage.truncate(new_len),
             LineStorage::Cluster(clusters) => {
                 // When: storage is `Cluster`, trim whole runs and then the boundary run.
                 let mut remaining = new_len;
@@ -626,11 +714,8 @@ impl Line {
         self.as_flat_slice_mut().iter_mut()
     }
 
-    /// try to compress this line into a single Cluster when
-    /// the entire row is uniform (every cell byte-identical). Called by
-    /// `Grid::scroll_up` as a Line is ejected from visible into
-    /// scrollback. Multi-Cluster compression of partially-uniform lines
-    /// is intentionally not implemented.
+    /// Compress a uniform flat row into one cluster. This operation never splits
+    /// a nonuniform row into runs.
     ///
     /// Returns `true` if storage changed.
     ///
@@ -643,8 +728,12 @@ impl Line {
     }
 
     /// Compress a uniform flat row to one `Cluster`, as [`Line::try_compress`] does, and return
-    /// its old cell buffer for the caller to reuse. `None` leaves the row unchanged.
+    /// its original cell buffer intact for reuse. `None` leaves the row unchanged.
     pub fn compress_releasing(&mut self) -> Option<Vec<Cell>> {
+        self.compress_uniform(false)
+    }
+
+    fn compress_uniform(&mut self, for_history: bool) -> Option<Vec<Cell>> {
         let LineStorage::Flat(flat) = &mut self.storage else {
             // When: storage is already `Cluster` or `Trimmed`, compression does not apply.
             return None;
@@ -655,7 +744,13 @@ impl Line {
             return None;
         }
         let count = flat.len();
-        let cell = first.clone();
+        let cell = if for_history {
+            // Moving one equal cell keeps the buffer capacity even for a singleton.
+            flat.pop()?
+        } else {
+            // When: for_history is false, the public caller gets every original cell back.
+            first.clone()
+        };
         let released = std::mem::take(flat);
         self.storage = LineStorage::Cluster(vec![Cluster { cell, count }]);
         Some(released)
@@ -681,7 +776,7 @@ impl Line {
                 self.storage = LineStorage::Flat(cells);
                 true
             }
-            LineStorage::Cluster(_) => {
+            LineStorage::Cluster(_) | LineStorage::Packed { .. } => {
                 self.storage = LineStorage::Flat(Vec::with_capacity(cols));
                 true
             }

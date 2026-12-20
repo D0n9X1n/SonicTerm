@@ -2,6 +2,16 @@
 
 use super::*;
 
+/// Drop the renderer's spare plan and transport together without changing the
+/// presented identity or acquiring a device. The caller controls trim admission.
+pub(super) fn release_redraw_scratch(
+    planner: &mut crate::frame_plan::PlanScratch,
+    handoff: &mut contracts::HandoffScratch,
+) {
+    *planner = Default::default();
+    *handoff = Default::default();
+}
+
 /// What one covered-window trim released, as request sizes rather than residency.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TrimReport {
@@ -46,7 +56,7 @@ pub struct RendererRetention {
     /// Windows software presentation buffer. Zero elsewhere.
     pub software_frame: ResourceAmount,
     /// Reused per-frame vertex assembly storage of the presentation pipeline, plus both atlas
-    /// uploads' dirty and coalesced rect lists. CPU memory, so the GPU-buffer exclusion does not
+    /// uploads' rect lists and staging buffers. CPU memory, so the GPU-buffer exclusion does not
     /// cover it; one item while the vertex scratch holds an allocation.
     pub vertex_scratch: ResourceAmount,
     /// Per-row ink records of the presented frame and one frame's staging; items are records.
@@ -142,6 +152,12 @@ impl GpuRenderer {
             frame_scratch: {
                 // The media revision list is renderer working state kept beside the scratch.
                 let mut scratch = self.frame_scratch.retained_amount();
+                let handoff = self.handoff.retained();
+                scratch.bytes += handoff.bytes;
+                scratch.items += handoff.items;
+                let planner = self.plan_scratch.retained_bytes();
+                scratch.bytes += planner;
+                scratch.items += usize::from(planner > 0);
                 let revisions = self.media_identity.retained_bytes();
                 scratch.bytes += revisions;
                 scratch.items += usize::from(revisions > 0);
@@ -212,8 +228,8 @@ impl GpuRenderer {
     /// Release what a covered window does not need until it is shown again, inside the device
     /// gate. A refused admission changes nothing; once admitted, the releases are not rolled back.
     ///
-    /// A glyph atlas grown past the start for the current scale shrinks back to it
-    /// (`shrink_glyph_atlas_to_start`), unless an atlas retry or growth timing is pending.
+    /// A grown glyph atlas may shrink toward its scale start after pending work settles.
+    /// Repeated trims respect the recent shrink and the resident working set.
     /// The retry and eviction state, the software frame and the preedit composition are kept. The
     /// next frame is a full first frame.
     pub fn trim_for_occlusion(&mut self) -> TrimReport {
@@ -231,6 +247,7 @@ impl GpuRenderer {
         self.glyph_upload.release_scratch();
         self.image_upload.release_scratch();
         self.frame_scratch.release_held();
+        release_redraw_scratch(&mut self.plan_scratch, &mut self.handoff);
         self.media_identity.release();
         self.chrome_caches.release_runs();
         self.release_image_atlas_for_trim();

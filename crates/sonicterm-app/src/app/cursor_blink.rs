@@ -124,30 +124,38 @@ impl CursorBlink {
     }
 }
 
-/// Sample `window`'s cursor for a frame collected at `now` and hand it to its renderer: the blink
-/// phase, and whether the cursor may glide. The active pane `pane_id` shows its cursor at
-/// `(row, col)` with its output at `generation`; `cursor_shown` is whether the frame draws a
-/// terminal cursor at all (visible, at the live view, not read-only). Only a focused window with
-/// `cursor_blink` on and a shown cursor blinks; a cursor glides only with `smooth`, no synchronized
-/// update open (the caller folds it into `smooth`) and no sustained output.
-pub(crate) fn sample_window_blink(
+/// Cursor inputs for one frozen frame. The renderer applies its own drawing and overlay gates.
+pub(super) struct PublishedCursorSample {
+    /// The program's DECTCEM setting, independent of the blink phase.
+    pub(super) visible: bool,
+    pub(super) blink_off: bool,
+    pub(super) glide_allowed: bool,
+}
+
+/// Sample the active entry of a validated frame. Only window policy is live: a newer VT batch
+/// or viewport write must not move the cursor or count as output in this collection.
+pub(super) fn sample_published_cursor(
     window: &mut super::WindowState,
+    active: &super::visible_frame::DisplayEntry,
     now: Instant,
-    pane_id: u64,
-    (row, col): (u16, u16),
-    generation: u64,
-    cursor_shown: bool,
+    cursor_blink: bool,
+    focused: bool,
     smooth: bool,
-) {
-    let Some(renderer) = window.renderer.as_mut() else {
-        // When: the window has no renderer (a headless test window), there is nothing to draw.
-        return;
-    };
-    let blinking = renderer.cursor_blink() && renderer.window_focused() && cursor_shown;
-    let off = window.cursor_blink.sample(now, (pane_id, row, col), blinking);
-    renderer.set_cursor_blink_off(off);
-    let sustained = window.cursor_blink.note_output(now, pane_id, generation);
-    renderer.set_cursor_glide_allowed(smooth && !sustained);
+) -> PublishedCursorSample {
+    let view = &active.view.payload;
+    let cursor = view.grid.cursor();
+    let visible = view.facts.cursor_visible();
+    let blinking = cursor_blink
+        && focused
+        && visible
+        && view.viewport_top_abs.is_none()
+        && !view.facts.cursor_request().is_some_and(|request| request.steady)
+        && !window.copy_mode.as_ref().is_some_and(|state| state.is_read_only());
+    let blink_off = window.cursor_blink.sample(now, (active.id, cursor.row, cursor.col), blinking);
+    // Record every collection, even when smooth motion is disabled or synchronization is open.
+    let sustained = window.cursor_blink.note_output(now, active.id, active.view.output_generation);
+    let glide_allowed = smooth && !view.facts.synchronized_output().set && !sustained;
+    PublishedCursorSample { visible, blink_off, glide_allowed }
 }
 
 impl super::App {
@@ -168,38 +176,6 @@ impl super::App {
         }
         Some(id)
     }
-}
-
-/// Sample `window`'s cursor for a frame that holds the active pane `pane_id`'s `grid`: its blink
-/// phase and whether it may glide, as [`sample_window_blink`]. `live_view` is whether the pane
-/// shows its live screen rather than a scrolled-back view; `smooth` is `cursor_animation`.
-// Ordering: output_generation Acquire pairs with the VT worker's Release publish of each batch.
-pub(crate) fn sample_frame_cursor(
-    window: &mut super::WindowState,
-    parser: &sonicterm_vt::vt::Parser,
-    pane_id: u64,
-    live_view: bool,
-    smooth: bool,
-) {
-    let grid = parser.grid();
-    let cursor = (grid.cursor.row, grid.cursor.col);
-    // The pane's own synchronized update, read under the frame's parser guard: a frame admitted by
-    // its timeout or a forced redraw still sees it open.
-    let sync_open = parser.synchronized_output().set;
-    let shown = window_blinks(window) && live_view;
-    let generation = window
-        .panes
-        .get(&pane_id)
-        .map_or(0, |pane| pane.output_generation.load(std::sync::atomic::Ordering::Acquire));
-    sample_window_blink(
-        window,
-        Instant::now(),
-        pane_id,
-        cursor,
-        generation,
-        shown,
-        smooth && !sync_open,
-    );
 }
 
 /// Whether `window`'s cursor blinks now: blinking on, focused, and its active pane's cursor drawn

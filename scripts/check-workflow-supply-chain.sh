@@ -35,6 +35,14 @@ fi
   "$ROOT/scripts/mcp_smoke_process_tests.py" \
   "$ROOT/scripts/perf-compare.py" \
   "$ROOT/scripts/perf-compare_tests.py" \
+  "$ROOT/scripts/perf_adjacent.py" \
+  "$ROOT/scripts/perf_adjacent_tests.py" \
+  "$ROOT/scripts/perf_adjacent_evidence.py" \
+  "$ROOT/scripts/perf_adjacent_evidence_tests.py" \
+  "$ROOT/scripts/perf_adjacent_workflow.py" \
+  "$ROOT/scripts/perf_adjacent_workflow_tests.py" \
+  "$ROOT/scripts/perf_pane_workflow.py" \
+  "$ROOT/scripts/perf_pane_workflow_tests.py" \
   "$ROOT/scripts/perf-critical-path.py" \
   "$ROOT/scripts/perf-critical-path_tests.py" \
   "$ROOT/scripts/perf-flags.py" \
@@ -74,7 +82,8 @@ fi
 # The mandatory workflow-syntax step installs actionlint in CI's tooling job. Also check here whenever
 # available locally or on another host, without requiring a second platform-specific installer.
 if command -v actionlint >/dev/null 2>&1; then
-  actionlint -shellcheck= -pyflakes= "$ROOT/.github/workflows/ci.yml" "$ROOT/.github/workflows/perf.yml"
+  actionlint -shellcheck= -pyflakes= "$ROOT/.github/workflows/ci.yml" "$ROOT/.github/workflows/perf.yml" \
+    "$ROOT/.github/workflows/pane-snapshot.yml" "$ROOT/.github/workflows/perf-adjacent.yml"
 fi
 
 exec "$PY" "$ROOT/scripts/check-workflow-supply-chain.py" --root "$ROOT"

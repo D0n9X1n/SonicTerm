@@ -12,6 +12,49 @@ pub(super) fn new_instance(event_loop: &ActiveEventLoop) -> Instance {
     )))
 }
 
+/// Overlap the blocking driver request with thread-affine font work. The scoped borrow keeps
+/// the surface on its owner even on failure. A refused thread launch consumes neither job.
+fn startup_pair<Device: Send, Fonts>(
+    parallel: bool,
+    negotiate: impl FnOnce() -> Device + Send,
+    prepare_fonts: impl FnOnce() -> Fonts,
+) -> (Device, Fonts) {
+    if !parallel {
+        // When: parallel negotiation is disabled, keep both operations on the event-loop thread.
+        return (negotiate(), prepare_fonts());
+    }
+    let mut request = Some(negotiate);
+    let mut fonts = Some(prepare_fonts);
+    let pair = std::thread::scope(|scope| {
+        let parent = tracing::Span::current();
+        let worker = std::thread::Builder::new().name("sonicterm-startup-gpu".into()).spawn_scoped(
+            scope,
+            || {
+                let _entered = parent.entered();
+                request.take().expect("one startup request")()
+            },
+        );
+        let Ok(worker) = worker else {
+            // When: worker creation fails, the caller runs both jobs after the scope releases its borrow.
+            return None;
+        };
+        let prepared = fonts.take().expect("one font preparation")();
+        let device = worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        Some((device, prepared))
+    });
+    pair.unwrap_or_else(|| {
+        let negotiate = request.expect("unstarted request");
+        let prepare_fonts = fonts.expect("unstarted font preparation");
+        (negotiate(), prepare_fonts())
+    })
+}
+
+impl SharedPresentation {
+    fn compatible(&self, format: TextureFormat, generation: u64) -> bool {
+        self.format == format && self.generation == generation
+    }
+}
+
 pub(super) enum RendererBootstrap<'a> {
     Fresh(&'a ActiveEventLoop),
     Shared(GpuSharedContext),
@@ -119,6 +162,12 @@ impl GpuRenderer {
             device: self.device.clone(),
             queue: self.queue.clone(),
             device_errors: Arc::clone(&self.device_errors),
+            presentation: Some(SharedPresentation {
+                generation: self.device_errors.generation(),
+                format: self.config.format,
+                programs: self.present_pipeline.programs(),
+                blitter: Arc::clone(&self.frame_blitter),
+            }),
         }
     }
 }
@@ -164,6 +213,24 @@ impl GpuRenderer {
         let size = window.inner_size();
         // The OS scale converts logical font and chrome sizes into raster pixels.
         let sf = window.scale_factor() as f32;
+        let prepare_fonts = || {
+            // FontStack derives raster metrics from point size at 72 * sf DPI; missing fonts use a scaled size estimate.
+            let fs_dpi = (72.0 * sf).round() as usize;
+            let timing = InitTiming::begin("font_stacks");
+            let font_stacks =
+                renderer_font_stacks(font_family, font_size, fs_dpi, font_weight_scale, font_dirs);
+            InitTiming::finish(timing, InitOutcome::Returned);
+            let timing = InitTiming::begin("cell_metrics");
+            let (cell_w, natural_cell_h) =
+                match font_stacks.body.as_ref().and_then(|s| s.cell_metrics_raster_px().ok()) {
+                    Some(m) => (m.cell_w as f32, m.cell_h as f32),
+                    None => (font_size * 0.6 * sf, font_size * 1.2 * sf),
+                };
+            InitTiming::finish(timing, InitOutcome::Returned);
+            (font_stacks, cell_w, natural_cell_h)
+        };
+        let mut prepared_fonts = None;
+        let mut presentation = None;
         let (instance, surface, adapter, device, queue, errors, software_rendering) =
             match bootstrap {
                 RendererBootstrap::Fresh(event_loop) => {
@@ -178,8 +245,18 @@ impl GpuRenderer {
                         if surface_result.is_ok() { InitOutcome::Ok } else { InitOutcome::Error },
                     );
                     let surface = surface_result.context("create surface")?;
-                    let negotiated =
-                        recovery_context::negotiate_device(&instance, &surface).await?;
+                    // Metal negotiation can borrow the unconfigured surface off-thread, just as
+                    // recovery does. AppKit, non-Send fonts and every gated operation stay here.
+                    let (negotiated, fonts) = startup_pair(
+                        cfg!(target_os = "macos"),
+                        || {
+                            let job = recovery_context::negotiate_device(&instance, &surface);
+                            pollster::block_on(job)
+                        },
+                        prepare_fonts,
+                    );
+                    let negotiated = negotiated?;
+                    prepared_fonts = Some(fonts);
                     (
                         instance,
                         surface,
@@ -197,6 +274,7 @@ impl GpuRenderer {
                         return Err(anyhow!("shared GPU device stopped accepting work"));
                     }
                     let timing = InitTiming::begin("instance_reuse");
+                    presentation = shared.presentation;
                     let instance = shared.instance;
                     InitTiming::finish(timing, InitOutcome::Returned);
                     let timing = InitTiming::begin("create_surface");
@@ -322,7 +400,16 @@ impl GpuRenderer {
         // prebake — chrome and grid share the glyph atlas, populated
         // on demand by the wezterm rasterizer on every miss.
         let timing = InitTiming::begin("present_pipeline");
-        let mut present_pipeline = WeztermPipeline::new(&device, format, 4096);
+        // The context and its programs travel together. A new device or different target
+        // format builds its own programs; buffers and atlas bindings always belong to this window.
+        let presentation =
+            presentation.filter(|shared| shared.compatible(format, errors.generation()));
+        let mut present_pipeline = match &presentation {
+            Some(shared) => {
+                WeztermPipeline::from_programs(&device, format, Arc::clone(&shared.programs), 4096)
+            }
+            None => WeztermPipeline::new(&device, format, 4096),
+        };
         let graphics_ledger = crate::graphics_ledger::GraphicsLedgerHandle::default();
         present_pipeline.attach_graphics_ledger(graphics_ledger.clone());
         InitTiming::finish(timing, InitOutcome::Returned);
@@ -338,7 +425,10 @@ impl GpuRenderer {
         );
         InitTiming::finish(timing, InitOutcome::Returned);
         let timing = InitTiming::begin("frame_blitter");
-        let frame_blitter = wgpu::util::TextureBlitter::new(&device, format);
+        let frame_blitter = match presentation {
+            Some(shared) => shared.blitter,
+            None => Arc::new(wgpu::util::TextureBlitter::new(&device, format)),
+        };
         InitTiming::finish(timing, InitOutcome::Returned);
         let timing = InitTiming::begin("glyph_atlas");
         // The glyph atlas is the only growable atlas: it starts at its measured size and doubles
@@ -395,19 +485,7 @@ impl GpuRenderer {
             "renderer atlas payload initialized"
         );
 
-        // FontStack derives raster metrics from point size at 72 * sf DPI; missing fonts use a scaled size estimate.
-        let fs_dpi = (72.0 * sf).round() as usize;
-        let timing = InitTiming::begin("font_stacks");
-        let font_stacks =
-            renderer_font_stacks(font_family, font_size, fs_dpi, font_weight_scale, font_dirs);
-        InitTiming::finish(timing, InitOutcome::Returned);
-        let timing = InitTiming::begin("cell_metrics");
-        let (cell_w, natural_cell_h) =
-            match font_stacks.body.as_ref().and_then(|s| s.cell_metrics_raster_px().ok()) {
-                Some(m) => (m.cell_w as f32, m.cell_h as f32),
-                None => (font_size * 0.6 * sf, font_size * 1.2 * sf),
-            };
-        InitTiming::finish(timing, InitOutcome::Returned);
+        let (font_stacks, cell_w, natural_cell_h) = prepared_fonts.unwrap_or_else(prepare_fonts);
         let line_height = natural_cell_h * line_height_mult.max(0.0).max(0.01);
         let cell_h = line_height;
 
@@ -502,6 +580,7 @@ impl GpuRenderer {
             inline_media_absent_since: None,
             glyph_atlas_retry_without_eviction: false,
             growth_episodes: crate::frame_stats::GrowthEpisodes::default(),
+            glyph_trim: Default::default(),
             retained_frame_readback: false,
             glyph_atlas_resets: 0,
             frame_texture_trimmed: false,
@@ -612,6 +691,8 @@ impl GpuRenderer {
             chrome_caches: crate::chrome_cache::ChromeCaches::new(theme),
             chrome_reuse: true,
             frame_scratch: frame_scratch::ScratchHome::new(),
+            plan_scratch: Default::default(),
+            handoff: Default::default(),
             row_glyph_cache: sonicterm_text::row_glyph_cache::RowGlyphCache::new(),
             line_quad_cache: crate::row_quad_cache::LineQuadCache::new(),
             last_emit_origins: Vec::new(),

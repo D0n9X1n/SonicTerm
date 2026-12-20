@@ -280,8 +280,16 @@ pub struct ContentWidthRefresh {
 /// present can restore the geometry still on screen.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LaidOutWidths {
-    widths: Vec<(TabId, Option<ContentMeasure>)>,
+    widths: WidthSnapshot,
     limits: Option<(f32, f32)>,
+}
+
+// The redraw owns its rollback data through presentation, even with the bar hidden.
+// A single tab needs one inline record, not a separate heap allocation.
+#[derive(Debug, Clone, PartialEq)]
+enum WidthSnapshot {
+    One((TabId, Option<ContentMeasure>)),
+    List(Vec<(TabId, Option<ContentMeasure>)>),
 }
 
 #[derive(Debug, Default, Clone)]
@@ -616,10 +624,11 @@ impl TabBar {
     /// does not present.
     #[must_use]
     pub fn laid_out_widths(&self) -> LaidOutWidths {
-        LaidOutWidths {
-            widths: self.tabs.iter().map(|tab| (tab.id, tab.laid_out)).collect(),
-            limits: self.laid_out_limits,
-        }
+        let widths = match self.tabs.as_slice() {
+            [tab] => WidthSnapshot::One((tab.id, tab.laid_out)),
+            tabs => WidthSnapshot::List(tabs.iter().map(|tab| (tab.id, tab.laid_out)).collect()),
+        };
+        LaidOutWidths { widths, limits: self.laid_out_limits }
     }
 
     /// Restore the laid-out widths and width limits `widths` captured, so
@@ -627,7 +636,13 @@ impl TabBar {
     /// keeps its width, and every tab keeps its newest measurement for the next
     /// pass to apply.
     pub fn restore_laid_out_widths(&mut self, widths: LaidOutWidths) {
-        for (index, (tab_id, laid_out)) in widths.widths.into_iter().enumerate() {
+        // The current tab count may differ from the snapshot's. Both shapes must
+        // follow the same identity and duplicate-ID checks.
+        let records = match &widths.widths {
+            WidthSnapshot::One(record) => std::slice::from_ref(record),
+            WidthSnapshot::List(list) => list.as_slice(),
+        };
+        for (index, &(tab_id, laid_out)) in records.iter().enumerate() {
             let matches_id = |tab: &Tab| {
                 #[cfg(test)]
                 tabs_tests::RESTORE_CHECKS.with(|checks| checks.set(checks.get() + 1));

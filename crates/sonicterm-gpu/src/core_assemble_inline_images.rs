@@ -29,7 +29,7 @@ impl GpuRenderer {
         // Anchored images first, then each pane's placeholder runs, in pane order. Placeholder runs
         // feed the same atlas promotion, newest-first residency and painter order as anchored images.
         let mut inline_image_placements: Vec<InlineImagePlacement<'_>> = Vec::new();
-        for pv in pane_views {
+        for pv in pane_views.iter() {
             let rows = pv
                 .planned
                 .rows()

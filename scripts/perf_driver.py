@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 import argparse
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import os
 from pathlib import Path
 import sys
@@ -64,14 +64,28 @@ def stop_reason(error: BaseException, signals: perf_signals.StopSignals) -> str:
 
 def prepare_trees(args: argparse.Namespace, worktrees: perf_worktrees.Worktrees,
                   host_run: Callable) -> tuple[dict[str, str], dict[str, Path], str]:
-    """Resolve both refs, add their worktrees and overlay the head's harness; return SHAs, trees and harness hash."""
+    """Resolve the production refs and overlay the head harness, or the pinned campaign's for adjacent pairs."""
+    edge = getattr(args, "adjacent", None)
+    if edge is not None and (args.base, args.head) != (edge.parent, edge.candidate):
+        raise ValueError("comparison arguments differ from the planned edge")
     shas = {side: perf_build_policy._resolve_sha(host_run, ref) for side, ref in (("base", args.base), ("head", args.head))}
+    if edge is not None:
+        if (shas != {"base": edge.parent, "head": edge.candidate}
+                or perf_build_policy._resolve_sha(host_run, "HEAD") != edge.campaign
+                or perf_harness_sources.tree_harness_hash(perf_settings.ROOT) != edge.harness_hash):
+            raise ValueError("adjacent comparison refs or campaign harness changed after planning")
     trees = {"head": worktrees.create("head", shas["head"])}
     trees["base"] = worktrees.create("base", shas["base"])
+    if edge is not None:
+        # A child may predate the campaign harness. Replace only its example sources and tables;
+        # the ordinary child-to-parent overlay then gives both builds exactly that harness.
+        perf_harness_sources.overlay_harness(perf_settings.ROOT, trees["head"])
     perf_harness_sources.overlay_harness(trees["head"], trees["base"])
     hashes = {side: perf_harness_sources.tree_harness_hash(trees[side]) for side in perf_settings.SIDES}
     if hashes["base"] != hashes["head"]:
         raise ValueError(f"harness hashes differ after the overlay: base {hashes['base']}, head {hashes['head']}")
+    if edge is not None and hashes["head"] != edge.harness_hash:
+        raise ValueError("overlaid harness differs from the planned campaign")
     print(f"[perf-compare] base={shas['base']} head={shas['head']} harness_hash={hashes['head']}", flush=True)
     return shas, trees, hashes["head"]
 
@@ -235,6 +249,12 @@ def _compare_steps(args: argparse.Namespace, gate, out: Path, work: Path, worktr
             raise ValueError("Linux base and head scenario catalogues differ")
     marks["listed"] = time.time()
     progress.advance("selecting the variants and reading the host")
+    edge = getattr(args, "adjacent", None)
+    startup = edge is not None and (edge.platform, edge.partition) == ("macOS", "full-2")
+    if startup:
+        # Private to the verified checkpoint: inherit S1's timeouts and capabilities, not a catalogue entry.
+        scenarios = [replace(spec, variants=(*spec.variants, "startup")) if spec.id == "S1" else spec
+                     for spec in scenarios]
     by_id = {scenario.id: scenario for scenario in scenarios}
     selected = perf_scenarios.select_scenarios(args.scenario or ["all"], scenarios)
     if linux and any(perf_scenarios.capped_runs(by_id[name], variant, runs, args.short) < runs for name, variant in selected):
@@ -331,6 +351,8 @@ def _compare_steps(args: argparse.Namespace, gate, out: Path, work: Path, worktr
                 # An older harness's rows cannot be read by kind, so they leave the main table for their own block.
                 destination = unclassified_rows if perf_comparison_rows.unclassified_result(result) else timed_rows
                 destination.extend(perf_comparison_rows.comparison_rows(shown, result.base, result.head))
+                if startup and result.label in ("S2/default", "S2/spawn"):
+                    destination.append(perf_metrics.checkpoint_p99(shown, result.base, result.head))
                 timed_heads[result.label] = result.head
                 timed_results[result.label] = result
                 if result.label in deliveries:
@@ -488,6 +510,9 @@ def _compare_steps(args: argparse.Namespace, gate, out: Path, work: Path, worktr
                 and (set_name != "counters" or (scenario_id, variant) in counters_selection)]))
             return
         for set_name, example, laps, counters, requested_runs in perf_result_schema.variant_sets(scenario_id, variant, sets):
+            if startup and set_name == "alloc" and label != "S1/startup":
+                # The checkpoint profiles allocations only for launch, never the other full workloads.
+                continue
             if laps and (scenario_id, variant) not in laps_selection:
                 # When: --laps-scenario does not name this variant, it runs no laps set.
                 continue

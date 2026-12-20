@@ -1,5 +1,18 @@
 use super::*;
 
+/// A retained clone identifies its renderer even after teardown. Equal resource totals
+/// on a replacement ledger cannot establish that it presented the same attempt.
+#[test]
+fn graphics_ledger_identity_follows_clones_not_totals() {
+    let original = GraphicsLedgerHandle::default();
+    let retained = original.clone();
+    assert!(original.same_ledger(&retained));
+    drop(original);
+    let replacement = GraphicsLedgerHandle::default();
+    assert_eq!(retained.snapshot(), replacement.snapshot());
+    assert!(!retained.same_ledger(&replacement));
+}
+
 /// BGRA bytes of one 1600 x 1000 drawable, the warm spare's surface at scale 2.
 const DRAWABLE_BYTES: u64 = 1600 * 1000 * 4;
 

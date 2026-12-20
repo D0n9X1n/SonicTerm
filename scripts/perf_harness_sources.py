@@ -255,6 +255,13 @@ def tree_supports_hook(root: Path, feature: str, method_regex: re.Pattern) -> bo
     return False
 
 
+def tree_supports_presented_echo(root: Path) -> bool:
+    """Check the matrix head only; ordinary overlays must never request this feature."""
+    return (declares_feature(_read_manifest(root), "perf-presented-echo")
+            and all(_crate_defines(root / APP_SOURCE_DIRECTORY, "App", name)
+                    for name in ("arm_pane_matrix_echo", "pane_matrix_presented")))
+
+
 def tree_features(root: Path) -> tuple[str, ...]:
     """The perf features a worktree builds the harness with, in `PERF_FEATURES` order.
 

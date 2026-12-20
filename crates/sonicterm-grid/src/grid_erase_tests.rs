@@ -231,6 +231,105 @@ fn cell_shifts_and_erases_on_a_wrapping_row_revoke_its_outgoing_wrap() {
     }
 }
 
+// Row 1 spans [a, 中, cont, b, c, d, 界, cont] with real wraps on both sides. Each lead
+// owns a separate nonempty combining string, so equal text alone cannot prove a transfer.
+fn shift_grid() -> Grid {
+    let mut grid = Grid::new(8, 3);
+    for character in "12345678a\u{301}中\u{302}b\u{303}c\u{304}d\u{305}界\u{306}Z".chars() {
+        grid.put_char_linked(
+            character,
+            Color::Rgb(1, 2, 3),
+            Color::Indexed(4),
+            CellFlags::ITALIC,
+            Some(HyperlinkId(7)),
+        );
+    }
+    assert!(grid.row(1).storage().is_flat());
+    assert!(grid.row(1).soft_wrapped_from_previous());
+    assert!(grid.row(2).soft_wrapped_from_previous());
+    grid.clear_dirty();
+    grid
+}
+
+// Expected columns name their original cell or the styled blank used for gaps and torn pairs.
+const FILL: usize = 8;
+
+fn check_shift(
+    shift: fn(&mut Grid, u16, u16, usize, Cell),
+    column: u16,
+    count: usize,
+    sources: [usize; 8],
+) {
+    for pin in [true, false] {
+        let mut grid = shift_grid();
+        let before = grid.row(1).clone();
+        let neighbor = grid.row(2).clone();
+        let pointers =
+            grid.row(1).iter().map(|cell| cell.extras().map(str::as_ptr)).collect::<Vec<_>>();
+        let stamp = grid.content_seq();
+        let pinned = pin.then(|| grid.freeze_view(None));
+        let fill = Cell::plain(' ', Color::Indexed(5), Color::Indexed(6), CellFlags::BOLD);
+        shift(&mut grid, 1, column, count, fill.clone());
+
+        let row = grid.row(1);
+        assert_eq!(row.len(), sources.len());
+        for (dest, source) in sources.into_iter().enumerate() {
+            let expected = if source == FILL { &fill } else { &before[source] };
+            assert_eq!(&row[dest], expected, "column {dest}");
+            // COW may copy a pinned payload. Only an unshared row must keep its original address.
+            if !pin && source != FILL && !expected.flags.contains(CellFlags::WIDE_CONT) {
+                let extras = row[dest].extras().unwrap();
+                assert!(!extras.is_empty());
+                assert_eq!(extras.as_ptr(), pointers[source].unwrap(), "{source} -> {dest}");
+            }
+        }
+        assert!(row.soft_wrapped_from_previous());
+        assert!(!grid.row(2).soft_wrapped_from_previous());
+        assert!(grid.row(2).iter().eq(neighbor.iter()));
+        assert!(grid.dirty_rows().eq([1, 2]));
+        assert!(grid.visible_rows_changed_since(stamp).eq([1, 2]));
+        if let Some(view) = pinned {
+            assert_eq!(view.row_at_abs(1), Some(&before));
+            assert_eq!(view.row_at_abs(2), Some(&neighbor));
+            assert_eq!(view.dirty_rows().count(), 0);
+        }
+    }
+}
+
+/// ICH moves intact pairs and rich leads, repairing both a split at the gap and a clipped margin.
+#[test]
+fn shift_payload_insert_preserves_survivors() {
+    check_shift(Grid::insert_cells_with, 0, 2, [FILL, FILL, 0, 1, 2, 3, 4, 5]);
+    check_shift(Grid::insert_cells_with, 2, 1, [0, FILL, FILL, FILL, 3, 4, 5, FILL]);
+    check_shift(Grid::insert_cells_with, 7, usize::MAX, [0, 1, 2, 3, 4, 5, FILL, FILL]);
+}
+
+/// DCH expands either cut through a pair and clamps oversized deletions to the row.
+#[test]
+fn shift_payload_delete_preserves_survivors() {
+    check_shift(Grid::delete_cells_with, 2, 1, [0, 3, 4, 5, 6, 7, FILL, FILL]);
+    check_shift(Grid::delete_cells_with, 0, 2, [3, 4, 5, 6, 7, FILL, FILL, FILL]);
+    check_shift(Grid::delete_cells_with, 4, usize::MAX, [0, 1, 2, 3, FILL, FILL, FILL, FILL]);
+}
+
+/// Empty or off-grid shifts leave the cells, wrap boundaries and change tracking untouched.
+#[test]
+fn shift_payload_no_op_preserves_rows_and_dirt() {
+    for shift in [Grid::insert_cells_with, Grid::delete_cells_with] {
+        let mut grid = shift_grid();
+        let before = grid.freeze_view(None);
+        for (row, column, count) in [(1, 2, 0), (1, 8, 1), (3, 0, 1)] {
+            shift(&mut grid, row, column, count, Cell::default());
+            assert_eq!(grid.revision(), before.revision());
+            assert_eq!(grid.content_seq(), before.content_seq());
+            assert_eq!(grid.dirty_rows().count(), 0);
+            for index in 0..3 {
+                assert_eq!(Some(grid.row(index)), before.row_at_abs(u64::from(index)));
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Trimmed history rows and the eject path
 // ---------------------------------------------------------------------------

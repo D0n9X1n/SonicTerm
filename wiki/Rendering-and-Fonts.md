@@ -128,9 +128,14 @@ without installing it system-wide.
 
 ### Tab-title process icons
 
-Manual titles win. Otherwise a nonempty raw OSC title wins for foreground `rmux`,
-`tmux`, `screen` or `herdr` even when CWD is present; other processes retain CWD-first
-automatic titles. The icon lookup below uses only the executable identity.
+A manual rename sets the tab label’s body. Otherwise a nonblank OSC 1 name wins
+on the tab, but not in the window caption. For the automatic title, a nonblank
+OSC 0/2 title beats the working directory for foreground `rmux`, `tmux`, `screen`
+or `herdr`. Other processes prefer the directory’s last two nonempty components.
+
+Redraw compares the generated title with the stored text before building a new
+string. It still checks the source pane, privilege warning and current icon policy
+when the text is unchanged.
 
 When the OS supplies a foreground executable, `normalize_proc_name` takes its
 basename across `/` and `\\`, removes one login-shell `-` prefix and one
@@ -355,6 +360,10 @@ does not move the epoch, so a memoized face shapes with the merged handles. Tab
 titles and the search overlay's icon and label are shaped once per key and then
 drawn from kept runs (see [Row and shape caches](#row-and-shape-caches)).
 
+`FontStack::resolved_family` uses the same regular face memo. It copies only the
+first resolved family name, not the fallback handles. It returns `None` if no
+face resolves.
+
 The atlas distinguishes a missing glyph from an empty one. A character no face
 resolves is cached as missing and draws a one-pixel outline box: one cell in
 the terminal grid, and one advance wide and one ascent tall in chrome text,
@@ -379,6 +388,21 @@ fails the entire native fallback request without returning partial candidates;
 the caller reports failure and continues its remaining configured locators.
 Successful requests return candidates deduplicated in first-encounter order.
 
+Each render attempt can keep up to two unused discovered fallback faces open,
+even with timing off. Reuse requires the same shaper slot, variation, FreeType
+load flags, point size and DPI. Every run still shapes in fallback order. Failed
+opens are not cached. Configured faces and faces that supply a cluster stay
+resident. When DPI changes, resident faces refresh their FreeType load flags.
+Unless overridden, shaping uses unhinted advances at 100 DPI and above.
+A face that supplies a cluster frees its reservation. Outside an attempt,
+or when both reservations are taken, other unused faces unload immediately.
+
+An incompatible access, including a metrics lookup on that slot, releases the
+unused pair first. Shaper replacement, nested entry and attempt exit (including
+errors and unwinding) also release it. The shaper owns the native objects; the
+attempt holds only a weak reference and slot identity. Actual unloads count
+against the owning attempt before its diagnostic summary.
+
 At `render_timing=debug`, `body shape attempt` reports once per renderer attempt, including
 attempts that do not present. `body_runs` counts only body style runs that reached shaping
 after a row-cache miss, not replays, fast ASCII or chrome. `unique_keys` and `repeat_runs`
@@ -386,6 +410,12 @@ compare the run text, bold and italic within that attempt, regardless of color o
 Only 256 keyed 64-bit fingerprints are retained; collisions are possible. Once full, known
 repeats still count and each unknown observation adds to `untracked_runs`. These are not
 cache hit rates. No text, fingerprints or font paths are logged by this diagnostic.
+
+`body_row_hits` divided by `body_row_hits + body_row_misses` gives the row-cache
+hit rate when there were lookups. `body_native_calls` / `body_native_ns` count only
+HarfBuzz calls inside the materialized body runs, including recursive fallback.
+The time is elapsed, not CPU time. Compare runs under the same font generation
+and style. Repeated text is not proof that a cached result could be reused.
 
 `native_calls` / `native_ns` measure the HarfBuzz shape calls themselves. `cold_opens` /
 `cold_open_ns` measure attempts to populate empty shaper face slots, including failures,
@@ -418,6 +448,9 @@ White foreground and untinted color glyphs are normal rendering and produce no
 routine per-glyph warning. Genuine atlas and presentation diagnostics remain.
 
 Bold and italic select a face. Foreground color does not split shaping runs.
+For each body run that needs shaping, the renderer counts UTF-8 bytes, including
+combining marks, to reserve the text and one source column per byte. The ASCII
+fast path skips both buffers.
 After shaping, the renderer resolves theme defaults, 256-color indices, and
 24-bit RGB. Inverse swaps foreground and background. Dim blends foreground 45%
 toward the effective background in stored sRGB-encoded space before draw values
@@ -514,9 +547,14 @@ rectangle is used by GPU and Windows software presentation.
 
 ### Font file bytes
 
-Ordinary fonts stream from disk: a FreeType face opens on a callback stream that
-reads only the frames FreeType asks for, and a HarfBuzz blob reads the file
-into its own buffer. A font face whose table directory lists an `SVG `, `COLR`
+During discovery, FreeType reads static face metadata from the open face.
+Variable fonts keep their named instances. If enumeration fails, the parser
+reopens the base face so a partial instance change cannot affect its metadata.
+
+Ordinary fonts stream from disk. The FreeType callback serves a requested range
+from that stream’s read-ahead buffer only when the whole range fits. Otherwise
+it seeks to the requested offset and reads from there. A HarfBuzz blob reads
+the file into its own buffer. A font face whose table directory lists an `SVG `, `COLR`
 or `hvgl` table is different, because FreeType extracts those tables (and
 `CPAL`) whole and keeps them for the face's life; on a callback stream every face
 held its own copy, 18.55 MiB of `SVG ` for a colour emoji font, and 58.7 MB of
@@ -596,6 +634,10 @@ also records its atlas content identity, and a lookup with another identity
 misses. Random keys stop offline collision searches; a 64-bit collision is
 still possible, and is the one case in which this probabilistic cache replays a
 wrong row until eviction.
+
+On a row cache miss, the temporary shaping list keeps up to 128 borrowed cells
+and their original columns on the stack. Wide continuations and kitty placeholders
+do not count. Longer lists use one heap allocation sized to the filtered count.
 
 Only complete rows are admitted. A row in which the atlas refused a glyph, a
 block glyph drew nothing, a style run failed to shape, or no shaper or
@@ -705,6 +747,12 @@ it starts as a 1×1 placeholder, is replaced with fixed 2048×2048 storage when
 renderable media is promoted, and is demoted back to the placeholder when idle.
 A shelf packer reuses freed rectangles before extending shelves. Keys include font slot, glyph id,
 character, style, and native raster role.
+
+A covered trim leaves undrained writes and pending retries intact. The first shrink
+can return to the current scale start. A repeat at the same scale start requires
+600 successful presents and a smaller resident replay fit with 25% headroom.
+An eviction makes that replay inconclusive. Cache hits can draw without an atlas
+lookup, so the policy does not treat lookup age as a visibility signal.
 
 The normal start is sized from recorded CI measurements.
 `sonicterm_text::start_size_inputs::validate_table_start` checks both start
@@ -828,10 +876,14 @@ subpixel tiles are linear coverage masks, while self-colored glyph pixels are
 premultiplied sRGB-encoded BGRA8. Every write records a tight dirty rectangle as
 `Coverage` or `Color`; a replacement in an evicted slot supersedes stale
 intersecting records so the newest bytes cannot be interpreted with the prior
-tile's kind. Synchronization coalesces only same-kind rectangles. It copies
-coverage bytes unchanged and converts only color rectangles from encoded
-premultiplication to the storage values that an sRGB view decodes as
-premultiplied linear color. The CPU bytes are never rewritten.
+tile's kind. Each upload counts the drained rectangles before merging them
+in place, first horizontally and then vertically, only within the same pixel
+kind. A coverage rectangle one row tall or spanning complete atlas rows goes straight to the
+queue from the CPU atlas. Other coverage rectangles are packed row by row.
+Both paths preserve the bytes. In color rectangles, staging copies opaque BGRA
+pixels unchanged, zeros fully transparent pixels and converts only translucent
+pixels so the sRGB view decodes them as premultiplied linear color. The CPU
+bytes are never rewritten.
 
 One `Bgra8Unorm` glyph texture exposes both views without duplicating the pixel
 payload. Its bind group pairs the unorm coverage view and sRGB color view with
@@ -949,11 +1001,11 @@ native-size placement, and clamp taps to the original tile rather than the pane
 cut. No cropped decoded-image copy is allocated; painter order and atlas limits
 are unchanged.
 
-During dirty-rectangle packing for GPU upload, each nontransparent
-pixel is unpremultiplied in encoded space, clamped, decoded through the sRGB
-transfer function, premultiplied by alpha in linear light, and re-encoded for
-storage; transparent pixels become `[0, 0, 0, 0]`, and alpha is unchanged. The
-CPU bytes are never rewritten. Windows software presentation converts each
+GPU upload packing copies BGRA bytes unchanged at alpha 255 and writes
+`[0, 0, 0, 0]` at alpha 0. For alpha 1–254, it unpremultiplies RGB in encoded
+space, clamps it, decodes it through the sRGB transfer function, premultiplies
+by alpha in linear light and re-encodes it for storage. Alpha and the CPU
+source bytes never change. Windows software presentation converts each
 selected texel with the same zero-alpha canonicalization and
 unpremultiply/clamp/decode/repremultiply operation, then filters the resulting
 premultiplied linear taps. The one GPU `Bgra8Unorm` texture is sampled through
@@ -1037,7 +1089,7 @@ The offscreen frame uses one attachment clear on first use or full-surface
 replacement, without a second background reset draw. Partial damage loads the
 retained frame, then replaces the damaged pixels with the premultiplied background
 through a non-blending reset under the damage scissor. Reset and content share one
-buffer upload with separate draw ranges; ordinary content retains source-over
+vertex buffer with separate draw ranges; ordinary content retains source-over
 and LCD text retains dual-source blending. Transparent resets erase old ink
 without accumulating alpha or changing pixels outside damage, and do not need a
 later redraw to finish. After the reset, GPU content draws in this order:

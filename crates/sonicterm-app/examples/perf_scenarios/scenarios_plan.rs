@@ -41,10 +41,21 @@ pub(crate) fn s13_wide_rows(variant: &str) -> Option<usize> {
     }
 }
 
-/// The plan for `id` and `variant` on `host`, or `None` when the catalog does not list them.
+/// Resolve a listed plan or the private, short POSIX launch checkpoint.
 #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) fn plan_for(id: &str, variant: &str, short: bool, host: Host) -> Option<Plan> {
     let spec = find(id)?;
+    if (id, variant, short, host) == ("S1", "startup", true, Host::Posix) {
+        // When: startup is selected, the launch probe drives four shells before the usual end checkpoint.
+        let mut plan = plan_for("S1", "default", true, host)?;
+        plan.variant = "startup";
+        // Leave desktop space for the original window and both child presenters.
+        plan.window_cols = Some(48);
+        plan.window_rows = Some(12);
+        plan.roles = vec![Workload::IdleShell; 4];
+        plan.steps = vec![Step::Checkpoint("end")];
+        return Some(plan);
+    }
     let variant = *spec.variants.iter().find(|listed| **listed == variant)?;
     // `--short` shortens every hold to 5 s; drivers keep their sample counts.
     let hold = |full_ms: u64| if short { 5_000 } else { full_ms };
@@ -546,6 +557,7 @@ pub(crate) fn plan_for(id: &str, variant: &str, short: bool, host: Host) -> Opti
         _ => return None,
     };
     Some(Plan {
+        matrix: None,
         scenario: spec.id,
         variant,
         short,

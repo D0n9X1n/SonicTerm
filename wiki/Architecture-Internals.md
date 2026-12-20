@@ -120,6 +120,13 @@ allocation while the coverage table records conservative per-renderer high-water
 envelopes. No report invents GPU memory or presents an uncharged class as a
 governor reservation.
 
+After owner transfer and charging, the App samples the root once and adds each
+renderer’s uncharged CPU storage once. It never adds the window and pane totals
+again. This signal coordinates spare admission and early reclamation of
+rebuildable storage on one covered background owner per pass. It cannot cancel
+reaper work, invalidate outstanding receipts or evict history. A lower ledger
+balance alone proves no physical release. See [Memory](Memory).
+
 `ReapShutdownHandle` separates shutdown control from `ReaperSupervisor::run_until`.
 Closing admission wakes reservers and can only shorten the shared drain deadline;
 it does not set cancellation or run tasks on the control thread. A running loop
@@ -228,8 +235,10 @@ correctness, not only speed.
   A clean alternate-screen pane contributes no damage.
 - Full-surface replacement clears the retained attachment once; partial damage
   uses a non-blending background reset under its scissor. Reset and content share
-  one buffer upload and separate draw ranges, preserving content source-over and
-  LCD blending while erasing prior ink without alpha accumulation.
+  one vertex buffer and separate draw ranges, preserving content source-over and
+  LCD blending while erasing prior ink without alpha accumulation. The CPU scratch
+  mirrors queued geometry, not presented pixels. Exact matches at the same vertex
+  offset skip encoding. Replacing the buffer invalidates all upload credit.
 - Projected background-cache validity includes the viewport row slot. Each
   `(pane id, absolute row)` owns one projection, replaced when its hash changes;
   dirty invalidation remains absolute and pane-local with the same capacity cap.
@@ -320,8 +329,8 @@ correctness, not only speed.
   only each intersecting row's fragment columns into its glyph content key; underline geometry emits one clipped
   quad per fragment. A busy event-time lookup preserves the existing hint but
   drops modifier-only feedback when the modifier is released, and requests a
-  source-window redraw. Main and child frames resolve hover from their held parser
-  snapshots before presentation.
+  source-window redraw. Main and child frames resolve hover from their installed
+  text and incoming split geometry before presentation.
   URL and path detection reads rows only through `FrameRows`, which serves the
   displayed frame `[view_top, view_top + rows)` and nothing else, not even the wrap
   flag or pane-border glyph of the row just above or below it. A wrap, border
@@ -331,10 +340,13 @@ correctness, not only speed.
   the row, so every plain-text target whose chain reaches the bottom row is refused),
   and the hard-wrap pre-pass treats that boundary as possibly wrapped. `rows_below` answers from the row count alone.
   Each window keeps one `HoverDetectionCache` entry: the detection's key (pane,
-  pointed cell, `view_top`, `rows_below`, `scrollback_evicted`, `screen_epoch`,
-  `size_generation`, alternate screen, OSC 7 CWD revision and the three
-  `clickable_*` settings) and the content stamp of every row in the span detection
-  read. A hover lookup whose key and stamps all match returns the cached result,
+  grid identity, pointed cell, `view_top`, `rows_below`, `scrollback_evicted`,
+  `screen_epoch`, `size_generation`, alternate screen, OSC 7 CWD revision and the
+  three `clickable_*` settings) and each row stamp in the span the scan read.
+  A zero grid identity prevents reuse. If the scan consulted an OSC 8 link, the
+  cache also checks whether that ID still resolves, even for a cached miss.
+  A terminal reset (RIS) can clear the registry without changing the history row.
+  Plain text needs no registry lookup. When all checks match, hover reuses the result,
   `PathProbeKey` and row fingerprints included, without reading a cell or hashing a
   row; any difference detects again and recomputes the fingerprints, so a same-value
   repaint, which advances a stamp, yields an equal key and keeps authorization. The
@@ -401,57 +413,73 @@ correctness, not only speed.
   Renderer surface, pane grids/PTYs, IME geometry, and redraw follow the same
   target before the native size commit.
 
-The event-loop thread collects a complete visible frame with a bounded wait on the
-VT worker. It waits for busy visible parsers under one shared 2 ms requested
-deadline, which scheduler preemption can overrun; image stores are only probed,
-and a miss settles through the unchanged contention retry. `VisibleFrameSources` validates unique live tree leaves, active-pane identity,
-and zoom agreement before owning handles for only the visible layout. Its source
-vector is declared before the separately borrowed parser-guard vector. Both roles use
-parsers → visible images; this changes main's former images-first order and retains
-child's parser-first order. Each image lock is released after taking its list's `Arc`
-snapshot, a reference count and no entries copied; a later decode that adds an image
-copies the list on write, so a frame keeps the list it collected. The
-snapshots are not an atomic grid/media generation: decoded media merges later, and
-the worker's redraw plus the renderer's image identity repairs that transient.
+Both native roles admit the owner with `admit_installed_redraw` and call
+`draw_projected`. The whole redraw dispatch, including rejection and bookkeeping,
+never probes or locks a parser. Test builds check this with `invariants::projecting`
+even with counters off. The event loop installs producer publications before redraw.
+A busy sibling can retain its last complete text while another pane advances.
+A missing or incompatible publication waits for the owner wake, not a timer.
 
-Any visible lock miss releases all acquired parser guards and image snapshots before
-arming the existing per-window retry floor. A missing leaf, duplicate identity, or
+The projected adapter publishes text, terminal facts, viewport and overlay state,
+not images. Worker and local capture need no image lock. After text and Sync
+validation, a draw takes one nonblocking image list and revision per visible pane
+in layout order. A miss drops all earlier lists before arming the owner retry;
+no overlay work or damage ticket is spent. The source moves each list into the
+frame descriptors and releases it before presentation. Device recovery rebuilds
+from fresh lists, not a discarded GPU texture or software frame.
+
+The worker stamps each changed list with the batch generation, grid identity,
+screen and size epochs, and synchronized-output state under the store lock.
+The draw reads that stamp with the revision. A newer list can lead the committed
+text only on the same screen and size, with matching closed Sync state. Otherwise
+the draw waits for a compatible publication from the normal flush, reset or
+deadline, not a lock retry. Idle eviction alone does not advance the batch stamp.
+
+`DisplayFrame` validates unique live leaves, active-pane identity and zoom
+agreement before borrowing visible publications in layout order. The cached layout
+can reuse the leaf check only for the same `PaneMap` membership revision. A tab
+transfer requires a fresh check even at the same size. The cache holds no parser
+or image handles. Each image probe releases the store after taking its list's
+`Arc`. A decoder copies the list on write only while a reader shares it.
+
+Each frame takes fresh publication handles. Up to eight entries fit inline.
+For 9–256 visible panes the window lends one empty buffer, not a cached set of
+handles. An overlapping frame gets separate storage. A rejected or dropped
+frame releases every handle before returning storage. Larger lists are temporary.
+
+A missing leaf, duplicate identity, or
 active/zoom disagreement is instead `StructuralInvalid`: no partial frame, no render
 call, and no new retry deadline. A window latch bounds its `frame_collection` warning
-until a complete held frame passes viewport reconciliation; capture alone does not
-reset it. Debug builds assert the invariant outside unit tests.
+until a complete frame passes media, overlay and ticket validation; layout alone
+does not reset it. Debug builds assert the invariant outside unit tests.
 A closing tab bar with no live tab is silent `NoLayout`. Structural skips do not write
 `last_render` or `retry_not_before`. The owner scheduler consumes the captured
 causes and parks every frame-family deadline until a topology/input/visibility/
 recovery cause. Worker Output does not unpark, but command maintenance still runs.
-The warning latch is independent of parking and resets only after a successful
-held-frame reconciliation. The collector itself adds no timer or redraw.
+The warning latch is independent of parking. The collector adds no timer or redraw.
 
-Viewport anchors and their public projections are captured for visible panes,
-then reconciled through `reconcile_held_viewports` against the held parser grids.
-The per-pane viewports and active-frame viewport come from that same result. The
-validated active index is retained; layout order never implies active index zero.
+The producer reconciles the viewport anchor before freezing rows. The active and
+per-pane viewports come from the same publication. The validated active index need
+not be zero. Focus, selection, copy range, search and selection-count policy changes
+stage new overlay demand outside redraw. Only matching prepared state can update
+the field, selection and status. A changed surface may request one replacement
+for the new geometry during a synchronized hold, not a flush of later bytes.
 
 One `FramePlan` composes the key, mode, damage, clips, and viewport slots from
 captured metadata. Copy-mode identity covers every field and quick-select hint
 without cloning its owned text. The plan retains visible-pane and dirty-row
-metadata, never hidden history or cell rows. Parser guards are held through stateful
-assembly only: `render_releasing` assembles inside the source's single `lend` and presents
-after the source, with its guards, is dropped, so a PTY write can land between assembly and
-presentation. The renderer clears no grid dirt. A presented frame returns one metadata
-`AckReceipt` per acknowledged pane: its index, pane id, revision, dirty generation, size
-generation, screen epoch, and rows. The window keeps them as its pending set. At its next
-successful collection, after viewport reconciliation and before planning, the window
-checks the pane id at the saved index. If the slot is absent or the id differs, it searches
-the held guards by pane id. A receipt applies only when the same parser is held and the
-grid's size generation and screen epoch still match.
-It then clears the receipt's rows that were last dirtied at or before the receipt's dirty
-generation, and keeps every row dirtied after assembly: each dirty row records the generation
-that set it. A resize or a screen switch renumbers the rows, so such a receipt is dropped, its
-dirt is kept, and the drop is counted in `dirt_ack_dropped`, as is a receipt whose pane is not
-held or whose parser changed. Every write that sets a dirty bit advances `dirty_generation`,
-which is part of the frame key, so presented but unacknowledged dirt never takes the
-unchanged-key shortcut.
+metadata, never hidden history or cell rows. `render_snapshot_releasing` assembles
+inside a single `SnapshotSource::lend` and releases the descriptors and image lists
+before presentation. PTY writes can proceed during both phases.
+
+Each `AckReceipt` names the pane index and ID, revision, dirty and size generations,
+screen epoch and rows. The App validates the ordered group and each pane's current
+publication and damage ticket. Only complete live-row coverage advances the observed
+output generation, and only to the installed generation. Partial coverage can still
+retire the rows actually drawn. The producer receives per-row dirty ceilings. A
+worker services them on its mailbox wake. For a local producer the App posts a
+`LocalViewReleased` ticket after drawing. A failed post returns that ticket without
+consuming the pending work. The event handler verifies the ticket before service.
 
 The renderer clears no grid dirt. A frame issues its metadata receipts only when it is
 `Presented`, which `finish_successful_frame` follows:
@@ -461,9 +489,9 @@ The renderer clears no grid dirt. A frame issues its metadata receipts only when
   invoked.
 
 On both paths the frame's device must also still accept GPU work, as described
-under GPU error containment below. The receipts clear dirt only at the window's next
-successful collection, only when the same parser is held and the pane's size generation and
-screen epoch still match, and only for rows not dirtied again after assembly.
+under GPU error containment below. The producer checks the exact demand, grid,
+size and screen before clearing eligible rows. A newer dirty stamp survives.
+A demand change during clearance makes the whole screen dirty again.
 
 `SetDIBitsToDevice` can report failure. wgpu's present call has no result that
 reports a later presentation failure. Surface timeout, occlusion, outdated,
@@ -561,12 +589,12 @@ Every renderer method that issues GPU work runs only while its device is
   configuration and the GPU atlas-upload rebuilds;
 - `set_scale_factor` and `force_rebuild_for_scale` recompute the CPU-side font
   metrics and skip the GPU upload rebuild;
-- `allocator_snapshot` returns `None`, and `render_releasing`, `render_with_outcome` and
-  `render` do no work.
+- `allocator_snapshot` returns `None`, and `render_snapshot_releasing`,
+  `render_releasing`, `render_with_outcome` and `render` do no work.
 
 Reading device features for the LCD policy is not GPU work.
 
-`render_releasing` checks the gate during assembly, right after its empty-pane exit, and reports a
+The releasing render calls check the gate during assembly, right after the empty-pane exit, and report a
 stopped device as `PresentOutcome::RenderingUnavailable`, with the device
 generation and gate reading. Only the first such outcome on each renderer
 carries the stop report: `render` maps it to `Err`, which the app logs once, and
@@ -710,7 +738,7 @@ complete rows enter the row glyph cache, and any later eviction changes the
 identity they are checked against. Only the preedit output (`PreeditGlyphCache`) is
 dropped, because chrome layout keeps a run whose glyph the retry refused. Diagnostic eviction
 fields remain actual counts, and reset/replacement has a distinct reason.
-The glyph texture is resized after the frame source releases its parser guards
+The glyph texture is resized after the frame source releases its assembly inputs
 and before any present, so a grown atlas never syncs into a smaller texture and
 recreating it never blocks PTY parsing.
 
@@ -727,9 +755,8 @@ device, so it abandons nothing.
 The image atlas starts as a 1 × 1 placeholder and is promoted to a fixed
 2,048 × 2,048 allocation; after promotion it never grows.
 The private `atlas_lifecycle` child of `core` owns those transitions and the existing
-upload gates. `FrameBatches` groups only borrowed slices of the owned batches; grids and parser
-guards stay with assembly and are released before presentation, and acknowledgement
-happens at the window's next collection.
+upload gates. `FrameBatches` groups only borrowed slices of the owned batches;
+frozen pane descriptors stay with assembly. Receipt settlement follows presentation.
 
 `RowGlyphCache` holds one entry per `(pane id, content key)`, validated by atlas
 content identity and, for software block rows, by each block's size at the
@@ -848,8 +875,8 @@ needed, because pointer events and mode changes are already unordered: a move
 during a parse routes with the last completed parse's modes. The main and child
 motion, wheel and press routes read that byte for protocol selection. Local
 scrollback wheel input and grid resize still take the parser lock. Scrollbar
-motion only probes it. A busy thumb's last position is committed under the next
-coherent frame's guards after viewport reconciliation, before receipt application.
+motion only probes it. On a miss the producer resolves the last requested position.
+The window validates the press before accepting that exact replacement outside redraw.
 The press pane, parser, tab activation, owner epoch, grid instance, screen, size
 and viewport writes must still match. Eviction alone rebases the projection;
 a deliberate new pin or release supersedes the pending target.
@@ -859,11 +886,13 @@ shares, which travels with the pane across transfers. A targeted flush swaps it 
 `true` (`AcqRel`) and sends `UserEvent::PaneOutput` only when it was clear; a send
 the event loop refuses stores `false` (`Release`). The event loop finds the pane in
 the window that holds it now (pane ids are never reused, so a retired pane's late
-event finds nothing and does nothing), swaps the token to `false` (`AcqRel`) before
-any check, and only then reads output generations. Both sides change the token by
-read-modify-write, so whichever comes first, either the service reads the
-generation of the suppressed batch or the later flush sends a fresh event. At most
-one `PaneOutput` per live pane is queued.
+event finds nothing and does nothing), swaps the token to `false` (`AcqRel`), then
+immediately samples the dispatch clock once before checking output generations.
+If a quiet synchronized-output timeout shared the queued event, that sample is
+at or past the deadline, so the ready view can release its slot without another
+PTY write. Both sides change the token by read-modify-write, so whichever comes
+first, either the service reads the generation of the suppressed batch or the
+later flush sends a fresh event. At most one `PaneOutput` per live pane is queued.
 
 A PTY child's identity is its pid plus a start token, captured once at spawn while
 the child is unreaped: the macOS `pidinfo` start time, or Windows `GetProcessTimes`
@@ -929,25 +958,18 @@ The PTY reader uses a reusable 64 KiB `BytesMut` allocation. It sends
 `PtyOutputChunk` views through a 64-slot channel. A full channel blocks the
 reader and lets the operating system apply back-pressure; output is not dropped.
 
-A pane VT worker holds only that pane's parser lock while advancing VT state and
-snapshotting parser-owned modes. It moves the owned VT events out of that guard,
+A pane VT worker locks its own parser to advance VT state, snapshot modes,
+freeze display text or clear acknowledged rows. It moves the owned VT events out of that guard,
 then handles clipboard and command events, decodes or resizes inline media, and
 updates retained stores after unlocking. Main-born and child-born panes use the
 same host-event processor. Tear-out changes the shared redraw `WindowId`, so the
 worker follows the pane without retaining `Arc<Window>`.
 
-With frame counters on, the redraw measures how long it holds parser guards: one
-custody token starts at the first guard a collection acquires and records when it
-drops, which every exit, an unwind included, arranges right after the last guard is
-released: the redraw keeps the collected frame as one value whose guards drop before
-its timing. A collection that fails after a guard is measured too. A dispatch clock started at
-the same instant ends at the return of the renderer call, or, for a collection
-that never reached the renderer, at its release, in a separate population. The
-worker records each section's lock wait as a nanosecond total beside its
-histogram. With counters off, neither token is created; what remains is the
-`Option` and gate checks and the handling of the empty tokens, with no clock read
-and no allocation. These are totals per phase; they do not attribute a
-worker's wait to a particular frame.
+Native frame counters distinguish valid snapshot collections, pending publications
+and busy image stores. Native redraws add no parser waits, custody intervals or
+UI guard spans. Those fields remain available for guarded comparisons. VT workers
+still record each section's lock wait as a nanosecond total beside its histogram.
+The totals do not attribute worker waits to individual frames.
 
 Desktop shells collect these totals without retaining raw records. An `App`
 constructed directly with counters enabled, or a caller that forces counters on
@@ -957,14 +979,10 @@ that pane's log before the `before_lock` read, outside the parser-guard scope,
 and publishes it with the section counters' own `before_lock` and `locked_at`
 reads. A section that unwinds is abandoned after its parser guard drops, so the
 log mutex is never taken while a parser guard is held. Optional S13 release
-bounds share the section identity and swap under that same mutex. The UI keeps
-failed acquisition intervals in its own span store. Both are logged after the
-take, separately from V1. See [Logging](Logging). Each counting collection
-issues a collection identity before its first parser acquisition and notes each guard as
-it is acquired. The custody's single release read ends both the custody total and
-every span of that collection; past 32 guards one hull covers the rest. Every
-buffer is allocated before recording and again before each take, so recording
-never allocates. A record that does not fit is counted, a located one adds a loss
+bounds share the section identity and swap under that same mutex. Release bounds
+are logged after the take, separately from V1. The native UI miss list is empty.
+See [Logging](Logging). Each buffer is allocated before recording and again before
+each take, so recording never allocates. A record that does not fit is counted, a located one adds a loss
 interval, and nothing is overwritten. Section, collection and take sequences stop
 at `u64::MAX`, and a refusal issues no identity. Every time counts from one
 process-wide clock epoch, set on first use; a time that cannot be converted is

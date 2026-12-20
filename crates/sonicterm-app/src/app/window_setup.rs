@@ -230,17 +230,7 @@ pub(super) fn apply_window_request(
     renderer: &mut GpuRenderer,
     request: WindowRequest,
 ) -> bool {
-    let (cell_w, cell_h) = renderer.cell_size();
-    let minimum = minimum_terminal_inner_size(
-        cell_w,
-        cell_h,
-        renderer.padding_left_px(),
-        renderer.padding_right_px(),
-        renderer.top_inset(),
-        renderer.bottom_inset(),
-        renderer.padding_bottom_px(),
-    );
-    window.set_min_inner_size(Some(minimum));
+    let minimum = refresh_dpi_minimum(window, renderer);
     let desired = request.inner_size.to_physical::<u32>(window.scale_factor());
     let desired = winit::dpi::PhysicalSize::new(
         desired.width.max(minimum.width),
@@ -311,32 +301,28 @@ pub(super) fn apply_window_dpi_transition(
     // A window without a renderer must retain the event scale for its later initialization.
     window.dpi_scale = dpi_scale;
     let native = window.window.as_ref()?.clone();
+    let old_inner = native.inner_size();
+    if window.redraw.zero_extent || old_inner.width == 0 || old_inner.height == 0 {
+        // When: zero_extent or old_inner is empty, defer the scale, not a minimum-sized surface or PTY.
+        window.redraw.dpi_pending = true;
+        return None;
+    }
+    window.redraw.dpi_pending = false;
     let renderer = window.renderer.as_mut()?;
     let native_scale = native.scale_factor();
-    let old_inner = native.inner_size();
     let size_scale = dpi_transition_size_scale(old_scale, native_scale);
     let renderer_before = renderer.logical_size();
     let cell_before = renderer.cell_size();
-    renderer.set_scale_factor(dpi_scale as f32);
+    renderer.set_layout_scale_factor(dpi_scale as f32);
     let suggested =
         old_inner.to_logical::<f64>(size_scale.max(0.1)).to_physical::<u32>(dpi_scale.max(0.1));
 
     let (cell_w, cell_h) = renderer.cell_size();
-    let minimum = minimum_terminal_inner_size(
-        cell_w,
-        cell_h,
-        renderer.padding_left_px(),
-        renderer.padding_right_px(),
-        renderer.top_inset(),
-        renderer.bottom_inset(),
-        renderer.padding_bottom_px(),
-    );
-    native.set_min_inner_size(Some(minimum));
+    let minimum = refresh_dpi_minimum(&native, renderer);
     if native.is_maximized() || native.fullscreen().is_some() {
-        // When: native is maximized or fullscreen, propagate new metrics while Windows owns native sizing.
+        // When: native is maximized or fullscreen, the OS sizes it; topology owns the gated redraw.
         child_window::resize_visible_panes_in_child(window);
         window.ime_cursor_throttle.reset();
-        crate::app::frame_counters::request_native_redraw(&native);
         return None;
     }
     let available = destination_available_inner_size(&native, old_scale, dpi_scale, minimum);
@@ -387,8 +373,18 @@ pub(super) fn apply_window_dpi_transition(
         cell_after = ?(cell_w, cell_h),
         "DPI transition synchronized"
     );
-    window.request_window_redraw();
     Some(target)
+}
+
+impl WindowState {
+    /// Install deferred metrics before the incoming real resize fits the surface and panes.
+    pub(super) fn apply_pending_dpi(&mut self) {
+        if let (Some(native), Some(renderer)) = (&self.window, &mut self.renderer) {
+            renderer.set_layout_scale_factor(self.dpi_scale as f32);
+            refresh_dpi_minimum(native, renderer);
+            self.redraw.dpi_pending = false;
+        }
+    }
 }
 
 /// Refresh one native window's minimum from its live renderer geometry.
@@ -399,11 +395,8 @@ pub fn apply_terminal_window_minimum(
     terminal_window_minimum_outcome(window, renderer).0
 }
 
-/// Refresh the minimum and report the renderer resize it committed, when it grew the window.
-fn terminal_window_minimum_outcome(
-    window: &Window,
-    renderer: &mut GpuRenderer,
-) -> (winit::dpi::PhysicalSize<u32>, Option<sonicterm_gpu::core::ResizeOutcome>) {
+// The native minimum follows the new metrics even when the OS owns the actual size.
+fn refresh_dpi_minimum(window: &Window, renderer: &GpuRenderer) -> winit::dpi::PhysicalSize<u32> {
     let (cell_w, cell_h) = renderer.cell_size();
     let minimum = minimum_terminal_inner_size(
         cell_w,
@@ -415,6 +408,15 @@ fn terminal_window_minimum_outcome(
         renderer.padding_bottom_px(),
     );
     window.set_min_inner_size(Some(minimum));
+    minimum
+}
+
+/// Refresh the minimum and report the renderer resize it committed, when it grew the window.
+fn terminal_window_minimum_outcome(
+    window: &Window,
+    renderer: &mut GpuRenderer,
+) -> (winit::dpi::PhysicalSize<u32>, Option<sonicterm_gpu::core::ResizeOutcome>) {
+    let minimum = refresh_dpi_minimum(window, renderer);
     let current = window.inner_size();
     let target = winit::dpi::PhysicalSize::new(
         current.width.max(minimum.width),

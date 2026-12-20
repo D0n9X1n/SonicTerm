@@ -164,7 +164,7 @@ fn main_and_child_render_paths_refresh_visible_tab_privilege_state() {
 #[test]
 fn main_and_child_render_paths_forward_the_same_process_privilege_snapshot() {
     // Protect torn-out windows from omitting or independently recomputing the process warning.
-    for (name, source, tabs) in [
+    for (name, source) in [
         (
             "main",
             concat!(
@@ -174,23 +174,19 @@ fn main_and_child_render_paths_forward_the_same_process_privilege_snapshot() {
                 "\n",
                 include_str!("window_event_redraw.rs")
             ),
-            "tabs_mref",
         ),
-        (
-            "child",
-            concat!(include_str!("child_window.rs"), include_str!("child_window_redraw.rs")),
-            "&child.tabs",
-        ),
+        ("child", concat!(include_str!("child_window.rs"), include_str!("child_window_redraw.rs"))),
     ] {
         assert!(
             source.contains("let process_privileged = self.process_privilege.is_privileged();"),
             "{name} must snapshot App process privilege before borrowing window state"
         );
-        let render = source.find(".render_releasing(").expect("typed render call");
+        let draw = source.split_once("self.draw_projected(").unwrap().1.split_once(");").unwrap().0;
+        assert!(draw.contains("process_privileged"));
+        let shared = include_str!("frame_projection.rs");
         let call =
-            &source[render..source[render..].find(") {").map_or(source.len(), |end| render + end)];
-        let tabs =
-            call.find(tabs).unwrap_or_else(|| panic!("{name} render call must pass its tabs"));
+            shared.split_once(".render_snapshot_releasing(").unwrap().1.split_once(");").unwrap().0;
+        let tabs = call.find("&window.tabs").expect("owner's tabs");
         let privilege = call
             .find("process_privileged")
             .unwrap_or_else(|| panic!("{name} render call must pass process privilege"));

@@ -91,6 +91,13 @@ impl GpuRenderer {
     pub fn set_frame_counting(&mut self, counting: bool) {
         self.frame_sink = counting.then(crate::frame_stats::FrameStatsSink::default);
     }
+
+    /// Borrow this renderer's counting sink for presentation attribution, if enabled.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn frame_stats_sink(&self) -> Option<&crate::frame_stats::FrameStatsSink> {
+        self.frame_sink.as_ref()
+    }
 }
 
 impl GpuRenderer {

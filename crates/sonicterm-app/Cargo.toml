@@ -34,6 +34,7 @@ unicode-general-category.workspace = true
 sonicterm-render-model.workspace = true
 winit.workspace = true
 raw-window-handle.workspace = true
+arc-swap.workspace = true
 parking_lot.workspace = true
 crossbeam-channel.workspace = true
 anyhow.workspace = true
@@ -152,6 +153,8 @@ perf-hook-checkpoint-memory = []
 # perf_scenarios example calls it, so the same harness source also builds against a tree without it.
 # The watch exists only while the frame-counter gate is on, so the feature implies perf-counters.
 perf-echo-trace = ["perf-counters"]
+# The pane matrix verifies the echo cell in the presented frame without forcing counters on.
+perf-presented-echo = []
 # Marks that this tree's App has the covered-window trim hook (App::__trim_covered_now); only the
 # perf_scenarios example calls it, so the same harness source also builds against a tree without it.
 perf-hook-trim = []
@@ -163,6 +166,12 @@ test-support = []
 [[test]]
 name = "display_link_native"
 path = "tests/display_link_native.rs"
+harness = false
+
+# The opt-in projected-frame proof owns the AppKit main thread, not a libtest worker.
+[[test]]
+name = "native_projected_frame"
+path = "tests/native_projected_frame.rs"
 harness = false
 
 # macOS window probes run on the main thread only when explicitly requested.

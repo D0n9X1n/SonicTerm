@@ -208,6 +208,52 @@ pub(super) fn update_terminal_ime_cursor_area(
     }
 }
 
+impl WindowState {
+    /// Publish the IME anchor of this window's current presentation, never a newer live cursor.
+    pub(super) fn update_projected_ime_cursor_area(
+        &mut self,
+        frame: &visible_frame::DisplayFrame,
+        settlement: redraw::FrameSettlement,
+        anchor: overlays::FieldImeAnchor,
+        cell_size: (f32, f32),
+        pane_grid_origin: impl FnOnce(&Self, u64) -> Option<[f32; 2]>,
+        publish: impl FnOnce(winit::dpi::PhysicalPosition<i32>, winit::dpi::PhysicalSize<u32>),
+    ) {
+        use overlays::FieldImeAnchor;
+
+        if settlement != redraw::FrameSettlement::Presented || !frame.is_current(self) {
+            // When: settlement or frame cannot prove current pixels, preserve the last native anchor.
+            return;
+        }
+        if anchor != FieldImeAnchor::Terminal {
+            // When: a field owns the anchor, even a pending caret precludes terminal fallback.
+            self.ime_cursor_throttle.reset();
+            if let FieldImeAnchor::Field(caret) = anchor {
+                let (position, size) = overlays::field_ime_area(caret);
+                publish(position, size);
+            }
+            return;
+        }
+        let active = &frame.entries[frame.active_pos];
+        let Some([origin_x, origin_y]) = pane_grid_origin(self, active.id) else {
+            // When: pane_grid_origin is absent, no planned rectangle can replace the last one.
+            return;
+        };
+        // Preedit follows the grid cell even when the cursor glyph is hidden or history is pinned.
+        // The physical text origin already includes pane padding and alignment.
+        let cursor = active.view.payload.grid.cursor();
+        let rect = sonicterm_ui::pane::Rect::new(origin_x, origin_y, active.rect.w, active.rect.h);
+        update_terminal_ime_cursor_area(
+            &mut self.ime_cursor_throttle,
+            (active.id, rect),
+            (cursor.row, cursor.col),
+            cell_size,
+            (0.0, 0.0),
+            publish,
+        );
+    }
+}
+
 /// Mark every pane's grid fully dirty. Used by triggers that change
 /// the renderer's *presentation* invariant without mutating any cell
 /// content (theme swap, font swap, focus transition, selection change).
@@ -226,10 +272,8 @@ pub fn mark_all_panes_dirty(panes: &HashMap<u64, PaneState>) {
 
 /// Revalidate the authoritative selection and rebase its active drag anchor.
 ///
-/// Callers already hold the active pane's parser guard during frame assembly;
-/// accepting `&Grid` avoids re-locking that parser and the AB-BA deadlock such a
-/// re-lock would cause. Search and copy-mode overlays own separate state and are
-/// deliberately untouched.
+/// Callers supply the authoritative grid without reacquiring its parser. Search and
+/// copy-mode overlays own separate state and are deliberately untouched.
 #[doc(hidden)]
 pub fn invalidate_selection_for_content(
     selection: &mut Option<Selection>,
@@ -237,26 +281,177 @@ pub fn invalidate_selection_for_content(
     pane_id: u64,
     grid: &Grid,
 ) -> bool {
-    let (anchor_belongs_to_selection, previous_evicted) =
-        selection.as_ref().map_or((false, grid.scrollback_evicted()), |selection| {
-            (selection.contains(select_anchor.0, select_anchor.1), selection.scrollback_evicted)
-        });
-    let should_clear = selection.as_mut().is_some_and(|selection| {
+    let mut validated = *selection;
+    let should_clear = validated.as_mut().is_some_and(|selection| {
         sonicterm_ui::selection::revalidate_selection(selection, pane_id, grid)
     });
-    if should_clear {
-        *selection = None;
-    } else if anchor_belongs_to_selection {
-        // When: `anchor_belongs_to_selection` is true, apply the selection endpoints' scrollback rebase to its drag anchor.
-        let rebased_rows = selection
-            .as_ref()
-            .map_or(0, |selection| selection.scrollback_evicted.saturating_sub(previous_evicted));
-        select_anchor.0 = select_anchor.0.saturating_sub(rebased_rows);
-    }
+    apply_validated_selection(
+        selection,
+        select_anchor,
+        if should_clear { None } else { validated },
+    );
     should_clear
 }
 
+/// Apply the endpoints' eviction delta only to an anchor that belonged to this selection.
+pub(super) fn apply_validated_selection(
+    selection: &mut Option<Selection>,
+    select_anchor: &mut (u64, u16),
+    validated: Option<Selection>,
+) {
+    if let (Some(previous), Some(current)) = (*selection, validated) {
+        if previous.contains(select_anchor.0, select_anchor.1) {
+            let removed = current.scrollback_evicted.saturating_sub(previous.scrollback_evicted);
+            select_anchor.0 = select_anchor.0.saturating_sub(removed);
+        }
+    }
+    *selection = validated;
+}
+
+/// The pending timer and the edit that supplied the projected search results.
+#[derive(Clone, Copy)]
+pub(super) struct ProjectedSearchEdit {
+    pending: (u64, Instant),
+    query_epoch: u64,
+}
+
 impl App {
+    /// Bind the timer before render: even identical field text can belong to a new edit.
+    pub(super) fn projected_search_edit(
+        &self,
+        owner: WindowId,
+        tab_index: usize,
+    ) -> Option<ProjectedSearchEdit> {
+        self.frame_counters.as_ref()?;
+        let tab = self.registry.windows.get(&owner)?.tab_states.get(tab_index)?;
+        Some(ProjectedSearchEdit {
+            pending: tab.pending_search_edit?,
+            query_epoch: tab
+                .search
+                .as_ref()
+                .filter(|field| !field.history_pending())?
+                .query_epoch(),
+        })
+    }
+
+    /// Accept only the recorded renderer return, never a later callback or settlement time.
+    pub(super) fn projected_search_return(
+        &self,
+        _owner: WindowId,
+        outcome: &sonicterm_gpu::core::PresentOutcome,
+        recorded: Option<Instant>,
+    ) -> Option<Instant> {
+        if !matches!(outcome, sonicterm_gpu::core::PresentOutcome::Presented) {
+            // When: matches! rejects Presented, skip the clock because no new search pixels appeared.
+            return None;
+        }
+        #[cfg(all(test, any(windows, unix)))]
+        if recorded.is_none() && self.registry.windows.get(&_owner)?.renderer.is_none() {
+            // When: recorded and renderer are absent, only an enrolled headless owner supplies evidence.
+            return pane_refresh_projected_ime_tests::search_present_tests::returned_at(_owner);
+        }
+        recorded
+    }
+
+    /// Share the presented field geometry between this owner's search timer and IME anchor.
+    pub(super) fn publish_projected_ime(
+        &mut self,
+        owner: WindowId,
+        frame: &visible_frame::DisplayFrame,
+        settlement: redraw::FrameSettlement,
+        timed: Option<(ProjectedSearchEdit, Instant)>,
+    ) {
+        if settlement != redraw::FrameSettlement::Presented {
+            // When: settlement is not Presented, the renderer has no new caret to report.
+            return;
+        }
+        let palette =
+            self.command_palette_owns_input(owner).then_some(&self.interaction.command_palette);
+        let Some(window) = self.registry.windows.get_mut(&owner) else {
+            // When: owner is gone, never redirect its IME update to another window.
+            return;
+        };
+        let search = window.tab_states.get(frame.tab_index).and_then(|tab| tab.search.as_ref());
+        let (cell_size, anchor) = match (&window.renderer, &window.window) {
+            (Some(renderer), Some(_)) => (
+                renderer.cell_size(),
+                overlays::field_ime_anchor(renderer, palette, search, window.ime.preedit()),
+            ),
+            #[cfg(test)]
+            (None, None) => {
+                // When: renderer and window are both None, use only the test viewport's cell metrics.
+                let Some((_, width, height)) = window.test_pane_viewport else {
+                    // When: test_pane_viewport is missing, no headless metrics can replace the last area.
+                    return;
+                };
+                // A field without renderer evidence still owns IME; never use the grid instead.
+                let anchor = if palette.is_some() || search.is_some() {
+                    #[cfg(any(windows, unix))]
+                    let caret =
+                        pane_refresh_projected_ime_tests::search_present_tests::field_caret(owner);
+                    #[cfg(not(any(windows, unix)))]
+                    let caret = None;
+                    caret.map_or(overlays::FieldImeAnchor::Pending, overlays::FieldImeAnchor::Field)
+                } else {
+                    // When: neither palette nor search owns input, anchor IME to the terminal cell.
+                    overlays::FieldImeAnchor::Terminal
+                };
+                ((width, height), anchor)
+            }
+            _ => {
+                // When: the native window or renderer is missing, keep the last published area.
+                return;
+            }
+        };
+        if let Some((edit, returned_at)) = timed.filter(|_| window.frame_deadlines_allowed()) {
+            // A callback can replace the timer without changing the display lease. Let the
+            // counter discard a wrong-pane token, but never consume a replacement timer.
+            let tab = window
+                .tab_states
+                .get_mut(frame.tab_index)
+                .filter(|tab| tab.pending_search_edit == Some(edit.pending));
+            frame_counters::note_search_present(
+                self.frame_counters.as_mut(),
+                tab,
+                frame.entries[frame.active_pos].id,
+                true,
+                Some(returned_at),
+                |field| {
+                    palette.is_none()
+                        && matches!(anchor, overlays::FieldImeAnchor::Field(_))
+                        && field.query_epoch() == edit.query_epoch
+                },
+            );
+        }
+        let mut area = None;
+        window.update_projected_ime_cursor_area(
+            frame,
+            settlement,
+            anchor,
+            cell_size,
+            |window, pane_id| {
+                #[cfg(test)]
+                if window.renderer.is_none() {
+                    // When: no renderer planned the grid, align the frozen pane with zero padding.
+                    let active = &frame.entries[frame.active_pos];
+                    let grid = sonicterm_render_model::pane_content_geometry(
+                        frame_projection::projected_rect_px(active.rect),
+                        [0.0; 4],
+                        cell_size.1,
+                        active.view.payload.grid.rows(),
+                    )
+                    .grid;
+                    return Some([grid.x, grid.y]);
+                }
+                window.renderer.as_ref()?.pane_grid_origin(pane_id)
+            },
+            |position, size| area = Some((position, size)),
+        );
+        if let (Some(native), Some((position, size))) = (&window.window, area) {
+            native.set_ime_cursor_area(position, size);
+        }
+    }
+
     /// Window-pixel rects for every pane in the active tab.
     ///
     /// Derived from the main renderer's logical size, insets, and padding, so
@@ -311,7 +506,7 @@ impl App {
     }
 
     /// The window-pixel area a tab's panes tile: the surface less the tab bar and title band.
-    fn pane_area(renderer: &GpuRenderer) -> sonicterm_ui::pane::Rect {
+    pub(super) fn pane_area(renderer: &GpuRenderer) -> sonicterm_ui::pane::Rect {
         let (width_px, height_px) = renderer.logical_size();
         let top = (renderer.top_inset() - renderer.padding_top_px()).max(0.0);
         let bottom = renderer.bottom_inset();
@@ -341,6 +536,10 @@ impl App {
 #[cfg(test)]
 #[path = "pane_refresh_tests.rs"]
 mod pane_refresh_tests;
+
+#[cfg(all(test, any(windows, unix)))]
+#[path = "pane_refresh_projected_ime_tests.rs"]
+mod pane_refresh_projected_ime_tests;
 
 #[cfg(test)]
 #[path = "pane_refresh_theme_tests.rs"]

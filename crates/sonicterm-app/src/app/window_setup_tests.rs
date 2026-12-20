@@ -89,6 +89,28 @@ fn option_as_alt_maps_each_choice_to_winit() {
     }
 }
 
+/// Both native-owned and ordinary DPI branches must leave scheduling to the gated
+/// layout refit. Maximization is not portable to the native off-focus fixture.
+#[test]
+fn projected_idle_dpi_branches_do_not_bypass_the_layout_gate() {
+    let source = include_str!("window_setup.rs").replace("\r\n", "\n");
+    let body = source
+        .split_once("fn apply_window_dpi_transition(")
+        .unwrap()
+        .1
+        .split_once("\n}\n")
+        .unwrap()
+        .0;
+    assert!(!body.contains("request_native_redraw("));
+    assert!(!body.contains(".request_window_redraw("));
+    let (_, branches) =
+        body.split_once("if native.is_maximized() || native.fullscreen().is_some()").unwrap();
+    let (maximized, ordinary) = branches.split_once("return None;").unwrap();
+    for branch in [maximized, ordinary] {
+        assert!(branch.contains("resize_visible_panes_in_child(window)"));
+    }
+}
+
 /// The Windows background-colour parser refuses a value that is not exactly six ASCII hex bytes.
 #[test]
 fn windows_native_background_parser_rejects_non_ascii_byte_slices() {

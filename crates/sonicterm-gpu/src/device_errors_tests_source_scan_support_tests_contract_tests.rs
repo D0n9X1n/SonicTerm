@@ -191,6 +191,8 @@ fn presentation_delegates_and_presenters_remain_in_the_gate_graph() {
         "render",
         "render_with_outcome",
         "render_releasing",
+        "render_snapshot_releasing",
+        "render_from_read",
         "assemble_frame",
         "present_layers",
         "present_frame",

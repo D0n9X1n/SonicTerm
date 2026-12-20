@@ -1,7 +1,7 @@
 #![cfg(target_os = "windows")]
-//! Visible parser guards released before presentation, through both production redraw adapters on
+//! Parser-free native draws, through both production redraw adapters on
 //! a real renderer: a hook at the start of presentation can lock and change the visible pane, the
-//! change is drawn by the next frame and acknowledged at the collection after it, a stop during or
+//! change is drawn by the next frame and acknowledged on the next producer turn, a stop during or
 //! before presentation clears nothing, and the IME area is the cursor the frame drew.
 
 use sonicterm_app::app::App;
@@ -197,7 +197,12 @@ fn fixture_with_fallback_delay(
     // Settling consumed the first frame; every row is dirty again, as on a fresh window.
     let parser =
         fixture.app.__test_child_pane_parser(fixture.id, fixture.pane).ok_or("no pane parser")?;
+    fixture.app.__test_service_local_receipt(fixture.pane);
     parser.lock().grid_mut().mark_all_dirty();
+    check(
+        fixture.app.__test_advance_child_pane_parser(fixture.id, fixture.pane, &[]),
+        "publish dirt",
+    )?;
     Ok(fixture)
 }
 
@@ -211,6 +216,7 @@ fn settle_fallback(fixture: &mut Fixture, active: &ActiveEventLoop) -> Result<()
     let mut observed = None;
     let mut quiet_since = Instant::now();
     loop {
+        fixture.app.__test_service_local_receipt(fixture.pane);
         dispatch(fixture, active, Instant::now());
         let (scheduled, ended) = fixture.fallback.counts();
         let frames = fixture.app.__test_window_successful_frames(fixture.id).unwrap_or(0);
@@ -236,6 +242,7 @@ fn present(fixture: &mut Fixture, active: &ActiveEventLoop) -> Result<(), String
     let started = Instant::now();
     let presented = fixture.app.__test_window_successful_frames(fixture.id).unwrap_or(0);
     loop {
+        fixture.app.__test_service_local_receipt(fixture.pane);
         dispatch(fixture, active, Instant::now());
         if fixture.app.__test_window_successful_frames(fixture.id).unwrap_or(0) > presented {
             // When: the successful-presentation count moved, a frame was presented.
@@ -248,6 +255,10 @@ fn present(fixture: &mut Fixture, active: &ActiveEventLoop) -> Result<(), String
 
 /// Dispatch one real `RedrawRequested` with pacing open, whatever the frame does.
 fn dispatch(fixture: &mut Fixture, active: &ActiveEventLoop, now: Instant) {
+    fixture
+        .app
+        .__test_install_local_views(fixture.id)
+        .expect("install fixture text before dispatch");
     fixture.app.__test_set_window_last_render(fixture.id, now - Duration::from_secs(1));
     ApplicationHandler::window_event(
         &mut fixture.app,
@@ -289,7 +300,13 @@ fn lock_and_write(
 
 /// Remove the window's present hook.
 fn unhook(fixture: &mut Fixture) -> Result<(), String> {
-    check(fixture.app.__test_set_window_present_hook(fixture.id, None), "hook removed")
+    check(fixture.app.__test_set_window_present_hook(fixture.id, None), "hook removed")?;
+    // Deliver the prior receipt before changing the request. The hook's newer dirt must survive.
+    fixture.app.__test_service_local_receipt(fixture.pane);
+    check(
+        fixture.app.__test_advance_child_pane_parser(fixture.id, fixture.pane, &[]),
+        "publish hook write",
+    )
 }
 
 /// The window's dirty rows of its visible pane.
@@ -334,7 +351,7 @@ fn reference_row(active: &ActiveEventLoop, role: Role) -> Result<Vec<[u8; 4]>, S
 /// Tests 1, 2, 8a and 8b: during presentation the hook locks the visible pane's parser and writes
 /// a row, and the frame presents. The next frame draws that row: on GDI its pixels equal a frame
 /// that wrote the same bytes directly, and differ before that frame. Its receipt waits; with nothing
-/// changed after it, the following collection clears the dirt and no frame is presented.
+/// changed after it, the following producer turn clears the dirt and no frame is presented.
 fn parse_during_present_is_drawn_then_acknowledged(
     active: &ActiveEventLoop,
     role: Role,
@@ -347,6 +364,7 @@ fn parse_during_present_is_drawn_then_acknowledged(
         "hide",
     )?;
     present(&mut fixture, active)?;
+    fixture.app.__test_service_local_receipt(fixture.pane);
     let locked = lock_and_write(&mut fixture, b"\x1b[2;1Hhooked", false)?;
     check(fixture.app.__test_advance_child_pane_parser(fixture.id, fixture.pane, b"base"), "base")?;
     let presented = fixture.app.__test_window_successful_frames(fixture.id).unwrap_or(0);
@@ -367,11 +385,12 @@ fn parse_during_present_is_drawn_then_acknowledged(
     }
     check(
         fixture.app.__test_window_pending_receipts(fixture.id) == Some(1),
-        "the drawing frame's receipt waits for the next collection",
+        "the drawing frame's receipt waits for the next producer turn",
     )?;
     let presented = fixture.app.__test_window_successful_frames(fixture.id).unwrap_or(0);
+    fixture.app.__test_service_local_receipt(fixture.pane);
     dispatch(&mut fixture, active, Instant::now());
-    check(dirty(&fixture)?.is_empty(), "the next collection clears the drawn dirt")?;
+    check(dirty(&fixture)?.is_empty(), "the next producer turn clears the drawn dirt")?;
     check(fixture.app.__test_window_pending_receipts(fixture.id) == Some(0), "the set is applied")?;
     check(
         fixture.app.__test_window_successful_frames(fixture.id).unwrap_or(0) == presented,
@@ -384,6 +403,7 @@ fn parse_during_present_is_drawn_then_acknowledged(
 fn stop_during_present_clears_nothing(active: &ActiveEventLoop, role: Role) -> Result<(), String> {
     let mut fixture = fixture(active, role, true)?;
     present(&mut fixture, active)?;
+    fixture.app.__test_service_local_receipt(fixture.pane);
     let locked = lock_and_write(&mut fixture, b"\x1b[3;1Hstopped", true)?;
     check(fixture.app.__test_advance_child_pane_parser(fixture.id, fixture.pane, b"x"), "change")?;
     let presented = fixture.app.__test_window_successful_frames(fixture.id).unwrap_or(0);
@@ -425,6 +445,7 @@ fn ime_area_is_the_drawn_cursor(active: &ActiveEventLoop, role: Role) -> Result<
     let mut fixture = fixture(active, role, true)?;
     present(&mut fixture, active)?;
     let drawn = fixture.app.__test_window_ime_area(fixture.id).ok_or("no IME area published")?;
+    fixture.app.__test_service_local_receipt(fixture.pane);
     let locked = lock_and_write(&mut fixture, b"\x1b[4;1Hmarker\x1b[4;9H", false)?;
     check(
         fixture.app.__test_advance_child_pane_parser(fixture.id, fixture.pane, b"a\x08"),
@@ -490,8 +511,8 @@ fn run(active: &ActiveEventLoop) -> Result<(), String> {
     Ok(())
 }
 
-/// Both redraw adapters release the visible parser guards before presentation and acknowledge
-/// what a frame drew at the collection after it, on a real renderer.
+/// Both redraw adapters leave visible parsers free during presentation and acknowledge
+/// what a frame drew on the next producer turn, on a real renderer.
 #[test]
 fn windows_both_adapters_release_parser_guards_before_present() {
     let event_loop =

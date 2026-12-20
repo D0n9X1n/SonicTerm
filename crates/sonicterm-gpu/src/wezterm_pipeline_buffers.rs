@@ -1,11 +1,61 @@
 //! Presentation buffer allocation, growth, shrink and ledger accounting.
 
 use super::*;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
+
+/// Three disjoint quarters in the existing vertex buffer. A new buffer gets a new mask,
+/// so stale callbacks cannot release its slots. No callback holds a GPU resource.
+#[derive(Default)]
+pub(super) struct UploadSlots {
+    busy: Option<Arc<AtomicU8>>,
+}
+
+pub(crate) struct UploadLease {
+    busy: Arc<AtomicU8>,
+    bit: u8,
+    /// In vertices, not bytes.
+    pub(super) offset: u64,
+}
+
+impl UploadSlots {
+    // Ordering: Relaxed suffices for busy because one pipeline claims bits and callbacks only clear them. The queue orders GPU access.
+    pub(super) fn reserve(&mut self, vertices: u64, capacity: u64) -> Option<UploadLease> {
+        let stride = capacity / 4;
+        if vertices == 0 || vertices > stride {
+            // When: vertices exceed one slice, queue ordering protects the ordinary full-buffer write.
+            return None;
+        }
+        let busy = self.busy.get_or_insert_with(Default::default);
+        let available = !busy.load(Ordering::Relaxed) & 0b111;
+        if available == 0 {
+            // When: no slice is available, do not wait or allocate another buffer.
+            return None;
+        }
+        let index = available.trailing_zeros();
+        let bit = 1 << index;
+        busy.fetch_or(bit, Ordering::Relaxed);
+        Some(UploadLease { busy: Arc::clone(busy), bit, offset: (u64::from(index) + 1) * stride })
+    }
+
+    fn reset(&mut self) {
+        self.busy = None;
+    }
+}
+
+// Lifecycle: UploadLease clears its busy bit on drop after completion, cancellation or an aborted draw.
+impl Drop for UploadLease {
+    // Ordering: Relaxed clears only this lease's busy bit; completion never publishes a CPU payload.
+    fn drop(&mut self) {
+        self.busy.fetch_and(!self.bit, Ordering::Relaxed);
+    }
+}
 
 /// Create the shader-uniform buffer without initial contents.
 ///
-/// `draw_frame` writes the uniform before every draw, so no initial contents
-/// are needed. A plain `create_buffer` also keeps an invalid descriptor a
+/// `draw_frame` writes the uniform before the first nonempty draw and before
+/// drawing at a different surface size, so no initial contents are needed.
+/// A plain `create_buffer` also keeps an invalid descriptor a
 /// contained wgpu error: `create_buffer_init` maps the new buffer and panics
 /// through `expect` when that buffer is invalid.
 pub(super) fn create_uniform_buffer(
@@ -146,7 +196,10 @@ impl WeztermPipeline {
             mapped_at_creation: false,
         });
         self.index_buf = create_index_buffer(device, index_capacity, INDEX_BUFFER_USAGE);
+        self.vertex_initialized = false;
         self.vertex_capacity = vertex_capacity;
+        self.upload_slots.reset();
+        self.pending_upload = None;
         self.index_capacity = index_capacity;
         self.index_pattern_quads = 0;
         self.record_vertex_request();
@@ -226,7 +279,10 @@ impl WeztermPipeline {
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
+            self.vertex_initialized = false;
             self.vertex_capacity = cap;
+            self.upload_slots.reset();
+            self.pending_upload = None;
             self.record_vertex_request();
         }
         if indices > self.index_capacity {

@@ -534,6 +534,10 @@ fn refused_and_repeated_ticks_are_counted_as_ticks() {
     }
 }
 
+#[cfg(test)]
+#[path = "display_link_tests_pacing_tests.rs"]
+mod pacing_tests;
+
 /// The four input/output combinations, each with and without a valid permit, classify through the
 /// shared streaming predicate: the three streaming ones count a tick admission with a permit and a
 /// fallback at the ceiling without one; pure typing admits at once and moves neither counter.

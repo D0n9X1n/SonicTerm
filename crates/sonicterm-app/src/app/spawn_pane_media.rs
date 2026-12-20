@@ -3,7 +3,7 @@
 
 use sonicterm_vt::vt::{KittyAction, KittyCommand, MediaProtocol};
 
-use super::super::media::{apply_kitty, kitty_source_size, KittyOp};
+use super::super::media::{apply_kitty, kitty_source_size, KittyOp, MediaBatch};
 use super::super::media_decode_stats::{DecodeOutcome, DecodeTimer};
 use super::*;
 
@@ -76,13 +76,14 @@ pub(super) fn apply_batch_media<Decode>(
     handles: &PaneVtHandles,
     media_events: Vec<MediaEvent>,
     decode_media: &mut Decode,
+    batch: MediaBatch,
 ) -> (Vec<u8>, Vec<ImageCursorMove>)
 where
     Decode: FnMut(&MediaEvent) -> Option<InlineImage>,
 {
     let stats = handles.frame_counters.as_ref().map(|counters| &counters.vt.media);
     let mut timer = DecodeTimer::new(stats, Instant::now);
-    apply_batch_media_timed(handles, media_events, decode_media, &mut timer)
+    apply_batch_media_timed(handles, media_events, decode_media, batch, &mut timer)
 }
 
 /// [`apply_batch_media`] with the decode timer passed in, so a test can inject its clock. Every
@@ -91,6 +92,7 @@ pub(super) fn apply_batch_media_timed<Decode, Now>(
     handles: &PaneVtHandles,
     media_events: Vec<MediaEvent>,
     decode_media: &mut Decode,
+    batch: MediaBatch,
     timer: &mut DecodeTimer<'_, Now>,
 ) -> (Vec<u8>, Vec<ImageCursorMove>)
 where
@@ -154,12 +156,13 @@ where
             }
             KittyAction::Delete => KittyOp::Delete(command.clone()),
         };
-        merge_staged(handles, &mut staged);
+        merge_staged(handles, &mut staged, batch);
         let transmitted = matches!(operation, KittyOp::Transmit(..));
         let (message, removed) = {
             let mut images = handles.inline_images.lock();
             // The clock is read only while the counters are on, to time the store's hold.
             let locked_at = handles.frame_counters.as_ref().map(|_| Instant::now());
+            let previous = images.revision();
             let (message, mut removed) = apply_kitty(&mut images, operation);
             // Only a stored or placed image moves the cursor; a refusal leaves it where it is. The
             // held entry is the newest, read before the trim may drop it.
@@ -175,6 +178,7 @@ where
                 &mut images,
                 &handles.inline_media_charge,
             ));
+            images.record_batch(previous, batch);
             if let (Some(counters), Some(locked_at)) = (&handles.frame_counters, locked_at) {
                 // Recorded before the guard drops, so the sample is the whole critical section.
                 let held_us = u64::try_from(locked_at.elapsed().as_micros()).unwrap_or(u64::MAX);
@@ -196,20 +200,26 @@ where
             push_reply(&mut replies, &command, message);
         }
     }
-    merge_staged(handles, &mut staged);
+    merge_staged(handles, &mut staged, batch);
     (replies, moves)
 }
 
 /// Merge staged ordinary images into the pane's store, dropping evicted buffers after the lock.
-fn merge_staged(handles: &PaneVtHandles, staged: &mut Vec<InlineImage>) {
+fn merge_staged(handles: &PaneVtHandles, staged: &mut Vec<InlineImage>, batch: MediaBatch) {
     if staged.is_empty() {
         // When: staged is empty, no lock is taken.
         return;
     }
     let evicted = {
         let mut images = handles.inline_images.lock();
+        let previous = images.revision();
         images.append(staged);
-        super::super::media::trim_inline_images_charged(&mut images, &handles.inline_media_charge)
+        let removed = super::super::media::trim_inline_images_charged(
+            &mut images,
+            &handles.inline_media_charge,
+        );
+        images.record_batch(previous, batch);
+        removed
     };
     drop(evicted);
 }

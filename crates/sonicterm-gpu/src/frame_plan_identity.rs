@@ -49,6 +49,7 @@ impl WindowIdentity {
             subpixel_aa,
             background,
             style_rev,
+            device_generation,
             renderer_hash,
             overlay_active,
             cursor_cell,
@@ -83,6 +84,7 @@ impl WindowIdentity {
             subpixel_aa: previous_subpixel_aa,
             background: previous_background,
             style_rev: previous_style_rev,
+            device_generation: previous_device_generation,
             renderer_hash: previous_renderer_hash,
             overlay_active: previous_overlay_active,
             cursor_cell: previous_cursor_cell,
@@ -106,6 +108,7 @@ impl WindowIdentity {
                 || subpixel_aa != previous_subpixel_aa
                 || background != previous_background
                 || style_rev != previous_style_rev
+                || device_generation != previous_device_generation
                 || renderer_hash != previous_renderer_hash
                 || overlay_active != previous_overlay_active,
             tab_band: tab_hash != previous_tab_hash
@@ -131,6 +134,10 @@ impl PaneIdentity {
     pub(crate) fn classify(&self, previous: &Self) -> ChangeClass {
         let Self {
             id,
+            grid_identity,
+            screen_epoch,
+            size_generation,
+            scrollback_evicted,
             revision: _,
             dirty_generation: _,
             rect,
@@ -145,6 +152,10 @@ impl PaneIdentity {
         } = self;
         let Self {
             id: previous_id,
+            grid_identity: previous_grid_identity,
+            screen_epoch: previous_screen_epoch,
+            size_generation: previous_size_generation,
+            scrollback_evicted: previous_scrollback_evicted,
             revision: _,
             dirty_generation: _,
             rect: previous_rect,
@@ -159,6 +170,10 @@ impl PaneIdentity {
         } = previous;
         ChangeClass {
             full: id != previous_id
+                || grid_identity != previous_grid_identity
+                || screen_epoch != previous_screen_epoch
+                || size_generation != previous_size_generation
+                || scrollback_evicted != previous_scrollback_evicted
                 || rect != previous_rect
                 || cols != previous_cols
                 || rows != previous_rows
@@ -181,13 +196,19 @@ impl FrameKey {
     /// The key without its dirt fields, each pane's revision and dirty generation, which only say
     /// that rows changed. The completeness certificate compares scenes with it: a partial frame of the
     /// same scene adds its missing characters, and any other field change is a new scene.
-    pub(crate) fn scene(&self) -> Self {
-        let mut scene = self.clone();
-        for pane in &mut scene.panes {
-            pane.revision = 0;
-            pane.dirty_generation = 0;
+    pub(crate) fn scene(&self) -> FrameScene {
+        let Self { window, panes, metrics, padding, scrollbar_mode, degraded } = self;
+        FrameScene {
+            window: window.clone(),
+            panes: panes
+                .iter()
+                .map(|pane| PaneIdentity { revision: 0, dirty_generation: 0, ..*pane })
+                .collect(),
+            metrics: *metrics,
+            padding: *padding,
+            scrollbar_mode: *scrollbar_mode,
+            degraded: *degraded,
         }
-        scene
     }
 }
 

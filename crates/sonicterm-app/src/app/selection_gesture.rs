@@ -220,10 +220,11 @@ impl WindowState {
             self.cancel_local_selection();
             return false;
         };
-        let focus_change = self.begin_pointer_pane_focus_change(pane_id);
+        // The admitted press replaces the prior pane's selection in one edit, without a separate clear.
+        let focus_change = self.begin_pane_focus_change(pane_id);
         self.select_mode = mode;
         self.select_anchor = anchor.cell;
-        self.selection = Some(selection);
+        self.set_selection(Some(selection));
         let (row, col) = viewport_cell;
         self.pointer_gesture = Some(PointerGesture {
             owner: PointerGestureOwner::Local,
@@ -382,7 +383,10 @@ impl WindowState {
             mode: self.select_mode,
             selection: replacement,
         });
-        self.selection = Some(replacement);
+        // Motion within one word or line can refresh the drag memo without editing the range.
+        if self.selection != Some(replacement) {
+            self.set_selection(Some(replacement));
+        }
         self.select_anchor = rebased.cell;
         if let Some(gesture) = self.pointer_gesture.as_mut() {
             gesture.anchor = Some(SelectionAnchor { last_drag, ..rebased });

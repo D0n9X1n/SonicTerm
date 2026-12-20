@@ -255,6 +255,27 @@ impl Probe {
                 invalid_reason = Some(reason);
             }
         }
+        if status == Status::Valid {
+            if let Some(trace) = &self.matrix {
+                let problem =
+                    if settled { trace.problem() } else { Some("unsettled matrix session".into()) };
+                if let Some(problem) = problem {
+                    status = Status::Invalid;
+                    invalid_reason = Some(problem);
+                }
+            }
+        }
+        if status == Status::Valid && self.plan.variant == "startup" {
+            #[cfg(target_os = "macos")]
+            let complete = settled && self.launch.as_ref().is_some_and(|launch| launch.complete());
+            #[cfg(not(target_os = "macos"))]
+            let complete = false;
+            if !complete {
+                // When: startup has no complete trace, an early warm-pool barrier cannot stand in for it.
+                status = Status::Invalid;
+                invalid_reason = Some("incomplete startup evidence or unsettled session".into());
+            }
+        }
         // The same measurements progress.json records, copied rather than taken.
         let measured = self.measurements();
         RunResult {
@@ -309,6 +330,10 @@ impl Probe {
             "The App receives synthetic setup focus. GO also requires native X11 focus and window.has_focus(); native focus loss invalidates the measurement.".to_owned(),
             "Completion is proven only by the sentinel in the parsed grid; done/<role> files are never read.".to_owned(),
         ];
+        if self.plan.variant == "startup" {
+            notes.truncate(2);
+            notes.push("External creation is for the example process. A guarded native draw proves the role banner or controlled IME echo; the zsh prompt is observed separately in the grid.".into());
+        }
         if self.has_typing() {
             notes.push("Typing is a labelled proxy: one Ime::Commit per character, which skips keymap lookup and key encoding.".to_owned());
         }

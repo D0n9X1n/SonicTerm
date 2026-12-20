@@ -964,14 +964,18 @@ pub(crate) fn parse_and_collect_font_info(
         };
 
         let face = lib.face_from_locator(&locator)?;
-        if let Ok(variations) = face.variations() {
-            for parsed in variations {
-                font_info.push(parsed);
-            }
+        let flags =
+            // SAFETY: face owns a live FreeType record for the duration of this flag read.
+            unsafe { (*face.face).face_flags as u32 };
+        if flags & crate::ftwrap::FT_FACE_FLAG_MULTIPLE_MASTERS == 0 {
+            // A static face is already the base instance, so parse it without reopening.
+            font_info.push(ParsedFont::from_face(&face, locator)?);
+        } else if let Ok(variations) = face.variations() {
+            // When: variations succeeds, keep the named instances in FreeType order.
+            font_info.extend(variations);
         } else {
-            // When: `face.variations()` returns `Err`, parse the base face instead.
-            let parsed = ParsedFont::from_locator(&locator)?;
-            font_info.push(parsed);
+            // When: variations fails, reopen the base rather than trust a partial instance reset.
+            font_info.push(ParsedFont::from_locator(&locator)?);
         }
         Ok(())
     }

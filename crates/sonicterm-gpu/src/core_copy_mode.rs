@@ -97,61 +97,53 @@ impl GpuRenderer {
     /// Copy mode's selected range as one surface-pixel rectangle per visible row, on the shared
     /// snapped column edges; empty without an anchored range. The highlight quads and the
     /// selected-glyph recolor both read these rectangles, so they cover the same cells.
-    pub(crate) fn copy_mode_selection_rects(
+    pub(crate) fn copy_mode_selection_rects<'edges>(
         copy_mode: &CopyModeState,
-        grid: &Grid,
+        grid: GridRead<'_>,
         view_top_abs: u64,
         (origin_x, origin_y): (f32, f32),
         (cell_w, cell_h): (f32, f32),
-        snapped_cell_x: &[f32],
-    ) -> Vec<(f32, f32, f32, f32)> {
-        let raw_fallback = snapped_cell_x.is_empty();
-        let mut rects = Vec::new();
-        let Some((start, end)) = copy_mode.selected_range() else {
-            // When: `copy_mode.selected_range()` is None, copy mode has no anchored selection.
-            return rects;
-        };
-        for row_abs in start.1..=end.1 {
-            let Some(visible_row) = Self::viewport_relative_row(row_abs, view_top_abs, grid.rows)
-            else {
-                // When: `viewport_relative_row` is None — a selection may
-                // span scrollback, so off-screen rows are skipped.
-                continue;
-            };
-            let col_a = if row_abs == start.1 {
-                start.0
-            } else {
-                // When: `row_abs != start.1` — an interior or final row,
-                // which starts at column 0, not the selection anchor.
-                0
-            }
-            .min(grid.cols as usize);
-            let col_b = if row_abs == end.1 {
-                end.0.min(grid.cols.saturating_sub(1) as usize)
-            } else {
-                // When: `row_abs != end.1` — an interior row of a
-                // multi-row selection, which runs to the right edge.
-                grid.cols.saturating_sub(1) as usize
-            };
-            if col_b < col_a {
-                // When: `col_b < col_a` — an empty span on this row, which
-                // would still push a zero-width quad into the buffer.
-                continue;
-            }
-            let end_exclusive = col_b + 1;
-            let (x, w) = if raw_fallback {
-                (origin_x + col_a as f32 * cell_w, (end_exclusive - col_a) as f32 * cell_w)
-            } else {
-                // When: `!raw_fallback` — a real snapped-edge cache, so the
-                // quad takes device-pixel edges shared with glyph cells.
-                let cache_end = end_exclusive.min(snapped_cell_x.len() - 1);
-                let lo = snapped_cell_x[col_a];
-                let hi = snapped_cell_x[cache_end];
-                (lo, hi - lo)
-            };
-            rects.push((x, origin_y + f32::from(visible_row) * cell_h, w, cell_h));
-        }
-        rects
+        snapped_cell_x: &'edges [f32],
+    ) -> impl Iterator<Item = (f32, f32, f32, f32)> + 'edges {
+        let rows = grid.rows();
+        let cols = usize::from(grid.cols());
+        let selection = copy_mode.selected_range().filter(|_| rows != 0 && cols != 0);
+        selection.into_iter().flat_map(move |(start, end)| {
+            // Clip the walk, not the endpoints: only the true first and last rows are partial.
+            let bottom = view_top_abs.saturating_add(u64::from(rows - 1));
+            let visible = (start.1 as u64).max(view_top_abs)..=(end.1 as u64).min(bottom);
+            visible.filter_map(move |row_abs| {
+                #[cfg(test)]
+                core_copy_mode_tests::ROW_VISITS.set(core_copy_mode_tests::ROW_VISITS.get() + 1);
+                let first = if row_abs == start.1 as u64 {
+                    start.0.min(cols)
+                } else {
+                    // When: row_abs follows start, selection resumes at the left edge.
+                    0
+                };
+                let last = if row_abs == end.1 as u64 {
+                    end.0.min(cols - 1)
+                } else {
+                    // When: row_abs precedes end, selection includes the last grid cell.
+                    cols - 1
+                };
+                if last < first {
+                    // When: last precedes first, no selected cell remains on this row after clamping.
+                    return None;
+                }
+                let exclusive = last + 1;
+                let (left, width) = if snapped_cell_x.is_empty() {
+                    (origin_x + first as f32 * cell_w, (exclusive - first) as f32 * cell_w)
+                } else {
+                    // When: snapped_cell_x has edges, match the glyph cells at fractional pitch.
+                    let cache_end = exclusive.min(snapped_cell_x.len() - 1);
+                    let left = snapped_cell_x[first];
+                    (left, snapped_cell_x[cache_end] - left)
+                };
+                let slot = (row_abs - view_top_abs) as u16;
+                Some((left, origin_y + f32::from(slot) * cell_h, width, cell_h))
+            })
+        })
     }
 }
 
@@ -160,9 +152,9 @@ impl GpuRenderer {
     /// copy-mode coordinates translated into viewport-relative rows.
     #[doc(hidden)]
     #[allow(clippy::too_many_arguments)]
-    pub fn emit_copy_mode_quads(
+    pub fn emit_copy_mode_quads<'grid>(
         copy_mode: &CopyModeState,
-        grid: &Grid,
+        grid: impl Into<GridRead<'grid>>,
         view_top_abs: u64,
         origin_x: f32,
         origin_y: f32,
@@ -175,6 +167,7 @@ impl GpuRenderer {
         quads: &mut Vec<QuadInstance>,
         snapped_cell_x: &[f32],
     ) -> Option<(f32, f32)> {
+        let grid = grid.into();
         // derive selection-row x/w and copy-cursor cx from the
         // shared snapped-edge cache so copy-mode overlays share
         // device-pixel edges with adjacent glyph cells at fractional
@@ -204,8 +197,9 @@ impl GpuRenderer {
             return None;
         }
 
-        let visible_row = Self::viewport_relative_row(copy_mode.cursor.1, view_top_abs, grid.rows)?;
-        let copy_col = copy_mode.cursor.0.min(grid.cols.saturating_sub(1) as usize);
+        let visible_row =
+            Self::viewport_relative_row(copy_mode.cursor.1, view_top_abs, grid.rows())?;
+        let copy_col = copy_mode.cursor.0.min(grid.cols().saturating_sub(1) as usize);
         let (cx, cw) = if raw_fallback {
             (origin_x + copy_col as f32 * cell_w, cell_w)
         } else {

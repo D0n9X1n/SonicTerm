@@ -321,7 +321,7 @@ fn a_close_after_a_large_backlog_still_finds_a_late_match() {
     // Scanning starts after a marker row, so the forward scan, not a tail read, must reach the match.
     entry.parser.lock().advance(b"START\r\n");
     let mut condition = regex_wait("LATE", LONG_RECHECK);
-    let start = read_pane(&entry.parser, ReadMode::Tail, ReadLimits::clamped(None, None));
+    let start = read_pane(&entry, ReadMode::Tail, ReadLimits::clamped(None, None));
     condition.after = Some(start.lines.last().expect("the marker row").row);
     let mut bytes = Vec::new();
     for row in 0..1_000 {

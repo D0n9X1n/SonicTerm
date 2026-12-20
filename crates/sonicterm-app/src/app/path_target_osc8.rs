@@ -9,7 +9,7 @@ pub(super) fn hyperlink_label(
 ) -> LinkLabel {
     use sonicterm_render_model::inputs::MAX_HOVERED_URL_SPANS;
     let spans = cells.spans();
-    let last_row = frame.grid().rows.saturating_sub(1);
+    let last_row = frame.grid().rows().saturating_sub(1);
     let mut complete = spans.len() < MAX_HOVERED_URL_SPANS
         && spans.first().is_some_and(|span| span.row > 0)
         && spans.last().is_some_and(|span| span.row < last_row);
@@ -95,7 +95,7 @@ pub(super) fn hyperlink_hover_cells(
         let (_, upper) = cells_at(upper_row)?;
         let (_, below) = cells_at(lower.row)?;
         let (left, right) =
-            shared_pane_columns(&upper, &below, grid.cols, lower.start_col, lower.end_col);
+            shared_pane_columns(&upper, &below, grid.cols(), lower.start_col, lower.end_col);
         if lower.start_col - left > LINK_CONTINUATION_INDENT
             || !(left..lower.start_col).all(|column| is_blank(below.get(usize::from(column))))
         {
@@ -114,7 +114,7 @@ pub(super) fn hyperlink_hover_cells(
         let (_, above) = cells_at(upper.row)?;
         let (_, lower) = cells_at(upper.row + 1)?;
         let (left, right) =
-            shared_pane_columns(&above, &lower, grid.cols, upper.start_col, upper.end_col);
+            shared_pane_columns(&above, &lower, grid.cols(), upper.start_col, upper.end_col);
         if right - upper.end_col > LINK_CONTINUATION_MARGIN
             || !(upper.end_col..right).all(|column| is_blank(above.get(usize::from(column))))
         {
@@ -129,7 +129,7 @@ pub(super) fn hyperlink_hover_cells(
         }
         fragment(upper.row + 1, first_visible)
     };
-    if pointed_row >= grid.rows {
+    if pointed_row >= grid.rows() {
         // When: pointed_row is outside the viewport, never project retained scrollback as visible geometry.
         return None;
     }
@@ -144,7 +144,7 @@ pub(super) fn hyperlink_hover_cells(
             break;
         }
         let soft_wrapped = (first.start_col == 0 && incoming_wrap)
-            .then(|| fragment(first.row - 1, grid.cols.checked_sub(1)?))
+            .then(|| fragment(first.row - 1, grid.cols().checked_sub(1)?))
             .flatten();
         let predecessor =
             soft_wrapped.or_else(|| pane_continuation.then_some(first).and_then(pane_predecessor));
@@ -157,11 +157,11 @@ pub(super) fn hyperlink_hover_cells(
     }
     while spans.len() < MAX_HOVERED_URL_SPANS {
         let last = *spans.last()?;
-        if last.row + 1 >= grid.rows {
+        if last.row + 1 >= grid.rows() {
             // When: last.row is the viewport's final row, no visible row below can continue this occurrence.
             break;
         }
-        let soft_wrapped = (last.end_col == grid.cols)
+        let soft_wrapped = (last.end_col == grid.cols())
             .then(|| fragment(last.row + 1, 0))
             .flatten()
             .filter(|(_, wrap)| *wrap);

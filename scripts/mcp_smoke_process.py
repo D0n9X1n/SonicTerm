@@ -368,9 +368,9 @@ class UnixContainment:
                     self.sessions[row.sid] = leader.start if leader is not None else None
             return {member for member in owned if not table[member].state.startswith("Z")}
 
-    def walk(self) -> bool:
-        """One tracker walk (tree and sessions); False when the table could not be read."""
-        table = self._read(None)
+    def walk(self, *, include_marker: bool = False) -> bool:
+        """Track tree and sessions, optionally finding marked launches outside the tree. False on read failure."""
+        table = self._read(self.token if include_marker else None)
         if table is None:
             return False
         self._attribute(table)

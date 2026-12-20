@@ -289,7 +289,7 @@ const GATED_METHODS: &[&str] = &[
     "rebuild_glyph_upload_if_needed",
     "rebuild_image_upload_if_needed",
     "allocator_snapshot",
-    "render_releasing",
+    "render_from_read",
     "present_software_frame",
     "present_wgpu_frame",
     "probe_surface_availability",

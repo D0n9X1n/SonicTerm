@@ -373,6 +373,147 @@ fn unbracketed_output_flushes_on_size_age_quiet_and_disconnect() {
     assert_eq!(sends.len(), 4, "a disconnect flushes pending output");
 }
 
+/// Sub-quiet batches keep one burst pending. The worker must not schedule a quiet wake past
+/// the oldest byte's age limit, even if the next wait is computed at or beyond that limit.
+#[test]
+fn unbracketed_pending_age_bounds_the_scheduled_quiet_wait() {
+    let (_pane, handles) = pane_and_worker_handles();
+    let mut flush = OutputFlush::new(1, &handles);
+    let mut sends = Vec::new();
+    let start = test_base();
+    let at = |micros| start + Duration::from_micros(micros);
+    let waits = [0, 2_000, 4_000, 5_000, 6_000, 7_000, 7_999].map(|micros| {
+        worker_step(&handles, &mut flush, b"x", at(micros), &mut sends);
+        flush.wait(at(micros))
+    });
+    assert!(sends.is_empty(), "no quiet gap or age threshold during the burst");
+    // No new batch: after_batch would itself flush at the limit, hiding an overdue wait.
+    let due = [8_000, 8_001].map(|micros| flush.wait(at(micros)));
+    assert_eq!(waits, [3_000, 3_000, 3_000, 3_000, 2_000, 1_000, 1].map(Duration::from_micros));
+    assert_eq!(due, [Duration::ZERO; 2]);
+    flush.on_quiet(&handles, at(8_001), || sends.push(0));
+    assert_eq!(sends.len(), 1);
+    assert_eq!(flush.wait(at(8_001)), PANE_IDLE_WAIT);
+    flush.on_quiet(&handles, at(8_001), || panic!("idle worker sent twice"));
+}
+
+/// An inconsistent deadline tag yields the expired fallback, not a cacheable deadline.
+/// An epoch with the same published low bits must also replace a valid earlier hold.
+#[test]
+fn held_deadline_rechecks_a_missing_tag_and_a_full_epoch_change() {
+    let (_pane, handles) = pane_and_worker_handles();
+    let mut flush = OutputFlush::new(7, &handles);
+    flush.sync_latch.set = true;
+    flush.sync_latch.epoch = 1;
+    let start = test_base();
+    let deadline = stored_deadline(start);
+    handles.sync_deadline_word.store(pack_sync_deadline(2, deadline), Ordering::Relaxed);
+    handles.sync_word.store(3, Ordering::Release); // Set bit and published epoch one.
+    flush.refresh_hold(&handles);
+    assert_eq!(flush.held, Some((1, crate::app::sync_clock::origin())));
+    handles.sync_deadline_word.store(pack_sync_deadline(1, deadline), Ordering::Relaxed);
+    flush.refresh_hold(&handles);
+    assert_eq!(flush.held, Some((1, deadline)));
+    let next = 1 + (1 << 31);
+    let later = stored_deadline(start + Duration::from_secs(1));
+    flush.sync_latch.epoch = next;
+    handles.sync_deadline_word.store(pack_sync_deadline(next, later), Ordering::Relaxed);
+    flush.refresh_hold(&handles);
+    assert_eq!(flush.held, Some((next, later)));
+}
+
+/// A quiet burst hands the token back to the idle worker. The next burst resets and reopens
+/// in one batch; its terminal tail must reach the owner on either side of acknowledgement.
+/// Only the first batch of each held epoch needs to decode its fixed deadline.
+#[test]
+fn held_bursts_read_one_deadline_per_epoch_and_deliver_the_disconnect_tail() {
+    use crate::app::{output_event::OutputEvent, redraw::FrameSettlement};
+
+    let mut reads = Vec::new();
+    for acknowledge_first in [false, true] {
+        let mut app = App::new(Theme::default(), Config::default(), Keymap::default())
+            .with_capture_staging_pool(CaptureStagingPool::new())
+            .with_inline_media_pool(crate::app::media::InlineMediaPool::new());
+        let pane_id = app.__test_seed_tab("burst");
+        let owner = app.registry.main_window_id.unwrap();
+        let pane = &app.registry.windows[&owner].panes[&pane_id];
+        *pane.redraw_target.lock() = Some(owner);
+        let handles = PaneVtHandles::from_pane_state(pane).with_pane_id(pane_id);
+        let mut flush = OutputFlush::new(pane_id, &handles);
+        let event = OutputEvent::Pane { window_id: owner, pane_id };
+        let mut queued = Vec::new();
+        let start = test_base();
+        HOLD_DEADLINE_READS.set(0);
+        echo_worker_step(&handles, &mut flush, b"a", start, &mut queued);
+        echo_worker_step(&handles, &mut flush, b"b", start, &mut queued);
+        assert!(queued.is_empty());
+        let quiet = start + crate::app::PTY_REDRAW_QUIESCENT;
+        flush.on_quiet(&handles, quiet, || queued.extend(echo_flush(&handles, quiet, true)));
+        assert_eq!(queued, [owner]);
+        assert_eq!(flush.wait(quiet), PANE_IDLE_WAIT);
+        flush.on_quiet(&handles, quiet, || panic!("idle worker sent twice"));
+        app.service_output_event(event, quiet);
+        let snapshot = app.snapshot_window_redraw_at(owner, quiet).unwrap();
+        app.finish_window_redraw(owner, &snapshot, FrameSettlement::Presented, quiet);
+        assert_eq!(app.registry.windows[&owner].panes[&pane_id].observed_output_generation, 2);
+        assert!(!handles.output_outstanding.load(Ordering::Acquire));
+        assert_eq!(HOLD_DEADLINE_READS.get(), 0);
+        queued.clear();
+
+        let opened = quiet + Duration::from_millis(1);
+        let first_deadline = stored_deadline(opened);
+        for bytes in [b"\x1b[?2026hc".as_slice(), b"d", b"\x1b[?2026he"] {
+            echo_worker_step(&handles, &mut flush, bytes, opened, &mut queued);
+            assert_eq!(flush.held, Some((1, first_deadline)));
+        }
+        assert!(queued.is_empty());
+        let first_reads = HOLD_DEADLINE_READS.get();
+        let reopened = opened + Duration::from_millis(10);
+        echo_worker_step(&handles, &mut flush, b"\x1b[?2026lf\x1b[?2026hg", reopened, &mut queued);
+        assert_eq!(queued, [owner], "a reset releases once even when the batch reopens");
+        assert_eq!(handles.sync_resets.load(Ordering::Relaxed), 1);
+        assert_eq!(flush.held, Some((2, stored_deadline(reopened))));
+        assert_eq!(handles.output_generation.load(Ordering::Acquire), 6);
+        assert!(handles.output_outstanding.load(Ordering::Acquire));
+        if acknowledge_first {
+            app.service_output_event(event, reopened);
+            assert!(!handles.output_outstanding.load(Ordering::Acquire));
+            queued.clear();
+        }
+
+        // The old deadline is past, but the replacement epoch still holds until disconnect.
+        let tail = first_deadline + Duration::from_millis(1);
+        for bytes in [b"h", b"i"] {
+            echo_worker_step(&handles, &mut flush, bytes, tail, &mut queued);
+        }
+        flush.on_quiet(&handles, tail, || panic!("released on the previous deadline"));
+        assert_eq!(queued.len(), usize::from(!acknowledge_first));
+        assert_eq!(flush.wait(tail), stored_deadline(reopened) - tail);
+        let second_reads = HOLD_DEADLINE_READS.get() - first_reads;
+        let mut final_flush = None;
+        flush.on_disconnect(|| {
+            final_flush = Some(handles.output_generation.load(Ordering::Acquire));
+            queued.extend(echo_flush(&handles, tail, true));
+        });
+        assert_eq!(final_flush, Some(8), "even a suppressed send must publish the tail");
+        flush.on_disconnect(|| panic!("disconnect replayed the tail"));
+        assert_eq!(queued, [owner], "one pending event must cover all terminal output");
+        assert!(handles.output_outstanding.load(Ordering::Acquire));
+        app.service_output_event(event, tail);
+        assert!(!handles.output_outstanding.load(Ordering::Acquire));
+        let snapshot = app.snapshot_window_redraw_at(owner, tail).unwrap();
+        let captured = snapshot.panes.as_ref().expect("guarded capture records live generations");
+        assert_eq!(captured.len(), 1);
+        assert_eq!((captured[0].id, captured[0].generation), (pane_id, 8));
+        assert_eq!(handles.change_signal.sequence(), 8);
+        let parser = handles.parser.lock();
+        let text: String = parser.grid().row(0).iter().take(9).map(|cell| cell.ch).collect();
+        assert_eq!(text, "abcdefghi");
+        reads.push((acknowledge_first, first_reads, second_reads));
+    }
+    assert_eq!(reads, [(false, 1, 1), (true, 1, 1)], "one deadline read per held epoch");
+}
+
 /// While a synchronized update is open the worker keeps parsing but sends nothing, past 128 KiB
 /// and past 8 ms of pending age, and waits only until the update's deadline; the reset sends
 /// exactly one output event and the worker returns to idle.

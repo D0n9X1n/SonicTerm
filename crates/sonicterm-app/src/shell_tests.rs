@@ -163,8 +163,8 @@ fn runtime_smoke_uses_clean_shell_startup_without_replacing_home() {
             "{checkout}"
         );
     }
-    assert!(MAIN.contains("self.pane_spawn_opts(pane_id, launch, frame_counters.is_some())"));
-    assert!(CHILD.contains("self.pane_spawn_opts(pane_id, launch, frame_counters.is_some())"));
+    assert!(MAIN.contains("self.pane_spawn_opts(pane_id, launch)"));
+    assert!(CHILD.contains("self.pane_spawn_opts(pane_id, launch)"));
     assert!(!MAIN.contains("set_var(\"HOME\""));
     assert!(!CHILD.contains("set_var(\"HOME\""));
 }

@@ -645,12 +645,20 @@ impl Probe {
         if typing.typed >= typing.chars {
             return None;
         }
-        let target = echo_target(origin, typing.cols, typing.typed);
+        let mut target = echo_target(origin, typing.cols, typing.typed);
+        if self.plan.matrix.is_some_and(scenarios::MatrixCell::duplex) {
+            // When: the duplex writer owns the foreground, each indexed echo reuses its fixed band.
+            target.abs_row = origin.0;
+            target.col = 4;
+        }
         let (pane, identity) = (typing.pane, typing.identity);
         typing.typed += 1;
         let last = typing.typed == typing.chars;
         // A sample with no candidate by the next injection is unattributed.
         self.close_sample(UnattributedReason::NoCandidate);
+        if self.matrix.is_some() {
+            self.matrix_before_input(pane, &target);
+        }
         // The timeline is armed before the injection instant is read, so the arm is outside the sample.
         let timeline = SampleTimeline::arm(
             &mut self.app,

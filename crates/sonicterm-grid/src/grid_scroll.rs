@@ -1,4 +1,22 @@
+use std::iter::repeat_n;
+
 use super::*;
+
+impl RowSlot {
+    /// Reuse a unique buffer, or replace a pinned row without copying any of its discarded cells.
+    fn recycle(&mut self, cols: usize, fill: Cell, allocations: &mut u64) {
+        if let Some(line) = self.unique() {
+            if line.clear_for_reuse(cols) {
+                *allocations = allocations.saturating_add(1);
+            }
+            line.resize(cols, fill);
+        } else {
+            // When: another owner still reads this line, the blank needs its own buffer.
+            *self = Self::Owned(Line::flat_filled(cols, fill));
+            *allocations = allocations.saturating_add(1);
+        }
+    }
+}
 
 impl Grid {
     /// Scroll the visible region up by `line_count` lines, pushing the topmost rows
@@ -6,9 +24,8 @@ impl Grid {
     ///
     /// This is O(n) in `line_count` (the number of lines scrolled) rather than
     /// O(rows × cols): `pop_front` rotates the visible deque's ring head. With
-    /// scrollback disabled or already at capacity, an existing row is recycled
-    /// as the new blank line. While scrollback is still growing, the popped row
-    /// enters history and a new blank [`Line`] is allocated.
+    /// scrollback disabled or already at capacity, an unpinned row can be recycled
+    /// as the new blank line. Pinned rows stay readable by their captured views.
     pub fn scroll_up(&mut self, line_count: u16) {
         self.scroll_up_with(line_count, Cell::default());
     }
@@ -24,35 +41,27 @@ impl Grid {
             return;
         }
         let changed_at = self.next_content_seq();
-        for _ in 0..line_count {
+        // repeat_n moves the original fill into the last row so one cell keeps its owned marks.
+        for fill in repeat_n(fill, line_count) {
             let Some(mut row) = self.visible.pop_front() else {
                 // When: the visible deque pop returns `None`, stop rather than inventing rows.
                 break;
             };
             self.lines_scrolled = self.lines_scrolled.saturating_add(1);
-            // A line assigned through `row_mut` can carry an older stamp than its position;
-            // keep the newer one so history still reports the change once the row leaves.
-            if let Some(stamp) = self.row_content_seq.pop_front() {
-                row.set_content_seq(row.content_seq().max(stamp));
-            }
-            // With scrollback disabled, recycle the row as the new blank line.
-            // Absolute row numbers stay fixed, so all visible positions are
-            // restamped after the rotation below.
+            let stamp = self.row_content_seq.pop_front();
             if self.scrollback_limit == 0 {
-                // When: `self.scrollback_limit == 0`, recycle the row into the visible grid.
-                for cell in row.iter_mut() {
-                    *cell = fill.clone();
-                }
-                row.resize(cols, fill.clone());
-                row.set_soft_wrapped_from_previous(false);
-                row.set_content_seq(changed_at);
+                // When: scrollback_limit is zero, recycle without copying the ejected contents or stamp.
+                row.recycle(cols, fill, &mut self.row_storage_allocs);
                 self.visible.push_back(row);
                 self.row_content_seq.push_back(changed_at);
                 continue;
             }
-            // Store the ejected row compactly: a uniform row as one cluster, otherwise its cells up
-            // to the last that differs from its fill. Either releases the row's old buffer.
-            let released = row.compress_releasing().or_else(|| row.try_trim());
+            // An assignment through row_mut can replace the line's stamp. Do not detach a shared
+            // row to store a stamp it already has, or just to compress it for history.
+            if let Some(stamp) = stamp.filter(|stamp| *stamp > row.read().content_seq()) {
+                row.scroll_edit(&mut self.row_storage_allocs).set_content_seq(stamp);
+            }
+            let released = row.unique().and_then(Line::compact_for_history);
             if released.is_some() {
                 // the row was compressed or trimmed, its new small buffer is one allocation.
                 self.row_storage_allocs = self.row_storage_allocs.saturating_add(1);
@@ -63,9 +72,8 @@ impl Grid {
                     // history is at capacity, drop its oldest row; that frees, not allocates.
                     drop(self.drain_scrollback_prefix(1));
                 }
-                // Every released cell is a copy of the ejected row's fill (a trim moves out the stored
-                // prefix, a compression keeps the whole uniform row), so when that fill is the scroll's
-                // fill the copies are kept and only the missing columns are cloned below.
+                // Trims and runs leave only copies of the ejected fill, so a matching scroll
+                // fill needs clones only for the missing columns.
                 let mut cells = cells;
                 debug_assert!(cells.windows(2).all(|pair| pair[0] == pair[1]));
                 if !cells.first().is_some_and(|cell| crate::line::same_as_fill(cell, &fill)) {
@@ -78,26 +86,23 @@ impl Grid {
                     cells.reserve_exact(cols - cells.len());
                     self.row_storage_allocs = self.row_storage_allocs.saturating_add(1);
                 }
-                Line::from_flat(cells)
+                cells.resize(cols, fill);
+                RowSlot::Owned(Line::from_flat(cells))
             } else if self.scrollback.len() >= self.scrollback_limit {
                 // When: `self.scrollback.len() >= self.scrollback_limit` with nothing released, recycle the oldest row unread.
                 let oldest = self.drain_scrollback_prefix(1).next();
                 // PANIC: safe — `len >= limit >= 1` here (limit == 0 handled above), and a non-empty
                 // VecDeque always yields `Some`. `>=` holds an over-limit history steady.
                 let mut recycled = oldest.unwrap();
-                if recycled.clear_for_reuse(cols) {
-                    // the recycled row was compact or too narrow, its new buffer allocated.
-                    self.row_storage_allocs = self.row_storage_allocs.saturating_add(1);
-                }
+                recycled.recycle(cols, fill, &mut self.row_storage_allocs);
                 recycled
             } else {
                 // When: history is below capacity and nothing was released, allocate a blank row.
                 self.row_storage_allocs = self.row_storage_allocs.saturating_add(1);
-                Line::from_flat(Vec::with_capacity(cols))
+                RowSlot::Owned(Line::flat_filled(cols, fill))
             };
-            blank.resize(cols, fill.clone());
             self.scrollback.push_back(row);
-            blank.set_content_seq(changed_at);
+            blank.edit().set_content_seq(changed_at);
             self.visible.push_back(blank);
             self.row_content_seq.push_back(changed_at);
         }
@@ -111,7 +116,7 @@ impl Grid {
             // newly blank row at the bottom.
             for (row_seq, row) in self.row_content_seq.iter_mut().zip(self.visible.iter_mut()) {
                 *row_seq = changed_at;
-                row.set_content_seq(changed_at);
+                row.stamp_live_position(changed_at);
             }
         }
         // Enforce the retained budget on the scroll path, amortized.
@@ -169,17 +174,13 @@ impl Grid {
             return;
         }
         self.invalidate_input_on_row_move(0, rows - 1);
-        for _ in 0..line_count {
+        for fill in repeat_n(fill, line_count) {
             // Drop bottom row, recycle it as the new blank top row.
             let Some(mut row) = self.visible.pop_back() else {
                 // When: the visible deque pop returns `None`, stop rather than inventing rows.
                 break;
             };
-            for cell in row.iter_mut() {
-                *cell = fill.clone();
-            }
-            row.resize(cols, fill.clone());
-            row.set_soft_wrapped_from_previous(false);
+            row.recycle(cols, fill, &mut self.row_storage_allocs);
             self.visible.push_front(row);
         }
         self.clear_soft_wraps_in_visible_range(0, rows);
@@ -247,26 +248,14 @@ impl Grid {
             return;
         }
         self.invalidate_input_on_row_move(top_i, bot_i);
-        // Shift content up by `line_count` within the region.
-        for row in top_i..=bot_i {
-            let src = row + line_count;
-            if src <= bot_i {
-                self.visible.swap(row, src);
-            } else {
-                // When: `src > bot_i`, clear the exposed destination with no source row.
-                // Clear rows that have no source.
-                for cell in self.visible[row].iter_mut() {
-                    *cell = fill.clone();
-                }
-            }
-        }
-        // Some rows ended up with stale data after the swaps in the
-        // bottom `line_count` slots — explicitly clear them.
         let blank_start = bot_i + 1 - line_count;
-        for line in self.visible.range_mut(blank_start..=bot_i) {
-            for cell in line.iter_mut() {
-                *cell = fill.clone();
-            }
+        for row in top_i..blank_start {
+            self.visible.swap(row, row + line_count);
+        }
+        for (slot, fill) in
+            self.visible.range_mut(blank_start..=bot_i).zip(repeat_n(fill, line_count))
+        {
+            slot.recycle(self.cols as usize, fill, &mut self.row_storage_allocs);
         }
         let bottom = bottom.min(self.rows.saturating_sub(1));
         self.clear_soft_wraps_in_visible_range(top_i, bot_i.saturating_add(2));
@@ -303,26 +292,14 @@ impl Grid {
             return;
         }
         self.invalidate_input_on_row_move(top_i, bot_i);
-        // Shift content down by `line_count` within the region (work from the
-        // bottom so we don't clobber sources).
-        let mut row = bot_i + 1;
-        while row > top_i {
-            row -= 1;
-            if row >= top_i + line_count {
-                let src = row - line_count;
-                self.visible.swap(row, src);
-            } else {
-                // When: `row < top_i + line_count`, clear the exposed destination with no source row.
-                for cell in self.visible[row].iter_mut() {
-                    *cell = fill.clone();
-                }
-            }
+        // Shift from the bottom so each source is consumed before it can be overwritten.
+        for row in (top_i + line_count..=bot_i).rev() {
+            self.visible.swap(row, row - line_count);
         }
-        // Clear the top `line_count` rows of the region.
-        for line in self.visible.range_mut(top_i..(top_i + line_count).min(bot_i + 1)) {
-            for cell in line.iter_mut() {
-                *cell = fill.clone();
-            }
+        for (slot, fill) in
+            self.visible.range_mut(top_i..top_i + line_count).zip(repeat_n(fill, line_count))
+        {
+            slot.recycle(self.cols as usize, fill, &mut self.row_storage_allocs);
         }
         let bottom = bottom.min(self.rows.saturating_sub(1));
         self.clear_soft_wraps_in_visible_range(top_i, bot_i.saturating_add(2));

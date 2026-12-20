@@ -3,6 +3,291 @@
 use super::super::event_loop_tests::*;
 use super::*;
 
+// Follow actual owner deadlines for a fixed interval. Do not inject ticks at the
+// display rate: a parked window has no such ticks. Count a sibling's genuine wake
+// separately from the owner's deadlines and from process maintenance.
+fn projected_idle_interval(app: &mut App, owner: WindowId, peer: WindowId, start: Instant) {
+    use crate::app::{
+        redraw::{redraw_dispatch_tests::set_fake_now, DueCause},
+        window_state::window_redraw_requests_for as asks,
+    };
+    use winit::event::StartCause;
+    let until = start + Duration::from_secs(60);
+    let prior = [owner, peer].map(|id| asks(&app.registry.windows[&id]));
+    let wakes = app.frame_counters.as_ref().unwrap().wake_resume_time;
+    let mut now = start;
+    let mut timers = [0usize; 2];
+    let mut owner_wakes = 0;
+    loop {
+        app.redraw_due = app.refresh_frame_due_work_at(now);
+        let Some(next) = app
+            .redraw_due
+            .iter()
+            .map(|work| work.deadline)
+            .min()
+            .filter(|deadline| *deadline <= until)
+        else {
+            break;
+        };
+        assert!(next > now, "stale timer at {now:?}: {:?}", app.redraw_due);
+        let mut wakes_owner = false;
+        for work in app.redraw_due.iter().filter(|work| work.deadline == next) {
+            if let Some(id) = work.owner {
+                assert_eq!(work.cause, DueCause::Scrollbar);
+                assert!(id == owner || id == peer);
+                timers[usize::from(id == peer)] += 1;
+                wakes_owner |= id == owner;
+            }
+        }
+        owner_wakes += usize::from(wakes_owner);
+        let wake = StartCause::ResumeTimeReached { start: now, requested_resume: next };
+        set_fake_now(next);
+        app.note_frame_wake(&wake);
+        app.service_resume_time(&wake);
+        now = next;
+    }
+    set_fake_now(until);
+    let requests = [owner, peer].map(|id| asks(&app.registry.windows[&id]));
+    let requests = [requests[0] - prior[0], requests[1] - prior[1]];
+    let total_wakes = app.frame_counters.as_ref().unwrap().wake_resume_time - wakes;
+    eprintln!("projected_idle 60s owner={owner:?} owner/peer timers={timers:?} requests={requests:?} owner wakes={owner_wakes} total timer wakes={total_wakes}");
+    assert!(total_wakes >= 1, "visible peer must wake for its scrollbar");
+    assert_eq!((timers, requests, owner_wakes), ([0, 1], [0, 1], 0));
+}
+
+// A real publication and a full active receipt must cross the very first admitted
+// lend. No stale redraw, extra adoption or second attempt can repair missing text.
+fn projected_idle_reveal(app: &mut App, owner: WindowId, pane_id: u64) {
+    use crate::app::redraw::redraw_dispatch_tests::counters_of;
+    use sonicterm_gpu::core::{FrameOutcome, PresentOutcome};
+    use sonicterm_render_model::{AckReceipt, AckRows, SnapshotSource};
+    let outer = sonicterm_ui::pane::Rect::new(0.0, 0.0, 800.0, 480.0);
+    assert_eq!(counters_of(app, owner).attempts, 0);
+    assert_eq!(app.registry.windows[&owner].panes[&pane_id].observed_output_generation, 0);
+    assert!(app.admit_installed_redraw(owner));
+    let frame = app.capture_display_frame(owner, outer).unwrap().expect("first revealed frame");
+    assert_eq!(frame.entries.len(), 1);
+    assert_eq!(frame.entries[0].view.output_generation, 2);
+    let mut posts = Vec::new();
+    let outcome = app
+        .present_projected(
+            owner,
+            &frame,
+            &Default::default(),
+            &Default::default(),
+            |app, source| {
+                assert!(app.registry.windows[&owner]
+                    .tabs
+                    .active()
+                    .unwrap()
+                    .title
+                    .contains("latest title"));
+                source.lend(|panes| {
+                    let pane = &panes[0];
+                    assert_eq!(pane.id, pane_id);
+                    assert!(pane.is_active);
+                    let line = pane.grid.row_at_abs(0).unwrap();
+                    assert!(line.iter().take(6).map(|cell| cell.ch).eq("latest".chars()));
+                    FrameOutcome {
+                        outcome: PresentOutcome::Presented,
+                        receipts: vec![AckReceipt::from_read(0, pane.id, pane.grid, AckRows::All)],
+                    }
+                })
+            },
+            |id, ticket| {
+                posts.push((id, ticket));
+                true
+            },
+        )
+        .unwrap();
+    assert!(matches!(outcome, Some(PresentOutcome::Presented)));
+    let counters = counters_of(app, owner);
+    assert_eq!((counters.attempts, counters.snapshot_collections, counters.presented), (1, 1, 1));
+    assert_eq!(app.registry.windows[&owner].panes[&pane_id].observed_output_generation, 2);
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].0, pane_id);
+    app.__test_retire_local_clearance(owner, pane_id, posts[0].1).unwrap();
+    assert_eq!(app.__test_window_pending_receipts(owner), Some(0));
+}
+
+// The owner's scrollbar is already armed when it becomes invisible. Output queues
+// one worker event for two batches, not a scheduled redraw. A live sibling keeps
+// the timer and wake accounting observable while the subject is dormant.
+fn check_projected_idle(case: &str) {
+    use crate::app::{
+        output_event::OutputEvent,
+        redraw::{
+            redraw_dispatch_tests::{counters_of, paced_owners, test_base},
+            DueCause,
+        },
+        status_line::TestStripSettings,
+        window_state::window_redraw_requests_for as asks,
+    };
+    use winit::dpi::PhysicalSize;
+    let base = test_base();
+    let (mut app, main, child) = paced_owners(base);
+    let (owner, peer) = if case == "hidden" { (main, child) } else { (child, main) };
+    app.__test_set_frontmost_window(Some(peer));
+    app.software_render_degrade = true;
+    app.config.appearance.scrollbar = sonicterm_cfg::config::ScrollbarMode::Auto;
+    let pane_id = app.registry.windows[&owner].tab_states[0].active_pane;
+    let peer_id = app.registry.windows[&peer].tab_states[0].active_pane;
+    for id in [owner, peer] {
+        let window = app.registry.windows.get_mut(&id).unwrap();
+        window.reconcile_display_views();
+        window.test_strip_settings =
+            Some(TestStripSettings { band_view: Some(Default::default()), ..Default::default() });
+    }
+    arm_snap_scrollbar(&mut app, owner, pane_id, base);
+    arm_snap_scrollbar(&mut app, peer, peer_id, base);
+    app.redraw_due = app.frame_due_work_at(base);
+    for id in [owner, peer] {
+        assert_eq!(
+            app.redraw_due
+                .iter()
+                .filter(|work| work.owner == Some(id) && work.cause == DueCause::Scrollbar)
+                .count(),
+            1
+        );
+    }
+    let resize = |app: &mut App, width, height| {
+        app.refresh_monitor_for_event(
+            owner,
+            &WindowEvent::Resized(PhysicalSize::new(width, height)),
+        )
+    };
+    match case {
+        "hidden" => app.hide_main_window(),
+        "occluded" => app.handle_window_occlusion(owner, true),
+        "minimized" => resize(&mut app, 0, 0),
+        "background" => assert!(app.__test_invoke_activate_tab_in_child(owner, 1)),
+        _ => unreachable!(),
+    }
+    let before = asks(&app.registry.windows[&owner]);
+    assert_eq!(app.__test_publish_pane_output(owner, pane_id, b"earlier"), [owner]);
+    assert!(app
+        .__test_publish_pane_output(owner, pane_id, b"\r\x1b[2Klatest\x1b]2;latest title\x07")
+        .is_empty());
+    app.note_frame_user_wake();
+    app.service_output_event(OutputEvent::Pane { window_id: owner, pane_id }, base);
+    assert_eq!(app.frame_counters.as_ref().unwrap().wake_user, 1);
+    eprintln!(
+        "projected_idle case={case} output requests={}",
+        asks(&app.registry.windows[&owner]) - before
+    );
+    projected_idle_interval(&mut app, owner, peer, base);
+    let window = &app.registry.windows[&owner];
+    assert_eq!(asks(window), before, "{case}: invisible output asked for a frame");
+    assert!(window.panes[&pane_id].display_view().is_none());
+    assert_eq!(counters_of(&app, owner).snapshot_collections, 0);
+    let prior = asks(window);
+    match case {
+        "hidden" => app.show_main_window(),
+        "occluded" => app.handle_window_occlusion(owner, false),
+        "minimized" => resize(&mut app, 800, 480),
+        "background" => assert!(app.__test_invoke_activate_tab_in_child(owner, 0)),
+        _ => unreachable!(),
+    }
+    assert!(asks(&app.registry.windows[&owner]) > prior, "no reveal request for {case}");
+    projected_idle_reveal(&mut app, owner, pane_id);
+}
+
+// App hiding and native occlusion have different owners but both suppress idle work.
+#[test]
+fn projected_idle_hidden_and_occluded_keep_the_latest_publication() {
+    check_projected_idle("hidden");
+    check_projected_idle("occluded");
+}
+
+// A minimized client can report a zero resize without a native occlusion event.
+#[test]
+fn projected_idle_minimized_keeps_the_latest_publication() {
+    check_projected_idle("minimized");
+}
+
+// The OS may drop a pending native redraw on cover. No callback arrives to release
+// that credit, so reveal itself must ask once and coalesce subsequent requests.
+#[test]
+fn projected_idle_reveal_replaces_a_dropped_native_request() {
+    use crate::app::{
+        redraw::{
+            redraw_dispatch_tests::{paced_owners, test_base},
+            RedrawCause,
+        },
+        status_line::TestStripSettings,
+        window_state::window_redraw_requests_for as asks,
+    };
+    let (mut app, main, child) = paced_owners(test_base());
+    for owner in [main, child] {
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        window.test_strip_settings =
+            Some(TestStripSettings { band_view: Some(Default::default()), ..Default::default() });
+        let before = asks(window);
+        app.request_owner_redraw(owner, RedrawCause::Expose);
+        assert_eq!(asks(&app.registry.windows[&owner]), before + 1);
+        assert!(app.registry.windows[&owner].redraw.request_in_flight);
+        app.handle_window_occlusion(owner, true);
+        app.handle_window_occlusion(owner, false);
+        assert_eq!(asks(&app.registry.windows[&owner]), before + 2);
+        app.handle_window_occlusion(owner, false);
+        app.request_owner_redraw(owner, RedrawCause::Output);
+        assert_eq!(asks(&app.registry.windows[&owner]), before + 2);
+    }
+}
+
+// Resize and native cover can arrive in either order. Neither a single restored
+// dimension nor clearing just one source may resume a covered owner's frame work.
+#[test]
+fn projected_idle_reveal_requires_both_native_visibility_and_nonempty_size() {
+    use crate::app::{
+        redraw::redraw_dispatch_tests::{paced_owners, test_base},
+        status_line::TestStripSettings,
+        window_state::window_redraw_requests_for as asks,
+    };
+    use winit::dpi::PhysicalSize;
+    let base = test_base();
+    let (mut app, main, child) = paced_owners(base);
+    for owner in [main, child] {
+        let resize = |app: &mut App, width, height| {
+            app.refresh_monitor_for_event(
+                owner,
+                &WindowEvent::Resized(PhysicalSize::new(width, height)),
+            )
+        };
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        window.test_strip_settings =
+            Some(TestStripSettings { band_view: Some(Default::default()), ..Default::default() });
+        let before = asks(window);
+        if owner == main {
+            app.handle_window_occlusion(owner, true);
+            resize(&mut app, 0, 480);
+            resize(&mut app, 800, 480);
+        } else {
+            resize(&mut app, 800, 0);
+            app.handle_window_occlusion(owner, true);
+            resize(&mut app, 0, 480);
+            app.handle_window_occlusion(owner, false);
+            app.handle_window_occlusion(owner, false);
+        }
+        let window = &app.registry.windows[&owner];
+        assert!(!window.frame_deadlines_allowed());
+        assert_eq!(asks(window), before);
+        app.handle_window_occlusion(owner, false);
+        resize(&mut app, 800, 480);
+        resize(&mut app, 800, 480);
+        let window = &app.registry.windows[&owner];
+        assert!(window.frame_deadlines_allowed());
+        assert_eq!(asks(window), before + 1);
+        assert_eq!(window.redraw.retained_frame_drops, 1);
+    }
+}
+
+// While the replacement tab awaits its first frame, a hidden scrollbar must not wake it.
+#[test]
+fn projected_idle_background_tab_keeps_the_latest_publication() {
+    check_projected_idle("background");
+}
+
 /// Recovery maintenance never requests a frame or suppresses a coincident or delayed owner deadline.
 #[test]
 fn recovery_wakes_preserve_due_owner_frames_without_an_idle_heartbeat() {

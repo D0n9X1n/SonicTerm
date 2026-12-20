@@ -279,6 +279,69 @@ fn font_fixture_lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+// A warm regular face needs only the returned string, whether the requested family
+// resolved or the tracked fallback supplied it. Keep discovery outside the counter.
+#[test]
+fn resolved_family_allocates_only_the_owned_name_on_warm_lookup() {
+    use crate::lib_tests::allocations_of;
+    use sonicterm_engine::FontStack;
+
+    let family = "Rec Mono St.Helens";
+    let (owned, expected) = allocations_of(|| std::hint::black_box(family).to_owned());
+    assert_eq!(expected, 1);
+    assert!(!owned.is_empty());
+    let fonts = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../sonicterm-font/test-fonts/rec-mono");
+    let costs = [false, true].map(|missing| {
+        let _lock = font_fixture_lock();
+        let stack = if missing {
+            FontStack::try_new_with_font_dirs_for_test(
+                &[("SonicTerm No Such Family", false), (family, true)],
+                vec![fonts.clone()],
+                14.0,
+                72,
+                1.0,
+            )
+            .unwrap()
+        } else {
+            crate::lib_tests::tracked_font_stack(14.0)
+        };
+        assert_eq!(stack.resolved_family().as_deref(), Some(family));
+        [(); 3].map(|()| {
+            let (name, allocations) = allocations_of(|| stack.resolved_family());
+            assert_eq!(name.as_deref(), Some(owned.as_str()));
+            allocations
+        })
+    });
+    assert_eq!(costs, [[expected; 3]; 2], "warm allocations: installed, missing");
+}
+
+// Prove both tracked handles loaded before counting: an absent fallback would make
+// this indistinguishable from a single-face stack.
+#[test]
+fn resolved_family_allocates_only_the_primary_name_with_a_loaded_fallback() {
+    let (name, calls) = {
+        let _lock = font_fixture_lock();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let stack = sonicterm_engine::FontStack::try_new_with_font_dirs_for_test(
+            &[("Rec Mono St.Helens", false), ("Roboto", true)],
+            vec![
+                root.join("../sonicterm-font/test-fonts/rec-mono"),
+                root.join("../sonicterm-harfbuzz/harfbuzz/src/wasm/sample/c"),
+            ],
+            14.0,
+            72,
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(stack.font_index_for_test("Rec Mono St.Helens").unwrap(), 0);
+        assert_eq!(stack.font_index_for_test("Roboto").unwrap(), 1);
+        crate::lib_tests::allocations_of(|| stack.resolved_family())
+    };
+    assert_eq!(name.as_deref(), Some("Rec Mono St.Helens"));
+    assert_eq!(calls, 1);
+}
+
 /// A waker that records each notice id it is called with.
 fn recording_waker() -> (crate::core::FontFallbackWaker, std::sync::Arc<std::sync::Mutex<Vec<u64>>>)
 {

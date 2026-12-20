@@ -229,6 +229,13 @@ shell integration and read the terminal's retained text, not the shell's own his
 Their arguments, caps and locking are described in
 [Platform Integration](Platform-Integration).
 
+`list_panes` adds `metal_current_allocated_bytes` to `structuredContent` only
+with `read = "any"` and `include_memory: true`. On macOS this is the
+[shared Metal device's allocation](Memory) in bytes for the whole app.
+An unavailable reading, including on a non-Metal backend, returns `null`.
+With `read = "agent"` or without the opt-in, the field is absent and SonicTerm
+does not query the device.
+
 In `tools/list`, the `list_panes` `outputSchema` describes each entry of `structuredContent.panes`.
 Every entry includes `pane_id`, `window_index`, `tab_index`, `active`, `readonly`, `agent_owned`,
 `owner` and `tab_title`. If the parser is busy (`busy: true`) or its probe was skipped

@@ -62,14 +62,7 @@ pub(super) fn command_palette_context(
     window: &WindowState,
     active_grid: Option<&Grid>,
 ) -> sonicterm_ui::command_label::CommandContext {
-    use sonicterm_ui::command_label::CommandContext;
-    if window.hidden {
-        // When: `window` is hidden, it cannot lend command targets to an attached palette.
-        return CommandContext::default();
-    }
-    let tab = window.tab_states.get(window.tabs.active_index());
-    let active_pane = tab.map(|tab| tab.active_pane).filter(|id| window.panes.contains_key(id));
-    let selection_available = active_pane.is_some_and(|pane_id| {
+    palette_context(window, |pane_id, pane| {
         let valid = |grid: &Grid| {
             window.selection.is_some_and(|mut selection| {
                 !selection.is_empty()
@@ -78,13 +71,42 @@ pub(super) fn command_palette_context(
         };
         match active_grid {
             Some(grid) => valid(grid),
-            None => window
-                .panes
-                .get(&pane_id)
-                .and_then(|pane| pane.parser.try_lock())
-                .is_some_and(|parser| valid(parser.grid())),
+            None => pane.parser.try_lock().is_some_and(|parser| valid(parser.grid())),
         }
-    });
+    })
+}
+
+/// Display-only command facts after applying the active entry's prepared overlay. Input
+/// dispatch must still revalidate against live content before it acts on a selection.
+pub(super) fn frozen_command_palette_context(
+    window: &WindowState,
+    entry: &super::visible_frame::DisplayEntry,
+) -> sonicterm_ui::command_label::CommandContext {
+    palette_context(window, |pane_id, pane| {
+        // Output may replace a view at the same key; a staged UI change may keep the same Arc.
+        pane_id == entry.id
+            && pane.display_key() == entry.view.key()
+            && pane.display_view().is_some_and(|view| Arc::ptr_eq(view, &entry.view))
+            && entry.view.payload.overlay.as_ref().is_some_and(|prepared| {
+                prepared.selection_available(pane_id, window.selection.as_ref())
+            })
+    })
+}
+
+// Resolve the owner once and only ask for selection evidence on a visible, registered pane.
+fn palette_context(
+    window: &WindowState,
+    available: impl FnOnce(u64, &PaneState) -> bool,
+) -> sonicterm_ui::command_label::CommandContext {
+    use sonicterm_ui::command_label::CommandContext;
+    if window.hidden {
+        // When: `window` is hidden, it cannot lend command targets to an attached palette.
+        return CommandContext::default();
+    }
+    let tab = window.tab_states.get(window.tabs.active_index());
+    let active_pane =
+        tab.and_then(|tab| window.panes.get(&tab.active_pane).map(|pane| (tab.active_pane, pane)));
+    let selection_available = active_pane.is_some_and(|(pane_id, pane)| available(pane_id, pane));
     let focus_available =
         tab.map_or([None; 4], |tab| tab.tree.focus_neighbors(tab.active_pane)).map(|neighbor| {
             neighbor.is_some_and(|id| active_pane.is_some() && window.panes.contains_key(&id))
@@ -206,7 +228,7 @@ impl App {
                 return;
             }
             // Child id was stale — fall through to main, clear stale.
-            self.registry.frontmost_window = None;
+            self.registry.set_frontmost(None);
         }
         let (tab_index, pane_id) = {
             let Some(window) = self.main() else {
@@ -224,11 +246,14 @@ impl App {
         };
         let mut search = SearchState::new();
         if let Some(pane) = self.main().and_then(|window| window.panes.get(&pane_id)) {
+            search.bind_pane(pane_id);
             search.refresh(crate::app::frame_counters::lock_parser(&pane.parser).grid());
         }
+        let counts_selection = self.counts_selection();
         if let Some(window) = self.main_mut() {
             if let Some(tab_state) = window.tab_states.get_mut(tab_index) {
                 tab_state.search = Some(search);
+                window.redraw.priority.invalidate();
                 #[cfg(target_os = "macos")]
                 {
                     window.redraw.search_edit = None;
@@ -237,6 +262,7 @@ impl App {
                     // A reopened field must not complete the previous search's pending edit.
                     tab_state.pending_search_edit = None;
                 }
+                window.stage_search_overlay(pane_id, counts_selection);
             }
         }
         if let Some(main_window) = self.main_window() {
@@ -249,6 +275,7 @@ impl App {
     /// `false` if the recorded id is stale so the caller can fall back to
     /// the main App default.
     pub(super) fn open_search_in_child(&mut self, win_id: WindowId) -> bool {
+        let counts_selection = self.counts_selection();
         let Some(child) = self.registry.windows.get_mut(&win_id) else {
             // When: win_id is no longer in windows the child closed since it
             // was recorded; return false so open_search falls back to main.
@@ -263,10 +290,12 @@ impl App {
         };
         let mut search = SearchState::new();
         if let Some(pane) = child.panes.get(&pane_id) {
+            search.bind_pane(pane_id);
             search.refresh(crate::app::frame_counters::lock_parser(&pane.parser).grid());
         }
         if let Some(tab_state) = child.tab_states.get_mut(tab_index) {
             tab_state.search = Some(search);
+            child.redraw.priority.invalidate();
             #[cfg(target_os = "macos")]
             {
                 child.redraw.search_edit = None;
@@ -275,6 +304,7 @@ impl App {
                 // A reopened field must not complete the previous search's pending edit.
                 tab_state.pending_search_edit = None;
             }
+            child.stage_search_overlay(pane_id, counts_selection);
         }
         child.request_window_redraw();
         true
@@ -286,6 +316,13 @@ impl App {
     /// is stale.
     pub(super) fn request_redraw_for_overlay(&mut self, attached: Option<WindowId>) {
         if let Some(id) = attached.or(self.registry.main_window_id) {
+            // All palette pages ask their host to redraw on open. A close can instead redraw
+            // the main window, which must keep its own pending input if a child owned the page.
+            if self.command_palette_owns_input(id) {
+                if let Some(window) = self.registry.windows.get_mut(&id) {
+                    window.redraw.priority.invalidate();
+                }
+            }
             self.mark_window_redraw(id, super::redraw::RedrawCause::Input);
         }
         match attached {

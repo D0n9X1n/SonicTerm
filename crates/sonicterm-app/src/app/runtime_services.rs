@@ -20,6 +20,8 @@ pub(in crate::app) struct RuntimeServices {
     pub(in crate::app) gpu_recovery: Option<gpu_recovery::GpuRecovery>,
     /// The catalog worker, once the picker started it; kept so it is owned, never joined.
     pub(in crate::app) font_catalog_worker: Option<std::thread::JoinHandle<()>>,
+    /// Memory pressure may restrict unused warm spares, never live windows.
+    pub(in crate::app) warm_pressure: warm_window_pool::WarmPressure,
     /// Hidden Linux package-smoke state; absent during ordinary application runs.
     pub(in crate::app) runtime_smoke: Option<runtime_smoke::RuntimeSmokeState>,
 }

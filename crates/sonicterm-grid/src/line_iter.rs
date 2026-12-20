@@ -1,4 +1,4 @@
-use super::{Cell, Cluster};
+use super::{Cell, Cluster, PackedRow};
 
 /// Transparent iterator over either storage form. Yields `&Cell` without
 /// materialising the flat form for Cluster storage. Implements
@@ -7,6 +7,8 @@ use super::{Cell, Cluster};
 pub enum LineIter<'a> {
     Empty,
     Flat(std::slice::Iter<'a, Cell>),
+    /// Codes resolve to stable references for the full row borrow.
+    Packed(&'a PackedRow, std::ops::Range<usize>),
     /// A trimmed row (or a window of one): part of its prefix, then its fill
     /// `fill_remaining` times.
     Trimmed {
@@ -122,6 +124,7 @@ impl<'a> Iterator for LineIter<'a> {
         match self {
             LineIter::Empty => None,
             LineIter::Flat(it) => it.next(),
+            LineIter::Packed(row, columns) => columns.next().map(|column| (*row).cell(column)),
             LineIter::Trimmed { prefix, fill, fill_remaining } => {
                 // walking `Trimmed` storage forward, the prefix comes before the fill.
                 prefix.next().or_else(|| {
@@ -182,6 +185,7 @@ impl<'a> DoubleEndedIterator for LineIter<'a> {
         match self {
             LineIter::Empty => None,
             LineIter::Flat(it) => it.next_back(),
+            LineIter::Packed(row, columns) => columns.next_back().map(|column| (*row).cell(column)),
             LineIter::Trimmed { prefix, fill, fill_remaining } => {
                 // Walking `Trimmed` storage backward, the fill comes before the prefix.
                 if *fill_remaining > 0 {
@@ -235,6 +239,7 @@ impl<'a> ExactSizeIterator for LineIter<'a> {
         match self {
             LineIter::Empty => 0,
             LineIter::Flat(it) => it.len(),
+            LineIter::Packed(_, columns) => columns.len(),
             LineIter::Trimmed { prefix, fill_remaining, .. } => prefix.len() + fill_remaining,
             LineIter::Cluster { total, .. } => *total,
         }

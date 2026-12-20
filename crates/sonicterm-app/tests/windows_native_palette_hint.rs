@@ -213,6 +213,7 @@ impl ApplicationHandler for Probe {
 }
 
 fn render(app: &mut App, active: &ActiveEventLoop, id: WindowId) {
+    app.__test_install_local_views(id).expect("install palette view");
     assert!(app.__test_set_window_last_render(id, Instant::now() - Duration::from_secs(1)));
     ApplicationHandler::window_event(app, active, id, WindowEvent::RedrawRequested);
 }

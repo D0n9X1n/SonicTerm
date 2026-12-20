@@ -132,7 +132,9 @@ impl HoverRetryProbe {
             );
             // Pointer handlers read the published byte, as the VT worker would leave it.
             pane.__test_publish_input_modes(&parser);
+            pane.display_changed();
         }
+        app.__test_install_local_views(tracked_id).expect("install hover fixture");
         assert!(app.path_workers.is_none());
         assert!(app.registry.windows[&tracked_id].panes[&pane_id].pty.is_none());
         let now = Instant::now();
@@ -315,13 +317,13 @@ impl HoverRetryProbe {
             assert!(!self.app.registry.windows[&self.tracked_id].hover_link);
             assert!(self.app.registry.windows[&self.tracked_id].link_preview.is_none());
         }
-        // The lock covers modifier lookup only; rendering with it held would test a different retry mechanism.
+        // Limit contention to modifier lookup; the later native redraw uses the installed view.
         drop(guard);
         self.progress.parser_lock(false);
         self.assert_unscheduled();
     }
 
-    /// Diagnose a held-lock pointer lookup without turning its subsequent redraw into a parser-contention test.
+    /// Isolate a held-lock pointer lookup from the subsequent native redraw.
     pub(super) fn pointer_refresh(
         &mut self,
         on_uri: bool,

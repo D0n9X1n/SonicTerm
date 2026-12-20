@@ -51,7 +51,8 @@ impl App {
             return;
         };
         if state.focus.is_none() {
-            // Taking the keys from the terminal ends a composition in progress.
+            // Strip focus ends terminal ownership even if it returns before the next redraw.
+            window.redraw.priority.invalidate();
             window.ime.cancel();
         }
         state.focus = Some(id);
@@ -59,8 +60,8 @@ impl App {
         self.apply_focus_ring(window_id);
     }
 
-    /// Draw `window_id`'s ring for its strip focus with the current `strong_focus`, and ask for a
-    /// frame through the dispatch record when the ring changed.
+    /// Update the strip focus ring with the current `strong_focus`. A covered window keeps
+    /// the change for its visibility frame, even when the wait pass clears stale focus.
     pub(super) fn apply_focus_ring(&mut self, window_id: WindowId) {
         let strong = self.config.accessibility.strong_focus;
         let Self { registry: crate::app::WindowRegistry { windows, .. }, accessibility, .. } = self;
@@ -82,7 +83,9 @@ impl App {
             renderer.set_status_line_focus(ring);
         }
         window.mark_redraw(RedrawCause::StatusLine);
-        self.request_redraw_once(window_id);
+        if window.frame_deadlines_allowed() {
+            self.request_redraw_once(window_id);
+        }
     }
 
     /// Redraw every focused segment's ring with the current `strong_focus`, after a reload.

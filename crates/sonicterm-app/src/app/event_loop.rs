@@ -99,6 +99,27 @@ pub(in crate::app) enum ClipWriteOutcome {
 }
 
 impl App {
+    /// Service a local capture or receipt outside redraw, without synthesizing PTY output.
+    pub(super) fn handle_local_view_released(&mut self, pane_id: u64, ticket: u64) {
+        let Some(owner) = self.registry.window_of_pane(pane_id) else {
+            // When: no window holds pane_id, retirement has already revoked the request.
+            return;
+        };
+        let window = self.registry.windows.get_mut(&owner).unwrap();
+        window.validate_thumb();
+        // A release carries no frame authority. Only redraw after the current display owner
+        // has accepted the replacement, so a late wake cannot expose a stale projection.
+        if !window.panes[&pane_id].change_signal.take_local_view_wake(ticket) {
+            // When: ticket no longer owns a wake, neither service may consume a replacement's work.
+            return;
+        }
+        let adopted = window.adopt_pane_view_at(pane_id, Instant::now());
+        window.panes.get_mut(&pane_id).unwrap().service_local_clearance(pane_id);
+        if adopted {
+            self.request_owner_redraw(owner, super::redraw::RedrawCause::Expose);
+        }
+    }
+
     pub(super) fn do_user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::MenuAction => self.drain_menubar_actions(event_loop),
@@ -120,17 +141,26 @@ impl App {
                 self.handle_accessibility_request(window_id, request);
             }
             UserEvent::RequestRedraw(window_id) => {
-                self.service_output_event(OutputEvent::Explicit(window_id), Instant::now());
+                self.service_output_event(OutputEvent::Explicit(window_id), None);
             }
             UserEvent::DisplayLinkTick { window_id, generation, target } => {
                 self.handle_display_link_tick(window_id, generation, target);
             }
             UserEvent::PaneOutput { window_id, pane_id } => {
-                self.service_output_event(OutputEvent::Pane { window_id, pane_id }, Instant::now());
+                self.service_output_event(OutputEvent::Pane { window_id, pane_id }, None);
+            }
+            UserEvent::SearchReady { pane_id, notice } => {
+                self.history_search_ready(super::history_search::SearchEvent { pane_id, notice })
+            }
+            UserEvent::LocalViewReleased { pane_id, ticket } => {
+                self.handle_local_view_released(pane_id, ticket);
             }
             UserEvent::ClearShapeCache => self.handle_clear_shape_cache(),
             UserEvent::FontFallbackReady { window_id, notice_id } => {
                 self.handle_font_fallback_ready(window_id, notice_id);
+            }
+            UserEvent::WarmPressure => {
+                // When: WarmPressure wakes a quiet loop, only about_to_wait may release unused spares.
             }
             UserEvent::ForegroundProbeReady => self.drain_foreground_probe_results(Instant::now()),
             UserEvent::FontCatalogReady { families } => self.adopt_font_catalog(families),
@@ -213,9 +243,8 @@ impl App {
             UserEvent::McpRequest => self.drain_mcp_requests(),
             UserEvent::RuntimeSmokeTimeout => {
                 // When: `event` is `RuntimeSmokeTimeout`, classify the boundary before exiting.
-                if let Some(smoke) = self.services.runtime_smoke.as_mut() {
-                    // When: `self.services.runtime_smoke.as_mut()` yields `smoke`, preserve its active boundary.
-                    smoke.fail_from_watchdog(Instant::now());
+                if self.handle_runtime_smoke_timeout() {
+                    // When: handle_runtime_smoke_timeout finds an installed smoke, its verdict is terminal.
                     event_loop.exit();
                     return;
                 }
@@ -229,6 +258,17 @@ impl App {
         // its new window before cross-window drag-residue cleanup
         // runs. Ordering is the entire point — do not move above.
         self.drain_pending_os_teardown();
+    }
+
+    /// Withdraw proof demand before retaining the timed-out state for its exit verdict.
+    pub(super) fn handle_runtime_smoke_timeout(&mut self) -> bool {
+        let Some(smoke) = self.services.runtime_smoke.as_mut() else {
+            // When: runtime_smoke is absent, a late watchdog cannot stop an ordinary session.
+            return false;
+        };
+        smoke.revoke_recovery_markers(&mut self.registry.windows);
+        smoke.fail_from_watchdog(Instant::now());
+        true
     }
 
     /// Log payload-free rejection evidence and notify only the pane's current live window.
@@ -701,6 +741,7 @@ impl App {
             // Registered when the window is inserted; construction has no
             // governor in scope.
             owner: None,
+            #[cfg(test)]
             pending_receipts: Vec::new(),
             role: super::WindowRole::Terminal,
             custom_window_name: String::new(),
@@ -791,6 +832,13 @@ impl App {
         window.set_visible(true);
         if self.services.runtime_smoke.is_some() {
             // When: `self.services.runtime_smoke.is_some()` is true, verify and exercise the smoke PTY.
+            if let Some(pane_id) = self.main_active_pane_id() {
+                if let (Some(smoke), Some(pane)) =
+                    (self.services.runtime_smoke.as_mut(), self.registry.pane_mut(pane_id))
+                {
+                    smoke.enroll_startup_marker(pane_id, pane);
+                }
+            }
             let command =
                 self.services.runtime_smoke.as_ref().map(|smoke| smoke.command().to_vec());
             let active_pane = self

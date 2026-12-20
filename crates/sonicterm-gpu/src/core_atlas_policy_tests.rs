@@ -47,10 +47,10 @@ fn atlas_frame_detector_production_capture_and_retry_precede_presentation() {
         .find("if atlas_changed_during_frame(pass.atlas_stamp_at_start, pass.atlas_stamp_now)")
         .unwrap();
     let retry = source[guard..].find("return Err(Assembled::AtlasRetry {").unwrap() + guard;
-    let present = source.find("let outcome = outcome?;").unwrap();
+    let present = source.find("let outcome = match outcome {").unwrap();
     let acknowledge = source.find("self.finish_successful_frame(").unwrap();
     assert!(guard < retry && present < acknowledge);
-    let releasing = method_body(source, "    pub fn render_releasing(");
+    let releasing = method_body(source, "    fn render_from_read(");
     assert!(
         releasing.find("lend_and_assemble(").unwrap()
             < releasing.find("self.present_layers(").unwrap()
@@ -58,7 +58,7 @@ fn atlas_frame_detector_production_capture_and_retry_precede_presentation() {
     let assembly = method_body(source, "    pub(super) fn assemble_frame(");
     assert!(
         assembly.find("Self::finish_assembly_pass(").unwrap()
-            < assembly.find("Ok(Assembled::Layers(").unwrap()
+            < assembly.find("Ok(self.handoff.pack(").unwrap()
     );
     assert!(source.contains("let atlas_evictions_at_frame_start = self.glyph_atlas.evictions();"));
     let lifecycle = include_str!("atlas_lifecycle.rs").replace("\r\n", "\n");

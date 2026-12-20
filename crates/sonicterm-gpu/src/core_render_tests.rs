@@ -108,7 +108,7 @@ fn ink_records_and_partial_frames_commit_only_on_a_presented_frame() {
     let settle = source.split_once("fn settle_retained_frame(").expect("settlement seam").1;
     let presented = settle.find("(PresentOutcome::Presented, Some(plan)) => {").expect("arm");
     let commit = settle.find("row_ink.commit(").expect("commit");
-    let key = settle.find("*last_frame_key = Some(plan.key);").expect("key");
+    let key = settle.find("last_frame_key.get_or_insert_default()").expect("key");
     let glyph_commit = settle.find("row_glyphs.commit_slots();").expect("glyph slot commit");
     let glyph_discard = settle.find("row_glyphs.discard_staged();").expect("glyph slot discard");
     assert!(presented < commit && commit < glyph_commit && glyph_commit < key);
@@ -145,16 +145,17 @@ fn a_partial_plan_reaching_unemitted_ink_is_reassembled_full() {
     let helper = method_body(&source, "    pub(super) fn finish_assembly_pass(");
     let widen = helper.find("plan.widen_for_tab_ink(").unwrap();
     let check = helper.find("plan.partial_reaches_unemitted_ink()").expect("checked");
-    let receipts = helper.find("Ok(presented_receipts(plan, panes))").unwrap();
+    let receipts =
+        helper.find("Ok(fill_receipts(plan, panes, pass.handoff.take_receipts()))").unwrap();
     assert!(widen < check && check < receipts);
     assert!(helper.contains("return Err(Assembled::PartialFallback);"));
     let assemble = method_body(&source, "    pub(super) fn assemble_frame(");
     let call = assemble.find("Self::finish_assembly_pass(&mut plan, panes, pass_end)").unwrap();
-    let layers = assemble.find("Ok(Assembled::Layers(Box::new(AssembledLayers {").unwrap();
+    let layers = assemble.find("Ok(self.handoff.pack(AssembledLayers {").unwrap();
     assert!(call < layers, "the pass ends in the shared helper before the layers are built");
     assert!(assemble.contains("return Ok(early_exit);"), "its early exit leaves assembly");
     assert!(assemble.contains("plan.force_full();"), "the second pass plans Full");
-    let releasing = method_body(&source, "    pub fn render_releasing(");
+    let releasing = method_body(&source, "    fn render_from_read(");
     assert!(releasing.contains("assemble_with_fallback(|force_full|"), "one orchestration");
     let orchestration = source.split_once("fn assemble_with_fallback(").unwrap().1;
     assert!(orchestration.contains("Ok(Assembled::PartialFallback) =>"), "the fallback is caught");
@@ -199,4 +200,80 @@ fn an_injected_row_glyph_joins_its_rows_span_and_record() {
     let inject = pane.find("push_injected_row_glyph(\n").expect("the seam is pushed");
     let ink = pane.find("crate::row_ink::emitted_row_ink(").unwrap();
     assert!(row_loop < emit && emit < inject && inject < ink);
+}
+
+/// Reject the pass through the real atlas stamp check before any receipt can be
+/// issued. A subsequent attempt must still have the same empty output available.
+#[test]
+fn scratch_survives_atlas_retry_before_receipt_issuance() {
+    use super::*;
+    let mut handoff = contracts::HandoffScratch::default();
+    handoff.recycle_receipts(Vec::with_capacity(2));
+    let before = handoff.retained();
+    let mut plan = revision_plan(7, 1);
+    let pass = PassEnd {
+        atlas_stamp_at_start: growth_stamp(1, 1, 0),
+        atlas_stamp_now: growth_stamp(1, 2, 0),
+        atlas_evictions_at_start: 0,
+        previous_recolor: Default::default(),
+        current_recolor: Default::default(),
+        previous_tab_ink: crate::cursor::RecolorBounds::Empty,
+        current_tab_ink: crate::cursor::RecolorBounds::Empty,
+        handoff: &mut handoff,
+    };
+    let result = GpuRenderer::finish_assembly_pass(&mut plan, &[], pass);
+    assert!(matches!(result, Err(Assembled::AtlasRetry { .. })));
+    assert_eq!(handoff.retained(), before);
+}
+
+/// A failed presentation cannot transfer receipts to the App. Only a vector
+/// already on loan from the renderer is part of its warm scratch budget.
+#[test]
+fn scratch_survives_failed_presentation_without_retaining_new_receipts() {
+    use super::*;
+    for warm in [false, true] {
+        let mut handoff = contracts::HandoffScratch::default();
+        if warm {
+            handoff.recycle_receipts(Vec::with_capacity(2));
+        }
+        let before = handoff.retained();
+        let mut receipts = handoff.take_receipts();
+        let grid = Grid::new(8, 2);
+        receipts.push(sonicterm_render_model::AckReceipt::of(
+            0,
+            7,
+            &grid,
+            sonicterm_render_model::AckRows::All,
+        ));
+        handoff.discard_receipts(receipts);
+        assert!(handoff.receipts.is_empty());
+        assert_eq!(handoff.retained(), before, "warm receipts: {warm}");
+    }
+}
+
+/// The device-free capacity tests exercise the storage methods. Ensure assembly
+/// and both presenter outcomes actually return their loans before leaving.
+#[test]
+fn scratch_survives_renderer_error_and_retry_exits() {
+    let source = crate::core::CORE_SOURCE;
+    let assembly = method_body(source, "    pub(super) fn assemble_frame(");
+    let present = method_body(source, "    pub(super) fn present_layers(");
+    for (body, start, exit, issued) in [
+        (&assembly, "pane_views.get(plan.active_index)", "return Err(", false),
+        (&assembly, "std::mem::take(&mut self.fault_assembly_error)", "return Err(", false),
+        (&assembly, "Err(early_exit) =>", "return Ok(early_exit)", false),
+        (&present, "self.band_layouts.settle(matches!", "return Err(error)", true),
+        (
+            &present,
+            "if !matches!(outcome, PresentOutcome::Presented)",
+            "settle_retained_frame(",
+            true,
+        ),
+    ] {
+        let branch = body.split_once(start).expect(start).1.split_once(exit).expect(exit).0;
+        assert!(branch.contains("self.recycle_failed_plan(plan);"), "{start}");
+        if issued {
+            assert!(branch.contains("self.handoff.discard_receipts(receipts);"), "{start}");
+        }
+    }
 }

@@ -289,6 +289,7 @@ impl App {
             // Registered when the window is inserted; construction has no
             // governor in scope.
             owner: None,
+            #[cfg(test)]
             pending_receipts: Vec::new(),
             role: crate::app::WindowRole::Terminal,
             custom_window_name: String::new(),
@@ -362,7 +363,7 @@ impl App {
         // Eagerly mark frontmost so the next Cmd+T / Cmd+W routes
         // here before the OS Focus event arrives — mirrors the
         // tear_out_tab pattern.
-        self.registry.frontmost_window = Some(win_id);
+        self.registry.set_frontmost(Some(win_id));
         tracing::info!(
             "Action::NewWindow: spawned terminal window; windows={}",
             self.registry.windows.len()

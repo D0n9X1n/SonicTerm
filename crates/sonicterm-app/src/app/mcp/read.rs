@@ -5,13 +5,62 @@
 //! guard drops. Regex matching and serialization run only after that. A contended parser returns
 //! what is known with `truncated` set, so an agent reading in a loop never stalls a frame.
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use parking_lot::Mutex;
 use sonicterm_grid::grid::{CommandSpan, Grid, RowToken};
 use sonicterm_types::CellFlags;
 use sonicterm_vt::vt::Parser;
+
+use super::PaneEntry;
+
+impl PaneEntry {
+    /// Preserve an immediate probe, including when a command pin is being dropped.
+    pub(super) fn try_parser(&self) -> Option<EntryGuard<'_>> {
+        Some(EntryGuard { guard: self.parser.try_lock()?, _release: ReaderRelease(self) })
+    }
+
+    /// Preserve the caller's single bounded attempt and announce only a successful acquisition.
+    pub(super) fn try_parser_for(&self, wait: Duration) -> Option<EntryGuard<'_>> {
+        Some(EntryGuard { guard: self.parser.try_lock_for(wait)?, _release: ReaderRelease(self) })
+    }
+}
+
+/// Fields drop in declaration order: unlock before testing the wake flag, including on early return.
+pub(super) struct EntryGuard<'entry> {
+    guard: parking_lot::MutexGuard<'entry, Parser>,
+    _release: ReaderRelease<'entry>,
+}
+
+impl std::ops::Deref for EntryGuard<'_> {
+    type Target = Parser;
+
+    fn deref(&self) -> &Self::Target {
+        &self.guard
+    }
+}
+
+impl std::ops::DerefMut for EntryGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.guard
+    }
+}
+
+struct ReaderRelease<'entry>(&'entry PaneEntry);
+
+// Lifecycle: ReaderRelease calls reader_released after the parser guard drops, including on early return.
+impl Drop for ReaderRelease<'_> {
+    fn drop(&mut self) {
+        let entry = self.0;
+        entry.change_signal.reader_released(|ticket| {
+            entry.server.as_ref().is_some_and(|server| {
+                server.post_event(super::UserEvent::LocalViewReleased {
+                    pane_id: entry.pane_id,
+                    ticket,
+                })
+            })
+        });
+    }
+}
 
 /// How long a read waits for the pane's parser; a miss returns a truncated, empty read.
 pub(crate) const PARSER_WAIT: Duration = Duration::from_millis(5);
@@ -177,15 +226,11 @@ pub(crate) struct ReadSnapshot {
     pub(crate) refused: Option<HistoryRefusal>,
 }
 
-/// Read `mode` from `parser` within `limits`, holding the parser for one bounded attempt only.
+/// Read `mode` from `entry` within `limits`, holding the parser for one bounded attempt only.
 // Only the pane parser is taken, once; no image store or other lock is held with it.
-pub(crate) fn read_pane(
-    parser: &Arc<Mutex<Parser>>,
-    mode: ReadMode,
-    limits: ReadLimits,
-) -> ReadSnapshot {
-    let Some(guard) = parser.try_lock_for(PARSER_WAIT) else {
-        // When: `try_lock_for` misses within `PARSER_WAIT`, the read returns busy and truncated.
+pub(crate) fn read_pane(entry: &PaneEntry, mode: ReadMode, limits: ReadLimits) -> ReadSnapshot {
+    let Some(guard) = entry.try_parser_for(PARSER_WAIT) else {
+        // When: `try_parser_for` misses within `PARSER_WAIT`, the read returns busy and truncated.
         return ReadSnapshot { truncated: true, busy: true, ..ReadSnapshot::default() };
     };
     let mut read = snapshot(guard.grid(), mode, limits);

@@ -109,6 +109,25 @@ blur releases its accepted native keys and latched pointer gesture, cancels its
 preedit, and reports focus only to its active pane. Focus-in resets its IME caret
 throttle without toggling the native input context.
 
+Search uses background matching for regexes, literals over 256 UTF-8 bytes,
+and documents with more than 512 rows or 32,768 cells. The VT worker scans the
+frozen viewport first. For literals up to 256 UTF-8 bytes, it can process up to
+32 history segments before publishing. Each loan or merge covers at most 64 rows.
+Queued PTY output or a clipboard policy update stops this extra work between
+segments. A forced refit during synchronized output skips it entirely.
+
+If the scan finishes, the worker publishes the complete result once. Otherwise
+it publishes visible matches and returns to the input loop between each remaining
+segment. Up to three VT workers can match at once. Held panes and panes without
+a VT worker share one on-demand thread. Its
+queue reserves space for one running continuation within a 64-job bound. It
+exits on drain. The event loop retries overflow on a credit event, not a timer.
+Each pane keeps only its newest request. A new query, hide, transfer or close
+revokes the old work. The parser is released before matching. Results apply
+only to the requested pane, screen, edit and displayed revision. New output
+can replace a partial result; after output stops the scan completes in document
+order. Only a complete result can finish the edit's presentation sample.
+
 The terminal IME anchor uses the active pane's physical origin, content padding,
 and cursor cell with live physical cell metrics. It adds each offset once,
 without another DPI multiplication. Each window coalesces identical
@@ -289,11 +308,27 @@ unlocking, it updates `cursor_visible` from returned `VtEvent::CursorVisibility`
 events and handles clipboard, command, and media events. Calls to the event-loop
 proxy also occur outside the parser lock.
 
-Redraw requests are coalesced by bytes and time:
+The worker never waits to fill a turn. It checks for more ready data between
+whole reads, stopping at a policy wake, eight reads, 64 KiB or 1 ms of work.
+Each read retains its own echo timestamp and publishes one completed generation.
 
-- 128 KiB pending output flushes immediately;
-- 8 ms maximum pending age flushes a continuing stream;
-- otherwise 3 ms without another chunk flushes trailing output.
+Outside a synchronized-output hold, the worker coalesces redraw requests:
+
+- A foreground hardware terminal's keyboard or IME write can flush the next
+  nonempty batch received by the active pane within 150 ms. Only the latest hint
+  counts. The native read must be strictly later than the write. A tied or
+  earlier timestamp leaves the hint for another read. Dequeue time does not count.
+  An input redraw does not cancel the hint. Losing focus, covering or hiding the
+  window does. It stores no text, wakes no worker and does not prove an echo.
+- If a pane event is outstanding, the worker publishes the tail to that event
+  without a quiet wait. If acknowledgement wins the race, it sends a fresh event.
+
+- After each batch, it flushes at 128 KiB of pending output or 8 ms since it
+  received the first pending nonempty batch.
+- Otherwise it requests a quiet wait of up to 3 ms, capped by the time left in
+  those 8 ms. A timeout flushes trailing output.
+
+This bounds the requested wait, not the actual wake time or echo latency.
 
 At a flush boundary, the worker copies the pane's current `WindowId` under a
 short redraw-target lock. It releases that lock and sends
@@ -434,11 +469,15 @@ frame/cache identity. See [Rendering and Fonts](Rendering-and-Fonts) for the
 exact operations; [Architecture Internals](Architecture-Internals) defines when
 dirty rows may be acknowledged.
 
-Each tab keeps the last validated visible layout of its pane tree. The tree changes
-only through methods that draw a fresh layout revision from one process-wide
-sequence, so frame collection reuses the layout while the revision, the window's
-pane area and the active pane are unchanged and every leaf, hidden ones included,
-is still a live pane; any split, close, zoom or divider move recomputes it.
+Each tab keeps its last validated visible layout. A split, close, zoom or divider
+move changes the tree revision. A new revision, pane area or active pane makes
+frame collection recompute the layout.
+
+If only the window’s `PaneMap` membership changes, the collector checks every
+leaf of the tab, including panes hidden by zoom. If all are present, it keeps
+the rectangles and records the new membership revision. An exact repeat skips
+that check. Each frame still reads fresh handles and viewport state for visible
+panes. Debug builds also recompute the layout on every hit as a cross-check.
 
 ### What happens when the pane closes
 

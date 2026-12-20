@@ -89,7 +89,24 @@ visible pane revisions, geometry, selection, tabs, overlays, hover, inline
 media, font/style state, and other image-affecting inputs. Effective scrollbar
 opacity is quantized in each keyed pane record: `Never`, panes without
 scrollback, and opacity at or below the shared emit floor all map to zero.
-Every frame plans one of three modes. `Noop` rebuilds and submits nothing: the
+
+The renderer refreshes pane origins for diagnostics and layout for hit testing
+in plan order, even on unchanged and `Noop` frames. It reuses both buffers at
+the same pane count and resizes them to the new count when it changes.
+
+The planner reuses cleared buffers, not decisions. Each attempt reads the current
+pane identities, damage and any required ink records. An explicit presentation
+mask overrides captured dirt even when empty. The App recomputes scrollbar
+opacity in draw order; debug builds still check cached layout against a fresh
+layout. Neither check relies on values left in a spare buffer.
+
+Assembly releases the source before presentation. Only the empty layer slot
+returns to the renderer when its payload moves to the presenter. After checking
+and consuming the receipts, the App returns their empty vector. The completeness
+certificate stores up to two pane identities inline and keeps larger lists in
+order; it ignores only pane revision and dirty generation when comparing scenes.
+
+Every frame plans one of three modes. `Noop` rebuilds and submits no draw data: the
 frame key is unchanged, the only change is pane revisions whose dirt is all
 scrolled out of view, or the key changed with empty damage and no dirty live
 row. Any other frame is `Partial` or `Full`. A hardware frame is `Partial` when
@@ -107,6 +124,11 @@ It receives metadata without grids or GPU objects; cell shaping and atlas
 mutation remain in `GpuRenderer`. The same planner drives deterministic tests
 and both presenters. Pane padding may leave an empty image-content clip even
 though the existing cell layout retains its one-cell floor.
+
+For panes up to `MAX_GRID_AXIS` rows, `Full` and `Noop` borrow a prefix of a
+static row mask: all rows for `Full`, none for `Noop`. Taller inputs use an
+owned mask of the requested length. `Partial` owns its mask so a fallback to
+`Full` can mark every slot in place. Fully clipped panes draw nothing.
 
 Surface-acquisition paths that do not successfully present clear the cached
 frame key. `Outdated` and `Suboptimal` reconfigure the surface; `Lost` recreates
@@ -157,10 +179,10 @@ first fade step after a target change is capped at one 60 Hz frame, so a late
 wake still fades over several frames. The wgpu surface uses `Fifo`,
 opaque compositing, and desired maximum frame latency 1.
 
-Dragging a scrollbar never waits for a parser. If a motion misses the lock, the
-window keeps one target and requests a frame. The same contention retry as for
-other frames applies; no extra timer runs. The active and per-pane projections
-both reflect the target in the frame that applies it.
+Dragging a scrollbar never waits for a parser. On a miss the window keeps one
+pending target. A producer wake or reader release supplies the projection; the
+window checks the press identity before installing it. No retry timer runs for
+the parser. The active and per-pane viewports use the same projection.
 
 The hidden warm-renderer pool defaults to one. A configured value of `0`
 disables it. Hardware honors targets through 5; degradation caps every nonzero
@@ -176,6 +198,21 @@ while output advances. The same pane and search must still be active without
 an intervening tab switch or newer input. The first admitted attempt spends
 this priority, even if it fails. Synchronized output, contention and surface
 timeouts still take precedence. Software rendering keeps its usual frame cap.
+
+A scrolled-back frame can satisfy pacing for its installed output generation
+without acknowledging hidden live rows. Its receipt must cover all visible live
+damage and name no hidden rows. An empty row mask counts only when the entire
+view is history. While the pane stays scrolled back, further wheel input alone
+does not wait for another display-link tick. New output still follows the streaming rules.
+
+A foreground hardware terminal can also spend one early streaming attempt on a
+verified local edit. The active pane must still own the exact request and tab
+activation. Its installed view must show the edit at a newer output generation,
+without inline images. Priority expires after 150 ms. Early attempts are at least
+one monitor period apart; a normally admitted matching frame also consumes the edit.
+With a display link, an edit can lead only when no paced frame is pending and
+no frame has presented within one monitor period. Otherwise the next paced
+frame carries the latest edit and sibling output together.
 
 Monitor periods are refreshed for each window on
 creation/adoption, move, scale, resize, focus gain and un-occlusion; an unavailable
@@ -274,15 +311,35 @@ its display link neither runs nor accepts ticks. The first frame, a pending
 `Visibility` or `DeviceRecovered`, a changed surface size and a reconfigured or
 recreated surface (`Outdated`, `Suboptimal`, `SurfaceLost`) force the frame through
 the hold; only a presented frame clears the last two. A cleared retained key, such as
-on a focus change, does not. Both redraw adapters recheck the hold under the collected
-parser guards before applying receipts and abandon a held frame without settling it,
-so no clock, retry floor, receipt or cause changes.
+on a focus change, does not. Both adapters compare the frozen update with the
+published epoch and deadline before drawing. A held frame changes no clock,
+retry floor, receipt or cause. A changed surface can request one matching refit
+while the update is open. Returning its credit does not release further output.
+
+The scheduler checks for new visible output and synchronized holds by visiting the
+active tab's leaves directly, or just the zoomed pane. It does not build a temporary
+list of IDs. Admission records provisional reset counts in `attempt_sync_resets`.
+The installed projections replace them with their own reset counts, never
+crediting newer live output. A failed or abandoned attempt
+discards its counts without crediting any pane. Each window reuses a reset buffer
+with capacity for up to 256 entries. Larger attempts still track every visible pane
+and release the oversized buffer when the attempt ends.
 
 ### Occlusion and surface availability
 
 Native `Occluded` events are handled per window on macOS and X11, before either
-main or child collection. Occluded windows retain pending input/output identities
-and grid dirt, but contribute no frame, cursor, scrollbar, or notification
+main or child collection. A resize to zero width or height also counts as cover,
+including when minimization sends no `Occluded` event. A positive size cannot
+cancel a separate cover report, nor can a visible report restore an empty surface.
+An empty size leaves the surface and pane grids at their last real size and sends
+no PTY resize. While empty, the window stores the latest DPI scale without
+requesting a minimum size. The first nonempty resize applies that scale before
+fitting the panes. With a positive size, resize and DPI changes update geometry
+even under cover, without asking for a frame. Cover releases any outstanding
+redraw request because the OS may
+not deliver it. Reveal asks afresh and the resize uses that same frame.
+Occluded windows retain pending input/output identities and grid dirt, but
+contribute no frame, cursor, scrollbar, or notification
 deadlines and collect no parser/media state. PTY output and command maintenance
 continue. App-hidden main windows and unadopted warm windows remain separate.
 The device-refusal boundary, including smoke-only evidence and its one-time error
@@ -290,6 +347,12 @@ report, runs first; suppression changes neither pacing clock nor the contention
 retry floor. A transition back to visible clears the retained renderer frame key,
 marks one Visibility cause, and requests at most one frame on a usable device.
 Duplicate visible events add nothing; visibility cannot revive a stopped device.
+
+While a window is hidden or occluded, the status line and integrated titlebar
+keep the strip, separate name band, caption buttons and pending damage current
+without requesting a frame. Strip settings, titlebar switches and the resulting
+pane refits still apply. The visibility frame uses the latest layout and views,
+including any title change from a background program.
 
 A window covered for 30 s is trimmed ([Memory](Memory)); on the GPU presenter its
 frame texture drops to 1×1. The next GPU present first rebuilds it at the surface
@@ -331,37 +394,41 @@ native proof of the first full presented frame.
 
 ### Lock-contention retry
 
-Each window keeps `retry_not_before` separate from its last-frame timestamp.
-Only a visible parser or image store the collector could not take enters this
-path. A collection probes each visible parser, then waits for a busy one with
-one 2 ms deadline shared by every visible pane; a parser still busy at the
-deadline, or one taken after it, is a miss. Scheduler preemption can overrun the
-deadline. Image stores are only probed. The PTY worker releases each parser
-section fairly, handing the lock to a selected waiter before it can relock; a
-waiting collection takes part in that selection with other blocking parser
-callers and is not guaranteed the next handoff. Without the wait, a flood's
-back-to-back sections left almost no gap for a nonwaiting probe, and most redraws
-fell to this retry floor. Hidden-tab and
-zoom-hidden stores are not visited by either role's frame collector. Both roles
-hold visible parsers before copying visible media; these are separate, not atomic,
-snapshots. Invalid topology skips the entire assembly without arming this floor,
-and a closing tab with no layout skips silently.
+Main and child redraws read installed text without probing or locking a parser.
+A busy sibling can keep its last complete view while the foreground advances.
+A missing or mismatched view waits for publication. After checking the
+layout and synchronized output, each draw probes each visible image store once. A busy
+store defers the entire window through the same retry floor, never a draw without
+that pane's images. No damage ticket, presentation or echo credit results. Both
+assembly passes share the acquired lists. A retry or device rebind takes fresh lists.
+A newer image list across a screen, size or Sync boundary waits for compatible
+text instead. This is a pending publication, not an image-lock miss.
 
-A failed due parser/image collection sets that deadline to the attempt time plus
+Each window keeps `retry_not_before` separate from its last-frame timestamp.
+Only a visible image-store miss enters this path. Neither role visits inactive-tab
+or zoom-hidden stores. Text and media are separate snapshots. Invalid topology
+skips the entire assembly without arming this floor, and a closing tab with no
+layout skips silently.
+
+A failed due image probe sets that deadline to the attempt time plus
 the effective frame period. The retry is a floor over normal pacing, including
 degraded IME pacing. Earlier input or redraw events cannot bypass or postpone
 it. A due failure rearms it; coherent collection clears it before atlas/surface
 retry policy runs. Closing the window discards it. No unconditional redraw
-heartbeat or blocking parser/image lock is introduced. A frame holds the visible
-parser guards only while it assembles; they are released before the surface is
-acquired and the frame presented, on the GPU and GDI paths alike. The retry floor
-stays one full frame period.
+heartbeat or blocking lock is introduced. On GPU and GDI, the renderer borrows
+all visible panes together for assembly and releases the image lists before
+presentation. The retry floor stays one full frame period.
 
-Collection stays whole-frame: every visible pane is taken in one assembly. S13
-measured under 1% failed collections and an unchanged p95 at two and four panes,
-and each release comparison measures 8, 16 and 32 panes beside one flood; whole-frame
-collection is revisited only when that release `Scaling` row reports a layout above
-1% failed collections or a p95 growing more than 10% per doubling.
+The frame stores up to eight visible entries inline. Each window can reuse
+one empty buffer for 9–256 entries. It drops larger lists after the draw and
+always reads the current publication for each visible pane.
+
+Before measuring the tab bar, both roles save its displayed widths and limits.
+A single tab's record fits inline. If the frame does not present, the bar
+restores the saved geometry by tab ID and keeps the latest measurements.
+
+S13 release comparisons include 8, 16 and 32 panes beside one flood. The `Scaling`
+row reports the cost of whole-window assembly.
 
 ### Windows CPU presentation
 
@@ -470,6 +537,32 @@ follows the ordinary startup path, and recovery adds no new renderer backend.
 
 Damage and draw order are documented in [Rendering and Fonts](Rendering-and-Fonts).
 
+Each wgpu presentation pipeline writes its projection uniform on the first draw
+that emits vertices and whenever the surface width or height differs from the
+last write. Empty draws leave it untouched. Content and overlay changes, or
+replacing the vertex and index buffers, do not require a write at the same size.
+
+The GPU path skips primitives that miss the damage scissor by more than one
+pixel. It tests the actual bounds, so ink crossing a pane edge can still draw.
+At each remaining position in draw order, matching corner coordinates, texture
+coordinates, colors, primitive kind and shader parameters reuse the uploaded
+quad. Changed slots form at most four vertex writes; further gaps are included
+in the last write. A replacement vertex buffer needs the entire used prefix.
+This saves vertex work, not presentation: a frame that must draw still uses
+the retained attachment and copies it to the acquired surface. Only a successful
+presentation retires damage. Software composition does not use this buffer.
+
+With frame counters on, the wgpu presenter tests three reusable slices in the
+last three quarters of its vertex buffer. One nonempty batch fits a slice if
+it uses at most a quarter of the buffer. A queue completion releases the slice;
+cancellation drops the reservation. Growth, reset and device replacement isolate
+late callbacks. A full set or a larger batch uses the ordinary queue-ordered
+path at offset zero. An unchanged batch can draw in place without a reservation.
+The CPU copy tracks one destination. At that offset only changed ranges are
+written. Switching offsets writes the whole used range, including unchanged gaps.
+Neither path maps memory, waits for completion or adds a submission. Timed runs
+with counters off keep the ordinary path.
+
 Grid dirty rows index the live buffer, so the frame plan maps each one to the
 viewport slot that draws it. Live row `r` is absolute row `scrollback_len + r`.
 A primary view scrolled back by `k` rows draws it at slot `r + k`, and draws it
@@ -503,13 +596,19 @@ revision change with no dirty live row and no other damage, such as one from
 
 Copy mode, quick-select hints, search and viewport changes are part of the
 frame key. A cursor move in copy mode or a change of search match can trigger
-a repaint without marking terminal rows dirty.
+a repaint without marking terminal rows dirty. Copy-mode highlights and glyph
+recoloring walk only selected rows in the viewport, without building a temporary
+rectangle list. Both include the endpoint cells. Scrolling an endpoint out of
+view does not shorten an interior row at the viewport edge.
 
 Cursor, focus, tab-band, selection and scrollbar changes damage only their own
 areas ([Rendering and Fonts](Rendering-and-Fonts)). Selection damage compares
-both ordered lists of visible highlight rectangles in one pass. A row appears
-once if its highlight was added, removed, moved or resized. Only the accelerated wgpu path narrows assembly. Degraded plans retain
-whole-surface damage. Windows GDI can limit CPU writes for an eligible row edit
+two ordered streams of visible highlight rectangles in one pass. When a highlight
+is added, removed, moved or resized, the planner adds that row's clipped damage
+once, without a temporary row list. Damage tracking, highlight drawing and
+selected-glyph recoloring use the same geometry without
+building temporary rectangle lists. Only the accelerated wgpu path narrows
+assembly. Degraded plans retain whole-surface damage. Windows GDI can limit CPU writes for an eligible row edit
 with cursor movement, but selection, focus, tab and scrollbar changes still
 require full composition.
 

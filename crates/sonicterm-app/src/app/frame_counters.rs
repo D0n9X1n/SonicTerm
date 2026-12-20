@@ -211,6 +211,12 @@ pub(crate) struct VtFrameStats {
     pub(crate) flushes_coalesced: AtomicU64,
     /// Targeted flushes that sent no event because the pane's output event was outstanding.
     pub(crate) flushes_suppressed: AtomicU64,
+    /// Pane output events accepted by the event loop, excluding suppressed or refused sends.
+    pub(crate) output_notifications: AtomicU64,
+    /// Largest remaining backlog sampled after a worker received a chunk, across panes.
+    pub(crate) output_queue_peak: AtomicU64,
+    /// Output selections, including those with no additional ready reads.
+    pub(crate) ready_turns: AtomicU64,
     /// Synchronized updates (DEC 2026) a worker released at the 150 ms bound, not at their reset.
     pub(crate) sync_timeouts: AtomicU64,
     /// Nanoseconds the workers waited for a parser lock, summed over every section.
@@ -223,6 +229,15 @@ pub(crate) struct VtFrameStats {
     pub(crate) resize_hold: AtomicHistogram,
     /// Holds of a pane's image store while one kitty command was applied to it.
     pub(crate) kitty_store_hold: AtomicHistogram,
+    /// Completed producer work survives replacement or withdrawal of the prepared view.
+    overlay_search: AtomicHistogram,
+    overlay_refreshes: AtomicU64,
+    overlay_full_scans: AtomicU64,
+    overlay_stamp_checks: AtomicU64,
+    overlay_rebased_matches: AtomicU64,
+    overlay_rows_scanned: AtomicU64,
+    overlay_sel_counts: AtomicU64,
+    overlay_sel_cells: AtomicU64,
 }
 
 impl Default for VtFrameStats {
@@ -237,12 +252,23 @@ impl Default for VtFrameStats {
             flushes_untargeted: AtomicU64::new(0),
             flushes_coalesced: AtomicU64::new(0),
             flushes_suppressed: AtomicU64::new(0),
+            output_notifications: AtomicU64::new(0),
+            output_queue_peak: AtomicU64::new(0),
+            ready_turns: AtomicU64::new(0),
             sync_timeouts: AtomicU64::new(0),
             parser_lock_wait_ns: AtomicU64::new(0),
             parser_sections: AtomicU64::new(0),
             media: super::media_decode_stats::DecodeStats::default(),
             resize_hold: AtomicHistogram::new(HistogramUnit::Micros),
             kitty_store_hold: AtomicHistogram::new(HistogramUnit::Micros),
+            overlay_search: AtomicHistogram::new(HistogramUnit::Micros),
+            overlay_refreshes: AtomicU64::new(0),
+            overlay_full_scans: AtomicU64::new(0),
+            overlay_stamp_checks: AtomicU64::new(0),
+            overlay_rebased_matches: AtomicU64::new(0),
+            overlay_rows_scanned: AtomicU64::new(0),
+            overlay_sel_counts: AtomicU64::new(0),
+            overlay_sel_cells: AtomicU64::new(0),
         }
     }
 }
@@ -554,14 +580,19 @@ pub(crate) struct WindowFrameCounters {
     pub(crate) stopped: u64,
     /// Attempts that failed.
     pub(crate) failed: u64,
+    /// Immutable collections with a valid layout, including pending frames.
+    pub(crate) snapshot_collections: u64,
+    /// Subset of immutable collections missing a compatible view for at least one visible pane.
+    pub(crate) snapshot_pending: u64,
+    /// Complete text layouts rejected by a busy visible image store, once per draw.
+    pub(crate) snapshot_image_misses: u64,
     /// Frame collections that found a visible parser busy.
     pub(crate) contention_parser: u64,
     /// Frame collections that found a visible image store busy.
     pub(crate) contention_images: u64,
     /// Frame collections whose shared parser deadline passed before a later pane was probed.
     pub(crate) contention_budget_expired: u64,
-    /// Failed collections by the visible-pane order index of the pane that missed: 0, 1, 2, then 3
-    /// and later together.
+    /// Guarded misses by visible index: 0, 1, 2, then 3 and later together.
     pub(crate) miss_pane: [u64; 4],
     /// Time each collection spent taking its parsers, success or miss.
     pub(crate) parser_lock_wait: Histogram,
@@ -569,7 +600,6 @@ pub(crate) struct WindowFrameCounters {
     pub(crate) defer_timeout: u64,
     /// Redraws deferred by the contention retry floor.
     pub(crate) defer_contention: u64,
-    /// Redraws deferred by streaming pacing.
     /// Frames held because a visible pane's synchronized update was open.
     pub(crate) defer_sync: u64,
     pub(crate) defer_streaming: u64,
@@ -623,6 +653,9 @@ impl Default for WindowFrameCounters {
             surface_retry: 0,
             stopped: 0,
             failed: 0,
+            snapshot_collections: 0,
+            snapshot_pending: 0,
+            snapshot_image_misses: 0,
             contention_parser: 0,
             contention_images: 0,
             contention_budget_expired: 0,
@@ -731,9 +764,7 @@ impl DispatchTotals {
         native.fold(&mut tally.native);
         native.spare = std::mem::take(&mut tally.native);
     }
-}
 
-impl DispatchTotals {
     /// Storage for a dispatch's requests: the previous dispatch's, or a new one at the first
     /// dispatch and in a nested one, which finds the spare taken.
     fn take_spare(&self) -> Vec<(winit::window::WindowId, u64)> {
@@ -744,16 +775,12 @@ impl DispatchTotals {
         }
         spare
     }
-}
 
-impl DispatchTotals {
     /// Move a full tally's requests into the totals mid-dispatch, keeping its storage.
     fn attribute(&self, entries: &mut Vec<(winit::window::WindowId, u64)>) {
         self.native.lock().fold(entries);
     }
-}
 
-impl DispatchTotals {
     /// Give registered window `id` an entry, so its requests are attributed to it.
     pub(crate) fn register_native(&self, id: winit::window::WindowId) {
         let mut native = self.native.lock();
@@ -762,32 +789,24 @@ impl DispatchTotals {
             native.registered.push((id, 0));
         }
     }
-}
 
-impl DispatchTotals {
     /// Native redraw requests drained so far for window `id`.
     fn native_requests(&self, id: winit::window::WindowId) -> u64 {
         let native = self.native.lock();
         native.registered.iter().find(|entry| entry.0 == id).map_or(0, |entry| entry.1)
     }
-}
 
-impl DispatchTotals {
     /// Requests drained for ids that were not registered.
     fn unregistered_requests(&self) -> u64 {
         self.native.lock().unregistered
     }
-}
 
-impl DispatchTotals {
     /// Windows with a drained-request entry.
     #[cfg(test)]
     fn registered_entries(&self) -> usize {
         self.native.lock().registered.len()
     }
-}
 
-impl DispatchTotals {
     /// Remove retiring window `id`'s entry, returning its drained requests.
     fn take_native_requests(&self, id: winit::window::WindowId) -> u64 {
         let mut native = self.native.lock();
@@ -810,6 +829,8 @@ pub(crate) fn lock_counted<'parser, Value>(
     clock: &mut impl FnMut() -> Instant,
     site: Option<&mut Option<(Instant, Instant)>>,
 ) -> MutexGuard<'parser, Value> {
+    #[cfg(any(test, feature = "test-support"))]
+    super::invariants::parser_attempt();
     let counting = COUNTING.with(Cell::get);
     if !counting && site.is_none() {
         // When: neither the dispatch nor the site counts, take only the parser lock.
@@ -840,6 +861,8 @@ pub(crate) fn try_lock_counted<'parser, Value>(
     wait: std::time::Duration,
     clock: &mut impl FnMut() -> Instant,
 ) -> Option<MutexGuard<'parser, Value>> {
+    #[cfg(any(test, feature = "test-support"))]
+    super::invariants::parser_attempt();
     if !COUNTING.with(Cell::get) {
         // When: `COUNTING` is false, no counting dispatch is open; no clock is read, nothing written.
         return parser.try_lock_for(wait);

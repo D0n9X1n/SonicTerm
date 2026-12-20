@@ -198,15 +198,15 @@ pub(super) fn production_occlusion_order_retained_invalidation_and_device_preced
                 "\n",
                 include_str!("window_event_redraw.rs")
             ),
-            "self.main_visible_frame_sources(",
+            "self.draw_projected(",
         ),
         (
             concat!(include_str!("child_window.rs"), include_str!("child_window_redraw.rs")),
-            "self.child_visible_frame_sources(",
+            "self.draw_projected(",
         ),
     ] {
         assert!(
-            source.find("self.admit_window_redraw(win_id)").unwrap()
+            source.find("self.admit_installed_redraw(win_id)").unwrap()
                 < source.find(collect).unwrap()
         );
     }

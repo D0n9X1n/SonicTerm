@@ -1,5 +1,13 @@
 use super::*;
 
+#[cfg(test)]
+thread_local! {
+    // Count per-character grid dispatches, not the number of cells a run paints.
+    pub(super) static SCALAR_GRAPHICS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Count actual erase-cell constructions independently of concurrent parser tests.
+    pub(super) static ERASE_FILL_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn parse_ext_color(slice: &[u16], iter: &mut vte::ParamsIter<'_>) -> Option<Color> {
     if slice.len() > 1 {
         // When: slice contains colon subparameters, parse it alone so malformed colors cannot consume the next SGR.
@@ -92,6 +100,7 @@ impl Performer {
             reported_theme: None,
             color_scheme_updates: false,
             cursor_request: None,
+            cursor_visible: true,
             kitty_notifications: kitty_notify::KittyNotifications::default(),
             report_cell_px: None,
             scroll_top: None,
@@ -188,6 +197,8 @@ impl Performer {
     /// inserted blanks, deleted-cell fill, and scroll-fill rows inherit the
     /// app's active colors instead of falling back to the terminal theme.
     pub(super) fn erase_fill_cell(&self) -> Cell {
+        #[cfg(test)]
+        ERASE_FILL_BUILDS.set(ERASE_FILL_BUILDS.get() + 1);
         let mut flags = self.flags;
         // Erased blanks retain colors, not underline ink; explicitly printed spaces keep their SGR rendition.
         flags.remove(CellFlags::WIDE | CellFlags::WIDE_CONT | CellFlags::UNDERLINE);
@@ -196,20 +207,69 @@ impl Performer {
         cell
     }
 
+    /// The stream has verified width-one ASCII. Only a wrap can consume the scroll region
+    /// and styled erase cell, whose hyperlink otherwise costs a discarded allocation per byte.
+    pub(super) fn print_ascii_run(&mut self, bytes: &[u8]) {
+        if bytes.len() > 1
+            && self.current_hyperlink.is_none()
+            && self.underline_style == UnderlineStyle::Single
+            && self.underline_color.is_none()
+            && self.grid.try_put_ascii_run(bytes, self.fg, self.bg, self.graphic_flags())
+        {
+            // When: try_put_ascii_run accepts the whole span, REP sees its last character
+            // and an armed tap still observes every graphic in order.
+            self.last_printed_char = bytes.last().copied().map(char::from);
+            if let Some(tap) = self.tap.as_mut() {
+                for &byte in bytes {
+                    tap.push(char::from(byte));
+                }
+            }
+            return;
+        }
+        for &byte in bytes {
+            let character = char::from(byte);
+            if self.grid.pending_wrap() || self.grid.cursor.col >= self.grid.cols {
+                // When: pending_wrap or a cursor sentinel left by a mode change can scroll, preserve the full wrap rendition.
+                self.print_graphic(character);
+                continue;
+            }
+            self.write_graphic(character, None, Cell::default());
+        }
+    }
+
     pub(super) fn print_graphic(&mut self, character: char) {
+        // The grid's widest Unicode scalar is U+17D8 (three columns). Leave the
+        // exact width lookup to the grid, including combining marks at the margin.
+        if !character.is_ascii()
+            && !self.grid.pending_wrap()
+            && self.grid.cols.saturating_sub(self.grid.cursor.col) >= 3
+        {
+            // When: the non-ASCII character fits without a wrap, no scroll can use a linked blank.
+            self.write_graphic(character, None, Cell::default());
+            return;
+        }
         let region = (self.scroll_top.is_some() || self.scroll_bottom.is_some())
             .then(|| self.effective_scroll_region());
-        let fill = self.erase_fill_cell();
+        self.write_graphic(character, region, self.erase_fill_cell());
+    }
+
+    fn graphic_flags(&self) -> CellFlags {
         let mut flags = self.flags;
         // A cell printed while the shell's OSC 133 state is input is typed input click-to-move counts.
         if matches!(self.grid.semantic().mode, SemanticMode::Input { .. }) {
             flags |= CellFlags::PROMPT_INPUT;
         }
+        flags
+    }
+
+    fn write_graphic(&mut self, character: char, region: Option<(u16, u16)>, fill: Cell) {
+        #[cfg(test)]
+        SCALAR_GRAPHICS.set(SCALAR_GRAPHICS.get() + 1);
         self.grid.put_char_styled_in_region(
             character,
             self.fg,
             self.bg,
-            flags,
+            self.graphic_flags(),
             self.current_hyperlink,
             self.underline_style,
             self.underline_color,
@@ -386,9 +446,8 @@ impl Performer {
         self.grid.goto(0, 0);
         // The alternate screen's state left with it above; the primary's resets.
         self.grid.reset_semantic();
-        // RIS erases every screen and drops the alt buffer above, so no cell
-        // can still reference an interned link. Clearing outright is cheaper
-        // and no less correct than scanning to prove the set is empty.
+        // RIS drops all destinations, including those whose IDs remain in scrollback.
+        // A retained history cell alone cannot prove its link still resolves.
         self.hyperlinks.clear();
         self.hyperlink_reclaim_backoff = 0;
         // Both stacks are empty and tracking is off, so the pane shows the text fallback.

@@ -45,7 +45,7 @@ impl GlyphShaping<'_> {
 /// key its pane pass computed for it before any admission.
 pub(crate) struct GlyphRow<'grid> {
     pub(crate) pane_id: sonicterm_text::row_glyph_cache::PaneId,
-    pub(crate) grid: &'grid Grid,
+    pub(crate) grid: GridRead<'grid>,
     pub(crate) view_top_abs: u64,
     pub(crate) slot: u16,
     pub(crate) origin: (f32, f32),
@@ -83,7 +83,7 @@ impl GlyphFrame<'_> {
 /// cells as hashed. Returns 0 when the grid no longer holds that row.
 pub(crate) fn emitted_row_key(
     shaping: &GlyphShaping<'_>,
-    grid: &Grid,
+    grid: GridRead<'_>,
     view_top_abs: u64,
     slot: u16,
     pane_hovered_url: Option<sonicterm_render_model::inputs::HoveredUrlCells>,
@@ -102,7 +102,7 @@ pub(crate) fn emitted_row_key(
         software_presenter: shaping.software_presenter,
         hover_span: hovered_url_row_key_span(pane_hovered_url, slot),
     };
-    shaping.row_cache.content_key(row.iter(), grid.cols, &inputs)
+    shaping.row_cache.content_key(row.iter(), grid.cols(), &inputs)
 }
 
 /// Append one row's glyphs, underlines and tofu to the frame, replaying them from the row cache
@@ -148,7 +148,7 @@ pub(crate) fn emit_row_glyphs(
     let at = RowPlacement {
         slot,
         origin,
-        cols: grid.cols,
+        cols: grid.cols(),
         snapped_cell_x,
         cell_size: (cell_w, cell_h),
         baseline_y_in_cell,
@@ -159,6 +159,7 @@ pub(crate) fn emit_row_glyphs(
         !software_presenter || software_blocks_fit(cached, &at)
     });
     crate::frame_stats::note_row_cache(cached_row.is_some());
+    sonicterm_engine::BodyShapeAttempt::row_lookup(cached_row.is_some());
     if let Some(cached) = cached_row {
         // When: `cached_row` is Some — the content key and atlas identity match and any software
         // block still fits, so the shaped records are projected at this row's position.
@@ -282,7 +283,7 @@ pub(crate) fn emit_row_glyphs(
 /// One pane's glyph rows for a pass: its grid, plan, origin, column edges and hover.
 pub(crate) struct PaneGlyphRows<'pane> {
     pub(crate) pane_id: sonicterm_text::row_glyph_cache::PaneId,
-    pub(crate) grid: &'pane Grid,
+    pub(crate) grid: GridRead<'pane>,
     pub(crate) planned: &'pane PlannedPane,
     pub(crate) origin: (f32, f32),
     pub(crate) snapped_cell_x: &'pane [f32],
@@ -315,12 +316,26 @@ pub(crate) fn begin_glyph_pass<'plan>(
     row_ink: &mut crate::row_ink::RowInkTable,
     panes: impl IntoIterator<Item = (&'plan PlannedPane, u16)>,
 ) {
-    let drawn: Vec<(sonicterm_text::row_glyph_cache::PaneId, u16, u16)> = panes
-        .into_iter()
-        .filter(|(planned, _)| planned.full_clip.is_some())
-        .map(|(planned, cols)| (planned.id, planned.row_count, cols))
-        .collect();
-    row_cache.begin_frame(&drawn);
+    // The 32 entries bound stack scratch, not pane count. Cache admission follows draw order.
+    let mut inline = [(0, 0, 0); 32];
+    let mut used = 0;
+    let mut spill = None;
+    for (planned, cols) in panes.into_iter().filter(|(planned, _)| planned.full_clip.is_some()) {
+        let entry = (planned.id, planned.row_count, cols);
+        if used < inline.len() {
+            inline[used] = entry;
+            used += 1;
+        } else {
+            // When: inline is full, copy its prefix once so the cache sees every owner in one pass.
+            let drawn = spill.get_or_insert_with(|| {
+                let mut drawn = Vec::with_capacity(inline.len() * 2);
+                drawn.extend_from_slice(&inline);
+                drawn
+            });
+            drawn.push(entry);
+        }
+    }
+    row_cache.begin_frame(spill.as_deref().unwrap_or(&inline[..used]));
     row_ink.begin_frame();
 }
 

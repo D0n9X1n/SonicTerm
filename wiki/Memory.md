@@ -12,7 +12,7 @@ This page explains what those figures count; protocol and atlas details are in
 | Owner | Exact bound | Behavior at the bound |
 | --- | --- | --- |
 | Grid geometry | axis ≤ 4,096; one visible screen ≤ 524,288 cells; visible + history + saved primary ≤ 1,048,576 cells | dimensions and requested history are clamped |
-| Grid retained storage | `MAX_GRID_CELLS × size_of::<Cell>()`, about 24 MiB on the current build, shared by visible/history/saved primary; a history row is charged its stored cells, not its width | compact row capacity, then drop oldest history in 64-row blocks; scroll-path checks are amortized every 512 rows, and read history's running totals instead of summing its rows |
+| Grid retained storage | `MAX_GRID_CELLS × size_of::<Cell>()`, about 24 MiB on the current build, shared by visible rows, history, the saved primary and grid views; a history row is charged its stored cells and indexes, not its width | compact row capacity, then drop oldest history in 64-row blocks; scroll-path checks are amortized every 512 rows, and read history's running totals instead of summing its rows |
 | Cell combining extras | 64 UTF-8 bytes per cell | additional zero-width data is not retained |
 | OSC 8 registry | 16,384 links, 8 KiB per URI, 1 KiB per client id, 8 MiB of shared strings and tables | reclaim entries no retained cell references, then admit; otherwise refuse the new link |
 | Escape sequence | 1 MiB | discard through its terminator |
@@ -25,7 +25,7 @@ This page explains what those figures count; protocol and atlas details are in
 | Rendered image dimensions | width/height ≤ 1,024; BGRA8 ≤ 4 MiB | resize iTerm2/kitty images; Sixel decodes into a buffer sized to the painted extent, clipped at 1,024 |
 | PTY input | one fixed 64-byte pending pointer-motion slot per pane; four queued UI messages, 16 MiB each; reply FIFO uses 64 KiB RAM including framing, ≤32 KiB writer output, ≤32 KiB + 4 B read scratch, ≤32 KiB app reply-batch payload, and <32 KiB parser-dispatch payload (growable vectors may retain spare capacity) | UI refuses with bytes intact; replies spill to private temporary storage without waiting for native input capacity |
 | Reply spill disk | 16 MiB of unconsumed records per pane (`SPILL_BUDGET_BYTES`); a consumed prefix of at least 1 MiB and half the file is compacted away, so the file stays below 32 MiB plus one record. Every pane's spill file length (consumed prefixes included) also counts against one process budget of 256 MiB (`PROCESS_SPILL_BUDGET_BYTES`); when it is full, a pane with a consumed prefix of at least 1 MiB compacts it first. This is file-length accounting, not exact filesystem allocation | refuse the one reply past either budget (`ReplyBudgetExceeded`, counted, warned once per backlog) and keep the spool; delete on drain, writer exit, or pane teardown; storage errors explicitly fail reply delivery while output/exit observation continues |
-| PTY output | 64 queued chunks plus one blocked sender chunk, each backed by a 64 KiB reader ring; structural worst case 4.0625 MiB. Each chunk is 64 B on 64-bit targets (const-asserted), 16 B of it the optional read stamp. Chunk timestamp-storage subtotal: 1,024 B per PTY in the 64 reserved channel slots, stamped or not, plus 16 B each for the blocked sender's chunk and the chunk the VT worker holds, 1,056 B; freed with the PTY. Whether a PTY stamps its reads is chosen at its creation (while the pane's counter gate is on) and fixed for the reader's lifetime, as an immutable boolean the reader owns; its layout contribution is not covered by that subtotal | block the reader and apply OS backpressure |
+| PTY output | 64 queued chunks plus one blocked sender chunk, each backed by a 64 KiB reader ring; structural worst case 4.0625 MiB. Each chunk is 64 B on 64-bit targets (const-asserted), 16 B of it the optional read stamp. Chunk timestamp-storage subtotal: 1,024 B per PTY in the 64 reserved channel slots, stamped or not, plus 16 B each for the blocked sender's chunk and the chunk the VT worker holds, 1,056 B; freed with the PTY. App PTYs always enable native read stamps to order foreground writes, even with counters off. The immutable reader flag and the pane's one atomic input timestamp are outside that subtotal | block the reader and apply OS backpressure |
 | S2 echo watch | one per pane while the counter gate is on: 232 B measured on 64-bit macOS, const-asserted ≤ 256 B (`ECHO_WATCH_MAX_BYTES`), not charged to the pane ledger; freed with the pane and its worker's handles | fixed size; a re-arm replaces the record |
 | S2 echo timeline | per window, inline in its redraw state: 104 B, of which 40 B are accepted-tick metadata and 64 B the owner slot. Per window owner, from its arm: a 1,640 B slot record, whose 64 events of 24 B are 1,536 B (const-asserted) plus 104 B of metadata, and a 4,120 B flood ring, whose 256 entries of 16 B are 4,096 B (const-asserted) plus 24 B. The owner's take copies at most 4,096 B of flood entries (256 × 16 B) into the record, whose 32 B `FrozenFlood` metadata, comprising the 24 B vector header and eviction metadata, sits in its metadata, and frees the ring; the transfer builds at most 2,048 B of events (64 × 32 B), moves them, the copied entries and an 88 B `EchoTimelineV1` to the caller, and frees the record, so the App keeps nothing. Sizes other than the const-asserted arrays are measured on 64-bit macOS, not guaranteed. An owner that ends early, by a re-arm, the pane leaving the window or retiring, or the window closing, frees its ring and an unfrozen record; a frozen record not yet transferred lasts until the pane is re-armed or retired | the 65th event sets `overflow` and is dropped; the 257th flood entry evicts the oldest and records its `loop_seq`; a non-owner arming records nothing |
 | Glyph atlas | one BGRA8 CPU atlas per renderer that starts at 1024×1024 (4 MiB) at scale 1, 512×512 (1 MiB) at scale 2 and 256×256 (256 KiB) for a warm spare, then grows by doubling up to 2048×2048, 16 MiB and 16,384 entries; a GPU-presented renderer's glyph texture has the same size | grow first; at 2048 or the entry cap, evict the coldest quarter and retry |
@@ -52,6 +52,12 @@ backtraces, the chained panic hook, and allocations inside arbitrary producer
 formatters are outside the variable-retention bound. Admission and payload
 exclusions are described on [Logging](Logging).
 
+A pane's frozen text, including a pending replacement or a detached reader, owns no
+image list or pixels. The decoded store keeps its FIFO limits. A draw borrows one
+list and revision per visible pane through assembly only. A concurrent write can
+copy the list while sharing pixel buffers. This temporary overlap is not an extra
+retained-image allowance and does not change admission or cursor movement.
+
 The inline-media figure is deliberately stated as a process **target**, not an
 absolute 256 MiB ceiling. Every pane must keep its newest image, and one decoded
 image is bounded at 4 MiB. The stateable aggregate bound under pressure is
@@ -68,21 +74,90 @@ images. The larger formula is the pre-convergence bound,
 and remains the bound when the required one-image-per-pane floor itself exceeds
 the target.
 
-The grid’s approximate 24 MiB figure is also one shared bound, not “24 MiB of
-scrollback plus the visible screen.” `[terminal].scrollback` sets a row limit;
+On supported 64-bit targets, `size_of::<Cell>() = 24 B`. The character, colors
+and flags are inline. Plain text needs no per-cell allocation. A link, combining
+text or special underline uses one optional attribute box; the combining text
+also owns its bytes. This keeps flat rows directly mutable, including independent
+borrows of the character and flags.
+
+A 16-byte inline slot reduces plain-row storage but moves common fields into the
+rich-cell allocation. On equal 80-column rows with a pinned viewport, the inline
+variant saves about 32% for ASCII but costs about 12% more retained memory for
+dense links and increases peak memory there. Its indirect fields also prevent
+independent mutable borrows. A sparse attribute table saves about 31% for ASCII,
+but dense rows cost more and a mutable flat slice requires materialization. The
+24-byte layout avoids both trade-offs. These figures compare requested heap
+bytes, not process footprint or speed.
+
+The grid’s approximate 24 MiB figure is a shared trim target, not “24 MiB of
+scrollback plus the visible screen.” It is not a hard heap limit. A full live
+screen and a saved primary or pinned rows can exceed it even with no history
+left to trim. `[terminal].scrollback` sets a row limit;
 cell count and retained bytes can bind first when rows carry hyperlinks,
 combining marks, or non-default underline metadata.
 
-A row that scrolls into history is stored compactly. A uniform row becomes one
-run of identical cells. Any other row whose trailing run of identical cells
-(its fill) is long enough is stored as its cells up to the last one that
-differs from the fill, then the fill once, plus its width: the row must keep
-at least two fill columns and save at least a quarter of its storage and
-256 B. A row of 40 characters at 200 columns drops from 4,800 B to 984 B.
-Reading such a row is unchanged; editing it restores the full row. A resize
-that pads a history row with a cell other than its fill stores it in full at
-the new width. Scrolling reuses the buffer the old row released, so it takes at
-most one row allocation per row.
+`Grid::freeze_view` captures just the rows in one viewport, including any
+visible history. It shares the rows with the grid, not the whole scrollback.
+Writing a shared row detaches it from the view. A height-only resize keeps
+unchanged rows shared. Optional compaction skips pinned rows and accounts for
+their full capacity. A view can still read a row after the grid evicts it.
+
+Before a display publication pins a primary-screen row, the grid can store
+nonempty plain ASCII text as bytes with one trailing blank code. The prefix
+and blank must fit in half the row. This keeps a short row compact if it
+scrolls into history while pinned or a repaint displaces it. A cell write
+copies a pinned packed row directly into a writable buffer. Empty, styled,
+wide, alternate-screen and already pinned rows skip this packing step.
+Raw viewport captures and search loans do not request it.
+
+Each viewport slot packs the displayed row's 63-bit content stamp and a dirty
+bit into one 64-bit integer. The dirty bit and a separate 64-bit dirty stamp refer to the
+live row at the same index, even when it is offscreen. The shared line keeps
+its own soft-wrap flag.
+
+An unpinned row can compact as it scrolls into history. If every cell is identical,
+the grid moves one cell into a single run without cloning its rare attributes or
+combining text. The original buffer keeps its capacity for the next row. For other
+rows the grid first checks whether trimming the repeated tail (the fill) saves at
+least 256 B and a quarter of the inline cell storage. The fill must span at least
+two columns and cannot be half of a wide character. A trimmed row stores the
+prefix, one fill cell and the width. When the remaining fill can replace the
+entire prefix, the grid moves the prefix into history in order and takes cells
+from the end to fill the gaps, leaving the intervening cells in place.
+
+If the entire row fits in two to four runs including the fill, the grid stores
+runs instead only when they save another 256 B and at least a quarter of the
+trimmed row's bytes. Both costs include rare attributes and combining text.
+Different link IDs or styles break a run even when the letters look alike.
+The grid moves one cell per run without allocating a trial buffer. Readers can
+borrow either form without expanding the row.
+
+When a trimmed row widens, matching padding changes only its width. With different
+padding, a prefix of at most six cells can become at most eight runs including the
+old fill and the new padding. The runs must save at least 256 B and a quarter of
+the widened flat row's inline bytes, excluding rare attributes and combining text.
+Otherwise the grid expands the row to exactly the new width. A row already stored
+as runs can extend its last run or append a new one.
+
+Scrolling unpinned rows reuses released buffers and allocates at most one row
+buffer per row. Recycling a pinned row allocates a blank buffer instead of
+copying discarded cells.
+
+After each VT batch the grid considers up to 64 cold rows, oldest first. The
+newest 256 keep their eject form. A FIFO cursor skips rows already considered,
+including rows still held by a view. Plain ASCII with default attributes uses
+literal bytes and a static table of 128 cells, with no per-row palette. Changing
+fixed-width counters then costs no extra dictionary entries. Other profitable
+flat or trimmed rows get a dictionary of up to 255 distinct styled cells. One byte per stored
+column selects the whole cell, including flags, link ID, underline, wide markers
+and combining text. The last code repeats through the tail. A row that needs
+more codes or would not save bytes stays intact. Existing runs stay compressed.
+
+Search and viewport snapshots borrow dictionary cells directly. There is no
+decoded history cache. Resizing clips or extends codes one row at a time and
+repairs a clipped wide lead. A frozen row keeps its own backing, not its neighbors.
+The grid charges the directory, codes, dictionary and rare payloads once. On
+displacement that charge follows the row until its final view drops.
 
 `CSI 3 J` releases active primary history and excess history-container capacity
 without lowering either configured history limit. It resets the budget-check
@@ -199,15 +274,30 @@ One pane report contains nine disjoint seams:
 
 | Field | Owned memory |
 | --- | --- |
-| `grid_visible_bytes` | visible rows, prompt storage, and rare cell attributes |
-| `grid_history_bytes` | retained scrollback rows, each charged its stored cells (a trimmed row's prefix and one fill cell) |
+| `grid_visible_bytes` | Current screen rows, prompts, rare attributes and grid containers. The shared view counter, viewport slots, rows held only by views and the following slices add bytes, not rows. The UI’s presented stamp slice covers the live prefix, including holes. The coalesced queued clearance slice and any slice taken by the producer each hold one ceiling slot per live screen row at allocation. Each allocation counts once, including across handoff. |
+| `grid_history_bytes` | retained history, including packed directories, codes, stored cells and rare payloads |
 | `grid_alternate_bytes` | saved primary screen while the alternate screen is active |
 | `parser_bytes` | in-flight escape and media-capture buffers |
 | `hyperlink_bytes` | interned OSC 8 strings — one allocation per distinct URI and one per client id under it — and the lookup tables |
 | `inline_media_bytes` | decoded image pixels retained by the pane |
 | `pty_output_bytes` | ring memory pinned by queued PTY output |
 | `pty_input_bytes` | input-side memory: queued input vectors, the message the writer is writing, and the reply spool's resident ring (spilled replies are on disk and not counted) |
-| `program_metadata_bytes` | OSC 7501 program-status records and OSC 1337 user variables: vector capacity, each record's shared block and every string's capacity. Persistent pane state, charged to `ProtocolMetadata` with the hyperlinks; `parser_bytes` excludes it, so a stalled-capture cancel releases and logs only capture bytes |
+| `program_metadata_bytes` | OSC 7501 status records and OSC 1337 user variables (vector capacity, record blocks and string capacity), plus frozen display metadata. Both count toward `ProtocolMetadata` alongside hyperlinks, not `parser_bytes`. Cancelling a stalled capture releases only capture bytes. |
+
+`MAX_PROGRAM_METADATA_BYTES` bounds the records and variables only. Frozen facts add bytes, not items.
+Each distinct payload counts its color block, title, icon title, strict path and authority buffers,
+a separate display path only when it owns one, and the estimated buckets of its nonempty link table.
+The parser counts each table header with both reference counts and the capacity of its weak table
+index. Capture and sampling prune expired entries and free an empty index. The index never holds
+weak references to strings. Each OSC 8 URI or client id allocation counts in `hyperlink_bytes`
+while interned. After reclamation or reset, sampling counts it once in `program_metadata_bytes`
+across all frozen tables still holding it. A surviving client can keep the URI interned without
+keeping another client's id. Reinterning equal text does not merge distinct allocations.
+The first payload with owned heap also creates one counter per parser, including its two reference
+counts. Empty payloads need no counter of their own.
+A pending or committed payload counts once even with multiple readers. Hiding or moving a pane does
+not release a reader's copy. The charge ends when the last reference drops, including for discarded
+builds. Samples cover registered panes only; a surviving reader does not keep a retired owner open.
 
 `total_bytes` is their sum. `largest_seam` names the largest part. A
 `session retention` line sums the same fields across sampled panes.
@@ -293,7 +383,7 @@ or reset of the sampling cadence. In a build with the trim hook it also carries
 
 Renderer memory is separate because it is window-owned rather than pane-owned:
 
-- `glyph_atlas_bytes`: CPU glyph atlas pixel capacity plus its dirty-rect list's capacity, so it rises as the atlas grows;
+- `glyph_atlas_bytes`: CPU glyph atlas pixel capacity plus its dirty-rect list's capacity. The 16,384-entry limit applies to resident keys, not pending writes. Eviction can leave writes for slots that are not reused. The renderer resets the glyph atlas before upload if eviction invalidates the frame;
 - per renderer, after `total=`: `glyph_atlas_dim`, `glyph_atlas_packed_pixels`, `glyph_atlas_growths`, `glyph_atlas_evictions`, `glyph_atlas_fit` and `glyph_atlas_max_tile`. The fit is the smallest of 256, 512, 1024 and 2048 that holds the resident tiles with a quarter of its height free. Otherwise it is `no_headroom` (every tile packs at 2048 but no size leaves that quarter free), `does_not_fit` (some tile cannot be placed even at 2048) or `evicted` (the atlas has evicted, so its resident set is no longer its working set). `glyph_atlas_growths` counts the renderer's doublings since it was built; a reset does not clear it;
 - `image_atlas_bytes`: CPU inline-image atlas capacity;
 - `row_glyph_cache_bytes` / `row_glyph_cache_items`: the payload of cached glyph
@@ -318,26 +408,32 @@ Renderer memory is separate because it is window-owned rather than pane-owned:
 - `vertex_scratch_bytes` / `vertex_scratch_items`: the renderer's `UploadStaging`
   part, counted in `renderer_total_bytes`. It is the presentation pipeline's
   reused CPU vertex-assembly buffer plus, for each of the glyph and image atlas
-  uploads, its dirty and coalesced rect lists and its staging buffer. The vertex
-  buffer is cleared and refilled every frame. After a frame, a capacity over four
-  times that frame's vertices and over 1 MiB is shrunk to twice its use; a frame
+  uploads, one dirty-rect list and one staging buffer. The CPU vertex buffer
+  keeps the queued prefix for exact reuse and drops the unused tail. After a frame, a capacity over four times
+  that frame's vertices and over 1 MiB is shrunk to twice its use; a frame
   that emits no vertices releases a buffer over 1 MiB entirely. Each upload
-  clears both rect lists after a sync and shrinks a list over 1,024 rects to 64.
+  merges rectangles in place, clears the list after each sync and shrinks its
+  capacity to 64 if it exceeds 1,024 rectangles.
   During a sync the staging buffer holds at most one whole atlas; after each
-  wgpu sync it follows the vertex buffer's rule, keyed on that sync's largest
-  write, and a covered-window trim releases it entirely. The items count only the vertex buffer: 1 while it holds an
-  allocation. Dropping the renderer frees all of them. The class's recorded
-  coverage figure, 34.5 MiB, is the upload envelope: two 16 MiB staging
-  buffers, plus 2 uploads × 2 lists × 2 × 16,384 rects × 20 bytes for the rect
-  lists during one sync. The vertex buffer is reported live beside it and has
-  no fixed ceiling, because it follows the frame's vertex count;
+  wgpu sync it follows the vertex buffer's rule using the largest staged write.
+  Coverage bytes borrowed directly from the atlas count toward uploaded bytes,
+  not staging use. A covered-window trim releases the lists and staging buffers.
+  The item count is 1 while the vertex buffer holds an allocation, otherwise 0.
+  Dropping the renderer frees all of them. The class's 34.5 MiB upload envelope
+  allows two 16 MiB staging buffers plus 2.5 MiB for rect capacity during sync
+  (2 uploads × 4 × 16,384 rectangles × 20 bytes). This includes headroom;
+  live bytes count actual capacities. The vertex buffer is reported alongside
+  them and has no fixed ceiling because it follows the frame's vertex count;
 - `frame_scratch_bytes` / `frame_scratch_items`: the renderer's `FrameScratch`
   part, counted in `renderer_total_bytes`. It holds the per-frame draw vectors
   one assembly pass fills (glyphs, quads, overlay glyphs and quads, pane fills, images, the
   inline-image allocation order and emitted draws, the kitty placeholder index,
   row spans, underlines,
   underline owners, staged ranges, tofu, pane rects, column edges and row keys),
-  kept between assembled frames. Every restoration clears
+  kept between assembled frames. Selection, search and IME preedit borrow the
+  active pane's glyph column edges. If clipping skipped that pane, assembly
+  fills the slot using current geometry. Backgrounds keep separate slots.
+  The lease returns the edges even on retry or unwinding. Every restoration clears
   each vector and holds it within its cap: glyphs and quads 4 MiB each; overlay
   glyphs, overlay quads, images, emitted image draws, row spans, underlines and
   tofu 1 MiB each; pane fills, pane rects and staged ranges 64 KiB each; underline owners,
@@ -348,9 +444,14 @@ Renderer memory is separate because it is window-owned rather than pane-owned:
   completed assembly also shrinks a vector to twice its use once its capacity is
   over four times that use and over 1 MiB, and drops the column-edge slots above
   its peak. A failed or retried frame's use understates the frame, so it keeps
-  its warm capacity. The class's coverage figure is the sum, 17,892,352 bytes. An unchanged or no-op frame takes no scratch and
-  releases nothing. Items are the vectors that hold an allocation; the figure is
-  zero while a frame holds the scratch;
+  its warm capacity. Unchanged and `Noop` frames skip the draw lease but still
+  use the planner. Each renderer keeps up to 1 MiB of cleared pane identities,
+  geometry, damage parts and per-pane dirty rows, slots, ink rectangles and masks.
+  It drops vanished slots and discards the whole set if its capacity exceeds that
+  limit. It can also keep one empty layer slot (4 KiB allowance) and an empty
+  receipt vector up to 64 KiB. The class ceiling is 19,010,560 bytes. Only held
+  storage counts. The planner set, layer slot, receipt vector and media revision
+  list each count as one item when allocated, in addition to the draw buffers;
 - `chrome_cache_bytes` / `chrome_cache_items`: the renderer's `ChromeCache`
   part, counted in `renderer_total_bytes`: the 64-slot tab-title table and the
   32-slot chrome-run table (allocated on first use), each kept title's key text,
@@ -376,15 +477,49 @@ reachable from window topology.
 
 These fields are not a whole-renderer heap census. The per-frame draw vectors
 the renderer keeps in its frame scratch are retained and reported under
-`frame_scratch`. Frame-key metadata, the transient frame plan, the per-frame
-pane views, the per-row and per-run shaping buffers, and other unlisted host
-allocations remain outside `renderer_total_bytes`; the OS process reading
+`frame_scratch`. The assembly view borrows two slices: the source panes and
+the planned panes. Pairing them on demand needs no temporary per-frame list
+and adds no retained memory charge. The live frame key and certificate, the
+in-flight plan, per-row and per-run shaping buffers, and other unlisted host allocations
+remain outside `renderer_total_bytes`; the OS process reading
 includes memory beyond the charged classes.
 
-While search is open, `SearchState` keeps the prepared matcher, including its
-compiled regex in regex mode; the matcher is released when search closes or when
-the query, mode, or case setting changes, and the resource governor does not
-charge that memory.
+The App keeps at most one empty frame-entry buffer per window, for up to
+256 visible panes. It holds no publication handles between frames. Each window
+can also keep an empty scrollbar opacity map. In debug builds each tab tree can
+keep empty leaf and rectangle vectors for independent layout checks. The map and
+each vector have a capacity limit of 256 entries. Tab-width rollback is separate:
+a single tab fits inline, and two or more tabs use a temporary list. These App
+buffers are outside the renderer's `frame_scratch`.
+
+Frame plans share two static row masks, one for `Full` and one for `Noop`,
+each `MAX_GRID_AXIS` rows long. `Partial` plans and panes taller than that
+limit use masks owned by the transient plan. Only cleared capacity can return
+to the planner, never the previous frame's row decisions.
+
+While search is open, `SearchState` keeps the prepared matcher, including the
+compiled regex in regex mode. Changing the query, mode or case setting replaces
+the matcher. Literal search also stores one `u32` row number per matching row,
+not another copy of the text or match ranges. It trims the index when capacity
+exceeds twice the matching row count and drops it for an empty query or regex
+search. After each scan or refresh, including history eviction, it trims the
+match buffer if its capacity exceeds twice the remaining match count.
+Closing search releases both the matcher and the index. The resource governor
+does not charge either.
+
+Search shares immutable rows with the grid. One offscreen loan holds at most
+64 row handles and 16,384 cells. View retention charges the handle buffers and
+any displaced rows until the last reader releases them. The small-input path
+can hold several loans together, up to 512 rows and 32,768 cells including the
+viewport. It also charges the segment list. Large scans release each loan before
+taking the next. A pending scan retains its matcher, row scratch, viewport hits,
+ordered results and candidate rows, not a second copy of the history text.
+
+Incremental search refresh streams changed and appended rows in document order
+without building a temporary list of row numbers. Literal scans size four temporary
+buffers from the first scanned row's lead cells, excluding wide continuations.
+They reuse the buffers for that scan, growing them as needed for later rows,
+combining marks or lowercase expansions. Match buffers can still allocate.
 
 Outside the pane seams, the App's foreground-probe map holds at most one entry and
 one stored result per live pane, released with the pane, and at most one worker
@@ -439,8 +574,14 @@ Graphics memory is reported two ways, and the two answer different questions.
 (`crates/sonicterm-gpu/src/graphics_ledger.rs`) of what it asked the device for,
 by class: the surface (width x height x bytes per pixel x drawable count), the
 retained frame texture, the glyph atlas texture, the image atlas texture, and
-the present pipeline's vertex, index and uniform buffers. The ledger is updated
-where those resources are created, rebuilt, resized, trimmed and dropped, so a
+the present pipeline's vertex, index and uniform buffers. The uniform buffer
+remains allocated when the pipeline reuses its projection. Skipping a queue
+write does not change the requested bytes. The counter-enabled upload slices use
+existing vertex capacity. Each active buffer has at most three leases sharing a
+busy mask. A callback retains only that mask, not the buffer. Queue writes still
+use wgpu staging; these counters do not measure physical residency.
+The ledger is updated where those
+resources are created, rebuilt, resized, trimmed and dropped, so a
 covered-window trim moves it by exactly what it gave back, and a dropped
 renderer's ledger reads zero. The drawable count follows the configured frame
 latency as the backend applies it. It is exact on Metal, where wgpu clamps
@@ -463,6 +604,14 @@ compress, defer the release of a dropped resource, or keep drawables in the
 compositor. The ledger does not count the legacy text and quad pipelines' instance
 buffers, which no renderer builds in production, or the test-only frame readback
 buffer.
+
+**What Metal has allocated.** On macOS, the Memory Usage report shows
+`metal_current_allocated_bytes` when the app's shared wgpu device can report
+`MTLDevice.currentAllocatedSize`. This is one reading for the device, not a
+per-window sum, resident memory or the process footprint. Do not add it to the
+OS ledgers or requested bytes. Opening or refreshing the report reads it on
+demand. A missing, stopped or non-Metal device supplies no row, not a zero.
+[The MCP server](MCP-Server) also exposes this reading on request.
 
 **What the OS charges the process.** Each platform's figure is labelled as what it is:
 
@@ -501,8 +650,8 @@ config:
 | SonicTerm idle window, no presentation | 28 MB |
 | Probe, 5 s after presentation stops | under 4 MB |
 
-SonicTerm uploads vertex data on every drawn frame, so it sits at the higher
-figure while it draws. The probe's memory had been released when it was read
+SonicTerm can draw without a vertex upload when all slots match. This does not
+rule out other copies. The probe's memory had been released when it was read
 5 s after presentation stopped; how soon it is released is not measured.
 Whether the higher figure persists after the last copy while presentation
 continues is also not measured. On this host, frame latency 1 and fewer warm
@@ -648,7 +797,47 @@ they reach the report. The report pane keeps 10,000 history rows regardless of
 grid. Keys and window behavior are on [Keybindings](Keybindings) and
 [Runtime Lifecycle](Runtime-Lifecycle).
 
+### Warm spares under memory pressure
+
+On macOS, a memory warning pauses refill of the hidden window pool. Existing
+spares remain available for adoption. Critical pressure also releases unused
+spares on the next safe maintenance pass, including spares returned while
+pressure stays critical. It never closes a live window, tab, pane or PTY.
+
+A burst keeps its highest pressure and its last level. If macOS combines
+critical and normal in one callback, the pool drops its spares first. The
+30-second cooldown starts on the monotonic clock when maintenance processes
+the return to normal. Once monitoring starts, maintenance still processes
+signals while the pool is disabled. Re-enabling the pool does not restart the
+cooldown. Repeated normal signals do not extend it. A new warning or critical
+signal cancels it until normal returns. Expiry does not wake the app; ordinary maintenance refills the
+pool. See [Runtime Lifecycle](Runtime-Lifecycle) for the maintenance gates.
+
+A native warning can reclaim one covered background owner; critical pressure can
+reclaim two. The allowance is shared over 30 seconds: escalation spends only the
+difference. Linux memory-stall notifications are pulses; each starts the normal
+refill cooldown. The covered trim never deletes scrollback, PTY data or live views.
+
+For an isolated macOS S12 diagnostic with `perf-hook-checkpoint-memory`, the
+`physical recovery checkpoint` log records current physical footprint and the
+process lifetime peak before GO and after each phase, including print and the
+covered idle hold. A lifetime peak can predate GO. Cover alone is not evidence
+of OS pressure; correlate the native event before claiming pressure recovery.
+
+On all platforms, the 30-second retention pass also checks the governor's process
+bytes plus the CPU storage of live and spare renderers. At 256 MiB it pauses
+refill and releases unused spares on safe maintenance turns. Refill needs two
+samples at or below 192 MiB at least 30 seconds apart, with no higher sample
+between them. Native pressure can still block refill. These are soft thresholds,
+not a quota or a measurement of physical memory returned.
+
 ### Covered-window trim
+
+While above the low mark after crossing the high mark, each sample may also
+release unused projected-entry and reset buffers and trim one background window under
+native cover before the age threshold. In-flight, deferred, parked and stopped
+owners are excluded from this extra pass. It does not evict history or change
+media, capture or PTY limits.
 
 A window natively occluded for 30 s gives back what its renderer can rebuild.
 The retention pass checks every window once per 30 s interval, so the trim lands
@@ -664,9 +853,12 @@ buffers, back to their initial 4,096 quads, and the vertex scratch; the row
 glyph, row quad and row ink caches; both atlas uploads' staging buffers and rect
 lists; the held frame scratch (a lent one is dropped when its lease returns);
 the chrome title and run tables, keeping the palette; and a promoted image atlas
-when no media is visible. A glyph atlas that grew past the start for the
-window's current scale shrinks back to that start, on the CPU and, under the GPU
-presenter, its texture: every tile is dropped, and the next frame rasterizes
+when no media is visible. A grown glyph atlas can shrink to the scale start on
+its first covered trim. After a shrink at that scale start, wait for 600 successful
+presents and keep at least the resident tiles' smallest fit with 25% shelf-height
+headroom. No such fit, a past eviction or pending uploads prevent a repeat shrink.
+A shrink drops every tile on the CPU and replaces the GPU presenter's texture.
+The next frame rasterizes
 only what it shows. On macOS an atlas buffer of 1 MiB or more is an anonymous
 memory mapping that is unmapped when the atlas grows or shrinks, because the
 system allocator keeps a freed large block's pages in the footprint as
@@ -730,6 +922,130 @@ samples. Rising `grid_history_bytes` points to scrollback; rising
 `inline_media_bytes` points to images; `parser_bytes` that remains high across
 samples points to an in-flight transfer. A nonzero `panes_contended` means the
 aggregate understates the session.
+
+### Sampling a running process
+
+`python3 scripts/soak-harness.py --live` samples the harness itself. To sample
+one external process, also pass `--target-pid PID --target-start TOKEN`.
+Use the creation token captured at launch: seconds and six fractional digits on
+macOS, start ticks on Linux, or creation `FILETIME` on Windows. The target cannot
+be the harness. The sampler does not launch a workload or include descendants.
+
+`--duration` counts observations, not seconds. The first observation is at tick
+zero. `--cadence` is the positive interval in milliseconds. Leave at least two
+observations after `--warmup`. Target mode does not support `--canonical`.
+Its `soak-harness/3` report identifies each sample by PID and creation token.
+macOS and Linux report resident bytes and thread count. Windows reports working
+set, private usage and handle count. Unavailable metrics are `null`.
+
+Only target reports include `physical_footprint_bytes`. On macOS this is the
+target's current physical footprint from `proc_pid_rusage`
+(`RUSAGE_INFO_V0`), not RSS, Windows private usage or a lifetime peak. The
+sampler checks the PID and creation token before and after the probe, even if
+the metric is unavailable. On other platforms or when the probe is unavailable,
+the value is `null` and the capability is false. Target `--print-schema` lists
+the field; its analysis uses the same post-warmup samples as other metrics.
+
+A missing interval, a change in metric availability or process identity, or a
+target exit prevents success. The report retains only verified samples up to
+that point. A successful collection alone does not prove an uninterrupted
+eight-hour workload. Synthetic and self-sampling reports use `soak-harness/1`.
+
+**Offline footprint recovery (macOS).** Use one complete `soak-harness/3`
+target report with `--cadence 10000`. Supplying the bounds to
+`perf_memory.footprint_recovery` attests that you independently verified the
+workload and quiet periods on the sampler's elapsed clock. The report alone
+cannot establish either. Use the launch PID and creation token, not values
+copied from the report. If you cannot verify the run, clock alignment or
+quiet periods, do not claim recovery.
+
+For example, from a trusted repository root, with a verified workload from 130 to
+160 seconds, quiet from sampler start until the workload and again from its
+end through the final reading, use at least 29 observations (ticks 0–28).
+Replace the example identity with the one recorded at launch:
+
+```sh
+python3 -I -B - <<'PY'
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path('scripts').resolve()))
+from perf_memory import footprint_recovery
+from perf_pane_driver import read_object
+
+trace = read_object(Path('target.json'))
+print(footprint_recovery(trace, expected_pid=4321, expected_start="1700000000.000042",
+                         workload_start_ms=130000, workload_end_ms=160000))
+PY
+```
+
+Both bounds must fall on 10-second ticks. The first pre-load tick must follow
+at least 60 seconds of quiet, so start at 130 seconds or later. Each sample
+must finish at its scheduled tick or less than 10 seconds late. The reader
+uses raw physical footprint, not RSS, a lifetime peak or the harness's trend
+analysis. `pre` covers seven ticks from 70 to 10 seconds before start; `post`
+covers seven from 60 to 120 seconds after end. `peak_bytes` is the largest
+**observed** value from start inclusive to end exclusive, not a continuous peak.
+
+Each window retains `values_bytes` in order, `median_bytes` and `spread_bytes`
+(maximum minus minimum). Both spreads must be at most 5% of their respective
+medians. For `ok`, `residual_bytes` is post minus pre using the medians.
+`recovered_fraction` is `(peak − post) / (peak − pre)` without clipping, or
+`None` if peak does not exceed pre. `stable_from_ms` and `confirmed_ms` are the
+actual elapsed times of the first and seventh scheduled post observations,
+not the true onset of stability. `unstable` retains both windows and the peak.
+`invalid`, `incomplete` and `unavailable` also give a reason, not a recovery
+claim. Keep the original trace. Marginal bytes per pane require separate
+workload and pane-count evidence; this reader does not compute them.
+
+**Marginal footprint per added pane (macOS).** `marginal_footprint` compares
+one matched trial from two independent launches. Use adjacent counts in order:
+1→2, 2→4, 4→8, 8→16 or 16→32. Supply exactly the following keys for **each**
+launch from trusted records, not from the sampled JSON:
+
+- `expected_pid` and `expected_start` identify the launch. The pair must differ;
+  a reused PID with a different creation token is valid.
+- `pane_count`, `window_count` and `trial` are positive integers. `revision` is
+  the full 40-digit lowercase hexadecimal commit ID. `runner`, `workload` and
+  `config` are nonblank identifiers. All except `pane_count` must match.
+- `workload_start_ms` and `workload_end_ms` must match. Both traces must use
+  the same cadence, duration and warmup and pass the recovery checks above.
+- Set `attested=True` only after independently verifying each launch, its
+  revision, runner, workload, configuration, trial, bounds and quiet periods,
+  and that pane count, window count and layout stayed fixed throughout each
+  run. A trace cannot establish these facts or prove the cause of a difference.
+
+For example, from a trusted repository root, replace both example records with
+verified values for the two launches:
+
+```sh
+python3 -I -B - <<'PY'
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path('scripts').resolve()))
+from perf_memory import marginal_footprint
+from perf_pane_driver import read_object
+
+smaller = dict(expected_pid=4321, expected_start="1700000000.000042", pane_count=2,
+               workload_start_ms=130000, workload_end_ms=160000, window_count=1, trial=1,
+               revision="a" * 40, runner="mac-host", workload="typing", config="fixed-grid", attested=True)
+larger = dict(expected_pid=5432, expected_start="1700000500.000043", pane_count=4,
+              workload_start_ms=130000, workload_end_ms=160000, window_count=1, trial=1,
+              revision="a" * 40, runner="mac-host", workload="typing", config="fixed-grid", attested=True)
+print(marginal_footprint(read_object(Path('two.json')), read_object(Path('four.json')),
+                         smaller=smaller, larger=larger))
+PY
+```
+
+For `ok`, `pre_mib_per_pane` and `post_mib_per_pane` each subtract the smaller
+run's median footprint in bytes from the larger run's corresponding median,
+then divide by the added pane count and 1,048,576. Zero and negative values
+are retained. These are signed process differences for one trial, not per-pane
+allocations, an aggregate or a timing verdict. Missing, extra or invalid metadata,
+nonadjacent counts, reused launches, mismatches or a non-`ok` reading give
+`invalid` with a reason and no per-pane figures. When recovery is evaluated,
+`smaller` and `larger` retain both readings, even if one fails.
 
 ### Code locations
 

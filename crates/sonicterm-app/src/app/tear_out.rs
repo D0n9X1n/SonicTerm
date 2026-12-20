@@ -381,6 +381,7 @@ impl App {
             .and_then(|id| window.tabs.tabs().iter().position(|tab| tab.id == id))
             .unwrap_or(index);
         window.tabs.activate(active_index);
+        window.reconcile_display_views();
         // Rollback deliberately bypasses the normal attach helpers: resize,
         // redraw-target replacement, and owner reattribution are transfer effects.
     }
@@ -596,7 +597,7 @@ impl App {
             // reaping or neighbour activation would mutate that restored window.
             return true;
         };
-        self.registry.frontmost_window = Some(win_id);
+        self.registry.set_frontmost(Some(win_id));
         self.tear_out_apply_child_source_side(src_id, index);
         tracing::info!(
             "tab torn out of child {:?} as new window; windows={}",
@@ -764,6 +765,7 @@ impl App {
         let created_at = Instant::now();
         let child = WindowState {
             owner,
+            #[cfg(test)]
             pending_receipts: Vec::new(),
             role: crate::app::WindowRole::Terminal,
             custom_window_name: String::new(),
@@ -861,7 +863,7 @@ impl App {
         crate::app::frame_counters::request_native_redraw(&destination.window);
         // A consumed pooled window is not replaced here; the pool refills on
         // the next idle tick rather than on this path.
-        self.registry.frontmost_window = Some(win_id);
+        self.registry.set_frontmost(Some(win_id));
         Some(win_id)
     }
 }

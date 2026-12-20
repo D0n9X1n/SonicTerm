@@ -54,7 +54,9 @@ use super::PaneState;
 /// remedy differs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PaneRetention {
-    /// On-screen cells, their prompt regions, and their rare-attribute boxes.
+    /// Visible rows, prompts, rare attributes and grid containers. The shared view counter,
+    /// slots, displaced rows, presented stamps and queued or detached clearance ceilings
+    /// add bytes but no live rows.
     pub grid_visible: ResourceAmount,
     /// Scrollback history.
     pub grid_history: ResourceAmount,
@@ -89,11 +91,10 @@ pub struct PaneRetention {
     /// figure is maintained exactly by the queue rather than derived from the
     /// slot count.
     pub pty_input: ResourceAmount,
-    /// The parser's OSC 7501 program-status records and OSC 1337 user variables.
+    /// OSC 7501 records and OSC 1337 user variables, plus the heap owned by frozen display facts.
     ///
-    /// Persistent pane state rather than capture: it stays live until the program replaces or
-    /// clears it, so a stalled-capture cancel never reports it as reclaimed. Its owned
-    /// allocations (vector capacity, record blocks and strings) are counted.
+    /// Only records and variables add items. Each frozen payload adds bytes until its last reader
+    /// drops it, plus one lazy counter per parser. Capture cancellation releases neither.
     pub program_metadata: ResourceAmount,
 }
 
@@ -160,6 +161,9 @@ pub(crate) fn trim_panes_over_pool_ceiling<'a>(
         let evicted =
             super::media::trim_inline_images_charged(&mut images, &pane.inline_media_charge);
         drop(images);
+        if !evicted.is_empty() {
+            pane.display_changed();
+        }
         // Every entry of an evicted pixel buffer leaves with it, so the evicted list alone says
         // what was freed; it is read after the lock is released.
         reclaimed = reclaimed.saturating_add(super::media::retained_inline_media(&evicted).bytes);
@@ -529,26 +533,8 @@ impl super::App {
     }
 
     fn charge_pane_owners(&mut self) {
-        let window_ids: Vec<WindowId> = self.registry.windows.keys().copied().collect();
-        for window_id in window_ids {
-            let Some(window) = self.registry.windows.get(&window_id) else {
-                // When: window_id came from a snapshot taken before this walk; a
-                // window closed since then has no panes left to charge.
-                continue;
-            };
-            let pane_ids: Vec<u64> = window.panes.keys().copied().collect();
-
-            for pane_id in pane_ids {
-                let Some(pane) = self
-                    .registry
-                    .windows
-                    .get(&window_id)
-                    .and_then(|window_state| window_state.panes.get(&pane_id))
-                else {
-                    // When: pane_id came from a snapshot taken before this walk; a
-                    // pane closed since then has no retention left to charge.
-                    continue;
-                };
+        for window in self.registry.windows.values_mut() {
+            for pane in window.panes.values_mut() {
                 let Some(owner) = pane.owner.as_ref().map(super::OwnerGuard::id) else {
                     // When: the pane holds no owner guard; without an owner id there
                     // is no ledger identity to charge the retention against.
@@ -563,17 +549,6 @@ impl super::App {
                 let Some(retention) = measure_pane(pane) else {
                     // When: measure_pane returns None on a contended lock; skipping
                     // leaves this pane's charge at its previous figure.
-                    continue;
-                };
-
-                let Some(pane) = self
-                    .registry
-                    .windows
-                    .get_mut(&window_id)
-                    .and_then(|window_state| window_state.panes.get_mut(&pane_id))
-                else {
-                    // When: the mutable re-lookup of pane_id fails; measure_pane
-                    // borrowed it immutably, so the charge needs a fresh borrow.
                     continue;
                 };
                 charge_pane_retention(&self.governor, owner, &mut pane.charges, &retention);
@@ -596,6 +571,12 @@ impl super::App {
             self.registry.windows.values().flat_map(|window| window.panes.values()),
         );
         if reclaimed > 0 {
+            // Service only changed active owners after the image guards and evicted lists are gone.
+            for window in self.registry.windows.values_mut() {
+                if window.adopt_display_changes() {
+                    window.request_window_redraw();
+                }
+            }
             tracing::warn!(
                 target: "memory::reclaimed",
                 reclaimed_bytes = reclaimed,
@@ -658,17 +639,11 @@ impl super::App {
         // between a wake and an interval.
         self.reclaim_stalled_captures();
 
-        // Above the gate for the same reason, and it is the only place the
-        // stale-budget case can be reached at all: a pane recomputes its
-        // inline-media budget only while decoding, so the pane still holding
-        // an early, generous share is precisely the one no other path visits.
-        self.trim_over_ceiling_inline_media();
-
-        // Covered renderers give back what they can rebuild, also above the gate: a user at the
-        // default log level has the same memory to get back. It runs before the snapshot below,
-        // so that snapshot already reports the lower renderer figures.
+        // Return rebuildable resources first. Only the independent media ceiling can
+        // authorize discarding placements, never aggregate pressure alone.
         self.trim_covered_renderers(now);
         self.trim_idle_background_frames(now);
+        self.trim_over_ceiling_inline_media();
 
         // Owner reattribution and charging also run before the gate, for the
         // same reason.
@@ -692,6 +667,7 @@ impl super::App {
         self.charge_pane_owners();
         self.charge_mcp_connections();
         self.charge_clipboard_staging();
+        self.reclaim_inactive_storage(now);
 
         // The aggregate snapshot, above the DEBUG gate and deliberately so.
         //
@@ -845,6 +821,8 @@ pub(super) const IDLE_FRAME_TRIM_AFTER: Duration = Duration::from_secs(60);
 pub(super) enum TrimRule {
     /// The retention pass: the window must have been covered for [`COVERED_TRIM_AFTER`].
     After30s,
+    /// One inactive covered owner per elevated sample may return its caches early.
+    Pressure,
     /// The perf hook: every other rule applies, the age does not.
     #[cfg(any(test, feature = "perf-hook-trim"))]
     IgnoreAge,
@@ -854,7 +832,7 @@ impl TrimRule {
     /// The source a trim under this rule is reported as.
     fn source(self) -> TrimSource {
         match self {
-            Self::After30s => TrimSource::Scheduler,
+            Self::After30s | Self::Pressure => TrimSource::Scheduler,
             #[cfg(any(test, feature = "perf-hook-trim"))]
             Self::IgnoreAge => {
                 // When: IgnoreAge exists only in builds with the hook, which alone requests it.
@@ -867,7 +845,7 @@ impl TrimRule {
 /// What requested a covered-window trim, as the tagged memory line names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrimSource {
-    /// The retention pass, after the window stayed covered for 30 s.
+    /// The retention pass, after sustained cover or under sampled pressure.
     Scheduler,
     /// The perf harness hook.
     Hook,

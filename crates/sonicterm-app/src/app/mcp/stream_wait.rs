@@ -61,7 +61,7 @@ pub(crate) fn wait(
     condition: &StreamCondition,
     scope: &CallScope,
 ) -> Value {
-    let Some(mut parser) = entry.parser.try_lock_for(ARM_WAIT) else {
+    let Some(mut parser) = entry.try_parser_for(ARM_WAIT) else {
         // When: the parser stayed busy past `ARM_WAIT`, the tap cannot be armed.
         return tool_error("busy", "the pane's parser stayed busy; try again");
     };
@@ -72,7 +72,7 @@ pub(crate) fn wait(
     drop(hold);
     // The ring is freed now if the parser is free and no other wait holds it; a busy parser
     // leaves it to its next batch or the retention pass, so this never waits.
-    if let Some(mut parser) = entry.parser.try_lock() {
+    if let Some(mut parser) = entry.try_parser() {
         parser.release_idle_tap();
     }
     let incomplete = outcome.context_truncated || outcome.unread;
@@ -143,10 +143,8 @@ fn run(
         // The tap is read before the exit is checked, so text printed before the exit matches.
         // Only the characters since the last read are copied under the lock; the search runs
         // after it is released.
-        let read = entry
-            .parser
-            .try_lock_for(super::read::PARSER_WAIT)
-            .and_then(|parser| scan.read(&parser));
+        let read =
+            entry.try_parser_for(super::read::PARSER_WAIT).and_then(|parser| scan.read(&parser));
         let parser_busy = read.is_none();
         if let Some(read) = read {
             // When: the `read` of the tap succeeded, everything up to `generation` was checked.

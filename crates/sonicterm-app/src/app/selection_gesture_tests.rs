@@ -270,6 +270,157 @@ thread_local! {
     pub(super) static REBUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// A fresh press or a drag away and back invalidates older publications even when the
+/// resulting selection compares equal. Failed input and redraw do not start a new edit.
+#[test]
+fn selection_epoch_distinguishes_gesture_edits_from_busy_and_repeated_motion() {
+    for child in [false, true] {
+        let (mut app, owner) = app_window(child);
+        let (pane, _) = split_window(&mut app, owner);
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        let parser = Arc::clone(&window.panes[&pane].parser);
+        let initial = window.redraw.selection_epoch;
+        assert!(window.begin_local_selection(pane, (0, 0), 1));
+        let pressed = window.redraw.selection_epoch;
+        assert_ne!(pressed, initial);
+        let point = window.selection;
+        assert!(!window.begin_local_selection(pane, (3, 0), 1));
+        let held = parser.lock();
+        assert!(!window.begin_local_selection(pane, (0, 1), 1));
+        drop(held);
+        assert_eq!(window.selection, point);
+        assert_eq!(window.redraw.selection_epoch, pressed);
+        assert!(window.begin_local_selection(pane, (0, 0), 1));
+        assert_eq!(window.selection, point);
+        let fresh = window.redraw.selection_epoch;
+        assert_ne!(fresh, pressed);
+        assert!(window.extend_local_selection_to_cell((0, 3)));
+        let selected = window.selection;
+        let dragged = window.redraw.selection_epoch;
+        assert_ne!(dragged, fresh);
+        let held = parser.lock();
+        assert!(!window.extend_local_selection_to_cell((1, 2)));
+        drop(held);
+        assert!(!window.extend_local_selection_to_cell((0, 3)));
+        window.mark_redraw(crate::app::redraw::RedrawCause::Input);
+        window.request_window_redraw();
+        assert_eq!(window.redraw.selection_epoch, dragged);
+        assert!(window.extend_local_selection_to_cell((1, 2)));
+        let away = window.redraw.selection_epoch;
+        assert_ne!(away, dragged);
+        assert!(window.extend_local_selection_to_cell((0, 3)));
+        assert_eq!(window.selection, selected);
+        assert_ne!(window.redraw.selection_epoch, away);
+        assert_ne!(window.redraw.selection_epoch, dragged);
+
+        // Even a memo miss is not an edit when both pointer cells select the same word.
+        assert!(window.begin_local_selection(pane, (0, 0), 2));
+        let _ = window.extend_local_selection_to_cell((0, 1));
+        let word = window.selection;
+        let word_epoch = window.redraw.selection_epoch;
+        let _ = window.extend_local_selection_to_cell((0, 2));
+        assert_eq!(window.selection, word);
+        assert_eq!(window.redraw.selection_epoch, word_epoch);
+    }
+}
+
+/// An explicit replacement owns a new edit even at the same endpoints. Clearing an empty
+/// slot is inert, and neither the main setter nor a child press changes the peer's token.
+#[test]
+fn selection_epoch_tracks_explicit_replacement_clear_and_reentry_per_window() {
+    let (mut app, child) = app_window(true);
+    let main = app.registry.main_window_id.unwrap();
+    let child_pane = app.registry.windows[&child].tab_states[0].active_pane;
+    let epoch = |app: &App, owner: WindowId| app.registry.windows[&owner].redraw.selection_epoch;
+    let untouched = epoch(&app, child);
+    let initial = epoch(&app, main);
+    let selected = Some(Selection::new(0, 0));
+    app.selection_set(selected);
+    let first = epoch(&app, main);
+    assert_ne!(first, initial);
+    app.selection_set(selected);
+    let replaced = epoch(&app, main);
+    assert_ne!(replaced, first);
+    app.selection_set(None);
+    let cleared = epoch(&app, main);
+    assert_ne!(cleared, replaced);
+    app.selection_set(None);
+    assert_eq!(epoch(&app, main), cleared);
+    app.selection_set(selected);
+    let restored = epoch(&app, main);
+    assert!(![first, replaced, cleared].contains(&restored));
+    assert_eq!(app.main_selection(), Some(&selected));
+    assert_eq!(epoch(&app, child), untouched);
+    let window = app.registry.windows.get_mut(&child).unwrap();
+    assert!(window.begin_local_selection(child_pane, (0, 0), 1));
+    let pressed = window.redraw.selection_epoch;
+    assert_ne!(pressed, untouched);
+    // A terminal-owned press clears the local highlight without touching the main tab.
+    let cell = PointerCell { pane_id: child_pane, row: 0, col: 0, pixel: (0, 0) };
+    assert!(window
+        .begin_pointer_press(
+            cell,
+            MouseTracking::ButtonMotion,
+            sonicterm_vt::vt::MouseFormat::Sgr,
+            false
+        )
+        .is_some());
+    assert!(window.selection.is_none());
+    assert_ne!(window.redraw.selection_epoch, pressed);
+    assert_eq!(epoch(&app, main), restored);
+}
+
+/// An eviction projection moves both endpoints and the anchor without becoming a user edit.
+/// The same committed overlay can replay until a setter replaces the range with identical data.
+#[test]
+fn selection_epoch_survives_producer_rebase_but_rejects_equal_user_replacement() {
+    use crate::app::pane_overlay::OverlayTarget;
+    let (mut app, owner) = app_window(false);
+    let window = app.registry.windows.get_mut(&owner).unwrap();
+    let pane_id = window.tab_states[0].active_pane;
+    let parser = Arc::clone(&window.panes[&pane_id].parser);
+    parser.lock().grid_mut().set_scrollback_limit(1);
+    fill(window, pane_id, 20, 3, "old\r\nkeep\r\nnext\r\nlast");
+    assert!(window.begin_local_selection(pane_id, (0, 0), 1));
+    assert!(window.extend_local_selection_to_cell((0, 3)));
+    assert_eq!(window.selection.unwrap().start, (1, 0));
+    let epoch = window.redraw.selection_epoch;
+    let pane = window.panes.get_mut(&pane_id).unwrap();
+    let key = pane.display_key();
+    pane.request_overlay_view(key, pane_id, None, epoch, window.selection, None);
+    parser.lock().advance(b"\r\n");
+    crate::app::spawn_pane::publish_grid_change(&pane.output_generation, &pane.change_signal);
+    assert!(pane.adopt_display_view());
+    let ready = Arc::clone(pane.display_view().unwrap());
+    let apply = |window: &mut WindowState| {
+        window.panes[&pane_id].apply_view_overlay(
+            key,
+            &ready,
+            OverlayTarget {
+                pane_id,
+                search: None,
+                selection_epoch: window.redraw.selection_epoch,
+                selection: &mut window.selection,
+                copy_range: None,
+                anchor: &mut window.select_anchor,
+                status: &mut window.sel_status,
+            },
+        )
+    };
+    assert!(apply(window).is_ok());
+    let rebased = window.selection.unwrap();
+    assert_eq!((rebased.start, rebased.end), ((0, 0), (0, 3)));
+    assert_eq!(window.select_anchor, (0, 0));
+    assert_eq!(rebased.as_text(parser.lock().grid()), "keep");
+    assert!(apply(window).is_ok());
+    assert_eq!(window.redraw.selection_epoch, epoch);
+    app.selection_set(Some(rebased));
+    let window = app.registry.windows.get_mut(&owner).unwrap();
+    assert_ne!(window.redraw.selection_epoch, epoch);
+    assert!(apply(window).is_err());
+    assert_eq!(window.selection, Some(rebased));
+}
+
 /// Repeated motion over the same cell should do one build per distinct endpoint, even in
 /// reverse. Busy parsers retain the gesture, but replacement selections must not reuse it.
 #[test]

@@ -920,3 +920,79 @@ fn no_admission_takes_the_figure_past_the_cap() {
         }
     }
 }
+
+thread_local! {
+    // Count the actual URI-key lookup on this thread, not visits to frozen handles.
+    pub(super) static URI_FALLBACKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Four frozen tables share every allocation. Live handles need only numeric lookups;
+/// a missing handle needs one URI check per allocation per sample, even on a registry hit.
+#[test]
+fn frozen_links_uri_fallback_once_per_allocation_per_sample() {
+    let mut registry = HyperlinkRegistry::new();
+    let uri = format!("https://shared.invalid{}", "x".repeat(8_000));
+    let mut clients = 0;
+    let mut held = Vec::new();
+    for index in 0..512 {
+        let client = format!("client-{index}");
+        let hid = registry.intern_or_reject(Some(&client), &uri).unwrap();
+        let link = registry.lookup(hid).unwrap().clone();
+        clients += arc_bytes(&client);
+        held.push((hid, link));
+    }
+    let original = &held[0].1.uri;
+    assert!(held.iter().all(|(_, link)| Arc::ptr_eq(original, &link.uri)));
+    let sample = |registry: &HyperlinkRegistry, expected: usize| {
+        let mut seen = HashSet::new();
+        let mut bytes = 0;
+        URI_FALLBACKS.set(0);
+        for _ in 0..4 {
+            for (hid, link) in &held {
+                bytes += registry
+                    .displaced_string_bytes(*hid, link, |text| seen.insert(text.as_ptr().addr()));
+            }
+        }
+        let checks = URI_FALLBACKS.replace(0);
+        assert_eq!(bytes, expected);
+        checks
+    };
+    let live = sample(&registry, 0);
+    // An unseen anonymous handle keeps only the URI live after all named handles retire.
+    let survivor = registry.intern_or_reject(None, &uri).unwrap();
+    assert_eq!(registry.retain_live(&HashSet::from([survivor])), held.len());
+    assert!(Arc::ptr_eq(original, &registry.lookup(survivor).unwrap().uri));
+    let partial = sample(&registry, clients);
+    registry.clear();
+    let all_strings = clients + arc_bytes(&uri);
+    let retired = sample(&registry, all_strings);
+    let fresh = registry.intern_or_reject(Some("client-0"), &uri).unwrap();
+    let replacement = registry.lookup(fresh).unwrap();
+    assert_eq!(replacement, &held[0].1);
+    assert!(!Arc::ptr_eq(original, &replacement.uri));
+    let reinterned = sample(&registry, all_strings);
+    assert_eq!([live, partial, retired, reinterned], [0, 1, 1, 1]);
+}
+
+/// Different URIs need independent probes, even when the first still has a live owner.
+#[test]
+fn frozen_links_uri_fallback_distinguishes_two_shared_targets() {
+    let mut registry = HyperlinkRegistry::new();
+    let held = ["https://kept", "https://retired.invalid/second"].map(|uri| {
+        let hid = registry.intern_or_reject(Some("same"), uri).unwrap();
+        let link = registry.lookup(hid).unwrap().clone();
+        assert_eq!(registry.displaced_string_bytes(hid, &link, |_| panic!("live scratch")), 0);
+        (hid, link)
+    });
+    let survivor = registry.intern_or_reject(None, "https://kept").unwrap();
+    assert_eq!(registry.retain_live(&HashSet::from([survivor])), 2);
+    let mut seen = HashSet::new();
+    URI_FALLBACKS.set(0);
+    let mut bytes = 0;
+    for (hid, link) in held.iter().chain(&held) {
+        bytes +=
+            registry.displaced_string_bytes(*hid, link, |text| seen.insert(text.as_ptr().addr()));
+    }
+    assert_eq!(URI_FALLBACKS.replace(0), 2);
+    assert_eq!(bytes, 2 * arc_bytes("same") + arc_bytes("https://retired.invalid/second"));
+}

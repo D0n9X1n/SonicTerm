@@ -20,6 +20,10 @@ pub(super) fn revision_plan(id: u64, revision: u64) -> FramePlan {
         [PaneMetadata {
             id,
             revision,
+            grid_identity: 1,
+            screen_epoch: 0,
+            size_generation: 0,
+            scrollback_evicted: 0,
             dirty_generation: 0,
             rect: PixelRect { x: 0, y: 0, w: 80, h: 40 },
             cols: 8,
@@ -41,7 +45,8 @@ pub(super) fn acknowledge_plan(
     plan: &FramePlan,
     panes: &mut [sonicterm_render_model::PaneRender<'_>],
 ) -> usize {
-    let receipts = presented_receipts(plan, panes);
+    let read: Vec<_> = panes.iter().map(FramePane::from).collect();
+    let receipts = presented_receipts(plan, &read);
     acknowledge_receipts(&receipts, panes)
 }
 

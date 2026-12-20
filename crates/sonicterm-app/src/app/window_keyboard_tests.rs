@@ -312,6 +312,74 @@ pub(super) fn real_pty_field_selection_native_key_matrix() {
     run_field_selection_key_cases(&events[0], &events[1], &events[2]);
 }
 
+/// Enter is not printable echo evidence. Its accepted press must still release even a live-tail
+/// viewport, and retained repeats and releases must preserve the original PTY route without a hint.
+#[cfg(windows)]
+#[test]
+fn real_pty_enter_priority_preserves_viewport_and_held_route() {
+    use crate::app::{
+        mod_tests::{input_test_app, PtySubmissions},
+        pty_test_support::isolated,
+    };
+    use winit::{
+        event::ElementState,
+        keyboard::{Key, NamedKey},
+    };
+    if isolated() {
+        return;
+    }
+    let mut enter = native_key_downs(&[(0x0d, 1 | (0x1c << 16))]).remove(0);
+    assert_eq!(enter.logical_key, Key::Named(NamedKey::Enter));
+    let (mut app, owner, pane_id) = input_test_app();
+    app.registry.frontmost_window = Some(owner);
+    let pane = app.registry.pane_mut(pane_id).unwrap();
+    pane.read_identity.set_incarnation(pane.pty.as_ref().unwrap().incarnation());
+    let before = pane.viewport_anchor.write_generation();
+    // Request a replacement of the seed using the real display binding.
+    pane.display_changed();
+    let mut key = pane.display_key();
+    pane.request_view(key);
+    assert!(pane.service_local_view());
+    assert!(pane.take_ready_view(key).is_some());
+    let mut producer = pane.view_producer.try_recv().unwrap();
+    let submitted = PtySubmissions::start();
+    for (repeat, state) in [
+        (false, ElementState::Pressed),
+        (true, ElementState::Pressed),
+        (false, ElementState::Released),
+    ] {
+        app.wait_for_input_queues();
+        enter.repeat = repeat;
+        enter.state = state;
+        app.handle_window_keyboard(owner, &enter, false);
+        let window = &app.registry.windows[&owner];
+        let pane = &window.panes[&pane_id];
+        assert_eq!(pane.viewport_top_abs, None);
+        assert_eq!(pane.viewport_anchor.write_generation(), before + 1);
+        assert_eq!(
+            window.pty_pressed_keys.contains_key(&enter.physical_key),
+            state == ElementState::Pressed
+        );
+        assert_eq!(format!("{:?}", window.redraw.priority), "PanePriority { pending: false }");
+        if state == ElementState::Pressed {
+            assert_eq!(submitted.take(), vec![(pane_id, vec![b'\r'])]);
+        } else {
+            assert!(submitted.take().is_empty());
+        }
+        if !repeat && state == ElementState::Pressed {
+            // Commit the post-release viewport before the held repeat; it must not revive the press.
+            key.viewport_write = before + 1;
+            let pane = app.registry.pane_mut(pane_id).unwrap();
+            pane.request_view(key);
+            pane.return_producer.try_send(producer).unwrap();
+            assert!(pane.service_local_view());
+            assert!(pane.take_ready_view(key).is_some());
+            producer = pane.view_producer.try_recv().unwrap();
+        }
+    }
+    app.registry.pane(pane_id).unwrap().return_producer.try_send(producer).unwrap();
+}
+
 /// Deliver owned WM_KEYDOWN messages through a hidden winit window and return the pressed key events in order.
 #[cfg(windows)]
 pub(super) fn native_key_downs(keys: &[(usize, isize)]) -> Vec<winit::event::KeyEvent> {

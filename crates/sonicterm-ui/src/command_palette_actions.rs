@@ -228,6 +228,22 @@ pub fn palette_actions() -> Vec<Action> {
     actions
 }
 
+/// Keep canonical order for search ties. Bound actions follow it once, before the About row.
+pub(super) fn command_entries(keymap: Option<&Keymap>) -> Vec<PaletteEntry> {
+    let mut actions = palette_actions();
+    if let Some(keymap) = keymap {
+        for binding in &keymap.bindings {
+            let action = &binding.action.0;
+            if palette_lists(action) && !actions.contains(action) {
+                actions.push(action.clone());
+            }
+        }
+    }
+    let mut entries: Vec<_> = actions.into_iter().map(PaletteEntry::Command).collect();
+    entries.push(PaletteEntry::About);
+    entries
+}
+
 /// Whether the palette may list `action` on this platform: the integrated titlebar toggle only on
 /// macOS, the one platform whose titlebar can switch; every other action everywhere.
 pub fn palette_lists(action: &Action) -> bool {

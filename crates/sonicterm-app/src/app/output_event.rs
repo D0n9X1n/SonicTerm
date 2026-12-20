@@ -72,14 +72,21 @@ impl App {
     /// `Explicit` counts the request, arms the Windows foreground probe, runs command
     /// maintenance and requests an `Output` frame unconditionally. `Pane` acknowledges the pane's
     /// token first, then does the same counting, arming and maintenance for the window that owns
-    /// the pane now, and requests a frame only when that window shows new output (`Output`) or
-    /// its tab-bar command chrome changed (`Chrome`). A pane no window holds (retired, or its
-    /// window closed) is a stale event and is ignored.
+    /// the pane now. A ready view is adopted before pacing. New output requests `Output`,
+    /// changed command chrome requests `Chrome`, and a view alone requests `Expose`.
+    /// A pane no window holds (retired, or its window closed) is a stale event and is ignored.
     // Ordering: output_outstanding swaps AcqRel with the worker's swap, so later generation
     // reads in visible_output_advanced include every batch whose flush was suppressed.
-    pub(super) fn service_output_event(&mut self, event: OutputEvent, now: Instant) {
+    pub(super) fn service_output_event(
+        &mut self,
+        event: OutputEvent,
+        at: impl Into<Option<Instant>>,
+    ) {
+        let clock = self.dispatch_clock;
+        let sample = || at.into().unwrap_or_else(clock);
         match event {
             OutputEvent::Explicit(window_id) => {
+                let now = sample();
                 self.note_user_request_redraw(window_id);
                 #[cfg(windows)]
                 self.arm_foreground_probe_after_output(now);
@@ -87,11 +94,7 @@ impl App {
             }
             OutputEvent::Pane { window_id, pane_id } => {
                 // When: a worker flushed pane_id, acknowledge it and filter the frame request.
-                let Some(owner) =
-                    self.registry.windows.iter().find_map(|(id, window)| {
-                        window.panes.contains_key(&pane_id).then_some(*id)
-                    })
-                else {
+                let Some(owner) = self.registry.window_of_pane(pane_id) else {
                     // When: no window holds pane_id, it retired after its worker read the target.
                     return;
                 };
@@ -99,6 +102,9 @@ impl App {
                 self.registry.windows[&owner].panes[&pane_id]
                     .output_outstanding
                     .swap(false, Ordering::AcqRel);
+                // A quiet sync timeout can share this token right up to the swap. An earlier
+                // sample could keep the ready slot held after the worker's only wake.
+                let now = sample();
                 #[cfg(test)]
                 run_after_acknowledge_hook();
                 self.note_user_request_redraw(window_id);
@@ -106,17 +112,25 @@ impl App {
                 self.arm_foreground_probe_after_output(now);
                 let mut chrome = self.command_maintenance(owner, now);
                 chrome |= self.mark_bell(owner, pane_id);
+                let window = self.registry.windows.get_mut(&owner).expect("current pane owner");
+                // A superseding gesture or command can have withdrawn the ready slot already.
+                window.validate_thumb();
+                // The token swap covers suppressed publications. Return ready credit even if
+                // visible output already advanced or an armed streaming wake will carry the frame.
+                let adopted = !window.hidden
+                    && !window.redraw.native_occluded
+                    && !window.redraw.backend_occluded
+                    && window.panes[&pane_id].publication.has_ready()
+                    && window.tab_states.get(window.tabs.active_index()).is_some_and(|tab| {
+                        tab.tree.zoomed_pane_id().map_or_else(
+                            || tab.tree.contains_pane(pane_id),
+                            |zoomed| zoomed == pane_id,
+                        )
+                    })
+                    && window.adopt_pane_view_at(pane_id, now);
                 // The watched pane is loaded explicitly first, so `any` below sees at least its generation.
-                let watched = self
-                    .registry
-                    .windows
-                    .get(&owner)
-                    .and_then(|window| window.watched_observation());
-                let visible = self
-                    .registry
-                    .windows
-                    .get(&owner)
-                    .is_some_and(|window| window.visible_output_advanced());
+                let watched = window.watched_observation();
+                let visible = window.visible_output_advanced();
                 // Only the Output request is the check's outcome; a chrome-only request leaves it `None`.
                 let mut outcome = OutputCheckOutcomeV1::None;
                 if visible
@@ -131,8 +145,11 @@ impl App {
                     // When: visible output lacks a shareable wake, request it on the pane's current owner.
                     outcome = self.request_owner_redraw(owner, RedrawCause::Output);
                 } else if chrome {
-                    // When: only tab-bar command chrome changed, the frame repaints chrome, not output.
+                    // When: chrome changed without output, its frame can also show an adopted view.
                     self.request_owner_redraw(owner, RedrawCause::Chrome);
+                } else if adopted {
+                    // When: adopted alone, repaint the new projection without crediting a PTY echo.
+                    self.request_owner_redraw(owner, RedrawCause::Expose);
                 }
                 if let Some(window) = self.registry.windows.get_mut(&owner) {
                     window.redraw.timeline.note_output_service(pane_id, watched, outcome);
@@ -200,9 +217,29 @@ impl App {
     /// user saw is never replayed. A log that overflowed acknowledges the whole window.
     // Ordering: bells is Relaxed; an acknowledgement is compared only with the same pane's count.
     pub(super) fn acknowledge_tab_activations(&mut self) {
-        let Self { registry: crate::app::WindowRegistry { windows, .. }, config, .. } = self;
-        for window in windows.values_mut() {
+        let counts_selection = self.counts_selection();
+        let Self {
+            registry: crate::app::WindowRegistry { windows, .. },
+            config,
+            dispatch_redraws,
+            ..
+        } = self;
+        for (owner, window) in windows.iter_mut() {
             let log = window.tabs.take_activation_log();
+            if window.redraw.overlay_dirty
+                || window.redraw.overlay_counts_selection != counts_selection
+                || !log.entries.is_empty()
+                || log.overflowed
+            {
+                // Focus can move within a split without changing the active tab. A local
+                // replacement has no worker event to restart a frame skipped for missing text.
+                window.redraw.overlay_dirty = false;
+                window.redraw.overlay_counts_selection = counts_selection;
+                window.request_active_overlay(window.redraw.selection_epoch, counts_selection);
+                if window.adopt_display_changes() && window.frame_deadlines_allowed() {
+                    dispatch_redraws.request(*owner, window);
+                }
+            }
             if log.entries.is_empty() && !log.overflowed {
                 // When: the log is empty, nothing was activated or left.
                 continue;

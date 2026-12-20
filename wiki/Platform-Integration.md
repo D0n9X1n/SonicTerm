@@ -121,6 +121,28 @@ Objective-C target receives menu selectors, translates menu tags to shared
 `Action` values, and wakes the event loop through its proxy. Per-window AppKit
 work runs from the one-shot window-ready callback after a valid NSWindow exists.
 
+### Memory pressure
+
+A normal macOS session with an event-loop proxy attempts to register one
+`DISPATCH_SOURCE_TYPE_MEMORYPRESSURE` source after the first warm-pool pass
+with a nonzero target. Starting at zero defers registration until the pool is
+enabled. Disabling it later keeps the same source until session shutdown.
+
+The callback records the peak and last pressure levels in one atomic byte. The first
+pending signal wakes the loop through the proxy without requesting a redraw.
+There is no polling or dedicated thread. The callback has no `App` pointer.
+
+Linux uses the same registration gate. Two `/proc/pressure/memory` descriptors
+watch 200 ms of `some` or 100 ms of `full` stall time per two seconds. The shared
+async-io reactor watches an epoll set for priority events. No per-session thread
+or periodic poll is needed. Each wake carries a warning or critical pulse.
+
+Session shutdown closes the mailbox before releasing the source. Dispatch frees
+the callback context after outstanding handlers finish; Linux closes the trigger
+descriptors. Runtime smoke runs without the source. If registration fails or no
+listener is available (including Windows), ordinary pool sizing and sampled
+retention rules still apply. See [Memory](Memory).
+
 ### Display link
 
 On macOS 14 and later, each registered window (the main window, a new terminal

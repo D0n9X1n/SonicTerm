@@ -21,6 +21,7 @@ import perf_settings
 # each section's integer counts, then its histograms (the suffix names the unit).
 COUNTER_CONTRACT = {
     "window": (("attempts", "presented", "cached", "settled", "retry", "surface_retry", "stopped", "failed",
+                "snapshot_collections", "snapshot_pending", "snapshot_image_misses",
                 "contention_parser", "contention_images", "contention_budget_expired", "miss_pane_0", "miss_pane_1",
                 "miss_pane_2", "miss_pane_3_plus", "defer_timeout", "defer_contention", "defer_sync",
                 "defer_streaming", "stream_clock_exempt", "display_link_ticks", "display_link_admissions", "display_link_fallbacks",
@@ -48,12 +49,15 @@ COUNTER_CONTRACT = {
              "search_edit_prepare_us", "search_edit_apply_us", "search_redraw_prepare_us",
              "search_edit_to_present_ms")),
     "vt": (("parse_bytes", "batches", "flushes", "flushes_untargeted", "flushes_coalesced",
-            "flushes_suppressed", "sync_timeouts", "parser_lock_wait_ns", "parser_sections",
+            "flushes_suppressed", "output_notifications", "output_queue_peak", "ready_turns",
+            "sync_timeouts", "parser_lock_wait_ns", "parser_sections",
             "media_decode_attempts", "media_decode_under_8ms", "media_decoded",
             "media_decode_failed", "media_refused_after_decode"),
            ("parser_lock_wait_us", "parser_lock_hold_us", "parse_us", "media_decode_dus",
             "resize_hold_us", "kitty_store_hold_us")),
-    "renderer": (("vertex_bytes", "index_bytes", "damage_permille_sum", "damaged_frames",
+    "renderer": (("vertex_bytes", "index_bytes", "uniform_bytes", "buffer_write_calls", "glyph_vertex_bytes",
+                  "glyph_upload_bytes", "glyph_upload_calls", "image_upload_bytes", "image_upload_calls",
+                  "upload_slot_uses", "upload_slot_fallbacks", "damage_permille_sum", "damaged_frames",
                   "damage_waste_permille_sum", "software_frames",
                   "software_clipped_frames", "software_full_frames", "software_clear_pixels",
                   "software_compose_pixels", "software_blit_bytes", "software_reblits",
@@ -134,6 +138,118 @@ class FrameCounterSchemaTests(unittest.TestCase):
                 self.assertEqual(self.check(perf_result_tests.valid_result(frame_counters=state), counters=False), [])
         self.assertEqual(self.check(counters_result()), [])
 
+    def test_snapshot_collection_counts_are_required_together_except_on_a_legacy_base(self):
+        # A quiet phase supplies three zeros. A base without the capability supplies neither key.
+        names = ("snapshot_collections", "snapshot_pending", "snapshot_image_misses")
+        for collections, pending in ((0, 0), (3, 0), (3, 1), (3, 3)):
+            result = counters_result({"window.snapshot_collections": collections, "window.snapshot_pending": pending})
+            self.assertEqual(self.check(result), [])
+            self.assertEqual(perf_result_schema.validate_result(
+                result, perf_memory_tests.HARNESS_HASH, 0, counters=True, partial_counters=True), [])
+        older = counters_result()
+        for phase in older["phases"]:
+            for name in names:
+                del phase["frame_counters"]["window"][name]
+        self.assertEqual(perf_result_schema.validate_result(
+            older, perf_memory_tests.HARNESS_HASH, 0, counters=True, partial_counters=True), [])
+        self.assertTrue(self.check(older))
+
+    def test_snapshot_collection_counts_reject_partial_pairs_and_invalid_values_on_either_side(self):
+        # Keep every other field valid, including a zero sibling, to isolate failures of each key.
+        for partial in (False, True):
+            for name in ("snapshot_collections", "snapshot_pending", "snapshot_image_misses"):
+                for invalid in (MISSING, None, False, -1, 0.5, "0", {}):
+                    with self.subTest(partial=partial, name=name, invalid=invalid):
+                        result = counters_result()
+                        window = result["phases"][0]["frame_counters"]["window"]
+                        if invalid is MISSING:
+                            del window[name]
+                        else:
+                            window[name] = invalid
+                        problems = perf_result_schema.validate_result(
+                            result, perf_memory_tests.HARNESS_HASH, 0, counters=True, partial_counters=partial)
+                        self.assertTrue(problems, problems)
+
+    def test_snapshot_pending_is_a_subset_not_an_independent_count(self):
+        # A valid acquisition can add at most one pending event, regardless of pane count.
+        result = counters_result({"window.snapshot_collections": 2, "window.snapshot_pending": 3})
+        for partial in (False, True):
+            with self.subTest(partial=partial):
+                self.assertTrue(perf_result_schema.validate_result(
+                    result, perf_memory_tests.HARNESS_HASH, 0, counters=True, partial_counters=partial))
+
+    def test_snapshot_image_misses_cannot_overlap_pending_attempts(self):
+        # Each collection can fail at only one of the two acquisition stages.
+        for partial in (False, True):
+            counters = frame_counters({"window.snapshot_collections": 3, "window.snapshot_pending": 1,
+                                       "window.snapshot_image_misses": 2})
+            self.assertEqual(perf_result_schema.frame_counter_problems(counters, partial), [])
+            counters["window"]["snapshot_image_misses"] = 3
+            self.assertTrue(perf_result_schema.frame_counter_problems(counters, partial))
+
+    def test_snapshot_count_diagnostics_identify_each_bad_field_once(self):
+        # Only valid u64 counts can establish a subset violation, even on a partial base.
+        for partial in (False, True):
+            for name in ("snapshot_collections", "snapshot_pending", "snapshot_image_misses"):
+                for invalid, message in ((MISSING, f"lacks window.{name}"),
+                                         (None, f"window.{name} is not a non-negative integer"),
+                                         (2**64, f"window.{name} exceeds u64")):
+                    with self.subTest(partial=partial, message=message):
+                        counters = frame_counters({f"window.{name}": invalid})
+                        if invalid is MISSING:
+                            del counters["window"][name]
+                        self.assertEqual(perf_result_schema.frame_counter_problems(counters, partial), [message])
+            with self.subTest(partial=partial, case="pending exceeds collections"):
+                counters = frame_counters({"window.snapshot_collections": 0, "window.snapshot_pending": 1})
+                self.assertEqual(perf_result_schema.frame_counter_problems(counters, partial),
+                                 ["window.snapshot_pending exceeds window.snapshot_collections"])
+
+    def test_snapshot_count_rows_distinguish_an_unsupported_base_from_measured_zero(self):
+        # Nonzero head counts keep all three rows visible; a legacy base has no comparable measurement.
+        import perf_counter_rows
+        import perf_metrics
+        import perf_outcomes_tests
+
+        measured = counters_result({"window.snapshot_collections": 7, "window.snapshot_pending": 2, "window.snapshot_image_misses": 3})
+        head = perf_metrics.SideRuns(outcomes=[perf_outcomes_tests.make_outcome(result=measured)])
+        older = counters_result()
+        window = older["phases"][0]["frame_counters"]["window"]
+        del window["snapshot_collections"], window["snapshot_pending"], window["snapshot_image_misses"]
+        for result, expected in ((older, "n/a"), (counters_result(), "0 (0–0)")):
+            base = perf_metrics.SideRuns(outcomes=[perf_outcomes_tests.make_outcome(result=result)])
+            rows, _ = perf_counter_rows.counter_rows("S13/default", base, head)
+            cells = {row[2]: (row[3], row[4], row[5]) for row in rows[1:]}
+            for name, count in (("snapshot_collections", 7), ("snapshot_pending", 2), ("snapshot_image_misses", 3)):
+                change = "n/a" if expected == "n/a" else perf_metrics.percent_change(0, count)
+                self.assertEqual(cells[f"window.{name} (count)"], (expected, f"{count} ({count}–{count})", change))
+
+    def test_upload_counts_distinguish_no_copy_from_an_older_base(self):
+        # Only missing base fields are unsupported. A real zero must not hide positive traffic on the head.
+        import perf_counter_rows
+        import perf_metrics
+        import perf_outcomes_tests
+        names = ("uniform_bytes", "buffer_write_calls", "glyph_vertex_bytes", "glyph_upload_bytes",
+                 "glyph_upload_calls", "image_upload_bytes", "image_upload_calls", "upload_slot_uses", "upload_slot_fallbacks")
+        measured = counters_result({f"renderer.{name}": index for index, name in enumerate(names, 1)})
+        self.assertEqual(self.check(measured), [])
+        head = perf_metrics.SideRuns(outcomes=[perf_outcomes_tests.make_outcome(result=measured)])
+        for legacy in (True, False):
+            quiet = counters_result()
+            renderer = quiet["phases"][0]["frame_counters"]["renderer"]
+            if legacy:
+                for name in names:
+                    del renderer[name]
+                self.assertEqual(len(self.check(quiet)), len(names))
+            self.assertEqual(perf_result_schema.validate_result(quiet, perf_memory_tests.HARNESS_HASH, 0,
+                                                               counters=True, partial_counters=True), [])
+            base = perf_metrics.SideRuns(outcomes=[perf_outcomes_tests.make_outcome(result=quiet)])
+            rows, _ = perf_counter_rows.counter_rows("S2/default", base, head)
+            for index, name in enumerate(names, 1):
+                row, = [row for row in rows if row[2].startswith(f"renderer.{name} (")]
+                self.assertEqual(row[3], "n/a" if legacy else "0 (0–0)")
+                self.assertEqual(row[4], f"{index} ({index}–{index})")
+                self.assertTrue(perf_result_schema.frame_counter_problems({"renderer": {name: False}}, partial=True))
+
     def test_release_histograms_distinguish_an_absent_base_field_from_no_events(self):
         # A supported quiet phase has real empty buckets. Only the base may omit a field,
         # and its report must not imply that the underlying operation cost zero.
@@ -167,6 +283,14 @@ class FrameCounterSchemaTests(unittest.TestCase):
         for state in ("ON", "maybe", None, True, 1):
             with self.subTest(state=state):
                 self.assertTrue(self.check(perf_result_tests.valid_result(frame_counters=state), counters=False))
+
+    def test_ready_pty_counts_are_required_only_on_a_supported_head(self):
+        # A base without ready-turn accounting omits the values; it never reports a false zero.
+        for name in ("output_queue_peak", "output_notifications", "ready_turns"):
+            counters = frame_counters()
+            del counters["vt"][name]
+            self.assertEqual(perf_result_schema.frame_counter_problems(counters), [f"lacks vt.{name}"])
+            self.assertEqual(perf_result_schema.frame_counter_problems(counters, partial=True), [])
 
     def test_with_the_gate_on_every_phase_carries_every_field_with_its_type(self):
         # A missing, partial or mistyped object would read as zeros, so each one is a schema failure.

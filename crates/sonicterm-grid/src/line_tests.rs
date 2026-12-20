@@ -339,6 +339,64 @@ fn try_compress_requires_full_uniformity() {
     assert!(!empty.try_compress());
 }
 
+/// Public compression returns the full original buffer, not just spare capacity. Even a
+/// one-cell row must leave its rare attributes with the caller as well as in the cluster.
+#[test]
+fn compress_releasing_returns_the_intact_rich_buffer() {
+    for width in [1, 80] {
+        let mut cells = Vec::with_capacity(width + 3);
+        cells.resize(width, rich('A'));
+        let buffer = (cells.as_ptr(), cells.capacity());
+        let original = cells.clone();
+        let mut line = Line::from_flat(cells);
+        let released = line.compress_releasing().expect("uniform row");
+        assert_eq!((released.as_ptr(), released.capacity()), buffer);
+        assert_eq!(released.len(), width);
+        assert_eq!(released, original);
+        drop(released);
+        assert!(line.is_clustered());
+        assert!(line.iter().eq(&original));
+    }
+}
+
+/// A singleton has no spare cell after choosing the history representative. Its allocation
+/// still supplies the next blank row, and compaction must not reset the incoming wrap or stamp.
+#[test]
+fn cold_history_eject_preserves_a_single_rich_cell_and_its_buffer() {
+    let mut cell = plain_cell('x');
+    cell.set_hyperlink(Some(HyperlinkId((1 << 40) + 7)));
+    cell.set_extras(Some("\u{0301}".into()));
+    let cells = vec![cell.clone()];
+    let buffer = cells.as_ptr();
+    let mut line = Line::from_flat(cells);
+    line.set_content_seq(41);
+    line.set_soft_wrapped_from_previous(true);
+    let released = line.compact_for_history().expect("uniform singleton");
+    assert_eq!(released.as_ptr(), buffer);
+    assert!(released.capacity() >= 1);
+    drop(released);
+    assert_eq!(line.storage(), &LineStorage::Cluster(vec![Cluster { cell, count: 1 }]));
+    assert_eq!(line.content_seq(), 41);
+    assert!(line.soft_wrapped_from_previous());
+}
+
+/// A final cell differing only by hyperlink identity must prevent uniform compression.
+/// The short row cannot trim, so neither entry point may consume that cell on refusal.
+#[test]
+fn compress_releasing_and_history_leave_mixed_rich_cells_intact() {
+    let mut first = rich('A');
+    first.flags.remove(CellFlags::WIDE);
+    let mut last = first.clone();
+    last.set_hyperlink(Some(HyperlinkId((1 << 40) + 7)));
+    let original = Line::from_flat(vec![first, last]);
+    let mut line = original.clone();
+    assert!(line.compress_releasing().is_none());
+    assert_eq!(line, original);
+    assert!(line.compact_for_history().is_none());
+    assert!(line.storage().is_flat());
+    assert_eq!(line, original);
+}
+
 #[test]
 fn iter_mut_and_as_vec_mut_force_flat() {
     let mut line = clustered_uniform(plain_cell('a'), 3);
@@ -615,7 +673,7 @@ fn trim_refusals_leave_the_row_flat() {
 }
 
 /// `truncate` and `resize` on each trim fixture read back equal to the same operation on its flat
-/// original, for every length and both fills, and always leave a valid `Trimmed` or `Flat` row. The
+/// original for every length and both fills, including growth that converts a trim to runs. The
 /// fixtures' wide pairs sit at even columns below 40 only; every other cut through a wide pair is
 /// covered by `every_cut_through_a_wide_pair_matches_the_flat_original`.
 #[test]
@@ -854,4 +912,35 @@ fn prompt_input_flag_is_absent_from_the_line_hash() {
     let (typed_flat, typed_cluster) = flat_and_cluster(&[(typed, 2)]);
     assert_eq!(hash_of(&plain_flat), hash_of(&typed_flat));
     assert_eq!(hash_of(&plain_cluster), hash_of(&typed_cluster));
+}
+
+/// A short prefix can move into history without sliding every retained fill
+/// cell toward column zero. Equal marks in separate boxes expose that movement.
+#[test]
+fn short_history_prefix_keeps_interior_fill_cells_in_place() {
+    for prefix in [1, 3, 17] {
+        let mut fill = rich(' ');
+        fill.flags.remove(CellFlags::WIDE);
+        let mut cells = vec![fill.clone(); 128];
+        for (column, cell) in cells[..prefix].iter_mut().enumerate() {
+            *cell = plain_cell(if column % 2 == 0 { 'a' } else { 'b' });
+        }
+        let original = cells.clone();
+        let buffer = cells.as_ptr();
+        let address = |cell: &Cell| cell.extras().unwrap().as_ptr();
+        let interior: Vec<_> = cells[prefix..128 - prefix - 1].iter().map(address).collect();
+        let mut line = Line::from_flat(cells);
+        let released = line.compact_for_history().expect("profitable trim");
+        assert!(line.iter().eq(original.iter()));
+        assert_eq!(released.as_ptr(), buffer);
+        assert_eq!(released.len(), 128 - prefix - 1);
+        assert!(released.iter().all(|cell| *cell == fill));
+        let moved = released[prefix..]
+            .iter()
+            .map(address)
+            .zip(&interior)
+            .filter(|(after, before)| after != *before)
+            .count();
+        assert_eq!(moved, 0, "interior fill moves for prefix {prefix}");
+    }
 }

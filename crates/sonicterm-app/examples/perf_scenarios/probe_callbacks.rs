@@ -47,6 +47,13 @@ impl Probe {
         // without activating it, so it renders while the user's application keeps focus.
         window.set_window_level(WindowLevel::AlwaysOnTop);
         self.main_id = Some(window.id());
+        #[cfg(target_os = "macos")]
+        if let Some(launch) = self.launch.as_mut() {
+            if let Err(reason) = launch.open(&self.app, Arc::clone(&window), 0) {
+                self.invalidate(event_loop, reason.into());
+                return;
+            }
+        }
         // The first-present bound counts from here, so App construction is outside it.
         self.first_present_bound.window_opened(Instant::now());
         #[cfg(any(target_os = "linux", all(test, unix)))]
@@ -108,12 +115,21 @@ impl Probe {
                 self.note_first_output();
                 let kind = if is_main { Dispatch::Redraw } else { Dispatch::Native };
                 let redraw = InvocationKind::WindowEvent { redraw: true };
+                #[cfg(target_os = "macos")]
+                let launch_frame =
+                    self.launch.as_mut().and_then(|launch| launch.before(&mut self.app, window_id));
                 self.forward(
                     event_loop,
                     kind,
                     Invocation::of(redraw, Some(window_id), false),
                     |app, active| app.window_event(active, window_id, event),
                 );
+                #[cfg(target_os = "macos")]
+                if let (Some(launch), Some(frame)) = (&mut self.launch, launch_frame) {
+                    if let Err(reason) = launch.after(&mut self.app, frame, Instant::now()) {
+                        self.invalidate(event_loop, reason.into());
+                    }
+                }
             }
             Arrival::Focus => {
                 // When: native focus arrives, it is recorded and dropped; the App takes focus only
@@ -170,6 +186,12 @@ impl Probe {
             return;
         }
         if let UserEvent::PaneProcessExited { pane_id, was_clean, .. } = &event {
+            #[cfg(target_os = "macos")]
+            if self.launch.is_some() {
+                // When: any launch shell exits, neither a stale prompt nor another pane can finish its sample.
+                self.invalidate(event_loop, "startup shell exited".into());
+                return;
+            }
             if scenarios::BUILD_HOST == Host::Windows && self.outcome.is_none() {
                 // When: on Windows each exit is kept, so a pane that becomes a role pane later is still judged.
                 self.exited_panes.push((*pane_id, *was_clean));

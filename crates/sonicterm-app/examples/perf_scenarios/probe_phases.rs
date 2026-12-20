@@ -72,6 +72,12 @@ impl Probe {
             let stage = self.stage;
             match stage {
                 Stage::Startup | Stage::Done => return,
+                #[cfg(target_os = "macos")]
+                Stage::Setup { .. } if self.launch.is_some() => {
+                    if let Err(reason) = self.advance_launch(event_loop) {
+                        self.invalidate(event_loop, reason.into());
+                    }
+                }
                 Stage::Setup { next_action } => self.advance_setup(event_loop, next_action),
                 Stage::Acks => self.advance_acks(event_loop),
                 Stage::Ready => self.advance_ready(event_loop),
@@ -267,6 +273,13 @@ impl Probe {
                         return;
                     }
                     self.observe_flood(phase);
+                    self.observe_efficiency();
+                    if self.matrix.is_some() {
+                        if let Err(reason) = self.matrix_observe(Instant::now(), false) {
+                            self.invalidate(event_loop, reason);
+                            return;
+                        }
+                    }
                     if self.image.present.take_redraw_request() {
                         self.request_image_redraw(event_loop);
                     }
@@ -360,6 +373,22 @@ impl Probe {
 }
 
 impl Probe {
+    /// Sample the covered-window workload outside its meters. The lifetime peak may
+    /// predate GO; only a separate native pressure event establishes actual pressure.
+    fn recovery_footprint(&self, boundary: &str) {
+        if !CHECKPOINT_MEMORY || self.plan.scenario != "S12" {
+            // When: CHECKPOINT_MEMORY is off or the scenario has no S12 cover, skip diagnostic reads.
+            return;
+        }
+        let reading = sonicterm_logging::process_report::sample_footprint();
+        if reading.current_label == "physical footprint" {
+            tracing::info!(target: LOG_TARGET, boundary,
+                phys_footprint_bytes = ?reading.current.bytes(),
+                lifetime_peak_phys_footprint_bytes = ?reading.peak.bytes(),
+                "physical recovery checkpoint");
+        }
+    }
+
     /// Start a measured phase; the first one writes GO for every role just before it starts.
     pub(super) fn begin_phase(&mut self, event_loop: &ActiveEventLoop, phase: &PhaseSpec) {
         if let Some(updates) = phase.updates {
@@ -375,6 +404,7 @@ impl Probe {
             && matches!(phase.kind, scenarios::PhaseKind::Transition)
             && matches!(phase.end, PhaseEnd::Sentinels(_));
         if releasing {
+            self.recovery_footprint("before-load");
             if let Err(reason) = self.release_roles(awaits_output, Self::release_role) {
                 // When: a role's GO could not be written, the run cannot measure what it prints.
                 self.invalidate(event_loop, reason);
@@ -478,7 +508,11 @@ impl Probe {
     /// transport, so the caller's finish transports the phase exactly once.
     pub(super) fn finalize_phase(&mut self, phase: &PhaseSpec) -> Option<String> {
         self.end_flood_watch(phase);
-        if self.plan.scenario == "S13" && phase.name == "typing" {
+        if self.matrix.is_some() && matches!(phase.name, "typing" | "flood") {
+            if let Err(reason) = self.matrix_finish() {
+                return Some(reason);
+            }
+        } else if self.plan.scenario == "S13" && phase.name == "typing" {
             // When: S13's typing ends, every role pane's grid is read for the geometry check.
             self.role_grids = (0..self.plan.roles.len())
                 .map(|role| {
@@ -498,6 +532,13 @@ impl Probe {
         let ended_at = self.barrier.and_then(|barrier| barrier.done_at()).unwrap_or(now);
         let ended_unix_s = unix_now() - now.saturating_duration_since(ended_at).as_secs_f64();
         self.phase_ends.push((phase.name, ended_at, ended_unix_s));
+        self.recovery_footprint(phase.name);
+        if self.efficiency.is_some() {
+            let elapsed = self
+                .guard_window
+                .map_or(Duration::ZERO, |(start, end)| end.saturating_duration_since(start));
+            self.finish_efficiency(phase.name, elapsed);
+        }
         self.barrier = None;
         tracing::info!(target: LOG_TARGET, phase = phase.name, "perf_scenarios phase ended");
         if let (Some(bytes), Some(go_at)) = (phase.throughput_bytes, self.go_at) {
@@ -543,8 +584,10 @@ impl Probe {
             // When: a test forced a delivery problem, it stands in for ConPTY's on any host.
             return Some(reason.clone());
         }
-        if scenarios::BUILD_HOST == Host::Windows {
-            // When: the host is Windows, ConPTY's delivery is checked against what the roles printed.
+        if scenarios::BUILD_HOST == Host::Windows
+            || (self.matrix.is_some() && self.plan.scenario == "S3")
+        {
+            // When: ConPTY or a matrix control delivered a flood, require the exact rows and retained tail.
             return self.delivery_problem();
         }
         None
@@ -809,7 +852,9 @@ mod probe_phases_tests;
 impl Probe {
     /// Whether `phase` is one of S13's measured phases, whose flood progress is watched.
     fn watches_flood(&self, phase: &PhaseSpec) -> bool {
-        self.plan.scenario == "S13" && matches!(phase.name, "typing" | "tail")
+        self.matrix.is_none()
+            && self.plan.scenario == "S13"
+            && matches!(phase.name, "typing" | "tail")
     }
 
     /// S13: a measured phase begins; its flood progress is accounted from now.

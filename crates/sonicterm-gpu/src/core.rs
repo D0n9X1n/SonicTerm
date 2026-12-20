@@ -130,6 +130,7 @@ use sonicterm_render_model::boundary::ui::{
     tabs::{ContentWidthRefresh, TabBar, TabContent},
 };
 use sonicterm_render_model::geometry::PixelRect;
+use sonicterm_render_model::{FramePane, GridRead, SnapshotSource};
 use sonicterm_text::GlyphInstance;
 use sonicterm_text::{
     glyph_atlas::GlyphAtlas,
@@ -145,9 +146,21 @@ pub struct GpuSharedContext {
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    /// Available only from a completed renderer on this exact device, never from a recovery request.
+    presentation: Option<SharedPresentation>,
     /// Containment state of `device`, shared by every renderer built from
     /// this context.
     device_errors: Arc<DeviceErrorState>,
+}
+
+/// Only immutable programs can cross windows. The format is part of both pipeline identities.
+#[derive(Clone)]
+struct SharedPresentation {
+    // Device IDs can alias across wgpu instances. Generations are process-unique.
+    generation: u64,
+    format: TextureFormat,
+    programs: Arc<crate::wezterm_pipeline::PresentPrograms>,
+    blitter: Arc<wgpu::util::TextureBlitter>,
 }
 
 /// Top-level GPU-backed terminal renderer. Owns the wgpu surface, the
@@ -202,7 +215,7 @@ pub struct GpuRenderer {
     present_pipeline: WeztermPipeline,
     frame_texture: Texture,
     frame_view: TextureView,
-    frame_blitter: wgpu::util::TextureBlitter,
+    frame_blitter: Arc<wgpu::util::TextureBlitter>,
 
     // B3 GPU text path for terminal and chrome glyphs.
     glyph_atlas: GlyphAtlas,
@@ -238,6 +251,8 @@ pub struct GpuRenderer {
     glyph_atlas_retry_without_eviction: bool,
     /// Growths already counted and the growth episode awaiting its present.
     growth_episodes: crate::frame_stats::GrowthEpisodes,
+    /// Last successful covered shrink, to avoid paying for the same regrowth on every cover.
+    glyph_trim: atlas_lifecycle::GlyphTrim,
     /// Test-only: the retained frame texture is built with `COPY_SRC` so a test can read it back.
     /// Only `__enable_retained_frame_readback` sets it; production keeps it false.
     retained_frame_readback: bool,
@@ -476,7 +491,8 @@ pub struct GpuRenderer {
     unresolved_snapshot: Option<(u64, sonicterm_engine::UnresolvedSnapshot)>,
     /// What the last presented `Full` frame certified about missing characters, read by
     /// [`Self::completeness_checkpoint`]; only presented frames change it.
-    completeness: Option<crate::completeness::Certificate<FrameKey, GlyphContentStamp>>,
+    completeness:
+        Option<crate::completeness::Certificate<crate::frame_plan::FrameScene, GlyphContentStamp>>,
     // Row-cache hits skip style-run shaping; misses shape through the font stack before atlas insertion.
     /// Sonicterm-font driven shaper. Owns
     /// the cell metrics (`cell_metrics_raster_px()`), the resolved
@@ -499,6 +515,10 @@ pub struct GpuRenderer {
     chrome_reuse: bool,
     /// The per-frame draw vectors, kept between assembled frames; reported as `frame_scratch`.
     frame_scratch: frame_scratch::ScratchHome,
+    /// Empty working buffers for the next plan, separate from the last presented key.
+    plan_scratch: crate::frame_plan::PlanScratch,
+    /// At most one empty layer slot and one cleared receipt allocation.
+    handoff: contracts::HandoffScratch,
     /// Per-row glyph cache. Stores the shaped
     /// `GlyphInstance`s, underline coalescing, and missing-tofu list
     /// for each visible row, keyed by absolute row index + a content
@@ -638,13 +658,15 @@ mod assemble_transients;
 mod assembly_context;
 #[path = "core_media_identity.rs"]
 mod media_identity;
-use assembly_context::{AssemblyFields, AssemblyGeometry, AssemblyPaneView, AssemblyUi};
+use assembly_context::{assembly_pane_views, AssemblyFields, AssemblyGeometry, AssemblyUi};
 
 #[path = "core_contracts.rs"]
 mod contracts;
 pub use contracts::acknowledge_receipts;
 use contracts::assemble_with_fallback;
+use contracts::fill_receipts;
 use contracts::lend_and_assemble;
+#[cfg(test)]
 use contracts::presented_receipts;
 use contracts::push_injected_row_glyph;
 pub use contracts::settle_borrowed_frame;
@@ -788,6 +810,7 @@ use decorations::fold_u64_to_u32;
 use decorations::push_strikethrough_quad;
 use decorations::push_underline_quads;
 pub use decorations::selection_quad_rects;
+pub(crate) use decorations::selection_rect_iter;
 use decorations::splitter_rects_from_panes;
 use decorations::strikethrough_key;
 use decorations::underline_key;

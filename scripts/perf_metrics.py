@@ -102,6 +102,83 @@ def trim_reading_problem(result: Mapping, label: str, sample: perf_memory.Memory
 CHECKPOINT_SAMPLING_STATES = ("complete", "exhausted", "active")
 
 
+def positive_sample(value: object) -> bool:
+    return type(value) is int and 0 < value < 1 << 64
+
+
+def bound_efficiency(trace: object, pid: object, start: object, phase: str, count: int, darwin: bool) -> bool:
+    """A process sample must name the live observer's launch and the planned, distinct pane owners."""
+    if (not isinstance(trace, dict) or not positive_sample(pid) or not 1 < pid < 2**31
+            or not positive_sample(trace.get("pid")) or trace["pid"] != pid or trace.get("phase") != phase):
+        return False
+    owners = trace.get("panes")
+    if (not isinstance(owners, list) or len(owners) != count or not all(map(positive_sample, owners))
+            or len(set(owners)) != count):
+        return False
+    if not darwin:
+        return True
+    return (isinstance(start, str) and re.fullmatch(r"[1-9][0-9]{0,10}\.[0-9]{6}", start) is not None
+            and positive_sample(trace.get("start_us")) and trace["start_us"] == int(start.replace(".", "")))
+
+
+def footprint_values(trace: dict, short: bool) -> dict:
+    """One finite S3 flood. Never replace a missing current sample with peak RSS or a later checkpoint."""
+    pre, peak, end, idle = (trace.get(key + "_bytes") for key in ("pre", "peak", "end", "idle"))
+    if (not all(map(positive_sample, (pre, peak, end, idle, trace.get("idle_ns"))))
+            or peak < end or trace["idle_ns"] < (5 if short else 60) * 1_000_000_000):
+        return {}
+    values = dict(pre=pre, peak=peak, end=end, idle=idle, recovered=peak - idle)
+    if peak > pre:
+        values["recovered_pct"] = (peak - idle) * 100 / (peak - pre)
+    return values
+
+
+def efficiency_metrics(outcome: perf_outcomes.RunOutcome) -> dict:
+    """Do not mix the typing, sweep and flood CPU intervals or use a partial producer's planned bytes."""
+    result = outcome.result or {}
+    trace = result.get("efficiency")
+    if not trace:
+        return {}
+    plan = outcome.plan
+    if plan.pane_matrix is not None:
+        return {}
+    key = plan.scenario.id, plan.variant
+    subjects = {("S2", "flood"): ("typing", 2), ("S6", "flood"): ("sweep", 3),
+                **{("S3", variant): ("flood", 1) for variant in ("default", "history", "resize")},
+                **{("S13", variant): ("typing", count) for variant, count in
+                   (("default", 2), ("sustained-4", 4), ("wide-8", 8), ("wide-16", 16), ("wide-32", 32))}}
+    if (key not in subjects or key != (result.get("scenario"), result.get("variant"))
+            or result.get("short") is not plan.short or result.get("harness_hash") != plan.harness_hash
+            or not positive_sample(result.get("harness_pid")) or result["harness_pid"] != outcome.harness_pid
+            or result.get("status") != "valid" or result.get("finish_session_settled") is not True):
+        return {}
+    phase, count = subjects[key]
+    darwin = outcome.platform == "darwin"
+    if not bound_efficiency(trace, outcome.harness_pid, outcome.harness_start, phase, count, darwin):
+        return {}
+    phases = result.get("phases") or []
+    measured = [item for item in phases if item.get("name") == phase]
+    if len(measured) != 1 or measured[0].get("kind") != "sustained":
+        return {}
+    metrics = {}
+    cpu, size = trace.get("cpu_ns"), trace.get("load_bytes")
+    finite = key[0] != "S13"
+    expected = 5_642_880 if plan.short else 56_428_800
+    if phase == "flood":
+        throughput = result.get("throughput")
+        if not isinstance(throughput, dict) or throughput.get("bytes") != expected:
+            return {}
+    if positive_sample(cpu) and positive_sample(size) and (not finite or size == expected):
+        metrics[("INFO flood CPU per MB", "s/MB", "run")] = cpu / (size * 1000)
+    if darwin and phase == "flood":
+        holds = [item for item in phases if item.get("name") == "idle"]
+        if len(holds) == 1 and holds[0].get("kind") == "hold" and phases.index(holds[0]) > phases.index(measured[0]):
+            for name, value in footprint_values(trace, plan.short).items():
+                label, unit = ("recovered", "%") if name == "recovered_pct" else (name, "B")
+                metrics[(f"INFO phys_footprint {label}", unit, "run")] = value
+    return metrics
+
+
 def run_metrics(outcome: perf_outcomes.RunOutcome) -> dict[tuple[str, str, str], object]:
     """Extract one valid run's metrics, keyed (name, unit, kind).
 
@@ -113,6 +190,22 @@ def run_metrics(outcome: perf_outcomes.RunOutcome) -> dict[tuple[str, str, str],
     import perf_result_schema
     result = outcome.result or {}
     metrics: dict[tuple[str, str, str], object] = {}
+    metrics.update(efficiency_metrics(outcome))
+    if external := result.get("startup_external"):
+        trace = result["startup"]
+        origin = trace["origin_unix_ns"]
+        for case in trace["cases"]:
+            kind = case["kind"]
+            start = (perf_result_schema.startup_created_ns(external["start"]) - origin
+                     if kind == "cold" else case["start_ns"])
+            if kind != "tab":
+                visible = external["visible_unix_ns"][str(case["window"])] - origin
+                metrics[(f"{kind} visible", "ms", "run")] = (visible - start) / 1e6
+            for endpoint in ("content", "shell", "inject", "echo"):
+                metrics[(f"{kind} {endpoint}", "ms", "run")] = (case[endpoint + "_ns"] - start) / 1e6
+            metrics[(f"{kind} input to echo", "ms", "run")] = (case["echo_ns"] - case["inject_ns"]) / 1e6
+        existing = trace["existing"]
+        metrics[("existing input to echo", "ms", "run")] = (existing["echo_ns"] - existing["inject_ns"]) / 1e6
     trim_run = trim_experiment_run(result)
     for phase in result.get("phases") or []:
         name = phase.get("name")
@@ -143,6 +236,9 @@ def run_metrics(outcome: perf_outcomes.RunOutcome) -> dict[tuple[str, str, str],
                 metrics[(f"{name} CPU", "s", "run")] = phase["cpu_user_s"] + phase["cpu_system_s"]
             continue
         if kind == "transition":
+            if result.get("startup_external") and name == "startup" and phase.get("allocations_per_frame"):
+                # The launch-only plan has no sustained phase; keep the counting build's redraw samples separate.
+                metrics[("startup allocations per frame", "count", "frame")] = phase["allocations_per_frame"]
             receipt = phase.get("search_receipt")
             if isinstance(receipt, dict) and name in ("edit-only", "revision-only", "revision-edit"):
                 origin = "PTY trigger" if name == "revision-only" else "edit"
@@ -321,6 +417,22 @@ def _rows(label: str, base: SideRuns, head: SideRuns, extract: Callable[[perf_ou
             figures.append(summary.median)
         rows.append([label, f"{name} ({unit})", cells[0], cells[1], percent_change(*figures)])
     return rows
+
+
+def checkpoint_p99(label: str, base: SideRuns, head: SideRuns) -> list[str]:
+    """Use the same pooled credited samples and per-run range as the control's p95."""
+    cells, figures = [], []
+    for side in (base, head):
+        runs = [perf_latency_schema.latency_values((outcome.result or {}).get("latency")) for outcome in side.outcomes]
+        if side.blocked or side.failed or not runs or not all(runs):
+            cells.append(_missing_cell(side))
+            figures.append(None)
+            continue
+        value = perf_statistics.nearest_rank([sample for run in runs for sample in run], 99)
+        tails = [perf_statistics.nearest_rank(run, 99) for run in runs]
+        cells.append(f"{value:.2f} ({min(tails):.2f}–{max(tails):.2f})")
+        figures.append(value)
+    return [label, "keypress-to-present latency p99 (ms)", *cells, percent_change(*figures)]
 
 
 def latency_coverage(side: SideRuns) -> tuple[int, int] | None:

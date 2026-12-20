@@ -24,7 +24,7 @@ that fails only from a runner's load or timing is not one.
 `.github/workflows/perf.yml` (`Performance comparison`) runs separately and is
 not a required job. A pull request labelled `perf` gets the `core` profile, a
 quick before/after table within 25 minutes of the run's creation, queue
-included; one labelled `perf-full` gets every pull-request variant within 45
+included; one labelled `perf-full` gets every pull-request variant within 60
 minutes; each release tag gets the release comparison. All three profiles run
 on GitHub-hosted macOS and Windows runners, with frame counters on both.
 `plan` resolves the base and head once and emits the two matrices from
@@ -43,6 +43,39 @@ eligible run on the exact head, read by run id, never by check name alone; a
 superseded run is never counted as success. [Development and
 Release](Development-and-Release#what-ci-measures) describes the profiles, the job
 layout and the concurrency.
+
+`.github/workflows/pane-snapshot.yml` (`Pane snapshot comparison`) is a separate
+opt-in check. It runs when `perf-pane-snapshot` is added to a same-repository
+pull request, or when that pull request gets a new head while labelled. It does
+not run on forks, unrelated label events or release tags. The plan checks the
+pull request head and the pinned `v1.5.8` base. Each of 18 jobs measures one
+pane count on one platform. At most three run at once. Each job uploads its
+own attempt, including failures. The aggregate checks the head again and reads
+only that run and attempt. Missing or invalid evidence, a failed job or a missed
+metric threshold prevents a pass. This workflow does not replace either
+ordinary comparison profile.
+
+Each shard writes `comparison.md`. The aggregate adds adjacent-count macOS
+physical footprint per added pane. Foreground p95/p99 ratios compare background
+writers with quiet panes on each side. These rows and the macOS S3 footprint
+recovery samples are informational; `n/a` means insufficient evidence.
+The summary marks `cpu_s_per_mb` (process CPU seconds per decimal MB of parsed
+load) and `loaded_p95_change_pct` (signed foreground p95 change from the
+same-count quiet head) as `INFO`, not gates. A `MISSING` diagnostic alone does
+not fail valid trials. Read the raw CPU, peak RSS and latency rows for their
+verdicts. See [Development and Release](Development-and-Release) for the
+workloads, echo checks and calculations.
+
+`.github/workflows/perf-adjacent.yml` (`Adjacent commit comparison`) runs only
+when `perf-adjacent` is added to a same-repository pull request. It checks one
+first-parent pair between `v1.5.8` and that pull request's head, using the
+head's harness on both revisions. The seven jobs run the full macOS and
+Windows partitions and the fixed Linux software comparison. Only the adjacent
+macOS S2 partition also measures startup and typing during tab creation. The aggregate
+checks the current head and replays one complete attempt, including Linux.
+A pass means the evidence is complete, not that either revision is faster.
+See [Development and Release](Development-and-Release#comparing-adjacent-commits)
+for the selector and how to read the results.
 
 Never merge or enable auto-merge while a required pull-request job is queued,
 in progress, missing, cancelled, unexpectedly skipped, or failed. The macOS,
@@ -89,7 +122,7 @@ any stash.
 ### macOS 15 and Windows latest
 
 The stable required checks are fail-closed aggregate jobs: `macos-15 / unit
-tests` requires `macos-core`, `macos-smoke`, and `tooling`, while
+tests` requires `macos-core` and `tooling`, while
 `windows-latest / unit tests` requires `windows-native`, `windows-glyph-oracle`, `windows-checks`, the
 five Windows test shards (`windows-tests-workspace`, `windows-tests-harness`,
 `windows-tests-harness-features`, `windows-tests-harness-api` and
@@ -103,12 +136,8 @@ restore, then runs Rust checks, strict Rustdoc, the one-pass workspace test gate
 workspace doctests, host probes, the macOS-only process-group custody test, and real
 resource-baseline capture. It also runs the ignored native copied-file paste test
 alone on the hosted runner, after the workspace doctests; the general pasteboard
-is not exercised concurrently with workspace tests. The scenario harness's unit
-tests, their feature and harness-API variants and the glyph atlas working-set measurement
-run in the Intel `macos-smoke` leg instead,
-right after its perf scenario smoke has built the harness: they do not depend on the
-architecture, and moving them takes them off `macos-core`, the longest job, without
-holding a third macOS runner. The exact native test must
+is not exercised concurrently with workspace tests. The scenario harness tests, their feature and harness-API variants, and the glyph
+atlas working-set check run in `macos-core` after the scenario smoke. The native paste test must
 run rather than skip; local opt-in is described in [Local Gate](Local-Gate). The required `tooling` job runs on Ubuntu: Rust-version,
 raw-exit, window-owner, workflow supply-chain, authored-comment and script-identifier
 checks, plus release-note, wiki-publish, resource-inventory, soak and resource-baseline
@@ -116,9 +145,7 @@ script tests. These commands remain local gates on every supported host; the exi
 macOS aggregate requires the tooling job, so none became optional. The tooling job also
 installs the runner image's own Cairo and Fontconfig and runs the COLR painting tests
 (`colr-tests`) against them: that Cairo is newer than the `ubuntu:22.04` container's the
-other Linux jobs use, so a Cairo update that changes how COLR glyphs draw fails CI. The working-set
-measurement runs in `macos-smoke` beside the harness that leg already compiles, so it
-adds no cold macOS build and no runner slot the perf comparison waits for. Logic coverage runs in its own
+other Linux jobs use, so a Cairo update that changes how COLR glyphs draw fails CI. Logic coverage runs in its own
 `linux-coverage` job, in the `ubuntu:22.04` container `linux-core` uses, outside the macOS
 runner pool the perf comparison waits for. The container gives its tests the workspace
 gate's Cairo, FreeType and Fontconfig, the libraries its baseline was measured with. The job names that container as its image identity, since
@@ -146,22 +173,14 @@ catches a loss larger than the tolerance: losing the AppKit boundary's coverage,
 `text_edit.rs`'s 160 lines, moves it by about 4 pp, while one macOS arm of `command_label.rs` is below 1 pp
 of that file and is not caught.
 
-The
-native runtime smoke builds shipping release binaries on macOS 15 Apple Silicon,
-as steps at the end of `macos-core`, and on macOS 15 Intel, in the one-leg
-`macos-smoke` matrix, with distinct dependency-cache keys. The Intel lane may save
-dependencies only on a push to `main`; the Apple Silicon lane shares `macos-core`'s
-cache entry. It has no job of its own because the repository runs at most five macOS
-jobs at once, and a separate leg would hold a slot the perf comparison's jobs wait
-for. Those steps follow the core gates, so an earlier core-gate failure skips them;
-the Intel lane still reports on its own.
-Before the release build, both lanes build and run the native split-selection
+Ordinary macOS CI runs only on Apple Silicon (`macos-15`). `macos-core` saves
+its dependency cache only on pushes to `main`. Before the release build,
+it builds and runs the native split-selection
 fixture ([Native split selection](Local-Gate#native-split-selection)), then the
 performance scenario smoke, which checks the comparison tooling without timing
 ([Performance scenario smoke](Local-Gate#performance-scenario-smoke)); when
-either smoke fails, the job uploads its evidence. After the release build, both
-lanes require the bounded raw-binary smoke, then build and mount a DMG on that
-same architecture.
+either smoke fails, the job uploads its evidence. After the release build, the job
+requires the bounded raw-binary smoke, then builds and mounts an Apple Silicon DMG.
 Separate steps with native process deadlines also require the raw binary's
 `frame-validation` and `device-recovery` scenario smokes. On Apple Silicon only,
 `macos-core` also builds the release `sonicterm-mcp` bridge, packages it in the
@@ -169,9 +188,9 @@ bundle, and after DMG validation runs the MCP end-to-end smoke on the bundled
 `SonicTerm.app` app and bridge ([Step notes](Local-Gate#step-notes)).
 The installed bundle passes relative-library closure, signature, deployment-floor,
 Homebrew-denied runtime/Cairo drawing, and exact bundled-font registration checks;
-a controlled same-binary image pair records compressed font savings. The macOS
-aggregate requires both matrix lanes. Release jobs also package on their matching
-architecture; the final macOS artifact job collects already-validated DMGs.
+a controlled same-binary image pair records compressed font savings. Intel is not a supported macOS target. Only the tag release workflow builds and
+tests its DMG. Release packaging requires both native jobs to pass before it
+collects their validated DMGs.
 
 Windows first prepares static Cairo through vcpkg. It restores the binary cache,
 builds a cold miss, and saves that result immediately before the seven dependent
@@ -265,8 +284,7 @@ Windows partitions for `core`, three each for `full`, and four each for `release
 balanced from measured release times to about three hours a job, well under
 GitHub's 6-hour job limit. Every comparison job builds both refs itself, so a partition never waits
 for another job's binaries. This repository runs at most five macOS jobs at once,
-and CI holds two (core gates, which also runs the aarch64 smoke, and the Intel
-smoke) for most of a perf run. The 25-minute `core` and 45-minute `perf-full`
+and ordinary CI uses one macOS slot for `macos-core`. The 25-minute `core` and 60-minute `perf-full`
 budgets include queues. The latter runs until the later of `perf-result` and
 `compare-linux`. Exact-head CI timing, not local estimates, verifies the
 remaining margin. A release takes three timed runs a side, and two counters runs
@@ -361,6 +379,11 @@ exact target identity and cleanup. They do not synthesize or verify physical dra
 gestures. See [Platform Integration](Platform-Integration).
 
 ## Gate blind spots
+
+- The `soak-harness` gate checks the sampler with short fixtures. It does not
+  run an eight-hour terminal workload or establish memory recovery. An external
+  measurement needs both [target identity fields](Memory#sampling-a-running-process);
+  `--live` alone measures the harness.
 
 - The one-pass workspace gate includes integration tests for all 23 packages,
   but it still exercises only targets that can compile and run on its host.

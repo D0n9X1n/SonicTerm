@@ -62,6 +62,40 @@ pub(super) fn a_window_closing_between_snapshots_moves_through_closed_windows_an
     assert_eq!(end.delta_since(&end), CounterTotals::zero());
 }
 
+/// Distinct live and retired deltas expose crossed mappings. Start the legacy record unsupported
+/// so a missing source cannot masquerade as a measured zero.
+#[test]
+fn snapshot_collection_counts_survive_window_retirement_and_legacy_absence() {
+    let sample = |collections, pending, images| {
+        HashMap::from([
+            ("snapshot_collections", SourceValue::Count(collections)),
+            ("snapshot_pending", SourceValue::Count(pending)),
+            ("snapshot_image_misses", SourceValue::Count(images)),
+        ])
+    };
+    let start = totals(&[sample(5, 2, 1)], &HashMap::new());
+    let end = totals(&[sample(3, 1, 2)], &sample(9, 3, 3));
+    let delta = end.delta_since(&start).to_json();
+    let quiet = end.delta_since(&end).to_json();
+    let mut legacy = CounterTotals::unsupported();
+    legacy.add_record(&[Section::Window], reader(&window_record(1, 0))).unwrap();
+    let older = legacy.delta_since(&CounterTotals::unsupported()).to_json();
+    assert_eq!(older["window"]["attempts"], json!(1));
+    for (name, count) in
+        [("snapshot_collections", 7), ("snapshot_pending", 2), ("snapshot_image_misses", 4)]
+    {
+        let field = FIELDS.iter().find(|field| field.name == name).expect(name);
+        assert_eq!(
+            (field.section, field.kind, field.source),
+            (Section::Window, FieldKind::Count, name)
+        );
+        assert!(NEWER_SOURCES.contains(&name));
+        assert_eq!(delta["window"][name], json!(count));
+        assert_eq!(quiet["window"][name], json!(0));
+        assert!(older["window"].get(name).is_none(), "{name}");
+    }
+}
+
 /// Each contract section's fields, as developer B's comparison reads them.
 pub(super) const CONTRACT: &[(&str, &[&str])] = &[
     (
@@ -75,6 +109,9 @@ pub(super) const CONTRACT: &[(&str, &[&str])] = &[
             "surface_retry",
             "stopped",
             "failed",
+            "snapshot_collections",
+            "snapshot_pending",
+            "snapshot_image_misses",
             "contention_parser",
             "contention_images",
             "contention_budget_expired",
@@ -186,6 +223,9 @@ pub(super) const CONTRACT: &[(&str, &[&str])] = &[
             "flushes_untargeted",
             "flushes_coalesced",
             "flushes_suppressed",
+            "output_notifications",
+            "output_queue_peak",
+            "ready_turns",
             "sync_timeouts",
             "media_decode_attempts",
             "media_decode_under_8ms",
@@ -207,6 +247,15 @@ pub(super) const CONTRACT: &[(&str, &[&str])] = &[
         &[
             "vertex_bytes",
             "index_bytes",
+            "uniform_bytes",
+            "buffer_write_calls",
+            "glyph_vertex_bytes",
+            "glyph_upload_bytes",
+            "glyph_upload_calls",
+            "image_upload_bytes",
+            "image_upload_calls",
+            "upload_slot_uses",
+            "upload_slot_fallbacks",
             "damage_permille_sum",
             "damaged_frames",
             "damage_waste_permille_sum",
@@ -357,6 +406,12 @@ pub(super) fn the_real_snapshot_api_supplies_every_window_app_and_vt_field() {
     let child = app.__test_seed_child_window(&[]);
     let snapshot = app.frame_counters_snapshot().expect("counting");
     let (_, window) = snapshot.windows.iter().find(|(id, _)| *id == child).expect("child");
+    // No frame was requested: the live source and its serialized delta must still report zeros.
+    let quiet = snapshot_totals(&app).unwrap().unwrap().delta_since(&start).to_json();
+    for name in ["snapshot_collections", "snapshot_pending", "snapshot_image_misses"] {
+        assert_eq!(read_field(window, name), SourceValue::Count(0), "{name}");
+        assert_eq!(quiet["window"][name], json!(0), "{name}");
+    }
     for field in FIELDS {
         let record = match field.section {
             Section::Window => window,
@@ -665,8 +720,36 @@ pub(super) fn ungated_calls(text: &str, gate: &str, calls: &[&str]) -> Vec<Strin
     found
 }
 
+/// A phase reports the run's queue high-water mark at its end, not the difference
+/// between peaks. Accepted events and ready turns remain ordinary phase counts.
+#[test]
+fn adaptive_pty_phase_preserves_queue_peak_and_differences_notifications() {
+    let snapshot = |peak, count| {
+        let record = HashMap::from([
+            ("output_queue_peak", SourceValue::Count(peak)),
+            ("output_notifications", SourceValue::Count(count)),
+            ("ready_turns", SourceValue::Count(count + 2)),
+        ]);
+        let mut totals = CounterTotals::unsupported();
+        totals.add_record(&[Section::VtParser], reader(&record)).unwrap();
+        totals
+    };
+    for peak in [4, 7] {
+        let delta = snapshot(peak, 9).delta_since(&snapshot(4, 6));
+        assert_eq!(delta.get("output_queue_peak"), Some(&FieldValue::Count(peak)));
+        assert_eq!(delta.get("output_notifications"), Some(&FieldValue::Count(3)));
+        assert_eq!(delta.get("ready_turns"), Some(&FieldValue::Count(3)));
+    }
+}
+
 /// The window, app, vt and renderer fields a base without the newest counters cannot read, by API name.
 pub(super) const NEWER_SOURCES: &[&str] = &[
+    "output_notifications",
+    "output_queue_peak",
+    "ready_turns",
+    "snapshot_collections",
+    "snapshot_pending",
+    "snapshot_image_misses",
     "sync_timeouts",
     "defer_sync",
     "stream_clock_exempt",

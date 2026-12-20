@@ -149,3 +149,106 @@ fn a_strikethrough_is_one_bar_through_the_middle_of_the_cell() {
     push_strikethrough_quad(&mut quads, 10.0, 20.0, 0.0, 20.0, 2.0, 100.0, 100.0, color);
     assert_eq!(quads.len(), 1, "an empty span draws nothing");
 }
+
+/// Measure creation and consumption together. Push each seam separately so the destination
+/// cannot adopt an intermediate vector's allocation or reserve for every possible pair.
+#[test]
+fn splitter_storage_draws_into_reserved_output_without_scratch() {
+    let calls = [0u16, 1, 2, 4, 8, 16, 32, 65].map(|count| {
+        let panes: Vec<_> = (0..count)
+            .map(|slot| {
+                (u64::from(count - slot), PaneRect::new(f32::from(slot) * 8.0, 3.0, 8.0, 6.0))
+            })
+            .collect();
+        let expected = usize::from(count.saturating_sub(1));
+        let draw = |output: &mut Vec<SplitterRect>| {
+            for splitter in splitter_rects_from_panes(&panes, 1.0) {
+                output.push(splitter);
+            }
+        };
+        let mut output = Vec::with_capacity(expected);
+        let ((), allocations) = crate::lib_tests::allocations_of(|| draw(&mut output));
+        assert_eq!(output.len(), expected, "only interior seams for {count} panes");
+        for (index, seam) in output.iter().enumerate() {
+            assert_eq!(seam.axis, SplitAxis::Vertical);
+            assert_eq!(seam.rect, PaneRect::new(index as f32 * 8.0 + 7.5, 3.0, 1.0, 6.0));
+        }
+        if count == 2 {
+            let mut cold = Vec::new();
+            let ((), growth) = crate::lib_tests::allocations_of(|| draw(&mut cold));
+            assert_eq!(cold, output);
+            assert!(growth > 0, "the counter sees cold output growth");
+        }
+        allocations
+    });
+    assert_eq!(calls, [0; 8], "intermediate allocations at 0/1/2/4/8/16/32/65 panes");
+}
+
+/// A T junction keeps separate overlap segments in input-pair order, not sorted by axis,
+/// position or pane id. Reversing the inputs changes the order but not the touched edges.
+#[test]
+fn splitter_storage_preserves_t_junction_order_and_geometry() {
+    let left = (8, PaneRect::new(2.0, 4.0, 10.0, 24.0));
+    let upper = (3, PaneRect::new(12.0, 4.0, 16.0, 8.0));
+    let lower = (5, PaneRect::new(12.0, 12.0, 16.0, 16.0));
+    let top =
+        SplitterRect { axis: SplitAxis::Vertical, rect: PaneRect::new(11.875, 4.0, 0.25, 8.0) };
+    let bottom =
+        SplitterRect { axis: SplitAxis::Vertical, rect: PaneRect::new(11.875, 12.0, 0.25, 16.0) };
+    let across =
+        SplitterRect { axis: SplitAxis::Horizontal, rect: PaneRect::new(12.0, 11.875, 16.0, 0.25) };
+    for (panes, expected) in [
+        ([left, upper, lower], [top, bottom, across]),
+        ([lower, upper, left], [across, bottom, top]),
+    ] {
+        assert!(splitter_rects_from_panes(&panes, 0.25).into_iter().eq(expected));
+    }
+}
+
+/// Contact allows half a pixel of gap or overlap, but the shared span must exceed half a
+/// pixel. A zero-width neighbor can share a vertical edge; a zero-height one cannot.
+#[test]
+fn splitter_storage_distinguishes_contact_from_overlap_and_clamps_thickness() {
+    let base = (1, PaneRect::new(0.0, 0.0, 10.0, 10.0));
+    for (other, axis, expected) in [
+        (
+            PaneRect::new(10.5, 9.25, 3.0, 2.0),
+            SplitAxis::Vertical,
+            PaneRect::new(10.5, 9.25, 0.0, 0.75),
+        ),
+        (
+            PaneRect::new(9.25, 9.5, 2.0, 3.0),
+            SplitAxis::Horizontal,
+            PaneRect::new(9.25, 9.5, 0.75, 0.0),
+        ),
+        (
+            PaneRect::new(10.0, 1.0, 0.0, 2.0),
+            SplitAxis::Vertical,
+            PaneRect::new(10.0, 1.0, 0.0, 2.0),
+        ),
+        (
+            PaneRect::new(1.0, 10.0, 2.0, 0.0),
+            SplitAxis::Horizontal,
+            PaneRect::new(1.0, 10.0, 2.0, 0.0),
+        ),
+    ] {
+        for thickness in [0.0, -1.0] {
+            for panes in [[base, (2, other)], [(2, other), base]] {
+                let seam = SplitterRect { axis, rect: expected };
+                assert!(splitter_rects_from_panes(&panes, thickness).into_iter().eq([seam]));
+            }
+        }
+    }
+    for other in [
+        PaneRect::new(10.75, 0.0, 3.0, 10.0),
+        PaneRect::new(0.0, 10.75, 10.0, 3.0),
+        PaneRect::new(10.0, 9.5, 3.0, 2.0),
+        PaneRect::new(9.5, 10.0, 2.0, 3.0),
+        PaneRect::new(10.0, 10.0, 3.0, 3.0),
+        PaneRect::new(10.0, 1.0, 3.0, 0.0),
+        PaneRect::new(1.0, 10.0, 0.0, 3.0),
+    ] {
+        let panes = [base, (2, other)];
+        assert!(splitter_rects_from_panes(&panes, 1.0).into_iter().next().is_none(), "{other:?}");
+    }
+}

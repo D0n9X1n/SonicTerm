@@ -256,7 +256,7 @@ impl App {
                     }
                     // Child vanished between focus and dispatch — clear
                     // tracker and fall through.
-                    self.registry.frontmost_window = None;
+                    self.registry.set_frontmost(None);
                 }
                 let tab_number = self.main_tabs().map(|tabs| tabs.len() + 1).unwrap_or(1);
                 self.new_tab(format!("shell {tab_number}"));
@@ -271,7 +271,7 @@ impl App {
                         // When: close_active_tab_in_child succeeds for id, the child fully consumed CloseTab.
                         return true;
                     }
-                    self.registry.frontmost_window = None;
+                    self.registry.set_frontmost(None);
                 }
                 let tab_index = self.main_tabs().map(|tabs| tabs.active_index()).unwrap_or(0);
                 self.close_tab_at(tab_index);
@@ -285,7 +285,7 @@ impl App {
                         // When: next_tab_in_child succeeds for id, the child fully consumed NextTab.
                         return true;
                     }
-                    self.registry.frontmost_window = None;
+                    self.registry.set_frontmost(None);
                 }
                 self.next_main_tab();
             }
@@ -297,7 +297,7 @@ impl App {
                         // When: prev_tab_in_child succeeds for id, the child fully consumed PrevTab.
                         return true;
                     }
-                    self.registry.frontmost_window = None;
+                    self.registry.set_frontmost(None);
                 }
                 self.prev_main_tab();
             }
@@ -309,7 +309,7 @@ impl App {
                         // When: activate_tab_in_child succeeds for id and tab_index, the child consumed ActivateTab.
                         return true;
                     }
-                    self.registry.frontmost_window = None;
+                    self.registry.set_frontmost(None);
                 }
                 self.activate_main_tab(*tab_index);
             }
@@ -321,7 +321,7 @@ impl App {
                         // When: activate_last_tab_in_child succeeds for id, the child consumed ActivateLastTab.
                         return true;
                     }
-                    self.registry.frontmost_window = None;
+                    self.registry.set_frontmost(None);
                 }
                 self.activate_last_main_tab();
             }
@@ -355,7 +355,7 @@ impl App {
                         // When: close_active_pane_in_child succeeds for id, the child consumed ClosePane.
                         return true;
                     }
-                    self.registry.frontmost_window = None;
+                    self.registry.set_frontmost(None);
                 }
                 self.close_active_pane();
             }
@@ -371,7 +371,7 @@ impl App {
                         // When: close_active_pane_or_tab_in_child succeeds, the child consumed the close.
                         return true;
                     }
-                    self.registry.frontmost_window = None;
+                    self.registry.set_frontmost(None);
                 }
                 // iTerm2/wezterm-style Cmd+W: when the active tab has more
                 // than one pane, close just the focused pane; otherwise
@@ -412,7 +412,7 @@ impl App {
                         // When: toggle_active_pane_zoom_in_child succeeds, the child consumed TogglePaneZoom.
                         return true;
                     }
-                    self.registry.frontmost_window = None;
+                    self.registry.set_frontmost(None);
                 }
                 self.toggle_active_pane_zoom();
             }
@@ -425,7 +425,7 @@ impl App {
                         // When: focus_pane_dir_in_child succeeds for id and direction, the child consumed FocusPane.
                         return true;
                     }
-                    self.registry.frontmost_window = None;
+                    self.registry.set_frontmost(None);
                 }
                 self.focus_pane_dir(*direction);
             }
@@ -437,7 +437,7 @@ impl App {
                         // When: resize_active_split_in_child succeeds Left, the child consumed ResizePaneLeft.
                         return true;
                     }
-                    self.registry.frontmost_window = None;
+                    self.registry.set_frontmost(None);
                 }
                 self.resize_active_split(Direction::Left);
             }
@@ -449,7 +449,7 @@ impl App {
                         // When: resize_active_split_in_child succeeds Right, the child consumed ResizePaneRight.
                         return true;
                     }
-                    self.registry.frontmost_window = None;
+                    self.registry.set_frontmost(None);
                 }
                 self.resize_active_split(Direction::Right);
             }
@@ -461,7 +461,7 @@ impl App {
                         // When: resize_active_split_in_child succeeds Up, the child consumed ResizePaneUp.
                         return true;
                     }
-                    self.registry.frontmost_window = None;
+                    self.registry.set_frontmost(None);
                 }
                 self.resize_active_split(Direction::Up);
             }
@@ -473,7 +473,7 @@ impl App {
                         // When: resize_active_split_in_child succeeds Down, the child consumed ResizePaneDown.
                         return true;
                     }
-                    self.registry.frontmost_window = None;
+                    self.registry.set_frontmost(None);
                 }
                 self.resize_active_split(Direction::Down);
             }
@@ -488,7 +488,7 @@ impl App {
                         // When: open_search_in_child succeeds for id, the child consumed OpenSearch.
                         return true;
                     }
-                    self.registry.frontmost_window = None;
+                    self.registry.set_frontmost(None);
                 }
                 self.open_search();
             }
@@ -609,7 +609,7 @@ impl App {
                         // When: routed is true, at least one child resize consumed the action.
                         return true;
                     }
-                    self.registry.frontmost_window = None;
+                    self.registry.set_frontmost(None);
                 }
                 for _ in 0..*amount {
                     self.resize_active_split(*dir);
@@ -665,7 +665,7 @@ impl App {
                 toggle_window_fullscreen(window);
                 return;
             }
-            self.registry.frontmost_window = None;
+            self.registry.set_frontmost(None);
         }
         if let Some(window) = self.main_window() {
             // The main fallback toggles its available window.

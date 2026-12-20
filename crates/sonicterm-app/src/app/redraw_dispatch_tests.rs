@@ -33,7 +33,11 @@ pub(in crate::app) fn at_ms(base: Instant, millis: u64) -> Instant {
 /// Counting main and child owners on the fake dispatch clock, set to `base`, with a 10 ms period
 /// and both pacing clocks at `base`.
 pub(in crate::app) fn paced_owners(base: Instant) -> (App, WindowId, WindowId) {
-    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    paced_owners_in(App::new(Theme::default(), Config::default(), Keymap::default()), base)
+}
+
+/// Seed the same paced owners after the caller installs its app's private resource pools.
+pub(in crate::app) fn paced_owners_in(mut app: App, base: Instant) -> (App, WindowId, WindowId) {
     app.force_frame_counters_on().expect("no window exists yet");
     app.__test_set_dispatch_clock(fake_now);
     app.__test_seed_tab("main");
@@ -274,11 +278,8 @@ fn the_completion_adapter_has_one_settlement_path() {
     assert!(!finish.contains(".settle("), "{finish}");
 }
 
-/// Both redraw handlers reach pacing only through the adapters: the main handler and the child
-/// event route admit through `admit_window_redraw`, both complete through `complete_window_redraw`,
-/// and neither calls `begin_window_redraw` or `complete_attempt` itself. Every frame-unavailable
-/// and lock-contention call in the handler files passes a `now` read from the dispatch clock, never
-/// the real one. CRLF-normalized, comments blanked.
+/// The native dispatchers use installed admission and the bridge's single completion.
+/// Layout failures and image misses must use the dispatch clock, not a new wall-clock read.
 #[test]
 fn redraw_handlers_reach_pacing_only_through_the_adapters() {
     let code_of = |source: &str| crate::app::source_scan_support::code_views(source).0;
@@ -295,10 +296,10 @@ fn redraw_handlers_reach_pacing_only_through_the_adapters() {
     let child_admission = method_body(&child_route, "pub(super) fn handle_child_window_event(");
     let child_handler = method_body(&child_redraw, "pub(super) fn handle_child_redraw_requested(");
     for (name, body, adapter) in [
-        ("main admission", main_handler, "self.admit_window_redraw(win_id)"),
-        ("main completion", main_handler, "self.complete_window_redraw(win_id,"),
-        ("child admission", child_admission, "self.admit_window_redraw(win_id)"),
-        ("child completion", child_handler, "self.complete_window_redraw(win_id,"),
+        ("main admission", main_handler, "self.admit_installed_redraw(win_id)"),
+        ("main draw", main_handler, "self.draw_projected("),
+        ("child admission", child_admission, "self.admit_installed_redraw(win_id)"),
+        ("child draw", child_handler, "self.draw_projected("),
     ] {
         assert!(body.contains(adapter), "{name} calls {adapter}");
     }
@@ -332,7 +333,93 @@ fn redraw_handlers_reach_pacing_only_through_the_adapters() {
             }
         }
     }
-    assert_eq!(checked, 7, "six frame-unavailable sites and one contention site");
+    assert_eq!(checked, 2, "one layout exit and one public contention adapter");
+    let bridge = code_of(include_str!("visible_frame.rs"));
+    let present = method_body(&bridge, "fn present_projected(");
+    assert_eq!(present.matches("self.complete_window_redraw(").count(), 1);
+    assert!(
+        present.find("let now = self.dispatch_now()").unwrap()
+            < present.find("self.collect_draw_media(owner, frame, now)").unwrap()
+    );
+    let draw = code_of(include_str!("frame_projection.rs"));
+    assert_eq!(draw.matches("self.visible_frame_unavailable(owner, error, input, now)").count(), 1);
+    assert!(main.contains("Err(FrameUnavailable::Contended { .. }) => None"));
+}
+
+/// Non-redraw events must not prepare a frame. Capture pacing inputs before admission changes
+/// them, but build the broadcast set only for admitted redraws, never for pointer dispatch.
+#[test]
+fn child_event_route_keeps_frame_work_inside_the_redraw_branch() {
+    let compact = |source: &str, signature: &str| {
+        let bare = crate::app::source_scan_support::code_views(source).1;
+        method_body(&bare, signature).split_whitespace().collect::<String>()
+    };
+    let route = compact(include_str!("child_window.rs"), "fn handle_child_window_event(");
+    let redraw =
+        compact(include_str!("child_window_redraw.rs"), "fn handle_child_redraw_requested(");
+    let pointer = include_str!("child_window_pointer.rs");
+    // Pin direct clones in the router and its callees, not unrelated renderer or pane clones.
+    let consumers = [
+        redraw,
+        compact(pointer, "fn handle_child_cursor_moved_chrome("),
+        compact(pointer, "fn handle_child_cursor_moved("),
+        compact(pointer, "fn handle_child_mouse_wheel("),
+        compact(pointer, "fn handle_child_left_press_chrome("),
+        compact(pointer, "fn handle_child_left_mouse_input("),
+    ];
+    for body in std::iter::once(&route).chain(&consumers) {
+        for copy in
+            ["config.clone(", "theme.clone(", "event_loop_proxy.clone(", "pty_event_proxy.clone("]
+        {
+            assert!(!body.contains(copy), "child routing must borrow instead of {copy}");
+        }
+    }
+
+    // Balance the stripped braces so an early return elsewhere cannot satisfy either boundary.
+    let (before, branch) = route
+        .split_once("ifmatches!(event,WindowEvent::RedrawRequested){")
+        .expect("child redraw has a dedicated early branch");
+    let mut depth = 1;
+    let end = branch
+        .find(|character| {
+            match character {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        })
+        .expect("redraw branch closes");
+    let (branch, rest) = branch.split_at(end);
+    let (snapshots, admitted) = branch
+        .split_once("if!self.admit_installed_redraw(win_id){return;}")
+        .expect("refused redraw returns before render-only work");
+    for input in
+        ["visible_output_advanced", ".input_pending()", ".process_privilege.is_privileged()"]
+    {
+        assert!(snapshots.contains(input), "missing pre-admission snapshot: {input}");
+        assert_eq!(route.matches(input).count(), 1, "redraw-only snapshot: {input}");
+        assert!(consumers.iter().all(|body| !body.contains(input)), "late snapshot: {input}");
+    }
+    let shared = include_str!("frame_projection.rs");
+    for input in [".palette_attached_window", "window_scrollbar_motion("] {
+        assert!(!route.contains(input) && shared.contains(input), "admitted chrome: {input}");
+    }
+    let dispatch = "self.handle_child_redraw_requested(";
+    for call in ["self.admit_installed_redraw(", "self.broadcast_participants(", dispatch] {
+        assert_eq!(route.matches(call).count(), 1, "one child call to {call}");
+        assert!(consumers.iter().all(|body| !body.contains(call)), "repeated call: {call}");
+    }
+    let (prepared, rendered) = admitted.split_once(dispatch).expect("route the admitted frame");
+    let (owner, _) = prepared.split_once("self.broadcast_participants()").expect("broadcast set");
+    assert!(owner.contains("self.registry.windows.contains_key(&win_id)"));
+    // A return inside the owner check alone still lets a missing window reach pointer dispatch.
+    assert!(
+        admitted.ends_with("return;") || (prepared.ends_with("return") && rendered.ends_with(");"))
+    );
+    for chrome in ["handle_child_left_press_chrome(", "handle_child_cursor_moved_chrome("] {
+        assert!(!before.contains(chrome) && !branch.contains(chrome) && rest.contains(chrome));
+    }
 }
 
 /// A timer wake services due frames at the dispatch clock's instant, not the wall clock's: with the

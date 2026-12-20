@@ -124,7 +124,7 @@ impl App {
             _ => self.registry.main_window_id,
         };
         if let Some(window) = window_id.and_then(|id| self.registry.windows.get_mut(&id)) {
-            window.copy_mode = Some(state);
+            window.set_copy_mode(Some(state));
             window.request_window_redraw();
         }
     }
@@ -466,7 +466,7 @@ impl App {
             if let Some(window) = app.registry.windows.get_mut(&window_id) {
                 if window.selection == Some(copied_selection) {
                     // The selection damage class covers the highlight even on a clean grid.
-                    window.selection = None;
+                    window.set_selection(None);
                     window.request_window_redraw();
                 }
             }

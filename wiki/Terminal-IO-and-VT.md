@@ -104,9 +104,18 @@ coalescing, or child-exit observation. UI sends retain their non-blocking refusa
 behavior. The standalone parser's channel-based `advance` API remains non-blocking;
 production uses `advance_with_replies` and consumes its returned suffix.
 
-The VT worker coalesces output before requesting a frame. A quiet interval of
-3 ms flushes a trailing batch; a batch also flushes after 128 KiB or 8 ms. Every
-pane constructor uses the same host-event processor. Parser advancement and mode
+After receiving output the worker takes only ready reads, stopping at an empty
+queue, a clipboard policy wake, eight reads, 64 KiB or 1 ms of work. It checks
+between reads, so the last read can cross a byte or time limit. Each read keeps
+its own clipboard deadline check, parser sections, replies and publication.
+
+Outside synchronized output, a pending event can cover a new tail immediately.
+A foreground hardware terminal key or IME write can also flush the active pane's
+first nonempty batch read within 150 ms. The reader stamps the native read before
+queueing. Only a strictly later read can take this hint, not an earlier or tied
+read. A held update consumes
+it without releasing text. Otherwise 3 ms of quiet, 128 KiB or 8 ms of pending age
+triggers a flush. Every pane constructor uses the same host-event processor. Parser advancement and mode
 snapshots run under the pane's parser lock; clipboard and command dispatch,
 inline-media decode or resize, and retained-store updates run after that lock is
 released. The worker copies the current `WindowId` under a short guard, releases
@@ -234,8 +243,31 @@ a typed Ctrl+D still ends a canonical shell.
 ### VT parser and protocols
 
 `sonicterm-vt::Parser` wraps `vte::Parser` and a SonicTerm `Performer`. The
-performer owns the `Grid` and terminal attributes. In ground state, printable
-ASCII runs are inserted in bulk until an escape or control byte appears.
+performer owns the `Grid` and terminal attributes. In ground state, the parser
+searches for the next ESC, BEL or LF, using the end of the input slice if none
+is found. It checks each byte for printable ASCII before writing a run. A tab
+or a UTF-8 character can end the run without repeating the search. The parser
+handles the delimiter normally and searches again only after passing it.
+The bound never carries over to another call, even when resuming after a reply
+or media event. The parser preserves the current style on every character.
+
+A printable ASCII run of two or more characters can update one flat row in a
+single edit. It must fit without wrapping or touching a wide pair and have no
+hyperlink, special underline style or underline color. Every character still
+advances the revision, dirty generation and content sequence. The row records
+the final stamp, the output tap receives the full run, and REP uses its last
+character. Other runs use individual writes.
+
+Printable ASCII runs skip the styled scroll blank when a cell fits. Non-ASCII
+characters skip it when at least three columns remain, enough for the widest
+scalar. The grid still determines the exact width. A pending wrap or a cursor
+past the last column uses the full scroll-region and fill rules.
+
+Wide-cell repair is separate from scroll fill. When a write splits a wide
+character, the grid fills only the exposed cells outside the new glyph with
+spaces in the current style, including the hyperlink and underline. It writes
+the new glyph directly. A repair reaching the last column breaks the soft wrap
+to the next row.
 
 Current protocol support includes:
 
@@ -266,7 +298,9 @@ Current protocol support includes:
 
 Synchronized output: `CSI ? 2026 h` opens an update and `CSI ? 2026 l` ends it.
 RIS also ends it; leaving the alternate screen does not. A repeated `h` keeps the
-update it opened, so it cannot extend its own bound. While an update is open, the
+update it opened, so it cannot extend its own bound. The worker reuses the
+published deadline only for the same full update epoch. A reset and reopen in
+one batch flushes once and starts a new deadline. While an update is open, the
 pane's worker keeps parsing but sends no output event, and a window that shows the
 pane presents no frame, until the update ends or 150 ms pass. Two limits apply. A
 reset that no successful frame has shown yet releases the pane even if a new update

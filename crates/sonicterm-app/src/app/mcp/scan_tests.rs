@@ -49,7 +49,7 @@ pub(super) fn noise(count: usize) -> Vec<u8> {
 
 /// The last row holding text: the `end_row` an agent passes back as `after_row`.
 pub(super) fn end_row(entry: &PaneEntry) -> RowToken {
-    let snapshot = read_pane(&entry.parser, ReadMode::Tail, ReadLimits::clamped(None, None));
+    let snapshot = read_pane(entry, ReadMode::Tail, ReadLimits::clamped(None, None));
     snapshot.lines.last().expect("the pane has text").row
 }
 

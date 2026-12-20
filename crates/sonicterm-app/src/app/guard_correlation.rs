@@ -1,8 +1,8 @@
 //! Raw guard-correlation records for the frame counters.
 //!
 //! While raw recording is on, each pane's VT worker records every parser section it is about to lock
-//! into a bounded per-pane log, and the event loop records each parser guard a counting frame holds into
-//! a bounded span store. Nothing is correlated here: [`super::App::take_guard_correlation_v1`] moves the
+//! into a bounded per-pane log. Native redraws add no parser spans; the guarded test oracle can
+//! populate the bounded span store. Nothing is correlated here: [`super::App::take_guard_correlation_v1`] moves the
 //! completed records out, with every loss, refusal and still-pending section, for an offline join.
 //!
 //! Every buffer has a fixed capacity allocated before recording starts and again before each take, so
@@ -29,6 +29,7 @@ pub(crate) const LOSS_CAPACITY: usize = 64;
 pub(crate) const SPAN_CAPACITY: usize = 16_384;
 /// Keep the widest measured layout inline without allocating under a parser guard.
 /// Later guards are summarized by one conservative hull.
+#[cfg(test)]
 pub(crate) const INLINE_GUARDS: usize = 32;
 
 /// One published worker section: the D2.1a reads before `lock()` and after it returned.
@@ -675,6 +676,7 @@ impl SpanStore {
 }
 
 /// One counting collection's span bookkeeping, prepared before its first `try_lock`; all on the stack.
+#[cfg(test)]
 #[derive(Debug)]
 pub(crate) struct SpanCollection {
     store: SharedSpanStore,
@@ -688,6 +690,7 @@ pub(crate) struct SpanCollection {
     closed: bool,
 }
 
+#[cfg(test)]
 impl SpanCollection {
     /// Open a collection on `store`: issue its identity, or count the refusal, and count it open.
     pub(crate) fn open(store: &SharedSpanStore) -> Self {
@@ -799,6 +802,7 @@ impl SpanCollection {
 
 // Lifecycle: dropping a SpanCollection its custody never closed calls close(None), so its guards count
 // as unlocated and it is never left open.
+#[cfg(test)]
 impl Drop for SpanCollection {
     fn drop(&mut self) {
         self.close(None);

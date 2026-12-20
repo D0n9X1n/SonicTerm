@@ -246,54 +246,33 @@ fn the_held_source_releases_its_guards_when_lend_returns() {
     }
 }
 
-/// Both adapters collect, reconcile and apply receipts through the one helper, then move their guards
-/// into the frame source; nothing reads a guard or re-locks a parser after the call, receipts are
-/// stored only after it, and the reconciliation-error cleanup still releases everything.
+/// Both roles post accepted local tickets after drawing and never process a release inline.
 #[test]
-fn both_adapters_release_their_guards_through_the_one_call() {
-    for (name, source, ok_arm) in [
-        (
-            "main",
-            concat!(
-                include_str!("window_event.rs"),
-                "\n",
-                include_str!("window_event_pointer.rs"),
-                "\n",
-                include_str!("window_event_redraw.rs")
-            ),
-            "Some(Ok(viewports)) =>",
-        ),
-        ("child", include_str!("child_window_redraw.rs"), "Ok(viewports) =>"),
-    ] {
-        let source = source.replace("\r\n", "\n");
-        assert!(!source.contains("panes_slice"), "{name} keeps a borrowed pane slice");
-        let collect = source.find("sources.try_collect(").unwrap();
-        let reconcile = source.find("sources.reconcile_and_apply_receipts(").unwrap();
-        let call = source.find("r.render_releasing(").unwrap();
-        let store = source.find("sources.store_presented(").unwrap();
-        assert!(collect < reconcile && reconcile < call && call < store, "{name} order");
-        // The match's error arm ends at its first `return;`; past it only the successful path remains.
-        let unavailable =
-            source[reconcile..].find("self.visible_frame_unavailable(").unwrap() + reconcile;
-        let error_end = source[unavailable..].find("return;").unwrap() + unavailable;
-        let arms = &source[reconcile..error_end];
-        assert!(arms.contains(ok_arm), "{name} binds the reconciled viewports");
-        // The error arm drops the whole frame (guards first, by field order), then the sources.
-        let cleanup = arms.find("drop(frame);").expect("error arm drops the whole frame");
-        assert!(arms[cleanup..].contains("drop(sources);"));
-        assert!(
-            !source[error_end..call].contains("drop(frame)"),
-            "{name} drops guards before the call"
-        );
-        let source_literal = &source[call..];
-        assert!(
-            source_literal.contains("HeldFrameSource {")
-                && source_literal.contains("guards: std::mem::take(&mut frame.guards),")
-        );
-        let after = &source[call..];
-        assert!(!after.contains("guards["), "{name} reads a guard after the call");
-        assert!(!after.contains("try_lock"), "{name} re-locks a parser after the call");
+fn both_adapters_post_accepted_tickets_outside_the_one_draw() {
+    for source in [include_str!("window_event.rs"), include_str!("child_window_redraw.rs")] {
+        let draw = source.find("self.draw_projected(").unwrap();
+        let post = source.find("self.post_local_clearances(posts)").unwrap();
+        let consume = source.find("outcome.into_render_result()").unwrap();
+        assert!(draw < post && post < consume);
+        assert_eq!(source.matches("self.post_local_clearances(").count(), 1);
+        for forbidden in [
+            "panes_slice",
+            "guards[",
+            "try_lock",
+            "service_local_clearance(",
+            "handle_local_view_released(",
+        ] {
+            assert!(!source.contains(forbidden));
+        }
     }
+    let post = include_str!("window_event_redraw.rs");
+    assert!(post.contains("UserEvent::LocalViewReleased { pane_id, ticket }"));
+    assert!(post.contains("return_local_ticket(ticket)"));
+    let shared = include_str!("visible_frame.rs");
+    let render = shared.find("render(self, source)").unwrap();
+    assert!(render < shared.find("frame.settle_projected(").unwrap());
+    assert!(shared.contains("pane.schedule_local_clearance(|ticket| post(entry.id, ticket))"));
+    // The held-grid oracle still validates its receipt bindings before touching rows.
     let collector = concat!(
         include_str!("visible_frame.rs"),
         "\n",
@@ -328,6 +307,184 @@ fn both_adapters_release_their_guards_through_the_one_call() {
                 );
             }
         }
+    }
+}
+
+// Use real guards with a fixed clock so a wide layout cannot exhaust the collection budget
+// through preemption. Release the guards and build all input before measuring the store.
+fn presented_batch(frame: &VisibleFrameSources) -> Vec<AckReceipt> {
+    let held = receipt_guards(frame);
+    held.guards
+        .iter()
+        .enumerate()
+        .map(|(index, (id, parser, _))| {
+            AckReceipt::of(index, *id, parser.grid(), sonicterm_render_model::AckRows::All)
+        })
+        .collect()
+}
+
+fn receipt_guards(frame: &VisibleFrameSources) -> HeldVisibleFrame<'_> {
+    let script: Vec<_> =
+        frame.entries.iter().map(|entry| (entry.id, ScriptedOutcome::Free)).collect();
+    frame.try_collect_with(&ScriptedAcquire::new(&script), COLLECTION_LOCK_BUDGET, || {}).unwrap()
+}
+
+// A successful consume owns no tickets or weak parsers. Grow past half the retention bound
+// one pane at a time to catch doubling that would discard a still-reusable buffer.
+#[test]
+fn receipt_storage_reuses_warm_batches_and_releases_oversized_storage() {
+    use crate::app::{redraw::RETAINED_PANES, PaneState};
+    use crate::lib_tests::CountAllocations;
+
+    let mut warm = Vec::new();
+    for child in [false, true] {
+        let (mut app, window, left, right, _) = fixture(child, false);
+        let mut ids = vec![left, right];
+        let half = RETAINED_PANES / 2;
+        for count in [2, half + 1, half + 2, RETAINED_PANES, RETAINED_PANES + 1] {
+            // Breadth-first splits keep the real tree shallow at the retention boundary.
+            while ids.len() < count {
+                let id = next_pane_id();
+                let parser = Parser::new_with_staging_pool(
+                    Grid::new(2, 1),
+                    None,
+                    Arc::clone(&app.capture_staging_pool),
+                );
+                let pane = PaneState::new_with_media_pool(
+                    Arc::new(Mutex::new(parser)),
+                    None,
+                    &app.inline_media_pool,
+                );
+                let state = app.registry.windows.get_mut(&window).unwrap();
+                assert!(state.tab_states[0].tree.split(ids[ids.len() / 2], Direction::Right, id));
+                state.panes.insert_for_test(id, pane);
+                ids.push(id);
+            }
+            for repeat in [false, true] {
+                counted_and_dirty(&mut app, window, &ids);
+                let frame = sources(&mut app, window, child).unwrap();
+                let receipts = presented_batch(&frame);
+                assert_eq!(receipts.len(), count);
+                let weak: Vec<_> =
+                    frame.entries.iter().map(|entry| Arc::weak_count(&entry.parser)).collect();
+                let state = app.registry.windows.get_mut(&window).unwrap();
+                let counter = CountAllocations::start();
+                frame.store_presented(&mut state.pending_receipts, receipts);
+                let allocations = counter.count();
+                drop(counter);
+                if count == 2 && !repeat {
+                    assert!(allocations > 0, "cold store must allocate");
+                }
+                assert_eq!(state.pending_receipts.len(), count);
+                for (entry, &before) in frame.entries.iter().zip(&weak) {
+                    assert_eq!(Arc::weak_count(&entry.parser), before + 1);
+                }
+                let next = sources(&mut app, window, child).unwrap();
+                let mut held = receipt_guards(&next);
+                let state = app.registry.windows.get_mut(&window).unwrap();
+                if count > RETAINED_PANES && !repeat {
+                    // Even oversized storage is still live until a successful reconciliation.
+                    held.guards.swap(0, 1);
+                    assert_eq!(
+                        next.reconcile_and_apply_receipts(state, &mut held.guards).err(),
+                        Some(FrameUnavailable::StructuralInvalid(LayoutInvalid::VisibleDisagrees))
+                    );
+                    assert_eq!(state.pending_receipts.len(), count);
+                    held.guards.swap(0, 1);
+                }
+                next.reconcile_and_apply_receipts(state, &mut held.guards).unwrap();
+                assert!(held.guards.iter().all(|(_, parser, _)| parser.grid().dirty_count() == 0));
+                assert!(state.pending_receipts.is_empty());
+                let retained = state.pending_receipts.capacity();
+                assert!(retained <= RETAINED_PANES);
+                if count > RETAINED_PANES {
+                    assert_eq!(retained, 0, "release oversized storage after consumption");
+                } else if repeat {
+                    warm.push((child, count, allocations, retained));
+                }
+                for (entry, before) in frame.entries.iter().zip(weak) {
+                    assert_eq!(Arc::weak_count(&entry.parser), before);
+                }
+                assert_eq!(dropped(&app, window), 0);
+            }
+        }
+    }
+    assert!(
+        warm.iter().all(|&(_, count, allocations, retained)| allocations == 0 && retained >= count),
+        "warm (child, panes, allocations, retained): {warm:?}"
+    );
+}
+
+// Empty input and failed reconciliation preserve the exact bound batch for a later retry.
+// Nonempty input replaces it even when neither the slot nor the pane id can bind.
+#[test]
+fn receipt_storage_distinguishes_no_present_and_failed_collection_from_invalid_replacement() {
+    for child in [false, true] {
+        let (mut app, window, left, right, _) = fixture(child, false);
+        counted_and_dirty(&mut app, window, &[left, right]);
+        let frame = sources(&mut app, window, child).unwrap();
+        let mut batch = presented_batch(&frame);
+        let state = app.registry.windows.get_mut(&window).unwrap();
+        let pending = &mut state.pending_receipts;
+        let weak = || [0_usize, 1].map(|index| Arc::weak_count(&frame.entries[index].parser));
+        let before = weak();
+        frame.store_presented(pending, batch.clone());
+        let storage = (pending.as_ptr(), pending.capacity());
+        frame.store_presented(pending, Vec::new());
+        assert!(pending.iter().map(|ticket| &ticket.receipt).eq(&batch));
+        let mut held = receipt_guards(&frame);
+        held.guards.swap(0, 1);
+        assert_eq!(
+            frame.reconcile_and_apply_receipts(state, &mut held.guards).err(),
+            Some(FrameUnavailable::StructuralInvalid(LayoutInvalid::VisibleDisagrees))
+        );
+        drop(held);
+        let pending = &mut state.pending_receipts;
+        assert_eq!((pending.as_ptr(), pending.capacity()), storage);
+        assert!(pending.iter().map(|ticket| &ticket.receipt).eq(&batch));
+        for (ticket, entry) in pending.iter().zip(&frame.entries) {
+            assert_eq!(ticket.parser.as_ptr(), Arc::as_ptr(&entry.parser));
+        }
+        batch[0].index = usize::MAX;
+        batch[1].pane_id = left;
+        frame.store_presented(pending, batch);
+        assert!(pending.is_empty());
+        assert_eq!(weak(), before, "invalid replacement releases both prior bindings");
+        collect_next(&mut app, window, child).unwrap();
+        assert_eq!(dropped(&app, window), 0);
+        for id in [left, right] {
+            assert_eq!(dirty(&app, window, id), all_rows(&app, window, id));
+        }
+    }
+}
+
+// Reverse the split and move the left parser contents to a new address. Its grid still
+// matches, so only the weak binding rejects it; the moved right pane keeps its row mask.
+#[test]
+fn receipt_storage_reordered_panes_keep_only_matching_parser_coverage() {
+    for child in [false, true] {
+        let (mut app, window, left, right, _) = fixture(child, false);
+        counted_and_dirty(&mut app, window, &[left, right]);
+        let frame = sources(&mut app, window, child).unwrap();
+        let mut batch = presented_batch(&frame);
+        batch[1].rows = sonicterm_render_model::AckRows::Rows([1].into_iter().collect());
+        let state = app.registry.windows.get_mut(&window).unwrap();
+        frame.store_presented(&mut state.pending_receipts, batch);
+        let tree = &mut state.tab_states[0].tree;
+        assert!(tree.close(left));
+        assert!(tree.split(right, Direction::Right, left));
+        assert_eq!(tree.leaves(), [right, left]);
+        let parser = &mut state.panes.get_mut(&left).unwrap().parser;
+        let original = std::mem::replace(&mut *parser.lock(), Parser::new(Grid::new(2, 1)));
+        assert!(state.pending_receipts[0].receipt.matches(original.grid()));
+        *parser = Arc::new(Mutex::new(original));
+        collect_next(&mut app, window, child).unwrap();
+        assert_eq!(dirty(&app, window, left), all_rows(&app, window, left));
+        assert_eq!(dirty(&app, window, right), [0, 2]);
+        assert_eq!(dropped(&app, window), 1);
+        assert!(app.registry.windows[&window].pending_receipts.is_empty());
+        collect_next(&mut app, window, child).unwrap();
+        assert_eq!(dropped(&app, window), 1, "no stale credit survives consumption");
     }
 }
 
@@ -672,6 +829,39 @@ fn busy_and_immediate_thumb_moves_supersede_each_other_in_order() {
     }
 }
 
+/// A queued move to the live tail replaces the pin already reconciled for the press pane.
+/// Changing focus within the split must leave the new active pane's own pin untouched.
+#[test]
+fn queued_thumb_tail_clears_only_the_press_panes_frame_projection() {
+    for child in [false, true] {
+        for switch_focus in [false, true] {
+            let (mut app, owner, pane) = thumb_fixture(child);
+            let window = app.registry.windows.get_mut(&owner).unwrap();
+            let sibling = window.tab_states[0].tree.leaves()[0];
+            assert_ne!(sibling, pane);
+            let peer = window.panes.get_mut(&sibling).unwrap();
+            peer.parser.lock().grid_mut().scroll_up(1);
+            peer.pin_viewport_top(Some(0));
+            move_thumb_to(window, 25);
+            let parser = Arc::clone(&window.panes[&pane].parser);
+            let held = parser.lock();
+            move_thumb_to(window, 100);
+            assert!(window.thumb_binding.as_ref().unwrap().pending());
+            assert_eq!(window.panes[&pane].viewport_top_abs, Some(25));
+            drop(held);
+            if switch_focus {
+                let change = window.begin_pane_focus_change(sibling).unwrap();
+                window.finish_pane_focus_change(change);
+            }
+            let frame = thumb_frame(&mut app, owner, child);
+            assert_eq!(frame.of(pane), None);
+            assert_eq!(frame.of(sibling), Some(0));
+            assert_eq!(frame.active, switch_focus.then_some(0));
+            assert_eq!(app.registry.windows[&owner].panes[&pane].viewport_top_abs, None);
+        }
+    }
+}
+
 #[test]
 fn thumb_survives_eviction_and_commits_only_once_after_release() {
     // Eviction rebases a pin but does not represent a new user command. A later deliberate
@@ -774,3 +964,7 @@ fn press_time_legacy_projection_is_adopted_but_a_revert_supersedes_it() {
         assert_eq!(thumb_frame(&mut app, owner, false).active, expected);
     }
 }
+
+#[cfg(test)]
+#[path = "visible_frame_receipts_tests_thumb_tests.rs"]
+mod visible_frame_receipts_tests_thumb_tests;

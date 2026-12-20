@@ -132,7 +132,7 @@ pub(super) fn fake_loop(shared: &Arc<McpShared>, entry: PaneEntry) -> std::threa
         while !shared.is_stopped() {
             for request in shared.take_requests() {
                 let reply = match request.call {
-                    LoopCall::ListPanes => LoopReply::Panes(vec![entry.clone()]),
+                    LoopCall::ListPanes { .. } => LoopReply::Panes(vec![entry.clone()], None),
                     LoopCall::ResolvePane { pane_id } if pane_id == entry.pane_id => {
                         LoopReply::Pane(entry.clone())
                     }

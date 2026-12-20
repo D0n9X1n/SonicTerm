@@ -4,9 +4,9 @@ use sonicterm_types::{OwnerKind, ResourceOwnerId};
 use sonicterm_ui::{
     pane::PaneTree,
     search::SearchState,
-    tabs::{CommandStatus, Tab},
+    tabs::{CommandStatus, Tab, TabBar},
 };
-use sonicterm_vt::vt::Parser;
+use sonicterm_vt::vt::{Parser, TerminalFacts};
 use winit::window::WindowId;
 
 use super::{privilege::cached_foreground_privileged, App, OwnerGuard, PaneState, TransferError};
@@ -241,15 +241,7 @@ impl App {
     }
 }
 
-/// Compute the wezterm-style pretty tab title for the active pane and
-/// (if it differs from the current `TabBar` active title) apply it via
-/// `set_active_title`. Returns the title actually applied, or `None` if
-/// no change was needed.
-///
-/// Refactored out of `app/window_event.rs` so the equivalent code path
-/// in `app/child_window_redraw.rs` (Cmd+N / tear-out windows) can share the
-/// same logic — otherwise child windows fall back to the literal
-/// "shell N" placeholder set at spawn time.
+/// Refresh the active pane's generated title and return the displayed label only if it changed.
 ///
 /// The process name and warning come from the pane's cached foreground sample; the frame
 /// sets demand separately, and the worker never runs here.
@@ -257,7 +249,7 @@ impl App {
 /// `pane_id` names `pane`; the tab records it as its label's source, which decides who may read
 /// the label through MCP.
 pub fn refresh_active_tab_title(
-    tabs: &mut sonicterm_ui::tabs::TabBar,
+    tabs: &mut TabBar,
     pane_id: u64,
     pane: &PaneState,
     parser: &Parser,
@@ -268,44 +260,69 @@ pub fn refresh_active_tab_title(
 
 /// Refresh the indexed tab from its own active pane without activating or measuring it.
 pub(super) fn refresh_tab_title(
-    tabs: &mut sonicterm_ui::tabs::TabBar,
+    tabs: &mut TabBar,
     tab_idx: usize,
     pane_id: u64,
     pane: &PaneState,
     parser: &Parser,
 ) -> Option<String> {
-    let cwd = parser.cwd().map(str::to_string);
-    let raw_title = parser.title().map(str::to_string);
+    refresh_tab_label(
+        tabs,
+        tab_idx,
+        pane_id,
+        pane,
+        parser.cwd(),
+        parser.title(),
+        parser.icon_title(),
+    )
+}
+
+/// Use the displayed pane's published metadata, never a newer title from its live parser.
+pub(super) fn refresh_tab_title_from_facts(
+    tabs: &mut TabBar,
+    tab_idx: usize,
+    pane_id: u64,
+    pane: &PaneState,
+    facts: &TerminalFacts,
+) -> Option<String> {
+    refresh_tab_label(tabs, tab_idx, pane_id, pane, facts.cwd(), facts.title(), facts.icon_title())
+}
+
+/// Borrow all three OSC values from one source. The foreground sample belongs to the pane.
+fn refresh_tab_label(
+    tabs: &mut TabBar,
+    tab_idx: usize,
+    pane_id: u64,
+    pane: &PaneState,
+    cwd: Option<&str>,
+    raw_title: Option<&str>,
+    icon_title: Option<&str>,
+) -> Option<String> {
+    // Privilege can change independently of the generated text and its source.
     tabs.set_foreground_privileged(tab_idx, cached_foreground_privileged(pane));
+    let tab = tabs.tabs().get(tab_idx)?;
     let proc_name = pane
         .fg_proc_cache
         .as_ref()
-        .and_then(|(_, process)| process.as_ref().map(|process| process.name.clone()));
-    // A direct launch's program names the tab when nothing better is known: the body when there
-    // is no OSC title and no folder, in place of `shell`, and the icon until a process is known.
-    let auto_title = sonicterm_ui::tab_title::format_tab_title_launched(
+        .and_then(|(_, process)| process.as_ref().map(|process| process.name.as_str()));
+    let auto_title = sonicterm_ui::tab_title::resolve_tab_title(
         tab_idx,
-        cwd.as_deref(),
-        proc_name.as_deref(),
-        raw_title.as_deref(),
+        cwd,
+        proc_name,
+        raw_title,
         pane.launched_program.as_deref(),
     );
-    // The active pane's OSC 1 name names the label only; a blank one names nothing.
-    let icon_title = parser.icon_title().map(str::trim).filter(|name| !name.is_empty());
-    let Some(tab) = tabs.tabs().get(tab_idx) else {
-        // When: tab_idx addresses no tab, there is no label to refresh.
-        return None;
-    };
-    if tab.auto_title == auto_title
+    // OSC 1 names only the label; a blank name clears that override.
+    let icon_title = icon_title.map(str::trim).filter(|name| !name.is_empty());
+    if tab.label_source_pane == Some(pane_id)
         && tab.icon_title.as_deref() == icon_title
-        && tab.label_source_pane == Some(pane_id)
+        && auto_title.matches(&tab.auto_title)
     {
-        // When: tab.auto_title, tab.icon_title and tab.label_source_pane already equal auto_title,
-        // icon_title and pane_id, the label and caption show them and nothing is set.
+        // When: the same pane_id supplies unchanged metadata, even a custom label needs no update.
         return None;
     }
     let shown = tab.title.clone();
-    tabs.set_titles(tab_idx, auto_title, icon_title.map(str::to_string), pane_id);
+    tabs.set_titles(tab_idx, auto_title.to_string(), icon_title.map(str::to_string), pane_id);
     let title = tabs.tabs().get(tab_idx).map(|tab| tab.title.clone())?;
     (title != shown).then_some(title)
 }

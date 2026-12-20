@@ -377,21 +377,21 @@ pub(super) fn every_renderer_entry_point_that_can_shape_opens_a_collection_scope
     let scoped = function_bodies(&sources)
         .into_iter()
         .filter(|body| {
-            body.renderer_entry_point
+            (body.renderer_entry_point || body.name == "render_from_read")
                 && (body.body.contains("CollectGuard::enter(")
                     || body.body.contains("RenderScope::enter("))
         })
         .map(|body| body.name)
         .collect::<BTreeSet<_>>();
     for entry_point in [
-        "render_releasing",
+        "render_from_read",
         "measure_overlay_text_width",
         "notification_layout",
         "measure_tab_widths",
     ] {
         assert!(scoped.contains(entry_point), "{entry_point} opens no scope: {scoped:?}");
     }
-    // The compatibility wrapper opens no scope of its own: it reaches the one `render_releasing` opens.
+    // The compatibility wrapper opens no scope of its own: it reaches the shared `render_from_read` scope.
     let core = crate::core::CORE_SOURCE.replace("\r\n", "\n");
     let wrapper = core.split_once("    pub fn render_with_outcome(").expect("wrapper").1;
     let wrapper = wrapper.split_once("\n    }\n").expect("wrapper body").0;

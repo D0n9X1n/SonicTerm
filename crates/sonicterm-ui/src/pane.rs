@@ -391,17 +391,24 @@ impl PaneTree {
 
     /// Recursively compute each visible leaf's rectangle inside `outer`.
     pub fn layout(&self, outer: Rect) -> Vec<(PaneId, Rect)> {
+        let mut out = Vec::new();
+        self.fill_layout(outer, &mut out);
+        out
+    }
+
+    /// Replace the caller's rectangles in layout order, honoring the same zoom as `layout`.
+    pub fn fill_layout(&self, outer: Rect, out: &mut Vec<(PaneId, Rect)>) {
+        out.clear();
         if let Some(id) = self.zoomed_pane_id() {
             // When: `zoomed_pane_id` is `Some`, one pane may claim the whole rectangle.
             if self.contains_pane(id) {
                 // When: `contains_pane` is true, the zoomed pane is live here and hides its siblings.
-                return vec![(id, outer)];
+                out.push((id, outer));
+                return;
             }
         }
 
-        let mut out = Vec::new();
-        self.layout_into(outer, &mut out);
-        out
+        self.layout_into(outer, out);
     }
 
     fn layout_into(&self, outer: Rect, out: &mut Vec<(PaneId, Rect)>) {

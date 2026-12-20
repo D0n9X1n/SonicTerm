@@ -3,6 +3,245 @@
 use super::super::wezterm_pipeline_tests::*;
 use super::*;
 
+/// New and warm windows reuse the exact immutable pipelines, not the mutable uniform,
+/// index pattern or vertex storage. Interleaving two sizes must leave both projections intact.
+#[test]
+fn startup_latency_siblings_share_programs_but_own_all_frame_state() {
+    let mut first = FrameHarness::new(2);
+    let mut second = FrameHarness::new(2);
+    let programs = first.pipeline.programs();
+    second.pipeline = WeztermPipeline::from_programs(
+        &first.device,
+        wgpu::TextureFormat::Bgra8Unorm,
+        programs.clone(),
+        2,
+    );
+    assert!(Arc::ptr_eq(&programs, &second.pipeline.programs()));
+    assert_eq!(first.pipeline.image_bind_group_layout(), second.pipeline.image_bind_group_layout());
+    assert_eq!(first.pipeline.glyph_bind_group_layout(), second.pipeline.glyph_bind_group_layout());
+    assert_ne!(first.pipeline.uniform_buf, second.pipeline.uniform_buf);
+    assert_ne!(first.pipeline.vertex_buf, second.pipeline.vertex_buf);
+    assert_ne!(first.pipeline.index_buf, second.pipeline.index_buf);
+    let red = [red_column(2)];
+    let initial = first.draw(None, &red, &[]);
+    assert_eq!(initial.red_columns, vec![2]);
+    assert_eq!(second.pipeline.index_pattern_quads, 0);
+    assert_eq!(second.pipeline.uniform_surface_bits, None);
+    let other = second.draw_sized([16, 4], None, &red, &[]);
+    assert_eq!(other.uniform_writes.0, 1);
+    drop(second);
+    let again = first.draw(None, &red, &[]);
+    assert_eq!(again.uniform_writes.0, 0);
+    assert_eq!(again.pixels, initial.pixels);
+}
+
+/// Direct users of the buffer constructor must not bind a linear program to an sRGB target,
+/// even if they bypass the renderer's shared-presentation selection.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "presentation program format mismatch")]
+fn startup_latency_from_programs_checks_the_compiled_format() {
+    let harness = FrameHarness::new(1);
+    let _pipeline = WeztermPipeline::from_programs(
+        &harness.device,
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+        harness.pipeline.programs(),
+        1,
+    );
+}
+
+/// Three disjoint slices borrow only spare capacity in a single existing vertex buffer. The
+/// prefix remains the ordered-write fallback. Callbacks may complete out of order or be dropped.
+#[test]
+fn upload_slots_are_bounded_cancel_safe_and_generation_local() {
+    let mut slots = UploadSlots::default();
+    assert!(slots.reserve(0, 64).is_none());
+    assert!(slots.reserve(17, 64).is_none());
+    let first = slots.reserve(16, 64).unwrap();
+    let second = slots.reserve(16, 64).unwrap();
+    let third = slots.reserve(16, 64).unwrap();
+    assert_eq!([first.offset, second.offset, third.offset], [16, 32, 48]);
+    assert!(slots.reserve(1, 64).is_none(), "exhaustion never overwrites an outstanding slice");
+    drop(second);
+    let cancelled = slots.reserve(12, 64).unwrap();
+    assert_eq!(cancelled.offset, 32, "only the cancelled slice is available");
+    drop(first);
+    let complete = slots.reserve(16, 64).unwrap();
+    assert_eq!(complete.offset, 16);
+    slots.reset();
+    let replacement = slots.reserve(16, 64).unwrap();
+    drop((complete, cancelled, third));
+    let other = slots.reserve(16, 64).unwrap();
+    assert_eq!(
+        (replacement.offset, other.offset),
+        (16, 32),
+        "loss or growth isolates late completions"
+    );
+    let mut sibling = UploadSlots::default();
+    assert_eq!(sibling.reserve(16, 64).unwrap().offset, 16);
+    drop(slots);
+    drop((replacement, other));
+}
+
+/// Ordinary draws use the prefix even inside a disabled renderer nested in a counting one.
+/// An untouched occupancy mask rules out reserving and immediately dropping a lease.
+#[test]
+fn upload_slots_stay_unarmed_without_counters() {
+    use crate::frame_stats::{CollectGuard, FrameStats, FrameStatsSink};
+    let mut harness = FrameHarness::with_readable_vertices();
+    let mut check = |column| {
+        let frame = harness.draw_in_scope(&[&[red_column(column)]]);
+        assert_eq!(frame.red_columns, [column]);
+        assert_eq!(frame.upload_offsets, [None]);
+        assert_eq!(harness.vertex_columns()[0], column as f32);
+        assert!(harness.pipeline.pending_upload.is_none());
+        assert!(harness.pipeline.upload_slots.busy.is_none());
+        assert!(!crate::frame_stats::collecting_uploads());
+    };
+    check(1);
+    let sink = FrameStatsSink::default();
+    let outer = CollectGuard::enter(Some(&sink));
+    {
+        let _disabled = CollectGuard::enter(None);
+        check(2);
+    }
+    assert!(crate::frame_stats::collecting_uploads());
+    drop(outer);
+    assert_eq!(sink.snapshot(), FrameStats::ZERO);
+}
+
+/// All four writes precede a single submit. Each quarter holds exactly one quad, so an
+/// aliased slice overwrites an earlier column before the GPU can draw it. The fourth draw
+/// must use the free prefix and only the completion callbacks can release the other three.
+#[test]
+fn upload_slots_read_back_three_busy_slices_and_the_exhausted_prefix() {
+    let mut harness = FrameHarness::with_readable_vertices();
+    let sink = crate::frame_stats::FrameStatsSink::default();
+    let counting = crate::frame_stats::CollectGuard::enter(Some(&sink));
+    let frame = harness.draw_in_scope(&[
+        &[red_column(1)],
+        &[red_column(3)],
+        &[red_column(5)],
+        &[red_column(7)],
+    ]);
+    drop(counting);
+    assert_eq!(frame.red_columns, [1, 3, 5, 7]);
+    assert_eq!(frame.upload_offsets, [Some(4), Some(8), Some(12), None]);
+    assert_eq!(harness.vertex_columns(), [7.0, 1.0, 3.0, 5.0]);
+    let stats = sink.snapshot();
+    assert_eq!((stats.upload_slot_uses, stats.upload_slot_fallbacks), (3, 1));
+    let mask = harness.pipeline.upload_slots.busy.as_ref().unwrap();
+    assert_eq!(mask.load(Ordering::SeqCst), 0, "callbacks released all slices");
+    let next = harness.draw(None, &[red_column(6)], &[]);
+    assert_eq!(next.upload_offsets, [Some(4)]);
+    assert_eq!(next.red_columns, [6]);
+}
+
+/// Only actual writes count: clear-only, tiny, changed, oversized, and replacement frames.
+/// Headless readback verifies the selected slice, not just the number of reserved vertices.
+#[test]
+fn upload_slots_preserve_readback_and_measure_buffer_commands() {
+    let mut harness = FrameHarness::new(8);
+    let empty = harness.draw(None, &[], &[]);
+    assert_eq!(empty.stats.buffer_write_calls, 0);
+    assert_eq!((empty.stats.upload_slot_uses, empty.stats.upload_slot_fallbacks), (0, 0));
+    let tiny = harness.draw(None, &[red_column(2)], &[]);
+    assert_eq!(tiny.red_columns, [2]);
+    assert_eq!(tiny.stats.buffer_write_calls, 3);
+    assert_eq!(tiny.stats.uniform_bytes, std::mem::size_of::<ShaderUniform>() as u64);
+    assert_eq!(tiny.stats.vertex_bytes, (VERTICES_PER_QUAD * std::mem::size_of::<Vertex>()) as u64);
+    assert_eq!(tiny.stats.glyph_vertex_bytes, 0);
+    assert_eq!((tiny.stats.upload_slot_uses, tiny.stats.upload_slot_fallbacks), (1, 0));
+    for column in 0..8 {
+        let draw = harness.draw(None, &[red_column(column)], &[]);
+        assert_eq!(draw.red_columns, [column]);
+        assert_eq!((draw.stats.buffer_write_calls, draw.stats.uniform_bytes), (1, 0));
+        assert_eq!(draw.stats.upload_slot_uses, 1, "completed draws leave room");
+    }
+    let wide: Vec<_> = (0..8).map(red_column).collect();
+    let fallback = harness.draw(None, &wide, &[]);
+    assert_eq!((fallback.stats.upload_slot_uses, fallback.stats.upload_slot_fallbacks), (0, 1));
+    assert_eq!(fallback.pixels, FrameHarness::new(8).draw(None, &wide, &[]).pixels);
+}
+
+/// Coalesced ranges are queue commands, not draws. A uniform-only update is not a slot write.
+#[test]
+fn upload_slots_account_for_each_retained_range_and_noop() {
+    use crate::frame_stats::{note_upload_batch, CollectGuard, FrameStatsSink};
+    let sink = FrameStatsSink::default();
+    {
+        let _counting = CollectGuard::enter(Some(&sink));
+        note_upload_batch(0, 0, false, 80, false);
+        note_upload_batch(2, 272, false, 0, true);
+        note_upload_batch(4, 544, true, 0, false);
+    }
+    let stats = sink.snapshot();
+    assert_eq!((stats.buffer_write_calls, stats.uniform_bytes), (8, 80));
+    assert_eq!((stats.upload_slot_uses, stats.upload_slot_fallbacks), (2, 4));
+    assert_eq!(stats.glyph_vertex_bytes, 816);
+}
+
+/// A slice shares only its own previous painter slots. Sparse edits must reach both ends,
+/// while a move to a busy slice's neighbour must populate even the unchanged middle.
+#[test]
+fn upload_slots_retain_partial_writes_only_at_the_same_offset() {
+    let mut harness = FrameHarness::new(16);
+    let bytes = (VERTICES_PER_QUAD * std::mem::size_of::<Vertex>()) as u64;
+    let mut quads = [red_column(0), red_column(2), red_column(4)];
+    let cold = harness.draw(None, &quads, &[]);
+    assert_eq!(cold.upload_offsets, [Some(16)]);
+    let same = harness.draw(None, &quads, &[]);
+    assert_eq!(same.pixels, cold.pixels);
+    assert_eq!((same.stats.vertex_bytes, same.stats.buffer_write_calls), (0, 0));
+    assert_eq!((same.stats.upload_slot_uses, same.stats.upload_slot_fallbacks), (0, 0));
+    quads[0] = red_column(1);
+    quads[2] = red_column(5);
+    let edit = harness.draw(None, &quads, &[]);
+    assert_eq!(edit.red_columns, [1, 2, 5]);
+    assert_eq!((edit.stats.vertex_bytes, edit.stats.buffer_write_calls), (2 * bytes, 2));
+    assert_eq!((edit.stats.upload_slot_uses, edit.stats.upload_slot_fallbacks), (2, 0));
+    let busy = harness.pipeline.upload_slots.reserve(12, 64).unwrap();
+    assert_eq!(busy.offset, 16);
+    quads[2] = red_column(7);
+    let moved = harness.draw(None, &quads, &[]);
+    assert_eq!(moved.upload_offsets, [Some(32)]);
+    assert_eq!(moved.red_columns, [1, 2, 7]);
+    assert_eq!((moved.stats.vertex_bytes, moved.stats.buffer_write_calls), (3 * bytes, 1));
+    drop(busy);
+    let plain = harness.draw_in_scope(&[&quads]);
+    assert_eq!(plain.upload_offsets, [None]);
+    assert_eq!(plain.pixels, moved.pixels, "ordinary draws must initialize the prefix");
+}
+
+/// Glyph bytes are a subset of the one packed vertex upload. Both text layers count; skipped
+/// geometry and solid quads do not. The real readback helper submits a single draw.
+#[test]
+fn upload_counts_only_emitted_glyph_vertices() {
+    let tile = sonicterm_text::glyph_atlas::RasterTile {
+        width: 1,
+        height: 1,
+        offset_x: 0,
+        offset_y: 0,
+        advance: 1.0,
+        coverage: vec![255],
+        is_color: false,
+        is_subpixel: false,
+    };
+    let sink = crate::frame_stats::FrameStatsSink::default();
+    {
+        let _counting = crate::frame_stats::CollectGuard::enter(Some(&sink));
+        let pixels = crate::atlas_upload::render_glyph_readback_on(&[tile], [0.0; 4]);
+        assert_eq!(pixels, [255; 4]);
+    }
+    let stats = sink.snapshot();
+    assert_eq!(
+        stats.glyph_vertex_bytes,
+        (VERTICES_PER_QUAD * std::mem::size_of::<Vertex>()) as u64
+    );
+    assert_eq!(stats.glyph_vertex_bytes, stats.vertex_bytes);
+    assert_eq!((stats.glyph_upload_bytes, stats.glyph_upload_calls), (4, 1));
+}
+
 /// An invalid uniform-buffer descriptor surfaces as a contained validation
 /// error instead of a panic. `create_buffer_init` maps the new buffer and
 /// panics through `expect` when that buffer is invalid.
@@ -13,6 +252,65 @@ fn invalid_uniform_buffer_is_a_contained_error() {
     let _buffer = create_uniform_buffer(&device, wgpu::BufferUsages::empty());
     let error = pollster::block_on(scope.pop());
     assert!(matches!(error, Some(wgpu::Error::Validation { .. })), "{error:?}");
+}
+
+/// Only the first nonempty draw initializes the uniform. Content, overlays and replacement
+/// vertex/index buffers change the draw, not the projection or its buffer.
+#[test]
+fn unchanged_surface_reuses_uniform_across_content_growth_and_reset() {
+    let mut harness = FrameHarness::new(2);
+    let empty = harness.draw(None, &[], &[]);
+    assert_eq!(empty.uniform_writes, (0, 0));
+    let first = harness.draw(None, &[red_column(1)], &[]);
+    assert_eq!(first.uniform_writes, (1, std::mem::size_of::<ShaderUniform>()));
+    assert_eq!(first.red_columns, [1]);
+    let content = [red_column(3)];
+    let overlay = [red_column(6)];
+    let changed = harness.draw(None, &content, &overlay);
+    let fresh = FrameHarness::new(2).draw(None, &content, &overlay);
+    assert_eq!(changed.red_columns, [3, 6]);
+    assert_eq!(changed.pixels, fresh.pixels);
+    assert_eq!(changed.stats.index_bytes, 0);
+
+    let grown = harness.draw(Some(black_reset()), &[red_column(2)], &[red_column(5)]);
+    assert_eq!(grown.red_columns, [2, 5]);
+    assert!(harness.pipeline.vertex_capacity > 2 * VERTICES_PER_QUAD as u64);
+    assert!(harness.pipeline.index_capacity > 2 * INDICES_PER_QUAD as u64);
+    assert!(harness.pipeline.reset_to_initial(&harness.device) > 0);
+    let reset = harness.draw(None, &[red_column(7)], &[]);
+    assert_eq!(reset.red_columns, [7]);
+    assert!(reset.stats.index_bytes > 0);
+    assert_eq!(
+        [changed.uniform_writes, grown.uniform_writes, reset.uniform_writes],
+        [(0, 0); 3],
+        "(calls, bytes) for changed layers, growth and reset"
+    );
+}
+
+/// A resize on either axis, including a return to the original size, needs a fresh projection.
+/// The bottom-right pixel exposes stale scaling on either axis. Empty draws cannot prime a size.
+#[test]
+fn uniform_tracks_each_surface_axis_and_belongs_to_one_pipeline() {
+    let mut harness = FrameHarness::new(1);
+    let full = (1, std::mem::size_of::<ShaderUniform>());
+    for size @ [width, height] in [[8, 2], [16, 2], [16, 4], [8, 4], [8, 2]] {
+        if size == [16, 2] {
+            // A skipped draw at a new size must not suppress the first real write there.
+            let empty = harness.draw_sized(size, None, &[degenerate_quad()], &[]);
+            assert_eq!(empty.uniform_writes, (0, 0));
+        }
+        let (width_px, height_px) = (width as f32, height as f32);
+        let corner = [QuadInstance::sharp(
+            crate::quad::px_to_ndc(width_px - 1.0, height_px - 1.0, 1.0, 1.0, width_px, height_px),
+            HARNESS_RED,
+        )];
+        let frame = harness.draw_sized(size, None, &corner, &[]);
+        let fresh = FrameHarness::new(1).draw_sized(size, None, &corner, &[]);
+        assert_eq!(frame.uniform_writes, full, "resized {size:?}");
+        assert_eq!(fresh.uniform_writes, full, "new pipeline at {size:?}");
+        assert_eq!(frame.pixels, fresh.pixels, "all BGRA pixels at {size:?}");
+        assert_eq!(frame.pixels.last_chunk::<4>(), Some(&[0, 0, 255, 255]));
+    }
 }
 
 /// The index pattern is uploaded on the first frame, once and for the whole capacity, and
@@ -74,7 +372,7 @@ fn frames_at_unchanged_capacity_write_no_index_bytes() {
         let frame = harness.draw(reset, &quads, &overlay);
         assert_eq!(frame.red_columns, expected);
         assert_eq!(frame.stats.index_bytes, 0);
-        assert!(frame.stats.vertex_bytes > 0, "vertices are still uploaded every frame");
+        assert!(frame.stats.vertex_bytes > 0, "each changed scene needs new vertices");
     }
 }
 
@@ -95,9 +393,9 @@ fn draw_ranges_follow_emitted_vertices() {
     let cases =
         [(None, 0_u32, 18_u32), (Some(black_reset()), 6, 24), (Some(degenerate_quad()), 0, 18)];
     for (reset, reset_end, main_end) in cases {
-        let mut vertices = Vec::new();
+        let mut batch = vertices::VertexBatch::default();
         let reset_vertices = assemble_vertices(
-            &mut vertices,
+            &mut batch,
             reset.as_ref(),
             &[],
             &layers,
@@ -105,7 +403,7 @@ fn draw_ranges_follow_emitted_vertices() {
             surface.1,
             SubpixelAaMode::Off,
         );
-        let (reset_range, main_range) = draw_index_ranges(reset_vertices, vertices.len());
+        let (reset_range, main_range) = draw_index_ranges(reset_vertices, batch.vertices.len());
         assert_eq!(reset_range, 0..reset_end);
         assert_eq!(main_range, reset_end..main_end);
     }
@@ -338,4 +636,74 @@ fn present_buffer_growth_and_reset_move_the_graphics_ledger() {
     let dropped = present(&ledger);
     assert_eq!((dropped.live_bytes, dropped.live_resources), (0, 0));
     assert_eq!(dropped.created_bytes, dropped.released_bytes);
+}
+
+// Six solid cells cover three rows of each split. A new target is cleared on each
+// draw, so matching a cold pipeline proves reuse of geometry, not stale pixels.
+#[test]
+fn retained_vertex_work_reuses_exact_slots_and_updates_only_changed_rows() {
+    let bytes = (VERTICES_PER_QUAD * std::mem::size_of::<Vertex>()) as u64;
+    let mut harness = FrameHarness::new(8);
+    let mut quads: [_; 6] = std::array::from_fn(|index| {
+        let left = if index < 3 { 0.0 } else { 4.0 };
+        let top = (index % 3) as f32 * 2.0;
+        QuadInstance::sharp(crate::quad::px_to_ndc(left, top, 4.0, 2.0, 8.0, 6.0), HARNESS_RED)
+    });
+    let mut work = Vec::new();
+    let mut size = [8, 6];
+    for stage in ["cold", "same", "edit", "scroll", "resize", "theme", "repaint"] {
+        match stage {
+            "edit" => quads[4].color = [0.0, 1.0, 0.0, 1.0],
+            "scroll" => {
+                quads[3].color = quads[4].color;
+                quads[4].color = quads[5].color;
+                quads[5].color = [0.0, 0.0, 1.0, 1.0];
+            }
+            "resize" => size = [16, 12],
+            "theme" => quads.iter_mut().for_each(|quad| quad.color = [1.0; 4]),
+            _ => {}
+        }
+        vertices::ENCODED.set(0);
+        let actual = harness.draw_sized(size, None, &quads, &[]);
+        work.push((stage, vertices::ENCODED.get(), actual.stats.vertex_bytes));
+        let cold = FrameHarness::new(8).draw_sized(size, None, &quads, &[]);
+        assert_eq!(actual.pixels, cold.pixels, "{stage}");
+        assert_eq!(actual.stats.index_bytes != 0, stage == "cold");
+    }
+    eprintln!("retained_vertex_work (stage, encoded quads, uploaded bytes): {work:?}");
+    assert_eq!(
+        work,
+        [
+            ("cold", 6, 6 * bytes),
+            ("same", 0, 0),
+            ("edit", 1, bytes),
+            ("scroll", 3, 3 * bytes),
+            ("resize", 6, 6 * bytes),
+            ("theme", 6, 6 * bytes),
+            ("repaint", 0, 0)
+        ]
+    );
+}
+
+// Valid bytes belong to one GPU buffer. A matching CPU prefix cannot initialize
+// replacement storage, and removing a suffix must not draw or upload the stale tail.
+#[test]
+fn retained_vertex_work_reinitializes_replaced_buffers_and_truncates_draws() {
+    let mut harness = FrameHarness::new(2);
+    let quads = [red_column(0), red_column(3), red_column(6)];
+    let bytes = (VERTICES_PER_QUAD * std::mem::size_of::<Vertex>()) as u64;
+    harness.draw(None, &quads[..2], &[]);
+    let grown = harness.draw(None, &quads, &[]);
+    assert_eq!(grown.stats.vertex_bytes, 3 * bytes);
+    assert_eq!(grown.red_columns, [0, 3, 6]);
+    harness.pipeline.recreate_buffers(&harness.device, 4);
+    let replaced = harness.draw(None, &quads, &[]);
+    assert_eq!(replaced.stats.vertex_bytes, 3 * bytes);
+    assert_eq!(replaced.pixels, grown.pixels);
+    let shortened = harness.draw(None, &quads[..1], &[]);
+    assert_eq!(shortened.red_columns, [0]);
+    assert_eq!(shortened.stats.vertex_bytes, 0);
+    let restored = harness.draw(None, &quads, &[]);
+    assert_eq!(restored.pixels, grown.pixels);
+    assert_eq!(restored.stats.vertex_bytes, 2 * bytes);
 }

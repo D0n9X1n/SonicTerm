@@ -3,6 +3,22 @@
 use super::*;
 
 impl App {
+    /// Simulate the local producer's next turn when a fixture has no event loop proxy.
+    #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn __test_service_local_receipt(&mut self, pane_id: u64) {
+        let mut post = None;
+        if let Some(pane) = self.registry.pane(pane_id) {
+            pane.schedule_local_clearance(|ticket| {
+                post = Some(ticket);
+                true
+            });
+        }
+        if let Some(ticket) = post {
+            self.handle_local_view_released(pane_id, ticket);
+        }
+    }
+
     /// Test seam: queue a command event on a pane without running a shell.
     ///
     /// Lets a test drive command-status and badge behavior from synthetic
@@ -333,6 +349,8 @@ impl App {
         let mut parser = pane.parser.lock();
         parser.advance(bytes);
         pane.__test_publish_input_modes(&parser);
+        drop(parser);
+        pane.display_changed();
         true
     }
 
@@ -347,6 +365,7 @@ impl App {
             return false;
         };
         pane.parser.lock().grid_mut().clear_dirty();
+        pane.display_changed();
         true
     }
 
@@ -542,10 +561,7 @@ impl App {
     /// tests exercise tab/pane bookkeeping without spawning shells.
     #[doc(hidden)]
     pub fn __test_seed_tab(&mut self, title: &str) -> u64 {
-        // ensure the synthetic main WindowState
-        // entry exists before seeding. Future PRs B2b/c/d delete the
-        // App.tabs/tab_states/panes fields outright, so seed writes
-        // MUST land in `self.main_mut()` to survive that migration.
+        // Install the synthetic owner before attaching its pane and display demand.
         self.__test_synthetic_main();
         let pane_id = next_pane_id();
         let parser = Arc::new(Mutex::new(Parser::new_with_staging_pool(
@@ -559,6 +575,7 @@ impl App {
                 .attach_new(pane_id, PaneState::new_with_media_pool(parser, None, &media_pool));
             main.tabs.push(Tab::new(title));
             main.tab_states.push(TabState::new(PaneTree::leaf(pane_id), pane_id));
+            main.reconcile_display_views();
         }
         pane_id
     }
@@ -600,6 +617,7 @@ impl App {
                 .attach_new(pane_id, PaneState::new_with_media_pool(parser, None, &media_pool));
             main.tabs.push(Tab::new(title));
             main.tab_states.push(TabState::new(PaneTree::leaf(pane_id), pane_id));
+            main.reconcile_display_views();
         }
         (pane_id, rx)
     }
@@ -617,6 +635,8 @@ impl App {
         };
         let mut parser = pane.parser.lock();
         seed_parser_theme_colors(&mut parser, &self.theme);
+        drop(parser);
+        pane.display_changed();
         true
     }
 
@@ -632,6 +652,8 @@ impl App {
         let mut parser = pane.parser.lock();
         parser.advance(bytes);
         pane.__test_publish_input_modes(&parser);
+        drop(parser);
+        pane.display_changed();
         true
     }
 
@@ -670,7 +692,10 @@ impl App {
         }
         let mut parser = pane.parser.lock();
         parser.advance(&buf);
-        parser.grid().scrollback_len() as u64
+        let rows = parser.grid().scrollback_len() as u64;
+        drop(parser);
+        pane.display_changed();
+        rows
     }
 
     /// Test-only: viewport rows of a pane.

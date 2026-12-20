@@ -36,6 +36,44 @@ fn reader_serves_and_counts_only_displayed_rows() {
     assert_eq!(frame.read_span(), Some((2, 4)));
 }
 
+/// A frozen frame owns its captured origin and retained depth, even after the live grid
+/// drops history and changes dimensions. Only served rows count toward the cache read span.
+#[test]
+fn frozen_frame_rows_use_the_captured_bounds_stamps_and_read_span() {
+    let mut grid = scrolled_grid();
+    let frozen = grid.freeze_view(Some(1));
+    let live = FrameRows::new(&grid, 1);
+    let expected = [1, 2, 4].map(|row| {
+        let line = live.row(row).unwrap();
+        (line.iter().map(|cell| cell.ch).collect::<String>(), grid.row_content_seq_at_abs(row))
+    });
+    let tail = grid.freeze_view(None);
+    grid.clear_scrollback();
+    grid.resize(5, 2);
+    let frame = FrameRows::frozen(&frozen);
+    assert_eq!((frame.view_top(), frame.view_end()), (1, 5));
+    assert!(frame.rows_below());
+    assert!(!FrameRows::frozen(&tail).rows_below());
+    assert_eq!(frame.read_span(), None);
+    assert_eq!(frame.rows_read(), 0);
+    let ((), reads) = read_observer::observe(|| {
+        assert!(frame.row(0).is_none());
+        for (row, (text, stamp)) in [1, 2, 4].into_iter().zip(expected) {
+            let line = frame.row(row).unwrap();
+            assert_eq!(line.iter().map(|cell| cell.ch).collect::<String>(), text);
+            assert_eq!(frame.grid().row_content_seq_at_abs(row), stamp);
+        }
+        assert!(frame.row(2).is_some());
+        assert!(frame.row(5).is_none());
+    });
+    assert_eq!(reads, [(0, false), (1, true), (2, true), (4, true), (2, true), (5, false)]);
+    assert_eq!(frame.rows_read(), 4);
+    assert_eq!(frame.read_span(), Some((1, 4)));
+    assert_eq!(frame.grid().identity(), frozen.identity());
+    assert_eq!(frame.grid().size_generation(), frozen.size_generation());
+    assert_ne!(frame.grid().size_generation(), grid.size_generation());
+}
+
 /// `rows_below` is true exactly when the view is scrolled back, read from the row count alone.
 #[test]
 fn rows_below_reports_a_scrolled_back_view() {
@@ -185,6 +223,68 @@ fn direct_row_read_scan_finds_reads_after_literals_and_across_lines() {
         direct_row_reads(source),
         vec![(1, "grid.row("), (2, "grid().row("), (4, "row_at_abs")]
     );
+}
+
+/// A failed try-lock is invisible to a lock counter. Audit the detection sources as well as
+/// exercising the busy-resource path: only the two live event readers may probe a parser,
+/// and only application of a lookup may submit a filesystem probe.
+#[test]
+fn frozen_hover_detection_has_no_live_resource_probe() {
+    let mut live_readers = Vec::new();
+    let mut submissions = Vec::new();
+    for (name, source) in DETECTION_SOURCES
+        .iter()
+        .copied()
+        .filter(|(name, _)| {
+            name.contains("hardwrap")
+                || matches!(
+                    *name,
+                    "../path_target_detect.rs"
+                        | "../path_target_hover.rs"
+                        | "../path_target_logical.rs"
+                        | "../path_target_osc8.rs"
+                        | "../path_target_pane_spans.rs"
+                        | "hover_cache.rs"
+                )
+        })
+        .chain([("frame_rows.rs", include_str!("frame_rows.rs"))])
+    {
+        let (_, code) = crate::app::source_scan_support::code_views(source);
+        let tokens = code_tokens(&code);
+        let mut function = "";
+        for pair in tokens.windows(2) {
+            let (token, next) = (pair[0].1, pair[1].1);
+            if token == "fn" {
+                function = next;
+            }
+            if next != "(" {
+                continue;
+            }
+            match token {
+                "try_lock" => live_readers.push(function.to_owned()),
+                "probe" => submissions.push(function.to_owned()),
+                "lock"
+                | "lock_parser"
+                | "try_lock_parser_for"
+                | "try_lock_for"
+                | "try_lock_until"
+                | "try_snapshot"
+                | "service_local_view"
+                | "adopt_display_view"
+                | "adopt_display_view_at"
+                | "freeze_view"
+                | "freeze_display_view"
+                | "display_facts" => panic!("{name}: {function} reaches {token}"),
+                _ => {}
+            }
+        }
+        if name == "../path_target_hover.rs" {
+            assert!(!token_matches(&code, "fn hover_target_from_view(").is_empty());
+        }
+    }
+    live_readers.sort();
+    assert_eq!(live_readers, ["cell_target_lookup", "hover_lookup"]);
+    assert_eq!(submissions, ["apply_target_hover"]);
 }
 
 /// Detection reads rows only through `FrameRows`: `FrameRows::grid` still hands out the grid for

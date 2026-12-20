@@ -246,7 +246,9 @@ GPU 局部计划可以缩小行组装范围。Windows GDI 即使只更新部分�
 没有单独的渲染计时开关。
 
 `body shape attempt` 事件覆盖一次渲染尝试中塑形器的同步调用，包括度量请求和未呈现的尝试。
-启用 `render_timing=debug` 时，`cold_first`、`cold_repeats` 和 `cold_untracked` 按候选字体而非文本
+启用 `render_timing=debug` 时，`body_row_hits` 和 `body_row_misses` 统计实际行缓存查找。
+`body_native_calls` 和 `body_native_ns` 只统计已构造的正文段请求内的 HarfBuzz 工作。
+`cold_first`、`cold_repeats` 和 `cold_untracked` 按候选字体而非文本
 对 `cold_opens` 分类。`cold_failures` 是其中失败的次数；`discovered_unloads` 只统计实际卸载的未使用发现字体。
 每次尝试最多保留 256 个候选指纹，与正文段的上限分开计算。日志只输出统计值。身份和溢出规则见
 [渲染与字体](Rendering-and-Fonts-zh-CN)。
@@ -372,27 +374,34 @@ backing scale，因为 `old_inner` 已按该比例报告；其他平台使用保
 | `surface_retry` | 次数 | 遇到表面重试的尝试 |
 | `stopped` | 次数 | 发现 GPU 设备已停止的尝试 |
 | `failed` | 次数 | 失败的尝试 |
-| `contention_parser` | 次数 | 发现某个可见窗格的解析器锁忙碌的帧收集 |
-| `contention_images` | 次数 | 已取得所有可见解析器、但发现某个图像存储忙碌的帧收集 |
-| `contention_budget_expired` | 次数 | 在探测较后的窗格之前，共享的解析器截止时间就已过去的帧收集，例如线程在两个窗格之间被抢占；它与 `contention_parser` 互不重叠，后者统计已被探测并分得时间的窗格，因此三个竞争计数之和等于失败的帧收集 |
-| `miss_pane_0`、`miss_pane_1`、`miss_pane_2`、`miss_pane_3_plus` | 次数 | 按失败窗格的可见窗格顺序索引（布局顺序）统计的失败帧收集；索引 3 及之后的窗格共用最后一个计数 |
+| `snapshot_collections` | 次数 | 布局有效时尝试收集整个窗口快照的次数，包括仍需等待的尝试；每次按窗口计一次，不按窗格计数 |
+| `snapshot_pending` | 次数 | `snapshot_collections` 中失败的部分：至少一个可见窗格缺少兼容的已提交视图，包括图像修订需要更新文本的情况。既不增加解析器等待样本，也不计为锁争用 |
+| `snapshot_image_misses` | 次数 | 快照收集已有兼容文本但可见图像存储忙碌的次数。每次窗口绘制只计一次，与 `snapshot_pending` 互斥；两者都不增加持锁收集的等待样本或失败计数。 |
+| `contention_parser` | 次数 | 持锁收集帧时，探测了某个可见窗格的解析器锁但发现锁忙碌的次数 |
+| `contention_images` | 次数 | 持锁收集帧时，已取得所有可见解析器锁但发现某个图像存储忙碌的次数 |
+| `contention_budget_expired` | 次数 | 持锁收集帧时，尚未探测后续窗格就已到达共享解析器截止时间的次数。三个争用计数互不重叠，之和等于持锁收集失败的次数 |
+| `miss_pane_0`、`miss_pane_1`、`miss_pane_2`、`miss_pane_3_plus` | 次数 | 按失败窗格的可见窗格顺序索引（布局顺序）统计的持锁收集失败次数；索引 3 及之后的窗格共用最后一个计数 |
 | `defer_timeout` | 次数 | 因帧周期内有待处理的表面超时而推迟的重绘 |
 | `defer_contention` | 次数 | 因锁争用重试下限而推迟的重绘 |
-| `defer_sync` | 次数 | 因某个可见窗格的同步更新（DEC 2026）仍在进行而保持的重绘，包括准入时和在解析器锁下重新检查时 |
+| `defer_sync` | 次数 | 因某个可见窗格的同步更新（DEC 2026）仍在进行而保持的重绘，包括准入时和复查冻结纪元时 |
 | `defer_streaming` | 次数 | 因流式输出节奏而推迟的重绘 |
 | `stream_clock_exempt` | 次数 | 硬件路径上针对新输入、未呈现而结算并保留流式时钟的尝试；它们等待的回显不从这些尝试开始计节奏 |
 | `display_link_ticks` | 次数 | 窗口接受的显示链接 tick：tick 的代际是运行中链接的代际，且有待准入的 `Link`；过期 tick 不计入 |
 | `display_link_admissions` | 次数 | 由 tick 准入的按显示链接计节奏的流式帧 |
 | `display_link_fallbacks` | 次数 | 没有 tick 到来、由两个周期的回退上限准入的按显示链接计节奏的流式帧 |
 | `contention_retry_armed` | 次数 | 设置的锁争用重试 |
-| `dirt_ack_dropped` | 次数 | 下一次收集时因窗格未被持有、解析器已变化，或网格在组帧后改变尺寸或切换屏幕而丢弃的已呈现帧回执；组帧后写入的输出不会丢弃回执，只保留它标脏的行。每次丢弃只代价一次之后的重新组装，从不影响像素 |
+| `dirt_ack_dropped` | 次数 | 持锁路径丢弃的回执；原生快照绘制不使用此待处理集合 |
 | `native_request_redraw` | 次数 | 该窗口的原生重绘请求，覆盖每条请求路径；一次 dispatch 的请求在其结束时计入汇总，因此窗口行晚一次 dispatch 显示它们（`final=1` 行是完整的） |
 | `user_request_redraw` | 次数 | 该窗口已服务的输出事件：VT 工作线程 flush 发出的 `PaneOutput`（每个窗格最多一个未处理）和测试框架或测试发出的 `RequestRedraw`，在可见输出过滤之前计数 |
 | `redraw_requested` | 次数 | 该窗口的 `RedrawRequested` 事件 |
 | `present_interval` | 毫秒直方图 | 相邻两次呈现之间的时间 |
 | `handler` | 毫秒直方图 | 该窗口每次 `window_event` 分发 |
 | `flush_to_redraw` | 毫秒直方图 | 最早的待处理 flush 到显示该窗格的窗口第一次重绘 |
-| `parser_lock_wait` | 微秒直方图 | 每次帧收集获取其解析器所用的时间，从第一次获取到最后一个 guard 或失败；其计数即该窗口的帧收集次数，是失败帧收集比例的分母 |
+| `parser_lock_wait` | 微秒直方图 | 获取可见窗格解析器锁所用的时间，到取得最后一把锁或失败为止。每次持锁收集无论成败都计一个样本；样本数仅用作持锁收集失败率的分母 |
+
+两种原生窗口都采用快照收集。`snapshot_collections` 包括等待视图和图像存储忙碌，两种失败计数互斥。
+较早的 base 缺少字段时显示为 `n/a`，不视为实测零值。原生绘制不增加持锁收集、等待、失败、保管、分派区间或 UI 跨度。
+对应字段只描述持锁对比，不表示渲染器总调用次数。
 
 四个 `defer_*` 计数记录胜出的规则。规则按上述顺序检查，前一条成立后不再求值后面的规则，因此每次
 推迟的重绘只计一次（重试下限见[渲染模式](Rendering-Modes-zh-CN#锁争用重试)）。
@@ -422,13 +431,13 @@ backing scale，因为 `old_inner` 已按该比例报告；其他平台使用保
 | `ui_guard_custody_ns` | 次数（ns） | 一帧持有任一解析器守卫的累计时间，从获取第一个守卫到释放最后一个，覆盖所有取得过守卫的收集，包括提前失败的 |
 | `ui_guard_custodies` | 次数 | 至少取得一个解析器守卫的收集次数 |
 | `frame_dispatch_ns` | 次数（ns） | 从一帧的第一个解析器守卫到渲染器调用返回的累计时间，覆盖到达渲染器的帧 |
-| `frame_dispatches` | 次数 | 到达渲染器的帧数 |
+| `frame_dispatches` | 次数 | 到达渲染器的持锁帧 |
 | `frame_dispatch_failed_ns` | 次数（ns） | 从第一个解析器守卫到释放的累计时间，覆盖取得守卫但未到达渲染器的收集（争用、同步输出保持、协调失败、无渲染器），自成一个总体 |
 | `frame_dispatches_failed` | 次数 | 这些失败的收集次数 |
 | `ui_parser_wait` | 微秒直方图 | 每次这类加锁的等待 |
 | `search_edit_parser_wait`、`search_edit_parser_hold` | 微秒直方图 | 分别是搜索处理器从尝试锁定活动窗格的解析器到取得锁，以及从取得锁到释放锁的时间 |
 | `search_edit_dispatch` | 微秒直方图 | 取得该锁的按键或文本提交处理从入口到请求重绘的耗时；包含等待和持锁，不包含呈现 |
-| `search_edit_prepare`、`search_edit_apply`、`search_redraw_prepare` | 微秒直方图 | 依次为输入前准备旧查询、应用输入并重新定位焦点、在重绘已持有的守卫内准备当前查询（不含取锁等待） |
+| `search_edit_prepare`、`search_edit_apply`、`search_redraw_prepare` | 微秒直方图 | 依次为输入前准备旧查询、应用输入并重新定位焦点、准备显示的查询。最后一个直方图包含生产者的工作；原生重绘直接采用结果，不重新扫描 |
 | `search_edit_prepare_refreshes`、`search_redraw_prepare_refreshes` | 次数 | 因修订或标识变化而刷新的准备次数；命中缓存不算刷新，而刷新也可能不扫描任何行 |
 | `search_edit_prepare_full_scans`、`search_edit_prepare_rows_scanned`；`search_edit_apply_full_scans`、`search_edit_apply_rows_scanned`；`search_redraw_prepare_full_scans`、`search_redraw_prepare_rows_scanned` | 次数 | 各阶段实际遍历行的全历史扫描次数和扫描总行数；行数包含增量刷新 |
 | `search_edit_prepare_stamp_checks`、`search_redraw_prepare_stamp_checks` | 次数 | 编辑或重绘前增量准备时检查的行戳数，包括匹配器未扫描的行 |
@@ -453,8 +462,15 @@ backing scale，因为 `old_inner` 已按该比例报告；其他平台使用保
 进程表快照。在 macOS 上，它在快照前后各读取一次每个窗格的启动令牌，令牌变化的窗格会被丢弃。计数器关闭时，worker 每个
 被探测的窗格只读一次时钟，不记录任何内容。Linux 与其它平台不捕获进程身份，不启动 worker，报告为零。
 
-三个搜索阶段既记录扫描，也记录没有扫描工作的检查。例如，静止时编辑可以直接复用旧匹配，只对新查询扫描一次。
-输出修订可能只需在重绘时或编辑前重新扫描变化的行。标签页中最新一次尚未呈现的编辑会取代先前的编辑；
+搜索阶段也记录没有扫描工作的检查。后台匹配轮次计入 `search_redraw_prepare`，不计入编辑持锁时间。
+只有视口匹配项的结果不能完成 `search_edit_to_present`。网格未变时，扩展字面量查询可以只重扫上次匹配的行。
+大小写设置必须相同，规范化后的新查询必须完整保留原查询作为前缀。每个候选行只计一次，即使有多处匹配。
+没有候选行时扫描行数为零；所有行都是候选行时计为一次全量扫描。编辑正则表达式不使用此优化。
+输出修订可能只需在发布时或完成小文档编辑前重新扫描变化的行。增量刷新会检查所有可见行的行戳。
+如果历史行戳的上限不超过上次扫描时的内容序号，就不检查也不计入任何历史行戳。
+否则会检查并计入所有保留的历史行戳，即使淘汰历史行后上限仍然偏高。
+
+标签页中最新一次尚未呈现的编辑会取代先前的编辑；
 关闭或重新打开搜索不会产生呈现样本。绕过解析器的纯选择命令不在这些加锁点直方图的范围内。
 这些是应用侧计数和分桶边界（不是精确的 p95 或最大值），与 VT 工作线程的锁直方图区分。
 仅启用帧计数器时才采集，不记录查询文本、终端内容或路径。
@@ -473,6 +489,9 @@ VT 字段输出在 `window=app` 行上。它们是 App 范围的单一汇总，�
 | `parse` | 微秒直方图 | 在锁内解析的时间 |
 | `parse_bytes` | 字节 | 解析的字节数 |
 | `batches` | 次数 | 非空输出批次；多次加锁的批次只计一次，每次加锁都记入直方图 |
+| `ready_turns` | 次数 | 选中输出的轮次，包括只取一块的轮次；用 `batches` 除以该值可得每轮平均读取块数 |
+| `output_queue_peak` | 块 | 各窗格接收后采样的队列剩余深度最大值；日志行显示增量，性能阶段报告本次运行截至阶段结束的峰值 |
+| `output_notifications` | 次数 | 事件循环接收的窗格输出事件数；除以经过的秒数可得通知速率 |
 | `flushes` | 次数 | 工作线程在输出后的 flush，无论有无目标、发出还是被抑制 |
 | `flushes_untargeted` | 次数 | 窗格没有重绘目标时的 flush；不保存时间戳 |
 | `flushes_coalesced` | 次数 | 发现更早的 flush 仍待处理的 flush；更早的那次保留其时间 |
@@ -497,6 +516,11 @@ VT 字段输出在 `window=app` 行上。它们是 App 范围的单一汇总，�
 | 字段 | 单位 | 含义 |
 | --- | --- | --- |
 | `vertex_bytes` | 字节 | 写入顶点缓冲区的字节数 |
+| `glyph_vertex_bytes` | 字节 | `vertex_bytes` 中两个文字层的字形顶点字节数，并非额外写入 |
+| `uniform_bytes`、`buffer_write_calls` | 字节、次数 | 投影字节数及顶点、索引、uniform 的队列写入总次数，不是提交次数 |
+| `glyph_upload_bytes`、`glyph_upload_calls` | 字节、次数 | 合并后字形图集的紧密载荷和纹理写入次数，即使随后获取表面失败也计入 |
+| `image_upload_bytes`、`image_upload_calls` | 字节、次数 | 图像图集对应的载荷和纹理写入次数 |
+| `upload_slot_uses`、`upload_slot_fallbacks` | 次数 | 使用预留切片或普通队列有序路径的非空顶点写入次数 |
 | `index_bytes` | 字节 | 写入索引缓冲区的字节数：首帧以及缓冲区增长后的首帧写入整个索引模式，其余帧为 0 |
 | `damage_permille_sum` | 千分比 | 每帧损伤区域占表面比例之和；除以 `damaged_frames` 得到平均值 |
 | `damaged_frames` | 次数 | 记录了损伤区域的帧 |
@@ -529,7 +553,7 @@ VT 字段输出在 `window=app` 行上。它们是 App 范围的单一汇总，�
 | `tab_title_prepares` | 次数 | 标题缓存未命中而重新适配并塑形的标签标题，每次组装中每个标题计一次；其塑形请求同时计入 `shape_requests` |
 | `chrome_run_reuses` | 次数 | 由界面文本段缓存提供、未塑形的查找（搜索浮层图标与标签的测量和绘制），组装中每次查找计一次 |
 | `chrome_run_prepares` | 次数 | 进行了塑形的界面文本段查找，组装中每次查找计一次；其塑形请求同时计入 `shape_requests` |
-| `render_attempts`、`render_attempts_presented` | 次数 | `render_releasing` 调用，及其中完成呈现的调用 |
+| `render_attempts`、`render_attempts_presented` | 次数 | 释放式渲染调用，及其中完成呈现的调用 |
 | `render_attempt_ns`、`render_attempt_shape_ns`、`render_attempt_raster_ns` | 纳秒 | 这些调用内的时间，及其中的塑形与光栅化时间 |
 | `render_attempt_shape_requests`、`render_attempt_raster_calls`、`render_attempt_raster_tiles` | 次数 | 这些调用内的塑形请求、光栅化调用与图块 |
 | `apply_attempts`、`apply_attempts_presented`、`apply_attempt_*` | 同 `render_*` | 携带回退代次应用的渲染尝试的相同字段 |
@@ -543,7 +567,7 @@ VT 字段输出在 `window=app` 行上。它们是 App 范围的单一汇总，�
 `measure_text_width_for_frame` 的每次调用，失败的调用也计入；因文本为空而跳过的调用不算请求。它统计的是
 请求，而不是 HarfBuzz 尝试或回退重试。从缓存提供的标题或界面文本段不发出请求。
 
-每次回退代次应用恰好由一个渲染尝试携带：应用了更新代次的准备记下它，下一次 `render_releasing` 调用取走它，
+每次回退代次应用恰好由一个渲染尝试携带：应用了更新代次的准备记下它，下一次释放式渲染调用取走它，
 无论其间有多少次准备或字体令牌副本。重试是之后的调用，不携带它。同一渲染器在尝试期间打开的辅助作用域（如通知
 文字布局）并入该尝试；其他渲染器的工作不并入。每个 `_ns` 字段都是累加的纳秒；perf-compare 精确地相减与汇总，
 并以微秒显示。它为每个阶段增加全部尝试与应用尝试的汇总拆分：先对具备全部字段的运行求匹配总和，再分为塑形、
@@ -576,7 +600,7 @@ VT 工作线程为每个解析分段的标量计数器读取四次时钟：`lock
 
 选择启用诊断的 S13 计数器运行还会在 `unlock_fair` 紧前和紧后各读一次时钟。前三次提取中，缓冲区分离后，
 `sonic::perf_release` 以 WARN 级别写出 `release_bounds` JSON。工作线程行统计已检查的 V1 记录，并在时长上界达到
-2 毫秒时列出分段编号和两个时间边界。UI 行列出失败的收集编号、窗格编号、探测开始时间、截止时间、观测结束时间和
+2 毫秒时列出分段编号和两个时间边界。原生 UI 行没有失败记录。持锁对比中的 UI 行列出失败的收集编号、窗格编号、探测开始时间、截止时间、观测结束时间和
 类型（0 跳过，1 探测后过期，2 等待超时，3 取得锁过晚）。等待超时需额外读取一次时钟。两类行都包含丢弃数。
 每个工作线程保留最早的 128 个候选分段，不覆盖已有记录。时钟不可读时只计入丢弃数，不计入检查数；
 超出容量的候选分段同时计入两者。读取方据此区分末尾丢失与位置不明的缺口。
@@ -673,7 +697,8 @@ flowchart TD
 再把它移出 App。各答复按其判定顺序为：计数器关闭时 `GateOff`；未知窗格 `NoPane`；其他令牌 `Mismatch`；再次移交
 `AlreadyTaken`；未拥有时间线的布防 `NotRecorded`，先于对取走的任何检查；尚未取走的监视 `NotTaken`；以及因时间线在
 取走前已结束而未冻结记录的取走 `NotRecorded`。在
-计数器开启时创建的窗格，其 PTY 读取线程会为每个数据块标记其原生读取返回的时刻；该时间戳就是记录中的读取。
+应用创建的 PTY 在原生读取返回时、数据块入队前记录时间戳，以判断与前台写入的先后顺序。
+只有开启的监视器才会将该时间戳记入时间线。关闭计数器不会关闭读取线程的时钟。
 
 测试工具把每个被记功的样本绑定到唯一一个其进入与返回都位于被记功转发之内的被监视分发，校验原始记录，并把
 样本的 `echo_timeline` 与运行的 `echo_timeline_coverage` 写入 `result.json`；不写日志（字段说明见
@@ -685,7 +710,7 @@ flowchart TD
 非零的布置编号，重新布置会替换该窗格的监视。门控关闭，或者窗格未知、标记为空或过长（超过 128 字节）、阶段没有更新时，
 不会布置任何监视。
 
-每次通过受保护的同步输出复查的主窗口尝试，都会在该帧的解析器保护下复制每个被监视窗格的状态：其 `resets`、`epoch`
+每次通过同步输出复查的主窗口尝试，都会读取每个被监视窗格的已安装发布：其 `resets`、`epoch`
 与 `set`，从光标所在行到其上方 8 行内是否显示哨兵与提示符，以及该帧被准入的原因。只有成功呈现的尝试才写出它们，
 每个被监视窗格一行 WARN，目标为 `sonic::perf_present`，默认的 `sonic=warn` 过滤器会放行：
 
@@ -823,7 +848,7 @@ memory snapshot process_private_committed_bytes=<metric> process_resident_bytes=
 | `graphics_renderers` | 每个渲染器按类别（`surface`、`frame_texture`、`glyph_atlas`、`image_atlas`、`present_buffers`）请求的字节数与资源数，排序方式与 `renderers` 相同，每项以 `surface_count=exact`（Metal、DX12）或 `estimated`（Vulkan、GL）结尾；尚无渲染器时为 `none` |
 | `graphics_requested_created` / `graphics_requested_released` | 各存活渲染器自创建以来按类别已创建与已释放的请求字节数和资源数，在所有存活渲染器间求和；已丢弃渲染器的总量记录在它的 `renderer graphics teardown` 记录中 |
 | `graphics_os_unavailable_reason` | 操作系统查询拒绝给出数值时的原因（例如两个 DXGI 适配器共享渲染器的厂商 id 与设备 id）；否则为 `none` |
-| `program_metadata_bytes` | 会话中的 OSC 7501 程序状态记录与 OSC 1337 用户变量，是计入 `session_total_bytes` 的窗格接缝 |
+| `program_metadata_bytes` | 已采样窗格中的 OSC 7501 状态记录、OSC 1337 用户变量和冻结的显示元数据，计入 `session_total_bytes` |
 
 图形字段位于所有更早的字段之后，`program_metadata_bytes` 又位于图形字段之后，因此各自之前的字段保持原有名称与顺序。渲染器被丢弃时，会在
 `memory` 目标上以 `info` 级别写一条 `renderer graphics teardown` 记录，包含 `renderer_role`、
@@ -890,15 +915,15 @@ pty queues panes=<count> resident_bytes=<bytes> input_queued_bytes=<bytes>
 
 | 字段 | 归属内容 | 首先处理 |
 | --- | --- | --- |
-| `grid_visible_bytes` | 当前屏幕行、提示符存储、稀有属性及网格容器开销 | 无需处理，其中包含屏幕本身 |
+| `grid_visible_bytes` | 当前屏幕行、提示符、稀有属性和网格容器。共享的视图计数器、视口行槽、仅由视图保留的行及以下切片只增加字节数，不增加行数。UI 的已呈现行标记切片覆盖实时屏幕的可见前缀，空位也占槽。队列中合并后的清除上限切片和生产者已取走的切片，各自按分配时实时屏幕的完整高度每行占一槽。每份分配只计一次，交接时不重复计数。 | 视图释放所持行后复查；屏幕本身仍计入 |
 | `grid_history_bytes` | 保留的回滚缓冲 | 必要时调低 `scrollback` |
 | `grid_alternate_bytes` | 备用屏幕激活时保存的主屏幕行和历史 | 退出全屏程序 |
 | `parser_bytes` | 处理中的转义序列或媒体捕获缓冲 | 下一次采样复查；通常只是瞬时占用 |
-| `hyperlink_bytes` | 驻留的 OSC 8 URI 与 id 字符串 | 无需处理；有上限，引用离开保留历史后回收 |
+| `hyperlink_bytes` | 当前 OSC 8 注册表的查找表及驻留的 URI 和客户端 id 分配 | 注册表有上限。新增链接受限时可回收不再引用的链接；重置时清空注册表。 |
 | `inline_media_bytes` | 窗格保留的已解码内联图像 | 减少图像或关闭图像较多的窗格 |
 | `pty_output_bytes` | 已排队或传输中的本地 PTY 输出 | 等待输出排空 |
 | `pty_input_bytes` | 等待送往 shell 或正在写入的输入（通常是大段粘贴），以及常驻的解析器回复；溢出到磁盘的回复不计入 | 等待 shell 读取 |
-| `program_metadata_bytes` | OSC 7501 程序状态记录与 OSC 1337 用户变量：向量容量、记录块与字符串；持久状态，取消捕获时从不回收 | 无需处理；每个窗格有上限，由程序替换或清除 |
+| `program_metadata_bytes` | 有上限的 OSC 7501 记录与 OSC 1337 用户变量，加上冻结的颜色、标题、目录缓冲区、链接表头与桶内存估算值、弱引用索引容量和每个解析器按需分配的一个计数器。冻结表仍持有但注册表不再持有的每份 OSC 8 字符串分配，在所有读取方之间只计一次，只计字节数。 | 取消捕获不会减少该字段。最后一个读取方释放数据后复查。采样时清除失效的表引用；解析器存活期间会保留已分配的计数器。 |
 
 先读 `largest_seam`，再比较至少五次连续采样。数值很大但保持平稳，与每次采样都增长
 不是同一问题。窗格标签包含窗口 id 和窗格 id；标签页移动后窗格 id 不变，窗口 id 会变。
@@ -939,12 +964,12 @@ renderer retention window="warm[<slot>]" role="warm" total_bytes=<bytes>
 | `row_quad_cache_bytes` | 哈希表后备存储，以及缓存背景/装饰 quad 向量的容量 | 与缓存行数及窗格/窗口变化对照 |
 | `row_quad_cache_items` | 已缓存的 quad 行数 | 即使表容量有粘性，行数下降也能确认条目已淘汰 |
 | `software_frame_bytes` | Windows 软件呈现的整窗缓冲 | 缩小窗口；其它路径为零 |
-| `vertex_scratch_bytes` | `UploadStaging` 部分：呈现管线复用的 CPU 顶点组装缓冲，加上每个图集上传的脏矩形列表、合并矩形列表和暂存缓冲 | 顶点缓冲跟随最近最大的一帧，超过该帧用量四倍且超过 1 MiB 时收缩到用量的两倍；同步会释放矩形列表；暂存缓冲在一次同步期间至多保存一张图集，每次 wgpu 同步后按该次同步的最大一次写入遵循顶点规则；遮挡窗口裁剪会全部释放 |
+| `vertex_scratch_bytes` | `UploadStaging` 部分：呈现管线复用的 CPU 顶点组装缓冲，加上每个图集上传的一份脏矩形列表和一个暂存缓冲 | 顶点缓冲超过该帧用量四倍且超过 1 MiB 时收缩到用量的两倍；同步会清空列表，若容量超过 1,024 个矩形就收缩到 64；暂存缓冲在一次同步期间至多保存一张图集，每次 wgpu 同步后按该次同步的最大一次暂存写入遵循顶点规则；遮挡窗口裁剪会全部释放 |
 | `vertex_scratch_items` | 顶点缓冲持有分配时为 1，否则为 0 | — |
 | `row_ink_bytes` | `RowInk` 部分：逐行墨迹表（每个已呈现行按窗格与槽位记录的绘制范围）已分配的桶，加上一帧的暂存缓冲 | 受可见行数限制；窗格缩小或关闭后，下一帧呈现时释放其记录 |
 | `row_ink_items` | 已提交的逐行墨迹记录数，每个可见行一条 | — |
-| `frame_scratch_bytes` | `FrameScratch` 部分：渲染器在已组装帧之间保留的逐帧绘制向量（字形、quad、叠加层、窗格填充、图像、图像排序顺序、kitty 占位符索引、媒体修订列表、行范围、下划线、暂存索引、缺字方框、窗格矩形、列边界与行键） | 每次归还都清空每个向量并限制在其上限内（合计 17,892,352 字节）；只有完成的组装才在超过用量四倍且超过 1 MiB 时把向量收缩到用量的两倍，并丢弃超出峰值的列边界槽位，因此失败或重试的帧保留已预热的容量；帧持有期间为零 |
-| `frame_scratch_items` | 持有分配的暂存向量数 | — |
+| `frame_scratch_bytes` | `FrameScratch`：保留的绘制缓冲区、媒体修订列表、清空的规划缓冲区及空图层槽位和回执存储 | 合计上限 19,010,560 字节。绘制缓冲区归还时分别限制容量。仅在组装完成后，才把超过 1 MiB 且超过用量四倍的缓冲区收缩到用量的两倍，并丢弃超出峰值的列边界槽位。规划存储超过 1 MiB、回执存储超过 64 KiB 时分别丢弃；一个图层槽位预留 4 KiB。不计入帧正在借用的存储 |
+| `frame_scratch_items` | 持有分配的绘制缓冲区组数，加上媒体修订列表、规划存储、图层槽位和回执向量，每项持有分配时各计一项 | — |
 | `chrome_cache_bytes` | `ChromeCache` 部分：64 槽标签标题表与 32 槽界面文本段表、每个保留段的文本与字形，以及保留的界面调色板颜色字符串 | 受固定表与准入上限（256 字节文本、512 个字形）以及 4 KiB 调色板余量约束（更大的调色板每次请求都重新派生，从不保留）；字体变更、缩放变更或 `clear_shape_cache` 会清空两张文本段表 |
 | `chrome_cache_items` | 保留的标签标题数加保留的界面文本段数 | — |
 

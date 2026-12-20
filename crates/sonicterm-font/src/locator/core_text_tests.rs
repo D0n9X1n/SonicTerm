@@ -56,6 +56,39 @@ fn simplified_chinese_has_a_fallback_face() {
     assert!(covering.is_some(), "no fallback face covers 测: {fonts:?}");
 }
 
+/// Menlo's descriptors name several styles of the same collection. Compare the selected
+/// face with an exhaustive descriptor walk and count actual parses on this thread only.
+#[test]
+fn startup_latency_configured_family_parses_each_collection_once_per_lookup() {
+    use crate::locator::FontLocator;
+    let mut attr = super::FontAttributes::new("Menlo");
+    for style in [super::FontStyle::Normal, super::FontStyle::Italic] {
+        attr.style = style;
+        let descriptors = super::descriptor_from_attr(&attr).unwrap();
+        let paths: Vec<_> = descriptors.iter().filter_map(|desc| desc.font_path()).collect();
+        let unique: std::collections::HashSet<_> = paths.iter().cloned().collect();
+        assert!(paths.len() > unique.len(), "Menlo must exercise repeated collection descriptors");
+        let candidates = descriptors
+            .iter()
+            .flat_map(|desc| super::handles_from_descriptor(&desc))
+            .filter(|face| face.matches_name(&attr))
+            .collect();
+        let expected = super::ParsedFont::best_match(&attr, 28, candidates).unwrap();
+        super::FILES_PARSED.with(|parsed| parsed.borrow_mut().clear());
+        let mut loaded = std::collections::HashSet::new();
+        let faces = super::CoreTextFontLocator {}
+            .load_fonts(std::slice::from_ref(&attr), &mut loaded, 28)
+            .unwrap();
+        let parsed = super::FILES_PARSED.with(|paths| paths.take());
+        assert_eq!(parsed.len(), unique.len());
+        assert_eq!(parsed.into_iter().collect::<std::collections::HashSet<_>>(), unique);
+        assert_eq!(faces.len(), 1);
+        assert_eq!(faces[0].handle, expected.handle);
+        assert_eq!(faces[0].synthesize_italic, expected.synthesize_italic);
+        assert!(loaded.contains(&attr));
+    }
+}
+
 /// The generic fallback list parses each font file once: CoreText's cascade names a collection
 /// once per face it lists (PingFang eight times), the named families can name a file the cascade
 /// already listed, and every parse opens all of the file's faces.

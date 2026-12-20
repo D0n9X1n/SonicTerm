@@ -72,8 +72,8 @@ pub struct WindowState {
     pub tabs: TabBar,
     pub tab_states: Vec<TabState>,
     pub panes: super::PaneMap,
-    /// The receipts of this window's last presented frame, applied to the held grids at its next
-    /// successful collection and then emptied; kept unchanged by every other outcome.
+    /// Pending parser bindings for guarded receipt comparison tests only.
+    #[cfg(test)]
     pub(crate) pending_receipts: Vec<super::visible_frame::AckTicket>,
     /// This window's owner in the governor hierarchy.
     ///
@@ -125,9 +125,7 @@ pub struct WindowState {
     pub modifiers: ModifiersState,
     /// Accepted key presses retain each target's protocol ownership until release or cancellation.
     pub pty_pressed_keys: HashMap<PhysicalKey, std::collections::BTreeMap<u64, HeldKey>>,
-    // `cursor_visible` lives on `PaneState`, not here: its per-pane Arc travels
-    // with the pane through tear-out. Read it via
-    // `ws.panes.get(&active_pane).map(|p| p.cursor_visible.load(...))`.
+    // Redraw reads visibility from the active publication, not the worker's live cursor flag.
     /// The attempt clock: the instant of the last renderer call, whatever its outcome.
     pub last_render: Instant,
     /// The streaming clock on the hardware path: `last_render`, except that a settled input
@@ -313,6 +311,22 @@ pub(crate) fn window_redraw_requests_for(window: &WindowState) -> u64 {
 }
 
 impl WindowState {
+    /// Revoke prior overlay work even if an edit returns to identical selection endpoints.
+    pub(super) fn bump_selection_epoch(&mut self) {
+        self.redraw.overlay_dirty = true;
+        self.redraw.selection_epoch =
+            self.redraw.selection_epoch.checked_add(1).expect("selection epoch exhausted");
+    }
+
+    /// Install a fresh UI selection, not a projection of the current edit after output.
+    pub(super) fn set_selection(&mut self, selection: Option<Selection>) {
+        if selection.is_some() || self.selection.is_some() {
+            // A fresh press owns the range even at the same cell; clearing an empty slot is inert.
+            self.bump_selection_epoch();
+            self.selection = selection;
+        }
+    }
+
     /// Replace this window's copy mode. Entering READONLY revokes every clipboard write already
     /// approved for one of its panes, whose binding records the READONLY epoch at Apply.
     pub(in crate::app) fn set_copy_mode(&mut self, copy_mode: Option<CopyModeState>) {
@@ -320,6 +334,16 @@ impl WindowState {
             for (_, pane) in &self.panes {
                 pane.read_identity.bump_readonly();
             }
+        }
+        if copy_mode.is_some() {
+            // Copy navigation and quick select own the keys even if dismissed before redraw.
+            self.redraw.priority.invalidate();
+        }
+        // A replacement with the same range is a fresh owner. Cursor-only modes have no range.
+        if self.copy_mode.as_ref().and_then(CopyModeState::selected_range).is_some()
+            || copy_mode.as_ref().and_then(CopyModeState::selected_range).is_some()
+        {
+            self.bump_selection_epoch();
         }
         self.copy_mode = copy_mode;
     }
@@ -374,18 +398,31 @@ impl WindowState {
     }
 
     pub(super) fn reconcile_pane_owners(&mut self) {
-        let Some(parent) = self.owner.as_ref() else {
-            // When: the window has no owner, preserve its explicit unregistered accounting state.
-            return;
-        };
-        let governor = parent.governor.clone();
-        let parent = parent.id();
+        let shown = self.tab_states.get(self.tabs.active_index());
         for (pane_id, pane) in &mut self.panes {
             if pane.owner.is_some() {
                 // When: the pane already owns a registration, completion must not replace its existing charges.
                 continue;
             }
-            match governor.create_child(parent, OwnerKind::AppPane, pane_owner_limits()) {
+            // Background agent inserts register here without running a visible topology resize.
+            if self.hidden
+                || self.redraw.native_occluded
+                || self.redraw.backend_occluded
+                || !shown.is_some_and(|tab| {
+                    tab.tree.zoomed_pane_id().map_or_else(
+                        || tab.tree.contains_pane(*pane_id),
+                        |zoomed| zoomed == *pane_id,
+                    )
+                })
+            {
+                pane.hide_display();
+            }
+            let Some(parent) = self.owner.as_ref() else {
+                // When: owner is absent, skip accounting but still prune each background seed.
+                continue;
+            };
+            let governor = &parent.governor;
+            match governor.create_child(parent.id(), OwnerKind::AppPane, pane_owner_limits()) {
                 Ok(owner) => pane.owner = Some(OwnerGuard::new(governor.clone(), owner)),
                 Err(error) => {
                     tracing::warn!(target: "memory", ?error, pane_id, "pane owner registration refused; pane remains unregistered")
@@ -458,24 +495,27 @@ impl WindowState {
         self.reconcile_pane_owners();
         self.ime_cursor_throttle.reset();
         self.invalidate_path_hover();
-        self.scrollbar_vis.retain(|id, _| self.panes.contains_key(id));
         if self
             .selection
             .as_ref()
             .and_then(|selection| selection.pane_id)
             .is_some_and(|id| !self.panes.contains_key(&id))
         {
-            self.selection = None;
+            self.set_selection(None);
         }
         // Only `TopologyDirt::Window` rebuilds every pane; pointer changes pass ResizeOnly.
         if change.dirt == TopologyDirt::Window {
             mark_all_panes_dirty(&self.panes);
+            for pane in self.panes.values() {
+                pane.display_changed();
+            }
         }
+        self.reconcile_display_views();
         if let (Some(renderer), Some(pane)) = (self.renderer.as_mut(), change.focus_feedback) {
             renderer.flash_pane_focus(pane);
         }
         self.mark_redraw(redraw::RedrawCause::Topology);
-        self.request_window_redraw();
+        self.request_layout_redraw();
         true
     }
 
@@ -534,6 +574,17 @@ impl WindowState {
             retry_armed: self.retry_not_before.is_some(),
         };
         self.redraw.complete_attempt(clocks, snapshot, outcome, at, software);
+        if matches!(
+            outcome,
+            redraw::FrameSettlement::SurfaceRetry(
+                sonicterm_gpu::core::SurfaceRetryReason::Occluded
+            )
+        ) {
+            // This is a withdrawal only. Reinstallation belongs to the visibility event.
+            for pane in self.panes.values_mut() {
+                pane.hide_display();
+            }
+        }
         self.credit_sync_resets(matches!(
             outcome,
             redraw::FrameSettlement::Presented
@@ -542,7 +593,7 @@ impl WindowState {
         ));
     }
 
-    /// Clear collection backoff and its invalidity warning only after held-frame reconciliation succeeds.
+    /// Clear collection backoff and its invalidity warning only after the entire projection succeeds.
     pub(super) fn coherent_frame_collected(&mut self) {
         self.retry_not_before = None;
         self.visible_frame_invalid = false;
@@ -580,11 +631,19 @@ impl WindowState {
         // A pane leaving this window ends a timeline it owned here, without complete evidence.
         self.redraw.timeline.end_for_pane(pane_id);
         // A removed pane's receipts would fail revalidation anyway; drop them now.
+        #[cfg(test)]
         self.pending_receipts.retain(|ticket| ticket.receipt.pane_id != pane_id);
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.invalidate_pane_caches(pane_id);
         }
         Some(pane)
+    }
+
+    /// A covered layout waits for reveal; its pending visibility frame also carries the refit.
+    pub(super) fn request_layout_redraw(&self) {
+        if self.frame_deadlines_allowed() && !self.redraw.request_in_flight {
+            self.request_window_redraw();
+        }
     }
 
     /// Ask the native window to redraw; does nothing once `window` is `None`.
@@ -625,7 +684,7 @@ impl WindowState {
         pane_id: u64,
     ) -> Option<PaneFocusChange> {
         let change = self.begin_pane_focus_change(pane_id)?;
-        self.selection = None;
+        self.set_selection(None);
         Some(change)
     }
 
@@ -663,10 +722,9 @@ impl WindowState {
             | self.hover_link;
         self.hover_link = false;
         if changed {
-            // The redraw requested here re-detects the target; until then the hover is unresolved.
-            // The cleared `hover_link` hands the cursor back to the pane at the turn's cursor sync.
+            // Clear cursor ownership now. The next visible frame re-detects the target.
             self.hover_unresolved = true;
-            self.request_window_redraw();
+            self.request_layout_redraw();
         }
     }
 

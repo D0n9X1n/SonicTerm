@@ -6,7 +6,7 @@ tracking, wide-character handling, and hyperlink references.
 
 ## Key files
 - `grid.rs` - grid mutation, scrollback, resize, dirty tracking.
-- `line.rs` - row storage (flat, cluster or trimmed) and cell/span helpers.
+- `line.rs` - row storage (flat, cluster, trimmed or packed) and cell/span helpers.
 - `hyperlink.rs` - hyperlink metadata.
 - `lib.rs` - public exports.
 
@@ -41,14 +41,27 @@ cargo test -p sonicterm-grid
   runs on the scroll path, amortized every 512 rows. History is a `History`
   (`history.rs`) that keeps running totals of its rows' reserved, live and
   rare-attribute bytes; its rows change only through `push_back`,
-  `drain_front`, `update_each` and `shrink_rows`, which keep the totals exact,
+  `drain_front`, `compact_cold`, `update_each` and `shrink_rows`, which keep the totals exact,
   so a check reads them and walks only the visible rows. A debug build
   re-sums history on every 64th read and asserts the totals match.
-- Rows are stored `Flat`, `Cluster` or `Trimmed`; read them through `iter`,
+- Rows are stored `Flat`, `Cluster`, `Trimmed` or `Packed`; read them through `iter`,
   `get` and `get_range`, never `as_vec`/`as_flat_slice`, which panic on the
-  other forms. Only the scroll eject path creates `Trimmed` (`try_trim`);
-  every write expands a row to `Flat`. Keep eject at one row-buffer
-  allocation per scrolled row (`row_storage_allocs`).
+  other forms. On unpinned scroll eject, `compact_for_history` can replace an
+  eligible trim with at most four runs including the fill. Price against the
+  trimmed row including rare attributes, not the flat input. `try_trim` itself
+  still only trims. Keep eject at most one row-buffer allocation per scrolled
+  row (`row_storage_allocs`); never allocate a trial encoding or clone a prefix.
+  Cold history packing runs separately at VT batch boundaries. Keep its byte codes
+  and exact styled cells row-local so readers never need a decoded cache.
+- `Grid::freeze_view` shares only displayed rows. `RowSlot` promotes a row
+  on first capture. Edit through its COW path, but use `unique` for optional
+  compaction. Never detach a pinned row just to recover spare capacity.
+  `freeze_display_view` may also pack short plain ASCII on unique primary
+  rows before pinning. Raw captures and search loans skip this work.
+  Each shared row has one owning grid slot. When it leaves that slot, account
+  for its storage in `ViewRetention` until the final view drops. Add the view
+  charge once per grid family, including its saved primary. History trimming
+  includes this charge but cannot reclaim live or still-pinned storage.
 - The hyperlink registry shares one `Arc<str>` per URI and per client id
   between its tables and charges each allocation once; lookup is two hashes,
   never a scan.
