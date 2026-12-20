@@ -61,6 +61,7 @@ pub struct PaneState {
     pub parser: Arc<Mutex<Parser>>,
     /// The UI owns demand and the committed projection; only the sole producer may freeze a view.
     pub(super) publication: PanePublication<PaneView>,
+    pub(super) search_jobs: super::history_search::SearchJobs,
     /// Window-owned projection identity, independent of the output event's acknowledgement.
     pub(super) display: super::pane_lifecycle::DisplayLifecycle,
     /// Empty while the VT worker owns the producer. A local or held pane can borrow it without waiting.
@@ -374,6 +375,7 @@ impl PaneState {
         return_producer.try_send(producer).expect("empty producer slot");
         let mut pane = Self {
             display: Default::default(),
+            search_jobs: publication.search_jobs(),
             publication,
             view_producer,
             return_producer,

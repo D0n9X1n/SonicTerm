@@ -1,5 +1,42 @@
 use super::*;
 
+/// Search segments share cold rows and charge their handles independently of viewport height.
+/// A rejected continuation cannot touch another row after a write, resize or grid replacement.
+#[test]
+fn history_search_segments_are_bounded_shared_and_revision_checked() {
+    for rows in [512, 8192] {
+        let mut grid = Grid::new(12, 3);
+        grid.set_scrollback_limit(rows);
+        for _ in 0..rows {
+            grid.row_mut(0)[0].ch = 'a';
+            grid.scroll_up(1);
+        }
+        let view = grid.freeze_view(None);
+        assert_eq!(view.scrollback_len(), rows);
+        let gauge = grid.view_retention();
+        let before = gauge.retained_amount();
+        FROZEN_ROW_VISITS.set(0);
+        let segment = grid.freeze_search_rows(&view, 0, rows).unwrap();
+        assert_eq!(segment.len(), 64);
+        assert_eq!(FROZEN_ROW_VISITS.get(), 64);
+        assert!(std::ptr::eq(segment.row(0), grid.row_at_abs(0).unwrap()));
+        assert_eq!(gauge.retained_amount().items, before.items);
+        assert_eq!(gauge.retained_amount().bytes - before.bytes, 64 * size_of::<Arc<SharedLine>>());
+        // A cursor move invalidates the revision without displacing a separate live row
+        // still pinned by the viewport. Clearing history below displaces the loan itself.
+        grid.goto(1, 1);
+        assert!(grid.freeze_search_rows(&view, 64, rows).is_none());
+        let mut other = Grid::new(12, 3);
+        assert!(other.freeze_search_rows(&view, 0, 1).is_none());
+        assert_eq!(FROZEN_ROW_VISITS.get(), 64);
+        grid.clear_scrollback();
+        assert_eq!(segment.row(0)[0].ch, 'a');
+        assert!(gauge.retained_amount().bytes > before.bytes + 64 * size_of::<Arc<SharedLine>>());
+        drop(segment);
+        assert_eq!(gauge.retained_amount(), before);
+    }
+}
+
 /// The first capture promotes every row. A second view needs only one reference and
 /// two words per slot; preflight, the added charge and its release must agree.
 #[cfg(target_pointer_width = "64")]
@@ -107,4 +144,27 @@ fn view_slot_pinned_history_and_live_damage_keep_separate_indices() {
     assert!(receipt.retained_amount().bytes > baseline.bytes);
     drop(view);
     assert_eq!(receipt.retained_amount(), baseline);
+}
+
+/// A resize between loans invalidates the old geometry before another row is promoted.
+/// The already lent rows keep their original width while fresh loans see the resized grid.
+#[test]
+fn history_search_resized_grid_rejects_a_second_loan_before_row_access() {
+    let mut grid = Grid::new(12, 3);
+    for _ in 0..160 {
+        grid.scroll_up(1);
+    }
+    let original = grid.freeze_view(None);
+    let segment = grid.freeze_search_rows(&original, 0, 160).unwrap();
+    assert_eq!(segment.len(), 64);
+    let width = segment.row(0).len();
+    grid.resize(8, 4);
+    assert_ne!(original.size_generation(), grid.size_generation());
+    FROZEN_ROW_VISITS.set(0);
+    assert!(grid.freeze_search_rows(&original, 64, 128).is_none());
+    assert_eq!(FROZEN_ROW_VISITS.get(), 0);
+    assert_eq!(segment.row(0).len(), width);
+    let fresh = grid.freeze_view(None);
+    assert_eq!((fresh.cols(), fresh.rows()), (8, 4));
+    assert!(grid.freeze_search_rows(&fresh, 64, 128).is_some());
 }

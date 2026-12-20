@@ -395,6 +395,12 @@ pub(super) const NON_PARSER_LOCKS: &[(&str, &str, usize)] = &[
     // A test's per-signal park notifier, read while a wait parks; never a parser.
     ("app/pane_signal.rs", "park_notifier", 1),
     ("app/guard_correlation.rs", "state", 5),
+    // Search admission slots and the transient runner's queue contain no parser mutexes.
+    ("app/history_search.rs", "LIVE", 3),
+    ("app/history_search.rs", "queue", 6),
+    // SearchJobs.state and its upgraded weak owner protect cancellation, handoff and wake state.
+    ("app/history_search.rs", "state", 15),
+    ("app/history_search.rs", "owner", 6),
     ("bin/pty_multi_round_helper.rs", "stdin", 1),
     ("bin/pty_multi_round_helper.rs", "stdout", 1),
 ];
@@ -426,6 +432,8 @@ pub(super) const PANE_PARSER_LOCKS: &[(&str, usize)] = &[
     // Handing a new pane's parser the shell token its shell was given.
     ("app/shell_token.rs", 1),
     ("app/search_handle.rs", 1),
+    // Workers borrow one immutable segment and recheck the local result's revision before publication.
+    ("app/history_search.rs", 2),
     // The pane spawn, and the worker latch reading the parser once before its first batch.
     ("app/spawn_pane.rs", 2),
     // Explicit icon reload reads each generated tab's active-pane title metadata.

@@ -264,6 +264,16 @@ impl SearchStage {
         search: &mut SearchState,
         operation: impl FnOnce(&mut SearchState) -> Result,
     ) -> (Result, bool) {
+        Self::measure_edit(stage, std::time::Duration::ZERO, search, operation)
+    }
+
+    /// Include editor time even when the immutable input is captured between editing and matching.
+    pub(in crate::app) fn measure_edit<Result>(
+        stage: Option<&mut Self>,
+        editor: std::time::Duration,
+        search: &mut SearchState,
+        operation: impl FnOnce(&mut SearchState) -> Result,
+    ) -> (Result, bool) {
         let Some(stage) = stage else {
             // When: stage is absent, skip both clock reads and the work snapshots.
             return (operation(search), false);
@@ -274,7 +284,7 @@ impl SearchStage {
         let result = operation(search);
         let ended = Instant::now();
         let after = search.work();
-        stage.duration.record_us(micros_between(started, ended));
+        stage.duration.record_us(micros_between(started, ended + editor));
         stage.full_scans += after.full_scans.wrapping_sub(before.full_scans);
         stage.rows_scanned += after.rows_scanned.wrapping_sub(before.rows_scanned);
         stage.stamp_checks += search.stamp_checks().wrapping_sub(checks_before);
@@ -284,6 +294,28 @@ impl SearchStage {
 }
 
 impl VtFrameStats {
+    /// Record one matcher turn. Deltas retain work from cancelled scans without charging adoption.
+    pub(in crate::app) fn note_history_turn(
+        &self,
+        before: sonicterm_ui::search::SearchWork,
+        checks: u64,
+        started: Instant,
+        search: &SearchState,
+        first: bool,
+    ) {
+        let after = search.work();
+        let mut stage = SearchStage {
+            full_scans: after.full_scans.wrapping_sub(before.full_scans),
+            rows_scanned: after.rows_scanned.wrapping_sub(before.rows_scanned),
+            stamp_checks: search.stamp_checks().wrapping_sub(checks),
+            rebased_matches: after.rebased_matches.wrapping_sub(before.rebased_matches),
+            refreshes: u64::from(first),
+            ..Default::default()
+        };
+        stage.duration.record_us(micros_between(started, Instant::now()));
+        self.note_overlay(Some(&stage), None);
+    }
+
     /// Count completed preparation on the producing thread, independently of UI adoption.
     // Ordering: counter, overlay_sel_counts and overlay_sel_cells use Relaxed for totals, not view publication.
     pub(in crate::app) fn note_overlay(
@@ -440,7 +472,9 @@ pub(in crate::app) fn note_search_present(
     if edited_pane != pane_id {
         // Another pane's grid cannot present a result for the edited pane.
         tab.pending_search_edit = None;
-    } else if fresh_frame && tab.search.as_ref().is_some_and(visible) {
+    } else if fresh_frame
+        && tab.search.as_ref().is_some_and(|field| !field.history_pending() && visible(field))
+    {
         // When: fresh_frame contains the visible search field, consume its observation only once.
         counters.search.to_present.record_us(micros_between(started, ended));
         tab.pending_search_edit = None;

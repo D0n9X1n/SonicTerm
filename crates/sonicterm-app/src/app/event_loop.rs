@@ -149,6 +149,9 @@ impl App {
             UserEvent::PaneOutput { window_id, pane_id } => {
                 self.service_output_event(OutputEvent::Pane { window_id, pane_id }, None);
             }
+            UserEvent::SearchReady { pane_id, notice } => {
+                self.history_search_ready(super::history_search::SearchEvent { pane_id, notice })
+            }
             UserEvent::LocalViewReleased { pane_id, ticket } => {
                 self.handle_local_view_released(pane_id, ticket);
             }

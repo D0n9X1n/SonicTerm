@@ -301,6 +301,7 @@ pub use pane_state::{
     next_pane_id, CommandPhase, CommandQueue, LastCommand, PaneCommandEvent, PaneCommandState,
     PaneState,
 };
+mod history_search;
 mod jobs;
 mod path_target;
 mod perf_present;
@@ -674,6 +675,9 @@ impl App {
             }
         }
         window.refresh_monitor_period();
+        for pane in window.panes.values() {
+            pane.search_jobs.bind(self.event_loop_proxy.as_ref());
+        }
         window.reconcile_display_views();
         let owner_prepared = window.owner.is_some();
         if window.role.is_report() {

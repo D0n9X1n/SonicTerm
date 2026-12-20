@@ -575,13 +575,15 @@ whose token changed. With the gate off
 the worker reads the clock once per probed pane and records nothing. Linux and other
 platforms capture no process identity, start no worker, and report zeros.
 
-The three search stages record zero-work checks as well as scans. On an unchanged
+The search stages include zero-work checks. Background turns contribute to
+`search_redraw_prepare`, not to the edit guard. A viewport-only result cannot
+finish `search_edit_to_present`. On an unchanged
 grid, extending a literal can rescan just the rows that matched the previous query.
 The normalized needle must keep its full prefix under the same case setting. Each
 candidate row counts once, even with several hits. No candidates means zero rows;
 if every row is a candidate, the pass counts as a full scan. Regex edits do not
-use this shortcut. An output revision can rescan only changed rows, either during
-redraw or just before the edit. Incremental refresh checks every visible row stamp.
+use this shortcut. An output revision can rescan only changed rows, during publication
+or before completing a small edit. Incremental refresh checks every visible row stamp.
 If the upper bound on history stamps is at or below the previous scan's content
 sequence, it checks and counts no history stamps. Otherwise it checks and counts
 all retained history stamps, even if eviction left the bound high.

@@ -326,7 +326,11 @@ impl App {
         let tab = self.registry.windows.get(&owner)?.tab_states.get(tab_index)?;
         Some(ProjectedSearchEdit {
             pending: tab.pending_search_edit?,
-            query_epoch: tab.search.as_ref()?.query_epoch(),
+            query_epoch: tab
+                .search
+                .as_ref()
+                .filter(|field| !field.history_pending())?
+                .query_epoch(),
         })
     }
 

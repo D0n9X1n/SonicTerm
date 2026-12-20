@@ -53,6 +53,15 @@ pub(crate) struct ViewportBaseline {
 }
 
 impl ViewportBaseline {
+    /// A deferred search navigates against its displayed eviction baseline, not a newer parser.
+    pub(super) fn from_search(view: &sonicterm_grid::grid::GridView) -> Self {
+        Self {
+            screen: ScreenIdentity { is_alt: view.is_alt(), epoch: view.screen_epoch() },
+            evicted: view.scrollback_evicted(),
+            live_top: view.scrollback_len() as u64,
+        }
+    }
+
     /// Capture `grid`'s screen and eviction identity.
     pub(crate) fn of(grid: &Grid) -> Self {
         Self {

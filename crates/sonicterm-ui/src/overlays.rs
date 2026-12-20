@@ -879,6 +879,10 @@ pub fn search_bar_label(search: &SearchState, preedit: &str) -> String {
     let cur = search.current.map(|index| index + 1).unwrap_or(0);
     // Preedit replaces the selection or splices at the caret, keeping the counter to its right.
     let display = search_query_display(search, preedit);
+    if search.history_pending() {
+        // When: history_pending, the visible matches do not yet prove a total or global index.
+        return format!("{SEARCH_BAR_PROMPT}{} · …", display.text);
+    }
     format!("{SEARCH_BAR_PROMPT}{} · {cur}/{total}", display.text)
 }
 

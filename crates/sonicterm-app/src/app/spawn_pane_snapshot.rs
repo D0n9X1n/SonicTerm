@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::app::{
+    history_search::{self, Continuation},
     pane_publication::{PaneView, PendingClearance, ViewProducer, ViewRequest},
     runtime_smoke::mark_of,
     viewport_anchor::{ThumbGrid, ViewportBaseline},
@@ -12,6 +13,16 @@ use crossbeam_channel::{Receiver, Sender};
 pub(super) struct SnapshotWorker {
     producer: ViewProducer<PaneView>,
     handoff: Sender<ViewProducer<PaneView>>,
+    search: Option<Continuation>,
+}
+
+// Held refits may issue one visible publication, never a second capture or clearance
+// until the VT batch actually flushes. Only a flush owns an output token.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Service {
+    Demand,
+    Refit,
+    Flush,
 }
 
 impl SnapshotWorker {
@@ -20,6 +31,7 @@ impl SnapshotWorker {
         Self {
             producer: pane.view_producer.try_recv().expect("one VT producer per pane"),
             handoff: pane.return_producer.clone(),
+            search: None,
         }
     }
 
@@ -49,7 +61,7 @@ impl SnapshotWorker {
                 } else if flush.held.is_some() {
                     // A changed surface may need a new grid before reset. Check the actual
                     // request inside the capture so a superseding query cannot borrow its permit.
-                    self.service_refit(handles, notify);
+                    self.service_turn(handles, Service::Refit, notify);
                 }
                 None
             },
@@ -57,52 +69,148 @@ impl SnapshotWorker {
         }
     }
 
-    // Do not flush the held batch or consume clearance on a display-only wake.
-    // Ordering: output_generation Acquire pairs with publication of the worker's completed batch.
-    fn service_refit(&mut self, handles: &PaneVtHandles, notify: impl FnOnce()) {
-        self.producer.service_viewport(
-            handles.output_generation.load(Ordering::Acquire),
-            |request| {
-                if !request.force_refit {
-                    // When: force_refit is false, an ordinary demand or credit wake cannot expose held text.
-                    return None;
-                }
-                capture_worker_view(handles, WorkerView::Capture(request))
-            },
-            notify,
-        );
+    /// Serve an explicit request without synthesizing a flush if no publication is due.
+    pub(super) fn service(&mut self, handles: &PaneVtHandles, notify: impl FnOnce()) {
+        self.service_turn(handles, Service::Demand, notify);
     }
 
-    /// Serve an explicit request without synthesizing a flush if no publication is due.
     // Ordering: output_generation Acquire observes the last complete batch, including media actions.
-    pub(super) fn service(&mut self, handles: &PaneVtHandles, notify: impl FnOnce()) {
-        self.producer.service_viewport(
-            handles.output_generation.load(Ordering::Acquire),
-            |request| capture_worker_view(handles, WorkerView::Capture(request)),
-            notify,
+    fn service_turn(&mut self, handles: &PaneVtHandles, service: Service, notify: impl FnOnce()) {
+        let generation = handles.output_generation.load(Ordering::Acquire);
+        let jobs = self.producer.search_jobs().clone();
+        let mut published = None;
+        let mut searched = false;
+        let mut next = None;
+        let mut denied = false;
+        self.producer.service_checked(
+            generation,
+            None,
+            |request, cancelled, sender| {
+                if service == Service::Refit && !request.force_refit {
+                    // When: force_refit is false, a continuation or a superseding edit cannot expose a held batch.
+                    return None;
+                }
+                let view = capture_worker_view(handles, WorkerView::Capture(request))?;
+                if let Some(overlay) =
+                    view.overlay.as_ref().filter(|overlay| overlay.has_pending_search())
+                {
+                    // When: overlay has pending search, match its viewport outside the parser guard.
+                    searched = true;
+                    let Some(_permit) = jobs.admit_live(sender) else {
+                        // When: admit_live denies a turn, the credit event will resume the current request.
+                        denied = true;
+                        return None;
+                    };
+                    let demand = request.overlay.as_ref()?;
+                    let (scan, visible) = history_search::start(&view, demand, cancelled)?;
+                    if scan.has_work() {
+                        overlay.publish_search(visible);
+                        next = Some(scan);
+                    } else {
+                        // When: has_work is false, the viewport already covers every possible hit.
+                        overlay.publish_search(scan.finish());
+                    }
+                }
+                Some(view)
+            },
+            |view| published = Some(Arc::downgrade(view)),
         );
-        // Sample after service_viewport consumes the wake, even on duplicate or full credit.
+        if let Some(view) = published {
+            self.search = next.map(|scan| Continuation { view, scan });
+            if searched && service != Service::Flush {
+                jobs.notify_live(handles.pane_id, notify);
+            } else {
+                // When: service owns the output token or searched is false, keep ordinary delivery.
+                notify();
+            }
+        } else if service != Service::Refit && !denied && self.producer.search_credit() {
+            // When: search_credit is free, a previous visible result can advance one segment.
+            self.continue_search(handles, generation, notify);
+        }
+        if service == Service::Refit {
+            // When: service is a refit, leave the receipt and any continuation for the batch flush.
+            return;
+        }
+        // Sample after service_checked consumes the wake, even on duplicate or full credit.
         // A receipt racing this drain either joins it or leaves the next wake armed.
         if let Some(pending) = self.producer.take_clearance() {
             capture_worker_view(handles, WorkerView::Clear(pending));
         }
     }
 
+    // One select turn per segment lets pending PTY output or clipboard policy preempt history.
+    fn continue_search(&mut self, handles: &PaneVtHandles, generation: u64, notify: impl FnOnce()) {
+        let Some(Continuation { view: weak, mut scan }) = self.search.take() else {
+            // When: search is absent, ordinary viewport and clearance wakes need no matcher work.
+            return;
+        };
+        let Some(view) = weak.upgrade() else {
+            // When: weak expired, the displayed publication has been withdrawn.
+            return;
+        };
+        let cancelled = || !self.producer.current_search(view.request());
+        if generation != view.output_generation || cancelled() {
+            // When: generation or demand changed, never merge a suffix into another document.
+            return;
+        }
+        let jobs = self.producer.search_jobs().clone();
+        let Some(_permit) = jobs.admit_live(self.producer.search_sender()) else {
+            // When: admit_live has no credit, keep just this continuation until a release wake.
+            self.search = Some(Continuation { view: weak, scan });
+            return;
+        };
+        if !history_search::step(&mut scan, &view, &handles.parser, &jobs, cancelled) {
+            // When: step lost the revision or demand, new publication work owns recovery.
+            return;
+        }
+        if scan.has_work() {
+            self.search = Some(Continuation { view: weak, scan });
+            self.producer.resume_search();
+        } else {
+            // When: has_work is false, refine only the original request through the normal slot.
+            let result = scan.finish();
+            let original = view.payload.overlay.as_ref().expect("continuation has an overlay");
+            self.producer.service_checked(
+                generation,
+                Some(view.request()),
+                |request, _, _| {
+                    let replacement =
+                        capture_worker_view(handles, WorkerView::Refine(request, &view.payload))?;
+                    // Publish only after capture returned the parser and proved the same revision.
+                    original.publish_search(result);
+                    Some(replacement)
+                },
+                |_| jobs.notify_live(handles.pane_id, notify),
+            );
+        }
+    }
+
     /// A real flush always delivers its chrome, bell and command notification, even while hidden.
     pub(super) fn flush(&mut self, handles: &PaneVtHandles, notify: impl FnOnce()) {
-        self.service(handles, || {});
+        // A real output event acknowledges its generation before taking the display credit.
+        self.service_turn(handles, Service::Flush, || {});
         notify();
     }
 
     /// Return the serial and demand history as one unit. Retirement can drop the receiving pane first.
     pub(super) fn finish(self) {
-        let _ = self.handoff.try_send(self.producer);
+        let wake = self
+            .search
+            .and_then(|pending| self.producer.search_jobs().hand_back(pending, &self.producer));
+        if self.handoff.try_send(self.producer).is_ok() {
+            // When: handoff returns custody, an accepted viewport may have no further output wake.
+            if let Some((pane_id, send)) = wake {
+                // When: wake is present, only a closed event loop can refuse the remaining work.
+                let _ = send(pane_id, None);
+            }
+        }
     }
 }
 
-/// Only capture spends a replacement credit. Both operations need just the parser.
+/// Capture and refinement spend the display credit. Clearance only retires drawn rows.
 enum WorkerView<'a> {
     Capture(&'a mut ViewRequest),
+    Refine(&'a ViewRequest, &'a PaneView),
     Clear(PendingClearance<'a>),
 }
 
@@ -110,18 +218,55 @@ enum WorkerView<'a> {
 fn capture_worker_view(handles: &PaneVtHandles, work: WorkerView<'_>) -> Option<PaneView> {
     let mut parser = handles.parser.lock();
     let view = match work {
-        WorkerView::Capture(request) => Some(freeze(&mut parser, request)),
+        WorkerView::Capture(request) => Some((freeze(&mut parser, request), request)),
+        WorkerView::Refine(request, original) => {
+            // When: Refine proves the original revision, reuse selection and recovery proof
+            // without preparing the completed overlay again under the parser guard.
+            let replacement = original.grid.matches_search(parser.grid()).then(|| {
+                let grid = parser.grid_mut().freeze_view(request.top);
+                let facts = parser.display_facts(&grid);
+                PaneView {
+                    grid,
+                    facts,
+                    viewport_top_abs: request.top,
+                    viewport_anchor: request.anchor,
+                    overlay: original.overlay.clone(),
+                    recovery_proof: original.recovery_proof.clone(),
+                }
+            });
+            MutexGuard::unlock_fair(parser);
+            return replacement;
+        }
         WorkerView::Clear(pending) => {
             pending.apply(handles.pane_id, parser.grid_mut());
             None
         }
     };
     MutexGuard::unlock_fair(parser);
-    view
+    view.map(|(capture, request)| capture.finish(request))
+}
+
+struct Capture {
+    view: PaneView,
+    immediate: Option<sonicterm_grid::grid::SmallSearch>,
+}
+
+impl Capture {
+    // Both local and VT producers release the parser before matching even a small input.
+    fn finish(mut self, request: &ViewRequest) -> PaneView {
+        if let (Some(demand), Some(overlay)) = (&request.overlay, &mut self.view.overlay) {
+            demand.finish_capture(
+                overlay,
+                self.immediate.as_ref(),
+                self.view.grid.reusable_stamps(),
+            );
+        }
+        self.view
+    }
 }
 
 /// Advance only the producer's private anchor. The UI projection waits for acceptance.
-fn freeze(parser: &mut Parser, request: &mut ViewRequest) -> PaneView {
+fn freeze(parser: &mut Parser, request: &mut ViewRequest) -> Capture {
     let viewport_top_abs = match request.anchor.thumb() {
         Some(press) if ThumbGrid::capture(parser.grid()) == Some(press) => {
             let target = request.top.expect("thumb demand carries a target");
@@ -142,20 +287,28 @@ fn freeze(parser: &mut Parser, request: &mut ViewRequest) -> PaneView {
                 mark_of(marker.pane, parser.grid(), viewport_top_abs, &marker.text),
             )
         });
-    // The full history is available only here. Freeze the matching viewport under this same guard.
+    // Capture selection and the search seed with this viewport. History matching runs after unlock.
     let overlay = request
         .overlay
         .as_ref()
-        .and_then(|demand| demand.prepare(request.key.owner_epoch, parser.grid()));
+        .and_then(|demand| demand.capture(request.key.owner_epoch, parser.grid()));
     let grid = parser.grid_mut().freeze_view(viewport_top_abs);
     let facts = parser.display_facts(&grid);
-    PaneView {
-        grid,
-        facts,
-        viewport_top_abs,
-        viewport_anchor: request.anchor,
-        overlay,
-        recovery_proof,
+    let immediate = overlay
+        .as_ref()
+        .and_then(|overlay| overlay.search_seed())
+        .filter(|(_, field)| field.immediate_search(parser.grid()))
+        .and_then(|_| parser.grid_mut().freeze_small_search(grid.view_top_abs()));
+    Capture {
+        view: PaneView {
+            grid,
+            facts,
+            viewport_top_abs,
+            viewport_anchor: request.anchor,
+            overlay,
+            recovery_proof,
+        },
+        immediate,
     }
 }
 
@@ -218,7 +371,9 @@ impl PaneState {
                     // When: synchronized_output is open, only exit or a forced refit can bypass the hold.
                     return None;
                 }
-                Some(freeze(&mut parser, request))
+                let capture = freeze(&mut parser, request);
+                drop(parser);
+                Some(capture.finish(request))
             },
             || published = true,
         );
@@ -226,6 +381,10 @@ impl PaneState {
         published
     }
 }
+
+#[cfg(test)]
+#[path = "spawn_pane_snapshot_search_tests.rs"]
+mod spawn_pane_snapshot_search_tests;
 
 #[cfg(test)]
 #[path = "spawn_pane_snapshot_clearance_tests.rs"]

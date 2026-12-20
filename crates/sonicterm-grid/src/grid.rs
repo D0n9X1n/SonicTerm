@@ -829,7 +829,7 @@ thread_local! {
 
 #[path = "grid_view.rs"]
 mod grid_view;
-pub use grid_view::{GridView, ViewRetention};
+pub use grid_view::{GridView, SearchDocument, SearchRows, SmallSearch, ViewRetention};
 
 #[path = "grid_dirty.rs"]
 mod grid_dirty;

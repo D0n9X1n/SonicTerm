@@ -684,6 +684,7 @@ impl App {
             Err(()) => None,
         };
         let mut state = PaneState::new_with_media_pool(parser, pty, &self.inline_media_pool);
+        state.search_jobs.bind(self.event_loop_proxy.as_ref());
         state.command_pending = self.command_signal();
         state.hold_on_exit = launch.hold;
         state.launched_program =

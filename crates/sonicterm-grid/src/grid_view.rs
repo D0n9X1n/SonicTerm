@@ -106,6 +106,8 @@ pub struct GridView {
     screen_epoch: u64,
     size_generation: u64,
     dirty_generation: u64,
+    history_ceiling: u64,
+    reusable: bool,
     slots: Vec<ViewSlot>,
     retention: ViewRetention,
 }
@@ -206,6 +208,8 @@ impl Grid {
             screen_epoch: self.screen_epoch(),
             size_generation: self.size_generation(),
             dirty_generation: self.dirty_generation(),
+            history_ceiling: self.scrollback.stamp_ceiling(),
+            reusable: self.selection_content_key().is_some(),
             slots,
         }
     }
@@ -220,10 +224,202 @@ impl Drop for GridView {
     }
 }
 
+/// Identity of the searchable content. Damage acknowledgements cannot change this key.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SearchDocument {
+    grid: u64,
+    screen: u64,
+    size: u64,
+    revision: u64,
+    evicted: u64,
+    content: u64,
+}
+
+/// A bounded, read-only loan of cold or live rows from one display revision.
+pub struct SearchRows {
+    document: SearchDocument,
+    first: usize,
+    rows: Vec<Arc<SharedLine>>,
+    // Live stamps describe slots, not imported lines. Keep them inline, never in another heap buffer.
+    stamps: [u64; 64],
+    retention: ViewRetention,
+}
+
+impl SearchRows {
+    /// The immutable source of this segment, independent of the caller's range.
+    pub fn document(&self) -> SearchDocument {
+        self.document
+    }
+
+    /// Absolute index of the first borrowed row.
+    pub fn first(&self) -> usize {
+        self.first
+    }
+
+    /// Number of rows lent in this segment.
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Whether this segment contains no rows.
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// Borrow the line at a segment-relative index.
+    pub fn row(&self, index: usize) -> &Row {
+        &self.rows[index].line
+    }
+
+    /// Content stamp at capture, including live slot overrides.
+    pub fn stamp(&self, index: usize) -> u64 {
+        self.stamps[index]
+    }
+}
+
+// Lifecycle: SearchRows releases its handle vector before retiring its share of retention.
+impl Drop for SearchRows {
+    fn drop(&mut self) {
+        let bytes = self.rows.capacity() * size_of::<Arc<SharedLine>>();
+        drop(std::mem::take(&mut self.rows));
+        self.retention.release(bytes);
+    }
+}
+
+/// A complete bounded document for matching outside a parser critical section.
+pub struct SmallSearch {
+    view: GridView,
+    segments: Vec<SearchRows>,
+    bytes: usize,
+}
+
+impl SmallSearch {
+    /// Borrow the viewport and its ordered, disjoint prefix and suffix together.
+    pub fn parts(&self) -> (&GridView, &[SearchRows]) {
+        (&self.view, &self.segments)
+    }
+}
+
+// Lifecycle: SmallSearch drops segments before returning their bytes to the shared gauge.
+impl Drop for SmallSearch {
+    fn drop(&mut self) {
+        drop(std::mem::take(&mut self.segments));
+        self.view.retention.release(self.bytes);
+    }
+}
+
+impl Grid {
+    /// Whether the entire search input fits the immediate edit budget, including wide rows.
+    pub fn small_search(&self) -> bool {
+        let rows = self.scrollback_len() + usize::from(self.rows);
+        rows <= 512 && rows * usize::from(self.cols) <= 32_768
+    }
+
+    /// Capture a small search in the same bounded row loans as a worker. Large inputs
+    /// cannot take this path, even if the configured history limit is much larger.
+    pub fn freeze_small_search(&mut self, top: u64) -> Option<SmallSearch> {
+        if !self.small_search() {
+            // When: small_search rejects the document, no history-sized allocation is permitted.
+            return None;
+        }
+        let view = self.freeze_view(Some(top));
+        let mut segments = Vec::new();
+        let top = view.view_top_abs() as usize;
+        let rows = usize::from(self.rows);
+        for (mut first, end) in [(0, top), (top + rows, self.scrollback_len() + rows)] {
+            while first < end {
+                let loan = self.freeze_search_rows(&view, first, end)?;
+                first += loan.len();
+                segments.push(loan);
+            }
+        }
+        let bytes = segments.capacity() * size_of::<SearchRows>();
+        self.views.add(bytes);
+        Some(SmallSearch { view, segments, bytes })
+    }
+
+    /// Lend at most 64 rows and 16,384 cells from `[first, end)` if the viewport is still current.
+    /// The row payloads stay shared with their owning slots, even in compact history storage.
+    pub fn freeze_search_rows(
+        &mut self,
+        view: &GridView,
+        first: usize,
+        end: usize,
+    ) -> Option<SearchRows> {
+        if !view.matches_search(self)
+            || first >= end
+            || end > self.scrollback_len() + usize::from(self.rows)
+        {
+            // When: view or range no longer names this document, never mix two revisions.
+            return None;
+        }
+        let count = (end - first).min(64).min(16_384 / usize::from(self.cols));
+        let mut rows = Vec::with_capacity(count);
+        let mut stamps = [0; 64];
+        for (index, stamp) in stamps.iter_mut().take(count).enumerate() {
+            let absolute = (first + index) as u64;
+            // Donor rows can have much more reserved storage than their logical width.
+            if first + index < self.scrollback_len() {
+                self.scrollback.compact_for_view(first + index);
+            } else {
+                // When: index names a live row, trim only its unique storage, never copy a pinned row.
+                let live = first + index - self.scrollback_len();
+                self.visible[live].compact_for_view();
+            }
+            *stamp = self.row_content_seq_at_abs(absolute)?;
+            rows.push(self.freeze_row(absolute)?);
+        }
+        self.views.add(rows.capacity() * size_of::<Arc<SharedLine>>());
+        Some(SearchRows {
+            document: view.search_document(),
+            first,
+            rows,
+            stamps,
+            retention: self.views.clone(),
+        })
+    }
+}
+
 impl GridView {
+    /// The revision a history continuation must carry across every loan.
+    pub fn search_document(&self) -> SearchDocument {
+        SearchDocument {
+            grid: self.identity,
+            screen: self.screen_epoch,
+            size: self.size_generation,
+            revision: self.revision,
+            evicted: self.scrollback_evicted,
+            content: self.content_seq,
+        }
+    }
+
+    /// Whether a prior scan may trust content stamps, including those on imported history.
+    pub fn reusable_stamps(&self) -> bool {
+        self.reusable
+    }
+
+    /// Conservative high-water mark of history stamps at capture.
+    pub fn history_stamp_ceiling(&self) -> u64 {
+        self.history_ceiling
+    }
+
     /// Source grid identity; zero cannot authorize reuse.
     pub fn identity(&self) -> u64 {
         self.identity
+    }
+
+    /// Validate searchable content separately from dirty-only invalidation and receipt clearance.
+    pub fn matches_search(&self, grid: &Grid) -> bool {
+        self.identity != 0
+            && self.identity == grid.identity()
+            && self.revision == grid.revision()
+            && self.content_seq == grid.content_seq()
+            && self.screen_epoch == grid.screen_epoch()
+            && self.size_generation == grid.size_generation()
+            && self.scrollback_len == grid.scrollback_len()
+            && self.scrollback_evicted == grid.scrollback_evicted()
+            && self.is_alt == grid.is_alt()
+            && (self.cols, self.rows) == (grid.cols, grid.rows)
     }
 
     /// Check the source and captured grid state while pairing a fresh view with parser metadata.

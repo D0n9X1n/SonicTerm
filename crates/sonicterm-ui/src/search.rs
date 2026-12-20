@@ -87,6 +87,13 @@ pub struct SearchState {
     pub regex_error: Option<String>,
     /// A pane rebind forces a scan even if the grid and revision are unchanged.
     needs_rescan: bool,
+    defer: bool,
+    pending: bool,
+    pending_top: Option<u64>,
+    prefix_count: u64,
+    // A viewport-only set cannot represent an offscreen focus during a refresh.
+    pending_focus: Option<MatchRange>,
+    navigation: Option<bool>,
     pane_id: Option<u64>,
     screen_epoch: u64,
     scrollback_evicted: u64,
@@ -167,6 +174,8 @@ impl SearchState {
     /// Drop focus and force a scan when a search moves to another pane, before its grid is read.
     pub fn invalidate_for_new_grid(&mut self) {
         self.needs_rescan = true;
+        self.navigation = None;
+        self.pending_focus = None;
         self.current = None;
         self.requested_scroll_row = None;
     }
@@ -209,6 +218,7 @@ impl SearchState {
         self.cursor().hash(&mut hash);
         // A different anchor at the same caret changes the painted selection highlight.
         self.selection.anchor(&self.query).hash(&mut hash);
+        self.pending.hash(&mut hash);
         self.matches.len().hash(&mut hash);
         self.current.hash(&mut hash);
         self.current_match().hash(&mut hash);
@@ -368,7 +378,8 @@ impl SearchState {
             && self
                 .scanned
                 .is_some_and(|stamp| stamp.grid_id != 0 && stamp.grid_id == grid.identity());
-        if !self.needs_rescan
+        if !self.pending
+            && !self.needs_rescan
             && same_screen
             && grid.revision() == self.last_revision
             && grid.scrollback_evicted() == self.scrollback_evicted
@@ -379,6 +390,7 @@ impl SearchState {
         let removed = grid.scrollback_evicted().saturating_sub(self.scrollback_evicted);
         let anchor = self.focus_after_eviction(same_screen, removed);
         let incremental = same_screen
+            && !self.pending
             && !self.needs_rescan
             && grid.scrollback_evicted() >= self.scrollback_evicted
             && self.rescan_changed_rows(grid, removed);
@@ -393,7 +405,10 @@ impl SearchState {
     }
 
     fn focus_after_eviction(&self, same_screen: bool, removed: u64) -> Option<MatchRange> {
-        let mut hit = self.current_match().filter(|_| same_screen && !self.needs_rescan)?;
+        let mut hit = self
+            .pending_focus
+            .or_else(|| self.current_match())
+            .filter(|_| same_screen && !self.needs_rescan)?;
         hit.row = u32::try_from(u64::from(hit.row).checked_sub(removed)?).ok()?;
         Some(hit)
     }
@@ -445,6 +460,7 @@ impl SearchState {
             || self.case_sensitive != prepared.case_sensitive
             || self.pane_id != prepared.pane_id
             || prepared.needs_rescan
+            || prepared.pending && prepared.pending_top != Some(view_top)
         {
             // When: prepared is stale, the edited field and its immediate results remain authoritative.
             return false;
@@ -456,7 +472,12 @@ impl SearchState {
             .is_some_and(|(old, new)| old.grid_id != 0 && old.grid_id == new.grid_id);
         if same_grid
             && (prepared.last_revision < self.last_revision
-                || prepared.scrollback_evicted < self.scrollback_evicted)
+                || prepared.scrollback_evicted < self.scrollback_evicted
+                || (!self.pending
+                    && !self.needs_rescan
+                    && prepared.pending
+                    && prepared.last_revision == self.last_revision
+                    && self.scanned == prepared.scanned))
         {
             // When: same_grid makes the counters comparable, a late publication cannot regress them.
             return false;
@@ -475,6 +496,11 @@ impl SearchState {
             self.requested_scroll_row = None;
         }
         self.needs_rescan = false;
+        self.pending_focus = anchor.filter(|_| prepared.pending);
+        self.prefix_count = 0;
+        self.pending = prepared.pending;
+        self.pending_top = prepared.pending_top;
+        self.regex_error.clone_from(&prepared.regex_error);
         // The next edit must narrow the worker's exact row set, not the field's earlier seed.
         self.results = Arc::clone(&prepared.results);
         self.candidate_rows = Arc::clone(&prepared.candidate_rows);
@@ -507,10 +533,17 @@ impl SearchState {
         // Reopening or retyping the same query must not restore an earlier worker's authority.
         self.query_epoch = NEXT_QUERY.fetch_add(1, SeqCst);
         assert_ne!(self.query_epoch, 0, "search edit identities exhausted");
+        self.current = None;
+        self.pending_focus = None;
+        self.navigation = None;
+        self.requested_scroll_row = None;
+        if self.defer && !self.query.is_empty() {
+            // When: defer delegates matching, preserve only the last complete candidate proof.
+            self.begin_pending();
+            return;
+        }
         self.scan_all(grid);
         self.record_scan(grid);
-        self.current = None;
-        self.requested_scroll_row = None;
     }
 
     /// Cumulative scan work since this state was created.
@@ -551,6 +584,7 @@ impl SearchState {
         // would copy every old hit and candidate while a published seed is still held.
         let mut candidates = Vec::new();
         let matches = if extends
+            && !self.pending
             && !self.needs_rescan
             && self.screen_epoch == grid.screen_epoch()
             && self.scrollback_evicted == grid.scrollback_evicted()
@@ -595,6 +629,9 @@ impl SearchState {
         if self.candidate_rows.capacity() > self.candidate_rows.len().saturating_mul(2) {
             Arc::make_mut(&mut self.candidate_rows).shrink_to_fit();
         }
+        self.pending_focus = None;
+        self.pending = false;
+        self.pending_top = None;
         self.needs_rescan = false;
         self.screen_epoch = grid.screen_epoch();
         self.scrollback_evicted = grid.scrollback_evicted();
@@ -831,6 +868,10 @@ impl SearchState {
 
     /// "N of M" indicator label. `0 of 0` when there are no matches.
     pub fn count_label(&self) -> String {
+        if self.pending {
+            // When: pending, a viewport count cannot describe all retained rows.
+            return "…".into();
+        }
         let total = self.matches.len();
         let cur = self.current.map(|index| index + 1).unwrap_or(0);
         format!("{cur} of {total}")
@@ -904,8 +945,16 @@ pub fn find_regex_in_grid(
 mod search_tests;
 
 #[cfg(test)]
+#[path = "search_history_tests.rs"]
+mod search_history_tests;
+
+#[cfg(test)]
 #[path = "search_extension_tests.rs"]
 mod search_extension_tests;
+
+#[path = "search_segments.rs"]
+mod search_segments;
+pub use search_segments::HistorySearch;
 
 #[path = "search_matcher.rs"]
 mod search_matcher;

@@ -110,25 +110,60 @@ impl OverlayDemand {
             && same_query(self.request.query.as_ref(), search)
     }
 
-    /// Called only by the producer holding the same parser guard as the viewport freeze.
-    pub(super) fn prepare(&self, owner_epoch: u64, grid: &Grid) -> Option<Arc<PreparedOverlay>> {
-        let previous = self.cached.load_full();
-        let mut worker = OverlayWorker { prepared: previous.clone() };
+    /// Capture only the selection and a search seed. Do not expose a mutable or incomplete
+    /// immediate overlay through the shared cache until the parser has been released.
+    pub(super) fn capture(&self, owner_epoch: u64, grid: &Grid) -> Option<Arc<PreparedOverlay>> {
+        let mut worker = OverlayWorker { prepared: self.cached.load_full(), defer: true };
+        worker.prepare(self.pane_id, owner_epoch, grid, &self.request, None)
+    }
+
+    /// Complete a bounded input off-lock. A larger document leaves its seed for the worker.
+    pub(super) fn finish_capture(
+        &self,
+        prepared: &mut Arc<PreparedOverlay>,
+        input: Option<&sonicterm_grid::grid::SmallSearch>,
+        reusable: bool,
+    ) {
+        if self.cached.load().as_ref().is_some_and(|old| Arc::ptr_eq(old, prepared)) {
+            // When: cached is the exact prepared overlay, its work has already been recorded.
+            return;
+        }
+        let overlay = Arc::get_mut(prepared).expect("new overlay has not been published");
         let mut search =
             (self.stats.is_some() && self.request.query.is_some()).then(SearchStage::default);
-        let prepared =
-            worker.prepare(self.pane_id, owner_epoch, grid, &self.request, search.as_mut())?;
-        if let Some(stats) = &self.stats {
-            if !previous.is_some_and(|old| Arc::ptr_eq(&old, &prepared)) {
-                // Count here even if the UI supersedes this view. Taking the one-shot work later
-                // must neither add a second sample nor delay the first until adoption.
-                let work = Arc::new(OverlayWork { search, cells_read: prepared.cells_read });
-                stats.note_overlay(work.search.as_ref(), work.cells_read);
-                prepared.work.store(Some(work));
+        if let Some(field) = &mut overlay.matches {
+            if input.is_some() || !overlay.deferred {
+                let (refreshed, _) = SearchStage::measure(search.as_mut(), field, |field| {
+                    if let Some(input) = input {
+                        field.complete_small(input);
+                    }
+                    input.is_some()
+                });
+                if let Some(stage) = &mut search {
+                    stage.refreshes = u64::from(refreshed);
+                }
+                overlay.deferred = false;
             }
         }
-        self.cached.store(worker.prepared);
-        Some(prepared)
+        if let Some(stats) = &self.stats {
+            let work = Arc::new(OverlayWork {
+                search: search.filter(|_| !overlay.deferred),
+                cells_read: overlay.cells_read,
+            });
+            stats.note_overlay(work.search.as_ref(), work.cells_read);
+            overlay.work.store(Some(work));
+        }
+        self.cached
+            .store((reusable || prepared.has_pending_search()).then(|| Arc::clone(prepared)));
+    }
+
+    pub(super) fn scanning(&self) -> bool {
+        self.cached.load().as_ref().is_some_and(|overlay| overlay.has_pending_search())
+    }
+
+    /// Measure a worker turn separately from the short guarded selection pass.
+    pub(super) fn stats(&self) -> Option<&VtFrameStats> {
+        self.stats.as_deref()
     }
 
     /// Validate the exact demand before mutating either live overlay; a stale result consumes no work.
@@ -195,6 +230,9 @@ pub(super) struct PreparedOverlay {
     selection: Option<Selection>,
     copy_range: Option<CopyRange>,
     matches: Option<SearchState>,
+    deferred: bool,
+    // An ordered, same-revision refinement never mutates the frozen viewport or its damage.
+    progress: ArcSwapOption<SearchState>,
     work: ArcSwapOption<OverlayWork>,
     validated_selection: Option<Selection>,
     status: SelStatus,
@@ -239,7 +277,39 @@ impl PreparedOverlay {
 
     /// Install the scan only if the live search still owns this edit; the field decides focus.
     pub(super) fn apply_search(&self, search: &mut SearchState, view_top: u64) -> bool {
-        self.matches.as_ref().is_some_and(|scan| search.adopt_prepared(scan, view_top))
+        let progress = self.progress.load();
+        let result = if self.deferred {
+            progress.as_deref()
+        } else {
+            // When: deferred is false, the captured field already contains the complete scan.
+            self.matches.as_ref()
+        };
+        result.is_some_and(|scan| search.adopt_prepared(scan, view_top))
+    }
+
+    pub(super) fn search_pane(&self) -> u64 {
+        self.pane_id
+    }
+
+    pub(super) fn search_seed(&self) -> Option<(u64, &SearchState)> {
+        self.matches
+            .as_ref()
+            .filter(|_| self.deferred && self.progress.load().is_none())
+            .map(|field| (self.pane_id, field))
+    }
+
+    /// A completed result can follow a viewport move; a partial result belongs to one loan only.
+    fn complete(&self) -> bool {
+        !self.deferred
+            || self.progress.load().as_ref().is_some_and(|field| !field.history_pending())
+    }
+
+    pub(super) fn has_pending_search(&self) -> bool {
+        !self.complete()
+    }
+
+    pub(super) fn publish_search(&self, result: SearchState) {
+        self.progress.store(Some(Arc::new(result)));
     }
 
     /// Only the exact validated projection can advertise Copy. Its history prefix may lie
@@ -296,6 +366,7 @@ impl PreparedOverlay {
 /// Owned by the pane's existing VT worker. No pending list: a newer request replaces the last one.
 #[derive(Default)]
 pub(super) struct OverlayWorker {
+    defer: bool,
     prepared: Option<Arc<PreparedOverlay>>,
 }
 
@@ -335,19 +406,32 @@ impl OverlayWorker {
                 && old.revision == revision
                 && old.evicted == evicted
                 && old.content_seq == content_seq
+                && old.complete()
                 && old.same_request(request)
         }) {
             // When: previous already represents this exact request and grid, no row or match is visited.
             return self.prepared.clone();
         }
         let query_epoch = request.query_epoch();
+        let mut deferred = false;
         let matches = request.query.as_ref().map(|seed| {
-            // Start with the immediate edit scan, then advance the last worker scan even across skipped frames.
-            let mut scan = previous
-                .filter(|old| old.query_epoch == query_epoch)
-                .and_then(|old| old.matches.as_ref())
+            // Only a complete prior result can prove that an offscreen row is unchanged.
+            let old = previous.filter(|old| old.query_epoch == query_epoch);
+            let completed = old.and_then(|old| old.progress.load_full());
+            let mut scan = completed
+                .as_deref()
+                .filter(|field| !field.history_pending())
+                .or_else(|| old.and_then(|old| old.matches.as_ref()))
                 .unwrap_or(seed)
                 .clone();
+            if self.defer {
+                // When: defer reserves a producer turn, leave the prior index available off-lock.
+                deferred = !scan.query.is_empty() && (!scan.current_document(grid) || !reusable);
+                if scan.query.is_empty() {
+                    scan.maybe_refresh_for_revision(grid);
+                }
+                return scan;
+            }
             if !scan.scanned_grid(grid) {
                 scan.invalidate_for_new_grid();
             }
@@ -393,13 +477,16 @@ impl OverlayWorker {
             selection_epoch: request.selection_epoch,
             selection: request.selection,
             copy_range: request.copy_range,
+            deferred,
             matches,
+            progress: ArcSwapOption::empty(),
             work: ArcSwapOption::empty(),
             validated_selection,
             status,
             cells_read,
         });
-        self.prepared = reusable.then(|| Arc::clone(&prepared));
+        // A detached capture finishes under unique ownership. A standalone worker caches here.
+        self.prepared = (reusable && !self.defer).then(|| Arc::clone(&prepared));
         Some(prepared)
     }
 }
@@ -491,7 +578,7 @@ impl super::WindowState {
             // When: counts_selection changed during preparation, the extent belongs to a different strip policy.
             return Err(());
         }
-        pane.apply_view_overlay(
+        let work = pane.apply_view_overlay(
             key,
             &entry.view,
             OverlayTarget {
@@ -503,7 +590,19 @@ impl super::WindowState {
                 anchor: &mut self.select_anchor,
                 status: &mut self.sel_status,
             },
-        )
+        )?;
+        // A flush may have delivered a complete overlay without a separate search wake.
+        // Consume navigation here only after all owner, selection and query checks succeed.
+        if let Some((baseline, target)) = tab.search.as_mut().and_then(|field| {
+            super::search_handle::replay_navigation(field, &entry.view.payload.grid)
+        }) {
+            let pane = self.panes.get_mut(&entry.id).expect("validated search pane");
+            // Repinning invalidates this frame. The normal post-dispatch overlay pass stages
+            // the replacement outside projection, including local panes with no VT producer.
+            pane.viewport_anchor.set(&mut pane.viewport_top_abs, target, baseline);
+            self.redraw.overlay_dirty = true;
+        }
+        Ok(work)
     }
 }
 

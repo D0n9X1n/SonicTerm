@@ -136,6 +136,7 @@ struct Mailbox<T> {
     demand: ArcSwapOption<ViewRequest>,
     ready: ArcSwapOption<PublishedView<T>>,
     clearance: DirtyClearance,
+    search: super::history_search::SearchJobs,
     wake: Sender<()>,
 }
 
@@ -146,9 +147,18 @@ impl<T> Mailbox<T> {
 
     fn withdraw(&self) {
         // The UI is the sole submitter. A batch already taken by the worker rechecks demand.
-        self.demand.store(None);
+        let revoked = self.demand.swap(None);
+        let scanning =
+            revoked.as_ref().and_then(|request| request.overlay.as_ref()).is_some_and(|overlay| {
+                self.search.cancel();
+                overlay.scanning()
+            });
         drop(self.clearance.take());
         self.ready.store(None);
+        if scanning {
+            // Clear credit before waking: an idle producer must be able to drop its continuation.
+            self.wake_worker();
+        }
     }
 
     fn remove_exact(&self, view: &Arc<PublishedView<T>>) -> bool {
@@ -198,6 +208,7 @@ impl<T> PanePublication<T> {
             demand: ArcSwapOption::empty(),
             ready: ArcSwapOption::empty(),
             clearance: DirtyClearance::default(),
+            search: Default::default(),
             wake,
         });
         let worker = ViewProducer { shared: Arc::clone(&shared), wakeups, last: None, serial: 0 };
@@ -353,6 +364,15 @@ impl<T> PanePublication<T> {
 }
 
 impl PanePublication<PaneView> {
+    /// Resume a producer denied search credit, without advancing output generation.
+    pub(super) fn resume_search(&self) {
+        self.shared.wake_worker();
+    }
+
+    pub(super) fn search_jobs(&self) -> super::history_search::SearchJobs {
+        self.shared.search.clone()
+    }
+
     /// Check the producer's resolution before replacing the drawable Arc. Rejected geometry
     /// returns an unresolved anchor so the event can restore ordinary demand instead.
     pub(super) fn take_thumb(
@@ -436,6 +456,28 @@ impl PendingClearance<'_> {
 }
 
 impl ViewProducer<PaneView> {
+    /// Return to the existing PTY select between bounded matcher turns.
+    pub(super) fn resume_search(&self) {
+        self.shared.wake_worker();
+    }
+
+    /// Wake a waiting matcher without retaining this mailbox or its demand.
+    pub(super) fn search_sender(&self) -> &Sender<()> {
+        &self.shared.wake
+    }
+
+    pub(super) fn search_jobs(&self) -> &super::history_search::SearchJobs {
+        &self.shared.search
+    }
+
+    pub(super) fn search_credit(&self) -> bool {
+        self.shared.ready.load().is_none()
+    }
+
+    pub(super) fn current_search(&self, request: &Arc<ViewRequest>) -> bool {
+        self.shared.current(request)
+    }
+
     /// Take before waiting on the parser. A later receipt owns its own slot and wake, even if
     /// a hide/show cycle replaces demand while this worker is waiting for the guard.
     pub(super) fn take_clearance(&mut self) -> Option<PendingClearance<'_>> {
@@ -487,12 +529,27 @@ impl<T> ViewProducer<T> {
         build: impl FnOnce(&mut ViewRequest) -> Option<T>,
         notify: impl FnOnce(),
     ) {
+        self.service_checked(output_generation, None, |request, _, _| build(request), |_| notify());
+    }
+
+    pub(super) fn service_checked(
+        &mut self,
+        output_generation: u64,
+        refinement: Option<&Arc<ViewRequest>>,
+        build: impl FnOnce(&mut ViewRequest, &dyn Fn() -> bool, &Sender<()>) -> Option<T>,
+        notify: impl FnOnce(&Arc<PublishedView<T>>),
+    ) {
         // Clear before sampling: a racing request is either observed below or leaves another wake.
         let _ = self.wakeups.try_recv();
         let Some(request) = self.shared.demand.load_full() else {
             // When: no demand is active, hidden panes must not build on output.
             return;
         };
+        if refinement.is_some_and(|expected| !Arc::ptr_eq(expected, &request)) {
+            // When: refinement raced a replacement, leave that request its service turn.
+            self.shared.wake_worker();
+            return;
+        }
         if self.shared.ready.load().is_some() {
             // When: ready holds the only replacement credit, its consumer will rearm this worker.
             return;
@@ -501,7 +558,8 @@ impl<T> ViewProducer<T> {
             self.last.as_ref().filter(|last| last.request.as_ptr() == Arc::as_ptr(&request));
         if self.last.as_ref().is_some_and(|last| {
             last.incarnation == request.key.incarnation && output_generation < last.generation
-        }) || continuation.is_some_and(|last| output_generation == last.generation)
+        }) || continuation
+            .is_some_and(|last| output_generation == last.generation && refinement.is_none())
         {
             // When: a late or duplicate service cannot supersede the last complete publication.
             return;
@@ -512,7 +570,9 @@ impl<T> ViewProducer<T> {
             capture.anchor = last.anchor;
             capture.top = last.top;
         }
-        let Some(payload) = build(&mut capture) else {
+        let Some(payload) =
+            build(&mut capture, &|| !self.shared.current(&request), &self.shared.wake)
+        else {
             // When: the producer cannot supply a complete payload, keep the committed frame.
             return;
         };
@@ -542,7 +602,8 @@ impl<T> ViewProducer<T> {
             anchor: capture.anchor,
             top: capture.top,
         });
-        notify();
+        // The consumer may already have taken ready. Lend the actual publication, not a slot lookup.
+        notify(&view);
     }
 }
 

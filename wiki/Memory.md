@@ -473,6 +473,14 @@ match buffer if its capacity exceeds twice the remaining match count.
 Closing search releases both the matcher and the index. The resource governor
 does not charge either.
 
+Search shares immutable rows with the grid. One offscreen loan holds at most
+64 row handles and 16,384 cells. View retention charges the handle buffers and
+any displaced rows until the last reader releases them. The small-input path
+can hold several loans together, up to 512 rows and 32,768 cells including the
+viewport. It also charges the segment list. Large scans release each loan before
+taking the next. A pending scan retains its matcher, row scratch, viewport hits,
+ordered results and candidate rows, not a second copy of the history text.
+
 Incremental search refresh streams changed and appended rows in document order
 without building a temporary list of row numbers. Literal scans size four temporary
 buffers from the first scanned row's lead cells, excluding wide continuations.

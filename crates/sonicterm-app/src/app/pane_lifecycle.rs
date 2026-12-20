@@ -128,7 +128,10 @@ impl PaneState {
     }
 
     /// Advance the projected row, anchor and display key together after exact slot acceptance.
-    pub(super) fn install_display_view(&mut self, view: &PublishedView<PaneView>) {
+    pub(super) fn install_display_view(&mut self, view: &Arc<PublishedView<PaneView>>) {
+        if view.payload.overlay.is_some() && !self.view_producer.is_empty() {
+            self.search_jobs.schedule(view, self);
+        }
         self.viewport_top_abs = view.payload.viewport_top_abs;
         self.viewport_anchor = view.payload.viewport_anchor;
         self.display.committed = Some(view.key());

@@ -109,6 +109,18 @@ blur releases its accepted native keys and latched pointer gesture, cancels its
 preedit, and reports focus only to its active pane. Focus-in resets its IME caret
 throttle without toggling the native input context.
 
+Search uses background matching for regexes, literals over 256 UTF-8 bytes,
+and documents with more than 512 rows or 32,768 cells. The pane's VT worker scans the frozen viewport first, then yields to
+its input loop between history segments. Up to three VT workers can match at
+once. Held panes and panes without a VT worker share one on-demand thread. Its
+queue reserves space for one running continuation within a 64-job bound. It
+exits on drain. The event loop retries overflow on a credit event, not a timer.
+Each pane keeps only its newest request. A new query, hide, transfer or close
+revokes the old work. The parser is released before matching. Results apply
+only to the requested pane, screen, edit and displayed revision. New output
+can replace a partial result; after output stops the scan completes in document
+order. Only a complete result can finish the edit's presentation sample.
+
 The terminal IME anchor uses the active pane's physical origin, content padding,
 and cursor cell with live physical cell metrics. It adds each offset once,
 without another DPI multiplication. Each window coalesces identical

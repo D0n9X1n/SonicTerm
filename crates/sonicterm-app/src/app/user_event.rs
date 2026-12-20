@@ -65,6 +65,13 @@ pub enum UserEvent {
         /// The pane whose output was flushed.
         pane_id: u64,
     },
+    /// A local search produced visible or final results. Revalidate the current pane before use.
+    SearchReady {
+        /// Target pane, or zero to return queue admission credit.
+        pane_id: u64,
+        /// Only the queued event holds a strong reference to a local progress notice.
+        notice: Option<Arc<()>>,
+    },
     /// A local pane needs a service turn for a receipt or a retry after parser release.
     LocalViewReleased {
         /// The pane whose producer may be available.
