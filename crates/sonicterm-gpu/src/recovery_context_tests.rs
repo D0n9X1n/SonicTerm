@@ -37,6 +37,36 @@ fn startup_latency_recovery_never_imports_sibling_programs() {
     assert!(!prepare.contains("from_programs("));
 }
 
+/// Only a live Metal device can supply allocation bytes. A missing HAL handle is not a zero,
+/// and a loss during the query invalidates its result as well as every subsequent read.
+#[test]
+fn metal_current_allocated_bytes_requires_a_live_metal_device() {
+    let state = DeviceErrorState::new();
+    let read = |backend, value| read_metal_allocation(&state, backend, || value);
+    assert_eq!(read(wgpu::Backend::Metal, None), None);
+    assert_eq!(read(wgpu::Backend::Metal, Some(0)), Some(0));
+    assert_eq!(read(wgpu::Backend::Metal, Some(8192)), Some(8192));
+    assert_eq!(read_metal_allocation(&state, wgpu::Backend::Vulkan, || unreachable!()), None);
+    let lost = read_metal_allocation(&state, wgpu::Backend::Metal, || {
+        state.record_lost(wgpu::DeviceLostReason::Unknown, "test loss");
+        Some(8192)
+    });
+    assert_eq!(lost, None);
+    assert_eq!(read_metal_allocation(&state, wgpu::Backend::Metal, || unreachable!()), None);
+}
+
+/// The native getter must see the already-created wgpu device, not another default Metal device.
+#[cfg(target_os = "macos")]
+#[test]
+fn metal_current_allocated_bytes_reads_the_shared_headless_device() {
+    let (device, _queue) = crate::lib_tests::shared_headless_device();
+    let state = DeviceErrorState::new();
+    let _scope = state.enter_gpu_work("test.metal").expect("usable test device");
+    let backend = device.adapter_info().backend;
+    let value = read_metal_allocation(&state, backend, || metal_device_bytes(&device));
+    assert_eq!(value.is_some(), backend == wgpu::Backend::Metal);
+}
+
 /// On macOS the recovery surface clones the window's own Metal layer into a local
 /// binding and drops the layer mutex guard inside the `as_hal` closure, and it
 /// refuses a surface that is not Metal-backed instead of wrapping the view again; the

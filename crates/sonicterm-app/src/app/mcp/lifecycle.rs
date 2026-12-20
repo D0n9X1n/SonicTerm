@@ -246,7 +246,7 @@ impl App {
         // `read = "agent"`; the creator is SonicTerm's own record, so nothing a client sends widens it.
         let readable = |entry: &PaneEntry| access.reads(shared.read(), entry.creator);
         match &request.call {
-            LoopCall::ListPanes => {
+            LoopCall::ListPanes { include_memory } => {
                 let mut entries = self.mcp_pane_entries();
                 entries.retain(readable);
                 for entry in &mut entries {
@@ -263,7 +263,11 @@ impl App {
                         }
                     }
                 }
-                LoopReply::Panes(entries)
+                // A device-wide figure covers unreadable panes too. Only the full read scope may request it.
+                let metal = (*include_memory && shared.read() == McpRead::Any)
+                    .then(|| self.metal_current_allocated_bytes())
+                    .flatten();
+                LoopReply::Panes(entries, metal)
             }
             LoopCall::Notice { text, .. } => {
                 self.show_notification_for_kind(
@@ -271,7 +275,7 @@ impl App {
                     sonicterm_ui::overlays::NotificationLevel::Info,
                     text.clone(),
                 );
-                LoopReply::Panes(Vec::new())
+                LoopReply::Panes(Vec::new(), None)
             }
             LoopCall::CreatePane { anchor, placement, launch } => {
                 self.mcp_create_pane(access, *anchor, *placement, launch.clone())

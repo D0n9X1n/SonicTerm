@@ -274,7 +274,56 @@ pub struct CandidateSurface {
     pub(super) window: Arc<Window>,
 }
 
+/// A stopped generation cannot supply a reading, even if loss raced the native getter.
+#[cfg(any(target_os = "macos", test))]
+fn read_metal_allocation(
+    errors: &DeviceErrorState,
+    backend: wgpu::Backend,
+    read: impl FnOnce() -> Option<u64>,
+) -> Option<u64> {
+    if backend != wgpu::Backend::Metal {
+        // When: backend is not Metal, there is no comparable allocation counter.
+        return None;
+    }
+    let _scope = errors.enter_gpu_work("metal_current_allocated_bytes")?;
+    let bytes = read()?;
+    errors.accepts_gpu_work().then_some(bytes)
+}
+
+#[cfg(target_os = "macos")]
+fn metal_device_bytes(device: &wgpu::Device) -> Option<u64> {
+    use std::ffi::{c_char, c_void};
+    #[link(name = "objc")]
+    // SAFETY: sel_registerName takes a C string. objc_msgSend uses the MTLDevice
+    // getter's receiver, selector and NSUInteger return ABI.
+    unsafe extern "C" {
+        fn sel_registerName(name: *const c_char) -> *const c_void;
+        #[link_name = "objc_msgSend"]
+        fn allocated_bytes(receiver: *const c_void, selector: *const c_void) -> usize;
+    }
+    let metal = {
+        // SAFETY: The as_hal guard keeps the borrowed device alive. No resource is mutated or destroyed.
+        unsafe { device.as_hal::<wgpu::hal::api::Metal>() }?
+    };
+    let receiver = std::ptr::from_ref(&**metal.raw_device()).cast::<c_void>();
+    // SAFETY: receiver is a live MTLDevice under the guard. The selector names its
+    // currentAllocatedSize getter with the declared NSUInteger ABI.
+    unsafe {
+        let selector = sel_registerName(c"currentAllocatedSize".as_ptr());
+        (!selector.is_null()).then(|| allocated_bytes(receiver, selector) as u64)
+    }
+}
+
 impl GpuSharedContext {
+    /// Read current allocation bytes on this app's shared Metal device, not its resident footprint.
+    #[cfg(target_os = "macos")]
+    #[must_use]
+    pub fn metal_current_allocated_bytes(&self) -> Option<u64> {
+        read_metal_allocation(&self.device_errors, self.adapter.get_info().backend, || {
+            metal_device_bytes(&self.device)
+        })
+    }
+
     /// This context's device generation.
     #[must_use]
     pub fn generation(&self) -> u64 {

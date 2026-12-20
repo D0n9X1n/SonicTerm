@@ -78,6 +78,21 @@ fn graphics(label: &str) -> GraphicsReading {
     }
 }
 
+/// Only an actual Metal reading adds a device row; a zero reading is not missing.
+#[test]
+fn metal_current_allocated_bytes_is_separate_from_kernel_and_requested_bytes() {
+    let mut report = fixture();
+    let original = report.render();
+    assert!(!original.contains("metal_current_allocated_bytes"));
+    for bytes in [0, 1234567] {
+        report.metal_current_allocated_bytes = Some(bytes);
+        let row = format!("  metal_current_allocated_bytes={bytes}\n");
+        let rendered = report.render();
+        assert!(rendered.contains(&row));
+        assert_eq!(rendered.replace(&row, ""), original);
+    }
+}
+
 /// A fixed two-pane report with its OS figures sampled, independent of the host.
 fn fixture() -> MemoryReport {
     let panes = [retention(4), retention(1)];
@@ -112,6 +127,7 @@ fn fixture() -> MemoryReport {
             live_fg_probe_workers: 0,
         },
         graphics: graphics("WindowId(1)"),
+        metal_current_allocated_bytes: None,
         windows: vec![WindowRow {
             label: "window 1".to_string(),
             is_report: false,

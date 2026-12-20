@@ -127,6 +127,8 @@ pub(crate) struct MemoryReport {
     pub(crate) os: OsFigures,
     /// The OS graphics figure and every renderer's requested GPU bytes, from the same cycle.
     pub(crate) graphics: GraphicsReading,
+    /// One on-demand reading of the shared Metal device, independent of the OS ledger.
+    pub(crate) metal_current_allocated_bytes: Option<u64>,
     /// Every pane's PTY queues and the reaper's fallback timing, from the same cycle.
     pub(crate) queues: super::memory_report_queues::QueueSection,
 }
@@ -315,6 +317,9 @@ impl MemoryReport {
     fn render_os_graphics(&self, text: &mut String) {
         let value = os_graphics_value(&self.graphics.os);
         push_line(text, &format!("  {}", columns("GPU (OS)", 22, &value)));
+        if let Some(bytes) = self.metal_current_allocated_bytes {
+            push_line(text, &format!("  metal_current_allocated_bytes={bytes}"));
+        }
         push_line(
             text,
             &format!(

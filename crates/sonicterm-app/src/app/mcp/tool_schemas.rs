@@ -83,10 +83,15 @@ pub(crate) fn tool_list() -> Value {
                             left out to keep the reply within its size bound. \
                             Under read 'agent' only panes an agent created are listed and readable; \
                             any other pane is refused as out_of_scope.",
-            "inputSchema": { "type": "object", "properties": {} },
+            "inputSchema": { "type": "object", "properties": {
+                "include_memory": { "type": "boolean", "default": false,
+                    "description": "Request shared device allocation bytes with read scope any." }
+            } },
             "outputSchema": {
                 "type": "object",
                 "properties": {
+                    "metal_current_allocated_bytes": { "type": ["integer", "null"], "minimum": 0,
+                        "description": "Metal device allocation, not residency. Omitted unless requested; null if unavailable." },
                     "self_pane_id": { "type": ["string", "null"] },
                     "instance_pid": { "type": "integer" },
                     "control": { "enum": ["off", "agent", "any"] },

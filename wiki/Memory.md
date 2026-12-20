@@ -587,6 +587,14 @@ compositor. The ledger does not count the legacy text and quad pipelines' instan
 buffers, which no renderer builds in production, or the test-only frame readback
 buffer.
 
+**What Metal has allocated.** On macOS, the Memory Usage report shows
+`metal_current_allocated_bytes` when the app's shared wgpu device can report
+`MTLDevice.currentAllocatedSize`. This is one reading for the device, not a
+per-window sum, resident memory or the process footprint. Do not add it to the
+OS ledgers or requested bytes. Opening or refreshing the report reads it on
+demand. A missing, stopped or non-Metal device supplies no row, not a zero.
+[The MCP server](MCP-Server) also exposes this reading on request.
+
 **What the OS charges the process.** Each platform's figure is labelled as what it is:
 
 | Platform | Source | Figures |

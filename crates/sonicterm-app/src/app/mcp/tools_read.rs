@@ -1,8 +1,8 @@
 //! The read tools: `list_panes`, `read_pane` and `wait_for`; `search_pane` and `command_history`
 //! live in `history.rs`.
 //!
-//! The event loop only resolves panes to handles ([`LoopCall`]); everything else here runs on
-//! the connection's worker thread: bounded parser reads, regex matching and serialization.
+//! The event loop resolves panes and optional device diagnostics. The connection worker
+//! performs bounded parser reads, regex matching and serialization.
 
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -47,7 +47,7 @@ pub(crate) fn call(
     let empty = json!({});
     let arguments = params.get("arguments").unwrap_or(&empty);
     let mut result = match name {
-        "list_panes" => list_panes(shared, caller, scope),
+        "list_panes" => list_panes(shared, caller, scope, arguments["include_memory"] == true),
         "read_pane" => read_pane_tool(shared, arguments, scope),
         "wait_for" => wait_for(shared, arguments, scope),
         "search_pane" => history::search_pane_tool(shared, arguments, scope),
@@ -88,17 +88,16 @@ pub(crate) fn resolve(
     }
 }
 
-/// `list_panes`: the loop resolves the panes; titles, directories and sizes are read here with
-/// one bounded attempt per parser.
-fn list_panes(shared: &McpShared, caller: &Caller, scope: &CallScope) -> Value {
-    let entries = match shared.ask(LoopCall::ListPanes, scope) {
-        LoopReply::Panes(entries) => entries,
+/// Resolve panes on the loop, then read their live fields under a shared parser budget.
+fn list_panes(shared: &McpShared, caller: &Caller, scope: &CallScope, memory: bool) -> Value {
+    let (entries, metal) = match shared.ask(LoopCall::ListPanes { include_memory: memory }, scope) {
+        LoopReply::Panes(entries, metal) => (entries, metal),
         LoopReply::Refused(code, message) => {
-            // When: the loop `Refused` the request, its `code` and `message` are the result.
+            // When: Refused carries the loop's reason, preserve its code and message for the client.
             return tool_error(code, &message);
         }
         _ => {
-            // When: the `ask` answered with any other `LoopReply`, it does not fit the question.
+            // When: the ask answered with another LoopReply, it cannot supply a pane listing.
             return tool_error("internal", "unexpected reply");
         }
     };
@@ -108,21 +107,24 @@ fn list_panes(shared: &McpShared, caller: &Caller, scope: &CallScope) -> Value {
     // One byte budget for every pane's program-supplied text, so many long values share it.
     let mut text_budget = ReplyBudget::new();
     let status_text = shared.program_status_text();
+    // Use one scope for the reply budget, the reported permission and the optional field.
+    let read = shared.read();
     let live = |session| shared.sessions.contains(session);
     let self_pane = caller.self_pane.filter(|id| entries.iter().any(|entry| entry.pane_id == *id));
     let listing = |panes: Vec<Value>, partial: bool, truncated_panes: usize| {
-        tool_result(
-            &format!("{} pane(s)", panes.len()),
-            json!({
-                "self_pane_id": self_pane.map(|id| id.to_string()),
-                "instance_pid": std::process::id(),
-                "control": super::lifecycle::control_name(shared.control()),
-                "read": shared.read().as_str(),
-                "partial": partial,
-                "truncated_panes": truncated_panes,
-                "panes": panes,
-            }),
-        )
+        let mut content = json!({
+            "self_pane_id": self_pane.map(|id| id.to_string()),
+            "instance_pid": std::process::id(),
+            "control": super::lifecycle::control_name(shared.control()),
+            "read": read.as_str(),
+            "partial": partial,
+            "truncated_panes": truncated_panes,
+            "panes": panes,
+        });
+        if memory && read == super::McpRead::Any {
+            content["metal_current_allocated_bytes"] = json!(metal);
+        }
+        tool_result(&format!("{} pane(s)", panes.len()), content)
     };
     // The whole result stays within its bound: the result without panes, with `false` and every
     // count at its widest (the summary's digits added), leaves the room the pane records may take.

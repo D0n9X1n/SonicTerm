@@ -324,7 +324,7 @@ fn local_view_release_and_mcp_request_keep_independent_credits_in_either_order()
             } else {
                 assert_eq!(event, UserEvent::McpRequest);
                 app.drain_mcp_requests();
-                assert!(matches!(answer.try_recv(), Ok(LoopReply::Panes(_))));
+                assert!(matches!(answer.try_recv(), Ok(LoopReply::Panes(_, None))));
                 assert!(wake_pending(&shared));
                 shared.wake_for_backlog();
                 assert!(!wake_pending(&shared));
@@ -479,7 +479,7 @@ fn request(
 ) -> (LoopRequest, std::sync::mpsc::Receiver<LoopReply>) {
     let (reply, answer) = sync_channel(1);
     let request = LoopRequest {
-        call: LoopCall::ListPanes,
+        call: LoopCall::ListPanes { include_memory: false },
         generation,
         deadline,
         closed: Arc::new(AtomicBool::new(closed)),
@@ -584,7 +584,7 @@ fn the_loop_resolves_panes_for_a_connection() {
         let shared = Arc::clone(&shared);
         std::thread::spawn(move || {
             let call = super::super::CallScope::admit(&shared, &Arc::new(AtomicBool::new(false)));
-            shared.ask(LoopCall::ListPanes, &call)
+            shared.ask(LoopCall::ListPanes { include_memory: false }, &call)
         })
     };
     // Without an event-loop proxy the test plays the loop: wait for the request, then drain.
@@ -593,7 +593,7 @@ fn the_loop_resolves_panes_for_a_connection() {
         std::thread::sleep(Duration::from_millis(5));
     }
     app.drain_mcp_requests();
-    let LoopReply::Panes(entries) = asker.join().unwrap() else {
+    let LoopReply::Panes(entries, None) = asker.join().unwrap() else {
         panic!("expected panes");
     };
     let ids: Vec<u64> = entries.iter().map(|entry| entry.pane_id).collect();

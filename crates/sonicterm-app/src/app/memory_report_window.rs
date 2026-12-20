@@ -792,6 +792,7 @@ impl App {
             },
             snapshot,
             graphics,
+            metal_current_allocated_bytes: self.metal_current_allocated_bytes(),
             windows,
             panes,
             roots,

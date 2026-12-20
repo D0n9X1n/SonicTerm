@@ -4,7 +4,27 @@ use super::{App, UserEvent};
 use sonicterm_gpu::core::{GpuRenderer, GpuSharedContext};
 use winit::event_loop::EventLoopProxy;
 
+#[cfg(test)]
+thread_local! {
+    // Count event-loop calls even on headless hosts where no device can answer.
+    pub(super) static METAL_QUERIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl App {
+    /// Query one committed device only on demand, never once per window or pane.
+    pub(super) fn metal_current_allocated_bytes(&self) -> Option<u64> {
+        #[cfg(test)]
+        METAL_QUERIES.set(METAL_QUERIES.get() + 1);
+        #[cfg(target_os = "macos")]
+        {
+            self.shared_gpu_context()?.metal_current_allocated_bytes()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    }
+
     /// Return the committed recovery context, or select a live renderer before it is registered.
     pub(super) fn shared_gpu_context(&self) -> Option<GpuSharedContext> {
         if let Some(recovery) = &self.services.gpu_recovery {

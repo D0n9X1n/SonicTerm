@@ -337,6 +337,55 @@ fn split_quiet(app: &mut App) -> u64 {
     pane_id
 }
 
+/// Agent scope must neither query nor disclose device-wide memory, even with a readable pane.
+/// The same headless app under Any must reach the getter once, proving the counter is live.
+#[test]
+fn metal_current_allocated_bytes_is_not_queried_or_listed_for_agent_read() {
+    use crate::app::shared_gpu::METAL_QUERIES;
+    use sonicterm_cfg::config::McpRead;
+
+    let mut app = app();
+    let helper = app.__test_seed_tab("helper");
+    app.main_mut().unwrap().panes.get_mut(&helper).unwrap().creator =
+        crate::app::mcp::agents::PaneOwner::agent_if(true);
+    let shared = install(&mut app, McpControl::Agent);
+    let arguments = json!({"include_memory": true});
+    let field = "metal_current_allocated_bytes";
+    shared.set_read(McpRead::Any);
+    METAL_QUERIES.set(0);
+    let full = call_through_loop(&mut app, &shared, "list_panes", arguments.clone(), |_| {});
+    assert_eq!(full["structuredContent"].get(field), Some(&Value::Null));
+    assert_eq!(METAL_QUERIES.replace(0), 1);
+
+    shared.set_read(McpRead::Agent);
+    let limited = call_through_loop(&mut app, &shared, "list_panes", arguments, |_| {});
+    assert_eq!(limited["isError"], false);
+    assert_eq!(limited["structuredContent"]["read"], "agent");
+    assert_eq!(listed(&limited, helper)["agent_owned"], true);
+    assert_eq!(METAL_QUERIES.get(), 0, "Agent must not call the device getter");
+    assert!(limited["structuredContent"].get(field).is_none(), "omit the field, even when null");
+}
+
+/// The opt-in diagnostic is app-wide, not a pane field. A headless app has no device; the
+/// requested field must be explicitly null without changing ordinary pane listing replies.
+#[test]
+fn metal_current_allocated_bytes_is_opt_in_and_missing_without_a_renderer() {
+    let mut app = app();
+    app.__test_seed_tab("user");
+    let shared = install(&mut app, McpControl::Agent);
+    shared.set_read(sonicterm_cfg::config::McpRead::Any);
+    let field = "metal_current_allocated_bytes";
+    for arguments in [json!({}), json!({"include_memory": false}), json!({"include_memory": true})]
+    {
+        let requested = arguments["include_memory"] == true;
+        let reply = call_through_loop(&mut app, &shared, "list_panes", arguments, |_| {});
+        assert_eq!(reply["isError"], false);
+        let content = &reply["structuredContent"];
+        assert_eq!(content.get(field), requested.then_some(&Value::Null));
+        assert!(content["panes"][0].get(field).is_none());
+    }
+}
+
 /// The listed pane with `pane_id` in a `list_panes` result.
 fn listed(result: &Value, pane_id: u64) -> Value {
     let wanted = pane_id.to_string();
