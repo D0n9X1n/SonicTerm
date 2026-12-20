@@ -20,8 +20,7 @@
 //!    and inspect its token elevation. A batch entry point reuses one process
 //!    snapshot and ancestry index for every visible tab that needs a refresh.
 //!
-//! Returns typed process identity and privilege state; the preserved
-//! `(pid, normalized_name)` API remains available to identity-only callers.
+//! Returns typed process identity and privilege state.
 //!
 //! Failures (process gone, ACL denies query, ntdll returns an unexpected
 //! status, etc.) all collapse to `None`; the tab title just falls back to

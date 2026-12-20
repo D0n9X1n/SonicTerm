@@ -702,7 +702,7 @@ without this key-chord guard.
 
 A queued redraw from a closed pane contains only `WindowId`. If that window
 still exists, it may request one harmless extra frame. If the id is stale, the
-event loop ignores it. The removed pane can no longer contribute `PaneRender`.
+event loop ignores it. The removed pane can no longer contribute a `FramePane`.
 
 ### Clean process exit
 
