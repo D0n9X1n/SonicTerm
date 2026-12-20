@@ -241,9 +241,11 @@ fn pointer_button(
 }
 
 fn render_window(app: &mut App, active: &ActiveEventLoop, window_id: WindowId) {
-    // A synthetic redraw can defer on live PTY locks; retry dispatch, not the flash or pixel assertions.
     let started = Instant::now();
     loop {
+        // This probe has no event proxy to deliver the split worker's ready view.
+        // Adopt outside redraw on each retry, since the worker can still be publishing.
+        app.__test_install_local_views(window_id).expect("install focus split views");
         assert!(app.__test_set_window_last_render(window_id, started - Duration::from_secs(1)));
         ApplicationHandler::window_event(app, active, window_id, WindowEvent::RedrawRequested);
         if app.__test_window_last_render(window_id).is_some_and(|rendered| rendered >= started) {
