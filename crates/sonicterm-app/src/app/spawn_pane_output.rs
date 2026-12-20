@@ -97,7 +97,7 @@ impl OutputFlush {
     /// Decide after a batch has been parsed and published.
     ///
     /// A reset anywhere in the batch flushes at once; an open update holds until its deadline;
-    /// otherwise output flushes on size or age, or joins an outstanding event.
+    /// otherwise foreground input, size, age or an outstanding event can prompt a flush.
     // Ordering: output_outstanding is a Relaxed hint; only the AcqRel swap in send_output_redraw
     // establishes coverage. An acknowledgement racing this hint causes a fresh send.
     pub(in crate::app) fn after_batch(
@@ -106,6 +106,13 @@ impl OutputFlush {
         now: Instant,
         send: impl FnOnce(),
     ) {
+        // Spend even on a held batch: its reset or timeout owns publication. Never let the
+        // same input accelerate unrelated output after synchronization ends.
+        let interactive = self
+            .sync_latch
+            .batch_read
+            .take()
+            .is_some_and(|received| handles.change_signal.take_input_flush(received));
         if self.sync_latch.reset_pending {
             // When: `reset_pending` latched a reset in any section, the published batch flushes now.
             send();
@@ -138,9 +145,9 @@ impl OutputFlush {
             };
             self.redraw_probe.note_redraw(crate::app::PTY_REDRAW_QUIESCENT, reason);
             self.clear_pending();
-        } else if handles.output_outstanding.load(Ordering::Relaxed) {
-            // When: output_outstanding is set, publish this tail to the token before parking
-            // instead of waking after quiet to announce bytes the queued event already covers.
+        } else if interactive || handles.output_outstanding.load(Ordering::Relaxed) {
+            // When: interactive output needs a view before quiet, or output_outstanding can
+            // already carry this tail, publish through the same single-credit token.
             send();
             self.clear_pending();
         } else {

@@ -873,9 +873,9 @@ App. The answers, in the order they are decided: the gate off `GateOff`; an unkn
 `NoPane`; another token `Mismatch`; a second transfer `AlreadyTaken`; an arming that owned
 no timeline `NotRecorded`, before any check of the take; a watch not yet taken
 `NotTaken`; and a take that did not freeze the record, because its timeline ended before
-it, `NotRecorded`. A pane created
-while the gate is on has its PTY reader stamp each chunk with the instant its native read
-returned; that stamp is the record's read.
+it, `NotRecorded`. App PTYs stamp each chunk when its native read returns, before
+queueing, to order it against foreground writes. Only the enabled watch records that
+stamp in its timeline. Turning off counters does not turn off the reader's clock.
 
 The harness binds each credited sample to the one watched dispatch whose entry and
 return lie inside the credited forward, validates the raw record, and writes the

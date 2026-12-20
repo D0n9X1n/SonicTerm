@@ -463,13 +463,27 @@ impl App {
     ) -> bool {
         let source =
             if physical.is_some() { PtyInputSource::Keyboard } else { PtyInputSource::Ime };
-        let mut demand = self.input_demand(owner, pane_id, &bytes);
+        // Publication need not predict a visible insertion. Only the separate verified edit
+        // can bypass frame pacing; neither hint proves what a shell printed.
+        let mut demand = None;
+        let flush = self.input_source(owner, pane_id).filter(|_| !bytes.is_empty()).map(|pane| {
+            let now = self.dispatch_now();
+            demand = self.input_demand(owner, pane_id, pane, &bytes, now);
+            let (stamp, previous) = pane.change_signal.arm_input_flush(now);
+            (Arc::clone(&pane.change_signal), stamp, previous)
+        });
         let queued = self.submit_discrete(pane_id, bytes, source, &mut demand);
         if queued {
             // A successful control write also supersedes any earlier, still pending edit.
             if let Some(window) = self.registry.windows.get_mut(&owner) {
+                window.redraw.priority.replace_flush(
+                    flush.map(|(signal, stamp, _)| (Arc::downgrade(&signal), stamp)),
+                );
                 window.accepted_source(demand, physical);
             }
+        } else if let Some((signal, stamp, previous)) = flush {
+            // When: flush was armed but the queue refused this write, preserve any unspent earlier hint.
+            signal.restore_input_flush(stamp, previous);
         }
         queued
     }

@@ -109,7 +109,7 @@ impl App {
         {
             window.focus_window();
         }
-        self.registry.frontmost_window = Some(report_id);
+        self.registry.set_frontmost(Some(report_id));
         self.refresh_memory_report();
     }
 
@@ -294,7 +294,7 @@ impl App {
             title,
         );
         self.insert_window_registered(window_id, state);
-        self.registry.frontmost_window = Some(window_id);
+        self.registry.set_frontmost(Some(window_id));
     }
 
     /// Take a fresh sample: counted figures now, OS figures from the one sampling worker.
@@ -546,7 +546,7 @@ impl App {
             // When: `frontmost_window` is another window, focus does not need repairing.
             return;
         }
-        self.registry.frontmost_window = self.memory_report_redirect_target();
+        self.registry.set_frontmost(self.memory_report_redirect_target());
         if let Some(window) = self
             .registry
             .frontmost_window

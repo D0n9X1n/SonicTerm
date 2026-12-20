@@ -53,6 +53,8 @@ impl WindowRedrawState {
     /// ticks, readiness is dropped, and a stored `Link` is cleared; a stored `Timer` is not the link's.
     // Ordering: link_generation Release publishes the bump before the native target's Acquire read posts a tick.
     pub(super) fn invalidate_link_pacing(&mut self) {
+        // Suppression ends foreground ownership even without a native focus-loss event.
+        self.priority.invalidate();
         self.link_generation.fetch_add(1, Ordering::Release);
         self.link_live = None;
         if let Some(generation) = self.link_permit.take() {
@@ -253,8 +255,6 @@ impl App {
         self.software_render_degrade = degrade;
         if turning_on {
             for window in self.registry.windows.values_mut() {
-                // A hardware privilege cannot survive a round trip through software rendering.
-                window.redraw.priority.invalidate();
                 window.redraw.invalidate_link_pacing();
             }
         }

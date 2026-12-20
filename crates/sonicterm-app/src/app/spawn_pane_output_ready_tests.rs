@@ -199,6 +199,88 @@ fn adaptive_pty_outstanding_tail_is_covered_before_the_quiet_wait() {
     assert_eq!(sends, [echo_window(), echo_window()]);
 }
 
+/// A buffered read can be older than the input even when dequeued later. Conversely the
+/// next ready read may arrive after the worker has already sampled its turn clock.
+#[test]
+fn foreground_echo_uses_native_read_order_not_dequeue_order() {
+    let (_pane, handles) = pane_and_worker_handles();
+    let base = test_base();
+    let input = base + Duration::from_nanos(1_500_500);
+    let before = input - Duration::from_nanos(1);
+    let after = input + Duration::from_nanos(1);
+    let mut observed = Vec::new();
+    for (read_at, dequeued) in [(before, after), (after, before)] {
+        let mut flush = OutputFlush::new(1, &handles);
+        handles.change_signal.arm_input_flush(input);
+        flush.receive(1, dequeued);
+        publish_pane_vt_batch_with(
+            &handles,
+            b"a",
+            Some(read_at),
+            &mut None,
+            &mut flush.sync_latch,
+            |_| None,
+            |_| {},
+            || after,
+            |_| {},
+        );
+        let mut sent = false;
+        flush.after_batch(&handles, after, || sent = true);
+        observed.push((sent, handles.change_signal.take_input_flush(after)));
+    }
+    assert_eq!(observed, [(false, true), (true, false)]);
+}
+
+/// The latest write buys one flush, not an unpaced stream. A pending older read cannot
+/// take it, and a synchronized batch spends it without publishing a partial update.
+#[test]
+fn foreground_echo_flush_is_single_use_and_respects_synchronized_output() {
+    let (_pane, handles) = pane_and_worker_handles();
+    let mut flush = OutputFlush::new(1, &handles);
+    let base = test_base();
+    let input = base + Duration::from_millis(1);
+    let mut sends = Vec::new();
+    handles.change_signal.arm_input_flush(base);
+    handles.change_signal.arm_input_flush(input);
+    worker_step(&handles, &mut flush, b"older", base, &mut sends);
+    assert!(sends.is_empty());
+    worker_step(&handles, &mut flush, b"edit", input, &mut sends);
+    assert_eq!(sends, [2]);
+    worker_step(&handles, &mut flush, b"tail", input, &mut sends);
+    assert_eq!(sends, [2]);
+    assert_eq!(flush.wait(input), crate::app::PTY_REDRAW_QUIESCENT);
+    handles.change_signal.arm_input_flush(input);
+    worker_step(&handles, &mut flush, b"\x1b[?2026hheld", input, &mut sends);
+    assert_eq!(sends, [2]);
+    worker_step(&handles, &mut flush, b"\x1b[?2026l", input, &mut sends);
+    assert_eq!(sends, [2, 5]);
+    worker_step(&handles, &mut flush, b"more", input, &mut sends);
+    assert_eq!(sends, [2, 5]);
+    assert_eq!(flush.wait(input), crate::app::PTY_REDRAW_QUIESCENT);
+}
+
+/// A silent write expires without scheduling work. A refusal can restore a prior write,
+/// but cannot revive a hint already consumed by a concurrent worker.
+#[test]
+fn foreground_echo_expiry_and_refusal_preserve_the_latest_unspent_write() {
+    let (pane, handles) = pane_and_worker_handles();
+    let signal = &pane.change_signal;
+    let base = test_base();
+    signal.arm_input_flush(base);
+    assert!(!handles.change_signal.take_input_flush(base + SYNC_OUTPUT_TIMEOUT));
+    let (older, _) = signal.arm_input_flush(base);
+    let later = base + Duration::from_millis(1);
+    let (refused, previous) = signal.arm_input_flush(later);
+    assert_eq!(previous, older);
+    signal.restore_input_flush(refused, previous);
+    assert!(handles.change_signal.take_input_flush(base));
+    signal.arm_input_flush(base);
+    let (refused, previous) = signal.arm_input_flush(later);
+    assert!(handles.change_signal.take_input_flush(later));
+    signal.restore_input_flush(refused, previous);
+    assert!(!handles.change_signal.take_input_flush(later));
+}
+
 /// A refused send and a suppressed send are not notifications. The high-water mark
 /// samples the bounded backlog after each receive and must not be counted as a delta.
 #[test]

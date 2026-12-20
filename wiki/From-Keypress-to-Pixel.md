@@ -307,6 +307,11 @@ Each read retains its own echo timestamp and publishes one completed generation.
 
 Outside a synchronized-output hold, the worker coalesces redraw requests:
 
+- A foreground hardware terminal's keyboard or IME write can flush the next
+  nonempty batch received by the active pane within 150 ms. Only the latest hint
+  counts. The native read time, not the dequeue time, determines eligibility.
+  An input redraw does not cancel the hint. Losing focus, covering or hiding the
+  window does. It stores no text, wakes no worker and does not prove an echo.
 - If a pane event is outstanding, the worker publishes the tail to that event
   without a quiet wait. If acknowledgement wins the race, it sends a fresh event.
 

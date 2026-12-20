@@ -200,7 +200,7 @@ impl App {
             .detach_for_tear_out(origin, source_idx)
             .ok_or(TransferError::SourceIndexOutOfBounds)?;
         transaction.attach(self, target, target_idx)?;
-        self.registry.frontmost_window = Some(target);
+        self.registry.set_frontmost(Some(target));
         if let Some(window) =
             self.registry.windows.get(&target).and_then(|state| state.window.as_ref())
         {

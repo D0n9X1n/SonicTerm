@@ -16,6 +16,8 @@ pub(crate) struct PaneSignal {
     state: Mutex<SignalState>,
     /// Woken, all at once, after each announcement.
     changed: Condvar,
+    /// Latest foreground write, in nanoseconds from the shared clock plus one. Zero means unarmed.
+    input_flush: AtomicU64,
     /// Capture and receipt service share a ticket but cannot cancel one another's retry.
     local_waiting: AtomicU8,
     /// Zero while no release event is in flight. Tickets distinguish duplicate events and pane reuse.
@@ -40,6 +42,38 @@ const CLEARANCE: u8 = 2;
 const CLOSED: u8 = 4;
 
 impl PaneSignal {
+    /// Arm before submission so even a synchronous echo can see the hint. No input is retained.
+    pub(super) fn arm_input_flush(&self, at: Instant) -> (u64, u64) {
+        // Native reads can straddle the write within one microsecond. Preserve the clock's
+        // native resolution and check pre-origin reads separately when consuming the hint.
+        let origin = *super::sync_clock::ORIGIN.get_or_init(|| at);
+        let elapsed = at.saturating_duration_since(origin);
+        let stamp = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX).saturating_add(1);
+        (stamp, self.input_flush.swap(stamp, Ordering::SeqCst))
+    }
+
+    /// Restore a refused write or revoke a focus lease only if the worker has not spent it.
+    pub(super) fn restore_input_flush(&self, stamp: u64, previous: u64) {
+        let _ =
+            self.input_flush.compare_exchange(stamp, previous, Ordering::SeqCst, Ordering::SeqCst);
+    }
+
+    /// Spend one hint only on a batch received after the write. Expiry needs no wake or timer.
+    pub(super) fn take_input_flush(&self, received: Instant) -> bool {
+        let stamp = self.input_flush.load(Ordering::SeqCst);
+        if stamp == 0 {
+            // When: stamp is zero, streaming output needs no clock conversion or exchange.
+            return false;
+        }
+        let written = super::sync_clock::origin() + std::time::Duration::from_nanos(stamp - 1);
+        let Some(age) = received.checked_duration_since(written) else {
+            // When: received predates the write, keep the hint for a subsequent batch.
+            return false;
+        };
+        self.input_flush.compare_exchange(stamp, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+            && age < super::spawn_pane::SYNC_OUTPUT_TIMEOUT
+    }
+
     /// Arm before probing the parser: a concurrent release either sees demand or precedes the probe.
     pub(super) fn arm_local_view(&self) {
         self.local_waiting.fetch_or(CAPTURE, Ordering::SeqCst);

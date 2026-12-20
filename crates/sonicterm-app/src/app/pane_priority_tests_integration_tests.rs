@@ -272,6 +272,142 @@ fn install(app: &mut App, pane_id: u64, key: ViewKey) {
     assert!(Arc::downgrade(taken.request()).ptr_eq(&pane.publication.requested_view().unwrap()));
 }
 
+struct Link;
+impl crate::app::display_link::DisplayLinkSource for Link {
+    fn set_running(&mut self, _: bool) {}
+    fn set_preferred_period(&mut self, _: Duration) {}
+}
+
+// Two admitted writes can share a clock reading. Replacing the lease must preserve the
+// new stamp on the same signal, and must retire it when another source takes over.
+#[test]
+fn foreground_echo_replacement_at_the_same_instant_tracks_the_new_source() {
+    let mut priority = PanePriority::default();
+    let first = Arc::new(PaneSignal::default());
+    let second = Arc::new(PaneSignal::default());
+    let now = test_base();
+    for signal in [&first, &second, &second] {
+        let (stamp, _) = signal.arm_input_flush(now);
+        priority.replace_flush(Some((Arc::downgrade(signal), stamp)));
+    }
+    assert!(!first.take_input_flush(now));
+    assert!(second.take_input_flush(now));
+}
+
+// Geometry drift invalidates the visual prediction, not the accepted foreground write.
+#[test]
+fn foreground_echo_own_redraw_can_reject_a_visual_edit_without_cancelling_the_flush() {
+    if isolated() {
+        return;
+    }
+    let (mut app, windows) = private_input_test_windows();
+    let (owner, pane_id) = windows[0];
+    let base = test_base();
+    let (key, _worker) = prepare(&mut app, owner, pane_id, base);
+    install(&mut app, pane_id, key);
+    press(&mut app, owner, pane_id);
+    app.registry.pane(pane_id).unwrap().display_changed();
+    app.mark_window_redraw(owner, RedrawCause::Input);
+    assert!(admit_installed(&mut app, owner));
+    assert_eq!(priority(&app, owner), (false, false));
+    assert!(app.registry.pane(pane_id).unwrap().change_signal.take_input_flush(base));
+}
+
+// At exactly one period since presentation, an idle link can lead without a tick.
+// With the same clock and an existing pacing request the edit waits for that permit.
+#[test]
+fn foreground_echo_link_idle_and_pending_at_the_same_period_boundary() {
+    if isolated() {
+        return;
+    }
+    let (mut app, windows) = private_input_test_windows();
+    for ((owner, pane_id), pending) in windows.into_iter().zip([false, true]) {
+        let base = test_base();
+        let (key, mut worker) = prepare(&mut app, owner, pane_id, base);
+        install(&mut app, pane_id, key);
+        app.install_display_link(owner, Box::new(Link));
+        if pending {
+            set_fake_now(at_ms(base, 1));
+            app.mark_window_redraw(owner, RedrawCause::Output);
+            assert!(!admit_installed(&mut app, owner));
+            app.sync_display_links();
+        }
+        set_fake_now(at_ms(base, 10));
+        press(&mut app, owner, pane_id);
+        output(&app, pane_id, b"a");
+        publish(&mut app, pane_id, &mut worker, key, 1);
+        install(&mut app, pane_id, key);
+        app.mark_window_redraw(owner, RedrawCause::Output);
+        assert_eq!(admit_installed(&mut app, owner), !pending, "pending={pending}");
+        if pending {
+            assert!(priority(&app, owner).0);
+            let live = app.registry.windows[&owner].redraw.link_live.unwrap();
+            app.handle_display_link_tick(owner, live, fake_now());
+            assert!(admit_installed(&mut app, owner));
+        }
+        assert!(!priority(&app, owner).0);
+    }
+}
+
+// A focused edit following a sibling's tick is not an extra drawable. Newer publications
+// share the next tick, which presents the latest generation of both panes together.
+#[test]
+fn foreground_echo_shares_the_next_display_link_slot_with_streaming_publications() {
+    if isolated() {
+        return;
+    }
+    let (mut app, windows) = private_input_test_windows();
+    for (owner, sibling) in windows.into_iter().take(2) {
+        let active = split(&mut app, owner, sibling);
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        let change = window.begin_pane_focus_change(active).unwrap();
+        window.finish_pointer_pane_focus_change(change);
+        let base = test_base();
+        let (peer_key, mut peer) = prepare(&mut app, owner, sibling, base);
+        install(&mut app, sibling, peer_key);
+        let (key, mut worker) = prepare(&mut app, owner, active, base);
+        install(&mut app, active, key);
+        app.install_display_link(owner, Box::new(Link));
+        let mut presented = 0;
+        for generation in 1..=6 {
+            set_fake_now(at_ms(base, generation + 8));
+            output(&app, sibling, b"s");
+            publish(&mut app, sibling, &mut peer, peer_key, generation);
+            install(&mut app, sibling, peer_key);
+            app.mark_window_redraw(owner, RedrawCause::Output);
+            if generation == 3 {
+                press(&mut app, owner, active);
+                output(&app, active, b"a");
+                publish(&mut app, active, &mut worker, key, 1);
+                install(&mut app, active, key);
+            }
+            if generation == 2 {
+                let live = app.registry.windows[&owner].redraw.link_live.unwrap();
+                app.handle_display_link_tick(owner, live, fake_now());
+            }
+            if admit_installed(&mut app, owner) {
+                let snapshot = app.snapshot_window_redraw_at(owner, fake_now()).unwrap();
+                app.complete_window_redraw(owner, &snapshot, FrameSettlement::Presented);
+                presented += 1;
+            }
+            app.sync_display_links();
+        }
+        assert_eq!(presented, 1, "one presentation in the display interval");
+        assert!(priority(&app, owner).0);
+        set_fake_now(at_ms(base, 20));
+        let live = app.registry.windows[&owner].redraw.link_live.unwrap();
+        app.handle_display_link_tick(owner, live, fake_now());
+        assert!(admit_installed(&mut app, owner));
+        assert!(!priority(&app, owner).0);
+        let outer = sonicterm_ui::pane::Rect::new(0.0, 0.0, 800.0, 480.0);
+        let frame = app.capture_display_frame(owner, outer).unwrap().unwrap();
+        assert_eq!(frame.entries.len(), 2);
+        for entry in &frame.entries {
+            assert_eq!(entry.view.output_generation, if entry.id == active { 1 } else { 6 });
+        }
+    }
+}
+
 // At the same instant and with the same edit, only UI installation permits early admission.
 // Neither owner may collect live sources, start a callback or acknowledge output here.
 #[test]

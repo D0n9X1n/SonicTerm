@@ -189,7 +189,7 @@ pub(super) fn published_sync(handles: &PaneVtHandles) -> (u64, Option<Instant>, 
 
 /// Run one batch as the VT worker does: note it, parse and publish it through the production
 /// publisher with the worker's latch, then take the flush decision. One instant, `at`, is both the
-/// publication's clock (the deadline) and the decision's. Each send records the
+/// native read stamp and the clock for publication and the decision. Each send records the
 /// output generation it observed, so a test can tell whether the batch was published first.
 pub(super) fn worker_step(
     handles: &PaneVtHandles,
@@ -202,7 +202,7 @@ pub(super) fn worker_step(
     publish_pane_vt_batch_with(
         handles,
         bytes,
-        None,
+        Some(at),
         &mut None,
         &mut flush.sync_latch,
         |_| None,

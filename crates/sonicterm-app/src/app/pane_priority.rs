@@ -33,6 +33,8 @@ impl RedrawCandidate {
 #[derive(Default)]
 pub(super) struct PanePriority {
     pending: Option<Demand>,
+    /// Cancel a pending publication hint on focus loss without keeping a moved pane alive.
+    flush_source: Option<(Weak<PaneSignal>, u64)>,
     /// Only a sole, unambiguous held route may renew a press. Never retain the key itself.
     press: Option<(u64, u64, u64)>,
     last_attempt: Option<Instant>,
@@ -192,10 +194,31 @@ impl PanePriority {
         self.press = None;
     }
 
-    /// The owner or active pane changed; later return to the same pane must not revive a request.
-    pub(super) fn invalidate(&mut self) {
+    /// Revoke a different source before releasing its lease. Repeated writes to the same
+    /// signal already replaced its stamp, even at the same clock instant.
+    pub(super) fn replace_flush(&mut self, next: Option<(Weak<PaneSignal>, u64)>) {
+        let old = self
+            .flush_source
+            .take()
+            .filter(|(source, _)| !next.as_ref().is_some_and(|(new, _)| source.ptr_eq(new)));
+        if let Some((signal, stamp)) =
+            old.and_then(|(source, stamp)| source.upgrade().map(|signal| (signal, stamp)))
+        {
+            signal.restore_input_flush(stamp, 0);
+        }
+        self.flush_source = next;
+    }
+
+    /// A stale visual prediction cannot spend a frame slot but does not undo a PTY write.
+    pub(super) fn invalidate_edit(&mut self) {
         self.pending = None;
         self.press = None;
+    }
+
+    /// Losing the source revokes both the visual edit and the worker's publication hint.
+    pub(super) fn invalidate(&mut self) {
+        self.replace_flush(None);
+        self.invalidate_edit();
     }
 }
 
@@ -228,13 +251,8 @@ impl App {
             && self.accessibility.get(&owner).is_none_or(|state| state.focus.is_none())
     }
 
-    /// The committed generation must still match at queue submission, after motion merging.
-    pub(super) fn input_demand(
-        &self,
-        owner: WindowId,
-        pane_id: u64,
-        bytes: &[u8],
-    ) -> Option<Demand> {
+    /// Identify the sole live source, even for IME and media edits that cannot bypass pacing.
+    pub(super) fn input_source(&self, owner: WindowId, pane_id: u64) -> Option<&PaneState> {
         if self.registry.frontmost_window != Some(owner)
             || self.software_render_degrade
             || !self.priority_terminal(owner)
@@ -248,7 +266,20 @@ impl App {
             // When: pane_id is a broadcast destination, its output cannot borrow the source's priority.
             return None;
         }
-        let pane = window.panes.get(&pane_id)?;
+        window.panes.get(&pane_id)
+    }
+
+    /// The committed generation must still match at queue submission, after motion merging.
+    pub(super) fn input_demand(
+        &self,
+        owner: WindowId,
+        pane_id: u64,
+        pane: &PaneState,
+        bytes: &[u8],
+        accepted_at: Instant,
+    ) -> Option<Demand> {
+        let window = self.registry.windows.get(&owner)?;
+        let tab = window.tab_states.get(window.tabs.active_index())?;
         if pane.inline_images.has_images() {
             // When: inline_images may cover the edit, leave this input on ordinary pacing.
             return None;
@@ -260,7 +291,7 @@ impl App {
             activation: window.tabs.activation(),
             tree_revision: tab.tree.revision(),
             request,
-            accepted_at: self.dispatch_now(),
+            accepted_at,
             watermark: view.output_generation,
             edit: VisibleEdit::capture(&view.payload, bytes)?,
         })

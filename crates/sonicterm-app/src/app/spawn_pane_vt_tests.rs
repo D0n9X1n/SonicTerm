@@ -455,35 +455,31 @@ fn a_new_worker_handle_resumes_from_the_recorded_facts() {
     assert!(!trace.pre_present, "the recorded appearance is not re-read as pre-present");
 }
 
-/// A new pane's reader stamps output reads exactly when its frame counters are on, and the other
-/// spawn options are the launch's own: the shell, `TERM_PROGRAM` and working directory pass
-/// through.
+/// A production reader always orders output against input, independently of diagnostics.
+/// The child still receives the original launch options and its own pane identity.
 #[test]
-fn pane_spawn_options_stamp_reads_only_with_the_frame_counter_gate() {
+fn foreground_echo_pane_spawn_options_stamp_reads_without_counters() {
     let app = App::new(Theme::default(), Config::default(), Keymap::default());
     let launch = super::super::super::pane_launch::PaneLaunch {
         cwd: Some(std::path::PathBuf::from("/work")),
         ..Default::default()
     };
-    for gate in [false, true] {
-        let opts = app.pane_spawn_opts(7, &launch, gate);
-        assert_eq!(opts.diagnostic_timestamps, gate, "gate {gate}");
-        // The pane names itself to its child, so an agent inside it can find its pane; its OSC
-        // 133 token is added afterwards by `arm_shell_token`, and only for a shell.
-        let names: Vec<&str> = opts.extra_env.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, vec!["SONICTERM_PANE_ID"]);
-        assert_eq!(opts.extra_env[0].1, "7");
-        assert_eq!(opts.cwd, Some(std::path::PathBuf::from("/work")));
-        assert_eq!(opts.term_program, app.config.terminal.term_program);
-        assert!(!opts.clean_e2e, "no runtime smoke");
-    }
+    let opts = app.pane_spawn_opts(7, &launch);
+    assert!(opts.diagnostic_timestamps);
+    // The pane names itself to its child, so an agent inside it can find its pane; its OSC
+    // 133 token is added afterwards by `arm_shell_token`, and only for a shell.
+    let names: Vec<&str> = opts.extra_env.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, vec!["SONICTERM_PANE_ID"]);
+    assert_eq!(opts.extra_env[0].1, "7");
+    assert_eq!(opts.cwd, Some(std::path::PathBuf::from("/work")));
+    assert_eq!(opts.term_program, app.config.terminal.term_program);
+    assert!(!opts.clean_e2e, "no runtime smoke");
 }
 
-/// Both pane creation paths, main and child, read the gate before spawning and pass it to the PTY
-/// through the one options helper and the one launch spawn helper, then store the same counters on the pane, so no path starts a reader
-/// that disagrees with its pane. A child pane needs a native window, so this pins the source.
+/// Both creation paths use the timestamped reader options and keep the same pane counters.
+/// A child pane needs a native window, so this pins the production wiring at source.
 #[test]
-fn main_and_child_panes_take_the_read_stamp_flag_from_the_gate_before_spawning() {
+fn main_and_child_panes_use_the_same_stamped_reader_options() {
     for (name, source) in [
         (
             "spawn_pane.rs",
@@ -503,8 +499,8 @@ fn main_and_child_panes_take_the_read_stamp_flag_from_the_gate_before_spawning()
             .find("let frame_counters = self.pane_frame_counters();")
             .unwrap_or_else(|| panic!("{name} reads the gate"));
         let opts = source
-            .find("self.pane_spawn_opts(pane_id, launch, frame_counters.is_some())")
-            .unwrap_or_else(|| panic!("{name} passes the gate to the spawn options"));
+            .find("self.pane_spawn_opts(pane_id, launch)")
+            .unwrap_or_else(|| panic!("{name} uses the shared spawn options"));
         let spawn = source[opts..]
             .find("self.spawn_launch_pty(pane_id, &parser, launch, cols, rows, &shell_opts)")
             .map(|offset| opts + offset)

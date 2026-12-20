@@ -375,7 +375,10 @@ missing source never falls through to a different terminal.
 ### Redraw and wait lifecycle
 
 Outside a synchronized-output hold, the pane VT worker checks pending output
-after each batch. It flushes at 128 KiB or 8 ms, or when a quiet wait expires.
+after each batch. The latest keyboard or IME write to the foreground hardware
+terminal can flush the first nonempty batch read on the active pane within 150 ms,
+without waiting for quiet. A focus transfer, cover or hide revokes this hint.
+Otherwise it flushes at 128 KiB, at 8 ms or on a quiet timeout.
 The worker requests at most 3 ms per wait, capped by the time left in the 8 ms
 since it received the first pending nonempty batch.
 This bounds the requested wait, not when the worker wakes or an echo appears.

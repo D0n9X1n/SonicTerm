@@ -195,12 +195,14 @@ pub(in crate::app) fn set_publish_pause(pause: Option<Box<dyn FnMut()>>) {
     PUBLISH_PAUSE.with(|slot| *slot.borrow_mut() = pause);
 }
 
-/// The worker's record of synchronized-output resets across the parser sections of a batch.
+/// The worker's native read stamp and synchronized-output state across one batch's sections.
 ///
 /// Each section only sets `reset_pending`, so a reset in any section of a batch survives later
 /// sections that see none; the flush decision clears it after it has sent for the whole batch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::app) struct SyncLatch {
+    /// Native read time of the complete nonempty batch, never a worker dequeue timestamp.
+    batch_read: Option<Instant>,
     /// The parser reset count the worker has already seen.
     pub(in crate::app) seen_resets: u64,
     /// A reset arrived since the last flush decision sent.
@@ -215,7 +217,7 @@ impl SyncLatch {
     /// A latch that has seen every reset and the epoch of the pane's parser as it is now.
     pub(in crate::app) fn for_pane(handles: &PaneVtHandles) -> Self {
         let state = super::frame_counters::lock_parser(&handles.parser).synchronized_output();
-        Self { seen_resets: state.resets, reset_pending: false, epoch: state.epoch, set: state.set }
+        Self { seen_resets: state.resets, epoch: state.epoch, set: state.set, ..Self::default() }
     }
 
     /// Note the parser's state after one section; a new reset sets `reset_pending`.
@@ -576,20 +578,16 @@ impl App {
         }
     }
 
-    /// The shell spawn options for a new pane, main or child: the launch's own options, clean
-    /// startup under the runtime smoke, and output read timestamps exactly when the pane's frame
-    /// counters are on. The gate is fixed by then, so the reader's flag is fixed for its life.
-    /// The child environment names the pane (`SONICTERM_PANE_ID`), so an agent inside it can find
-    /// itself.
+    /// Main and child readers timestamp every native read for foreground flush ordering,
+    /// independently of diagnostics. The environment identifies the pane to its child.
     pub(super) fn pane_spawn_opts(
         &self,
         pane_id: u64,
         launch: &super::pane_launch::PaneLaunch,
-        frame_counters_on: bool,
     ) -> sonicterm_io::pty::ShellSpawnOpts {
         sonicterm_io::pty::ShellSpawnOpts {
             clean_e2e: self.services.runtime_smoke.is_some(),
-            diagnostic_timestamps: frame_counters_on,
+            diagnostic_timestamps: true,
             extra_env: self.pane_control_env(pane_id),
             ..launch.shell_spawn_opts(
                 self.config.terminal.term_program.clone(),
@@ -649,9 +647,8 @@ impl App {
             super::seed_parser_theme_colors(&mut parser_guard, &self.theme);
         }
         let redraw_target = Arc::new(Mutex::new(self.registry.main_window_id));
-        // The gate is read before the PTY exists, so its reader stamps reads from the first one.
         let frame_counters = self.pane_frame_counters();
-        let mut shell_opts = self.pane_spawn_opts(pane_id, launch, frame_counters.is_some());
+        let mut shell_opts = self.pane_spawn_opts(pane_id, launch);
         super::shell_token::arm_shell_token(&parser, &mut shell_opts, launch);
         let pty = match self.spawn_launch_pty(pane_id, &parser, launch, cols, rows, &shell_opts) {
             Ok(pty) => {

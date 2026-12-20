@@ -32,6 +32,227 @@ fn send(handles: &PaneVtHandles, pane_id: u64) -> Option<OutputEvent> {
     event
 }
 
+// Require the first admitted lend to carry the expected edit and settle exactly its generation.
+#[cfg(any(unix, windows))]
+fn present_echo(app: &mut App, owner: WindowId, pane_id: u64) {
+    use sonicterm_gpu::core::{FrameOutcome, PresentOutcome};
+    use sonicterm_render_model::{AckReceipt, AckRows, SnapshotSource};
+    assert!(app.admit_installed_redraw(owner));
+    let outer = sonicterm_ui::pane::Rect::new(0.0, 0.0, 800.0, 480.0);
+    let frame = app.capture_display_frame(owner, outer).unwrap().unwrap();
+    assert_eq!(frame.entries[0].view.output_generation, 1);
+    let result = app
+        .present_projected(
+            owner,
+            &frame,
+            &Default::default(),
+            &Default::default(),
+            |_, source| {
+                source.lend(|panes| {
+                    let pane = &panes[0];
+                    assert_eq!(pane.id, pane_id);
+                    assert_eq!(pane.grid.row_at_abs(0).unwrap()[0].ch, 'a');
+                    FrameOutcome {
+                        outcome: PresentOutcome::Presented,
+                        receipts: vec![AckReceipt::from_read(0, pane.id, pane.grid, AckRows::All)],
+                    }
+                })
+            },
+            |_, _| true,
+        )
+        .unwrap();
+    assert!(matches!(result, Some(PresentOutcome::Presented)));
+    assert_eq!(app.registry.pane(pane_id).unwrap().observed_output_generation, 1);
+}
+
+/// A real source write and its completed VT batch must reach the first projected redraw
+/// without a quiet timeout. The PTY has no reader feeding the parser; the test controls the echo.
+#[cfg(any(unix, windows))]
+#[test]
+fn foreground_echo_publishes_before_quiet_and_presents_on_first_redraw() {
+    use crate::app::{
+        mod_tests::{private_input_test_windows, PtySubmissions},
+        redraw::redraw_dispatch_tests::{fake_now, set_fake_now},
+    };
+    if crate::app::pty_test_support::isolated() {
+        return;
+    }
+    let (mut app, windows) = private_input_test_windows();
+    let base = test_base();
+    set_fake_now(base);
+    app.__test_set_dispatch_clock(fake_now);
+    for (owner, pane_id) in windows.into_iter().take(2) {
+        app.registry.frontmost_window = Some(owner);
+        let pane = app.registry.pane(pane_id).unwrap();
+        pane.read_identity.set_incarnation(pane.pty.as_ref().unwrap().incarnation());
+        let (active, handles, mut worker) = start(&mut app, owner);
+        assert_eq!(active, pane_id);
+        let mut flush = OutputFlush::new(pane_id, &handles);
+        let submitted = PtySubmissions::start();
+        app.handle_window_ime(owner, Ime::Commit("a".into()));
+        assert_eq!(submitted.take(), vec![(pane_id, vec![b'a'])]);
+        assert!(app.registry.windows[&owner].redraw.priority.has_pending());
+        let mut event = None;
+        flush.receive(1, base);
+        process_pane_vt_batch_and_publish(
+            &handles,
+            b"a",
+            Some(base),
+            &mut None,
+            &mut flush.sync_latch,
+            None,
+            |_| {},
+        );
+        flush.after_batch(&handles, base, || {
+            worker.flush(&handles, || event = send(&handles, pane_id));
+        });
+        let event = event.expect("the first echo must publish before the worker parks");
+        app.service_output_event(event, base);
+        present_echo(&mut app, owner, pane_id);
+        flush.on_quiet(&handles, base, || panic!("duplicate echo flush"));
+        worker.finish();
+    }
+}
+
+/// Publication is distinct from visual priority. A wide IME commit can expedite its own
+/// batch, but neither a background destination nor a pane that lost focus inherits the hint.
+#[cfg(any(unix, windows))]
+#[test]
+fn foreground_echo_flush_follows_only_the_focused_source() {
+    use crate::app::{
+        mod_tests::private_input_test_windows,
+        redraw::redraw_dispatch_tests::{fake_now, set_fake_now},
+        PtyInputSource,
+    };
+    if crate::app::pty_test_support::isolated() {
+        return;
+    }
+    let (mut app, windows) = private_input_test_windows();
+    let (owner, source) = windows[0];
+    let (child, sibling) = windows[1];
+    let base = test_base();
+    set_fake_now(base);
+    app.__test_set_dispatch_clock(fake_now);
+    app.registry.frontmost_window = Some(owner);
+    let (_, handles, _worker) = start(&mut app, owner);
+    let (_, peer, _peer_worker) = start(&mut app, child);
+    app.handle_window_ime(owner, Ime::Commit("字".into()));
+    assert!(!app.registry.windows[&owner].redraw.priority.has_pending());
+    // The input's own redraw runs before any output. It cannot cancel the worker hint.
+    assert!(app.admit_installed_redraw(owner));
+    assert!(app.write_to_pane(sibling, vec![b'a'], PtyInputSource::Ime));
+    assert!(!peer.change_signal.take_input_flush(base));
+    assert!(handles.change_signal.take_input_flush(base));
+    assert!(app.write_source_input(owner, source, vec![b'b'], None));
+    app.handle_window_focus_changed(owner, false);
+    assert!(!handles.change_signal.take_input_flush(base));
+    assert!(app.write_source_input(owner, source, vec![b'c'], None));
+    assert!(!handles.change_signal.take_input_flush(base));
+}
+
+/// Only ownership changes revoke the one-shot worker hint. Cover, hiding, programmatic
+/// focus and replacing a source must work without waiting for a native focus-loss event.
+#[cfg(any(unix, windows))]
+#[test]
+fn foreground_echo_revokes_unspent_hints_on_owner_changes() {
+    use crate::app::{
+        mod_tests::private_input_test_windows,
+        redraw::redraw_dispatch_tests::{fake_now, set_fake_now},
+    };
+    if crate::app::pty_test_support::isolated() {
+        return;
+    }
+    let (mut app, windows) = private_input_test_windows();
+    let (owner, source) = windows[0];
+    let (child, _) = windows[1];
+    let base = test_base();
+    set_fake_now(base);
+    app.__test_set_dispatch_clock(fake_now);
+    let (_, handles, _worker) = start(&mut app, owner);
+    let mut leaked = Vec::new();
+    for cause in ["cover", "hide", "focus", "report", "about", "replace"] {
+        app.registry.frontmost_window = Some(owner);
+        assert!(app.write_source_input(owner, source, vec![b'a'], None));
+        match cause {
+            "cover" => app.handle_window_occlusion(owner, true),
+            "hide" => app.hide_main_window(),
+            "focus" => app.handle_window_focus_changed(child, true),
+            "report" => {
+                app.__test_open_memory_report_window();
+            }
+            "about" => {
+                app.__test_open_about_window();
+            }
+            _ => assert!(app.write_source_input(owner, source, Vec::new(), None)),
+        }
+        if handles.change_signal.take_input_flush(base) {
+            leaked.push(cause);
+        }
+        match cause {
+            "cover" => app.handle_window_occlusion(owner, false),
+            "hide" => app.show_main_window(),
+            _ => {}
+        }
+    }
+    assert!(leaked.is_empty(), "worker hints survived {leaked:?}");
+}
+
+/// Cover revokes the early flush but not the parsed echo. Reveal must reissue demand and
+/// the next ordinary link permit must carry the new generation without another PTY read.
+#[cfg(any(unix, windows))]
+#[test]
+fn foreground_echo_reveal_uses_the_next_link_frame() {
+    use crate::app::{
+        display_link::DisplayLinkSource,
+        mod_tests::private_input_test_windows,
+        redraw::redraw_dispatch_tests::{fake_now, set_fake_now},
+        status_line::TestStripSettings,
+    };
+    struct Link;
+    impl DisplayLinkSource for Link {
+        fn set_running(&mut self, _: bool) {}
+        fn set_preferred_period(&mut self, _: Duration) {}
+    }
+    if crate::app::pty_test_support::isolated() {
+        return;
+    }
+    let (mut app, windows) = private_input_test_windows();
+    let (owner, pane_id) = windows[0];
+    let base = test_base();
+    set_fake_now(base);
+    app.__test_set_dispatch_clock(fake_now);
+    app.registry.frontmost_window = Some(owner);
+    let window = app.registry.windows.get_mut(&owner).unwrap();
+    window.test_strip_settings =
+        Some(TestStripSettings { band_view: Some(Default::default()), ..Default::default() });
+    window.redraw.monitor_period = Duration::from_millis(10);
+    let (_, handles, mut worker) = start(&mut app, owner);
+    app.install_display_link(owner, Box::new(Link));
+    let initial = app.snapshot_window_redraw_at(owner, base).unwrap();
+    app.complete_window_redraw(owner, &initial, FrameSettlement::Presented);
+    assert!(app.write_source_input(owner, pane_id, vec![b'a'], None));
+    app.handle_window_occlusion(owner, true);
+    let mut flush = OutputFlush::new(pane_id, &handles);
+    let mut sends = Vec::new();
+    super::super::spawn_pane_tests::worker_step(&handles, &mut flush, b"a", base, &mut sends);
+    assert!(sends.is_empty(), "covered output waits for quiet");
+    let wake = at_ms(base, 3);
+    set_fake_now(wake);
+    flush.on_quiet(&handles, wake, || worker.flush(&handles, || {}));
+    assert!(!app.registry.pane(pane_id).unwrap().publication.has_ready());
+    app.handle_window_occlusion(owner, false);
+    let mut event = None;
+    worker.service(&handles, || event = send(&handles, pane_id));
+    app.service_output_event(event.unwrap(), wake);
+    assert!(!app.admit_installed_redraw(owner));
+    app.sync_display_links();
+    let live = app.registry.windows[&owner].redraw.link_live.unwrap();
+    set_fake_now(at_ms(base, 10));
+    app.handle_display_link_tick(owner, live, fake_now());
+    present_echo(&mut app, owner, pane_id);
+    worker.finish();
+}
+
 /// A queued projection predates the synchronized update. Its slot must survive service one
 /// nanosecond before the published deadline, then return credit at exactly that instant.
 #[test]

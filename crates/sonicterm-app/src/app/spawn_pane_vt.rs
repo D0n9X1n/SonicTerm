@@ -70,6 +70,9 @@ pub(in crate::app) fn publish_pane_vt_batch_with<Bytes, Decode, Emit, Now, Send>
     Send: FnMut(Vec<u8>),
 {
     let nonempty = !bytes.as_ref().is_empty();
+    // A backlogged chunk can predate the write, and a ready read can postdate the turn
+    // clock. Only the reader's stamp orders the batch against foreground input.
+    sync_latch.batch_read = read_at.filter(|_| nonempty);
     process_pane_vt_batch_with(
         handles,
         bytes,

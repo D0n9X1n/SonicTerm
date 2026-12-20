@@ -228,7 +228,7 @@ impl App {
                 return;
             }
             // Child id was stale — fall through to main, clear stale.
-            self.registry.frontmost_window = None;
+            self.registry.set_frontmost(None);
         }
         let (tab_index, pane_id) = {
             let Some(window) = self.main() else {

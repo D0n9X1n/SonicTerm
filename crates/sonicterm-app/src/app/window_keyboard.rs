@@ -321,16 +321,18 @@ impl App {
         if !focused {
             self.release_window_native_keys(win_id);
         }
+        if focused {
+            self.registry.set_frontmost(Some(win_id));
+        } else if self.registry.frontmost_window == Some(win_id) {
+            // When: win_id still owns focus, clear it without cancelling a sibling's newer focus event.
+            self.registry.set_frontmost(None);
+        }
         let mut pointer_release = None;
         let mut secondary_release = None;
         let mut focus_report = None;
         if let Some(window) = self.registry.windows.get_mut(&win_id) {
             if focused {
                 window.ime_cursor_throttle.reset();
-                self.registry.frontmost_window = Some(win_id);
-            } else if self.registry.frontmost_window == Some(win_id) {
-                // When: win_id still owns focus, clear it without cancelling a sibling's newer focus event.
-                self.registry.frontmost_window = None;
             }
             window.ime.cancel();
             if !focused {
@@ -357,7 +359,10 @@ impl App {
             // A focus edge restarts the idle background trim's wait, so a window just left behind
             // is not trimmed and redrawn at once.
             window.redraw.focus_changed_at = Some((self.dispatch_clock)());
-            window.redraw.priority.invalidate();
+            if !focused {
+                // A late blur may arrive after a sibling has already taken ownership.
+                window.redraw.priority.invalidate();
+            }
             if window.test_renderer_focus_marker.is_some() {
                 window.test_renderer_focus_marker = Some(focused);
             }

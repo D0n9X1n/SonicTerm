@@ -110,8 +110,11 @@ between reads, so the last read can cross a byte or time limit. Each read keeps
 its own clipboard deadline check, parser sections, replies and publication.
 
 Outside synchronized output, a pending event can cover a new tail immediately.
-Otherwise 3 ms of quiet, 128 KiB or 8 ms of pending age triggers a flush. Every
-pane constructor uses the same host-event processor. Parser advancement and mode
+A foreground hardware terminal key or IME write can also flush the active pane's
+first nonempty batch read within 150 ms. The reader stamps the native read before
+queueing, so a buffered earlier chunk cannot take this hint. A held update consumes
+it without releasing text. Otherwise 3 ms of quiet, 128 KiB or 8 ms of pending age
+triggers a flush. Every pane constructor uses the same host-event processor. Parser advancement and mode
 snapshots run under the pane's parser lock; clipboard and command dispatch,
 inline-media decode or resize, and retained-store updates run after that lock is
 released. The worker copies the current `WindowId` under a short guard, releases

@@ -137,10 +137,10 @@ impl App {
             });
         #[cfg(not(target_os = "macos"))]
         let local_edit = false;
-        // Revoke stale input even when a higher gate defers. A guarded attempt leaves it alone.
+        // Reject stale visual predictions without revoking the worker's independent flush hint.
         let source = match foreground.then(|| window.priority_source(now)).flatten() {
             None if check_priority => {
-                window.redraw.priority.invalidate();
+                window.redraw.priority.invalidate_edit();
                 None
             }
             source => source,
@@ -158,7 +158,15 @@ impl App {
             || {
                 // Only streaming can yield to a visible edit. Save the decision for one spend on admission.
                 ready = source.is_some_and(|(demand, pane)| demand.ready(pane, candidate));
-                early = ready && window.priority_available(now, period);
+                // An edit can lead an idle display, but cannot add a second drawable between
+                // link ticks. A pending stream carries the latest installed edit on its own permit.
+                let slot_free = window.display_link.source.is_none()
+                    || (window.redraw.pacing.is_none()
+                        && window
+                            .redraw
+                            .last_present
+                            .is_none_or(|last| now.saturating_duration_since(last) >= period));
+                early = ready && slot_free && window.priority_available(now, period);
                 let input_pending = window.redraw.input_pending();
                 admission_check = window.watched_observation();
                 let output_advanced = window.visible_output_advanced();

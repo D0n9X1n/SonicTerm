@@ -597,7 +597,7 @@ impl App {
             // reaping or neighbour activation would mutate that restored window.
             return true;
         };
-        self.registry.frontmost_window = Some(win_id);
+        self.registry.set_frontmost(Some(win_id));
         self.tear_out_apply_child_source_side(src_id, index);
         tracing::info!(
             "tab torn out of child {:?} as new window; windows={}",
@@ -863,7 +863,7 @@ impl App {
         crate::app::frame_counters::request_native_redraw(&destination.window);
         // A consumed pooled window is not replaced here; the pool refills on
         // the next idle tick rather than on this path.
-        self.registry.frontmost_window = Some(win_id);
+        self.registry.set_frontmost(Some(win_id));
         Some(win_id)
     }
 }

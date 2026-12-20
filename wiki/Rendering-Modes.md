@@ -204,6 +204,9 @@ verified local edit. The active pane must still own the exact request and tab
 activation. Its installed view must show the edit at a newer output generation,
 without inline images. Priority expires after 150 ms. Early attempts are at least
 one monitor period apart; a normally admitted matching frame also consumes the edit.
+With a display link, an edit can lead only when no paced frame is pending and
+no frame has presented within one monitor period. Otherwise the next paced
+frame carries the latest edit and sibling output together.
 
 Monitor periods are refreshed for each window on
 creation/adoption, move, scale, resize, focus gain and un-occlusion; an unavailable

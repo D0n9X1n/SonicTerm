@@ -372,7 +372,7 @@ impl App {
         {
             // When: `frontmost_window` names a window `frontmost_kind` can no
             // longer classify, so the record outlived the window it points at.
-            self.registry.frontmost_window = None;
+            self.registry.set_frontmost(None);
             return true;
         }
         false
