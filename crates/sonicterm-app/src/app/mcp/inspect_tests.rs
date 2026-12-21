@@ -223,6 +223,19 @@ fn inspect_optional_kitty_metadata_matches_the_available_store() {
     }
 }
 
+/// A virtual placement draws its whole image through placeholder cells, so a source rectangle on
+/// its command must not appear as a crop the screen does not show.
+#[test]
+fn inspect_reports_no_crop_for_a_virtual_placement() {
+    let mut fixture = Fixture::new();
+    fixture.output(b"\x1b_Ga=T,U=1,f=24,s=2,v=1,c=2,r=1,i=811,p=15,x=1,w=1,q=2;AQIDBAUG\x1b\\");
+    let reply = inspect(&mut fixture);
+    let images = success(&reply)["images"].as_array().unwrap().clone();
+    let placed = images.iter().find(|image| image["placement_id"] == 15).unwrap();
+    assert_eq!(placed["virtual"], true);
+    assert!(placed.get("crop").is_none(), "{placed}");
+}
+
 /// DECSCUSR controls the requested shape and steadiness; zero restores the configured cursor.
 #[test]
 fn inspect_cursor_shape_and_blink_follow_requests_and_reset() {

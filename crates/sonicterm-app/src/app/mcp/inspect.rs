@@ -38,9 +38,11 @@ fn image_metadata(image: &InlineImage) -> Value {
         if tag.image_number != 0 {
             value["image_number"] = json!(tag.image_number);
         }
-        // A placement that draws only part of its image reports that source rectangle.
+        // Only an anchored placement draws with its source rectangle, so only it reports a crop;
+        // virtual placements slice the whole image and uploads are not drawn.
         let [left, top, width, height] = tag.source_rect;
-        if [left, top, width, height] != [0, 0, tag.source_px.0, tag.source_px.1] {
+        let anchored = matches!(tag.show, KittyShow::Anchored { .. });
+        if anchored && [left, top, width, height] != [0, 0, tag.source_px.0, tag.source_px.1] {
             value["crop"] = json!({"x":left,"y":top,"width":width,"height":height});
         }
         match tag.show {
