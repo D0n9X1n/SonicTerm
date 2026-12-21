@@ -241,6 +241,11 @@ pub(super) fn submit(
     size: Size,
     deadline: Instant,
 ) -> LoopReply {
+    if access.control == sonicterm_cfg::config::McpControl::Off {
+        // When: control is off, refuse before resolving the target, so the answer never reveals
+        // which pane ids or window indices exist.
+        return super::control_loop::Refusal::ControlOff.reply();
+    }
     let gone = || LoopReply::Refused("window_gone", "no such terminal window".into());
     let owner = match target {
         Target::Pane(pane_id) => {

@@ -347,6 +347,23 @@ fn mcp_input_resize_by_index_obeys_control_off_and_readonly() {
     }
 }
 
+// With control off, an absent or report target answers the same `control_off` as a real one,
+// so the refusal never reveals which pane ids or window indices exist.
+#[test]
+fn mcp_input_resize_with_control_off_never_reveals_targets() {
+    for arguments in [
+        json!({"window_index":99,"width_px":800,"height_px":480}),
+        json!({"pane_id":u32::MAX,"width_px":800,"height_px":480}),
+    ] {
+        let mut fixture = Fixture::new(true);
+        fixture.shared.set_control(McpControl::Off);
+        fixture.scope =
+            CallScope::admit_for(&fixture.shared, &fixture.scope.closed, fixture.scope.session);
+        refused(&fixture.call(call, arguments), "control_off");
+        assert!(requests().is_empty());
+    }
+}
+
 // Window managers may apply a different inner size. The first accepted resize of
 // this owner, not a guessed echo of the request, is the authoritative receipt.
 #[test]
