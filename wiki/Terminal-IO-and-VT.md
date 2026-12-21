@@ -1257,10 +1257,16 @@ packaged console runtime; see [Local PTY contract](#local-pty-contract)):
 | Chunking | `m=1` … `m=0`; text between chunks prints normally |
 | Placement | at the cursor, or virtual (`U=1`) through U+10EEEE placeholder cells, in a `c` x `r` cell box; at most 1,024 placements per pane (`ENOSPC` past it) |
 | Cursor | moves past a direct placement, as in kitty; `C=1` keeps it still |
-| Deletion | `d=i` removes placements and keeps the data; `d=I` also frees the data once nothing places it |
-| Replies | `ESC _ G i=<id>[,p=<p>];OK ESC \`, or an `ECODE:…` error in place of `OK`, only when `i` is set; `q=1` drops `OK`, `q=2` drops all |
+| Deletion | `d=i`/`d=I` select by id, `d=n`/`d=N` by number. Lowercase keeps data; uppercase frees it after the last placement. `p` limits deletion to one placement. |
+| Replies | `i=<id>` or `I=<number>`, both when resolved, then optional `p=<p>` and `;OK` or `;ECODE:…` inside a graphics APC. `q=1` drops `OK`; `q=2` drops all. |
 
-Image numbers (`I=`), compression (`o=`), animation and composition actions, and
+A transmit with `I` gets a fresh nonzero id. Reusing a number keeps the earlier
+images. Place and number-based delete select the newest retained transmission,
+not the last placement. An unknown number returns `ENOENT` on place. Commands
+cannot supply both `i` and `I`. Deletes are silent. A query without `i` is
+ignored without decoding or replying.
+
+Compression (`o=`), animation and composition actions, and
 every other delete selector (including the visibility-based `a`/`A`) are not
 supported. A control section that does not parse, or a key outside its domain
 (`m=2`, `q=3`, `U=2`), is refused with `EINVAL` when it names an image and is

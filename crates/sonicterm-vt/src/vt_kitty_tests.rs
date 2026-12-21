@@ -1,5 +1,5 @@
 //! Pins the kitty control-section parser and reply format: accepted keys and defaults, the
-//! refusal of non-direct media and image numbers, continuation detection, and quiet modes.
+//! medium and image-number rules, continuation detection, and quiet modes.
 
 use super::*;
 
@@ -41,12 +41,47 @@ fn file_temporary_and_shared_memory_media_are_refused() {
 }
 
 #[test]
-fn image_numbers_compression_and_unknown_actions_are_rejected() {
-    // I= is not an alias for i=; o= and actions outside t,T,q,p,d are not implemented.
-    assert_eq!(KittyCommand::parse(b"a=T,I=4"), Err(KittyCommandError::Invalid));
+fn compression_and_unknown_actions_are_rejected() {
+    // o= and actions outside t,T,q,p,d are not implemented.
     assert_eq!(KittyCommand::parse(b"o=z"), Err(KittyCommandError::Unsupported));
     assert_eq!(KittyCommand::parse(b"a=f"), Err(KittyCommandError::Unsupported));
     assert_eq!(KittyCommand::parse(b"f=8"), Err(KittyCommandError::Invalid));
+}
+
+/// The host receives canonical text, not the wire header. Check keys independently of order.
+fn assert_control_keys(command: KittyCommand, keys: &[&str]) {
+    let text = command.control_text();
+    for key in keys {
+        assert!(text.split(',').any(|pair| pair == *key), "missing {key} in {text}");
+    }
+    assert_eq!(KittyCommand::parse(text.as_bytes()).unwrap().control_text(), text);
+}
+
+/// A number addresses an image independently of its id, including both number-delete selectors.
+#[test]
+fn kitty_number_controls_and_delete_selectors_round_trip() {
+    for control in ["i=3,I=13", "I=13,i=3", "I=4294967296", "I=-1"] {
+        assert_eq!(KittyCommand::parse(control.as_bytes()), Err(KittyCommandError::Invalid));
+    }
+    let command = KittyCommand::parse(b"a=T,I=13").unwrap();
+    assert_eq!(command.image_id, 0);
+    assert_control_keys(command, &["a=T", "I=13"]);
+    for selector in ["d=n", "d=N"] {
+        let command = KittyCommand::parse(format!("a=d,{selector},I=13,p=7").as_bytes()).unwrap();
+        assert_ne!(command.delete, Some(KittyDelete::Unsupported));
+        assert_control_keys(command, &[selector, "I=13", "p=7"]);
+    }
+}
+
+/// Both valid commands and malformed headers retain the number for error replies and honor quiet.
+#[test]
+fn kitty_number_replies_target_the_number_without_a_synthetic_id() {
+    let target = KittyCommand::reply_target(b"I=13,bad,q=1");
+    assert_eq!(target.reply("EINVAL:x").unwrap(), b"\x1b_GI=13;EINVAL:x\x1b\\");
+    assert!(target.reply("OK").is_none());
+    assert!(KittyCommand::reply_target(b"I=13,bad,q=2").reply("EINVAL:x").is_none());
+    let command = KittyCommand::parse(b"I=13").unwrap();
+    assert_eq!(command.reply("OK").unwrap(), b"\x1b_GI=13;OK\x1b\\");
 }
 
 #[test]
@@ -60,7 +95,7 @@ fn malformed_values_are_invalid_and_unknown_keys_are_ignored() {
 
 #[test]
 fn delete_selectors_map_to_the_supported_subset() {
-    // d=i and d=I are supported; every other selector parses but is unsupported.
+    // The id selectors distinguish keeping pixels from freeing them; d=a is unsupported.
     let by_id = KittyCommand::parse(b"a=d,d=i,i=2").expect("valid");
     assert_eq!((by_id.action, by_id.delete), (KittyAction::Delete, Some(KittyDelete::ById)));
     assert_eq!(

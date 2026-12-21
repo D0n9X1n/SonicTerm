@@ -490,3 +490,145 @@ fn draw_media_held_text_preserves_sixel_and_quiet_kitty_fifo() {
         }
     }
 }
+
+/// The wire reply and stored tag must agree on the fresh id; never assume a particular allocator seed.
+fn numbered_upload(pane: &PaneState, handles: &PaneVtHandles, data: &str) -> u32 {
+    let wire = format!("\x1b_Ga=t,I=13,s=1,v=1,f=24;{data}\x1b\\");
+    let reply = run(handles, wire.as_bytes());
+    let text = std::str::from_utf8(&reply).unwrap();
+    let id: u32 = text
+        .strip_prefix("\x1b_Gi=")
+        .and_then(|tail| tail.strip_suffix(",I=13;OK\x1b\\"))
+        .unwrap_or_else(|| panic!("expected allocated id and number, got {text:?}"))
+        .parse()
+        .unwrap();
+    assert_ne!(id, 0);
+    let images = pane.inline_images.lock();
+    let tag = images.last().expect("numbered upload retained").kitty.unwrap();
+    assert_eq!((tag.image_id, tag.show), (id, KittyShow::Upload));
+    id
+}
+
+/// A repeated number allocates distinct ids without replacing an explicit id in the same pane.
+#[test]
+fn kitty_number_assigns_fresh_ids_and_preserves_prior_pixels() {
+    let (pane, handles) = pane_and_worker_handles();
+    run(&handles, b"\x1b_Ga=t,i=1,s=1,v=1,f=24;AAAA\x1b\\");
+    let first = numbered_upload(&pane, &handles, "/wAA");
+    let second = numbered_upload(&pane, &handles, "AAD/");
+    assert_ne!(first, second);
+    assert!(![first, second].contains(&1));
+    let images = pane.inline_images.lock();
+    assert_eq!(images.len(), 3);
+    assert_eq!(&*images[0].bgra, &[0, 0, 0, 255]);
+    assert_eq!(&*images[1].bgra, &[0, 0, 255, 255]);
+    assert_eq!(&*images[2].bgra, &[255, 0, 0, 255]);
+}
+
+/// Placing an older id last must not make its pixels the newest transmission for the number.
+#[test]
+fn kitty_number_places_newest_transmission_not_last_placement() {
+    let (pane, handles) = pane_and_worker_handles();
+    let first = numbered_upload(&pane, &handles, "/wAA");
+    let latest = numbered_upload(&pane, &handles, "AAD/");
+    run(&handles, format!("\x1b_Ga=p,i={first},p=8\x1b\\").as_bytes());
+    let reply = run(&handles, b"\x1b_Ga=p,I=13,p=7\x1b\\");
+    assert_eq!(reply, format!("\x1b_Gi={latest},I=13,p=7;OK\x1b\\").as_bytes());
+    let images = pane.inline_images.lock();
+    let placed = images.last().unwrap();
+    assert_eq!(&*placed.bgra, &[255, 0, 0, 255]);
+    let tag = placed.kitty.unwrap();
+    assert_eq!((tag.image_id, tag.placement_id), (latest, 7));
+    assert!(placed.draws_at_anchor());
+}
+
+/// Lowercase keeps data, uppercase frees only the latest image, and p limits both to one placement.
+#[test]
+fn kitty_number_deletes_select_one_image_and_never_reply() {
+    for selector in ["n", "N"] {
+        let (pane, handles) = pane_and_worker_handles();
+        let first = numbered_upload(&pane, &handles, "/wAA");
+        let latest = numbered_upload(&pane, &handles, "AAD/");
+        for placement in [4, 5] {
+            let wire = format!("\x1b_Ga=p,I=13,p={placement},q=2\x1b\\");
+            assert!(run(&handles, wire.as_bytes()).is_empty());
+        }
+        let wire = format!("\x1b_Ga=d,d={selector},I=13,p=4\x1b\\");
+        assert!(run(&handles, wire.as_bytes()).is_empty());
+        {
+            let images = pane.inline_images.lock();
+            assert_eq!(images.len(), 2);
+            assert!(images.iter().any(|image| image.kitty.unwrap().image_id == first));
+            let remaining =
+                images.iter().find(|image| image.kitty.unwrap().image_id == latest).unwrap();
+            assert_eq!(remaining.kitty.unwrap().placement_id, 5);
+        }
+        let wire = format!("\x1b_Ga=d,d={selector},I=13\x1b\\");
+        assert!(run(&handles, wire.as_bytes()).is_empty());
+        let expected = if selector == "n" { latest } else { first };
+        let reply = run(&handles, b"\x1b_Ga=p,I=13\x1b\\");
+        assert_eq!(reply, format!("\x1b_Gi={expected},I=13;OK\x1b\\").as_bytes());
+        assert_eq!(pane.inline_images.lock().len(), if selector == "n" { 2 } else { 1 });
+    }
+}
+
+/// A missing number is echoed even without an id. Quiet suppresses replies, not the store operation.
+#[test]
+fn kitty_number_quiet_modes_and_missing_placement() {
+    let (pane, handles) = pane_and_worker_handles();
+    for quiet in [0, 1, 2] {
+        let wire = format!("\x1b_Ga=p,I=13,q={quiet}\x1b\\");
+        let reply = run(&handles, wire.as_bytes());
+        let missing = b"\x1b_GI=13;ENOENT:no such image\x1b\\";
+        assert_eq!(reply, if quiet == 2 { &[][..] } else { missing.as_slice() });
+    }
+    assert!(pane.inline_images.lock().is_empty());
+    for quiet in [1, 2] {
+        let wire = format!("\x1b_Ga=T,I=13,q={quiet},s=1,v=1,f=24;AAAA\x1b\\");
+        assert!(run(&handles, wire.as_bytes()).is_empty());
+        assert_eq!(pane.inline_images.lock().len(), quiet);
+    }
+}
+
+/// The host resolves the id before the parser answers the DA1 in the same PTY read.
+#[test]
+fn kitty_number_reply_precedes_da1() {
+    let (pane, handles) = pane_and_worker_handles();
+    let reply = run(&handles, b"\x1b_Ga=t,I=13,s=1,v=1,f=24;AAAA\x1b\\\x1b[c");
+    assert!(reply.starts_with(b"\x1b_Gi="), "{:?}", String::from_utf8_lossy(&reply));
+    let id = pane.inline_images.lock()[0].kitty.unwrap().image_id;
+    assert_ne!(id, 0);
+    assert_eq!(reply, format!("\x1b_Gi={id},I=13;OK\x1b\\\x1b[?62;c").as_bytes());
+}
+
+/// Replacing a numbered upload by its id with identical pixels drops the number from the tag.
+/// Nothing else about its client identity changes, and the number must no longer place it.
+#[test]
+fn kitty_number_is_part_of_the_stored_tag() {
+    let (pane, handles) = pane_and_worker_handles();
+    let id = numbered_upload(&pane, &handles, "AAAA");
+    let numbered = pane.inline_images.lock()[0].kitty.unwrap();
+    let wire = format!("\x1b_Ga=t,i={id},s=1,v=1,f=24;AAAA\x1b\\");
+    assert_eq!(run(&handles, wire.as_bytes()), format!("\x1b_Gi={id};OK\x1b\\").as_bytes());
+    let ordinary = pane.inline_images.lock()[0].kitty.unwrap();
+    assert_eq!(ordinary.image_id, numbered.image_id);
+    assert_eq!(ordinary.source_px, numbered.source_px);
+    assert_eq!(ordinary.show, numbered.show);
+    assert_ne!(ordinary, numbered);
+    assert_eq!(run(&handles, b"\x1b_Ga=p,I=13\x1b\\"), b"\x1b_GI=13;ENOENT:no such image\x1b\\");
+}
+
+/// A number-only query must not decode, store, or disclose whether the requested pixels are valid.
+#[test]
+fn kitty_number_only_query_never_decodes() {
+    use super::super::spawn_pane_tests::counting_worker_handles;
+    use crate::app::frame_counters::VtFrameStats;
+    let stats = Arc::new(VtFrameStats::default());
+    let (pane, handles) = counting_worker_handles(&stats);
+    for header in ["a=q", "a=q,I=13"] {
+        let wire = format!("\x1b_G{header},s=1,v=1,f=24;AAAA\x1b\\\x1b[c");
+        assert_eq!(run(&handles, wire.as_bytes()), b"\x1b[?62;c");
+        assert!(pane.inline_images.lock().is_empty());
+        assert_eq!(stats.media.attempts.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
+}

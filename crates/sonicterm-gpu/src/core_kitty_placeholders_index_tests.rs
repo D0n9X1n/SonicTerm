@@ -20,7 +20,13 @@ fn entry(id: u64, image_id: u32, placement_id: u32, show: KittyShow) -> InlineIm
         width: 40,
         height: 20,
         bgra: Arc::from(vec![0u8; 16]),
-        kitty: Some(KittyTag { image_id, placement_id, show, source_px: (40, 20) }),
+        kitty: Some(KittyTag {
+            image_number: 0,
+            image_id,
+            placement_id,
+            show,
+            source_px: (40, 20),
+        }),
     }
 }
 

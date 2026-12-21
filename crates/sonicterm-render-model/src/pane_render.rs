@@ -64,6 +64,8 @@ pub enum KittyShow {
 pub struct KittyTag {
     /// The client image id (`i=`); 0 for an anonymous image.
     pub image_id: u32,
+    /// Client number shared by successive transmissions, or zero when unnamed.
+    pub image_number: u32,
     /// The placement id (`p=`); 0 for an anonymous placement.
     pub placement_id: u32,
     /// How this entry is shown.

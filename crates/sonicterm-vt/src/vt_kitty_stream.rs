@@ -297,6 +297,10 @@ impl Parser {
     /// Start a parsed command that is not a continuation; returns how its payload is read.
     fn begin_new_command(&mut self, command: KittyCommand) -> ScratchPhase {
         self.end_transfer_for_new_command(command.action == KittyAction::Delete);
+        if command.action == KittyAction::Query && command.image_id == 0 {
+            // When: Query lacks an image_id, it cannot be answered and must not trigger host I/O.
+            return ScratchPhase::Ignore;
+        }
         if command.medium == KittyMedium::Refused {
             // When: medium is Refused, the payload names a file, temporary file or shm object and is never read.
             self.reply_kitty_error(&command, "ENOTSUPPORTED:only direct transmission is supported");
@@ -489,7 +493,7 @@ impl Parser {
                 | KittyAction::TransmitAndDisplay
                 | KittyAction::Query
                 | KittyAction::Place
-        ) && command.image_id != 0
+        ) && (command.image_id != 0 || command.image_number != 0)
             && command.quiet < 2;
         // A placement that moves the cursor also ends the prefix, so the host moves the cursor once
         // the image is held, before the text after it is parsed.

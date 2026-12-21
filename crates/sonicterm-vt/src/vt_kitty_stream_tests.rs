@@ -114,6 +114,40 @@ fn file_temporary_and_shared_memory_transmissions_are_refused_unread() {
     }
 }
 
+/// A numbered upload or cursor-neutral placement yields for a possible reply, not for movement.
+#[test]
+fn kitty_numbered_commands_yield_before_da1_unless_silent() {
+    for (control, yields) in [
+        ("a=t,I=13", true),
+        ("a=p,C=1,I=13,q=1", true),
+        ("a=t,I=13,q=2", false),
+        ("a=d,d=N,I=13", false),
+    ] {
+        let (mut parser, _pool) = parser();
+        let wire = format!("\x1b_G{control};AAAA\x1b\\\x1b[c");
+        let (taken, events, replies) = parser.advance_with_replies(wire.as_bytes());
+        assert_eq!(kitty_events(events).len(), 1, "{control}");
+        assert_eq!(taken, if yields { wire.len() - 3 } else { wire.len() });
+        assert_eq!(replies.is_empty(), yields);
+        if yields {
+            assert_eq!(parser.advance_with_replies(&wire.as_bytes()[taken..]).2, b"\x1b[?62;c");
+        }
+    }
+}
+
+/// A query needs an explicit image id: no decode, no number-only error and no staging leak.
+#[test]
+fn kitty_idless_queries_are_silently_refused() {
+    for control in ["a=q", "a=q,I=13"] {
+        let (mut parser, pool) = parser();
+        let wire = format!("\x1b_G{control},s=1,v=1;AAAAAA==\x1b\\\x1b[c");
+        let (events, replies) = feed_with_replies(&mut parser, wire.as_bytes());
+        assert!(kitty_events(events).is_empty(), "{control} must not reach the decoder");
+        assert_eq!(replies, b"\x1b[?62;c");
+        assert_eq!(pool.live_captures(), 0);
+    }
+}
+
 #[test]
 fn a_refused_chunked_transfer_swallows_its_tail() {
     // A refused first chunk with m=1 leaves later chunks swallowed, never printed or dispatched.
@@ -368,7 +402,7 @@ fn chunk_quiet_settings_follow_the_latest_chunk() {
 
 #[test]
 fn an_invalid_command_naming_an_image_is_answered_and_not_dispatched() {
-    // I= is refused: the client hears EINVAL for its image id, and nothing reaches the host to draw.
+    // Combining I= and i= is invalid: the client hears EINVAL for its image id, and nothing reaches the host to draw.
     let (mut parser, _pool) = parser();
     let (events, replies) = feed_with_replies(&mut parser, b"\x1b_Ga=T,I=7,i=3;AAAA\x1b\\");
     assert!(kitty_events(events).is_empty());
@@ -508,4 +542,22 @@ fn payload_free_chunks_still_advance_progress() {
     assert!(second > first, "a completed empty chunk still counts as arriving bytes");
     parser.advance(b"\x1b_Gm=1,q=2;\x1b\\");
     assert!(parser.capture_progress() > second);
+}
+
+/// A malformed numbered command reports the number before DA1; quiet suppresses the error only.
+#[test]
+fn kitty_invalid_number_header_replies_in_order() {
+    for quiet in [0, 1, 2] {
+        let (mut parser, pool) = parser();
+        let wire = format!("\x1b_GI=13,q={quiet},m=7;AAAA\x1b\\\x1b[c");
+        let (events, replies) = feed_with_replies(&mut parser, wire.as_bytes());
+        assert!(kitty_events(events).is_empty());
+        let expected = if quiet == 2 {
+            "\x1b[?62;c"
+        } else {
+            "\x1b_GI=13;EINVAL:invalid command\x1b\\\x1b[?62;c"
+        };
+        assert_eq!(replies, expected.as_bytes());
+        assert_eq!(pool.live_captures(), 0);
+    }
 }

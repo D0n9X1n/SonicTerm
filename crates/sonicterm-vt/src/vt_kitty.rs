@@ -42,6 +42,10 @@ pub enum KittyDelete {
     ById,
     /// `d=I`: remove the image's placements and free its data once nothing places it.
     ByIdFree,
+    /// `d=n`: remove placements of the most recent transmission for a number.
+    ByNumber,
+    /// `d=N`: also release its pixels when no placements remain.
+    ByNumberFree,
     /// Any other selector, ignored by this subset.
     Unsupported,
 }
@@ -63,6 +67,8 @@ pub struct KittyCommand {
     pub quiet_set: bool,
     /// Client image id (`i=`); 0 when absent.
     pub image_id: u32,
+    /// Image number (`I=`); several distinct transmissions can share a number.
+    pub image_number: u32,
     /// Placement id (`p=`); 0 when absent.
     pub placement_id: u32,
     /// Raw image width in pixels (`s=`), for formats 24 and 32.
@@ -86,7 +92,7 @@ pub struct KittyCommand {
 /// Why a control section was not accepted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KittyCommandError {
-    /// A key had a value outside its domain, or an image number (`I=`) was given.
+    /// A key had a value outside its domain, or both image addressing keys were given.
     Invalid,
     /// A value this subset does not implement: compression (`o=`) or an action outside `t,T,q,p,d`.
     Unsupported,
@@ -130,6 +136,8 @@ impl KittyCommand {
     pub fn parse(control: &[u8]) -> Result<Self, KittyCommandError> {
         let mut command = Self { format: 32, continuation_only: true, ..Self::default() };
         let mut saw_key = false;
+        let mut saw_id = false;
+        let mut saw_number = false;
         for pair in control.split(|byte| *byte == b',').filter(|pair| !pair.is_empty()) {
             let Some((key, value)) = super::split_once_byte(pair, b'=') else {
                 // When: pair has no `=`, it is not a key=value item.
@@ -184,10 +192,13 @@ impl KittyCommand {
                     command.quiet = flag(value, 2)?;
                     command.quiet_set = true;
                 }
-                b"i" => command.image_id = number(value)?,
+                b"i" => {
+                    saw_id = true;
+                    command.image_id = number(value)?;
+                }
                 b"I" => {
-                    // When: key is I, the client asks for an image number, which is refused rather than aliased to i.
-                    return Err(KittyCommandError::Invalid);
+                    saw_number = true;
+                    command.image_number = number(value)?;
                 }
                 b"p" => command.placement_id = number(value)?,
                 b"s" => command.width_px = number(value)?,
@@ -200,6 +211,8 @@ impl KittyCommand {
                     command.delete = Some(match value {
                         b"i" => KittyDelete::ById,
                         b"I" => KittyDelete::ByIdFree,
+                        b"n" => KittyDelete::ByNumber,
+                        b"N" => KittyDelete::ByNumberFree,
                         _ => KittyDelete::Unsupported,
                     })
                 }
@@ -207,6 +220,10 @@ impl KittyCommand {
                     // When: key is not one this subset reads, it is ignored as kitty ignores unknown keys.
                 }
             }
+        }
+        if saw_id && saw_number {
+            // When: saw_id and saw_number are both true, the command names two incompatible address forms.
+            return Err(KittyCommandError::Invalid);
         }
         command.continuation_only &= saw_key;
         Ok(command)
@@ -226,10 +243,15 @@ impl KittyCommand {
             KittyAction::Place => 'p',
             KittyAction::Delete => 'd',
         };
+        let (key, address) = if self.image_number != 0 {
+            ('I', self.image_number)
+        } else {
+            // When: image_number is absent, retain the explicit or anonymous id.
+            ('i', self.image_id)
+        };
         let mut text = format!(
-            "a={action},f={},i={},p={},s={},v={},c={},r={},U={},q={}",
+            "a={action},f={},{key}={address},p={},s={},v={},c={},r={},U={},q={}",
             self.format,
-            self.image_id,
             self.placement_id,
             self.width_px,
             self.height_px,
@@ -247,6 +269,8 @@ impl KittyCommand {
             text.push_str(match delete {
                 KittyDelete::ById => ",d=i",
                 KittyDelete::ByIdFree => ",d=I",
+                KittyDelete::ByNumber => ",d=n",
+                KittyDelete::ByNumberFree => ",d=N",
                 KittyDelete::Unsupported => ",d=x",
             });
         }
@@ -262,7 +286,7 @@ impl KittyCommand {
         )
     }
 
-    /// A command carrying only the image id and quiet level a malformed control section names,
+    /// A command carrying the image address, action and quiet level a malformed control section names,
     /// so the client can still be told it was rejected. Keys that do not parse are skipped.
     #[must_use]
     pub fn reply_target(control: &[u8]) -> Self {
@@ -270,28 +294,41 @@ impl KittyCommand {
         for pair in control.split(|byte| *byte == b',') {
             match super::split_once_byte(pair, b'=') {
                 Some((b"i", value)) => target.image_id = number(value).unwrap_or(0),
+                Some((b"I", value)) => target.image_number = number(value).unwrap_or(0),
+                Some((b"a", b"q")) => target.action = KittyAction::Query,
                 Some((b"q", value)) => target.quiet = flag(value, 2).unwrap_or(0),
                 _ => {
                     // When: the pair is any other key or malformed, it does not address the reply.
                 }
             }
         }
+        // A malformed pair of addresses is answered using only the explicit id.
+        if target.image_id != 0 {
+            target.image_number = 0;
+        }
         target
     }
 
-    /// The reply to `message` for this command, or `None` when quiet mode or a missing image id
-    /// suppresses it.
-    ///
-    /// Kitty answers only commands that name an image id. `q=1` suppresses `OK`; `q=2` suppresses
-    /// every reply.
+    /// Format a reply with the available image address. Deletes and idless queries are silent.
     #[must_use]
     pub fn reply(&self, message: &str) -> Option<Vec<u8>> {
-        let is_ok = message == "OK";
-        if self.image_id == 0 || self.quiet >= 2 || (self.quiet == 1 && is_ok) {
-            // When: image_id is 0, quiet is 2, or quiet is 1 and is_ok, kitty sends nothing back.
+        if self.action == KittyAction::Delete
+            || (self.image_id == 0 && (self.image_number == 0 || self.action == KittyAction::Query))
+            || self.quiet >= 2
+            || (self.quiet == 1 && message == "OK")
+        {
+            // When: action, address or quiet level suppresses a reply, no APC is sent.
             return None;
         }
-        let mut reply = format!("\x1b_Gi={}", self.image_id);
+        let mut reply = if self.image_id == 0 {
+            format!("\x1b_GI={}", self.image_number)
+        } else {
+            // When: image_id is known, put it first even if the reply also includes a number.
+            format!("\x1b_Gi={}", self.image_id)
+        };
+        if self.image_id != 0 && self.image_number != 0 {
+            reply.push_str(&format!(",I={}", self.image_number));
+        }
         // A set placement id is echoed so the client can match the reply.
         if self.placement_id != 0 {
             reply.push_str(&format!(",p={}", self.placement_id));

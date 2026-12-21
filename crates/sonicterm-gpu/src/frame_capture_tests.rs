@@ -240,6 +240,7 @@ fn screenshot_spec_macos_drawn_kitty_image_survives_retained_capture() {
     let mut image = striped_inline_image(4, 2);
     image.bgra = [0, 0, 255, 255].repeat(8).into();
     image.kitty = Some(KittyTag {
+        image_number: 0,
         image_id: 7,
         placement_id: 1,
         show: KittyShow::Anchored { cols: 4, rows: 2 },

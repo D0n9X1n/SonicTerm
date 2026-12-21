@@ -121,6 +121,23 @@ thread_local! {
     pub(super) static SCAN_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// The pane lock covers both choosing this unused id and installing the numbered image.
+fn fresh_id(images: &[InlineImage]) -> u32 {
+    let used: std::collections::HashSet<_> =
+        images.iter().filter_map(|entry| entry.kitty.map(|tag| tag.image_id)).collect();
+    // The bounded pane store cannot exhaust the nonzero client ids.
+    (1..=u32::MAX).find(|id| !used.contains(id)).expect("bounded image store")
+}
+
+/// Pixel ids increase at decode. Repositioning a placement changes list order, not pixel age.
+fn newest_id(images: &[InlineImage], number: u32) -> u32 {
+    images
+        .iter()
+        .filter(|image| number != 0 && tag_of(image).image_number == number)
+        .max_by_key(|image| image.id)
+        .map_or(0, |image| tag_of(image).image_id)
+}
+
 /// Apply one kitty operation to a pane's images, returning the reply message and the entries
 /// removed, which the caller drops after releasing the image lock. The list is edited only when
 /// the operation changes it: a refusal or a command that matches nothing only reads it.
@@ -129,8 +146,11 @@ pub(in crate::app) fn apply_kitty(
     operation: KittyOp,
 ) -> (Option<&'static str>, Vec<InlineImage>) {
     match operation {
-        KittyOp::Transmit(command, mut image, source_px) => {
+        KittyOp::Transmit(mut command, mut image, source_px) => {
             // When: operation is Transmit, the image replaces every entry of its id before it is tagged and stored.
+            if command.image_number != 0 {
+                command.image_id = fresh_id(images.view());
+            }
             let show = show_for(&command);
             // A displayed transmit adds a placement; at the cap it is refused unless it replaces one of its own.
             // One pass counts every placement and the ones this transmit replaces, and finds the
@@ -167,6 +187,7 @@ pub(in crate::app) fn apply_kitty(
             };
             image.kitty = Some(KittyTag {
                 image_id: command.image_id,
+                image_number: command.image_number,
                 placement_id: command.placement_id,
                 show,
                 source_px: source_px.unwrap_or((image.width, image.height)),
@@ -174,8 +195,11 @@ pub(in crate::app) fn apply_kitty(
             images.edit().push(image);
             (Some("OK"), removed)
         }
-        KittyOp::Place(command, row, col, scroll_mark) => {
+        KittyOp::Place(mut command, row, col, scroll_mark) => {
             // When: operation is Place, a stored entry of the id is cloned into a new placement.
+            if command.image_number != 0 {
+                command.image_id = newest_id(images.view(), command.image_number);
+            }
             let replaces = |entry: &InlineImage| {
                 let tag = tag_of(entry);
                 tag.image_id == command.image_id
@@ -221,6 +245,7 @@ pub(in crate::app) fn apply_kitty(
             placed.scroll_mark = scroll_mark;
             placed.kitty = Some(KittyTag {
                 image_id: command.image_id,
+                image_number: tag_of(&placed).image_number,
                 placement_id: command.placement_id,
                 source_px,
                 show: if command.virtual_placement {
@@ -241,17 +266,20 @@ pub(in crate::app) fn apply_kitty(
     }
 }
 
-/// Remove the placements a `d=i`/`d=I` command names, keeping or freeing the data.
+/// Remove placements selected by id or number, keeping or freeing the data.
 fn delete(images: &mut impl ImageList, command: &KittyCommand) -> Vec<InlineImage> {
-    let free = match command.delete {
-        Some(KittyDelete::ById) => false,
-        Some(KittyDelete::ByIdFree) => true,
+    let (id, free) = match command.delete {
+        Some(KittyDelete::ById) => (command.image_id, false),
+        Some(KittyDelete::ByIdFree) => (command.image_id, true),
+        Some(KittyDelete::ByNumber | KittyDelete::ByNumberFree) => (
+            newest_id(images.view(), command.image_number),
+            command.delete == Some(KittyDelete::ByNumberFree),
+        ),
         Some(KittyDelete::Unsupported) | None => {
             // When: delete names another selector, this subset ignores it rather than guessing at visibility.
             return Vec::new();
         }
     };
-    let id = command.image_id;
     if id == 0 {
         // When: id is 0, the command names no image, so nothing matches.
         return Vec::new();
@@ -280,6 +308,7 @@ fn delete(images: &mut impl ImageList, command: &KittyCommand) -> Vec<InlineImag
             let source_px = tag_of(&kept).source_px;
             kept.kitty = Some(KittyTag {
                 image_id: id,
+                image_number: tag_of(&kept).image_number,
                 placement_id: 0,
                 show: KittyShow::Upload,
                 source_px,
@@ -294,6 +323,7 @@ fn delete(images: &mut impl ImageList, command: &KittyCommand) -> Vec<InlineImag
 fn tag_of(entry: &InlineImage) -> KittyTag {
     entry.kitty.unwrap_or(KittyTag {
         image_id: 0,
+        image_number: 0,
         placement_id: 0,
         show: KittyShow::Anchored { cols: 0, rows: 0 },
         source_px: (entry.width, entry.height),

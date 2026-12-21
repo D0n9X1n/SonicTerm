@@ -141,6 +141,7 @@ fn anonymous_placements_accumulate_and_named_ones_replace() {
     assert_eq!(
         named,
         vec![KittyTag {
+            image_number: 0,
             image_id: 5,
             placement_id: 7,
             show: KittyShow::Virtual { cols: 4, rows: 0 },
@@ -157,7 +158,13 @@ fn lowercase_delete_keeps_the_data_and_uppercase_frees_it() {
     let _ = apply_kitty(&mut images, KittyOp::Delete(command("a=d,d=i,i=5")));
     assert_eq!(
         tags(&images),
-        vec![KittyTag { image_id: 5, placement_id: 0, show: KittyShow::Upload, source_px: (1, 1) }]
+        vec![KittyTag {
+            image_number: 0,
+            image_id: 5,
+            placement_id: 0,
+            show: KittyShow::Upload,
+            source_px: (1, 1)
+        }]
     );
     let (reply, _) = apply_kitty(&mut images, KittyOp::Place(command("a=p,U=1,i=5"), 0, 0, 0));
     assert_eq!(reply, Some("OK"), "the kept data can be placed again");

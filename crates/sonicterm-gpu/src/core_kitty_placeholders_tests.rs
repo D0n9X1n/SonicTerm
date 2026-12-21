@@ -48,6 +48,7 @@ fn virtual_image(id: u64, image_id: u32, placement_id: u32) -> InlineImage {
         height: 20,
         bgra: Arc::from(vec![0u8; 40 * 20 * 4]),
         kitty: Some(KittyTag {
+            image_number: 0,
             image_id,
             placement_id,
             show: KittyShow::Virtual { cols: 4, rows: 2 },
@@ -101,6 +102,7 @@ fn uploads_anchored_and_deleted_images_draw_no_placeholder() {
     let grid = placeholder_grid(7, 0, 0, 2);
     let mut upload = virtual_image(1, 7, 0);
     upload.kitty = Some(KittyTag {
+        image_number: 0,
         image_id: 7,
         placement_id: 0,
         show: KittyShow::Upload,
@@ -108,6 +110,7 @@ fn uploads_anchored_and_deleted_images_draw_no_placeholder() {
     });
     let mut anchored = virtual_image(2, 7, 0);
     anchored.kitty = Some(KittyTag {
+        image_number: 0,
         image_id: 7,
         placement_id: 0,
         show: KittyShow::Anchored { cols: 0, rows: 0 },
@@ -228,6 +231,7 @@ fn natural_size_uses_the_transmitted_size() {
     let grid = placeholder_grid(7, 0, 0, 4);
     let mut image = virtual_image(1, 7, 0);
     image.kitty = Some(KittyTag {
+        image_number: 0,
         image_id: 7,
         placement_id: 0,
         show: KittyShow::Virtual { cols: 0, rows: 0 },
@@ -269,7 +273,8 @@ fn anchored_rect(show: KittyShow, scroll_mark: u64, scroll: AnchorScroll) -> (f3
     image.row = 3;
     image.col = 2;
     image.scroll_mark = scroll_mark;
-    image.kitty = Some(KittyTag { image_id: 7, placement_id: 0, show, source_px: (40, 20) });
+    image.kitty =
+        Some(KittyTag { image_number: 0, image_id: 7, placement_id: 0, show, source_px: (40, 20) });
     let mut placements = Vec::new();
     push_pane_placements(
         &mut placements,

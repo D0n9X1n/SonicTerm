@@ -22,7 +22,7 @@ fn entry(id: u64, image_id: u32, placement_id: u32, show: KittyShow) -> InlineIm
         width: 1,
         height: 1,
         bgra: std::sync::Arc::from(vec![0u8; 4]),
-        kitty: Some(KittyTag { image_id, placement_id, show, source_px: (1, 1) }),
+        kitty: Some(KittyTag { image_number: 0, image_id, placement_id, show, source_px: (1, 1) }),
     }
 }
 

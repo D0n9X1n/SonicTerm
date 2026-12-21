@@ -108,7 +108,7 @@ where
         let command = (media.protocol == MediaProtocol::Kitty)
             .then(|| KittyCommand::parse(media.metadata.as_bytes()).ok())
             .flatten();
-        let Some(command) = command else {
+        let Some(mut command) = command else {
             // When: command is None, the event is Sixel, iTerm2 or an untyped kitty payload, drawn at its cursor.
             let (decoded, elapsed) = timer.time(|| decode_media(&media));
             // Staging keeps the newest image, so a decoded ordinary image is never refused here.
@@ -166,6 +166,12 @@ where
             let (message, mut removed) = apply_kitty(&mut images, operation);
             // Only a stored or placed image moves the cursor; a refusal leaves it where it is. The
             // held entry is the newest, read before the trim may drop it.
+            // Successful numbered operations append the resolved image under this same lock.
+            if message == Some("OK") && command.image_number != 0 {
+                if let Some(tag) = images.last().and_then(|image| image.kitty) {
+                    command.image_id = tag.image_id;
+                }
+            }
             let held = message == Some("OK") && command.moves_cursor();
             if let Some(tag) = images.last().and_then(|entry| entry.kitty).filter(|_| held) {
                 moves.push(ImageCursorMove::Kitty {
