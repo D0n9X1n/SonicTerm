@@ -39,6 +39,7 @@ pub(super) fn queue(fixture: &mut Fixture, events: Value) -> JoinHandle<Value> {
     assert!(fixture.app.__test_pty_write_log().is_empty());
     assert_eq!(receive.recv_timeout(Duration::from_secs(1)).unwrap(), UserEvent::McpPointer);
     assert!(receive.try_recv().is_err());
+    fixture.pointer_events = Some(receive);
     assert!(!worker.is_finished(), "the reply belongs to pointer delivery");
     worker
 }
@@ -574,6 +575,29 @@ fn mcp_input_mouse_disables_target_activation_only_during_synthesis() {
                 Some([fixture.pane].as_slice()),
                 "{child} {target}"
             );
+        }
+    }
+}
+
+// A completed pointer turn must leave the same connection able to wake the loop again.
+// Re-arm explicitly so a coalesced wake cannot hide a disconnected event receiver.
+#[test]
+fn mcp_input_mouse_resize_wakes_after_pointer_delivery() {
+    use crate::app::mcp::resize;
+    for child in [false, true] {
+        let mut fixture = Fixture::new(child);
+        let events = json!([{"kind":"move","row":0,"col":0}]);
+        assert!(send(&mut fixture, events).is_empty());
+        for (fullscreen, maximized, code) in [
+            (false, false, "invalid_arguments"),
+            (false, true, "maximized"),
+            (true, false, "fullscreen"),
+        ] {
+            fixture.shared.wake_for_backlog();
+            fixture.app.testing.mcp_native_size = Some((fixture.owner, fullscreen, maximized, 600));
+            let args = json!({"pane_id":fixture.pane,"width_px":720,"height_px":400});
+            refused(&fixture.call(resize::call, args), code);
+            assert!(fixture.shared.inbox.lock().is_empty());
         }
     }
 }

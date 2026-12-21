@@ -25,6 +25,8 @@ pub(super) struct Fixture {
     pub scope: CallScope,
     pub owner: WindowId,
     pub pane: u64,
+    // The sender stays installed in McpShared. Keep its peer alive across pointer and resize turns.
+    pub pointer_events: Option<std::sync::mpsc::Receiver<UserEvent>>,
 }
 
 impl Fixture {
@@ -68,7 +70,7 @@ impl Fixture {
             owner: app.register_mcp_owner(),
             read_notice_due: false,
         });
-        Self { app, shared, scope, owner, pane }
+        Self { app, shared, scope, owner, pane, pointer_events: None }
     }
 
     pub fn split(&mut self, creator: PaneOwner) -> u64 {
@@ -112,6 +114,12 @@ impl Fixture {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !worker.is_finished() {
             assert!(Instant::now() < deadline, "tool did not finish");
+            // The fixture drives the UI inside the callback, so consume its wake messages too.
+            if let Some(events) = &self.pointer_events {
+                for event in events.try_iter() {
+                    assert_eq!(event, UserEvent::McpRequest);
+                }
+            }
             self.app.drain_mcp_requests();
             self.shared.wake_for_backlog();
             std::thread::park_timeout(Duration::from_millis(1));

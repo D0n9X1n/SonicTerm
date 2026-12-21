@@ -74,6 +74,8 @@ fn native_resize_refusals(fixture: &mut Fixture) {
     let native = window.window.as_ref().unwrap().clone();
     let max_axis = window.renderer.as_ref().unwrap().surface_dimension_limit().unwrap();
     let mut args = serde_json::json!({"pane_id":fixture.pane,"width_px":max_axis+1,"height_px":400,"device_limit":u32::MAX});
+    // Re-arm after pointer delivery. Fixture::call pumps the real MCP drain inside resumed.
+    fixture.shared.wake_for_backlog();
     refused(&fixture.call(resize::call, args.clone()), "invalid_arguments");
     args["width_px"] = serde_json::json!(720);
     native.set_maximized(true);
