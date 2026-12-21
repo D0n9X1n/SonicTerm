@@ -1252,7 +1252,7 @@ packaged console runtime; see [Local PTY contract](#local-pty-contract)):
 | Feature | Supported |
 | --- | --- |
 | Actions | `a=t` store, `a=T` store and show, `a=q` query, `a=p` place, `a=d` delete |
-| Medium | `t=d` direct data only; `t=f`, `t=t` and `t=s` reply `ENOTSUPPORTED` and nothing is read |
+| Medium | `t=d` direct data on all platforms; `t=f` file and `t=t` temporary file on macOS and Linux. Windows refuses file media. `t=s` shared memory is unsupported everywhere. |
 | Formats | `f=100` PNG; `f=24` RGB and `f=32` RGBA (the default) with `s`/`v` matching the data; nothing else is guessed |
 | Chunking | `m=1` … `m=0`; text between chunks prints normally |
 | Placement | at the cursor, or virtual (`U=1`) through U+10EEEE placeholder cells, in a `c` x `r` cell box; at most 1,024 placements per pane (`ENOSPC` past it) |
@@ -1266,13 +1266,34 @@ not the last placement. An unknown number returns `ENOENT` on place. Commands
 cannot supply both `i` and `I`. Deletes are silent. A query without `i` is
 ignored without decoding or replying.
 
-Compression (`o=`), animation and composition actions, and
-every other delete selector (including the visibility-based `a`/`A`) are not
+Animation, composition and other delete selectors (including the visibility-based `a`/`A`) are not
 supported. A control section that does not parse, or a key outside its domain
 (`m=2`, `q=3`, `U=2`), is refused with `EINVAL` when it names an image and is
-never drawn. Refusing `t=f`, `t=t` and `t=s` is deliberate: a program in a pane,
-including one on a remote host, must never make the terminal read a local file
-or shared-memory object.
+never drawn.
+
+Direct data accepts zlib (`o=z`). Raw output must match the validated dimensions
+and channel count. A compressed PNG needs a nonzero `S` output limit of at most
+16 MiB. Combining compression with a file or omitting the PNG limit gives
+`EINVAL`. Corrupt or excessive output gives `EBADPNG` for PNG and `EINVAL` for raw.
+
+File media are enabled by default without a setting. Pane output, including
+output from a remote session, can request a **local** image read. The base64
+payload must decode to an absolute UTF-8 path of at most 4,096 bytes with no
+NUL, `.` or `..` components. `O` is the byte offset and `S` the exact byte
+count (zero means to EOF), up to 16 MiB. Read failures, including short reads,
+return `EBADF:Failed to read image file`. Paths are not logged.
+
+Only regular files qualify. The worker resolves symlinks for `t=f`, rejects
+canonical paths under `/proc`, `/sys`, `/dev` and `/run` (except `/dev/shm` for
+`t=t`), opens without following the final component and checks device and inode.
+Linux also rejects procfs, sysfs, both cgroup versions, debugfs, securityfs,
+tracefs and devpts by filesystem type. Ordinary tmpfs is allowed.
+
+For `t=t` the supplied leaf must not be a symlink. The resolved name must contain
+`tty-graphics-protocol` and be inside the resolved system temp directory,
+`/tmp`, `/var/tmp` or `/dev/shm`. After the read, even on failure, a query or a
+failed decode, the worker unlinks the canonical name only if its device and
+inode still match the open file. A refused name is not deleted.
 
 A chunked transfer holds one staging reservation from its first chunk to its
 last. A later chunk reads its control keys into bounded scratch and streams its
@@ -1367,8 +1388,7 @@ cursor only once the image has decoded, so an image that fails to decode, or
 one that arrives before the pane has been laid out, leaves the cursor still.
 
 Claude Code sends images when XTVERSION starts with `kitty`. It may first probe
-with a file-path query (`t=f`), which is refused, and then sends the image
-directly (`t=d`). Inside tmux or
+with a file-path query (`t=f`) or send the image directly (`t=d`). Inside tmux or
 screen it does not ask, because tmux answers XTVERSION itself; set
 `CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1` there, and enable `allow-passthrough on`
 (tmux 3.3 or later) so the graphics reach SonicTerm. On Windows, images need

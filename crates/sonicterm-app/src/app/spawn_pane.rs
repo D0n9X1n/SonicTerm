@@ -746,7 +746,7 @@ fn process_pane_vt_batch_with<Bytes, Decode, Emit, Now, Send>(
     mut send_reply: Send,
 ) where
     Bytes: AsRef<[u8]>,
-    Decode: FnMut(&MediaEvent) -> Option<InlineImage>,
+    Decode: FnMut(&MediaEvent) -> Result<InlineImage, crate::app::media::KittyError>,
     Emit: FnMut(UserEvent),
     Now: FnMut() -> Instant,
     Send: FnMut(Vec<u8>),

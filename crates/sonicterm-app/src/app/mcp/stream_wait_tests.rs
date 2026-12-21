@@ -53,7 +53,7 @@ fn publish(handles: &crate::app::spawn_pane::PaneVtHandles, bytes: &[u8]) {
         None,
         &mut None,
         &mut crate::app::spawn_pane::SyncLatch::default(),
-        |_| None,
+        |_| Err(crate::app::media::KittyError::Invalid),
         |_| {},
         Instant::now,
         |_| {},

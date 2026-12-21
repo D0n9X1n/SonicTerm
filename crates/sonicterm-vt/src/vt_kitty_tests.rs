@@ -31,21 +31,19 @@ fn only_m_and_q_keys_make_a_continuation() {
     assert!(!KittyCommand::parse(b"m=1,i=3").expect("valid").continuation_only);
 }
 
+/// Files and temporary files have distinct semantics; shared memory stays refused.
 #[test]
-fn file_temporary_and_shared_memory_media_are_refused() {
-    // A program may never make the terminal read a path or shm object it names.
-    for medium in [&b"t=f"[..], b"t=t", b"t=s"] {
-        assert_eq!(KittyCommand::parse(medium).expect("parsed").medium, KittyMedium::Refused);
-    }
+fn kitty_file_media_round_trip_without_aliasing_shared_memory() {
+    let file = KittyCommand::parse(b"t=f,S=3,O=7").unwrap();
+    let temp = KittyCommand::parse(b"t=t,S=3,O=7").unwrap();
+    assert_eq!(KittyCommand::parse(b"t=s").unwrap().medium, KittyMedium::Refused);
     assert_eq!(KittyCommand::parse(b"t=x"), Err(KittyCommandError::Invalid));
-}
-
-#[test]
-fn compression_and_unknown_actions_are_rejected() {
-    // o= and actions outside t,T,q,p,d are not implemented.
-    assert_eq!(KittyCommand::parse(b"o=z"), Err(KittyCommandError::Unsupported));
-    assert_eq!(KittyCommand::parse(b"a=f"), Err(KittyCommandError::Unsupported));
-    assert_eq!(KittyCommand::parse(b"f=8"), Err(KittyCommandError::Invalid));
+    assert_ne!(file.medium, temp.medium);
+    for (command, medium) in [(file, "t=f"), (temp, "t=t")] {
+        assert_ne!(command.medium, KittyMedium::Direct);
+        assert_ne!(command.medium, KittyMedium::Refused);
+        assert_control_keys(command, &[medium, "S=3", "O=7"]);
+    }
 }
 
 /// The host receives canonical text, not the wire header. Check keys independently of order.
@@ -93,6 +91,28 @@ fn kitty_crop_controls_survive_canonicalization() {
         assert_eq!(
             KittyCommand::parse(format!("{key}=-1").as_bytes()),
             Err(KittyCommandError::Invalid)
+        );
+    }
+}
+
+/// Compression metadata survives staging; unknown compression and actions stay unsupported.
+#[test]
+fn kitty_direct_zlib_controls_round_trip() {
+    assert_eq!(KittyCommand::parse(b"a=f"), Err(KittyCommandError::Unsupported));
+    assert_eq!(KittyCommand::parse(b"f=8"), Err(KittyCommandError::Invalid));
+    assert_eq!(KittyCommand::parse(b"o=x"), Err(KittyCommandError::Unsupported));
+    assert_control_keys(KittyCommand::parse(b"f=100,o=z,S=108").unwrap(), &["o=z", "S=108"]);
+    assert_control_keys(KittyCommand::parse(b"o=z,f=24,s=1,v=1").unwrap(), &["o=z", "f=24"]);
+}
+
+/// Validate the whole header, regardless of key order, before staging a file or compressed PNG.
+#[test]
+fn kitty_invalid_compression_and_size_combinations_are_einval() {
+    for control in ["t=f,o=z", "o=z,t=t", "o=z,f=100", "f=100,o=z,S=0", "S=-1", "O=bad"] {
+        assert_eq!(
+            KittyCommand::parse(control.as_bytes()),
+            Err(KittyCommandError::Invalid),
+            "{control}"
         );
     }
 }

@@ -564,7 +564,7 @@ fn a_counting_worker_publishes_its_section_with_the_section_reads() {
         None,
         &mut None,
         &mut SyncLatch::default(),
-        |_| None,
+        |_| Err(crate::app::media::KittyError::Invalid),
         |_| {},
         || {
             tick_ns += 1_000;
@@ -603,7 +603,7 @@ fn a_worker_section_unwinding_after_its_lock_is_abandoned_after_the_guard() {
             None,
             &mut None,
             &mut SyncLatch::default(),
-            |_| None,
+            |_| Err(crate::app::media::KittyError::Invalid),
             |_| {},
             || {
                 reads += 1;
@@ -691,7 +691,7 @@ fn a_batch_of_color_sets_publishes_and_redraws_once() {
         None,
         &mut None,
         &mut SyncLatch::default(),
-        |_| None,
+        |_| Err(crate::app::media::KittyError::Invalid),
         |_| events += 1,
         || base,
         |_| {},
@@ -719,7 +719,7 @@ fn an_all_unknown_kitty_color_reply_is_one_spool_submission() {
         None,
         &mut None,
         &mut SyncLatch::default(),
-        |_| None,
+        |_| Err(crate::app::media::KittyError::Invalid),
         |_| {},
         test_base,
         |bytes: Vec<u8>| {
@@ -859,7 +859,7 @@ fn an_all_unknown_kitty_color_reply_reaches_the_pty_child_intact() {
         None,
         &mut None,
         &mut SyncLatch::default(),
-        |_| None,
+        |_| Err(crate::app::media::KittyError::Invalid),
         |_| {},
         test_base,
         |bytes: Vec<u8>| {

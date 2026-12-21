@@ -11,7 +11,7 @@ use super::super::spawn_pane_tests::pane_and_worker_handles;
 use super::*;
 
 /// A small real PNG.
-fn png() -> Vec<u8> {
+pub(super) fn png() -> Vec<u8> {
     let mut encoded = Vec::new();
     image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
         4,
@@ -24,7 +24,7 @@ fn png() -> Vec<u8> {
 }
 
 /// Run `bytes` through the production worker path, returning every reply it sent, in order.
-fn run(handles: &PaneVtHandles, bytes: &[u8]) -> Vec<u8> {
+pub(super) fn run(handles: &PaneVtHandles, bytes: &[u8]) -> Vec<u8> {
     let mut sent = Vec::new();
     process_pane_vt_batch_with(
         handles,

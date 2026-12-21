@@ -70,7 +70,7 @@ fn synchronized_reopen_publishes_the_reset_batch_before_the_next_deadline() {
         None,
         &mut None,
         &mut flush.sync_latch,
-        |_| None,
+        |_| Err(crate::app::media::KittyError::Invalid),
         |_| {},
         || reopened,
         |_| {},

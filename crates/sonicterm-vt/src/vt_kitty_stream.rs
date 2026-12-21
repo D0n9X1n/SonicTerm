@@ -301,9 +301,11 @@ impl Parser {
             // When: Query lacks an image_id, it cannot be answered and must not trigger host I/O.
             return ScratchPhase::Ignore;
         }
-        if command.medium == KittyMedium::Refused {
-            // When: medium is Refused, the payload names a file, temporary file or shm object and is never read.
-            self.reply_kitty_error(&command, "ENOTSUPPORTED:only direct transmission is supported");
+        if command.medium == KittyMedium::Refused
+            || (cfg!(windows) && command.medium != KittyMedium::Direct)
+        {
+            // When: medium is shared memory or Windows receives a path, refuse before staging any data.
+            self.reply_kitty_error(&command, "ENOTSUPPORTED:unsupported transmission medium");
             // Later chunks of a refused transfer are swallowed through m=0, without a second error.
             if command.more {
                 self.performer.kitty_transfer =

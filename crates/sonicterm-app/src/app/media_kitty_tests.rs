@@ -47,31 +47,31 @@ fn tags(images: &[InlineImage]) -> Vec<KittyTag> {
 #[test]
 fn raw_rgb_and_rgba_decode_to_premultiplied_bgra() {
     // f=24 is RGB, f=32 straight-alpha RGBA; both come out as premultiplied BGRA.
-    let (width, height, bgra) =
+    let ((width, height, bgra), _) =
         decode_kitty_pixels(&event("f=24,s=1,v=1", &[10, 20, 30])).expect("rgb");
     assert_eq!((width, height, bgra), (1, 1, vec![30, 20, 10, 255]));
-    let (_, _, bgra) =
+    let ((_, _, bgra), _) =
         decode_kitty_pixels(&event("f=32,s=1,v=1", &[200, 100, 0, 0])).expect("rgba");
     assert_eq!(bgra, vec![0, 0, 0, 0], "zero alpha premultiplies to zero");
     // A fractional pixel next to an opaque one checks both rounding and channel order.
     let raw = [200, 100, 13, 128, 10, 20, 30, 255];
-    let (_, _, bgra) = decode_kitty_pixels(&event("f=32,s=2,v=1", &raw)).unwrap();
+    let ((_, _, bgra), _) = decode_kitty_pixels(&event("f=32,s=2,v=1", &raw)).unwrap();
     assert_eq!(bgra, [7, 50, 100, 128, 30, 20, 10, 255]);
 }
 
 #[test]
 fn raw_data_must_match_its_declared_size() {
     // A short or long buffer, or a side past the decode limit, is refused before allocation.
-    assert!(decode_kitty_pixels(&event("f=24,s=2,v=1", &[1, 2, 3])).is_none());
-    assert!(decode_kitty_pixels(&event("f=32,s=1,v=1", &[1, 2, 3, 4, 5])).is_none());
-    assert!(decode_kitty_pixels(&event("f=24,s=8193,v=1", &[0; 3])).is_none());
+    assert!(decode_kitty_pixels(&event("f=24,s=2,v=1", &[1, 2, 3])).is_err());
+    assert!(decode_kitty_pixels(&event("f=32,s=1,v=1", &[1, 2, 3, 4, 5])).is_err());
+    assert!(decode_kitty_pixels(&event("f=24,s=8193,v=1", &[0; 3])).is_err());
 }
 
 #[test]
 fn a_tall_raw_image_inside_the_pixel_budget_decodes() {
     // A 1x4096 raw strip is far under the pixel budget, so its height alone does not refuse it.
     let data = vec![255u8; 4096 * 4];
-    let (width, height, _) =
+    let ((width, height, _), _) =
         decode_kitty_pixels(&event("f=32,s=1,v=4096", &data)).expect("decodes");
     assert_eq!((width, height), (1, 1024));
 }
@@ -81,7 +81,7 @@ fn raw_images_are_downscaled_to_the_rendered_cap() {
     // A 2,048 px raw image is reduced to the 1,024 px side every retained image is held to.
     let side = 2048u32;
     let data = vec![255u8; (side * 4) as usize];
-    let (width, height, _) =
+    let ((width, height, _), _) =
         decode_kitty_pixels(&event(&format!("f=32,s={side},v=1"), &data)).expect("decodes");
     assert_eq!((width, height), (1024, 1));
 }
@@ -90,8 +90,8 @@ fn raw_images_are_downscaled_to_the_rendered_cap() {
 fn f100_refuses_a_payload_that_is_not_png() {
     // f=100 names PNG; a GIF or truncated PNG does not decode as something else.
     let gif = b"GIF89a\x01\x00\x01\x00\x00\x00\x00;";
-    assert!(decode_kitty_pixels(&event("f=100", gif)).is_none());
-    assert!(decode_kitty_pixels(&event("f=100", b"\x89PNG\r\n\x1a\n")).is_none());
+    assert!(decode_kitty_pixels(&event("f=100", gif)).is_err());
+    assert!(decode_kitty_pixels(&event("f=100", b"\x89PNG\r\n\x1a\n")).is_err());
 }
 
 #[test]

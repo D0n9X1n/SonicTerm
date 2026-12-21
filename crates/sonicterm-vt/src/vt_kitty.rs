@@ -22,16 +22,16 @@ pub enum KittyAction {
 }
 
 /// How the payload reaches the terminal (`t=`).
-///
-/// Only direct transmission is accepted. The other media name a file, temporary file or shared
-/// memory object, so a program in the pane — including one on a remote host over SSH — could
-/// make the terminal read local data it chose. They are parsed only to be refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum KittyMedium {
     /// `t=d`: the payload is the image data. The protocol default.
     #[default]
     Direct,
-    /// `t=f`, `t=t` or `t=s`: refused.
+    /// `t=f`: a base64 path to a regular file.
+    File,
+    /// `t=t`: a base64 path to a temporary image consumed after reading.
+    TempFile,
+    /// `t=s`: shared memory is unsupported.
     Refused,
 }
 
@@ -59,6 +59,12 @@ pub struct KittyCommand {
     pub medium: KittyMedium,
     /// Pixel format: 24 (RGB), 32 (RGBA) or 100 (PNG). Defaults to 32.
     pub format: u32,
+    /// File range length or maximum inflated PNG length in bytes (`S`).
+    pub size: u32,
+    /// Byte offset from the start of a file (`O`).
+    pub offset: u32,
+    /// Direct data is zlib-compressed (`o=z`).
+    pub compressed: bool,
     /// Whether more chunks follow (`m=1`).
     pub more: bool,
     /// Reply suppression: 0 all replies, 1 errors only, 2 none.
@@ -96,7 +102,7 @@ pub struct KittyCommand {
 pub enum KittyCommandError {
     /// A key had a value outside its domain, or both image addressing keys were given.
     Invalid,
-    /// A value this subset does not implement: compression (`o=`) or an action outside `t,T,q,p,d`.
+    /// A value this subset does not implement: unknown compression (`o=`) or an action outside `t,T,q,p,d`.
     Unsupported,
 }
 
@@ -166,10 +172,12 @@ impl KittyCommand {
                     }
                 }
                 b"t" => {
-                    // When: key is t, value selects the medium; only direct data is ever read.
+                    // When: key is t, value selects the medium; the host alone materializes files.
                     command.medium = match value {
                         b"d" => KittyMedium::Direct,
-                        b"f" | b"t" | b"s" => KittyMedium::Refused,
+                        b"f" => KittyMedium::File,
+                        b"t" => KittyMedium::TempFile,
+                        b"s" => KittyMedium::Refused,
                         _ => {
                             // When: value is no medium kitty defines, the command is malformed.
                             return Err(KittyCommandError::Invalid);
@@ -184,8 +192,11 @@ impl KittyCommand {
                         return Err(KittyCommandError::Invalid);
                     }
                 }
+                b"S" => command.size = number(value)?,
+                b"O" => command.offset = number(value)?,
+                b"o" if value == b"z" => command.compressed = true,
                 b"o" => {
-                    // When: key is o, the payload is compressed, which this subset cannot inflate.
+                    // When: key o names an unknown codec, the payload cannot be interpreted as raw bytes.
                     return Err(KittyCommandError::Unsupported);
                 }
                 b"m" => command.more = flag(value, 1)? == 1,
@@ -231,6 +242,13 @@ impl KittyCommand {
             // When: saw_id and saw_number are both true, the command names two incompatible address forms.
             return Err(KittyCommandError::Invalid);
         }
+        if command.compressed
+            && (matches!(command.medium, KittyMedium::File | KittyMedium::TempFile)
+                || (command.format == 100 && command.size == 0))
+        {
+            // When: compressed data names a file or PNG has no size bound, refuse the entire command.
+            return Err(KittyCommandError::Invalid);
+        }
         command.continuation_only &= saw_key;
         Ok(command)
     }
@@ -266,6 +284,20 @@ impl KittyCommand {
             u8::from(self.virtual_placement),
             self.quiet,
         );
+        match self.medium {
+            KittyMedium::Direct => {
+                // When: medium is Direct, the protocol default needs no extra header bytes.
+            }
+            KittyMedium::File => text.push_str(",t=f"),
+            KittyMedium::TempFile => text.push_str(",t=t"),
+            KittyMedium::Refused => text.push_str(",t=s"),
+        }
+        if self.size != 0 || self.offset != 0 {
+            text.push_str(&format!(",S={},O={}", self.size, self.offset));
+        }
+        if self.compressed {
+            text.push_str(",o=z");
+        }
         if self.source_rect != [0; 4] {
             let [left, top, width, height] = self.source_rect;
             text.push_str(&format!(",x={left},y={top},w={width},h={height}"));

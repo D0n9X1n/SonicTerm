@@ -94,7 +94,7 @@ fn a_tall_image_inside_the_pixel_budget_decodes_and_keeps_its_aspect() {
     let tall = png_of_size(1040, 2804);
     for protocol in [MediaProtocol::Kitty, MediaProtocol::Iterm2File] {
         let decoded = decode_inline_image(&base64_media_event(protocol, &tall))
-            .unwrap_or_else(|| panic!("{protocol:?} must decode a tall image inside the budget"));
+            .unwrap_or_else(|_| panic!("{protocol:?} must decode a tall image inside the budget"));
         assert_eq!(decoded.height, MAX_INLINE_IMAGE_RENDER_SIDE, "{protocol:?} fits the long side");
         // 1040 * 1024 / 2804 = 379.8; the resize rounds the short side to the nearest pixel.
         assert_eq!(decoded.width, 380, "{protocol:?} keeps the aspect ratio");
@@ -716,8 +716,8 @@ fn sixel_covering(width: usize, height: usize) -> MediaEvent {
 #[test]
 fn no_decoder_can_emit_an_image_larger_than_the_single_image_bound() {
     let largest = |label: &str, event: &MediaEvent| -> usize {
-        let decoded =
-            decode_inline_image(event).unwrap_or_else(|| panic!("{label} must decode to an image"));
+        let decoded = decode_inline_image(event)
+            .unwrap_or_else(|_| panic!("{label} must decode to an image"));
         assert!(
             decoded.width <= MAX_INLINE_IMAGE_RENDER_SIDE
                 && decoded.height <= MAX_INLINE_IMAGE_RENDER_SIDE,
@@ -781,7 +781,7 @@ fn no_decoder_can_emit_an_image_larger_than_the_single_image_bound() {
                 MAX_INLINE_IMAGE_DECODE_BUDGET_SIDE
             )
         ))
-        .is_none(),
+        .is_err(),
         "a source past the preflight pixel budget must be rejected before any pixels are decoded"
     );
 }

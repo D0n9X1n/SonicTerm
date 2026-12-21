@@ -404,7 +404,7 @@ fn feed_pane(app: &mut App, handles: &super::super::spawn_pane::PaneVtHandles, b
         None,
         &mut None,
         &mut super::super::spawn_pane::SyncLatch::default(),
-        |_| None,
+        |_| Err(crate::app::media::KittyError::Invalid),
         |event| events.push(event),
         Instant::now,
         |_| {},

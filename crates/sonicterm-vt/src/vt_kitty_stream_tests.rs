@@ -1,4 +1,4 @@
-//! Pins the kitty APC stream: chunk reassembly into one reservation, refusal of non-direct media,
+//! Pins the kitty APC stream: chunk reassembly into one reservation, refusal of shared memory,
 //! aborts by delete, other commands, CAN/SUB, cancellation and other media, and reply order.
 
 use super::*;
@@ -102,12 +102,32 @@ fn an_open_transfer_counts_as_retained_and_progressing() {
     assert!(parser.capture_progress() > first, "progress advances across chunks");
 }
 
+/// A file query hands the encoded path and range to the host before DA1, without opening it in VT.
+#[cfg(unix)]
 #[test]
-fn file_temporary_and_shared_memory_transmissions_are_refused_unread() {
-    // t=f/t/s reply ENOTSUPPORTED and dispatch nothing; the payload (a path) is never surfaced.
-    for medium in ["f", "t", "s"] {
+fn kitty_file_query_yields_the_encoded_path_before_da1() {
+    for medium in ["f", "t"] {
+        let (mut parser, pool) = parser();
+        let wire = format!("\x1b_Ga=q,t={medium},i=9,S=3,O=2,f=24,s=1,v=1;L3RtcC94\x1b\\\x1b[c");
+        let (taken, events, replies) = parser.advance_with_replies(wire.as_bytes());
+        assert_eq!(taken, wire.len() - 3);
+        assert!(replies.is_empty());
+        let media = only_media(events);
+        assert_eq!(media.data, b"L3RtcC94");
+        for key in [format!("t={medium}"), "S=3".into(), "O=2".into()] {
+            assert!(media.metadata.split(',').any(|pair| pair == key));
+        }
+        assert_eq!(pool.live_captures(), 0);
+    }
+}
+
+/// Shared memory never dispatches; Windows refuses both filesystem media as well.
+#[test]
+fn unavailable_transmission_media_are_refused_unread() {
+    let refused: &[&str] = if cfg!(windows) { &["f", "t", "s"] } else { &["s"] };
+    for medium in refused {
         let (mut parser, _pool) = parser();
-        let stream = format!("\x1b_Ga=T,t={medium},i=9;L2V0Yy9wYXNzd2Q=\x1b\\");
+        let stream = format!("\x1b_Ga=T,t={medium},i=9;L3RtcC94\x1b\\");
         let (events, replies) = feed_with_replies(&mut parser, stream.as_bytes());
         assert!(kitty_events(events).is_empty(), "t={medium} dispatches nothing");
         assert!(String::from_utf8_lossy(&replies).contains("i=9;ENOTSUPPORTED"), "t={medium}");
@@ -152,7 +172,7 @@ fn kitty_idless_queries_are_silently_refused() {
 fn a_refused_chunked_transfer_swallows_its_tail() {
     // A refused first chunk with m=1 leaves later chunks swallowed, never printed or dispatched.
     let (mut parser, _pool) = parser();
-    let events = parser.advance(b"\x1b_Ga=T,t=f,i=9,q=2,m=1;AAAA\x1b\\\x1b_Gm=0;BBBB\x1b\\ok");
+    let events = parser.advance(b"\x1b_Ga=T,t=s,i=9,q=2,m=1;AAAA\x1b\\\x1b_Gm=0;BBBB\x1b\\ok");
     assert!(kitty_events(events).is_empty());
     assert!(row_text(&parser, 0).starts_with("ok"));
     assert!(parser.performer.kitty_transfer.is_none(), "m=0 ends the aborted transfer");
@@ -327,10 +347,10 @@ fn a_refused_first_chunk_swallows_its_tail_and_reports_once() {
 
 #[test]
 fn a_refused_medium_with_more_chunks_reports_once() {
-    // t=f with m=1 answers ENOTSUPPORTED once; the final chunk adds no second error.
+    // t=s with m=1 answers ENOTSUPPORTED once; the final chunk adds no second error.
     let (mut parser, _pool) = parser();
     let (_, replies) =
-        feed_with_replies(&mut parser, b"\x1b_Ga=T,t=f,i=7,m=1;AAAA\x1b\\\x1b_Gm=0;BBBB\x1b\\");
+        feed_with_replies(&mut parser, b"\x1b_Ga=T,t=s,i=7,m=1;AAAA\x1b\\\x1b_Gm=0;BBBB\x1b\\");
     let text = String::from_utf8_lossy(&replies);
     assert_eq!(text.matches("i=7;").count(), 1, "{text:?}");
     assert!(text.contains("ENOTSUPPORTED"));

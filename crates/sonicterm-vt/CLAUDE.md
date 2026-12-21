@@ -52,7 +52,14 @@ cargo test -p sonicterm-vt
   continuation streams into its transfer's one reservation. An overlong section is refused,
   never cut and run. Keep `live_capture_count` at most one, count the APC and the open
   transfer in `retained_amount` and `capture_progress`, end an open upload before a Sixel or
-  iTerm2 capture reserves, and never read a file, temporary file or shared-memory medium.
+  iTerm2 capture reserves. Keep `I` distinct from `i`, preserve source-pixel `x/y/w/h`, and
+  yield before later replies for every addressed command that needs a host response.
+- The parser never opens files or inflates data. Reject `t=s` everywhere and `t=f`/`t=t` on
+  Windows. On macOS and Linux pass base64 paths to the pane worker, which reads at most
+  16 MiB outside parser and store locks. Check canonical paths, regular-file identity and
+  Linux filesystem type. Only consume a marked temporary file inside a canonical temp root
+  if the name still matches the open file. Never log paths. `o=z` is direct-only: bound
+  inflation by validated raw dimensions or by PNG `S` (at most 16 MiB).
 - OSC 133 annotations (L/N/P/I, A options) and OSC 9;12 pass `admit_annotation`, which never
   latches, and update only the per-screen semantic state, never prompt regions; a fresh line's
   physical scroll can rebase or evict marks on a full-screen upward scroll, or invalidate MCP

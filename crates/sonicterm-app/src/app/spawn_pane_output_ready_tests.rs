@@ -47,7 +47,7 @@ fn adaptive_pty_preserves_every_read_reply_echo_and_publication() {
                         assert!(handles.parser.try_lock().is_some());
                         assert_eq!(handles.change_signal.sequence(), previous);
                         media += 1;
-                        None
+                        Err(crate::app::media::KittyError::Invalid)
                     },
                     |_| {},
                     || at,
@@ -220,7 +220,7 @@ fn foreground_echo_uses_native_read_order_not_dequeue_order() {
             Some(read_at),
             &mut None,
             &mut flush.sync_latch,
-            |_| None,
+            |_| Err(crate::app::media::KittyError::Invalid),
             |_| {},
             || after,
             |_| {},

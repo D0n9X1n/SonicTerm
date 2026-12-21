@@ -41,7 +41,7 @@ fn ready(handles: &PaneVtHandles, now: Instant, bytes: &[u8]) -> (bool, String) 
             None,
             &mut None,
             &mut SyncLatch::default(),
-            |_| None,
+            |_| Err(crate::app::media::KittyError::Invalid),
             |event| written |= matches!(event, UserEvent::ClipboardWrite { .. }),
             Instant::now,
             send_reply,
@@ -120,7 +120,7 @@ fn ready_after(
             None,
             &mut None,
             &mut SyncLatch::default(),
-            |_| None,
+            |_| Err(crate::app::media::KittyError::Invalid),
             |event| {
                 if let UserEvent::ClipboardWrite { job, .. } = event {
                     jobs.extend(job.take());
@@ -163,7 +163,7 @@ fn posted_texts(handles: &PaneVtHandles, bytes: &[u8]) -> Vec<String> {
             None,
             &mut None,
             &mut SyncLatch::default(),
-            |_| None,
+            |_| Err(crate::app::media::KittyError::Invalid),
             |event| {
                 if let UserEvent::ClipboardWrite { job, .. } = event {
                     // Each test job is taken once, here, to read what it would write.
@@ -214,7 +214,7 @@ fn status_replies_split_at_packets_within_the_spool_cap() {
             None,
             &mut None,
             &mut SyncLatch::default(),
-            |_| None,
+            |_| Err(crate::app::media::KittyError::Invalid),
             |_| {},
             Instant::now,
             send_reply,
@@ -266,7 +266,7 @@ fn status_replies_reach_the_program_whole_through_a_spilling_spool() {
             None,
             &mut None,
             &mut SyncLatch::default(),
-            |_| None,
+            |_| Err(crate::app::media::KittyError::Invalid),
             |_| {},
             Instant::now,
             send_reply,

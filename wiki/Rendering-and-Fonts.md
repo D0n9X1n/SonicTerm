@@ -979,7 +979,10 @@ subpixel tile's stored alpha maximum as grayscale coverage.
 
 ### Inline images
 
-iTerm2 file images, kitty graphics, and Sixel events are decoded by the app.
+The pane worker decodes iTerm2, kitty and Sixel images outside the parser and
+image-store locks. It reads kitty files on macOS and Linux and inflates direct
+zlib data before pixel decoding. PNG dimensions come from the materialized
+image, not its path or compressed stream. See [Terminal IO and VT](Terminal-IO-and-VT#kitty-graphics).
 Encoded images whose declared width or height exceeds 8,192 pixels, or whose
 pixel product exceeds 2,048², are rejected before decode. Accepted iTerm2/kitty
 images are resized so the rendered width and height are each at most 1,024
