@@ -120,6 +120,23 @@ const QUERY_REPLIES: [(&str, &str, &[u8]); 7] = [
     ),
 ];
 
+/// Kitty graphics detection rows, recorded on both runtimes: Claude Code and multiplexers send
+/// images only after a graphics query earns `OK` and XTVERSION names `kitty`, and they read DA1
+/// as the end of the probe, so each row's reply shows whether the console forwards that probe.
+const IMAGE_PROBE_REPLIES: [(&str, &str, &[u8]); 3] = [
+    ("kitty-graphics-query", "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\", b"\x1b_Gi=31;OK\x1b\\"),
+    (
+        "xtversion",
+        "\x1b[>q",
+        concat!("\x1bP>|kitty SonicTerm ", env!("CARGO_PKG_VERSION"), "\x1b\\").as_bytes(),
+    ),
+    (
+        "kitty-graphics-query-then-da1",
+        "\x1b_Gi=32,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c",
+        b"\x1b_Gi=32;OK\x1b\\\x1b[?62;c",
+    ),
+];
+
 /// A reply pane whose clipboard reads answer from the fake clipboard.
 fn clipboard_pane() -> TestReplyPane {
     App::__test_clipboard_reply_pane(PTY_COLS, PTY_ROWS, CLIPBOARD_FIXTURE)
@@ -160,7 +177,11 @@ impl Engine for AppEngine {
             // When: the case is the DECRQM 5522 query, the advertised `1` is pinned.
             return DECRQM_5522_REPLY.to_vec();
         }
-        match QUERY_REPLIES.iter().find(|(name, _, _)| *name == case.name) {
+        match QUERY_REPLIES
+            .iter()
+            .chain(&IMAGE_PROBE_REPLIES)
+            .find(|(name, _, _)| *name == case.name)
+        {
             Some((_, _, reply)) => reply.to_vec(),
             // When: no reply is pinned, the row is the positive control, which expects no reply.
             None => Vec::new(),
@@ -197,6 +218,11 @@ fn cases() -> Vec<Case> {
             .input(reply())
             .input_required()
             .trailer("\x1b[?5522l"),
+        // Recorded, not required: whether each runtime forwards the image probe is evidence for
+        // the wiki's Windows image support, not a contract this smoke holds the console to.
+        Case::new(IMAGE_PROBE_REPLIES[0].0, IMAGE_PROBE_REPLIES[0].1).input(reply()),
+        Case::new(IMAGE_PROBE_REPLIES[1].0, IMAGE_PROBE_REPLIES[1].1).input(reply()),
+        Case::new(IMAGE_PROBE_REPLIES[2].0, IMAGE_PROBE_REPLIES[2].1).input(reply()),
     ]
 }
 
