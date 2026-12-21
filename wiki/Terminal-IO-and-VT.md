@@ -1392,8 +1392,11 @@ with a file-path query (`t=f`) or send the image directly (`t=d`). Inside tmux o
 screen it does not ask, because tmux answers XTVERSION itself; set
 `CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1` there, and enable `allow-passthrough on`
 (tmux 3.3 or later) so the graphics reach SonicTerm. On Windows, images need
-the packaged console runtime: the system ConPTY, which a source build uses
-without a staged `conpty` folder, drops kitty APC sequences.
+the packaged console runtime that the installer ships. It passes the kitty
+graphics query, the image data, XTVERSION and DA1 through unchanged, and the
+replies come back in order; Windows CI checks this. The system ConPTY, which a
+source build uses without a staged `conpty` folder, drops kitty APC sequences
+and the XTVERSION query, so programs there never detect images.
 
 ### Keyboard protocol reference
 

@@ -1029,8 +1029,9 @@ XTVERSION 以 `kitty` 开头时，Claude Code 会发送图像。它可以用文�
 也可以直接发送图像（`t=d`）。在 tmux 或 screen 中它不会询问，
 因为 tmux 自己回答 XTVERSION；在其中请设置 `CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1`，
 并开启 `allow-passthrough on`（tmux 3.3 或更高版本），让图形到达 SonicTerm。在 Windows
-上，图像需要附带的控制台运行时：源码构建在未放置 `conpty` 文件夹时使用系统 ConPTY，
-而它会丢弃 kitty APC 序列。
+上，图像需要安装包附带的控制台运行时。它原样传递 kitty 图形查询、图像数据、XTVERSION 和 DA1，
+回复也按顺序返回；Windows CI 会检查这一点。源码构建在未放置 `conpty` 文件夹时使用系统 ConPTY，
+它会丢弃 kitty APC 序列和 XTVERSION 查询，因此其中的程序检测不到图像支持。
 
 ### 键盘协议参考
 
