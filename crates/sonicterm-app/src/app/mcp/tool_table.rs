@@ -26,8 +26,12 @@ impl Tool {
 
 // One registration supplies the name for both listing and dispatch. Schema builders need
 // not run on a call, and listing never invokes a connection or event-loop handler.
-const EXTRA_TOOLS: &[Tool] =
-    &[Tool::new("screenshot", super::screenshot::schema, super::screenshot::call)];
+const EXTRA_TOOLS: &[Tool] = &[
+    Tool::new("screenshot", super::screenshot::schema, super::screenshot::call),
+    Tool::new("io_tap", super::io_tap::schema, super::io_tap::call),
+    Tool::new("read_cells", super::cells::schema, super::cells::call),
+    Tool::new("inspect_pane", super::inspect::schema, super::inspect::call),
+];
 
 /// List the built-in schemas in wire order, then each registered extension once.
 pub(super) fn tool_list() -> Value {

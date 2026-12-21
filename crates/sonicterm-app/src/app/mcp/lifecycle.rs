@@ -43,6 +43,7 @@ panes. Set read = \"any\" to restore the previous default.";
 impl Drop for McpServer {
     fn drop(&mut self) {
         self.shared.stop();
+        self.shared.sessions.taps.prune(&self.shared);
     }
 }
 
@@ -68,8 +69,8 @@ impl App {
             return;
         }
         if let Some(server) = self.services.mcp_server.as_mut() {
-            // When: a `server` runs and some `[mcp]` value changed; only `control` or `read`
-            // revokes requests, and the connection limit applies to new connections alone.
+            // When: server policy changes, revoke affected calls; a connection limit alone
+            // only applies to new connections.
             let previous = server.config;
             server.shared.set_connection_limit(wanted.max_connections());
             // The scope in force, with the default resolved: an unset key and an explicit
@@ -86,10 +87,13 @@ impl App {
                 // scope, as a `control` change does.
                 server.shared.set_agent_scope(wanted.isolation, wanted.create_anchor);
             }
-            if previous.program_status_text != wanted.program_status_text {
-                // A changed free-text opt-in revokes calls admitted under the old one.
+            if previous.program_status_text != wanted.program_status_text
+                || previous.io_tap != wanted.io_tap
+            {
+                // Both opt-ins share the generation fence; no queued call may outlive consent.
                 server.shared.set_program_status_text(wanted.program_status_text);
             }
+            server.shared.sessions.taps.prune(&server.shared);
             server.config = wanted;
             tracing::info!(
                 target: "mcp",
@@ -175,6 +179,7 @@ impl App {
         if let Some(shared) =
             self.services.mcp_server.as_ref().map(|server| Arc::clone(&server.shared))
         {
+            shared.sessions.taps.prune(&shared);
             self.prune_resume_tokens(&shared.sessions.tokens);
         }
         let Some(server) = self.services.mcp_server.as_mut() else {
@@ -186,7 +191,9 @@ impl App {
             return;
         };
         let amount = ResourceAmount {
-            bytes: usize::try_from(server.shared.buffered()).unwrap_or(usize::MAX),
+            bytes: usize::try_from(server.shared.buffered())
+                .unwrap_or(usize::MAX)
+                .saturating_add(server.shared.sessions.taps.bytes()),
             items: usize::try_from(server.shared.connections.load(Ordering::Acquire))
                 .unwrap_or(usize::MAX),
         };
@@ -313,8 +320,24 @@ impl App {
             LoopCall::ClaimPanes { resume, own } => {
                 self.mcp_claim_panes(&shared.sessions.tokens, access, resume, own)
             }
-            LoopCall::ResolvePane { pane_id } => match self.mcp_resolve_pane(*pane_id) {
-                Some(entry) if readable(&entry) => LoopReply::Pane(entry),
+            LoopCall::ResolvePane { pane_id }
+            | LoopCall::Inspect { pane_id }
+            | LoopCall::Tap { pane_id, .. } => match self.mcp_resolve_pane(*pane_id) {
+                Some(entry) if readable(&entry) => match &request.call {
+                    LoopCall::Inspect { .. } => {
+                        let pane = self.registry.pane(*pane_id).expect("resolved pane");
+                        LoopReply::Inspection(Box::new(super::inspect::Target {
+                            entry,
+                            images: pane.inline_images.clone(),
+                            shape: self.config.terminal.cursor_shape.as_str(),
+                            blink: self.config.terminal.cursor_blink,
+                        }))
+                    }
+                    LoopCall::Tap { action, .. } => {
+                        super::io_tap::on_loop(self, shared, request, entry, action)
+                    }
+                    _ => LoopReply::Pane(entry),
+                },
                 Some(_) => LoopReply::Refused(
                     "out_of_scope",
                     format!(

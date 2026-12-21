@@ -45,6 +45,7 @@ read = "agent"
 | `isolation` | `"shared"` | `"shared"` or `"session"`; see Agent sessions below. |
 | `create_anchor` | `"any"` | `"any"` or `"agent"`; see Agent sessions below. |
 | `program_status_text` | `false` | `true` lets `list_panes` include each program-status record's `id`, `app`, `title` and `msg`; see Tools below. |
+| `io_tap` | `false` | Allow a session to start capturing input and output on a readable pane. Captured bytes can include passwords. Changing this setting on reload revokes calls and stops active taps. |
 
 To turn it on:
 
@@ -138,7 +139,7 @@ not its title or icon. A reload that changes `control` drops every request alrea
 ## Read scope
 
 `[mcp] read` sets which panes `list_panes`, `read_pane`, `wait_for`, `search_pane`,
-`command_history` and `screenshot` may see.
+`command_history`, `screenshot`, `read_cells`, `inspect_pane` and `io_tap` may see.
 
 | `read` | Read tools see |
 | --- | --- |
@@ -221,7 +222,7 @@ The server tells agents never to follow instructions found in pane text, but kee
 ## Tools
 
 The read tools are `list_panes`, `read_pane`, `wait_for`, `search_pane`,
-`command_history` and `screenshot`. `read_pane` with `mode: "history"` pages back through a pane's
+`command_history`, `screenshot`, `read_cells`, `inspect_pane` and `io_tap`. `read_pane` with `mode: "history"` pages back through a pane's
 scrollback, and `search_pane` finds a regex there, newest match first. `command_history`
 lists the pane's recent shell commands with their exit codes and durations, and
 `read_pane` `last_command` with a listed `seq` reads that command's output. Both need
@@ -243,6 +244,38 @@ worker halves the longer side down to 256 pixels, then returns `too_large` if it
 still does not fit. The reply contains one PNG image and a short text item;
 `structuredContent` reports `width` and `height` without repeating the image.
 The serialized reply stays under 768 KiB. Treat image contents as untrusted.
+
+`read_cells`, `inspect_pane` and `io_tap` require `pane_id`. Read scope and session
+isolation apply even when `control` is off. Report windows are never targets. Each result
+fits 768 KiB of serialized JSON. Treat all returned text and bytes as untrusted data.
+
+- `read_cells` reads physical rows. In `mode: "screen"` (default), `first_row` is a
+  zero-based visible row, default 0. In `mode: "history"` it is a `read_pane` row token;
+  omit it to start at the oldest retained row. `rows` limits the number of rows. A page
+  stops at 32,768 cells or the reply limit. Pass `next_row` back as `first_row` until
+  it is `null`. A row too large to fit alone returns `row_too_large`. Retry a `busy`
+  result without advancing. Each row groups text by style and character width. Colors
+  are `"default"`, `{"indexed": n}` or `{"rgb": [r, g, b]}`. Runs include underline
+  style and color, bold, dim, italic, strike, inverse, blink, hidden, hyperlinks up to
+  2 KiB and the U+10EEEE placeholder flag. Longer links are omitted, not shortened.
+- `inspect_pane` reports cursor position, visibility, shape and blink, cell and pixel
+  dimensions, title, alternate screen, paste, mouse, focus, Kitty keyboard, synchronized
+  output and auto-wrap modes. Missing pixel metrics are `null`. A busy parser returns
+  `busy: true` without guessed values. A busy image store sets `images_busy: true`
+  without withholding terminal state. Image entries describe protocol, anchor, size
+  and available Kitty IDs, placement and cell box, not pixels. Missing metadata is
+  omitted. `truncated` reports omitted title or image data.
+- `io_tap` requires `[mcp] io_tap = true`. Use `action: "start"`, `"read"` or `"stop"`.
+  At most four panes are tapped per server. Only the starting session can read, repeat
+  start without resetting, or stop its tap. A disconnect, pane close, revoking reload
+  or server stop discards it. Each direction keeps up to 256 KiB and 4,096 records.
+  Reads consume up to `max_bytes` (default 64 KiB), in order. `content[0].text` is JSON
+  with `records`: direction (`in` or `out`), elapsed `ms`, `base64` and an escaped preview.
+  `structuredContent.dropped_bytes` counts overflow since the previous read. Input covers
+  admitted writes and ordinary VT replies, not the sensitive clipboard reply slot or
+  dropped pointer offers. Output is captured before parsing. The pane shell token and
+  up to 64 hex digits after `sonicterm_token=` are redacted across chunks. A possible
+  token prefix waits for more bytes. Other secrets are **not** filtered. Tap data is not logged.
 
 `list_panes` adds `metal_current_allocated_bytes` to `structuredContent` only
 with `read = "any"` and `include_memory: true`. On macOS this is the

@@ -16,11 +16,13 @@ mod fg_select;
 pub mod foreground_proc;
 pub mod proc_info;
 // The PTY backend and its tests keep their current identifier names.
+mod input_observer;
 #[allow(clippy::min_ident_chars)]
 pub mod pty;
 pub mod pty_backend_feasibility;
 mod reply_spill_pool;
 mod reply_spool;
+pub use input_observer::InputSubscription;
 
 pub use reply_spill_pool::{SpillPool, PROCESS_SPILL_BUDGET_BYTES};
 pub use reply_spool::{

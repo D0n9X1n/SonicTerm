@@ -11,6 +11,10 @@ use super::{claims, keys, run, PaneEntry};
 pub(crate) enum LoopCall {
     /// A read of a single pane or a complete window, bounded by the worker's deadline.
     Screenshot { target: super::screenshot::Target },
+    /// Resolve a pane and its image store without waiting on either producer.
+    Inspect { pane_id: u64 },
+    /// Apply a session-owned tap action after rechecking the current pane and read grant.
+    Tap { pane_id: u64, action: super::io_tap::Action },
     /// Every pane in every window, with the handles a read needs.
     ListPanes {
         /// Also read the shared device's allocation counter on the event loop.
@@ -109,6 +113,10 @@ pub(crate) enum LoopCall {
 pub(crate) enum LoopReply {
     /// The connection receives owned pixels only after a successful presentation.
     Screenshot(sonicterm_gpu::core::CapturedFrame),
+    /// The handles needed to inspect a pane off the UI thread.
+    Inspection(Box<super::inspect::Target>),
+    /// Only a read lends its tap to the caller. Start and stop need no byte payload.
+    Tap(Option<std::sync::Arc<super::io_tap::Tap>>),
     /// Readable panes and the optional Metal allocation in bytes, once per listing.
     Panes(Vec<PaneEntry>, Option<u64>),
     /// The pane [`LoopCall::ResolvePane`] found.

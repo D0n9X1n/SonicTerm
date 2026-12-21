@@ -333,6 +333,9 @@ impl App {
         let mut pane = pane.into_retired();
         // Closed first, so an MCP wait on this pane ends with `pane_closed` instead of its timeout.
         pane.change_signal.close();
+        if let Some(server) = &self.services.mcp_server {
+            server.shared.sessions.taps.retire(&pane.change_signal);
+        }
         pane.retire_display();
         *pane.redraw_target.lock() = None;
         // The pane already left its window; the next status line sync prunes its records.

@@ -28,6 +28,8 @@ mod agent_notices;
 pub(crate) mod agents;
 #[path = "mcp/capture_loop.rs"]
 pub(in crate::app) mod capture_loop;
+#[path = "mcp/cells.rs"]
+mod cells;
 #[path = "mcp/claims.rs"]
 pub(crate) mod claims;
 #[path = "mcp/control_loop.rs"]
@@ -42,6 +44,10 @@ pub(crate) mod endpoint_unix;
 #[cfg(windows)]
 #[path = "mcp/endpoint_windows.rs"]
 pub(crate) mod endpoint_windows;
+#[path = "mcp/inspect.rs"]
+mod inspect;
+#[path = "mcp/io_tap.rs"]
+pub(super) mod io_tap;
 #[path = "mcp/jsonrpc.rs"]
 pub(crate) mod jsonrpc;
 #[path = "mcp/keys.rs"]

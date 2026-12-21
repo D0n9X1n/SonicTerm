@@ -985,7 +985,7 @@ pub use vt_program_status::{
     ProgramStatus, StatusKind, StatusRecord, StatusState, StatusSummary, StatusTop,
 };
 pub use vt_semantic::SectionCommands;
-pub use vt_tap::{TapAppend, TapHold, TapText, OUTPUT_TAP_CHARS};
+pub use vt_tap::{ByteRedactor, TapAppend, TapHold, TapText, OUTPUT_TAP_CHARS};
 pub use vt_user_vars::UserVars;
 
 use vt_capture::parse_iterm2_file_event;

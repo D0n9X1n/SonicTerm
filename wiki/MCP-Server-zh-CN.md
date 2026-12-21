@@ -43,6 +43,7 @@ read = "agent"
 | `isolation` | `"shared"` | `"shared"` 或 `"session"`；见下文“Agent 会话”。 |
 | `create_anchor` | `"any"` | `"any"` 或 `"agent"`；见下文“Agent 会话”。 |
 | `program_status_text` | `false` | `true` 时 `list_panes` 会包含每条程序状态记录的 `id`、`app`、`title` 和 `msg`；见下文“工具”。 |
+| `io_tap` | `false` | 允许会话开始记录可读窗格的输入和输出。记录的字节可能包含密码。重载时更改此设置会撤销调用并停止正在运行的记录。 |
 
 开启方法：
 
@@ -123,7 +124,7 @@ Linux 上管道按页释放空间，套接字按每次 16 KiB 的写入释放空
 
 ## 读取范围
 
-`[mcp] read` 决定 `list_panes`、`read_pane`、`wait_for`、`search_pane`、`command_history` 和 `screenshot`
+`[mcp] read` 决定 `list_panes`、`read_pane`、`wait_for`、`search_pane`、`command_history`、`screenshot`、`read_cells`、`inspect_pane` 和 `io_tap`
 可以看到哪些窗格。
 
 | `read` | 读取类工具可看到 |
@@ -186,7 +187,7 @@ agent 对话的任何东西）都能用它认领，其能力与以你的身份�
 
 ## 工具
 
-读取类工具是 `list_panes`、`read_pane`、`wait_for`、`search_pane`、`command_history` 和 `screenshot`。`read_pane` 使用
+读取类工具是 `list_panes`、`read_pane`、`wait_for`、`search_pane`、`command_history`、`screenshot`、`read_cells`、`inspect_pane` 和 `io_tap`。`read_pane` 使用
 `mode: "history"` 时可逐页向前翻阅窗格的回滚缓冲区，`search_pane` 在其中查找正则，最新的匹配在前。
 `command_history` 列出窗格最近的 shell 命令及其退出码和耗时，`read_pane` 的 `last_command` 带上列出的
 `seq` 即可读取该命令的输出。两者都需要 shell 集成，读取的是终端保留的文本，而不是 shell 自己的历史。它们的参数、上限和加锁方式见
@@ -202,6 +203,29 @@ agent 对话的任何东西）都能用它认领，其能力与以你的身份�
 如果 PNG 的 base64 数据超过 560 KiB，工作线程会反复将长边减半，最小降到 256 像素；
 若仍然超限，则返回 `too_large`。回复包含一张 PNG 图像和一条简短文本，`structuredContent` 仅报告
 `width` 和 `height`，不重复图像。序列化后的回复小于 768 KiB。图像内容不可信。
+
+`read_cells`、`inspect_pane` 和 `io_tap` 都需要 `pane_id`。即使关闭 `control`，读取范围和会话隔离
+仍然有效。报告窗口永远不能作为目标。每个结果序列化为 JSON 后不超过 768 KiB。所有返回的文本和字节都是不可信数据。
+
+- `read_cells` 读取物理行。默认使用 `mode: "screen"`，`first_row` 是从零开始的可见行号，默认为 0。
+  使用 `mode: "history"` 时，`first_row` 是 `read_pane` 的行标记；省略时从保留的最早一行开始。
+  `rows` 限制行数。每页最多 32,768 个单元格，并受回复大小限制。把 `next_row` 作为下一次的
+  `first_row`，直到它为 `null`。单行也放不下时返回 `row_too_large`。遇到 `busy` 时原地重试。
+  每行按样式和字符宽度分段。颜色为 `"default"`、`{"indexed": n}` 或 `{"rgb": [r, g, b]}`。每段包括下划线
+  样式和颜色、粗体、暗淡、斜体、删除线、反色、闪烁、隐藏、最长 2 KiB 的超链接和 U+10EEEE 占位符标记。
+  更长的链接会被省略，不会截短。
+- `inspect_pane` 报告光标位置、可见性、形状和闪烁，单元格和像素尺寸、标题、备用屏幕、粘贴、鼠标、
+  焦点、Kitty 键盘、同步输出及自动换行模式。缺少的像素尺寸为 `null`。解析器正忙时返回 `busy: true`，
+  不猜测状态。图像存储正忙时设置 `images_busy: true`，仍然返回终端状态。图像记录只描述协议、锚点、尺寸
+  和可用的 Kitty 编号、放置方式及单元格范围，不返回像素。缺少的元数据会被省略。`truncated` 表示标题或图像数据有省略。
+- `io_tap` 需要 `[mcp] io_tap = true`。使用 `action: "start"`、`"read"` 或 `"stop"`。
+  每台服务器最多同时记录四个窗格。只有启动记录的会话能读取、重复启动而不重置或停止记录。
+  连接断开、窗格关闭、撤销权限的重载或服务器停止都会丢弃记录。每个方向最多保留 256 KiB 和 4,096 条记录。
+  每次按顺序取走最多 `max_bytes` 个字节（默认 64 KiB）。`content[0].text` 是包含 `records` 的 JSON：
+  方向（`in` 或 `out`）、经过的毫秒数 `ms`、`base64` 和转义预览。`structuredContent.dropped_bytes`
+  是上次读取后溢出丢失的字节数。输入包括已接收的写入和普通 VT 回复，不含敏感剪贴板回复槽或丢弃的指针事件。
+  输出在解析前记录。窗格的 shell 令牌和 `sonicterm_token=` 后最多 64 位十六进制数字会跨数据块脱敏。
+  可能是令牌前缀的字节会等待后续数据。其他秘密**不会**过滤。记录内容不写入日志。
 
 只有同时设置 `read = "any"` 和 `include_memory: true` 时，`list_panes` 才会在
 `structuredContent` 中添加 `metal_current_allocated_bytes`。在 macOS 上，它表示整个应用的

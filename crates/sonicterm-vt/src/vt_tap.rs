@@ -6,6 +6,17 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+#[path = "vt_tap_redaction.rs"]
+mod redaction;
+pub use redaction::ByteRedactor;
+
+impl super::Parser {
+    /// Build a stream filter for this pane without handing its shell credential to consumers.
+    pub fn byte_redactor(&self) -> ByteRedactor {
+        ByteRedactor::new(self.performer.shell_token.as_deref())
+    }
+}
+
 /// Characters the tap keeps; older text is dropped first.
 pub const OUTPUT_TAP_CHARS: usize = 64 * 1024;
 

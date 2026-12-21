@@ -183,6 +183,7 @@ struct PtyWriterProgress {
     /// Held only around one admission and once at writer exit, so ordinal order is channel order
     /// and no admission succeeds after the writer recorded its end.
     admission: Mutex<()>,
+    observer: Arc<crate::input_observer::Observer>,
     /// User-input writes admitted since the PTY started; never wraps in practice. Progress
     /// diagnostics compare it modulo 2^20; delivery receipts compare it whole.
     input_admitted: AtomicU64,
