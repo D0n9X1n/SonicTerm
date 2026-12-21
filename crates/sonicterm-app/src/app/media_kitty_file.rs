@@ -150,7 +150,12 @@ pub(in crate::app) fn read_with_roots(
     if temporary {
         after_read();
         if same_file(&path, &opened) {
-            fs::remove_file(&path)?;
+            match fs::remove_file(&path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    // When: error is NotFound, someone else removed the file after the check; the image was already read.
+                }
+                other => other?,
+            }
         }
     }
     result
