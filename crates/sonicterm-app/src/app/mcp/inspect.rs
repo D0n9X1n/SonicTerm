@@ -34,6 +34,15 @@ fn image_metadata(image: &InlineImage) -> Value {
         value["image_id"] = json!(tag.image_id);
         value["placement_id"] = json!(tag.placement_id);
         value["source_px"] = json!({"width":tag.source_px.0,"height":tag.source_px.1});
+        // An image transmitted with `I=` reports the client's number beside its id.
+        if tag.image_number != 0 {
+            value["image_number"] = json!(tag.image_number);
+        }
+        // A placement that draws only part of its image reports that source rectangle.
+        let [left, top, width, height] = tag.source_rect;
+        if [left, top, width, height] != [0, 0, tag.source_px.0, tag.source_px.1] {
+            value["crop"] = json!({"x":left,"y":top,"width":width,"height":height});
+        }
         match tag.show {
             KittyShow::Upload => value["upload"] = json!(true),
             KittyShow::Virtual { cols, rows } | KittyShow::Anchored { cols, rows } => {
