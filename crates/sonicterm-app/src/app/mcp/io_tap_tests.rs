@@ -408,9 +408,24 @@ fn io_tap_records_every_admission_source_and_cross_direction_order() {
     assert!(fixture.app.write_to_pane(pane, b"PASTE!".to_vec(), PtyInputSource::Paste));
     writer(&fixture).send_draft_nonblocking(b"DRAFT!".to_vec()).unwrap();
     input.send(b"CLONE!".to_vec()).unwrap();
+    // The four admissions can fill the entire queue before its writer runs. Drain them
+    // before the fifth so this tests byte order, not the writer's scheduling latency.
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    while input.input_progress() != sonicterm_io::pty::PtyInputProgress::Idle {
+        assert!(Instant::now() < deadline, "PTY input did not drain: {:?}", input.diagnostics());
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
     let reply =
         fixture.app.mcp_send_text(fixture.shared.access(fixture.session), pane, "AGENT!", false);
-    assert!(matches!(reply, LoopReply::Written(6, _)));
+    match reply {
+        LoopReply::Written(count, _) => {
+            assert_eq!(count, 6, "expected Written(6), got Written({count})")
+        }
+        LoopReply::Refused(code, message) => {
+            panic!("expected Written(6), got Refused({code}, {message})")
+        }
+        other => panic!("expected Written(6), got {:?}", std::mem::discriminant(&other)),
+    }
     replies.send(b"\x1b[1;1R".to_vec()).unwrap();
     let result = action(&mut fixture, "read");
     let events = records(&result);
