@@ -285,7 +285,7 @@ fn rgba_frame(
     let end = start + width as usize * 4;
     let mut rgba = Vec::with_capacity((end - start) * height as usize);
     for row in bgra.chunks_exact(stride).skip(top as usize).take(height as usize) {
-        for pixel in row[start..end].chunks_exact(4) {
+        for pixel in row[start..end].as_chunks::<4>().0 {
             rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
         }
     }
