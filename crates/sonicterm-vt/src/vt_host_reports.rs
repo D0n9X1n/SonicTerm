@@ -19,6 +19,19 @@ pub(super) struct ThemeFingerprint {
 }
 
 impl Parser {
+    /// Report DECTCEM independently of focus, blink phase and application overlays.
+    pub fn cursor_visible(&self) -> bool {
+        self.performer.cursor_visible
+    }
+
+    /// Host cell dimensions in whole pixels, absent until the first size report.
+    pub fn cell_pixel_size(&self) -> Option<(u32, u32)> {
+        self.cell_px.map(|(width, height)| {
+            let whole = |size: f32| (size.round() as u32).max(1);
+            (whole(width), whole(height))
+        })
+    }
+
     /// The cursor shape and steadiness the program asked for with DECSCUSR; `None` when it asked
     /// for none, or restored the configured cursor.
     #[must_use]

@@ -131,6 +131,13 @@ fn cases() -> Vec<Case> {
             .input(echo(b"\x1b[<0;5;1M\x1b[D\x1b[1;1u")),
         Case::new("osc9-4-lenient", "\x1b]9;4;1\x07\x1b]9;4;2;abc\x07\x1b]9;4;0\x07"),
         Case::new("osc777-notify", "\x1b]777;notify;Fixture\x07"),
+        // A kitty graphics transmit and display of a 1x1 PNG, the APC an image program prints
+        // after its probe succeeds; the packaged runtime must forward it exactly.
+        Case::new(
+            "kitty-graphics-transmit",
+            "\x1b_Ga=T,f=100,q=2,c=1,r=1;iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC\x1b\\",
+        )
+        .output_required(),
         Case::new("prompt-resize", "\x1b]133;A;redraw=last\x07")
             .input(InputPhase::Resize { total_rows: 60, rows: 20 }),
         // Recorded, not required, and last, so its time cannot crowd out a required row.

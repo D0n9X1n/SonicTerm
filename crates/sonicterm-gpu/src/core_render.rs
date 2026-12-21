@@ -532,6 +532,7 @@ impl GpuRenderer {
             );
             return Ok(FrameOutcome::without_receipts(outcome));
         }
+        self.capture_presented();
         // Only a presented frame's recolors are on screen, so only it becomes the next baseline.
         self.last_recolor = recolor;
         self.last_tab_ink = tab_ink;

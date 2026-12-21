@@ -48,10 +48,12 @@ fn virtual_image(id: u64, image_id: u32, placement_id: u32) -> InlineImage {
         height: 20,
         bgra: Arc::from(vec![0u8; 40 * 20 * 4]),
         kitty: Some(KittyTag {
+            image_number: 0,
             image_id,
             placement_id,
             show: KittyShow::Virtual { cols: 4, rows: 2 },
             source_px: (40, 20),
+            source_rect: [0, 0, 40, 20],
         }),
     }
 }
@@ -101,17 +103,21 @@ fn uploads_anchored_and_deleted_images_draw_no_placeholder() {
     let grid = placeholder_grid(7, 0, 0, 2);
     let mut upload = virtual_image(1, 7, 0);
     upload.kitty = Some(KittyTag {
+        image_number: 0,
         image_id: 7,
         placement_id: 0,
         show: KittyShow::Upload,
         source_px: (40, 20),
+        source_rect: [0, 0, 40, 20],
     });
     let mut anchored = virtual_image(2, 7, 0);
     anchored.kitty = Some(KittyTag {
+        image_number: 0,
         image_id: 7,
         placement_id: 0,
         show: KittyShow::Anchored { cols: 0, rows: 0 },
         source_px: (40, 20),
+        source_rect: [0, 0, 40, 20],
     });
     assert!(slices(&grid, &[upload, anchored]).is_empty());
     assert!(slices(&grid, &[]).is_empty());
@@ -228,10 +234,12 @@ fn natural_size_uses_the_transmitted_size() {
     let grid = placeholder_grid(7, 0, 0, 4);
     let mut image = virtual_image(1, 7, 0);
     image.kitty = Some(KittyTag {
+        image_number: 0,
         image_id: 7,
         placement_id: 0,
         show: KittyShow::Virtual { cols: 0, rows: 0 },
         source_px: (80, 40),
+        source_rect: [0, 0, 80, 40],
     });
     let images = [image];
     let found = slices(&grid, &images);
@@ -269,7 +277,14 @@ fn anchored_rect(show: KittyShow, scroll_mark: u64, scroll: AnchorScroll) -> (f3
     image.row = 3;
     image.col = 2;
     image.scroll_mark = scroll_mark;
-    image.kitty = Some(KittyTag { image_id: 7, placement_id: 0, show, source_px: (40, 20) });
+    image.kitty = Some(KittyTag {
+        image_number: 0,
+        image_id: 7,
+        placement_id: 0,
+        show,
+        source_px: (40, 20),
+        source_rect: [0, 0, 40, 20],
+    });
     let mut placements = Vec::new();
     push_pane_placements(
         &mut placements,
@@ -317,4 +332,171 @@ fn an_image_from_another_screen_is_not_drawn() {
     let primary = AnchorScroll { lines_scrolled: 5, rows_back: 0 };
     let rect = anchored_rect(show, 1 << 40, primary);
     assert_eq!((rect.2, rect.3), (0.0, 0.0), "an alternate-screen image is not drawn");
+}
+
+/// Place an 80x40 source retained at half size. The natural rectangle and normalized UVs
+/// must use the transmitted extent; a cell box stretches only the destination.
+#[test]
+fn kitty_crop_anchored_box_and_uv_use_source_pixels() {
+    for (cols, rows, width, height) in [(0, 0, 40.0, 20.0), (6, 3, 60.0, 60.0)] {
+        let mut image = virtual_image(1, 7, 0);
+        let mut tag = image.kitty.unwrap();
+        tag.show = KittyShow::Anchored { cols, rows };
+        tag.source_px = (80, 40);
+        image.kitty = Some(tag.with_source_rect([20, 10, 40, 20]));
+        let mut placements = Vec::new();
+        // Clip the destination to its left half so atlas emission must compose two UV transforms.
+        push_pane_placements(
+            &mut placements,
+            &mut Default::default(),
+            std::slice::from_ref(&image),
+            std::iter::empty(),
+            (10.0, 20.0),
+            PaneRect::new(10.0, 20.0, width / 2.0, height),
+            (10.0, 20.0),
+            AnchorScroll::default(),
+        );
+        assert_eq!(placements.len(), 1);
+        let slice = placements[0].slice.unwrap();
+        assert_eq!(slice.dest, PaneRect::new(10.0, 20.0, width, height));
+        assert_eq!(slice.source_uv, [0.25, 0.25, 0.75, 0.75]);
+        let mut atlas = GlyphAtlas::new(64, 64);
+        let mut instances = Vec::new();
+        assert_eq!(
+            emit_inline_image_instances(
+                &mut atlas,
+                &mut instances,
+                &placements,
+                10.0,
+                20.0,
+                200.0,
+                200.0
+            ),
+            0
+        );
+        assert_eq!(instances.len(), 1);
+        let instance = instances[0];
+        assert_eq!(instance.rect_px, [10.0, 20.0, width / 2.0, height]);
+        let [left, top, right, bottom] = instance.sample_uv;
+        let expected = [
+            left + (right - left) * 0.25,
+            top + (bottom - top) * 0.25,
+            left + (right - left) * 0.5,
+            top + (bottom - top) * 0.75,
+        ];
+        for (got, want) in instance.uv.into_iter().zip(expected) {
+            assert!((got - want).abs() < 1e-6, "{got} != {want}");
+        }
+    }
+}
+
+/// A crop-only change invalidates the frame. An empty clamped crop has no visible pixels,
+/// even when given an explicit box; virtual placeholders still sample their own row slices.
+#[test]
+fn kitty_crop_empty_is_invisible_and_virtual_slices_are_unchanged() {
+    let mut image = virtual_image(1, 7, 0);
+    let tag = image.kitty.unwrap();
+    let grid = placeholder_grid(7, 0, 1, 4);
+    let reference = slices(&grid, std::slice::from_ref(&image))[0].1;
+    image.kitty = Some(tag.with_source_rect([10, 5, 20, 10]));
+    assert_eq!(slices(&grid, std::slice::from_ref(&image))[0].1, reference);
+    let anchored = KittyTag { show: KittyShow::Anchored { cols: 4, rows: 2 }, ..tag };
+    let hash =
+        |entry: &InlineImage| inline_media_hash(std::iter::once((7, std::slice::from_ref(entry))));
+    image.kitty = Some(anchored.with_source_rect([0, 0, 20, 10]));
+    let first = hash(&image);
+    image.kitty = Some(anchored.with_source_rect([10, 0, 20, 10]));
+    assert_ne!(first, hash(&image));
+    image.kitty = Some(anchored.with_source_rect([40, 0, 0, 20]));
+    let mut placements = Vec::new();
+    push_pane_placements(
+        &mut placements,
+        &mut Default::default(),
+        std::slice::from_ref(&image),
+        std::iter::empty(),
+        (0.0, 0.0),
+        PaneRect::new(0.0, 0.0, 200.0, 200.0),
+        (10.0, 20.0),
+        AnchorScroll::default(),
+    );
+    assert!(placements
+        .iter()
+        .all(|placement| placement.visible_rect(10.0, 20.0, 200.0, 200.0).is_none()));
+    let mut instances = Vec::new();
+    emit_inline_image_instances(
+        &mut GlyphAtlas::new(64, 64),
+        &mut instances,
+        &placements,
+        10.0,
+        20.0,
+        200.0,
+        200.0,
+    );
+    assert!(instances.is_empty());
+}
+
+/// A thumbnail's four 64x16 bands share a tile, not a UV rectangle. When scrolled, the two
+/// remaining placements start at the first visible row but still sample the lower half.
+#[test]
+fn kitty_thumbnail_rows_sample_only_their_own_quarter() {
+    for first_band in [0u16, 2] {
+        let mut base = virtual_image(41, 71, 0);
+        base.width = 64;
+        base.height = 64;
+        base.bgra = Arc::from(vec![255; 64 * 64 * 4]);
+        let images: Vec<_> = (first_band..4)
+            .map(|band| {
+                let mut tag = base.kitty.unwrap();
+                tag.placement_id = u32::from(band + 1);
+                tag.show = KittyShow::Anchored { cols: 8, rows: 1 };
+                tag.source_px = (64, 64);
+                InlineImage {
+                    row: band - first_band,
+                    col: 2,
+                    kitty: Some(tag.with_source_rect([0, u32::from(band) * 16, 64, 16])),
+                    ..base.clone()
+                }
+            })
+            .collect();
+        let mut placements = Vec::new();
+        push_pane_placements(
+            &mut placements,
+            &mut Default::default(),
+            &images,
+            std::iter::empty(),
+            (0.0, 0.0),
+            PaneRect::new(0.0, 0.0, 120.0, 100.0),
+            (10.0, 20.0),
+            AnchorScroll::default(),
+        );
+        let mut instances = Vec::new();
+        assert_eq!(
+            emit_inline_image_instances(
+                &mut GlyphAtlas::new(128, 128),
+                &mut instances,
+                &placements,
+                10.0,
+                20.0,
+                120.0,
+                100.0
+            ),
+            0
+        );
+        assert_eq!(placements.len(), usize::from(4 - first_band));
+        assert_eq!(instances.len(), placements.len());
+        for (slot, instance) in instances.iter().enumerate() {
+            let top = (f32::from(first_band) + slot as f32) * 16.0 / 64.0;
+            let bottom = top + 16.0 / 64.0;
+            let slice = placements[slot].slice.unwrap();
+            assert_eq!(slice.source_uv, [0.0, top, 1.0, bottom]);
+            assert_eq!(instance.rect_px, [20.0, slot as f32 * 20.0, 80.0, 20.0]);
+            assert_eq!(instance.sample_uv, instances[0].sample_uv);
+            let [left, start, right, end] = instance.sample_uv;
+            let expected =
+                [left, start + (end - start) * top, right, start + (end - start) * bottom];
+            for (got, want) in instance.uv.into_iter().zip(expected) {
+                assert!((got - want).abs() < 1e-6, "band at {top}: {got} != {want}");
+            }
+        }
+    }
 }

@@ -3,7 +3,7 @@
 
 use sonicterm_vt::vt::{KittyAction, KittyCommand, MediaProtocol};
 
-use super::super::media::{apply_kitty, kitty_source_size, KittyOp, MediaBatch};
+use super::super::media::{apply_kitty, KittyOp, MediaBatch};
 use super::super::media_decode_stats::{DecodeOutcome, DecodeTimer};
 use super::*;
 
@@ -16,7 +16,7 @@ pub(super) enum ImageCursorMove {
         cols: u32,
         /// Placement box height in cells (`r`), or 0.
         rows: u32,
-        /// The image's transmitted pixel size.
+        /// The visible source rectangle's pixel size.
         source_px: (u32, u32),
     },
     /// A Sixel image of this decoded pixel size.
@@ -79,7 +79,7 @@ pub(super) fn apply_batch_media<Decode>(
     batch: MediaBatch,
 ) -> (Vec<u8>, Vec<ImageCursorMove>)
 where
-    Decode: FnMut(&MediaEvent) -> Option<InlineImage>,
+    Decode: FnMut(&MediaEvent) -> Result<InlineImage, crate::app::media::KittyError>,
 {
     let stats = handles.frame_counters.as_ref().map(|counters| &counters.vt.media);
     let mut timer = DecodeTimer::new(stats, Instant::now);
@@ -96,7 +96,7 @@ pub(super) fn apply_batch_media_timed<Decode, Now>(
     timer: &mut DecodeTimer<'_, Now>,
 ) -> (Vec<u8>, Vec<ImageCursorMove>)
 where
-    Decode: FnMut(&MediaEvent) -> Option<InlineImage>,
+    Decode: FnMut(&MediaEvent) -> Result<InlineImage, crate::app::media::KittyError>,
     Now: FnMut() -> Instant,
 {
     let mut replies = Vec::new();
@@ -108,14 +108,14 @@ where
         let command = (media.protocol == MediaProtocol::Kitty)
             .then(|| KittyCommand::parse(media.metadata.as_bytes()).ok())
             .flatten();
-        let Some(command) = command else {
+        let Some(mut command) = command else {
             // When: command is None, the event is Sixel, iTerm2 or an untyped kitty payload, drawn at its cursor.
             let (decoded, elapsed) = timer.time(|| decode_media(&media));
             // Staging keeps the newest image, so a decoded ordinary image is never refused here.
             let outcome =
-                if decoded.is_some() { DecodeOutcome::Decoded } else { DecodeOutcome::Failed };
+                if decoded.is_ok() { DecodeOutcome::Decoded } else { DecodeOutcome::Failed };
             timer.record(elapsed, outcome);
-            if let Some(image) = decoded {
+            if let Ok(image) = decoded {
                 // Staged trimming always keeps the newest image, so this one is held.
                 moves.extend(ordinary_image_move(&media, &image));
                 staged.push(image);
@@ -131,8 +131,8 @@ where
                 // When: action is Query, the image is decoded to validate it and then dropped unstored.
                 let (decoded, elapsed) = timer.time(|| decode_media(&media));
                 let (message, outcome) = match decoded {
-                    Some(_) => ("OK", DecodeOutcome::Decoded),
-                    None => ("EBADPNG:cannot decode", DecodeOutcome::Failed),
+                    Ok(_) => ("OK", DecodeOutcome::Decoded),
+                    Err(error) => (error.message(), DecodeOutcome::Failed),
                 };
                 timer.record(elapsed, outcome);
                 push_reply(&mut replies, &command, message);
@@ -141,15 +141,19 @@ where
             KittyAction::Transmit | KittyAction::TransmitAndDisplay => {
                 // When: action is Transmit or TransmitAndDisplay, the pixels are decoded here, outside every lock.
                 let (decoded, elapsed) = timer.time(|| decode_media(&media));
-                let Some(image) = decoded else {
-                    // When: decoded is None, the decode failed: nothing is stored and the client hears why.
-                    timer.record(elapsed, DecodeOutcome::Failed);
-                    push_reply(&mut replies, &command, "EBADPNG:cannot decode");
-                    continue;
+                let image = match decoded {
+                    Ok(image) => image,
+                    Err(error) => {
+                        // When: decoded is Err, report its format or file error without touching the store.
+                        timer.record(elapsed, DecodeOutcome::Failed);
+                        push_reply(&mut replies, &command, error.message());
+                        continue;
+                    }
                 };
                 // Its outcome is known once the store answers, below.
                 transmit_elapsed = elapsed;
-                KittyOp::Transmit(command.clone(), image, kitty_source_size(&media))
+                let source_px = image.kitty.map(|tag| tag.source_px);
+                KittyOp::Transmit(command.clone(), image, source_px)
             }
             KittyAction::Place => {
                 KittyOp::Place(command.clone(), media.row, media.col, media.scroll_mark)
@@ -166,13 +170,22 @@ where
             let (message, mut removed) = apply_kitty(&mut images, operation);
             // Only a stored or placed image moves the cursor; a refusal leaves it where it is. The
             // held entry is the newest, read before the trim may drop it.
+            // Successful numbered operations append the resolved image under this same lock.
+            if message == Some("OK") && command.image_number != 0 {
+                if let Some(tag) = images.last().and_then(|image| image.kitty) {
+                    command.image_id = tag.image_id;
+                }
+            }
             let held = message == Some("OK") && command.moves_cursor();
             if let Some(tag) = images.last().and_then(|entry| entry.kitty).filter(|_| held) {
-                moves.push(ImageCursorMove::Kitty {
-                    cols: command.cols,
-                    rows: command.rows,
-                    source_px: tag.source_px,
-                });
+                let [_, _, width, height] = tag.source_rect;
+                if width != 0 && height != 0 {
+                    moves.push(ImageCursorMove::Kitty {
+                        cols: command.cols,
+                        rows: command.rows,
+                        source_px: (width, height),
+                    });
+                }
             }
             removed.extend(super::super::media::trim_inline_images_charged(
                 &mut images,
@@ -238,3 +251,11 @@ mod spawn_pane_media_decode_tests;
 #[cfg(test)]
 #[path = "spawn_pane_media_tests.rs"]
 mod spawn_pane_media_tests;
+
+#[cfg(test)]
+#[path = "spawn_pane_media_file_tests.rs"]
+mod spawn_pane_media_file_tests;
+
+#[cfg(test)]
+#[path = "spawn_pane_media_inflate_tests.rs"]
+mod spawn_pane_media_inflate_tests;

@@ -12,6 +12,8 @@ use parking_lot::{Condvar, Mutex};
 /// and every MCP entry that names the pane.
 #[derive(Debug, Default)]
 pub(crate) struct PaneSignal {
+    /// The VT producer follows this pane across transfers, never a window slot.
+    pub(super) tap: super::mcp::io_tap::Output,
     /// How many changes have been announced, and whether the pane closed.
     state: Mutex<SignalState>,
     /// Woken, all at once, after each announcement.

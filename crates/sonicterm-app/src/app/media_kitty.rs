@@ -13,65 +13,125 @@ use super::{
     decode_encoded_image, inline_image_decode_dimensions_allowed, rgba_to_retained_bgra, ImageList,
 };
 
-/// Decode a kitty transmit's pixels by its declared format.
-///
-/// `f=100` must be PNG; `f=24`/`f=32` (32 is the default) are raw RGB/RGBA whose size `s`x`v` must
-/// match the data exactly. Nothing is guessed: a raw format without its size, or a control
-/// section that does not parse, decodes to nothing, so a malformed query never answers `OK`.
-pub(super) fn decode_kitty_pixels(event: &MediaEvent) -> Option<(u32, u32, Vec<u8>)> {
-    let command = KittyCommand::parse(event.metadata.as_bytes()).ok()?;
-    if command.format == 100 {
-        // When: format is 100, the payload must be a PNG and nothing else.
-        return decode_encoded_image(&event.data, Some(image::ImageFormat::Png));
-    }
-    decode_raw(&event.data, &command)
+/// Wire errors contain fixed text only. Never include an OS error or the transmitted path.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::app) enum KittyError {
+    Invalid,
+    BadPng,
+    #[cfg(unix)]
+    BadFile,
+    Unsupported,
 }
 
-/// Decode raw RGB or RGBA after checking the declared size against the data, before allocating.
-fn decode_raw(encoded: &[u8], command: &KittyCommand) -> Option<(u32, u32, Vec<u8>)> {
-    use base64::Engine;
-    let (width, height) = (command.width_px, command.height_px);
-    if !inline_image_decode_dimensions_allowed(width, height) {
-        // When: inline_image_decode_dimensions_allowed refuses width by height, nothing is decoded.
-        return None;
+impl KittyError {
+    pub(in crate::app) fn message(self) -> &'static str {
+        match self {
+            Self::Invalid => "EINVAL:invalid image data",
+            Self::BadPng => "EBADPNG:cannot decode",
+            #[cfg(unix)]
+            Self::BadFile => {
+                // When: Unix file media return BadFile, do not disclose the pathname or failure reason.
+                "EBADF:Failed to read image file"
+            }
+            Self::Unsupported => "ENOTSUPPORTED:unsupported transmission medium",
+        }
     }
-    let channels: usize = if command.format == 24 { 3 } else { 4 };
-    let expected = (width as usize).checked_mul(height as usize)?.checked_mul(channels)?;
-    let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).ok()?;
-    if bytes.len() != expected {
-        // When: bytes disagrees with s x v x channels, the image is malformed, not partially drawable.
-        return None;
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(in crate::app) static INFLATE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+type DecodedPixels = (u32, u32, Vec<u8>);
+
+/// Decode one complete wire payload in the worker. Both file reads and inflation precede storage.
+pub(super) fn decode_kitty_pixels(
+    event: &MediaEvent,
+) -> Result<(DecodedPixels, (u32, u32)), KittyError> {
+    use base64::Engine;
+    use sonicterm_vt::vt::{KittyMedium, MAX_MEDIA_PAYLOAD_BYTES};
+    let command =
+        KittyCommand::parse(event.metadata.as_bytes()).map_err(|_| KittyError::Invalid)?;
+    let png = command.format == 100;
+    let error = if png { KittyError::BadPng } else { KittyError::Invalid };
+    let mut bytes = match command.medium {
+        KittyMedium::Direct => {
+            base64::engine::general_purpose::STANDARD.decode(&event.data).map_err(|_| error)?
+        }
+        #[cfg(unix)]
+        KittyMedium::File | KittyMedium::TempFile => {
+            // When: Unix supplies a File or TempFile, resolve it only here in the unlocked decode step.
+
+            super::media_kitty_file::read_image(&event.data, &command)
+                .map_err(|_| KittyError::BadFile)?
+        }
+        #[cfg(not(unix))]
+        KittyMedium::File | KittyMedium::TempFile => {
+            // When: a non-Unix worker receives a File or TempFile, refuse without touching the filesystem.
+            return Err(KittyError::Unsupported);
+        }
+        KittyMedium::Refused => {
+            // When: the medium is Refused, never treat an object name as direct pixel data.
+            return Err(KittyError::Unsupported);
+        }
+    };
+    let (width, height) = (command.width_px, command.height_px);
+    let channels = if command.format == 24 { 3 } else { 4 };
+    let limit = if png {
+        command.size as usize
+    } else {
+        // When: png is false, reject invalid dimensions before multiplying or starting the inflater.
+        if !inline_image_decode_dimensions_allowed(width, height) {
+            // When: width or height exceeds a decode limit, allocation is not permitted.
+            return Err(KittyError::Invalid);
+        }
+        width as usize * height as usize * channels
+    };
+    if command.compressed {
+        // When: compressed is set, only the bounded output may reach the pixel decoder.
+        if limit == 0 || limit > MAX_MEDIA_PAYLOAD_BYTES {
+            // When: limit cannot bound the output within the per-image budget, refuse before inflation.
+            return Err(error);
+        }
+        #[cfg(test)]
+        INFLATE_CALLS.set(INFLATE_CALLS.get() + 1);
+        bytes = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&bytes, limit)
+            .map_err(|_| error)?;
+    }
+    if png {
+        // When: png is set, the materialized IHDR supplies the dimensions before retention resizes it.
+        let source_px = kitty_source_size(&bytes).ok_or(error)?;
+        let pixels = decode_encoded_image(&bytes, Some(image::ImageFormat::Png)).ok_or(error)?;
+        return Ok((pixels, source_px));
+    }
+    if bytes.len() != limit {
+        // When: bytes do not exactly fill the declared raw image, partial pixels are not drawable.
+        return Err(error);
     }
     let image = if channels == 3 {
-        image::DynamicImage::ImageRgb8(image::RgbImage::from_raw(width, height, bytes)?)
+        image::DynamicImage::ImageRgb8(
+            image::RgbImage::from_raw(width, height, bytes).ok_or(error)?,
+        )
     } else {
-        // When: channels is 4, the data is RGBA with straight alpha.
-        image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(width, height, bytes)?)
+        // When: channels is four, the materialized pixels carry straight alpha.
+        image::DynamicImage::ImageRgba8(
+            image::RgbaImage::from_raw(width, height, bytes).ok_or(error)?,
+        )
     };
-    rgba_to_retained_bgra(image)
+    Ok((rgba_to_retained_bgra(image).ok_or(error)?, (width, height)))
+}
+
+/// The PNG decoder validates the materialized header and enforces the dimension limits.
+fn kitty_source_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let width = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
+    let height = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
+    Some((width, height))
 }
 
 /// Most kitty placements one pane may hold. Each is a cheap entry sharing its image's buffer, but
 /// a client repeating `a=p` must not grow the store without bound.
 pub(in crate::app) const MAX_KITTY_PLACEMENTS: usize = 1024;
-
-/// The pixel size a kitty transmit declares before any downscale: `s`x`v` for raw data, the PNG
-/// header for `f=100`. `None` when neither is readable, and the decoded size is used instead.
-pub(in crate::app) fn kitty_source_size(event: &MediaEvent) -> Option<(u32, u32)> {
-    use base64::Engine;
-    let command = KittyCommand::parse(event.metadata.as_bytes()).ok()?;
-    if command.format != 100 {
-        // When: format is raw RGB or RGBA, the control keys s and v carry the size.
-        return (command.width_px != 0 && command.height_px != 0)
-            .then_some((command.width_px, command.height_px));
-    }
-    // A PNG's size is in its IHDR chunk, bytes 16..24; 32 base64 characters decode 24 bytes.
-    let prefix = event.data.get(..32)?;
-    let header = base64::engine::general_purpose::STANDARD.decode(prefix).ok()?;
-    let width = u32::from_be_bytes(header.get(16..20)?.try_into().ok()?);
-    let height = u32::from_be_bytes(header.get(20..24)?.try_into().ok()?);
-    (width != 0 && height != 0).then_some((width, height))
-}
 
 /// What the worker does with one kitty event once its pixels, if any, are decoded.
 // Clone only in tests: the differential test applies one operation to two stores.
@@ -121,6 +181,23 @@ thread_local! {
     pub(super) static SCAN_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// The pane lock covers both choosing this unused id and installing the numbered image.
+fn fresh_id(images: &[InlineImage]) -> u32 {
+    let used: std::collections::HashSet<_> =
+        images.iter().filter_map(|entry| entry.kitty.map(|tag| tag.image_id)).collect();
+    // The bounded pane store cannot exhaust the nonzero client ids.
+    (1..=u32::MAX).find(|id| !used.contains(id)).expect("bounded image store")
+}
+
+/// Pixel ids increase at decode. Repositioning a placement changes list order, not pixel age.
+fn newest_id(images: &[InlineImage], number: u32) -> u32 {
+    images
+        .iter()
+        .filter(|image| number != 0 && tag_of(image).image_number == number)
+        .max_by_key(|image| image.id)
+        .map_or(0, |image| tag_of(image).image_id)
+}
+
 /// Apply one kitty operation to a pane's images, returning the reply message and the entries
 /// removed, which the caller drops after releasing the image lock. The list is edited only when
 /// the operation changes it: a refusal or a command that matches nothing only reads it.
@@ -129,8 +206,11 @@ pub(in crate::app) fn apply_kitty(
     operation: KittyOp,
 ) -> (Option<&'static str>, Vec<InlineImage>) {
     match operation {
-        KittyOp::Transmit(command, mut image, source_px) => {
+        KittyOp::Transmit(mut command, mut image, source_px) => {
             // When: operation is Transmit, the image replaces every entry of its id before it is tagged and stored.
+            if command.image_number != 0 {
+                command.image_id = fresh_id(images.view());
+            }
             let show = show_for(&command);
             // A displayed transmit adds a placement; at the cap it is refused unless it replaces one of its own.
             // One pass counts every placement and the ones this transmit replaces, and finds the
@@ -165,17 +245,25 @@ pub(in crate::app) fn apply_kitty(
                 // When: image_id is nonzero, every earlier entry under it is replaced.
                 take_from(images, first_own, |entry| tag_of(entry).image_id == command.image_id)
             };
-            image.kitty = Some(KittyTag {
-                image_id: command.image_id,
-                placement_id: command.placement_id,
-                show,
-                source_px: source_px.unwrap_or((image.width, image.height)),
-            });
+            image.kitty = Some(
+                KittyTag {
+                    image_id: command.image_id,
+                    image_number: command.image_number,
+                    placement_id: command.placement_id,
+                    show,
+                    source_px: source_px.unwrap_or((image.width, image.height)),
+                    source_rect: [0; 4],
+                }
+                .with_source_rect(command.source_rect),
+            );
             images.edit().push(image);
             (Some("OK"), removed)
         }
-        KittyOp::Place(command, row, col, scroll_mark) => {
+        KittyOp::Place(mut command, row, col, scroll_mark) => {
             // When: operation is Place, a stored entry of the id is cloned into a new placement.
+            if command.image_number != 0 {
+                command.image_id = newest_id(images.view(), command.image_number);
+            }
             let replaces = |entry: &InlineImage| {
                 let tag = tag_of(entry);
                 tag.image_id == command.image_id
@@ -219,17 +307,22 @@ pub(in crate::app) fn apply_kitty(
             placed.row = row;
             placed.col = col;
             placed.scroll_mark = scroll_mark;
-            placed.kitty = Some(KittyTag {
-                image_id: command.image_id,
-                placement_id: command.placement_id,
-                source_px,
-                show: if command.virtual_placement {
-                    KittyShow::Virtual { cols: command.cols, rows: command.rows }
-                } else {
-                    // When: virtual_placement is clear, a=p draws at the cursor like a=T.
-                    KittyShow::Anchored { cols: command.cols, rows: command.rows }
-                },
-            });
+            placed.kitty = Some(
+                KittyTag {
+                    image_id: command.image_id,
+                    image_number: tag_of(&placed).image_number,
+                    placement_id: command.placement_id,
+                    source_px,
+                    source_rect: [0; 4],
+                    show: if command.virtual_placement {
+                        KittyShow::Virtual { cols: command.cols, rows: command.rows }
+                    } else {
+                        // When: virtual_placement is clear, a=p draws at the cursor like a=T.
+                        KittyShow::Anchored { cols: command.cols, rows: command.rows }
+                    },
+                }
+                .with_source_rect(command.source_rect),
+            );
             let placed_buffer = std::sync::Arc::clone(&placed.bgra);
             let mut removed = take_from(images, first_replaced, replaces);
             images.edit().push(placed);
@@ -241,17 +334,20 @@ pub(in crate::app) fn apply_kitty(
     }
 }
 
-/// Remove the placements a `d=i`/`d=I` command names, keeping or freeing the data.
+/// Remove placements selected by id or number, keeping or freeing the data.
 fn delete(images: &mut impl ImageList, command: &KittyCommand) -> Vec<InlineImage> {
-    let free = match command.delete {
-        Some(KittyDelete::ById) => false,
-        Some(KittyDelete::ByIdFree) => true,
+    let (id, free) = match command.delete {
+        Some(KittyDelete::ById) => (command.image_id, false),
+        Some(KittyDelete::ByIdFree) => (command.image_id, true),
+        Some(KittyDelete::ByNumber | KittyDelete::ByNumberFree) => (
+            newest_id(images.view(), command.image_number),
+            command.delete == Some(KittyDelete::ByNumberFree),
+        ),
         Some(KittyDelete::Unsupported) | None => {
             // When: delete names another selector, this subset ignores it rather than guessing at visibility.
             return Vec::new();
         }
     };
-    let id = command.image_id;
     if id == 0 {
         // When: id is 0, the command names no image, so nothing matches.
         return Vec::new();
@@ -280,9 +376,11 @@ fn delete(images: &mut impl ImageList, command: &KittyCommand) -> Vec<InlineImag
             let source_px = tag_of(&kept).source_px;
             kept.kitty = Some(KittyTag {
                 image_id: id,
+                image_number: tag_of(&kept).image_number,
                 placement_id: 0,
                 show: KittyShow::Upload,
                 source_px,
+                source_rect: [0, 0, source_px.0, source_px.1],
             });
             images.edit().push(kept);
         }
@@ -294,9 +392,11 @@ fn delete(images: &mut impl ImageList, command: &KittyCommand) -> Vec<InlineImag
 fn tag_of(entry: &InlineImage) -> KittyTag {
     entry.kitty.unwrap_or(KittyTag {
         image_id: 0,
+        image_number: 0,
         placement_id: 0,
         show: KittyShow::Anchored { cols: 0, rows: 0 },
         source_px: (entry.width, entry.height),
+        source_rect: [0, 0, entry.width, entry.height],
     })
 }
 

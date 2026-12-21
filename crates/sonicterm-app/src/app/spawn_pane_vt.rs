@@ -64,11 +64,13 @@ pub(in crate::app) fn publish_pane_vt_batch_with<Bytes, Decode, Emit, Now, Send>
     send_reply: Send,
 ) where
     Bytes: AsRef<[u8]>,
-    Decode: FnMut(&MediaEvent) -> Option<InlineImage>,
+    Decode: FnMut(&MediaEvent) -> Result<InlineImage, crate::app::media::KittyError>,
     Emit: FnMut(UserEvent),
     Now: FnMut() -> Instant,
     Send: FnMut(Vec<u8>),
 {
+    // Observe the original bytes exactly once, before parsing splits the batch around replies.
+    handles.change_signal.tap.record(bytes.as_ref());
     let nonempty = !bytes.as_ref().is_empty();
     // A backlogged chunk can predate the write, and a ready read can postdate the turn
     // clock. Only the reader's stamp orders the batch against foreground input.

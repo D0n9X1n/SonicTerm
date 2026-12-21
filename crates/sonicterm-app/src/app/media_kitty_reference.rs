@@ -5,7 +5,7 @@
 use sonicterm_render_model::{InlineImage, KittyShow, KittyTag};
 use sonicterm_vt::vt::{KittyCommand, KittyDelete};
 
-use super::{show_for, KittyOp, MAX_KITTY_PLACEMENTS};
+use super::{fresh_id, newest_id, show_for, KittyOp, MAX_KITTY_PLACEMENTS};
 
 /// Kitty placements (entries that are not plain uploads) in `images`.
 fn placement_count(images: &[InlineImage]) -> usize {
@@ -22,8 +22,11 @@ pub(super) fn apply_kitty(
     operation: KittyOp,
 ) -> (Option<&'static str>, Vec<InlineImage>) {
     match operation {
-        KittyOp::Transmit(command, mut image, source_px) => {
+        KittyOp::Transmit(mut command, mut image, source_px) => {
             // When: operation is Transmit, the image replaces every entry of its id before it is tagged and stored.
+            if command.image_number != 0 {
+                command.image_id = fresh_id(images);
+            }
             let show = show_for(&command);
             // A displayed transmit adds a placement; at the cap it is refused unless it replaces one of its own.
             let replaced_placements = images
@@ -52,17 +55,25 @@ pub(super) fn apply_kitty(
                 // When: image_id is nonzero, every earlier entry under it is replaced.
                 take_where(images, |entry| tag_of(entry).image_id == command.image_id)
             };
-            image.kitty = Some(KittyTag {
-                image_id: command.image_id,
-                placement_id: command.placement_id,
-                show,
-                source_px: source_px.unwrap_or((image.width, image.height)),
-            });
+            image.kitty = Some(
+                KittyTag {
+                    image_id: command.image_id,
+                    image_number: command.image_number,
+                    placement_id: command.placement_id,
+                    show,
+                    source_px: source_px.unwrap_or((image.width, image.height)),
+                    source_rect: [0; 4],
+                }
+                .with_source_rect(command.source_rect),
+            );
             images.push(image);
             (Some("OK"), removed)
         }
-        KittyOp::Place(command, row, col, scroll_mark) => {
+        KittyOp::Place(mut command, row, col, scroll_mark) => {
             // When: operation is Place, a stored entry of the id is cloned into a new placement.
+            if command.image_number != 0 {
+                command.image_id = newest_id(images, command.image_number);
+            }
             let Some(source) = images
                 .iter()
                 .find(|entry| tag_of(entry).image_id == command.image_id && command.image_id != 0)
@@ -89,17 +100,22 @@ pub(super) fn apply_kitty(
             placed.row = row;
             placed.col = col;
             placed.scroll_mark = scroll_mark;
-            placed.kitty = Some(KittyTag {
-                image_id: command.image_id,
-                placement_id: command.placement_id,
-                source_px,
-                show: if command.virtual_placement {
-                    KittyShow::Virtual { cols: command.cols, rows: command.rows }
-                } else {
-                    // When: virtual_placement is clear, a=p draws at the cursor like a=T.
-                    KittyShow::Anchored { cols: command.cols, rows: command.rows }
-                },
-            });
+            placed.kitty = Some(
+                KittyTag {
+                    image_id: command.image_id,
+                    image_number: tag_of(&placed).image_number,
+                    placement_id: command.placement_id,
+                    source_px,
+                    source_rect: [0; 4],
+                    show: if command.virtual_placement {
+                        KittyShow::Virtual { cols: command.cols, rows: command.rows }
+                    } else {
+                        // When: virtual_placement is clear, a=p draws at the cursor like a=T.
+                        KittyShow::Anchored { cols: command.cols, rows: command.rows }
+                    },
+                }
+                .with_source_rect(command.source_rect),
+            );
             let mut removed = take_where(images, replaces);
             images.push(placed);
             // An upload or a replaced placement shares the placed entry's buffer; dropping it frees nothing.
@@ -112,17 +128,20 @@ pub(super) fn apply_kitty(
     }
 }
 
-/// Remove the placements a `d=i`/`d=I` command names, keeping or freeing the data.
+/// Remove placements selected by id or number, keeping or freeing the data.
 fn delete(images: &mut Vec<InlineImage>, command: &KittyCommand) -> Vec<InlineImage> {
-    let free = match command.delete {
-        Some(KittyDelete::ById) => false,
-        Some(KittyDelete::ByIdFree) => true,
+    let (id, free) = match command.delete {
+        Some(KittyDelete::ById) => (command.image_id, false),
+        Some(KittyDelete::ByIdFree) => (command.image_id, true),
+        Some(KittyDelete::ByNumber | KittyDelete::ByNumberFree) => (
+            newest_id(images, command.image_number),
+            command.delete == Some(KittyDelete::ByNumberFree),
+        ),
         Some(KittyDelete::Unsupported) | None => {
             // When: delete names another selector, this subset ignores it rather than guessing at visibility.
             return Vec::new();
         }
     };
-    let id = command.image_id;
     if id == 0 {
         // When: id is 0, the command names no image, so nothing matches.
         return Vec::new();
@@ -147,9 +166,11 @@ fn delete(images: &mut Vec<InlineImage>, command: &KittyCommand) -> Vec<InlineIm
             let source_px = tag_of(&kept).source_px;
             kept.kitty = Some(KittyTag {
                 image_id: id,
+                image_number: tag_of(&kept).image_number,
                 placement_id: 0,
                 show: KittyShow::Upload,
                 source_px,
+                source_rect: [0, 0, source_px.0, source_px.1],
             });
             images.push(kept);
         }
@@ -161,9 +182,11 @@ fn delete(images: &mut Vec<InlineImage>, command: &KittyCommand) -> Vec<InlineIm
 fn tag_of(entry: &InlineImage) -> KittyTag {
     entry.kitty.unwrap_or(KittyTag {
         image_id: 0,
+        image_number: 0,
         placement_id: 0,
         show: KittyShow::Anchored { cols: 0, rows: 0 },
         source_px: (entry.width, entry.height),
+        source_rect: [0, 0, entry.width, entry.height],
     })
 }
 

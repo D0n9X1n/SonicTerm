@@ -73,7 +73,7 @@ pub(super) fn is_quit_chord(key_str: &str, bound: Option<&Action>) -> bool {
 impl App {
     pub(super) fn do_window_event(
         &mut self,
-        event_loop: &ActiveEventLoop,
+        event_loop: Option<&ActiveEventLoop>,
         win_id: WindowId,
         event: WindowEvent,
     ) {
@@ -140,13 +140,13 @@ impl App {
             }
         }
         self.track_window_band(win_id, &event);
-        if self.take_band_release(event_loop, win_id, &event) {
+        if event_loop.is_some_and(|event_loop| self.take_band_release(event_loop, win_id, &event)) {
             // When: take_band_release ended a press the band took, no overlay or pane sees it.
             return;
         }
         if let Some(drain) = self.route_shared_pointer(win_id, &event) {
             // When: `route_shared_pointer` consumed the event, neither window handler receives it.
-            if drain {
+            if let Some(event_loop) = event_loop.filter(|_| drain) {
                 self.drain_pending_window_creates(event_loop);
             }
             return;
@@ -165,7 +165,7 @@ impl App {
             WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
                 // When: KeyboardInput arrives, source ownership precedes deferred creation and source redraw.
                 self.handle_window_keyboard(win_id, &event, is_synthetic);
-                self.drain_pending_window_creates(event_loop);
+                self.drain_pending_window_creates(event_loop.expect("native keyboard event"));
                 self.finish_window_key(win_id);
                 return;
             }
@@ -205,14 +205,16 @@ impl App {
                 // leaves no active terminal window, so quit.
                 if self.child_window_count() == 0 {
                     self.hide_main_window();
-                    event_loop.exit();
+                    event_loop.expect("native close event").exit();
                 } else {
                     // When: child_window_count remains nonzero, hide main while child terminals stay live.
                     self.hide_main_window();
                 }
             }
 
-            WindowEvent::RedrawRequested => self.handle_main_redraw_requested(event_loop, win_id),
+            WindowEvent::RedrawRequested => {
+                self.handle_main_redraw_requested(event_loop.expect("native redraw"), win_id)
+            }
 
             WindowEvent::Resized(size) => {
                 // When: WindowEvent::Resized supplies size, update geometry before scheduling.
@@ -256,6 +258,7 @@ impl App {
                 {
                     crate::app::resize_panes_to_rects(panes, &rects, cell_w, cell_h, inset);
                 }
+                super::mcp::resize::applied(self, win_id, size);
                 // Cell geometry changed — force the next render to
                 // re-publish the IME cursor area even if (row, col) is
                 // unchanged, otherwise the OS candidate window stays

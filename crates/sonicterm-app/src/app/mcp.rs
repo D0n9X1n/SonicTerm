@@ -22,10 +22,24 @@ use winit::event_loop::EventLoopProxy;
 
 use super::UserEvent;
 
+#[path = "mcp/actions.rs"]
+mod actions;
+#[cfg(test)]
+#[path = "mcp_input_tests.rs"]
+mod input_tests;
+#[path = "mcp/mouse.rs"]
+pub(in crate::app) mod mouse;
+#[path = "mcp/resize.rs"]
+pub(in crate::app) mod resize;
+
 #[path = "mcp/agent_notices.rs"]
 mod agent_notices;
 #[path = "mcp/agents.rs"]
 pub(crate) mod agents;
+#[path = "mcp/capture_loop.rs"]
+pub(in crate::app) mod capture_loop;
+#[path = "mcp/cells.rs"]
+mod cells;
 #[path = "mcp/claims.rs"]
 pub(crate) mod claims;
 #[path = "mcp/control_loop.rs"]
@@ -40,6 +54,10 @@ pub(crate) mod endpoint_unix;
 #[cfg(windows)]
 #[path = "mcp/endpoint_windows.rs"]
 pub(crate) mod endpoint_windows;
+#[path = "mcp/inspect.rs"]
+mod inspect;
+#[path = "mcp/io_tap.rs"]
+pub(super) mod io_tap;
 #[path = "mcp/jsonrpc.rs"]
 pub(crate) mod jsonrpc;
 #[path = "mcp/keys.rs"]
@@ -56,18 +74,23 @@ pub(crate) mod reply_budget;
 pub(crate) mod run;
 #[path = "mcp/scan.rs"]
 pub(crate) mod scan;
+#[path = "mcp/screenshot.rs"]
+mod screenshot;
 #[path = "mcp/stream_scan.rs"]
 pub(crate) mod stream_scan;
 #[path = "mcp/stream_wait.rs"]
 pub(crate) mod stream_wait;
 #[path = "mcp/tool_schemas.rs"]
 pub(crate) mod tool_schemas;
+#[path = "mcp/tool_table.rs"]
+mod tool_table;
 #[path = "mcp/tools_control.rs"]
 pub(crate) mod tools_control;
 #[path = "mcp/tools_read.rs"]
 pub(crate) mod tools_read;
 
 pub(crate) use lifecycle::McpServer;
+use loop_call::wait_reply;
 pub(crate) use loop_call::{LoopCall, LoopReply};
 
 /// The default limit on connections served at once (`[mcp] max_connections`).
@@ -380,12 +403,16 @@ impl McpShared {
     /// `deadline`. The request carries the generation that admitted the call, so a disable or a
     /// control change since then drops it unrun.
     pub(crate) fn ask(&self, call: LoopCall, scope: &CallScope) -> LoopReply {
+        self.ask_until(call, scope, Instant::now() + LOOP_DEADLINE)
+    }
+
+    fn ask_until(&self, call: LoopCall, scope: &CallScope, deadline: Instant) -> LoopReply {
         let closed = &scope.closed;
         if scope.revoked(self) {
             // When: the call `scope` was already `revoked`, nothing is queued.
             return LoopReply::Refused("revoked", "the request was dropped before it ran".into());
         }
-        let deadline = Instant::now() + LOOP_DEADLINE;
+        let screenshot = matches!(call, LoopCall::Screenshot { .. });
         let (reply, answer) = sync_channel(1);
         let request = LoopRequest {
             call,
@@ -400,7 +427,7 @@ impl McpShared {
             // When: `wake` could not reach the event loop, nothing will answer the request.
             return LoopReply::Refused("unavailable", "SonicTerm's event loop is gone".into());
         }
-        wait_reply(&answer, deadline, closed)
+        wait_reply(&answer, deadline, closed, screenshot)
     }
 
     /// Wake the event loop once for a burst of requests; `false` when the loop is gone.
@@ -470,36 +497,6 @@ impl McpShared {
     /// `about_to_wait` re-arms it ([`Self::wake_for_backlog`]).
     pub(crate) fn take_requests(&self) -> Vec<LoopRequest> {
         std::mem::take(&mut *self.inbox.lock())
-    }
-}
-
-/// Wait for the loop's reply until `deadline`, giving up early when the client goes away.
-// Ordering: closed Acquire pairs with the reader's Release store when it sees EOF.
-fn wait_reply(answer: &Receiver<LoopReply>, deadline: Instant, closed: &AtomicBool) -> LoopReply {
-    loop {
-        let now = Instant::now();
-        if now >= deadline || closed.load(Ordering::Acquire) {
-            // When: the `deadline` passed or the client is `closed`, the answer is no longer wanted.
-            return LoopReply::Refused("revoked", "the request was dropped before it ran".into());
-        }
-        let wait = (deadline - now).min(Duration::from_millis(100));
-        match answer.recv_timeout(wait) {
-            Ok(reply) => {
-                // When: the loop sent a `reply`, it is the answer.
-                return reply;
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                // When: `Timeout` elapsed, the deadline and `closed` are rechecked.
-                continue;
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                // When: the loop dropped the reply sender (`Disconnected`), no answer will come.
-                return LoopReply::Refused(
-                    "revoked",
-                    "the request was dropped before it ran".into(),
-                );
-            }
-        }
     }
 }
 
@@ -630,7 +627,7 @@ fn run_calls(
 ) {
     for call in call_queue {
         let snapshot = caller.lock().clone();
-        let run = |params: &Value| tools_read::call(shared, &snapshot, params, &call.scope);
+        let run = |params: &Value| tool_table::call(shared, &snapshot, params, &call.scope);
         let respond = |result| jsonrpc::response(&call.id, result);
         let reply = dispatch::run_logged(&call.params, call.wire_bytes, &snapshot, run, respond);
         // The call's arguments stop being charged once its result is formed.
@@ -841,7 +838,7 @@ fn answer_request(
             jsonrpc::response(id, jsonrpc::initialize_result(&params))
         }
         "ping" => jsonrpc::response(id, serde_json::json!({})),
-        "tools/list" => jsonrpc::response(id, tool_schemas::tool_list()),
+        "tools/list" => jsonrpc::response(id, tool_table::tool_list()),
         "tools/call" if !params.get("name").is_some_and(Value::is_string) => {
             jsonrpc::error_response(id, jsonrpc::INVALID_PARAMS, "tools/call needs a tool name")
         }

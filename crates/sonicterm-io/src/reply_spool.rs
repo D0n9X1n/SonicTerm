@@ -45,6 +45,7 @@ const COMPACT_CHUNK_BYTES: usize = 64 * 1024;
 /// Writer reads use at most 32 KiB plus a header of scratch and a 32 KiB output.
 #[derive(Clone)]
 pub struct PtyReplySender {
+    pub(crate) observer: Arc<crate::input_observer::Observer>,
     state: Arc<Mutex<SpoolState>>,
     closed: Arc<AtomicBool>,
     wake: Sender<()>,
@@ -204,8 +205,14 @@ impl PtyReplySender {
                 state
             }
         };
+        let observer = self.observer.current();
         let result = state.append(&bytes);
         let result = state.finish_operation(result);
+        // The spool lock fixes the order seen by every sender clone. A failed append
+        // and the separate sensitive-reply channel never notify the observer.
+        if let (Ok(()), Some(observe)) = (&result, observer) {
+            observe(&bytes);
+        }
         if result.as_ref().is_err_and(is_budget_refusal) {
             self.stats.dropped_replies.fetch_add(1, Ordering::Relaxed);
         }
@@ -524,6 +531,7 @@ pub(crate) fn reply_spool_with(
     let (wake, rx) = crossbeam_channel::bounded(1);
     let closed = Arc::new(AtomicBool::new(false));
     let sender = PtyReplySender {
+        observer: Arc::default(),
         state: Arc::new(Mutex::new(SpoolState {
             ram: VecDeque::new(),
             spill: None,

@@ -1,10 +1,20 @@
 //! The work a connection thread asks the event loop to do, and the loop's answer: the payload of
 //! every [`super::LoopRequest`].
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
 use super::{claims, keys, run, PaneEntry};
 
 /// Work only the event loop may do, with the reply it owes.
 pub(crate) enum LoopCall {
+    /// A read of a single pane or a complete window, bounded by the worker's deadline.
+    Screenshot { target: super::screenshot::Target },
+    /// Resolve a pane and its image store without waiting on either producer.
+    Inspect { pane_id: u64 },
+    /// Apply a session-owned tap action after rechecking the current pane and read grant.
+    Tap { pane_id: u64, action: super::io_tap::Action },
     /// Every pane in every window, with the handles a read needs.
     ListPanes {
         /// Also read the shared device's allocation counter on the event loop.
@@ -47,6 +57,12 @@ pub(crate) enum LoopCall {
         /// The keys, already parsed.
         keys: Vec<keys::KeySpec>,
     },
+    /// Parsed pane-relative pointer input for native dispatch.
+    SendMouse { pane_id: u64, events: Vec<super::mouse::PointerStep> },
+    /// A whole-window inner size in one unit system.
+    Resize { target: super::resize::Target, size: super::resize::Size },
+    /// Only scroll actions may cross this boundary.
+    RunAction { pane_id: u64, action: sonicterm_cfg::keymap::ScrollAction },
     /// Start a command at a pane's shell prompt.
     RunStart {
         /// The target pane.
@@ -101,6 +117,12 @@ pub(crate) enum LoopCall {
 
 /// What the loop answered.
 pub(crate) enum LoopReply {
+    /// The connection receives owned pixels only after a successful presentation.
+    Screenshot(sonicterm_gpu::core::CapturedFrame),
+    /// The handles needed to inspect a pane off the UI thread.
+    Inspection(Box<super::inspect::Target>),
+    /// Only a read lends its tap to the caller. Start and stop need no byte payload.
+    Tap(Option<std::sync::Arc<super::io_tap::Tap>>),
     /// Readable panes and the optional Metal allocation in bytes, once per listing.
     Panes(Vec<PaneEntry>, Option<u64>),
     /// The pane [`LoopCall::ResolvePane`] found.
@@ -112,6 +134,12 @@ pub(crate) enum LoopReply {
     /// A write queued this many bytes; `receipt` is its delivery ticket and the pane's probe, or
     /// `None` for a pane without a PTY.
     Written(usize, Option<(u64, sonicterm_io::pty::PtyDeliveryProbe)>),
+    /// The owning window applied the authorized scroll.
+    ActionRan,
+    /// Pointer delivery has completed and any held buttons have been released.
+    MouseSent,
+    /// The native window accepted the request; only the connection thread waits for the applied size.
+    Resizing(Receiver<winit::dpi::PhysicalSize<u32>>),
     /// [`LoopCall::RunStart`] started a run.
     RunStarted(Box<run::RunStarted>),
     /// [`LoopCall::ClosePane`] closed the pane.
@@ -127,4 +155,43 @@ pub(crate) enum LoopReply {
     Notified,
     /// [`LoopCall::ClaimPanes`] moved this many panes.
     Claimed(usize),
+}
+
+/// Wait for the loop's reply until `deadline`, giving up early when the client goes away.
+// Ordering: closed Acquire pairs with the reader's Release store when it sees EOF.
+pub(super) fn wait_reply(
+    answer: &Receiver<LoopReply>,
+    deadline: Instant,
+    closed: &AtomicBool,
+    screenshot: bool,
+) -> LoopReply {
+    loop {
+        let now = Instant::now();
+        if screenshot && now >= deadline {
+            // When: the screenshot deadline expires, even an unresponsive loop must yield unavailable.
+            return LoopReply::Refused("unavailable", "capture deadline expired".into());
+        }
+        if now >= deadline || closed.load(Ordering::Acquire) {
+            // When: the `deadline` passed or the client is `closed`, the answer is no longer wanted.
+            return LoopReply::Refused("revoked", "the request was dropped before it ran".into());
+        }
+        let wait = (deadline - now).min(Duration::from_millis(100));
+        match answer.recv_timeout(wait) {
+            Ok(reply) => {
+                // When: the loop sent a `reply`, it is the answer.
+                return reply;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                // When: `Timeout` elapsed, the deadline and `closed` are rechecked.
+                continue;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                // When: the loop dropped the reply sender (`Disconnected`), no answer will come.
+                return LoopReply::Refused(
+                    "revoked",
+                    "the request was dropped before it ran".into(),
+                );
+            }
+        }
+    }
 }

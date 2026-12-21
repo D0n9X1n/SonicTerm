@@ -621,6 +621,19 @@ the pinned wgpu source. They do not prove that the backend never panics: the
 test fault hook's bounded poll and wgpu's own destructors keep exceptional fatal
 paths.
 
+An explicit MCP `screenshot` enables `COPY_SRC` on the retained GPU texture for
+that renderer, including after a trim or resize. The request forces a full frame.
+Only after presentation does `frame_capture.rs` copy the requested physical
+rectangle into its own buffer and start `map_async`. While the map is pending,
+a bounded timer submits an empty queue batch every 10 ms to drive callbacks even
+when no frame is due. Only a successful callback permits `get_mapped_range`;
+the loop copies the rows, drops the view and unmaps the buffer. These two mapping
+calls are the narrow exceptions to the source check. The device gate covers the
+copy, submission and mapped access. No device poll is needed. Device loss, a
+presenter switch or a two-second timeout abandons the capture. A GPU texture
+without `COPY_SRC` is refused before encoding a copy. Windows GDI copies the
+presented CPU frame instead. The MCP worker encodes the PNG outside the event loop.
+
 The consequence is deliberate: one wgpu error in any window stops rendering in
 every window, because the windows share the device and the owner of an invalid
 object cannot always be proven. PTYs, input, sessions, and

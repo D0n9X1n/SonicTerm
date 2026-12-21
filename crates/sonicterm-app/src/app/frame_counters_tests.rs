@@ -364,6 +364,10 @@ pub(super) const NON_PARSER_LOCKS: &[(&str, &str, usize)] = &[
     ("app/mcp.rs", "waiters", 4),
     // The live agent sessions' records: names, counters and close flags, never a parser.
     ("app/mcp/agents.rs", "live", 11),
+    // Diagnostic tap membership and copied stream pages never contain a parser.
+    ("app/mcp/io_tap_registry.rs", "slots", 5),
+    ("app/mcp/io_tap_registry.rs", "streams", 1),
+    ("app/mcp/io_tap.rs", "streams", 1),
     // The MCP inbox, where a connect notice or a departure is queued for the loop.
     ("app/mcp/agent_notices.rs", "inbox", 1),
     // The resume-token registry: session records, never a parser.

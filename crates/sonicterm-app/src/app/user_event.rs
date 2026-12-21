@@ -218,6 +218,8 @@ pub enum UserEvent {
     RuntimeSmokeTimeout,
     /// An agent connection queued work in the control server's inbox; the loop drains it.
     McpRequest,
+    /// A queued pointer batch needs native window-event dispatch.
+    McpPointer,
     /// A GPU device stopped accepting work or was lost.
     ///
     /// Posted by that device's error handler, at most once per transition. The

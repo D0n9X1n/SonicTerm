@@ -47,6 +47,7 @@ regex.workspace = true
 getrandom.workspace = true
 ureq = "3"
 base64 = "0.23"
+miniz_oxide = "=0.8.9"
 # Every decoder inline images accept (`load_from_memory` after a signature guess). AVIF is left
 # out: `avif` builds only an encoder, and TGA has no signature the guess can match.
 image = { version = "0.25", default-features = false, features = [

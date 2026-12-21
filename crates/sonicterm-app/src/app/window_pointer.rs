@@ -201,6 +201,13 @@ impl App {
             // Local selection motion resolves against the press pane's rendered
             // rectangle, so crossing a split, gap, or window edge clamps into it.
             let (pixel_x, pixel_y) = (position.x as f32, position.y as f32);
+            #[cfg(test)]
+            if self.main_renderer().is_none() {
+                // main_renderer is absent, use the same headless viewport as the press.
+                if let Some((_, row, col)) = self.main_pane_cell_at(pixel_x, pixel_y) {
+                    self.main_mut().unwrap().extend_local_selection_to_cell((row, col));
+                }
+            }
             if let Some(window) = self.main_mut() {
                 if window.extend_local_selection(pixel_x, pixel_y) {
                     // Selection is window identity; the row caches key on its overlap.
@@ -371,12 +378,14 @@ impl App {
 
     pub(super) fn handle_main_left_mouse_input(
         &mut self,
-        event_loop: &ActiveEventLoop,
+        event_loop: Option<&ActiveEventLoop>,
         win_id: WindowId,
         state: ElementState,
     ) {
         if state == ElementState::Pressed
-            && self.route_band_left_input(event_loop, win_id, ElementState::Pressed)
+            && event_loop.is_some_and(|event_loop| {
+                self.route_band_left_input(event_loop, win_id, ElementState::Pressed)
+            })
         {
             // When: route_band_left_input took the press for a caption button, an edge or empty
             // band space.
@@ -430,7 +439,7 @@ impl App {
                         // Empty main_tabs hides main and exits only if no child terminal survives.
                         if self.child_window_count() == 0 {
                             self.hide_main_window();
-                            event_loop.exit();
+                            event_loop.expect("native tab close").exit();
                         } else {
                             // When: child_window_count is nonzero, keep the app alive after hiding main.
                             self.hide_main_window();
@@ -464,27 +473,7 @@ impl App {
                     }
                     return;
                 }
-                // B1b borrow-split: snapshot renderer geometry up front so the
-                // pane-rect compute can run alongside `self.tab_states.get_mut()`
-                // and the hyperlink path can re-borrow `self`.
-                let renderer_geom = self.main_renderer().map(|renderer| {
-                    let (width, height) = renderer.logical_size();
-                    (
-                        width,
-                        height,
-                        (renderer.top_inset() - renderer.padding_top_px()).max(0.0),
-                        0.0,
-                        0.0,
-                        renderer.bottom_inset(),
-                        0.0,
-                    )
-                });
-                let pixel_target = {
-                    let cursor = self.main().map(|window| window.cursor_pos).unwrap_or((0.0, 0.0));
-                    self.main_renderer().and_then(|renderer| {
-                        renderer.pixel_to_pane_cell(cursor.0 as f32, cursor.1 as f32)
-                    })
-                };
+                let pixel_target = self.main_pane_cell_at(pixel_x, pixel_y);
                 // scrollbar input has priority over
                 // selection start. Done BEFORE the pane-focus switch
                 // and selection-anchor path so a thumb-drag never
@@ -529,32 +518,9 @@ impl App {
                         }
                     }
                 }
-                if let Some((
-                    width,
-                    height,
-                    top,
-                    padding_left,
-                    padding_right,
-                    bottom,
-                    padding_bottom,
-                )) = renderer_geom
-                {
-                    // When: renderer_geom is Some, derive pane hit regions for focus and selection.
-                    let tab_idx =
-                        self.main_tabs().map(|tab_bar| tab_bar.active_index()).unwrap_or(0);
-                    let pane_rects = self
-                        .main_tab_states()
-                        .and_then(|tab_states| tab_states.get(tab_idx))
-                        .map(|tab_state| {
-                            let outer = sonicterm_ui::pane::Rect::new(
-                                padding_left,
-                                top,
-                                (width - padding_left - padding_right).max(0.0),
-                                (height - top - bottom - padding_bottom).max(0.0),
-                            );
-                            tab_state.tree.layout(outer)
-                        })
-                        .unwrap_or_default();
+                if self.main_renderer().is_some() || pixel_target.is_some() {
+                    // When: pixel_target resolves a cell, the same pane layout must decide the press and focus.
+                    let pane_rects = self.compute_active_pane_rects();
                     let cursor = self.main().map(|window| window.cursor_pos).unwrap_or((0.0, 0.0));
                     let geometry_pane =
                         pane_id_at_point(&pane_rects, cursor.0 as f32, cursor.1 as f32);
@@ -706,7 +672,7 @@ impl App {
                     }
                     TabRelease::Finish(..) => {
                         self.apply_tab_release(release, |app, _, index| {
-                            app.tear_out_tab(event_loop, index);
+                            app.tear_out_tab(event_loop.expect("native tab tear-out"), index);
                         });
                         if let Some(main_window) = self.main_window() {
                             crate::app::frame_counters::request_native_redraw(main_window);

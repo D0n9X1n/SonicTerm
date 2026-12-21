@@ -109,7 +109,7 @@ pub(super) fn run_readonly_native_matrix(event_loop: &winit::event_loop::ActiveE
         assert!(app.__test_attach_window_renderer(window, native.clone(), current));
         app.registry.windows.get_mut(&window).unwrap().cursor_pos = (40.0, 80.0);
         app.__test_set_window_last_render(window, Instant::now() - Duration::from_secs(1));
-        app.do_window_event(event_loop, window, WindowEvent::RedrawRequested);
+        app.do_window_event(Some(event_loop), window, WindowEvent::RedrawRequested);
         let cell = app.registry.windows[&window]
             .renderer
             .as_ref()
@@ -149,7 +149,7 @@ pub(super) fn run_readonly_native_matrix(event_loop: &winit::event_loop::ActiveE
                     app.wait_for_input_queues();
                     phase(pane_id, "wheel");
                     app.do_window_event(
-                        event_loop,
+                        Some(event_loop),
                         window,
                         WindowEvent::MouseWheel {
                             device_id: DeviceId::dummy(),
@@ -181,7 +181,7 @@ pub(super) fn run_readonly_native_matrix(event_loop: &winit::event_loop::ActiveE
                     app.wait_for_input_queues();
                     phase(pane_id, "unheld-motion");
                     app.do_window_event(
-                        event_loop,
+                        Some(event_loop),
                         window,
                         WindowEvent::CursorMoved {
                             device_id: DeviceId::dummy(),
@@ -212,7 +212,7 @@ pub(super) fn run_readonly_native_matrix(event_loop: &winit::event_loop::ActiveE
                     app.wait_for_input_queues();
                     phase(pane_id, "press");
                     app.do_window_event(
-                        event_loop,
+                        Some(event_loop),
                         window,
                         WindowEvent::MouseInput {
                             device_id: DeviceId::dummy(),
@@ -245,7 +245,7 @@ pub(super) fn run_readonly_native_matrix(event_loop: &winit::event_loop::ActiveE
                     );
                     app.wait_for_input_queues();
                     app.do_window_event(
-                        event_loop,
+                        Some(event_loop),
                         window,
                         WindowEvent::MouseInput {
                             device_id: DeviceId::dummy(),
@@ -269,7 +269,11 @@ pub(super) fn run_readonly_native_matrix(event_loop: &winit::event_loop::ActiveE
             assert!(crate::os_drag_bridge::drain_file_drops().is_empty());
             app.wait_for_input_queues();
             phase(pane_id, "winit-drop");
-            app.do_window_event(event_loop, window, WindowEvent::DroppedFile("safe path".into()));
+            app.do_window_event(
+                Some(event_loop),
+                window,
+                WindowEvent::DroppedFile("safe path".into()),
+            );
             assert!(submitted.take().is_empty(), "winit drops wait for the turn boundary");
             app.drain_winit_file_drops();
             assert_eq!(

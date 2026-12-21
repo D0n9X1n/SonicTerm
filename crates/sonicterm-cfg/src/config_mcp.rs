@@ -30,6 +30,8 @@ pub struct McpConfig {
     /// Let `list_panes` include each OSC 7501 record's id, app, title and message for panes the
     /// caller may read. Off by default: those are untrusted program-supplied text.
     pub program_status_text: bool,
+    /// Allow session-owned pane byte inspection. Never enabled by default.
+    pub io_tap: bool,
 }
 
 impl Default for McpConfig {
@@ -42,6 +44,7 @@ impl Default for McpConfig {
             isolation: McpIsolation::default(),
             create_anchor: McpCreateAnchor::default(),
             program_status_text: false,
+            io_tap: false,
         }
     }
 }
@@ -158,3 +161,7 @@ impl McpCreateAnchor {
 #[cfg(test)]
 #[path = "config_mcp_tests.rs"]
 mod config_mcp_tests;
+
+#[cfg(test)]
+#[path = "config_mcp_io_tap_tests.rs"]
+mod config_mcp_io_tap_tests;

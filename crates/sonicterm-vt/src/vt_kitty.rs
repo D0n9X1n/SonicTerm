@@ -22,16 +22,16 @@ pub enum KittyAction {
 }
 
 /// How the payload reaches the terminal (`t=`).
-///
-/// Only direct transmission is accepted. The other media name a file, temporary file or shared
-/// memory object, so a program in the pane — including one on a remote host over SSH — could
-/// make the terminal read local data it chose. They are parsed only to be refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum KittyMedium {
     /// `t=d`: the payload is the image data. The protocol default.
     #[default]
     Direct,
-    /// `t=f`, `t=t` or `t=s`: refused.
+    /// `t=f`: a base64 path to a regular file.
+    File,
+    /// `t=t`: a base64 path to a temporary image consumed after reading.
+    TempFile,
+    /// `t=s`: shared memory is unsupported.
     Refused,
 }
 
@@ -42,6 +42,10 @@ pub enum KittyDelete {
     ById,
     /// `d=I`: remove the image's placements and free its data once nothing places it.
     ByIdFree,
+    /// `d=n`: remove placements of the most recent transmission for a number.
+    ByNumber,
+    /// `d=N`: also release its pixels when no placements remain.
+    ByNumberFree,
     /// Any other selector, ignored by this subset.
     Unsupported,
 }
@@ -55,6 +59,12 @@ pub struct KittyCommand {
     pub medium: KittyMedium,
     /// Pixel format: 24 (RGB), 32 (RGBA) or 100 (PNG). Defaults to 32.
     pub format: u32,
+    /// File range length or maximum inflated PNG length in bytes (`S`).
+    pub size: u32,
+    /// Byte offset from the start of a file (`O`).
+    pub offset: u32,
+    /// Direct data is zlib-compressed (`o=z`).
+    pub compressed: bool,
     /// Whether more chunks follow (`m=1`).
     pub more: bool,
     /// Reply suppression: 0 all replies, 1 errors only, 2 none.
@@ -63,12 +73,16 @@ pub struct KittyCommand {
     pub quiet_set: bool,
     /// Client image id (`i=`); 0 when absent.
     pub image_id: u32,
+    /// Image number (`I=`); several distinct transmissions can share a number.
+    pub image_number: u32,
     /// Placement id (`p=`); 0 when absent.
     pub placement_id: u32,
     /// Raw image width in pixels (`s=`), for formats 24 and 32.
     pub width_px: u32,
     /// Raw image height in pixels (`v=`), for formats 24 and 32.
     pub height_px: u32,
+    /// Source pixels `[x, y, w, h]`; a zero extent reaches the corresponding edge.
+    pub source_rect: [u32; 4],
     /// Placement width in cells (`c=`); 0 when absent.
     pub cols: u32,
     /// Placement height in cells (`r=`); 0 when absent.
@@ -86,9 +100,9 @@ pub struct KittyCommand {
 /// Why a control section was not accepted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KittyCommandError {
-    /// A key had a value outside its domain, or an image number (`I=`) was given.
+    /// A key had a value outside its domain, or both image addressing keys were given.
     Invalid,
-    /// A value this subset does not implement: compression (`o=`) or an action outside `t,T,q,p,d`.
+    /// A value this subset does not implement: unknown compression (`o=`) or an action outside `t,T,q,p,d`.
     Unsupported,
 }
 
@@ -130,6 +144,8 @@ impl KittyCommand {
     pub fn parse(control: &[u8]) -> Result<Self, KittyCommandError> {
         let mut command = Self { format: 32, continuation_only: true, ..Self::default() };
         let mut saw_key = false;
+        let mut saw_id = false;
+        let mut saw_number = false;
         for pair in control.split(|byte| *byte == b',').filter(|pair| !pair.is_empty()) {
             let Some((key, value)) = super::split_once_byte(pair, b'=') else {
                 // When: pair has no `=`, it is not a key=value item.
@@ -156,10 +172,12 @@ impl KittyCommand {
                     }
                 }
                 b"t" => {
-                    // When: key is t, value selects the medium; only direct data is ever read.
+                    // When: key is t, value selects the medium; the host alone materializes files.
                     command.medium = match value {
                         b"d" => KittyMedium::Direct,
-                        b"f" | b"t" | b"s" => KittyMedium::Refused,
+                        b"f" => KittyMedium::File,
+                        b"t" => KittyMedium::TempFile,
+                        b"s" => KittyMedium::Refused,
                         _ => {
                             // When: value is no medium kitty defines, the command is malformed.
                             return Err(KittyCommandError::Invalid);
@@ -174,8 +192,11 @@ impl KittyCommand {
                         return Err(KittyCommandError::Invalid);
                     }
                 }
+                b"S" => command.size = number(value)?,
+                b"O" => command.offset = number(value)?,
+                b"o" if value == b"z" => command.compressed = true,
                 b"o" => {
-                    // When: key is o, the payload is compressed, which this subset cannot inflate.
+                    // When: key o names an unknown codec, the payload cannot be interpreted as raw bytes.
                     return Err(KittyCommandError::Unsupported);
                 }
                 b"m" => command.more = flag(value, 1)? == 1,
@@ -184,14 +205,21 @@ impl KittyCommand {
                     command.quiet = flag(value, 2)?;
                     command.quiet_set = true;
                 }
-                b"i" => command.image_id = number(value)?,
+                b"i" => {
+                    saw_id = true;
+                    command.image_id = number(value)?;
+                }
                 b"I" => {
-                    // When: key is I, the client asks for an image number, which is refused rather than aliased to i.
-                    return Err(KittyCommandError::Invalid);
+                    saw_number = true;
+                    command.image_number = number(value)?;
                 }
                 b"p" => command.placement_id = number(value)?,
                 b"s" => command.width_px = number(value)?,
                 b"v" => command.height_px = number(value)?,
+                b"x" => command.source_rect[0] = number(value)?,
+                b"y" => command.source_rect[1] = number(value)?,
+                b"w" => command.source_rect[2] = number(value)?,
+                b"h" => command.source_rect[3] = number(value)?,
                 b"c" => command.cols = number(value)?,
                 b"r" => command.rows = number(value)?,
                 b"U" => command.virtual_placement = flag(value, 1)? == 1,
@@ -200,6 +228,8 @@ impl KittyCommand {
                     command.delete = Some(match value {
                         b"i" => KittyDelete::ById,
                         b"I" => KittyDelete::ByIdFree,
+                        b"n" => KittyDelete::ByNumber,
+                        b"N" => KittyDelete::ByNumberFree,
                         _ => KittyDelete::Unsupported,
                     })
                 }
@@ -207,6 +237,17 @@ impl KittyCommand {
                     // When: key is not one this subset reads, it is ignored as kitty ignores unknown keys.
                 }
             }
+        }
+        if saw_id && saw_number {
+            // When: saw_id and saw_number are both true, the command names two incompatible address forms.
+            return Err(KittyCommandError::Invalid);
+        }
+        if command.compressed
+            && (matches!(command.medium, KittyMedium::File | KittyMedium::TempFile)
+                || (command.format == 100 && command.size == 0))
+        {
+            // When: compressed data names a file or PNG has no size bound, refuse the entire command.
+            return Err(KittyCommandError::Invalid);
         }
         command.continuation_only &= saw_key;
         Ok(command)
@@ -226,10 +267,15 @@ impl KittyCommand {
             KittyAction::Place => 'p',
             KittyAction::Delete => 'd',
         };
+        let (key, address) = if self.image_number != 0 {
+            ('I', self.image_number)
+        } else {
+            // When: image_number is absent, retain the explicit or anonymous id.
+            ('i', self.image_id)
+        };
         let mut text = format!(
-            "a={action},f={},i={},p={},s={},v={},c={},r={},U={},q={}",
+            "a={action},f={},{key}={address},p={},s={},v={},c={},r={},U={},q={}",
             self.format,
-            self.image_id,
             self.placement_id,
             self.width_px,
             self.height_px,
@@ -238,6 +284,24 @@ impl KittyCommand {
             u8::from(self.virtual_placement),
             self.quiet,
         );
+        match self.medium {
+            KittyMedium::Direct => {
+                // When: medium is Direct, the protocol default needs no extra header bytes.
+            }
+            KittyMedium::File => text.push_str(",t=f"),
+            KittyMedium::TempFile => text.push_str(",t=t"),
+            KittyMedium::Refused => text.push_str(",t=s"),
+        }
+        if self.size != 0 || self.offset != 0 {
+            text.push_str(&format!(",S={},O={}", self.size, self.offset));
+        }
+        if self.compressed {
+            text.push_str(",o=z");
+        }
+        if self.source_rect != [0; 4] {
+            let [left, top, width, height] = self.source_rect;
+            text.push_str(&format!(",x={left},y={top},w={width},h={height}"));
+        }
         // C=1 is written only when set, so every other command's text is unchanged.
         if self.no_cursor_move {
             text.push_str(",C=1");
@@ -247,6 +311,8 @@ impl KittyCommand {
             text.push_str(match delete {
                 KittyDelete::ById => ",d=i",
                 KittyDelete::ByIdFree => ",d=I",
+                KittyDelete::ByNumber => ",d=n",
+                KittyDelete::ByNumberFree => ",d=N",
                 KittyDelete::Unsupported => ",d=x",
             });
         }
@@ -262,7 +328,7 @@ impl KittyCommand {
         )
     }
 
-    /// A command carrying only the image id and quiet level a malformed control section names,
+    /// A command carrying the image address, action and quiet level a malformed control section names,
     /// so the client can still be told it was rejected. Keys that do not parse are skipped.
     #[must_use]
     pub fn reply_target(control: &[u8]) -> Self {
@@ -270,28 +336,41 @@ impl KittyCommand {
         for pair in control.split(|byte| *byte == b',') {
             match super::split_once_byte(pair, b'=') {
                 Some((b"i", value)) => target.image_id = number(value).unwrap_or(0),
+                Some((b"I", value)) => target.image_number = number(value).unwrap_or(0),
+                Some((b"a", b"q")) => target.action = KittyAction::Query,
                 Some((b"q", value)) => target.quiet = flag(value, 2).unwrap_or(0),
                 _ => {
                     // When: the pair is any other key or malformed, it does not address the reply.
                 }
             }
         }
+        // A malformed pair of addresses is answered using only the explicit id.
+        if target.image_id != 0 {
+            target.image_number = 0;
+        }
         target
     }
 
-    /// The reply to `message` for this command, or `None` when quiet mode or a missing image id
-    /// suppresses it.
-    ///
-    /// Kitty answers only commands that name an image id. `q=1` suppresses `OK`; `q=2` suppresses
-    /// every reply.
+    /// Format a reply with the available image address. Deletes and idless queries are silent.
     #[must_use]
     pub fn reply(&self, message: &str) -> Option<Vec<u8>> {
-        let is_ok = message == "OK";
-        if self.image_id == 0 || self.quiet >= 2 || (self.quiet == 1 && is_ok) {
-            // When: image_id is 0, quiet is 2, or quiet is 1 and is_ok, kitty sends nothing back.
+        if self.action == KittyAction::Delete
+            || (self.image_id == 0 && (self.image_number == 0 || self.action == KittyAction::Query))
+            || self.quiet >= 2
+            || (self.quiet == 1 && message == "OK")
+        {
+            // When: action, address or quiet level suppresses a reply, no APC is sent.
             return None;
         }
-        let mut reply = format!("\x1b_Gi={}", self.image_id);
+        let mut reply = if self.image_id == 0 {
+            format!("\x1b_GI={}", self.image_number)
+        } else {
+            // When: image_id is known, put it first even if the reply also includes a number.
+            format!("\x1b_Gi={}", self.image_id)
+        };
+        if self.image_id != 0 && self.image_number != 0 {
+            reply.push_str(&format!(",I={}", self.image_number));
+        }
         // A set placement id is echoed so the client can match the reply.
         if self.placement_id != 0 {
             reply.push_str(&format!(",p={}", self.placement_id));

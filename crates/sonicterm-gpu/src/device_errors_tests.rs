@@ -300,6 +300,10 @@ const GATED_METHODS: &[&str] = &[
     "commit_rebind",
     // Test-only readback: copies the retained frame through the gate; the test maps it.
     "__copy_retained_frame",
+    // Capture may rebuild the texture, copy the presented frame, then drive and read the map.
+    "request_capture",
+    "capture_presented",
+    "capture_tick",
 ];
 
 /// Renderer methods that reach the device without issuing GPU work: they

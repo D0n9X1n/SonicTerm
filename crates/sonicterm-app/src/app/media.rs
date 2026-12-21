@@ -43,14 +43,27 @@ pub(super) const MAX_RETAINED_INLINE_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 
 // Ordering: NEXT_IMAGE_ID uses Relaxed; it only hands out distinct InlineImage
 // ids and publishes no other data.
-pub(super) fn decode_inline_image(event: &MediaEvent) -> Option<InlineImage> {
+pub(super) fn decode_inline_image(event: &MediaEvent) -> Result<InlineImage, KittyError> {
+    let mut kitty = None;
     let (width, height, bgra) = match event.protocol {
-        MediaProtocol::Iterm2File => decode_base64_image(&event.data)?,
-        MediaProtocol::Kitty => media_kitty::decode_kitty_pixels(event)?,
-        MediaProtocol::Sixel => decode_sixel(&event.data)?,
+        MediaProtocol::Iterm2File => decode_base64_image(&event.data).ok_or(KittyError::Invalid)?,
+        MediaProtocol::Kitty => {
+            // Kitty may downscale, so carry the materialized source extent to the locked store.
+            let (pixels, source_px) = media_kitty::decode_kitty_pixels(event)?;
+            kitty = Some(sonicterm_render_model::KittyTag {
+                image_id: 0,
+                image_number: 0,
+                placement_id: 0,
+                show: sonicterm_render_model::KittyShow::Upload,
+                source_px,
+                source_rect: [0, 0, source_px.0, source_px.1],
+            });
+            pixels
+        }
+        MediaProtocol::Sixel => decode_sixel(&event.data).ok_or(KittyError::Invalid)?,
     };
 
-    Some(InlineImage {
+    Ok(InlineImage {
         id: NEXT_IMAGE_ID.fetch_add(1, Ordering::Relaxed),
         row: event.row,
         col: event.col,
@@ -58,24 +71,24 @@ pub(super) fn decode_inline_image(event: &MediaEvent) -> Option<InlineImage> {
         width,
         height,
         bgra: Arc::from(bgra),
-        kitty: None,
+        kitty,
     })
 }
 
 fn decode_base64_image(encoded: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-    decode_encoded_image(encoded, None)
+    let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).ok()?;
+    decode_encoded_image(&bytes, None)
 }
 
-/// Decode a base64 image, guessing its format unless `format` names it.
+/// Decode materialized image bytes, guessing its format unless `format` names it.
 ///
 /// Kitty's `f=100` names PNG, so a payload that is not PNG is refused rather than decoded as
 /// whatever format its bytes happen to resemble.
 fn decode_encoded_image(
-    encoded: &[u8],
+    bytes: &[u8],
     format: Option<image::ImageFormat>,
 ) -> Option<(u32, u32, Vec<u8>)> {
-    let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).ok()?;
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes.as_slice()));
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes));
     // A named format is set; otherwise the protocol names none and the decoder guesses from the bytes.
     match format {
         Some(format) => reader.set_format(format),
@@ -94,8 +107,8 @@ fn decode_encoded_image(
     }
     // Without a named format, the same guess the dimension read made decodes the pixels.
     let image = match format {
-        Some(format) => image::load_from_memory_with_format(&bytes, format).ok()?,
-        None => image::load_from_memory(&bytes).ok()?,
+        Some(format) => image::load_from_memory_with_format(bytes, format).ok()?,
+        None => image::load_from_memory(bytes).ok()?,
     };
     rgba_to_retained_bgra(image)
 }
@@ -576,11 +589,20 @@ mod media_sixel;
 use media_sixel::decode_sixel;
 #[path = "media_kitty.rs"]
 mod media_kitty;
+#[cfg(unix)]
+#[path = "media_kitty_file.rs"]
+mod media_kitty_file;
+#[cfg(all(test, target_os = "linux"))]
+pub(super) use media_kitty_file::filesystem_allowed;
+#[cfg(all(test, unix))]
+pub(super) use media_kitty_file::{file_location_allowed, open_canonical, read_with_roots};
 #[path = "media_store.rs"]
 mod media_store;
 #[cfg(test)]
+pub(super) use media_kitty::INFLATE_CALLS;
+#[cfg(test)]
 pub(super) use media_kitty::MAX_KITTY_PLACEMENTS;
-pub(super) use media_kitty::{apply_kitty, kitty_source_size, KittyOp};
+pub(super) use media_kitty::{apply_kitty, KittyError, KittyOp};
 pub(super) use media_store::{ImageList, MediaBatch};
 pub use media_store::{InlineImageStore, MediaSnapshot};
 

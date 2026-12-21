@@ -82,7 +82,7 @@ fn reply_bursts_preserve_every_byte_and_release_parser_before_delivery() {
         None,
         &mut None,
         &mut SyncLatch::default(),
-        |_| None,
+        |_| Err(crate::app::media::KittyError::Invalid),
         |_| {},
         Instant::now,
         |bytes| {
@@ -112,7 +112,7 @@ fn reply_spool_admission_leaves_parser_available_with_visible_output_applied() {
             None,
             &mut None,
             &mut SyncLatch::default(),
-            |_| None,
+            |_| Err(crate::app::media::KittyError::Invalid),
             |_| {},
             Instant::now,
             |bytes| {
@@ -141,7 +141,7 @@ fn reply_delivery_failure_does_not_abandon_visible_output() {
         None,
         &mut None,
         &mut SyncLatch::default(),
-        |_| None,
+        |_| Err(crate::app::media::KittyError::Invalid),
         |_| {},
         Instant::now,
         |bytes| {
@@ -299,7 +299,7 @@ fn prompt_end_does_not_start_command_timer() {
         None,
         &mut started,
         &mut SyncLatch::default(),
-        |_| None,
+        |_| Err(crate::app::media::KittyError::Invalid),
         |_| {},
         Instant::now,
         |_| {},
@@ -326,7 +326,7 @@ fn authenticated_cmdline_reaches_a_long_commands_end() {
             None,
             &mut started,
             &mut SyncLatch::default(),
-            |_| None,
+            |_| Err(crate::app::media::KittyError::Invalid),
             |_| {},
             || times.next().unwrap(),
             |_| {},
@@ -364,7 +364,7 @@ fn a_fresh_prompt_drops_the_abandoned_commands_timer_and_text() {
             None,
             &mut started,
             &mut SyncLatch::default(),
-            |_| None,
+            |_| Err(crate::app::media::KittyError::Invalid),
             |_| {},
             || times.next().unwrap(),
             |_| {},
@@ -412,7 +412,7 @@ fn command_duration_excludes_prompt_editing_time() {
         None,
         &mut started,
         &mut SyncLatch::default(),
-        |_| None,
+        |_| Err(crate::app::media::KittyError::Invalid),
         |_| {},
         || times.next().unwrap(),
         |_| {},
@@ -449,7 +449,7 @@ fn pane_vt_batch_routes_clipboard_commands_media_and_modes_after_unlock() {
         |media| {
             decoder_unlocked = Some(parser.try_lock().is_some());
             assert_eq!(media.protocol, MediaProtocol::Kitty);
-            Some(InlineImage {
+            Ok(InlineImage {
                 scroll_mark: 0,
                 id: 1,
                 row: media.row,
@@ -532,7 +532,7 @@ fn pane_vt_batch_publishes_pointer_modes_after_each_parse() {
         None,
         &mut command_started,
         &mut SyncLatch::default(),
-        |_| None,
+        |_| Err(crate::app::media::KittyError::Invalid),
         |_| {},
         Instant::now,
         |_| {},
@@ -554,7 +554,7 @@ fn pane_vt_batch_publishes_pointer_modes_after_each_parse() {
         None,
         &mut command_started,
         &mut SyncLatch::default(),
-        |_| None,
+        |_| Err(crate::app::media::KittyError::Invalid),
         |_| {},
         Instant::now,
         |_| {},
@@ -581,7 +581,7 @@ fn pane_vt_batch_publishes_paste_events_after_each_parse() {
             None,
             &mut None,
             &mut SyncLatch::default(),
-            |_| None,
+            |_| Err(crate::app::media::KittyError::Invalid),
             |_| {},
             Instant::now,
             |_| {},
@@ -871,7 +871,7 @@ fn conpty_child_program_oscs_reach_the_pane() {
             None,
             &mut None,
             &mut latch,
-            |_| None,
+            |_| Err(crate::app::media::KittyError::Invalid),
             |event| match event {
                 UserEvent::ProgramProgress { report, .. } => progress.push(report),
                 UserEvent::ProgramNotify { title, body, more, .. } => {
@@ -970,7 +970,7 @@ fn cmdline_never_attaches_to_another_command() {
             None,
             &mut started,
             &mut SyncLatch::default(),
-            |_| None,
+            |_| Err(crate::app::media::KittyError::Invalid),
             |_| {},
             || times.next().unwrap(),
             |_| {},

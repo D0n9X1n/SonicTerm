@@ -43,6 +43,7 @@ panes. Set read = \"any\" to restore the previous default.";
 impl Drop for McpServer {
     fn drop(&mut self) {
         self.shared.stop();
+        self.shared.sessions.taps.prune(&self.shared);
     }
 }
 
@@ -68,8 +69,8 @@ impl App {
             return;
         }
         if let Some(server) = self.services.mcp_server.as_mut() {
-            // When: a `server` runs and some `[mcp]` value changed; only `control` or `read`
-            // revokes requests, and the connection limit applies to new connections alone.
+            // When: server policy changes, revoke affected calls; a connection limit alone
+            // only applies to new connections.
             let previous = server.config;
             server.shared.set_connection_limit(wanted.max_connections());
             // The scope in force, with the default resolved: an unset key and an explicit
@@ -86,10 +87,13 @@ impl App {
                 // scope, as a `control` change does.
                 server.shared.set_agent_scope(wanted.isolation, wanted.create_anchor);
             }
-            if previous.program_status_text != wanted.program_status_text {
-                // A changed free-text opt-in revokes calls admitted under the old one.
+            if previous.program_status_text != wanted.program_status_text
+                || previous.io_tap != wanted.io_tap
+            {
+                // Both opt-ins share the generation fence; no queued call may outlive consent.
                 server.shared.set_program_status_text(wanted.program_status_text);
             }
+            server.shared.sessions.taps.prune(&server.shared);
             server.config = wanted;
             tracing::info!(
                 target: "mcp",
@@ -175,6 +179,7 @@ impl App {
         if let Some(shared) =
             self.services.mcp_server.as_ref().map(|server| Arc::clone(&server.shared))
         {
+            shared.sessions.taps.prune(&shared);
             self.prune_resume_tokens(&shared.sessions.tokens);
         }
         let Some(server) = self.services.mcp_server.as_mut() else {
@@ -186,7 +191,9 @@ impl App {
             return;
         };
         let amount = ResourceAmount {
-            bytes: usize::try_from(server.shared.buffered()).unwrap_or(usize::MAX),
+            bytes: usize::try_from(server.shared.buffered())
+                .unwrap_or(usize::MAX)
+                .saturating_add(server.shared.sessions.taps.bytes()),
             items: usize::try_from(server.shared.connections.load(Ordering::Acquire))
                 .unwrap_or(usize::MAX),
         };
@@ -220,6 +227,16 @@ impl App {
             budget,
             super::dispatch::clock_now,
             |request| {
+                if let LoopCall::Screenshot { .. } = request.call {
+                    // When: the Screenshot request needs a fresh frame, transfer its sender without blocking the drain.
+                    self.begin_capture(&shared, request);
+                    return;
+                }
+                if let LoopCall::SendMouse { pane_id, .. } = request.call {
+                    // When: SendMouse requires native callbacks, transfer its one-shot sender to the pointer wake.
+                    super::mouse::queue(self, &shared, request, pane_id);
+                    return;
+                }
                 let reply = self.answer_mcp_request(&shared, &request);
                 // A full or disconnected reply channel means the waiter already gave up.
                 let _ = request.reply.try_send(reply);
@@ -246,6 +263,10 @@ impl App {
         // `read = "agent"`; the creator is SonicTerm's own record, so nothing a client sends widens it.
         let readable = |entry: &PaneEntry| access.reads(shared.read(), entry.creator);
         match &request.call {
+            LoopCall::Screenshot { .. } => {
+                // The synchronous handler cannot wait for a fresh frame.
+                LoopReply::Refused("unavailable", "capture requires a presentation".into())
+            }
             LoopCall::ListPanes { include_memory } => {
                 let mut entries = self.mcp_pane_entries();
                 entries.retain(readable);
@@ -284,6 +305,15 @@ impl App {
                 self.mcp_send_text(access, *pane_id, text, *submit)
             }
             LoopCall::SendKeys { pane_id, keys } => self.mcp_send_keys(access, *pane_id, keys),
+            LoopCall::RunAction { pane_id, action } => {
+                super::actions::run(self, access, *pane_id, *action)
+            }
+            LoopCall::Resize { target, size } => {
+                super::resize::submit(self, access, *target, *size, request.deadline)
+            }
+            LoopCall::SendMouse { .. } => {
+                LoopReply::Refused("unavailable", "pointer input requires native dispatch".into())
+            }
             LoopCall::RunStart { pane_id, command } => {
                 self.mcp_run_start(access, *pane_id, command)
             }
@@ -304,8 +334,24 @@ impl App {
             LoopCall::ClaimPanes { resume, own } => {
                 self.mcp_claim_panes(&shared.sessions.tokens, access, resume, own)
             }
-            LoopCall::ResolvePane { pane_id } => match self.mcp_resolve_pane(*pane_id) {
-                Some(entry) if readable(&entry) => LoopReply::Pane(entry),
+            LoopCall::ResolvePane { pane_id }
+            | LoopCall::Inspect { pane_id }
+            | LoopCall::Tap { pane_id, .. } => match self.mcp_resolve_pane(*pane_id) {
+                Some(entry) if readable(&entry) => match &request.call {
+                    LoopCall::Inspect { .. } => {
+                        let pane = self.registry.pane(*pane_id).expect("resolved pane");
+                        LoopReply::Inspection(Box::new(super::inspect::Target {
+                            entry,
+                            images: pane.inline_images.clone(),
+                            shape: self.config.terminal.cursor_shape.as_str(),
+                            blink: self.config.terminal.cursor_blink,
+                        }))
+                    }
+                    LoopCall::Tap { action, .. } => {
+                        super::io_tap::on_loop(self, shared, request, entry, action)
+                    }
+                    _ => LoopReply::Pane(entry),
+                },
                 Some(_) => LoopReply::Refused(
                     "out_of_scope",
                     format!(
@@ -320,7 +366,7 @@ impl App {
 
     /// Every window in the order agents see them: main first, then children in creation order.
     /// A pane's `window_index` is its window's position here, for the list and for one pane alike.
-    fn mcp_window_order(&self) -> Vec<WindowId> {
+    pub(super) fn mcp_window_order(&self) -> Vec<WindowId> {
         #[cfg(test)]
         WINDOW_ORDERS.with(|orders| orders.set(orders.get() + 1));
         let mut windows: Vec<WindowId> = self.registry.windows.keys().copied().collect();

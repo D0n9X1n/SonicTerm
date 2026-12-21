@@ -470,8 +470,8 @@ impl GpuRenderer {
 
 impl GpuRenderer {
     /// Test hook: recreate the retained frame texture copyable (`COPY_SRC`), now and on every later
-    /// recreation, so [`Self::__copy_retained_frame`] can read it back. Production never calls it,
-    /// so production frame textures keep their usage. The next frame draws in full.
+    /// recreation, so [`Self::__copy_retained_frame`] can read it back. Production opts in only for
+    /// an explicit screenshot. The next frame draws in full.
     #[doc(hidden)]
     pub fn __enable_retained_frame_readback(&mut self) {
         self.retained_frame_readback = true;

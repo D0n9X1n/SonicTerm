@@ -28,6 +28,7 @@ impl PtyWriterProgress {
             in_flight_bytes: AtomicUsize::new(0),
             completed_messages: AtomicU64::new(0),
             admission: Mutex::new(()),
+            observer: Default::default(),
             input_admitted: AtomicU64::new(0),
             input_completed: AtomicU64::new(0),
             admitted_at: std::array::from_fn(|_| AtomicU64::new(0)),
@@ -151,6 +152,20 @@ impl PtyWriterProgress {
     }
 }
 
+impl PtyHandle {
+    /// Observe accepted user writes and ordinary replies, never the private sensitive slot.
+    /// The observer runs inside admission and must not call back into the PTY.
+    pub fn observe_admissions(
+        &self,
+        observe: impl Fn(&[u8]) + Send + Sync + 'static,
+    ) -> crate::InputSubscription {
+        crate::InputSubscription::new(
+            [self.writer_progress.observer.clone(), self.replies.observer.clone()],
+            Arc::new(observe),
+        )
+    }
+}
+
 impl PtyInputSender {
     /// Queue input, refusing rather than blocking.
     ///
@@ -228,12 +243,19 @@ pub(super) fn try_queue_pty_input(
             // When: running is false, the writer has ended, so the bytes are handed back unsent.
             return Err(PtyInputError::WriterDisconnected(bytes));
         }
+        // A successful send transfers the buffer. Only an armed observer needs a copy,
+        // and notification stays under admission so concurrent producers cannot reorder it.
+        let observed = progress.observer.current().map(|observer| (observer, bytes.clone()));
         tx.try_send(bytes).map_err(|error| match error {
             crossbeam_channel::TrySendError::Full(bytes) => PtyInputError::QueueFull(bytes),
             crossbeam_channel::TrySendError::Disconnected(bytes) => {
                 PtyInputError::WriterDisconnected(bytes)
             }
-        })
+        })?;
+        if let Some((observe, accepted)) = observed {
+            observe(&accepted);
+        }
+        Ok(())
     });
     if admitted.is_err() {
         // A refused message never entered the queue, so it is not queued memory.
@@ -261,3 +283,7 @@ pub const fn max_pty_queued_input_bytes() -> usize {
 #[cfg(test)]
 #[path = "pty_input_tests.rs"]
 mod pty_input_tests;
+
+#[cfg(test)]
+#[path = "pty_input_io_tap_tests.rs"]
+mod pty_input_io_tap_tests;

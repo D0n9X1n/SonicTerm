@@ -336,6 +336,7 @@ to. It is off by default; while it is off nothing listens and no endpoint exists
 | `isolation` | `"shared"` | What `"agent"` in `control` and `read` covers: `"shared"` (every agent's panes) or `"session"` (only panes the calling connection created). A reload that changes it drops queued requests and ends a running `wait_for`. Any other value fails the load. |
 | `create_anchor` | `"any"` | Which panes `create_pane` may open a helper beside under `control = "agent"`: `"any"` (every pane) or `"agent"` (only a pane the agent may control). A reload that changes it drops queued requests. Any other value fails the load. |
 | `program_status_text` | `false` | Whether `list_panes` includes each OSC 7501 program-status record's `id`, `app`, `title` and `msg` for panes the agent may read. Off lists only typed state, kind and progress. A reload that changes it revokes running calls. |
+| `io_tap` | `false` | Allow a session to start capturing input and output on a readable pane. Captured bytes can include passwords. Changing this setting on reload revokes calls and stops active taps. |
 | `read` | `"agent"` | Which panes read tools may see: `"agent"` (panes an agent created) or `"any"` (every pane). A config without the key reads only agent-created panes (before v1.4.5 it read every pane); a server started without it says so once in a notification and the log. A reload that changes it drops queued requests and ends a running `wait_for`. Any other value fails the load. |
 
 A reload that leaves `[mcp]` unchanged keeps the server and its connections, so

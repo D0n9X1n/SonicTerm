@@ -36,32 +36,8 @@ pub(crate) const MAX_WAIT: Duration = Duration::from_secs(120);
 /// The compiled-size limit for a `wait_for` or `search_pane` regex.
 pub(crate) const REGEX_SIZE_LIMIT: usize = 1 << 20;
 
-/// Run one `tools/call`; every tool error comes back as a tool result with `isError`.
-pub(crate) fn call(
-    shared: &McpShared,
-    caller: &Caller,
-    params: &Value,
-    scope: &CallScope,
-) -> Value {
-    let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-    let empty = json!({});
-    let arguments = params.get("arguments").unwrap_or(&empty);
-    let mut result = match name {
-        "list_panes" => list_panes(shared, caller, scope, arguments["include_memory"] == true),
-        "read_pane" => read_pane_tool(shared, arguments, scope),
-        "wait_for" => wait_for(shared, arguments, scope),
-        "search_pane" => history::search_pane_tool(shared, arguments, scope),
-        "command_history" => history::command_history_tool(shared, arguments, scope),
-        other => super::tools_control::call(shared, other, arguments, scope)
-            .unwrap_or_else(|| tool_error("unknown_tool", &format!("no tool named {other:?}"))),
-    };
-    if scope.revoked(shared) {
-        // A call revoked after its work ran returns no pane text, only the refusal.
-        result = tool_error("revoked", "the server was disabled or changed during the call");
-    }
-    // The call's log line is written by the connection's worker, from the reply's wire length.
-    result
-}
+#[cfg(test)]
+pub(super) use super::tool_table::call;
 
 /// The `pane_id` argument as a pane id, from a string or a number.
 pub(crate) fn pane_id_arg(arguments: &Value) -> Option<u64> {
@@ -89,7 +65,12 @@ pub(crate) fn resolve(
 }
 
 /// Resolve panes on the loop, then read their live fields under a shared parser budget.
-fn list_panes(shared: &McpShared, caller: &Caller, scope: &CallScope, memory: bool) -> Value {
+pub(super) fn list_panes(
+    shared: &McpShared,
+    caller: &Caller,
+    scope: &CallScope,
+    memory: bool,
+) -> Value {
     let (entries, metal) = match shared.ask(LoopCall::ListPanes { include_memory: memory }, scope) {
         LoopReply::Panes(entries, metal) => (entries, metal),
         LoopReply::Refused(code, message) => {
@@ -232,7 +213,7 @@ fn pane_summary(
 }
 
 /// `read_pane`: resolves the pane under the read scope, then reads it.
-fn read_pane_tool(shared: &McpShared, arguments: &Value, scope: &CallScope) -> Value {
+pub(super) fn read_pane_tool(shared: &McpShared, arguments: &Value, scope: &CallScope) -> Value {
     match resolve(shared, arguments, scope) {
         Ok(entry) => read_reply(&entry, arguments),
         // Resolving the pane failed: its tool error is the result.
@@ -423,7 +404,7 @@ impl WaitReason {
 /// `wait_for`: checks the pane's output counter and exit cell without any lock, reads a bounded
 /// tail only when the counter moved, and sleeps on the pane's change signal in between.
 // Ordering: output_generation Acquire pairs with the VT worker's Release publish after each batch.
-fn wait_for(shared: &McpShared, arguments: &Value, scope: &CallScope) -> Value {
+pub(super) fn wait_for(shared: &McpShared, arguments: &Value, scope: &CallScope) -> Value {
     let entry = match resolve(shared, arguments, scope) {
         Ok(entry) => entry,
         Err(error) => {
@@ -990,6 +971,7 @@ fn match_tail(
 
 #[path = "history.rs"]
 mod history;
+pub(super) use history::{command_history_tool, search_pane_tool};
 
 #[cfg(test)]
 #[path = "tools_read_tests.rs"]

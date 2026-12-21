@@ -13,6 +13,12 @@ use super::{pane_launch, retention, PtyInputSource, WindowId};
 #[derive(Default)]
 #[doc(hidden)]
 pub struct TestSupportState {
+    /// Native resize inputs for a headless window: owner, fullscreen, maximized and maximum texture axis.
+    #[cfg(test)]
+    pub(in crate::app) mcp_native_size: Option<(WindowId, bool, bool, u32)>,
+    /// Collect resolved clicks instead of invoking any host opener in pointer tests.
+    #[cfg(test)]
+    pub(in crate::app) mcp_activation_attempts: Option<Vec<u64>>,
     /// Test-only in-memory clipboard override for integration tests that need
     /// to observe copy/paste routing without depending on a desktop clipboard
     /// service. `None` means production arboard behavior; `Some(_)` means reads

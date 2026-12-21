@@ -5,6 +5,8 @@
 pub(crate) const SOURCE: &str = concat!(
     include_str!("core.rs"),
     "\n",
+    include_str!("frame_capture.rs"),
+    "\n",
     include_str!("core_assemble_backgrounds.rs"),
     "\n",
     include_str!("core_assemble_decorations.rs"),

@@ -154,6 +154,10 @@ impl App {
         viewport_row: u16,
         col: u16,
     ) -> bool {
+        if self.interaction.synthesizing_pointer {
+            // When: synthesizing_pointer is set, no URI, path opener or repeat-click clipboard action is allowed.
+            return false;
+        }
         let modifier_held = self.open_modifier_held(window_id);
         if !modifier_held {
             // When: `modifier_held` is false at click time, never activate a target authorized by earlier hover state.
@@ -163,6 +167,12 @@ impl App {
             // When: the clicked pane cell has no current `target`, leave the click available to ordinary selection handling.
             return false;
         };
+        #[cfg(test)]
+        if let Some(attempts) = self.testing.mcp_activation_attempts.as_mut() {
+            // When: attempts is installed, stop a real resolved click before any external host action.
+            attempts.push(pane_id);
+            return true;
+        }
         let explicit_path = target.explicit_path_text();
         match target.target {
             ResolvedCellTarget::Rejected(reason) => {

@@ -1,4 +1,4 @@
-//! Pins the kitty APC stream: chunk reassembly into one reservation, refusal of non-direct media,
+//! Pins the kitty APC stream: chunk reassembly into one reservation, refusal of shared memory,
 //! aborts by delete, other commands, CAN/SUB, cancellation and other media, and reply order.
 
 use super::*;
@@ -102,15 +102,69 @@ fn an_open_transfer_counts_as_retained_and_progressing() {
     assert!(parser.capture_progress() > first, "progress advances across chunks");
 }
 
+/// A file query hands the encoded path and range to the host before DA1, without opening it in VT.
+#[cfg(unix)]
 #[test]
-fn file_temporary_and_shared_memory_transmissions_are_refused_unread() {
-    // t=f/t/s reply ENOTSUPPORTED and dispatch nothing; the payload (a path) is never surfaced.
-    for medium in ["f", "t", "s"] {
+fn kitty_file_query_yields_the_encoded_path_before_da1() {
+    for medium in ["f", "t"] {
+        let (mut parser, pool) = parser();
+        let wire = format!("\x1b_Ga=q,t={medium},i=9,S=3,O=2,f=24,s=1,v=1;L3RtcC94\x1b\\\x1b[c");
+        let (taken, events, replies) = parser.advance_with_replies(wire.as_bytes());
+        assert_eq!(taken, wire.len() - 3);
+        assert!(replies.is_empty());
+        let media = only_media(events);
+        assert_eq!(media.data, b"L3RtcC94");
+        for key in [format!("t={medium}"), "S=3".into(), "O=2".into()] {
+            assert!(media.metadata.split(',').any(|pair| pair == key));
+        }
+        assert_eq!(pool.live_captures(), 0);
+    }
+}
+
+/// Shared memory never dispatches; Windows refuses both filesystem media as well.
+#[test]
+fn unavailable_transmission_media_are_refused_unread() {
+    let refused: &[&str] = if cfg!(windows) { &["f", "t", "s"] } else { &["s"] };
+    for medium in refused {
         let (mut parser, _pool) = parser();
-        let stream = format!("\x1b_Ga=T,t={medium},i=9;L2V0Yy9wYXNzd2Q=\x1b\\");
+        let stream = format!("\x1b_Ga=T,t={medium},i=9;L3RtcC94\x1b\\");
         let (events, replies) = feed_with_replies(&mut parser, stream.as_bytes());
         assert!(kitty_events(events).is_empty(), "t={medium} dispatches nothing");
         assert!(String::from_utf8_lossy(&replies).contains("i=9;ENOTSUPPORTED"), "t={medium}");
+    }
+}
+
+/// A numbered upload or cursor-neutral placement yields for a possible reply, not for movement.
+#[test]
+fn kitty_numbered_commands_yield_before_da1_unless_silent() {
+    for (control, yields) in [
+        ("a=t,I=13", true),
+        ("a=p,C=1,I=13,q=1", true),
+        ("a=t,I=13,q=2", false),
+        ("a=d,d=N,I=13", false),
+    ] {
+        let (mut parser, _pool) = parser();
+        let wire = format!("\x1b_G{control};AAAA\x1b\\\x1b[c");
+        let (taken, events, replies) = parser.advance_with_replies(wire.as_bytes());
+        assert_eq!(kitty_events(events).len(), 1, "{control}");
+        assert_eq!(taken, if yields { wire.len() - 3 } else { wire.len() });
+        assert_eq!(replies.is_empty(), yields);
+        if yields {
+            assert_eq!(parser.advance_with_replies(&wire.as_bytes()[taken..]).2, b"\x1b[?62;c");
+        }
+    }
+}
+
+/// A query needs an explicit image id: no decode, no number-only error and no staging leak.
+#[test]
+fn kitty_idless_queries_are_silently_refused() {
+    for control in ["a=q", "a=q,I=13"] {
+        let (mut parser, pool) = parser();
+        let wire = format!("\x1b_G{control},s=1,v=1;AAAAAA==\x1b\\\x1b[c");
+        let (events, replies) = feed_with_replies(&mut parser, wire.as_bytes());
+        assert!(kitty_events(events).is_empty(), "{control} must not reach the decoder");
+        assert_eq!(replies, b"\x1b[?62;c");
+        assert_eq!(pool.live_captures(), 0);
     }
 }
 
@@ -118,7 +172,7 @@ fn file_temporary_and_shared_memory_transmissions_are_refused_unread() {
 fn a_refused_chunked_transfer_swallows_its_tail() {
     // A refused first chunk with m=1 leaves later chunks swallowed, never printed or dispatched.
     let (mut parser, _pool) = parser();
-    let events = parser.advance(b"\x1b_Ga=T,t=f,i=9,q=2,m=1;AAAA\x1b\\\x1b_Gm=0;BBBB\x1b\\ok");
+    let events = parser.advance(b"\x1b_Ga=T,t=s,i=9,q=2,m=1;AAAA\x1b\\\x1b_Gm=0;BBBB\x1b\\ok");
     assert!(kitty_events(events).is_empty());
     assert!(row_text(&parser, 0).starts_with("ok"));
     assert!(parser.performer.kitty_transfer.is_none(), "m=0 ends the aborted transfer");
@@ -293,10 +347,10 @@ fn a_refused_first_chunk_swallows_its_tail_and_reports_once() {
 
 #[test]
 fn a_refused_medium_with_more_chunks_reports_once() {
-    // t=f with m=1 answers ENOTSUPPORTED once; the final chunk adds no second error.
+    // t=s with m=1 answers ENOTSUPPORTED once; the final chunk adds no second error.
     let (mut parser, _pool) = parser();
     let (_, replies) =
-        feed_with_replies(&mut parser, b"\x1b_Ga=T,t=f,i=7,m=1;AAAA\x1b\\\x1b_Gm=0;BBBB\x1b\\");
+        feed_with_replies(&mut parser, b"\x1b_Ga=T,t=s,i=7,m=1;AAAA\x1b\\\x1b_Gm=0;BBBB\x1b\\");
     let text = String::from_utf8_lossy(&replies);
     assert_eq!(text.matches("i=7;").count(), 1, "{text:?}");
     assert!(text.contains("ENOTSUPPORTED"));
@@ -368,7 +422,7 @@ fn chunk_quiet_settings_follow_the_latest_chunk() {
 
 #[test]
 fn an_invalid_command_naming_an_image_is_answered_and_not_dispatched() {
-    // I= is refused: the client hears EINVAL for its image id, and nothing reaches the host to draw.
+    // Combining I= and i= is invalid: the client hears EINVAL for its image id, and nothing reaches the host to draw.
     let (mut parser, _pool) = parser();
     let (events, replies) = feed_with_replies(&mut parser, b"\x1b_Ga=T,I=7,i=3;AAAA\x1b\\");
     assert!(kitty_events(events).is_empty());
@@ -508,4 +562,52 @@ fn payload_free_chunks_still_advance_progress() {
     assert!(second > first, "a completed empty chunk still counts as arriving bytes");
     parser.advance(b"\x1b_Gm=1,q=2;\x1b\\");
     assert!(parser.capture_progress() > second);
+}
+
+/// A malformed numbered command reports the number before DA1; quiet suppresses the error only.
+#[test]
+fn kitty_invalid_number_header_replies_in_order() {
+    for quiet in [0, 1, 2] {
+        let (mut parser, pool) = parser();
+        let wire = format!("\x1b_GI=13,q={quiet},m=7;AAAA\x1b\\\x1b[c");
+        let (events, replies) = feed_with_replies(&mut parser, wire.as_bytes());
+        assert!(kitty_events(events).is_empty());
+        let expected = if quiet == 2 {
+            "\x1b[?62;c"
+        } else {
+            "\x1b_GI=13;EINVAL:invalid command\x1b\\\x1b[?62;c"
+        };
+        assert_eq!(replies, expected.as_bytes());
+        assert_eq!(pool.live_captures(), 0);
+    }
+}
+
+/// Each quiet thumbnail row retains its own pixel offset, placement id and anchor without
+/// moving the cursor. An omitted zero offset is equivalent to an explicit y=0.
+#[test]
+fn kitty_thumbnail_row_controls_reach_the_host() {
+    let (mut parser, _pool) = parser();
+    for (slot, top) in [0, 16, 32, 48].into_iter().enumerate() {
+        let row = slot + 1;
+        let wire = format!(
+            "\x1b[{row};3H\x1b_Ga=p,i=71,p={row},c=8,r=1,z=0,C=1,q=2,y={top},w=64,h=16\x1b\\"
+        );
+        let (events, replies) = feed_with_replies(&mut parser, wire.as_bytes());
+        assert!(replies.is_empty());
+        let media = only_media(events);
+        assert_eq!((media.row, media.col), (slot as u16, 2));
+        let command = KittyCommand::parse(media.metadata.as_bytes()).unwrap();
+        assert_eq!((command.image_id, command.placement_id), (71, row as u32));
+        assert_eq!((command.cols, command.rows, command.quiet), (8, 1, 2));
+        assert!(command.no_cursor_move);
+        let value = |key: &str| {
+            media
+                .metadata
+                .split(',')
+                .find_map(|pair| pair.strip_prefix(key))
+                .map(|value| value.parse::<u32>().unwrap())
+                .unwrap_or(0)
+        };
+        assert_eq!((value("y="), value("w="), value("h=")), (top, 64, 16));
+    }
 }

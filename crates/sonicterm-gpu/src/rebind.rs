@@ -274,6 +274,8 @@ impl GpuRenderer {
         self.adapter = context.adapter;
         self.device = context.device;
         self.queue = context.queue;
+        // No callback from the retired device may supply pixels to the replacement renderer.
+        self.cancel_capture();
         self.device_errors = context.device_errors;
         self.software_rendering = software_rendering;
         self.software_render_degrade = software_render_degrade;

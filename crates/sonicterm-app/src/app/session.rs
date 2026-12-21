@@ -154,6 +154,7 @@ impl App {
                 tab_edit_target: None,
                 agent_disconnect: None,
                 pointer_window: None,
+                synthesizing_pointer: false,
                 palette_pointer_capture: None,
                 field_pointer_capture: None,
                 field_owed_releases: Vec::new(),
@@ -171,6 +172,9 @@ impl App {
                 fg_probes,
                 foreground_schedule: fg_probe::ForegroundSchedule::default(),
                 mcp_server: None,
+                captures: Vec::new(),
+                pointers: Default::default(),
+                resizes: Vec::new(),
                 pty_reaper,
                 gpu_recovery: None,
                 font_catalog_worker: None,
@@ -332,6 +336,9 @@ impl App {
         let mut pane = pane.into_retired();
         // Closed first, so an MCP wait on this pane ends with `pane_closed` instead of its timeout.
         pane.change_signal.close();
+        if let Some(server) = &self.services.mcp_server {
+            server.shared.sessions.taps.retire(&pane.change_signal);
+        }
         pane.retire_display();
         *pane.redraw_target.lock() = None;
         // The pane already left its window; the next status line sync prunes its records.

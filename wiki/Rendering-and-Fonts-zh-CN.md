@@ -698,13 +698,19 @@ CPU presenter 解码 sRGB BGRA 目标，在线性光空间执行同一逐通道�
 
 ### 内联图像
 
-iTerm2 文件图像、kitty graphics 和 Sixel 事件由应用解码。声明宽或高超过 2,048 像素，
+窗格工作线程在解析器锁和图像存储锁之外解码 iTerm2、kitty 和 Sixel 图像。在像素解码前，
+它在 macOS 和 Linux 上读取 kitty 文件，并对直接传输的 zlib 数据解压。PNG 尺寸来自实际图像，
+不是路径或压缩流。见[终端 IO 与 VT](Terminal-IO-and-VT-zh-CN#kitty-图形)。
+声明宽或高超过 8,192 像素，
 或像素乘积超过 2,048² 的编码图像，会在解码前拒绝。被接受的 iTerm2/kitty 图像会
 缩放到渲染宽高都不超过 1,024 像素。Sixel 直接解码进同样单边上限为 1,024 像素的
 缓冲。结果使用预乘、sRGB 编码的 BGRA8：RGB 已编码，并已乘以线性 alpha 通道。
 
 在 Windows 上，图像序列先经过 ConPTY；ConPTY 可能在应用收到之前丢弃
 Sixel 与 kitty graphics，见[终端 IO 与 VT](Terminal-IO-and-VT-zh-CN#vt-解析器与协议)。
+
+锚定的 kitty 放置按传输尺寸而非缩小后保留的位图尺寸对源矩形归一化。每个放置只采样共享图块中
+对应的部分，窗格裁剪会进一步缩小该范围。空裁剪不绘制；虚拟放置仍按占位符分片。
 
 已解码图像仍由所属窗格拥有；数量和字节上限见[内存](Memory-zh-CN)。渲染器把可见图像复制到
 **独立**图像图集，因此媒体压力不能淘汰文字字形，也不能复用文字 UV。图像可见范围是目标矩形、

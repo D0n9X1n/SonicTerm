@@ -213,6 +213,8 @@ pub(crate) struct Departure {
 /// The sessions still connected; a session leaves when its connection closes.
 #[derive(Default)]
 pub(crate) struct LiveSessions {
+    /// Diagnostic subscriptions cannot be transferred or resumed with pane ownership.
+    pub(in crate::app) taps: super::io_tap::Registry,
     /// The connected sessions' records; held only for one insert, remove, lookup, update or copy,
     /// and never while a connection is closed, since that takes the waiter lock.
     live: Mutex<HashMap<AgentSessionId, SessionRecord>>,
@@ -254,6 +256,7 @@ impl LiveSessions {
     /// departure, or `None` when it was not live.
     pub(crate) fn close(&self, session: AgentSessionId) -> Option<Departure> {
         let record = self.live.lock().remove(&session);
+        self.taps.disconnect(session);
         self.tokens.disconnect(session);
         record.map(|record| Departure {
             client: record.client,
@@ -369,6 +372,7 @@ impl super::McpShared {
             return false;
         };
         super::close_connection(self, &closed);
+        self.sessions.taps.disconnect(session);
         tracing::info!(target: "mcp", session = session.get(), "agent disconnected by the user");
         true
     }
@@ -380,6 +384,7 @@ impl super::McpShared {
         for closed in &flags {
             super::close_connection(self, closed);
         }
+        self.sessions.taps.prune(self);
         tracing::info!(target: "mcp", count = flags.len(), "every agent disconnected by the user");
         flags.len()
     }

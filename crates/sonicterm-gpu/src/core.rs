@@ -67,6 +67,10 @@ use crate::frame_plan::{
     RenderMode, WindowIdentity,
 };
 
+#[path = "frame_capture.rs"]
+mod frame_capture;
+pub use frame_capture::{CaptureError, CapturedFrame};
+
 #[path = "atlas_lifecycle.rs"]
 mod atlas_lifecycle;
 
@@ -255,8 +259,9 @@ pub struct GpuRenderer {
     growth_episodes: crate::frame_stats::GrowthEpisodes,
     /// Last successful covered shrink, to avoid paying for the same regrowth on every cover.
     glyph_trim: atlas_lifecycle::GlyphTrim,
-    /// Test-only: the retained frame texture is built with `COPY_SRC` so a test can read it back.
-    /// Only `__enable_retained_frame_readback` sets it; production keeps it false.
+    /// One pending readback, owned by the event-loop renderer until delivery or cancellation.
+    frame_capture: frame_capture::FrameCapture,
+    /// COPY_SRC remains enabled after the first explicit capture or readback test hook.
     retained_frame_readback: bool,
     /// In-place glyph atlas resets since construction, read only by tests through
     /// [`Self::__test_glyph_atlas_resets`] to prove a growth retry never resets.
@@ -834,6 +839,7 @@ use surface::build_frame_texture;
 use surface::draw_retained_frame;
 use surface::frame_texture_extent;
 use surface::frame_texture_payload_bytes;
+pub use surface::surface_size_supported;
 pub(crate) use surface::validated_surface_size;
 pub use surface::ResizeOutcome;
 use surface::MAX_SURFACE_BYTES;

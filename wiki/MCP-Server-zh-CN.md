@@ -43,6 +43,7 @@ read = "agent"
 | `isolation` | `"shared"` | `"shared"` 或 `"session"`；见下文“Agent 会话”。 |
 | `create_anchor` | `"any"` | `"any"` 或 `"agent"`；见下文“Agent 会话”。 |
 | `program_status_text` | `false` | `true` 时 `list_panes` 会包含每条程序状态记录的 `id`、`app`、`title` 和 `msg`；见下文“工具”。 |
+| `io_tap` | `false` | 允许会话开始记录可读窗格的输入和输出。记录的字节可能包含密码。重载时更改此设置会撤销调用并停止正在运行的记录。 |
 
 开启方法：
 
@@ -123,7 +124,7 @@ Linux 上管道按页释放空间，套接字按每次 16 KiB 的写入释放空
 
 ## 读取范围
 
-`[mcp] read` 决定 `list_panes`、`read_pane`、`wait_for`、`search_pane` 和 `command_history`
+`[mcp] read` 决定 `list_panes`、`read_pane`、`wait_for`、`search_pane`、`command_history`、`screenshot`、`read_cells`、`inspect_pane` 和 `io_tap`
 可以看到哪些窗格。
 
 | `read` | 读取类工具可看到 |
@@ -186,11 +187,49 @@ agent 对话的任何东西）都能用它认领，其能力与以你的身份�
 
 ## 工具
 
-读取类工具是 `list_panes`、`read_pane`、`wait_for`、`search_pane` 和 `command_history`。`read_pane` 使用
+读取类工具是 `list_panes`、`read_pane`、`wait_for`、`search_pane`、`command_history`、`screenshot`、`read_cells`、`inspect_pane`、`io_tap` 和 `list_actions`。`read_pane` 使用
 `mode: "history"` 时可逐页向前翻阅窗格的回滚缓冲区，`search_pane` 在其中查找正则，最新的匹配在前。
 `command_history` 列出窗格最近的 shell 命令及其退出码和耗时，`read_pane` 的 `last_command` 带上列出的
 `seq` 即可读取该命令的输出。两者都需要 shell 集成，读取的是终端保留的文本，而不是 shell 自己的历史。它们的参数、上限和加锁方式见
 [平台集成](Platform-Integration-zh-CN)。
+
+`list_actions {}` 不读取窗格，即使关闭控制也可调用。它返回 `actions`，其中只有
+`Scroll(LineUp)`、`Scroll(LineDown)`、`Scroll(PageUp)`、`Scroll(PageDown)`、
+`Scroll(ToTop)` 和 `Scroll(ToBottom)`。`run_action` 只接受这些名称。
+
+`screenshot` 从 `list_panes` 返回的 `pane_id` 和 `window_index` 中任选一个，不能同时指定。
+窗格截图截取新呈现帧中该窗格的物理像素矩形，而不是整个桌面。后台标签页或因缩放其他窗格而隐藏的分屏
+返回 `not_visible`。窗口截图要求有权读取**该窗口所有标签页中的每个窗格**，包括隐藏的窗格。
+报告窗口不可截图。每个窗口只能有一个待处理请求（`busy`）。若两秒内无法取得新帧，例如窗口隐藏、
+最小化或被遮挡，则返回 `unavailable`。
+
+`max_side` 为 256 至 4096 的整数，单位是像素，默认 1600。图像保持宽高比，不会放大。
+如果 PNG 的 base64 数据超过 560 KiB，工作线程会反复将长边减半，最小降到 256 像素；
+若仍然超限，则返回 `too_large`。回复包含一张 PNG 图像和一条简短文本，`structuredContent` 仅报告
+`width` 和 `height`，不重复图像。序列化后的回复小于 768 KiB。图像内容不可信。
+
+`read_cells`、`inspect_pane` 和 `io_tap` 都需要 `pane_id`。即使关闭 `control`，读取范围和会话隔离
+仍然有效。报告窗口永远不能作为目标。每个结果序列化为 JSON 后不超过 768 KiB。所有返回的文本和字节都是不可信数据。
+
+- `read_cells` 读取物理行。默认使用 `mode: "screen"`，`first_row` 是从零开始的可见行号，默认为 0。
+  使用 `mode: "history"` 时，`first_row` 是 `read_pane` 的行标记；省略时从保留的最早一行开始。
+  `rows` 限制行数。每页最多 32,768 个单元格，并受回复大小限制。把 `next_row` 作为下一次的
+  `first_row`，直到它为 `null`。单行也放不下时返回 `row_too_large`。遇到 `busy` 时原地重试。
+  每行按样式和字符宽度分段。颜色为 `"default"`、`{"indexed": n}` 或 `{"rgb": [r, g, b]}`。每段包括下划线
+  样式和颜色、粗体、暗淡、斜体、删除线、反色、闪烁、隐藏、最长 2 KiB 的超链接和 U+10EEEE 占位符标记。
+  更长的链接会被省略，不会截短。
+- `inspect_pane` 报告光标位置、可见性、形状和闪烁，单元格和像素尺寸、标题、备用屏幕、粘贴、鼠标、
+  焦点、Kitty 键盘、同步输出及自动换行模式。缺少的像素尺寸为 `null`。解析器正忙时返回 `busy: true`，
+  不猜测状态。图像存储正忙时设置 `images_busy: true`，仍然返回终端状态。图像记录只描述协议、锚点、尺寸
+  和可用的 Kitty 编号、放置方式及单元格范围，不返回像素。缺少的元数据会被省略。`truncated` 表示标题或图像数据有省略。
+- `io_tap` 需要 `[mcp] io_tap = true`。使用 `action: "start"`、`"read"` 或 `"stop"`。
+  每台服务器最多同时记录四个窗格。只有启动记录的会话能读取、重复启动而不重置或停止记录。
+  连接断开、窗格关闭、撤销权限的重载或服务器停止都会丢弃记录。每个方向最多保留 256 KiB 和 4,096 条记录。
+  每次按顺序取走最多 `max_bytes` 个字节（默认 64 KiB）。`content[0].text` 是包含 `records` 的 JSON：
+  方向（`in` 或 `out`）、经过的毫秒数 `ms`、`base64` 和转义预览。`structuredContent.dropped_bytes`
+  是上次读取后溢出丢失的字节数。输入包括已接收的写入和普通 VT 回复，不含敏感剪贴板回复槽或丢弃的指针事件。
+  输出在解析前记录。窗格的 shell 令牌和 `sonicterm_token=` 后最多 64 位十六进制数字会跨数据块脱敏。
+  可能是令牌前缀的字节会等待后续数据。其他秘密**不会**过滤。记录内容不写入日志。
 
 只有同时设置 `read = "any"` 和 `include_memory: true` 时，`list_panes` 才会在
 `structuredContent` 中添加 `metal_current_allocated_bytes`。在 macOS 上，它表示整个应用的
@@ -253,6 +292,9 @@ agent 对话的任何东西）都能用它认领，其能力与以你的身份�
 | `create_pane` | 在某个窗格旁打开辅助窗格：向右或向下拆分，或在其窗口中新开标签页。焦点不移动。给出 `argv` 时直接运行该程序，程序退出后窗格保留，因此可用带 `exit` 的 `wait_for` 和 `read_pane` 读取其结束情况。没有标题或标题为空白的新标签页会立即以该程序的文件名命名，否则为 `shell`。 |
 | `send_text` | 输入文本；程序要求时以括号粘贴方式发送；`submit` 追加回车。至多 64 KiB。报告 `delivery`：窗格的 writer 在 250 ms 内把它写入并 flush 到 PTY 时为 `written`（从不代表程序已读取），仍在等待时为 `queued`，writer 先停止时为 `failed`。 |
 | `send_keys` | 发送具名按键（`Enter`、`Tab`、`Escape`、方向键、`Home`、`End`、`PageUp`、`PageDown`、`F1`–`F12`、单个字符），每个可加 `Ctrl+`、`Alt+` 或 `Shift+` 前缀，并按窗格的键盘模式编码。至多 64 个键；有一个未知名称则什么都不发送。与 `send_text` 一样报告 `delivery`。 |
+| `send_mouse` | 向 `pane_id` 发送 1 至 64 个 `events`。使用与 `send_text` 相同的写入检查。窗格必须可见（`not_visible`），且所在窗口不能有命令面板、选择器或其他输入覆盖层（`overlay_open`）。 |
+| `resize` | 用 `window_index` 或 `pane_id` 指定一个窗口，须能控制所有标签页中的每个窗格，包括隐藏窗格。用 `width_px` 和 `height_px` 指定内部物理像素，或在活动标签页未拆分时用 `cols` 和 `rows` 指定网格大小。 |
+| `run_action` | 指定 `pane_id` 和 `action`，滚动所在窗口活动标签页的活动窗格。其他窗格返回 `not_active`，请先调用 `focus_pane`。未列出的操作返回 `not_allowed`。 |
 | `run_command` | 在窗格的 shell 提示符处运行一条命令并等待结束，返回其输出和 shell 报告的退出码（`completed`，`exit_verified` 表示 SonicTerm 自己的 shell 集成是否为其担保）；若 shell 未运行任何命令就结束了该提示符则返回 `not_started`，若在其输出开始前有他人输入则返回 `interfered`，记录被淘汰或 shell 退出则返回 `lost`，窗格先被关闭则返回 `pane_closed`，超时（默认 60 s，至多 600 s）则返回 `running`。 |
 | `close_pane` | 关闭一个窗格；标签页的唯一窗格会关闭该标签页。主窗口的最后一个标签页永不关闭。 |
 | `session_token` | 返回本会话的恢复令牌；见上文“Agent 会话”一节。 |
@@ -260,6 +302,20 @@ agent 对话的任何东西）都能用它认领，其能力与以你的身份�
 | `focus_pane` | 选中窗格所在的标签页（主窗口或子窗口中）以及其中的该窗格。标签页正缩放到另一个窗格时以 `zoomed` 拒绝。它从不激活 SonicTerm，也不聚焦任何窗口，因此绝不从其他应用夺走焦点：只有窗格所在窗口已经是最前面的 SonicTerm 窗口时 `raised` 才为真；否则 SonicTerm 请求操作系统提醒用户（尽力而为；Wayland 可能忽略）。报告 `selected` 和 `raised`。 |
 | `set_title` | 像重命名命令一样设置窗格所在标签页的自定义标题；空标题或只含空白的标题会清除它。去掉控制字符和格式字符（Unicode Cc 和 Cf）后至多 64 个字符。在 `control = "agent"` 下，标签页中的每个窗格都必须是该会话可控制的，因此拆分到你的标签页中的 agent 无法为其改名。 |
 | `notify` | 在应用内通知中显示 `Agent message (pane <id>): <text>`。前缀由 SonicTerm 自己给出，不显示客户端名称，因此 agent 无法冒充 SonicTerm。去掉控制字符和格式字符后至多 200 个字符。报告 `shown`；已有 8 条通知在等待时报告 `queue_full`。 |
+
+这些工具不能操作报告窗口。`send_mouse` 的每个事件都要给出 `kind`、从零开始的
+`row` 和 `col`。超出范围的坐标会限制在该窗格内。`press`、`release` 和 `drag` 使用
+`button`（`left`、`middle` 或 `right`）；`move` 移动指针。`wheel` 的 `delta` 是有符号的
+整数刻度，正数向上。每个事件最多 10 格，每次调用的绝对值之和最多 64 格。可选的
+`modifiers` 数组可包含 `shift`、`ctrl`、`alt` 和 `super`。参数无效时返回 `invalid_arguments`，
+不发送任何事件。事件沿用正常鼠标报告和选择逻辑，但不能打开链接或路径。处理后释放
+模拟按键并恢复用户指针状态。调用最多等待 2 秒，不确认程序是否读取了输入。
+
+`resize` 拒绝全屏（`fullscreen`）或最大化（`maximized`）的窗口。最小尺寸为 200 × 100
+像素及 20 列 × 5 行。网格每轴最多 4096 个单元格，总计最多 524288 个。绘制表面每轴
+最多 16384 像素，且不能超过设备纹理上限或 160 MiB 的 BGRA 容量。单元格尺寸会加上
+窗口内部边距和栏位。无效尺寸返回 `invalid_arguments`。应用大小后返回 `pending: false`
+和实际像素尺寸；提交后 2 秒内未确认则返回 `pending: true`。
 
 `focus_pane` 和 `notify` 共享每个 agent 会话的一个限额：每 2 s 一次调用，否则返回 `rate_limited`。
 因范围、READONLY 或缩放而被拒绝的调用不计入。

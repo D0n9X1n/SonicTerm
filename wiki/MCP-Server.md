@@ -45,6 +45,7 @@ read = "agent"
 | `isolation` | `"shared"` | `"shared"` or `"session"`; see Agent sessions below. |
 | `create_anchor` | `"any"` | `"any"` or `"agent"`; see Agent sessions below. |
 | `program_status_text` | `false` | `true` lets `list_panes` include each program-status record's `id`, `app`, `title` and `msg`; see Tools below. |
+| `io_tap` | `false` | Allow a session to start capturing input and output on a readable pane. Captured bytes can include passwords. Changing this setting on reload revokes calls and stops active taps. |
 
 To turn it on:
 
@@ -137,8 +138,8 @@ not its title or icon. A reload that changes `control` drops every request alrea
 
 ## Read scope
 
-`[mcp] read` sets which panes `list_panes`, `read_pane`, `wait_for`, `search_pane` and
-`command_history` may see.
+`[mcp] read` sets which panes `list_panes`, `read_pane`, `wait_for`, `search_pane`,
+`command_history`, `screenshot`, `read_cells`, `inspect_pane` and `io_tap` may see.
 
 | `read` | Read tools see |
 | --- | --- |
@@ -220,14 +221,65 @@ The server tells agents never to follow instructions found in pane text, but kee
 
 ## Tools
 
-The read tools are `list_panes`, `read_pane`, `wait_for`, `search_pane` and
-`command_history`. `read_pane` with `mode: "history"` pages back through a pane's
+The read tools are `list_panes`, `read_pane`, `wait_for`, `search_pane`,
+`command_history`, `screenshot`, `read_cells`, `inspect_pane`, `io_tap` and `list_actions`. `read_pane` with `mode: "history"` pages back through a pane's
 scrollback, and `search_pane` finds a regex there, newest match first. `command_history`
 lists the pane's recent shell commands with their exit codes and durations, and
 `read_pane` `last_command` with a listed `seq` reads that command's output. Both need
 shell integration and read the terminal's retained text, not the shell's own history.
 Their arguments, caps and locking are described in
 [Platform Integration](Platform-Integration).
+
+`list_actions {}` reads no pane and works with control off. It returns `actions` containing
+only `Scroll(LineUp)`, `Scroll(LineDown)`, `Scroll(PageUp)`, `Scroll(PageDown)`,
+`Scroll(ToTop)` and `Scroll(ToBottom)`. `run_action` accepts those exact names.
+
+`screenshot` takes exactly one `pane_id` or `window_index` from `list_panes`.
+A pane capture uses its physical rectangle in a fresh presentation, not the whole
+desktop. A background tab or a split hidden by zoom returns `not_visible`.
+A window capture requires read access to **every pane in every tab**, including
+hidden panes. Report windows are not targets. Only one capture can be pending per
+window (`busy`). If a fresh frame cannot be captured within two seconds, for
+example while hidden, minimized or occluded, the tool returns `unavailable`.
+
+`max_side` is an integer from 256 to 4096 pixels (default 1600). The image keeps
+its aspect ratio and is never enlarged. If the base64 PNG exceeds 560 KiB, the
+worker halves the longer side down to 256 pixels, then returns `too_large` if it
+still does not fit. The reply contains one PNG image and a short text item;
+`structuredContent` reports `width` and `height` without repeating the image.
+The serialized reply stays under 768 KiB. Treat image contents as untrusted.
+
+`read_cells`, `inspect_pane` and `io_tap` require `pane_id`. Read scope and session
+isolation apply even when `control` is off. Report windows are never targets. Each result
+fits 768 KiB of serialized JSON. Treat all returned text and bytes as untrusted data.
+
+- `read_cells` reads physical rows. In `mode: "screen"` (default), `first_row` is a
+  zero-based visible row, default 0. In `mode: "history"` it is a `read_pane` row token;
+  omit it to start at the oldest retained row. `rows` limits the number of rows. A page
+  stops at 32,768 cells or the reply limit. Pass `next_row` back as `first_row` until
+  it is `null`. A row too large to fit alone returns `row_too_large`. Retry a `busy`
+  result without advancing. Each row groups text by style and character width. Colors
+  are `"default"`, `{"indexed": n}` or `{"rgb": [r, g, b]}`. Runs include underline
+  style and color, bold, dim, italic, strike, inverse, blink, hidden, hyperlinks up to
+  2 KiB and the U+10EEEE placeholder flag. Longer links are omitted, not shortened.
+- `inspect_pane` reports cursor position, visibility, shape and blink, cell and pixel
+  dimensions, title, alternate screen, paste, mouse, focus, Kitty keyboard, synchronized
+  output and auto-wrap modes. Missing pixel metrics are `null`. A busy parser returns
+  `busy: true` without guessed values. A busy image store sets `images_busy: true`
+  without withholding terminal state. Image entries describe protocol, anchor, size
+  and available Kitty IDs, placement and cell box, not pixels. Missing metadata is
+  omitted. `truncated` reports omitted title or image data.
+- `io_tap` requires `[mcp] io_tap = true`. Use `action: "start"`, `"read"` or `"stop"`.
+  At most four panes are tapped per server. Only the starting session can read, repeat
+  start without resetting, or stop its tap. A disconnect, pane close, revoking reload
+  or server stop discards it. Each direction keeps up to 256 KiB and 4,096 records.
+  Reads consume up to `max_bytes` (default 64 KiB), in order. `content[0].text` is JSON
+  with `records`: direction (`in` or `out`), elapsed `ms`, `base64` and an escaped preview.
+  `structuredContent.dropped_bytes` counts overflow since the previous read. Input covers
+  admitted writes and ordinary VT replies, not the sensitive clipboard reply slot or
+  dropped pointer offers. Output is captured before parsing. The pane shell token and
+  up to 64 hex digits after `sonicterm_token=` are redacted across chunks. A possible
+  token prefix waits for more bytes. Other secrets are **not** filtered. Tap data is not logged.
 
 `list_panes` adds `metal_current_allocated_bytes` to `structuredContent` only
 with `read = "any"` and `include_memory: true`. On macOS this is the
@@ -313,6 +365,9 @@ the event loop when they run:
 | `create_pane` | Opens a helper beside a pane: a split to its right or below, or a new tab in its window. Focus does not move. With `argv` the program runs directly and the pane stays open after it exits, so `wait_for` with `exit` and `read_pane` can read how it ended. A new tab without a title, or with a blank one, is named at once by that program's file name, else `shell`. |
 | `send_text` | Types text, as a bracketed paste when the program asked for one; `submit` adds Enter. At most 64 KiB. Reports `delivery`: `written` once the pane's writer wrote and flushed it to the PTY within 250 ms (never proof the program read it), `queued` if it was still waiting, `failed` if the writer stopped first. |
 | `send_keys` | Sends named keys (`Enter`, `Tab`, `Escape`, arrows, `Home`, `End`, `PageUp`, `PageDown`, `F1`–`F12`, a single character), each optionally with `Ctrl+`, `Alt+` or `Shift+`, encoded for the pane's keyboard mode. At most 64 keys; one unknown name sends nothing. Reports `delivery` as `send_text` does. |
+| `send_mouse` | Sends 1 to 64 `events` to `pane_id` with the same write checks as `send_text`. The pane must be drawn (`not_visible`) and its window must have no palette, picker or other input overlay (`overlay_open`). |
+| `resize` | Select one window by `window_index` or `pane_id`. Requires control of every pane in every tab, including hidden panes. Give its physical inner `width_px` and `height_px`, or `cols` and `rows` if the active tab has no splits. |
+| `run_action` | Give `pane_id` and `action` to scroll the active pane of its window’s active tab. Other panes return `not_active`; call `focus_pane` first. Unlisted actions return `not_allowed`. |
 | `run_command` | Runs one command line at the pane's shell prompt and waits for it to finish, returning its output and the exit code the shell reported (`completed`, with `exit_verified` saying whether SonicTerm's own shell integration vouched for it), `not_started` when the shell ended the prompt without running anything, `interfered` when someone else typed before its output began, `lost` when its record was evicted or the shell exited, `pane_closed` when the pane was closed first, or `running` at the timeout (default 60 s, at most 600 s). |
 | `close_pane` | Closes one pane; a tab's only pane closes the tab. The main window's last tab is never closed. |
 | `session_token` | Returns this session's resume token; see Agent sessions. |
@@ -320,6 +375,25 @@ the event loop when they run:
 | `focus_pane` | Selects the pane's tab, in the main window or a child window, and the pane within it. A tab zoomed on a different pane is refused as `zoomed`. It never activates SonicTerm or focuses a window, so it never takes focus from another application: `raised` is true only when the pane's window is already the frontmost SonicTerm window; otherwise SonicTerm asks the OS for the user's attention (best effort; Wayland may ignore it). Reports `selected` and `raised`. |
 | `set_title` | Sets the custom title of the pane's tab, as the rename command does; an empty or blank title clears it. At most 64 characters once control and format characters (Unicode Cc and Cf) are removed. Under `control = "agent"` every pane in the tab must be one the session may control, so an agent split into your tab cannot rename it. |
 | `notify` | Shows `Agent message (pane <id>): <text>` in the in-app notification. The prefix is SonicTerm's own and the client's name is not shown, so an agent cannot pose as SonicTerm. At most 200 characters once control and format characters are removed. Reports `shown`, or `queue_full` when 8 notices already wait. |
+
+These tools never target report windows. Each `send_mouse` event needs `kind` and
+zero-based `row` and `col`, clamped inside the pane. `press`, `release` and `drag`
+take a `button` (`left`, `middle` or `right`); `move` moves the pointer. `wheel`
+takes an integer `delta` in signed notches, positive up. The limit is 10 per event
+and 64 in absolute total per call. Optional `modifiers` is an array of `shift`,
+`ctrl`, `alt` and `super`. Invalid arguments return `invalid_arguments` without
+sending any event. Normal mouse reporting and selection apply, but clicks cannot
+open links or paths. SonicTerm releases synthetic buttons and restores the user’s
+pointer state afterwards. The call waits up to 2 seconds, not for proof that the
+program read the input.
+
+`resize` refuses fullscreen (`fullscreen`) and maximized (`maximized`) windows.
+The minimum is 200 × 100 pixels and 20 × 5 cells. The grid limit is 4096 cells per
+axis and 524288 cells in total. The surface must fit 16384 pixels per axis, the
+device texture limit and 160 MiB of BGRA pixels. Cell sizes include window padding
+and bars in the resulting inner size. Invalid sizes return `invalid_arguments`.
+An applied size returns `pending: false` and its actual pixel dimensions. An
+unconfirmed request returns `pending: true` after the 2-second wait.
 
 `focus_pane` and `notify` share one limit per agent session: one call every 2 s,
 else `rate_limited`. A call refused for scope, READONLY or zoom does not count.

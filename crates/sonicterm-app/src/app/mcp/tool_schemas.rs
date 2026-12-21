@@ -60,8 +60,11 @@ fn listed_pane_schema() -> Value {
     })
 }
 
-/// The tools this server offers, for `tools/list`.
-pub(crate) fn tool_list() -> Value {
+#[cfg(test)]
+pub(super) use super::tool_table::tool_list;
+
+/// Ordered built-in read tool schemas, before controls and extensions.
+pub(super) fn read_tools() -> Vec<Value> {
     let pane_id = json!({ "type": "string", "description": "A pane id from list_panes." });
     let mut tools = vec![
         json!({
@@ -264,6 +267,5 @@ pub(crate) fn tool_list() -> Value {
         },
         "annotations": { "readOnlyHint": true },
     }));
-    tools.extend(super::tools_control::control_tools());
-    json!({ "tools": tools })
+    tools
 }

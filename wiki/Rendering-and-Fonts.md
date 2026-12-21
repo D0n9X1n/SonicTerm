@@ -979,8 +979,11 @@ subpixel tile's stored alpha maximum as grayscale coverage.
 
 ### Inline images
 
-iTerm2 file images, kitty graphics, and Sixel events are decoded by the app.
-Encoded images whose declared width or height exceeds 2,048 pixels, or whose
+The pane worker decodes iTerm2, kitty and Sixel images outside the parser and
+image-store locks. It reads kitty files on macOS and Linux and inflates direct
+zlib data before pixel decoding. PNG dimensions come from the materialized
+image, not its path or compressed stream. See [Terminal IO and VT](Terminal-IO-and-VT#kitty-graphics).
+Encoded images whose declared width or height exceeds 8,192 pixels, or whose
 pixel product exceeds 2,048², are rejected before decode. Accepted iTerm2/kitty
 images are resized so the rendered width and height are each at most 1,024
 pixels. Sixel decodes directly into a buffer with the same 1,024-pixel side
@@ -990,6 +993,11 @@ multiplied by the linear alpha channel.
 On Windows, image sequences first pass through ConPTY, which can drop Sixel and
 kitty graphics before the app sees them; see
 [Terminal IO and VT](Terminal-IO-and-VT#vt-parser-and-protocols).
+
+Anchored kitty placements normalize the source rectangle against the transmitted
+size, not the smaller retained bitmap. Each placement samples its own part of the
+shared tile. Pane clipping narrows that range again. Empty crops emit nothing;
+virtual placements keep their placeholder slices.
 
 Decoded images remain owned by their pane. Count and byte retention are bounded
 as described in [Memory](Memory). The renderer copies visible images into an

@@ -83,8 +83,8 @@ impl PresentedDamageRecorder {
     }
 }
 
-/// A copy of the retained frame in a buffer the test maps itself; production code under `src/`
-/// never maps or polls.
+/// A copy of the retained frame in a buffer the test maps itself; the capture service owns
+/// its separate asynchronous map and never polls.
 #[doc(hidden)]
 pub struct RetainedFrameReadback {
     /// The device that owns `buffer`, which the test polls until the map completes.
