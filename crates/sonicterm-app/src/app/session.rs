@@ -171,6 +171,7 @@ impl App {
                 fg_probes,
                 foreground_schedule: fg_probe::ForegroundSchedule::default(),
                 mcp_server: None,
+                captures: Vec::new(),
                 pty_reaper,
                 gpu_recovery: None,
                 font_catalog_worker: None,

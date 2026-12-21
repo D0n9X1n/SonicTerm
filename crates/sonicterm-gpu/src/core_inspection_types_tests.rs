@@ -17,11 +17,10 @@ fn readback_rows_pad_to_the_copy_alignment_and_unpad_to_tight_rows() {
     assert_eq!(unpad_readback_rows(&mapped, 1, 2, 256), vec![1, 2, 3, 4, 5, 6, 7, 8]);
 }
 
-/// Production never asks for a copyable retained frame: the constructor and every rebuild pass the
-/// test-only readback flag, which only `__enable_retained_frame_readback` sets, and only that flag
-/// adds `COPY_SRC`.
+/// Only an explicit screenshot or the retained-frame test hook grants COPY_SRC. Ordinary
+/// construction stays non-copyable, and every capture forces the next plan to draw in full.
 #[test]
-fn only_the_test_readback_flag_makes_the_retained_frame_copyable() {
+fn screenshot_spec_only_explicit_capture_and_the_test_hook_enable_copy_source() {
     let source = crate::core::CORE_SOURCE.replace("\r\n", "\n");
     let create = source.split_once("\npub(super) fn create_frame_texture(").unwrap().1;
     let create = create.split_once("\n}\n").unwrap().0;
@@ -38,7 +37,41 @@ fn only_the_test_readback_flag_makes_the_retained_frame_copyable() {
         .unwrap()
         .0
         .contains("self.retained_frame_readback = true;"));
-    assert_eq!(source.matches("self.retained_frame_readback = true;").count(), 1);
+    let capture = include_str!("frame_capture.rs").replace("\r\n", "\n");
+    let request = method_body(&capture, "    pub fn request_capture(");
+    assert!(request.contains("self.retained_frame_readback = true;"));
+    assert!(request.contains("self.rebuild_frame_texture("));
+    assert!(
+        request.contains("self.last_frame_key = None;")
+            || request.contains("self.invalidate_retained_frame(")
+    );
+    let assignments = "self.retained_frame_readback = true;";
+    let builds = if source.contains(&capture) { source } else { format!("{source}\n{capture}") };
+    assert_eq!(
+        builds.matches(assignments).count(),
+        2,
+        "no unconditional capture on startup or resize"
+    );
+    assert!(!builds.contains("self.retained_frame_readback = false;"), "COPY_SRC survives reuse");
+}
+
+// A disconnected capture state machine cannot return a fresh frame. Only the success
+// branch owns both the pixels and the PaneLayoutSnapshot that describes those pixels.
+#[test]
+fn screenshot_spec_presented_capture_uses_the_successful_frame_layout() {
+    let render = include_str!("core_render.rs");
+    let present = method_body(render, "    pub(super) fn present_layers(");
+    let rejected = present.find("return Ok(FrameOutcome::without_receipts(outcome))").unwrap();
+    let capture =
+        present.find("self.capture_presented(").expect("presenter feeds the capture slot");
+    assert!(capture > rejected);
+    let source = include_str!("frame_capture.rs");
+    assert!(source.contains("self.last_pane_layout"));
+    assert!(
+        source.contains("self.software_frame"),
+        "GDI clones the CPU frame, not the GPU placeholder"
+    );
+    assert!(!source.contains(".parser"));
 }
 
 /// Every presented frame that records its damage share also records its waste, from the same

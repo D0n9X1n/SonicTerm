@@ -41,6 +41,58 @@ fn production_code_avoids_fatal_wgpu_paths() {
     assert!(offenders.is_empty(), "fatal-path wgpu calls in production code: {offenders:?}");
 }
 
+// Capture admission, the copy and each bounded timer tick must remain in the gate graph.
+// An empty submission drives map callbacks without a second native frame or any device poll.
+#[test]
+fn screenshot_spec_capture_copy_and_idle_submit_are_gated() {
+    let source = include_str!("frame_capture.rs").replace("\r\n", "\n");
+    let clean = code_only(&source);
+    let compact: String = clean.split_whitespace().collect();
+    assert!(compact.contains(".submit([])"), "idle capture requires an empty submit");
+    for operation in [".copy_texture_to_buffer(", ".map_async(", ".get_mapped_range(", ".unmap("] {
+        assert!(compact.contains(operation), "missing {operation}");
+    }
+    for method in ["request_capture", "capture_presented", "capture_tick"] {
+        assert!(GATED_METHODS.contains(&method), "missing gate audit for {method}");
+    }
+    let files = production_sources();
+    let sources: Vec<_> = files.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(gate_violations(&sources), Vec::<String>::new());
+    let mut seeded = sources;
+    seeded.push("impl GpuRenderer {\n    fn stray_capture(&self) {\n        self.queue.submit([]);\n    }\n}\n");
+    assert!(gate_violations(&seeded).iter().any(|error| error.contains("stray_capture")));
+}
+
+// A permitted map does not exempt the file, a neighboring method, or even an unrelated
+// fatal operation in the reviewed method. Exercise the same scanner as production.
+#[test]
+fn screenshot_spec_fatal_scan_rejects_unreviewed_calls_next_to_capture() {
+    let file = "frame_capture.rs";
+    let source = include_str!("frame_capture.rs").replace("\r\n", "\n");
+    assert!(banned_calls(file, &source).is_empty());
+    for newline in ["\n", "\r\n"] {
+        for (offense, marker) in [
+            ("slice.map_async(mode, callback);", "map_async"),
+            ("slice.get_mapped_range();", "get_mapped_range"),
+            ("device.poll(mode);", ".poll("),
+            ("instance.poll_all(true);", ".poll_all("),
+            ("device.push_error_scope(filter);", "push_error_scope"),
+        ] {
+            let seeded =
+                format!("{source}\nfn stray() {{\n    {offense}\n}}\n").replace('\n', newline);
+            assert!(
+                banned_calls(file, &seeded).iter().any(|error| error.ends_with(marker)),
+                "{offense}"
+            );
+        }
+    }
+    let anchor = source.find(".map_async(").expect("reviewed capture map");
+    let mut seeded = source.clone();
+    seeded.insert_str(anchor, ".poll(mode)");
+    assert!(banned_calls(file, &seeded).iter().any(|error| error.ends_with(".poll(")));
+    assert!(banned_calls("other.rs", &source).iter().any(|error| error.ends_with("map_async")));
+}
+
 /// Mutation controls: the structural checks pass the renderer as written, and
 /// fail on an ungated method in a second `impl GpuRenderer` block, a discarded
 /// `accepts_gpu_work()` or gate scope, work outside or before the gate, a

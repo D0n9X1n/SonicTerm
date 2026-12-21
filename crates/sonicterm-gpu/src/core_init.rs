@@ -637,6 +637,7 @@ impl GpuRenderer {
             growth_episodes: crate::frame_stats::GrowthEpisodes::default(),
             glyph_trim: Default::default(),
             retained_frame_readback: false,
+            frame_capture: Default::default(),
             glyph_atlas_resets: 0,
             frame_texture_trimmed: false,
             frame_texture_installs: 0,

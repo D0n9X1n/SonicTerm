@@ -1,10 +1,16 @@
 //! The work a connection thread asks the event loop to do, and the loop's answer: the payload of
 //! every [`super::LoopRequest`].
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
 use super::{claims, keys, run, PaneEntry};
 
 /// Work only the event loop may do, with the reply it owes.
 pub(crate) enum LoopCall {
+    /// A read of a single pane or a complete window, bounded by the worker's deadline.
+    Screenshot { target: super::screenshot::Target },
     /// Every pane in every window, with the handles a read needs.
     ListPanes {
         /// Also read the shared device's allocation counter on the event loop.
@@ -101,6 +107,8 @@ pub(crate) enum LoopCall {
 
 /// What the loop answered.
 pub(crate) enum LoopReply {
+    /// The connection receives owned pixels only after a successful presentation.
+    Screenshot(sonicterm_gpu::core::CapturedFrame),
     /// Readable panes and the optional Metal allocation in bytes, once per listing.
     Panes(Vec<PaneEntry>, Option<u64>),
     /// The pane [`LoopCall::ResolvePane`] found.
@@ -127,4 +135,43 @@ pub(crate) enum LoopReply {
     Notified,
     /// [`LoopCall::ClaimPanes`] moved this many panes.
     Claimed(usize),
+}
+
+/// Wait for the loop's reply until `deadline`, giving up early when the client goes away.
+// Ordering: closed Acquire pairs with the reader's Release store when it sees EOF.
+pub(super) fn wait_reply(
+    answer: &Receiver<LoopReply>,
+    deadline: Instant,
+    closed: &AtomicBool,
+    screenshot: bool,
+) -> LoopReply {
+    loop {
+        let now = Instant::now();
+        if screenshot && now >= deadline {
+            // When: the screenshot deadline expires, even an unresponsive loop must yield unavailable.
+            return LoopReply::Refused("unavailable", "capture deadline expired".into());
+        }
+        if now >= deadline || closed.load(Ordering::Acquire) {
+            // When: the `deadline` passed or the client is `closed`, the answer is no longer wanted.
+            return LoopReply::Refused("revoked", "the request was dropped before it ran".into());
+        }
+        let wait = (deadline - now).min(Duration::from_millis(100));
+        match answer.recv_timeout(wait) {
+            Ok(reply) => {
+                // When: the loop sent a `reply`, it is the answer.
+                return reply;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                // When: `Timeout` elapsed, the deadline and `closed` are rechecked.
+                continue;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                // When: the loop dropped the reply sender (`Disconnected`), no answer will come.
+                return LoopReply::Refused(
+                    "revoked",
+                    "the request was dropped before it ran".into(),
+                );
+            }
+        }
+    }
 }

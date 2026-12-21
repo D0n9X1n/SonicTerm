@@ -281,6 +281,7 @@ impl App {
         process_privileged: bool,
         hold_tab_widths: bool,
     ) -> RenderOutcome {
+        self.check_capture_before_draw(owner);
         let main = self.registry.main_window_id == Some(owner);
         let attached = self.interaction.palette_attached_window;
         let marker = self.render_marker(owner);

@@ -646,12 +646,35 @@ pub(super) fn production_sources() -> Vec<(String, String)> {
 
 pub(super) fn banned_calls(name: &str, text: &str) -> Vec<String> {
     let mut offenders = Vec::new();
-    for (index, line) in code_only(text).lines().enumerate() {
-        for banned in BANNED {
-            if line.contains(*banned) {
-                offenders.push(format!("{name}:{}: {banned}", index + 1));
+    let source = code_only(text);
+    // Only these two member calls, in their own gated methods, are reviewed. Keep scanning
+    // the rest of the method, the file and every other source for every fatal operation.
+    let mut reviewed = Vec::new();
+    if name == "frame_capture.rs" {
+        for (method, member) in [
+            ("fn presented_gpu(", "buffer.slice(..).map_async("),
+            ("fn tick(", "buffer.slice(..).get_mapped_range("),
+        ] {
+            if let Some(start) = source.find(method) {
+                let body = source[start..].split("\n    }\n").next().unwrap();
+                if let Some(offset) = body.find(member) {
+                    if gate_ranges(body).iter().any(|range| range.contains(&offset)) {
+                        reviewed.push(start + offset + "buffer.slice(..).".len());
+                    }
+                }
             }
         }
+    }
+    let mut offset = 0;
+    for (index, line) in source.lines().enumerate() {
+        for banned in BANNED {
+            for (column, _) in line.match_indices(*banned) {
+                if !reviewed.contains(&(offset + column)) {
+                    offenders.push(format!("{name}:{}: {banned}", index + 1));
+                }
+            }
+        }
+        offset += line.len() + 1;
     }
     offenders
 }

@@ -123,7 +123,7 @@ Linux 上管道按页释放空间，套接字按每次 16 KiB 的写入释放空
 
 ## 读取范围
 
-`[mcp] read` 决定 `list_panes`、`read_pane`、`wait_for`、`search_pane` 和 `command_history`
+`[mcp] read` 决定 `list_panes`、`read_pane`、`wait_for`、`search_pane`、`command_history` 和 `screenshot`
 可以看到哪些窗格。
 
 | `read` | 读取类工具可看到 |
@@ -186,11 +186,22 @@ agent 对话的任何东西）都能用它认领，其能力与以你的身份�
 
 ## 工具
 
-读取类工具是 `list_panes`、`read_pane`、`wait_for`、`search_pane` 和 `command_history`。`read_pane` 使用
+读取类工具是 `list_panes`、`read_pane`、`wait_for`、`search_pane`、`command_history` 和 `screenshot`。`read_pane` 使用
 `mode: "history"` 时可逐页向前翻阅窗格的回滚缓冲区，`search_pane` 在其中查找正则，最新的匹配在前。
 `command_history` 列出窗格最近的 shell 命令及其退出码和耗时，`read_pane` 的 `last_command` 带上列出的
 `seq` 即可读取该命令的输出。两者都需要 shell 集成，读取的是终端保留的文本，而不是 shell 自己的历史。它们的参数、上限和加锁方式见
 [平台集成](Platform-Integration-zh-CN)。
+
+`screenshot` 从 `list_panes` 返回的 `pane_id` 和 `window_index` 中任选一个，不能同时指定。
+窗格截图截取新呈现帧中该窗格的物理像素矩形，而不是整个桌面。后台标签页或因缩放其他窗格而隐藏的分屏
+返回 `not_visible`。窗口截图要求有权读取**该窗口所有标签页中的每个窗格**，包括隐藏的窗格。
+报告窗口不可截图。每个窗口只能有一个待处理请求（`busy`）。若两秒内无法取得新帧，例如窗口隐藏、
+最小化或被遮挡，则返回 `unavailable`。
+
+`max_side` 为 256 至 4096 的整数，单位是像素，默认 1600。图像保持宽高比，不会放大。
+如果 PNG 的 base64 数据超过 560 KiB，工作线程会反复将长边减半，最小降到 256 像素；
+若仍然超限，则返回 `too_large`。回复包含一张 PNG 图像和一条简短文本，`structuredContent` 仅报告
+`width` 和 `height`，不重复图像。序列化后的回复小于 768 KiB。图像内容不可信。
 
 只有同时设置 `read = "any"` 和 `include_memory: true` 时，`list_panes` 才会在
 `structuredContent` 中添加 `metal_current_allocated_bytes`。在 macOS 上，它表示整个应用的

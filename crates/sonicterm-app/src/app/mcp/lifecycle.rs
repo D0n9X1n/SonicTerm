@@ -220,6 +220,11 @@ impl App {
             budget,
             super::dispatch::clock_now,
             |request| {
+                if let LoopCall::Screenshot { .. } = request.call {
+                    // When: the Screenshot request needs a fresh frame, transfer its sender without blocking the drain.
+                    self.begin_capture(&shared, request);
+                    return;
+                }
                 let reply = self.answer_mcp_request(&shared, &request);
                 // A full or disconnected reply channel means the waiter already gave up.
                 let _ = request.reply.try_send(reply);
@@ -246,6 +251,10 @@ impl App {
         // `read = "agent"`; the creator is SonicTerm's own record, so nothing a client sends widens it.
         let readable = |entry: &PaneEntry| access.reads(shared.read(), entry.creator);
         match &request.call {
+            LoopCall::Screenshot { .. } => {
+                // The synchronous handler cannot wait for a fresh frame.
+                LoopReply::Refused("unavailable", "capture requires a presentation".into())
+            }
             LoopCall::ListPanes { include_memory } => {
                 let mut entries = self.mcp_pane_entries();
                 entries.retain(readable);
@@ -320,7 +329,7 @@ impl App {
 
     /// Every window in the order agents see them: main first, then children in creation order.
     /// A pane's `window_index` is its window's position here, for the list and for one pane alike.
-    fn mcp_window_order(&self) -> Vec<WindowId> {
+    pub(super) fn mcp_window_order(&self) -> Vec<WindowId> {
         #[cfg(test)]
         WINDOW_ORDERS.with(|orders| orders.set(orders.get() + 1));
         let mut windows: Vec<WindowId> = self.registry.windows.keys().copied().collect();

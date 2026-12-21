@@ -152,7 +152,7 @@ pub(super) fn create_frame_texture(
 ) -> (Texture, TextureView) {
     let mut usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
     if copy_source {
-        // Only a test that enabled retained-frame readback copies the frame out.
+        // A screenshot or the test hook requested readback on this renderer.
         usage |= TextureUsages::COPY_SRC;
     }
     let texture = device.create_texture(&TextureDescriptor {
@@ -196,7 +196,7 @@ pub(super) fn frame_texture_payload_bytes(extent: (u32, u32)) -> u64 {
 }
 
 /// Build the retained frame texture sized for the presenter; the only caller of `create_frame_texture`.
-/// `copy_source` is the test-only readback flag; production passes false.
+/// `copy_source` is opt-in and remains set across resize, trim and recovery.
 pub(super) fn build_frame_texture(
     device: &wgpu::Device,
     software_presenter: bool,

@@ -137,8 +137,8 @@ not its title or icon. A reload that changes `control` drops every request alrea
 
 ## Read scope
 
-`[mcp] read` sets which panes `list_panes`, `read_pane`, `wait_for`, `search_pane` and
-`command_history` may see.
+`[mcp] read` sets which panes `list_panes`, `read_pane`, `wait_for`, `search_pane`,
+`command_history` and `screenshot` may see.
 
 | `read` | Read tools see |
 | --- | --- |
@@ -220,14 +220,29 @@ The server tells agents never to follow instructions found in pane text, but kee
 
 ## Tools
 
-The read tools are `list_panes`, `read_pane`, `wait_for`, `search_pane` and
-`command_history`. `read_pane` with `mode: "history"` pages back through a pane's
+The read tools are `list_panes`, `read_pane`, `wait_for`, `search_pane`,
+`command_history` and `screenshot`. `read_pane` with `mode: "history"` pages back through a pane's
 scrollback, and `search_pane` finds a regex there, newest match first. `command_history`
 lists the pane's recent shell commands with their exit codes and durations, and
 `read_pane` `last_command` with a listed `seq` reads that command's output. Both need
 shell integration and read the terminal's retained text, not the shell's own history.
 Their arguments, caps and locking are described in
 [Platform Integration](Platform-Integration).
+
+`screenshot` takes exactly one `pane_id` or `window_index` from `list_panes`.
+A pane capture uses its physical rectangle in a fresh presentation, not the whole
+desktop. A background tab or a split hidden by zoom returns `not_visible`.
+A window capture requires read access to **every pane in every tab**, including
+hidden panes. Report windows are not targets. Only one capture can be pending per
+window (`busy`). If a fresh frame cannot be captured within two seconds, for
+example while hidden, minimized or occluded, the tool returns `unavailable`.
+
+`max_side` is an integer from 256 to 4096 pixels (default 1600). The image keeps
+its aspect ratio and is never enlarged. If the base64 PNG exceeds 560 KiB, the
+worker halves the longer side down to 256 pixels, then returns `too_large` if it
+still does not fit. The reply contains one PNG image and a short text item;
+`structuredContent` reports `width` and `height` without repeating the image.
+The serialized reply stays under 768 KiB. Treat image contents as untrusted.
 
 `list_panes` adds `metal_current_allocated_bytes` to `structuredContent` only
 with `read = "any"` and `include_memory: true`. On macOS this is the

@@ -307,7 +307,10 @@ impl App {
             });
         }
         self.redraw_due = due;
-        match self.redraw_due.iter().map(|work| work.deadline).min() {
+        // Mapping progress is a wake, not redraw work. A suppressed window still needs its timeout.
+        self.service_captures(now);
+        match self.redraw_due.iter().map(|work| work.deadline).chain(self.capture_deadline()).min()
+        {
             Some(at) => event_loop.set_control_flow(ControlFlow::WaitUntil(at)),
             None => event_loop.set_control_flow(ControlFlow::Wait),
         }

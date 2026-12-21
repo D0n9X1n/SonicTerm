@@ -14,6 +14,8 @@ pub(in crate::app) struct RuntimeServices {
     pub(in crate::app) foreground_schedule: fg_probe::ForegroundSchedule,
     /// The local control server agents connect to, while `[mcp] enabled` is on.
     pub(in crate::app) mcp_server: Option<mcp::McpServer>,
+    /// Pending screenshot senders, at most one per renderer and one per waiting connection.
+    pub(in crate::app) captures: Vec<mcp::capture_loop::Capture>,
     /// One bounded driver owns every retired native transport after its pane leaves the UI.
     pub(in crate::app) pty_reaper: reaper_driver::ReaperDriver,
     /// One committed GPU context survives window closure and owns every recovery attempt.
