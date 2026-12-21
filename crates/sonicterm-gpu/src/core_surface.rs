@@ -359,6 +359,9 @@ impl GpuRenderer {
         }
         let uses_software_presenter = self.uses_windows_software_presenter();
         if used_software_presenter != uses_software_presenter {
+            // A request belongs to one presenter. Its replacement may not have a copyable texture;
+            // dropping the slot tells the pending MCP worker that its frame is unavailable.
+            self.cancel_capture();
             // The software and GPU presenters size their atlas textures
             // differently, so cached UVs do not survive the transition.
             self.row_glyph_cache.invalidate_all();

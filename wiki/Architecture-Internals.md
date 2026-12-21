@@ -629,9 +629,10 @@ a bounded timer submits an empty queue batch every 10 ms to drive callbacks even
 when no frame is due. Only a successful callback permits `get_mapped_range`;
 the loop copies the rows, drops the view and unmaps the buffer. These two mapping
 calls are the narrow exceptions to the source check. The device gate covers the
-copy, submission and mapped access. No device poll is needed. Device loss or a
-two-second timeout abandons the capture. Windows GDI copies the presented CPU
-frame instead. The MCP worker encodes the PNG outside the event loop.
+copy, submission and mapped access. No device poll is needed. Device loss, a
+presenter switch or a two-second timeout abandons the capture. A GPU texture
+without `COPY_SRC` is refused before encoding a copy. Windows GDI copies the
+presented CPU frame instead. The MCP worker encodes the PNG outside the event loop.
 
 The consequence is deliberate: one wgpu error in any window stops rendering in
 every window, because the windows share the device and the owner of an invalid

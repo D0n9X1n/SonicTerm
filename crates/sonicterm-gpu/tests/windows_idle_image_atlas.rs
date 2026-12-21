@@ -407,6 +407,12 @@ fn frame_texture(active: &ActiveEventLoop) -> Result<(), String> {
     check(renderer.frame_texture_extent() == (1, 1), "1x1 after a resize under GDI")?;
     render(&mut renderer, false)?;
     let frames = renderer.successful_frame_count();
+    // An outstanding GDI capture owns no COPY_SRC texture. Switching presenters must retire
+    // it before the next draw, even if a later request would have enabled GPU readback.
+    renderer
+        .request_capture(None, Instant::now())
+        .map_err(|error| format!("capture: {error:?}"))?;
+    check(renderer.capture_deadline().is_some(), "GDI capture is waiting for a frame")?;
     renderer.set_software_render_degrade(false);
     let size = window.inner_size();
     check(renderer.frame_texture_extent() != (1, 1), "leaving GDI grows the texture")?;
@@ -417,6 +423,12 @@ fn frame_texture(active: &ActiveEventLoop) -> Result<(), String> {
     )?;
     render(&mut renderer, false)?;
     check(renderer.successful_frame_count() == frames + 1, "a full frame follows the switch")?;
+    check(renderer.device_accepts_gpu_work(), "no invalid copy stopped the shared device")?;
+    check(
+        renderer.capture_deadline().is_none(),
+        "a switched capture is unavailable to its caller",
+    )?;
+    check(renderer.capture_tick(Instant::now()).is_none(), "no GPU map survived the switch")?;
     renderer.set_software_render_degrade(true);
     check(renderer.frame_texture_extent() == (1, 1), "re-entering GDI shrinks it to 1x1")?;
     recover(&mut renderer, active, SoftwareRenderMode::Force)?;

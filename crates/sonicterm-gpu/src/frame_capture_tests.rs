@@ -287,3 +287,42 @@ fn screenshot_spec_macos_drawn_kitty_image_survives_retained_capture() {
     let offset = (3 * 16 + 2) * 4;
     assert_eq!(&pixels[offset..offset + 4], &[255, 0, 0, 255]);
 }
+
+// The texture rebuilt when leaving GDI can lack COPY_SRC. Even if a waiting capture
+// reaches it, reject before encoding a copy. Contain a regression in the test device's
+// validation scope so no other renderer sharing this test device takes the fault.
+#[test]
+fn screenshot_spec_non_copyable_presenter_replacement_is_unavailable() {
+    let (device, queue) = crate::lib_tests::shared_headless_device();
+    let errors = DeviceErrorState::new();
+    let mut capture = FrameCapture::default();
+    let now = Instant::now();
+    capture.request_capture(None, now, false, false).unwrap();
+    let (texture, _view) = crate::core::build_frame_texture(
+        &device,
+        false,
+        4,
+        2,
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+        false,
+    );
+    assert!(!texture.usage().contains(wgpu::TextureUsages::COPY_SRC));
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    capture.presented_gpu(&PresentOutcome::Presented, &[], &errors, &device, &queue, &texture);
+    let fault = pollster::block_on(scope.pop());
+    assert!(fault.is_none(), "non-copyable texture reached a copy: {fault:?}");
+    assert!(errors.accepts_gpu_work());
+    assert_eq!(capture.tick(now, &errors, Some(&queue)), Some(Err(CaptureError::Unavailable)));
+    assert!(capture.deadline().is_none());
+}
+
+// Only an actual presenter change cancels the window's capture. The waiting worker sees
+// no capture deadline and receives unavailable instead of pixels from the new presenter.
+#[test]
+fn screenshot_spec_presenter_switch_cancels_before_rebuild() {
+    let source = include_str!("core_surface.rs").replace("\r\n", "\n");
+    let transition =
+        source.split_once("if used_software_presenter != uses_software_presenter {").unwrap().1;
+    let before_rebuild = transition.split_once("self.rebuild_frame_texture();").unwrap().0;
+    assert!(before_rebuild.contains("self.cancel_capture();"), "cancel the waiting GDI capture");
+}

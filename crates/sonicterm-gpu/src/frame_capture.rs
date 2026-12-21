@@ -110,6 +110,11 @@ impl FrameCapture {
             pending.stage = Stage::Ready(Err(CaptureError::Unavailable));
             return;
         };
+        if !texture.usage().contains(wgpu::TextureUsages::COPY_SRC) {
+            // When: texture lacks COPY_SRC, fail this capture before an invalid copy can stop the shared device.
+            pending.stage = Stage::Ready(Err(CaptureError::Unavailable));
+            return;
+        }
         let Ok((left, top, width, height)) =
             crop(texture.width(), texture.height(), pending.pane, layout)
         else {
