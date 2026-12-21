@@ -490,7 +490,7 @@ fn a_saved_choice_survives_a_reload_with_no_choice_left() {
     // Save writes the shown lists; the written file becomes the baseline, so no choice is left,
     // and a following real reload shows exactly the same strip.
     use sonicterm_cfg::status_overrides::MoveDirection;
-    let path = scratch_config("reload", "[status_line]\nenabled = true\n");
+    let (_path_dir, path) = scratch_config("[status_line]\nenabled = true\n");
     let mut app =
         App::new(Theme::default(), Config::load_strict(&path).unwrap(), Keymap::default());
     let _ = app.sync_status_line(Instant::now());
@@ -508,7 +508,6 @@ fn a_saved_choice_survives_a_reload_with_no_choice_left() {
     let _ = app.sync_status_line(Instant::now());
     assert_eq!(app.status_line.resolved, shown, "a reload after the save changes nothing");
     assert!(app.status_line.overrides.is_empty());
-    let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
 #[test]
@@ -516,7 +515,7 @@ fn a_save_drops_a_choice_an_outside_edit_already_satisfies() {
     // The file gained the chosen `cpu` on its own; the save leaves that line as edited, writes
     // only `hide_sensitive`, and drops both choices because the written file satisfies them.
     use sonicterm_cfg::status_line::StatusSide;
-    let path = scratch_config("outside", "[status_line]\nenabled = true\n");
+    let (_path_dir, path) = scratch_config("[status_line]\nenabled = true\n");
     let mut app =
         App::new(Theme::default(), Config::load_strict(&path).unwrap(), Keymap::default());
     let _ = app.sync_status_line(Instant::now());
@@ -535,7 +534,6 @@ fn a_save_drops_a_choice_an_outside_edit_already_satisfies() {
     assert_eq!(text.matches("right =").count(), 1, "{text}");
     assert!(app.status_line.overrides.is_empty(), "{:?}", app.status_line.overrides);
     assert!(app.status_line.resolved.segment(StatusSegmentId::Cpu).is_some());
-    let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
 #[test]
@@ -543,7 +541,7 @@ fn restoring_the_file_after_a_save_takes_effect_on_reload() {
     // Save records the written table as applied, so a reload of the original file afterwards is a
     // real change: `cpu`, enabled and saved, goes away when the file no longer lists it.
     let original = "[status_line]\nenabled = true\n";
-    let path = scratch_config("restore", original);
+    let (_path_dir, path) = scratch_config(original);
     let mut app =
         App::new(Theme::default(), Config::load_strict(&path).unwrap(), Keymap::default());
     let _ = app.sync_status_line(Instant::now());
@@ -555,7 +553,6 @@ fn restoring_the_file_after_a_save_takes_effect_on_reload() {
     app.force_reload_config();
     let _ = app.sync_status_line(Instant::now());
     assert!(app.status_line.resolved.segment(StatusSegmentId::Cpu).is_none(), "the reload applied");
-    let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
 #[test]
@@ -737,10 +734,7 @@ fn home_paths_display_with_a_tilde() {
 fn startup_load_errors_come_from_the_startup_loads() {
     // The strip shows what startup loaded, read once then: a config fixed on disk before the check
     // still shows its startup failure until it reloads, and the check runs only once.
-    let dir = std::env::temp_dir().join(format!("sonicterm-status-startup-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("sonicterm.toml");
-    std::fs::write(&path, "[status_line]\nupdate_interval_ms = 1\n").unwrap();
+    let (_dir, path) = scratch_config("[status_line]\nupdate_interval_ms = 1\n");
     let mut warnings = Vec::new();
     let (_, config_error) = Config::load_or_default_reporting(&path, &mut warnings);
     assert!(config_error.is_some(), "an invalid table fails the startup load");
@@ -754,7 +748,6 @@ fn startup_load_errors_come_from_the_startup_loads() {
     app.set_startup_loads(crate::app::StartupLoads::default());
     app.record_startup_load_errors();
     assert!(app.status_line.config_error.is_some(), "the check runs only once");
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// A press and a wheel inside the main window's strip never reach the pane: no mouse report, no

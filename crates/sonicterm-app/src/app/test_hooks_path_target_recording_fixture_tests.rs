@@ -242,11 +242,12 @@ fn url_wrap_recordings_match_live_multiplexers() {
         return;
     }
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let live = std::env::temp_dir().join(format!("sonic-url-wrap-live-{}", std::process::id()));
+    let scratch = tempfile::tempdir().unwrap();
+    let live = scratch.path();
     let status = std::process::Command::new("python3")
         .arg(repository.join("scripts/capture-multiplexer-url-wrap.py"))
         .arg("--output-dir")
-        .arg(&live)
+        .arg(live)
         .status()
         .expect("run the capture script");
     let url_rows = |bytes: &[u8], case: &RecordedCase| {
@@ -268,7 +269,6 @@ fn url_wrap_recordings_match_live_multiplexers() {
             }
         }
     }
-    let _ = std::fs::remove_dir_all(&live);
     assert!(status.success(), "the capture script reported a recording without the URL");
     assert!(changed.is_empty(), "URL rows changed in {changed:?}");
 }

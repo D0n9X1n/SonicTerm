@@ -367,12 +367,8 @@ fn the_frame_reader_source_check_covers_every_detection_module() {
 /// directory and removed before asserting, so a failure leaves nothing behind.
 #[test]
 fn a_nested_detection_module_cannot_escape_the_coverage_check() {
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock after the epoch")
-        .as_nanos();
-    let root = std::env::temp_dir()
-        .join(format!("sonicterm-frame-rows-guard-{}-{unique}", std::process::id()));
+    let scratch = tempfile::tempdir().expect("fixture root");
+    let root = scratch.path();
     std::fs::create_dir_all(root.join("helper/deeper")).expect("fixture directories");
     for file_name in [
         "unix.rs",
@@ -385,8 +381,8 @@ fn a_nested_detection_module_cannot_escape_the_coverage_check() {
     ] {
         std::fs::write(root.join(file_name), "").expect("fixture file");
     }
-    let found = production_modules_under(&root);
-    std::fs::remove_dir_all(&root).expect("fixture cleanup");
+    let found = production_modules_under(root);
+    scratch.close().expect("fixture cleanup");
     assert_eq!(found, vec!["helper/deeper/scan.rs", "helper/mod.rs", "unix.rs"]);
     assert_ne!(found, vec!["unix.rs"], "a flat listing would let the nested modules through");
 }

@@ -494,10 +494,8 @@ fn reloading_taskbar_progress_off_clears_at_once() {
     // sync without waiting for the interval.
     let (mut app, deliveries, child, front, _) = lifecycle_app();
     let worker = worker_of(&app, child, front);
-    let dir =
-        std::env::temp_dir().join(format!("sonicterm-progress-reload-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("sonicterm.toml");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sonicterm.toml");
     std::fs::write(&path, "[notifications]\ntaskbar_progress = false\n").unwrap();
     let start = Instant::now();
     feed_pane(&mut app, &worker, b"\x1b]9;4;1;40\x07");
@@ -509,7 +507,6 @@ fn reloading_taskbar_progress_off_clears_at_once() {
     let due = app.sync_taskbar_progress(start + Duration::from_millis(1));
     assert_eq!(due, Some(start + PROGRESS_STALE_AFTER));
     assert_eq!(deliveries.borrow().last(), Some(&(ProgressSurface::App, None)));
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

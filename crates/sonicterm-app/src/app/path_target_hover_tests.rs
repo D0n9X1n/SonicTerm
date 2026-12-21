@@ -432,12 +432,7 @@ fn same_cell_motion_and_modifier_changes_hit_the_cache_and_still_apply() {
 #[cfg(unix)]
 #[test]
 fn probe_completion_and_same_value_repaint_keep_the_cached_authorization() {
-    let root = native_test_root().join(format!(
-        "sonicterm-hover-cache-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let (scratch, root) = native_test_dir("sonicterm-hover-cache-");
     let path = root.join("notes.txt");
     std::fs::write(&path, b"notes").unwrap();
     let (mut app, window, pane, mailbox) = counted_hover_app(200, 4);
@@ -470,7 +465,7 @@ fn probe_completion_and_same_value_repaint_keep_the_cached_authorization() {
         "authorization stands"
     );
     assert_eq!(drained_probes(&mailbox), 0);
-    std::fs::remove_dir_all(root).unwrap();
+    scratch.close().unwrap();
 }
 
 /// Every input of a detection invalidates the cache on its own: each change below is followed by
@@ -642,12 +637,7 @@ fn the_child_frame_path_uses_the_cache_and_a_tab_transfer_invalidates_it() {
 #[cfg(unix)]
 #[test]
 fn rewriting_an_authorized_path_revokes_it_through_the_cache() {
-    let root = native_test_root().join(format!(
-        "sonicterm-hover-revoke-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let (scratch, root) = native_test_dir("sonicterm-hover-revoke-");
     let (first_path, second_path) = (root.join("first.txt"), root.join("other.txt"));
     for path in [&first_path, &second_path] {
         std::fs::write(path, b"notes").unwrap();
@@ -687,7 +677,7 @@ fn rewriting_an_authorized_path_revokes_it_through_the_cache() {
     frame_hover(&mut app, window, pane, (0, 3));
     assert_eq!(drained_probes(&mailbox), 0, "exactly one new probe");
     assert_eq!(app.frame_counters.as_ref().unwrap().hover.probes_submitted, submitted_before + 1);
-    std::fs::remove_dir_all(root).unwrap();
+    scratch.close().unwrap();
 }
 
 /// Authorization is revoked through the cache on every platform, Windows included: a relative path
@@ -696,11 +686,7 @@ fn rewriting_an_authorized_path_revokes_it_through_the_cache() {
 /// and exactly one probe is submitted, for the new path.
 #[test]
 fn rewriting_an_authorized_relative_path_revokes_it_through_the_cache() {
-    let root = native_test_root().join(format!(
-        "sonicterm-hover-revoke-relative-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
+    let (scratch, root) = native_test_dir("sonicterm-hover-revoke-relative-");
     std::fs::create_dir_all(root.join("notes")).unwrap();
     let (first_text, second_text) = ("notes/first.txt", "notes/other.txt");
     for relative in [first_text, second_text] {
@@ -754,7 +740,7 @@ fn rewriting_an_authorized_relative_path_revokes_it_through_the_cache() {
     frame_hover(&mut app, window, pane, (0, 3));
     assert_eq!(drained_probes(&mailbox), 0, "exactly one new probe");
     assert_eq!(app.frame_counters.as_ref().unwrap().hover.probes_submitted, submitted_before + 1);
-    std::fs::remove_dir_all(root).unwrap();
+    scratch.close().unwrap();
 }
 
 /// The cache holds one entry per window: another cell (a font or DPI change moves the pointer to

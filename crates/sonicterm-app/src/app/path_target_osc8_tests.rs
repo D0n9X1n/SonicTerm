@@ -86,12 +86,7 @@ fn hardwrap_closer_accepts_prose_punctuation() {
 /// survives, so a home path split across the two rows resolves whole from either row.
 #[test]
 fn zsh_redrawn_wrapped_home_path_resolves_from_both_rows() {
-    let root = native_test_root().join(format!(
-        "sonicterm-zsh-wrap-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let (scratch, root) = native_test_dir("sonicterm-zsh-wrap-");
     std::fs::write(root.join(".claude.json"), "inert fixture").unwrap();
     let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
     app.home_dir = Some(root.clone());
@@ -111,7 +106,7 @@ fn zsh_redrawn_wrapped_home_path_resolves_from_both_rows() {
         assert_eq!(selection.candidate.resolved_path, root.join(".claude.json"));
         assert_eq!(selection.candidate.spans.len(), 2, "row {row} col {col}");
     }
-    std::fs::remove_dir_all(root).unwrap();
+    scratch.close().unwrap();
 }
 
 /// A multiplexer positions each pane row with a cursor move, so a path that wraps at a pane's right

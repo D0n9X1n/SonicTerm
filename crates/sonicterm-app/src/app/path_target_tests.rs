@@ -14,6 +14,13 @@ pub(super) fn native_test_root() -> PathBuf {
     plain_test_root(std::env::temp_dir().canonicalize().unwrap())
 }
 
+/// Keep the fixture on the resolved temp volume without canonicalizing any target under test.
+pub(super) fn native_test_dir(prefix: &str) -> (tempfile::TempDir, PathBuf) {
+    let scratch = tempfile::Builder::new().prefix(prefix).tempdir_in(native_test_root()).unwrap();
+    let root = scratch.path().to_owned();
+    (scratch, root)
+}
+
 // Unix canonical paths are already in the plain form the classifier accepts.
 #[cfg(not(windows))]
 pub(super) fn plain_test_root(root: PathBuf) -> PathBuf {
@@ -45,11 +52,7 @@ pub(super) fn plain_test_root(root: PathBuf) -> PathBuf {
 /// Creates `~/.claude/settings.json` with `create_settings` and `~/.claude.json` as a regular file in a scratch
 /// home, then checks both paths in the Chinese sentence in a main and a child window at two widths.
 pub(super) fn assert_home_prose_paths_resolve(prefix: &str, create_settings: impl Fn(&Path)) {
-    let root = native_test_root().join(format!(
-        "{prefix}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
+    let (scratch, root) = native_test_dir(prefix);
     std::fs::create_dir_all(root.join(".claude")).unwrap();
     create_settings(&root);
     std::fs::write(root.join(".claude.json"), "inert fixture").unwrap();
@@ -184,7 +187,7 @@ pub(super) fn assert_home_prose_paths_resolve(prefix: &str, create_settings: imp
             }
         }
     }
-    std::fs::remove_dir_all(root).unwrap();
+    scratch.close().unwrap();
 }
 
 #[derive(Clone, Default)]

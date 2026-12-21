@@ -56,11 +56,7 @@ fn shortest_existing_candidate_wins_over_longer_literal() {
 /// The shortest existing list member wins before its longer punctuation literal; the exact pane directory resolves both.
 #[test]
 fn list_paths_resolve_members_before_literals() {
-    let root = native_test_root().join(format!(
-        "sonicterm-list-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
+    let (scratch, root) = native_test_dir("sonicterm-list-");
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(root.join("src/a.rs"), "first").unwrap();
     std::fs::write(root.join("b.rs"), "second").unwrap();
@@ -104,7 +100,7 @@ fn list_paths_resolve_members_before_literals() {
         );
         std::fs::rename(&moved, &member).unwrap();
     }
-    std::fs::remove_dir_all(root).unwrap();
+    scratch.close().unwrap();
 }
 
 /// Home paths beside Chinese prose resolve without OSC 7, choose the shortest existing file over a longer literal, and
@@ -220,11 +216,7 @@ fn prose_relative_paths_require_local_pane_cwd() {
 /// Long report paths resolve from the reporting pane under a spaced parent; removing the file changes the real probe result.
 #[test]
 fn report_paths_use_exact_spaced_pane_directory() {
-    let root = native_test_root().join(format!(
-        "sonicterm-report-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
+    let (scratch, root) = native_test_dir("sonicterm-report-");
     let directory = root.join("OneDrive - Microsoft/Desktop/AgentRelated/pax");
     std::fs::create_dir_all(directory.join("reports/investigate-online-issue")).unwrap();
     let uri_path = if cfg!(windows) {
@@ -258,7 +250,7 @@ fn report_paths_use_exact_spaced_pane_directory() {
             "path-error-missing"
         );
     }
-    std::fs::remove_dir_all(root).unwrap();
+    scratch.close().unwrap();
 }
 
 /// Failed explicit clicks log the current pane snapshot, never an old probe or another pane's directory.

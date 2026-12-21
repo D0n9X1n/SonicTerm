@@ -3,11 +3,9 @@ use crate::app::{App, FrontmostKind};
 use sonicterm_cfg::keymap::Keymap;
 use sonicterm_cfg::theme::Theme;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::{Layer, Registry};
-
-static NEXT_TEMP_PATH: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Default)]
 struct WarningCounter(std::sync::Arc<AtomicUsize>);
@@ -25,7 +23,8 @@ impl<S: tracing::Subscriber> Layer<S> for WarningCounter {
 #[test]
 fn runtime_asset_resolution_stays_inside_scratch_or_bundled_roots() {
     // Protect runtime-smoke reload from consulting user-home theme and keymap directories.
-    let root = temp_config_path("runtime-assets");
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
     let config = root.join("config").join("sonicterm.toml");
     let assets = root.join("assets");
     std::fs::create_dir_all(config.parent().unwrap().join("themes")).unwrap();
@@ -77,34 +76,26 @@ fn runtime_asset_resolution_stays_inside_scratch_or_bundled_roots() {
         .unwrap(),
         PathBuf::from("C:/explicit/map.toml")
     );
-    remove_test_path(&root);
 }
 
 #[test]
 fn normal_asset_resolution_keeps_existing_bundled_behavior() {
     // Protect ordinary reload from inheriting scratch-only resolution policy.
-    let root = temp_config_path("normal-assets");
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
     let assets = root.join("assets");
     std::fs::create_dir_all(assets.join("themes")).unwrap();
     assert_eq!(
         resolve_runtime_asset_path("wezterm", "themes", None, &assets, "wezterm").unwrap(),
         Theme::resolve_path("wezterm", &assets)
     );
-    remove_test_path(&root);
 }
 
-fn temp_config_path(case: &str) -> PathBuf {
-    let sequence = NEXT_TEMP_PATH.fetch_add(1, AtomicOrdering::Relaxed);
-    std::env::temp_dir()
-        .join(format!("sonicterm-app-{case}-{}-{sequence}.toml", std::process::id()))
-}
-
-fn remove_test_path(path: &std::path::Path) {
-    if path.is_dir() {
-        std::fs::remove_dir_all(path).expect("remove test directory");
-    } else if path.exists() {
-        std::fs::remove_file(path).expect("remove test file");
-    }
+/// Keep the config, sibling save locks and starter assets under the same cleanup guard.
+fn temp_config_path() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sonicterm.toml");
+    (dir, path)
 }
 
 /// Regression: `ResetFontSize` (Cmd+0) used to return to
@@ -628,8 +619,7 @@ fn applying_a_config_moves_the_weight_reset_target() {
 #[test]
 fn save_current_settings_persists_transient_font_values_without_reapplying_them() {
     // Contract: saving writes live font values without reloading or mutating the running config.
-    let path = temp_config_path("save-font-values");
-    remove_test_path(&path);
+    let (_dir, path) = temp_config_path();
     let mut stored = Config::default();
     stored.font.size = 13.0;
     stored.font.weight_scale = 1.25;
@@ -653,14 +643,12 @@ fn save_current_settings_persists_transient_font_values_without_reapplying_them(
         live_weight,
         "save must not reapply the renderer or live config",
     );
-    remove_test_path(&path);
 }
 
 #[test]
 fn successful_save_advances_both_reset_baselines() {
     // Contract: a successful save makes the persisted font values the new reset baselines.
-    let path = temp_config_path("save-reset-baselines");
-    remove_test_path(&path);
+    let (_dir, path) = temp_config_path();
     let mut cfg = Config::default();
     cfg.font.size = 14.0;
     cfg.font.weight_scale = 1.0;
@@ -682,14 +670,12 @@ fn successful_save_advances_both_reset_baselines() {
     app.reset_font_weight();
     assert_eq!(app.config.font.size, saved_size);
     assert_eq!(app.config.font.effective_weight_scale(), saved_weight);
-    remove_test_path(&path);
 }
 
 #[test]
 fn failed_save_preserves_disk_live_values_and_reset_baselines() {
     // Contract: a failed save changes neither disk bytes, live values, nor reset baselines.
-    let path = temp_config_path("save-failure");
-    remove_test_path(&path);
+    let (_dir, path) = temp_config_path();
     std::fs::write(&path, b"[font]\nsize = 'wrong shape'\nweight_scale = 1.0\n")
         .expect("write invalid original config");
     let before = std::fs::read(&path).expect("read original config bytes");
@@ -712,7 +698,6 @@ fn failed_save_preserves_disk_live_values_and_reset_baselines() {
     assert_eq!(app.config.font.effective_weight_scale(), live_weight);
     assert_eq!(app.fonts.configured_font_size, baseline_size);
     assert_eq!(app.fonts.configured_weight_scale, baseline_weight);
-    remove_test_path(&path);
 }
 
 #[test]
@@ -724,8 +709,7 @@ fn read_only_allows_explicit_save_current_settings_action() {
 #[test]
 fn save_action_dispatch_persists_real_file_and_shows_confirmation() {
     // Contract: dispatch persists only live font scalars and confirms success to the user.
-    let path = temp_config_path("save-action-dispatch");
-    remove_test_path(&path);
+    let (_dir, path) = temp_config_path();
     std::fs::write(
         &path,
         b"# preserve this comment\ntheme = 'wezterm'\n[font]\nsize = 13 # size note\nweight_scale = 1 # weight note\nunknown_font_key = 'keep'\n",
@@ -745,14 +729,12 @@ fn save_action_dispatch_persists_real_file_and_shows_confirmation() {
     assert!(saved.contains("size = 14"));
     assert!(saved.contains("weight_scale = 1.25"));
     assert_eq!(app.__test_main_notification_message(), Some("Current settings saved"));
-    remove_test_path(&path);
 }
 
 #[test]
 fn palette_enter_saves_once_and_targets_the_attached_child() {
     // Contract: palette submission saves once and routes confirmation to its attached child.
-    let path = temp_config_path("save-palette-enter");
-    remove_test_path(&path);
+    let (_dir, path) = temp_config_path();
     std::fs::write(&path, b"[font]\nsize = 13\nweight_scale = 1\n")
         .expect("write palette-enter config");
 
@@ -774,14 +756,12 @@ fn palette_enter_saves_once_and_targets_the_attached_child() {
     let saved = std::fs::read_to_string(&path).expect("read palette-enter config");
     assert_eq!(saved.matches("size = 13").count(), 1);
     assert_eq!(saved.matches("weight_scale = 1").count(), 1);
-    remove_test_path(&path);
 }
 
 #[test]
 fn source_window_save_action_writes_once_and_targets_the_child_notification() {
     // Contract: source-window dispatch saves once and reports to that child, not the main window.
-    let path = temp_config_path("save-source-window-dispatch");
-    remove_test_path(&path);
+    let (_dir, path) = temp_config_path();
     std::fs::write(&path, b"[font]\nsize = 13\nweight_scale = 1\n")
         .expect("write source-window config");
 
@@ -798,7 +778,6 @@ fn source_window_save_action_writes_once_and_targets_the_child_notification() {
     let saved = std::fs::read_to_string(&path).expect("read source-window config");
     assert_eq!(saved.matches("size = 13").count(), 1);
     assert_eq!(saved.matches("weight_scale = 1").count(), 1);
-    remove_test_path(&path);
 }
 
 #[test]
@@ -817,10 +796,8 @@ fn save_notifications_are_localized_in_every_locale() {
         ),
         ("zh-CN", "已保存当前设置", "无法保存当前设置；现有配置未更改"),
     ] {
-        let success_path = temp_config_path(&format!("save-notification-{locale}"));
-        remove_test_path(&success_path);
+        let (_dir, success_path) = temp_config_path();
         let failure_path = success_path.with_extension("directory");
-        remove_test_path(&failure_path);
         std::fs::create_dir(&failure_path).expect("create invalid directory target");
         std::fs::write(failure_path.join("sentinel"), b"keep directory nonempty")
             .expect("write failure sentinel");
@@ -831,18 +808,14 @@ fn save_notifications_are_localized_in_every_locale() {
         assert_eq!(app.__test_main_notification_message(), Some(saved), "{locale}");
         app.save_current_settings_to_for_kind(&failure_path, FrontmostKind::Main);
         assert_eq!(app.__test_main_notification_message(), Some(failed), "{locale}");
-        remove_test_path(&failure_path);
-        remove_test_path(&success_path);
     }
 }
 
 #[test]
 fn save_notification_helper_routes_success_and_failure_to_the_requested_kind() {
     // Contract: success and failure notifications target only the requested window kind.
-    let success_path = temp_config_path("save-notification-success");
-    remove_test_path(&success_path);
+    let (_dir, success_path) = temp_config_path();
     let failure_path = success_path.with_extension("directory");
-    remove_test_path(&failure_path);
     std::fs::create_dir(&failure_path).expect("create invalid directory target");
     std::fs::write(failure_path.join("sentinel"), b"keep directory nonempty")
         .expect("write failure sentinel");
@@ -864,9 +837,6 @@ fn save_notification_helper_routes_success_and_failure_to_the_requested_kind() {
         Some("Current settings saved"),
         "failure routing must not overwrite the child's success bubble",
     );
-
-    remove_test_path(&failure_path);
-    remove_test_path(&success_path);
 }
 
 /// Clearing the software-render mode restores the monitor's frame period.

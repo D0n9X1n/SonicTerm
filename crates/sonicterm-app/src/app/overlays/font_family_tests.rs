@@ -41,9 +41,8 @@ fn arrows_preview_live_and_escape_restores() {
 #[test]
 fn enter_keeps_the_family_and_save_writes_it() {
     let (mut app, child) = picker_app("Menlo");
-    let dir = std::env::temp_dir().join(format!("sonicterm-font-picker-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("sonicterm.toml");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sonicterm.toml");
     std::fs::write(&path, "[font]\nsize = 13.0\n").unwrap();
     assert!(app.run_action_for_window(&Action::ChooseFontFamily, child));
     app.command_palette_handle_logical_key(&Key::Named(NamedKey::ArrowUp));
@@ -52,7 +51,6 @@ fn enter_keeps_the_family_and_save_writes_it() {
     assert!(!app.interaction.command_palette.is_open());
     app.save_current_settings_to(&path).unwrap();
     assert_eq!(Config::load_strict(&path).unwrap().font.family, "Rec Mono");
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Every label the picker reads is translated in each shipped locale.
