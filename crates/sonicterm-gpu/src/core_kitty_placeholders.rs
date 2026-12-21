@@ -144,11 +144,7 @@ fn anchored_dest(
                 // When: the tag is not an anchored show, draws_at_anchor already excluded it.
                 return PaneRect::new(0.0, 0.0, 0.0, 0.0);
             };
-            // The transmitted size, before any downscale for retention, is the size kitty draws.
-            let (source_w, source_h) = match tag.source_px {
-                (0, _) | (_, 0) => (image.width, image.height),
-                size => size,
-            };
+            let [_, _, source_w, source_h] = tag.source_rect;
             anchored_size_px(cols, rows, source_w, source_h, cell_w, cell_h)
         }
         None => (image.width as f32, image.height as f32),
@@ -179,13 +175,31 @@ pub(super) fn push_pane_placements<'img, 'grid>(
 ) {
     for image in images.iter().filter(|image| image.draws_at_anchor()) {
         let dest = anchored_dest(image, origin, cell_size, scroll);
+        let source_uv = if let Some(tag) = image.kitty {
+            // When: a kitty tag supplies a crop, normalize against the transmitted size, not the retained tile.
+            let [left, top, width, height] = tag.source_rect;
+            let (source_w, source_h) = tag.source_px;
+            if width == 0 || height == 0 || source_w == 0 || source_h == 0 {
+                // When: width or height vanishes, an explicit cell box must not revive the empty crop.
+                continue;
+            }
+            [
+                left as f32 / source_w as f32,
+                top as f32 / source_h as f32,
+                left.saturating_add(width) as f32 / source_w as f32,
+                top.saturating_add(height) as f32 / source_h as f32,
+            ]
+        } else {
+            // When: the image has no kitty tag, its entire bitmap fills the destination.
+            [0.0, 0.0, 1.0, 1.0]
+        };
         out.push(InlineImagePlacement {
             image,
             origin_x: origin.0,
             origin_y: origin.1,
             content_clip,
             painter_order: out.len(),
-            slice: Some(PlaceholderSlice { dest, source_uv: [0.0, 0.0, 1.0, 1.0] }),
+            slice: Some(PlaceholderSlice { dest, source_uv }),
         });
     }
     if !has_virtual_placement(images) {

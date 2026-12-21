@@ -73,6 +73,32 @@ pub struct KittyTag {
     /// The image's pixel size as transmitted, before any downscale to the rendered cap; a
     /// placeholder box without `c`/`r` is sized from it, as kitty sizes it.
     pub source_px: (u32, u32),
+    /// Clamped `[x, y, width, height]` in transmitted pixels, independent of atlas resolution.
+    pub source_rect: [u32; 4],
+}
+
+impl KittyTag {
+    /// Clamp a requested crop to the transmitted image. Zero extents reach the far edge.
+    #[must_use]
+    pub fn with_source_rect(mut self, [left, top, width, height]: [u32; 4]) -> Self {
+        let left = left.min(self.source_px.0);
+        let top = top.min(self.source_px.1);
+        let extent = |requested: u32, available: u32| {
+            if requested == 0 {
+                available
+            } else {
+                // When: requested is nonzero, limit it to the pixels remaining after the offset.
+                requested.min(available)
+            }
+        };
+        self.source_rect = [
+            left,
+            top,
+            extent(width, self.source_px.0 - left),
+            extent(height, self.source_px.1 - top),
+        ];
+        self
+    }
 }
 
 impl InlineImage {

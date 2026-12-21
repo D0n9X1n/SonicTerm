@@ -16,7 +16,7 @@ pub(super) enum ImageCursorMove {
         cols: u32,
         /// Placement box height in cells (`r`), or 0.
         rows: u32,
-        /// The image's transmitted pixel size.
+        /// The visible source rectangle's pixel size.
         source_px: (u32, u32),
     },
     /// A Sixel image of this decoded pixel size.
@@ -174,11 +174,14 @@ where
             }
             let held = message == Some("OK") && command.moves_cursor();
             if let Some(tag) = images.last().and_then(|entry| entry.kitty).filter(|_| held) {
-                moves.push(ImageCursorMove::Kitty {
-                    cols: command.cols,
-                    rows: command.rows,
-                    source_px: tag.source_px,
-                });
+                let [_, _, width, height] = tag.source_rect;
+                if width != 0 && height != 0 {
+                    moves.push(ImageCursorMove::Kitty {
+                        cols: command.cols,
+                        rows: command.rows,
+                        source_px: (width, height),
+                    });
+                }
             }
             removed.extend(super::super::media::trim_inline_images_charged(
                 &mut images,

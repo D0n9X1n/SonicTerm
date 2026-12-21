@@ -84,6 +84,19 @@ fn kitty_number_replies_target_the_number_without_a_synthetic_id() {
     assert_eq!(command.reply("OK").unwrap(), b"\x1b_GI=13;OK\x1b\\");
 }
 
+/// Crop coordinates are unsigned source pixels, not the placement's cell dimensions.
+#[test]
+fn kitty_crop_controls_survive_canonicalization() {
+    let command = KittyCommand::parse(b"a=p,i=9,x=2,y=3,w=4,h=5,c=6,r=7").unwrap();
+    assert_control_keys(command, &["x=2", "y=3", "w=4", "h=5", "c=6", "r=7"]);
+    for key in ["x", "y", "w", "h"] {
+        assert_eq!(
+            KittyCommand::parse(format!("{key}=-1").as_bytes()),
+            Err(KittyCommandError::Invalid)
+        );
+    }
+}
+
 #[test]
 fn malformed_values_are_invalid_and_unknown_keys_are_ignored() {
     // Numbers must be decimal; a key without a value is malformed; unknown keys are skipped.

@@ -1328,14 +1328,18 @@ image whose placeholders are still in scrollback; they then show as blank
 cells, as in kitty.
 
 A direct placement (`a=T`, or `a=p` without `U=1`) is drawn at the cursor cell
-where its APC ended. With both `c` and `r` the image is stretched to that box;
-with one of them, that side comes from the cells and the other keeps the image's
-aspect ratio; with neither, the image is drawn at its transmitted pixel size.
+where its APC ended. `x`, `y`, `w` and `h` select a rectangle in transmitted
+pixels. Zero width or height reaches the corresponding edge. The rectangle is
+clamped to the image; an empty crop neither draws nor moves the cursor.
+With both `c` and `r` the crop stretches to that cell box; one side preserves
+the crop's aspect ratio; with neither, the crop draws at its source size.
+Different placement ids can show different slices of the same image. Reusing
+an image and placement id replaces that placement. Virtual placements ignore the crop.
 The cursor then moves `c` columns right and `r - 1` rows down, as in kitty, so
 the next line of text starts below the image. Past the right edge it wraps to
 the next row, and past the bottom margin the region scrolls. `C=1` keeps the
 cursor still, and a virtual placement, a store (`a=t`) and a query never move
-it. A placement without `c` or `r` takes its cells from the image's pixel size
+it. A placement without `c` or `r` takes its cells from the crop's pixel size
 and the pane's cell size, and before the pane has been laid out the cursor
 stays; one side of a box is at most 65,535 cells. The parser stops after a
 command that moves the cursor, and the pane's worker moves it only once the

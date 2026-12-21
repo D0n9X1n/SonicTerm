@@ -601,6 +601,62 @@ fn kitty_number_reply_precedes_da1() {
     assert_eq!(reply, format!("\x1b_Gi={id},I=13;OK\x1b\\\x1b[?62;c").as_bytes());
 }
 
+/// A cropped placement moves by its natural pixel box, or its explicit cell box, before following text.
+#[test]
+fn kitty_crop_moves_by_the_visible_source_box() {
+    let payload = base64::engine::general_purpose::STANDARD.encode(png());
+    for (keys, expected) in [
+        ("x=1,y=1,w=2,h=1", (0, 2)),
+        ("x=3,y=1,w=0,h=0", (0, 1)),
+        ("x=2,y=1,w=4294967295,h=9", (0, 2)),
+        ("x=2,y=1,c=6,r=3", (2, 6)),
+        ("x=4,w=1", (0, 0)),
+        ("x=1,y=1,U=1", (0, 0)),
+        ("x=1,y=1,C=1", (0, 0)),
+    ] {
+        for place in [false, true] {
+            let (pane, handles) = pane_and_worker_handles();
+            pane.parser.lock().set_cell_pixel_size(1.0, 1.0);
+            let wire = if place {
+                format!("\x1b_Ga=t,i=8,f=100,q=2;{payload}\x1b\\\x1b_Ga=p,i=8,{keys}\x1b\\X")
+            } else {
+                format!("\x1b_Ga=T,i=8,f=100,{keys};{payload}\x1b\\X")
+            };
+            run(&handles, wire.as_bytes());
+            let parser = pane.parser.lock();
+            let cursor = parser.grid().cursor;
+            assert_eq!(
+                (cursor.row, cursor.col),
+                (expected.0, expected.1 + 1),
+                "{keys}, place={place}"
+            );
+            assert_eq!(parser.grid().row(expected.0)[usize::from(expected.1)].ch, 'X');
+        }
+    }
+}
+
+/// Only a source rectangle differs: identical placements compare equal, distinct crops do not,
+/// and oversized or zero extents canonicalize to the same remaining source pixels.
+#[test]
+fn kitty_crop_is_stored_clamped_and_replaced_per_placement() {
+    let (pane, handles) = pane_and_worker_handles();
+    let payload = base64::engine::general_purpose::STANDARD.encode(png());
+    run(&handles, format!("\x1b_Ga=t,i=8,f=100;{payload}\x1b\\").as_bytes());
+    let place = |keys: &str| {
+        let wire = format!("\x1b_Ga=p,i=8,p=3,C=1,{keys}\x1b\\");
+        assert_eq!(run(&handles, wire.as_bytes()), b"\x1b_Gi=8,p=3;OK\x1b\\");
+        let images = pane.inline_images.lock();
+        assert_eq!(images.len(), 1);
+        let tag = images[0].kitty.unwrap();
+        assert_eq!(tag.source_px, (4, 2));
+        tag
+    };
+    let clipped = place("x=1,y=1,w=3,h=1");
+    assert_ne!(clipped, place("x=0,y=0,w=3,h=1"));
+    assert_eq!(clipped, place("x=1,y=1,w=0,h=0"));
+    assert_eq!(clipped, place("x=1,y=1,w=4294967295,h=4294967295"));
+}
+
 /// Replacing a numbered upload by its id with identical pixels drops the number from the tag.
 /// Nothing else about its client identity changes, and the number must no longer place it.
 #[test]
@@ -616,6 +672,77 @@ fn kitty_number_is_part_of_the_stored_tag() {
     assert_eq!(ordinary.show, numbered.show);
     assert_ne!(ordinary, numbered);
     assert_eq!(run(&handles, b"\x1b_Ga=p,I=13\x1b\\"), b"\x1b_GI=13;ENOENT:no such image\x1b\\");
+}
+
+/// A 64x64 RGBA thumbnail is uploaded once, then placed as independent, quiet 8x1 cell rows.
+/// Replaying the same placement ids must move the anchors without growing the shared store.
+#[test]
+fn kitty_thumbnail_rows_coexist_replay_and_delete() {
+    check_thumbnail_rows(0);
+}
+
+/// A partly scrolled upload places just the last two bands at the first visible rows.
+#[test]
+fn kitty_thumbnail_scrolled_rows_do_not_restore_hidden_bands() {
+    check_thumbnail_rows(2);
+}
+
+/// Each band is a different color. All placements share the upload, even after replay.
+fn check_thumbnail_rows(first_band: u16) {
+    let (pane, handles) = pane_and_worker_handles();
+    let pixels: Vec<u8> = (0..64u8).flat_map(|row| [row, 20, 30, 255].repeat(64)).collect();
+    let payload = base64::engine::general_purpose::STANDARD.encode(pixels);
+    let mut chunks = payload.as_bytes().chunks(4096).peekable();
+    let mut header = "a=t,t=d,f=32,s=64,v=64,i=71,q=2,";
+    while let Some(chunk) = chunks.next() {
+        let more = u8::from(chunks.peek().is_some());
+        let body = std::str::from_utf8(chunk).unwrap();
+        let wire = format!("\x1b_G{header}m={more};{body}\x1b\\");
+        assert!(run(&handles, wire.as_bytes()).is_empty());
+        assert_eq!(pane.inline_images.lock().len(), usize::from(more == 0));
+        header = "";
+    }
+    let upload = pane.inline_images.lock()[0].clone();
+    assert_eq!(upload.kitty.unwrap().show, KittyShow::Upload);
+    assert_eq!((upload.width, upload.height), (64, 64));
+    let mut first_frame = Vec::new();
+    for frame in 0..3 {
+        for band in first_band..4 {
+            let placement = band + 1;
+            let top = band * 16;
+            let row = frame + band - first_band + 1;
+            let wire = format!("\x1b[{row};3H\x1b_Ga=p,i=71,p={placement},c=8,r=1,z=0,C=1,q=2,y={top},w=64,h=16\x1b\\");
+            assert!(run(&handles, wire.as_bytes()).is_empty());
+            let cursor = pane.parser.lock().grid().cursor;
+            assert_eq!((cursor.row, cursor.col), (row - 1, 2), "C=1");
+            let images = pane.inline_images.lock();
+            assert!(images.len() <= usize::from(4 - first_band));
+            let placed = images
+                .iter()
+                .find(|entry| entry.kitty.unwrap().placement_id == u32::from(placement))
+                .unwrap();
+            assert_eq!((placed.row, placed.col), (row - 1, 2));
+            assert!(Arc::ptr_eq(&upload.bgra, &placed.bgra));
+            let mut tag = placed.kitty.unwrap();
+            assert_eq!(tag.image_id, 71);
+            assert_eq!(tag.show, KittyShow::Anchored { cols: 8, rows: 1 });
+            assert_eq!(tag.source_px, (64, 64));
+            // Normalize p so only the stored source rectangle can distinguish two bands.
+            tag.placement_id = 0;
+            if frame == 0 {
+                first_frame.push(tag);
+            } else {
+                assert_eq!(tag, first_frame[usize::from(band - first_band)]);
+            }
+        }
+        assert_eq!(pane.inline_images.lock().len(), usize::from(4 - first_band));
+    }
+    assert!(run(&handles, b"\x1b_Ga=d,d=I,i=71\x1b\\").is_empty());
+    assert!(pane.inline_images.lock().is_empty());
+    assert_eq!(run(&handles, b"\x1b_Ga=p,i=71\x1b\\"), b"\x1b_Gi=71;ENOENT:no such image\x1b\\");
+    for (index, tag) in first_frame.iter().enumerate() {
+        assert!(!first_frame[..index].contains(tag), "distinct source bands must not collapse");
+    }
 }
 
 /// A number-only query must not decode, store, or disclose whether the requested pixels are valid.

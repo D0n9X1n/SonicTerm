@@ -55,13 +55,17 @@ pub(super) fn apply_kitty(
                 // When: image_id is nonzero, every earlier entry under it is replaced.
                 take_where(images, |entry| tag_of(entry).image_id == command.image_id)
             };
-            image.kitty = Some(KittyTag {
-                image_id: command.image_id,
-                image_number: command.image_number,
-                placement_id: command.placement_id,
-                show,
-                source_px: source_px.unwrap_or((image.width, image.height)),
-            });
+            image.kitty = Some(
+                KittyTag {
+                    image_id: command.image_id,
+                    image_number: command.image_number,
+                    placement_id: command.placement_id,
+                    show,
+                    source_px: source_px.unwrap_or((image.width, image.height)),
+                    source_rect: [0; 4],
+                }
+                .with_source_rect(command.source_rect),
+            );
             images.push(image);
             (Some("OK"), removed)
         }
@@ -96,18 +100,22 @@ pub(super) fn apply_kitty(
             placed.row = row;
             placed.col = col;
             placed.scroll_mark = scroll_mark;
-            placed.kitty = Some(KittyTag {
-                image_id: command.image_id,
-                image_number: tag_of(&placed).image_number,
-                placement_id: command.placement_id,
-                source_px,
-                show: if command.virtual_placement {
-                    KittyShow::Virtual { cols: command.cols, rows: command.rows }
-                } else {
-                    // When: virtual_placement is clear, a=p draws at the cursor like a=T.
-                    KittyShow::Anchored { cols: command.cols, rows: command.rows }
-                },
-            });
+            placed.kitty = Some(
+                KittyTag {
+                    image_id: command.image_id,
+                    image_number: tag_of(&placed).image_number,
+                    placement_id: command.placement_id,
+                    source_px,
+                    source_rect: [0; 4],
+                    show: if command.virtual_placement {
+                        KittyShow::Virtual { cols: command.cols, rows: command.rows }
+                    } else {
+                        // When: virtual_placement is clear, a=p draws at the cursor like a=T.
+                        KittyShow::Anchored { cols: command.cols, rows: command.rows }
+                    },
+                }
+                .with_source_rect(command.source_rect),
+            );
             let mut removed = take_where(images, replaces);
             images.push(placed);
             // An upload or a replaced placement shares the placed entry's buffer; dropping it frees nothing.
@@ -162,6 +170,7 @@ fn delete(images: &mut Vec<InlineImage>, command: &KittyCommand) -> Vec<InlineIm
                 placement_id: 0,
                 show: KittyShow::Upload,
                 source_px,
+                source_rect: [0, 0, source_px.0, source_px.1],
             });
             images.push(kept);
         }
@@ -177,6 +186,7 @@ fn tag_of(entry: &InlineImage) -> KittyTag {
         placement_id: 0,
         show: KittyShow::Anchored { cols: 0, rows: 0 },
         source_px: (entry.width, entry.height),
+        source_rect: [0, 0, entry.width, entry.height],
     })
 }
 

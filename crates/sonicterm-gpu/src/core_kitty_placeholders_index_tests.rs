@@ -26,6 +26,7 @@ fn entry(id: u64, image_id: u32, placement_id: u32, show: KittyShow) -> InlineIm
             placement_id,
             show,
             source_px: (40, 20),
+            source_rect: [0, 0, 40, 20],
         }),
     }
 }

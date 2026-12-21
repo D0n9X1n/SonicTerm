@@ -561,3 +561,33 @@ fn kitty_invalid_number_header_replies_in_order() {
         assert_eq!(pool.live_captures(), 0);
     }
 }
+
+/// Each quiet thumbnail row retains its own pixel offset, placement id and anchor without
+/// moving the cursor. An omitted zero offset is equivalent to an explicit y=0.
+#[test]
+fn kitty_thumbnail_row_controls_reach_the_host() {
+    let (mut parser, _pool) = parser();
+    for (slot, top) in [0, 16, 32, 48].into_iter().enumerate() {
+        let row = slot + 1;
+        let wire = format!(
+            "\x1b[{row};3H\x1b_Ga=p,i=71,p={row},c=8,r=1,z=0,C=1,q=2,y={top},w=64,h=16\x1b\\"
+        );
+        let (events, replies) = feed_with_replies(&mut parser, wire.as_bytes());
+        assert!(replies.is_empty());
+        let media = only_media(events);
+        assert_eq!((media.row, media.col), (slot as u16, 2));
+        let command = KittyCommand::parse(media.metadata.as_bytes()).unwrap();
+        assert_eq!((command.image_id, command.placement_id), (71, row as u32));
+        assert_eq!((command.cols, command.rows, command.quiet), (8, 1, 2));
+        assert!(command.no_cursor_move);
+        let value = |key: &str| {
+            media
+                .metadata
+                .split(',')
+                .find_map(|pair| pair.strip_prefix(key))
+                .map(|value| value.parse::<u32>().unwrap())
+                .unwrap_or(0)
+        };
+        assert_eq!((value("y="), value("w="), value("h=")), (top, 64, 16));
+    }
+}

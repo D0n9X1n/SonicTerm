@@ -138,6 +138,7 @@ fn only_untagged_and_anchored_kitty_images_draw_at_their_anchor() {
             placement_id: 0,
             show,
             source_px: (1, 1),
+            source_rect: [0, 0, 1, 1],
         }),
     };
     assert!(image(None).draws_at_anchor());

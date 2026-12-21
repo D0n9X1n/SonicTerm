@@ -245,6 +245,7 @@ fn screenshot_spec_macos_drawn_kitty_image_survives_retained_capture() {
         placement_id: 1,
         show: KittyShow::Anchored { cols: 4, rows: 2 },
         source_px: (4, 2),
+        source_rect: [0, 0, 4, 2],
     });
     let (mut atlas, images) =
         packed_image_fixture(&image, [2.0, 3.0], PaneRect::new(0.0, 0.0, 16.0, 12.0));

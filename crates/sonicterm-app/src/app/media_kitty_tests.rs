@@ -146,6 +146,7 @@ fn anonymous_placements_accumulate_and_named_ones_replace() {
             placement_id: 7,
             show: KittyShow::Virtual { cols: 4, rows: 0 },
             source_px: (1, 1),
+            source_rect: [0, 0, 1, 1],
         }]
     );
 }
@@ -163,7 +164,8 @@ fn lowercase_delete_keeps_the_data_and_uppercase_frees_it() {
             image_id: 5,
             placement_id: 0,
             show: KittyShow::Upload,
-            source_px: (1, 1)
+            source_px: (1, 1),
+            source_rect: [0, 0, 1, 1],
         }]
     );
     let (reply, _) = apply_kitty(&mut images, KittyOp::Place(command("a=p,U=1,i=5"), 0, 0, 0));

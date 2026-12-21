@@ -351,6 +351,7 @@ fn media_walk_storage_repeated_kitty_placements_keep_the_full_hash() {
         placement_id: 0,
         show: KittyShow::Upload,
         source_px: (1, 1),
+        source_rect: [0, 0, 1, 1],
     });
     let mut placed = upload.clone();
     placed.kitty = Some(KittyTag {

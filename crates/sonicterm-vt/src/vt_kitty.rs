@@ -75,6 +75,8 @@ pub struct KittyCommand {
     pub width_px: u32,
     /// Raw image height in pixels (`v=`), for formats 24 and 32.
     pub height_px: u32,
+    /// Source pixels `[x, y, w, h]`; a zero extent reaches the corresponding edge.
+    pub source_rect: [u32; 4],
     /// Placement width in cells (`c=`); 0 when absent.
     pub cols: u32,
     /// Placement height in cells (`r=`); 0 when absent.
@@ -203,6 +205,10 @@ impl KittyCommand {
                 b"p" => command.placement_id = number(value)?,
                 b"s" => command.width_px = number(value)?,
                 b"v" => command.height_px = number(value)?,
+                b"x" => command.source_rect[0] = number(value)?,
+                b"y" => command.source_rect[1] = number(value)?,
+                b"w" => command.source_rect[2] = number(value)?,
+                b"h" => command.source_rect[3] = number(value)?,
                 b"c" => command.cols = number(value)?,
                 b"r" => command.rows = number(value)?,
                 b"U" => command.virtual_placement = flag(value, 1)? == 1,
@@ -260,6 +266,10 @@ impl KittyCommand {
             u8::from(self.virtual_placement),
             self.quiet,
         );
+        if self.source_rect != [0; 4] {
+            let [left, top, width, height] = self.source_rect;
+            text.push_str(&format!(",x={left},y={top},w={width},h={height}"));
+        }
         // C=1 is written only when set, so every other command's text is unchanged.
         if self.no_cursor_move {
             text.push_str(",C=1");
