@@ -11,7 +11,8 @@ use crate::app::path_target::probe_worker::open_path;
 #[cfg(target_os = "windows")]
 #[test]
 fn native_symlinked_files_are_selected_in_their_real_folder() {
-    let root = scratch_folder("file-symlink");
+    let scratch = scratch_folder("file-symlink");
+    let root = scratch.path();
     std::fs::create_dir_all(root.join("real")).unwrap();
     std::fs::write(root.join(r"real\notes.txt"), "notes").unwrap();
     let absolute = root.join("absolute.txt");
@@ -19,7 +20,7 @@ fn native_symlinked_files_are_selected_in_their_real_folder() {
     let created = create_symlink(&root.join(r"real\notes.txt"), &absolute, false)
         && create_symlink(Path::new(r"real\notes.txt"), &relative, false);
     if !created {
-        std::fs::remove_dir_all(&root).unwrap();
+        scratch.close().unwrap();
         return;
     }
     for link in [&absolute, &relative] {
@@ -35,7 +36,7 @@ fn native_symlinked_files_are_selected_in_their_real_folder() {
         .unwrap();
         assert_eq!(dispatched, Some(root.join(r"real\notes.txt")), "{}", link.display());
     }
-    std::fs::remove_dir_all(root).unwrap();
+    scratch.close().unwrap();
 }
 
 /// A junction to a local folder navigates like that folder: it classifies as a directory, dispatch
@@ -43,7 +44,8 @@ fn native_symlinked_files_are_selected_in_their_real_folder() {
 #[cfg(target_os = "windows")]
 #[test]
 fn native_junctioned_folders_are_opened() {
-    let root = scratch_folder("junction");
+    let scratch = scratch_folder("junction");
+    let root = scratch.path();
     std::fs::create_dir_all(root.join("real")).unwrap();
     std::fs::write(root.join(r"real\notes.txt"), "notes").unwrap();
     let junction = root.join("junction");
@@ -62,7 +64,7 @@ fn native_junctioned_folders_are_opened() {
     let file_decision = classify_local_target(&through);
     assert_eq!(file_decision, PathOpenDecision::Openable(PathKind::File));
     validate_reveal_target(&through, file_decision).unwrap();
-    std::fs::remove_dir_all(root).unwrap();
+    scratch.close().unwrap();
 }
 
 /// A symlink to a TEST-NET `\\192.0.2.1\share` path is refused from its reparse data: the walk opens
@@ -71,14 +73,15 @@ fn native_junctioned_folders_are_opened() {
 #[cfg(target_os = "windows")]
 #[test]
 fn native_unc_symlinks_are_refused_without_contacting_the_host() {
-    let root = scratch_folder("unc-link");
+    let scratch = scratch_folder("unc-link");
+    let root = scratch.path();
     let share = Path::new(r"\\192.0.2.1\share");
     let file_link = root.join("share.txt");
     let folder_link = root.join("share-folder");
     let created = create_symlink(&share.join("notes.txt"), &file_link, false)
         && create_symlink(share, &folder_link, true);
     if !created {
-        std::fs::remove_dir_all(&root).unwrap();
+        scratch.close().unwrap();
         return;
     }
     let mut probe = RecordingProbe::default();
@@ -88,7 +91,7 @@ fn native_unc_symlinks_are_refused_without_contacting_the_host() {
         assert_eq!(classify_local_target(&path), PathOpenDecision::Blocked, "{}", path.display());
     }
     assert!(probe.calls.iter().all(|call| !call.contains("192.0.2.1") && !call.contains(r"\\")));
-    std::fs::remove_dir_all(root).unwrap();
+    scratch.close().unwrap();
 }
 
 /// A drive letter redefined to a local folder, as `subst` does, is refused after the namespace
@@ -99,7 +102,8 @@ fn native_unc_symlinks_are_refused_without_contacting_the_host() {
 fn native_redefined_drive_letters_are_refused_before_any_call_on_them() {
     use windows::core::PCWSTR;
     use windows::Win32::Storage::FileSystem::{DefineDosDeviceW, DDD_RAW_TARGET_PATH};
-    let root = scratch_folder("redefined-letter");
+    let scratch = scratch_folder("redefined-letter");
+    let root = scratch.path();
     std::fs::create_dir_all(root.join("mapped")).unwrap();
     std::fs::write(root.join(r"mapped\notes.txt"), "notes").unwrap();
     let letter = ('D'..='Z')
@@ -136,7 +140,7 @@ fn native_redefined_drive_letters_are_refused_before_any_call_on_them() {
     drop(guard);
     // The exact-match removal took this test's definition off the letter.
     assert_ne!(NativeLinkProbe.dos_device(letter), Some(raw_folder));
-    std::fs::remove_dir_all(root).unwrap();
+    scratch.close().unwrap();
 }
 
 /// A readable file whose ACL denies execute is still a file, and dispatch selects it: the walk
@@ -145,7 +149,8 @@ fn native_redefined_drive_letters_are_refused_before_any_call_on_them() {
 #[cfg(target_os = "windows")]
 #[test]
 fn native_files_that_deny_execute_are_still_selected() {
-    let root = scratch_folder("execute-denied");
+    let scratch = scratch_folder("execute-denied");
+    let root = scratch.path();
     let file = root.join("notes.txt");
     std::fs::write(&file, "notes").unwrap();
     let guard = DeniedRights::apply(&file, "X");
@@ -159,7 +164,7 @@ fn native_files_that_deny_execute_are_still_selected() {
     .unwrap();
     assert_eq!(dispatched, Some(file));
     drop(guard);
-    std::fs::remove_dir_all(root).unwrap();
+    scratch.close().unwrap();
 }
 
 /// A folder whose ACL denies listing is still walked: the read attempt is denied, the retry with
@@ -167,7 +172,8 @@ fn native_files_that_deny_execute_are_still_selected() {
 #[cfg(target_os = "windows")]
 #[test]
 fn native_folders_that_deny_listing_are_still_walked() {
-    let root = scratch_folder("listing-denied");
+    let scratch = scratch_folder("listing-denied");
+    let root = scratch.path();
     let folder = root.join("private");
     std::fs::create_dir_all(&folder).unwrap();
     let file = folder.join("notes.txt");
@@ -183,7 +189,7 @@ fn native_folders_that_deny_listing_are_still_walked() {
     .unwrap();
     assert_eq!(dispatched, Some(file));
     drop(guard);
-    std::fs::remove_dir_all(root).unwrap();
+    scratch.close().unwrap();
 }
 
 /// Dispatch walks the whole chain again: a file link and a folder link that named local targets
@@ -191,7 +197,8 @@ fn native_folders_that_deny_listing_are_still_walked() {
 #[cfg(target_os = "windows")]
 #[test]
 fn native_dispatch_refuses_links_retargeted_to_a_network_share() {
-    let root = scratch_folder("retarget");
+    let scratch = scratch_folder("retarget");
+    let root = scratch.path();
     std::fs::create_dir_all(root.join("real")).unwrap();
     std::fs::write(root.join(r"real\notes.txt"), "notes").unwrap();
     let file_link = root.join("notes-link.txt");
@@ -199,7 +206,7 @@ fn native_dispatch_refuses_links_retargeted_to_a_network_share() {
     let created = create_symlink(&root.join(r"real\notes.txt"), &file_link, false)
         && create_symlink(&root.join("real"), &folder_link, true);
     if !created {
-        std::fs::remove_dir_all(&root).unwrap();
+        scratch.close().unwrap();
         return;
     }
     let file_decision = classify_local_target(&file_link);
@@ -220,7 +227,7 @@ fn native_dispatch_refuses_links_retargeted_to_a_network_share() {
     }
     let reveal = validate_reveal_target(&file_link, file_decision).unwrap_err();
     assert_eq!(reveal.kind(), io::ErrorKind::PermissionDenied);
-    std::fs::remove_dir_all(root).unwrap();
+    scratch.close().unwrap();
 }
 
 /// While a custody walk holds `parent\child.txt`, neither part can be renamed or deleted, since
@@ -237,7 +244,8 @@ fn native_custody_keeps_held_parts_from_being_renamed_deleted_or_linked() {
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const ERROR_DIR_NOT_EMPTY: u32 = 145;
-    let root = scratch_folder("custody");
+    let scratch = scratch_folder("custody");
+    let root = scratch.path();
     let parent = root.join("parent");
     let child = parent.join("child.txt");
     std::fs::create_dir_all(&parent).unwrap();
@@ -276,7 +284,7 @@ fn native_custody_keeps_held_parts_from_being_renamed_deleted_or_linked() {
     drop(held);
     std::fs::remove_file(&child).unwrap();
     std::fs::rename(&parent, root.join("renamed")).unwrap();
-    std::fs::remove_dir_all(root).unwrap();
+    scratch.close().unwrap();
 }
 
 /// Native manual probe uses production validation/dispatch; Explorer selection is inspected by the caller.

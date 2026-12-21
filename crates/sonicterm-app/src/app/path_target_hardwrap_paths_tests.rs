@@ -102,11 +102,7 @@ fn structural_boundary_cells_preserve_exact_ascii_path() {
 /// Real-file probes, hover, and click authorization agree across windows, and CWD changes revoke the decision.
 #[test]
 fn structural_boundaries_resolve_real_files_and_revoke_changed_cwd() {
-    let root = native_test_root().join(format!(
-        "sonicterm-structure-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
+    let (scratch, root) = native_test_dir("sonicterm-structure-");
     std::fs::create_dir_all(root.join("reports")).unwrap();
     for name in ["flight.html", "flight.md", "flight.html,"] {
         std::fs::write(root.join("reports").join(name), "inert fixture").unwrap();
@@ -181,7 +177,7 @@ fn structural_boundaries_resolve_real_files_and_revoke_changed_cwd() {
                 .accept(&result, Some(&changed_key)));
         }
     }
-    std::fs::remove_dir_all(root).unwrap();
+    scratch.close().unwrap();
 }
 
 /// Composite quote wrappers retain every source delimiter in authorization, including removed outer punctuation.
@@ -709,8 +705,7 @@ fn macos_directory_policy_selects_packages_without_launching() {
 /// Reveal eligibility depends on filesystem identity, not executable suffix, content, or mode.
 #[test]
 fn regular_files_are_revealable_regardless_of_type() {
-    let root = native_test_root().join(format!("sonicterm-reveal-types-{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
+    let (scratch, root) = native_test_dir("sonicterm-reveal-types-");
     for (name, contents) in [
         ("script.ps1", b"Write-Output test".as_slice()),
         ("run.exe", b"MZ\0binary".as_slice()),
@@ -737,7 +732,7 @@ fn regular_files_are_revealable_regardless_of_type() {
         validate_reveal_target(&path, decision).unwrap();
         assert_eq!(classify_source_reference(&path), PathOpenDecision::SourceReveal);
     }
-    std::fs::remove_dir_all(root).unwrap();
+    scratch.close().unwrap();
 }
 
 /// Windows reveal keeps ADS and trailing-dot ambiguity blocked without filtering file types.

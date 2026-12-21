@@ -6,11 +6,7 @@ use super::*;
 /// Plain and wrapped text resolve the same real file, preserving pane-local spans and copy boundaries.
 #[test]
 fn tool_and_prose_paths_resolve_real_files_in_each_window() {
-    let root = native_test_root().join(format!(
-        "sonicterm-path-text-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
+    let (scratch, root) = native_test_dir("sonicterm-path-text-");
     let paths = [
         "crates/sonicterm-app/src/app/mod_tests.rs",
         ".github/scripts/validate_release.py",
@@ -102,17 +98,13 @@ fn tool_and_prose_paths_resolve_real_files_in_each_window() {
             assert!(app.registry.windows[&window].notification.is_none());
         }
     }
-    std::fs::remove_dir_all(root).unwrap();
+    scratch.close().unwrap();
 }
 
 /// Punctuated wrappers preserve source metadata and real-file reveal spans in main and child windows.
 #[test]
 fn punctuated_wrapped_paths_resolve_real_files_in_each_window() {
-    let root = native_test_root().join(format!(
-        "sonicterm-punctuated-path-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
+    let (scratch, root) = native_test_dir("sonicterm-punctuated-path-");
     let path = "src/café.rs";
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(root.join(path), "harmless fixture").unwrap();
@@ -179,7 +171,7 @@ fn punctuated_wrapped_paths_resolve_real_files_in_each_window() {
         let snapshot = app.cell_target_at(window, pane, 0, 5).unwrap();
         assert_eq!(snapshot.explicit_path_text().as_deref(), Some("src/missing.rs:97"));
     }
-    std::fs::remove_dir_all(root).unwrap();
+    scratch.close().unwrap();
 }
 
 /// Missing-path feedback follows the pointed filename, not adjacent prose or a neighboring file.
@@ -377,11 +369,7 @@ fn local_link_without_complete_highlight_still_has_a_probe() {
 #[cfg(unix)]
 #[test]
 fn reveal_follows_symlinked_parent() {
-    let root = native_test_root().join(format!(
-        "sonicterm-parent-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
+    let (scratch, root) = native_test_dir("sonicterm-parent-");
     let real = root.join("real");
     std::fs::create_dir_all(&real).unwrap();
     std::fs::write(real.join("notes.txt"), b"notes").unwrap();
@@ -396,7 +384,7 @@ fn reveal_follows_symlinked_parent() {
     )
     .is_ok());
     std::fs::remove_file(root.join("alias")).unwrap();
-    std::fs::remove_dir_all(root).unwrap();
+    scratch.close().unwrap();
 }
 
 /// Filesystem roots use navigation rather than being rejected for having no filename.

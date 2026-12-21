@@ -71,7 +71,7 @@ fn reload_switches_the_strip_position() {
 fn reload_changes_the_strip_font_scale_in_every_window() {
     use crate::app::window_state::window_redraw_requests_for as asks;
     use sonicterm_cfg::status_line::StatusFontScale;
-    let path = scratch_config("reload-font-scale", "[status_line]\nenabled = true\n");
+    let (_path_dir, path) = scratch_config("[status_line]\nenabled = true\n");
     let mut app =
         App::new(Theme::default(), Config::load_strict(&path).unwrap(), Keymap::default());
     app.configs.runtime_config_path = Some(path.clone());
@@ -102,7 +102,6 @@ fn reload_changes_the_strip_font_scale_in_every_window() {
             "window {index} redraws once"
         );
     }
-    let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
 /// Each palette action changes the live value and the strip geometry that follows from it, and
@@ -169,7 +168,7 @@ fn status_line_palette_actions_change_the_live_strip() {
 fn a_save_round_trips_the_toggle_position_and_text_size() {
     use sonicterm_cfg::keymap::Action;
     use sonicterm_cfg::status_line::{StatusFontScale, StatusPosition};
-    let path = scratch_config("palette-save", "# mine\n");
+    let (_path_dir, path) = scratch_config("# mine\n");
     let mut app =
         App::new(Theme::default(), Config::load_strict(&path).unwrap(), Keymap::default());
     let _ = app.sync_status_line(Instant::now());
@@ -192,7 +191,6 @@ fn a_save_round_trips_the_toggle_position_and_text_size() {
     assert_eq!(app.status_line.resolved, shown, "the reload shows what was saved");
     assert_eq!(app.status_line.resolved.position, StatusPosition::Bottom);
     assert_eq!(app.status_line.resolved.font_scale, StatusFontScale::DEFAULT.stepped(-1));
-    let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
 /// The titlebar band's projection never reaches the file: with an explicit centre list that omits
@@ -201,7 +199,7 @@ fn a_save_round_trips_the_toggle_position_and_text_size() {
 #[test]
 fn a_save_never_writes_the_band_projection() {
     use sonicterm_cfg::status_line::{StatusSegmentId, StatusSide};
-    let path = scratch_config("band-projection", "[status_line]\ncenter = [\"link\"]\n");
+    let (_path_dir, path) = scratch_config("[status_line]\ncenter = [\"link\"]\n");
     let mut app =
         App::new(Theme::default(), Config::load_strict(&path).unwrap(), Keymap::default());
     let _ = app.sync_status_line(Instant::now());
@@ -228,7 +226,7 @@ fn a_save_never_writes_the_band_projection() {
 
     // A session that unchecks the preset's `window` takes it out of the lists; the band still
     // projects it, and Save writes the lists without it.
-    let preset = scratch_config("band-disabled", "[status_line]\nenabled = true\n");
+    let (_preset_dir, preset) = scratch_config("[status_line]\nenabled = true\n");
     let mut app =
         App::new(Theme::default(), Config::load_strict(&preset).unwrap(), Keymap::default());
     let _ = app.sync_status_line(Instant::now());
@@ -248,8 +246,6 @@ fn a_save_never_writes_the_band_projection() {
     let text = std::fs::read_to_string(&preset).unwrap();
     assert!(text.contains("center = ["), "the session's lists are written: {text}");
     assert!(!text.contains("\"window\""), "without the projected name: {text}");
-    let _ = std::fs::remove_dir_all(path.parent().unwrap());
-    let _ = std::fs::remove_dir_all(preset.parent().unwrap());
 }
 
 use sonicterm_cfg::keymap::Action;
@@ -326,14 +322,7 @@ fn keyboard_and_reader_clicks_still_run_while_mouse_clicks_are_off() {
 /// the config file, keeps its comments, and says the new state in a notification.
 #[test]
 fn the_clicks_toggle_applies_at_once_and_saves_the_key() {
-    let dir = std::env::temp_dir().join(format!(
-        "sonicterm-app-clicks-toggle-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("sonicterm.toml");
-    std::fs::write(&path, "# mine\n[status_line]\nenabled = true\n").unwrap();
+    let (_dir, path) = scratch_config("# mine\n[status_line]\nenabled = true\n");
     let mut app = app_with_strip(true);
     app.__test_synthetic_main();
     let _path_guard = App::set_test_current_settings_path(path.clone());
@@ -348,22 +337,14 @@ fn the_clicks_toggle_applies_at_once_and_saves_the_key() {
     assert!(!app.status_clickable());
     assert!(std::fs::read_to_string(&path).unwrap().ends_with("clickable = false\n"));
     assert_eq!(app.__test_main_notification_message(), Some("Status line clicks off"));
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// A config that cannot be written leaves the toggle applied for the session, writes nothing,
 /// and reports that it was not saved.
 #[test]
 fn a_failed_save_keeps_the_clicks_toggle_for_the_session() {
-    let dir = std::env::temp_dir().join(format!(
-        "sonicterm-app-clicks-fail-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("sonicterm.toml");
     let broken = "[status_line\n";
-    std::fs::write(&path, broken).unwrap();
+    let (_dir, path) = scratch_config(broken);
     let mut app = app_with_strip(true);
     app.__test_synthetic_main();
     let _path_guard = App::set_test_current_settings_path(path.clone());
@@ -375,7 +356,6 @@ fn a_failed_save_keeps_the_clicks_toggle_for_the_session() {
         app.__test_main_notification_message(),
         Some("Unable to save status line clicks; applies to this session only")
     );
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// The toggle reaches every window: a press in a second window runs its click once clicks are
@@ -383,14 +363,7 @@ fn a_failed_save_keeps_the_clicks_toggle_for_the_session() {
 /// that same file changes nothing.
 #[test]
 fn the_clicks_toggle_reaches_every_window_and_adopts_the_saved_file() {
-    let dir = std::env::temp_dir().join(format!(
-        "sonicterm-app-clicks-windows-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("sonicterm.toml");
-    std::fs::write(&path, "[status_line]\nenabled = true\n").unwrap();
+    let (_dir, path) = scratch_config("[status_line]\nenabled = true\n");
     let mut app = app_with_strip(true);
     app.__test_synthetic_main();
     let first = app.__test_seed_child_window(&["one"]);
@@ -407,21 +380,13 @@ fn the_clicks_toggle_reaches_every_window_and_adopts_the_saved_file() {
         Some("Status line clicks on"),
         "the window that ran the command announces it"
     );
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// The checklist row stays quiet on success, but a failed save is reported on the window the
 /// checklist is attached to, and the session keeps the change.
 #[test]
 fn the_clicks_row_reports_a_failed_save_on_its_window() {
-    let dir = std::env::temp_dir().join(format!(
-        "sonicterm-app-clicks-row-fail-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("sonicterm.toml");
-    std::fs::write(&path, "[status_line\n").unwrap();
+    let (_dir, path) = scratch_config("[status_line\n");
     let mut app = app_with_strip(true);
     let child = app.__test_seed_child_window(&["work"]);
     let _path_guard = App::set_test_current_settings_path(path.clone());
@@ -442,5 +407,4 @@ fn the_clicks_row_reports_a_failed_save_on_its_window() {
         app.__test_child_notification_message(child),
         Some("Unable to save status line clicks; applies to this session only")
     );
-    let _ = std::fs::remove_dir_all(dir);
 }

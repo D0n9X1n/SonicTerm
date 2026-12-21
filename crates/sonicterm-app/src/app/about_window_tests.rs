@@ -155,10 +155,8 @@ fn the_about_action_opens_about() {
 /// and About shows those active names, each with its reload error, never the names that failed.
 #[test]
 fn theme_and_keymap_rows_show_the_active_ones_and_their_reload_errors() {
-    let dir = std::env::temp_dir().join(format!("sonicterm-about-reload-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("sonicterm.toml");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sonicterm.toml");
     std::fs::write(&path, "").unwrap();
     let (mut app, _, _) = app_with_about();
     app.configs.runtime_config_path = Some(path.clone());
@@ -176,7 +174,6 @@ fn theme_and_keymap_rows_show_the_active_ones_and_their_reload_errors() {
     assert!(theme_row.starts_with(&format!("Theme      {theme}  ✗ ")), "{text}");
     let keymap_row = row("Keymap");
     assert!(keymap_row.starts_with(&format!("Keymap     {keymap}  ✗ ")), "{text}");
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// The text of view row `row` of the About pane, as it is drawn now.
@@ -369,10 +366,8 @@ fn copy_stays_whole_after_font_zoom() {
 /// for it, so Copy stays whole at the edge and a click on it copies.
 #[test]
 fn copy_stays_whole_after_a_reload_changes_the_font_size() {
-    let dir = std::env::temp_dir().join(format!("sonicterm-about-font-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("sonicterm.toml");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sonicterm.toml");
     std::fs::write(&path, "").unwrap();
     let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
     app.__test_seed_tab("zsh");
@@ -387,7 +382,6 @@ fn copy_stays_whole_after_a_reload_changes_the_font_size() {
     resize_about_pane(&app, about_id, 70, 24);
     app.relayout_about_if_resized();
     assert_button_whole_at_edge(&mut app, about_id, 70, "reloaded");
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// About at 80x24 with a long config error, so Copy sits at the right edge below the rows.

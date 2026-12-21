@@ -158,13 +158,8 @@ fn spawned_pane_sends_the_unterminated_draft_through_the_real_pty() {
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
-    let dir = std::env::temp_dir().join(format!(
-        "sonicterm-pane-launch-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let shell = dir.join("sh");
+    let dir = tempfile::tempdir().unwrap();
+    let shell = dir.path().join("sh");
     let fake_shell = "#!/bin/sh\nsleep 0.3\n\
                       printf '\\033]133;A;sonicterm_token=%s\\007' \"$SONICTERM_SHELL_TOKEN\"\n\
                       exec cat\n";
@@ -173,7 +168,7 @@ fn spawned_pane_sends_the_unterminated_draft_through_the_real_pty() {
     permissions.set_mode(0o700);
     std::fs::set_permissions(&shell, permissions).unwrap();
 
-    let script = dir.join("draft target.sh");
+    let script = dir.path().join("draft target.sh");
     let request = OpenScriptRequest::resolve(script.clone(), Path::new("/")).unwrap();
     let launch = PaneLaunch::for_script(request);
     let expected = format_script_draft(ShellDialect::Posix, &script).unwrap();
@@ -208,7 +203,7 @@ fn spawned_pane_sends_the_unterminated_draft_through_the_real_pty() {
     }
 
     drop(app);
-    std::fs::remove_dir_all(dir).unwrap();
+    dir.close().unwrap();
 }
 
 /// Identity matching accepts only the same regular file, never a replacement or a symlink to it.

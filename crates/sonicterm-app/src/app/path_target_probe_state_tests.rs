@@ -11,12 +11,8 @@ fn filesystem_classification_follows_links_and_rejects_special_entries() {
     use std::os::unix::net::UnixListener;
 
     // Darwin's long per-user temp root can exceed sockaddr_un.sun_path before the socket name.
-    let root = Path::new("/tmp").canonicalize().unwrap().join(format!(
-        "st-kind-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir(&root).unwrap();
+    let scratch = tempfile::tempdir_in(Path::new("/tmp").canonicalize().unwrap()).unwrap();
+    let root = scratch.path();
     let file = root.join("notes.txt");
     let directory = root.join("folder");
     let file_link = root.join("file-link");
@@ -46,7 +42,7 @@ fn filesystem_classification_follows_links_and_rejects_special_entries() {
     assert_eq!(classify_local_target(&root.join("missing")), PathOpenDecision::Missing);
 
     drop(listener);
-    std::fs::remove_dir_all(root).unwrap();
+    scratch.close().unwrap();
 }
 
 /// The Linux open adapter receives an already-opened file identity, not its pathname.
@@ -54,11 +50,8 @@ fn filesystem_classification_follows_links_and_rejects_special_entries() {
 fn open_target_adapter_owns_an_open_file() {
     use std::io::Write;
 
-    let path = native_test_root().join(format!(
-        "sonicterm-path-open-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
+    let (_scratch, root) = native_test_dir("sonicterm-path-open-");
+    let path = root.join("identity");
     let mut created = std::fs::File::create(&path).unwrap();
     created.write_all(b"identity").unwrap();
     drop(created);
@@ -629,11 +622,7 @@ fn revealable_selection_is_authorized_without_weakening_freshness() {
 /// Real filesystem classification selects an existing short prefix first and the complete spaced entry once it is gone.
 #[test]
 fn filesystem_selection_prefers_shortest_existing_entry() {
-    let root = native_test_root().join(format!(
-        "sonicterm-spaced-selection-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
+    let (scratch, root) = native_test_dir("sonicterm-spaced-selection-");
     let short = root.join("OneDrive");
     let complete = root.join("OneDrive - Microsoft");
     std::fs::create_dir_all(&short).unwrap();
@@ -660,7 +649,7 @@ fn filesystem_selection_prefers_shortest_existing_entry() {
     let selected = select_openable_candidate(&candidates, classify_local_target)
         .expect("complete spaced directory is openable");
     assert_eq!(selected.candidate.resolved_path, complete);
-    std::fs::remove_dir_all(root).unwrap();
+    scratch.close().unwrap();
 }
 
 /// Equal-length present candidates resolve to the earlier start rather than staying inert.
@@ -679,11 +668,8 @@ fn equal_length_openable_candidates_prefer_earlier_start() {
 /// Filesystem probes authorize an openable entry and revoke the same entry once missing.
 #[test]
 fn filesystem_openability_controls_path_authorization() {
-    let path = native_test_root().join(format!(
-        "sonicterm-path-probe-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
+    let (_scratch, root) = native_test_dir("sonicterm-path-probe-");
+    let path = root.join("entry");
     std::fs::write(&path, b"present").unwrap();
 
     let mut state = PathProbeState::default();

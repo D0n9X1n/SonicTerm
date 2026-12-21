@@ -814,12 +814,8 @@ pub(super) fn hold_masks_match_the_windows_access_rights() {
 
 /// A fresh scratch folder for one Windows link test, under the process temporary folder.
 #[cfg(target_os = "windows")]
-pub(super) fn scratch_folder(name: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!("sonicterm-links-{}-{name}", std::process::id()));
-    // A folder left by an interrupted earlier run may or may not exist.
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    root
+pub(super) fn scratch_folder(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(name).tempdir().unwrap()
 }
 
 /// Create a file or folder symlink. Outside CI it returns false, and the calling test is skipped,

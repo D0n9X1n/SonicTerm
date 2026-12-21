@@ -200,31 +200,35 @@ fn interactive_loop_errors_still_reach_native_settlement() {
 }
 
 struct ExitEvidence {
-    root: std::path::PathBuf,
     marker: std::path::PathBuf,
     breadcrumbs: std::path::PathBuf,
     session: Option<sonicterm_logging::session_state::ArmedSession>,
     writer: Option<sonicterm_logging::breadcrumbs::BreadcrumbWriter>,
+    _scratch: tempfile::TempDir,
 }
 
 impl ExitEvidence {
     fn new() -> Self {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let root = std::env::temp_dir()
-            .join(format!("sonicterm-shell-exit-{}-{serial}", std::process::id()));
-        std::fs::create_dir(&root).expect("create unique exit evidence directory");
-        let session = sonicterm_logging::session_state::arm(&root, "1.2.3").expect("arm session");
+        // Guard the directory before session setup can fail, even if ExitEvidence is never built.
+        let scratch = tempfile::tempdir().expect("create unique exit evidence directory");
+        let root = scratch.path();
+        let session = sonicterm_logging::session_state::arm(root, "1.2.3").expect("arm session");
         let marker = session.path().to_path_buf();
-        let breadcrumbs = sonicterm_logging::breadcrumbs::breadcrumb_path(&root, session.id())
+        let breadcrumbs = sonicterm_logging::breadcrumbs::breadcrumb_path(root, session.id())
             .expect("breadcrumb path");
         let writer = sonicterm_logging::breadcrumbs::BreadcrumbWriter::start(
-            &root,
+            root,
             session.id(),
             sonicterm_logging::breadcrumbs::BreadcrumbLimits::default(),
         )
         .expect("start breadcrumb writer");
-        Self { root, marker, breadcrumbs, session: Some(session), writer: Some(writer) }
+        Self {
+            marker,
+            breadcrumbs,
+            session: Some(session),
+            writer: Some(writer),
+            _scratch: scratch,
+        }
     }
 
     fn finish(&mut self, clean: bool) {
@@ -244,7 +248,6 @@ impl Drop for ExitEvidence {
         if let Some(writer) = self.writer.take() {
             let _ = writer.shutdown();
         }
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 

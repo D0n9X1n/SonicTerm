@@ -10,6 +10,7 @@
 - [Themes](Themes)
 - [Logging](Logging)
 - [Memory](Memory)
+- [Performance History](Performance-History)
 - [MCP Server](MCP-Server)
 
 **How SonicTerm works**
@@ -51,6 +52,7 @@
 - [主题](Themes-zh-CN)
 - [日志](Logging-zh-CN)
 - [内存](Memory-zh-CN)
+- [性能演进](Performance-History-zh-CN)
 - [MCP 服务器](MCP-Server-zh-CN)
 
 **SonicTerm 如何工作**

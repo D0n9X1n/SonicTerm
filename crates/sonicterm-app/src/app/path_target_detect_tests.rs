@@ -261,11 +261,7 @@ fn grouped_source_references_keep_one_probe_and_complete_identity() {
 /// Structured paths pass real filesystem classification and stale quote edits revoke cached authorization.
 #[test]
 fn structured_paths_reach_filesystem_probe_and_reject_stale_identity() {
-    let root = native_test_root().join(format!(
-        "sonicterm-quoted-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
+    let (scratch, root) = native_test_dir("sonicterm-quoted-");
     let folder = root.join("My Folder");
     std::fs::create_dir_all(&folder).unwrap();
     let source = root.join("main.rs");
@@ -314,7 +310,7 @@ fn structured_paths_reach_filesystem_probe_and_reject_stale_identity() {
             _ => true,
         }));
     }
-    std::fs::remove_dir_all(root).unwrap();
+    scratch.close().unwrap();
 }
 
 /// Source locations resolve the filename against pane CWD, keeping the complete displayed reference.
@@ -352,12 +348,7 @@ fn source_reference_resolves_and_underlines_full_location() {
 #[test]
 fn source_reference_reveal_never_authorizes_script_execution() {
     use std::os::unix::fs::PermissionsExt;
-    let root = native_test_root().join(format!(
-        "sonicterm-source-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir(&root).unwrap();
+    let (scratch, root) = native_test_dir("sonicterm-source-");
     let source = root.join("install.sh");
     std::fs::write(&source, b"#!/bin/sh\nprintf safe\\n").unwrap();
     std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -379,5 +370,5 @@ fn source_reference_reveal_never_authorizes_script_execution() {
     assert_eq!(classify_source_reference(&root.join("missing.sh")), PathOpenDecision::Missing);
     std::fs::remove_file(link).unwrap();
     std::fs::remove_file(source).unwrap();
-    std::fs::remove_dir(root).unwrap();
+    scratch.close().unwrap();
 }

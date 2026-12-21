@@ -2,6 +2,7 @@
 
 use super::*;
 
+/// An empty launch queue must still give the user one blank shell tab at startup.
 #[cfg(unix)]
 #[test]
 fn startup_without_script_requests_keeps_the_normal_blank_tab() {
@@ -10,13 +11,8 @@ fn startup_without_script_requests_keeps_the_normal_blank_tab() {
     let _guard =
         crate::launch_queue::TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let _ = crate::launch_queue::drain();
-    let dir = std::env::temp_dir().join(format!(
-        "sonicterm-normal-startup-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let shell = dir.join("sh");
+    let dir = tempfile::tempdir().unwrap();
+    let shell = dir.path().join("sh");
     std::fs::write(&shell, "#!/bin/sh\nexec cat\n").unwrap();
     let mut permissions = std::fs::metadata(&shell).unwrap().permissions();
     permissions.set_mode(0o700);
@@ -30,32 +26,28 @@ fn startup_without_script_requests_keeps_the_normal_blank_tab() {
 
     assert_eq!(app.__test_tab_count(), 1);
     drop(app);
-    std::fs::remove_dir_all(dir).unwrap();
+    dir.close().unwrap();
 }
 
+/// A wake before the main window is ready leaves the script queued for exactly one initial tab.
 #[cfg(unix)]
 #[test]
 fn open_script_wake_before_window_readiness_keeps_requests_for_initial_tabs() {
     use sonicterm_types::OpenScriptRequest;
     use std::os::unix::fs::PermissionsExt;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     let _guard =
         crate::launch_queue::TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let _ = crate::launch_queue::drain();
-    let dir = std::env::temp_dir().join(format!(
-        "sonicterm-early-open-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let shell = dir.join("sh");
+    let dir = tempfile::tempdir().unwrap();
+    let shell = dir.path().join("sh");
     std::fs::write(&shell, "#!/bin/sh\nexec cat\n").unwrap();
     let mut permissions = std::fs::metadata(&shell).unwrap().permissions();
     permissions.set_mode(0o700);
     std::fs::set_permissions(&shell, permissions).unwrap();
 
-    let request = OpenScriptRequest::resolve(PathBuf::from("early.sh"), Path::new(&dir)).unwrap();
+    let request = OpenScriptRequest::resolve(PathBuf::from("early.sh"), dir.path()).unwrap();
     assert!(!crate::launch_queue::push_scripts(vec![request]));
 
     let mut config = Config::default();
@@ -69,26 +61,22 @@ fn open_script_wake_before_window_readiness_keeps_requests_for_initial_tabs() {
     assert_eq!(app.drain_launch_requests(), 0, "the retained request drains exactly once");
 
     drop(app);
-    std::fs::remove_dir_all(dir).unwrap();
+    dir.close().unwrap();
 }
 
+/// Opening a script in a hidden, empty main window must reveal the window with its new tab.
 #[cfg(unix)]
 #[test]
 fn late_script_open_reveals_a_drained_main_window() {
     use sonicterm_types::OpenScriptRequest;
     use std::os::unix::fs::PermissionsExt;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     let _guard =
         crate::launch_queue::TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let _ = crate::launch_queue::drain();
-    let dir = std::env::temp_dir().join(format!(
-        "sonicterm-hidden-main-open-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let shell = dir.join("sh");
+    let dir = tempfile::tempdir().unwrap();
+    let shell = dir.path().join("sh");
     std::fs::write(&shell, "#!/bin/sh\nexec cat\n").unwrap();
     let mut permissions = std::fs::metadata(&shell).unwrap().permissions();
     permissions.set_mode(0o700);
@@ -101,7 +89,7 @@ fn late_script_open_reveals_a_drained_main_window() {
     app.__test_set_main_hidden(true);
     assert!(app.__test_main_hidden());
 
-    let request = OpenScriptRequest::resolve(PathBuf::from("visible.sh"), Path::new(&dir)).unwrap();
+    let request = OpenScriptRequest::resolve(PathBuf::from("visible.sh"), dir.path()).unwrap();
     assert!(!crate::launch_queue::push_scripts(vec![request]));
     assert_eq!(app.drain_launch_requests(), 1);
 
@@ -109,7 +97,7 @@ fn late_script_open_reveals_a_drained_main_window() {
     assert_eq!(app.__test_tab_count(), 1);
 
     drop(app);
-    std::fs::remove_dir_all(dir).unwrap();
+    dir.close().unwrap();
 }
 
 // ---------------------------------------------------------------------------
@@ -780,31 +768,26 @@ fn executable_and_link_launch_logs_carry_kind_and_scheme_only() {
     }
 }
 
+/// Startup scripts replace the blank tab; each later request adds one tab without replaying others.
 #[cfg(unix)]
 #[test]
 fn cold_script_requests_replace_the_blank_tab_and_late_requests_append() {
     use sonicterm_types::OpenScriptRequest;
     use std::os::unix::fs::PermissionsExt;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     let _guard =
         crate::launch_queue::TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let _ = crate::launch_queue::drain();
 
-    let dir = std::env::temp_dir().join(format!(
-        "sonicterm-cold-open-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let shell = dir.join("sh");
+    let dir = tempfile::tempdir().unwrap();
+    let shell = dir.path().join("sh");
     std::fs::write(&shell, "#!/bin/sh\nexec cat\n").unwrap();
     let mut permissions = std::fs::metadata(&shell).unwrap().permissions();
     permissions.set_mode(0o700);
     std::fs::set_permissions(&shell, permissions).unwrap();
 
-    let request =
-        |name: &str| OpenScriptRequest::resolve(PathBuf::from(name), Path::new(&dir)).unwrap();
+    let request = |name: &str| OpenScriptRequest::resolve(PathBuf::from(name), dir.path()).unwrap();
     let first = request("first.sh");
     let second = request("second.sh");
     assert!(!crate::launch_queue::push_scripts(vec![first, second]));
@@ -823,5 +806,5 @@ fn cold_script_requests_replace_the_blank_tab_and_late_requests_append() {
     assert_eq!(app.drain_launch_requests(), 0, "requests drain exactly once");
 
     drop(app);
-    std::fs::remove_dir_all(dir).unwrap();
+    dir.close().unwrap();
 }

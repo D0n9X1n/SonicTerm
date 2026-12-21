@@ -181,12 +181,7 @@ fn closing_a_child_window_cancels_its_probe_and_discards_its_late_result() {
 /// call, so the quiet window's single request queues behind it as it would on a busy host.
 #[test]
 fn quiet_hover_keeps_first_window_feedback_while_a_second_window_streams() {
-    let root = native_test_root().join(format!(
-        "sonicterm-quiet-hover-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let (scratch, root) = native_test_dir("sonicterm-quiet-hover-");
     let quiet_path = root.join("quiet.txt");
     std::fs::write(&quiet_path, b"quiet").unwrap();
     let frame_path = |index: usize| root.join(format!("frame-{index}.txt"));
@@ -272,7 +267,7 @@ fn quiet_hover_keeps_first_window_feedback_while_a_second_window_streams() {
     drop(app);
     drop(gate_release);
     worker_stopped.recv_timeout(HELD_PROBE_TIMEOUT).expect("the probe worker stops");
-    std::fs::remove_dir_all(root).unwrap();
+    scratch.close().unwrap();
 }
 
 /// Pending and displaced probe work never authorizes activation; a current result opens only
@@ -280,12 +275,7 @@ fn quiet_hover_keeps_first_window_feedback_while_a_second_window_streams() {
 #[cfg(unix)]
 #[test]
 fn only_a_validated_current_probe_authorizes_activation() {
-    let root = native_test_root().join(format!(
-        "sonicterm-pending-open-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let (scratch, root) = native_test_dir("sonicterm-pending-open-");
     std::fs::write(root.join("notes.txt"), b"notes").unwrap();
     // No worker thread runs: the test takes queued requests itself, so they stay pending.
     let (mailbox, _wake) = PathProbeMailbox::new();
@@ -343,7 +333,7 @@ fn only_a_validated_current_probe_authorizes_activation() {
     let request = opens.try_recv().expect("the validated current result dispatches one open");
     assert!(request.path.ends_with("notes.txt"));
     assert!(opens.try_recv().is_err());
-    std::fs::remove_dir_all(root).unwrap();
+    scratch.close().unwrap();
 }
 
 /// A finished check that no hover has applied yet still authorizes a click on the same cell,
@@ -353,12 +343,7 @@ fn only_a_validated_current_probe_authorizes_activation() {
 #[test]
 fn clicks_accept_a_finished_check_only_for_their_own_key() {
     for viewport_moves in [false, true] {
-        let root = native_test_root().join(format!(
-            "sonicterm-waiting-open-{}-{viewport_moves}-{}",
-            std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
+        let (scratch, root) = native_test_dir("sonicterm-waiting-open-");
         std::fs::write(root.join("notes.txt"), b"notes").unwrap();
         // No worker thread runs: the test serves the queued request itself.
         let (mailbox, _wake) = PathProbeMailbox::new();
@@ -406,6 +391,6 @@ fn clicks_accept_a_finished_check_only_for_their_own_key() {
             assert!(request.path.ends_with("notes.txt"));
             assert_eq!(Some(request.expected_decision), expected);
         }
-        std::fs::remove_dir_all(root).unwrap();
+        scratch.close().unwrap();
     }
 }

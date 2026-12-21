@@ -38,14 +38,11 @@ pub(super) fn seed_hovered_url(app: &mut App, window_id: WindowId) {
 }
 
 /// A scratch config file holding `text`, in its own directory under the temp dir.
-pub(super) fn scratch_config(case: &str, text: &str) -> std::path::PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("sonicterm-status-save-{case}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("sonicterm.toml");
+pub(super) fn scratch_config(text: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sonicterm.toml");
     std::fs::write(&path, text).unwrap();
-    path
+    (dir, path)
 }
 
 /// The ids of `resolved`'s `side` list, in order.

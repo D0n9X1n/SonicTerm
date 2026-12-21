@@ -4,18 +4,14 @@
 #![cfg(target_os = "macos")]
 
 use super::*;
-use crate::app::path_target::path_target_tests::native_test_root;
+use crate::app::path_target::path_target_tests::native_test_dir;
 use sonicterm_cfg::{config::Config, keymap::Keymap, theme::Theme};
 
 /// Trusted pane context selects the trimmed source span first; the punctuation literal opens only once it is gone.
 #[cfg(target_os = "macos")]
 #[test]
 fn app_probe_prefers_trimmed_then_literal_revealable_path() {
-    let root = native_test_root().join(format!(
-        "sonicterm-prose-path-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
+    let (scratch, root) = native_test_dir("sonicterm-prose-path-");
     let source_dir = root.join("lua/config");
     std::fs::create_dir_all(&source_dir).unwrap();
     let trimmed_path = source_dir.join("lsp.lua");
@@ -48,7 +44,7 @@ fn app_probe_prefers_trimmed_then_literal_revealable_path() {
     assert_eq!(literal.candidate.spans[0].end_col, u16::try_from(text.len()).unwrap());
     assert_eq!(literal.decision, PathOpenDecision::Openable(PathKind::File));
 
-    std::fs::remove_dir_all(root).unwrap();
+    scratch.close().unwrap();
 }
 
 /// Activation-time macOS revalidation requires the exact reveal action and kind to remain stable.
@@ -57,11 +53,8 @@ fn app_probe_prefers_trimmed_then_literal_revealable_path() {
 fn macos_reveal_revalidation_preserves_selection_after_mode_change() {
     use std::os::unix::fs::PermissionsExt;
 
-    let path = native_test_root().join(format!(
-        "sonicterm-reveal-revalidate-{}-{}-source.lua",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
+    let (scratch, root) = native_test_dir("sonicterm-reveal-revalidate-");
+    let path = root.join("source.lua");
     std::fs::write(&path, b"ordinary").unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     let decision = PathOpenDecision::Openable(PathKind::File);
@@ -71,7 +64,7 @@ fn macos_reveal_revalidation_preserves_selection_after_mode_change() {
 
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(macos_validated_open_spec(&path, decision).unwrap().args[0], "-R");
-    std::fs::remove_file(path).unwrap();
+    scratch.close().unwrap();
 }
 
 /// macOS executable mode never changes file selection into execution.
@@ -80,14 +73,11 @@ fn macos_reveal_revalidation_preserves_selection_after_mode_change() {
 fn macos_classification_reveals_executable_file() {
     use std::os::unix::fs::PermissionsExt;
 
-    let path = native_test_root().join(format!(
-        "sonicterm-macos-executable-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
+    let (scratch, root) = native_test_dir("sonicterm-macos-executable-");
+    let path = root.join("executable");
     std::fs::write(&path, b"ordinary").unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     assert_eq!(classify_macos_target(&path), PathOpenDecision::Openable(PathKind::File));
-    std::fs::remove_file(path).unwrap();
+    scratch.close().unwrap();
 }

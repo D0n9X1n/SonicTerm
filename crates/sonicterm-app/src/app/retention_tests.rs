@@ -298,17 +298,10 @@ pub(super) fn an_idle_pane_gives_back_a_budget_sized_for_a_smaller_session() {
 /// the explicit unsupported sentinel, never omission or fabricated zeroes.
 #[test]
 pub(super) fn production_sampling_persists_breadcrumbs_with_the_memory_log_switched_off() {
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "sonicterm-app-breadcrumb-sampling-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path();
     let writer = sonicterm_logging::breadcrumbs::BreadcrumbWriter::start(
-        &dir,
+        dir,
         "production-sampling",
         sonicterm_logging::breadcrumbs::BreadcrumbLimits::default(),
     )
@@ -333,7 +326,7 @@ pub(super) fn production_sampling_persists_breadcrumbs_with_the_memory_log_switc
     writer.shutdown().expect("flush breadcrumb writer");
 
     let written = std::fs::read_to_string(
-        sonicterm_logging::breadcrumbs::breadcrumb_path(&dir, "production-sampling")
+        sonicterm_logging::breadcrumbs::breadcrumb_path(dir, "production-sampling")
             .expect("breadcrumb path"),
     )
     .expect("read persisted breadcrumbs");
@@ -352,7 +345,7 @@ pub(super) fn production_sampling_persists_breadcrumbs_with_the_memory_log_switc
         "allocator state was omitted or fabricated: {written}"
     );
 
-    std::fs::remove_dir_all(dir).expect("remove breadcrumb scratch directory");
+    scratch.close().expect("remove breadcrumb scratch directory");
 }
 
 #[test]
