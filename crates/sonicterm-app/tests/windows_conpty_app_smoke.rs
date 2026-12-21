@@ -120,9 +120,9 @@ const QUERY_REPLIES: [(&str, &str, &[u8]); 7] = [
     ),
 ];
 
-/// Kitty graphics detection rows, recorded on both runtimes: Claude Code and multiplexers send
-/// images only after a graphics query earns `OK` and XTVERSION names `kitty`, and they read DA1
-/// as the end of the probe, so each row's reply shows whether the console forwards that probe.
+/// Kitty graphics detection rows, required on the packaged runtime: Claude Code and multiplexers
+/// send images only after a graphics query earns `OK` and XTVERSION names `kitty`, and they read
+/// DA1 as the end of the probe, so each reply must cross the console exactly and in order.
 const IMAGE_PROBE_REPLIES: [(&str, &str, &[u8]); 3] = [
     ("kitty-graphics-query", "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\", b"\x1b_Gi=31;OK\x1b\\"),
     (
@@ -218,11 +218,20 @@ fn cases() -> Vec<Case> {
             .input(reply())
             .input_required()
             .trailer("\x1b[?5522l"),
-        // Recorded, not required: whether each runtime forwards the image probe is evidence for
-        // the wiki's Windows image support, not a contract this smoke holds the console to.
-        Case::new(IMAGE_PROBE_REPLIES[0].0, IMAGE_PROBE_REPLIES[0].1).input(reply()),
-        Case::new(IMAGE_PROBE_REPLIES[1].0, IMAGE_PROBE_REPLIES[1].1).input(reply()),
-        Case::new(IMAGE_PROBE_REPLIES[2].0, IMAGE_PROBE_REPLIES[2].1).input(reply()),
+        // The packaged runtime must forward the image probe and its replies exactly, in order;
+        // the system runtime drops kitty APC and XTVERSION, so its rows are only recorded.
+        Case::new(IMAGE_PROBE_REPLIES[0].0, IMAGE_PROBE_REPLIES[0].1)
+            .input(reply())
+            .output_required()
+            .input_required(),
+        Case::new(IMAGE_PROBE_REPLIES[1].0, IMAGE_PROBE_REPLIES[1].1)
+            .input(reply())
+            .output_required()
+            .input_required(),
+        Case::new(IMAGE_PROBE_REPLIES[2].0, IMAGE_PROBE_REPLIES[2].1)
+            .input(reply())
+            .output_required()
+            .input_required(),
     ]
 }
 
