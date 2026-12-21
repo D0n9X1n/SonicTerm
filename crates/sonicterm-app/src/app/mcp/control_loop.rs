@@ -222,7 +222,7 @@ impl App {
     /// Scope, then the pane's run reservation: an agent run on the pane refuses every other
     /// agent write.
     // Ordering: agent_run Acquire pairs with the run's AcqRel swap and Release clear.
-    fn authorize_writable(&self, access: Access, pane_id: u64) -> Result<(), Refusal> {
+    pub(super) fn authorize_writable(&self, access: Access, pane_id: u64) -> Result<(), Refusal> {
         self.authorize_control(access, pane_id, false)?;
         let running = self
             .registry

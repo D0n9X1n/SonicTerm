@@ -31,6 +31,10 @@ const EXTRA_TOOLS: &[Tool] = &[
     Tool::new("io_tap", super::io_tap::schema, super::io_tap::call),
     Tool::new("read_cells", super::cells::schema, super::cells::call),
     Tool::new("inspect_pane", super::inspect::schema, super::inspect::call),
+    Tool::new("send_mouse", super::mouse::schema, super::mouse::call),
+    Tool::new("resize", super::resize::schema, super::resize::call),
+    Tool::new("list_actions", super::actions::list_schema, super::actions::list_call),
+    Tool::new("run_action", super::actions::run_schema, super::actions::run_call),
 ];
 
 /// List the built-in schemas in wire order, then each registered extension once.

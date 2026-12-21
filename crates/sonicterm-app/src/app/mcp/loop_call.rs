@@ -57,6 +57,12 @@ pub(crate) enum LoopCall {
         /// The keys, already parsed.
         keys: Vec<keys::KeySpec>,
     },
+    /// Parsed pane-relative pointer input for native dispatch.
+    SendMouse { pane_id: u64, events: Vec<super::mouse::PointerStep> },
+    /// A whole-window inner size in one unit system.
+    Resize { target: super::resize::Target, size: super::resize::Size },
+    /// Only scroll actions may cross this boundary.
+    RunAction { pane_id: u64, action: sonicterm_cfg::keymap::ScrollAction },
     /// Start a command at a pane's shell prompt.
     RunStart {
         /// The target pane.
@@ -128,6 +134,12 @@ pub(crate) enum LoopReply {
     /// A write queued this many bytes; `receipt` is its delivery ticket and the pane's probe, or
     /// `None` for a pane without a PTY.
     Written(usize, Option<(u64, sonicterm_io::pty::PtyDeliveryProbe)>),
+    /// The owning window applied the authorized scroll.
+    ActionRan,
+    /// Pointer delivery has completed and any held buttons have been released.
+    MouseSent,
+    /// The native window accepted the request; only the connection thread waits for the applied size.
+    Resizing(Receiver<winit::dpi::PhysicalSize<u32>>),
     /// [`LoopCall::RunStart`] started a run.
     RunStarted(Box<run::RunStarted>),
     /// [`LoopCall::ClosePane`] closed the pane.

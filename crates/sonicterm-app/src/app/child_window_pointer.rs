@@ -99,8 +99,7 @@ impl App {
                 .registry
                 .windows
                 .get(&win_id)
-                .and_then(|child| child.renderer.as_ref())
-                .and_then(|renderer| renderer.pixel_to_pane_cell(cursor_x, cursor_y));
+                .and_then(|child| child_pane_cell_at(child, cursor_x, cursor_y));
             let geometry_pane = self.registry.windows.get(&win_id).and_then(|child| {
                 let rects = App::compute_pane_rects_for(child);
                 pane_id_at_point(&rects, cursor_x, cursor_y).or_else(|| {
@@ -400,6 +399,13 @@ impl App {
                 }
             }
         }
+        #[cfg(test)]
+        if child.renderer.is_none() && child.mouse_down {
+            // mouse_down holds in a headless child, use the press viewport to resolve motion.
+            if let Some(cell) = pointer_cell {
+                child.extend_local_selection_to_cell((cell.row, cell.col));
+            }
+        }
         let Some(renderer) = child.renderer.as_mut() else {
             // When: this child has no `renderer`, so pointer pixels
             // cannot be resolved to cells or tab-bar geometry.
@@ -438,7 +444,7 @@ impl App {
     /// Begin or resolve a child-window left-button gesture according to `state`.
     pub(super) fn handle_child_left_mouse_input(
         &mut self,
-        event_loop: &ActiveEventLoop,
+        event_loop: Option<&ActiveEventLoop>,
         win_id: WindowId,
         state: ElementState,
     ) {
@@ -452,12 +458,9 @@ impl App {
                 // When: the button was `Pressed`, so tab-bar hits, pane focus
                 // and a new selection anchor are resolved here.
                 let (cursor_x, cursor_y) = (child.cursor_pos.0 as f32, child.cursor_pos.1 as f32);
-                let Some(layout) = child_tab_bar_layout(child) else {
-                    // When: this child has no `renderer`, so neither tab-bar
-                    // layout nor cell coordinates can be computed.
-                    return;
-                };
-                let tab_press = child.route_tab_press(win_id, &layout, (cursor_x, cursor_y));
+                let tab_press = child_tab_bar_layout(child).map_or(TabPress::Miss, |layout| {
+                    child.route_tab_press(win_id, &layout, (cursor_x, cursor_y))
+                });
                 if tab_press != TabPress::Miss {
                     // When: `tab_press` hit the bar, so the press belongs to the bar and never reaches the grid.
                     let _ = child;
@@ -468,17 +471,17 @@ impl App {
                     }
                     return;
                 }
-                let Some(renderer) = child.renderer.as_ref() else {
-                    // When: this child has no `renderer`, so cell coordinates cannot be computed.
+                if child.renderer.is_none() && child.test_pane_viewport.is_none() {
+                    // When: neither renderer nor test_pane_viewport can resolve a cell, do not latch a press.
                     return;
-                };
+                }
                 child.mouse_down = true;
                 child.pointer_gesture = None;
                 let (cursor_x, cursor_y) = (child.cursor_pos.0 as f32, child.cursor_pos.1 as f32);
                 let pane_rects = App::compute_pane_rects_for(child);
                 // Pane and cell must come from one renderer snapshot; app
                 // geometry is only the early-render fallback for pane id 0.
-                let pixel_target = renderer.pixel_to_pane_cell(cursor_x, cursor_y);
+                let pixel_target = child_pane_cell_at(child, cursor_x, cursor_y);
                 let geometry_pane = pane_id_at_point(&pane_rects, cursor_x, cursor_y);
                 let pointer_cell = pixel_target.and_then(|(rendered_pane, row, col)| {
                     (rendered_pane != 0).then_some(rendered_pane).or(geometry_pane).map(|pane_id| {
@@ -618,7 +621,11 @@ impl App {
                 // A plain single click in a shell prompt moves its cursor, once the selection settled.
                 self.try_prompt_click(win_id, released_gesture);
                 self.apply_tab_release(release, |app, source, index| {
-                    app.tear_out_from_child(event_loop, source, index);
+                    app.tear_out_from_child(
+                        event_loop.expect("native child tear-out"),
+                        source,
+                        index,
+                    );
                 });
             }
         }

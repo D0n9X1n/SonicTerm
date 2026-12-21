@@ -239,6 +239,14 @@ impl GpuRenderer {
 }
 
 impl GpuRenderer {
+    /// Maximum physical surface axis for new requests, or `None` while the device is stopped.
+    #[must_use]
+    pub fn surface_dimension_limit(&self) -> Option<u32> {
+        self.device_errors.gpu_work("surface_dimension_limit", || {
+            self.device.limits().max_texture_dimension_2d.min(MAX_SURFACE_DIMENSION)
+        })
+    }
+
     /// Checked resize that reports whether the surface actually changed size.
     ///
     /// `Unchanged` reconfigures nothing and keeps the retained frame; only `Changed` resizes.
@@ -505,6 +513,16 @@ impl GpuRenderer {
         !self.frame_texture_trimmed
     }
 }
+
+/// Check a requested surface against the device and renderer limits without resizing.
+#[must_use]
+pub fn surface_size_supported(width_px: u32, height_px: u32, device_limit: u32) -> bool {
+    validated_surface_size(width_px, height_px, device_limit).is_some()
+}
+
+#[cfg(test)]
+#[path = "core_surface_mcp_tests.rs"]
+mod core_surface_mcp_tests;
 
 #[cfg(test)]
 #[path = "core_surface_tests.rs"]

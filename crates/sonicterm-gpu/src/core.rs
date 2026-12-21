@@ -839,6 +839,7 @@ use surface::build_frame_texture;
 use surface::draw_retained_frame;
 use surface::frame_texture_extent;
 use surface::frame_texture_payload_bytes;
+pub use surface::surface_size_supported;
 pub(crate) use surface::validated_surface_size;
 pub use surface::ResizeOutcome;
 use surface::MAX_SURFACE_BYTES;

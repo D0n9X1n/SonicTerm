@@ -12,6 +12,7 @@ impl ApplicationHandler<UserEvent> for App {
         let _dispatch = self.frame_dispatch_scope();
         self.note_frame_user_wake();
         let started = self.frame_clock_start();
+        let event_loop = Some(event_loop);
         self.do_user_event(event_loop, event);
         self.after_dispatch();
         self.note_frame_dispatch(frame_counters::DispatchKind::UserEvent, started);
@@ -37,6 +38,7 @@ impl ApplicationHandler<UserEvent> for App {
             // the gate is on, a redraw is counted and takes its panes' pending flushes.
             self.note_redraw_requested(win_id);
         }
+        let event_loop = Some(event_loop);
         self.do_window_event(event_loop, win_id, event);
         if !drawing {
             // Focus and overlay edits belong to the event that changed them, never a presentation.

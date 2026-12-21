@@ -114,7 +114,15 @@ impl App {
         }
     }
 
-    pub(super) fn do_user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+    pub(super) fn do_user_event(&mut self, event_loop: Option<&ActiveEventLoop>, event: UserEvent) {
+        if event == UserEvent::McpPointer {
+            // When: McpPointer arrives, feed the same window dispatcher as native input, without nesting another user turn.
+            super::mcp::mouse::dispatch_pointer(self, |app, owner, input| {
+                app.do_window_event(event_loop, owner, input)
+            });
+            return;
+        }
+        let event_loop = event_loop.expect("only pointer replay can run without a native loop");
         match event {
             UserEvent::MenuAction => self.drain_menubar_actions(event_loop),
             UserEvent::OpenScripts => {
@@ -233,6 +241,7 @@ impl App {
                 );
             }
             UserEvent::McpRequest => self.drain_mcp_requests(),
+            UserEvent::McpPointer => unreachable!("pointer wake handled above"),
             UserEvent::RuntimeSmokeTimeout => {
                 // When: `event` is `RuntimeSmokeTimeout`, classify the boundary before exiting.
                 if self.handle_runtime_smoke_timeout() {

@@ -232,6 +232,11 @@ impl App {
                     self.begin_capture(&shared, request);
                     return;
                 }
+                if let LoopCall::SendMouse { pane_id, .. } = request.call {
+                    // When: SendMouse requires native callbacks, transfer its one-shot sender to the pointer wake.
+                    super::mouse::queue(self, &shared, request, pane_id);
+                    return;
+                }
                 let reply = self.answer_mcp_request(&shared, &request);
                 // A full or disconnected reply channel means the waiter already gave up.
                 let _ = request.reply.try_send(reply);
@@ -300,6 +305,15 @@ impl App {
                 self.mcp_send_text(access, *pane_id, text, *submit)
             }
             LoopCall::SendKeys { pane_id, keys } => self.mcp_send_keys(access, *pane_id, keys),
+            LoopCall::RunAction { pane_id, action } => {
+                super::actions::run(self, access, *pane_id, *action)
+            }
+            LoopCall::Resize { target, size } => {
+                super::resize::submit(self, access, *target, *size, request.deadline)
+            }
+            LoopCall::SendMouse { .. } => {
+                LoopReply::Refused("unavailable", "pointer input requires native dispatch".into())
+            }
             LoopCall::RunStart { pane_id, command } => {
                 self.mcp_run_start(access, *pane_id, command)
             }

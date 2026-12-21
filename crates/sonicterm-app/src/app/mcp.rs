@@ -22,6 +22,16 @@ use winit::event_loop::EventLoopProxy;
 
 use super::UserEvent;
 
+#[path = "mcp/actions.rs"]
+mod actions;
+#[cfg(test)]
+#[path = "mcp_input_tests.rs"]
+mod input_tests;
+#[path = "mcp/mouse.rs"]
+pub(in crate::app) mod mouse;
+#[path = "mcp/resize.rs"]
+pub(in crate::app) mod resize;
+
 #[path = "mcp/agent_notices.rs"]
 mod agent_notices;
 #[path = "mcp/agents.rs"]

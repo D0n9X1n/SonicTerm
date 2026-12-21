@@ -170,7 +170,7 @@ impl App {
     /// Route child-local presentation and pointer events after shared source-window input dispatch.
     pub(super) fn handle_child_window_event(
         &mut self,
-        event_loop: &ActiveEventLoop,
+        event_loop: Option<&ActiveEventLoop>,
         win_id: WindowId,
         event: WindowEvent,
     ) {
@@ -188,7 +188,7 @@ impl App {
                 // A missing child has no frame to draw, so skip building its broadcast set.
                 let broadcast_participants = self.broadcast_participants();
                 self.handle_child_redraw_requested(
-                    event_loop,
+                    event_loop.expect("native child redraw"),
                     win_id,
                     process_privileged,
                     was_dirty,
@@ -212,7 +212,9 @@ impl App {
             } => {
                 // When: a left `MouseInput` press arrives, so the titlebar band, notification,
                 // scrollbar, splitter and URL hit-tests run before pane input.
-                if self.route_band_left_input(event_loop, win_id, ElementState::Pressed) {
+                if event_loop.is_some_and(|event_loop| {
+                    self.route_band_left_input(event_loop, win_id, ElementState::Pressed)
+                }) {
                     // When: route_band_left_input took the press for a caption button, an edge or
                     // empty band space.
                     return;
@@ -253,7 +255,7 @@ impl App {
                 // been previously drained/hidden, nothing is alive
                 // anymore — exit the loop.
                 if self.should_exit() {
-                    event_loop.exit();
+                    event_loop.expect("native child close").exit();
                 }
             }
             WindowEvent::Resized(size)
@@ -263,6 +265,7 @@ impl App {
                 // IME cursor area even if (row, col) is unchanged, else the OS
                 // candidate window stays at the pre-resize pixel location.
                 child.ime_cursor_throttle.reset();
+                super::mcp::resize::applied(self, win_id, size);
                 // Topology completion owns the resize request, including on reveal.
                 if self.is_about_window(win_id) {
                     self.relayout_about_if_resized();

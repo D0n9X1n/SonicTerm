@@ -38,8 +38,8 @@ pub(super) fn real_pty_winit_drop_turns_batch_each_window() {
             let submitted = PtySubmissions::start();
             app.wait_for_input_queues();
             for (window, _) in windows {
-                app.do_window_event(event_loop, window, WindowEvent::DroppedFile("a".into()));
-                app.do_window_event(event_loop, window, WindowEvent::DroppedFile("b".into()));
+                app.do_window_event(Some(event_loop), window, WindowEvent::DroppedFile("a".into()));
+                app.do_window_event(Some(event_loop), window, WindowEvent::DroppedFile("b".into()));
             }
             assert!(submitted.take().is_empty(), "DroppedFile must wait until about_to_wait");
             app.do_about_to_wait(event_loop);
@@ -48,9 +48,13 @@ pub(super) fn real_pty_winit_drop_turns_batch_each_window() {
             assert_eq!(writes, windows.map(|(_, pane)| (pane, b"\"a\" \"b\"".to_vec())));
             app.wait_for_input_queues();
             for (window, _) in windows {
-                app.do_window_event(event_loop, window, WindowEvent::DroppedFile("valid".into()));
                 app.do_window_event(
-                    event_loop,
+                    Some(event_loop),
+                    window,
+                    WindowEvent::DroppedFile("valid".into()),
+                );
+                app.do_window_event(
+                    Some(event_loop),
                     window,
                     WindowEvent::DroppedFile("invalid\npath".into()),
                 );
