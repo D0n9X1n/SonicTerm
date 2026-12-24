@@ -68,7 +68,9 @@ writer records why under the admission lock, so no later admission succeeds
 unrecorded: a native `write_all` or `flush` error is `Failed`, and every write
 admitted after the last completion is reported lost; cancellation and an
 intentional close are `Stopped`. The status line's `input` segment reads this
-progress.
+progress. The queued-byte count is charged, and refunded for a refused send,
+under the same lock, and the writer clears it as it records its end, so the count
+returns to exactly zero once the writer has stopped.
 
 While a shown status line lists `out`, the VT worker adds each received chunk's
 length to the pane's output byte counter, one `Relaxed` add beside the flush
@@ -198,7 +200,10 @@ a 500 ms deadline. Unix kills the child session and rechecks descendants before
 reaping the leader, so a reused process or session id is not signalled. The
 membership check skips zombies, which need no signal: Linux reads `/proc` state
 and macOS reads the kernel process state; an unreadable macOS state keeps the
-member. After the last bounded signal/wait attempt, a fresh membership check
+member. Linux reads the `/proc` record as bytes, because the kernel can cut a
+command name inside a character. A member whose record is missing (`ENOENT`) or
+whose process was reaped during the read (`ESRCH`) is gone; any other read error
+is reported and never counts as finished cleanup. After the last bounded signal/wait attempt, a fresh membership check
 confirms completion; a remaining-member error includes the observed process
 IDs. On macOS it also gives each member's parent pid, process group, kernel
 state, in-exit flag, and command, read when the error is built rather than

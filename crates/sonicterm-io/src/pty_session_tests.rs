@@ -468,9 +468,89 @@ fn macos_process_state_reads_zombies_and_root_owned_members() {
 #[test]
 fn linux_proc_stat_treats_zombie_and_dead_members_as_terminated() {
     // Protect session cleanup from waiting on non-runnable descendants that container PID 1 has not reaped.
-    assert_eq!(linux_proc_stat_is_active("41 (sleep worker) R 1 2 3"), Some(true));
-    assert_eq!(linux_proc_stat_is_active("42 (sleep worker) Z 1 2 3"), Some(false));
-    assert_eq!(linux_proc_stat_is_active("43 (name with ) inside) X 1 2 3"), Some(false));
-    assert_eq!(linux_proc_stat_is_active("44 (name with ) inside) x 1 2 3"), Some(false));
-    assert_eq!(linux_proc_stat_is_active("malformed"), None);
+    assert_eq!(linux_proc_stat_is_active(b"41 (sleep worker) R 1 2 3"), Some(true));
+    assert_eq!(linux_proc_stat_is_active(b"42 (sleep worker) Z 1 2 3"), Some(false));
+    assert_eq!(linux_proc_stat_is_active(b"43 (name with ) inside) X 1 2 3"), Some(false));
+    assert_eq!(linux_proc_stat_is_active(b"44 (name with ) inside) x 1 2 3"), Some(false));
+    assert_eq!(linux_proc_stat_is_active(b"malformed"), None);
+}
+
+/// A command name is bytes the kernel may cut inside a character, and it may hold `) `: neither
+/// hides the state that follows it, and a record without a state stays unknown.
+#[test]
+fn linux_proc_stat_reads_names_that_are_not_text() {
+    for (state, active) in
+        [("R", true), ("S", true), ("D", true), ("Z", false), ("X", false), ("x", false)]
+    {
+        for name in [b"xxxxxxxxxxxxxx\xc3".as_slice(), b"\xff) Z (\xfe", b") ) "] {
+            let stat = [b"41 (".as_slice(), name, b") ", state.as_bytes(), b" 1 2 3"].concat();
+            assert_eq!(linux_proc_stat_is_active(&stat), Some(active), "{name:?} {state}");
+        }
+    }
+    assert_eq!(linux_proc_stat_is_active(b"41 (\xff) "), None);
+    assert_eq!(linux_proc_stat_is_active(b""), None);
+}
+
+/// A listed member that vanished before its record was read is gone, whichever errno says so; a
+/// read that failed for another reason stays an error, never a finished cleanup.
+#[cfg(unix)]
+#[test]
+fn linux_stat_read_separates_a_gone_member_from_an_unreadable_one() {
+    let failed_read =
+        |errno: i32| linux_stat_read_is_active(Err(std::io::Error::from_raw_os_error(errno)));
+    assert!(!failed_read(libc::ENOENT).unwrap());
+    assert!(!failed_read(libc::ESRCH).unwrap());
+    for errno in [libc::EACCES, libc::EPERM, libc::EIO] {
+        assert_eq!(failed_read(errno).unwrap_err().raw_os_error(), Some(errno));
+    }
+    assert!(linux_stat_read_is_active(Ok(b"malformed".to_vec())).unwrap());
+    assert!(linux_stat_read_is_active(Ok(b"41 (\xc3) S 1".to_vec())).unwrap());
+    assert!(!linux_stat_read_is_active(Ok(b"41 (\xc3) Z 1".to_vec())).unwrap());
+}
+
+/// Closing a pane kills a member that ignores the hangup, left the shell's process group and has a
+/// name the kernel cut inside a character.
+#[cfg(target_os = "linux")]
+#[test]
+fn teardown_kills_a_member_whose_name_is_not_text() {
+    use std::time::Instant;
+
+    let directory = tempfile::tempdir().expect("create a scratch directory");
+    // The kernel keeps 15 bytes of the name it executes, so this link's name loses half of `é`.
+    let member_shell = directory.path().join("xxxxxxxxxxxxxx\u{e9}");
+    std::os::unix::fs::symlink("/bin/sh", &member_shell).expect("link the member's shell");
+    // `set -m` gives the background job its own process group, out of reach of the group signal.
+    let script =
+        "trap '' HUP; set -m; \"$0\" -c 'echo __MEMBER_$$_; while :; do sleep 1; done' & wait";
+    let args = ["-c", script, member_shell.to_str().unwrap()].map(str::to_owned);
+    let pty = PtyHandle::spawn_with_args("/bin/sh", &args, 80, 24).expect("spawn shell");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut output = String::new();
+    let member = loop {
+        assert!(Instant::now() < deadline, "the member never reported its pid: {output:?}");
+        if let Ok(chunk) = pty.out_rx.recv_timeout(Duration::from_millis(100)) {
+            output.push_str(&String::from_utf8_lossy(&chunk));
+        }
+        let reported = output.split_once("__MEMBER_").and_then(|(_, rest)| rest.split_once('_'));
+        if let Some((pid, _)) = reported {
+            break pid.parse::<u32>().expect("numeric member pid");
+        }
+    };
+    let stat = std::fs::read(format!("/proc/{member}/stat")).expect("read the member's record");
+    assert!(std::str::from_utf8(&stat).is_err(), "the fixture needs a cut name: {stat:?}");
+    let group =
+        // SAFETY: `member` is this test's own live process; `getpgid` only reads its group.
+        unsafe { libc::getpgid(member as libc::pid_t) };
+    assert_eq!(group, member as libc::pid_t, "the member leads its own process group");
+    drop(pty);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while unix_process_is_active(member).expect("probe the member") && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let survived = unix_process_is_active(member).expect("final probe");
+    if survived {
+        // SAFETY: `member` is this test's own process and still runs, so a failure must not leak it.
+        unsafe { libc::kill(member as libc::pid_t, libc::SIGKILL) };
+    }
+    assert!(!survived, "the member outlived its pane");
 }

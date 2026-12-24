@@ -498,7 +498,7 @@ fn failed_writer_reports_every_admitted_write_lost() {
     assert_eq!(sender.input_progress(), lost, "a refused admission changes nothing");
 
     let stopped = PtyWriterProgress::new();
-    stopped.record_terminal(TERMINAL_STOPPED);
+    stopped.record_terminal(TERMINAL_STOPPED, &AtomicUsize::new(0));
     assert_eq!(stopped.input_progress(), PtyInputProgress::Terminal { failed: false, lost: 0 });
 }
 

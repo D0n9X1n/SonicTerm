@@ -327,7 +327,7 @@ fn delivery_receipts_cross_the_old_u32_boundary() {
     assert_eq!(probe.status(ticket), PtyDelivery::Written);
     try_queue_pty_input((&tx, &AtomicUsize::new(0)), &progress, b"b".to_vec(), true).unwrap();
     let later = crate::pty::last_admitted_ticket();
-    progress.record_terminal(TERMINAL_FAILED_WRITE);
+    progress.record_terminal(TERMINAL_FAILED_WRITE, &AtomicUsize::new(0));
     assert_eq!(probe.status(later), PtyDelivery::Failed);
     assert_eq!(probe.status(ticket), PtyDelivery::Written, "what was written stays written");
 }
@@ -356,7 +356,7 @@ fn a_ticket_belongs_to_the_admitting_write() {
     assert_eq!(crate::pty::last_admitted_ticket(), mine, "another thread's admission left it");
     // A completes; the writer then fails on B. A is still written.
     progress.input_completed.fetch_add(1, Ordering::Release);
-    progress.record_terminal(TERMINAL_FAILED_WRITE);
+    progress.record_terminal(TERMINAL_FAILED_WRITE, &AtomicUsize::new(0));
     assert_eq!(probe.status(mine), PtyDelivery::Written);
     assert_eq!(probe.status(other), PtyDelivery::Failed);
 }
@@ -374,9 +374,76 @@ fn a_completion_racing_the_writer_end_is_written() {
     crate::pty::BETWEEN_STATUS_LOADS.set(Some(Box::new(move || {
         // The writer flushes the message and then records its end.
         racing.input_completed.fetch_add(1, Ordering::Release);
-        racing.record_terminal(TERMINAL_FAILED_WRITE);
+        racing.record_terminal(TERMINAL_FAILED_WRITE, &AtomicUsize::new(0));
     })));
     let status = probe.status(ticket);
     crate::pty::BETWEEN_STATUS_LOADS.set(None);
     assert_eq!(status, PtyDelivery::Written);
+}
+
+/// A send that waits for admission while the writer ends is refused with its bytes and leaves the
+/// queued-byte count at zero: a charge or refund outside the admission lock would land after the
+/// writer cleared the count.
+#[test]
+fn a_send_racing_the_writer_end_leaves_no_queued_bytes() {
+    let (tx, rx) = pty_input_channel();
+    let queued = AtomicUsize::new(0);
+    let seen = Arc::new(AtomicBool::new(false));
+    let progress = PtyWriterProgress::with_input_seen(Some(seen.clone()));
+    std::thread::scope(|scope| {
+        // The writer's end, step by step: it takes the lock first, so the send below must wait.
+        let ending = progress.admission.lock();
+        let send =
+            scope.spawn(|| try_queue_pty_input((&tx, &queued), &progress, vec![b'x'; 9], true));
+        // `input_seen` is marked right before admission, so the send now waits for the lock.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !seen.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        progress.terminal.store(TERMINAL_STOPPED, Ordering::Release);
+        queued.store(0, Ordering::Relaxed);
+        drop(ending);
+        let refused = send.join().unwrap();
+        assert!(
+            matches!(refused, Err(PtyInputError::WriterDisconnected(bytes)) if bytes.len() == 9)
+        );
+    });
+    assert!(seen.load(Ordering::SeqCst), "the send reached admission");
+    assert_eq!(queued.load(Ordering::Relaxed), 0);
+    assert!(rx.is_empty());
+}
+
+/// Producers racing the drain and the writer's end never move the count past what the queue can
+/// hold, and it ends at exactly zero with messages still queued.
+#[test]
+fn concurrent_sends_and_the_writer_end_keep_the_queued_bytes_exact() {
+    const MESSAGE_BYTES: usize = 7;
+    // One charged send beside a full queue, and one message taken but not yet discounted.
+    const MOST_BYTES: usize = (PTY_INPUT_QUEUE_CAPACITY + 2) * MESSAGE_BYTES;
+    for _ in 0..50 {
+        let (tx, rx) = pty_input_channel();
+        let queued = AtomicUsize::new(0);
+        let progress = PtyWriterProgress::new();
+        let most_seen = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| loop {
+                    let message = vec![b'x'; MESSAGE_BYTES];
+                    let sent = try_queue_pty_input((&tx, &queued), &progress, message, true);
+                    if matches!(sent, Err(PtyInputError::WriterDisconnected(_))) {
+                        break;
+                    }
+                    most_seen.fetch_max(queued.load(Ordering::Relaxed), Ordering::Relaxed);
+                });
+            }
+            for _ in 0..20 {
+                // The writer's own accounting: a message it takes leaves the count.
+                let bytes = rx.recv().unwrap();
+                queued.fetch_sub(bytes.len(), Ordering::Relaxed);
+            }
+            progress.record_terminal(TERMINAL_STOPPED, &queued);
+        });
+        assert!(most_seen.load(Ordering::Relaxed) <= MOST_BYTES, "{most_seen:?}");
+        assert_eq!(queued.load(Ordering::Relaxed), 0);
+    }
 }
