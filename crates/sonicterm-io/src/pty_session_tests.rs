@@ -509,12 +509,33 @@ fn linux_stat_read_separates_a_gone_member_from_an_unreadable_one() {
 }
 
 /// Closing a pane kills a member that ignores the hangup, left the shell's process group and has a
-/// name the kernel cut inside a character.
+/// name the kernel cut inside a character. The fixture adopts orphans, which would affect every
+/// other test, so it runs in a process of its own.
 #[cfg(target_os = "linux")]
 #[test]
 fn teardown_kills_a_member_whose_name_is_not_text() {
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args(["--exact", "pty::pty_session::pty_session_tests::cut_name_member_fixture"])
+        .args(["--ignored", "--test-threads", "1", "--nocapture"])
+        .output()
+        .expect("run the fixture");
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && report.contains("1 passed"), "{output:?}");
+}
+
+/// The body of [`teardown_kills_a_member_whose_name_is_not_text`].
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "run in its own process by teardown_kills_a_member_whose_name_is_not_text"]
+fn cut_name_member_fixture() {
     use std::time::Instant;
 
+    // The member's parent dies with the pane. A container's first process may never reap orphans,
+    // so this process adopts the member and reaps it.
+    let adopted =
+        // SAFETY: PR_SET_CHILD_SUBREAPER takes one integer and changes only this test's own process.
+        unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) };
+    assert_eq!(adopted, 0, "adopt orphans: {}", std::io::Error::last_os_error());
     let directory = tempfile::tempdir().expect("create a scratch directory");
     // The kernel keeps 15 bytes of the name it executes, so this link's name loses half of `é`.
     let member_shell = directory.path().join("xxxxxxxxxxxxxx\u{e9}");
@@ -555,10 +576,15 @@ fn teardown_kills_a_member_whose_name_is_not_text() {
     let started = start_time(&stat).expect("the member's start time");
     // Gone means exited and reaped: a zombie keeps its record and start time. An unreadable record
     // is an error, never proof that the member is gone.
-    let member_exists = || match std::fs::read(format!("/proc/{member}/stat")) {
-        Ok(record) => start_time(&record).as_ref() == Some(&started),
-        Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => false,
-        Err(error) => panic!("read the member's record: {error}"),
+    let member_exists = || {
+        // SAFETY: a null status is allowed, and WNOHANG reaps `member` only if it is this
+        // process's own exited child; until it is adopted the call fails and changes nothing.
+        unsafe { libc::waitpid(member as libc::pid_t, std::ptr::null_mut(), libc::WNOHANG) };
+        match std::fs::read(format!("/proc/{member}/stat")) {
+            Ok(record) => start_time(&record).as_ref() == Some(&started),
+            Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => false,
+            Err(error) => panic!("read the member's record: {error}"),
+        }
     };
     let gone_within = |limit: Duration| {
         let deadline = Instant::now() + limit;
