@@ -519,10 +519,15 @@ fn teardown_kills_a_member_whose_name_is_not_text() {
     // The kernel keeps 15 bytes of the name it executes, so this link's name loses half of `é`.
     let member_shell = directory.path().join("xxxxxxxxxxxxxx\u{e9}");
     std::os::unix::fs::symlink("/bin/sh", &member_shell).expect("link the member's shell");
+    // Nothing ever writes to this pipe, so opening it blocks the member without a child of its own.
+    let blocker = directory.path().join("blocker");
+    let made = std::process::Command::new("mkfifo").arg(&blocker).status().expect("run mkfifo");
+    assert!(made.success(), "create the pipe the member blocks on");
     // `set -m` gives the background job its own process group, out of reach of the group signal.
     let script =
-        "trap '' HUP; set -m; \"$0\" -c 'echo __MEMBER_$$_; while :; do sleep 1; done' & wait";
-    let args = ["-c", script, member_shell.to_str().unwrap()].map(str::to_owned);
+        "trap '' HUP; set -m; \"$0\" -c 'echo __MEMBER_$$_; read -r line < \"$1\"' \"$0\" \"$1\" & wait";
+    let args = ["-c", script, member_shell.to_str().unwrap(), blocker.to_str().unwrap()]
+        .map(str::to_owned);
     let pty = PtyHandle::spawn_with_args("/bin/sh", &args, 80, 24).expect("spawn shell");
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut output = String::new();
@@ -548,23 +553,27 @@ fn teardown_kills_a_member_whose_name_is_not_text() {
         String::from_utf8_lossy(fields).split_whitespace().nth(19).map(str::to_owned)
     };
     let started = start_time(&stat).expect("the member's start time");
-    // An unreadable record is an error here, never proof that the member is gone.
-    let member_runs = || {
-        let record = std::fs::read(format!("/proc/{member}/stat"));
-        let same_process =
-            record.as_ref().map_or(true, |record| start_time(record).as_ref() == Some(&started));
-        linux_stat_read_is_active(record).expect("read the member's record") && same_process
+    // Gone means exited and reaped: a zombie keeps its record and start time. An unreadable record
+    // is an error, never proof that the member is gone.
+    let member_exists = || match std::fs::read(format!("/proc/{member}/stat")) {
+        Ok(record) => start_time(&record).as_ref() == Some(&started),
+        Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => false,
+        Err(error) => panic!("read the member's record: {error}"),
     };
-    assert!(member_runs(), "the member runs until its pane closes");
+    let gone_within = |limit: Duration| {
+        let deadline = Instant::now() + limit;
+        while member_exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        !member_exists()
+    };
+    assert!(member_exists(), "the member runs until its pane closes");
     drop(pty);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while member_runs() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let survived = member_runs();
+    let survived = !gone_within(Duration::from_secs(5));
     if survived {
         // SAFETY: `member` still has its start time, so it is this test's own process and must not leak.
         unsafe { libc::kill(member as libc::pid_t, libc::SIGKILL) };
+        assert!(gone_within(Duration::from_secs(5)), "the member was never reaped");
     }
     assert!(!survived, "the member outlived its pane");
 }
