@@ -42,7 +42,9 @@ cargo test -p sonicterm-ui
   a coherent right-edge frame is stripped only across hard breaks.
 - Quick select scans only the displayed viewport (`QuickSelectState::from_viewport`, given the
   pane's resolved view top), history included when scrolled back; hint rows stay
-  scrollback-absolute and hint columns are grid columns. Copy-mode word navigation and search
+  scrollback-absolute and hint columns are grid columns. Rows carrying the automatic-wrap mark join
+  into one line for the scan; a URL that reaches the end of a line continuing below the view gets
+  no hint, and a hidden row's text is never read. Copy-mode word navigation and search
   read history by design.
 - Keep localized labels and command labels in sync when adding actions.
 - Tab widths come from `TabBar::refresh_content_widths`, which the renderer

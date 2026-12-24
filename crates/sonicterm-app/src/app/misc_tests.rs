@@ -127,6 +127,19 @@ fn real_pty_paste_keeps_mixed_bracketed_destinations() {
             (peer, b"paste".to_vec()),
         ]
     );
+
+    // Text holding a paste guard is refused only where the guard would end the paste; the plain
+    // destinations still take it, and the notice counts the refusal without quoting the text.
+    let text = "secret\x1b[201~\nrun";
+    app.__test_set_memory_clipboard(text);
+    app.wait_for_input_queues();
+    app.paste_clipboard_for_kind(kind);
+    let expected = [source, peer].map(|pane| (pane, text.as_bytes().to_vec()));
+    assert_eq!(submitted.take(), expected);
+    assert_eq!(
+        app.registry.windows[&source_window].notification.as_ref().unwrap().message,
+        "Paste refused for 1 of 3 destinations: EmbeddedPasteGuard (destinations: 1)"
+    );
 }
 
 /// All four source/receiver guard combinations apply to clipboard text in main, child, Tab, and AllTabs routes.
@@ -890,7 +903,12 @@ fn new_window_shares_the_main_renderer_device() {
         let added: Vec<WindowId> =
             app.registry.windows.keys().copied().filter(|id| *id != main).collect();
         assert_eq!(added.len(), 1, "New Window must add exactly one window");
-        let child = app.registry.windows[&added[0]].renderer.as_ref().expect("New Window renderer");
+        let state = &app.registry.windows[&added[0]];
+        let child = state.renderer.as_ref().expect("New Window renderer");
+        // The record, the renderer and the native window agree before any scale-change event.
+        // The renderer keeps the scale as `f32`, so a fractional native scale is compared as one.
+        let native_scale = state.window.as_ref().unwrap().scale_factor() as f32;
+        assert_eq!([state.dpi_scale as f32, child.scale_factor()], [native_scale; 2]);
         assert!(
             child.shares_device_with(app.main_renderer().unwrap()),
             "New Window opened a second GPU device instead of sharing the main one"

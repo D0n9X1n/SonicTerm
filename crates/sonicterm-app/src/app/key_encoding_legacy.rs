@@ -423,11 +423,8 @@ pub(super) fn encode_functional_legacy(
 ) -> Vec<u8> {
     match encoding {
         FunctionalEncoding::Letter(final_byte) if mods.is_empty() => {
-            let prefix = if application_mode || matches!(final_byte, 'P' | 'Q' | 'R' | 'S') {
-                "\x1bO"
-            } else {
-                "\x1b["
-            };
+            let prefix =
+                if application_mode || matches!(final_byte, 'P'..='S') { "\x1bO" } else { "\x1b[" };
             format!("{prefix}{final_byte}").into_bytes()
         }
         FunctionalEncoding::Letter(final_byte) => {

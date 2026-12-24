@@ -107,6 +107,12 @@ authorization. A pane's environment is fixed when the pane opens, so a pane
 opened before the server started has no `SONICTERM_CONTROL`; the bridge then
 falls back to the endpoint directory.
 
+On Windows, bridges that start at the same moment can find the control pipe busy
+with another client. The bridge then waits for the next pipe instance, for at
+most 5 seconds in all, and reports a busy pipe if none becomes free. A busy pipe
+is still a live endpoint, so it never sends the bridge to another instance. Every
+other connection error ends the bridge at once.
+
 Before sending any byte, the bridge checks that the server runs as the same
 user: the peer uid on macOS and Linux, the server process's token SID on
 Windows. It exits with 2 for a usage error, 1 when it finds no endpoint or
@@ -363,7 +369,7 @@ the event loop when they run:
 | Tool | What it does |
 | --- | --- |
 | `create_pane` | Opens a helper beside a pane: a split to its right or below, or a new tab in its window. Focus does not move. With `argv` the program runs directly and the pane stays open after it exits, so `wait_for` with `exit` and `read_pane` can read how it ended. A new tab without a title, or with a blank one, is named at once by that program's file name, else `shell`. |
-| `send_text` | Types text, as a bracketed paste when the program asked for one; `submit` adds Enter. At most 64 KiB. Reports `delivery`: `written` once the pane's writer wrote and flushed it to the PTY within 250 ms (never proof the program read it), `queued` if it was still waiting, `failed` if the writer stopped first. |
+| `send_text` | Types text, as a bracketed paste when the program asked for one; `submit` adds Enter. At most 64 KiB. Text that holds a bracketed-paste marker is refused with `invalid_arguments` when the program asked for bracketed paste. Reports `delivery`: `written` once the pane's writer wrote and flushed it to the PTY within 250 ms (never proof the program read it), `queued` if it was still waiting, `failed` if the writer stopped first. |
 | `send_keys` | Sends named keys (`Enter`, `Tab`, `Escape`, arrows, `Home`, `End`, `PageUp`, `PageDown`, `F1`–`F12`, a single character), each optionally with `Ctrl+`, `Alt+` or `Shift+`, encoded for the pane's keyboard mode. At most 64 keys; one unknown name sends nothing. Reports `delivery` as `send_text` does. |
 | `send_mouse` | Sends 1 to 64 `events` to `pane_id` with the same write checks as `send_text`. The pane must be drawn (`not_visible`) and its window must have no palette, picker or other input overlay (`overlay_open`). |
 | `resize` | Select one window by `window_index` or `pane_id`. Requires control of every pane in every tab, including hidden panes. Give its physical inner `width_px` and `height_px`, or `cols` and `rows` if the active tab has no splits. |

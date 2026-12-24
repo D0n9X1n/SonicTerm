@@ -115,16 +115,13 @@ pub(super) fn spawn_writer_thread(
                 progress.in_flight_bytes.store(0, Ordering::Relaxed);
                 progress.operation.store(0, Ordering::Relaxed);
             }
-            // Recorded before the queue drops, so no admission succeeds unrecorded after this point.
-            progress.record_terminal(exit);
+            // Recorded before the queue drops, so no admission succeeds unrecorded after this point,
+            // and the messages left in it stop counting as held.
+            progress.record_terminal(exit, &queued_bytes);
             // Reader lifetime, not surviving producer clones, owns pending spill storage.
             drop(replies);
             progress.in_flight_bytes.store(0, Ordering::Relaxed);
             progress.operation.store(3, Ordering::Relaxed);
-            // Nothing will drain the queue again. Anything still in it is
-            // released when the channel drops, so the figure must not keep
-            // reporting it as held.
-            queued_bytes.store(0, Ordering::Relaxed);
             let _ = done_tx.send(());
         })
         // PANIC: see `spawn_reader_thread` rationale above — OS-level

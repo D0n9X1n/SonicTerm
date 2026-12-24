@@ -414,7 +414,7 @@ mod window_event;
 mod window_keyboard;
 mod window_pointer;
 mod window_registry;
-use window_registry::{next_synthetic_child_window_id, window_dpi, window_geom};
+use window_registry::{initial_dpi_scale, next_synthetic_child_window_id, window_dpi, window_geom};
 pub use window_registry::{synthetic_main_window_id, FrontmostKind};
 mod window_setup;
 mod window_state;

@@ -457,7 +457,14 @@ fn wheel_route_parser_tracking_resets_restore_screen_fallback() {
 fn sgr_wheel_up_is_button_64() {
     // col=5, row=3, one tick up → ESC[<64;5;3M
     assert_eq!(
-        wheel_report_bytes(sonicterm_vt::vt::MouseFormat::Sgr, true, (2, 4), (0, 0), 1),
+        wheel_report_bytes(
+            sonicterm_vt::vt::MouseFormat::Sgr,
+            true,
+            ModifiersState::empty(),
+            (2, 4),
+            (0, 0),
+            1
+        ),
         b"\x1b[<64;5;3M".to_vec()
     );
 }

@@ -514,8 +514,10 @@ impl FreeTypeRasterizer {
         // A COLRv1 glyph's ClipBox is optional: without one the graph rasterizes unclipped.
         let clip_box = face.get_color_glyph_clip_box(glyph_pos);
         log::trace!("got clip_box: {clip_box:?}");
-        let mut walker = Walker { load_flags, face: &mut face, ops: vec![] };
-        walker.walk_paint(paint, 0)?;
+        let mut walker = Walker::new(load_flags, &mut face);
+        walker
+            .walk_paint(paint, 0)
+            .with_context(|| format!("COLRv1 paint graph of glyph {glyph_pos}"))?;
 
         log::trace!("ops: {:#?}", walker.ops);
 
@@ -529,16 +531,51 @@ impl FreeTypeRasterizer {
 #[path = "freetype_tests.rs"]
 mod freetype_tests;
 
+#[cfg(test)]
+#[path = "freetype_graph_tests.rs"]
+mod freetype_graph_tests;
+
+/// Deepest nesting of paints one glyph may use. A font's paint graph can refer to itself, and the
+/// walk recurses per level, so the depth is bounded before each paint is read.
+const MAX_PAINT_DEPTH: usize = 64;
+
+/// Most work one glyph's walk may record: one unit per paint visited, contour segment and gradient
+/// stop. A shallow graph can still reach one child through very many paths, and each visit copies
+/// what the child draws, so depth alone would not bound the memory or the time.
+const MAX_PAINT_WORK: usize = 1 << 18;
+
+/// Turns one glyph's COLRv1 paint graph into flat paint operations.
+///
+/// Paints may be shared between branches, so visits are bounded rather than remembered. A walk that
+/// passes a limit fails, and its operations are dropped with it, never drawn in part.
 struct Walker<'a> {
     load_flags: FT_Int32,
     face: &'a mut crate::ftwrap::Face,
     ops: Vec<PaintOp>,
+    work: usize,
 }
 
 impl<'a> Walker<'a> {
+    fn new(load_flags: FT_Int32, face: &'a mut crate::ftwrap::Face) -> Self {
+        Self { load_flags, face, ops: vec![], work: 0 }
+    }
+
+    /// Count `units` more work, failing once the glyph has used more than [`MAX_PAINT_WORK`].
+    fn spend(&mut self, units: usize) -> anyhow::Result<()> {
+        self.work = self.work.saturating_add(units);
+        if self.work > MAX_PAINT_WORK {
+            bail!("the graph records more than {MAX_PAINT_WORK} paints, segments and stops");
+        }
+        Ok(())
+    }
+
     fn walk_paint(&mut self, paint: FT_Opaque_Paint_, level: usize) -> anyhow::Result<()> {
         use FT_PaintFormat_::*;
 
+        if level >= MAX_PAINT_DEPTH {
+            bail!("the graph nests deeper than {MAX_PAINT_DEPTH} paints");
+        }
+        self.spend(1)?;
         let paint =
             // SAFETY: every recursive handle originates from `get_color_glyph_paint`,
             // this face's decoded paint, or this face's layer iterator and is consumed synchronously.
@@ -623,6 +660,7 @@ impl<'a> Walker<'a> {
 
                     let ops = self.face.load_glyph_outlines(glyph_index, self.load_flags)?;
                     log::trace!("{level:>3} -> {ops:?}");
+                    self.spend(ops.len())?;
                     self.ops.push(PaintOp::PushClip(ops));
 
                     self.walk_paint(paint.u.glyph.as_ref().paint, level + 1)?;
@@ -742,11 +780,16 @@ impl<'a> Walker<'a> {
                     let comp = paint.u.composite.as_ref();
                     log::trace!("{level:>3} {comp:?}");
 
+                    // The outer group gives the composite its own backdrop, so an operator such as
+                    // SRC_IN, which also clears pixels outside its source, never reaches the layers
+                    // already painted below.
+                    self.ops.push(PaintOp::PushGroup);
                     self.walk_paint(comp.backdrop_paint, level + 1)?;
                     self.ops.push(PaintOp::PushGroup);
                     self.walk_paint(comp.source_paint, level + 1)?;
                     self.ops
                         .push(PaintOp::PopGroup(composite_mode_to_operator(comp.composite_mode)));
+                    self.ops.push(PaintOp::PopGroup(Operator::Over));
                 }
                 wat => {
                     anyhow::bail!("unknown/unhandled FT_PaintFormat_ value {wat:?}");
@@ -804,6 +847,7 @@ impl<'a> Walker<'a> {
             });
         }
 
+        self.spend(color_stops.len())?;
         Ok(ColorLine {
             extend: match line.extend {
                 FT_PaintExtend::FT_COLR_PAINT_EXTEND_PAD => Extend::Pad,

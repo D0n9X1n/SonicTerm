@@ -3,6 +3,7 @@
 use sonicterm_vt::vt::MouseTracking;
 use winit::dpi::PhysicalPosition;
 use winit::event::MouseScrollDelta;
+use winit::keyboard::ModifiersState;
 
 use super::{plan_wheel, wheel_lines, WheelPlan, WheelTarget};
 
@@ -13,6 +14,7 @@ fn primary() -> WheelTarget {
         alt_screen: false,
         format: sonicterm_vt::vt::MouseFormat::X10,
         application_cursor: false,
+        modifiers: ModifiersState::empty(),
         readonly: false,
         cell: Some((4, 9)),
         pixel: (0, 0),
@@ -70,4 +72,57 @@ fn readonly_keeps_the_wheel_local() {
     assert_eq!(plan_wheel(-3, tracked), WheelPlan::Scroll(-3));
     let alt = WheelTarget { alt_screen: true, readonly: true, ..primary() };
     assert_eq!(plan_wheel(3, alt), WheelPlan::Scroll(3));
+}
+
+/// Every report format carries the held keys as the bits a click carries (Shift 4, Alt or Super 8,
+/// Control 16) without moving the coordinates; the wheel still sends presses only.
+#[test]
+fn tracking_reports_carry_the_held_modifiers() {
+    use sonicterm_vt::vt::MouseFormat;
+    for (modifiers, bits) in [
+        (ModifiersState::empty(), 0),
+        (ModifiersState::SHIFT, 4),
+        (ModifiersState::ALT, 8),
+        (ModifiersState::SUPER, 8),
+        (ModifiersState::CONTROL, 16),
+        (ModifiersState::SHIFT | ModifiersState::ALT | ModifiersState::CONTROL, 28),
+    ] {
+        for (lines, button) in [(-1, 64 + bits), (1, 65 + bits)] {
+            let legacy = [b"\x1b[M".as_slice(), &[button as u8 + 32, 42, 37]].concat();
+            for (format, expected) in [
+                (MouseFormat::X10, legacy.clone()),
+                (
+                    MouseFormat::Utf8,
+                    format!("\x1b[M{}*%", char::from_u32(button + 32).unwrap()).into_bytes(),
+                ),
+                (MouseFormat::Sgr, format!("\x1b[<{button};10;5M").into_bytes()),
+                (MouseFormat::Urxvt, format!("\x1b[{};10;5M", button + 32).into_bytes()),
+                (MouseFormat::SgrPixels, format!("\x1b[<{button};70;80M").into_bytes()),
+            ] {
+                let target = WheelTarget {
+                    tracking: MouseTracking::Button,
+                    format,
+                    modifiers,
+                    pixel: (70, 80),
+                    ..primary()
+                };
+                assert_eq!(
+                    plan_wheel(lines, target),
+                    WheelPlan::Input(expected),
+                    "{format:?} {modifiers:?} {lines}"
+                );
+            }
+        }
+    }
+}
+
+/// Held keys change neither the route nor the cursor keys an untracked alternate screen gets.
+#[test]
+fn modifiers_leave_routes_and_cursor_keys_alone() {
+    let held = WheelTarget { modifiers: ModifiersState::all(), ..primary() };
+    assert_eq!(plan_wheel(-3, held), WheelPlan::Scroll(-3));
+    let alt = WheelTarget { alt_screen: true, ..held };
+    assert_eq!(plan_wheel(-1, alt), WheelPlan::Input(b"\x1b[A".to_vec()));
+    let readonly = WheelTarget { tracking: MouseTracking::Button, readonly: true, ..held };
+    assert_eq!(plan_wheel(2, readonly), WheelPlan::Scroll(2));
 }

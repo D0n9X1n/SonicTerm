@@ -138,6 +138,8 @@ mod open_urls;
 mod os_drag_mac;
 #[cfg(target_os = "macos")]
 mod tab_drag_os;
+#[cfg(target_os = "macos")]
+mod tab_pasteboard;
 #[cfg(all(test, target_os = "macos"))]
 mod test_log;
 
@@ -286,7 +288,7 @@ fn main() -> Result<std::process::ExitCode> {
                     tracing::warn!("on_window_ready: not an AppKit handle: {raw:?}");
                 }
             });
-        let pending = os_drag_mac::take_pending_payload();
+        let pending = tab_pasteboard::take_pending();
         if let Some(payload) = &pending {
             tracing::info!(tab = %payload.tab_title, "os_drag_mac: pending payload at startup; will spawn destination tab");
         }

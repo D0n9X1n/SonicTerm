@@ -926,17 +926,20 @@ impl App {
         }
     }
 
+    /// Open the user's config file. The log keeps only the root cause of a failure, because the
+    /// error's context names the profile directory.
     pub(super) fn open_config_file(&mut self) {
         match sonicterm_cfg::config::Config::open_user_config_file() {
-            Ok(path) => tracing::info!("opened config file {path:?}"),
-            Err(error) => tracing::warn!("open config file failed: {error:#}"),
+            Ok(_) => tracing::info!("opened config file"),
+            Err(error) => tracing::warn!("open config file failed: {}", error.root_cause()),
         }
     }
 
+    /// Open the user's keymap file, logged like [`Self::open_config_file`].
     pub(super) fn open_keymap_file(&mut self) {
         match sonicterm_cfg::keymap::open_user_keymap_file() {
-            Ok(path) => tracing::info!("opened keymap file {path:?}"),
-            Err(error) => tracing::warn!("open keymap file failed: {error:#}"),
+            Ok(_) => tracing::info!("opened keymap file"),
+            Err(error) => tracing::warn!("open keymap file failed: {}", error.root_cause()),
         }
     }
 }

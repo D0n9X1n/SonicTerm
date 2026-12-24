@@ -468,9 +468,138 @@ fn macos_process_state_reads_zombies_and_root_owned_members() {
 #[test]
 fn linux_proc_stat_treats_zombie_and_dead_members_as_terminated() {
     // Protect session cleanup from waiting on non-runnable descendants that container PID 1 has not reaped.
-    assert_eq!(linux_proc_stat_is_active("41 (sleep worker) R 1 2 3"), Some(true));
-    assert_eq!(linux_proc_stat_is_active("42 (sleep worker) Z 1 2 3"), Some(false));
-    assert_eq!(linux_proc_stat_is_active("43 (name with ) inside) X 1 2 3"), Some(false));
-    assert_eq!(linux_proc_stat_is_active("44 (name with ) inside) x 1 2 3"), Some(false));
-    assert_eq!(linux_proc_stat_is_active("malformed"), None);
+    assert_eq!(linux_proc_stat_is_active(b"41 (sleep worker) R 1 2 3"), Some(true));
+    assert_eq!(linux_proc_stat_is_active(b"42 (sleep worker) Z 1 2 3"), Some(false));
+    assert_eq!(linux_proc_stat_is_active(b"43 (name with ) inside) X 1 2 3"), Some(false));
+    assert_eq!(linux_proc_stat_is_active(b"44 (name with ) inside) x 1 2 3"), Some(false));
+    assert_eq!(linux_proc_stat_is_active(b"malformed"), None);
+}
+
+/// A command name is bytes the kernel may cut inside a character, and it may hold `) `: neither
+/// hides the state that follows it, and a record without a state stays unknown.
+#[test]
+fn linux_proc_stat_reads_names_that_are_not_text() {
+    for (state, active) in
+        [("R", true), ("S", true), ("D", true), ("Z", false), ("X", false), ("x", false)]
+    {
+        for name in [b"xxxxxxxxxxxxxx\xc3".as_slice(), b"\xff) Z (\xfe", b") ) "] {
+            let stat = [b"41 (".as_slice(), name, b") ", state.as_bytes(), b" 1 2 3"].concat();
+            assert_eq!(linux_proc_stat_is_active(&stat), Some(active), "{name:?} {state}");
+        }
+    }
+    assert_eq!(linux_proc_stat_is_active(b"41 (\xff) "), None);
+    assert_eq!(linux_proc_stat_is_active(b""), None);
+}
+
+/// A listed member that vanished before its record was read is gone, whichever errno says so; a
+/// read that failed for another reason stays an error, never a finished cleanup.
+#[cfg(unix)]
+#[test]
+fn linux_stat_read_separates_a_gone_member_from_an_unreadable_one() {
+    let failed_read =
+        |errno: i32| linux_stat_read_is_active(Err(std::io::Error::from_raw_os_error(errno)));
+    assert!(!failed_read(libc::ENOENT).unwrap());
+    assert!(!failed_read(libc::ESRCH).unwrap());
+    for errno in [libc::EACCES, libc::EPERM, libc::EIO] {
+        assert_eq!(failed_read(errno).unwrap_err().raw_os_error(), Some(errno));
+    }
+    assert!(linux_stat_read_is_active(Ok(b"malformed".to_vec())).unwrap());
+    assert!(linux_stat_read_is_active(Ok(b"41 (\xc3) S 1".to_vec())).unwrap());
+    assert!(!linux_stat_read_is_active(Ok(b"41 (\xc3) Z 1".to_vec())).unwrap());
+}
+
+/// Closing a pane kills a member that ignores the hangup, left the shell's process group and has a
+/// name the kernel cut inside a character. The fixture adopts orphans, which would affect every
+/// other test, so it runs in a process of its own.
+#[cfg(target_os = "linux")]
+#[test]
+fn teardown_kills_a_member_whose_name_is_not_text() {
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args(["--exact", "pty::pty_session::pty_session_tests::cut_name_member_fixture"])
+        .args(["--ignored", "--test-threads", "1", "--nocapture"])
+        .output()
+        .expect("run the fixture");
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && report.contains("1 passed"), "{output:?}");
+}
+
+/// The body of [`teardown_kills_a_member_whose_name_is_not_text`].
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "run in its own process by teardown_kills_a_member_whose_name_is_not_text"]
+fn cut_name_member_fixture() {
+    use std::time::Instant;
+
+    // The member's parent dies with the pane. A container's first process may never reap orphans,
+    // so this process adopts the member and reaps it.
+    let adopted =
+        // SAFETY: PR_SET_CHILD_SUBREAPER takes one integer and changes only this test's own process.
+        unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) };
+    assert_eq!(adopted, 0, "adopt orphans: {}", std::io::Error::last_os_error());
+    let directory = tempfile::tempdir().expect("create a scratch directory");
+    // The kernel keeps 15 bytes of the name it executes, so this link's name loses half of `é`.
+    let member_shell = directory.path().join("xxxxxxxxxxxxxx\u{e9}");
+    std::os::unix::fs::symlink("/bin/sh", &member_shell).expect("link the member's shell");
+    // Nothing ever writes to this pipe, so opening it blocks the member without a child of its own.
+    let blocker = directory.path().join("blocker");
+    let made = std::process::Command::new("mkfifo").arg(&blocker).status().expect("run mkfifo");
+    assert!(made.success(), "create the pipe the member blocks on");
+    // `set -m` gives the background job its own process group, out of reach of the group signal.
+    let script =
+        "trap '' HUP; set -m; \"$0\" -c 'echo __MEMBER_$$_; read -r line < \"$1\"' \"$0\" \"$1\" & wait";
+    let args = ["-c", script, member_shell.to_str().unwrap(), blocker.to_str().unwrap()]
+        .map(str::to_owned);
+    let pty = PtyHandle::spawn_with_args("/bin/sh", &args, 80, 24).expect("spawn shell");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut output = String::new();
+    let member = loop {
+        assert!(Instant::now() < deadline, "the member never reported its pid: {output:?}");
+        if let Ok(chunk) = pty.out_rx.recv_timeout(Duration::from_millis(100)) {
+            output.push_str(&String::from_utf8_lossy(&chunk));
+        }
+        let reported = output.split_once("__MEMBER_").and_then(|(_, rest)| rest.split_once('_'));
+        if let Some((pid, _)) = reported {
+            break pid.parse::<u32>().expect("numeric member pid");
+        }
+    };
+    let stat = std::fs::read(format!("/proc/{member}/stat")).expect("read the member's record");
+    assert!(std::str::from_utf8(&stat).is_err(), "the fixture needs a cut name: {stat:?}");
+    let group =
+        // SAFETY: `member` is this test's own live process; `getpgid` only reads its group.
+        unsafe { libc::getpgid(member as libc::pid_t) };
+    assert_eq!(group, member as libc::pid_t, "the member leads its own process group");
+    // A pid can be reused once the member is gone; its start time tells the two processes apart.
+    let start_time = |record: &[u8]| {
+        let fields = record.rsplit(|byte| *byte == b')').next().unwrap_or_default();
+        String::from_utf8_lossy(fields).split_whitespace().nth(19).map(str::to_owned)
+    };
+    let started = start_time(&stat).expect("the member's start time");
+    // Gone means exited and reaped: a zombie keeps its record and start time. An unreadable record
+    // is an error, never proof that the member is gone.
+    let member_exists = || {
+        // SAFETY: a null status is allowed, and WNOHANG reaps `member` only if it is this
+        // process's own exited child; until it is adopted the call fails and changes nothing.
+        unsafe { libc::waitpid(member as libc::pid_t, std::ptr::null_mut(), libc::WNOHANG) };
+        match std::fs::read(format!("/proc/{member}/stat")) {
+            Ok(record) => start_time(&record).as_ref() == Some(&started),
+            Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => false,
+            Err(error) => panic!("read the member's record: {error}"),
+        }
+    };
+    let gone_within = |limit: Duration| {
+        let deadline = Instant::now() + limit;
+        while member_exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        !member_exists()
+    };
+    assert!(member_exists(), "the member runs until its pane closes");
+    drop(pty);
+    let survived = !gone_within(Duration::from_secs(5));
+    if survived {
+        // SAFETY: `member` still has its start time, so it is this test's own process and must not leak.
+        unsafe { libc::kill(member as libc::pid_t, libc::SIGKILL) };
+        assert!(gone_within(Duration::from_secs(5)), "the member was never reaped");
+    }
+    assert!(!survived, "the member outlived its pane");
 }

@@ -206,20 +206,39 @@ fn describe_group_kill(_group_kill: KillOutcome) -> String {
     String::new()
 }
 
+/// Whether a `/proc/<pid>/stat` record names a process that can still run; `None` if it is malformed.
+///
+/// The record is bytes, not text: the kernel cuts the command name at 15 bytes, which can split a
+/// character. The name may itself hold `) `, so the state follows the last one.
 #[cfg(any(all(unix, not(target_os = "macos")), test))]
-fn linux_proc_stat_is_active(stat: &str) -> Option<bool> {
-    let (_, suffix) = stat.rsplit_once(") ")?;
-    let state = suffix.as_bytes().first().copied()?;
+fn linux_proc_stat_is_active(stat: &[u8]) -> Option<bool> {
+    let name_end = stat.windows(2).rposition(|pair| pair == b") ")?;
+    let state = stat.get(name_end + 2)?;
     Some(!matches!(state, b'Z' | b'X' | b'x'))
+}
+
+/// Judge one read of a listed member's `/proc/<pid>/stat`.
+///
+/// A member can exit between the listing and this read: a missing file (`ENOENT`) and a read of a
+/// reaped process (`ESRCH`) both mean it is gone. Any other failure is returned, so cleanup never
+/// reports a member it could not observe as ended, and a malformed record counts as active.
+#[cfg(all(unix, any(not(target_os = "macos"), test)))]
+fn linux_stat_read_is_active(read: std::io::Result<Vec<u8>>) -> std::io::Result<bool> {
+    match read {
+        Ok(stat) => Ok(linux_proc_stat_is_active(&stat).unwrap_or(true)),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ESRCH) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(super) fn unix_process_is_active(pid: u32) -> std::io::Result<bool> {
-    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Ok(stat) => Ok(linux_proc_stat_is_active(&stat).unwrap_or(true)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
-    }
+    linux_stat_read_is_active(std::fs::read(format!("/proc/{pid}/stat")))
 }
 
 /// Whether `pid` is still a live macOS session member; only zombies and reaped pids are not.

@@ -6,7 +6,14 @@ use super::*;
 #[test]
 fn sgr_wheel_down_is_button_65() {
     assert_eq!(
-        wheel_report_bytes(sonicterm_vt::vt::MouseFormat::Sgr, false, (2, 4), (0, 0), 1),
+        wheel_report_bytes(
+            sonicterm_vt::vt::MouseFormat::Sgr,
+            false,
+            ModifiersState::empty(),
+            (2, 4),
+            (0, 0),
+            1
+        ),
         b"\x1b[<65;5;3M".to_vec()
     );
 }
@@ -15,7 +22,14 @@ fn sgr_wheel_down_is_button_65() {
 fn sgr_emits_one_report_per_line() {
     // 3 ticks → three concatenated reports.
     assert_eq!(
-        wheel_report_bytes(sonicterm_vt::vt::MouseFormat::Sgr, true, (0, 0), (0, 0), 3),
+        wheel_report_bytes(
+            sonicterm_vt::vt::MouseFormat::Sgr,
+            true,
+            ModifiersState::empty(),
+            (0, 0),
+            (0, 0),
+            3
+        ),
         b"\x1b[<64;1;1M\x1b[<64;1;1M\x1b[<64;1;1M".to_vec()
     );
 }
@@ -24,7 +38,14 @@ fn sgr_emits_one_report_per_line() {
 fn legacy_x10_encodes_button_and_coords_plus_32() {
     // up=button 64 → 64+32=96 ('`'); col 5 → 37 ('%'); row 3 → 35 ('#').
     assert_eq!(
-        wheel_report_bytes(sonicterm_vt::vt::MouseFormat::X10, true, (2, 4), (0, 0), 1),
+        wheel_report_bytes(
+            sonicterm_vt::vt::MouseFormat::X10,
+            true,
+            ModifiersState::empty(),
+            (2, 4),
+            (0, 0),
+            1
+        ),
         vec![0x1b, b'[', b'M', 96, 37, 35]
     );
 }
@@ -32,8 +53,14 @@ fn legacy_x10_encodes_button_and_coords_plus_32() {
 #[test]
 fn legacy_x10_clamps_large_coords() {
     // col/row clamp to 223 so +32 stays within a byte (255).
-    let out =
-        wheel_report_bytes(sonicterm_vt::vt::MouseFormat::X10, false, (9998, 9998), (0, 0), 1);
+    let out = wheel_report_bytes(
+        sonicterm_vt::vt::MouseFormat::X10,
+        false,
+        ModifiersState::empty(),
+        (9998, 9998),
+        (0, 0),
+        1,
+    );
     assert_eq!(out, vec![0x1b, b'[', b'M', 97, 255, 255]); // 65+32=97
 }
 

@@ -145,6 +145,14 @@ pub(super) fn run_readonly_native_matrix(event_loop: &winit::event_loop::ActiveE
                         pane.__test_publish_input_modes(&parser);
                     }
                     pane.viewport_top_abs = Some(10);
+                    // Each window holds its own keys, so a report that read another window's shows.
+                    for (id, state) in &mut app.registry.windows {
+                        state.modifiers = if *id == window {
+                            ModifiersState::CONTROL | ModifiersState::SHIFT
+                        } else {
+                            ModifiersState::ALT
+                        };
+                    }
                     // Let the previous gesture leave the queue before testing this gesture's admission.
                     app.wait_for_input_queues();
                     phase(pane_id, "wheel");
@@ -158,12 +166,22 @@ pub(super) fn run_readonly_native_matrix(event_loop: &winit::event_loop::ActiveE
                         },
                     );
                     let wheel = submitted.take();
+                    for state in app.registry.windows.values_mut() {
+                        state.modifiers = ModifiersState::empty();
+                    }
                     let expected = if read_only || (!tracked && !is_alt) {
                         Vec::new()
                     } else if tracked {
                         vec![(
                             pane_id,
-                            wheel_report_bytes(MouseFormat::Sgr, true, (cell.1, cell.2), (0, 0), 3),
+                            wheel_report_bytes(
+                                MouseFormat::Sgr,
+                                true,
+                                ModifiersState::CONTROL | ModifiersState::SHIFT,
+                                (cell.1, cell.2),
+                                (0, 0),
+                                3,
+                            ),
                         )]
                     } else {
                         vec![(pane_id, b"\x1b[A\x1b[A\x1b[A".to_vec())]

@@ -268,6 +268,7 @@ impl App {
                 PasteRefusal::NonUnicodePath => ("NonUnicodePath", None),
                 PasteRefusal::ControlCharacter => ("ControlCharacter", None),
                 PasteRefusal::CmdUnsafeCharacter => ("CmdUnsafeCharacter", None),
+                PasteRefusal::EmbeddedPasteGuard => ("EmbeddedPasteGuard", None),
                 PasteRefusal::TooLarge { needed } => ("TooLarge", Some(needed)),
             };
             *groups.entry((name, needed)).or_insert(0usize) += 1;

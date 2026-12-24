@@ -15,9 +15,10 @@ pub(super) struct InlineImagePlacement<'a> {
     pub(super) slice: Option<super::kitty_placeholders::PlaceholderSlice>,
 }
 
+/// Warn about images the atlas could not hold when `changed`: the media or the refused set changed.
 pub(super) fn report_inline_image_pressure(changed: bool, skipped: usize, atlas: &GlyphAtlas) {
     if changed && skipped > 0 {
-        // Explain omitted images only after a media change, without repeating an idle warning.
+        // An unchanged frame would only repeat the warning, so it stays silent.
         tracing::warn!(
             target: "sonic::glyph_atlas",
             skipped,
@@ -172,6 +173,96 @@ pub(super) fn emit_inline_image_instances_with(
     // Copied, not drained: the scratch's finish reads each buffer's length as the frame's use.
     out.extend(emitted.iter().map(|(_, instance)| *instance));
     skipped
+}
+
+/// A visible image set that did not fit even an empty atlas, and the atlas contents it was packed
+/// into. Those tiles are never evicted, so the same set in the same contents still has every image
+/// the capacity allows, and packing it again would only repeat the work and the upload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FullImagePack {
+    atlas_identity: u64,
+    visible_images: u64,
+}
+
+/// What one frame's image emission did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ImageEmission {
+    /// Visible placements the atlas could not hold.
+    pub(super) skipped: usize,
+    /// The atlas was emptied and packed again with this frame's visible images.
+    pub(super) repacked: bool,
+    /// These visible images did not fit, and the frame before was not already short of the same ones.
+    pub(super) newly_refused: bool,
+}
+
+/// [`emit_inline_image_instances_with`], reclaiming tiles of images no longer on screen.
+///
+/// The atlas has a fixed size and evicts nothing, because an eviction could reuse a tile this frame
+/// already drew from. When a visible image finds no room, this drops the frame's instances, empties
+/// the atlas and packs the visible images once more, so no instance keeps a coordinate from before
+/// the reset. If they still do not fit, `full_pack` remembers them and later frames showing the
+/// same images do not repack.
+pub(super) fn emit_visible_inline_images(
+    image_atlas: &mut GlyphAtlas,
+    out: &mut Vec<ImageInstance>,
+    sort: &mut frame_scratch::ImageSortScratch,
+    placements: &[InlineImagePlacement<'_>],
+    cell_size: (f32, f32),
+    surface: (f32, f32),
+    full_pack: &mut Option<FullImagePack>,
+) -> ImageEmission {
+    let first_instance = out.len();
+    let packed_from_empty = image_atlas.is_empty();
+    let mut skipped =
+        emit_inline_image_instances_with(image_atlas, out, sort, placements, cell_size, surface);
+    if skipped == 0 {
+        // When: `skipped` is 0, every visible image is resident and no tile needs reclaiming.
+        return ImageEmission { skipped, repacked: false, newly_refused: false };
+    }
+    let visible_images = visible_image_set(sort, placements, cell_size, surface);
+    let current = FullImagePack { atlas_identity: image_atlas.identity(), visible_images };
+    let repacked = !packed_from_empty && *full_pack != Some(current);
+    if repacked {
+        out.truncate(first_instance);
+        image_atlas.reset_in_place();
+        skipped = emit_inline_image_instances_with(
+            image_atlas,
+            out,
+            sort,
+            placements,
+            cell_size,
+            surface,
+        );
+    }
+    let mut newly_refused = false;
+    if skipped > 0 {
+        // The reset gave the contents a new identity, so it is read again here.
+        let refused = FullImagePack { atlas_identity: image_atlas.identity(), visible_images };
+        newly_refused = full_pack.replace(refused) != Some(refused);
+    }
+    ImageEmission { skipped, repacked, newly_refused }
+}
+
+/// A hash of the distinct images `placements` shows, read in the newest-first order the emission
+/// left in `sort`.
+fn visible_image_set(
+    sort: &frame_scratch::ImageSortScratch,
+    placements: &[InlineImagePlacement<'_>],
+    (cell_w, cell_h): (f32, f32),
+    (surface_width, surface_height): (f32, f32),
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut previous = None;
+    for placement in sort.allocation_order.iter().map(|index| &placements[*index]) {
+        let id = placement.image.id;
+        let visible = placement.visible_rect(cell_w, cell_h, surface_width, surface_height);
+        if visible.is_some() && previous != Some(id) {
+            id.hash(&mut hasher);
+            previous = Some(id);
+        }
+    }
+    hasher.finish()
 }
 
 #[cfg(test)]

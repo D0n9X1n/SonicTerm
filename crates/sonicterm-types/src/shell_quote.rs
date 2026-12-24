@@ -1,5 +1,6 @@
-//! Shared POSIX shell quoting for file-drop paste.
+//! Shared POSIX and fish shell quoting for file-drop paste.
 //!
+//! fish needs its own rule, because its single quotes read escapes that POSIX quotes do not.
 //! File drops on macOS and Windows must paste the same bytes into a
 //! POSIX-style shell prompt, so the quoting rule lives here in the
 //! contract crate and both `sonicterm-app` and `sonicterm-windows`
@@ -28,6 +29,21 @@ pub(crate) fn write_shell_quote_posix(value: &str, mut emit: impl FnMut(char)) {
             // When: `character` is not a quote delimiter, it is literal inside the surrounding single quotes.
             emit(character);
         }
+    }
+    emit('\'');
+}
+
+/// Emit fish quoting without allocating an intermediate argument string.
+///
+/// fish reads a backslash before `\` or `'` as an escape even inside single quotes, so both
+/// characters are escaped in place and no character of `value` can end the quoted word.
+pub(crate) fn write_shell_quote_fish(value: &str, mut emit: impl FnMut(char)) {
+    emit('\'');
+    for character in value.chars() {
+        if matches!(character, '\'' | '\\') {
+            emit('\\');
+        }
+        emit(character);
     }
     emit('\'');
 }

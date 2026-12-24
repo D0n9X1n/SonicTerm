@@ -4,10 +4,10 @@ use super::*;
 use sonicterm_cfg::keymap::Direction;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-/// The compatibility helper preserves the shared text encoder's bytes for every guard choice.
+/// The compatibility helper preserves the shared text encoder's bytes and refusals for every guard choice.
 #[test]
 fn wrap_paste_keeps_shared_text_encoding() {
-    for text in ["", "paste", "你好é\r\n\x1b[201~"] {
+    for text in ["", "paste", "你好é\r\n", "\x1b[201~"] {
         for bracketed in [false, true] {
             let expected = sonicterm_types::encode_payload(
                 &sonicterm_types::UserPayload::Text(text.into()),
@@ -16,8 +16,7 @@ fn wrap_paste_keeps_shared_text_encoding() {
                     dialect: sonicterm_types::ShellDialect::Unknown,
                 },
                 usize::MAX,
-            )
-            .unwrap();
+            );
             assert_eq!(wrap_paste(text, bracketed), expected);
         }
     }

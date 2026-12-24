@@ -233,6 +233,8 @@ pub struct GpuRenderer {
     // Inline media is isolated so large images cannot evict glyph tiles
     // referenced by the row cache.
     image_atlas: GlyphAtlas,
+    /// The last visible image set that did not fit the emptied image atlas.
+    image_full_pack: Option<inline_images::FullImagePack>,
     image_upload: AtlasUpload,
     retained_inline_media_bytes: usize,
     /// The last frame's media figures, reused while no pane's media changed.
@@ -908,7 +910,7 @@ mod inline_images;
 mod kitty_placeholders;
 #[cfg(test)]
 use inline_images::emit_inline_image_instances;
-use inline_images::emit_inline_image_instances_with;
+use inline_images::emit_visible_inline_images;
 use inline_images::report_inline_image_pressure;
 use inline_images::InlineImagePlacement;
 

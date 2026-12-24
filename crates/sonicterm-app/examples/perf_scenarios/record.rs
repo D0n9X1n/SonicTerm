@@ -340,7 +340,7 @@ impl Serialize for LatencyReport<'_> {
             *reasons.entry(sample.split_reason).or_insert(0_usize) += 1;
         }
         let split_count = reasons.get(SPLIT).copied().unwrap_or(0);
-        let split_coverage = (attributed > 0).then(|| split_count as f64 / attributed as f64);
+        let split_coverage = (attributed > 0).then_some(split_count as f64 / attributed as f64);
         // Only credited samples carry a timeline; its coverage is recomputed from their fields.
         let timelines = samples
             .iter()

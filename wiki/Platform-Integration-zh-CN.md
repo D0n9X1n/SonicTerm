@@ -83,6 +83,10 @@ Windows 上，目录导航和非文件 URI 走同一条调用边界：由拥有�
 分词。URI 以单个 NUL 结尾的 UTF-16 字符串传入，并且环境变量替换保持关闭，因此 `%20`、`%USERNAME%`
 这类以百分号分隔的文本会按验证后的原样交给 handler，不会按进程环境展开。
 
+在 Windows 上打开你自己的配置文件或 keymap 文件时，使用同一个 worker，但通过专供受信任本地文件的
+独立入口。路径逐个单元原样传入，因此名称含有 `&`、`%`、`!` 或空格的用户目录也能正常使用。文件会在
+为其类型注册的程序中打开。URI 检查不适用于它，而 URI 打开器仍拒绝所有 `file:` URI。
+
 ## macOS
 
 ### AppKit 生命周期与菜单
@@ -175,9 +179,12 @@ start.”，不会启动任何进程。macOS 没有 `fexecve`，所以该检查�
 
 ### 标签页交接
 
-macOS 的操作系统交接后端把序列化 `TabPayload` 写入 general NSPasteboard，类型为
-`com.sonic-terminal.tab.v1`。`sonicterm-mac` 仅在进程启动时、`MacShell::run` 之前检查
-一次该 payload；若内容有效，就从 pasteboard 删除并作为 pending input 交给 shell。
+macOS 的操作系统交接后端把序列化 `TabPayload` 写入自己的具名 NSPasteboard
+`com.sonic-terminal.tab-handoff`，类型为 `com.sonic-terminal.tab.v1`。它从不读取、写入或清空
+general pasteboard，因此拖动标签页不会改变剪贴板。`sonicterm-mac` 仅在进程启动时、`MacShell::run`
+之前检查一次该 payload；若内容有效且在最近 60 秒内发布，就从 pasteboard 删除并作为 pending input
+交给 shell。更早发布的 payload 会被删除并忽略，因此之后启动的进程不会为早已结束的拖动打开标签页；
+格式错误的数据保留原样。
 已经运行的 peer 再次变为 active 时不会重新检查。因此接收端仅支持启动时读取，而且该
 后端不会创建 `NSDraggingSession`，也没有原生光标预览。写入 pasteboard 返回
 `NotAcknowledged`，所以源标签页继续保留，app 会走常规的进程内 tear-out 路径。同进程
@@ -213,7 +220,8 @@ AppKit/CoreText 解析同一份文件。正文字体使用系统自带的 Menlo�
 
 winit 创建 HWND 前，`sonicterm-windows` 会请求
 `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`。这个进程级设置早于事件循环构造，因此保留，
-不假设 winit 较晚的设置在所有启动路径上都等价。Release 构建使用 Windows GUI subsystem，
+不假设 winit 较晚的设置在所有启动路径上都等价。Windows 不会为窗口打开时的缩放发送缩放变化事件，
+因此每个新建、拖出或报告窗口都在创建时记录自己的原生缩放。Release 构建使用 Windows GUI subsystem，
 不会打开控制台窗口。一次性 window-ready callback 收到有效 HWND 后应用 DWM backdrop
 并安装原生 `muda` 菜单。终端窗口始终使用集成标题栏：Windows 配置规范化在启动和每次重载时
 替换显式的 `[window] titlebar = "native"`，并记录一条警告。窗口以无边框

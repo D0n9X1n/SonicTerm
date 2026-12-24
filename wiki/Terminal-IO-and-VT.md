@@ -46,8 +46,13 @@ report their length; refused input is never retried.
 
 For text paste, each writable destination counts the UTF-8 bytes and its own
 optional bracketed-paste guards against the message limit before allocating the
-output buffer. Text bytes are copied unchanged, including line endings. File
-paths are validated and quoted separately for the destination shell.
+output buffer. Text bytes are copied unchanged, including line endings. The one
+exception is text that holds a paste guard of its own (`200~` or `201~` after
+`ESC [` or U+009B, leading zeros included) for a destination that uses guards:
+it is refused whole as `EmbeddedPasteGuard` before anything is allocated or
+sent, because the receiver would end the paste there. File paths are validated
+and quoted separately for the destination shell; see [Usage](Usage) for each
+shell's rule.
 
 Each accepted user-input message gets an ordinal (modulo 2^20) under a short
 admission lock around the non-blocking send, so ordinal order is channel order.
@@ -63,7 +68,9 @@ writer records why under the admission lock, so no later admission succeeds
 unrecorded: a native `write_all` or `flush` error is `Failed`, and every write
 admitted after the last completion is reported lost; cancellation and an
 intentional close are `Stopped`. The status line's `input` segment reads this
-progress.
+progress. The queued-byte count is charged, and refunded for a refused send,
+under the same lock, and the writer clears it as it records its end, so the count
+returns to exactly zero once the writer has stopped.
 
 While a shown status line lists `out`, the VT worker adds each received chunk's
 length to the pane's output byte counter, one `Relaxed` add beside the flush
@@ -193,7 +200,10 @@ a 500 ms deadline. Unix kills the child session and rechecks descendants before
 reaping the leader, so a reused process or session id is not signalled. The
 membership check skips zombies, which need no signal: Linux reads `/proc` state
 and macOS reads the kernel process state; an unreadable macOS state keeps the
-member. After the last bounded signal/wait attempt, a fresh membership check
+member. Linux reads the `/proc` record as bytes, because the kernel can cut a
+command name inside a character. A member whose record is missing (`ENOENT`) or
+whose process was reaped during the read (`ESRCH`) is gone; any other read error
+is reported and never counts as finished cleanup. After the last bounded signal/wait attempt, a fresh membership check
 confirms completion; a remaining-member error includes the observed process
 IDs. On macOS it also gives each member's parent pid, process group, kernel
 state, in-exit flag, and command, read when the error is built rather than
@@ -295,6 +305,27 @@ Current protocol support includes:
   (`CSI 16 t`), palette, and kitty keyboard replies (see [Host reports](#host-reports));
 - iTerm2 and Sixel media events, and a kitty graphics subset with Unicode placeholders;
 - synchronized output (DEC 2026).
+
+A CSI or ESC sequence runs only when its intermediate and private-marker bytes match a supported
+form exactly. Any other combination does nothing: `ESC # 8` (DECALN) does not restore the cursor,
+and `CSI 2 $ A` does not move it. A sequence past the parser's limits (32 parameters, 2
+intermediates) is also dropped whole, because its parameters would be a cut view of what was sent.
+
+CUD, CUF and CNL stop at the last row or column, whatever the count. For DECSTBM an omitted or 0
+margin is the screen edge, and a bottom margin past the screen is the last row. A pair whose top is
+still not above its bottom resets the region to the full screen. Every DECSTBM moves the cursor home.
+
+A scroll region confines autowrap as it confines LF, IND and NEL. A wrap on the bottom margin
+scrolls only the region. A wrap on the last row below the region scrolls nothing: the text restarts
+at column 0 of that same row, which is not marked as a continuation.
+
+Each screen owns one saved cursor. `ESC 7` and `CSI ? 1048 h` save the position and the text
+attributes: foreground, background, SGR flags, and underline style and color. `ESC 8` and
+`CSI ? 1048 l` restore them, as often as asked; a screen that saved nothing changes nothing, and a
+position outside a smaller screen is clamped. `CSI ? 1049 h` saves on the primary screen before it
+switches, and `CSI ? 1049 l` restores that save after it switches back; repeating either is a no-op.
+Modes 47 and 1047 only switch. A hyperlink, the cursor shape and every other mode are not part of
+the save. RIS drops both saves, shows a hidden cursor and restores the configured cursor style.
 
 Synchronized output: `CSI ? 2026 h` opens an update and `CSI ? 2026 l` ends it.
 RIS also ends it; leaving the alternate screen does not. A repeated `h` keeps the
@@ -1535,7 +1566,8 @@ Ghostty reports it. On Windows, whether ConPTY forwards the 1005, 1015 and 1016 
 their reports is not yet verified.
 
 Wheel reports use button codes 64 for up and 65 for down and have no release
-report. Any active tracking mode receives wheel reports on both the primary and
+report. They carry the modifiers held in the pane's window, with the bits a click
+carries; the cursor keys below never do. Any active tracking mode receives wheel reports on both the primary and
 alternate screens; primary-screen tracking therefore prevents the same wheel
 event from moving SonicTerm's local scrollback. With tracking off, wheel input
 scrolls local history on the primary screen and sends cursor keys on the

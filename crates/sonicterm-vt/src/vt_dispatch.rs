@@ -31,13 +31,28 @@ impl Perform for Performer {
         self.fast_path_ready = false;
     }
 
-    fn csi_dispatch(&mut self, params: &Params, inter: &[u8], _ignore: bool, action: char) {
+    fn csi_dispatch(&mut self, params: &Params, inter: &[u8], ignore: bool, action: char) {
         self.fast_path_ready = false;
-        if action != 'b' {
+        if action != 'b' || ignore || !inter.is_empty() {
             self.reset_last_printed_char();
         }
-        // When: inter begins with ?, route private operations without falling through to ordinary CSI actions.
-        if inter.first() == Some(&b'?') {
+        if ignore {
+            // When: ignore marks a sequence past the parser's limits, its parameters are a cut view
+            // of what was sent, so running the action would apply a request nobody made.
+            return;
+        }
+        if inter == b"?$" {
+            // When: inter is `?$`, only DECRQM for one private mode is known. Answer its stored
+            // state, or 0 when this parser does not store it; several modes at once stay silent.
+            let mut modes = params.iter();
+            if let ('p', Some([mode]), None) = (action, modes.next(), modes.next()) {
+                let state = self.private_mode_state(*mode);
+                self.reply(format!("\x1b[?{mode};{state}$y").as_bytes());
+            }
+            return;
+        }
+        // When: inter is ?, route private operations without falling through to ordinary CSI actions.
+        if inter == b"?" {
             match action {
                 'h' => {
                     // When: action requests DECSET, apply private modes and finish this CSI before normal dispatch.
@@ -54,16 +69,6 @@ impl Perform for Performer {
                     // Kitty keyboard protocol query: report the active flags.
                     let flags = self.kitty_keyboard_flags();
                     self.reply(format!("\x1b[?{flags}u").as_bytes());
-                    return;
-                }
-                'p' if inter == b"?$" => {
-                    // When: action is DECRQM for one private mode, answer its stored state, or 0
-                    // when this parser does not store it; a request naming several modes stays silent.
-                    let mut modes = params.iter();
-                    if let (Some([mode]), None) = (modes.next(), modes.next()) {
-                        let state = self.private_mode_state(*mode);
-                        self.reply(format!("\x1b[?{mode};{state}$y").as_bytes());
-                    }
                     return;
                 }
                 'n' => {
@@ -88,8 +93,8 @@ impl Perform for Performer {
             || params.iter().nth(1).and_then(|slice| slice.first().copied()).unwrap_or(0);
         // CSI with `>` intermediate — secondary DA / XTVERSION.
 
-        // When: inter begins with >, handle identity replies or Kitty stack pushes before ordinary CSI dispatch.
-        if inter.first() == Some(&b'>') {
+        // When: inter is >, handle identity replies or Kitty stack pushes before ordinary CSI dispatch.
+        if inter == b">" {
             match action {
                 'c' => {
                     // Secondary DA: VT220 (1), firmware version 0, ROM 0.
@@ -127,8 +132,8 @@ impl Perform for Performer {
         // `CSI < number u` pops up to `number` (default 1) entries off the
         // flag stack. Other `<`-prefixed sequences are not used by SonicTerm.
 
-        // When: inter begins with <, consume the keyboard-pop namespace without treating it as a normal CSI action.
-        if inter.first() == Some(&b'<') {
+        // When: inter is <, consume the keyboard-pop namespace without treating it as a normal CSI action.
+        if inter == b"<" {
             if action == 'u' {
                 let before = self.win32_input_eligible();
                 let count = (first_param() as usize).max(1);
@@ -145,8 +150,8 @@ impl Perform for Performer {
         // defaulting to 1. Unsupported modes are ignored. With an empty stack,
         // an accepted mode pushes the requested flags as the active set.
 
-        // When: inter begins with =, consume the keyboard-set namespace before normal CSI action routing.
-        if inter.first() == Some(&b'=') {
+        // When: inter is =, consume the keyboard-set namespace before normal CSI action routing.
+        if inter == b"=" {
             if action == 'u' {
                 // When: action is u, apply the accepted Kitty set mode to this screen's stack.
                 let before = self.win32_input_eligible();
@@ -183,6 +188,11 @@ impl Perform for Performer {
             }
             return;
         }
+        if !inter.is_empty() {
+            // When: inter still holds bytes, they name a function this terminal lacks. The plain
+            // action with the same final byte is a different function, so nothing runs.
+            return;
+        }
         match action {
             'h' | 'l' => {
                 let set = action == 'h';
@@ -200,14 +210,17 @@ impl Perform for Performer {
             }
             'B' => {
                 let count = first_param().max(1);
-                let row = (self.grid.cursor.row + count).min(self.grid.rows.saturating_sub(1));
+                // The count is the program's own number, so the sum saturates before it is clamped.
+                let last_row = self.grid.rows.saturating_sub(1);
+                let row = self.grid.cursor.row.saturating_add(count).min(last_row);
                 let col = self.grid.cursor.col;
                 self.grid.goto(row, col);
             }
             'C' => {
                 let count = first_param().max(1);
                 let row = self.grid.cursor.row;
-                let col = (self.grid.cursor.col + count).min(self.grid.cols.saturating_sub(1));
+                let last_col = self.grid.cols.saturating_sub(1);
+                let col = self.grid.cursor.col.saturating_add(count).min(last_col);
                 self.grid.goto(row, col);
             }
             'D' => {
@@ -218,7 +231,8 @@ impl Perform for Performer {
             }
             'E' => {
                 let count = first_param().max(1);
-                let row = (self.grid.cursor.row + count).min(self.grid.rows.saturating_sub(1));
+                let last_row = self.grid.rows.saturating_sub(1);
+                let row = self.grid.cursor.row.saturating_add(count).min(last_row);
                 self.grid.goto(row, 0);
             }
             'F' => {
@@ -372,7 +386,7 @@ impl Perform for Performer {
                     _ => {}
                 }
             }
-            't' if inter.is_empty() => {
+            't' => {
                 // Only the one-parameter cell-size request `CSI 16 t` is answered; no window is
                 // ever moved, resized or iconified.
                 let mut operations = params.iter();
@@ -404,8 +418,10 @@ impl Perform for Performer {
             }
             'r' => {
                 // CSI Ps ; Ps r — DECSTBM Set Top and Bottom Margins.
-                // Both omitted / 0 / out-of-range -> reset to full
-                // screen. Cursor moves to home as per spec.
+                // An omitted or 0 margin is the screen edge and a bottom past the
+                // screen is its last row, so a program may send a large number for
+                // "to the end". A pair still not in order resets to the full screen.
+                // Cursor moves to home as per spec.
                 let rows = self.grid.rows;
                 let top_p = first_param();
                 let bot_p = second_param();
@@ -416,21 +432,22 @@ impl Perform for Performer {
                     // When: top_p is explicit, convert its one-based DEC coordinate to the grid's zero-based row.
                     top_p.saturating_sub(1)
                 };
+                let last_row = rows.saturating_sub(1);
                 let new_bot = if bot_p == 0 {
-                    rows.saturating_sub(1)
+                    last_row
                 } else {
-                    // When: bot_p is explicit, convert its one-based DEC coordinate to the grid's zero-based row.
-                    bot_p.saturating_sub(1)
+                    // When: bot_p is explicit, convert its one-based DEC coordinate to a zero-based row on the screen.
+                    bot_p.saturating_sub(1).min(last_row)
                 };
-                let (applied_top, applied_bot) = if new_top < new_bot && new_bot < rows {
+                let (applied_top, applied_bot) = if new_top < new_bot {
                     self.scroll_top = Some(new_top);
                     self.scroll_bottom = Some(new_bot);
                     (new_top, new_bot)
                 } else {
-                    // When: new_top and new_bot do not form an ordered region within rows, reset DECSTBM to the full screen.
+                    // When: new_top is not above new_bot, reset DECSTBM to the full screen.
                     self.scroll_top = None;
                     self.scroll_bottom = None;
-                    (0, rows.saturating_sub(1))
+                    (0, last_row)
                 };
                 self.grid.goto(0, 0);
                 tracing::debug!(
@@ -675,9 +692,14 @@ impl Perform for Performer {
             }
         }
     }
-    fn esc_dispatch(&mut self, _intermediates: &[u8], _ignore: bool, byte: u8) {
+    fn esc_dispatch(&mut self, intermediates: &[u8], ignore: bool, byte: u8) {
         self.fast_path_ready = false;
         self.reset_last_printed_char();
+        if ignore || !intermediates.is_empty() {
+            // When: ignore or intermediates name a function this terminal lacks, such as DECALN
+            // (`ESC # 8`) or a character set (`ESC ( B`), the plain final byte must not run.
+            return;
+        }
         match byte {
             b'7' => {
                 // DECSC — save cursor. Claude Code uses ESC 7 / ESC 8
@@ -685,13 +707,11 @@ impl Perform for Performer {
                 // leaves the cursor at home and the trust prompt paints
                 // over old scrollback instead of starting below the shell
                 // prompt.
-                self.saved_cursor = Some(self.grid.cursor);
+                self.save_cursor();
             }
             b'8' => {
                 // DECRC — restore cursor saved by DECSC / ?1048.
-                if let Some(saved) = self.saved_cursor {
-                    self.grid.goto(saved.row, saved.col);
-                }
+                self.restore_cursor();
             }
             b'c' => {
                 // RIS — Reset to Initial State. TUI launchers such as

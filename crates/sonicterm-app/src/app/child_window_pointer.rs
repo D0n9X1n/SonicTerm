@@ -239,6 +239,7 @@ impl App {
             format,
             pixel,
             application_cursor,
+            modifiers: child.modifiers,
             readonly: child
                 .copy_mode
                 .as_ref()

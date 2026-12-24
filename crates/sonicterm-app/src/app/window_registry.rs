@@ -65,6 +65,12 @@ pub(super) fn window_dpi(window: &Window) -> f32 {
     window.scale_factor() as f32
 }
 
+/// The scale a new window's record starts with: its own display's, because no scale-change event
+/// arrives for the scale a window opens at. A headless window has no display and uses 1.0.
+pub(super) fn initial_dpi_scale(window: Option<&Window>) -> f64 {
+    window.map_or(1.0, |window| f64::from(window_dpi(window)))
+}
+
 impl App {
     /// is the main window currently hidden / drained?
     /// `true` when the main `WindowState` is gone OR its `hidden` latch

@@ -744,8 +744,8 @@ struct Performer {
     /// output stream of distinct links would scan the whole grid once per
     /// link — turning a dead feature into a stall.
     hyperlink_reclaim_backoff: u32,
-    /// Cursor saved by DECSET ?1049 when entering the alt screen.
-    saved_cursor: Option<Pos>,
+    /// What DECSC, ?1048 and ?1049 saved on the main and alternate screens.
+    saved_cursors: [Option<vt_modes::SavedCursor>; 2],
     bracketed_paste: bool,
     /// DECSET 5522: the program asked for paste events instead of pasted text.
     paste_events: bool,

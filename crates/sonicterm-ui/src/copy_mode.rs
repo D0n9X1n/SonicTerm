@@ -35,6 +35,7 @@ pub struct QuickSelectHint {
     pub hint: char,
     pub row: usize,
     pub col_start: usize,
+    /// The URL's last grid column on `row`; a wrapped URL goes on in the rows below.
     pub col_end: usize,
     pub text: String,
 }
@@ -45,53 +46,45 @@ impl QuickSelectState {
     /// `view_top` is the scrollback-absolute row the pane displays at its top:
     /// `grid.scrollback_len()` on the live view, a history row when scrolled
     /// back. Only the `grid.rows` rows from there are read, so hints label
-    /// exactly what is on screen. Hint rows stay scrollback-absolute and hint
-    /// columns are grid columns. Hints are assigned in row-major order and run
-    /// out after 26 matches. Each hint owns a copy of its URL text, so later
-    /// writes to `grid` do not change what a hint keypress copies.
+    /// exactly what is on screen. Rows the terminal wrapped are scanned as one
+    /// line, so a wrapped URL gets one hint, at its first cell, that copies all
+    /// of it; a URL that may continue below the last displayed row gets none.
+    /// Hint rows stay scrollback-absolute and hint columns are grid columns.
+    /// Hints are assigned in row-major order and run out after 26 matches. Each
+    /// hint owns a copy of its URL text, so later writes to `grid` do not change
+    /// what a hint keypress copies.
     pub fn from_viewport(grid: &Grid, view_top: usize) -> Self {
         Self::scan_viewport(grid, view_top).0
     }
 
     /// [`Self::from_viewport`], also returning how many rows the scan read. The scan stops at the
-    /// row holding the 27th URL, so the count can be smaller than `grid.rows`.
+    /// line holding the 27th URL, so the count can be smaller than `grid.rows`.
     pub fn scan_viewport(grid: &Grid, view_top: usize) -> (Self, u64) {
         let mut hints = Vec::new();
         let mut rows_visited = 0u64;
         let scrollback_evicted = grid.scrollback_evicted();
-        // One buffer holds each row's text in turn, so scanning allocates no string per row.
-        let mut line = String::new();
-        for row_idx in view_top..view_top + grid.rows as usize {
-            let Some(row) = visible_row(grid, row_idx) else {
-                // When: visible_row cannot resolve row_idx to a stored or live
-                // line; keep the hints gathered so far and move on.
-                continue;
-            };
-            row_text_into(row, &mut line);
-            rows_visited += 1;
-            for url_match in find_urls(&line) {
-                let Some(hint) = nth_hint(hints.len()) else {
-                    // When: nth_hint has spent all 26 single-letter labels;
+        // Both buffers are reused for each logical line, so scanning allocates no string per row.
+        let mut line = LogicalLine::default();
+        let view_end = view_top + grid.rows as usize;
+        for row_idx in view_top..view_end {
+            let row = visible_row(grid, row_idx);
+            if !row.is_some_and(Row::soft_wrapped_from_previous) {
+                // When: soft_wrapped_from_previous is false or the row is missing, the gathered line ends.
+                if !line.label_urls(&mut hints) {
+                    // When: label_urls has spent all 26 single-letter labels;
                     // return with the hints already assigned and stop scanning.
                     return (Self { hints, scrollback_evicted }, rows_visited);
-                };
-                // `url_match.start`/`url_match.end` are byte offsets into `line`. The hint's
-                // `col_*` fields are consumed downstream as grid columns, so
-                // map through cell widths rather than a raw `char` count:
-                // wide cells span two columns and combining marks live in a
-                // lead cell's `extras()`, so a byte count and a grid column
-                // diverge whenever either precedes the URL.
-                let col_start = byte_to_grid_col(row, url_match.start);
-                let col_end = byte_to_grid_col(row, url_match.end.saturating_sub(1));
-                hints.push(QuickSelectHint {
-                    hint,
-                    row: row_idx,
-                    col_start,
-                    col_end,
-                    text: url_match.url,
-                });
+                }
+                line.clear();
+            }
+            if let Some(row) = row {
+                line.push_row(row_idx, row);
+                rows_visited += 1;
             }
         }
+        line.continues_below =
+            visible_row(grid, view_end).is_some_and(Row::soft_wrapped_from_previous);
+        line.label_urls(&mut hints);
         (Self { hints, scrollback_evicted }, rows_visited)
     }
 
@@ -369,9 +362,78 @@ fn last_non_blank_col(row: &Row) -> Option<usize> {
         (!cell.flags.contains(CellFlags::WIDE_CONT) && cell.ch != ' ').then_some(idx)
     })
 }
-/// Write `row`'s text into `text`, replacing what it held.
-fn row_text_into(row: &Row, text: &mut String) {
-    text.clear();
+/// The displayed rows of one wrapped line, joined for scanning.
+#[derive(Default)]
+struct LogicalLine<'grid> {
+    text: String,
+    /// Each row's scrollback-absolute index, its cells, and where its text starts in `text`.
+    rows: Vec<(usize, &'grid Row, usize)>,
+    /// The line goes on in a row below the view, which is never read.
+    continues_below: bool,
+}
+
+impl<'grid> LogicalLine<'grid> {
+    fn clear(&mut self) {
+        self.text.clear();
+        self.rows.clear();
+    }
+
+    fn push_row(&mut self, row_idx: usize, row: &'grid Row) {
+        self.rows.push((row_idx, row, self.text.len()));
+        append_row_text(row, &mut self.text);
+    }
+
+    /// Give each URL in the line the next hint; false once a URL finds no hint left.
+    fn label_urls(&self, hints: &mut Vec<QuickSelectHint>) -> bool {
+        for url_match in find_urls(&self.text) {
+            if self.continues_below && self.reaches_the_end(url_match.start, url_match.end) {
+                // When: the URL runs to the end of a line that continues_below, its rest may be
+                // hidden, and a hint must never copy a shortened address.
+                continue;
+            }
+            let Some(hint) = nth_hint(hints.len()) else {
+                // When: nth_hint has no label left, the caller stops scanning.
+                return false;
+            };
+            // `url_match.start`/`url_match.end` are byte offsets into the joined text. The hint's
+            // `col_*` fields are consumed downstream as grid columns, so
+            // map through cell widths rather than a raw `char` count:
+            // wide cells span two columns and combining marks live in a
+            // lead cell's `extras()`, so a byte count and a grid column
+            // diverge whenever either precedes the URL.
+            let first =
+                self.rows.partition_point(|(_, _, text_start)| *text_start <= url_match.start) - 1;
+            let (row_idx, row, text_start) = self.rows[first];
+            // A URL that leaves its first row covers that row to its last column.
+            let row_end = self.rows.get(first + 1).map_or(self.text.len(), |next| next.2);
+            let last_byte = url_match.end.min(row_end) - 1;
+            hints.push(QuickSelectHint {
+                hint,
+                row: row_idx,
+                col_start: byte_to_grid_col(row, url_match.start - text_start),
+                col_end: byte_to_grid_col(row, last_byte - text_start),
+                text: url_match.url,
+            });
+        }
+        true
+    }
+
+    /// Whether the URL found at `start..end` would grow if the line went on: one more URL character
+    /// after the text extends it, so nothing in the text ended it. Closing punctuation the scan
+    /// trimmed counts as unfinished too, and so does a URL already at the scanner's length limit,
+    /// where the longer one is refused.
+    fn reaches_the_end(&self, start: usize, end: usize) -> bool {
+        if self.text[end..].contains(char::is_whitespace) {
+            // When: text after end contains whitespace, the URL ended before the line's end.
+            return false;
+        }
+        let longer = format!("{}a", &self.text[start..]);
+        find_urls(&longer).first().is_none_or(|url_match| url_match.end > end - start)
+    }
+}
+
+/// Append `row`'s text to `text`.
+fn append_row_text(row: &Row, text: &mut String) {
     for cell in row.iter() {
         if cell.flags.contains(CellFlags::WIDE_CONT) {
             // When: cell is the trailing half of a wide glyph; its lead cell
@@ -389,13 +451,13 @@ fn nth_hint(idx: usize) -> Option<char> {
     (idx < 26).then(|| (b'a' + idx as u8) as char)
 }
 
-/// Number of UTF-8 bytes a cell contributes to [`row_text_into`]: its lead
+/// Number of UTF-8 bytes a cell contributes to [`append_row_text`]: its lead
 /// `char` plus any combining marks stored in `extras()`.
 fn cell_text_len(cell: &Cell) -> usize {
     cell.ch.len_utf8() + cell.extras().map_or(0, str::len)
 }
 
-/// Map a byte offset in [`row_text_into`]'s string back to the grid column of
+/// Map a byte offset in one row's [`append_row_text`] text back to the grid column of
 /// the cell that produced that byte. `WIDE_CONT` cells emit no text but still
 /// occupy a column, so this walks the row cell-by-cell keeping a byte cursor
 /// and a column cursor in lock-step. Offsets past the emitted text clamp to

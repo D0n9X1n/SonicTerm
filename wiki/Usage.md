@@ -389,7 +389,8 @@ quotes the paths for the shell it was started with:
 | `sh`, `bash`, `zsh`, `dash`, `ksh` | POSIX shell quoting |
 | `pwsh`, `powershell` | PowerShell single quotes; a single quote inside a path, including a typographic one, is doubled |
 | `cmd` | Double quotes |
-| Any other shell, such as `fish` | POSIX shell quoting |
+| `fish` | Single quotes; a backslash or a single quote inside a path gets a backslash before it, because fish reads both as escapes there |
+| Any other shell, such as `nu` | POSIX shell quoting |
 
 Names match with or without `.exe`, in any letter case. Quoting follows the
 shell the pane was started with: a shell you start inside it, or one you reach
@@ -400,6 +401,10 @@ A pane refuses a paste rather than send input that could be misread or cut off:
 - a dropped path that is not valid Unicode, or that contains a control
   character;
 - for `cmd`, a dropped path that contains `"`, `%`, or `!`;
+- text that contains a bracketed-paste marker (`ESC [ 200 ~` or `ESC [ 201 ~`),
+  when the program in the pane turned bracketed paste on. The marker would end
+  the paste early, and the rest would run as if you had typed it. SonicTerm
+  refuses such text rather than change it;
 - a paste larger than 16 MiB after encoding, counting quotes, spaces, and
   bracketed-paste markers.
 

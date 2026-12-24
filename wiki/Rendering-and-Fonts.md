@@ -503,6 +503,14 @@ reading one with the same status, so SonicTerm treats both as no ClipBox and tri
 the unclipped rendering, still subject to the same bounds checks. Its bitmap is
 rounded outward to whole pixels.
 
+The FreeType COLRv1 path draws each PaintComposite in a group of its own, backdrop
+first, and then paints the result over the layers below. So an operator such as
+`SRC_IN` changes only its own backdrop. A font's paint graph may refer to itself or
+reach one paint along many paths, so each glyph's walk is bounded: at most 64 nested
+paints, and at most 262,144 paints, contour segments and gradient stops together. A
+graph past either limit fails as an error naming the limit, and nothing of it is
+drawn. Branches that share a paint are valid.
+
 The FreeType COLRv1 path keeps every paint operand in font units. PaintGlyph
 contours load unscaled and untransformed, gradient anchors and radii stay as
 the font gives them, and FreeType's included root
@@ -1033,6 +1041,11 @@ media, or, without any frame, once no renderable media has been visible for 30 s
 while the window is visible and idle. The release's debug line names its
 `reason` (`idle_frames` or `idle_interval`), and the next frame with media
 promotes the atlas again before drawing any image. A full image atlas skips older images rather than evicting text.
+The atlas never evicts one image for another inside a frame, because an image already drawn could
+lose its tile. When a visible image finds no room, the frame instead empties the image atlas and
+packs the visible images again, once, newest first, so images you scrolled away from never keep the
+visible ones blank. If the visible images alone do not fit, the older ones stay skipped, a warning
+says how many, and the atlas is not packed again until the visible set or the media changes.
 
 ### Renderer construction
 

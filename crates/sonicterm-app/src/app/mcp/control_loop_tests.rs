@@ -114,6 +114,21 @@ fn send_text_wraps_a_paste_when_the_pane_asked() {
     assert_eq!(written(&app, agent), b"\x1b[200~ls\x1b[201~\r");
 }
 
+/// Agent text that spells a paste guard cannot leave a bracketed paste: it is refused whole with
+/// nothing written, while a pane without bracketed paste takes it unchanged.
+#[test]
+fn send_text_refuses_an_embedded_paste_guard() {
+    let (mut app, _user, agent) = app_with_user_and_agent_panes();
+    let text = "ls\x1b[201~\rrm x";
+    app.mcp_send_text(McpControl::Agent.into(), agent, text, false);
+    assert_eq!(written(&app, agent), text.as_bytes());
+    app.testing.test_pty_writes.lock().clear();
+    app.pane_by_id(agent).unwrap().parser.lock().advance(b"\x1b[?2004h");
+    let reply = app.mcp_send_text(McpControl::Agent.into(), agent, text, true);
+    assert_eq!(refusal(&reply), Some("invalid_arguments"));
+    assert!(written(&app, agent).is_empty());
+}
+
 /// Keys follow the pane's cursor mode, read just before encoding.
 #[test]
 fn send_keys_follow_the_pane_modes() {

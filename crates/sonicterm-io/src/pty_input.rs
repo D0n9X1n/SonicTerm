@@ -67,11 +67,17 @@ impl PtyWriterProgress {
         sent
     }
 
-    /// Record why the writer stopped, once, under `admission`, so no later admission succeeds.
-    // Ordering: terminal is stored Release, paired with admit's and input_progress's Acquire loads.
-    pub(super) fn record_terminal(&self, cause: u8) {
+    /// Record why the writer stopped, once, under `admission`, so no later admission succeeds, and
+    /// clear `queued_bytes`: nothing drains the queue again, and what it holds goes with it.
+    ///
+    /// Admission charges and refunds the same count under the same lock, so no refund can follow
+    /// the clear and wrap the count below zero.
+    // Ordering: terminal is stored Release, paired with admit's and input_progress's Acquire loads;
+    // queued_bytes is Relaxed, ordered among its producers by the lock.
+    pub(super) fn record_terminal(&self, cause: u8, queued_bytes: &AtomicUsize) {
         let _admission = self.admission.lock();
         self.terminal.store(cause, Ordering::Release);
+        queued_bytes.store(0, Ordering::Relaxed);
     }
 
     /// The oldest outstanding user-input write, from atomics only: no queue, channel or admission lock.
@@ -228,40 +234,40 @@ pub(super) fn try_queue_pty_input(
         // When: `bytes` exceeds the cap, reject it before charging or entering the bounded queue.
         return Err(PtyInputError::MessageTooLarge(bytes));
     }
-    // Counted before the send, because once the message is in the channel the
-    // writer thread may drain it before this line would otherwise run — which
-    // would decrement a counter that had never been incremented.
-    let len = bytes.len();
-    queued_bytes.fetch_add(len, Ordering::Relaxed);
     // `input_seen` is set before the bytes can reach the shell, so a marker printed after them is
     // never read with it clear; a refused send keeps it set, withdrawing trust early, never late.
     if let Some(seen) = progress.input_seen.as_ref().filter(|_| mark) {
         seen.store(true, Ordering::SeqCst);
     }
-    let admitted = progress.admit(|running| {
+    progress.admit(|running| {
         if !running {
-            // When: running is false, the writer has ended, so the bytes are handed back unsent.
+            // When: running is false, the writer has ended and cleared `queued_bytes`, so the bytes
+            // are handed back unsent and uncounted.
             return Err(PtyInputError::WriterDisconnected(bytes));
         }
+        // Counted before the send, because once the message is in the channel the
+        // writer thread may drain it before this line would otherwise run — which
+        // would decrement a counter that had never been incremented.
+        let len = bytes.len();
+        queued_bytes.fetch_add(len, Ordering::Relaxed);
         // A successful send transfers the buffer. Only an armed observer needs a copy,
         // and notification stays under admission so concurrent producers cannot reorder it.
         let observed = progress.observer.current().map(|observer| (observer, bytes.clone()));
-        tx.try_send(bytes).map_err(|error| match error {
-            crossbeam_channel::TrySendError::Full(bytes) => PtyInputError::QueueFull(bytes),
-            crossbeam_channel::TrySendError::Disconnected(bytes) => {
-                PtyInputError::WriterDisconnected(bytes)
+        tx.try_send(bytes).map_err(|error| {
+            // A refused message never entered the queue, so it is not queued memory.
+            queued_bytes.fetch_sub(len, Ordering::Relaxed);
+            match error {
+                crossbeam_channel::TrySendError::Full(bytes) => PtyInputError::QueueFull(bytes),
+                crossbeam_channel::TrySendError::Disconnected(bytes) => {
+                    PtyInputError::WriterDisconnected(bytes)
+                }
             }
         })?;
         if let Some((observe, accepted)) = observed {
             observe(&accepted);
         }
         Ok(())
-    });
-    if admitted.is_err() {
-        // A refused message never entered the queue, so it is not queued memory.
-        queued_bytes.fetch_sub(len, Ordering::Relaxed);
-    }
-    admitted
+    })
 }
 
 /// Reports whether one input message fits the enforced per-message byte cap.

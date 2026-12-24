@@ -103,6 +103,12 @@ NUL-terminated UTF-16 string, and environment substitution stays disabled, so
 percent-delimited text such as `%20` or `%USERNAME%` reaches the handler exactly
 as validated instead of expanding against the process environment.
 
+Opening your own config or keymap file on Windows uses the same worker through a
+separate entry point for trusted local files. The path is passed unit for unit, so
+a profile directory whose name holds `&`, `%`, `!` or spaces works. The file opens
+in the program registered for its type. URI checks do not apply to it, and the URI
+opener still refuses every `file:` URI.
+
 ## macOS
 
 ### AppKit lifecycle and menu
@@ -214,11 +220,15 @@ trusted.
 
 ### Tab handoff
 
-The macOS OS-handoff backend writes a serialized `TabPayload` to the general
-NSPasteboard under `com.sonic-terminal.tab.v1`. `sonicterm-mac` checks for that
-payload exactly once at process startup, before `MacShell::run`. A valid startup
-payload is removed from the pasteboard and passed to the shell as pending input;
-an already-running peer does not check again when it becomes active. The backend
+The macOS OS-handoff backend writes a serialized `TabPayload` to its own named
+NSPasteboard, `com.sonic-terminal.tab-handoff`, under the type
+`com.sonic-terminal.tab.v1`. It never reads, writes or clears the general
+pasteboard, so dragging a tab leaves the clipboard as it was. `sonicterm-mac`
+checks for that payload exactly once at process startup, before `MacShell::run`.
+A valid payload published within the last 60 seconds is removed from the
+pasteboard and passed to the shell as pending input. An older one is removed and
+ignored, so a later launch opens no tab for a drag that ended; malformed data is
+left in place. An already-running peer does not check again when it becomes active. The backend
 is startup-only on the receiving side and does not create an `NSDraggingSession`,
 so it provides no native cursor preview. A pasteboard write returns
 `NotAcknowledged`, so the source tab stays live and the app uses its normal
@@ -264,7 +274,9 @@ adapter builds nothing. See [Usage](Usage) for what the status line exposes.
 Before winit creates an HWND, `sonicterm-windows` requests
 `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`. This early process policy precedes
 event-loop construction and is retained rather than assuming winit's later setup
-is equivalent for every startup path. Release builds use the Windows GUI
+is equivalent for every startup path. Windows sends no scale change for the scale
+a window opens at, so every new, torn-out or report window records its own
+native scale when it is created. Release builds use the Windows GUI
 subsystem and open no console window. The one-shot window-ready callback receives
 a live HWND and applies the DWM backdrop and native `muda` menu. Terminal windows
 always use the integrated titlebar: the Windows config normalizer replaces an

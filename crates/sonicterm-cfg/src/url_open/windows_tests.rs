@@ -232,3 +232,132 @@ fn handler_apartment_constant_is_apartment_threaded_without_ole1_dde() {
     assert_eq!(HANDLER_COINIT.0 & COINIT_APARTMENTTHREADED.0, COINIT_APARTMENTTHREADED.0);
     assert_eq!(HANDLER_COINIT.0 & COINIT_DISABLE_OLE1DDE.0, COINIT_DISABLE_OLE1DDE.0);
 }
+
+// ---- Windows: local files -----
+
+#[test]
+fn local_paths_reach_the_shell_unit_for_unit() {
+    // Command-language characters, spaces, non-ASCII text and even an unpaired surrogate are plain
+    // file-name units: lpFile holds them as they are, with no parameters and no expansion flag.
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::UI::Shell::SEE_MASK_DOENVSUBST;
+
+    let unpaired: Vec<u16> =
+        r"C:\Users\".encode_utf16().chain([0xd800]).chain(r"\a.toml".encode_utf16()).collect();
+    for path in [
+        OsString::from(r"C:\Users\R&D calc\sonicterm.toml"),
+        OsString::from(r"C:\Users\%TEMP%\100% me\sonicterm.toml"),
+        OsString::from(r"C:\Users\wow! ^x (1)\sonicterm.toml"),
+        OsString::from("C:\\Users\\\u{00e9}\u{4e2d}\u{6587}\\sonicterm.toml"),
+        OsString::from_wide(&unpaired),
+    ] {
+        let expected: Vec<u16> = path.encode_wide().chain(std::iter::once(0)).collect();
+        with_shell_execute_info(&path, |info| {
+            let units = {
+                // SAFETY: lpFile points at the owned NUL-terminated target buffer,
+                // which with_shell_execute_info keeps alive across this closure.
+                unsafe { read_wide_with_nul(info.lpFile.0) }
+            };
+            assert_eq!(units, expected, "{path:?}");
+            assert!(info.lpParameters.0.is_null(), "{path:?}");
+            assert_eq!(info.fMask & SEE_MASK_DOENVSUBST, 0, "{path:?}");
+        });
+    }
+}
+
+#[test]
+fn a_path_with_a_nul_is_refused_before_dispatch() {
+    // The shell reads lpFile up to its first NUL, so such a path would open another file.
+    let error = open_path(Path::new("C:\\safe\0\\other.toml")).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+}
+
+/// A per-user handler for one unique file type and a scratch directory for its file; dropping it
+/// leaves the user's associations and temp directory as found.
+struct ProbeAssociation {
+    /// The registry keys this value created, and so may delete.
+    keys: Vec<String>,
+    scratch: std::path::PathBuf,
+}
+
+impl ProbeAssociation {
+    /// Register `extension` so that opening such a file runs `command`.
+    fn register(extension: &str, command: &str) -> Self {
+        let class = format!("SonicTerm.Probe{extension}");
+        let extension_key = format!(r"HKCU\Software\Classes\{extension}");
+        let class_key = format!(r"HKCU\Software\Classes\{class}");
+        let command_key = format!(r"{class_key}\shell\open\command");
+        let scratch = std::env::temp_dir().join(&class);
+        // `create_dir` refuses a directory that already exists, so only this value's own is deleted.
+        std::fs::create_dir(&scratch).expect("create the probe's own directory");
+        let mut association = Self { keys: Vec::new(), scratch };
+        for (owned_key, key, value) in
+            [(&extension_key, &extension_key, class.as_str()), (&class_key, &command_key, command)]
+        {
+            let present = std::process::Command::new("reg")
+                .args(["query", owned_key.as_str()])
+                .output()
+                .expect("run reg query");
+            assert!(!present.status.success(), "{owned_key} already exists");
+            let status = std::process::Command::new("reg")
+                .args(["add", key.as_str(), "/ve", "/d", value, "/f"])
+                .status()
+                .expect("run reg add");
+            assert!(status.success(), "register {key}");
+            association.keys.push(owned_key.clone());
+        }
+        association
+    }
+}
+
+// Lifecycle: dropping ProbeAssociation deletes both registry keys and the scratch directory it owns.
+impl Drop for ProbeAssociation {
+    fn drop(&mut self) {
+        for key in &self.keys {
+            let _ = std::process::Command::new("reg").args(["delete", key.as_str(), "/f"]).status();
+        }
+        let _ = std::fs::remove_dir_all(&self.scratch);
+    }
+}
+
+/// The probe handler: records the path the shell gave it beside the opened file.
+#[test]
+#[ignore = "run by the shell for a_local_file_opens_with_its_own_handler"]
+fn default_handler_probe_child() {
+    let Some(opened) = std::env::args_os().next_back().map(std::path::PathBuf::from) else {
+        return;
+    };
+    if opened.extension().is_some_and(|extension| extension.to_string_lossy().contains("probe")) {
+        let received = opened.with_file_name("received.partial");
+        std::fs::write(&received, opened.to_str().unwrap()).unwrap();
+        // The rename publishes a complete record to the polling parent.
+        std::fs::rename(&received, opened.with_file_name("received.txt")).unwrap();
+    }
+}
+
+#[test]
+fn a_local_file_opens_with_its_own_handler() {
+    // The real shell call: a file under a directory whose name a command interpreter would split
+    // and expand reaches the handler registered for its type, under exactly its own path. The type
+    // is unique to this run, because Windows reuses process ids, so no editor and no association
+    // of the user's or of an interrupted run is involved.
+    let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+    let extension = format!(".sonictermprobe{}-{}", std::process::id(), started.as_nanos());
+    let test_binary = std::env::current_exe().unwrap();
+    let probe = "url_open::windows_os::windows_tests::default_handler_probe_child";
+    let command = format!("\"{}\" {probe} --exact --ignored \"%1\"", test_binary.to_str().unwrap());
+    let association = ProbeAssociation::register(&extension, &command);
+    let directory = association.scratch.join("R&D %TEMP% 100% wow! \u{4e2d}");
+    std::fs::create_dir_all(&directory).unwrap();
+    let file = directory.join(format!("config{extension}"));
+    std::fs::write(&file, "").unwrap();
+
+    open_path(&file).unwrap();
+
+    let received = directory.join("received.txt");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !received.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(std::fs::read_to_string(&received).unwrap(), file.to_str().unwrap());
+}

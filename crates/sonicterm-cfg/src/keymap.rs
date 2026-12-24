@@ -51,16 +51,12 @@ pub fn ensure_user_keymap_file(path: &Path) -> Result<()> {
 }
 
 /// Open `path` in the OS default editor/application.
+///
+/// The path goes to the shell API as one string. No command interpreter reads it, so `&` and `%`
+/// in a profile directory's name stay part of the name.
 #[cfg(target_os = "windows")]
 pub fn open_in_default_app(path: &Path) -> Result<()> {
-    std::process::Command::new("cmd")
-        .arg("/c")
-        .arg("start")
-        .arg("")
-        .arg(path)
-        .spawn()
-        .with_context(|| format!("open {path:?}"))?;
-    Ok(())
+    crate::url_open::open_path(path).with_context(|| format!("open {path:?}"))
 }
 
 /// Open `path` in the OS default editor/application.

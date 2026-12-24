@@ -323,7 +323,7 @@ impl App {
             pressed_tab: None,
             drag_session: None,
             drag_target: None,
-            dpi_scale: 1.0,
+            dpi_scale: super::super::initial_dpi_scale(Some(&window)),
             ime: ImeState::new(),
             ime_cursor_throttle: sonicterm_ui::ime::ImeCursorThrottle::new(),
             cursor_blink: crate::app::cursor_blink::CursorBlink::new(std::time::Instant::now()),

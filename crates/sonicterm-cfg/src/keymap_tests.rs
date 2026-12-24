@@ -561,3 +561,14 @@ fn toggle_status_line_clicks_parses_and_has_no_default_binding() {
             .all(|binding| binding.action.0 != Action::ToggleStatusLineClicks));
     }
 }
+
+/// Opening the config or keymap file never starts a command interpreter: `cmd` would split a
+/// profile path at `&` and expand its `%`.
+#[test]
+fn opening_a_user_file_starts_no_command_interpreter() {
+    let source = include_str!("keymap.rs");
+    for interpreter in ["Command::new(\"cmd\")", "Command::new(\"powershell\")", "\"/c\""] {
+        assert!(!source.contains(interpreter), "{interpreter}");
+    }
+    assert!(source.contains("crate::url_open::open_path(path)"));
+}

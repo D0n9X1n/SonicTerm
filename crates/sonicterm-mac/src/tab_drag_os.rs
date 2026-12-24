@@ -10,10 +10,10 @@
 //!
 //! 1. Builds a lightweight source identifier when the caller cannot serialize
 //!    the full [`TabPayload`].
-//! 2. Writes the full payload (or fallback identifier) to the general
-//!    `NSPasteboard` under [`sonicterm_app::os_drag::PASTEBOARD_TYPE`].
-//!    This makes it available to a later process activation; it does not prove
-//!    that any receiver adopted the payload.
+//! 2. Writes the full payload (or fallback identifier) to the dedicated handoff
+//!    pasteboard ([`crate::tab_pasteboard`]), never to the general one, which is
+//!    the user's clipboard. A process that starts soon after can read it; the
+//!    write does not prove that any receiver adopted the payload.
 //! 3. Stashes the [`AppHandle`] for a future native AppKit callback path.
 //! 4. Posts [`DragOutcome::Cancelled`] synchronously so the app clears the
 //!    in-flight gesture and preserves the source tab. Same-process tab merging
@@ -40,13 +40,9 @@
 
 #![cfg(target_os = "macos")]
 
-use objc2::rc::Retained;
-use objc2_app_kit::NSPasteboard;
-use objc2_foundation::{NSArray, NSString};
 use sonicterm_app::app::os_drag::{
     AppHandle, BackendWindowId as WindowId, DragOutcome, OsTabDragBackend,
 };
-use sonicterm_app::os_drag::PASTEBOARD_TYPE;
 
 /// Production `OsTabDragBackend` impl for macOS. Holds the most
 /// recently stashed [`AppHandle`] so AppKit callback hooks (future
@@ -86,22 +82,6 @@ fn build_payload_json(source_window: WindowId, source_tab_idx: usize) -> String 
     format!(r#"{{"src_window_id":"{:?}","src_tab_idx":{}}}"#, source_window, source_tab_idx)
 }
 
-/// Write `json` to the general pasteboard under [`PASTEBOARD_TYPE`].
-/// Returns `true` on success. Real AppKit FFI; same code path as
-/// [`crate::os_drag_mac::MacOsDragSink::begin_drag`].
-#[allow(dead_code)]
-fn write_payload_to_pasteboard(json: &str) -> bool {
-    let pasteboard: Retained<NSPasteboard> = NSPasteboard::generalPasteboard();
-    let type_str: Retained<NSString> = NSString::from_str(PASTEBOARD_TYPE);
-    let types: Retained<NSArray<NSString>> =
-        NSArray::from_retained_slice(std::slice::from_ref(&type_str));
-    let _ =
-        // SAFETY: retained pasteboard/type objects outlive this synchronous declaration; owner is intentionally nil.
-        unsafe { pasteboard.declareTypes_owner(&types, None) };
-    let value: Retained<NSString> = NSString::from_str(json);
-    pasteboard.setString_forType(&value, &type_str)
-}
-
 impl OsTabDragBackend for MacOsTabDragBackend {
     fn begin_session(
         &mut self,
@@ -119,22 +99,7 @@ impl OsTabDragBackend for MacOsTabDragBackend {
         *slot = Some(handle.clone());
         drop(slot);
 
-        // Prefer the full TabPayload schema from the caller. If for
-        // any reason the caller passed an empty string (e.g. payload
-        // serialization failed upstream — try_os_drag_handoff
-        // tolerates that), fall back to the lightweight identifier
-        // tuple so the pasteboard still carries a non-empty
-        // recognisable blob.
-        let json = if payload_json.is_empty() {
-            build_payload_json(source_window, source_tab_idx)
-        } else {
-            // When: `payload_json` is nonempty, preserve the full serialized tab payload for later adoption.
-            payload_json
-        };
-
-        // Publish the payload for a later SonicTerm process activation. This
-        // does not acknowledge adoption and does not move a same-process tab.
-        let wrote = write_payload_to_pasteboard(&json);
+        let wrote = publish_session(source_window, source_tab_idx, payload_json);
 
         tracing::info!(
             ?source_window,
@@ -149,4 +114,26 @@ impl OsTabDragBackend for MacOsTabDragBackend {
         // the pasteboard payload and spawn a fresh shell from it.
         handle.post_drag_ended(DragOutcome::Cancelled);
     }
+}
+
+/// Publish the session's payload for a SonicTerm process that starts soon after; false when AppKit
+/// refuses. This does not acknowledge adoption and does not move a same-process tab.
+pub(crate) fn publish_session(
+    source_window: WindowId,
+    source_tab_idx: usize,
+    payload_json: String,
+) -> bool {
+    // Prefer the full TabPayload schema from the caller. If for
+    // any reason the caller passed an empty string (e.g. payload
+    // serialization failed upstream — try_os_drag_handoff
+    // tolerates that), fall back to the lightweight identifier
+    // tuple so the pasteboard still carries a non-empty
+    // recognisable blob.
+    let json = if payload_json.is_empty() {
+        build_payload_json(source_window, source_tab_idx)
+    } else {
+        // When: `payload_json` is nonempty, preserve the full serialized tab payload for later adoption.
+        payload_json
+    };
+    crate::tab_pasteboard::publish(&json)
 }

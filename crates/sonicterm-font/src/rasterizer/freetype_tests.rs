@@ -365,7 +365,7 @@ fn a_macro_cfg_comment_or_raw_string_decoy_never_satisfies_the_clip_box_pin() {
 /// The COLRv1 paint fixture built by scripts/generate-colr-fixture.py: 2048 units per em, one colour glyph per
 /// walker conversion, every glyph with a ClipBox.
 const COLR_FIXTURE: &[u8] = include_bytes!("../../test-fonts/colr-paint-fixture.ttf");
-const FIXTURE_UNITS_PER_EM: f64 = 2048.0;
+pub(super) const FIXTURE_UNITS_PER_EM: f64 = 2048.0;
 /// Fixture glyph ids, in the generator's glyph order.
 const GLYPH_LINEAR: u32 = 4;
 const GLYPH_RADIAL: u32 = 5;
@@ -377,27 +377,37 @@ const GLYPH_MOVED: u32 = 10;
 const GLYPH_CLIPPED: u32 = 11;
 
 /// The fixture as a parsed font, with synthetic italic when `italic`.
-fn fixture_font(italic: bool) -> ParsedFont {
+pub(super) fn fixture_font(italic: bool) -> ParsedFont {
+    let mut parsed = fixture_font_from("colr-paint-fixture", COLR_FIXTURE);
+    parsed.synthesize_italic = italic;
+    parsed
+}
+
+/// A generated fixture font, `data`, parsed as the built-in face `name`.
+pub(super) fn fixture_font_from(name: &'static str, data: &'static [u8]) -> ParsedFont {
     let handle = crate::locator::FontDataHandle {
-        source: crate::locator::FontDataSource::BuiltIn {
-            name: "colr-paint-fixture",
-            data: COLR_FIXTURE,
-        },
+        source: crate::locator::FontDataSource::BuiltIn { name, data },
         index: 0,
         variation: 0,
         origin: crate::locator::FontOrigin::BuiltIn,
         coverage: None,
     };
-    let mut parsed = ParsedFont::from_locator(&handle).expect("the fixture parses");
-    parsed.synthesize_italic = italic;
-    parsed
+    ParsedFont::from_locator(&handle).expect("the fixture parses")
 }
 
 /// `glyph_id` of the fixture rasterized by the FreeType COLRv1 walker at `size_px` (dpi 72, so ppem = size),
 /// through the same `rasterize_outlines` call `rasterize_glyph` makes when FreeType is the COLR rasterizer.
-fn fixture_colr_glyph(glyph_id: u32, size_px: f64, italic: bool) -> RasterizedGlyph {
-    let rasterizer =
-        FreeTypeRasterizer::from_locator(&fixture_font(italic), DisplayPixelGeometry::RGB).unwrap();
+pub(super) fn fixture_colr_glyph(glyph_id: u32, size_px: f64, italic: bool) -> RasterizedGlyph {
+    try_colr_glyph(&fixture_font(italic), glyph_id, size_px).expect("the fixture glyph rasterizes")
+}
+
+/// The walk [`fixture_colr_glyph`] makes, for any `font`, keeping the error a refused graph ends with.
+pub(super) fn try_colr_glyph(
+    font: &ParsedFont,
+    glyph_id: u32,
+    size_px: f64,
+) -> anyhow::Result<RasterizedGlyph> {
+    let rasterizer = FreeTypeRasterizer::from_locator(font, DisplayPixelGeometry::RGB).unwrap();
     rasterizer.face.borrow_mut().set_font_size(size_px, 72).unwrap();
     let (load_flags, _) = ftwrap::compute_load_flags_from_config(
         rasterizer.freetype_load_flags,
@@ -405,14 +415,16 @@ fn fixture_colr_glyph(glyph_id: u32, size_px: f64, italic: bool) -> RasterizedGl
         rasterizer.freetype_render_target,
         Some(72),
     );
-    rasterizer
-        .rasterize_outlines(glyph_id, load_flags | FT_LOAD_NO_HINTING as i32)
-        .expect("the fixture glyph rasterizes")
+    rasterizer.rasterize_outlines(glyph_id, load_flags | FT_LOAD_NO_HINTING as i32)
 }
 
 /// The pixel of `glyph` covering the device point (`x_px`, `y_px`), y up from the baseline, with that pixel's
 /// centre in the same frame; None outside the bitmap. Row 0 is the bitmap's top, at `bearing_y`.
-fn pixel_at(glyph: &RasterizedGlyph, x_px: f64, y_px: f64) -> Option<([u8; 4], (f64, f64))> {
+pub(super) fn pixel_at(
+    glyph: &RasterizedGlyph,
+    x_px: f64,
+    y_px: f64,
+) -> Option<([u8; 4], (f64, f64))> {
     let column = (x_px - glyph.bearing_x.get()).floor();
     let row = (glyph.bearing_y.get() - y_px).floor();
     // When: the point lies outside the bitmap, there is no pixel to read.
@@ -518,7 +530,7 @@ fn colr_clip_box_still_bounds_the_contour_in_device_space() {
 
 /// The paint ops the production walker records for the fixture's `glyph_id` at `size_px`: the same root
 /// paint, palette and walk `rasterize_outlines` performs, before any Cairo replay.
-fn fixture_walker_ops(glyph_id: u32, size_px: f64) -> Vec<PaintOp> {
+pub(super) fn fixture_walker_ops(glyph_id: u32, size_px: f64) -> Vec<PaintOp> {
     let rasterizer =
         FreeTypeRasterizer::from_locator(&fixture_font(false), DisplayPixelGeometry::RGB).unwrap();
     let mut face = rasterizer.face.borrow_mut();
@@ -528,14 +540,14 @@ fn fixture_walker_ops(glyph_id: u32, size_px: f64) -> Vec<PaintOp> {
         .unwrap();
     face.get_palette_data().unwrap();
     face.select_palette(0).unwrap();
-    let mut walker = Walker { load_flags: FT_LOAD_NO_HINTING as i32, face: &mut face, ops: vec![] };
+    let mut walker = Walker::new(FT_LOAD_NO_HINTING as i32, &mut face);
     walker.walk_paint(paint, 0).unwrap();
     walker.ops
 }
 
 /// The fixture's `glyph_id` painted by HarfBuzz's COLR painter, the reference the FreeType walker must agree
 /// with, at `size_px` and dpi 72.
-fn fixture_harfbuzz_glyph(glyph_id: u32, size_px: f64) -> RasterizedGlyph {
+pub(super) fn fixture_harfbuzz_glyph(glyph_id: u32, size_px: f64) -> RasterizedGlyph {
     HarfbuzzRasterizer::from_locator(&fixture_font(false))
         .unwrap()
         .rasterize_glyph(glyph_id, size_px, 72)
@@ -543,7 +555,7 @@ fn fixture_harfbuzz_glyph(glyph_id: u32, size_px: f64) -> RasterizedGlyph {
 }
 
 /// Asserts `rgba`'s colour channels are within `tolerance` of `expected`, naming `context` on failure.
-fn assert_rgb_near(rgba: [u8; 4], expected: [f64; 3], tolerance: f64, context: &str) {
+pub(super) fn assert_rgb_near(rgba: [u8; 4], expected: [f64; 3], tolerance: f64, context: &str) {
     for (channel, want) in expected.iter().enumerate() {
         assert!(
             (f64::from(rgba[channel]) - want).abs() <= tolerance,

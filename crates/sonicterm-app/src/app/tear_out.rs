@@ -31,8 +31,7 @@ use winit::{
 use super::{
     key_encoding::{encode_key, encode_logical, key_event_to_string, key_name},
     mark_all_panes_dirty, next_pane_id, pick_prompt_target, resize_all_panes, shell_quote_posix,
-    window_dpi, with_integrated_titlebar, wrap_paste, App, PaneState, TabState, UserEvent,
-    WindowState,
+    window_dpi, with_integrated_titlebar, App, PaneState, TabState, UserEvent, WindowState,
 };
 use crate::app::window_geom;
 
@@ -805,7 +804,7 @@ impl App {
             pressed_tab: None,
             drag_session: None,
             drag_target: None,
-            dpi_scale: 1.0,
+            dpi_scale: super::initial_dpi_scale(Some(&destination.window)),
             ime: ImeState::new(),
             ime_cursor_throttle: sonicterm_ui::ime::ImeCursorThrottle::new(),
             cursor_blink: super::cursor_blink::CursorBlink::new(std::time::Instant::now()),

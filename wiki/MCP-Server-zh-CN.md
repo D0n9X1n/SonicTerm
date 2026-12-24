@@ -99,6 +99,10 @@ Copilot CLI 则在 `~/.copilot/mcp-config.json` 中添加一个 `mcpServers` 条
 窗格的环境在窗格打开时就已确定，因此服务器启动前打开的窗格没有 `SONICTERM_CONTROL`；此时桥接
 程序退回到端点目录。
 
+在 Windows 上，同时启动的多个桥接程序可能发现控制管道正忙于另一个客户端。此时桥接程序会等待下一个
+管道实例，总共最多 5 秒；若始终没有空闲实例，则报告管道繁忙。繁忙的管道仍是存活的端点，因此绝不会
+让桥接程序转向另一个实例。其他任何连接错误都会使桥接程序立即结束。
+
 发送任何字节之前，桥接程序会检查服务器以同一用户运行：macOS 和 Linux 上检查对端 uid，Windows 上
 检查服务器进程令牌的 SID。用法错误时以 2 退出，找不到端点或无法连接时以 1 退出，任一端关闭时以 0
 退出。SonicTerm 关闭连接后，桥接程序会在已发送的内容全部写入 stdout 之后再退出；若 stdout 2 s
@@ -290,7 +294,7 @@ agent 对话的任何东西）都能用它认领，其能力与以你的身份�
 | 工具 | 作用 |
 | --- | --- |
 | `create_pane` | 在某个窗格旁打开辅助窗格：向右或向下拆分，或在其窗口中新开标签页。焦点不移动。给出 `argv` 时直接运行该程序，程序退出后窗格保留，因此可用带 `exit` 的 `wait_for` 和 `read_pane` 读取其结束情况。没有标题或标题为空白的新标签页会立即以该程序的文件名命名，否则为 `shell`。 |
-| `send_text` | 输入文本；程序要求时以括号粘贴方式发送；`submit` 追加回车。至多 64 KiB。报告 `delivery`：窗格的 writer 在 250 ms 内把它写入并 flush 到 PTY 时为 `written`（从不代表程序已读取），仍在等待时为 `queued`，writer 先停止时为 `failed`。 |
+| `send_text` | 输入文本；程序要求时以括号粘贴方式发送；`submit` 追加回车。至多 64 KiB。程序要求括号粘贴时，含有括号粘贴标记的文本以 `invalid_arguments` 拒绝。报告 `delivery`：窗格的 writer 在 250 ms 内把它写入并 flush 到 PTY 时为 `written`（从不代表程序已读取），仍在等待时为 `queued`，writer 先停止时为 `failed`。 |
 | `send_keys` | 发送具名按键（`Enter`、`Tab`、`Escape`、方向键、`Home`、`End`、`PageUp`、`PageDown`、`F1`–`F12`、单个字符），每个可加 `Ctrl+`、`Alt+` 或 `Shift+` 前缀，并按窗格的键盘模式编码。至多 64 个键；有一个未知名称则什么都不发送。与 `send_text` 一样报告 `delivery`。 |
 | `send_mouse` | 向 `pane_id` 发送 1 至 64 个 `events`。使用与 `send_text` 相同的写入检查。窗格必须可见（`not_visible`），且所在窗口不能有命令面板、选择器或其他输入覆盖层（`overlay_open`）。 |
 | `resize` | 用 `window_index` 或 `pane_id` 指定一个窗口，须能控制所有标签页中的每个窗格，包括隐藏窗格。用 `width_px` 和 `height_px` 指定内部物理像素，或在活动标签页未拆分时用 `cols` 和 `rows` 指定网格大小。 |

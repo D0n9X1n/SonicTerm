@@ -323,6 +323,15 @@ impl Grid {
                 self.set_soft_wrapped_from_previous(self.cursor.row, true);
                 return;
             }
+            if self.cursor.row + 1 >= self.rows {
+                // When: the last row lies outside the region, no row follows it and nothing may
+                // scroll. The text restarts on this same row, which therefore continues no other.
+                self.clear_pending_wrap();
+                self.mark_row(self.cursor.row);
+                self.set_soft_wrapped_from_previous(self.cursor.row, false);
+                self.bump();
+                return;
+            }
         }
         self.linefeed_with(fill);
         self.set_soft_wrapped_from_previous(self.cursor.row, true);

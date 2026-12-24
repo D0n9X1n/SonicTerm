@@ -196,7 +196,7 @@ fn stopped_full_and_oversize_replies_are_refused() {
     let oversize = SensitiveReply::new(vec![0; MAX_PTY_INPUT_MESSAGE_BYTES + 1], Box::new(()));
     let refused = try_admit_sensitive(progress, &sensitive, oversize);
     assert!(matches!(refused, Err(SensitiveReplyError::TooLarge(_))));
-    progress.record_terminal(TERMINAL_STOPPED);
+    progress.record_terminal(TERMINAL_STOPPED, &sender.queued_bytes);
     let stopped = try_admit_sensitive(progress, &sensitive, reply(b"three", &marker));
     assert!(matches!(stopped, Err(SensitiveReplyError::WriterStopped(_))));
     drop(full);

@@ -495,11 +495,12 @@ tracing subscriber，只能在下次进程启动时生效。
 各平台原生拖动能力不同：
 
 - Windows OLE 支持进程内拖动手势和同进程落点路由。落到空白桌面会转为进程内拆出。
-- macOS 会发布 pasteboard payload，但不会启动 `NSDraggingSession`，也收不到目标确认。
+- macOS 会在自己的具名 pasteboard（而非剪贴板）上发布 payload，但不会启动 `NSDraggingSession`，也收不到目标确认。
   sink 返回 `DragAck::NotAcknowledged`，因此源标签页留在本地，并回退到进程内拆出。
 - Linux 不安装原生拖动后端。进程内窗口合并和拆出仍可使用。
 
-启动命令行和 pasteboard 路径可以在新进程启动时提供序列化 payload。Windows OLE 目标端
+启动命令行和 pasteboard 路径可以在新进程启动时提供序列化 payload；pasteboard 上的
+payload 仅在发布后 60 秒内有效。Windows OLE 目标端
 只接受活动同进程手势中完全匹配且解析成功的标签页 payload；外部进程或格式错误的 payload
 会被拒绝，不会排入转移操作或确认移动。macOS 手势没有原生目标确认。因此，原生拖动不会
 完成带确认的跨进程转移。仅发布未确认 payload 时，源标签页不会被移除。

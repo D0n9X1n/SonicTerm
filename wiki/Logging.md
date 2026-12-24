@@ -179,6 +179,14 @@ parser replies. The producer assigns `source`: `Keyboard`, `Paste`, `FileDrop`,
 | `in_flight_bytes`, `in_flight_millis` | Active message size and time spent in the observed write or flush; time is absent when idle/stopped |
 | `completed_messages` | Native writes whose `write_all` and `flush` both succeeded |
 
+When a writer stops, the messages still queued can never be sent, so
+`queued_bytes` returns to zero, and a later refusal adds nothing to it.
+
+When the program uses bracketed paste, a paste that contains a paste marker is
+refused while it is encoded, before it reaches the queue. It shows an
+`EmbeddedPasteGuard` notification and is never logged, so it does not produce
+this event.
+
 The event carries no rejected payload. Its debug representation, warnings, and
 notification never include typed text, commands, paths, or clipboard content.
 Notification follows the pane's current window after tab transfers; a closed

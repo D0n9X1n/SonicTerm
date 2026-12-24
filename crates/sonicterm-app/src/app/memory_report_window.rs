@@ -914,6 +914,7 @@ fn report_window_state(
 ) -> WindowState {
     // Both pacing clocks start at one instant, so neither paces the window differently.
     let created_at = Instant::now();
+    let dpi_scale = super::initial_dpi_scale(window.as_deref());
     WindowState {
         // Registered when the window is inserted.
         owner: None,
@@ -951,7 +952,7 @@ fn report_window_state(
         pressed_tab: None,
         drag_session: None,
         drag_target: None,
-        dpi_scale: 1.0,
+        dpi_scale,
         ime: ImeState::new(),
         ime_cursor_throttle: sonicterm_ui::ime::ImeCursorThrottle::new(),
         cursor_blink: crate::app::cursor_blink::CursorBlink::new(std::time::Instant::now()),
