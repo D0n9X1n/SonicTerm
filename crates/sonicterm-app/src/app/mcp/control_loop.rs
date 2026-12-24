@@ -165,7 +165,7 @@ impl App {
     }
 
     /// `send_text` on the loop: bracketed-paste-wrapped when the pane asked for it, then a `\r`
-    /// when `submit` is set.
+    /// when `submit` is set. Text holding a paste guard is refused for a pane that asked.
     pub(crate) fn mcp_send_text(
         &mut self,
         access: Access,
@@ -186,7 +186,14 @@ impl App {
                 crate::app::frame_counters::lock_parser(&pane.parser).bracketed_paste_enabled()
             })
             .unwrap_or(false);
-        let mut bytes = wrap_paste(text, bracketed);
+        let mut bytes = match wrap_paste(text, bracketed) {
+            Ok(bytes) => bytes,
+            Err(refusal) => {
+                // When: wrap_paste refuses text that would end its own paste, nothing is written; the
+                // reason names the rule and never quotes the text.
+                return LoopReply::Refused("invalid_arguments", format!("{refusal:?}"));
+            }
+        };
         if submit {
             bytes.push(b'\r');
         }

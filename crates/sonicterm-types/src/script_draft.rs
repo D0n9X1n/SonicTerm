@@ -13,6 +13,8 @@ pub enum ShellDialect {
     PowerShell,
     /// Windows Command Prompt.
     Cmd,
+    /// fish, whose single quotes also read `\\` and `\'` as escapes.
+    Fish,
     /// A shell whose quoting rules are unknown.
     Unknown,
 }
@@ -41,6 +43,7 @@ pub fn classify_shell(program_path: &str) -> ShellDialect {
         "sh" | "bash" | "zsh" | "dash" | "ksh" => ShellDialect::Posix,
         "pwsh" | "powershell" => ShellDialect::PowerShell,
         "cmd" => ShellDialect::Cmd,
+        "fish" => ShellDialect::Fish,
         _ => ShellDialect::Unknown,
     }
 }

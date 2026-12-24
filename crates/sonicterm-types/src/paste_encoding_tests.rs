@@ -9,9 +9,9 @@ thread_local! {
 
 #[test]
 fn text_admission_matches_a_scalar_oracle_at_the_byte_limit() {
-    // Vary scalar widths, boundaries, embedded protocol-looking text and line endings. The
+    // Vary scalar widths, boundaries, unrelated control sequences and line endings. The
     // oracle deliberately encodes one character at a time independently of the slice copier.
-    let pieces = ["", "a", "日", "é", "🦀", "\u{301}", "\r\n", "\0", "\x1b[201~"];
+    let pieces = ["", "a", "日", "é", "🦀", "\u{301}", "\r\n", "\0", "\x1b[20~"];
     for first in pieces {
         for second in pieces {
             let text = format!("{first}{second}{first}");
@@ -89,12 +89,13 @@ fn text_preserves_wrap_paste_bytes_with_and_without_brackets() {
         ("", "\x1b[200~\x1b[201~"),
         ("hello", "\x1b[200~hello\x1b[201~"),
         ("a\r\nb\n", "\x1b[200~a\r\nb\n\x1b[201~"),
-        ("日本 ü\t\0\x1b[201~", "\x1b[200~日本 ü\t\0\x1b[201~\x1b[201~"),
+        ("日本 ü\t\0\x1b[31m", "\x1b[200~日本 ü\t\0\x1b[31m\x1b[201~"),
     ] {
         for dialect in [
             ShellDialect::Posix,
             ShellDialect::PowerShell,
             ShellDialect::Cmd,
+            ShellDialect::Fish,
             ShellDialect::Unknown,
         ] {
             let payload = UserPayload::Text(text.to_owned());
@@ -178,6 +179,7 @@ fn empty_path_list_emits_no_bytes_even_when_bracketed() {
             ShellDialect::Posix,
             ShellDialect::PowerShell,
             ShellDialect::Cmd,
+            ShellDialect::Fish,
             ShellDialect::Unknown,
         ] {
             assert_encoding(&paths(&[]), target(dialect, bracketed), b"");
@@ -194,6 +196,7 @@ fn path_controls_refuse_the_whole_list_before_size_admission() {
             ShellDialect::Posix,
             ShellDialect::PowerShell,
             ShellDialect::Cmd,
+            ShellDialect::Fish,
             ShellDialect::Unknown,
         ] {
             assert_eq!(
@@ -283,17 +286,21 @@ fn checked_encoded_length_saturates_overflow_without_wrapping() {
 #[test]
 fn encoded_lengths_and_quote_helpers_agree_for_all_supported_dialects() {
     // Sizing and final emission share the existing quote rules across empty, special and Unicode values.
-    for value in ["", "plain", "a b", "a'b", "‘’‚‛", "a&b", "日本ü"] {
+    for value in ["", "plain", "a b", "a'b", "a\\b\\'c", "‘’‚‛", "a&b", "日本ü"] {
         for dialect in [
             ShellDialect::Posix,
             ShellDialect::PowerShell,
             ShellDialect::Cmd,
+            ShellDialect::Fish,
             ShellDialect::Unknown,
         ] {
             let quoted = match dialect {
                 ShellDialect::Posix | ShellDialect::Unknown => shell_quote_posix(value),
                 ShellDialect::PowerShell => shell_quote_powershell(value),
                 ShellDialect::Cmd => format!("\"{value}\""),
+                ShellDialect::Fish => {
+                    format!("'{}'", value.replace('\\', r"\\").replace('\'', r"\'"))
+                }
             };
             for bracketed in [false, true] {
                 let expected =
@@ -301,5 +308,79 @@ fn encoded_lengths_and_quote_helpers_agree_for_all_supported_dialects() {
                 assert_encoding(&paths(&[value]), target(dialect, bracketed), expected.as_bytes());
             }
         }
+    }
+}
+
+/// Read a fish single-quoted word as fish does: only `\\` and `\'` are escapes, and an unescaped
+/// quote ends the word. Returns the argument and whatever follows the word.
+fn parse_fish_word(word: &str) -> (String, &str) {
+    let mut argument = String::new();
+    let mut characters = word.strip_prefix('\'').expect("opening quote").char_indices();
+    while let Some((index, character)) = characters.next() {
+        match character {
+            '\'' => return (argument, &word[index + 2..]),
+            '\\' if word[index + 2..].starts_with(['\\', '\'']) => {
+                argument.push(characters.next().expect("escaped character").1);
+            }
+            _ => argument.push(character),
+        }
+    }
+    panic!("unterminated fish word: {word}");
+}
+
+/// Every path stays one fish argument, whatever mix of backslashes, quotes and command characters
+/// it holds, and the bytes are the ones fish documents.
+#[test]
+fn fish_paths_escape_backslashes_and_quotes() {
+    for (path, expected) in [
+        (r"/tmp/foo\'; touch x; #", r"'/tmp/foo\\\'; touch x; #'"),
+        (r"/tmp/it's", r"'/tmp/it\'s'"),
+        (r"/tmp/back\slash", r"'/tmp/back\\slash'"),
+        (r"/tmp/end\", r"'/tmp/end\\'"),
+        (r"/tmp/a b/$HOME/(id)/日本 ü", r"'/tmp/a b/$HOME/(id)/日本 ü'"),
+    ] {
+        assert_encoding(&paths(&[path]), target(ShellDialect::Fish, false), expected.as_bytes());
+        assert_eq!(parse_fish_word(expected), (path.to_owned(), ""), "{path}");
+    }
+    assert_encoding(
+        &paths(&[r"a\", "b'"]),
+        target(ShellDialect::Fish, true),
+        b"\x1b[200~'a\\\\' 'b\\''\x1b[201~",
+    );
+}
+
+/// Text that spells a paste guard is refused whole for a bracketed paste, before its size is
+/// judged, and is sent unchanged where no guards are used.
+#[test]
+fn bracketed_text_with_an_embedded_guard_is_refused() {
+    for guard in ["\x1b[201~", "\x1b[200~", "\x1b[0201~", "\u{9b}201~", "\u{9b}200~"] {
+        for text in [
+            guard.to_owned(),
+            format!("{guard}rm x\n"),
+            format!("ls{guard}\nrm x\n"),
+            format!("ls\x1b{guard}"),
+            format!("日本{guard}{guard}"),
+        ] {
+            let payload = UserPayload::Text(text.clone());
+            for limit in [0, usize::MAX] {
+                assert_eq!(
+                    encode_payload(&payload, target(ShellDialect::Posix, true), limit),
+                    Err(PasteRefusal::EmbeddedPasteGuard),
+                    "{text:?}"
+                );
+            }
+            assert_encoding(&payload, target(ShellDialect::Posix, false), text.as_bytes());
+        }
+    }
+    // Text that only resembles a guard stays ordinary text.
+    for text in
+        ["[201~", "\x1b[201", "\x1b[2010~", "\x1b[20~1~", "\x1b [201~", "201~", "\x1b[1;201~"]
+    {
+        let guarded = format!("\x1b[200~{text}\x1b[201~");
+        assert_encoding(
+            &UserPayload::Text(text.to_owned()),
+            target(ShellDialect::Posix, true),
+            guarded.as_bytes(),
+        );
     }
 }

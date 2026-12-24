@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 
 use crate::{
-    script_draft::write_shell_quote_powershell, shell_quote::write_shell_quote_posix, ShellDialect,
+    script_draft::write_shell_quote_powershell,
+    shell_quote::{write_shell_quote_fish, write_shell_quote_posix},
+    ShellDialect,
 };
 
 const PASTE_START: &str = "\x1b[200~";
@@ -12,7 +14,7 @@ const PASTE_END: &str = "\x1b[201~";
 /// Caller-owned text or native paths awaiting terminal-paste encoding.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum UserPayload {
-    /// Clipboard text, preserved byte-for-byte inside any paste guards.
+    /// Clipboard text, preserved byte-for-byte or refused whole, never rewritten.
     Text(String),
     /// Native paths, validated as a whole list before shell quoting.
     Paths(Vec<PathBuf>),
@@ -36,6 +38,9 @@ pub enum PasteRefusal {
     ControlCharacter,
     /// A path contains a Command Prompt quote or expansion character.
     CmdUnsafeCharacter,
+    /// Text for a bracketed paste contains a paste guard, which would end the paste early and turn
+    /// the rest into typed input.
+    EmbeddedPasteGuard,
     /// The encoded payload exceeds the caller's byte limit or overflows its length.
     TooLarge {
         /// Exact required bytes, saturated at `usize::MAX` if arithmetic overflows.
@@ -45,7 +50,8 @@ pub enum PasteRefusal {
 
 /// Validate and encode one complete paste, allocating only its admitted output buffer.
 ///
-/// Text is unchanged apart from optional bracketed-paste guards. Paths are quoted for
+/// Text is unchanged apart from optional bracketed-paste guards, and is refused when it holds a
+/// guard of its own inside a bracketed paste. Paths are quoted for
 /// the target shell and separated by one space; an empty list emits nothing. The
 /// caller supplies its transport byte limit, including quotes, spaces, and guards.
 pub fn encode_payload(
@@ -61,7 +67,8 @@ pub fn encode_payload(
     let mut output = Vec::with_capacity(needed);
     match payload {
         UserPayload::Text(text) => {
-            // Clipboard text is already UTF-8. Copy it verbatim, even when it contains controls.
+            // Clipboard text is already UTF-8. Copy it verbatim, even when it contains controls:
+            // `encoded_len` refused the one control sequence that could end the paste.
             if target.bracketed {
                 output.extend_from_slice(PASTE_START.as_bytes());
             }
@@ -91,7 +98,11 @@ fn checked_add_len(total: usize, additional: usize) -> Result<usize, PasteRefusa
 fn encoded_len(payload: &UserPayload, target: PasteTarget) -> Result<usize, PasteRefusal> {
     let paths = match payload {
         UserPayload::Text(text) => {
-            // When: Text has no shell quoting, its UTF-8 byte length needs only the destination's guards.
+            if target.bracketed && contains_paste_guard(text) {
+                // When: bracketed text carries a paste guard, the receiver would leave the paste there
+                // and run what follows as typing. Refuse it whole rather than alter the user's text.
+                return Err(PasteRefusal::EmbeddedPasteGuard);
+            }
             return text_len(text.len(), target.bracketed);
         }
         UserPayload::Paths(paths) => paths,
@@ -115,6 +126,18 @@ fn encoded_len(payload: &UserPayload, target: PasteTarget) -> Result<usize, Past
         needed = needed.and_then(|total| checked_add_len(total, character.len_utf8()));
     });
     needed
+}
+
+/// Whether `text` spells a bracketed-paste start or end guard: ESC `[` or the one-character CSI
+/// (U+009B), any leading zeros, `200` or `201`, then `~`.
+fn contains_paste_guard(text: &str) -> bool {
+    text.match_indices(['\x1b', '\u{9b}']).any(|(start, introducer)| {
+        let rest = &text[start + introducer.len()..];
+        let parameters = if introducer == "\x1b" { rest.strip_prefix('[') } else { Some(rest) };
+        parameters
+            .map(|digits| digits.trim_start_matches('0'))
+            .is_some_and(|digits| ["200~", "201~"].iter().any(|guard| digits.starts_with(guard)))
+    })
 }
 
 fn text_len(bytes: usize, bracketed: bool) -> Result<usize, PasteRefusal> {
@@ -148,6 +171,7 @@ fn emit_paths(paths: &[PathBuf], target: PasteTarget, mut emit: impl FnMut(char)
                 write_shell_quote_posix(value, &mut emit)
             }
             ShellDialect::PowerShell => write_shell_quote_powershell(value, &mut emit),
+            ShellDialect::Fish => write_shell_quote_fish(value, &mut emit),
             ShellDialect::Cmd => {
                 emit('"');
                 for character in value.chars() {

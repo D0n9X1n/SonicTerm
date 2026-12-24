@@ -18,6 +18,9 @@ fn classifies_shell_basenames_across_platform_path_syntax() {
         assert_eq!(classify_shell(program), ShellDialect::PowerShell, "{program}");
     }
     assert_eq!(classify_shell(r"C:\Windows\System32\CMD.EXE"), ShellDialect::Cmd);
+    for program in ["fish", "/opt/homebrew/bin/fish", r"C:\msys64\usr\bin\FISH.EXE"] {
+        assert_eq!(classify_shell(program), ShellDialect::Fish, "{program}");
+    }
     assert_eq!(classify_shell("/usr/bin/perl"), ShellDialect::Unknown);
 }
 
@@ -97,6 +100,7 @@ fn formats_only_the_supported_shell_and_extension_matrix() {
         (ShellDialect::Posix, "run.ps1"),
         (ShellDialect::PowerShell, "run.sh"),
         (ShellDialect::Cmd, "run.ps1"),
+        (ShellDialect::Fish, "run.sh"),
         (ShellDialect::Unknown, "run.sh"),
     ] {
         let path = absolute_path(file);

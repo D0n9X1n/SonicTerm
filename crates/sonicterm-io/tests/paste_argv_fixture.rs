@@ -34,7 +34,9 @@ impl ShellFixture {
             ],
             ShellDialect::Cmd => vec!["/D".into(), "/Q".into(), "/V:OFF".into()],
             ShellDialect::Posix => Vec::new(),
-            ShellDialect::Unknown => return Err("fixture needs a known shell dialect".into()),
+            ShellDialect::Fish | ShellDialect::Unknown => {
+                return Err("fixture has no interactive form for this dialect".into())
+            }
         };
         let pty = PtyHandle::spawn_with_args_and_opts(
             program,
@@ -121,7 +123,7 @@ fn exercise_shell(program: &str, dialect: ShellDialect, expected: &[&str]) -> Re
             ShellDialect::Posix => "PS1= PS2=; echo __READY''__",
             ShellDialect::PowerShell => "'__READY' + '__'",
             ShellDialect::Cmd => "echo __READY^__",
-            ShellDialect::Unknown => unreachable!(),
+            ShellDialect::Fish | ShellDialect::Unknown => unreachable!(),
         };
         fixture.send_line(ready.as_bytes().to_vec())?;
         fixture.read_through_marker("__READY__")?;
@@ -165,7 +167,7 @@ fn capture_paths(
             ("& { foreach ($a in $args) { \"ARG[$a]\" } } ", "; '__END' + '__'")
         }
         ShellDialect::Cmd => ("for %a in (", ") do @echo ARG[%a] & echo __END^__"),
-        ShellDialect::Unknown => unreachable!(),
+        ShellDialect::Fish | ShellDialect::Unknown => unreachable!(),
     };
     let mut command = prefix.as_bytes().to_vec();
     command.extend_from_slice(&encoded);
@@ -322,4 +324,37 @@ fn paste_paths_arrive_as_single_arguments_in_posix_shell() {
         ],
     )
     .expect("required /bin/sh argument round-trip");
+}
+
+/// fish's own parser reads each encoded path back as one unchanged argument. fish is optional on a
+/// host, and its line editor redraws every key, so the words go through `fish -c` instead of a PTY.
+#[cfg(unix)]
+#[test]
+fn fish_reads_every_encoded_path_as_one_argument() {
+    let paths = [
+        r"/tmp/foo\'; touch x; #",
+        "/tmp/it's/a.txt",
+        r"/tmp/back\slash\",
+        r"/tmp/\\''\",
+        "/tmp/a b/$HOME/(echo no)/{x,y}/*",
+        "/tmp/日本/ü.txt",
+    ];
+    let encoded = encode_payload(
+        &UserPayload::Paths(paths.iter().map(PathBuf::from).collect()),
+        PasteTarget { bracketed: false, dialect: ShellDialect::Fish },
+        MAX_PTY_INPUT_MESSAGE_BYTES,
+    )
+    .expect("encode fish paths");
+    let command = format!("printf 'ARG[%s]\\n' {}", String::from_utf8(encoded).unwrap());
+    let output =
+        match std::process::Command::new("fish").args(["--no-config", "-c", &command]).output() {
+            Ok(output) => output,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("fish is absent from PATH; optional shell not exercised");
+                return;
+            }
+            Err(error) => panic!("run fish: {error}"),
+        };
+    let expected: String = paths.iter().map(|path| format!("ARG[{path}]\n")).collect();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{output:?}");
 }

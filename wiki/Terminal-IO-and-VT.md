@@ -46,8 +46,13 @@ report their length; refused input is never retried.
 
 For text paste, each writable destination counts the UTF-8 bytes and its own
 optional bracketed-paste guards against the message limit before allocating the
-output buffer. Text bytes are copied unchanged, including line endings. File
-paths are validated and quoted separately for the destination shell.
+output buffer. Text bytes are copied unchanged, including line endings. The one
+exception is text that holds a paste guard of its own (`200~` or `201~` after
+`ESC [` or U+009B, leading zeros included) for a destination that uses guards:
+it is refused whole as `EmbeddedPasteGuard` before anything is allocated or
+sent, because the receiver would end the paste there. File paths are validated
+and quoted separately for the destination shell; see [Usage](Usage) for each
+shell's rule.
 
 Each accepted user-input message gets an ordinal (modulo 2^20) under a short
 admission lock around the non-blocking send, so ordinal order is channel order.

@@ -127,6 +127,19 @@ fn real_pty_paste_keeps_mixed_bracketed_destinations() {
             (peer, b"paste".to_vec()),
         ]
     );
+
+    // Text holding a paste guard is refused only where the guard would end the paste; the plain
+    // destinations still take it, and the notice counts the refusal without quoting the text.
+    let text = "secret\x1b[201~\nrun";
+    app.__test_set_memory_clipboard(text);
+    app.wait_for_input_queues();
+    app.paste_clipboard_for_kind(kind);
+    let expected = [source, peer].map(|pane| (pane, text.as_bytes().to_vec()));
+    assert_eq!(submitted.take(), expected);
+    assert_eq!(
+        app.registry.windows[&source_window].notification.as_ref().unwrap().message,
+        "Paste refused for 1 of 3 destinations: EmbeddedPasteGuard (destinations: 1)"
+    );
 }
 
 /// All four source/receiver guard combinations apply to clipboard text in main, child, Tab, and AllTabs routes.

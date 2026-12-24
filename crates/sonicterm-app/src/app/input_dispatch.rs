@@ -5,14 +5,13 @@ use super::*;
 
 /// Wrap clipboard text for paste, applying DECSET 2004 bracketed-paste
 /// guards (`ESC [ 200 ~` / `ESC [ 201 ~`) when the active pane has
-/// requested bracketed paste. Pure function, exported for unit tests.
-pub fn wrap_paste(text: &str, bracketed: bool) -> Vec<u8> {
+/// requested bracketed paste. Text that could end those guards early is refused whole.
+pub fn wrap_paste(text: &str, bracketed: bool) -> Result<Vec<u8>, sonicterm_types::PasteRefusal> {
     sonicterm_types::encode_payload(
         &sonicterm_types::UserPayload::Text(text.to_owned()),
         sonicterm_types::PasteTarget { bracketed, dialect: sonicterm_types::ShellDialect::Unknown },
         usize::MAX,
     )
-    .expect("text and paste guards fit the address space")
 }
 
 /// Compute the absolute viewport-top row for "scroll to previous / next
