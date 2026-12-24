@@ -296,6 +296,27 @@ Current protocol support includes:
 - iTerm2 and Sixel media events, and a kitty graphics subset with Unicode placeholders;
 - synchronized output (DEC 2026).
 
+A CSI or ESC sequence runs only when its intermediate and private-marker bytes match a supported
+form exactly. Any other combination does nothing: `ESC # 8` (DECALN) does not restore the cursor,
+and `CSI 2 $ A` does not move it. A sequence past the parser's limits (32 parameters, 2
+intermediates) is also dropped whole, because its parameters would be a cut view of what was sent.
+
+CUD, CUF and CNL stop at the last row or column, whatever the count. For DECSTBM an omitted or 0
+margin is the screen edge, and a bottom margin past the screen is the last row. A pair whose top is
+still not above its bottom resets the region to the full screen. Every DECSTBM moves the cursor home.
+
+A scroll region confines autowrap as it confines LF, IND and NEL. A wrap on the bottom margin
+scrolls only the region. A wrap on the last row below the region scrolls nothing: the text restarts
+at column 0 of that same row, which is not marked as a continuation.
+
+Each screen owns one saved cursor. `ESC 7` and `CSI ? 1048 h` save the position and the text
+attributes: foreground, background, SGR flags, and underline style and color. `ESC 8` and
+`CSI ? 1048 l` restore them, as often as asked; a screen that saved nothing changes nothing, and a
+position outside a smaller screen is clamped. `CSI ? 1049 h` saves on the primary screen before it
+switches, and `CSI ? 1049 l` restores that save after it switches back; repeating either is a no-op.
+Modes 47 and 1047 only switch. A hyperlink, the cursor shape and every other mode are not part of
+the save. RIS drops both saves, shows a hidden cursor and restores the configured cursor style.
+
 Synchronized output: `CSI ? 2026 h` opens an update and `CSI ? 2026 l` ends it.
 RIS also ends it; leaving the alternate screen does not. A repeated `h` keeps the
 update it opened, so it cannot extend its own bound. The worker reuses the

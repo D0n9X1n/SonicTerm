@@ -584,3 +584,196 @@ fn osc_133_records_input_and_output_starts() {
     let span = parser.grid().last_completed_command().expect("completed");
     assert_eq!((span.output_start_row, span.end_row, span.exit_code), (Some(1), Some(3), Some(3)));
 }
+
+/// A count larger than the screen stops CUD, CUF and CNL at the last row or column, so the
+/// movement can neither panic nor wrap back toward the origin.
+#[test]
+fn cursor_movement_with_a_huge_count_stops_at_the_screen_edge() {
+    for (movement, row, col) in [
+        ("\x1b[65535B", 4, 3),
+        ("\x1b[65535C", 2, 9),
+        ("\x1b[65535E", 4, 0),
+        // An omitted or zero count moves by one.
+        ("\x1b[B", 3, 3),
+        ("\x1b[0C", 2, 4),
+        ("\x1b[E", 3, 0),
+    ] {
+        let mut parser = Parser::new(Grid::new(10, 5));
+        parser.advance(b"\x1b[3;4H");
+        parser.advance(movement.as_bytes());
+        assert_eq!(parser.grid().cursor, Pos { row, col }, "{movement:?}");
+        parser.advance(b"!");
+        assert_eq!(parser.grid().row(row)[usize::from(col)].ch, '!', "{movement:?}");
+    }
+    // A cursor already at the edge stays there.
+    let mut parser = Parser::new(Grid::new(10, 5));
+    parser.advance(b"\x1b[5;10H\x1b[65535B\x1b[65535C");
+    assert_eq!(parser.grid().cursor, Pos { row: 4, col: 9 });
+}
+
+/// Autowrap below the scroll region rewrites the last row in place: the region, the other rows and
+/// the history stay as they were, for narrow and wide characters alike.
+#[test]
+fn autowrap_on_the_last_row_below_a_region_leaves_other_rows_alone() {
+    for (printed, last_row) in [("abcdef", "efcd"), ("ab\u{4f60}\u{597d}", "\u{597d} \u{4f60} ")] {
+        let mut parser = Parser::new(Grid::new(4, 10));
+        for row in 1..=9 {
+            parser.advance(format!("\x1b[{row};1Hr{row}").as_bytes());
+        }
+        parser.advance(b"\x1b[1;5r\x1b[10;1H");
+        let scrolled = parser.grid().lines_scrolled();
+        parser.advance(printed.as_bytes());
+        for row in 1..=9u16 {
+            assert_eq!(row_text(&parser, row - 1), format!("r{row}  "), "{printed:?}");
+        }
+        assert_eq!(parser.grid().cursor.row, 9, "{printed:?}");
+        assert_eq!(row_text(&parser, 9), last_row, "{printed:?}");
+        assert_eq!(parser.grid().scrollback_len(), 0, "{printed:?}");
+        assert_eq!(parser.grid().lines_scrolled(), scrolled, "{printed:?}");
+        // The row continues nothing above it, so its text is not joined to row 9's.
+        assert!(!parser.grid().row(9).soft_wrapped_from_previous(), "{printed:?}");
+    }
+}
+
+/// A sequence whose intermediates name another function, or that overflowed the parser's limits,
+/// changes no cell, cursor, mode or reply.
+#[test]
+fn unsupported_intermediates_and_overflowed_sequences_are_ignored() {
+    let too_many_parameters = format!("\x1b[{}A", "1;".repeat(40));
+    let sequences = [
+        "\x1b#8",
+        "\x1b(8",
+        "\x1b#c",
+        "\x1b(=",
+        "\x1b#D",
+        "\x1b#M",
+        "\x1b#E",
+        "\x1b#7",
+        "\x1b[2$A",
+        "\x1b[2 A",
+        "\x1b[2!B",
+        "\x1b[2$J",
+        "\x1b[!p",
+        "\x1b[31$m",
+        "\x1b[2;3$r",
+        "\x1b[6$n",
+        "\x1b[0$c",
+        "\x1b[20$h",
+        "\x1b[?1$h",
+        "\x1b[?25$l",
+        "\x1b[?$u",
+        "\x1b[>$c",
+        "\x1b[>1$u",
+        "\x1b[>$q",
+        "\x1b[=1$u",
+        "\x1b[ $A",
+        "\x1b[ $#A",
+        "\x1b[ $#q",
+        "\x1b #$8",
+        too_many_parameters.as_str(),
+    ];
+    for sequence in sequences {
+        let (reply_tx, reply_rx) = crossbeam_channel::unbounded();
+        let mut parser = Parser::new_with_reply(Grid::new(8, 4), reply_tx);
+        parser.advance(b"text\x1b[1;1H\x1b7\x1b[3;4H");
+        let events = parser.advance(sequence.as_bytes());
+        assert_eq!(parser.grid().cursor, Pos { row: 2, col: 3 }, "{sequence:?}");
+        assert_eq!(row_text(&parser, 0), "text    ", "{sequence:?}");
+        assert!(events.is_empty(), "{sequence:?}");
+        assert!(reply_rx.try_recv().is_err(), "{sequence:?}");
+        assert_eq!(parser.keyboard_modes(), KeyboardModes::default(), "{sequence:?}");
+        assert_eq!(parser.kitty_keyboard_flags(), 0, "{sequence:?}");
+        // The next characters print normally in the default rendition, and DECRC still finds the
+        // position saved before the ignored sequence.
+        parser.advance(b"ok\x1b8");
+        assert_eq!(parser.grid().row(2)[3].ch, 'o', "{sequence:?}");
+        assert_eq!(parser.grid().row(2)[3].fg, Color::Default, "{sequence:?}");
+        assert_eq!(parser.grid().cursor, Pos { row: 0, col: 0 }, "{sequence:?}");
+        parser.advance(b"\x1b[4;1H\n");
+        assert_eq!(parser.grid().scrollback_len(), 1, "no margins were set: {sequence:?}");
+    }
+}
+
+/// A bottom margin past the screen clamps to the last row; a pair that is still not ordered resets
+/// the margins to the full screen. Either way the cursor goes home.
+#[test]
+fn decstbm_clamps_an_oversized_bottom_margin() {
+    for (request, top, bottom) in [
+        ("\x1b[3;999r", 2, 9),
+        ("\x1b[3;65535r", 2, 9),
+        ("\x1b[3r", 2, 9),
+        ("\x1b[3;0r", 2, 9),
+        ("\x1b[;4r", 0, 3),
+        ("\x1b[r", 0, 9),
+        ("\x1b[20;999r", 0, 9),
+        ("\x1b[10;999r", 0, 9),
+        ("\x1b[6;4r", 0, 9),
+        ("\x1b[4;4r", 0, 9),
+    ] {
+        let mut parser = Parser::new(Grid::new(4, 10));
+        for row in 1..=10 {
+            parser.advance(format!("\x1b[{row};1H{}", row % 10).as_bytes());
+        }
+        // An older region shows whether the request replaced it.
+        parser.advance(b"\x1b[2;3r\x1b[7;2H");
+        parser.advance(request.as_bytes());
+        assert_eq!(parser.grid().cursor, Pos { row: 0, col: 0 }, "{request:?}");
+        parser.advance(b"\x1b[S");
+        for row in 0..10u16 {
+            let label = if row == bottom {
+                ' '
+            } else {
+                let source = if row >= top && row < bottom { row + 2 } else { row + 1 };
+                char::from(b'0' + (source % 10) as u8)
+            };
+            assert_eq!(parser.grid().row(row)[0].ch, label, "{request:?} row {row}");
+        }
+    }
+    // One row has no ordered pair, so the request must neither underflow nor set margins.
+    let mut parser = Parser::new(Grid::new(4, 1));
+    parser.advance(b"\x1b[1;999rab");
+    assert_eq!(row_text(&parser, 0), "ab  ");
+}
+
+/// DECRC and `?1048l` give back every SGR field DECSC or `?1048h` saved, as often as asked.
+#[test]
+fn saved_cursor_restores_colors_and_text_attributes() {
+    for (save, restore) in
+        [("\x1b7", "\x1b8"), ("\x1b[?1048h", "\x1b[?1048l"), ("\x1b7", "\x1b[?1048l")]
+    {
+        for rendition in ["", "\x1b[1;3;7;4:3;38;2;1;2;3;48;5;200;58:5:2m"] {
+            let mut parser = Parser::new(Grid::new(12, 3));
+            parser.advance(rendition.as_bytes());
+            parser.advance(b"S\x1b[2;3H");
+            parser.advance(save.as_bytes());
+            let saved = parser.grid().row(0)[0].clone();
+            for change in ["\x1b[0;31;9m", "\x1b[m", "\x1b[4:2;44m"] {
+                parser.advance(change.as_bytes());
+                parser.advance(b"\x1b[3;9Hx");
+                parser.advance(restore.as_bytes());
+                assert_eq!(parser.grid().cursor, Pos { row: 1, col: 2 });
+                parser.advance(b"S");
+                assert_eq!(parser.grid().row(1)[2], saved, "{save:?} {rendition:?} {change:?}");
+            }
+        }
+    }
+}
+
+/// RIS shows a cursor the program hid, in the display facts and through the event the host reads,
+/// on either screen; a visible cursor needs no event.
+#[test]
+fn ris_shows_a_hidden_cursor() {
+    for hide in ["\x1b[?25l", "\x1b[?1049h\x1b[?25l", "\x1b[4 q\x1b[?25l"] {
+        let mut parser = Parser::new(Grid::new(4, 2));
+        parser.advance(hide.as_bytes());
+        let events = parser.advance(b"\x1bc");
+        assert!(parser.performer.cursor_visible, "{hide:?}");
+        let shown =
+            events.iter().filter(|event| matches!(event, VtEvent::CursorVisibility(true))).count();
+        assert_eq!(shown, 1, "{hide:?}");
+        assert!(!parser
+            .advance(b"\x1bc")
+            .iter()
+            .any(|event| matches!(event, VtEvent::CursorVisibility(_))));
+    }
+}

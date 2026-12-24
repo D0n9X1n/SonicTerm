@@ -259,7 +259,44 @@ impl Parser {
     }
 }
 
+/// What DECSC keeps for DECRC: the cursor position and every SGR field the parser holds.
+#[derive(Clone, Copy)]
+pub(super) struct SavedCursor {
+    position: Pos,
+    fg: Color,
+    bg: Color,
+    flags: CellFlags,
+    underline_style: UnderlineStyle,
+    underline_color: Option<Color>,
+}
+
 impl Performer {
+    /// Save the cursor position and text attributes for the screen now shown (DECSC, `?1048h`).
+    pub(super) fn save_cursor(&mut self) {
+        self.saved_cursors[usize::from(self.grid.is_alt())] = Some(SavedCursor {
+            position: self.grid.cursor,
+            fg: self.fg,
+            bg: self.bg,
+            flags: self.flags,
+            underline_style: self.underline_style,
+            underline_color: self.underline_color,
+        });
+    }
+
+    /// Restore what this screen last saved, keeping the save for a later restore (DECRC, `?1048l`).
+    /// A screen that saved nothing keeps its cursor and attributes; a position outside a smaller
+    /// screen is clamped.
+    pub(super) fn restore_cursor(&mut self) {
+        if let Some(saved) = self.saved_cursors[usize::from(self.grid.is_alt())] {
+            self.fg = saved.fg;
+            self.bg = saved.bg;
+            self.flags = saved.flags;
+            self.underline_style = saved.underline_style;
+            self.underline_color = saved.underline_color;
+            self.grid.goto(saved.position.row, saved.position.col);
+        }
+    }
+
     /// Set or reset DECSET ?5522, counting a set-to-reset transition so the host's snapshot moves.
     pub(super) fn set_paste_events(&mut self, set: bool) {
         if self.paste_events && !set {
@@ -378,10 +415,10 @@ impl Performer {
                     // Save / restore cursor only (DECSC / DECRC equivalent).
                     let before = self.grid.is_alt();
                     if set {
-                        self.saved_cursor = Some(self.grid.cursor);
-                    } else if let Some(saved) = self.saved_cursor {
-                        // When: saved_cursor holds a saved position during reset, restore it without switching screen buffers.
-                        self.grid.goto(saved.row, saved.col);
+                        self.save_cursor();
+                    } else {
+                        // When: set is false for mode 1048, restore this screen's save without switching screen buffers.
+                        self.restore_cursor();
                     }
                     let (cursor_row, cursor_col) = (self.grid.cursor.row, self.grid.cursor.col);
                     let set_or_reset = if set { "h" } else { "l" };
@@ -398,15 +435,14 @@ impl Performer {
                         // primary-screen cursor. xterm behaviour: second
                         // ?1049h is a no-op.
                         if !self.grid.is_alt() {
-                            self.saved_cursor = Some(self.grid.cursor);
+                            self.save_cursor();
                             self.grid.enter_alt_screen();
                         }
-                    } else {
-                        // When: set is false for mode 1049, return to primary cells before restoring their saved cursor.
+                    } else if self.grid.is_alt() {
+                        // When: set is false on the alternate screen, show the primary cells first, so the
+                        // restore reads the primary save. On the primary screen the exit changes nothing.
                         self.grid.leave_alt_screen();
-                        if let Some(saved) = self.saved_cursor.take() {
-                            self.grid.goto(saved.row, saved.col);
-                        }
+                        self.restore_cursor();
                     }
                     let (cursor_row, cursor_col) = (self.grid.cursor.row, self.grid.cursor.col);
                     let after = self.grid.is_alt();

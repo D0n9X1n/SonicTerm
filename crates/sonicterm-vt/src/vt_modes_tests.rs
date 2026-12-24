@@ -747,3 +747,61 @@ fn private_mode_queries_change_no_state() {
         assert_eq!(after, before, "{query:?} changed state");
     }
 }
+
+/// Each screen keeps its own saved cursor, so what an alternate-screen program saves never moves
+/// the primary cursor that leaving through `?1049l` restores, nor recolors its text.
+#[test]
+fn each_screen_owns_its_saved_cursor() {
+    for (save, restore) in [("\x1b7", "\x1b8"), ("\x1b[?1048h", "\x1b[?1048l")] {
+        let mut parser = Parser::new(Grid::new(20, 8));
+        parser.advance(b"\x1b[32m\x1b[3;4H\x1b[?1049h");
+        parser.advance(b"\x1b[31m\x1b[6;7H");
+        parser.advance(save.as_bytes());
+        // A repeated entry is a no-op and must not replace the primary save.
+        parser.advance(b"\x1b[?1049h\x1b[1;1H\x1b[34m");
+        parser.advance(restore.as_bytes());
+        assert_eq!(parser.grid().cursor, Pos { row: 5, col: 6 });
+        parser.advance(b"A");
+        assert_eq!(parser.grid().row(5)[6].fg, Color::Indexed(1));
+        parser.advance(b"\x1b[?1049l");
+        assert_eq!(parser.grid().cursor, Pos { row: 2, col: 3 });
+        parser.advance(b"P");
+        assert_eq!(parser.grid().row(2)[3].fg, Color::Indexed(2));
+        // A second exit finds the primary screen already shown and leaves the cursor alone.
+        parser.advance(b"\x1b[?1049l");
+        assert_eq!(parser.grid().cursor, Pos { row: 2, col: 4 });
+    }
+}
+
+/// `?47` and `?1047` switch screens without saving or restoring a cursor, and each screen's save
+/// waits for its return.
+#[test]
+fn plain_screen_switches_keep_both_saved_cursors() {
+    for mode in [47, 1047] {
+        let mut parser = Parser::new(Grid::new(20, 8));
+        parser.advance(b"\x1b[2;3H\x1b7");
+        parser.advance(format!("\x1b[?{mode}h\x1b[5;6H\x1b7\x1b[?{mode}l").as_bytes());
+        parser.advance(b"\x1b[8;8H\x1b8");
+        assert_eq!(parser.grid().cursor, Pos { row: 1, col: 2 }, "?{mode}");
+        parser.advance(format!("\x1b[?{mode}h\x1b[8;8H\x1b8").as_bytes());
+        assert_eq!(parser.grid().cursor, Pos { row: 4, col: 5 }, "?{mode}");
+    }
+}
+
+/// A saved position outside a smaller screen clamps when it is restored, and RIS drops the saves of
+/// both screens.
+#[test]
+fn saved_cursors_clamp_after_a_resize_and_end_with_ris() {
+    let mut parser = Parser::new(Grid::new(20, 8));
+    parser.advance(b"\x1b[8;20H\x1b[?1049h\x1b[7;19H\x1b7");
+    parser.resize(10, 4);
+    parser.advance(b"\x1b[1;1H\x1b8");
+    assert_eq!(parser.grid().cursor, Pos { row: 3, col: 9 });
+    parser.advance(b"\x1b[?1049l");
+    assert_eq!(parser.grid().cursor, Pos { row: 3, col: 9 });
+
+    parser.advance(b"\x1bc\x1b[2;2H\x1b8");
+    assert_eq!(parser.grid().cursor, Pos { row: 1, col: 1 });
+    parser.advance(b"\x1b[?1047h\x1b[3;3H\x1b8");
+    assert_eq!(parser.grid().cursor, Pos { row: 2, col: 2 });
+}

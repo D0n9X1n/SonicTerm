@@ -58,7 +58,7 @@ impl Performer {
             current_hyperlink: None,
             hyperlink_reclaim_scanned_at: 0,
             hyperlink_reclaim_backoff: 0,
-            saved_cursor: None,
+            saved_cursors: [None; 2],
             bracketed_paste: false,
             paste_events: false,
             paste_events_resets: 0,
@@ -405,7 +405,7 @@ impl Performer {
         self.icon_title = None;
         // A reset program reports no status.
         self.end_program_status(|_| true);
-        self.saved_cursor = None;
+        self.saved_cursors = [None; 2];
         self.bracketed_paste = false;
         self.set_paste_events(false);
         self.mouse_format = MouseFormat::X10;
@@ -426,6 +426,11 @@ impl Performer {
         // A program's cursor request ends with the reset, so the host draws the configured cursor.
         if self.cursor_request.take().is_some() {
             self.events.push(VtEvent::CursorStyle(None));
+        }
+        if !self.cursor_visible {
+            // The host shows or hides the cursor from events alone, so a reset that shows it says so.
+            self.cursor_visible = true;
+            self.events.push(VtEvent::CursorVisibility(true));
         }
         self.set_synchronized_output(false);
         self.current_hyperlink = None;
