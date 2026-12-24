@@ -98,6 +98,7 @@ fn checked_add_len(total: usize, additional: usize) -> Result<usize, PasteRefusa
 fn encoded_len(payload: &UserPayload, target: PasteTarget) -> Result<usize, PasteRefusal> {
     let paths = match payload {
         UserPayload::Text(text) => {
+            // When: Text has no shell quoting, its UTF-8 length needs only the destination's guards.
             if target.bracketed && contains_paste_guard(text) {
                 // When: bracketed text carries a paste guard, the receiver would leave the paste there
                 // and run what follows as typing. Refuse it whole rather than alter the user's text.
@@ -133,7 +134,11 @@ fn encoded_len(payload: &UserPayload, target: PasteTarget) -> Result<usize, Past
 fn contains_paste_guard(text: &str) -> bool {
     text.match_indices(['\x1b', '\u{9b}']).any(|(start, introducer)| {
         let rest = &text[start + introducer.len()..];
-        let parameters = if introducer == "\x1b" { rest.strip_prefix('[') } else { Some(rest) };
+        // Only the two-character introducer still has its `[` to skip.
+        let parameters = match introducer {
+            "\x1b" => rest.strip_prefix('['),
+            _ => Some(rest),
+        };
         parameters
             .map(|digits| digits.trim_start_matches('0'))
             .is_some_and(|digits| ["200~", "201~"].iter().any(|guard| digits.starts_with(guard)))

@@ -211,8 +211,8 @@ impl Selection {
             if is_trailing_half(column) {
                 chars.push(last_lead);
             } else {
-                // When: cell carries its own glyph, so record it as the lead
-                // that any following WIDE_CONT half repeats.
+                // When: is_trailing_half is false, cell carries its own glyph, so
+                // record it as the lead that a following trailing half repeats.
                 last_lead = cell.ch;
                 chars.push(cell.ch);
             }

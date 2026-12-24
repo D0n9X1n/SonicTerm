@@ -69,7 +69,7 @@ impl QuickSelectState {
         for row_idx in view_top..view_end {
             let row = visible_row(grid, row_idx);
             if !row.is_some_and(Row::soft_wrapped_from_previous) {
-                // A hard break or a missing row ends the line gathered so far.
+                // When: soft_wrapped_from_previous is false or the row is missing, the gathered line ends.
                 if !line.label_urls(&mut hints) {
                     // When: label_urls has spent all 26 single-letter labels;
                     // return with the hints already assigned and stop scanning.

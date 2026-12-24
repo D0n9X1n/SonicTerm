@@ -290,8 +290,13 @@ fn open_before<T>(
 ) -> io::Result<T> {
     loop {
         match open() {
-            Err(error) if win32_code(&error) == Some(ERROR_PIPE_BUSY) => {}
-            outcome => return Ok(outcome?),
+            Err(error) if win32_code(&error) == Some(ERROR_PIPE_BUSY) => {
+                // When: win32_code is ERROR_PIPE_BUSY, a live server has no free instance, so wait below.
+            }
+            outcome => {
+                // When: outcome is an open pipe or any other error, no later attempt could change it.
+                return Ok(outcome?);
+            }
         }
         let remaining = deadline.saturating_duration_since(now());
         if remaining.is_zero() {
@@ -304,9 +309,10 @@ fn open_before<T>(
         // 0 would ask for the server's own default wait and u32::MAX for an endless one.
         let timeout_ms = remaining.as_millis().clamp(1, u128::from(u32::MAX - 1)) as u32;
         if let Err(error) = wait(timeout_ms) {
+            // When: wait returned an error, only a timeout or a missing pipe leaves the next open to decide.
             if !matches!(win32_code(&error), Some(ERROR_SEM_TIMEOUT | ERROR_FILE_NOT_FOUND)) {
-                // When: the wait's error is neither a timeout nor a missing pipe, which the next
-                // open judges, retrying could spin without ever waiting.
+                // When: win32_code is neither ERROR_SEM_TIMEOUT nor ERROR_FILE_NOT_FOUND, the wait
+                // itself failed, so retrying could spin without ever waiting.
                 return Err(error.into());
             }
         }

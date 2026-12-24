@@ -439,7 +439,7 @@ impl Performer {
                             self.grid.enter_alt_screen();
                         }
                     } else if self.grid.is_alt() {
-                        // When: set is false on the alternate screen, show the primary cells first, so the
+                        // When: set is false while is_alt holds, show the primary cells first, so the
                         // restore reads the primary save. On the primary screen the exit changes nothing.
                         self.grid.leave_alt_screen();
                         self.restore_cursor();

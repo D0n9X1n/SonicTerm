@@ -113,7 +113,7 @@ fn colr_graphs_may_share_a_child() {
 #[test]
 fn colr_cyclic_and_deep_graphs_end_with_an_error() {
     for glyph_id in [GLYPH_CYCLIC, GLYPH_DEEP] {
-        let error = graph_glyph(glyph_id).err().expect("a bounded walk");
+        let error = graph_glyph(glyph_id).expect_err("a bounded walk");
         assert!(error.contains("nests deeper"), "glyph {glyph_id}: {error}");
     }
 }
@@ -123,7 +123,7 @@ fn colr_cyclic_and_deep_graphs_end_with_an_error() {
 #[test]
 fn colr_fan_out_is_bounded_by_total_work() {
     assert!(graph_glyph(GLYPH_FAN_FIRST + 2).is_ok());
-    let error = graph_glyph(GLYPH_FAN_FIRST + FAN_LEVELS).err().expect("a bounded walk");
+    let error = graph_glyph(GLYPH_FAN_FIRST + FAN_LEVELS).expect_err("a bounded walk");
     assert!(error.contains("more than"), "{error}");
 }
 
