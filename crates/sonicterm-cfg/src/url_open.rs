@@ -14,6 +14,10 @@
 //! Because no argument string is ever re-parsed by a shell, quoting and
 //! metacharacter handling cannot split one URI into a second command.
 //!
+//! On Windows the same worker also opens a trusted local file, such as the user's
+//! configuration, through its own entry point (`open_path`). Filesystem paths and
+//! URIs never share a check: a path is no URI, and [`open`] still refuses `file:`.
+//!
 //! ## Security
 //!
 //! OSC 8 URIs come from untrusted pty output, so every URI is checked against
@@ -55,6 +59,8 @@ pub use linux::build_command;
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
 pub use macos::build_command;
+#[cfg(target_os = "windows")]
+pub(crate) use windows_os::open_path;
 #[cfg(target_os = "windows")]
 use windows_os::open_validated;
 

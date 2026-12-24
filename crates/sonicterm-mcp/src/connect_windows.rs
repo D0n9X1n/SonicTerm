@@ -8,11 +8,13 @@
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, LocalFree, ERROR_BROKEN_PIPE, ERROR_IO_PENDING,
-    ERROR_PIPE_NOT_CONNECTED, ERROR_SEM_TIMEOUT, HANDLE, HLOCAL, STILL_ACTIVE, WIN32_ERROR,
+    CloseHandle, GetLastError, LocalFree, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND,
+    ERROR_IO_PENDING, ERROR_PIPE_BUSY, ERROR_PIPE_NOT_CONNECTED, ERROR_SEM_TIMEOUT, HANDLE, HLOCAL,
+    STILL_ACTIVE, WIN32_ERROR,
 };
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
@@ -245,17 +247,16 @@ impl Write for Half {
     }
 }
 
-/// Open `address`, check its server runs as the caller, and split it into a reader and a writer.
-pub fn connect(
-    address: &str,
-) -> io::Result<(impl Read + Send + 'static, impl Write + Send + 'static)> {
-    if !is_local_pipe(address) {
-        // When: `address` does not start with the local pipe prefix, it could name a remote server.
-        return Err(io::Error::new(ErrorKind::InvalidInput, "the endpoint is not a local pipe"));
-    }
-    let wide = HSTRING::from(address);
+/// How long a connection may wait for a busy server to offer another pipe instance.
+///
+/// SonicTerm offers the next instance as soon as it has accepted a client, so only bridges that
+/// start together wait at all; the limit ends the wait for a server that stopped accepting.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Open the client end of the local pipe named `wide`.
+fn open_pipe(wide: &HSTRING) -> windows::core::Result<OwnedHandle> {
     let handle =
-        // SAFETY: `wide` is a NUL-terminated name alive for the call; `pipe` owns the handle below.
+        // SAFETY: `wide` is a NUL-terminated name alive for the call; the returned value owns `handle`.
         unsafe {
         CreateFileW(
             PCWSTR(wide.as_ptr()),
@@ -267,7 +268,67 @@ pub fn connect(
             None,
         )
     }?;
-    let pipe = Arc::new(OwnedHandle(handle));
+    Ok(OwnedHandle(handle))
+}
+
+/// Wait up to `timeout_ms` for an instance of the pipe named `wide` to become free.
+fn wait_for_instance(wide: &HSTRING, timeout_ms: u32) -> windows::core::Result<()> {
+    // SAFETY: `wide` is a NUL-terminated name alive for the call, which only takes values.
+    unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), timeout_ms) }.ok()
+}
+
+/// Open a pipe with `open`, using `wait` between attempts while every instance is busy.
+///
+/// A finished wait reserves nothing: another client can take the instance first, so every attempt
+/// counts against the one `deadline`. Only a busy pipe is retried. A server that went away, or any
+/// other failure, is returned at once.
+fn open_before<T>(
+    deadline: Instant,
+    mut now: impl FnMut() -> Instant,
+    mut open: impl FnMut() -> windows::core::Result<T>,
+    mut wait: impl FnMut(u32) -> windows::core::Result<()>,
+) -> io::Result<T> {
+    loop {
+        match open() {
+            Err(error) if win32_code(&error) == Some(ERROR_PIPE_BUSY) => {}
+            outcome => return Ok(outcome?),
+        }
+        let remaining = deadline.saturating_duration_since(now());
+        if remaining.is_zero() {
+            // When: remaining is_zero, every attempt until the deadline found the pipe busy.
+            return Err(io::Error::new(
+                ErrorKind::TimedOut,
+                "every instance of the control pipe stayed busy",
+            ));
+        }
+        // 0 would ask for the server's own default wait and u32::MAX for an endless one.
+        let timeout_ms = remaining.as_millis().clamp(1, u128::from(u32::MAX - 1)) as u32;
+        if let Err(error) = wait(timeout_ms) {
+            if !matches!(win32_code(&error), Some(ERROR_SEM_TIMEOUT | ERROR_FILE_NOT_FOUND)) {
+                // When: the wait's error is neither a timeout nor a missing pipe, which the next
+                // open judges, retrying could spin without ever waiting.
+                return Err(error.into());
+            }
+        }
+    }
+}
+
+/// Open `address`, waiting at most [`CONNECT_TIMEOUT`] while the server is busy with other
+/// clients, check its server runs as the caller, and split it into a reader and a writer.
+pub fn connect(
+    address: &str,
+) -> io::Result<(impl Read + Send + 'static, impl Write + Send + 'static)> {
+    if !is_local_pipe(address) {
+        // When: `address` does not start with the local pipe prefix, it could name a remote server.
+        return Err(io::Error::new(ErrorKind::InvalidInput, "the endpoint is not a local pipe"));
+    }
+    let wide = HSTRING::from(address);
+    let pipe = Arc::new(open_before(
+        Instant::now() + CONNECT_TIMEOUT,
+        Instant::now,
+        || open_pipe(&wide),
+        |timeout_ms| wait_for_instance(&wide, timeout_ms),
+    )?);
     let mut server_pid = 0u32;
     // SAFETY: `pipe` is a live client handle and `server_pid` is writable.
     unsafe { GetNamedPipeServerProcessId(pipe.0, &mut server_pid) }?;

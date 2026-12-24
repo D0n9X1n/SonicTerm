@@ -638,7 +638,7 @@ Native drag support differs by platform:
 
 - Windows OLE supports an in-process drag gesture and same-process drop routing.
   A drop onto empty desktop becomes in-process tear-out.
-- macOS publishes a pasteboard payload but starts no `NSDraggingSession` and
+- macOS publishes a payload on its own named pasteboard, never the clipboard, but starts no `NSDraggingSession` and
   receives no destination acknowledgment. The sink returns
   `DragAck::NotAcknowledged`, so the source stays local and falls back to
   in-process tear-out.
@@ -646,7 +646,8 @@ Native drag support differs by platform:
   remain available.
 
 The startup CLI and pasteboard paths can seed a serialized payload when a new
-process launches. The Windows OLE destination accepts tab data only for an active
+process launches; the pasteboard one only within 60 seconds of its publication.
+The Windows OLE destination accepts tab data only for an active
 same-process gesture whose payload matches exactly and parses successfully;
 foreign or malformed payloads are refused without enqueueing a transfer or
 acknowledging a move. The macOS gesture has no native destination acknowledgment.

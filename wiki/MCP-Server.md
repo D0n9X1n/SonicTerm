@@ -107,6 +107,12 @@ authorization. A pane's environment is fixed when the pane opens, so a pane
 opened before the server started has no `SONICTERM_CONTROL`; the bridge then
 falls back to the endpoint directory.
 
+On Windows, bridges that start at the same moment can find the control pipe busy
+with another client. The bridge then waits for the next pipe instance, for at
+most 5 seconds in all, and reports a busy pipe if none becomes free. A busy pipe
+is still a live endpoint, so it never sends the bridge to another instance. Every
+other connection error ends the bridge at once.
+
 Before sending any byte, the bridge checks that the server runs as the same
 user: the peer uid on macOS and Linux, the server process's token SID on
 Windows. It exits with 2 for a usage error, 1 when it finds no endpoint or

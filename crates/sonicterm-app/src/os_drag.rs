@@ -10,7 +10,7 @@
 //! ## Why this exists
 //!
 //! winit cross-process drag is not a thing. The current macOS path publishes
-//! a typed payload through the general `NSPasteboard` without an
+//! a typed payload through its own named `NSPasteboard` without an
 //! `NSDraggingSession`; Windows uses OLE (`IDataObject` + `DoDragDrop`). Both
 //! paths use a typed blob
 //! identified by a stable, reverse-DNS-style format name. That name
@@ -194,7 +194,7 @@ pub enum DragAck {
 /// `OsDragSink` impl at startup; the app dispatches into it.
 pub trait OsDragSink: Send + Sync {
     /// Hand the payload off to the OS. On macOS this writes it to
-    /// the general `NSPasteboard` under [`PASTEBOARD_TYPE`]. On Windows it
+    /// a dedicated `NSPasteboard`, never the clipboard, under [`PASTEBOARD_TYPE`]. On Windows it
     /// delegates to the installed OLE path. Unsupported platforms log a
     /// warning.
     ///

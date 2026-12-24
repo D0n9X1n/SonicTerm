@@ -16,7 +16,9 @@ this process, wires OS tab drag/drop, then runs `sonicterm_app::MacShell`.
 - `default_handlers.rs` - the "set as default" palette backend: reads the bundle's `Info.plist`
   claims, refuses a non-bundle, translocated, disk-image or unregistered copy, and calls the
   `NSWorkspace` setters on the main thread with completion blocks.
-- `os_drag_mac.rs` - NSPasteboard/drag payload handoff.
+- `os_drag_mac.rs` - the drag sink that publishes a tab payload.
+- `tab_pasteboard.rs` - the one named pasteboard tab payloads use, with their 60 s lifetime. Never
+  hand a tab over on `generalPasteboard`: that is the user's clipboard.
 - `tab_drag_os.rs` - macOS tab tear-out/drop backend.
 - `lib.rs` - macOS module exports.
 
