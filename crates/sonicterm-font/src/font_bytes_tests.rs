@@ -148,7 +148,8 @@ fn unreadable_paths_keep_their_errors() {
     }
     let font = TempFont::new();
     let error = shared_file_bytes(&font.0, 10, "harfbuzz").unwrap_err();
-    assert!(format!("{error:#}").contains("is too large to pass to harfbuzz! (len=1368)"));
+    let too_large = format!("is too large to pass to harfbuzz! (len={})", FIXTURE.len());
+    assert!(format!("{error:#}").contains(&too_large), "{error:#}");
 }
 
 /// The bundled Rec Mono Regular, an ordinary outline font with no `SVG ` or `COLR` table.
