@@ -311,8 +311,8 @@ fn open_before<T>(
         if let Err(error) = wait(timeout_ms) {
             // When: wait returned an error, only a timeout or a missing pipe leaves the next open to decide.
             if !matches!(win32_code(&error), Some(ERROR_SEM_TIMEOUT | ERROR_FILE_NOT_FOUND)) {
-                // When: win32_code is neither ERROR_SEM_TIMEOUT nor ERROR_FILE_NOT_FOUND, the wait
-                // itself failed, so retrying could spin without ever waiting.
+                // When: win32_code matches neither ERROR_SEM_TIMEOUT nor ERROR_FILE_NOT_FOUND for this
+                // error, the wait itself failed, so retrying could spin without ever waiting.
                 return Err(error.into());
             }
         }
