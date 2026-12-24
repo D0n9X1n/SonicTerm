@@ -491,3 +491,82 @@ fn hint_rows_follow_history_eviction_after_the_scan() {
     assert!(!row_text(&grid, survivor.row).contains(&survivor.text));
     assert_eq!(quick_select.hint_row_now(&quick_select.hints[0], evicted), None);
 }
+
+/// A URL the terminal wrapped onto the next rows is one URL: one hint at its first cell copies all
+/// of it, while the same rows broken by a hard line feed stay separate.
+#[test]
+fn a_wrapped_url_gets_one_hint_with_its_whole_text() {
+    let url = "https://example.com/a/long/path?query=1";
+    for prefix in ["", "see ", "\u{4f60}e\u{301} "] {
+        let mut grid = Grid::new(16, 6);
+        write(&mut grid, prefix);
+        write(&mut grid, url);
+        write(&mut grid, ". http://b.co");
+        let quick_select = QuickSelectState::from_viewport(&grid, 0);
+        let texts: Vec<_> = quick_select.hints.iter().map(|hint| hint.text.as_str()).collect();
+        assert_eq!(texts, [url, "http://b.co"], "{prefix:?}");
+        let first = &quick_select.hints[0];
+        let prefix_columns = match prefix {
+            "" => 0,
+            // `see ` is four columns; the other prefix is a wide glyph, a marked letter and a space.
+            _ => 4,
+        };
+        assert_eq!((first.row, first.col_start, first.col_end), (0, prefix_columns, 15));
+    }
+
+    let mut grid = Grid::new(16, 6);
+    write(&mut grid, &url[..16]);
+    grid.carriage_return();
+    grid.linefeed();
+    write(&mut grid, &url[16..]);
+    let hard_broken = QuickSelectState::from_viewport(&grid, 0);
+    assert_eq!(hard_broken.hints.len(), 1);
+    // The first row ends in a full stop, which a URL of its own never keeps.
+    assert_eq!(hard_broken.hints[0].text, "https://example");
+}
+
+/// Only displayed rows are read. A URL that continues below the last one is cut there, so it gets
+/// no hint rather than a wrong one; the rest of a URL that began above has no scheme and gets none.
+#[test]
+fn a_url_cut_by_the_viewport_edge_gets_no_hint() {
+    let mut grid = Grid::new(16, 2);
+    for line in ["http://t.co", "https://example.com/a/long/path."] {
+        write(&mut grid, line);
+        grid.carriage_return();
+        grid.linefeed();
+    }
+    write(&mut grid, "https://live.example/one/two/three");
+    // Rows: the short URL, the long one on two rows, and the live one on three.
+    let hints_at = |view_top: usize| -> Vec<(usize, String)> {
+        QuickSelectState::from_viewport(&grid, view_top)
+            .hints
+            .iter()
+            .map(|hint| (hint.row, hint.text.clone()))
+            .collect()
+    };
+    assert_eq!(hints_at(0), [(0, "http://t.co".to_owned())]);
+    assert_eq!(hints_at(1), [(1, "https://example.com/a/long/path".to_owned())]);
+    assert_eq!(hints_at(2), [], "row 2 continues row 1, and row 3 is cut at the bottom");
+    assert_eq!(hints_at(3), [], "the live URL's third row is below the view");
+    // A URL that ends before the cut is whole, even on a row that continues below.
+    let mut grid = Grid::new(16, 1);
+    write(&mut grid, "http://a.co and more text");
+    assert_eq!(QuickSelectState::from_viewport(&grid, 0).hints[0].text, "http://a.co");
+}
+
+/// The label limit counts URLs, not rows, and a wrapped URL is read as a whole before it is judged.
+#[test]
+fn wrapped_urls_share_the_label_limit_and_row_count() {
+    let mut grid = Grid::new(10, 80);
+    for index in 0..30 {
+        // Each URL takes two rows of ten columns.
+        write(&mut grid, &format!("http://a.co/{index:03}"));
+        grid.carriage_return();
+        grid.linefeed();
+    }
+    let (quick_select, rows_visited) = QuickSelectState::scan_viewport(&grid, 0);
+    assert_eq!(quick_select.hints.len(), 26);
+    assert_eq!(quick_select.text_for_hint('z'), Some("http://a.co/025"));
+    assert_eq!(quick_select.hints[25].row, 50);
+    assert_eq!(rows_visited, 54, "the 27th URL's two rows end the scan");
+}

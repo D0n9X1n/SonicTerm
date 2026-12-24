@@ -23,8 +23,8 @@ use winit::{
 };
 
 use super::{
-    output_event::OutputEvent, runtime_smoke::RuntimeSmokeFailure, window_dpi,
-    with_integrated_titlebar, App, UserEvent,
+    output_event::OutputEvent, runtime_smoke::RuntimeSmokeFailure, with_integrated_titlebar, App,
+    UserEvent,
 };
 
 // Not named `windows`: a module of that name here would collide with the
@@ -562,7 +562,7 @@ impl App {
         self.install_accessibility(event_loop, &window);
         self.note_startup(install_started, |spans| &mut spans.adapter_install_ns);
         super::install_native_window_background(&window, self.theme.colors.background.0.as_str());
-        let dpi_scale = f64::from(window_dpi(&window));
+        let dpi_scale = super::initial_dpi_scale(Some(&window));
 
         // Gate redraws to the monitor's vsync cadence.
         // `refresh_rate_millihertz` returns e.g. 60_000 for 60Hz,

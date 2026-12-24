@@ -348,17 +348,19 @@ pub(in crate::app) fn wheel_route(tracking: MouseTracking, is_alt: bool) -> Whee
 }
 
 /// Encode `count` mouse-wheel reports in `format` at zero-based cell `cell` (row, column) and pane
-/// pixel `pixel`. Wheel buttons per xterm: 64 up, 65 down, a press with no release.
+/// pixel `pixel`. Wheel buttons per xterm: 64 up, 65 down, a press with no release, with the same
+/// modifier bits a click carries.
 pub(in crate::app) fn wheel_report_bytes(
     format: MouseFormat,
     up: bool,
+    modifiers: ModifiersState,
     cell: (u16, u16),
     pixel: (i32, i32),
     count: usize,
 ) -> Vec<u8> {
     let report = crate::app::mouse_report::MouseReport {
         button: if up { 64 } else { 65 },
-        modifiers: 0,
+        modifiers: crate::app::secondary_button::pointer_modifier_bits(modifiers),
         release: false,
         cell,
         pixel,

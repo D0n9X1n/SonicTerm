@@ -480,3 +480,23 @@ fn startup_warm_adoption_activates_after_sizing_before_commit() {
     assert!(failure.contains("!warm.renderer.device_accepts_gpu_work()"));
     assert!(failure.contains("DestinationDisposition::RetireWarm"));
 }
+
+/// No scale-change event reports the scale a window opens at, so every record built for a native
+/// window starts from that window's own scale; a fixed 1.0 would skew the first transition that
+/// follows on a scaled display. Torn-out, new, report and main windows share the one rule.
+#[test]
+fn every_native_window_record_starts_at_its_own_scale() {
+    for (source, constructor, record) in [
+        (include_str!("tear_out.rs"), "commit_torn_out_window", "destination.window"),
+        (include_str!("misc_window_create.rs"), "create_new_terminal_window", "window"),
+    ] {
+        let body = source_method(source, constructor);
+        assert!(body.contains(&format!("initial_dpi_scale(Some(&{record}))")), "{constructor}");
+        assert!(!body.contains("dpi_scale: 1.0"), "{constructor}");
+    }
+    for source in [include_str!("memory_report_window.rs"), include_str!("event_loop.rs")] {
+        assert!(source.contains("initial_dpi_scale("));
+        assert!(!source.contains("dpi_scale: 1.0"));
+    }
+    assert_eq!(crate::app::initial_dpi_scale(None), 1.0, "a headless record has no display");
+}

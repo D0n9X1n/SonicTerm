@@ -1566,7 +1566,8 @@ Ghostty reports it. On Windows, whether ConPTY forwards the 1005, 1015 and 1016 
 their reports is not yet verified.
 
 Wheel reports use button codes 64 for up and 65 for down and have no release
-report. Any active tracking mode receives wheel reports on both the primary and
+report. They carry the modifiers held in the pane's window, with the bits a click
+carries; the cursor keys below never do. Any active tracking mode receives wheel reports on both the primary and
 alternate screens; primary-screen tracking therefore prevents the same wheel
 event from moving SonicTerm's local scrollback. With tracking off, wheel input
 scrolls local history on the primary screen and sends cursor keys on the

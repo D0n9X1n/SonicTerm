@@ -4,6 +4,7 @@
 
 use sonicterm_vt::vt::{MouseFormat, MouseTracking};
 use winit::event::MouseScrollDelta;
+use winit::keyboard::ModifiersState;
 
 use super::window_event::{wheel_report_bytes, wheel_route, WheelRoute};
 
@@ -32,6 +33,8 @@ pub(super) struct WheelTarget {
     pub(super) format: MouseFormat,
     /// Cursor keys use application mode (`ESC O`) rather than `ESC [`.
     pub(super) application_cursor: bool,
+    /// The keys held in the pane's own window when the wheel turned; only mouse reports carry them.
+    pub(super) modifiers: ModifiersState,
     /// The pane's window is in READONLY, so the wheel may not send input.
     pub(super) readonly: bool,
     /// The cell under the pointer, 0-based (row, column); reports fall back to the first cell.
@@ -75,7 +78,14 @@ pub(super) fn plan_wheel(lines: i32, target: WheelTarget) -> WheelPlan {
     match route {
         WheelRoute::MouseReport => {
             let cell = target.cell.unwrap_or((0, 0));
-            WheelPlan::Input(wheel_report_bytes(target.format, up, cell, target.pixel, count))
+            WheelPlan::Input(wheel_report_bytes(
+                target.format,
+                up,
+                target.modifiers,
+                cell,
+                target.pixel,
+                count,
+            ))
         }
         WheelRoute::CursorKeys => {
             let sequence: &[u8] = match (target.application_cursor, up) {

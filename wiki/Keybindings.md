@@ -321,7 +321,9 @@ default shortcut, but they are available in the command palette.
 
 A normal drag selects cells. A double-click selects a word, and a triple-click
 selects a line. Continuing to drag after a double- or triple-click extends by
-whole words or lines. Releasing a drag does not copy automatically.
+whole words or lines. Double-clicking either half of a wide symbol, such as an
+emoji or fullwidth punctuation, selects the whole symbol. Releasing a drag does
+not copy automatically.
 
 When a terminal application enables mouse tracking, an unmodified left-button
 gesture belongs to that application. Start with `Shift+Left` to give the whole
@@ -370,8 +372,11 @@ reaching the PTY unless a local text field handles it.
 
 `enter_quick_select` labels up to 26 URLs on the rows the pane displays with `a`
 through `z`. When you have scrolled back, that is the history on screen, not the
-live screen below it. Press a label to copy that URL and close the overlay. Press
-`Escape` to cancel.
+live screen below it. A URL the terminal wrapped onto the next rows gets one label,
+at its first character, and copies whole. Rows a program broke itself are not
+joined. A URL that may continue below the last displayed row gets no label,
+because only its first part is on screen. Press a label to copy that URL and close
+the overlay. Press `Escape` to cancel.
 
 ### App text fields
 

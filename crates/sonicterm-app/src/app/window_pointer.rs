@@ -348,6 +348,7 @@ impl App {
             alt_screen,
             format,
             application_cursor,
+            modifiers: self.main().map(|window| window.modifiers).unwrap_or_default(),
             readonly: !self.admits_new_user_input(pane_id),
             cell,
             pixel: self

@@ -176,10 +176,11 @@ impl Selection {
     /// A "word" is the maximal run of word characters (see
     /// [`is_word_char`]) around the clicked column on the same row. Wide
     /// glyphs are treated as a single unit: the trailing `WIDE_CONT` cell
-    /// resolves to its lead cell's character, and a click on either half
-    /// expands from the lead column. If the clicked cell is itself a
-    /// boundary (whitespace / non-word punctuation), the selection is just
-    /// that single cell — it does not expand across whitespace.
+    /// resolves to its lead cell's character, a click on either half
+    /// expands from the lead column, and the span always holds both halves.
+    /// If the clicked glyph is itself a boundary (whitespace / non-word
+    /// punctuation), the selection is just that glyph — one cell, or both
+    /// halves of a wide one. It does not expand across whitespace.
     pub fn word_at(grid: &Grid, row: u64, col: u16) -> Selection {
         let Some(line) = grid.row_at_abs(row) else {
             // When: row_at_abs resolves no line at that absolute row because it
@@ -198,9 +199,16 @@ impl Selection {
         // boundary scan.
         let mut chars: Vec<char> = Vec::with_capacity(len);
         let mut last_lead = ' ';
+        // A trailing half counts only right after its lead; an orphan is an ordinary blank cell.
+        let is_trailing_half = |column: usize| {
+            column > 0
+                && column < len
+                && line[column].flags.contains(CellFlags::WIDE_CONT)
+                && line[column - 1].flags.contains(CellFlags::WIDE)
+        };
         for column in 0..len {
             let cell = &line[column];
-            if cell.flags.contains(CellFlags::WIDE_CONT) {
+            if is_trailing_half(column) {
                 chars.push(last_lead);
             } else {
                 // When: cell carries its own glyph, so record it as the lead
@@ -210,7 +218,10 @@ impl Selection {
             }
         }
         let clamped_col = (col as usize).min(len - 1);
-        let (left, right) = word_bounds(&chars, clamped_col);
+        // Copying skips a trailing half, so a span holding only that half would copy nothing.
+        let lead_col = clamped_col - usize::from(is_trailing_half(clamped_col));
+        let (left, right) = word_bounds(&chars, lead_col);
+        let right = right + usize::from(is_trailing_half(right + 1));
         Selection {
             start: (row, left as u16),
             end: (row, right as u16),
@@ -697,6 +708,10 @@ pub fn revalidate_selection(selection: &mut Selection, pane_id: u64, grid: &Grid
         Some(_) | None => true,
     }
 }
+
+#[cfg(test)]
+#[path = "selection_wide_tests.rs"]
+mod selection_wide_tests;
 
 #[cfg(test)]
 #[path = "selection_tests.rs"]

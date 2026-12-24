@@ -903,7 +903,11 @@ fn new_window_shares_the_main_renderer_device() {
         let added: Vec<WindowId> =
             app.registry.windows.keys().copied().filter(|id| *id != main).collect();
         assert_eq!(added.len(), 1, "New Window must add exactly one window");
-        let child = app.registry.windows[&added[0]].renderer.as_ref().expect("New Window renderer");
+        let state = &app.registry.windows[&added[0]];
+        let child = state.renderer.as_ref().expect("New Window renderer");
+        // The record, the renderer and the native window agree before any scale-change event.
+        assert_eq!(state.dpi_scale, state.window.as_ref().unwrap().scale_factor());
+        assert_eq!(state.dpi_scale as f32, child.scale_factor());
         assert!(
             child.shares_device_with(app.main_renderer().unwrap()),
             "New Window opened a second GPU device instead of sharing the main one"
