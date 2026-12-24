@@ -635,6 +635,28 @@ fn autowrap_on_the_last_row_below_a_region_leaves_other_rows_alone() {
     }
 }
 
+/// Text that wraps outside the region, with a row left below it, moves to that row and scrolls
+/// nothing: neither the region nor the history changes.
+#[test]
+fn autowrap_outside_a_region_moves_down_without_scrolling() {
+    for (start_row, region) in [(1u16, "\x1b[4;6r"), (7, "\x1b[4;6r")] {
+        let mut parser = Parser::new(Grid::new(4, 10));
+        for row in 3..=6 {
+            parser.advance(format!("\x1b[{row};1Hr{row}").as_bytes());
+        }
+        parser.advance(format!("{region}\x1b[{start_row};1Habcdef").as_bytes());
+        assert_eq!(row_text(&parser, start_row - 1), "abcd");
+        assert_eq!(row_text(&parser, start_row), "ef  ");
+        assert!(parser.grid().row(start_row).soft_wrapped_from_previous());
+        for row in 3..=6u16 {
+            assert_eq!(row_text(&parser, row - 1), format!("r{row}  "), "start row {start_row}");
+        }
+        assert_eq!(parser.grid().scrollback_len(), 0);
+        assert_eq!(parser.grid().lines_scrolled(), 0);
+        assert_eq!(parser.grid().scrollback_evicted(), 0);
+    }
+}
+
 /// A sequence whose intermediates name another function, or that overflowed the parser's limits,
 /// changes no cell, cursor, mode or reply.
 #[test]
@@ -719,6 +741,9 @@ fn decstbm_clamps_an_oversized_bottom_margin() {
         parser.advance(request.as_bytes());
         assert_eq!(parser.grid().cursor, Pos { row: 0, col: 0 }, "{request:?}");
         parser.advance(b"\x1b[S");
+        // Only a scroll of the whole screen sends its top row to history.
+        let history_rows = usize::from((top, bottom) == (0, 9));
+        assert_eq!(parser.grid().scrollback_len(), history_rows, "{request:?}");
         for row in 0..10u16 {
             let label = if row == bottom {
                 ' '

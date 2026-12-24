@@ -542,14 +542,27 @@ fn teardown_kills_a_member_whose_name_is_not_text() {
         // SAFETY: `member` is this test's own live process; `getpgid` only reads its group.
         unsafe { libc::getpgid(member as libc::pid_t) };
     assert_eq!(group, member as libc::pid_t, "the member leads its own process group");
+    // A pid can be reused once the member is gone; its start time tells the two processes apart.
+    let start_time = |record: &[u8]| {
+        let fields = record.rsplit(|byte| *byte == b')').next().unwrap_or_default();
+        String::from_utf8_lossy(fields).split_whitespace().nth(19).map(str::to_owned)
+    };
+    let started = start_time(&stat).expect("the member's start time");
+    let member_runs = || {
+        std::fs::read(format!("/proc/{member}/stat")).is_ok_and(|record| {
+            start_time(&record).as_ref() == Some(&started)
+                && linux_proc_stat_is_active(&record) != Some(false)
+        })
+    };
+    assert!(member_runs(), "the member runs until its pane closes");
     drop(pty);
     let deadline = Instant::now() + Duration::from_secs(5);
-    while unix_process_is_active(member).expect("probe the member") && Instant::now() < deadline {
+    while member_runs() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
-    let survived = unix_process_is_active(member).expect("final probe");
+    let survived = member_runs();
     if survived {
-        // SAFETY: `member` is this test's own process and still runs, so a failure must not leak it.
+        // SAFETY: `member` still has its start time, so it is this test's own process and must not leak.
         unsafe { libc::kill(member as libc::pid_t, libc::SIGKILL) };
     }
     assert!(!survived, "the member outlived its pane");

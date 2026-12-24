@@ -552,6 +552,15 @@ fn a_url_cut_by_the_viewport_edge_gets_no_hint() {
     let mut grid = Grid::new(16, 1);
     write(&mut grid, "http://a.co and more text");
     assert_eq!(QuickSelectState::from_viewport(&grid, 0).hints[0].text, "http://a.co");
+    // The visible part can be exactly as long as the scanner accepts, so one more character is
+    // refused rather than joined; that is still a cut URL. The same text on its own is whole.
+    let longest = format!("https://example.com/{}", "a".repeat(4096 - 20));
+    for (hidden_rest, hint_count) in [("", 1), ("bc", 0)] {
+        let mut grid = Grid::new(128, 32);
+        write(&mut grid, &longest);
+        write(&mut grid, hidden_rest);
+        assert_eq!(QuickSelectState::from_viewport(&grid, 0).hints.len(), hint_count);
+    }
 }
 
 /// The label limit counts URLs, not rows, and a wrapped URL is read as a whole before it is judged.

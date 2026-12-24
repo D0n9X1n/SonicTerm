@@ -906,8 +906,9 @@ fn new_window_shares_the_main_renderer_device() {
         let state = &app.registry.windows[&added[0]];
         let child = state.renderer.as_ref().expect("New Window renderer");
         // The record, the renderer and the native window agree before any scale-change event.
-        assert_eq!(state.dpi_scale, state.window.as_ref().unwrap().scale_factor());
-        assert_eq!(state.dpi_scale as f32, child.scale_factor());
+        // The renderer keeps the scale as `f32`, so a fractional native scale is compared as one.
+        let native_scale = state.window.as_ref().unwrap().scale_factor() as f32;
+        assert_eq!([state.dpi_scale as f32, child.scale_factor()], [native_scale; 2]);
         assert!(
             child.shares_device_with(app.main_renderer().unwrap()),
             "New Window opened a second GPU device instead of sharing the main one"

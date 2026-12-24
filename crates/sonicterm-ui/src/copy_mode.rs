@@ -420,10 +420,15 @@ impl<'grid> LogicalLine<'grid> {
 
     /// Whether the URL found at `start..end` would grow if the line went on: one more URL character
     /// after the text extends it, so nothing in the text ended it. Closing punctuation the scan
-    /// trimmed counts as unfinished too.
+    /// trimmed counts as unfinished too, and so does a URL already at the scanner's length limit,
+    /// where the longer one is refused.
     fn reaches_the_end(&self, start: usize, end: usize) -> bool {
+        if self.text[end..].contains(char::is_whitespace) {
+            // When: text after end contains whitespace, the URL ended before the line's end.
+            return false;
+        }
         let longer = format!("{}a", &self.text[start..]);
-        find_urls(&longer).first().is_some_and(|url_match| url_match.end > end - start)
+        find_urls(&longer).first().is_none_or(|url_match| url_match.end > end - start)
     }
 }
 

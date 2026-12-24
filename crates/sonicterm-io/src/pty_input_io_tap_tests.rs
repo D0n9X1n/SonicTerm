@@ -41,7 +41,10 @@ fn io_tap_counts_only_successful_queue_admissions_including_drafts() {
     let admitted: Vec<_> = receiver.try_iter().collect();
     assert_eq!(admitted.len(), 3);
     drop(receiver);
+    // A writer that is gone without a recorded failure still gives the refused bytes back.
+    let queued_before = queued.load(Ordering::SeqCst);
     assert!(matches!(input.send(b"gone".to_vec()), Err(PtyInputError::WriterDisconnected(_))));
+    assert_eq!(queued.load(Ordering::SeqCst), queued_before);
     assert_eq!(recorded.try_iter().collect::<Vec<_>>(), admitted);
 }
 

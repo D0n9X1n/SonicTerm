@@ -7,11 +7,14 @@ use sonicterm_grid::grid::Color;
 /// copy yields; punctuation still ends a word, and an ordinary symbol stays one cell.
 #[test]
 fn word_at_selects_a_whole_wide_symbol_from_either_half() {
-    let mut grid = Grid::new(20, 2);
+    let mut grid = Grid::new(20, 1);
     for character in "ab\u{1f980}\u{fe0f}\u{ff01}cd !".chars() {
         grid.put_char(character, Color::Default, Color::Default, CellFlags::empty());
     }
-    for row in [0, 1] {
+    for history_rows in [0, 1] {
+        // The line is the oldest one: on the screen first, then in history.
+        assert_eq!(grid.scrollback_len(), history_rows);
+        let row = 0;
         for (columns, span, text) in [
             ([2, 3], (2, 3), "\u{1f980}\u{fe0f}"),
             ([4, 5], (4, 5), "\u{ff01}"),
@@ -31,12 +34,7 @@ fn word_at_selects_a_whole_wide_symbol_from_either_half() {
             let dragged = Selection::word_drag(&grid, (row, anchor), (row, cursor));
             assert_eq!((dragged.start, dragged.end), ((row, 2), (row, 5)));
         }
-        // The second pass reads the same line from history.
         grid.scroll_up(1);
-        grid.goto(0, 0);
-        for character in "ab\u{1f980}\u{fe0f}\u{ff01}cd !".chars() {
-            grid.put_char(character, Color::Default, Color::Default, CellFlags::empty());
-        }
     }
 }
 

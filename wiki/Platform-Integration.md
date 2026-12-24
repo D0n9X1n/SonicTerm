@@ -274,7 +274,9 @@ adapter builds nothing. See [Usage](Usage) for what the status line exposes.
 Before winit creates an HWND, `sonicterm-windows` requests
 `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`. This early process policy precedes
 event-loop construction and is retained rather than assuming winit's later setup
-is equivalent for every startup path. Release builds use the Windows GUI
+is equivalent for every startup path. Windows sends no scale change for the scale
+a window opens at, so every new, torn-out or report window records its own
+native scale when it is created. Release builds use the Windows GUI
 subsystem and open no console window. The one-shot window-ready callback receives
 a live HWND and applies the DWM backdrop and native `muda` menu. Terminal windows
 always use the integrated titlebar: the Windows config normalizer replaces an

@@ -381,7 +381,11 @@ fn a_scrolled_away_image_gives_its_tile_to_the_visible_one() {
         // The other image is retained but scrolled above the pane, so it draws nothing.
         let hidden = placed(&images[1 - index], 0.0, -8.0, 1);
         let (emission, instances) = reclaiming_frame(&mut atlas, &mut full_pack, &[shown, hidden]);
-        assert_eq!(emission, ImageEmission { skipped: 0, repacked: round > 0 }, "round {round}");
+        assert_eq!(
+            emission,
+            ImageEmission { skipped: 0, repacked: round > 0, newly_refused: false },
+            "round {round}"
+        );
         assert_eq!(instances.len(), 1);
         let pixels = crate::atlas_upload::render_image_instances_readback(
             &mut atlas,
@@ -393,7 +397,7 @@ fn a_scrolled_away_image_gives_its_tile_to_the_visible_one() {
         assert_eq!(pixel_at(&pixels, 4, 4), images[index].bgra[..4], "round {round}");
         // The same view again finds its tile resident and repacks nothing.
         let (steady, _) = reclaiming_frame(&mut atlas, &mut full_pack, &[shown, hidden]);
-        assert_eq!(steady, ImageEmission { skipped: 0, repacked: false });
+        assert_eq!(steady, ImageEmission { skipped: 0, repacked: false, newly_refused: false });
     }
 }
 
@@ -420,7 +424,7 @@ fn a_repack_leaves_no_instance_with_an_old_coordinate() {
         placed(&resident, 0.0, 4.0, 0),
     ];
     let (emission, instances) = reclaiming_frame(&mut atlas, &mut full_pack, &placements);
-    assert_eq!(emission, ImageEmission { skipped: 0, repacked: true });
+    assert_eq!(emission, ImageEmission { skipped: 0, repacked: true, newly_refused: false });
     assert_eq!(instances.len(), 3, "nothing from before the repack remains");
     assert_eq!(instances[0].sample_uv, instances[2].sample_uv, "one image, one tile");
     assert_ne!(instances[0].sample_uv, old_tile);
@@ -446,13 +450,13 @@ fn an_oversized_visible_set_is_repacked_only_once() {
     let mut full_pack = None;
     let older_two = [placed(&images[0], 0.0, 0.0, 0), placed(&images[1], 0.0, 4.0, 1)];
     let (fits, _) = reclaiming_frame(&mut atlas, &mut full_pack, &older_two);
-    assert_eq!(fits, ImageEmission { skipped: 0, repacked: false });
+    assert_eq!(fits, ImageEmission { skipped: 0, repacked: false, newly_refused: false });
 
     // The newest image arrives while both older ones are still visible, so nothing is stale; the
     // repack still runs once, because the newest image goes first.
     let all = [older_two[0], older_two[1], placed(&images[2], 8.0, 0.0, 2)];
     let (first, instances) = reclaiming_frame(&mut atlas, &mut full_pack, &all);
-    assert_eq!(first, ImageEmission { skipped: 1, repacked: true });
+    assert_eq!(first, ImageEmission { skipped: 1, repacked: true, newly_refused: true });
     let lefts_and_tops: Vec<_> =
         instances.iter().map(|instance| (instance.rect_px[0], instance.rect_px[1])).collect();
     assert_eq!(lefts_and_tops, [(0.0, 4.0), (8.0, 0.0)], "the oldest image is the one skipped");
@@ -461,7 +465,7 @@ fn an_oversized_visible_set_is_repacked_only_once() {
     let packed = atlas.identity();
     for _ in 0..3 {
         let (steady, again) = reclaiming_frame(&mut atlas, &mut full_pack, &all);
-        assert_eq!(steady, ImageEmission { skipped: 1, repacked: false });
+        assert_eq!(steady, ImageEmission { skipped: 1, repacked: false, newly_refused: false });
         assert_eq!(again, instances);
         assert_eq!(atlas.identity(), packed);
         assert!(atlas.take_dirty_rects().is_empty(), "a steady frame uploads nothing");
@@ -469,11 +473,19 @@ fn an_oversized_visible_set_is_repacked_only_once() {
 
     // Another visible set is judged anew, and returning to the oversized one repacks once more.
     let (oldest_alone, _) = reclaiming_frame(&mut atlas, &mut full_pack, &all[..1]);
-    assert_eq!(oldest_alone, ImageEmission { skipped: 0, repacked: true });
+    assert_eq!(oldest_alone, ImageEmission { skipped: 0, repacked: true, newly_refused: false });
     let (returned, _) = reclaiming_frame(&mut atlas, &mut full_pack, &all);
-    assert_eq!(returned, ImageEmission { skipped: 1, repacked: true });
+    assert_eq!(returned, ImageEmission { skipped: 1, repacked: true, newly_refused: true });
     let (steady, _) = reclaiming_frame(&mut atlas, &mut full_pack, &all);
-    assert_eq!(steady, ImageEmission { skipped: 1, repacked: false });
+    assert_eq!(steady, ImageEmission { skipped: 1, repacked: false, newly_refused: false });
+
+    // An empty atlas has nothing to repack, yet its first refusal is new and later ones are not.
+    let mut atlas = GlyphAtlas::new(8, 8);
+    let mut full_pack = None;
+    for newly_refused in [true, false, false] {
+        let (emission, _) = reclaiming_frame(&mut atlas, &mut full_pack, &all);
+        assert_eq!(emission, ImageEmission { skipped: 1, repacked: false, newly_refused });
+    }
 }
 
 /// An image larger than the whole atlas can never fit, so it costs one repack, not one per frame.
@@ -487,7 +499,7 @@ fn an_image_larger_than_the_atlas_is_not_retried_every_frame() {
     assert_eq!(first.skipped, 0);
     for repacked in [true, false, false] {
         let (emission, instances) = reclaiming_frame(&mut atlas, &mut full_pack, &placements);
-        assert_eq!(emission, ImageEmission { skipped: 1, repacked });
+        assert_eq!(emission, ImageEmission { skipped: 1, repacked, newly_refused: repacked });
         assert_eq!(instances.len(), 1, "the image that fits is still drawn");
     }
 }

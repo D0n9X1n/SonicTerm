@@ -125,17 +125,27 @@ fn a_busy_pipe_is_retried_until_one_deadline() {
     assert_eq!(opened.unwrap(), "pipe");
     assert_eq!(*waits.borrow(), [100, 70], "the second wait gets only the time that is left");
 
+    // A pipe that frees up only after the deadline is not opened: the wait used all the time.
     elapsed.set(Duration::ZERO);
+    attempts.set(0);
     let timed_out = open_before(
         deadline,
         || start + elapsed.get(),
-        || Err::<(), _>(failure(ERROR_PIPE_BUSY)),
+        || {
+            attempts.set(attempts.get() + 1);
+            if attempts.get() == 1 {
+                Err(failure(ERROR_PIPE_BUSY))
+            } else {
+                Ok("too late")
+            }
+        },
         |timeout_ms| {
             elapsed.set(elapsed.get() + Duration::from_millis(u64::from(timeout_ms)));
             Err(failure(ERROR_SEM_TIMEOUT))
         },
     );
     assert_eq!(timed_out.unwrap_err().kind(), ErrorKind::TimedOut);
+    assert_eq!(attempts.get(), 1);
 }
 
 /// Only a busy pipe is worth waiting for: any other open failure, a server that vanished during

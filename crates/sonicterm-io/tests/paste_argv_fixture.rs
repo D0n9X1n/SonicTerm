@@ -328,11 +328,12 @@ fn paste_paths_arrive_as_single_arguments_in_posix_shell() {
 
 /// fish's own parser reads each encoded path back as one unchanged argument. fish is optional on a
 /// host, and its line editor redraws every key, so the words go through `fish -c` instead of a PTY.
+/// A path that escaped its quotes could only run `echo`, whose output the comparison would show.
 #[cfg(unix)]
 #[test]
 fn fish_reads_every_encoded_path_as_one_argument() {
     let paths = [
-        r"/tmp/foo\'; touch x; #",
+        r"/tmp/foo\'; echo x; #",
         "/tmp/it's/a.txt",
         r"/tmp/back\slash\",
         r"/tmp/\\''\",

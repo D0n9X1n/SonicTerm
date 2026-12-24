@@ -15,7 +15,7 @@ pub(super) struct InlineImagePlacement<'a> {
     pub(super) slice: Option<super::kitty_placeholders::PlaceholderSlice>,
 }
 
-/// Warn about images the atlas could not hold when `changed`: the media or the packing changed.
+/// Warn about images the atlas could not hold when `changed`: the media or the refused set changed.
 pub(super) fn report_inline_image_pressure(changed: bool, skipped: usize, atlas: &GlyphAtlas) {
     if changed && skipped > 0 {
         // An unchanged frame would only repeat the warning, so it stays silent.
@@ -191,6 +191,8 @@ pub(super) struct ImageEmission {
     pub(super) skipped: usize,
     /// The atlas was emptied and packed again with this frame's visible images.
     pub(super) repacked: bool,
+    /// These visible images did not fit, and the frame before was not already short of the same ones.
+    pub(super) newly_refused: bool,
 }
 
 /// [`emit_inline_image_instances_with`], reclaiming tiles of images no longer on screen.
@@ -215,7 +217,7 @@ pub(super) fn emit_visible_inline_images(
         emit_inline_image_instances_with(image_atlas, out, sort, placements, cell_size, surface);
     if skipped == 0 {
         // When: `skipped` is 0, every visible image is resident and no tile needs reclaiming.
-        return ImageEmission { skipped, repacked: false };
+        return ImageEmission { skipped, repacked: false, newly_refused: false };
     }
     let visible_images = visible_image_set(sort, placements, cell_size, surface);
     let current = FullImagePack { atlas_identity: image_atlas.identity(), visible_images };
@@ -232,11 +234,13 @@ pub(super) fn emit_visible_inline_images(
             surface,
         );
     }
+    let mut newly_refused = false;
     if skipped > 0 {
         // The reset gave the contents a new identity, so it is read again here.
-        *full_pack = Some(FullImagePack { atlas_identity: image_atlas.identity(), visible_images });
+        let refused = FullImagePack { atlas_identity: image_atlas.identity(), visible_images };
+        newly_refused = full_pack.replace(refused) != Some(refused);
     }
-    ImageEmission { skipped, repacked }
+    ImageEmission { skipped, repacked, newly_refused }
 }
 
 /// A hash of the distinct images `placements` shows, read in the newest-first order the emission

@@ -41,7 +41,12 @@ pub(crate) fn take_pending() -> Option<TabPayload> {
 }
 
 fn handoff_pasteboard() -> Retained<NSPasteboard> {
-    NSPasteboard::pasteboardWithName(&NSString::from_str(HANDOFF_PASTEBOARD_NAME))
+    #[cfg(not(test))]
+    let name = HANDOFF_PASTEBOARD_NAME.to_owned();
+    // A test process uses its own board, so it neither takes nor replaces a user's pending tab.
+    #[cfg(test)]
+    let name = format!("{HANDOFF_PASTEBOARD_NAME}.test-{}", std::process::id());
+    NSPasteboard::pasteboardWithName(&NSString::from_str(&name))
 }
 
 fn publish_on(pasteboard: &NSPasteboard, json: &str, now: SystemTime) -> bool {

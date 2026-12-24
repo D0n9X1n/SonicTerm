@@ -220,7 +220,8 @@ AppKit/CoreText 解析同一份文件。正文字体使用系统自带的 Menlo�
 
 winit 创建 HWND 前，`sonicterm-windows` 会请求
 `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`。这个进程级设置早于事件循环构造，因此保留，
-不假设 winit 较晚的设置在所有启动路径上都等价。Release 构建使用 Windows GUI subsystem，
+不假设 winit 较晚的设置在所有启动路径上都等价。Windows 不会为窗口打开时的缩放发送缩放变化事件，
+因此每个新建、拖出或报告窗口都在创建时记录自己的原生缩放。Release 构建使用 Windows GUI subsystem，
 不会打开控制台窗口。一次性 window-ready callback 收到有效 HWND 后应用 DWM backdrop
 并安装原生 `muda` 菜单。终端窗口始终使用集成标题栏：Windows 配置规范化在启动和每次重载时
 替换显式的 `[window] titlebar = "native"`，并记录一条警告。窗口以无边框

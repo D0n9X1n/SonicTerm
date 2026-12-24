@@ -159,6 +159,15 @@ fn win32_code(error: &windows::core::Error) -> Option<WIN32_ERROR> {
     WIN32_ERROR::from_error(error)
 }
 
+/// `error` as an OS error whose kind callers can match. The standard conversion keeps the HRESULT,
+/// which `std` cannot classify, so a missing pipe would not read as `NotFound`.
+fn os_error(error: windows::core::Error) -> io::Error {
+    match win32_code(&error) {
+        Some(code) => io::Error::from_raw_os_error(code.0 as i32),
+        None => error.into(),
+    }
+}
+
 /// One direction of the pipe: the shared handle and this direction's own event.
 struct Half {
     /// The pipe.
@@ -295,25 +304,34 @@ fn open_before<T>(
             }
             outcome => {
                 // When: outcome is an open pipe or any other error, no later attempt could change it.
-                return Ok(outcome?);
+                return outcome.map_err(os_error);
             }
         }
+        let still_busy = || {
+            io::Error::new(ErrorKind::TimedOut, "every instance of the control pipe stayed busy")
+        };
         let remaining = deadline.saturating_duration_since(now());
         if remaining.is_zero() {
             // When: remaining is_zero, every attempt until the deadline found the pipe busy.
-            return Err(io::Error::new(
-                ErrorKind::TimedOut,
-                "every instance of the control pipe stayed busy",
-            ));
+            return Err(still_busy());
         }
         // 0 would ask for the server's own default wait and u32::MAX for an endless one.
         let timeout_ms = remaining.as_millis().clamp(1, u128::from(u32::MAX - 1)) as u32;
         if let Err(error) = wait(timeout_ms) {
-            // When: wait returned an error, only a timeout or a missing pipe leaves the next open to decide.
-            if !matches!(win32_code(&error), Some(ERROR_SEM_TIMEOUT | ERROR_FILE_NOT_FOUND)) {
-                // When: win32_code matches neither ERROR_SEM_TIMEOUT nor ERROR_FILE_NOT_FOUND for this
-                // error, the wait itself failed, so retrying could spin without ever waiting.
-                return Err(error.into());
+            // When: wait returned an error, only a missing pipe leaves the next open to decide.
+            match win32_code(&error) {
+                Some(ERROR_SEM_TIMEOUT) => {
+                    // When: win32_code is ERROR_SEM_TIMEOUT, the wait used all the time that was left.
+                    return Err(still_busy());
+                }
+                Some(ERROR_FILE_NOT_FOUND) => {
+                    // When: win32_code is ERROR_FILE_NOT_FOUND, no pipe is left; the next open reports it.
+                }
+                _ => {
+                    // When: win32_code is any other error, the wait itself failed, so retrying could
+                    // spin without ever waiting.
+                    return Err(os_error(error));
+                }
             }
         }
     }

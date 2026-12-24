@@ -275,7 +275,8 @@ fn a_path_with_a_nul_is_refused_before_dispatch() {
 /// A per-user handler for one unique file type and a scratch directory for its file; dropping it
 /// leaves the user's associations and temp directory as found.
 struct ProbeAssociation {
-    keys: [String; 2],
+    /// The registry keys this value created, and so may delete.
+    keys: Vec<String>,
     scratch: std::path::PathBuf,
 }
 
@@ -283,14 +284,22 @@ impl ProbeAssociation {
     /// Register `extension` so that opening such a file runs `command`.
     fn register(extension: &str, command: &str) -> Self {
         let class = format!("SonicTerm.Probe{extension}");
-        let keys = [
-            format!(r"HKCU\Software\Classes\{extension}"),
-            format!(r"HKCU\Software\Classes\{class}"),
-        ];
+        let extension_key = format!(r"HKCU\Software\Classes\{extension}");
+        let class_key = format!(r"HKCU\Software\Classes\{class}");
+        let command_key = format!(r"{class_key}\shell\open\command");
         let scratch = std::env::temp_dir().join(&class);
-        let association = Self { keys, scratch };
-        let command_key = format!(r"{}\shell\open\command", association.keys[1]);
-        for (key, value) in [(&association.keys[0], class.as_str()), (&command_key, command)] {
+        // `create_dir` refuses a directory that already exists, so only this value's own is deleted.
+        std::fs::create_dir(&scratch).expect("create the probe's own directory");
+        let mut association = Self { keys: Vec::new(), scratch };
+        for (owned_key, key, value) in
+            [(&extension_key, &extension_key, class.as_str()), (&class_key, &command_key, command)]
+        {
+            let present = std::process::Command::new("reg")
+                .args(["query", owned_key.as_str()])
+                .output()
+                .expect("run reg query");
+            assert!(!present.status.success(), "{owned_key} already exists");
+            association.keys.push(owned_key.clone());
             let status = std::process::Command::new("reg")
                 .args(["add", key.as_str(), "/ve", "/d", value, "/f"])
                 .status()
@@ -330,8 +339,10 @@ fn default_handler_probe_child() {
 fn a_local_file_opens_with_its_own_handler() {
     // The real shell call: a file under a directory whose name a command interpreter would split
     // and expand reaches the handler registered for its type, under exactly its own path. The type
-    // is unique to this process, so no editor and no association of the user's is involved.
-    let extension = format!(".sonictermprobe{}", std::process::id());
+    // is unique to this run, because Windows reuses process ids, so no editor and no association
+    // of the user's or of an interrupted run is involved.
+    let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+    let extension = format!(".sonictermprobe{}-{}", std::process::id(), started.as_nanos());
     let test_binary = std::env::current_exe().unwrap();
     let probe = "url_open::windows_os::windows_tests::default_handler_probe_child";
     let command = format!("\"{}\" {probe} --exact --ignored \"%1\"", test_binary.to_str().unwrap());

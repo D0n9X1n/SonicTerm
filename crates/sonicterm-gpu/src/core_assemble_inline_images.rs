@@ -94,7 +94,7 @@ impl GpuRenderer {
             );
         }
         report_inline_image_pressure(
-            inline_media_changed || emission.repacked,
+            inline_media_changed || emission.newly_refused,
             emission.skipped,
             &self.image_atlas,
         );
