@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::os_drag_mac::MacOsDragSink;
+use crate::tab_drag_os::publish_session;
 use sonicterm_app::os_drag::DragAck;
 
 fn payload(title: &str) -> TabPayload {
@@ -90,6 +91,7 @@ fn a_malformed_payload_is_left_in_place() {
 #[test]
 fn a_handoff_never_touches_the_general_pasteboard() {
     let general = NSPasteboard::generalPasteboard();
+    let source_window = sonicterm_app::app::os_drag::BackendWindowId::from(1);
     // Another app may copy while this runs, so one round without an outside copy is the proof.
     let untouched = (0..5).any(|_| {
         let before = general.changeCount();
@@ -99,7 +101,7 @@ fn a_handoff_never_touches_the_general_pasteboard() {
             "publication never retires the source tab"
         );
         assert_eq!(take_pending().expect("the sink's payload").tab_title, "sink");
-        assert!(publish(&payload("backend").to_json().unwrap()));
+        assert!(publish_session(source_window, 0, payload("backend").to_json().unwrap()));
         assert_eq!(take_pending().expect("the backend's payload").tab_title, "backend");
         assert!(take_pending().is_none());
         general.changeCount() == before

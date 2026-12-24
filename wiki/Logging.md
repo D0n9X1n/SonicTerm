@@ -182,9 +182,10 @@ parser replies. The producer assigns `source`: `Keyboard`, `Paste`, `FileDrop`,
 When a writer stops, the messages still queued can never be sent, so
 `queued_bytes` returns to zero, and a later refusal adds nothing to it.
 
-A paste that contains a bracketed-paste marker is refused while it is encoded,
-before it reaches the queue. It shows a notification and logs its own
-payload-free warning, so it never produces this event.
+When the program uses bracketed paste, a paste that contains a paste marker is
+refused while it is encoded, before it reaches the queue. It shows an
+`EmbeddedPasteGuard` notification and is never logged, so it does not produce
+this event.
 
 The event carries no rejected payload. Its debug representation, warnings, and
 notification never include typed text, commands, paths, or clipboard content.

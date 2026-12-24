@@ -548,11 +548,12 @@ fn teardown_kills_a_member_whose_name_is_not_text() {
         String::from_utf8_lossy(fields).split_whitespace().nth(19).map(str::to_owned)
     };
     let started = start_time(&stat).expect("the member's start time");
+    // An unreadable record is an error here, never proof that the member is gone.
     let member_runs = || {
-        std::fs::read(format!("/proc/{member}/stat")).is_ok_and(|record| {
-            start_time(&record).as_ref() == Some(&started)
-                && linux_proc_stat_is_active(&record) != Some(false)
-        })
+        let record = std::fs::read(format!("/proc/{member}/stat"));
+        let same_process =
+            record.as_ref().map_or(true, |record| start_time(record).as_ref() == Some(&started));
+        linux_stat_read_is_active(record).expect("read the member's record") && same_process
     };
     assert!(member_runs(), "the member runs until its pane closes");
     drop(pty);

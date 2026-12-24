@@ -99,22 +99,7 @@ impl OsTabDragBackend for MacOsTabDragBackend {
         *slot = Some(handle.clone());
         drop(slot);
 
-        // Prefer the full TabPayload schema from the caller. If for
-        // any reason the caller passed an empty string (e.g. payload
-        // serialization failed upstream — try_os_drag_handoff
-        // tolerates that), fall back to the lightweight identifier
-        // tuple so the pasteboard still carries a non-empty
-        // recognisable blob.
-        let json = if payload_json.is_empty() {
-            build_payload_json(source_window, source_tab_idx)
-        } else {
-            // When: `payload_json` is nonempty, preserve the full serialized tab payload for later adoption.
-            payload_json
-        };
-
-        // Publish the payload for a SonicTerm process that starts soon after. This
-        // does not acknowledge adoption and does not move a same-process tab.
-        let wrote = crate::tab_pasteboard::publish(&json);
+        let wrote = publish_session(source_window, source_tab_idx, payload_json);
 
         tracing::info!(
             ?source_window,
@@ -129,4 +114,26 @@ impl OsTabDragBackend for MacOsTabDragBackend {
         // the pasteboard payload and spawn a fresh shell from it.
         handle.post_drag_ended(DragOutcome::Cancelled);
     }
+}
+
+/// Publish the session's payload for a SonicTerm process that starts soon after; false when AppKit
+/// refuses. This does not acknowledge adoption and does not move a same-process tab.
+pub(crate) fn publish_session(
+    source_window: WindowId,
+    source_tab_idx: usize,
+    payload_json: String,
+) -> bool {
+    // Prefer the full TabPayload schema from the caller. If for
+    // any reason the caller passed an empty string (e.g. payload
+    // serialization failed upstream — try_os_drag_handoff
+    // tolerates that), fall back to the lightweight identifier
+    // tuple so the pasteboard still carries a non-empty
+    // recognisable blob.
+    let json = if payload_json.is_empty() {
+        build_payload_json(source_window, source_tab_idx)
+    } else {
+        // When: `payload_json` is nonempty, preserve the full serialized tab payload for later adoption.
+        payload_json
+    };
+    crate::tab_pasteboard::publish(&json)
 }

@@ -299,12 +299,12 @@ impl ProbeAssociation {
                 .output()
                 .expect("run reg query");
             assert!(!present.status.success(), "{owned_key} already exists");
-            association.keys.push(owned_key.clone());
             let status = std::process::Command::new("reg")
                 .args(["add", key.as_str(), "/ve", "/d", value, "/f"])
                 .status()
                 .expect("run reg add");
             assert!(status.success(), "register {key}");
+            association.keys.push(owned_key.clone());
         }
         association
     }

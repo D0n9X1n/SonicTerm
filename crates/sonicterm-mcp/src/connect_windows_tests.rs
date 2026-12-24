@@ -5,6 +5,7 @@
 use std::io;
 
 use windows::core::{HSTRING, PCWSTR};
+use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
 use windows::Win32::System::Pipes::{
     CreateNamedPipeW, PeekNamedPipe, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
@@ -125,27 +126,29 @@ fn a_busy_pipe_is_retried_until_one_deadline() {
     assert_eq!(opened.unwrap(), "pipe");
     assert_eq!(*waits.borrow(), [100, 70], "the second wait gets only the time that is left");
 
-    // A pipe that frees up only after the deadline is not opened: the wait used all the time.
-    elapsed.set(Duration::ZERO);
-    attempts.set(0);
-    let timed_out = open_before(
-        deadline,
-        || start + elapsed.get(),
-        || {
-            attempts.set(attempts.get() + 1);
-            if attempts.get() == 1 {
-                Err(failure(ERROR_PIPE_BUSY))
-            } else {
-                Ok("too late")
-            }
-        },
-        |timeout_ms| {
-            elapsed.set(elapsed.get() + Duration::from_millis(u64::from(timeout_ms)));
-            Err(failure(ERROR_SEM_TIMEOUT))
-        },
-    );
-    assert_eq!(timed_out.unwrap_err().kind(), ErrorKind::TimedOut);
-    assert_eq!(attempts.get(), 1);
+    // A pipe that frees up only at the deadline is not opened, however the last wait ended.
+    for last_wait in [Ok(()), Err(failure(ERROR_SEM_TIMEOUT))] {
+        elapsed.set(Duration::ZERO);
+        attempts.set(0);
+        let timed_out = open_before(
+            deadline,
+            || start + elapsed.get(),
+            || {
+                attempts.set(attempts.get() + 1);
+                if attempts.get() == 1 {
+                    Err(failure(ERROR_PIPE_BUSY))
+                } else {
+                    Ok("too late")
+                }
+            },
+            |timeout_ms| {
+                elapsed.set(elapsed.get() + Duration::from_millis(u64::from(timeout_ms)));
+                last_wait.clone()
+            },
+        );
+        assert_eq!(timed_out.unwrap_err().kind(), ErrorKind::TimedOut);
+        assert_eq!(attempts.get(), 1);
+    }
 }
 
 /// Only a busy pipe is worth waiting for: any other open failure, a server that vanished during
@@ -161,27 +164,23 @@ fn other_failures_are_not_retried() {
     );
     assert_eq!(missing.unwrap_err().kind(), ErrorKind::NotFound);
 
-    let mut answers = [ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY].map(failure).to_vec();
-    let vanished = open_before(
-        deadline,
-        Instant::now,
-        || Err::<(), _>(answers.pop().expect("one open after the wait")),
-        |_| Err(failure(ERROR_FILE_NOT_FOUND)),
-    );
-    assert_eq!(vanished.unwrap_err().kind(), ErrorKind::NotFound);
-
-    let mut opens = 0;
-    let broken_wait = open_before(
-        deadline,
-        Instant::now,
-        || {
-            opens += 1;
-            Err::<(), _>(failure(ERROR_PIPE_BUSY))
-        },
-        |_| Err(failure(ERROR_BROKEN_PIPE)),
-    );
-    assert!(broken_wait.is_err());
-    assert_eq!(opens, 1);
+    // The kind of a failed wait reaches the caller, and the pipe is not opened again.
+    for (wait_failure, kind) in
+        [(ERROR_FILE_NOT_FOUND, ErrorKind::NotFound), (ERROR_BROKEN_PIPE, ErrorKind::BrokenPipe)]
+    {
+        let mut opens = 0;
+        let failed_wait = open_before(
+            deadline,
+            Instant::now,
+            || {
+                opens += 1;
+                Err::<(), _>(failure(ERROR_PIPE_BUSY))
+            },
+            |_| Err(failure(wait_failure)),
+        );
+        assert_eq!(failed_wait.unwrap_err().kind(), kind);
+        assert_eq!(opens, 1);
+    }
 }
 
 /// Against a real pipe whose only instance is taken, a second client finds it busy, waits, and

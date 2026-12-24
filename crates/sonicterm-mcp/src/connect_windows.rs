@@ -12,9 +12,8 @@ use std::time::{Duration, Instant};
 
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, LocalFree, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND,
-    ERROR_IO_PENDING, ERROR_PIPE_BUSY, ERROR_PIPE_NOT_CONNECTED, ERROR_SEM_TIMEOUT, HANDLE, HLOCAL,
-    STILL_ACTIVE, WIN32_ERROR,
+    CloseHandle, GetLastError, LocalFree, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_PIPE_BUSY,
+    ERROR_PIPE_NOT_CONNECTED, ERROR_SEM_TIMEOUT, HANDLE, HLOCAL, STILL_ACTIVE, WIN32_ERROR,
 };
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
@@ -317,21 +316,18 @@ fn open_before<T>(
         }
         // 0 would ask for the server's own default wait and u32::MAX for an endless one.
         let timeout_ms = remaining.as_millis().clamp(1, u128::from(u32::MAX - 1)) as u32;
-        if let Err(error) = wait(timeout_ms) {
-            // When: wait returned an error, only a missing pipe leaves the next open to decide.
-            match win32_code(&error) {
-                Some(ERROR_SEM_TIMEOUT) => {
-                    // When: win32_code is ERROR_SEM_TIMEOUT, the wait used all the time that was left.
-                    return Err(still_busy());
-                }
-                Some(ERROR_FILE_NOT_FOUND) => {
-                    // When: win32_code is ERROR_FILE_NOT_FOUND, no pipe is left; the next open reports it.
-                }
-                _ => {
-                    // When: win32_code is any other error, the wait itself failed, so retrying could
-                    // spin without ever waiting.
-                    return Err(os_error(error));
-                }
+        match wait(timeout_ms) {
+            Ok(()) if now() < deadline => {
+                // When: now is before deadline, an instance came free; another client may still win it.
+            }
+            Err(error) if win32_code(&error) != Some(ERROR_SEM_TIMEOUT) => {
+                // When: win32_code of error is not ERROR_SEM_TIMEOUT, the server went away or the wait
+                // itself failed, and another open could not change that.
+                return Err(os_error(error));
+            }
+            _ => {
+                // When: the wait timed out or ended past the deadline, no further open is allowed.
+                return Err(still_busy());
             }
         }
     }
