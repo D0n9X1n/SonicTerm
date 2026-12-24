@@ -4,7 +4,7 @@
 //! shaped run each. This module turns that run's shaped advances into cluster
 //! boundaries, plans the caret, selection highlight, and horizontal scroll from
 //! them, and maps a pointer x back to a query byte offset with the same
-//! boundaries. The renderer keeps only the constant-size [`FieldGeometry`](crate::field_geometry::FieldGeometry) of
+//! boundaries. The renderer keeps only the constant-size `FieldGeometry` of
 //! the last presented frame; per-cluster boundaries are rebuilt transiently for
 //! each pointer query, so no per-character state outlives a call.
 

@@ -5,7 +5,7 @@
 //! transition is testable with a fixed fake clock. Its caller must pass `now` into
 //! each call, run each device request on at most one worker thread, rebind every
 //! live renderer on the event-loop thread, and destroy a generation only through
-//! the [`RetiredGeneration`](crate::recovery::RetiredGeneration) returned for it. Recovery covers a
+//! the `RetiredGeneration` returned for it. Recovery covers a
 //! lost device only; a device that stopped as `Unusable` is reported and left
 //! stopped.
 
