@@ -627,6 +627,7 @@ impl GpuRenderer {
             glyph_atlas_generation: 0,
             fault_atlas_change_during_assembly: false,
             image_atlas,
+            image_full_pack: None,
             image_upload,
             retained_inline_media_bytes: 0,
             media_identity: Default::default(),

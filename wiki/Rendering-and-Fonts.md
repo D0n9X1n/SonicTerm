@@ -1033,6 +1033,11 @@ media, or, without any frame, once no renderable media has been visible for 30 s
 while the window is visible and idle. The release's debug line names its
 `reason` (`idle_frames` or `idle_interval`), and the next frame with media
 promotes the atlas again before drawing any image. A full image atlas skips older images rather than evicting text.
+The atlas never evicts one image for another inside a frame, because an image already drawn could
+lose its tile. When a visible image finds no room, the frame instead empties the image atlas and
+packs the visible images again, once, newest first, so images you scrolled away from never keep the
+visible ones blank. If the visible images alone do not fit, the older ones stay skipped, a warning
+says how many, and the atlas is not packed again until the visible set or the media changes.
 
 ### Renderer construction
 

@@ -310,3 +310,184 @@ fn inline_image_clipping_preserves_painter_order() {
         "newer tile packs first but paints last"
     );
 }
+
+/// A one-color image of `width` by `height`, told apart in a readback by its id.
+fn solid_image(id: u64, width: u32, height: u32) -> sonicterm_render_model::InlineImage {
+    let pixel = [id as u8 * 40, 0, 255 - id as u8 * 40, 255];
+    sonicterm_render_model::InlineImage {
+        scroll_mark: 0,
+        id,
+        row: 0,
+        col: 0,
+        width,
+        height,
+        bgra: std::sync::Arc::from(pixel.repeat((width * height) as usize)),
+        kitty: None,
+    }
+}
+
+/// `image` drawn whole at `(left, top)` on a 16x8 surface.
+fn placed(
+    image: &sonicterm_render_model::InlineImage,
+    left: f32,
+    top: f32,
+    painter_order: usize,
+) -> InlineImagePlacement<'_> {
+    InlineImagePlacement {
+        image,
+        origin_x: left,
+        origin_y: top,
+        content_clip: PaneRect::new(0.0, 0.0, 16.0, 8.0),
+        painter_order,
+        slice: None,
+    }
+}
+
+/// One frame of the reclaiming emission on the 16x8 surface: its result and its instances.
+fn reclaiming_frame(
+    atlas: &mut GlyphAtlas,
+    full_pack: &mut Option<FullImagePack>,
+    placements: &[InlineImagePlacement<'_>],
+) -> (ImageEmission, Vec<ImageInstance>) {
+    let mut out = Vec::new();
+    let mut sort = frame_scratch::ImageSortScratch::default();
+    let emission = emit_visible_inline_images(
+        atlas,
+        &mut out,
+        &mut sort,
+        placements,
+        (1.0, 1.0),
+        (16.0, 8.0),
+        full_pack,
+    );
+    (emission, out)
+}
+
+/// The readback's pixel at `(column, row)`.
+fn pixel_at(pixels: &[u8], column: usize, row: usize) -> [u8; 4] {
+    let offset = (row * 16 + column) * 4;
+    pixels[offset..offset + 4].try_into().unwrap()
+}
+
+/// Scrolling between images that cannot share the atlas draws each one when it is on screen: the
+/// tile of the image that left is reclaimed although the retained media never changed.
+#[test]
+fn a_scrolled_away_image_gives_its_tile_to_the_visible_one() {
+    let images = [solid_image(1, 8, 8), solid_image(2, 8, 8)];
+    let mut atlas = GlyphAtlas::new(8, 8);
+    let mut full_pack = None;
+    for (round, index) in [0, 1, 0, 1].into_iter().enumerate() {
+        let shown = placed(&images[index], 0.0, 0.0, 0);
+        // The other image is retained but scrolled above the pane, so it draws nothing.
+        let hidden = placed(&images[1 - index], 0.0, -8.0, 1);
+        let (emission, instances) = reclaiming_frame(&mut atlas, &mut full_pack, &[shown, hidden]);
+        assert_eq!(emission, ImageEmission { skipped: 0, repacked: round > 0 }, "round {round}");
+        assert_eq!(instances.len(), 1);
+        let pixels = crate::atlas_upload::render_image_instances_readback(
+            &mut atlas,
+            &instances,
+            16,
+            8,
+            [0.0, 1.0, 0.0, 1.0],
+        );
+        assert_eq!(pixel_at(&pixels, 4, 4), images[index].bgra[..4], "round {round}");
+        // The same view again finds its tile resident and repacks nothing.
+        let (steady, _) = reclaiming_frame(&mut atlas, &mut full_pack, &[shown, hidden]);
+        assert_eq!(steady, ImageEmission { skipped: 0, repacked: false });
+    }
+}
+
+/// A repack drops what the frame had already emitted, so every instance samples a tile of the new
+/// packing, in painter order, and placements of one image still share its tile.
+#[test]
+fn a_repack_leaves_no_instance_with_an_old_coordinate() {
+    let offscreen = solid_image(1, 8, 4);
+    let resident = solid_image(3, 4, 4);
+    let arriving = solid_image(2, 12, 4);
+    let mut atlas = GlyphAtlas::new(16, 4);
+    let mut full_pack = None;
+    // The newest image packs after the one that leaves, so it is resident at a later column.
+    let (_, before) =
+        reclaiming_frame(&mut atlas, &mut full_pack, &[placed(&offscreen, 0.0, 0.0, 0)]);
+    assert_eq!(before.len(), 1);
+    let (_, before) =
+        reclaiming_frame(&mut atlas, &mut full_pack, &[placed(&resident, 0.0, 0.0, 0)]);
+    let old_tile = before[0].sample_uv;
+
+    let placements = [
+        placed(&resident, 0.0, 0.0, 2),
+        placed(&arriving, 4.0, 0.0, 1),
+        placed(&resident, 0.0, 4.0, 0),
+    ];
+    let (emission, instances) = reclaiming_frame(&mut atlas, &mut full_pack, &placements);
+    assert_eq!(emission, ImageEmission { skipped: 0, repacked: true });
+    assert_eq!(instances.len(), 3, "nothing from before the repack remains");
+    assert_eq!(instances[0].sample_uv, instances[2].sample_uv, "one image, one tile");
+    assert_ne!(instances[0].sample_uv, old_tile);
+    assert_eq!(instances[1].rect_px[0], 4.0, "painter order survives the repack");
+    let pixels = crate::atlas_upload::render_image_instances_readback(
+        &mut atlas,
+        &instances,
+        16,
+        8,
+        [0.0, 1.0, 0.0, 1.0],
+    );
+    for (column, row, image) in [(2, 2, &resident), (10, 2, &arriving), (2, 6, &resident)] {
+        assert_eq!(pixel_at(&pixels, column, row), image.bgra[..4], "({column},{row})");
+    }
+}
+
+/// Visible images that exceed the atlas are packed once, newest first, and then left alone while
+/// the same images stay visible: no reset, no new tile and no upload on later frames.
+#[test]
+fn an_oversized_visible_set_is_repacked_only_once() {
+    let images = [solid_image(1, 8, 4), solid_image(2, 8, 4), solid_image(3, 8, 4)];
+    let mut atlas = GlyphAtlas::new(8, 8);
+    let mut full_pack = None;
+    let older_two = [placed(&images[0], 0.0, 0.0, 0), placed(&images[1], 0.0, 4.0, 1)];
+    let (fits, _) = reclaiming_frame(&mut atlas, &mut full_pack, &older_two);
+    assert_eq!(fits, ImageEmission { skipped: 0, repacked: false });
+
+    // The newest image arrives while both older ones are still visible, so nothing is stale; the
+    // repack still runs once, because the newest image goes first.
+    let all = [older_two[0], older_two[1], placed(&images[2], 8.0, 0.0, 2)];
+    let (first, instances) = reclaiming_frame(&mut atlas, &mut full_pack, &all);
+    assert_eq!(first, ImageEmission { skipped: 1, repacked: true });
+    let lefts_and_tops: Vec<_> =
+        instances.iter().map(|instance| (instance.rect_px[0], instance.rect_px[1])).collect();
+    assert_eq!(lefts_and_tops, [(0.0, 4.0), (8.0, 0.0)], "the oldest image is the one skipped");
+
+    atlas.clear_dirty_rects();
+    let packed = atlas.identity();
+    for _ in 0..3 {
+        let (steady, again) = reclaiming_frame(&mut atlas, &mut full_pack, &all);
+        assert_eq!(steady, ImageEmission { skipped: 1, repacked: false });
+        assert_eq!(again, instances);
+        assert_eq!(atlas.identity(), packed);
+        assert!(atlas.take_dirty_rects().is_empty(), "a steady frame uploads nothing");
+    }
+
+    // Another visible set is judged anew, and returning to the oversized one repacks once more.
+    let (oldest_alone, _) = reclaiming_frame(&mut atlas, &mut full_pack, &all[..1]);
+    assert_eq!(oldest_alone, ImageEmission { skipped: 0, repacked: true });
+    let (returned, _) = reclaiming_frame(&mut atlas, &mut full_pack, &all);
+    assert_eq!(returned, ImageEmission { skipped: 1, repacked: true });
+    let (steady, _) = reclaiming_frame(&mut atlas, &mut full_pack, &all);
+    assert_eq!(steady, ImageEmission { skipped: 1, repacked: false });
+}
+
+/// An image larger than the whole atlas can never fit, so it costs one repack, not one per frame.
+#[test]
+fn an_image_larger_than_the_atlas_is_not_retried_every_frame() {
+    let (small, huge) = (solid_image(1, 2, 2), solid_image(2, 16, 8));
+    let mut atlas = GlyphAtlas::new(8, 8);
+    let mut full_pack = None;
+    let placements = [placed(&small, 0.0, 0.0, 0), placed(&huge, 0.0, 0.0, 1)];
+    let (first, _) = reclaiming_frame(&mut atlas, &mut full_pack, &placements[..1]);
+    assert_eq!(first.skipped, 0);
+    for repacked in [true, false, false] {
+        let (emission, instances) = reclaiming_frame(&mut atlas, &mut full_pack, &placements);
+        assert_eq!(emission, ImageEmission { skipped: 1, repacked });
+        assert_eq!(instances.len(), 1, "the image that fits is still drawn");
+    }
+}

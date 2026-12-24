@@ -411,7 +411,10 @@ correctness, not only speed.
   preserves logical geometry and the 30×10 terminal minimum; Windows additionally
   caps it to the destination monitor work area (`window_setup/windows.rs`).
   Renderer surface, pane grids/PTYs, IME geometry, and redraw follow the same
-  target before the native size commit.
+  target before the native size commit. No such event reports the scale a window
+  opens at, so main, new, torn-out and report windows record their own native
+  scale when they are built (`initial_dpi_scale`). The first transition then
+  converts from the real scale.
 
 Both native roles admit the owner with `admit_installed_redraw` and call
 `draw_projected`. The whole redraw dispatch, including rejection and bookkeeping,
@@ -823,6 +826,15 @@ the window is still idle (no deferred frame, no request in flight, no pending
 cause). A stopped device releases only the CPU atlas, and recovery sizes the
 GPU mirror from it. Text and image atlases are
 separate so image pressure cannot evict text glyphs.
+
+The image atlas has a fixed capacity and no eviction, because instances already
+emitted in the frame hold tile coordinates. Residency follows the visible
+placements, not the retained-media hash, which scrolling does not change. When
+`emit_visible_inline_images` skips a visible image, it truncates this frame's
+image instances, resets the atlas in place and emits the visible set once more,
+newest first. `FullImagePack` records a set that still did not fit together with
+the atlas identity it was packed into, so unchanged frames neither reset nor
+upload again.
 
 On Windows degraded presentation, the full CPU atlases remain available while
 GPU atlas textures become 1 × 1 placeholders. Returning to wgpu presentation

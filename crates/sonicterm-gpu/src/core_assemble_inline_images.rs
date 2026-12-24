@@ -61,23 +61,41 @@ impl GpuRenderer {
             has_renderable_inline_media,
             retained_inline_media_bytes,
         );
+        if image_atlas_promoted {
+            // A promoted atlas counts its contents from the start again, so an old record could match it.
+            self.image_full_pack = None;
+        }
         if inline_media_changed
             && !image_atlas_promoted
             && image_atlas_reset_warranted(&self.image_atlas)
         {
             self.reset_image_atlas();
         }
-        let skipped_inline_images = emit_inline_image_instances_with(
+        // Scrolling changes which images are visible without changing the retained media, so the
+        // emission itself reclaims the tiles of images that left the screen.
+        let emission = emit_visible_inline_images(
             &mut self.image_atlas,
             &mut *image_glyph_instances,
             image_sort,
             &inline_image_placements,
             (cell_w, cell_h),
             (sw, sh),
+            &mut self.image_full_pack,
         );
+        if emission.repacked {
+            tracing::debug!(
+                target: "memory",
+                renderer_role = self.render_timing_label,
+                window_id = ?self.window.id(),
+                atlas = "image",
+                resident = self.image_atlas.len(),
+                skipped = emission.skipped,
+                "image atlas repacked with the visible images"
+            );
+        }
         report_inline_image_pressure(
-            inline_media_changed,
-            skipped_inline_images,
+            inline_media_changed || emission.repacked,
+            emission.skipped,
             &self.image_atlas,
         );
     }
