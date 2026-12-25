@@ -1,10 +1,10 @@
-//! The resize code as it was before history moved to one fused pass, kept only as the reference the
+//! Resize written as separate history passes, kept only as the reference the
 //! differential tests compare the fused resize against. Nothing outside tests calls it. Its history
 //! loops go through `History::update_each`, the one way to change history rows in place.
 
 use super::*;
 
-/// The pre-fusion resize, alternate-screen return, wrap clear and history restamp, verbatim.
+/// The unfused resize, alternate-screen return, wrap clear and history restamp.
 impl Grid {
     pub(super) fn reference_leave_alt_screen(&mut self) {
         self.clear_pending_wrap();
@@ -77,7 +77,9 @@ impl Grid {
             // When: dimensions are unchanged, preserve storage and revision without reflowing rows.
             return;
         }
-        self.reference_clear_all_soft_wraps();
+        if cols != self.cols {
+            self.reference_clear_all_soft_wraps();
+        }
         self.scrollback_limit = if self.is_alt() {
             0
         } else {

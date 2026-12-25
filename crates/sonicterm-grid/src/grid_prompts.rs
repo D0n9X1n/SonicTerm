@@ -65,6 +65,8 @@ pub struct PinnedRun {
     pub output_seen: bool,
     /// Where the command's output begins.
     pub output_start: Option<RowToken>,
+    /// The column on `output_start`'s row where C arrived; the prompt and command are before it.
+    pub output_start_col: u16,
     /// When C arrived; typing admitted before it may have reached the command line.
     pub output_at: Option<Instant>,
     /// Where the command ended.
@@ -93,6 +95,8 @@ pub struct CommandSpan {
     pub seq: u64,
     /// Absolute row where output began; `None` once it left history.
     pub output_start_row: Option<u64>,
+    /// The column on `output_start_row` where C arrived; it equals the width past a full row.
+    pub output_start_col: u16,
     /// Absolute row where the command ended; `None` once it left history.
     pub end_row: Option<u64>,
     /// The column on `end_row` where D arrived; output on that row ends before it.
@@ -293,6 +297,7 @@ impl Grid {
         {
             run.output_seen = true;
             run.output_start = Some(token);
+            run.output_start_col = col;
             run.output_at = Some(now);
             run.output_authenticated = authenticated;
         }
@@ -420,6 +425,7 @@ impl Grid {
             alt: self.is_alt(),
             output_seen: false,
             output_start: None,
+            output_start_col: 0,
             output_at: None,
             end: None,
             end_col: 0,
@@ -547,6 +553,7 @@ fn command_span(region: &PromptRegion) -> CommandSpan {
     CommandSpan {
         seq: region.seq,
         output_start_row: region.output_start_row,
+        output_start_col: region.output_start_col,
         end_row: region.end_row,
         end_col: region.end_col,
         exit_code: region.exit_code,

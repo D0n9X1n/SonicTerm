@@ -129,3 +129,35 @@ fn a_refused_write_returns_within_the_bound_and_the_next_start_replaces_the_pin(
     assert!(matches!(reply, LoopReply::RunStarted(_)), "the next start replaces the stale pin");
     assert_eq!(written(&app, agent), b"ls\r");
 }
+
+/// Text and keys for a pane whose parser stays held are refused as `parser_busy` after the same
+/// bounded wait with nothing written, and the same call succeeds once the parser is free.
+#[test]
+fn a_busy_parser_refuses_typing_within_its_bound() {
+    let keys = crate::app::mcp::keys::parse_keys(&["up".to_owned()]).unwrap();
+    type Call<'call> = Box<dyn Fn(&mut App, u64) -> LoopReply + 'call>;
+    let calls: [(Call<'_>, &[u8]); 2] = [
+        (
+            Box::new(|app, agent| app.mcp_send_text(McpControl::Agent.into(), agent, "ls", true)),
+            b"ls\r",
+        ),
+        (
+            Box::new(|app, agent| app.mcp_send_keys(McpControl::Agent.into(), agent, &keys)),
+            b"\x1b[A",
+        ),
+    ];
+    for (call, bytes) in calls {
+        let (mut app, agent) = agent_pane_at_a_prompt();
+        let parser = std::sync::Arc::clone(&app.main().unwrap().panes[&agent].parser);
+        let held = hold(&parser);
+        let started = Instant::now();
+        let reply = call(&mut app, agent);
+        let elapsed = started.elapsed();
+        assert!(matches!(reply, LoopReply::Refused("parser_busy", _)), "{elapsed:?}");
+        assert!(elapsed < REFUSAL_BOUND, "the call waited {elapsed:?}");
+        assert!(written(&app, agent).is_empty(), "nothing was written");
+        drop(held);
+        assert!(matches!(call(&mut app, agent), LoopReply::Written(..)));
+        assert_eq!(written(&app, agent), bytes);
+    }
+}

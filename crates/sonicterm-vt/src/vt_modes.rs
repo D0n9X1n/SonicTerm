@@ -6,6 +6,7 @@ impl PointerModes {
     const FORMAT_MASK: u8 = 0b111 << Self::FORMAT_SHIFT;
     const IS_ALT: u8 = 1 << 5;
     const APPLICATION_CURSOR: u8 = 1 << 6;
+    const FOCUS_REPORTING: u8 = 1 << 7;
 
     /// Build an explicit pointer-mode snapshot for a router or test.
     pub const fn new(
@@ -14,10 +15,16 @@ impl PointerModes {
         is_alt: bool,
         application_cursor: bool,
     ) -> Self {
-        Self { tracking, format, is_alt, application_cursor }
+        Self { tracking, format, is_alt, application_cursor, focus_reporting: false }
     }
 
-    /// Decode the byte [`Parser::pointer_input_snapshot`] produced; unknown high bits are ignored.
+    /// The same modes with focus reporting (DECSET ?1004) on or off.
+    #[must_use]
+    pub const fn with_focus_reporting(self, focus_reporting: bool) -> Self {
+        Self { focus_reporting, ..self }
+    }
+
+    /// Decode the byte [`Parser::pointer_input_snapshot`] produced.
     pub fn from_bits(bits: u8) -> Self {
         let tracking = match bits & Self::TRACKING_MASK {
             0 => MouseTracking::Off,
@@ -37,11 +44,12 @@ impl PointerModes {
             format,
             is_alt: bits & Self::IS_ALT != 0,
             application_cursor: bits & Self::APPLICATION_CURSOR != 0,
+            focus_reporting: bits & Self::FOCUS_REPORTING != 0,
         }
     }
 
     /// Pack the snapshot: tracking in bits 0-1, report format in bits 2-4, alternate screen bit 5,
-    /// DECCKM bit 6.
+    /// DECCKM bit 6, focus reporting bit 7.
     pub fn bits(self) -> u8 {
         let tracking = match self.tracking {
             MouseTracking::Off => 0,
@@ -60,6 +68,12 @@ impl PointerModes {
             | (format << Self::FORMAT_SHIFT)
             | (u8::from(self.is_alt) * Self::IS_ALT)
             | (u8::from(self.application_cursor) * Self::APPLICATION_CURSOR)
+            | (u8::from(self.focus_reporting) * Self::FOCUS_REPORTING)
+    }
+
+    /// Whether the program asked for focus reports (DECSET ?1004).
+    pub fn focus_reporting(self) -> bool {
+        self.focus_reporting
     }
 
     /// DEC mouse tracking mode the application selected.
@@ -241,6 +255,7 @@ impl Parser {
             self.performer.grid.is_alt(),
             self.application_cursor_keys(),
         )
+        .with_focus_reporting(self.focus_reporting_enabled())
         .bits()
     }
 

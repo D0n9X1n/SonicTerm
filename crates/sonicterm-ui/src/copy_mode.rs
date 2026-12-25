@@ -214,7 +214,7 @@ impl CopyModeState {
         self.clamp_to_grid(grid);
         let mut pos = self.cursor;
 
-        while let Some(prev) = prev_pos(grid, pos) {
+        while let Some(prev) = prev_char_pos(grid, pos) {
             pos = prev;
             if char_at(grid, pos).is_some_and(is_word_char) {
                 // When: char_at meets the nearest word cell behind the cursor;
@@ -223,7 +223,7 @@ impl CopyModeState {
             }
         }
 
-        while let Some(prev) = prev_pos(grid, pos) {
+        while let Some(prev) = prev_char_pos(grid, pos) {
             if !char_at(grid, prev).is_some_and(is_word_char) {
                 // When: char_at shows prev lies outside the word, so the cell
                 // already reached is its first.
@@ -350,6 +350,20 @@ fn prev_pos(grid: &Grid, pos: (usize, usize)) -> Option<(usize, usize)> {
     } else {
         // When: pos is the grid origin, so no earlier cell exists to step onto.
         None
+    }
+}
+
+/// The cell before `pos` where a character starts, stepping over the second half of a wide one.
+fn prev_char_pos(grid: &Grid, pos: (usize, usize)) -> Option<(usize, usize)> {
+    let prev = prev_pos(grid, pos)?;
+    let continues = visible_row(grid, prev.1)
+        .and_then(|row| row.get(prev.0))
+        .is_some_and(|cell| cell.flags.contains(CellFlags::WIDE_CONT));
+    if continues {
+        prev_pos(grid, prev)
+    } else {
+        // When: the cell does not `continues` a wide character, a character starts there.
+        Some(prev)
     }
 }
 

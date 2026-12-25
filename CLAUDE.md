@@ -470,7 +470,7 @@ a reproduction.
     isolated Xvfb/Openbox at scale 1, main-window focus, workload presentations
     and settled cleanup. Never run it on a user’s Linux desktop. Check this job's
     SUCCESS separately: its numbers are informational and `perf-result` does
-    not depend on it. `scripts/perf-critical-path.py --profile full` accounts for
+    not depend on it. `scripts/perf-critical-path.py` accounts for
     its queue and finish. No Linux core or release run.
   - **Release pipeline (`release` profile):** runs only on request, with
     `gh workflow run perf.yml --ref v<version>`, and may take hours. A pushed

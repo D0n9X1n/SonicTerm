@@ -185,6 +185,7 @@ fn a_create_from_a_closed_connection_creates_nothing() {
         deadline: Instant::now() + Duration::from_secs(5),
         closed,
         session,
+        claim: crate::app::mcp::RequestClaim::default(),
         reply,
     });
     shared.sessions.close(session);

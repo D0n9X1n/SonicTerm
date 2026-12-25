@@ -140,15 +140,31 @@ impl Performer {
         self.events.push(VtEvent::Media(event));
     }
 
-    pub(super) fn physical_cursor_col(&self) -> u16 {
-        self.grid.cursor.col.min(self.grid.cols.saturating_sub(1))
+    /// The row `count` rows up, stopping at the scroll region's top margin, or at the first row
+    /// when the cursor is already above that margin.
+    pub(super) fn row_above(&self, count: u16) -> u16 {
+        let (top, _) = self.effective_scroll_region();
+        let row = self.grid.cursor.row;
+        let limit = if row >= top { top } else { 0 };
+        row.saturating_sub(count).max(limit)
+    }
+
+    /// The row `count` rows down, stopping at the scroll region's bottom margin, or at the last row
+    /// when the cursor is already below that margin. The count is the program's own number, so the
+    /// sum saturates before it is limited.
+    pub(super) fn row_below(&self, count: u16) -> u16 {
+        let (_, bottom) = self.effective_scroll_region();
+        let row = self.grid.cursor.row;
+        let last = self.grid.rows.saturating_sub(1);
+        let limit = if row <= bottom { bottom } else { last };
+        row.saturating_add(count).min(limit)
     }
 
     pub(super) fn advance_hard_line(&mut self, fill: Cell, carriage_return: bool) {
         // LF, IND and NEL all end input an OSC 133 I said runs to the end of the line.
         self.grid.end_semantic_line();
         let (top, bottom) = self.effective_scroll_region();
-        let col = self.physical_cursor_col();
+        let col = self.grid.physical_cursor_col();
         let col = if carriage_return { 0 } else { col };
         let mut row = self.grid.cursor.row;
         if row == bottom {

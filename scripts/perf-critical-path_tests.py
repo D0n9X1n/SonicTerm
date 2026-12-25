@@ -317,11 +317,46 @@ class BudgetTests(unittest.TestCase):
     def test_each_profile_has_its_budget_and_a_manual_run_is_a_release(self):
         # Only core has a reporting budget. Full is unbounded, since its macOS partitions take turns; a manual run,
         # or a recorded tag push, defaults to the unbounded release profile.
-        pull_request = {"run": {"event": "pull_request"}}
-        self.assertEqual(accounting.report_budget_s(pull_request, None), 25 * 60)
+        pull_request = {"run": {"event": "pull_request"}, "jobs": {}}
+        self.assertEqual(accounting.report_budget_s(pull_request, "core"), 25 * 60)
         self.assertIsNone(accounting.report_budget_s(pull_request, "full"))
         for event in ("workflow_dispatch", "push"):
             self.assertIsNone(accounting.report_budget_s({"run": {"event": event}}, None))
+
+
+    @staticmethod
+    def comparison(elapsed_s, *partitions):
+        """A pull request's run whose comparison jobs, the last one ending near `elapsed_s`, are `partitions`."""
+        rows = [job(PLAN, 0, 1, 20)]
+        rows += [job(LINUX if name == "full-software" else f"Windows before/after comparison ({name})", 20, 25, 1000)
+                 for name in partitions]
+        record = synthetic([*rows, job(RESULT, 1000, 1001, 1005)], elapsed_s)
+        record["run"]["event"] = "pull_request"
+        return record
+
+    def exit_code(self, record, *arguments):
+        """`main`'s exit code for `record`, with its report discarded."""
+        with mock.patch.object(accounting, "fetch_record", return_value=record), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return accounting.main(["--run", str(RUN_ID), *arguments])
+
+    def test_a_pull_requests_own_jobs_choose_its_budget(self):
+        # The core limit is inclusive. A full run has none, also when a rerun lists only some of its jobs.
+        for elapsed_s, partitions, expected in ((1500, ["core-1"], 0), (1501, ["core-1", "core-2"], 1),
+                                                (2702, ["full-1", "full-software"], 0), (2702, ["full-software"], 0)):
+            with self.subTest(elapsed_s=elapsed_s, partitions=partitions):
+                self.assertEqual(self.exit_code(self.comparison(elapsed_s, *partitions)), expected)
+        # An explicit profile wins over the jobs' names.
+        self.assertEqual(self.exit_code(self.comparison(2702, "full-1"), "--profile", "core"), 1)
+
+    def test_an_unclear_profile_asks_for_one(self):
+        # No comparison job, one from an older naming, or two profiles in one run identify no budget.
+        for partitions in ((), ("S7",), ("core-1", "full-1")):
+            record = self.comparison(1500, *partitions)
+            with self.subTest(partitions=partitions):
+                with self.assertRaisesRegex(accounting.AccountingError, "pass --profile"):
+                    accounting.report_budget_s(record, None)
+                self.assertEqual(self.exit_code(record), 2)
 
 
 class EvidenceTests(unittest.TestCase):
@@ -831,7 +866,7 @@ class CommandLineTests(unittest.TestCase):
         # Exit 1 when the pull request run took longer than its profile's budget; the report still prints.
         printed = io.StringIO()
         with contextlib.redirect_stdout(printed):
-            self.assertEqual(accounting.main(["--fixture", str(FIXTURE)]), 1)
+            self.assertEqual(accounting.main(["--fixture", str(FIXTURE), "--profile", "core"]), 1)
         self.assertIn("OVER", printed.getvalue())
 
     def test_an_unreconciled_run_exits_2(self):

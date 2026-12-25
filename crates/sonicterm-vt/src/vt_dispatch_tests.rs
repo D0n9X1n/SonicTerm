@@ -802,3 +802,111 @@ fn ris_shows_a_hidden_cursor() {
             .any(|event| matches!(event, VtEvent::CursorVisibility(_))));
     }
 }
+
+/// Feed `bytes` to a new `cols` x `rows` parser and return its rows as text and the cursor.
+fn screen_after(cols: u16, rows: u16, bytes: &[u8]) -> (Vec<String>, (u16, u16)) {
+    let mut parser = Parser::new(Grid::new(cols, rows));
+    parser.advance(bytes);
+    let grid = parser.grid();
+    let text = |row| grid.row(row).iter().map(|cell| cell.ch).collect::<String>();
+    ((0..rows).map(text).collect(), (grid.cursor.row, grid.cursor.col))
+}
+
+/// After a row is filled exactly, relative moves and cell edits count from its last cell, and the
+/// next character is written where they leave the cursor.
+#[test]
+fn edits_after_a_full_row_start_at_its_last_cell() {
+    let cases: [(&[u8], &str); 7] = [
+        (b"abcd\x1b[1DZ", "abZd"),
+        (b"abcd\x1b[9DZ", "Zbcd"),
+        (b"abcd\x08Z", "abZd"),
+        (b"abcd\x1b[1XZ", "abcZ"),
+        (b"abcd\x1b[1X", "abc "),
+        (b"abcd\x1b[1P", "abc "),
+        (b"abcd\x1b[1@", "abc "),
+    ];
+    for (bytes, first_row) in cases {
+        let (rows, _) = screen_after(4, 2, bytes);
+        assert_eq!(rows, [first_row, "    "], "{:?}", String::from_utf8_lossy(bytes));
+    }
+}
+
+/// EL 0 and ED 0 after a full row have no cell to erase on it, so its last character stays and the
+/// next one still wraps as a continuation. ED 0 erases the rows below.
+#[test]
+fn erasing_to_the_end_of_a_full_row_keeps_its_last_character_and_the_wrap() {
+    for (erase, below) in [("\x1b[K", "Zfgh"), ("\x1b[J", "Z   ")] {
+        let mut parser = Parser::new(Grid::new(4, 2));
+        parser.advance(b"\x1b[2;1Hefgh\x1b[1;1Habcd");
+        parser.advance(erase.as_bytes());
+        assert!(parser.grid().pending_wrap(), "{erase:?} kept the delayed wrap");
+        parser.advance(b"Z");
+        let text = |row| parser.grid().row(row).iter().map(|cell| cell.ch).collect::<String>();
+        assert_eq!([text(0), text(1)], ["abcd".to_owned(), below.to_owned()], "{erase:?}");
+        assert!(parser.grid().row(1).soft_wrapped_from_previous(), "{erase:?}");
+    }
+}
+
+/// A wide character in the last two cells is edited whole, so no half of it is left behind.
+#[test]
+fn edits_after_a_wide_character_fills_the_row_leave_no_half() {
+    let (rows, _) = screen_after(4, 2, "ab\u{4e2d}\x1b[1X".as_bytes());
+    assert_eq!(rows[0], "ab  ");
+    let mut parser = Parser::new(Grid::new(4, 2));
+    parser.advance("ab\u{4e2d}\x1b[1DZ".as_bytes());
+    let row = parser.grid().row(0);
+    assert_eq!(row.iter().map(|cell| cell.ch).collect::<String>(), "abZ ");
+    assert!(row.iter().all(|cell| !cell.flags.intersects(CellFlags::WIDE | CellFlags::WIDE_CONT)));
+}
+
+/// CUU, CUD, CNL and CPL stop at the scroll region's edge when they start inside it or move toward
+/// it, and at the screen edge when they start past that edge. Zero and missing counts move one row.
+#[test]
+fn relative_vertical_moves_stop_at_the_scroll_region() {
+    // Region rows 2 to 5 of 6; each case is a start row, a move and the row it ends on, 1-based.
+    let cases = [
+        (3, "99A", 2),
+        (3, "99B", 5),
+        (3, "A", 2),
+        (3, "0B", 4),
+        (6, "99A", 2),
+        (1, "99B", 5),
+        (1, "99A", 1),
+        (6, "99B", 6),
+        (3, "65535B", 5),
+        (3, "99F", 2),
+        (3, "99E", 5),
+        (1, "99F", 1),
+        (6, "99E", 6),
+    ];
+    for (start, motion, end) in cases {
+        let bytes = format!("\x1b[2;5r\x1b[{start};3H\x1b[{motion}");
+        let (_, cursor) = screen_after(8, 6, bytes.as_bytes());
+        // CNL and CPL also return to the first column; the other two keep it.
+        let col = if motion.ends_with(['E', 'F']) { 0 } else { 2 };
+        assert_eq!(cursor, (end - 1, col), "from row {start} with {motion}");
+    }
+    let (_, whole_screen) = screen_after(8, 6, b"\x1b[3;1H\x1b[99B");
+    assert_eq!(whole_screen, (5, 0), "without margins the screen is the region");
+    let (_, absolute) = screen_after(8, 6, b"\x1b[2;5r\x1b[6;1H\x1b[1d");
+    assert_eq!(absolute, (0, 0), "VPA ignores the region");
+}
+
+/// LNM makes received LF, VT and FF return to the first column, also when they scroll a region and
+/// when its sequence arrives in two parts. IND keeps the column and NEL returns in either mode.
+#[test]
+fn line_feed_new_line_mode_applies_to_received_line_feeds() {
+    for control in [b'\n', 0x0b, 0x0c] {
+        for (mode, col) in [(b'h', 0), (b'l', 2)] {
+            let mut parser = Parser::new(Grid::new(8, 3));
+            parser.advance(b"\x1b[1;2r\x1b[2;1H\x1b[20");
+            parser.advance(&[mode, b'a', b'b', control, b'X']);
+            assert_eq!(parser.grid().row(1)[col].ch, 'X', "{control:#x} {}", mode as char);
+            assert_eq!(parser.grid().row(0)[0].ch, 'a', "the region scrolled");
+        }
+    }
+    for (escape, col) in [("\x1bD", 2), ("\x1bE", 0)] {
+        let (_, cursor) = screen_after(8, 3, format!("\x1b[20hab{escape}").as_bytes());
+        assert_eq!(cursor, (1, col), "{escape:?}");
+    }
+}

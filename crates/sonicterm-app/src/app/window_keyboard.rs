@@ -367,13 +367,15 @@ impl App {
                 window.test_renderer_focus_marker = Some(focused);
             }
             // Focus reaches the renderer as a damage class (cursor rows and tab bar), so no pane
-            // is dirtied and no peer parser is locked; only the active pane's reporting is read.
+            // is dirtied. Reporting comes from the active pane's published modes, so a pane that is
+            // parsing heavy output never holds up the event loop, which every window shares.
             if let Some(active_pane) =
                 window.tab_states.get(window.tabs.active_index()).map(|tab| tab.active_pane)
             {
-                let enabled = window.panes.get(&active_pane).is_some_and(|pane| {
-                    crate::app::frame_counters::lock_parser(&pane.parser).focus_reporting_enabled()
-                });
+                let enabled = window
+                    .panes
+                    .get(&active_pane)
+                    .is_some_and(|pane| pane.pointer_modes().focus_reporting());
                 if enabled {
                     let bytes: &[u8] = if focused { b"\x1b[I" } else { b"\x1b[O" };
                     focus_report = Some((active_pane, bytes.to_vec()));

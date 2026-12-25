@@ -79,7 +79,8 @@ pub(super) fn call(shared: &McpShared, arguments: &Value, scope: &CallScope) -> 
 // Use only the worker's owned pixels. A screen of noise can exceed the wire budget even
 // inside the requested dimensions, so each retry bounds the longer side separately.
 fn encode(pixels: Pixels, max_side: u32, base64_limit: usize) -> Value {
-    let Some(mut image) = RgbaImage::from_raw(pixels.width, pixels.height, pixels.rgba) else {
+    let Some(mut image) = RgbaImage::from_raw(pixels.width, pixels.height, pixels.into_rgba())
+    else {
         // When: the owned pixels do not match the dimensions, there is no complete frame.
         return tool_error("unavailable", "invalid frame");
     };

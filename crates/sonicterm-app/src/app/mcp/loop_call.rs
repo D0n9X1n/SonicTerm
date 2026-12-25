@@ -1,8 +1,9 @@
 //! The work a connection thread asks the event loop to do, and the loop's answer: the payload of
 //! every [`super::LoopRequest`].
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{claims, keys, run, PaneEntry};
@@ -157,25 +158,87 @@ pub(crate) enum LoopReply {
     Claimed(usize),
 }
 
-/// Wait for the loop's reply until `deadline`, giving up early when the client goes away.
+/// Whether a request runs, decided once. The loop and the waiting connection both try to settle it,
+/// so a client told that nothing ran is never wrong and may safely send the request again.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RequestClaim {
+    state: Arc<AtomicU8>,
+}
+
+impl RequestClaim {
+    const WAITING: u8 = 0;
+    const STARTED: u8 = 1;
+    const CANCELLED: u8 = 2;
+
+    /// Start the request on the loop; `false` when the connection already gave it up.
+    pub(crate) fn start(&self) -> bool {
+        self.settle(Self::STARTED)
+    }
+
+    /// Give the request up; `false` when the loop already started it.
+    fn cancel(&self) -> bool {
+        self.settle(Self::CANCELLED)
+    }
+
+    // Ordering: state exchanges AcqRel, or loads Acquire when it lost, so one side decides.
+    fn settle(&self, state: u8) -> bool {
+        match self.state.compare_exchange(Self::WAITING, state, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => true,
+            Err(settled) => settled == state,
+        }
+    }
+}
+
+/// How long past its deadline a request the loop already started is waited for, so a slow one still
+/// reports its real result.
+const STARTED_WAIT: Duration = Duration::from_secs(5);
+
+/// Wait for the loop's reply until `deadline`, giving up early when the client goes away. A request
+/// with a `claim` counts as unrun only if the loop has not started it; once started, its reply is
+/// waited for a little longer. A screenshot has none: it changes nothing, so its deadline is final.
 // Ordering: closed Acquire pairs with the reader's Release store when it sees EOF.
 pub(super) fn wait_reply(
     answer: &Receiver<LoopReply>,
-    deadline: Instant,
+    mut deadline: Instant,
     closed: &AtomicBool,
-    screenshot: bool,
+    claim: Option<&RequestClaim>,
 ) -> LoopReply {
+    let unrun = || LoopReply::Refused("revoked", "the request was dropped before it ran".into());
+    let unanswered = || {
+        if claim.is_none_or(RequestClaim::cancel) {
+            unrun()
+        } else {
+            // When: `cancel` lost, the loop started the request and it may have taken effect.
+            LoopReply::Refused(
+                "outcome_unknown",
+                "the request started but its result is unknown; check the pane before repeating it"
+                    .into(),
+            )
+        }
+    };
+    let mut extended = false;
     loop {
         let now = Instant::now();
-        if screenshot && now >= deadline {
-            // When: the screenshot deadline expires, even an unresponsive loop must yield unavailable.
+        let expired = now >= deadline;
+        if expired && claim.is_none() {
+            // When: a screenshot (no `claim`) has `expired`, even a stuck loop must yield unavailable.
             return LoopReply::Refused("unavailable", "capture deadline expired".into());
         }
-        if now >= deadline || closed.load(Ordering::Acquire) {
-            // When: the `deadline` passed or the client is `closed`, the answer is no longer wanted.
-            return LoopReply::Refused("revoked", "the request was dropped before it ran".into());
+        if closed.load(Ordering::Acquire) || (expired && extended) {
+            // When: `closed` is set, or it `expired` after being `extended`, no answer is waited for.
+            return unanswered();
         }
-        let wait = (deadline - now).min(Duration::from_millis(100));
+        if expired {
+            // When: `expired`, the claim decides whether the request can still run.
+            if claim.is_none_or(RequestClaim::cancel) {
+                // When: `claim` is None or `cancel` won, the loop never starts the request.
+                return unrun();
+            }
+            extended = true;
+            deadline = now + STARTED_WAIT;
+        }
+        let wait = deadline.saturating_duration_since(now).min(Duration::from_millis(100));
         match answer.recv_timeout(wait) {
             Ok(reply) => {
                 // When: the loop sent a `reply`, it is the answer.
@@ -187,11 +250,12 @@ pub(super) fn wait_reply(
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 // When: the loop dropped the reply sender (`Disconnected`), no answer will come.
-                return LoopReply::Refused(
-                    "revoked",
-                    "the request was dropped before it ran".into(),
-                );
+                return unanswered();
             }
         }
     }
 }
+
+#[cfg(test)]
+#[path = "loop_call_tests.rs"]
+mod loop_call_tests;

@@ -15,6 +15,7 @@
 
 #[cfg(test)]
 use std::collections::HashMap;
+use std::time::Duration;
 
 use sonicterm_gpu::core::GpuRenderer;
 use sonicterm_grid::grid::Grid;
@@ -155,6 +156,8 @@ pub(crate) struct ViewportAnchor {
     suspended_primary: Option<Pin>,
     /// The value this anchor last wrote to `viewport_top_abs`.
     projection: Option<u64>,
+    /// The history this anchor was last measured against.
+    measured: Option<ViewportBaseline>,
 }
 
 impl ViewportAnchor {
@@ -176,6 +179,15 @@ impl ViewportAnchor {
     pub(super) fn set_thumb(&mut self, field: &mut Option<u64>, target: u64, grid: &Grid) {
         let baseline = ViewportBaseline::of(grid);
         self.set(field, (target < baseline.live_top).then_some(target), baseline);
+    }
+
+    /// The newer of `displayed` and the history last measured. An older one would read as a replaced
+    /// grid and drop the pin.
+    fn newest_known(&self, displayed: Option<ViewportBaseline>) -> Option<ViewportBaseline> {
+        [self.measured, displayed]
+            .into_iter()
+            .flatten()
+            .max_by_key(|known| (known.screen.epoch, known.evicted, known.live_top))
     }
 
     pub(in crate::app) fn write_generation(&self) -> u64 {
@@ -255,6 +267,7 @@ impl ViewportAnchor {
 
     /// Carry the anchor across any screen change since it was last resolved.
     fn follow_screen(&mut self, now: ViewportBaseline) {
+        self.measured = Some(now);
         let Some(previous) = self.screen.replace(now.screen) else {
             // When: `previous` is absent, the anchor was never resolved and belongs to `now`.
             return;
@@ -354,6 +367,41 @@ impl PaneState {
     /// The absolute row at the top of the view, clamped to the live screen.
     pub(crate) fn resolved_view_top(&self, grid: &Grid) -> u64 {
         GpuRenderer::resolved_view_top_abs_legacy(grid, self.resolved_viewport(grid))
+    }
+
+    /// Move the view by `delta_lines`, clamped to the retained history; negative goes back into it.
+    /// Reaching the live bottom follows new output again. Returns `false`, moving nothing, on the
+    /// alternate screen, which keeps no history.
+    ///
+    /// A parser busy with output is not waited for, because every window shares the event loop: the
+    /// move is then measured against the newest history the pane is known to have had, and the
+    /// anchor moves the row as later evictions are seen, so no motion is lost or misplaced.
+    pub(crate) fn scroll_view_by(&mut self, delta_lines: i32) -> bool {
+        let free = crate::app::frame_counters::try_lock_parser_for(&self.parser, Duration::ZERO)
+            .map(|parser| ViewportBaseline::of(parser.grid()));
+        let displayed =
+            || self.display_view().map(|view| ViewportBaseline::from_search(&view.payload.grid));
+        let now = free.or_else(|| self.viewport_anchor.newest_known(displayed())).unwrap_or_else(
+            // Nothing has measured this pane yet, so there is no view to move without asking it.
+            || ViewportBaseline::of(crate::app::frame_counters::lock_parser(&self.parser).grid()),
+        );
+        if now.screen.is_alt {
+            // When: `is_alt`, the program owns scrolling.
+            return false;
+        }
+        let top = self
+            .viewport_anchor
+            .resolve(self.viewport_top_abs, now)
+            .map_or(now.live_top, |row| row.min(now.live_top));
+        let distance = u64::from(delta_lines.unsigned_abs());
+        let moved = if delta_lines < 0 {
+            top.saturating_sub(distance)
+        } else {
+            // When: `delta_lines` is positive the view moves toward the live bottom.
+            top.saturating_add(distance)
+        };
+        self.set_viewport_top_at(now, (moved < now.live_top).then_some(moved));
+        true
     }
 
     /// Follow the live tail on every screen; report whether the view moved.

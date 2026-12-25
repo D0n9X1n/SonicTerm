@@ -54,6 +54,7 @@ fn queue(shared: &McpShared, scope: &CallScope, target: Target) -> mpsc::Receive
         deadline: Instant::now() + Duration::from_secs(2),
         closed: Arc::clone(&scope.closed),
         session: scope.session,
+        claim: crate::app::mcp::RequestClaim::default(),
         reply,
     });
     answer

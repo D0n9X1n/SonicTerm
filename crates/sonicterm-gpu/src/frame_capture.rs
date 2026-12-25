@@ -28,7 +28,8 @@ struct CapturePlan {
     full: bool,
 }
 
-/// Owned, tightly packed, top-down RGBA from one presented frame or pane.
+/// Owned, tightly packed, top-down pixels from one presented frame or pane, still in the renderer's
+/// BGRA order: a capture is taken on the event loop, and the caller's worker converts it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct CapturedFrame {
     /// Physical width in pixels.
@@ -36,7 +37,18 @@ pub struct CapturedFrame {
     /// Physical height in pixels.
     pub height: u32,
     /// Four bytes per pixel, with no row padding.
-    pub rgba: Vec<u8>,
+    pub bgra: Vec<u8>,
+}
+
+impl CapturedFrame {
+    /// The same pixels as RGBA, reordered in place.
+    #[must_use]
+    pub fn into_rgba(mut self) -> Vec<u8> {
+        for pixel in self.bgra.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        self.bgra
+    }
 }
 
 type CaptureResult = Result<CapturedFrame, CaptureError>;
@@ -183,7 +195,7 @@ impl FrameCapture {
     ) {
         if let Some(pending) = self.awaiting(outcome) {
             // The software frame is reused by the next blit; take the owned crop now.
-            pending.stage = Stage::Ready(rgba_frame(
+            pending.stage = Stage::Ready(packed_frame(
                 bgra,
                 width,
                 height,
@@ -233,7 +245,7 @@ impl FrameCapture {
                         // When: get_mapped_range refuses access, do not deliver incomplete pixels.
                         return Some(Err(CaptureError::Unavailable));
                     };
-                    let result = rgba_frame(&view, *width, *height, *stride, None, &[]);
+                    let result = packed_frame(&view, *width, *height, *stride, None, &[]);
                     drop(view);
                     buffer.unmap();
                     return Some(result);
@@ -269,7 +281,7 @@ fn crop(
     Ok((left, top, right - left, bottom - top))
 }
 
-fn rgba_frame(
+fn packed_frame(
     bgra: &[u8],
     width: u32,
     height: u32,
@@ -288,13 +300,11 @@ fn rgba_frame(
     let (left, top, width, height) = crop(width, height, pane, layout)?;
     let start = left as usize * 4;
     let end = start + width as usize * 4;
-    let mut rgba = Vec::with_capacity((end - start) * height as usize);
+    let mut packed = Vec::with_capacity((end - start) * height as usize);
     for row in bgra.chunks_exact(stride).skip(top as usize).take(height as usize) {
-        for pixel in row[start..end].as_chunks::<4>().0 {
-            rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
-        }
+        packed.extend_from_slice(&row[start..end]);
     }
-    Ok(CapturedFrame { width, height, rgba })
+    Ok(CapturedFrame { width, height, bgra: packed })
 }
 
 impl GpuRenderer {

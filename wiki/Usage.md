@@ -325,7 +325,7 @@ line. A real line break copies as a newline, with trailing spaces trimmed there
 and at the end of the selection. A row stops counting as wrapped, and copies as
 its own line, when an edit changes the last column of the row above it, or when
 a line-feed control, scrolling, an inserted or deleted line, a screen erase, or a
-resize reaches it. Rewriting or erasing the continuation row itself from its first
+change of width reaches it. Rewriting or erasing the continuation row itself from its first
 column keeps the wrap, as xterm and WezTerm do, so a shell that redraws a wrapped
 command line, such as zsh with syntax highlighting, still copies it as one line.
 A wide character that does not fit in the last column wraps early and leaves that

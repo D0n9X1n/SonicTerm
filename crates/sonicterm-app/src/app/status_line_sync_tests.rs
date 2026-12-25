@@ -767,11 +767,17 @@ fn main_window_strip_consumes_press_and_wheel() {
     window.status_strip = Some(strip_over_top());
     assert!(app.handle_main_left_press_chrome(main_id), "a press in the strip is consumed");
     assert!(!app.__test_mouse_down(), "no press or selection gesture starts");
-    app.handle_main_mouse_wheel(MouseScrollDelta::LineDelta(0.0, 1.0));
+    app.handle_main_mouse_wheel(
+        MouseScrollDelta::LineDelta(0.0, 1.0),
+        winit::event::TouchPhase::Moved,
+    );
     assert_eq!(app.__test_pty_write_log(), Vec::new(), "nothing reaches the PTY");
     app.main_mut().unwrap().status_strip = None;
     assert!(!app.handle_main_left_press_chrome(main_id), "without a strip the press routes on");
-    app.handle_main_mouse_wheel(MouseScrollDelta::LineDelta(0.0, 1.0));
+    app.handle_main_mouse_wheel(
+        MouseScrollDelta::LineDelta(0.0, 1.0),
+        winit::event::TouchPhase::Moved,
+    );
     assert_eq!(app.__test_pty_write_log(), vec![(pane_id, b"\x1b[<64;3;2M".repeat(3))]);
 }
 
@@ -803,7 +809,7 @@ fn torn_out_window_strip_consumes_press_and_wheel() {
     let wheel = |app: &mut App| {
         App::handle_child_mouse_wheel(
             app.registry.windows.get_mut(&child).unwrap(),
-            MouseScrollDelta::LineDelta(0.0, 1.0),
+            (MouseScrollDelta::LineDelta(0.0, 1.0), winit::event::TouchPhase::Moved),
             &None,
             scrollbar,
         )

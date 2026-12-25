@@ -214,3 +214,17 @@ fn limits_are_clamped() {
         ReadLimits { lines: 1, bytes: MAX_BYTES }
     );
 }
+
+/// After a row is filled exactly the reported cursor is on its last cell, and reading it leaves the
+/// next character to wrap.
+#[test]
+fn a_read_reports_the_cell_the_cursor_is_on() {
+    let pane = entry(4, 2);
+    pane.parser.lock().advance(b"abcd");
+    for _ in 0..2 {
+        let read = read_pane(&pane, ReadMode::Screen, ReadLimits::clamped(None, None));
+        assert_eq!(read.cursor, (0, 3));
+    }
+    pane.parser.lock().advance(b"Z");
+    assert_eq!(pane.parser.lock().grid().row(1)[0].ch, 'Z');
+}

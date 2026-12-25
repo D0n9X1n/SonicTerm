@@ -1,11 +1,13 @@
-//! Pins the shared wheel rules: rounding, each route, READONLY, and report coordinates.
+//! Pins the shared wheel rules: gestures, each route, READONLY, and report coordinates.
+
+use std::time::{Duration, Instant};
 
 use sonicterm_vt::vt::MouseTracking;
 use winit::dpi::PhysicalPosition;
-use winit::event::MouseScrollDelta;
+use winit::event::{MouseScrollDelta, TouchPhase};
 use winit::keyboard::ModifiersState;
 
-use super::{plan_wheel, wheel_lines, WheelPlan, WheelTarget};
+use super::{plan_wheel, WheelMotion, WheelPlan, WheelRoute, WheelTarget, GESTURE_GAP};
 
 /// A pane with no tracking on the primary screen, pointing at row 4, column 9.
 fn primary() -> WheelTarget {
@@ -21,16 +23,81 @@ fn primary() -> WheelTarget {
     }
 }
 
-/// A notch moves three lines; a tiny pixel nudge either way still moves one, away from zero.
+/// Feed `deltas` to a new gesture over local scrollback, 10 ms apart, and return each event's lines.
+fn gesture_lines(deltas: &[MouseScrollDelta]) -> Vec<i32> {
+    let start = Instant::now();
+    let mut motion = WheelMotion::default();
+    let at = |index: usize| start + Duration::from_millis(10) * index as u32;
+    let scroll = WheelRoute::LocalScrollback;
+    (0..)
+        .zip(deltas)
+        .map(|(index, delta)| motion.travel(*delta, TouchPhase::Moved, 16.0, scroll, at(index)))
+        .collect()
+}
+
+/// A vertical trackpad motion of `height_px` in winit's sign.
+fn pixels(height_px: f64) -> MouseScrollDelta {
+    MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, height_px))
+}
+
+/// A mouse notch moves three lines every time, whichever way it turns.
 #[test]
-fn wheel_motion_rounds_away_from_zero() {
-    assert_eq!(wheel_lines(MouseScrollDelta::LineDelta(0.0, 1.0), 16.0), -3);
-    assert_eq!(wheel_lines(MouseScrollDelta::LineDelta(0.0, -1.0), 16.0), 3);
-    let nudge_up = MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, 0.5));
-    let nudge_down = MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, -0.5));
-    assert_eq!(wheel_lines(nudge_up, 16.0), -1);
-    assert_eq!(wheel_lines(nudge_down, 16.0), 1);
-    assert_eq!(wheel_lines(MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, 0.0)), 16.0), 0);
+fn a_wheel_notch_moves_three_lines() {
+    let notch = |ticks| MouseScrollDelta::LineDelta(0.0, ticks);
+    assert_eq!(gesture_lines(&[notch(1.0), notch(1.0), notch(1.0)]), [-3, -3, -3]);
+    assert_eq!(gesture_lines(&[notch(-1.0), notch(1.0), notch(-2.0)]), [3, -3, 6]);
+}
+
+/// The same distance moves the same lines however many events it arrives in, for trackpad pixels
+/// and for the fractional notches Windows and X11 send, and the first small motion moves at once.
+#[test]
+fn a_split_motion_moves_as_far_as_a_whole_one() {
+    for total_px in [16.0, 40.0, 160.0, 1000.0] {
+        let whole: i32 = gesture_lines(&[pixels(total_px)]).iter().sum();
+        for parts in [4usize, 32, 500] {
+            let split = gesture_lines(&vec![pixels(total_px / parts as f64); parts]);
+            assert_eq!(split[0].signum(), -1, "{total_px} px in {parts} events answered late");
+            let lines: i32 = split.iter().sum();
+            assert!((lines - whole).abs() <= 1, "{total_px} px in {parts}: {lines}, whole {whole}");
+        }
+    }
+    let eighths = gesture_lines(&[MouseScrollDelta::LineDelta(0.0, -0.125); 8]);
+    assert_eq!(eighths.iter().sum::<i32>(), 3, "eight eighths are one notch");
+}
+
+/// A phase start or end, a pause, a turn, another route and another cell height each start a new
+/// gesture, whose first motion moves at once; a sideways motion moves nothing and ends nothing.
+#[test]
+fn a_new_gesture_answers_its_first_motion() {
+    let start = Instant::now();
+    let soon = start + Duration::from_millis(10);
+    let scroll = WheelRoute::LocalScrollback;
+    let after_nudge = |delta, phase, height_px, route, at| {
+        let mut motion = WheelMotion::default();
+        assert_eq!(motion.travel(pixels(-1.0), TouchPhase::Moved, 16.0, scroll, start), 1);
+        motion.travel(delta, phase, height_px, route, at)
+    };
+    let nudge = pixels(-1.0);
+    assert_eq!(after_nudge(nudge, TouchPhase::Moved, 16.0, scroll, soon), 0, "the same gesture");
+    assert_eq!(after_nudge(nudge, TouchPhase::Started, 16.0, scroll, soon), 1);
+    assert_eq!(after_nudge(nudge, TouchPhase::Moved, 16.0, scroll, start + GESTURE_GAP), 1);
+    assert_eq!(after_nudge(pixels(1.0), TouchPhase::Moved, 16.0, scroll, soon), -1);
+    assert_eq!(after_nudge(nudge, TouchPhase::Moved, 20.0, scroll, soon), 1);
+    assert_eq!(after_nudge(nudge, TouchPhase::Moved, 16.0, WheelRoute::CursorKeys, soon), 1);
+
+    let mut motion = WheelMotion::default();
+    let mut step = |delta, phase| motion.travel(delta, phase, 16.0, scroll, start);
+    assert_eq!(step(pixels(-15.0), TouchPhase::Moved), 1);
+    assert_eq!(step(pixels(0.0), TouchPhase::Moved), 0);
+    assert_eq!(step(pixels(-17.0), TouchPhase::Ended), 1, "32 px are two lines");
+    assert_eq!(step(pixels(-1.0), TouchPhase::Moved), 1, "the last gesture ended");
+}
+
+/// A distance no screen has still gives a finite scroll.
+#[test]
+fn an_absurd_distance_saturates() {
+    assert_eq!(gesture_lines(&[pixels(-f64::MAX), pixels(-f64::MAX)]), [0, 0]);
+    assert_eq!(gesture_lines(&[pixels(-1e30), pixels(-1e30)]), [i32::MAX, 0]);
 }
 
 /// An untracked primary screen scrolls locally; zero lines does nothing.

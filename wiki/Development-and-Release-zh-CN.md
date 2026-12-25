@@ -1045,8 +1045,8 @@ needs 链拆成兄弟等待、创建等待、runner 排队与运行时间类别�
 拆成 prepare、scenarios 与 report。GitHub 只保留最新一次 attempt 的 artifact，因此 attempt 的 artifact 已不存在，或因对比
 中途停止而 artifact 中没有 `timing.json` 的 job，其 compare 步骤保持为一个类别并附注说明；与运行不符的 `timing.json` 仍会
 终止报告。没有它的旧运行按历史模式读取：每个 job 的证据是在其时间窗口内创建的同名 artifact，其 compare 步骤保持为一个类别。
-`--profile core|full|release` 选择预算；pull request 默认为 `core`，其他运行默认为没有预算的 `release`。
-对 `perf-full` 传入 `--profile full`。本次 attempt 最后结束的 job 决定关键路径（同时结束时优先取 `perf-result`）。
+pull request 自身的对比 job 名称决定采用哪个配置的预算；其他运行都是没有预算的 `release`，`full` 同样没有预算。
+`--profile core|full|release` 可覆盖它。job 没有指明配置或指明了多个时，报告要求传入 `--profile` 并以退出码 2 结束。本次 attempt 最后结束的 job 决定关键路径（同时结束时优先取 `perf-result`）。
 汇总不等待 Linux，但 Linux 排队时间仍计入预算。跳过的 Linux job 不计时。
 
 在当前布局中，若对比 job 在分配 runner 前取消，报告把从 job 创建与依赖就绪两者中较晚的时刻到取消的时间计入排队，

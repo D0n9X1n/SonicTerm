@@ -3,7 +3,7 @@
 use sonicterm_ui::tabbar_view::TabBarLayout;
 use winit::{
     dpi::PhysicalPosition,
-    event::{ElementState, MouseScrollDelta},
+    event::{ElementState, MouseScrollDelta, TouchPhase},
     event_loop::{ActiveEventLoop, EventLoopProxy},
     window::WindowId,
 };
@@ -194,7 +194,7 @@ impl App {
     /// Route one child-window wheel delta to the hovered pane.
     pub(super) fn handle_child_mouse_wheel(
         child: &mut WindowState,
-        delta: MouseScrollDelta,
+        (delta, phase): (MouseScrollDelta, TouchPhase),
         pty_event_proxy: &Option<EventLoopProxy<UserEvent>>,
         scrollbar_mode: sonicterm_cfg::config::ScrollbarMode,
     ) {
@@ -210,7 +210,6 @@ impl App {
             .map(|renderer| renderer.cell_size().1)
             .filter(|height| *height > 0.0)
             .unwrap_or(16.0);
-        let lines = super::wheel_plan::wheel_lines(delta, cell_h);
         let Some(pane_id) = child_pane_at_cursor(child, cursor_x, cursor_y) else {
             // When: no `pane_id` is under the cursor, the wheel has nothing to move.
             return;
@@ -246,9 +245,12 @@ impl App {
                 .is_some_and(sonicterm_ui::copy_mode::CopyModeState::is_read_only),
             cell,
         };
+        let lines = child.panes.get_mut(&pane_id).map_or(0, |pane| {
+            pane.wheel.travel(delta, phase, cell_h, target.route(), std::time::Instant::now())
+        });
         match super::wheel_plan::plan_wheel(lines, target) {
             super::wheel_plan::WheelPlan::None => {
-                // When: the plan is None, the motion rounded to no lines.
+                // When: `WheelPlan::None`, the motion has not reached another line.
             }
             super::wheel_plan::WheelPlan::Input(payload) => {
                 if let Some(pane) = child.panes.get_mut(&pane_id) {

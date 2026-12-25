@@ -6,9 +6,14 @@ impl Grid {
         self.erase_line_to_end_with(Cell::default());
     }
 
-    /// Erase from cursor to end of line using `fill`.
+    /// Erase from cursor to end of line using `fill`. After a row is filled exactly, the cursor is
+    /// past its last cell, so nothing is erased and the next character still wraps: programs send
+    /// EL right after text, and erasing would drop its last character.
     pub fn erase_line_to_end_with(&mut self, fill: Cell) {
-        self.clear_pending_wrap();
+        if self.pending_wrap {
+            // When: `pending_wrap` is set, no cell lies after the cursor on this row.
+            return;
+        }
         let row = self.cursor.row as usize;
         let start = self.cursor.col as usize;
         let end = self.cols as usize;
@@ -71,7 +76,6 @@ impl Grid {
 
     /// Erase from cursor to end of screen using `fill`.
     pub fn erase_below_with(&mut self, fill: Cell) {
-        self.clear_pending_wrap();
         self.erase_line_to_end_with(fill.clone());
         for row in (self.cursor.row as usize + 1)..self.rows as usize {
             let line = self.visible[row].edit_cells();

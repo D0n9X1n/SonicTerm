@@ -17,7 +17,8 @@ impl Perform for Performer {
                     // A stream reader armed the `tap`: a line feed ends the recorded line.
                     tap.push('\n');
                 }
-                self.advance_hard_line(self.erase_fill_cell(), false);
+                // LNM makes a received line feed return to the first column as well.
+                self.advance_hard_line(self.erase_fill_cell(), self.newline_mode);
             }
             0x0D => self.grid.carriage_return(),
             _ => {
@@ -203,16 +204,12 @@ impl Perform for Performer {
                 }
             }
             'A' => {
-                let count = first_param().max(1);
-                let row = self.grid.cursor.row.saturating_sub(count);
+                let row = self.row_above(first_param().max(1));
                 let col = self.grid.cursor.col;
                 self.grid.goto(row, col);
             }
             'B' => {
-                let count = first_param().max(1);
-                // The count is the program's own number, so the sum saturates before it is clamped.
-                let last_row = self.grid.rows.saturating_sub(1);
-                let row = self.grid.cursor.row.saturating_add(count).min(last_row);
+                let row = self.row_below(first_param().max(1));
                 let col = self.grid.cursor.col;
                 self.grid.goto(row, col);
             }
@@ -226,18 +223,15 @@ impl Perform for Performer {
             'D' => {
                 let count = first_param().max(1);
                 let row = self.grid.cursor.row;
-                let col = self.grid.cursor.col.saturating_sub(count);
+                let col = self.grid.physical_cursor_col().saturating_sub(count);
                 self.grid.goto(row, col);
             }
             'E' => {
-                let count = first_param().max(1);
-                let last_row = self.grid.rows.saturating_sub(1);
-                let row = self.grid.cursor.row.saturating_add(count).min(last_row);
+                let row = self.row_below(first_param().max(1));
                 self.grid.goto(row, 0);
             }
             'F' => {
-                let count = first_param().max(1);
-                let row = self.grid.cursor.row.saturating_sub(count);
+                let row = self.row_above(first_param().max(1));
                 self.grid.goto(row, 0);
             }
             'H' | 'f' => {
@@ -249,7 +243,9 @@ impl Perform for Performer {
                 let mode = first_param();
                 let (cursor_row, cursor_col) = (self.grid.cursor.row, self.grid.cursor.col);
                 let (rows, cols) = (self.grid.rows, self.grid.cols);
-                let will_blank = match mode {
+                let is_alt = self.grid.is_alt();
+                // Called only inside the log macro, so a disabled log builds no text.
+                let will_blank = || match mode {
                     0 => format!(
                         "rows ({cursor_row},{cursor_col})..({cursor_row},{}) + ({},0)..({},{})",
                         cols.saturating_sub(1),
@@ -259,13 +255,14 @@ impl Perform for Performer {
                     ),
                     1 => format!("(0,0)..({cursor_row},{cursor_col}) inclusive"),
                     2 => "entire screen".to_string(),
-                    3 if self.grid.is_alt() => "<alternate screen, no-op>".to_string(),
+                    3 if is_alt => "<alternate screen, no-op>".to_string(),
                     3 => "saved history only".to_string(),
                     _ => "<unknown mode, no-op>".to_string(),
                 };
                 tracing::debug!(
                     target: "sonicterm_vt::erase",
-                    "CSI {mode}J: cursor=({cursor_row},{cursor_col}), grid_size=({rows},{cols}), will_blank={will_blank}"
+                    "CSI {mode}J: cursor=({cursor_row},{cursor_col}), grid_size=({rows},{cols}), will_blank={}",
+                    will_blank()
                 );
                 match mode {
                     0 => self.grid.erase_below_with(self.erase_fill_cell()),
@@ -281,7 +278,8 @@ impl Perform for Performer {
                 let mode = first_param();
                 let (cursor_row, cursor_col) = (self.grid.cursor.row, self.grid.cursor.col);
                 let (rows, cols) = (self.grid.rows, self.grid.cols);
-                let will_blank = match mode {
+                // Called only inside the log macro, so a disabled log builds no text.
+                let will_blank = || match mode {
                     0 => format!(
                         "cells ({cursor_row},{cursor_col})..({cursor_row},{})",
                         cols.saturating_sub(1)
@@ -294,7 +292,8 @@ impl Perform for Performer {
                 };
                 tracing::debug!(
                     target: "sonicterm_vt::erase",
-                    "CSI {mode}K: cursor=({cursor_row},{cursor_col}), grid_size=({rows},{cols}), will_blank={will_blank}"
+                    "CSI {mode}K: cursor=({cursor_row},{cursor_col}), grid_size=({rows},{cols}), will_blank={}",
+                    will_blank()
                 );
                 match mode {
                     0 => self.grid.erase_line_to_end_with(self.erase_fill_cell()),
@@ -334,22 +333,22 @@ impl Perform for Performer {
                 // ICH — Insert `count` blank cells at the cursor on the current
                 // row, shifting trailing cells right and dropping overflow.
                 let count = first_param().max(1) as usize;
-                let cur = self.grid.cursor;
+                let cur = self.grid.settle_cursor();
                 self.grid.insert_cells_with(cur.row, cur.col, count, self.erase_fill_cell());
             }
             'P' => {
                 // DCH — Delete `count` cells at the cursor, shifting trailing
                 // cells left and filling the right edge with blanks.
                 let count = first_param().max(1) as usize;
-                let cur = self.grid.cursor;
+                let cur = self.grid.settle_cursor();
                 self.grid.delete_cells_with(cur.row, cur.col, count, self.erase_fill_cell());
             }
             'X' => {
-                // ECH — Erase `count` cells starting at the cursor with the
-                // current SGR blank cell. Cursor is unchanged. neo-tree's
+                // ECH — Erase `count` cells starting at the cursor's cell with the
+                // current SGR blank cell. The cursor stays on that cell. neo-tree's
                 // per-row tail-clear pattern depends on this.
                 let count = first_param().max(1) as usize;
-                let cur = self.grid.cursor;
+                let cur = self.grid.settle_cursor();
                 self.grid.erase_cells_with(cur.row, cur.col, count, self.erase_fill_cell());
             }
             'G' | '`' => {
@@ -380,7 +379,7 @@ impl Perform for Performer {
                     5 => self.reply(b"\x1b[0n"),
                     6 => {
                         let row = self.grid.cursor.row.saturating_add(1);
-                        let col = self.physical_cursor_col().saturating_add(1);
+                        let col = self.grid.physical_cursor_col().saturating_add(1);
                         self.reply(format!("\x1b[{row};{col}R").as_bytes());
                     }
                     _ => {}

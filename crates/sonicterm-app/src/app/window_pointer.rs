@@ -5,7 +5,7 @@ use sonicterm_ui::tabbar_view::TabBarLayout;
 use sonicterm_vt::vt::{MouseFormat, MouseTracking};
 use winit::{
     dpi::PhysicalPosition,
-    event::{ElementState, MouseScrollDelta},
+    event::{ElementState, MouseScrollDelta, TouchPhase},
     event_loop::ActiveEventLoop,
     keyboard::ModifiersState,
     window::WindowId,
@@ -313,7 +313,7 @@ impl App {
     }
 
     /// Route one main-window wheel delta to the pane under the cursor.
-    pub(super) fn handle_main_mouse_wheel(&mut self, delta: MouseScrollDelta) {
+    pub(super) fn handle_main_mouse_wheel(&mut self, delta: MouseScrollDelta, phase: TouchPhase) {
         // Route the wheel to the pane under the cursor through the rules child windows share.
         let cursor_pos = self.main().map(|window| window.cursor_pos).unwrap_or((0.0, 0.0));
         let (cursor_x, cursor_y) = (cursor_pos.0 as f32, cursor_pos.1 as f32);
@@ -330,7 +330,6 @@ impl App {
             .map(|renderer| renderer.cell_size().1)
             .filter(|height| *height > 0.0)
             .unwrap_or(16.0);
-        let lines = super::wheel_plan::wheel_lines(delta, cell_h);
         let Some(pane_id) = self.pane_at_cursor(cursor_x, cursor_y) else {
             // When: no `pane_id` is under the cursor, the wheel has nothing to move.
             return;
@@ -356,9 +355,13 @@ impl App {
                 .main_window_id
                 .map_or((0, 0), |window_id| self.pane_pixel(window_id, pane_id)),
         };
+        let lines =
+            self.main_mut().and_then(|window| window.panes.get_mut(&pane_id)).map_or(0, |pane| {
+                pane.wheel.travel(delta, phase, cell_h, target.route(), std::time::Instant::now())
+            });
         match super::wheel_plan::plan_wheel(lines, target) {
             super::wheel_plan::WheelPlan::None => {
-                // When: the plan is None, the motion rounded to no lines.
+                // When: `WheelPlan::None`, the motion has not reached another line.
             }
             super::wheel_plan::WheelPlan::Input(payload) => {
                 self.write_to_pane(pane_id, payload, PtyInputSource::Wheel);

@@ -298,6 +298,7 @@ fn mcp_input_loop_refuses_typed_commands_for_another_session() {
             deadline: Instant::now() + Duration::from_secs(2),
             closed: fixture.scope.closed.clone(),
             session: fixture.scope.session,
+            claim: crate::app::mcp::RequestClaim::default(),
             reply,
         });
         fixture.app.drain_mcp_requests();
@@ -367,6 +368,7 @@ fn mcp_input_loop_acknowledges_applied_scroll() {
         deadline: Instant::now() + Duration::from_secs(2),
         closed: fixture.scope.closed.clone(),
         session: fixture.scope.session,
+        claim: crate::app::mcp::RequestClaim::default(),
         reply,
     });
     fixture.app.drain_mcp_requests();

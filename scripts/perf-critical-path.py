@@ -2,7 +2,8 @@
 """Account for a Performance comparison run's time, from its creation to its last attempt's finish.
 
 A pull request's `core` comparison has 25 minutes measured that way, queue included; a `perf-full` one and
-a release have no budget (`--profile`; a pull request defaults to `core`, any other run to `release`). This report reads the run, each
+a release have no budget. A pull request's profile is read from its comparison jobs' names, any other run
+is a release, and `--profile` overrides both. This report reads the run, each
 attempt and each attempt's job rows and artifacts with `gh api` (or a recorded `--fixture`), and splits
 the time into the attempts and the waits between them, then, inside each attempt, each chain of needs
 into sibling wait, creation wait, runner queue and runtime classes. A comparison job's compare step is
@@ -65,6 +66,8 @@ COMPARE_STEP = "Compare the base and the head"
 TIMING_FILE = "timing.json"
 TIMING_MARKS = ("start", "listed", "measure_start", "measure_end", "report_written")
 _COMPARISON = re.compile(r"(macOS|Windows) before/after comparison \((.+)\)")
+# Every partition is named for its profile, such as `core-1` or `full-software`.
+_COMPARISON_PROFILE = re.compile(r" before/after comparison \((core|full|release)-[^)]*\)$")
 _STAMP = re.compile(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?Z")
 # A new-design evidence name ends in its attempt; a shard name never ends in bare digits after a dash.
 _ATTEMPT_SUFFIX = re.compile(r"perf-comparison-.+-\d+")
@@ -607,9 +610,17 @@ def account(record: Mapping, read_timing: Callable[[str], dict | None]) -> Repor
 
 
 def report_budget_s(record: Mapping, profile: str | None) -> int | None:
-    """The budget for `profile`, or for the run's own kind: a pull request is `core`, any other run a release."""
+    """The budget for `profile`, or for the run's own: the one its comparison jobs name for a pull request, and
+    `release` for any other run."""
+    if profile is None and record["run"].get("event") != "pull_request":
+        profile = "release"
     if profile is None:
-        profile = "core" if record["run"].get("event") == "pull_request" else "release"
+        names = [row["name"] for rows in record["jobs"].values() for row in rows]
+        named = sorted({match[1] for match in map(_COMPARISON_PROFILE.search, names) if match})
+        if len(named) != 1:
+            found = f"the jobs name {', '.join(named)}" if named else "no comparison job names one"
+            raise AccountingError(f"the run's profile is unclear ({found}); pass --profile")
+        profile = named[0]
     return PROFILE_BUDGETS_S[profile]
 
 
@@ -851,7 +862,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                         help="a recorded run: run, attempts, jobs per attempt, artifacts and timing by artifact name")
     parser.add_argument("--repo", default=DEFAULT_REPOSITORY, help=f"owner/name (default: {DEFAULT_REPOSITORY})")
     parser.add_argument("--profile", choices=sorted(PROFILE_BUDGETS_S),
-                        help="the comparison profile whose budget applies (default: release for a tag, core otherwise)")
+                        help="the comparison profile whose budget applies (default: the one a pull request's "
+                             "comparison jobs name, release for any other run)")
     parser.add_argument("--ci-run", metavar="ID",
                         help="also print the macOS jobs' concurrency across this CI run and the perf run")
     return parser.parse_args(argv)

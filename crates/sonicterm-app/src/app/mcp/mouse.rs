@@ -303,6 +303,10 @@ pub(in crate::app) fn dispatch_pointer(
                 }
             }
         }
+        if !request.claim.start() {
+            // When: `start` lost to the waiting connection, its client was told no event was sent.
+            return Err(LoopReply::Refused("revoked", "the pointer request expired".into()));
+        }
         let window = app.registry.windows.get_mut(&owner).unwrap();
         let prior_owner = app.interaction.pointer_window;
         let os_drag = app.interaction.os_drag_handoff_started;

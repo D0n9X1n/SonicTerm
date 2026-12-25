@@ -579,3 +579,27 @@ fn wrapped_urls_share_the_label_limit_and_row_count() {
     assert_eq!(quick_select.hints[25].row, 50);
     assert_eq!(rows_visited, 54, "the 27th URL's two rows end the scan");
 }
+
+/// `b` reaches the first character of a word whatever its characters' widths, across rows, and
+/// moves the same way while selecting.
+#[test]
+fn backward_word_motion_steps_over_wide_characters_whole() {
+    let mixed = "\u{4e2d}\u{6587} a\u{4e2d}b_c \u{4e2d}";
+    for (text, stops) in
+        [("\u{4e2d}\u{6587} foo", vec![5, 0]), (mixed, vec![12, 5, 0]), ("ab  cd_e", vec![4, 0])]
+    {
+        let grid = grid_with_line(text, 16);
+        let mut reading = CopyModeState::read_only_at((15, 0));
+        for stop in stops {
+            reading.move_word_back(&grid);
+            assert_eq!(reading.cursor, (stop, 0), "{text}");
+        }
+    }
+    let mut grid = Grid::new(6, 2);
+    write(&mut grid, "x \u{4e2d}\u{6587}");
+    grid.goto(1, 0);
+    write(&mut grid, " y");
+    let mut state = CopyModeState::read_only_at((1, 1));
+    state.move_word_back(&grid);
+    assert_eq!(state.cursor, (2, 0), "the previous row's word starts at its first wide character");
+}

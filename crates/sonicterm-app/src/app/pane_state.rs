@@ -125,6 +125,8 @@ pub struct PaneState {
     pub viewport_top_abs: Option<u64>,
     /// Eviction identity behind `viewport_top_abs`; see `viewport_anchor`.
     pub(super) viewport_anchor: viewport_anchor::ViewportAnchor,
+    /// The wheel gesture over this pane.
+    pub(super) wheel: super::wheel_plan::WheelMotion,
     /// Cached foreground-process identity/privilege plus the last probe time.
     ///
     /// The probe walks the whole process table, so it must not run on every
@@ -400,6 +402,7 @@ impl PaneState {
             redraw_target: Arc::new(Mutex::new(None)),
             viewport_top_abs: None,
             viewport_anchor: viewport_anchor::ViewportAnchor::default(),
+            wheel: super::wheel_plan::WheelMotion::default(),
             fg_proc_cache: None,
             fg_probe: None,
             fg_demanded_at: None,
@@ -646,7 +649,7 @@ impl PaneState {
     }
 
     /// Decode the pointer-routing modes the VT worker last published, without the parser lock.
-    // Ordering: pointer_input loads Relaxed; one store carries all five bits, and pointer events and mode changes are unordered anyway.
+    // Ordering: pointer_input loads Relaxed; one store carries every bit, and pointer events and mode changes are unordered anyway.
     pub(crate) fn pointer_modes(&self) -> sonicterm_vt::vt::PointerModes {
         sonicterm_vt::vt::PointerModes::from_bits(
             self.pointer_input.load(std::sync::atomic::Ordering::Relaxed),

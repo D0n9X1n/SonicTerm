@@ -16,6 +16,7 @@ fn completed(exit: Option<i32>, source: Option<ExitSource>) -> PinnedRun {
         alt: false,
         output_seen: true,
         output_start: None,
+        output_start_col: 0,
         output_at: Some(Instant::now()),
         end: None,
         end_col: 0,
