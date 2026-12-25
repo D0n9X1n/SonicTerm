@@ -94,6 +94,10 @@ class RepositoryTests(unittest.TestCase):
             ),
         }
 
+        # The macOS aggregate sees a failed static job only as a skipped macos-core, so that need must stay.
+        macos_core = text.split("  macos-core:\n", 1)[1].split("    steps:\n", 1)[0]
+        self.assertIn("    needs: [linux-static]\n", macos_core)
+
         def assert_contract(job: str, block: str, name: str, shards: tuple[str, ...]):
             self.assertIn(f"name: {name}", block)
             self.assertIn(f"needs: [{', '.join(shards)}]", block)

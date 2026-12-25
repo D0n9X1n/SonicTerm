@@ -435,7 +435,8 @@ a reproduction.
     ⊇ `core`, laps run only where declared, every variant has a set it may run,
     and variants one report reads together share a partition.
   - **PR pipeline (`perf` label, `core` profile):** adding the label starts it and a push
-    does not; for merge evidence on a new head, remove and add the label again. It must finish within
+    does not; for merge evidence on a new head, remove and add the label again.
+    A PR that also carries `perf-full` runs `full` instead. It must finish within
     25 minutes of the run's creation, queue time included. Two macOS and three
     Windows partitions compare the merge base with the head on the reviewed core
     variants (S1, S2, S2/flood, S3, S6/rest, S9, S10/sync, S11, S12, S13,

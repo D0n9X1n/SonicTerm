@@ -24,8 +24,8 @@ that fails only from a runner's load or timing is not one.
 `.github/workflows/perf.yml` (`Performance comparison`) runs separately and is
 not a required job. A push never starts it. Adding `perf` to a pull request runs the `core` profile, a
 quick before/after table within 25 minutes of the run's creation, queue
-included; adding `perf-full` runs every pull-request variant within 60
-minutes; the release comparison runs only when someone starts it. All three profiles run
+included; adding `perf-full`, or `perf` to a pull request that carries `perf-full`, runs every
+pull-request variant within 60 minutes; the release comparison runs only when someone starts it. All three profiles run
 on GitHub-hosted macOS and Windows runners, with frame counters on both.
 `plan` resolves the base and head once and emits the two matrices from
 `scripts/perf-shards.json`. Each comparison builds both refs on its own runner

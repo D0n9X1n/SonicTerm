@@ -538,7 +538,7 @@ macOS execution, and a direct example invocation without `--run` is not acceptan
 named steps build and run it, once each. `perf-scenarios-counters-tests` runs the same tests with
 `--features perf-counters` in the same Windows and Linux jobs; in `macos-core` the echo-trace and harness-API
 suites cover the counters and both hooks instead. `perf-scenarios-counters-clippy` lints the example
-with the feature wherever `clippy` runs (`macos-core`, `windows-checks` and `linux-core`), so the
+with the feature on every platform (`macos-core`, `windows-checks` and `linux-core`), so the
 counter code is built, tested and linted on every host. `perf-scenarios-frame-texture-tests` and
 `perf-scenarios-frame-texture-clippy` do the same with `--features perf-frame-texture`, which compiles
 in the harness's frame-texture reading. On Windows the feature tests run in the

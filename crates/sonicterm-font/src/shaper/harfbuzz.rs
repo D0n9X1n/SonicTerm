@@ -130,6 +130,17 @@ pub struct HarfbuzzShaper {
     lang: harfbuzz::hb_language_t,
 }
 
+/// Add every character of `text` to `no_glyphs`, unless the list already ends with it.
+///
+/// Each unresolved range of a text reports the whole text; adding it for each one would grow the
+/// list with the square of the text's length.
+fn record_missing_text(no_glyphs: &mut Vec<char>, text: &str) {
+    let mut recorded = no_glyphs.iter().rev();
+    if !text.chars().rev().all(|character| recorded.next() == Some(&character)) {
+        no_glyphs.extend(text.chars());
+    }
+}
+
 /// Make a string holding a set of unicode replacement
 /// characters equal to the number of graphemes in the
 /// original string.  That isn't perfect, but it should
@@ -305,13 +316,7 @@ impl HarfbuzzShaper {
                 None => {
                     // When: load_fallback returned nothing, so every configured
                     // font has been tried and these chars stay unresolved.
-                    let mut recorded = no_glyphs.iter().rev();
-                    // Every unresolved range of a text reports the whole text, so a
-                    // text already at the end of the list is not added again; the
-                    // list would otherwise grow with the square of its length.
-                    if !text.chars().rev().all(|character| recorded.next() == Some(&character)) {
-                        no_glyphs.extend(text.chars());
-                    }
+                    record_missing_text(no_glyphs, text);
 
                     if presentation.is_some() {
                         // When: presentation forced a form that no font offered,

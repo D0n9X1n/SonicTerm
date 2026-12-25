@@ -480,7 +480,7 @@ class WorkflowShapeTests(unittest.TestCase):
         # helper producer must fail its platform aggregate even when every native smoke passed.
         for job, needs, variable, dependency in (
             ("macos", "macos-core, tooling", "TOOLING", "tooling"),
-            ("linux", "linux-core, linux-coverage, linux-packages", "COVERAGE", "linux-coverage"),
+            ("linux", "linux-static, linux-core, linux-coverage, linux-packages", "COVERAGE", "linux-coverage"),
             ("windows", "windows-native, windows-glyph-oracle, windows-checks, windows-tests-workspace, "
              "windows-tests-harness, windows-tests-harness-features, windows-tests-harness-api, "
              "windows-tests-runtime, windows-smoke", "ORACLE", "windows-glyph-oracle"),
