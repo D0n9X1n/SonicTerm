@@ -499,13 +499,17 @@ to the planner, never the previous frame's row decisions.
 
 While search is open, `SearchState` keeps the prepared matcher, including the
 compiled regex in regex mode. Changing the query, mode or case setting replaces
-the matcher. Literal search also stores one `u32` row number per matching row,
-not another copy of the text or match ranges. It trims the index when capacity
-exceeds twice the matching row count and drops it for an empty query or regex
-search. After each scan or refresh, including history eviction, it trims the
+the matcher. Search reads each wrapped line in parts of at most 127 rows. A
+literal search stores the first row of each part that matched, one `u32` each,
+not another copy of the text or match ranges. It drops this index for an empty
+query or a regex search. Both kinds store one `u32` for each retained row that
+continues the row above it. A regex search also keeps the character on each side
+of every place where a long line can be cut, two entries per 64 rows, so `^`, `$`
+and `\b` see past the cut. Each list is trimmed when its capacity exceeds twice
+its length. After each scan or refresh, including history eviction, it trims the
 match buffer if its capacity exceeds twice the remaining match count.
-Closing search releases both the matcher and the index. The resource governor
-does not charge either.
+Closing search releases the matcher and these lists. The resource governor
+charges none of them.
 
 Search shares immutable rows with the grid. One offscreen loan holds at most
 64 row handles and 16,384 cells. View retention charges the handle buffers and
@@ -513,10 +517,14 @@ any displaced rows until the last reader releases them. The small-input path
 can hold several loans together, up to 512 rows and 32,768 cells including the
 viewport. It also charges the segment list. Large scans release each loan before
 taking the next. A pending scan retains its matcher, row scratch, viewport hits,
-ordered results and candidate rows, not a second copy of the history text.
+ordered results, candidate parts and the list of continued rows, not a second
+copy of the history text.
 
 Incremental search refresh streams changed and appended rows in document order
-without building a temporary list of row numbers. Literal scans size four temporary
+without listing them. When a row changed, or history was evicted while lines are
+wrapped, it builds a renumbered copy of the list of continued rows, then the
+replacement list, and moves the matches and candidate parts below the first
+change into temporary buffers while it merges them. Literal scans size four temporary
 buffers from the first scanned row's lead cells, excluding wide continuations.
 They reuse the buffers for that scan, growing them as needed for later rows,
 combining marks or lowercase expansions. Match buffers can still allocate.

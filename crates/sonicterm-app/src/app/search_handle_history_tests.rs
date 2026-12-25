@@ -240,3 +240,34 @@ fn history_search_deferred_backward_navigation_repins_local_view() {
         u64::from(expected - 12)
     );
 }
+
+/// A wrapped match is on screen when any of its rows is. Enter then moves on from it, and landing
+/// on a match whose first row is above the view does not scroll away from the rows already shown.
+#[test]
+fn navigation_treats_a_partly_displayed_wrapped_match_as_visible() {
+    let mut parser = Parser::new(Grid::new(4, 2));
+    parser.advance(b"xaaaaaaaaaaaaay\r\nxay\r\n\r\nend");
+    let grid = parser.grid();
+    let mut search = SearchState::new();
+    search.mode = sonicterm_ui::search::SearchMode::Regex;
+    search.set_query("xa+y", grid);
+    let rows = search.matches.iter().map(|hit| (hit.row, hit.end_row)).collect::<Vec<_>>();
+    assert_eq!(rows, [(0, 3), (4, 4)]);
+    let live_top = grid.scrollback_len() as u64;
+
+    // Rows 1 and 2 show only the middle of the first match.
+    search.anchor_to_viewport(1);
+    assert_eq!(search.current, Some(0));
+    navigate_search(&mut search, 1, 2, false);
+    assert_eq!(search.current, Some(1), "the first match was already on screen");
+    assert!(scroll_target(&mut search, 2, live_top, 1).is_some(), "the second one was not");
+
+    navigate_search(&mut search, 3, 2, true);
+    assert_eq!(search.current, Some(0));
+    assert_eq!(scroll_target(&mut search, 2, live_top, 3), None, "its last row is on screen");
+
+    // With no displayed row, the match is revealed before Enter moves past it.
+    navigate_search(&mut search, 4, 2, false);
+    assert_eq!((search.current, search.requested_scroll_row), (Some(0), Some(0)));
+    assert!(scroll_target(&mut search, 2, live_top, 4).is_some());
+}

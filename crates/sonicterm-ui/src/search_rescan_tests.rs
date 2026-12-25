@@ -43,3 +43,29 @@ fn a_changed_row_replaces_only_its_lines_matches() {
     search.maybe_refresh_for_revision(&grid);
     assert_eq!(search.work().rows_scanned - before, 4, "a line without a wrap is one row");
 }
+
+/// Appending many rows to one long line looks up each part a bounded number of times, so twice the
+/// output costs about twice the lookups, with and without matches and for both matchers.
+#[test]
+fn appending_to_a_long_line_visits_each_part_once() {
+    let lookups = |mode: SearchMode, query: &str, appended: usize| {
+        let mut grid = Grid::new(4, 3);
+        grid.set_scrollback_limit(100_000);
+        write_text(&mut grid, &"ab ".repeat(100));
+        let mut search = SearchState::new();
+        search.mode = mode;
+        search.set_query(query, &grid);
+        write_text(&mut grid, &"abab".repeat(appended));
+        let (units, rows) = (search_wraps::UNIT_LOOKUPS.get(), search.work().rows_scanned);
+        search.maybe_refresh_for_revision(&grid);
+        assert!(search.work().rows_scanned - rows <= appended as u64 + 192);
+        search_wraps::UNIT_LOOKUPS.get() - units
+    };
+    for (mode, query) in
+        [(SearchMode::Substring, "zz"), (SearchMode::Substring, "bb"), (SearchMode::Regex, "^z|b$")]
+    {
+        let (half, full) = (lookups(mode, query, 1024), lookups(mode, query, 2048));
+        assert!(full <= 2 * half + 16, "{query}: {half} lookups for half, {full} for all");
+        assert!(full <= 3 * 2048, "{query}: {full}");
+    }
+}

@@ -1,7 +1,12 @@
 //! Reusable literal and regex matchers with counted scalar-to-cell lookups.
 
+use super::search_wraps::Context;
 use super::*;
-use regex::Regex;
+use regex_automata::{
+    meta::{BuildError, Config, Regex},
+    util::syntax,
+    Input,
+};
 use unicode_normalization::UnicodeNormalization;
 
 /// Append `scalars`, lowercased unless `case_sensitive`, so the needle and
@@ -26,6 +31,22 @@ fn push_merged(out: &mut Vec<MatchRange>, range: MatchRange) {
         }
         _ => out.push(range),
     }
+}
+
+/// Compile `pattern` with the syntax, size limit and matching rules of the `regex` crate. Its
+/// engine is used directly because only it can search part of a text and still look past its ends.
+fn compile(pattern: &str) -> Result<Regex, String> {
+    let limits = Config::new()
+        .nfa_size_limit(Some(10 * (1 << 20)))
+        .hybrid_cache_capacity(2 * (1 << 20))
+        .utf8_empty(true);
+    let built =
+        Regex::builder().configure(limits).syntax(syntax::Config::new().utf8(true)).build(pattern);
+    built.map_err(|error: BuildError| match (error.size_limit(), error.syntax_error()) {
+        (Some(limit), _) => format!("Compiled regex exceeds size limit of {limit} bytes."),
+        (None, Some(syntax)) => syntax.to_string(),
+        (None, None) => error.to_string(),
+    })
 }
 
 /// A matcher compiled once per query, mode, and case setting and reused by
@@ -60,9 +81,9 @@ impl PreparedMatcher {
             },
             SearchMode::Regex => {
                 let prefix = if case_sensitive { "" } else { "(?i)" };
-                match Regex::new(&format!("{prefix}{query}")) {
+                match compile(&format!("{prefix}{query}")) {
                     Ok(regex) => MatcherKind::Regex(regex),
-                    Err(error) => MatcherKind::Invalid(error.to_string()),
+                    Err(error) => MatcherKind::Invalid(error),
                 }
             }
         };
@@ -88,6 +109,11 @@ impl PreparedMatcher {
         matches!(self.kind, MatcherKind::Literal(_) | MatcherKind::Regex(_))
     }
 
+    /// Whether a match can depend on the character beside a unit, as a regex's `^` or `\b` does.
+    pub(super) fn looks_around(&self) -> bool {
+        matches!(self.kind, MatcherKind::Regex(_))
+    }
+
     /// The regex compile error the UI shows, if compilation failed.
     pub(super) fn error(&self) -> Option<&str> {
         match &self.kind {
@@ -105,17 +131,17 @@ impl PreparedMatcher {
         mut candidate_rows: Option<&mut Vec<u32>>,
     ) -> (Vec<MatchRange>, Wraps) {
         let mut out = Vec::new();
-        let mut wraps = Wraps::new(grid.scrollback_evicted());
+        let mut wraps = Wraps::new(grid.scrollback_evicted(), self.looks_around());
         if !self.can_match() {
             // When: can_match is false for an empty query or invalid regex, so no row is visited.
             return (out, wraps);
         }
         work.full_scans = work.full_scans.wrapping_add(1);
         let mut text = RowText::default();
-        let mut start = 0;
-        let mut scan_unit = |start: usize, text: &mut RowText| {
+        let (mut start, mut end) = (0, 0);
+        let mut scan_unit = |start: usize, context: Context, text: &mut RowText| {
             let before = out.len();
-            self.scan(text, work, &mut out);
+            self.scan(text, context, work, &mut out);
             if out.len() != before {
                 if let Some(rows) = candidate_rows.as_deref_mut() {
                     rows.push(start as u32);
@@ -123,15 +149,16 @@ impl PreparedMatcher {
             }
         };
         for (abs, row) in grid.scrollback_iter().chain(grid.rows_iter()).enumerate() {
-            wraps.push(abs, row.soft_wrapped_from_previous());
+            wraps.read(abs, row);
             if abs != 0 && wraps.unit(abs).start == abs {
                 // The row starts a unit, so the text gathered so far is complete.
-                scan_unit(start, &mut text);
+                scan_unit(start, wraps.context(&(start..abs)), &mut text);
                 start = abs;
             }
             self.gather(row, abs as u32, &mut text);
+            end = abs + 1;
         }
-        scan_unit(start, &mut text);
+        scan_unit(start, wraps.context(&(start..end)), &mut text);
         (out, wraps)
     }
 
@@ -153,32 +180,40 @@ impl PreparedMatcher {
         text.grown |= text.capacity() > capacity;
     }
 
-    /// Append the matches of the gathered rows and forget those rows, keeping their buffers.
+    /// Append the matches of the gathered rows, a unit in `context`, and forget those rows,
+    /// keeping their buffers.
     pub(super) fn scan(
         &self,
         text: &mut RowText,
+        context: Context,
         work: &mut SearchWork,
         out: &mut Vec<MatchRange>,
     ) {
-        self.probe(text, work, out);
+        if let MatcherKind::Regex(regex) = &self.kind {
+            scan_regex(regex, text, context, work, out);
+            self.count(text, work);
+        } else {
+            // When: `kind` is no Regex, nothing outside the unit can change its matches.
+            self.probe(text, work, out);
+        }
         text.clear();
     }
 
-    /// [`Self::scan`] that leaves the gathered rows for another matcher with the same folding.
+    /// [`Self::scan`] of a literal that leaves the gathered rows for another with the same folding.
     pub(super) fn probe(
         &self,
         text: &mut RowText,
         work: &mut SearchWork,
         out: &mut Vec<MatchRange>,
     ) {
-        match &self.kind {
-            MatcherKind::Literal(needle) => needle.scan(text, work, out),
-            MatcherKind::Regex(regex) => scan_regex(regex, text, work, out),
-            MatcherKind::Empty | MatcherKind::Invalid(_) => {
-                // When: kind is Empty or Invalid, gather kept no text, so nothing can match.
-                return;
-            }
+        if let MatcherKind::Literal(needle) = &self.kind {
+            needle.scan(text, work, out);
+            self.count(text, work);
         }
+    }
+
+    // Account for the gathered rows once they were matched.
+    fn count(&self, text: &mut RowText, work: &mut SearchWork) {
         work.rows_scanned = work.rows_scanned.wrapping_add(text.rows);
         if std::mem::take(&mut text.grown) {
             work.scratch_growths = work.scratch_growths.wrapping_add(1);
@@ -407,16 +442,29 @@ impl RowText {
 
 /// Append `regex`'s matches in `text` to `out`, each widened to the lead cells its
 /// bytes belong to, counting those lookups in `work`; matches that start in one
-/// lead share a range.
-fn scan_regex(regex: &Regex, text: &RowText, work: &mut SearchWork, out: &mut Vec<MatchRange>) {
-    for regex_match in regex.find_iter(&text.haystack) {
+/// lead share a range. No match leaves the unit, but `^`, `$` and `\b` see the characters in
+/// `context`, so a cut looks like the inside of the line it is.
+fn scan_regex(
+    regex: &Regex,
+    text: &mut RowText,
+    context: Context,
+    work: &mut SearchWork,
+    out: &mut Vec<MatchRange>,
+) {
+    let before = context.before.map_or(0, char::len_utf8);
+    if let Some(character) = context.before {
+        text.haystack.insert(0, character);
+    }
+    let unit = before..text.haystack.len();
+    text.haystack.extend(context.after);
+    for regex_match in regex.find_iter(Input::new(&text.haystack).range(unit)) {
         if regex_match.start() == regex_match.end() {
             // When: regex_match spans zero bytes, so there is nothing to highlight and no
             // end cell to look up at regex_match.end() - 1.
             continue;
         }
-        let first = text.owner.at(regex_match.start(), work);
-        let last = text.owner.at(regex_match.end() - 1, work);
+        let first = text.owner.at(regex_match.start() - before, work);
+        let last = text.owner.at(regex_match.end() - before - 1, work);
         push_merged(out, text.span(first, last));
     }
 }

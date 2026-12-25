@@ -133,8 +133,11 @@ expressions. A match can cover several rows: each is highlighted, and the match
 counts once. A real line break ends the text. As in copied text, the blank cell
 left where a wide character did not fit stays a space. A line longer than 64 rows
 is read in parts of at most 127 rows, and a match across two parts is not found.
-When a row changes, its whole part is matched again. A line that the viewport cuts
-shows provisional matches until its other rows are read.
+In a regular expression, `^`, `$` and `\b` still see the text past such a cut, so
+they hold only where they hold in the whole line. When a row changes, its whole part
+is matched again. A line that the viewport cuts
+shows provisional matches until its other rows are read, and the final
+selection comes only from the complete result.
 
 The terminal IME anchor uses the active pane's physical origin, content padding,
 and cursor cell with live physical cell metrics. It adds each offset once,

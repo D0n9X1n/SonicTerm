@@ -1,5 +1,6 @@
 //! Full and incremental scans of a grid the caller holds.
 
+use super::search_wraps::Context;
 use super::*;
 
 impl SearchState {
@@ -50,7 +51,8 @@ impl SearchState {
                     matcher.gather(line, row as u32, &mut text);
                 }
                 let before = matches.len();
-                matcher.scan(&mut text, &mut self.work, &mut matches);
+                // Only a literal narrows, and it reads nothing beside its unit.
+                matcher.scan(&mut text, Context::default(), &mut self.work, &mut matches);
                 if matches.len() != before {
                     candidates.push(start);
                 }
@@ -174,9 +176,7 @@ impl SearchState {
         let headless = removed != 0 && kept != 0 && self.wraps.joined(removed);
         let prior = Arc::clone(&self.wraps);
         // A part's end depends on the rows below it, so every wrap is known before matching starts.
-        let wraps = prior.with_changes(removed, changed(), |row| {
-            grid.row_at_abs(row as u64).is_some_and(Row::soft_wrapped_from_previous)
-        });
+        let wraps = prior.with_changes(removed, changed(), |row| grid.row_at_abs(row as u64));
         let mut dirty = headless.then_some(0).into_iter().chain(changed()).peekable();
         if dirty.peek().is_none() {
             // When: dirty yields no row, the rebased matches already describe the grid.
@@ -193,7 +193,6 @@ impl SearchState {
         // place would shift the same tail repeatedly during a large rewrite.
         let mut tails = None;
         let mut text = RowText::default();
-        let mut done = 0;
         let mut rescan = |unit: std::ops::Range<usize>| {
             let (old, candidates) = tails.get_or_insert_with(|| {
                 let split = matches.partition_point(|hit| (hit.row as usize) < unit.start);
@@ -218,30 +217,37 @@ impl SearchState {
                 }
             }
             let before = matches.len();
-            matcher.scan(&mut text, &mut self.work, matches);
+            matcher.scan(&mut text, wraps.context(&unit), &mut self.work, matches);
             if self.mode == SearchMode::Substring && matches.len() != before {
                 rows.push(unit.start as u32);
             }
         };
+        // Rows before `settled` are decided, and no cut moved at `settled` itself, so each unit is
+        // visited once however many of its rows changed.
+        let mut settled = 0;
         for row in dirty {
-            // A wrap made or broken at this row also changes the text above it.
+            // A wrap made or broken at this row changes the text above it, and a regex above a cut
+            // sees this row's first character. A last character needs no such step below it: an
+            // edit there also ends the wrap, which changes the next row.
             let above = row != 0 && (wraps.joined(row) || prior.joined(row + removed));
-            let mut next = row - usize::from(above);
-            while next < total {
-                let unit = wraps.unit(next);
-                next = unit.end;
-                if unit.start >= done {
-                    rescan(unit.clone());
-                    done = unit.end;
+            let mut next = (row - usize::from(above)).max(settled);
+            while next <= row {
+                let mut unit = wraps.unit(next);
+                loop {
+                    next = unit.end;
+                    rescan(unit);
+                    if !wraps.joined(next) {
+                        // When: joined is false at next, the line ends, so no later cut can move.
+                        break;
+                    }
+                    // Moving a line's start can also move the cuts below it.
+                    unit = wraps.unit(next);
+                    if prior.unit(next + removed) == (unit.start + removed..unit.end + removed) {
+                        // When: prior cut the same unit here, the rest of the line keeps its results.
+                        break;
+                    }
                 }
-                // Moving a line's start can also move the cuts below it.
-                let moved = wraps.joined(next)
-                    && prior.unit(next + removed)
-                        != (wraps.unit(next).start + removed..wraps.unit(next).end + removed);
-                if next > row && !moved {
-                    // When: next lies past row and no cut moved, the remaining rows keep their results.
-                    break;
-                }
+                settled = next;
             }
         }
         if let Some((old, candidates)) = tails {

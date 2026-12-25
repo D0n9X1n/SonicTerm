@@ -1,5 +1,6 @@
 //! One resumable search of a frozen viewport and revision-checked offscreen segments.
 
+use super::search_wraps::Context;
 use super::*;
 use sonicterm_grid::grid::{GridView, SearchRows};
 use std::ops::Range;
@@ -118,7 +119,7 @@ impl SearchState {
             })
             || self.pending && self.pending_top != Some(top);
         if stale && !self.query.is_empty() && (!self.pending || self.pending_top.is_some()) {
-            self.pending_focus = self.pending_focus.or_else(|| self.current_match());
+            self.pending_focus = self.settled_focus();
             self.begin_pending();
         }
     }
@@ -174,6 +175,8 @@ pub struct HistorySearch {
     open: Option<usize>,
     /// Whether a row of the open unit changed since the prior scan.
     changed: bool,
+    /// End of the last unit matched or merged on its own, not skipped as unchanged history.
+    settled: usize,
     prefix_hits: Vec<MatchRange>,
     prefix_rows: usize,
     start: usize,
@@ -285,8 +288,14 @@ impl HistorySearch {
         };
         let joined =
             |row: usize| view.row_at_abs(row as u64).is_some_and(Row::soft_wrapped_from_previous);
-        let mut view_wraps = Wraps::new(view.scrollback_evicted());
-        (start + 1..end).for_each(|row| view_wraps.push(row, joined(row)));
+        let edges = matcher.looks_around();
+        let mut view_wraps = Wraps::new(view.scrollback_evicted(), edges);
+        for row in start..end {
+            if let Some(line) = view.row_at_abs(row as u64) {
+                view_wraps.read(row, line);
+            }
+        }
+        view_wraps.start_at(start);
         let whole_start = if start != 0 && joined(start) {
             (start + 1..end).find(|&row| !joined(row)).unwrap_or(end)
         } else {
@@ -314,7 +323,7 @@ impl HistorySearch {
             }
             _ => (0, 0),
         };
-        let mut wraps = Wraps::new(view.scrollback_evicted());
+        let mut wraps = Wraps::new(view.scrollback_evicted(), edges);
         let (mut head, mut clean_end) = (0, known);
         if known != 0 {
             wraps = seed.wraps.rebased(removed, known);
@@ -347,6 +356,7 @@ impl HistorySearch {
             gathered: 0,
             open: None,
             changed: false,
+            settled: 0,
             prefix_hits: Vec::new(),
             prefix_rows: 0,
             start,
@@ -397,14 +407,17 @@ impl HistorySearch {
                 }
                 row = unit.end;
                 if whole {
-                    self.settle(unit, line);
+                    let context = self.view_wraps.context(&unit);
+                    self.settle(unit, context, line);
                 } else {
                     // When: whole is false, the line continues outside this view, so its hits are provisional.
                     let below = usize::from(unit.start >= self.whole.end);
+                    let context = self.view_wraps.context(&unit);
                     unit.for_each(|index| {
                         self.matcher.gather(line(index), index as u32, &mut self.text)
                     });
-                    self.matcher.scan(&mut self.text, &mut self.field.work, &mut edges[below]);
+                    let hits = &mut edges[below];
+                    self.matcher.scan(&mut self.text, context, &mut self.field.work, hits);
                 }
             }
         }
@@ -439,14 +452,22 @@ impl HistorySearch {
     }
 
     // Decide one complete unit: reuse what the prior scan proved about it, or match its text.
-    fn settle<'rows>(&mut self, unit: Range<usize>, line: impl Fn(usize) -> &'rows Row) {
+    fn settle<'rows>(
+        &mut self,
+        unit: Range<usize>,
+        context: Context,
+        line: impl Fn(usize) -> &'rows Row,
+    ) {
+        self.settled = unit.end;
         let changed = std::mem::take(&mut self.changed);
         let gathered = std::mem::take(&mut self.gathered);
         let prior_start = |removed: usize| {
             // Equal rows are not enough: an eviction or a moved line start can cut the unit elsewhere.
             let before = unit.start + removed..unit.end + removed;
-            (!changed && self.prior.wraps.unit(before.start) == before)
-                .then_some(before.start as u32)
+            let same = !changed
+                && self.prior.wraps.unit(before.start) == before
+                && self.prior.wraps.context(&before) == context;
+            same.then_some(before.start as u32)
         };
         let is_candidate = |row: u32| self.prior.candidate_rows.binary_search(&row).is_ok();
         let mut wanted = true;
@@ -494,7 +515,7 @@ impl HistorySearch {
             }
         }
         let before = self.hits.len();
-        self.matcher.scan(&mut self.text, &mut self.field.work, &mut self.hits);
+        self.matcher.scan(&mut self.text, context, &mut self.field.work, &mut self.hits);
         if self.field.mode == SearchMode::Substring && self.hits.len() > before {
             self.candidates.push(unit.start as u32);
         }
@@ -571,7 +592,7 @@ impl HistorySearch {
             self.hits.extend_from_slice(&self.visible_hits.matches);
             self.candidates.extend_from_slice(&self.visible_candidates);
             for row in self.whole.start.max(self.known)..self.whole.end {
-                self.wraps.push(row, self.view_wraps.joined(row));
+                self.wraps.copy_row(&self.view_wraps, row);
             }
             self.known = self.known.max(self.whole.end);
             self.next = self.whole.end;
@@ -616,17 +637,21 @@ impl HistorySearch {
             }
             let line = segment.row(row - base);
             if row >= self.known {
-                self.wraps.push(row, line.soft_wrapped_from_previous());
+                self.wraps.read(row, line);
                 self.known = row + 1;
             }
             let start = self.wraps.unit(row).start;
+            if start == row && self.skipped_unit_differs(row) {
+                // When: skipped_unit_differs, this row changed what the unit above its cut can match.
+                self.reread(row - 1);
+                return true;
+            }
             if start == row {
                 self.close(row, segment);
                 self.open = Some(row);
             } else if self.open.is_none() {
                 // When: open is None but row continues unchanged history, read its unit from the start.
-                self.clean_end = self.clean_end.min(start);
-                self.rewind(start);
+                self.reread(row);
                 return true;
             }
             self.note(row, segment.stamp(row - base));
@@ -655,7 +680,8 @@ impl HistorySearch {
     // Settle the open unit, which ends before `end`. Its last rows are still in `segment`.
     fn close(&mut self, end: usize, segment: &SearchRows) {
         if let Some(open) = self.open.take() {
-            self.settle(open..end, |row| segment.row(row - segment.first()));
+            let context = self.wraps.context(&(open..end));
+            self.settle(open..end, context, |row| segment.row(row - segment.first()));
         }
     }
 
@@ -674,6 +700,29 @@ impl HistorySearch {
             }
         };
         self.prior.candidate_rows.binary_search(&((row + removed) as u32)).is_ok()
+    }
+
+    // Whether the unit above `row`, a unit start, was skipped as unchanged history although the
+    // character below its cut is not the one the prior scan saw there.
+    fn skipped_unit_differs(&self, row: usize) -> bool {
+        let Plan::Refresh { removed, .. } = self.plan else {
+            // When: plan is not Refresh, its literal never reads the text beside a unit.
+            return false;
+        };
+        if self.open.is_some() || self.settled == row || !self.wraps.joined(row) {
+            // When: the unit above is `open` or `settled`, or row starts a line, nothing above can differ.
+            return false;
+        }
+        let unit = self.wraps.unit(row - 1);
+        let before = unit.start + removed..unit.end + removed;
+        self.wraps.context(&unit).after != self.prior.wraps.context(&before).after
+    }
+
+    // Read the unit holding `row` from its start instead of keeping it as unchanged history.
+    fn reread(&mut self, row: usize) {
+        let start = self.wraps.unit(row).start;
+        self.clean_end = self.clean_end.min(start);
+        self.rewind(start);
     }
 
     // Return to `row`, a unit start, forgetting what was merged or gathered from there on.

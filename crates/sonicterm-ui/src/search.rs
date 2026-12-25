@@ -445,11 +445,14 @@ impl SearchState {
         true
     }
 
+    /// The focus a refresh keeps. One picked from a pending viewport is only for display: earlier
+    /// matches are not known yet, so the complete result chooses again.
+    fn settled_focus(&self) -> Option<MatchRange> {
+        self.pending_focus.or_else(|| self.current_match().filter(|_| !self.pending))
+    }
+
     fn focus_after_eviction(&self, same_screen: bool, removed: u64) -> Option<MatchRange> {
-        let mut hit = self
-            .pending_focus
-            .or_else(|| self.current_match())
-            .filter(|_| same_screen && !self.needs_rescan)?;
+        let mut hit = self.settled_focus().filter(|_| same_screen && !self.needs_rescan)?;
         let removed = u32::try_from(removed).ok()?;
         hit.row = hit.row.checked_sub(removed)?;
         hit.end_row -= removed;

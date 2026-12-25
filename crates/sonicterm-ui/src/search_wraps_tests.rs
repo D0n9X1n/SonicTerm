@@ -6,7 +6,7 @@ use super::*;
 fn units_cover_each_line_once_with_bounded_parts() {
     for evicted in [0, 1, 63, 100] {
         let continues = |row: usize| !matches!(row, 0 | 1 | 4 | 5 | 9 | 210 | 211);
-        let mut wraps = Wraps::new(evicted);
+        let mut wraps = Wraps::new(evicted, false);
         (0..215).for_each(|row| wraps.push(row, continues(row)));
         let mut row = 0;
         while row < 215 {
@@ -26,7 +26,7 @@ fn units_cover_each_line_once_with_bounded_parts() {
 /// document rows, so their results can be kept.
 #[test]
 fn eviction_moves_only_the_first_cut_of_a_long_line() {
-    let mut wraps = Wraps::new(0);
+    let mut wraps = Wraps::new(0, false);
     (0..400).for_each(|row| wraps.push(row, row != 0));
     let later = wraps.rebased(70, 400);
     assert_eq!(later.unit(0), 0..122);

@@ -219,6 +219,175 @@ fn moving_the_start_of_a_long_line_rescans_the_parts_that_moved() {
     }
 }
 
+/// The whole logical lines of `grid`, matched as one text each by an independent engine. A match
+/// that crosses a cut is not expected, so `None` means the line cannot be compared.
+fn whole_line_matches(grid: &Grid, pattern: &str) -> Option<Vec<MatchRange>> {
+    let regex = regex::Regex::new(pattern).unwrap();
+    let total = grid.scrollback_len() + usize::from(grid.rows);
+    let row_at = |row: usize| grid.row_at_abs(row as u64).unwrap();
+    let mut out: Vec<MatchRange> = Vec::new();
+    let mut start = 0;
+    while start < total {
+        let end = (start + 1..total)
+            .find(|&row| !row_at(row).soft_wrapped_from_previous())
+            .unwrap_or(total);
+        let (mut text, mut owner) = (String::new(), Vec::new());
+        for row in start..end {
+            for (col, cell) in row_at(row).iter().enumerate() {
+                if !cell.flags.contains(CellFlags::WIDE_CONT) {
+                    text.push(cell.ch);
+                    text.push_str(cell.extras().unwrap_or_default());
+                    let wide = cell.flags.contains(CellFlags::WIDE);
+                    owner.resize(
+                        text.len(),
+                        (row as u32, col as u16, col as u16 + 1 + u16::from(wide)),
+                    );
+                }
+            }
+        }
+        for hit in regex.find_iter(&text).filter(|hit| !hit.is_empty()) {
+            let ((row, col_start, _), (end_row, _, col_end)) =
+                (owner[hit.start()], owner[hit.end() - 1]);
+            let evicted = grid.scrollback_evicted();
+            if (evicted + u64::from(row)) / 64 != (evicted + u64::from(end_row)) / 64 {
+                return None;
+            }
+            match out.last_mut() {
+                Some(last) if (last.row, last.col_start) == (row, col_start) => {
+                    (last.end_row, last.col_end) = (end_row, col_end);
+                }
+                _ => out.push(across(row, col_start, end_row, col_end)),
+            }
+        }
+        start = end;
+    }
+    Some(out)
+}
+
+/// A cut is not an end of the line: `^`, `$` and word boundaries hold only where they hold in the
+/// whole line, for a fresh scan, a refresh and a worker.
+#[test]
+fn a_cut_in_a_long_line_is_not_a_line_or_word_boundary() {
+    let mut grid = Grid::new(4, 65);
+    write_text(&mut grid, &"a".repeat(4 * 65));
+    let find = |pattern: &str| find_regex_in_grid(&grid, pattern, true).unwrap();
+    assert_eq!(find("^a"), [MatchRange::on_row(0, 0, 1)]);
+    assert_eq!(find("a$"), [MatchRange::on_row(64, 3, 4)]);
+    assert_eq!(find(r"\ba"), [MatchRange::on_row(0, 0, 1)]);
+    assert_eq!(find(r"a\b"), [MatchRange::on_row(64, 3, 4)]);
+    assert_eq!(find(r"\Ba\B").len(), 4 * 65 - 2);
+}
+
+/// Lines of any length give the matches of one pass over the whole line, unless a match crosses a cut.
+#[test]
+fn long_lines_match_like_their_whole_text() {
+    let patterns = [
+        "^a",
+        "b$",
+        "^ab",
+        r"\bab",
+        r"a\b",
+        r"\Bb",
+        r"b\B",
+        "aab",
+        r"\b[ab]\b",
+        "^ |b $",
+        "(?m)^b",
+        "界$",
+    ];
+    let words = ["ab", "aab", "ba", "a界b", " b", "e\u{301}a", "b ", "a"];
+    let mut compared = 0;
+    for seed in 0..150 {
+        let mut dice = Dice(seed * 104_729 + 3);
+        let mut grid = Grid::new(2 + dice.roll(5) as u16, 3);
+        grid.set_scrollback_limit([60, 170, 900][dice.roll(3) as usize]);
+        for _ in 0..3 {
+            (0..dice.roll(500)).for_each(|_| write_text(&mut grid, words[dice.roll(8) as usize]));
+            grid.carriage_return();
+            grid.linefeed();
+        }
+        for pattern in patterns {
+            if let Some(expected) = whole_line_matches(&grid, pattern) {
+                compared += 1;
+                assert_eq!(
+                    find_regex_in_grid(&grid, pattern, true).unwrap(),
+                    expected,
+                    "seed {seed} {pattern:?}"
+                );
+            }
+        }
+    }
+    assert!(compared > 900, "only {compared} cases were comparable");
+}
+
+/// The character across a cut decides a boundary, so changing it rematches the unchanged part on
+/// the other side: below the cut, above it, and above it when that part is history.
+#[test]
+fn a_change_across_a_cut_rematches_the_unchanged_part() {
+    let check = |pattern: &str, mut grid: Grid, edit: &dyn Fn(&mut Grid)| {
+        let mut direct = SearchState::new();
+        let mut worker = SearchState::new();
+        worker.defer_history(true);
+        for field in [&mut direct, &mut worker] {
+            field.mode = SearchMode::Regex;
+            field.set_query(pattern, &grid);
+        }
+        finish_deferred(&mut worker, &mut grid, None);
+        let before = direct.matches.clone();
+        edit(&mut grid);
+        direct.maybe_refresh_for_revision(&grid);
+        finish_deferred(&mut worker, &mut grid, None);
+        let expected = fresh(&grid, &direct);
+        assert_ne!(expected, before, "{pattern} depends on the edited character");
+        assert_eq!(direct.matches, expected, "{pattern}");
+        assert_eq!(worker.matches, expected, "{pattern}");
+    };
+    let filled = |rows: u16, count: usize| {
+        let mut grid = Grid::new(4, rows);
+        grid.set_scrollback_limit(1000);
+        write_text(&mut grid, &"a".repeat(4 * count));
+        grid
+    };
+    // Row 63 is above the cut and row 64 below it. An edit of the last column also ends the wrap.
+    check(r"a\b", filled(130, 130), &|grid| {
+        grid.goto(64, 0);
+        write_text(grid, " ");
+    });
+    check(r"\b\w+", filled(130, 130), &|grid| {
+        let row = grid.row_mut(63);
+        row[3].ch = ' ';
+    });
+    // The history part ends its line at the cut until later output continues it.
+    check("a$", filled(2, 128), &|grid| write_text(grid, "aaaaa"));
+}
+
+/// A provisional viewport cannot decide the focus: the earlier match that a completed scan finds
+/// is selected, however many provisional results were shown first.
+#[test]
+fn provisional_results_do_not_decide_the_final_focus() {
+    let mut grid = grid_with_lines(6, 2, &["abcDEFghi", "EFg"]);
+    let view = grid.freeze_view(Some(1));
+    let mut seed = SearchState::new();
+    seed.defer_history(true);
+    seed.set_query("EFg", &grid);
+    let mut scan = HistorySearch::new(&seed, &view);
+    let provisional = scan.visible(&view, || false).unwrap();
+    assert!(provisional.history_pending());
+    while scan.has_work() {
+        let (first, limit) = scan.next_range().unwrap();
+        let loan = grid.freeze_search_rows(&view, first, limit).unwrap();
+        assert!(scan.consume(&loan, || false));
+    }
+    let finished = scan.finish();
+    assert_eq!(finished.matches, [across(0, 4, 1, 1), MatchRange::on_row(2, 0, 3)]);
+    for shown in 0..3 {
+        let mut field = seed.clone();
+        (0..shown).for_each(|_| assert!(field.adopt_prepared(&provisional, 1)));
+        assert!(field.adopt_prepared(&finished, 1));
+        assert_eq!(field.current, Some(0), "after {shown} provisional results");
+    }
+}
+
 /// A small deterministic generator, so a failure names the seed that repeats it.
 struct Dice(u64);
 
@@ -271,7 +440,7 @@ fn disturb(grid: &mut Grid, dice: &mut Dice) {
 #[test]
 fn random_edits_keep_every_incremental_scan_equal_to_a_fresh_scan() {
     let queries = ["a", "aa", "aab", "ba", "b", "界b", "aba", "é"];
-    let patterns = ["^a+", "b+a*$", r"\bab", "a+b?", "(aab)+", "界|b "];
+    let patterns = ["^a+", "b+a*$", r"\bab", "a+b?", "(aab)+", "界|b ", "^b", "a$", r"a\b", r"\Ba"];
     for seed in 0..400 {
         let mut dice = Dice(seed * 7919 + 1);
         let mut grid = Grid::new(3 + dice.roll(6) as u16, 2 + dice.roll(5) as u16);
