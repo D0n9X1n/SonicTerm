@@ -13,12 +13,9 @@ PERF_WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows"
 # The harness's scenario catalogue, the source `--list` prints; every variant a profile names must be in it.
 SCENARIO_CATALOGUE = (Path(__file__).resolve().parent.parent / "crates" / "sonicterm-app" / "examples"
                       / "perf_scenarios" / "scenarios.rs")
-# The plan's and the result's eligibility: a manual run, or a `perf` or `perf-full` pull request whose event is not
-# another label.
-ELIGIBILITY = ("github.event_name == 'workflow_dispatch' || ((contains(github.event.pull_request.labels.*.name, 'perf') || "
-               "contains(github.event.pull_request.labels.*.name, 'perf-full')) && "
-               "(github.event.action != 'labeled' || github.event.label.name == 'perf' || "
-               "github.event.label.name == 'perf-full'))")
+# The plan's and the result's eligibility: a manual run, or the `perf` or `perf-full` label being added.
+ELIGIBILITY = ("github.event_name == 'workflow_dispatch' || github.event.label.name == 'perf' || "
+               "github.event.label.name == 'perf-full'")
 PERF_JOBS = ("plan", "compare-macos", "compare-windows", "compare-linux", "perf-result")
 # Only these matrix jobs feed the aggregate; the fixed Linux comparison reports independently.
 COMPARISON_JOBS = ("compare-macos", "compare-windows")

@@ -741,3 +741,18 @@ fn an_oversize_chrome_glyph_is_noted_missing_and_advances() {
     assert!(run.glyphs.is_empty(), "it draws no tile");
     assert!(run.width_px > 0.0, "the pen still advances");
 }
+
+/// Every byte of a character names that character, and a byte past the text names the last one, so a
+/// cluster never takes its neighbor's color or cell.
+#[test]
+fn a_cluster_byte_names_the_character_that_holds_it() {
+    let text = "a\u{e9}\u{4f60}\u{1f600}b";
+    let holders =
+        text.chars().flat_map(|character| std::iter::repeat_n(character, character.len_utf8()));
+    for (byte, character) in holders.enumerate() {
+        assert_eq!(cluster_lead_char(text, byte), character, "byte {byte}");
+    }
+    assert_eq!(cluster_lead_char(text, text.len()), 'b');
+    assert_eq!(cluster_lead_char(text, text.len() + 9), 'b');
+    assert_eq!(cluster_lead_char("", 0), ' ');
+}

@@ -3609,6 +3609,7 @@ dependencies = [
  "notify-rust",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-core-services",
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
  "objc2-user-notifications 0.3.2",
@@ -3641,6 +3642,7 @@ dependencies = [
  "ureq",
  "wgpu",
  "windows",
+ "windows-sys 0.61.2",
  "winit",
  "x11rb",
 ]

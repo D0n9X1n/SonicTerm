@@ -298,7 +298,8 @@ jobs:
 
   package-mac:
     name: Package macOS dmg
-    runs-on: macos-15
+    # It downloads, checks and uploads files, so it needs no macOS runner.
+    runs-on: ubuntu-latest
     needs: [build-mac-x86_64, build-mac-aarch64]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

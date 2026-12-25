@@ -28,8 +28,8 @@ python3 scripts/local-gate.py
 | --- | --- | --- | --- | --- | --- |
 | `pty-close-baseline` | `cargo test -p sonicterm-app --lib pty_close_baseline -- --ignored --nocapture` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-tests-runtime`、`linux-core` |
 | `source-size` | `python3 scripts/check-source-size.py` | macOS、Windows、Linux | `local` | `python` | `tooling` |
-| `fmt` | `cargo fmt --all --check` | macOS、Windows、Linux | `local` | `rust` | `macos-core`、`windows-checks`、`linux-core` |
-| `clippy` | `cargo clippy --workspace --all-targets -- -D warnings` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-checks`、`linux-core` |
+| `fmt` | `cargo fmt --all --check` | macOS、Windows、Linux | `local` | `rust` | `macos-core`、`windows-checks`、`linux-static` |
+| `clippy` | `cargo clippy --workspace --all-targets -- -D warnings` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-checks`、`linux-static` |
 | `app-library-clippy` | `cargo clippy --locked -p sonicterm-app --lib -- -D warnings` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-checks`、`linux-core` |
 | `perf-scenarios-counters-clippy` | `cargo clippy --locked -p sonicterm-app --example perf_scenarios --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim -- -D warnings` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-checks`、`linux-core` |
 | `perf-scenarios-frame-texture-clippy` | `cargo clippy --locked -p sonicterm-app --example perf_scenarios --features perf-frame-texture -- -D warnings` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-checks`、`linux-core` |
@@ -37,8 +37,8 @@ python3 scripts/local-gate.py
 | `perf-scenarios-presented-echo-clippy` | `cargo clippy --locked -p sonicterm-app --lib --example perf_scenarios --features perf-presented-echo -- -D warnings` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-checks`、`linux-core` |
 | `perf-scenarios-harness-api-clippy` | `python3 scripts/harness-target.py --cfgs perf_atlas_retry_api,perf_s10_attribution_api,perf_completeness_api,perf_dispatch_timeline_api,perf_echo_timeline_api,perf_guard_spans_api,perf_taskbar_progress_api -- cargo clippy --locked -p sonicterm-app --example perf_scenarios --all-targets --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim -- -D warnings` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-checks`、`linux-core` |
 | `perf-scenarios-harness-api-echo-trace-clippy` | `python3 scripts/harness-target.py --cfgs perf_atlas_retry_api,perf_s10_attribution_api,perf_completeness_api,perf_dispatch_timeline_api,perf_echo_timeline_api,perf_guard_spans_api,perf_taskbar_progress_api -- cargo clippy --locked -p sonicterm-app --example perf_scenarios --all-targets --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim,perf-echo-trace -- -D warnings` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-checks`、`linux-core` |
-| `doc` | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-checks`、`linux-core` |
-| `doc-resource-features` | `RUSTDOCFLAGS="-D warnings" cargo doc -p sonicterm-resource --all-features --no-deps` | macOS、Windows、Linux | `local` | `rust` | `linux-core` |
+| `doc` | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-checks`、`linux-static` |
+| `doc-resource-features` | `RUSTDOCFLAGS="-D warnings" cargo doc -p sonicterm-resource --all-features --no-deps` | macOS、Windows、Linux | `local` | `rust` | `linux-static` |
 | `authored-comments` | `bash scripts/check-authored-rust-comments.sh` | macOS、Windows、Linux | `local` | `bash` | `tooling`、`windows-checks`、`linux-core` |
 | `script-identifiers` | `bash scripts/check-script-identifiers.sh` | macOS、Windows、Linux | `local` | `bash` | `tooling`、`windows-checks`、`linux-core` |
 | `history-references` | `bash scripts/check-history-references.sh` | macOS、Windows、Linux | `local` | `bash` | `tooling`、`windows-checks`、`linux-core` |
@@ -53,7 +53,7 @@ python3 scripts/local-gate.py
 | `workspace-crates` | `bash scripts/check-workspace-crates.sh` | macOS、Windows、Linux | `local` | `rust`、`native`、`bash` | `macos-core`、`windows-tests-workspace`、`linux-core` |
 | `doctests` | `cargo test --workspace --doc --no-fail-fast` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-tests-workspace`、`linux-core` |
 | `perf-scenarios-tests` | `cargo test --locked -p sonicterm-app --example perf_scenarios` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-tests-harness`、`linux-core` |
-| `perf-scenarios-counters-tests` | `cargo test --locked -p sonicterm-app --example perf_scenarios --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-tests-harness`、`linux-core` |
+| `perf-scenarios-counters-tests` | `cargo test --locked -p sonicterm-app --example perf_scenarios --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim` | macOS、Windows、Linux | `local` | `rust`、`native` | `windows-tests-harness`、`linux-core` |
 | `glyph-atlas-working-set` | `cargo test --locked -p sonicterm-app --example perf_scenarios glyph_atlas_working_set -- --ignored --nocapture` | macOS、Windows | `local` | `rust`、`native` | `macos-core`、`windows-glyph-oracle` |
 | `perf-scenarios-frame-texture-tests` | `cargo test --locked -p sonicterm-app --example perf_scenarios --features perf-frame-texture` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-tests-harness-features`、`linux-core` |
 | `perf-scenarios-echo-trace-tests` | `cargo test --locked -p sonicterm-app --example perf_scenarios --features perf-echo-trace` | macOS、Windows、Linux | `local` | `rust`、`native` | `macos-core`、`windows-tests-harness-features`、`linux-core` |
@@ -946,8 +946,8 @@ flowchart LR
   windows --> result
 ```
 
-- `plan`（`Plan the comparison`，`ubuntu-latest`）只在符合条件的事件下运行：手动运行，或带 `perf` 或
-  `perf-full` 标签、且事件不是另加一个标签的 pull request。它只解析一次 base 与 head SHA：pull request 用其 merge base
+- `plan`（`Plan the comparison`，`ubuntu-latest`）只在符合条件的事件下运行：手动运行，或给 pull request 添加
+  `perf` 或 `perf-full` 标签。push 不启动任何对比，因为每次对比都要占用 runner 数小时：要测量新的 head，请移除该标签再重新添加。它只解析一次 base 与 head SHA：pull request 用其 merge base
   与 head，短运行；手动运行用上一个 release tag 与所选 tag，完整时长。在 `v*` tag 以外的 ref 上手动运行会在此失败，不会构建任何东西。手动运行选择 `release` 配置，带 `perf-full` 的 pull request
   选择 `full`，其他符合条件的 pull request 选择 `core`。`python3 scripts/perf_shards.py <profile>` 检查整个分区文件并输出
   这两个矩阵；违反任何规则的文件会让 plan 失败，因此没有 runner 会构建任何东西。
@@ -963,8 +963,7 @@ flowchart LR
   `perf-result` 不等待它，也不能证明它通过。
 - `perf-result` 只依赖 `plan`、`compare-macos` 与 `compare-windows`，在同样的触发条件下以 `always()` 运行，并自己读取该条件，因此被跳过的 plan
   从不能让它通过。它不 checkout，也不使用任何 action：只有一个内联步骤，仅当这三个依赖都成功时才通过。只有
-  符合条件的运行把它命名为 `Performance comparison result`；不符合条件的运行（例如给带 `perf` 标签的 pull request 再加一个
-  标签）会跳过每个 job。GitHub 从不求值被跳过 job 的 `name:`，因此它的结果检查显示原始的名称表达式（其中同时引用
+  符合条件的运行把它命名为 `Performance comparison result`；不符合条件的运行（例如添加任何其他标签）会跳过每个 job。GitHub 从不求值被跳过 job 的 `name:`，因此它的结果检查显示原始的名称表达式（其中同时引用
   `Performance comparison result` 与 `Performance comparison result (not run)`），从不显示真正的名称。
 - 首个 release 没有更早的 tag：plan 不解析出 base，但仍输出 release 矩阵。矩阵 job 跳过对比、summary 与证据，
   和 plan 与结果 job 一样成功。Linux job 被跳过。
@@ -990,8 +989,8 @@ harness API cfg 关闭而被声明为两侧都不可用的诊断，它不运行�
 
 | 配置 | 时机 | 对比 | 对比 job | 运行 | Release profile | 时长 |
 | --- | --- | --- | --- | --- | --- | --- |
-| `core` | 带 `perf` 标签的 pull request：加上该标签时，以及标签存在期间的每次 push | merge base 与 head | 2 个 macOS、3 个 Windows | `--short --runs 5 --counters --counters-runs 1`，无 lap | 两个 ref 都关闭 LTO、使用 16 个 codegen unit | 从运行创建起 25 分钟内，包含排队时间 |
-| `full` | 带 `perf-full` 标签的 pull request，事件相同 | merge base 与 head | 3 个 macOS、3 个 Windows、1 个 Linux（有 base 时运行 `full-software`） | macOS/Windows：`--short --runs 5 --counters --counters-runs 2`，S9 的 lap 组用 `--laps-runs 2`；Linux：`--short --runs 2 --scenario S2 S3 S7` | 两个 ref 都关闭 LTO、使用 16 个 codegen unit | 从运行创建起 60 分钟内，包含排队时间 |
+| `core` | 给 pull request 添加 `perf` | merge base 与 head | 2 个 macOS、3 个 Windows | `--short --runs 5 --counters --counters-runs 1`，无 lap | 两个 ref 都关闭 LTO、使用 16 个 codegen unit | 从运行创建起 25 分钟内，包含排队时间 |
+| `full` | 给 pull request 添加 `perf-full`，或给已带 `perf-full` 的 pull request 添加 `perf` | merge base 与 head | 3 个 macOS、3 个 Windows、1 个 Linux（有 base 时运行 `full-software`） | macOS/Windows：`--short --runs 5 --counters --counters-runs 2`，S9 的 lap 组用 `--laps-runs 2`；Linux：`--short --runs 2 --scenario S2 S3 S7` | 两个 ref 都关闭 LTO、使用 16 个 codegen unit | 从运行创建起 60 分钟内，包含排队时间 |
 | `release` | 在 release tag 上手动运行 | 上一个 release tag 与该 tag | 4 个 macOS、4 个 Windows | 完整时长，`--runs 3`，`--counters-scenario <所列变体> --counters-runs 2`，S9 的 lap 组用 `--laps-runs 2` | 发布用的 profile | 可能数小时；每个 job 保持在 GitHub 的 6 小时上限之内 |
 
 推送 tag 从不启动 release 对比，因为它的 job 会占用发布所需的 macOS runner。请在发布完成后，且改动需要完整时长的数据时启动：

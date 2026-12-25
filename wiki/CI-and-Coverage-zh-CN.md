@@ -15,9 +15,9 @@ SHA 区分的 group，且不会在运行中被取消，因此后续合并不能�
 重跑通过的失败属于偶发，pull request 记录两次结果。只有能复现、且原因追溯到代码缺陷的失败才修复并提
 issue；仅因 runner 负载或时序失败的测试不算代码缺陷。
 
-`.github/workflows/perf.yml`（`Performance comparison`）单独运行，且不是必需的 job。带 `perf` 标签的
-pull request 运行 `core` 配置，在从运行创建起的 25 分钟内（包含排队时间）测量一张快速的前后对比表；带 `perf-full` 标签的
-pull request 在 60 分钟内运行每个 pull request 变体；发布对比只在有人手动启动时运行。三个配置都在 GitHub 托管的
+`.github/workflows/perf.yml`（`Performance comparison`）单独运行，且不是必需的 job。push 从不启动它。给 pull request 添加 `perf` 标签会
+运行 `core` 配置，在从运行创建起的 25 分钟内（包含排队时间）测量一张快速的前后对比表；添加 `perf-full` 标签，
+或给已带 `perf-full` 的 pull request 添加 `perf` 标签，则在 60 分钟内运行每个 pull request 变体；发布对比只在有人手动启动时运行。三个配置都在 GitHub 托管的
 macOS 与 Windows runner 上运行，两个平台都运行帧计数器组。`plan` 只解析一次 base 与 head，并从
 `scripts/perf-shards.json` 输出这两个矩阵。每个对比 job 在自己的 runner 上构建两个 ref，并传入
 `--require-base`，因此无法构建或测量的 base 会让该 job 失败。
@@ -32,8 +32,8 @@ macOS 与 Windows runner 上运行，两个平台都运行帧计数器组。`pla
 [开发与发布](Development-and-Release-zh-CN#ci-能测量什么)。
 
 `.github/workflows/pane-snapshot.yml`（`Pane snapshot comparison`）是单独按需启用的检查。
-给同仓库的 pull request 添加 `perf-pane-snapshot` 标签时运行。保留该标签并推送新 head 时也会运行。
-来自 fork 的 pull request、无关标签事件和发布 tag 不触发测量。规划步骤核对 pull request 的 head
+只在给同仓库的 pull request 添加 `perf-pane-snapshot` 标签时运行；要测量新的 head，请移除该标签再重新添加。
+push、来自 fork 的 pull request、无关标签事件和发布 tag 不触发测量。规划步骤核对 pull request 的 head
 和固定的 `v1.5.8` 基准。18 个测量任务各自在一个平台上测量一种窗格数，最多同时运行三个。
 每个任务都上传本次尝试的证据，包括失败的尝试。汇总任务再次核对 head，仅读取同一次运行、同一次
 尝试的证据。证据缺失或无效、任务失败或指标未达标都不能通过。该工作流不替代两个常规对比配置。
@@ -92,11 +92,12 @@ Watcher 运行期间，主 agent 只在基于当前默认分支的独立 worktre
 都使用 `if: always()`，且只接受显式 `success`，因此任一 shard 失败、取消或跳过都不会变成
 成功的必需检查。
 
-macOS core shard 在 Cargo 缓存恢复后先测量真实 PTY 关闭基线，再运行 Rust 检查、严格 Rustdoc、
+macOS core shard 只在 Ubuntu 的 `linux-static` job 通过后才启动，因此在每个主机上都会使格式、Clippy 或 Rustdoc 失败的代码
+不会占用 macOS runner。它在 Cargo 缓存恢复后先测量真实 PTY 关闭基线，再运行 Rust 检查、严格 Rustdoc、
 一次性 workspace 测试 gate、workspace doctest、host probe、macOS 专属进程组监管测试与真实
 resource baseline 采集。它还在 workspace doctest 之后，单独运行被忽略的原生文件复制粘贴测试，
 不与 workspace 测试同时访问通用粘贴板。`macos-core` 在性能场景 smoke 之后运行场景测试、各 feature 与 harness API
-变体以及字形图集工作集检查。原生粘贴测试必须实际运行，不能跳过；本地运行的明确
+变体以及字形图集工作集检查。计数器测试是唯一的例外：那里的回显追踪与 harness API 测试已经启用计数器和两个 hook。原生粘贴测试必须实际运行，不能跳过；本地运行的明确
 许可方式见[本地 Gate](Local-Gate-zh-CN)。必需的 `tooling` job 在 Ubuntu 上运行 Rust 版本、raw-exit、window-owner、
 工作流供应链、注释与脚本标识符检查，以及发布说明、Wiki 发布、资源清单、soak 和资源基线脚本测试。
 这些命令仍是各支持主机的本地 gate；既有 macOS 汇总要求 tooling 成功，因此没有检查变为可选。
@@ -220,9 +221,10 @@ resource-baseline 采集器同样输出并刷新每条命令的开始/结束进�
 ### Ubuntu 22.04
 
 稳定的 `ubuntu 22.04 / workspace, packages, X11, Wayland` 汇总 job 同时依赖
-`linux-core`、`linux-coverage` 与 `linux-packages`，并使用与 macOS、Windows 相同的 fail-closed 结果检查。
+`linux-static`、`linux-core`、`linux-coverage` 与 `linux-packages`，并使用与 macOS、Windows 相同的 fail-closed 结果检查。
+static shard 运行 format、workspace Clippy 与 Rustdoc（包括带 `test-util` feature 的 `sonicterm-resource`）；`macos-core` 等待它完成。
 core shard 安装 Linux 编译依赖，并为 GPU 测试和 adapter probe 安装 Vulkan/lavapipe，
-在 Cargo 缓存恢复后测量真实 PTY 关闭基线，随后运行 format、Clippy、Rustdoc（包括带 `test-util` feature 的 `sonicterm-resource`）、一次性
+在 Cargo 缓存恢复后测量真实 PTY 关闭基线，随后运行 App 库与场景 harness 的 lint、一次性
 workspace 测试、doctest、第一方注释、脚本标识符、exit、Rust 版本、window-owner、工作流供应链、Linux package、
 release-asset、release-note 与 Wiki publisher gate。
 

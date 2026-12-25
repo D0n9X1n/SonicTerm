@@ -118,6 +118,9 @@ jobs:
 
   macos-core:
     name: macOS core gates
+    # Formatting, Clippy and rustdoc failures are the same on every host, so they stop on Linux first instead
+    # of holding a macOS runner.
+    needs: [linux-static]
     runs-on: macos-15
     env:
       # Fail instead of building FreeType without HVF, and fail the PingFang render test instead of skipping.
@@ -212,14 +215,12 @@ jobs:
       - name: Verify native copied-file paste on macOS
         run: cargo test --locked -p sonicterm-app --lib app::misc::clipboard::misc_clipboard_native_macos_tests::native_pasteboard_paste_action_reaches_real_pty -- --exact --ignored --nocapture
 
+      # `--workspace` reuses the test binaries just built; `-p sonicterm-gpu` alone would compile them again.
       - name: Report host window capability
-        run: cargo test -p sonicterm-gpu --test ci_host_capability_probe -- --nocapture
+        run: cargo test --workspace --test ci_host_capability_probe -- --nocapture
 
       - name: Report host adapter classification
-        run: cargo test -p sonicterm-gpu --test ci_adapter_classification_probe -- --nocapture
-
-      - name: Report renderer churn baseline
-        run: cargo test -p sonicterm-gpu --test renderer_churn_baseline -- --nocapture
+        run: cargo test --workspace --test ci_adapter_classification_probe -- --nocapture
 
       - name: Verify frozen PTY feasibility evidence
         shell: bash
@@ -259,11 +260,10 @@ jobs:
       - name: Require macOS perf scenario smoke
         run: python3 scripts/perf-compare.py --smoke
 
+      # The counters suite runs on Linux and Windows only: the echo trace suite turns the counters on without
+      # the API cfgs, the API cfg suite turns on the counters and both hooks, and no other code reads the hooks.
       - name: Run scenario harness unit tests
         run: cargo test --locked -p sonicterm-app --example perf_scenarios
-
-      - name: Run scenario harness unit tests with frame counters
-        run: cargo test --locked -p sonicterm-app --example perf_scenarios --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim
 
       - name: Measure the glyph atlas working set
         run: cargo test --locked -p sonicterm-app --example perf_scenarios glyph_atlas_working_set -- --ignored --nocapture
@@ -1278,6 +1278,54 @@ jobs:
           retention-days: 90
           if-no-files-found: error
 
+  # What fails the same way on every host. macos-core waits for it, and it is short, so it holds only these.
+  linux-static:
+    name: Ubuntu static gates
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    env:
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: safe.directory
+      GIT_CONFIG_VALUE_0: ${{ github.workspace }}
+    steps:
+      - name: Install runner and native dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config python3 \
+            libcairo2-dev libfontconfig1-dev libwayland-dev libx11-dev \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-0 \
+            mesa-vulkan-drivers libvulkan1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+
+      - name: Restore Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ${{ env.CI_CACHE_NAMESPACE }}-linux-ubuntu-22.04
+          add-job-id-key: false
+          cache-workspace-crates: false
+          save-if: false
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Check public Rustdoc
+        run: |
+          RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+          RUSTDOCFLAGS="-D warnings" cargo doc -p sonicterm-resource --all-features --no-deps
+
   linux-core:
     name: Ubuntu core gates
     runs-on: ubuntu-latest
@@ -1318,12 +1366,6 @@ jobs:
       - name: Measure PTY close baseline
         run: cargo test -p sonicterm-app --lib pty_close_baseline -- --ignored --nocapture
 
-      - name: Check formatting
-        run: cargo fmt --all --check
-
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
       # The workspace lint enables sonicterm-app's test-support feature through its self dev-dependency;
       # this lints the library as release binaries compile it, with every gated test hook absent.
       - name: Lint the app library without test support
@@ -1355,11 +1397,6 @@ jobs:
       # adapter, which needs both the feature and its cfg.
       - name: Lint perf scenarios with the harness API cfgs and the echo trace
         run: python3 scripts/harness-target.py --cfgs perf_atlas_retry_api,perf_s10_attribution_api,perf_completeness_api,perf_dispatch_timeline_api,perf_echo_timeline_api,perf_guard_spans_api,perf_taskbar_progress_api -- cargo clippy --locked -p sonicterm-app --example perf_scenarios --all-targets --features perf-counters,perf-hook-checkpoint-memory,perf-hook-trim,perf-echo-trace -- -D warnings
-
-      - name: Check public Rustdoc
-        run: |
-          RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
-          RUSTDOCFLAGS="-D warnings" cargo doc -p sonicterm-resource --all-features --no-deps
 
       - name: Run workspace unit and integration tests
         run: bash scripts/check-workspace-crates.sh
@@ -1528,16 +1565,17 @@ jobs:
   linux:
     name: ubuntu 22.04 / workspace, packages, X11, Wayland
     runs-on: ubuntu-latest
-    needs: [linux-core, linux-coverage, linux-packages]
+    needs: [linux-static, linux-core, linux-coverage, linux-packages]
     if: always()
     steps:
       - name: Verify Ubuntu shards
         shell: bash
         env:
+          STATIC: ${{ needs.linux-static.result }}
           CORE: ${{ needs.linux-core.result }}
           COVERAGE: ${{ needs.linux-coverage.result }}
           PACKAGES: ${{ needs.linux-packages.result }}
         run: |
-          for result in "$CORE" "$COVERAGE" "$PACKAGES"; do
+          for result in "$STATIC" "$CORE" "$COVERAGE" "$PACKAGES"; do
             test "$result" = "success"
           done

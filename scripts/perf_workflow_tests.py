@@ -340,7 +340,7 @@ class ComparisonRunTests(unittest.TestCase):
 
     def test_linux_failure_publishes_evidence_without_failing_the_aggregate(self):
         # A failed comparison must fail its own job, but the aggregate still reads only the two matrices and plan.
-        github = perf_workflow_fixture.pull_request_github("synchronize", ["perf-full"])["github"]
+        github = perf_workflow_fixture.pull_request_github("labeled", ["perf-full"], "perf-full")["github"]
         github["run_attempt"] = "2"
         with tempfile.TemporaryDirectory() as temp:
             simulator = PushSimulator(perf_workflow_fixture.load_perf_workflow(), Path(temp), "previous",

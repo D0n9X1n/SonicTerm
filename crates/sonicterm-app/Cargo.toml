@@ -122,6 +122,10 @@ sonicterm-app = { workspace = true, features = ["test-support"] }
 pollster.workspace = true
 # The shared real-ConPTY protocol fixture the Windows app smoke drives a pane through.
 sonicterm-io = { workspace = true, features = ["test-support"] }
+# The workspace test build unifies every member's dependency features. This entry and the platform
+# entries below ask for the same ones, so `-p sonicterm-app` tests and examples reuse its artifacts
+# instead of compiling the font, GPU and UI crates a second time. Release builds ignore them.
+sonicterm-resource = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 # The close baseline identifies only its own console hosts and shell descendants from a native snapshot.
@@ -133,12 +137,33 @@ windows = { workspace = true, features = [
     "Win32_System_Memory",
     "Win32_System_StationsAndDesktops",
     "Win32_System_Threading",
+    # Shared with the workspace test build.
+    "Win32_Graphics_Dwm",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_SystemServices",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+] }
+# Named only to share its features with the workspace test build.
+windows-sys = { version = "0.61", features = [
+    "Win32_Globalization",
+    "Win32_Graphics_Dwm",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemServices",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # The native pasteboard acceptance test publishes file URLs beside competing text in one item.
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSURL"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSPasteboardItem"] }
+# The default features are the ones the workspace test build uses.
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSString", "NSURL", "objc2-core-services"] }
+objc2-app-kit = { version = "0.3", features = ["NSPasteboard", "NSPasteboardItem"] }
+objc2-core-services = "0.3"
 
 [features]
 # Marks that this tree's App has the frame-counter API; only the perf_scenarios example reads

@@ -101,6 +101,39 @@ fn missing_fallback_replaces_a_nonzero_multibyte_cluster_without_panicking() {
         replacements.iter().map(|glyph| u16::from(glyph.num_cells)).sum::<u16>(),
         UnicodeWidthStr::width("\u{1f600}\u{fe0e}") as u16
     );
+    // The stale face failed before every font was tried, so nothing is known to be missing.
+    assert_eq!(no_glyphs, []);
+}
+
+#[test]
+fn a_replacement_between_two_ranges_loses_no_missing_character() {
+    // Shaping a replacement reports into the same list as the text around it, so each must keep the
+    // other's characters: fallback discovery loads fonts only for what the list holds.
+    let mut no_glyphs = Vec::new();
+    for text in ["a\u{1f600}", "??", "a\u{1f600}", "a\u{1f600}", "\u{1f600}", "??"] {
+        record_missing_text(&mut no_glyphs, text);
+        assert!(text.chars().all(|character| no_glyphs.contains(&character)), "{text:?}");
+    }
+    assert_eq!(no_glyphs.iter().collect::<String>(), "a\u{1f600}??a\u{1f600}??");
+}
+
+#[test]
+fn a_text_with_many_unresolved_ranges_is_reported_missing_once() {
+    // Resolved letters split the text into separate unresolved ranges; each reports the whole text.
+    let base = ParsedFont::from_locator(&bundled_font_handle()).unwrap();
+    let config = config::ConfigHandle::new(config::Config::default());
+    let shaper = HarfbuzzShaper::new(&config, &[base], 1).unwrap();
+    let mut no_glyphs = vec!['z'];
+    let mut shape = |text: &str| {
+        shaper
+            .shape(text, 12.0, 96, &mut no_glyphs, None, Direction::LeftToRight, None, None)
+            .unwrap();
+        no_glyphs.iter().collect::<String>()
+    };
+
+    // An earlier text stays recorded, and a different one is still added.
+    assert_eq!(shape("a\u{1f600}b\u{1f601}c\u{1f602}"), "za\u{1f600}b\u{1f601}c\u{1f602}");
+    assert_eq!(shape("\u{1f603}"), "za\u{1f600}b\u{1f601}c\u{1f602}\u{1f603}");
 }
 
 /// The on-disk face at `path`, face 0.

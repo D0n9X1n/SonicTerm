@@ -262,7 +262,7 @@ _MACOS_RELEASE_BUILD = "cargo build --release -p sonicterm-mac"
 
 
 def macos_smoke_ci_problems(workflow: str) -> list[str]:
-    """Keep the native smokes and all harness tests mandatory on Apple Silicon."""
+    """Keep the native smokes and the harness suites the table assigns to Apple Silicon mandatory there."""
     job = "macos-core"
     body = _job_body(workflow, job)
     if body is None:
@@ -274,8 +274,8 @@ def macos_smoke_ci_problems(workflow: str) -> list[str]:
             or re.search(r"macos-[\w.-]*intel", workflow)):
         problems.append("ordinary macOS CI requires Apple Silicon; Intel is release-only")
     harness = tuple(gate_harness.command_text(step) for step in gate_catalog.STEPS
-                    if (step.id.startswith("perf-scenarios-") and step.id.endswith("-tests"))
-                    or step.id == "glyph-atlas-working-set")
+                    if job in step.ci_jobs and ((step.id.startswith("perf-scenarios-") and step.id.endswith("-tests"))
+                                                or step.id == "glyph-atlas-working-set"))
     positions: dict[str, int] = {}
     for command in (*_MACOS_SMOKE_GATES, *harness, _MACOS_RELEASE_BUILD):
         index = _mandatory_step_index(body, job, command, problems)

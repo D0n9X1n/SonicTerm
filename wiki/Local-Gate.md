@@ -536,13 +536,14 @@ macOS execution, and a direct example invocation without `--run` is not acceptan
 `windows-tests-harness` and `linux-core`, because the `cargo test --workspace --lib --bins --tests` that
 `workspace-crates` runs builds no example: `perf_scenarios` is declared `test = false`, so only its
 named steps build and run it, once each. `perf-scenarios-counters-tests` runs the same tests with
-`--features perf-counters` in the same jobs, and `perf-scenarios-counters-clippy` lints the example
-with the feature wherever `clippy` runs (`macos-core`, `windows-checks` and `linux-core`), so the
+`--features perf-counters` in the same Windows and Linux jobs; in `macos-core` the echo-trace and harness-API
+suites cover the counters and both hooks instead. `perf-scenarios-counters-clippy` lints the example
+with the feature on every platform (`macos-core`, `windows-checks` and `linux-core`), so the
 counter code is built, tested and linted on every host. `perf-scenarios-frame-texture-tests` and
 `perf-scenarios-frame-texture-clippy` do the same with `--features perf-frame-texture`, which compiles
 in the harness's frame-texture reading. On Windows the feature tests run in the
-`windows-tests-harness-features` shard instead, consuming the exact-run `windows-glyph-oracle` artifact, so CI runs each
-feature's tests exactly once per platform rather than in the plain tests' job.
+`windows-tests-harness-features` shard instead, consuming the exact-run `windows-glyph-oracle` artifact, so CI runs these
+features' tests exactly once per platform rather than in the plain tests' job.
 
 `perf-scenarios-presented-echo-clippy` and `perf-scenarios-presented-echo-tests`
 lint and test both the App library and `perf_scenarios` with `perf-presented-echo`.

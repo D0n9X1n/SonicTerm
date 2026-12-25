@@ -366,12 +366,13 @@ python3 scripts/native-selection-smoke.py
 harness 自身的单元测试 `cargo test --locked -p sonicterm-app --example perf_scenarios`，因为
 `workspace-crates` 运行的 `cargo test --workspace --lib --bins --tests` 不构建任何 example：`perf_scenarios`
 声明为 `test = false`，只由其具名步骤各构建并运行一次。
-`perf-scenarios-counters-tests` 在相同的 job 中以 `--features perf-counters` 运行同一组测试；
-`perf-scenarios-counters-clippy` 在运行 `clippy` 的每个 job（`macos-core`、`windows-checks` 与
-`linux-core`）中带该 feature 检查此 example，因此计数器代码在每个主机上都会被构建、测试和检查。
+`perf-scenarios-counters-tests` 在相同的 Windows 与 Linux job 中以 `--features perf-counters` 运行同一组测试；
+在 `macos-core` 中，改由回显追踪与 harness API 测试覆盖计数器和两个 hook。
+`perf-scenarios-counters-clippy` 在每个平台上（`macos-core`、`windows-checks` 与
+`linux-core`）带该 feature 检查此 example，因此计数器代码在每个主机上都会被构建、测试和检查。
 `perf-scenarios-frame-texture-tests` 与 `perf-scenarios-frame-texture-clippy` 以 `--features perf-frame-texture`
 做同样的事，从而编译进 harness 的帧纹理读取。在 Windows 上，这些 feature 测试改在
-`windows-tests-harness-features` shard 中消费 exact-run 的 `windows-glyph-oracle` artifact，因此 CI 在每个平台上对每个 feature 的测试
+`windows-tests-harness-features` shard 中消费 exact-run 的 `windows-glyph-oracle` artifact，因此 CI 在每个平台上对这些 feature 的测试
 恰好运行一次，而不是放在普通测试所在的 job 中。
 
 `perf-scenarios-presented-echo-clippy` 和 `perf-scenarios-presented-echo-tests`

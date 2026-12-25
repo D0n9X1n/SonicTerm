@@ -341,10 +341,12 @@ fn projection_scale(font_size_px: f32, native_em_px: f32) -> f32 {
 /// The character whose UTF-8 bytes hold `byte`, or the last character when
 /// `byte` lies past the text, the way the layout pen resolves a cluster's lead.
 fn cluster_lead_char(text: &str, byte: usize) -> char {
-    text.char_indices()
-        .take_while(|(start, _)| *start <= byte)
-        .last()
-        .map_or(' ', |(_, character)| character)
+    if byte >= text.len() {
+        // When: byte is at or past text.len(), the last character leads the cluster.
+        return text.chars().next_back().unwrap_or(' ');
+    }
+    let start = (0..=byte).rev().find(|start| text.is_char_boundary(*start)).unwrap_or(0);
+    text[start..].chars().next().unwrap_or(' ')
 }
 
 /// One shaped glyph of a [`ChromeShapedRun`], already projected to the requested size.

@@ -55,14 +55,13 @@ class PaneWorkflowTests(unittest.TestCase):
     def test_only_matching_same_repository_pull_requests_enter_and_publish(self):
         # An unrelated label must not publish a second verdict or displace an eligible comparison.
         document = workflow()
-        self.assertEqual(document["on"], {"pull_request": {"types": ["labeled", "synchronize"]}})
+        self.assertEqual(document["on"], {"pull_request": {"types": ["labeled"]}})
         self.assertEqual(set(document["jobs"]), {"plan", "measure", "aggregate"})
         eligible = context()
+        # A push to a labelled pull request holds nine macOS runners' worth of jobs, so only the label starts them.
         update = copy.deepcopy(eligible)
         update["github"]["event"].update(action="synchronize", after=HEAD)
-        stale = copy.deepcopy(update)
-        stale["github"]["event"]["after"] = "c" * 40
-        cases = [(eligible, True), (update, True), (stale, False), (fixture.manual_github(), False)]
+        cases = [(eligible, True), (update, False), (fixture.manual_github(), False)]
         for field, value in [("event.action", "opened"), ("event.label.name", "other"), ("event.pull_request.labels", []),
                              ("event.pull_request.head.repo.full_name", "fork/project"), ("event.number", 42),
                              ("ref", "refs/tags/v1.5.8"), ("event.pull_request.base.repo.full_name", "other/project")]:

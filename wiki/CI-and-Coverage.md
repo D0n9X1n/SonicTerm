@@ -22,10 +22,10 @@ reproduces and is traced to a defect in the code gets a fix and an issue; a test
 that fails only from a runner's load or timing is not one.
 
 `.github/workflows/perf.yml` (`Performance comparison`) runs separately and is
-not a required job. A pull request labelled `perf` gets the `core` profile, a
+not a required job. A push never starts it. Adding `perf` to a pull request runs the `core` profile, a
 quick before/after table within 25 minutes of the run's creation, queue
-included; one labelled `perf-full` gets every pull-request variant within 60
-minutes; the release comparison runs only when someone starts it. All three profiles run
+included; adding `perf-full`, or `perf` to a pull request that carries `perf-full`, runs every
+pull-request variant within 60 minutes; the release comparison runs only when someone starts it. All three profiles run
 on GitHub-hosted macOS and Windows runners, with frame counters on both.
 `plan` resolves the base and head once and emits the two matrices from
 `scripts/perf-shards.json`. Each comparison builds both refs on its own runner
@@ -45,9 +45,9 @@ Release](Development-and-Release#what-ci-measures) describes the profiles, the j
 layout and the concurrency.
 
 `.github/workflows/pane-snapshot.yml` (`Pane snapshot comparison`) is a separate
-opt-in check. It runs when `perf-pane-snapshot` is added to a same-repository
-pull request, or when that pull request gets a new head while labelled. It does
-not run on forks, unrelated label events or release tags. The plan checks the
+opt-in check. It runs only when `perf-pane-snapshot` is added to a same-repository
+pull request; to measure a new head, remove the label and add it again. It does
+not run on pushes, forks, unrelated label events or release tags. The plan checks the
 pull request head and the pinned `v1.5.8` base. Each of 18 jobs measures one
 pane count on one platform. At most three run at once. Each job uploads its
 own attempt, including failures. The aggregate checks the head again and reads
@@ -131,13 +131,15 @@ Each aggregate runs with `if: always()` and accepts only explicit `success`
 results, so a failed, cancelled, or skipped shard cannot turn into a successful
 required check.
 
-The macOS core shard first measures the real PTY close baseline after Cargo
-restore, then runs Rust checks, strict Rustdoc, the one-pass workspace test gate,
+The macOS core shard starts only after the Ubuntu `linux-static` job passes, so code that fails
+formatting, Clippy or Rustdoc on every host never takes a macOS runner. It first measures the real PTY
+close baseline after Cargo restore, then runs Rust checks, strict Rustdoc, the one-pass workspace test gate,
 workspace doctests, host probes, the macOS-only process-group custody test, and real
 resource-baseline capture. It also runs the ignored native copied-file paste test
 alone on the hosted runner, after the workspace doctests; the general pasteboard
 is not exercised concurrently with workspace tests. The scenario harness tests, their feature and harness-API variants, and the glyph
-atlas working-set check run in `macos-core` after the scenario smoke. The native paste test must
+atlas working-set check run in `macos-core` after the scenario smoke. The counters suite is the one
+exception: the echo-trace and harness-API suites already turn on the counters and both hooks there. The native paste test must
 run rather than skip; local opt-in is described in [Local Gate](Local-Gate). The required `tooling` job runs on Ubuntu: Rust-version,
 raw-exit, window-owner, workflow supply-chain, authored-comment and script-identifier
 checks, plus release-note, wiki-publish, resource-inventory, soak and resource-baseline
@@ -318,11 +320,11 @@ progress, not a passing check.
 ### Ubuntu 22.04
 
 The stable `ubuntu 22.04 / workspace, packages, X11, Wayland` aggregate requires
-`linux-core`, `linux-coverage`, and `linux-packages`, using the same fail-closed result check as
-the macOS and Windows aggregates. The core shard installs the compile-time Linux
+`linux-static`, `linux-core`, `linux-coverage`, and `linux-packages`, using the same fail-closed result check as
+the macOS and Windows aggregates. The static shard runs format, workspace Clippy and Rustdoc (including
+`sonicterm-resource` with its `test-util` feature); `macos-core` waits for it. The core shard installs the compile-time Linux
 dependencies plus Vulkan/lavapipe for GPU tests and adapter probes, measures the
-real PTY close baseline after Cargo restore, then runs format, Clippy, Rustdoc (including `sonicterm-resource` with its `test-util`
-feature), the one-pass workspace test gate, doctests, authored-comment,
+real PTY close baseline after Cargo restore, then runs the App library and scenario harness lints, the one-pass workspace test gate, doctests, authored-comment,
 script-identifier, exit, Rust-version, window-owner, workflow supply-chain, Linux-package, release-asset,
 release-note, and wiki-publisher checks.
 
