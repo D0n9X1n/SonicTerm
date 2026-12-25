@@ -65,7 +65,7 @@ class AdjacentWorkflowTests(unittest.TestCase):
         self.assertIn("always()", jobs["aggregate"]["if"])
         eligible = {"event_name": "pull_request", "repository": "fixture/app", "ref": "refs/pull/2/merge",
                     "event": json.loads(self.event.read_bytes()), "run_id": "83"}
-        cases = [(eligible, True), (fixture.push_github()["github"], False)]
+        cases = [(eligible, True), (fixture.manual_github()["github"], False)]
         for key, value in (("event.action", "synchronize"), ("event.label.name", "perf-full"),
                            ("event.pull_request.labels", []), ("event.number", 3), ("ref", "refs/heads/main"),
                            ("event.pull_request.head.repo.full_name", "fork/app"),

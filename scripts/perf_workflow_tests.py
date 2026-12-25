@@ -74,7 +74,7 @@ def run_bash_step(script, environ, fakes=None):
 
 
 class PushSimulator:
-    """Runs perf.yml's jobs for one event (a tag push by default) in file order; bash steps really run.
+    """Runs perf.yml's jobs for one event (a manual run on a tag by default) in file order; bash steps really run.
 
     Checkout, the toolchain and the cache restore succeed; an upload records its artifact name; pwsh steps succeed
     without running. Git is FAKE_GIT in `git_mode`, brew succeeds, and python is FAKE_PYTHON: the plan's partition
@@ -97,8 +97,9 @@ class PushSimulator:
                            ("apt-get", UNEXPECTED_COMMAND), ("dpkg-query", '#!/usr/bin/env bash\necho "$@"\n')):
             (self.fake_bin / name).write_text(body, encoding="utf-8")
             (self.fake_bin / name).chmod(0o755)
-        self.github = github or {"event_name": "push", "run_id": "7", "run_attempt": "1", "sha": "tag-commit",
-                                 "ref_name": "v1.4.0", "workspace": str(root / "workspace"), "event": {}}
+        self.github = github or {"event_name": "workflow_dispatch", "run_id": "7", "run_attempt": "1", "sha": "tag-commit",
+                                 "ref_name": "v1.4.0", "ref": "refs/tags/v1.4.0",
+                                 "workspace": str(root / "workspace"), "event": {}}
         self.results, self.outputs, self.traces, self.artifacts, self.names = {}, {}, {}, {}, {}
         self.compares = {}
 
@@ -188,6 +189,7 @@ class PushSimulator:
                        GITHUB_OUTPUT=str(outputs), GITHUB_ENV=str(env_file), GITHUB_STEP_SUMMARY=str(summary),
                        RUNNER_TEMP=str(temp), RUNNER_OS=context["runner"]["os"], GITHUB_RUN_ID=self.github["run_id"],
                        GITHUB_RUN_ATTEMPT=self.github["run_attempt"], GITHUB_SHA=self.github["sha"],
+                       GITHUB_REF=self.github.get("ref", ""),
                        FAKE_GIT_MODE=self.git_mode, REAL_PYTHON=sys.executable,
                        SCRIPTS_DIR=str(Path(__file__).resolve().parent), COMPARE_RECORDS=str(self.records),
                        FAKE_COMPARE=self.compare_mode, FAKE_SHARDS=self.shards_mode)
@@ -224,8 +226,8 @@ class WorkflowModelTests(unittest.TestCase):
             perf_workflow_fixture.WorkflowYaml.parse("a: 1\n   b: 2\n")
 
     def test_the_evaluator_short_circuits_and_refuses_what_it_does_not_model(self):
-        # A push makes the eligibility true without reading the pull request's labels; anything else raises.
-        context = {"github": {"event_name": "push"}}
+        # A manual run makes the eligibility true without reading the pull request's labels; anything else raises.
+        context = {"github": {"event_name": "workflow_dispatch"}}
         eligibility = perf_workflow_fixture.ELIGIBILITY
         self.assertTrue(perf_expression_fixture.condition_holds(eligibility, context, True))
         self.assertFalse(perf_expression_fixture.condition_holds(eligibility, context, False))

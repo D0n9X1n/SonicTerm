@@ -7,15 +7,15 @@ from pathlib import Path
 
 
 
-# --- perf.yml as a job graph: a YAML reader, an `if:` evaluator and a push simulator ---------------
+# --- perf.yml as a job graph: a YAML reader, an `if:` evaluator and a run simulator ---------------
 
 PERF_WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "perf.yml"
 # The harness's scenario catalogue, the source `--list` prints; every variant a profile names must be in it.
 SCENARIO_CATALOGUE = (Path(__file__).resolve().parent.parent / "crates" / "sonicterm-app" / "examples"
                       / "perf_scenarios" / "scenarios.rs")
-# The plan's and the result's eligibility: a tag push, or a `perf` or `perf-full` pull request whose event is not
+# The plan's and the result's eligibility: a manual run, or a `perf` or `perf-full` pull request whose event is not
 # another label.
-ELIGIBILITY = ("github.event_name == 'push' || ((contains(github.event.pull_request.labels.*.name, 'perf') || "
+ELIGIBILITY = ("github.event_name == 'workflow_dispatch' || ((contains(github.event.pull_request.labels.*.name, 'perf') || "
                "contains(github.event.pull_request.labels.*.name, 'perf-full')) && "
                "(github.event.action != 'labeled' || github.event.label.name == 'perf' || "
                "github.event.label.name == 'perf-full'))")
@@ -63,7 +63,7 @@ SHARED_PARTITION = (("S13/default", "S13/sustained-4"), ("S13/wide-8", "S13/wide
                     ("S11/burst", "S11/burst-text"))
 
 FAKE_GIT = """#!/usr/bin/env bash
-# Answers the ref step's Git calls for one mode: previous, first, root, broken or unreadable for a tag push; a pull
+# Answers the ref step's Git calls for one mode: previous, first, root, broken or unreadable for a manual run; a pull
 # request's fetch and merge-base in every mode.
 mode=$FAKE_GIT_MODE
 case "$1" in
@@ -104,9 +104,10 @@ def pull_request_github(action, labels, label=None, run_id="70"):
                        "run_attempt": "1", "sha": "merge-commit", "workspace": "/w"}}
 
 
-def push_github(run_id="71"):
-    """A tag push's context."""
-    return {"github": {"event_name": "push", "event": {}, "run_id": run_id, "ref_name": "v1.4.0",
+def manual_github(run_id="71"):
+    """The context of a manual run on a release tag."""
+    return {"github": {"event_name": "workflow_dispatch", "event": {}, "run_id": run_id, "ref_name": "v1.4.0",
+                       "ref": "refs/tags/v1.4.0",
                        "run_attempt": "1", "sha": "tag-commit", "workspace": "/w"}}
 
 

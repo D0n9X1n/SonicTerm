@@ -946,9 +946,9 @@ flowchart LR
   windows --> result
 ```
 
-- `plan`（`Plan the comparison`，`ubuntu-latest`）只在符合条件的事件下运行：推送的 `v*` tag，或带 `perf` 或
+- `plan`（`Plan the comparison`，`ubuntu-latest`）只在符合条件的事件下运行：手动运行，或带 `perf` 或
   `perf-full` 标签、且事件不是另加一个标签的 pull request。它只解析一次 base 与 head SHA：pull request 用其 merge base
-  与 head，短运行；tag 用上一个 release tag 与该 tag，完整时长。tag 选择 `release` 配置，带 `perf-full` 的 pull request
+  与 head，短运行；手动运行用上一个 release tag 与所选 tag，完整时长。在 `v*` tag 以外的 ref 上手动运行会在此失败，不会构建任何东西。手动运行选择 `release` 配置，带 `perf-full` 的 pull request
   选择 `full`，其他符合条件的 pull request 选择 `core`。`python3 scripts/perf_shards.py <profile>` 检查整个分区文件并输出
   这两个矩阵；违反任何规则的文件会让 plan 失败，因此没有 runner 会构建任何东西。
 - 每个 `compare-macos`（`macos-15`）与 `compare-windows`（`windows-latest`）job 是一个分区，名为
@@ -957,7 +957,7 @@ flowchart LR
   每个 ref 从自己的 worktree 运行，并传入 `--require-base`。Windows 从 vcpkg 安装 Cairo，只恢复 CI 的缓存而不写入，
   并在 Git Bash 下运行同样的 bash 步骤。
 - `compare-linux`（`Linux before/after comparison (full-software)`，`ubuntu-latest`）只依赖 `plan`。
-  仅带 `perf-full` 标签且有 base 的 pull request 运行它，`core` 与 tag 都不运行。它使用 plan 给出的确切 SHA，
+  仅带 `perf-full` 标签且有 base 的 pull request 运行它，`core` 与 `release` 都不运行。它使用 plan 给出的确切 SHA，
   把 head 的 harness 覆盖到 base，两侧都构建两个 example，只按 ABBA 顺序（base、head、head、base）交错运行 `perf_scenarios`。
   不运行分配、计数器或 lap 组。须在同一 head 上单独检查此 job 是否为 SUCCESS。测量值仅供参考，
   `perf-result` 不等待它，也不能证明它通过。
@@ -969,7 +969,7 @@ flowchart LR
 - 首个 release 没有更早的 tag：plan 不解析出 base，但仍输出 release 矩阵。矩阵 job 跳过对比、summary 与证据，
   和 plan 与结果 job 一样成功。Linux job 被跳过。
 
-同一 pull request（或同一 tag）的符合条件的运行共用一个工作流级 concurrency group。较新的符合条件的 pull request 运行会
+同一 pull request（或同一 release tag）的符合条件的运行共用一个工作流级 concurrency group。较新的符合条件的 pull request 运行会
 整个取消较旧的运行；较旧运行的结果 job 仍以 `always()` 运行并失败，因此被取代的运行从不显示为成功。给带 `perf` 的
 pull request 加上 `perf-full` 就是这样的运行，因此完整对比会取代正在运行的 core 对比。每个不符合条件的运行都有以其
 run id 为键的独立 group，不取消任何运行。正在运行的 release 对比从不被取消：同一 tag 的较新运行会等待，GitHub 每个
@@ -992,7 +992,15 @@ harness API cfg 关闭而被声明为两侧都不可用的诊断，它不运行�
 | --- | --- | --- | --- | --- | --- | --- |
 | `core` | 带 `perf` 标签的 pull request：加上该标签时，以及标签存在期间的每次 push | merge base 与 head | 2 个 macOS、3 个 Windows | `--short --runs 5 --counters --counters-runs 1`，无 lap | 两个 ref 都关闭 LTO、使用 16 个 codegen unit | 从运行创建起 25 分钟内，包含排队时间 |
 | `full` | 带 `perf-full` 标签的 pull request，事件相同 | merge base 与 head | 3 个 macOS、3 个 Windows、1 个 Linux（有 base 时运行 `full-software`） | macOS/Windows：`--short --runs 5 --counters --counters-runs 2`，S9 的 lap 组用 `--laps-runs 2`；Linux：`--short --runs 2 --scenario S2 S3 S7` | 两个 ref 都关闭 LTO、使用 16 个 codegen unit | 从运行创建起 60 分钟内，包含排队时间 |
-| `release` | 推送的 `v*` tag | 上一个 release tag 与该 tag | 4 个 macOS、4 个 Windows | 完整时长，`--runs 3`，`--counters-scenario <所列变体> --counters-runs 2`，S9 的 lap 组用 `--laps-runs 2` | 发布用的 profile | 可能数小时；每个 job 保持在 GitHub 的 6 小时上限之内 |
+| `release` | 在 release tag 上手动运行 | 上一个 release tag 与该 tag | 4 个 macOS、4 个 Windows | 完整时长，`--runs 3`，`--counters-scenario <所列变体> --counters-runs 2`，S9 的 lap 组用 `--laps-runs 2` | 发布用的 profile | 可能数小时；每个 job 保持在 GitHub 的 6 小时上限之内 |
+
+推送 tag 从不启动 release 对比，因为它的 job 会占用发布所需的 macOS runner。请在发布完成后，且改动需要完整时长的数据时启动：
+
+```bash
+gh workflow run perf.yml --ref v<version>
+```
+
+所选 tag 中的 `perf.yml` 必须包含手动触发器。
 
 在 macOS 与 Windows 矩阵中，`core` 运行经审阅的核心变体：S1、S2、S2/flood、S3、S6/rest、S9、S10/sync、S11、S12、S13 与 S13/sustained-4。
 `full` 运行每个 pull request 变体：目录中除仅限发布的变体，以及任何配置都不对比的 S1/gdi、S1/wgpu、S1/role-exit、S5/gdi
@@ -1038,7 +1046,7 @@ needs 链拆成兄弟等待、创建等待、runner 排队与运行时间类别�
 拆成 prepare、scenarios 与 report。GitHub 只保留最新一次 attempt 的 artifact，因此 attempt 的 artifact 已不存在，或因对比
 中途停止而 artifact 中没有 `timing.json` 的 job，其 compare 步骤保持为一个类别并附注说明；与运行不符的 `timing.json` 仍会
 终止报告。没有它的旧运行按历史模式读取：每个 job 的证据是在其时间窗口内创建的同名 artifact，其 compare 步骤保持为一个类别。
-`--profile core|full|release` 选择预算；tag 推送默认为没有预算的 `release`，pull request 默认为 `core`。
+`--profile core|full|release` 选择预算；pull request 默认为 `core`，其他运行默认为没有预算的 `release`。
 对 `perf-full` 传入 `--profile full`。本次 attempt 最后结束的 job 决定关键路径（同时结束时优先取 `perf-result`）。
 汇总不等待 Linux，但 Linux 排队时间仍计入预算。跳过的 Linux job 不计时。
 

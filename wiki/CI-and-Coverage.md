@@ -25,7 +25,7 @@ that fails only from a runner's load or timing is not one.
 not a required job. A pull request labelled `perf` gets the `core` profile, a
 quick before/after table within 25 minutes of the run's creation, queue
 included; one labelled `perf-full` gets every pull-request variant within 60
-minutes; each release tag gets the release comparison. All three profiles run
+minutes; the release comparison runs only when someone starts it. All three profiles run
 on GitHub-hosted macOS and Windows runners, with frame counters on both.
 `plan` resolves the base and head once and emits the two matrices from
 `scripts/perf-shards.json`. Each comparison builds both refs on its own runner

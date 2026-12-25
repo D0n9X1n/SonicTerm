@@ -1408,10 +1408,11 @@ flowchart LR
 ```
 
 - `plan` (`Plan the comparison`, `ubuntu-latest`) runs only for an eligible
-  event: a pushed `v*` tag, or a pull request carrying `perf` or `perf-full`
+  event: a manual run, or a pull request carrying `perf` or `perf-full`
   whose event is not another label being added. It resolves the base and head
-  SHAs once: a pull request's merge base with its head, in short runs, or a
-  tag's previous release tag with the tag, at full length. A tag chooses the
+  SHAs once: a pull request's merge base with its head, in short runs, or the
+  previous release tag with the selected one, at full length. A manual run on
+  anything but a `v*` tag fails here, before any build. A manual run chooses the
   `release` profile, a pull request carrying `perf-full` chooses `full`, and any
   other eligible pull request `core`. `python3 scripts/perf_shards.py <profile>`
   checks the whole partition file and prints both matrices; a file
@@ -1426,7 +1427,7 @@ flowchart LR
   without writing it, and runs the same bash steps under Git Bash.
 - `compare-linux` (`Linux before/after comparison (full-software)`,
   `ubuntu-latest`) needs only `plan`. It runs only for a `perf-full` pull request
-  with a base, never for `core` or a tag. It uses the exact planned SHAs, overlays
+  with a base, never for `core` or `release`. It uses the exact planned SHAs, overlays
   the head harness on the base and builds both examples on each side. Only
   `perf_scenarios` runs, in ABBA order (base, head, head, base). No allocation, counter or laps runs.
   Check this job's SUCCESS separately on the same head. Its measurements are
@@ -1444,7 +1445,7 @@ flowchart LR
   the release matrices. Their jobs skip comparison, summary and evidence but
   succeed, as do the plan and result. Linux is skipped.
 
-Eligible runs of one pull request, or one tag, share a workflow-level
+Eligible runs of one pull request, or one release tag, share a workflow-level
 concurrency group. A newer eligible pull-request run cancels the older run
 whole; the older run's result job still runs under `always()` and fails, so a
 superseded run never reads as success. Adding `perf-full` to a `perf` pull
@@ -1479,7 +1480,17 @@ with nothing runnable never passes.
 | --- | --- | --- | --- | --- | --- | --- |
 | `core` | a pull request labelled `perf`, when the label is added and on every push while it is set | the merge base with the head | 2 macOS, 3 Windows | `--short --runs 5 --counters --counters-runs 1`, no laps | LTO off, 16 codegen units, for both refs | within 25 minutes of the run's creation, queue included |
 | `full` | a pull request labelled `perf-full`, on the same events | the merge base with the head | 3 macOS, 3 Windows, 1 Linux (`full-software` with base) | macOS/Windows: `--short --runs 5 --counters --counters-runs 2`, S9's laps with `--laps-runs 2`; Linux: `--short --runs 2 --scenario S2 S3 S7` | LTO off, 16 codegen units, for both refs | within 60 minutes of the run's creation, queue included |
-| `release` | a pushed `v*` tag | the previous release tag with the tag | 4 macOS, 4 Windows | full length, `--runs 3`, `--counters-scenario <listed variants> --counters-runs 2`, S9's laps with `--laps-runs 2` | the shipping profile | may take hours; each job stays under GitHub's 6-hour limit |
+| `release` | a manual run on a release tag | the previous release tag with the tag | 4 macOS, 4 Windows | full length, `--runs 3`, `--counters-scenario <listed variants> --counters-runs 2`, S9's laps with `--laps-runs 2` | the shipping profile | may take hours; each job stays under GitHub's 6-hour limit |
+
+A pushed tag never starts the release comparison, because its jobs hold the
+macOS runners the release needs. Start it after the release is published, when
+a change needs full-length numbers:
+
+```bash
+gh workflow run perf.yml --ref v<version>
+```
+
+The selected tag must contain a `perf.yml` with the manual trigger.
 
 In the macOS and Windows matrices, `core` runs the reviewed core variants: S1, S2, S2/flood, S3,
 S6/rest, S9, S10/sync, S11, S12, S13 and S13/sustained-4. `full` runs every
@@ -1572,8 +1583,8 @@ because the comparison stopped, keeps its compare step as one class with a
 note; a `timing.json` that disagrees with the run still stops the report. An
 older run without it is read in historical mode: each job's evidence is the
 same-name artifact created inside its window, and its compare step stays one
-class. `--profile core|full|release` chooses the budget; a tag push defaults to
-`release`, which has none, and a pull request to `core`. Pass `--profile full`
+class. `--profile core|full|release` chooses the budget; a pull request defaults to
+`core`, and any other run to `release`, which has none. Pass `--profile full`
 for `perf-full`. The last job to finish in an attempt determines the critical
 path (ties favor `perf-result`). Linux queue time counts even though the
 aggregate does not wait for Linux. A skipped Linux job adds no time.

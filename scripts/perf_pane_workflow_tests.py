@@ -62,7 +62,7 @@ class PaneWorkflowTests(unittest.TestCase):
         update["github"]["event"].update(action="synchronize", after=HEAD)
         stale = copy.deepcopy(update)
         stale["github"]["event"]["after"] = "c" * 40
-        cases = [(eligible, True), (update, True), (stale, False), (fixture.push_github(), False)]
+        cases = [(eligible, True), (update, True), (stale, False), (fixture.manual_github(), False)]
         for field, value in [("event.action", "opened"), ("event.label.name", "other"), ("event.pull_request.labels", []),
                              ("event.pull_request.head.repo.full_name", "fork/project"), ("event.number", 42),
                              ("ref", "refs/tags/v1.5.8"), ("event.pull_request.base.repo.full_name", "other/project")]:
