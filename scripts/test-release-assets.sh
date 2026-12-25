@@ -101,7 +101,10 @@ grep -Fq 'unregistered release-like files' "$tmp/unregistered.out" || \
   fail "unregistered asset failure was not actionable"
 rm "$dist/SonicTerm-v9.8.7-unregistered.deb"
 
-"$prepare" check-version --tag v1.6.2 --repo-root "$root" >/dev/null
+# The tag comes from the workspace version, so a version bump needs no edit here.
+workspace_version="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$root/Cargo.toml")"
+[ -n "$workspace_version" ] || fail "the workspace version was not found in Cargo.toml"
+"$prepare" check-version --tag "v$workspace_version" --repo-root "$root" >/dev/null
 if "$prepare" check-version --tag v9.8.7 --repo-root "$root" >"$tmp/version.out" 2>&1; then
   fail "mismatched tag/workspace version was accepted"
 fi
