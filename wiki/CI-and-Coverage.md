@@ -25,7 +25,7 @@ that fails only from a runner's load or timing is not one.
 not a required job. A push never starts it. Adding `perf` to a pull request runs the `core` profile, a
 quick before/after table within 25 minutes of the run's creation, queue
 included; adding `perf-full`, or `perf` to a pull request that carries `perf-full`, runs every
-pull-request variant within 60 minutes; the release comparison runs only when someone starts it. All three profiles run
+pull-request variant, with no time budget; the release comparison runs only when someone starts it. All three profiles run
 on GitHub-hosted macOS and Windows runners, with frame counters on both.
 `plan` resolves the base and head once and emits the two matrices from
 `scripts/perf-shards.json`. Each comparison builds both refs on its own runner
@@ -286,9 +286,9 @@ Windows partitions for `core`, three each for `full`, and four each for `release
 balanced from measured release times to about three hours a job, well under
 GitHub's 6-hour job limit. Every comparison job builds both refs itself, so a partition never waits
 for another job's binaries. This repository runs at most five macOS jobs at once,
-and ordinary CI uses one macOS slot for `macos-core`. The 25-minute `core` and 60-minute `perf-full`
-budgets include queues. The latter runs until the later of `perf-result` and
-`compare-linux`. Exact-head CI timing, not local estimates, verifies the
+and ordinary CI uses one macOS slot for `macos-core`. A comparison runs at most two macOS partitions at
+once and queues the rest. The 25-minute `core` budget includes queues; `perf-full` has no budget, and runs until
+the later of `perf-result` and `compare-linux`. Exact-head CI timing, not local estimates, verifies the
 remaining margin. A release takes three timed runs a side, and two counters runs
 a side only for the variants whose counters it reads.
 
