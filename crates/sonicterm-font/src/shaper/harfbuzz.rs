@@ -305,8 +305,12 @@ impl HarfbuzzShaper {
                 None => {
                     // When: load_fallback returned nothing, so every configured
                     // font has been tried and these chars stay unresolved.
-                    for character in text.chars() {
-                        no_glyphs.push(character);
+                    let mut recorded = no_glyphs.iter().rev();
+                    // Every unresolved range of a text reports the whole text, so a
+                    // text already at the end of the list is not added again; the
+                    // list would otherwise grow with the square of its length.
+                    if !text.chars().rev().all(|character| recorded.next() == Some(&character)) {
+                        no_glyphs.extend(text.chars());
                     }
 
                     if presentation.is_some() {

@@ -112,13 +112,20 @@ def _rerun_problems(
     """Prove that one CI-only cargo test only reruns a target the local workspace step runs."""
     label = f"CI-only {entry.kind} `{entry.command}`"
     args = invocation.args
+    # `--workspace --test TARGET` names no package, so exactly one crate may hold that target.
+    if args[:2] == ("--workspace", "--test") and len(args) == 5:
+        owners = sorted(path.parent.parent.name for path in root.glob(f"crates/*/tests/{args[2]}.rs")
+                        if gate_ci_catalog._CARGO_NAME.fullmatch(args[2]))
+        if len(owners) != 1:
+            return [f"{label}: exactly one crate must have the test target {args[2]}, found {owners}"]
+        args = ("-p", owners[0], *args[1:])
     if (
         invocation.env or len(args) != 6 or args[0] != "-p" or args[2] != "--test"
         or args[4:] != ("--", "--nocapture")
         or not gate_ci_catalog._CARGO_NAME.fullmatch(args[1]) or not gate_ci_catalog._CARGO_NAME.fullmatch(args[3])
     ):
         return [f"{label}: each cargo test must be exactly "
-                f"`cargo test -p PACKAGE --test TARGET -- --nocapture`"]
+                f"`cargo test -p PACKAGE --test TARGET -- --nocapture`, or --workspace instead of -p PACKAGE"]
     package, target = args[1], args[3]
     manifest_path = root / "crates" / package / "Cargo.toml"
     test_path = root / "crates" / package / "tests" / f"{target}.rs"

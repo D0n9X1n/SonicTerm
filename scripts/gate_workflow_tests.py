@@ -31,17 +31,17 @@ class CiParityTests(unittest.TestCase):
                 "windows-native", "windows-glyph-oracle", "windows-checks", "windows-tests-workspace", "windows-tests-harness",
                 "windows-tests-harness-features", "windows-tests-harness-api", "windows-tests-runtime",
                 "windows-smoke", "windows",
-                "linux-core", "linux-coverage", "linux-packages", "linux",
+                "linux-static", "linux-core", "linux-coverage", "linux-packages", "linux",
             },
         )
         commands = {job: [command for _label, command in pairs] for job, pairs in jobs.items()}
-        for job in ("macos-core", "windows-checks", "linux-core"):
+        for job in ("macos-core", "windows-checks", "linux-static"):
             self.assertIn("cargo fmt --all --check", commands[job])
         # A multi-command block and a PowerShell continuation both split into their commands.
         self.assertIn("bash scripts/test-wiki-publish.sh", commands["linux-core"])
         self.assertIn(
             'RUSTDOCFLAGS="-D warnings" cargo doc -p sonicterm-resource --all-features --no-deps',
-            commands["linux-core"],
+            commands["linux-static"],
         )
         self.assertTrue(any(
             command.startswith("python scripts/native-smoke-runner.py --timeout-seconds 120 ")
@@ -56,13 +56,14 @@ class CiParityTests(unittest.TestCase):
         self.assertEqual(gate_ci_checks.ci_only_problems(gate_test_fixture.ROOT, gate_test_fixture.WORKFLOW), [])
 
     def test_macos_smoke_gates_cannot_be_skipped_or_made_advisory(self):
-        # Selection, scenario smoke and each harness variant must run unconditionally on ARM.
+        # Selection, scenario smoke and the harness suites the table gives macOS must run unconditionally on ARM.
         workflow = gate_test_fixture.WORKFLOW
         self.assertEqual(gate_workflow.macos_smoke_ci_problems(workflow), [])
         harness = [gate_harness.command_text(step) for step in gate_catalog.STEPS
-                   if step.id.startswith("perf-scenarios-") and step.id.endswith("-tests")
-                   or step.id == "glyph-atlas-working-set"]
-        self.assertEqual(len(harness), 8)
+                   if "macos-core" in step.ci_jobs and (step.id.startswith("perf-scenarios-") and step.id.endswith("-tests")
+                                                        or step.id == "glyph-atlas-working-set")]
+        # Every suite but the counters one, whose conditions the echo trace and API cfg suites cover.
+        self.assertEqual(len(harness), 7)
         commands = [
             "cargo build --locked -p sonicterm-app --example native_split_selection",
             "python3 scripts/native-selection-smoke.py",
@@ -252,7 +253,7 @@ class CiParityTests(unittest.TestCase):
             (dataclasses.replace(fmt, ci_jobs=fmt.ci_jobs + ("windows-tests-workspace",)),
              "`cargo fmt --all --check` is missing from CI job windows-tests-workspace"),
             (dataclasses.replace(fmt, ci_jobs=("macos-core", "windows-checks")),
-             "runs table step fmt, but the table does not name linux-core"),
+             "runs table step fmt, but the table does not name linux-static"),
         ):
             steps = tuple(replacement if step.id == "fmt" else step for step in gate_catalog.STEPS)
             problems = gate_workflow.ci_parity_problems(gate_test_fixture.WORKFLOW, steps=steps)
@@ -269,6 +270,11 @@ class CiParityTests(unittest.TestCase):
         )
         problems = gate_ci_checks.ci_only_problems(gate_test_fixture.ROOT, gate_test_fixture.WORKFLOW, entries=(missing,))
         self.assertTrue(any("tests/no_such_target.rs does not exist" in problem
+                            for problem in problems), problems)
+        # A workspace-wide rerun names no package, so its target must exist in exactly one crate.
+        unowned = dataclasses.replace(missing, command="cargo test --workspace --test no_such_target -- --nocapture")
+        problems = gate_ci_checks.ci_only_problems(gate_test_fixture.ROOT, gate_test_fixture.WORKFLOW, entries=(unowned,))
+        self.assertTrue(any("exactly one crate must have the test target no_such_target" in problem
                             for problem in problems), problems)
         rerun = next(entry for entry in gate_ci_catalog.CI_ONLY if entry.kind == "evidence-rerun")
         problems = gate_ci_checks.ci_only_problems(gate_test_fixture.ROOT, gate_test_fixture.WORKFLOW, entries=(dataclasses.replace(rerun, kind="setup"),))
@@ -331,11 +337,9 @@ class CiParityTests(unittest.TestCase):
     def test_a_stale_ci_only_entry_is_reported(self):
         # Protect the allow-list from outliving the step it excuses.
         line = "run: cargo test -p sonicterm-gpu --test renderer_churn_baseline -- --nocapture"
-        self.assertEqual(gate_test_fixture.WORKFLOW.count(line), 2)
+        self.assertEqual(gate_test_fixture.WORKFLOW.count(line), 1)
         problems = gate_workflow.ci_parity_problems(gate_test_fixture.WORKFLOW.replace(line, "run: echo removed"))
-        for job in ("macos-core", "windows-tests-runtime"):
-            self.assertTrue(any(f"no longer runs in CI job {job}" in problem
-                                for problem in problems), problems)
+        self.assertTrue(any("no longer runs in CI job windows-tests-runtime" in problem for problem in problems), problems)
 
     def test_runtime_evidence_reruns_are_backed_by_the_windows_workspace_shard(self):
         # The runtime shard reruns integration tests only to print their reports; the workspace shard must run

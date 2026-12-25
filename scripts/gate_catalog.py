@@ -11,6 +11,8 @@ _RUSTDOC_WARNINGS = (("RUSTDOCFLAGS", "-D warnings"),)
 # Rust 1.99 reads one `<kbd>*</kbd>` list as nested emphasis, so its doc phase allows only that lint.
 _WINIT_RUSTDOC_FLAGS = (("RUSTDOCFLAGS", "-D warnings -A rustdoc::invalid_html_tags"),)
 _CORE_CHECKS = ("macos-core", "windows-checks", "linux-core")
+# macos-core waits for this short Linux job, so code that fails these everywhere never starts a macOS runner.
+_STATIC_CHECKS = ("macos-core", "windows-checks", "linux-static")
 _SCRIPT_CHECKS = ("tooling", "windows-checks", "linux-core")
 _SCRIPT_TESTS = ("tooling", "windows-tests-workspace", "linux-core")
 # Windows splits its tests across parallel shards, so each test step names the shard that runs it there.
@@ -22,6 +24,10 @@ _WINDOWS_RUNTIME = "windows-tests-runtime"
 _WORKSPACE_TESTS = ("macos-core", _WINDOWS_WORKSPACE, "linux-core")
 # Apple Silicon runs the harness suites after the native selection and scenario smokes.
 _HARNESS_TESTS = ("macos-core", _WINDOWS_HARNESS, "linux-core")
+# macOS CI runs no counters suite: the echo trace suite turns the counters on without the API cfgs, the API cfg
+# suite turns on the counters and both hooks, and no other code reads the hooks, so macOS still runs each side
+# of every condition. macOS lints the counters set.
+_HARNESS_COUNTERS_TESTS = (_WINDOWS_HARNESS, "linux-core")
 _HARNESS_FEATURE_TESTS = ("macos-core", _WINDOWS_HARNESS_FEATURES, "linux-core")
 _HARNESS_API_TESTS = ("macos-core", _WINDOWS_HARNESS_API, "linux-core")
 
@@ -41,9 +47,9 @@ STEPS = (
     gate_model.Step("source-size", ("python3", "scripts/check-source-size.py"), gate_model.HOSTS, 120,
          "local", ("python",), ("tooling",)),
     gate_model.Step("fmt", ("cargo", "fmt", "--all", "--check"), gate_model.HOSTS, 300, "local",
-         ("rust",), _CORE_CHECKS),
+         ("rust",), _STATIC_CHECKS),
     gate_model.Step("clippy", ("cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"),
-         gate_model.HOSTS, 900, "local", ("rust", "native"), _CORE_CHECKS, windows_policy=gate_model.WindowsPolicy.COMPILE_ONLY),
+         gate_model.HOSTS, 900, "local", ("rust", "native"), _STATIC_CHECKS, windows_policy=gate_model.WindowsPolicy.COMPILE_ONLY),
     # The workspace lint builds sonicterm-app with its self-enabled test-support feature; this is the
     # one lint of the library as release binaries compile it, with every gated test hook absent.
     gate_model.Step("app-library-clippy",
@@ -89,10 +95,10 @@ STEPS = (
          gate_model.HOSTS, 900, "local", ("rust", "native"), _CORE_CHECKS, windows_policy=gate_model.WindowsPolicy.COMPILE_ONLY,
          harness_cfgs=gate_harness.HARNESS_API_CFG_NAMES),
     gate_model.Step("doc", ("cargo", "doc", "--workspace", "--no-deps"), gate_model.HOSTS, 600, "local",
-         ("rust", "native"), _CORE_CHECKS, env=_RUSTDOC_WARNINGS, windows_policy=gate_model.WindowsPolicy.COMPILE_ONLY),
+         ("rust", "native"), _STATIC_CHECKS, env=_RUSTDOC_WARNINGS, windows_policy=gate_model.WindowsPolicy.COMPILE_ONLY),
     gate_model.Step("doc-resource-features",
          ("cargo", "doc", "-p", "sonicterm-resource", "--all-features", "--no-deps"),
-         gate_model.HOSTS, 600, "local", ("rust",), ("linux-core",), env=_RUSTDOC_WARNINGS, windows_policy=gate_model.WindowsPolicy.COMPILE_ONLY),
+         gate_model.HOSTS, 600, "local", ("rust",), ("linux-static",), env=_RUSTDOC_WARNINGS, windows_policy=gate_model.WindowsPolicy.COMPILE_ONLY),
     gate_model.Step("authored-comments", ("bash", "scripts/check-authored-rust-comments.sh"), gate_model.HOSTS, 300,
          "local", ("bash",), _SCRIPT_CHECKS),
     gate_model.Step("script-identifiers", ("bash", "scripts/check-script-identifiers.sh"), gate_model.HOSTS, 300,
@@ -138,7 +144,7 @@ STEPS = (
     gate_model.Step("perf-scenarios-counters-tests",
          ("cargo", "test", "--locked", "-p", "sonicterm-app", "--example", "perf_scenarios",
           "--features", "perf-counters,perf-hook-checkpoint-memory,perf-hook-trim"),
-         gate_model.HOSTS, 900, "local", ("rust", "native"), _HARNESS_TESTS,
+         gate_model.HOSTS, 900, "local", ("rust", "native"), _HARNESS_COUNTERS_TESTS,
          windows_preparations=(gate_model.Preparation(),)),
     # The ignored working-set check: each start constant covers this host's measured glyph atlas need.
     gate_model.Step("glyph-atlas-working-set",

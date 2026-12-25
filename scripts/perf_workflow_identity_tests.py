@@ -17,15 +17,15 @@ import perf_workflow_fixture
 import perf_workflow_tests
 
 
-# (context, eligible): a manual run; perf or perf-full added, alone or together; a push while either is set; another
+# (context, eligible): a manual run; perf or perf-full added, alone or together; a push while either is set, which starts nothing; another
 # label on a perf or perf-full pull request; a pull request with neither, or with a label that only starts alike.
 ELIGIBILITY_CASES = (
     (perf_workflow_fixture.manual_github(), True),
     (perf_workflow_fixture.pull_request_github("labeled", ["perf"], "perf"), True),
     (perf_workflow_fixture.pull_request_github("labeled", ["perf-full"], "perf-full"), True),
     (perf_workflow_fixture.pull_request_github("labeled", ["perf", "perf-full"], "perf-full"), True),
-    (perf_workflow_fixture.pull_request_github("synchronize", ["perf", "bug"]), True),
-    (perf_workflow_fixture.pull_request_github("synchronize", ["perf-full"]), True),
+    (perf_workflow_fixture.pull_request_github("synchronize", ["perf", "bug"]), False),
+    (perf_workflow_fixture.pull_request_github("synchronize", ["perf-full"]), False),
     (perf_workflow_fixture.pull_request_github("labeled", ["perf", "bug"], "bug"), False),
     (perf_workflow_fixture.pull_request_github("labeled", ["perf-full", "bug"], "bug"), False),
     (perf_workflow_fixture.pull_request_github("opened", ["bug"]), False),
@@ -40,7 +40,10 @@ class ResultIdentityTests(unittest.TestCase):
 
     def test_only_pull_requests_and_manual_runs_start_the_workflow(self):
         # A pushed tag must not start hours of comparisons that hold the macOS runners its release needs.
-        self.assertEqual(set(perf_workflow_fixture.load_perf_workflow()["on"]), {"pull_request", "workflow_dispatch"})
+        # Neither does a push to a labelled pull request, so only the label's own event is subscribed.
+        triggers = perf_workflow_fixture.load_perf_workflow()["on"]
+        self.assertEqual(set(triggers), {"pull_request", "workflow_dispatch"})
+        self.assertEqual(triggers["pull_request"], {"types": ["labeled"]})
 
     def test_only_an_eligible_run_publishes_the_result_name(self):
         # An ineligible run's skipped result job reads "(not run)", so it can never hide an eligible run's check.
@@ -62,7 +65,7 @@ class ResultIdentityTests(unittest.TestCase):
         # comparison; each ineligible run has a group of its own; a release run never cancels. A manual run's group
         # is its full ref, so even one on a branch named like a pull request's number never joins that group.
         first = self.concurrency(perf_workflow_fixture.pull_request_github("labeled", ["perf"], "perf", run_id="70"))
-        newer = self.concurrency(perf_workflow_fixture.pull_request_github("synchronize", ["perf"], run_id="80"))
+        newer = self.concurrency(perf_workflow_fixture.pull_request_github("labeled", ["perf"], "perf", run_id="80"))
         full = self.concurrency(perf_workflow_fixture.pull_request_github("labeled", ["perf", "perf-full"], "perf-full",
                                                                           run_id="90"))
         self.assertEqual(first, ("perf-comparison-1575", "true"))

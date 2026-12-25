@@ -7,11 +7,12 @@ name: Performance comparison
 #
 # scripts/perf-shards.json holds three profiles, each a list of partitions per platform; each partition is one
 # comparison job:
-# - `core`: a pull request labelled `perf` (when the label is added, and on every push while it is set). Two macOS
-#   and three Windows partitions run the reviewed core variants with `--short` runs (every hold 5 s, smaller floods),
+# - `core`: adding the `perf` label to a pull request. A push starts nothing, because each comparison takes
+#   hours of runner time: remove and add the label again to measure the final head. Two macOS and three Windows
+#   partitions run the reviewed core variants with `--short` runs (every hold 5 s, smaller floods),
 #   five timed runs and one counters run a side, on a release profile without LTO that both refs share. It
 #   must finish within 25 minutes of the run's creation, queue time included.
-# - `full`: a pull request labelled `perf-full`. Three partitions a platform run every pull-request variant
+# - `full`: adding the `perf-full` label. Three partitions a platform run every pull-request variant
 #   with two counters runs a side and S9's laps set, on the same relaxed profile, within 60 minutes.
 # - `release`: a manual run (`gh workflow run perf.yml --ref v<version>`), the selected release tag compared
 #   with the one before it; any other ref fails the plan. No tag push starts it, because its jobs hold the macOS runners a release
@@ -34,7 +35,7 @@ name: Performance comparison
 # evidence is that exact eligible run's result job, SUCCESS on the exact head, never a reading by check name alone.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [labeled]
   workflow_dispatch:
 
 # Nothing here writes to the repository.
@@ -50,10 +51,8 @@ permissions:
 concurrency:
   group: >-
     ${{ (github.event_name == 'workflow_dispatch' ||
-    ((contains(github.event.pull_request.labels.*.name, 'perf') ||
-    contains(github.event.pull_request.labels.*.name, 'perf-full')) &&
-    (github.event.action != 'labeled' || github.event.label.name == 'perf' ||
-    github.event.label.name == 'perf-full'))) && format('perf-comparison-{0}', github.event.pull_request.number || github.ref) ||
+    github.event.label.name == 'perf' || github.event.label.name == 'perf-full') &&
+    format('perf-comparison-{0}', github.event.pull_request.number || github.ref) ||
     format('perf-ineligible-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -65,14 +64,11 @@ env:
 jobs:
   plan:
     name: Plan the comparison
-    # Adding another label to a perf pull request does not start a second comparison. The comparison jobs need
+    # Only adding `perf` or `perf-full` starts a comparison; any other label starts none. The comparison jobs need
     # this job, so they run only when it ran and succeeded.
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      ((contains(github.event.pull_request.labels.*.name, 'perf') ||
-      contains(github.event.pull_request.labels.*.name, 'perf-full')) &&
-      (github.event.action != 'labeled' || github.event.label.name == 'perf' ||
-      github.event.label.name == 'perf-full'))
+      github.event.label.name == 'perf' || github.event.label.name == 'perf-full'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -428,19 +424,13 @@ jobs:
   perf-result:
     name: >-
       ${{ (github.event_name == 'workflow_dispatch' ||
-      ((contains(github.event.pull_request.labels.*.name, 'perf') ||
-      contains(github.event.pull_request.labels.*.name, 'perf-full')) &&
-      (github.event.action != 'labeled' || github.event.label.name == 'perf' ||
-      github.event.label.name == 'perf-full'))) && 'Performance comparison result' ||
+      github.event.label.name == 'perf' || github.event.label.name == 'perf-full') && 'Performance comparison result' ||
       'Performance comparison result (not run)' }}
     runs-on: ubuntu-latest
     needs: [plan, compare-macos, compare-windows]
     if: >-
       always() && (github.event_name == 'workflow_dispatch' ||
-      ((contains(github.event.pull_request.labels.*.name, 'perf') ||
-      contains(github.event.pull_request.labels.*.name, 'perf-full')) &&
-      (github.event.action != 'labeled' || github.event.label.name == 'perf' ||
-      github.event.label.name == 'perf-full')))
+      github.event.label.name == 'perf' || github.event.label.name == 'perf-full')
     steps:
       - name: Require every comparison job to succeed
         shell: bash

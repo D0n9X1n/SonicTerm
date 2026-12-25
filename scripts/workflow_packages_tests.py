@@ -96,6 +96,8 @@ class MacPackageGateTests(unittest.TestCase):
         # Intel bundle on an Apple Silicon host and discard the tested bytes.
         job = workflow_test_fixture.job_block("release.yml", "package-mac")
         self.assertIn("needs: [build-mac-x86_64, build-mac-aarch64]", job)
+        # It runs no Apple tool, so it must not wait for a macOS runner.
+        self.assertIn("    runs-on: ubuntu-latest\n", job)
         for arch in ("aarch64", "x86_64"):
             with self.subTest(arch=arch):
                 self.assertIn(f"name: macos-packaged-{arch}", job)

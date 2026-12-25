@@ -90,7 +90,7 @@ class RepositoryTests(unittest.TestCase):
             ),
             "linux": (
                 "ubuntu 22.04 / workspace, packages, X11, Wayland",
-                ("linux-core", "linux-coverage", "linux-packages"),
+                ("linux-static", "linux-core", "linux-coverage", "linux-packages"),
             ),
         }
 
@@ -335,18 +335,18 @@ jobs:
             encoding="utf-8"
         )
         self.assertIn("CI_CACHE_NAMESPACE: ci-v3", text)
-        # Twelve restores, six main-only writers; check/test/release/instrumented are distinct.
-        self.assertEqual(text.count("uses: Swatinem/rust-cache@"), 12)
-        self.assertEqual(text.count("shared-key: ${{ env.CI_CACHE_NAMESPACE }}-"), 12)
-        self.assertEqual(text.count("add-job-id-key: false"), 12)
-        self.assertEqual(text.count("cache-workspace-crates: false"), 12)
+        # Thirteen restores, six main-only writers; check/test/release/instrumented are distinct.
+        self.assertEqual(text.count("uses: Swatinem/rust-cache@"), 13)
+        self.assertEqual(text.count("shared-key: ${{ env.CI_CACHE_NAMESPACE }}-"), 13)
+        self.assertEqual(text.count("add-job-id-key: false"), 13)
+        self.assertEqual(text.count("cache-workspace-crates: false"), 13)
         self.assertEqual(
             text.count(
                 "save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
             ),
             6,
         )
-        self.assertEqual(text.count("save-if: false"), 6)
+        self.assertEqual(text.count("save-if: false"), 7)
 
         native = text.split("  windows-native:\n", 1)[1]
         native = re.split(r"\n  (?=[a-z][a-z0-9_-]*:\n)", native, maxsplit=1)[0]
@@ -378,6 +378,7 @@ jobs:
             "windows-tests-runtime": ("test-windows-latest", "false"),
             "windows-smoke": ("release-windows-latest", main),
             "windows-glyph-oracle": ("test-windows-latest", "false"),
+            "linux-static": ("linux-ubuntu-22.04", "false"),
             "linux-core": ("linux-ubuntu-22.04", main),
             "linux-packages": ("linux-ubuntu-22.04", "false"),
         }
@@ -456,9 +457,10 @@ jobs:
         # fails this test until CI compiles, lints, documents, and tests it.
         # `sonicterm-logging` dev-depends on `test-util`, so workspace Clippy and
         # tests already build it, but `cargo doc` builds no dev-dependencies, so
-        # `linux-core` documents it. Each host tests and lints the scenario harness
+        # `linux-static` documents it. Each host lints the scenario harness
         # with each feature set, including both the App library and the example
-        # for the matrix's committed presentation proof. Every
+        # for the matrix's committed presentation proof, and tests each set, except
+        # that macOS leaves the counters set to its echo trace and API cfg suites. Every
         # declared perf feature is in exactly one set. `test-support` is turned on
         # by sonicterm-app's dev-dependency on itself, so workspace Clippy and
         # tests build it on, and each core job lints the library once with it off.
@@ -504,7 +506,7 @@ jobs:
             self.assertNotIn(f"  {retired}:\n", workflow)
         self.assertNotIn("AWS_LC_SYS_PREBUILT_NASM", workflow)
         command = 'RUSTDOCFLAGS="-D warnings" cargo doc -p sonicterm-resource --all-features --no-deps'
-        core = workflow.split("  linux-core:\n", 1)[1]
+        core = workflow.split("  linux-static:\n", 1)[1]
         core = re.split(r"\n  (?=[a-z][a-z0-9_-]*:\n)", core, maxsplit=1)[0]
         self.assertEqual(core.count(command), 1)
         self.assertEqual(workflow.count("--all-features"), 1)
@@ -534,11 +536,16 @@ jobs:
             # No other job may run a second copy of the same configuration.
             self.assertEqual(run_lines(workflow, command), len(step.ci_jobs))
 
-        # Each feature's tests run exactly once on each platform that runs the harness's plain tests, and its
-        # lint wherever the workspace lint runs. Windows splits the tests across parallel shards.
+        # Each feature's tests run exactly once on each platform, and its lint wherever the workspace lint runs.
+        # Windows splits the tests across parallel shards. macOS runs no counters suite: its echo trace suite
+        # turns the counters on without the API cfgs, and its API cfg suite turns on the counters and both hooks.
         plain_test = "cargo test --locked -p sonicterm-app --example perf_scenarios"
-        test_platforms = (("macos-core",), workflow_test_fixture.WINDOWS_TEST_SHARDS, ("linux-core",))
+        platforms = (("macos-core",), workflow_test_fixture.WINDOWS_TEST_SHARDS, ("linux-core",))
+        self.assertIn('perf-echo-trace = ["perf-counters"]', app_manifest)
+        for step in cfg_steps:
+            self.assertIn("macos-core", step.ci_jobs)
         for feature in feature_sets:
+            test_platforms = platforms[1:] if feature == feature_sets[0] else platforms
             targets = "--lib --example perf_scenarios" if feature == "perf-presented-echo" else "--example perf_scenarios"
             selection = f"--locked -p sonicterm-app {targets} --features {feature}"
             feature_test = f"cargo test {selection}"
@@ -553,12 +560,13 @@ jobs:
                 with self.subTest(command=feature_lint, job=job):
                     body = job_body(job)
                     self.assertEqual(run_lines(body, feature_lint), 1)
-                    self.assertIn("        run: cargo clippy --workspace --all-targets -- -D warnings\n", body)
+                    workspace_lint = job_body("linux-static") if job == "linux-core" else body
+                    self.assertIn("        run: cargo clippy --workspace --all-targets -- -D warnings\n", workspace_lint)
             self.assertEqual(run_lines(workflow, feature_lint), len(lint_jobs))
-            # The plain lint and test in their three jobs each, plus the cfg runs that compile this set.
+            # The plain lint and test in their own jobs, plus the cfg runs that compile this set.
             cfg_runs = sum(len(step.ci_jobs) for step in cfg_steps
                            if f"--features {feature}" in gate.command_text(step))
-            self.assertEqual(workflow.count(f"--features {feature}"), 6 + cfg_runs)
+            self.assertEqual(workflow.count(f"--features {feature}"), len(lint_jobs) + len(test_platforms) + cfg_runs)
 
     def test_workspace_tests_cover_unit_and_integration_targets_once(self):
         script = (workflow_test_fixture._HERE.parent / "scripts" / "check-workspace-crates.sh").read_text(

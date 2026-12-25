@@ -103,6 +103,25 @@ fn missing_fallback_replaces_a_nonzero_multibyte_cluster_without_panicking() {
     );
 }
 
+#[test]
+fn a_text_with_many_unresolved_ranges_is_reported_missing_once() {
+    // Resolved letters split the text into separate unresolved ranges; each reports the whole text.
+    let base = ParsedFont::from_locator(&bundled_font_handle()).unwrap();
+    let config = config::ConfigHandle::new(config::Config::default());
+    let shaper = HarfbuzzShaper::new(&config, &[base], 1).unwrap();
+    let mut no_glyphs = vec!['z'];
+    let mut shape = |text: &str| {
+        shaper
+            .shape(text, 12.0, 96, &mut no_glyphs, None, Direction::LeftToRight, None, None)
+            .unwrap();
+        no_glyphs.iter().collect::<String>()
+    };
+
+    // An earlier text stays recorded, and a different one is still added.
+    assert_eq!(shape("a\u{1f600}b\u{1f601}c\u{1f602}"), "za\u{1f600}b\u{1f601}c\u{1f602}");
+    assert_eq!(shape("\u{1f603}"), "za\u{1f600}b\u{1f601}c\u{1f602}\u{1f603}");
+}
+
 /// The on-disk face at `path`, face 0.
 fn face_at(path: PathBuf) -> FontDataHandle {
     FontDataHandle { source: FontDataSource::OnDisk(path), ..bundled_font_handle() }
