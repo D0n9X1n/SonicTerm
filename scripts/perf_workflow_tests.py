@@ -188,6 +188,7 @@ class PushSimulator:
                        GITHUB_OUTPUT=str(outputs), GITHUB_ENV=str(env_file), GITHUB_STEP_SUMMARY=str(summary),
                        RUNNER_TEMP=str(temp), RUNNER_OS=context["runner"]["os"], GITHUB_RUN_ID=self.github["run_id"],
                        GITHUB_RUN_ATTEMPT=self.github["run_attempt"], GITHUB_SHA=self.github["sha"],
+                       GITHUB_REF=f"refs/tags/{self.github['ref_name']}",
                        FAKE_GIT_MODE=self.git_mode, REAL_PYTHON=sys.executable,
                        SCRIPTS_DIR=str(Path(__file__).resolve().parent), COMPARE_RECORDS=str(self.records),
                        FAKE_COMPARE=self.compare_mode, FAKE_SHARDS=self.shards_mode)

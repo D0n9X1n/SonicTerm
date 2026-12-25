@@ -1411,8 +1411,8 @@ flowchart LR
   event: a manual run, or a pull request carrying `perf` or `perf-full`
   whose event is not another label being added. It resolves the base and head
   SHAs once: a pull request's merge base with its head, in short runs, or the
-  release tag before the selected commit with that commit, at full length. A
-  manual run chooses the
+  previous release tag with the selected one, at full length. A manual run on
+  anything but a `v*` tag fails here, before any build. A manual run chooses the
   `release` profile, a pull request carrying `perf-full` chooses `full`, and any
   other eligible pull request `core`. `python3 scripts/perf_shards.py <profile>`
   checks the whole partition file and prints both matrices; a file
@@ -1445,13 +1445,13 @@ flowchart LR
   the release matrices. Their jobs skip comparison, summary and evidence but
   succeed, as do the plan and result. Linux is skipped.
 
-Eligible runs of one pull request, or one selected ref, share a workflow-level
+Eligible runs of one pull request, or one release tag, share a workflow-level
 concurrency group. A newer eligible pull-request run cancels the older run
 whole; the older run's result job still runs under `always()` and fails, so a
 superseded run never reads as success. Adding `perf-full` to a `perf` pull
 request is such a run, so the full comparison replaces a running core one. Each
 ineligible run has a group of its own, keyed by its run id, and cancels nothing.
-A running release comparison is never cancelled: a newer run of the same ref
+A running release comparison is never cancelled: a newer run of the same tag
 waits, and GitHub keeps one waiting run per group. Re-running an older eligible
 run rejoins the group and cancels a newer one, so re-run only the newest
 eligible run.

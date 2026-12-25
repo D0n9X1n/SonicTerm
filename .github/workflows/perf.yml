@@ -13,8 +13,8 @@ name: Performance comparison
 #   must finish within 25 minutes of the run's creation, queue time included.
 # - `full`: a pull request labelled `perf-full`. Three partitions a platform run every pull-request variant
 #   with two counters runs a side and S9's laps set, on the same relaxed profile, within 60 minutes.
-# - `release`: a manual run (`gh workflow run perf.yml --ref v<version>`), the selected tag or branch compared
-#   with the release tag before it. No tag push starts it, because its jobs hold the macOS runners a release
+# - `release`: a manual run (`gh workflow run perf.yml --ref v<version>`), the selected release tag compared
+#   with the one before it; any other ref fails the plan. No tag push starts it, because its jobs hold the macOS runners a release
 #   needs. Every variant runs at full length with the shipping release profile: three timed runs a side, S9's
 #   laps set, and two counters runs a side only for the variants whose counters a release reads. On macOS these
 #   include S2/spawn, S3/resize and S11/burst; S11/burst-text is a timed control only. Each job must stay under
@@ -41,11 +41,11 @@ on:
 permissions:
   contents: read
 
-# Eligible runs of one pull request (or selected ref) share a group, so a newer eligible run cancels the older one
+# Eligible runs of one pull request (or release tag) share a group, so a newer eligible run cancels the older one
 # whole; a cancelled run's result job still runs under always() and fails, never succeeds. Adding `perf-full`
 # to a `perf` pull request is a newer eligible run, so the full comparison replaces the core one. Each
 # ineligible run has a group of its own and cancels nothing. A running release comparison is never cancelled:
-# a newer run of the same ref waits (GitHub keeps one waiting run per group). Re-running an older eligible run
+# a newer run of the same tag waits (GitHub keeps one waiting run per group). Re-running an older eligible run
 # rejoins the group and cancels a newer one, so only the newest eligible run is re-run.
 concurrency:
   group: >-
@@ -92,8 +92,8 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
 
-      # A pull request compares its merge base with its head; a manual run compares the release
-      # tag before the selected commit with that commit. The first release has nothing to compare against.
+      # A pull request compares its merge base with its head; a manual run compares the previous
+      # release tag with the selected one. The first release has nothing to compare against.
       - name: Choose the refs and the run length
         id: refs
         env:
@@ -107,6 +107,15 @@ jobs:
             head_sha=$PR_HEAD_SHA
             length=short
           else
+            # A branch name can hold a slash, which no artifact name may, or match a pull request's
+            # concurrency group, so only a release tag runs, and anything else stops before any build.
+            case "$GITHUB_REF" in
+              refs/tags/v[0-9]*) ;;
+              *)
+                echo "::error::Select a release tag (v<version>), not $GITHUB_REF." >&2
+                exit 1
+                ;;
+            esac
             head_sha=$GITHUB_SHA
             # Only a tag list that Git returned successfully and empty means a first release; any Git
             # error fails the job instead of passing as "nothing to compare".
@@ -114,7 +123,7 @@ jobs:
             commit_and_parents=$(git rev-list --parents -n 1 "$GITHUB_SHA") || exit 1
             read -r _ parent_sha _ <<<"$commit_and_parents"
             if [ -z "$parent_sha" ]; then
-              echo "The selected commit has no parent, so there is no earlier release to compare." >>"$GITHUB_STEP_SUMMARY"
+              echo "The tagged commit has no parent, so there is no earlier release to compare." >>"$GITHUB_STEP_SUMMARY"
               echo "base=" >>"$GITHUB_OUTPUT"
               exit 0
             fi

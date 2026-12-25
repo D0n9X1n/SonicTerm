@@ -375,7 +375,8 @@ class ReleaseRefSelectionTests(unittest.TestCase):
     def run_step(self, mode, environ=None):
         """Run the step with a fake git (a manual run on a tag by default); return its exit code, outputs and summary."""
         result = perf_workflow_tests.run_bash_step(self.step_script(), environ or {
-            "EVENT": "workflow_dispatch", "GITHUB_SHA": "tag-commit", "FAKE_GIT_MODE": mode}, fakes={"git": perf_workflow_fixture.FAKE_GIT})
+            "EVENT": "workflow_dispatch", "GITHUB_SHA": "tag-commit", "GITHUB_REF": "refs/tags/v1.4.0",
+            "FAKE_GIT_MODE": mode}, fakes={"git": perf_workflow_fixture.FAKE_GIT})
         outputs = "".join(f"{name}={value}\n" for name, value in result.outputs.items())
         return result.code, outputs, result.summary
 
@@ -392,6 +393,15 @@ class ReleaseRefSelectionTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(outputs.split(), ["base=base-commit", "head=tag-commit", "length=full"])
 
+    def test_a_manual_run_accepts_only_a_release_tag(self):
+        # A branch would run for hours before its evidence upload refused its name, or share a pull request's group.
+        for ref in ("refs/heads/main", "refs/heads/feature/one", "refs/heads/v1.4.0", "refs/heads/1575", "refs/tags/nightly"):
+            with self.subTest(ref=ref):
+                code, outputs, _summary = self.run_step("previous", {
+                    "EVENT": "workflow_dispatch", "GITHUB_SHA": "tag-commit", "GITHUB_REF": ref, "FAKE_GIT_MODE": "previous"})
+                self.assertNotEqual(code, 0)
+                self.assertEqual(outputs, "")
+
     def test_only_a_real_first_release_skips_the_comparison(self):
         # An empty tag list, or a root commit, leaves `base` empty and says why in the summary.
         for mode, reason in (("first", "No earlier release tag"), ("root", "no parent")):
@@ -401,7 +411,7 @@ class ReleaseRefSelectionTests(unittest.TestCase):
                 self.assertIn(reason, summary)
 
     def test_a_failed_parent_lookup_fails_the_job(self):
-        # An unreadable selected commit is not a root commit: the step fails and writes no `base`.
+        # An unreadable tagged commit is not a root commit: the step fails and writes no `base`.
         code, outputs, summary = self.run_step("unreadable")
         self.assertNotEqual(code, 0)
         self.assertNotIn("base=", outputs)

@@ -948,7 +948,7 @@ flowchart LR
 
 - `plan`（`Plan the comparison`，`ubuntu-latest`）只在符合条件的事件下运行：手动运行，或带 `perf` 或
   `perf-full` 标签、且事件不是另加一个标签的 pull request。它只解析一次 base 与 head SHA：pull request 用其 merge base
-  与 head，短运行；手动运行用所选提交之前的 release tag 与该提交，完整时长。手动运行选择 `release` 配置，带 `perf-full` 的 pull request
+  与 head，短运行；手动运行用上一个 release tag 与所选 tag，完整时长。在 `v*` tag 以外的 ref 上手动运行会在此失败，不会构建任何东西。手动运行选择 `release` 配置，带 `perf-full` 的 pull request
   选择 `full`，其他符合条件的 pull request 选择 `core`。`python3 scripts/perf_shards.py <profile>` 检查整个分区文件并输出
   这两个矩阵；违反任何规则的文件会让 plan 失败，因此没有 runner 会构建任何东西。
 - 每个 `compare-macos`（`macos-15`）与 `compare-windows`（`windows-latest`）job 是一个分区，名为
@@ -969,10 +969,10 @@ flowchart LR
 - 首个 release 没有更早的 tag：plan 不解析出 base，但仍输出 release 矩阵。矩阵 job 跳过对比、summary 与证据，
   和 plan 与结果 job 一样成功。Linux job 被跳过。
 
-同一 pull request（或同一所选 ref）的符合条件的运行共用一个工作流级 concurrency group。较新的符合条件的 pull request 运行会
+同一 pull request（或同一 release tag）的符合条件的运行共用一个工作流级 concurrency group。较新的符合条件的 pull request 运行会
 整个取消较旧的运行；较旧运行的结果 job 仍以 `always()` 运行并失败，因此被取代的运行从不显示为成功。给带 `perf` 的
 pull request 加上 `perf-full` 就是这样的运行，因此完整对比会取代正在运行的 core 对比。每个不符合条件的运行都有以其
-run id 为键的独立 group，不取消任何运行。正在运行的 release 对比从不被取消：同一 ref 的较新运行会等待，GitHub 每个
+run id 为键的独立 group，不取消任何运行。正在运行的 release 对比从不被取消：同一 tag 的较新运行会等待，GitHub 每个
 group 只保留一个等待中的运行。重新运行较旧的符合条件的运行会重新加入该 group 并取消较新的运行，因此只重新运行最新的
 符合条件的运行。
 
