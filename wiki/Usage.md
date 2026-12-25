@@ -168,6 +168,10 @@ finds it. Regex mode matches the raw characters without normalizing the pattern
 or the text; a match that includes a combining mark highlights the cell that
 holds it, and matches that start in the same cell count once.
 
+Text that the terminal wrapped at the right edge is searched as one line, so a match
+can continue on the next row. Every row it covers is highlighted and it counts once.
+A match never crosses a real line break.
+
 Typing, IME commits, and pasting update the selection without scrolling. Enter or
 Down moves forward; Shift+Enter or Up moves backward, wrapping at either end.
 If the selected match is offscreen, the first navigation press reveals it without
