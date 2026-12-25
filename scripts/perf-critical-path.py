@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Account for a Performance comparison run's time, from its creation to its last attempt's finish.
 
-A pull request's `core` comparison has 25 minutes measured that way, queue included, a `perf-full` one 60,
-and a release none (`--profile`; a pull request defaults to `core`, any other run to `release`). This report reads the run, each
+A pull request's `core` comparison has 25 minutes measured that way, queue included; a `perf-full` one and
+a release have no budget (`--profile`; a pull request defaults to `core`, any other run to `release`). This report reads the run, each
 attempt and each attempt's job rows and artifacts with `gh api` (or a recorded `--fixture`), and splits
 the time into the attempts and the waits between them, then, inside each attempt, each chain of needs
 into sibling wait, creation wait, runner queue and runtime classes. A comparison job's compare step is
