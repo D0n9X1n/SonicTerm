@@ -48,8 +48,8 @@ from typing import Callable, Mapping, Sequence
 import zipfile
 
 DEFAULT_REPOSITORY = "D0n9X1n/SonicTerm"
-# Seconds from a run's creation to its last finish, by comparison profile; a release has no budget.
-PROFILE_BUDGETS_S = {"core": 25 * 60, "full": 60 * 60, "release": None}
+# Seconds from a run's creation to its last finish, by comparison profile; only core has a budget.
+PROFILE_BUDGETS_S = {"core": 25 * 60, "full": None, "release": None}
 # Timestamps are whole seconds, so sums and window checks allow one second of rounding.
 TOLERANCE_S = 1
 GH_TIMEOUT_S = 120
@@ -617,7 +617,7 @@ def render(report: Report, limit_s: int | None = PROFILE_BUDGETS_S["core"]) -> s
     """The report as text: the budget line, each attempt's critical path and runtime classes, other paths."""
     totals = report.budget
     if limit_s is None:
-        budget_note = "a release has no budget"
+        budget_note = "this profile has no budget"
     else:
         # When: `limit_s` is set, the elapsed time is judged against it.
         verdict = "within" if totals.elapsed_s <= limit_s else "OVER"

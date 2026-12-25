@@ -396,8 +396,8 @@ a reproduction.
   Local and native process deadlines are independent and remain required. Scripts that capture child-process output must bound and reap the
   child process tree so timeout evidence and checksums survive. Keep the timeout
   policy tests green when adding or renaming workflow jobs and steps.
-- **Performance is measured in CI: a 25-minute PR pipeline, a 60-minute
-  `perf-full` pipeline and an unbounded release pipeline. Local runs only make
+- **Performance is measured in CI: a 25-minute PR pipeline, and unbounded
+  `perf-full` and release pipelines. Local runs only make
   sure it works.** Before/after numbers come from `Performance comparison`
   (`.github/workflows/perf.yml`) or the separate opt-in `Pane snapshot comparison`
   (`.github/workflows/pane-snapshot.yml`) and `Adjacent commit comparison`
@@ -455,8 +455,9 @@ a reproduction.
   - **`perf-full` label (`full` profile):** every pull-request variant with
     `--counters-runs 2` and S9's laps set (`--laps-scenario S9 --laps-runs 2`,
     and its `fallback_receive` verdict) in three macOS and three Windows
-    partitions, within 60 minutes. Adding `perf-full` to a `perf` pull request
-    replaces the running core comparison. Keep both budgets, from the run's
+    partitions, with no time budget. At most two macOS partitions of any
+    profile run at once, which leaves macOS runners for CI. Adding `perf-full` to a `perf` pull request
+    replaces the running core comparison. Keep the 25-minute core budget, from the run's
     creation to its last job's finish with queue time included
     (`scripts/perf-critical-path.py` accounts for it), when you add scenarios or
     change the workflow: rebalance the partitions from measured per-variant
@@ -469,8 +470,8 @@ a reproduction.
     isolated Xvfb/Openbox at scale 1, main-window focus, workload presentations
     and settled cleanup. Never run it on a user’s Linux desktop. Check this job's
     SUCCESS separately: its numbers are informational and `perf-result` does
-    not depend on it. Its queue and finish count toward the same 60 minutes
-    (`scripts/perf-critical-path.py --profile full`). No Linux core or release run.
+    not depend on it. `scripts/perf-critical-path.py --profile full` accounts for
+    its queue and finish. No Linux core or release run.
   - **Release pipeline (`release` profile):** runs only on request, with
     `gh workflow run perf.yml --ref v<version>`, and may take hours. A pushed
     tag never starts it, because its jobs hold the macOS runners the release

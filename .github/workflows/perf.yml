@@ -13,7 +13,7 @@ name: Performance comparison
 #   five timed runs and one counters run a side, on a release profile without LTO that both refs share. It
 #   must finish within 25 minutes of the run's creation, queue time included.
 # - `full`: adding the `perf-full` label. Three partitions a platform run every pull-request variant
-#   with two counters runs a side and S9's laps set, on the same relaxed profile, within 60 minutes.
+#   with two counters runs a side and S9's laps set, on the same relaxed profile. It has no time budget.
 # - `release`: a manual run (`gh workflow run perf.yml --ref v<version>`), the selected release tag compared
 #   with the one before it; any other ref fails the plan. No tag push starts it, because its jobs hold the macOS runners a release
 #   needs. Every variant runs at full length with the shipping release profile: three timed runs a side, S9's
@@ -26,8 +26,9 @@ name: Performance comparison
 # a comparison job that starts late never re-resolves a moving base. Each comparison job builds both refs itself
 # and runs them interleaved on its own runner, each from its own worktree, so a comparison never crosses
 # runners. Every comparison passes `--require-base`, so a base that cannot build, list or fill its runs fails the
-# job. `perf-result` requires the plan and both matrices. Only `full` also runs the independent Linux job,
-# within the same 60 minutes. A first release resolves no base, so the result passes without comparing.
+# job. At most two macOS partitions run at once: GitHub runs five macOS jobs at once for every repository of
+# this account. `perf-result` requires the plan and both matrices. Only `full` also runs the independent Linux
+# job. A first release resolves no base, so the result passes without comparing.
 #
 # Only an eligible run publishes the check `Performance comparison result`. An ineligible run (another label
 # on a perf pull request) skips every job; GitHub never evaluates a skipped job's `name:`, so its result check
@@ -175,6 +176,7 @@ jobs:
     strategy:
       # Every partition reports: one partition's failure must not hide the others' tables.
       fail-fast: false
+      max-parallel: 2
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.macos) }}
     steps:

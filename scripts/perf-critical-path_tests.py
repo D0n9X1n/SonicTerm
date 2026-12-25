@@ -315,11 +315,11 @@ class BudgetTests(unittest.TestCase):
         self.assertGreater(two.elapsed_s, accounting.PROFILE_BUDGETS_S["core"])
 
     def test_each_profile_has_its_budget_and_a_manual_run_is_a_release(self):
-        # Core and full have separate reporting budgets; a manual run, or a recorded tag push, defaults to the
-        # unbounded release profile.
+        # Only core has a reporting budget. Full is unbounded, since its macOS partitions take turns; a manual run,
+        # or a recorded tag push, defaults to the unbounded release profile.
         pull_request = {"run": {"event": "pull_request"}}
         self.assertEqual(accounting.report_budget_s(pull_request, None), 25 * 60)
-        self.assertEqual(accounting.report_budget_s(pull_request, "full"), 60 * 60)
+        self.assertIsNone(accounting.report_budget_s(pull_request, "full"))
         for event in ("workflow_dispatch", "push"):
             self.assertIsNone(accounting.report_budget_s({"run": {"event": event}}, None))
 
@@ -719,14 +719,14 @@ class UnassignedComparisonTests(unittest.TestCase):
 
     def test_exit_code_measures_the_budget_not_workflow_success(self):
         # Cancellation cannot reset the clock or silently convert an over-budget run to a pass.
-        for elapsed, expected in ((2700, 0), (2701, 0), (3600, 0), (3601, 1)):
+        for profile, elapsed, expected in (("core", 1500, 0), ("core", 1501, 1), ("full", 1501, 0), ("full", 90000, 0)):
             # Keep a genuine runner queue in every case; even one second over the inclusive limit fails.
-            finish = min(elapsed, 3600)
+            finish = min(elapsed, 1500)
             record = synthetic([self.unassigned(self.mac, 0, finish - 10),
                                 job(RESULT, finish - 10, finish - 9, finish, conclusion="failure")], elapsed)
             output = io.StringIO()
             with mock.patch.object(accounting, "fetch_record", return_value=record), contextlib.redirect_stdout(output):
-                self.assertEqual(accounting.main(["--run", str(RUN_ID), "--profile", "full"]), expected)
+                self.assertEqual(accounting.main(["--run", str(RUN_ID), "--profile", profile]), expected)
             self.assertIn("cancelled before runner assignment", output.getvalue())
 
 
@@ -751,9 +751,7 @@ class LinuxComparisonTests(unittest.TestCase):
                 self.assertEqual(attempt.tail_s, 1)
                 self.assertEqual(report.budget.elapsed_s, 5 + attempt.critical.total_s + 1)
                 self.assertEqual(accounting.report_budget_s(record, "core"), 1500)
-                limit = accounting.report_budget_s(record, "full")
-                self.assertEqual(limit, 3600)
-                self.assertEqual(report.budget.elapsed_s <= limit, finish < 3600)  # Includes the one-second tail.
+                self.assertIsNone(accounting.report_budget_s(record, "full"))
 
     def test_without_result_the_last_executed_shard_can_finish_after_linux(self):
         # A rerun can omit the aggregate. A longer matrix job is elapsed work, not a tail after Linux.

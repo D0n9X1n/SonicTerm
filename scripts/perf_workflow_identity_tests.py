@@ -193,6 +193,8 @@ class ComparisonJobTests(unittest.TestCase):
                 self.assertEqual((job["needs"], job["runs-on"]), ("plan", perf_workflow_fixture.COMPARISON_RUNNERS[job_id]))
                 self.assertEqual(job["name"], "${{ matrix.platform }} before/after comparison (${{ matrix.partition }})")
                 self.assertEqual(job["strategy"]["fail-fast"], "false")
+                # GitHub runs five macOS jobs at once, so a comparison leaves room for CI and releases.
+                self.assertEqual(job["strategy"].get("max-parallel"), "2" if job_id == "compare-macos" else None)
                 output = perf_workflow_fixture.COMPARISON_OUTPUTS[job_id]
                 self.assertEqual(job["strategy"]["matrix"], {"include": f"${{{{ fromJSON(needs.plan.outputs.{output}) }}}}"})
                 self.assertFalse([step for step in job["steps"] if step.get("name") == perf_workflow_fixture.REF_STEP])
