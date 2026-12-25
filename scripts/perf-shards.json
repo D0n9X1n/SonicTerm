@@ -40,7 +40,7 @@
       }
     },
     "release": {
-      "description": "A release tag: every variant at full length with the shipping profile; counters only where a release reads them.",
+      "description": "A manual run on a release tag: every variant at full length with the shipping profile; counters only where a release reads them.",
       "runs": 3,
       "counters_runs": 2,
       "laps_runs": 2,

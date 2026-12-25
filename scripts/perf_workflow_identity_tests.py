@@ -17,10 +17,10 @@ import perf_workflow_fixture
 import perf_workflow_tests
 
 
-# (context, eligible): a tag push; perf or perf-full added, alone or together; a push while either is set; another
+# (context, eligible): a manual run; perf or perf-full added, alone or together; a push while either is set; another
 # label on a perf or perf-full pull request; a pull request with neither, or with a label that only starts alike.
 ELIGIBILITY_CASES = (
-    (perf_workflow_fixture.push_github(), True),
+    (perf_workflow_fixture.manual_github(), True),
     (perf_workflow_fixture.pull_request_github("labeled", ["perf"], "perf"), True),
     (perf_workflow_fixture.pull_request_github("labeled", ["perf-full"], "perf-full"), True),
     (perf_workflow_fixture.pull_request_github("labeled", ["perf", "perf-full"], "perf-full"), True),
@@ -38,11 +38,15 @@ SKIP_WITHOUT_BASH = (os.name == "nt" or shutil.which("bash") is None, "runs a wo
 class ResultIdentityTests(unittest.TestCase):
     """Only an eligible run publishes the real result name, and only eligible runs share a concurrency group."""
 
+    def test_only_pull_requests_and_manual_runs_start_the_workflow(self):
+        # A pushed tag must not start hours of comparisons that hold the macOS runners its release needs.
+        self.assertEqual(set(perf_workflow_fixture.load_perf_workflow()["on"]), {"pull_request", "workflow_dispatch"})
+
     def test_only_an_eligible_run_publishes_the_result_name(self):
         # An ineligible run's skipped result job reads "(not run)", so it can never hide an eligible run's check.
         job = perf_workflow_fixture.load_perf_workflow()["jobs"]["perf-result"]
         for context, eligible in ELIGIBILITY_CASES:
-            with self.subTest(event=context["github"]["event"].get("action", "push"), eligible=eligible):
+            with self.subTest(event=context["github"]["event"].get("action", "workflow_dispatch"), eligible=eligible):
                 self.assertEqual(perf_expression_fixture.substitute(job["name"], context),
                                  perf_workflow_fixture.RESULT_NAME if eligible else perf_workflow_fixture.RESULT_NOT_RUN)
                 self.assertEqual(perf_expression_fixture.condition_holds(job["if"], context, False), eligible)
@@ -66,7 +70,7 @@ class ResultIdentityTests(unittest.TestCase):
                                                                                  run_id=str(run_id)))
                       for run_id in (81, 82)]
         self.assertEqual([group for group, _cancel in ineligible], ["perf-ineligible-81", "perf-ineligible-82"])
-        self.assertEqual(self.concurrency(perf_workflow_fixture.push_github()), ("perf-comparison-v1.4.0", "false"))
+        self.assertEqual(self.concurrency(perf_workflow_fixture.manual_github()), ("perf-comparison-v1.4.0", "false"))
 
     @unittest.skipIf(*SKIP_WITHOUT_BASH)
     def test_a_skipped_duplicate_run_is_all_skipped_under_its_own_name(self):
@@ -95,10 +99,10 @@ class ResultIdentityTests(unittest.TestCase):
 
 @unittest.skipIf(*SKIP_WITHOUT_BASH)
 class ProfileStepTests(unittest.TestCase):
-    """All comparison jobs relax the release profile the same way on a pull request, and not on a tag."""
+    """All comparison jobs relax the release profile the same way on a pull request, and not on a manual run."""
 
     def test_every_comparison_job_sets_the_same_profile(self):
-        # Byte-for-byte the same step, writing the same GITHUB_ENV on a pull request and nothing on a push; the
+        # Byte-for-byte the same step, writing the same GITHUB_ENV on a pull request and nothing on a manual run; the
         # plan builds nothing, so it has no such step.
         workflow = perf_workflow_fixture.load_perf_workflow()
         steps = [perf_expression_fixture.job_step(workflow, job_id, perf_workflow_fixture.PROFILE_STEP)
@@ -109,7 +113,7 @@ class ProfileStepTests(unittest.TestCase):
         self.assertFalse([step for step in workflow["jobs"]["plan"]["steps"]
                           if step.get("name") == perf_workflow_fixture.PROFILE_STEP])
         for event, expected in (("pull_request", {"CARGO_PROFILE_RELEASE_LTO": "off",
-                                                  "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16"}), ("push", None)):
+                                                  "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16"}), ("workflow_dispatch", None)):
             with self.subTest(event=event):
                 holds = perf_expression_fixture.condition_holds(steps[0]["if"], {"github": {"event_name": event}}, True)
                 self.assertEqual(holds, expected is not None)
@@ -149,10 +153,10 @@ class PlanJobTests(unittest.TestCase):
 
     @unittest.skipIf(*SKIP_WITHOUT_BASH)
     def test_the_event_and_labels_choose_the_profile(self):
-        # A tag runs release; perf-full runs full, also beside perf; perf alone runs core. Each output is the
+        # A manual run uses release; perf-full runs full, also beside perf; perf alone runs core. Each output is the
         # profile's matrix exactly as perf_shards.py builds it.
         profiles = perf_shards.load_profiles()
-        for event, labels, expected in (("push", [], "release"), ("pull_request", ["perf"], "core"),
+        for event, labels, expected in (("workflow_dispatch", [], "release"), ("pull_request", ["perf"], "core"),
                                         ("pull_request", ["perf-full"], "full"),
                                         ("pull_request", ["perf", "perf-full"], "full")):
             with self.subTest(event=event, labels=labels):
@@ -369,9 +373,9 @@ class ReleaseRefSelectionTests(unittest.TestCase):
         self.assertEqual(counts, {"plan": 1, "compare-macos": 0, "compare-windows": 0, "compare-linux": 0, "perf-result": 0})
 
     def run_step(self, mode, environ=None):
-        """Run the step with a fake git (a tag push by default); return its exit code, outputs and summary."""
+        """Run the step with a fake git (a manual run on a tag by default); return its exit code, outputs and summary."""
         result = perf_workflow_tests.run_bash_step(self.step_script(), environ or {
-            "EVENT": "push", "GITHUB_SHA": "tag-commit", "FAKE_GIT_MODE": mode}, fakes={"git": perf_workflow_fixture.FAKE_GIT})
+            "EVENT": "workflow_dispatch", "GITHUB_SHA": "tag-commit", "FAKE_GIT_MODE": mode}, fakes={"git": perf_workflow_fixture.FAKE_GIT})
         outputs = "".join(f"{name}={value}\n" for name, value in result.outputs.items())
         return result.code, outputs, result.summary
 
@@ -397,7 +401,7 @@ class ReleaseRefSelectionTests(unittest.TestCase):
                 self.assertIn(reason, summary)
 
     def test_a_failed_parent_lookup_fails_the_job(self):
-        # An unreadable tagged commit is not a root commit: the step fails and writes no `base`.
+        # An unreadable selected commit is not a root commit: the step fails and writes no `base`.
         code, outputs, summary = self.run_step("unreadable")
         self.assertNotEqual(code, 0)
         self.assertNotIn("base=", outputs)

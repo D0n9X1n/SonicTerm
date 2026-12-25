@@ -1,7 +1,7 @@
 """The Performance comparison workflow's partitions: which variants each comparison job measures, and how.
 
 `scripts/perf-shards.json` holds three profiles. `core` is a pull request labelled `perf`, `full` one labelled
-`perf-full`, and `release` a release tag. Each profile names its sampling (timed runs a side, counters runs a side
+`perf-full`, and `release` a manual run. Each profile names its sampling (timed runs a side, counters runs a side
 and, when a partition declares laps, laps runs a side) and, per platform, a list of partitions: a name, the
 variants it runs, the variants that also run the separate laps set and, optionally, the only variants that run the
 counters set (without that list every variant does). A bare scenario ID is its default variant. Every variant must

@@ -13,11 +13,13 @@ name: Performance comparison
 #   must finish within 25 minutes of the run's creation, queue time included.
 # - `full`: a pull request labelled `perf-full`. Three partitions a platform run every pull-request variant
 #   with two counters runs a side and S9's laps set, on the same relaxed profile, within 60 minutes.
-# - `release`: a release tag, compared with the previous release tag, every variant at full length with the
-#   shipping release profile: three timed runs a side, S9's laps set, and two counters runs a side only for the
-#   variants whose counters a release reads. On macOS these include S2/spawn, S3/resize and S11/burst;
-#   S11/burst-text is a timed control only. Each job must stay under GitHub's 6-hour
-#   job limit, so its four partitions a platform are each sized to about three hours from measured release times.
+# - `release`: a manual run (`gh workflow run perf.yml --ref v<version>`), the selected tag or branch compared
+#   with the release tag before it. No tag push starts it, because its jobs hold the macOS runners a release
+#   needs. Every variant runs at full length with the shipping release profile: three timed runs a side, S9's
+#   laps set, and two counters runs a side only for the variants whose counters a release reads. On macOS these
+#   include S2/spawn, S3/resize and S11/burst; S11/burst-text is a timed control only. Each job must stay under
+#   GitHub's 6-hour job limit, so its four partitions a platform are each sized to about three hours from
+#   measured release times.
 #
 # Jobs: `plan` decides eligibility, resolves both SHAs once and emits each platform's matrix from the profile, so
 # a comparison job that starts late never re-resolves a moving base. Each comparison job builds both refs itself
@@ -33,22 +35,21 @@ name: Performance comparison
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
-  push:
-    tags: ["v[0-9]*"]
+  workflow_dispatch:
 
 # Nothing here writes to the repository.
 permissions:
   contents: read
 
-# Eligible runs of one pull request (or tag) share a group, so a newer eligible run cancels the older one
+# Eligible runs of one pull request (or selected ref) share a group, so a newer eligible run cancels the older one
 # whole; a cancelled run's result job still runs under always() and fails, never succeeds. Adding `perf-full`
 # to a `perf` pull request is a newer eligible run, so the full comparison replaces the core one. Each
 # ineligible run has a group of its own and cancels nothing. A running release comparison is never cancelled:
-# a newer run of the same tag waits (GitHub keeps one waiting run per group). Re-running an older eligible run
+# a newer run of the same ref waits (GitHub keeps one waiting run per group). Re-running an older eligible run
 # rejoins the group and cancels a newer one, so only the newest eligible run is re-run.
 concurrency:
   group: >-
-    ${{ (github.event_name == 'push' ||
+    ${{ (github.event_name == 'workflow_dispatch' ||
     ((contains(github.event.pull_request.labels.*.name, 'perf') ||
     contains(github.event.pull_request.labels.*.name, 'perf-full')) &&
     (github.event.action != 'labeled' || github.event.label.name == 'perf' ||
@@ -67,7 +68,7 @@ jobs:
     # Adding another label to a perf pull request does not start a second comparison. The comparison jobs need
     # this job, so they run only when it ran and succeeded.
     if: >-
-      github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch' ||
       ((contains(github.event.pull_request.labels.*.name, 'perf') ||
       contains(github.event.pull_request.labels.*.name, 'perf-full')) &&
       (github.event.action != 'labeled' || github.event.label.name == 'perf' ||
@@ -91,8 +92,8 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
 
-      # A pull request compares its merge base with its head; a release tag compares the previous
-      # release tag with itself. The first release has nothing to compare against.
+      # A pull request compares its merge base with its head; a manual run compares the release
+      # tag before the selected commit with that commit. The first release has nothing to compare against.
       - name: Choose the refs and the run length
         id: refs
         env:
@@ -113,7 +114,7 @@ jobs:
             commit_and_parents=$(git rev-list --parents -n 1 "$GITHUB_SHA") || exit 1
             read -r _ parent_sha _ <<<"$commit_and_parents"
             if [ -z "$parent_sha" ]; then
-              echo "The tagged commit has no parent, so there is no earlier release to compare." >>"$GITHUB_STEP_SUMMARY"
+              echo "The selected commit has no parent, so there is no earlier release to compare." >>"$GITHUB_STEP_SUMMARY"
               echo "base=" >>"$GITHUB_OUTPUT"
               exit 0
             fi
@@ -134,7 +135,7 @@ jobs:
           } >>"$GITHUB_OUTPUT"
           echo "base $base_sha, head $head_sha, $length runs"
 
-      # A tag runs `release`; a pull request runs `full` while it carries `perf-full`, else `core`. The script
+      # A manual run uses `release`; a pull request runs `full` while it carries `perf-full`, else `core`. The script
       # checks the whole partition file first, so a layout that cannot run fails here, before any runner builds.
       # A first release still emits its matrices: each comparison job then skips its comparison.
       - name: Choose the profile and its partitions
@@ -144,7 +145,7 @@ jobs:
           FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'perf-full') }}
         run: |
           profile=core
-          if [ "$EVENT" = "push" ]; then
+          if [ "$EVENT" = "workflow_dispatch" ]; then
             profile=release
           elif [ "$FULL_LABEL" = "true" ]; then
             profile=full
@@ -415,7 +416,7 @@ jobs:
   # eligible run; a skipped run shows this expression unevaluated, never the real name.
   perf-result:
     name: >-
-      ${{ (github.event_name == 'push' ||
+      ${{ (github.event_name == 'workflow_dispatch' ||
       ((contains(github.event.pull_request.labels.*.name, 'perf') ||
       contains(github.event.pull_request.labels.*.name, 'perf-full')) &&
       (github.event.action != 'labeled' || github.event.label.name == 'perf' ||
@@ -424,7 +425,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [plan, compare-macos, compare-windows]
     if: >-
-      always() && (github.event_name == 'push' ||
+      always() && (github.event_name == 'workflow_dispatch' ||
       ((contains(github.event.pull_request.labels.*.name, 'perf') ||
       contains(github.event.pull_request.labels.*.name, 'perf-full')) &&
       (github.event.action != 'labeled' || github.event.label.name == 'perf' ||

@@ -467,9 +467,12 @@ a reproduction.
     and settled cleanup. Never run it on a user’s Linux desktop. Check this job's
     SUCCESS separately: its numbers are informational and `perf-result` does
     not depend on it. Its queue and finish count toward the same 60 minutes
-    (`scripts/perf-critical-path.py --profile full`). No Linux core or tag run.
-  - **Release pipeline (`release` profile):** runs for each pushed release tag
-    and may take hours. It compares the previous release tag with the new one
+    (`scripts/perf-critical-path.py --profile full`). No Linux core or release run.
+  - **Release pipeline (`release` profile):** runs only on request, with
+    `gh workflow run perf.yml --ref v<version>`, and may take hours. A pushed
+    tag never starts it, because its jobs hold the macOS runners the release
+    needs. Start it after the release is published, and only when a change needs
+    full-length numbers. It compares the previous release tag with the new one
     using full-length runs and the shipping release profile: three timed runs a
     side, S9's laps set, and two counters runs a side only for the variants whose
     counters a release reads (S1, S1/atlas-retry, S2, S2/flood, S3, S6/rest,

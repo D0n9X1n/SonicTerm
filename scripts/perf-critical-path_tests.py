@@ -314,12 +314,14 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual((three.elapsed_s, three.spans_s, three.rerun_waits_s), (5001, [1413, 1063, 1200], [48, 1277]))
         self.assertGreater(two.elapsed_s, accounting.PROFILE_BUDGETS_S["core"])
 
-    def test_each_profile_has_its_budget_and_a_tag_push_is_a_release(self):
-        # Core and full have separate reporting budgets; a tag push defaults to the unbounded release profile.
+    def test_each_profile_has_its_budget_and_a_manual_run_is_a_release(self):
+        # Core and full have separate reporting budgets; a manual run, or a recorded tag push, defaults to the
+        # unbounded release profile.
         pull_request = {"run": {"event": "pull_request"}}
         self.assertEqual(accounting.report_budget_s(pull_request, None), 25 * 60)
         self.assertEqual(accounting.report_budget_s(pull_request, "full"), 60 * 60)
-        self.assertIsNone(accounting.report_budget_s({"run": {"event": "push"}}, None))
+        for event in ("workflow_dispatch", "push"):
+            self.assertIsNone(accounting.report_budget_s({"run": {"event": event}}, None))
 
 
 class EvidenceTests(unittest.TestCase):

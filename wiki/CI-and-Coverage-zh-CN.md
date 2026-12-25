@@ -17,7 +17,7 @@ issue；仅因 runner 负载或时序失败的测试不算代码缺陷。
 
 `.github/workflows/perf.yml`（`Performance comparison`）单独运行，且不是必需的 job。带 `perf` 标签的
 pull request 运行 `core` 配置，在从运行创建起的 25 分钟内（包含排队时间）测量一张快速的前后对比表；带 `perf-full` 标签的
-pull request 在 60 分钟内运行每个 pull request 变体；每个 release tag 运行发布对比。三个配置都在 GitHub 托管的
+pull request 在 60 分钟内运行每个 pull request 变体；发布对比只在有人手动启动时运行。三个配置都在 GitHub 托管的
 macOS 与 Windows runner 上运行，两个平台都运行帧计数器组。`plan` 只解析一次 base 与 head，并从
 `scripts/perf-shards.json` 输出这两个矩阵。每个对比 job 在自己的 runner 上构建两个 ref，并传入
 `--require-base`，因此无法构建或测量的 base 会让该 job 失败。

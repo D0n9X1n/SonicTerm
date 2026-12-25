@@ -194,7 +194,7 @@ from perf_workflow_fixture import (
     FAKE_GIT,
     PR_HEAD_SHA,
     pull_request_github,
-    push_github,
+    manual_github,
     harness_catalogue,
     _YAML_ENTRY,
     _indent,
