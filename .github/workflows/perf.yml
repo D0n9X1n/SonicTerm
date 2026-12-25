@@ -53,7 +53,7 @@ concurrency:
     ((contains(github.event.pull_request.labels.*.name, 'perf') ||
     contains(github.event.pull_request.labels.*.name, 'perf-full')) &&
     (github.event.action != 'labeled' || github.event.label.name == 'perf' ||
-    github.event.label.name == 'perf-full'))) && format('perf-comparison-{0}', github.event.pull_request.number || github.ref_name) ||
+    github.event.label.name == 'perf-full'))) && format('perf-comparison-{0}', github.event.pull_request.number || github.ref) ||
     format('perf-ineligible-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -107,15 +107,17 @@ jobs:
             head_sha=$PR_HEAD_SHA
             length=short
           else
-            # A branch name can hold a slash, which no artifact name may, or match a pull request's
-            # concurrency group, so only a release tag runs, and anything else stops before any build.
+            # Only a release tag has a release before it, and no artifact name may hold a slash, so any
+            # other ref stops before any build.
             case "$GITHUB_REF" in
-              refs/tags/v[0-9]*) ;;
-              *)
-                echo "::error::Select a release tag (v<version>), not $GITHUB_REF." >&2
-                exit 1
-                ;;
+              refs/tags/*/*) release_tag=false ;;
+              refs/tags/v[0-9]*) release_tag=true ;;
+              *) release_tag=false ;;
             esac
+            if [ "$release_tag" = "false" ]; then
+              echo "::error::Select a release tag (v<version>), not $GITHUB_REF." >&2
+              exit 1
+            fi
             head_sha=$GITHUB_SHA
             # Only a tag list that Git returned successfully and empty means a first release; any Git
             # error fails the job instead of passing as "nothing to compare".

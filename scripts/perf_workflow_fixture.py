@@ -107,6 +107,7 @@ def pull_request_github(action, labels, label=None, run_id="70"):
 def manual_github(run_id="71"):
     """The context of a manual run on a release tag."""
     return {"github": {"event_name": "workflow_dispatch", "event": {}, "run_id": run_id, "ref_name": "v1.4.0",
+                       "ref": "refs/tags/v1.4.0",
                        "run_attempt": "1", "sha": "tag-commit", "workspace": "/w"}}
 
 

@@ -98,7 +98,8 @@ class PushSimulator:
             (self.fake_bin / name).write_text(body, encoding="utf-8")
             (self.fake_bin / name).chmod(0o755)
         self.github = github or {"event_name": "workflow_dispatch", "run_id": "7", "run_attempt": "1", "sha": "tag-commit",
-                                 "ref_name": "v1.4.0", "workspace": str(root / "workspace"), "event": {}}
+                                 "ref_name": "v1.4.0", "ref": "refs/tags/v1.4.0",
+                                 "workspace": str(root / "workspace"), "event": {}}
         self.results, self.outputs, self.traces, self.artifacts, self.names = {}, {}, {}, {}, {}
         self.compares = {}
 
@@ -188,7 +189,7 @@ class PushSimulator:
                        GITHUB_OUTPUT=str(outputs), GITHUB_ENV=str(env_file), GITHUB_STEP_SUMMARY=str(summary),
                        RUNNER_TEMP=str(temp), RUNNER_OS=context["runner"]["os"], GITHUB_RUN_ID=self.github["run_id"],
                        GITHUB_RUN_ATTEMPT=self.github["run_attempt"], GITHUB_SHA=self.github["sha"],
-                       GITHUB_REF=f"refs/tags/{self.github['ref_name']}",
+                       GITHUB_REF=self.github.get("ref", ""),
                        FAKE_GIT_MODE=self.git_mode, REAL_PYTHON=sys.executable,
                        SCRIPTS_DIR=str(Path(__file__).resolve().parent), COMPARE_RECORDS=str(self.records),
                        FAKE_COMPARE=self.compare_mode, FAKE_SHARDS=self.shards_mode)

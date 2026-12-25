@@ -59,7 +59,8 @@ class ResultIdentityTests(unittest.TestCase):
 
     def test_eligible_runs_share_a_group_and_ineligible_runs_cancel_nothing(self):
         # Two eligible runs of one PR share a cancelling group, so adding perf-full replaces a running core
-        # comparison; each ineligible run has a group of its own; a release run never cancels.
+        # comparison; each ineligible run has a group of its own; a release run never cancels. A manual run's group
+        # is its full ref, so even one on a branch named like a pull request's number never joins that group.
         first = self.concurrency(perf_workflow_fixture.pull_request_github("labeled", ["perf"], "perf", run_id="70"))
         newer = self.concurrency(perf_workflow_fixture.pull_request_github("synchronize", ["perf"], run_id="80"))
         full = self.concurrency(perf_workflow_fixture.pull_request_github("labeled", ["perf", "perf-full"], "perf-full",
@@ -70,7 +71,7 @@ class ResultIdentityTests(unittest.TestCase):
                                                                                  run_id=str(run_id)))
                       for run_id in (81, 82)]
         self.assertEqual([group for group, _cancel in ineligible], ["perf-ineligible-81", "perf-ineligible-82"])
-        self.assertEqual(self.concurrency(perf_workflow_fixture.manual_github()), ("perf-comparison-v1.4.0", "false"))
+        self.assertEqual(self.concurrency(perf_workflow_fixture.manual_github()), ("perf-comparison-refs/tags/v1.4.0", "false"))
 
     @unittest.skipIf(*SKIP_WITHOUT_BASH)
     def test_a_skipped_duplicate_run_is_all_skipped_under_its_own_name(self):
@@ -394,8 +395,9 @@ class ReleaseRefSelectionTests(unittest.TestCase):
         self.assertEqual(outputs.split(), ["base=base-commit", "head=tag-commit", "length=full"])
 
     def test_a_manual_run_accepts_only_a_release_tag(self):
-        # A branch would run for hours before its evidence upload refused its name, or share a pull request's group.
-        for ref in ("refs/heads/main", "refs/heads/feature/one", "refs/heads/v1.4.0", "refs/heads/1575", "refs/tags/nightly"):
+        # A name with a slash would run for hours before its evidence upload was refused; other refs are no release.
+        for ref in ("refs/heads/main", "refs/heads/feature/one", "refs/heads/v1.4.0", "refs/heads/1575", "refs/tags/nightly",
+                    "refs/tags/v1.4.0/rc"):
             with self.subTest(ref=ref):
                 code, outputs, _summary = self.run_step("previous", {
                     "EVENT": "workflow_dispatch", "GITHUB_SHA": "tag-commit", "GITHUB_REF": ref, "FAKE_GIT_MODE": "previous"})
