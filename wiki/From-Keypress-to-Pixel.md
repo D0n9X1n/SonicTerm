@@ -128,6 +128,14 @@ only to the requested pane, screen, edit and displayed revision. New output
 can replace a partial result; after output stops the scan completes in document
 order. Only a complete result can finish the edit's presentation sample.
 
+Search reads an automatically wrapped line as one text, for literals and regular
+expressions. A match can cover several rows: each is highlighted, and the match
+counts once. A real line break ends the text. As in copied text, the blank cell
+left where a wide character did not fit stays a space. A line longer than 64 rows
+is read in parts of at most 127 rows, and a match across two parts is not found.
+When a row changes, its whole part is matched again. A line that the viewport cuts
+shows provisional matches until its other rows are read.
+
 The terminal IME anchor uses the active pane's physical origin, content padding,
 and cursor cell with live physical cell metrics. It adds each offset once,
 without another DPI multiplication. Each window coalesces identical

@@ -12,6 +12,8 @@ scrollbar, broadcast UI, and shared UI tokens.
   `command_palette_presentation.rs`, and `command_palette_actions.rs` hold typed modes, cached
   localized phrases, and the canonical action catalog without moving palette ownership.
 - `search.rs`, `overlays.rs` - search state, marker-free field display and overlay layout.
+- `search_matcher.rs`, `search_wraps.rs`, `search_rescan.rs`, `search_segments.rs` - matchers over
+  gathered rows, the units a wrapped line is searched in, and the synchronous and resumable scans.
 - `text_edit.rs` - UTF-8 caret/anchor selection and atomic range edits shared by palette and search.
 - `selection.rs`, `copy_mode.rs`, `cursor.rs`, `pane.rs` - terminal UI state.
 - `ime.rs`, `drag_chip.rs`, `scrollbar.rs`, `broadcast.rs` - interaction UI.
@@ -46,6 +48,9 @@ cargo test -p sonicterm-ui
   into one line for the scan; a URL that reaches the end of a line continuing below the view gets
   no hint, and a hidden row's text is never read. Copy-mode word navigation and search
   read history by design.
+- Search matches one unit at a time (`Wraps::unit`): a wrapped line, cut into bounded parts. A
+  `MatchRange` can end on a later row; painting uses `visible_spans`. A changed row, or a unit whose
+  bounds moved, is matched again whole, and every incremental scan must equal `find_in_grid`.
 - Keep localized labels and command labels in sync when adding actions.
 - Tab widths come from `TabBar::refresh_content_widths`, which the renderer
   runs right before it draws the bar; every `TabBarLayout::compute*` reads the

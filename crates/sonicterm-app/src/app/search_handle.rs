@@ -337,8 +337,10 @@ pub(super) fn navigate_search(
     anchor_unfocused_search(search, view_top);
     if let Some(current) = search.current_match() {
         // When: current exists, first check visibility to avoid skipping an unseen query result.
-        if !search_row_visible(current.row, view_top, rows) {
-            // When: current is offscreen, reveal it before advancing so the initial result cannot be skipped.
+        if !search_row_visible(current.row, view_top, rows)
+            && !search_row_visible(current.end_row, view_top, rows)
+        {
+            // When: current starts and ends offscreen, reveal it before advancing so the initial result cannot be skipped.
             search.requested_scroll_row = Some(current.row);
             return;
         }

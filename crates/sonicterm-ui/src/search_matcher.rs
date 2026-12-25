@@ -21,7 +21,8 @@ fn push_folded(scalars: impl Iterator<Item = char>, case_sensitive: bool, out: &
 fn push_merged(out: &mut Vec<MatchRange>, range: MatchRange) {
     match out.last_mut() {
         Some(last) if last.row == range.row && last.col_start == range.col_start => {
-            last.col_end = last.col_end.max(range.col_end);
+            (last.end_row, last.col_end) =
+                (last.end_row, last.col_end).max((range.end_row, range.col_end));
         }
         _ => out.push(range),
     }
@@ -95,65 +96,98 @@ impl PreparedMatcher {
         }
     }
 
-    /// Scan every retained row, scrollback first, in document order.
+    /// Scan every retained line, scrollback first, in document order. Also record which rows
+    /// continue the row above and, if asked, the first row of each unit that matched.
     pub(super) fn scan_grid(
         &self,
         grid: &Grid,
         work: &mut SearchWork,
         mut candidate_rows: Option<&mut Vec<u32>>,
-    ) -> Vec<MatchRange> {
+    ) -> (Vec<MatchRange>, Wraps) {
         let mut out = Vec::new();
+        let mut wraps = Wraps::new(grid.scrollback_evicted());
         if !self.can_match() {
             // When: can_match is false for an empty query or invalid regex, so no row is visited.
-            return out;
+            return (out, wraps);
         }
         work.full_scans = work.full_scans.wrapping_add(1);
         let mut text = RowText::default();
-        for (abs, row) in grid.scrollback_iter().chain(grid.rows_iter()).enumerate() {
+        let mut start = 0;
+        let mut scan_unit = |start: usize, text: &mut RowText| {
             let before = out.len();
-            self.scan_row(row, abs as u32, &mut text, work, &mut out);
+            self.scan(text, work, &mut out);
             if out.len() != before {
                 if let Some(rows) = candidate_rows.as_deref_mut() {
-                    rows.push(abs as u32);
+                    rows.push(start as u32);
                 }
             }
+        };
+        for (abs, row) in grid.scrollback_iter().chain(grid.rows_iter()).enumerate() {
+            wraps.push(abs, row.soft_wrapped_from_previous());
+            if abs != 0 && wraps.unit(abs).start == abs {
+                // The row starts a unit, so the text gathered so far is complete.
+                scan_unit(start, &mut text);
+                start = abs;
+            }
+            self.gather(row, abs as u32, &mut text);
         }
-        out
+        scan_unit(start, &mut text);
+        (out, wraps)
     }
 
-    /// Append one row's matches, reusing `text`'s buffers across rows.
-    pub(super) fn scan_row(
-        &self,
-        row: &Row,
-        abs_row: u32,
-        text: &mut RowText,
-        work: &mut SearchWork,
-        out: &mut Vec<MatchRange>,
-    ) {
+    /// Append one row to the unit that [`Self::scan`] matches next.
+    pub(super) fn gather(&self, row: &Row, abs_row: u32, text: &mut RowText) {
         let capacity = text.capacity();
+        if text.rows == 0 {
+            text.first_row = abs_row;
+        }
         match &self.kind {
-            MatcherKind::Literal(needle) => {
-                text.fill_literal(row, self.case_sensitive);
-                needle.scan(text, abs_row, work, out);
-            }
-            MatcherKind::Regex(regex) => {
-                text.fill_raw(row);
-                scan_regex(regex, text, abs_row, work, out);
-            }
+            MatcherKind::Literal(_) => text.fill_literal(row, self.case_sensitive),
+            MatcherKind::Regex(_) => text.fill_raw(row),
             MatcherKind::Empty | MatcherKind::Invalid(_) => {
                 // When: kind is Empty or Invalid, nothing can match; scan callers check can_match first.
                 return;
             }
         }
-        work.rows_scanned = work.rows_scanned.wrapping_add(1);
-        if text.capacity() > capacity {
+        text.rows += 1;
+        text.grown |= text.capacity() > capacity;
+    }
+
+    /// Append the matches of the gathered rows and forget those rows, keeping their buffers.
+    pub(super) fn scan(
+        &self,
+        text: &mut RowText,
+        work: &mut SearchWork,
+        out: &mut Vec<MatchRange>,
+    ) {
+        self.probe(text, work, out);
+        text.clear();
+    }
+
+    /// [`Self::scan`] that leaves the gathered rows for another matcher with the same folding.
+    pub(super) fn probe(
+        &self,
+        text: &mut RowText,
+        work: &mut SearchWork,
+        out: &mut Vec<MatchRange>,
+    ) {
+        match &self.kind {
+            MatcherKind::Literal(needle) => needle.scan(text, work, out),
+            MatcherKind::Regex(regex) => scan_regex(regex, text, work, out),
+            MatcherKind::Empty | MatcherKind::Invalid(_) => {
+                // When: kind is Empty or Invalid, gather kept no text, so nothing can match.
+                return;
+            }
+        }
+        work.rows_scanned = work.rows_scanned.wrapping_add(text.rows);
+        if std::mem::take(&mut text.grown) {
             work.scratch_growths = work.scratch_growths.wrapping_add(1);
         }
     }
 }
 
 /// A literal query in NFC form, folded like the haystack, with its KMP
-/// failure table so each row scan is linear in the row's scalars.
+/// failure table so each scan is linear in its text's scalars.
 #[derive(Debug, Clone)]
 struct LiteralNeedle {
     chars: Vec<char>,
@@ -184,9 +218,9 @@ impl LiteralNeedle {
 
     /// Append this needle's non-overlapping matches in `text` to `out`,
     /// resuming at the lead after each match so matches never share a cell,
-    /// in time linear in the row's scalars. `work` counts every comparison and
+    /// in time linear in the text's scalars. `work` counts every comparison and
     /// every lookup from a matched scalar to its lead cell.
-    fn scan(&self, text: &RowText, abs_row: u32, work: &mut SearchWork, out: &mut Vec<MatchRange>) {
+    fn scan(&self, text: &RowText, work: &mut SearchWork, out: &mut Vec<MatchRange>) {
         let pattern = &self.chars;
         let mut position = 0;
         let mut matched = 0;
@@ -198,7 +232,7 @@ impl LiteralNeedle {
                 if matched == pattern.len() {
                     let last = text.owner.at(position - 1, work);
                     let first = text.owner.at(position - matched, work);
-                    out.push(text.span(abs_row, first, last));
+                    out.push(text.span(first, last));
                     // Resume at the next lead with an empty state so matches never share a cell.
                     position = text.starts.get(last + 1, work).unwrap_or(text.scalars.len());
                     matched = 0;
@@ -263,12 +297,18 @@ mod counted {
     }
 }
 
-/// Reusable per-row buffers mapping searchable scalars and regex bytes back to
-/// the lead cells that own them, so a scan allocates per row width, not per cell.
+/// The text of consecutive rows of one line, in reusable buffers mapping searchable scalars and
+/// regex bytes back to the lead cells that own them, so a scan allocates per line, not per cell.
 #[derive(Default)]
 pub(super) struct RowText {
-    /// Lead cells in column order: start column and whether it leads a wide pair.
-    leads: Vec<(u16, bool)>,
+    /// Lead cells in reading order: start column, row counted from `first_row` and whether it
+    /// leads a wide pair. A unit is short enough for the row to fit beside the column.
+    leads: Vec<(u16, u8, bool)>,
+    first_row: u32,
+    /// Rows gathered since the last scan.
+    rows: u64,
+    /// Whether gathering them grew a buffer.
+    grown: bool,
     /// Literal mode: NFC-folded scalars.
     scalars: Vec<char>,
     /// Regex mode: the raw haystack.
@@ -288,7 +328,8 @@ impl RowText {
             + self.starts.capacity()
     }
 
-    fn clear(&mut self) {
+    pub(super) fn clear(&mut self) {
+        self.rows = 0;
         self.leads.clear();
         self.scalars.clear();
         self.haystack.clear();
@@ -296,10 +337,10 @@ impl RowText {
         self.starts.clear();
     }
 
-    /// Fill with each lead cell's character and zero-width extras in NFC,
+    /// Append each lead cell's character and zero-width extras in NFC,
     /// lowercased unless `case_sensitive`; wide continuation cells carry no text.
     fn fill_literal(&mut self, row: &Row, case_sensitive: bool) {
-        self.clear();
+        let row_index = self.rows as u8;
         if self.leads.capacity() == 0 {
             // Size the buffers from the first row's lead count, excluding wide continuations.
             // Later rows, marks and expanding folds can grow the buffers.
@@ -316,7 +357,7 @@ impl RowText {
                 continue;
             }
             let lead = self.leads.len();
-            self.leads.push((col as u16, cell.flags.contains(CellFlags::WIDE)));
+            self.leads.push((col as u16, row_index, cell.flags.contains(CellFlags::WIDE)));
             self.starts.push(self.scalars.len());
             match cell.extras() {
                 // A lone ASCII scalar is already in NFC.
@@ -333,42 +374,41 @@ impl RowText {
         }
     }
 
-    /// Fill with each lead cell's raw character and zero-width extras for the
+    /// Append each lead cell's raw character and zero-width extras for the
     /// regex engine; nothing is normalized and continuation cells carry no text.
     fn fill_raw(&mut self, row: &Row) {
-        self.clear();
+        let row_index = self.rows as u8;
         for (col, cell) in row.iter().enumerate() {
             if cell.flags.contains(CellFlags::WIDE_CONT) {
                 // When: cell is the trailing half of a wide glyph, whose text belongs to its lead.
                 continue;
             }
             let lead = self.leads.len();
-            self.leads.push((col as u16, cell.flags.contains(CellFlags::WIDE)));
+            self.leads.push((col as u16, row_index, cell.flags.contains(CellFlags::WIDE)));
             self.haystack.push(cell.ch);
             self.haystack.push_str(cell.extras().unwrap_or_default());
             self.owner.resize(self.haystack.len(), lead);
         }
     }
 
-    /// Columns covered by leads `first..=last` on `abs_row`, including the
-    /// continuation column when `last` leads a wide pair.
-    fn span(&self, abs_row: u32, first: usize, last: usize) -> MatchRange {
-        let (col_start, _) = self.leads[first];
-        let (last_col, last_wide) = self.leads[last];
-        MatchRange { row: abs_row, col_start, col_end: last_col + 1 + u16::from(last_wide) }
+    /// Cells covered by leads `first..=last`, including the continuation column when `last`
+    /// leads a wide pair.
+    fn span(&self, first: usize, last: usize) -> MatchRange {
+        let (col_start, row, _) = self.leads[first];
+        let (last_col, end_row, last_wide) = self.leads[last];
+        MatchRange {
+            row: self.first_row + u32::from(row),
+            col_start,
+            end_row: self.first_row + u32::from(end_row),
+            col_end: last_col + 1 + u16::from(last_wide),
+        }
     }
 }
 
 /// Append `regex`'s matches in `text` to `out`, each widened to the lead cells its
 /// bytes belong to, counting those lookups in `work`; matches that start in one
 /// lead share a range.
-fn scan_regex(
-    regex: &Regex,
-    text: &RowText,
-    abs_row: u32,
-    work: &mut SearchWork,
-    out: &mut Vec<MatchRange>,
-) {
+fn scan_regex(regex: &Regex, text: &RowText, work: &mut SearchWork, out: &mut Vec<MatchRange>) {
     for regex_match in regex.find_iter(&text.haystack) {
         if regex_match.start() == regex_match.end() {
             // When: regex_match spans zero bytes, so there is nothing to highlight and no
@@ -377,7 +417,7 @@ fn scan_regex(
         }
         let first = text.owner.at(regex_match.start(), work);
         let last = text.owner.at(regex_match.end() - 1, work);
-        push_merged(out, text.span(abs_row, first, last));
+        push_merged(out, text.span(first, last));
     }
 }
 

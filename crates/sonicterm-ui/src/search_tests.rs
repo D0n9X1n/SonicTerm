@@ -4,9 +4,9 @@ use sonicterm_grid::grid::{Cell, Color};
 fn state_with_matches() -> SearchState {
     let mut search = SearchState::new();
     search.matches = vec![
-        MatchRange { row: 10, col_start: 2, col_end: 5 },
-        MatchRange { row: 20, col_start: 8, col_end: 9 },
-        MatchRange { row: 30, col_start: 1, col_end: 3 },
+        MatchRange::on_row(10, 2, 5),
+        MatchRange::on_row(20, 8, 9),
+        MatchRange::on_row(30, 1, 3),
     ];
     search
 }
@@ -253,10 +253,10 @@ fn visible_match_range_includes_all_matches_on_a_boundary_row() {
     // equal-row runs are contiguous because matches are row-sorted.
     let mut search = SearchState::new();
     search.matches = vec![
-        MatchRange { row: 5, col_start: 0, col_end: 1 },
-        MatchRange { row: 5, col_start: 4, col_end: 6 },
-        MatchRange { row: 5, col_start: 9, col_end: 11 },
-        MatchRange { row: 99, col_start: 0, col_end: 2 },
+        MatchRange::on_row(5, 0, 1),
+        MatchRange::on_row(5, 4, 6),
+        MatchRange::on_row(5, 9, 11),
+        MatchRange::on_row(99, 0, 2),
     ];
     // Viewport [5, 6) captures all three row-5 matches, not the row-99 one.
     assert_eq!(search.visible_match_range(5, 1), (0, 3));
@@ -334,13 +334,13 @@ fn regex_toggle_moving_the_only_match_changes_the_presentation_hash() {
     let mut search = SearchState::new();
     search.set_query("a+", &grid);
     search.anchor_to_viewport(0);
-    assert_eq!(search.matches, vec![MatchRange { row: 0, col_start: 1, col_end: 3 }]);
+    assert_eq!(search.matches, vec![MatchRange::on_row(0, 1, 3)]);
     let (legacy, digest) = (four_field_hash(&search), search.presentation_hash(0, grid.rows));
 
     search.toggle_regex(&grid);
     search.anchor_to_viewport(0);
 
-    assert_eq!(search.matches, vec![MatchRange { row: 0, col_start: 0, col_end: 2 }]);
+    assert_eq!(search.matches, vec![MatchRange::on_row(0, 0, 2)]);
     assert_eq!(four_field_hash(&search), legacy, "a four-field identity cannot see the move");
     assert_ne!(search.presentation_hash(0, grid.rows), digest);
 }
@@ -352,13 +352,13 @@ fn case_toggle_moving_the_only_match_changes_the_presentation_hash() {
     let mut search = SearchState::new();
     search.set_query("aa", &grid);
     search.anchor_to_viewport(0);
-    assert_eq!(search.matches, vec![MatchRange { row: 0, col_start: 0, col_end: 2 }]);
+    assert_eq!(search.matches, vec![MatchRange::on_row(0, 0, 2)]);
     let (legacy, digest) = (four_field_hash(&search), search.presentation_hash(0, grid.rows));
 
     search.toggle_case_sensitive(&grid);
     search.anchor_to_viewport(0);
 
-    assert_eq!(search.matches, vec![MatchRange { row: 0, col_start: 1, col_end: 3 }]);
+    assert_eq!(search.matches, vec![MatchRange::on_row(0, 1, 3)]);
     assert_eq!(four_field_hash(&search), legacy, "a four-field identity cannot see the move");
     assert_ne!(search.presentation_hash(0, grid.rows), digest);
 }
@@ -368,7 +368,7 @@ fn case_toggle_moving_the_only_match_changes_the_presentation_hash() {
 fn equal_match_counts_at_different_positions_hash_differently() {
     let first = state_with_matches();
     let mut second = state_with_matches();
-    second.matches[1] = MatchRange { row: 20, col_start: 9, col_end: 10 };
+    second.matches[1] = MatchRange::on_row(20, 9, 10);
     assert_eq!(four_field_hash(&first), four_field_hash(&second));
     assert_ne!(first.presentation_hash(0, 100), second.presentation_hash(0, 100));
 }
@@ -412,7 +412,7 @@ fn grid_screen_and_eviction_changes_move_the_hash() {
     write_text(&mut grid, " ab");
     assert!(search.maybe_refresh_for_revision(&grid));
     search.anchor_to_viewport(0);
-    assert_eq!(search.matches, vec![MatchRange { row: 0, col_start: 1, col_end: 3 }]);
+    assert_eq!(search.matches, vec![MatchRange::on_row(0, 1, 3)]);
     assert_ne!(search.presentation_hash(0, grid.rows), before);
 
     // Screen switch: the alternate screen shows the query at another column.
@@ -425,7 +425,7 @@ fn grid_screen_and_eviction_changes_move_the_hash() {
     write_text(&mut grid, "  ab");
     assert!(search.maybe_refresh_for_revision(&grid));
     search.anchor_to_viewport(0);
-    assert_eq!(search.matches, vec![MatchRange { row: 0, col_start: 2, col_end: 4 }]);
+    assert_eq!(search.matches, vec![MatchRange::on_row(0, 2, 4)]);
     assert_ne!(search.presentation_hash(0, grid.rows), before);
 
     // Eviction: one history row drops, the count stays two, and a four-field identity collides.
@@ -673,7 +673,7 @@ fn cursor_only_revisions_rescan_nothing_and_identity_changes_rescan_all() {
     write_text(&mut grid, " ab");
     assert!(search.maybe_refresh_for_revision(&grid));
     assert_eq!(search.work().full_scans, full_scans + 2);
-    assert_eq!(search.matches, vec![MatchRange { row: 0, col_start: 1, col_end: 3 }]);
+    assert_eq!(search.matches, vec![MatchRange::on_row(0, 1, 3)]);
 }
 
 /// Alternate-screen evictions trim only the saved primary's history and never rebase matches.
@@ -685,12 +685,12 @@ fn alternate_screen_eviction_of_primary_history_keeps_its_matches() {
     write_text(&mut grid, " ab");
     let mut search = SearchState::new();
     search.set_query("ab", &grid);
-    assert_eq!(search.matches, vec![MatchRange { row: 0, col_start: 1, col_end: 3 }]);
+    assert_eq!(search.matches, vec![MatchRange::on_row(0, 1, 3)]);
     let evicted = grid.scrollback_evicted();
     grid.set_scrollback_limit(0);
     assert!(grid.scrollback_evicted() > evicted, "test setup: the saved primary loses history");
     assert!(search.maybe_refresh_for_revision(&grid));
-    assert_eq!(search.matches, vec![MatchRange { row: 0, col_start: 1, col_end: 3 }]);
+    assert_eq!(search.matches, vec![MatchRange::on_row(0, 1, 3)]);
 }
 
 /// Only a revision that evicts history rebases retained matches; other revisions walk none.
@@ -736,7 +736,7 @@ fn a_replaced_line_scrolled_into_history_is_rescanned() {
     write_text(&mut grid, "a");
     let mut search = SearchState::new();
     search.set_query("a", &grid);
-    assert_eq!(search.matches, vec![MatchRange { row: 0, col_start: 0, col_end: 1 }]);
+    assert_eq!(search.matches, vec![MatchRange::on_row(0, 0, 1)]);
     *grid.row_mut(0) = Row::from_flat(vec![Cell::default(); 4]);
     grid.scroll_up(1);
     assert!(search.maybe_refresh_for_revision(&grid));

@@ -12,8 +12,7 @@ fn search_history_rejects_stale_order_width_selection_and_missing_output() {
     let mut search = SearchState::new();
     search.set_query("~s1", &Grid::new(80, 24));
     search.scrollback_len = 2041;
-    search.matches =
-        [1025, 2048, 2055, 2061].map(|row| MatchRange { row, col_start: 0, col_end: 3 }).to_vec();
+    search.matches = [1025, 2048, 2055, 2061].map(|row| MatchRange::on_row(row, 0, 3)).to_vec();
     search.current = Some(1);
     assert!(correct_matches(SearchCase::RevisionEdit, &search, seed, pulses));
     assert!(!correct_matches(SearchCase::RevisionEdit, &search, seed, [pulses[0], None]));
@@ -39,8 +38,7 @@ fn dense_search_checks_eviction_progress_and_every_retained_coordinate() {
     let mut search = SearchState::new();
     search.set_query("~s1", &Grid::new(80, 24));
     search.scrollback_len = 1024;
-    search.matches =
-        (0..1040).chain([1045]).map(|row| MatchRange { row, col_start: 0, col_end: 3 }).collect();
+    search.matches = (0..1040).chain([1045]).map(|row| MatchRange::on_row(row, 0, 3)).collect();
     search.current = Some(1018);
     let first = [Some(1045), None];
     let before = DenseStart { evicted: 1003, focus: Some(1024) };
@@ -56,10 +54,8 @@ fn dense_search_checks_eviction_progress_and_every_retained_coordinate() {
     search.current = Some(1024);
     assert_eq!(check(&search, 1009, first), None);
     let second = [Some(1039), Some(1045)];
-    search.matches = (0..1034)
-        .chain([1039, 1045])
-        .map(|row| MatchRange { row, col_start: 0, col_end: 3 })
-        .collect();
+    search.matches =
+        (0..1034).chain([1039, 1045]).map(|row| MatchRange::on_row(row, 0, 3)).collect();
     let before = DenseStart { evicted: 1009, focus: Some(1024) };
     assert_eq!(
         before.verify(SearchCase::RevisionEdit, &search, 2049, 1015, second),
@@ -86,8 +82,7 @@ fn dense_search_uses_the_recorded_live_grid() {
         let mut search = SearchState::new();
         search.set_query("~s", &grid);
         search.scrollback_len = 1024;
-        search.matches =
-            (0..1042).map(|row| MatchRange { row, col_start: 0, col_end: 2 }).collect();
+        search.matches = (0..1042).map(|row| MatchRange::on_row(row, 0, 2)).collect();
         search.current = Some(1024);
         let before = DenseStart { evicted: 1007, focus: None };
         assert_eq!(
