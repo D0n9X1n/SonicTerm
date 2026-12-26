@@ -56,36 +56,16 @@ pub(super) struct WheelMotion {
     gesture: Option<Gesture>,
 }
 
-/// What one wheel event measures. A different unit is a different motion, so a mouse notch after a
-/// trackpad nudge moves its full distance, also where the system reports both in notches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MotionUnit {
-    Pixels,
-    PartOfNotch,
-    WholeNotches,
-}
-
-impl MotionUnit {
-    fn of(delta: MouseScrollDelta) -> Self {
-        match delta {
-            MouseScrollDelta::PixelDelta(_) => Self::Pixels,
-            MouseScrollDelta::LineDelta(_, ticks) if ticks.fract() == 0.0 => Self::WholeNotches,
-            MouseScrollDelta::LineDelta(..) => Self::PartOfNotch,
-        }
-    }
-}
-
 /// The gesture in progress and what must stay the same for an event to continue it.
 #[derive(Debug, Clone, Copy)]
 struct Gesture {
     /// The pane the gesture moves; the pointer reaching another one ends it.
     pane_id: u64,
     route: WheelRoute,
-    unit: MotionUnit,
     cell_height_px: f32,
     /// Distance so far in lines; negative goes back into history.
     travel_lines: f32,
-    /// Lines already moved for `travel_lines`.
+    /// Lines already moved for `travel_lines`, without a sign: at most one more than its distance.
     moved_lines: i32,
     last_event_at: Instant,
 }
@@ -93,8 +73,10 @@ struct Gesture {
 impl WheelMotion {
     /// Lines `delta` moves now at a cell height of `cell_height_px`; negative lines scroll back into
     /// history, the opposite of winit's sign. A gesture's first motion moves one line at once, so a
-    /// small nudge answers, and that line is part of the total. A new `phase`, a pause, a change of
-    /// direction, of pane, of `route`, of cell height or of unit starts a new gesture.
+    /// small nudge answers, and that line is part of the total. No event moves less than its own
+    /// whole lines, so a mouse notch after a nudge is never shortened, and the total still stays
+    /// within that first line of the distance. A new `phase`, a pause, or a change of direction,
+    /// pane, `route` or cell height starts a new gesture.
     pub(super) fn travel(
         &mut self,
         delta: MouseScrollDelta,
@@ -103,7 +85,6 @@ impl WheelMotion {
         (pane_id, route): (u64, WheelRoute),
         now: Instant,
     ) -> i32 {
-        let unit = MotionUnit::of(delta);
         let lines = match delta {
             MouseScrollDelta::LineDelta(_, vertical_ticks) => -vertical_ticks * LINES_PER_TICK,
             MouseScrollDelta::PixelDelta(position) => -(position.y as f32) / cell_height_px,
@@ -116,7 +97,6 @@ impl WheelMotion {
             let continued = self.gesture.filter(|gesture| {
                 gesture.pane_id == pane_id
                     && gesture.route == route
-                    && gesture.unit == unit
                     && gesture.cell_height_px == cell_height_px
                     && gesture.travel_lines.is_sign_negative() == lines.is_sign_negative()
                     && now.saturating_duration_since(gesture.last_event_at) < GESTURE_GAP
@@ -124,7 +104,6 @@ impl WheelMotion {
             let mut gesture = continued.unwrap_or(Gesture {
                 pane_id,
                 route,
-                unit,
                 cell_height_px,
                 travel_lines: 0.0,
                 moved_lines: 0,
@@ -132,12 +111,12 @@ impl WheelMotion {
             });
             gesture.travel_lines += lines;
             gesture.last_event_at = now;
-            // The cast saturates, so an absurd distance stays a finite scroll.
-            let whole = gesture.travel_lines.abs().max(1.0) as i32;
-            let target = whole * lines.signum() as i32;
-            moved = target.saturating_sub(gesture.moved_lines);
-            gesture.moved_lines = target;
+            // The casts saturate, so an absurd distance stays a finite scroll.
+            let target = gesture.travel_lines.abs().max(1.0) as i32;
+            let step = target.saturating_sub(gesture.moved_lines).max(lines.abs() as i32);
+            gesture.moved_lines = gesture.moved_lines.saturating_add(step);
             self.gesture = Some(gesture);
+            moved = step * lines.signum() as i32;
         }
         if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
             self.gesture = None;

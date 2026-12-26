@@ -107,13 +107,31 @@ fn reaching_another_pane_starts_a_new_gesture() {
     assert_eq!([nudge(1), nudge(2), nudge(1), nudge(1)], [1, 1, 1, 0]);
 }
 
-/// A mouse notch right after a trackpad nudge still moves three lines, and a nudge after a notch
-/// still answers, whether the system reports the trackpad in pixels or in parts of a notch.
+/// A mouse notch right after a trackpad nudge still moves three lines, whether the system reports
+/// the trackpad in pixels or in parts of a notch.
 #[test]
 fn a_notch_is_never_shortened_by_a_trackpad_nudge() {
     let notch = MouseScrollDelta::LineDelta(0.0, -1.0);
     for nudge in [pixels(-1.0), MouseScrollDelta::LineDelta(0.0, -0.125)] {
-        assert_eq!(gesture_lines(&[nudge, notch, notch, nudge]), [1, 3, 3, 1], "{nudge:?}");
+        assert_eq!(gesture_lines(&[nudge, notch, notch, nudge]), [1, 3, 3, 0], "{nudge:?}");
+    }
+}
+
+/// A high-resolution wheel mixes parts of a notch with whole notches in one motion. However they
+/// alternate, the total stays within one line of the whole distance.
+#[test]
+fn mixed_wheel_resolutions_move_the_same_distance() {
+    let ticks = |count| MouseScrollDelta::LineDelta(0.0, count);
+    let patterns: [&[f32]; 5] =
+        [&[0.125, 1.0], &[1.0, 0.125], &[0.5, 2.0, 0.25], &[1.125, 1.0], &[0.125, 0.125, 3.0]];
+    for pattern in patterns {
+        for repeats in 1..=32 {
+            let deltas = pattern.repeat(repeats);
+            let whole = gesture_lines(&[ticks(deltas.iter().sum())])[0];
+            let events: Vec<_> = deltas.iter().copied().map(ticks).collect();
+            let split: i32 = gesture_lines(&events).iter().sum();
+            assert!((split - whole).abs() <= 1, "{pattern:?} x {repeats}: {split}, whole {whole}");
+        }
     }
 }
 
@@ -121,7 +139,7 @@ fn a_notch_is_never_shortened_by_a_trackpad_nudge() {
 #[test]
 fn an_absurd_distance_saturates() {
     assert_eq!(gesture_lines(&[pixels(-f64::MAX), pixels(-f64::MAX)]), [0, 0]);
-    assert_eq!(gesture_lines(&[pixels(-1e30), pixels(-1e30)]), [i32::MAX, 0]);
+    assert_eq!(gesture_lines(&[pixels(-1e30), pixels(1e30)]), [i32::MAX, -i32::MAX]);
 }
 
 /// An untracked primary screen scrolls locally; zero lines does nothing.
