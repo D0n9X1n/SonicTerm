@@ -407,7 +407,10 @@ a reproduction.
   or widen the noise.
   - **Other terminals:** `Terminal comparison` (`.github/workflows/terminal-comparison.yml`)
     compares a published release with other terminals on a Mac. Only a person starts it, and
-    only when asked; it is never pull-request evidence. See `wiki/Development-and-Release.md`.
+    only when asked; it is never pull-request evidence. The run measures every terminal in one
+    environment, so published comparison numbers come from it. While tuning locally, measure
+    SonicTerm alone and reuse the saved results of the other terminals for as long as their
+    versions and the workload stay the same. See `wiki/Development-and-Release.md`.
   - **Adjacent commits:** Add `perf-adjacent` after selecting one exact first-parent
     pair in the same-repository PR body. Both sides use the PR head's harness.
     Require all seven shards and the aggregate in one attempt. This does not

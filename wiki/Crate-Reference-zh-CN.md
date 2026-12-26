@@ -111,7 +111,7 @@ Android 和非 macOS Unix 目标启用；`config`、`freetype`、`harfbuzz` 是�
 | `sonicterm-block-glyph` | 调用方拥有返回的 CPU bitmap tile；块几何使用临时栅格状态，不拥有共享渲染器或 font face。 | `BlockKey`、`SizedBlockKey`、`block_sprite_with_cell_metrics` 和 `glue::BlockRasterTile`；没有第一方依赖，保留 WezTerm 署名。 |
 | `sonicterm-gpu` | `GpuRenderer` 拥有每窗口 surface、保留帧、pipeline、图集、缓存、软件帧和字体 stack。`GpuSharedContext` 共享 wgpu 引用计数 device/queue 句柄，不创建第二个 device。 | `GpuRenderer::new`、`new_with_shared_context`、`render`、`render_snapshot_releasing`、`render_releasing`、`render_with_outcome`、`try_resize`、`retained_amounts` 和 `live_renderer_count`；UI/grid 类型经 render-model。保留量描述当前实例，live count 跟踪生命周期。CPU 成功可观察；此处 wgpu 成功仅指 submit/present 调用。 |
 | `sonicterm-app` | `App` 拥有实时 `WindowState`、预热渲染器、路由和资源协调。每个窗口拥有标签页/窗格；每个窗格拥有 parser/PTY/image 状态。 | `App`、`WindowState`、`PaneState`、`run_action_for_window` 和平台 `Shell` 封装；重绘不获取解析器锁，借用已安装文本并在绘制时试探可见图像存储。应用立即匹配呈现回执，生产者在重绘之外清除符合条件的脏行。原生 worker 不解析 UI 窗口身份。 |
-| `sonicterm-mac` | 二进制启动保留 logging/session guard，安装 AppKit hook，并将事件循环交给 `MacShell`。 | `src/main.rs` 和 menu/open-document/drag 模块；AppKit 调用留在主线程，终端行为留在共享 app/IO crate。 |
+| `sonicterm-mac` | 二进制启动保留 logging/session guard，安装 AppKit hook，并将事件循环交给 `MacShell`。 | `src/main.rs`、`src/launch.rs`（通过共用的 `launch_cli` 语法解析启动选项）和 menu/open-document/drag 模块；AppKit 调用留在主线程，终端行为留在共享 app/IO crate。 |
 | `sonicterm-windows` | 二进制启动保留 logging/session guard，安装 Win32 menu/backdrop/OLE hook，并运行 `WindowsShell`。 | `src/main.rs`、CLI 和原生 GUI 模块，以及 WiX 资源；PTY/ConPTY 进程所有权保留在 `sonicterm-io`。 |
 | `sonicterm-linux` | 二进制启动拥有 Linux 能力归一化与打包字体预检，保留 logging/session guard，然后运行 `LinuxShell`。 | `src/main.rs`（通过共用的 `launch_cli` 语法解析启动器参数）与包资源（终端与 open-script 桌面条目、man page）；直接 engine 依赖用于字体预检，X11/Wayland 窗口和终端状态仍由 app 拥有。 |
 | `sonicterm-mcp` | 每个进程拥有自身 stdio 与一个控制服务器连接之间的一条转发；不持有任何 SonicTerm 状态，任一端关闭即退出。 | 仅为二进制：`--endpoint`、`--version`/`-V`、`--help`/`-h`、`--shell-integration zsh|bash`（打印带密钥的 OSC 133 集成），以及 `SONICTERM_CONTROL`/`SONICTERM_PANE_ID` 环境变量；发送任何字节前先检查对端为同一用户，默认窗格从不构成授权。 |
@@ -126,7 +126,7 @@ Android 和非 macOS Unix 目标启用；`config`、`freetype`、`harfbuzz` 是�
 
 **第一方依赖：** 无。
 
-**阅读：** `src/{cell,action,glyph_key,geom,process_name,resource}.rs`、`src/traits/`。
+**阅读：** `src/{cell,cluster_text,action,glyph_key,geom,process_name,resource}.rs`、`src/traits/`。
 
 `normalize_proc_name` 为进程探测和标签页图标覆盖生成同一个 key：按两种路径分隔符取文件名，
 去掉一个登录 shell 前缀，按 ASCII 转为小写，再去掉一个 `.exe` 后缀。IO crate 重新导出此函数。
@@ -175,13 +175,16 @@ grant 可以接纳。接纳关闭后，不再走这条正常重试路径。
 
 **第一方依赖：** `sonicterm-types`。
 
+`Line` 把一行存为平铺单元格、打包文本、游程或截短的前缀，只有 `line_tail.rs` 能接触这份存储。`history.rs`
+打包冷历史行，并维护历史的累计总量。规则见[内存](Memory-zh-CN)。
+
 `Grid::freeze_view` 只共享显示的行。`GridView` 保留这些行的绝对坐标和内容戳。
 脏戳对应实时屏幕的行；历史行所在的槽位不能确认未显示的实时内容。
 `Grid::view_retention` 跟踪共享计数器、视口槽位缓冲区和仅由视图持有的行。
 计算网格各区域的总量时只加一次这些字节，不能按视图重复相加。
 `Grid::view_allocation_bytes` 计算同一次网格借用期间下一次冻结所需的额外字节，不为后续写入预留空间。
 
-**阅读：** `src/{grid,grid_view,line,hyperlink}.rs`。
+**阅读：** `src/{grid,grid_view,history,line,line_tail,line_packed,hyperlink}.rs`。
 
 ### `sonicterm-vt`
 
@@ -195,7 +198,7 @@ grant 可以接纳。接纳关闭后，不再走这条正常重试路径。
 `TerminalFacts`。冻结视口和采集这些信息时必须连续持有同一把解析器锁，因为元数据变化
 不一定改变网格版本。视图不保留完整的链接注册表。
 
-**阅读：** `src/{vt,vt_display}.rs`、`tests/autowrap/main.rs`、
+**阅读：** `src/{vt,vt_stream,vt_display}.rs`、`tests/autowrap/main.rs`、
 `tests/control_sequences/main.rs`。
 
 ### `sonicterm-io`
@@ -208,7 +211,7 @@ grant 可以接纳。接纳关闭后，不再走这条正常重试路径。
 
 **第一方依赖：** `sonicterm-types`。
 
-**阅读：** `src/{pty,proc_info,proc_info_macos,fg_select,foreground_proc}.rs`。
+**阅读：** `src/{pty,pty_gather,proc_info,proc_info_macos,fg_select,foreground_proc}.rs`。
 
 `fg_select` 根据保序的批量快照对 macOS 前台候选排序；`proc_info_macos` 负责精确大小的原生
 元数据读取和 tty 描述符读取。纯选择器也会在其它平台的测试中编译。
@@ -294,8 +297,9 @@ macOS 文本编辑通过 AppKit attributed-string 纯字符串单词边界 API �
 **阅读：** `src/{tabs,pane,command_palette,command_label,search,selection,copy_mode,ime,overlays,i18n}.rs`。
 
 `command_palette.rs` 保留状态所有者及公开路径。私有同级文件 `command_palette_modes.rs`、
-`command_palette_presentation.rs` 和 `command_palette_actions.rs` 分别负责类型化模式、
-缓存短语和规范动作目录。
+`command_palette_presentation.rs`、`command_palette_list.rs` 和 `command_palette_actions.rs` 分别负责类型化模式、
+缓存短语、列表（最近使用的命令、分组标题和滚动）以及规范动作目录。`overlays_palette.rs` 计算面板布局，
+`ui_tokens_palette.rs` 解析其颜色。
 
 ### `sonicterm-render-model`
 
@@ -422,7 +426,7 @@ FreeType 名称、尺寸与库/流操作放在私有 `ftwrap_*` 同级文件中�
 `render_snapshot_releasing` 在 `FrameOutcome` 中返回的带类型 `PresentOutcome` 及已呈现帧的回执。兼容包装
 `render_with_outcome` 只返回该结果，`render` 再把它映射回 `Result<()>`。
 
-**阅读：** `src/{core,present,frame_plan,atlas_upload,row_quad_cache,chrome_text,cursor,color,software_frame,software_windows}.rs`。
+**阅读：** `src/{core,present,frame_plan,atlas_upload,mapped_upload,row_quad_cache,chrome_text,cursor,color,software_frame,software_windows}.rs`。
 
 `core.rs` 保留渲染器所有者与公开路径。私有 `core_*` 同级文件负责构造、surface 策略、
 设置、帧生命周期和行发射。`core_assemble.rs` 保留暂存租约、计划、计时边界、界面缺字作用域、

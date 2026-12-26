@@ -29,8 +29,10 @@ the production glyph path.
 - `quad.rs` - cursor, selection, underline, pane border, and UI quads.
 - `wezterm_pipeline.rs` - production glyph and geometry presentation via the shared atlas.
 - `text_pipeline.rs` - legacy alpha-only compatibility pipeline.
-- `atlas_upload.rs` - glyph atlas uploads.
-- `graphics_ledger.rs` - per-renderer requested GPU bytes by class (surface x drawable count, frame texture, both atlas textures, present buffers); requests, not residency.
+- `atlas_upload.rs` - glyph and image atlas uploads: painted tiles on a device with mapped uploads, queue writes elsewhere.
+- `mapped_upload.rs` - uploads that record no copy, for Apple silicon Macs: the per-window vertex ring, buffers created with their contents, and the pass that paints tiles into an atlas.
+- `wezterm_pipeline_buffers.rs` - present buffer creation, growth, shrink, upload slices and ledger records.
+- `graphics_ledger.rs` - per-renderer requested GPU bytes by class (surface x drawable count, frame texture, both atlas textures, present buffers, the mapped vertex ring included); requests, not residency.
 - `row_quad_cache.rs` - row background/quad caching.
 - `row_runs.rs` - a row's visible cells cut into bold/italic style runs as borrowed slices, and the one text-and-column materializer the emitter calls only for a run it shapes; the doc-hidden `__row_shape_runs` test inspector reuses both.
 - `chrome_text.rs`, `cursor.rs`, `color.rs` - UI text/cursor/color helpers; prepared chrome runs share shaping between field geometry and glyph emission.
@@ -97,6 +99,11 @@ cargo build -p sonicterm-gpu
 - Every new GPU resource the renderer owns records its request in the graphics ledger where it is
   created, rebuilt or trimmed, and every `surface.configure` is followed by
   `record_surface_request`; the renderer's drop releases the whole ledger.
+- On a device with `mapped_upload::supported`, an ordinary frame records no copy command: one copy of any size
+  makes the Metal driver keep a much larger memory pool. Give new vertex, index, uniform or texture data a mapped
+  path beside its queue write, and never rewrite a buffer a frame in flight may read. Only a screenshot copies.
+  `VertexRing` takes a buffer the GPU has finished with or creates one; it never waits. Report its size through
+  `WeztermPipeline::submitted`.
 - `retained_amounts()` answers about the instance you ask, and every instance
   reports the same atlas capacity. It cannot tell you whether the *previous*
   renderer was released — comparing it across open/close cycles compares a
