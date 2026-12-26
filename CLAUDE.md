@@ -441,13 +441,13 @@ a reproduction.
     25 minutes of the run's creation, queue time included. Two macOS and three
     Windows partitions compare the merge base with the head on the reviewed core
     variants (S1, S2, S2/flood, S3, S6/rest, S9, S10/sync, S11, S12, S13,
-    S13/sustained-4) using `--short --runs 5 --counters --counters-runs 1`, no
+    S13/sustained-4, and S2/keys on Windows) using `--short --runs 5 --counters --counters-runs 1`, no
     laps, and a release profile without LTO (16 codegen units, the same for both
     refs). Under `--short` a variant whose `--list` entry declares `run_caps`
     takes min(requested, cap) runs per side in every set (`S7` 3, `S2/flood` 2,
     `S1/atlas-retry` 2, `S6/rest` 2, `S8/history` 2, `S8/dense-stream` 2, `S11/release` 1, `S1/status-line` 1,
     `S12/status-line` 1, `S13/default` 1 and `S13/sustained-4` 2 on both
-    platforms, `S11/gdi` and `S11/wgpu` 2 on Windows, `S2/glide` 1 and
+    platforms, `S2/keys`, `S11/gdi` and `S11/wgpu` 2 on Windows, `S2/glide` 1 and
     `S11/kitty-placeholders` 2 on macOS), its rows read `(runs N of M)`, and
     release runs are uncapped. The counters set runs with the frame counters
     forced on, on the head and on the base when it declares `perf-counters`,

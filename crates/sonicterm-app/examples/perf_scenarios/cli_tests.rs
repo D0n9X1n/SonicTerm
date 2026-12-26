@@ -388,8 +388,8 @@ fn harness_path_that_would_break_the_toml_is_refused() {
 
 #[test]
 fn presenter_variants_are_refused_off_windows() {
-    // On macOS `force` only degrades pacing, so gdi, wgpu and role-exit run only on Windows.
-    for variant in ["gdi", "wgpu", "role-exit"] {
+    // On macOS `force` only degrades pacing and no key message can be posted, so these run only on Windows.
+    for variant in ["gdi", "wgpu", "role-exit", "keys"] {
         assert!(variant_supported(variant, Host::Windows), "{variant}");
         assert!(!variant_supported(variant, Host::Posix), "{variant}");
     }

@@ -121,6 +121,8 @@ enum Arrival {
     Focus,
     /// A native pointer move at rest under the window, dropped and counted.
     PointerRest,
+    /// The key transition this harness posted to its own window.
+    PostedKey,
     Occlusion(bool),
     Routed(Route),
 }
@@ -612,6 +614,8 @@ struct Probe {
     #[cfg(any(target_os = "linux", all(test, unix)))]
     linux: Option<linux::Linux>,
     native_focus_dropped: u64,
+    /// The key message posted to the window whose event has not arrived; see [`keys`].
+    posted_key: Option<keys::PostedKey>,
     /// The last native pointer position and the at-rest moves dropped; shared by Windows and X11.
     native_pointer: waits::NativePointer,
     synthetic_occlusion: bool,
@@ -900,6 +904,8 @@ use checkpoint::steps_wake;
 mod atlas;
 #[path = "probe_input.rs"]
 mod input;
+#[path = "probe_keys.rs"]
+mod keys;
 #[path = "probe_occlusion.rs"]
 mod occlusion;
 #[path = "probe_phases.rs"]

@@ -246,6 +246,7 @@ impl Probe {
             linux: None,
             native_focus_dropped: 0,
             native_pointer: waits::NativePointer::default(),
+            posted_key: None,
             synthetic_occlusion: false,
             trim_hook: TrimHookOutcome::NotReached,
             trim_pending: false,

@@ -103,6 +103,11 @@ impl Probe {
             {
                 Arrival::PointerRest
             }
+            WindowEvent::KeyboardInput { event: key, is_synthetic: false, .. }
+                if is_main && self.posted_key.is_some_and(|posted| posted.state == key.state) =>
+            {
+                Arrival::PostedKey
+            }
             other => Arrival::Routed(classify(other, is_main)),
         };
         match arrival {
@@ -138,6 +143,11 @@ impl Probe {
             }
             Arrival::PointerRest => {
                 // When: the pointer rests where the window opened under it; it is counted, not input.
+            }
+            // The harness posted this key, so it reaches the App as its other injected input does.
+            Arrival::PostedKey => {
+                self.window_input(event_loop, event);
+                self.posted_key_arrived(event_loop);
             }
             Arrival::Occlusion(occluded) => self.native_occlusion(event_loop, occluded),
             Arrival::Routed(Route::Forward) => {
