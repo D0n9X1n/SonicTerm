@@ -21,11 +21,34 @@ use crate::keys::{KeySpec, KeysError};
 use crate::read::EntryGuard;
 use crate::server::{Transport, WaiterGuard, READ_POLL};
 use crate::tools_read::{wait_until, WaitCondition, WaitEvent, WaitReason, WAIT_OBSERVER};
-use crate::{
-    CallScope, LoopCall, LoopReply, LoopRequest, McpShared, PaneEntry, PaneSignal, RequestClaim,
+use crate::{LoopCall, LoopReply, LoopRequest, McpShared, PaneEntry, PaneSignal, RequestClaim};
+
+pub use crate::server::{
+    close_connection, spawn_connection, CallScope, Caller, MAX_PENDING_NOTICES,
 };
 
-pub use crate::server::{close_connection, spawn_connection, Caller, MAX_PENDING_NOTICES};
+/// What a wait reads of a pane's [`PaneSignal`], which only the server itself does outside tests.
+pub trait SignalProbe {
+    /// How many changes were announced.
+    fn sequence(&self) -> u64;
+    /// Whether the pane was retired.
+    fn is_closed(&self) -> bool;
+    /// Sleep until the sequence moves past `seen`, the pane closes or `deadline` passes, and
+    /// return the sequence then.
+    fn wait_past(&self, seen: u64, deadline: Instant) -> u64;
+}
+
+impl SignalProbe for PaneSignal {
+    fn sequence(&self) -> u64 {
+        PaneSignal::sequence(self)
+    }
+    fn is_closed(&self) -> bool {
+        PaneSignal::is_closed(self)
+    }
+    fn wait_past(&self, seen: u64, deadline: Instant) -> u64 {
+        PaneSignal::wait_past(self, seen, deadline)
+    }
+}
 
 /// One module per source module whose private items the host's tests drive below the wire.
 macro_rules! internals {

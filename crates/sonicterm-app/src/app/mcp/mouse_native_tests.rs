@@ -68,7 +68,8 @@ fn attach(fixture: &mut Fixture, event_loop: &ActiveEventLoop) {
 // Read fullscreen, maximization and the texture limit from an installed native window
 // and renderer. The deliberately permissive JSON fields must not replace those values.
 fn native_resize_refusals(fixture: &mut Fixture) {
-    use crate::app::mcp::{input_tests::refused, resize};
+    use crate::app::mcp::input_tests::refused;
+    use sonicterm_mcp_server::test_support::resize;
     use winit::window::Fullscreen;
     let window = &fixture.app.registry.windows[&fixture.owner];
     let native = window.window.as_ref().unwrap().clone();

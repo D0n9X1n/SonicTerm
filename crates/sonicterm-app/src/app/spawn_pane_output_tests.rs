@@ -2,6 +2,7 @@
 
 use super::super::spawn_pane_tests::*;
 use super::*;
+use sonicterm_mcp_server::test_support::SignalProbe;
 
 /// A counting worker reads its clock once before `lock()` and three times under the guard, and
 /// records wait, parse and hold from those instants once the guard has dropped.

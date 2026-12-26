@@ -10,10 +10,11 @@ use serde_json::{json, Value};
 use sonicterm_cfg::config::{McpControl, McpRead};
 use sonicterm_io::pty::PtyHandle;
 use sonicterm_mcp_server::test_support::io_tap::{call, BEFORE_FORMAT};
+use sonicterm_mcp_server::test_support::CallScope;
 use sonicterm_mcp_server::test_support::{
     close_connection, dispatch, jsonrpc, Caller, ScopeInternals, SessionInternals, SharedInternals,
 };
-use sonicterm_mcp_server::{CallScope, LoopReply};
+use sonicterm_mcp_server::LoopReply;
 use sonicterm_types::{OwnerKind, ResourceClass};
 
 use crate::app::input_dispatch::{MotionProfile, PtyInputSource};

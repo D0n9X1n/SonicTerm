@@ -51,9 +51,11 @@ pub use notices::NoticeSlot;
 pub use pane_signal::PaneSignal;
 pub use read::PARSER_WAIT;
 pub use refusal::{has_control_character, Refusal};
+pub(crate) use server::CallScope;
 pub use server::{
-    start_listener, CallScope, EndpointGuard, EventSink, LoopEvent, LoopRequest, McpShared,
-    PaneEntry, PaneMetadata, TabTitle,
+    start_listener, EndpointGuard, EventSink, LoopEvent, LoopRequest, McpShared, PaneEntry,
+    PaneMetadata, TabTitle,
 };
+
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

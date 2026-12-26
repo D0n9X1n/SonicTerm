@@ -9,8 +9,9 @@ use sonicterm_cfg::config::{
 };
 use sonicterm_cfg::keymap::{Direction, Keymap};
 use sonicterm_cfg::theme::Theme;
+use sonicterm_mcp_server::test_support::CallScope;
 use sonicterm_mcp_server::test_support::{dispatch, ScopeInternals, SharedInternals};
-use sonicterm_mcp_server::{CallScope, LoopCall, LoopReply, McpShared};
+use sonicterm_mcp_server::{LoopCall, LoopReply, McpShared};
 use sonicterm_vt::vt::CaptureStagingPool;
 
 use super::Target;

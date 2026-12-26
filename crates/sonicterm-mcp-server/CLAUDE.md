@@ -47,7 +47,8 @@ The end-to-end path against a real app is `python3 scripts/mcp-smoke.py`.
   `EntryGuard` tells the host of a view it blocked once the lock is free.
 - Every read, wait, reply and queue stays bounded; a reply never exceeds the bridge's 1 MiB line.
 - Tool arguments, pane text, keys and tokens never reach a log; every line uses target `mcp`.
-- Only what the App uses is `pub`. An item only the App's tests need goes through `test_support`,
+- Only what the App uses is `pub`. An item only the App's tests need, such as `CallScope` or a
+  `PaneSignal` wait, goes through `test_support`,
   behind the `test-support` feature, which only the App's dev-dependencies enable. Check
   `cargo clippy -p sonicterm-mcp-server --lib` too: only that build has the feature off.
 - `sonicterm-app`'s parser-lock and parser-write source scans also read this crate's sources; list

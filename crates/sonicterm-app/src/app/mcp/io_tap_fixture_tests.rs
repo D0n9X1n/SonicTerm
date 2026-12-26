@@ -9,11 +9,12 @@ use agents::{AgentSessionId, PaneOwner};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sonicterm_cfg::config::{McpConfig, McpControl, McpIsolation, McpRead};
+use sonicterm_mcp_server::test_support::CallScope;
 use sonicterm_mcp_server::test_support::{
     cells, close_connection, dispatch, inspect, io_tap, reply_budget, spawn_connection, tool_table,
     Caller, ScopeInternals, SessionInternals, SharedInternals,
 };
-use sonicterm_mcp_server::{CallScope, LoopCall, McpShared};
+use sonicterm_mcp_server::{LoopCall, McpShared};
 use sonicterm_vt::vt::{CaptureStagingPool, Parser};
 
 use crate::app::mcp::*;

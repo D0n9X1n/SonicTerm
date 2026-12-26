@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 use serde_json::Value;
 use sonicterm_mcp_server::test_support::stream_wait::{wait, StreamCondition, PASSES};
-use sonicterm_mcp_server::{CallScope, McpShared, PaneEntry};
+use sonicterm_mcp_server::test_support::CallScope;
+use sonicterm_mcp_server::{McpShared, PaneEntry};
 
 use crate::app::App;
 

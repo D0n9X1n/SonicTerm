@@ -12,10 +12,11 @@ use sonicterm_cfg::config::{
 };
 use sonicterm_cfg::keymap::Keymap;
 use sonicterm_cfg::theme::Theme;
+use sonicterm_mcp_server::test_support::CallScope;
 use sonicterm_mcp_server::test_support::{
     connection, spawn_connection, tool, Client, ScopeInternals, SessionInternals, SharedInternals,
 };
-use sonicterm_mcp_server::{CallScope, LoopCall, LoopReply, McpShared};
+use sonicterm_mcp_server::{LoopCall, LoopReply, McpShared};
 
 use super::mcp_read_scope_tests::{exchange, refusal};
 use super::*;

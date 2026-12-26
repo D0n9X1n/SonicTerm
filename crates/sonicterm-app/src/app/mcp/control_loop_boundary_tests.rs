@@ -14,8 +14,9 @@ use serde_json::{json, Value};
 use sonicterm_cfg::config::{Config, McpConfig, McpControl};
 use sonicterm_cfg::keymap::Keymap;
 use sonicterm_cfg::theme::Theme;
+use sonicterm_mcp_server::test_support::CallScope;
 use sonicterm_mcp_server::test_support::{tool_table, Caller};
-use sonicterm_mcp_server::{CallScope, McpShared};
+use sonicterm_mcp_server::McpShared;
 use sonicterm_ui::copy_mode::CopyModeState;
 use sonicterm_vt::vt::CaptureStagingPool;
 

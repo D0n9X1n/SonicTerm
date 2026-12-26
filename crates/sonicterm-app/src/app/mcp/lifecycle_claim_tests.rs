@@ -51,7 +51,10 @@ fn a_request_whose_wake_failed_never_runs() {
     // The channel is full, so it refuses the wake-up as a closed event loop would.
     send.send(crate::app::UserEvent::McpRequest).unwrap();
     shared.set_event_sink(sink_to(send));
-    let scope = sonicterm_mcp_server::CallScope::admit(&shared, &Arc::new(AtomicBool::new(false)));
+    let scope = sonicterm_mcp_server::test_support::CallScope::admit(
+        &shared,
+        &Arc::new(AtomicBool::new(false)),
+    );
     let call = LoopCall::SendText { pane_id, text: "ls".into(), submit: true };
     assert_eq!(refusal(&shared.ask(call, &scope)), Some("unavailable"));
     assert_eq!(shared.queued(), 1, "the drain below reaches it");

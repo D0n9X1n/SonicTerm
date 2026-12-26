@@ -3,6 +3,7 @@
 //! recheck could, and a transfer leaves the pane's signal open. Waits here use a 10 s recheck, so
 //! a wake that depended on it instead of the change signal misses its 5 s bound.
 
+use sonicterm_mcp_server::test_support::SignalProbe;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,10 +14,11 @@ use sonicterm_cfg::theme::Theme;
 use sonicterm_mcp_server::test_support::tools_read::{
     wait_until, wait_until_observed, WaitEvent, WaitReason,
 };
+use sonicterm_mcp_server::test_support::CallScope;
 use sonicterm_mcp_server::test_support::{
     regex_wait, spawn_wait, test_entry, LONG_RECHECK, WAKE_BOUND,
 };
-use sonicterm_mcp_server::{CallScope, McpShared, PaneEntry};
+use sonicterm_mcp_server::{McpShared, PaneEntry};
 use sonicterm_types::PaneExitStatus;
 
 use crate::app::App;

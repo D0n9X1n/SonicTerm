@@ -110,13 +110,13 @@ impl PaneSignal {
 
     /// The current sequence. A waiter reads it *before* it inspects the pane, so a change that
     /// lands during the inspection still moves the sequence past what it waits on.
-    pub fn sequence(&self) -> u64 {
+    pub(crate) fn sequence(&self) -> u64 {
         self.state.lock().sequence
     }
 
     /// Whether the pane was retired. A waiter that saw this still scans output published before
     /// the close, which the close announcement follows.
-    pub fn is_closed(&self) -> bool {
+    pub(crate) fn is_closed(&self) -> bool {
         self.state.lock().closed
     }
 
@@ -143,7 +143,7 @@ impl PaneSignal {
     /// return the sequence then. The check and the sleep happen under one lock, so a change
     /// announced after `seen` was read is never slept through, and a closed signal never sleeps.
     // Lock order: state, then the test-only park_notifier; nothing takes park_notifier first.
-    pub fn wait_past(&self, seen: u64, deadline: Instant) -> u64 {
+    pub(crate) fn wait_past(&self, seen: u64, deadline: Instant) -> u64 {
         let mut state = self.state.lock();
         while state.sequence == seen && !state.closed {
             // Reported with the mutex held and the sequence confirmed unchanged, so a publisher that

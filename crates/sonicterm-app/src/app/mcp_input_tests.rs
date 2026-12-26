@@ -14,10 +14,11 @@ use sonicterm_cfg::config::{
 use sonicterm_cfg::keymap::{Direction, Keymap};
 use sonicterm_cfg::theme::Theme;
 use sonicterm_grid::grid::Grid;
+use sonicterm_mcp_server::test_support::CallScope;
 use sonicterm_mcp_server::test_support::{
     actions, dispatch, mouse, resize, ScopeInternals, SessionInternals, SharedInternals,
 };
-use sonicterm_mcp_server::{CallScope, McpShared};
+use sonicterm_mcp_server::McpShared;
 use sonicterm_ui::copy_mode::CopyModeState;
 use sonicterm_ui::pane::Rect;
 use sonicterm_vt::vt::{CaptureStagingPool, Parser};

@@ -16,10 +16,11 @@ use sonicterm_cfg::keymap::{Direction, Keymap};
 use sonicterm_cfg::theme::Theme;
 use sonicterm_grid::grid::Grid;
 use sonicterm_mcp_server::test_support::notices::{NOTIFY_MAX_CHARS, TITLE_MAX_CHARS};
+use sonicterm_mcp_server::test_support::CallScope;
 use sonicterm_mcp_server::test_support::{
     tool_table, tools_control, Caller, SharedInternals, MAX_PENDING_NOTICES,
 };
-use sonicterm_mcp_server::{CallScope, McpShared};
+use sonicterm_mcp_server::McpShared;
 use sonicterm_ui::copy_mode::CopyModeState;
 use sonicterm_vt::vt::{CaptureStagingPool, Parser};
 

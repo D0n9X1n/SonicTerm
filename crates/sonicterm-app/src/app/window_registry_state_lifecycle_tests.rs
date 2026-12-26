@@ -8,6 +8,7 @@
 //! retirement puts the transport in the reaper's custody, one `ReaperWork` item while teardown is
 //! held back, released once teardown settles. Each seed must run every kind of step at least once.
 
+use sonicterm_mcp_server::test_support::SignalProbe;
 use std::time::{Duration, Instant};
 
 use sonicterm_cfg::config::Config;
@@ -177,7 +178,7 @@ fn start_wait(
     let entry = app.mcp_resolve_pane(pane)?;
     let shared = std::sync::Arc::clone(shared);
     let waiter = std::thread::spawn(move || {
-        let scope = sonicterm_mcp_server::CallScope::admit(
+        let scope = sonicterm_mcp_server::test_support::CallScope::admit(
             &shared,
             &std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         );

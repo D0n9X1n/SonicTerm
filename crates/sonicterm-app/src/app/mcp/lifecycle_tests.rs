@@ -2,6 +2,7 @@
 //! the generation, a control change or disable revokes queued work, the loop answers resolved
 //! panes with their handles, and stale, late or orphaned requests are dropped unrun.
 
+use sonicterm_mcp_server::test_support::SignalProbe;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::sync_channel;
@@ -10,8 +11,8 @@ use std::time::Duration;
 use sonicterm_cfg::config::{Config, McpControl};
 use sonicterm_cfg::keymap::Keymap;
 use sonicterm_cfg::theme::Theme;
+use sonicterm_mcp_server::test_support::CallScope;
 use sonicterm_mcp_server::test_support::{EntryInternals, ScopeInternals, SharedInternals};
-use sonicterm_mcp_server::CallScope;
 use sonicterm_vt::vt::CaptureStagingPool;
 
 use super::*;
@@ -591,8 +592,10 @@ fn the_loop_resolves_panes_for_a_connection() {
     let asker = {
         let shared = Arc::clone(&shared);
         std::thread::spawn(move || {
-            let call =
-                sonicterm_mcp_server::CallScope::admit(&shared, &Arc::new(AtomicBool::new(false)));
+            let call = sonicterm_mcp_server::test_support::CallScope::admit(
+                &shared,
+                &Arc::new(AtomicBool::new(false)),
+            );
             shared.ask(LoopCall::ListPanes { include_memory: false }, &call)
         })
     };
