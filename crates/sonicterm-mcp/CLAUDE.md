@@ -6,7 +6,7 @@ child process. SonicTerm's own binaries are GUI programs, so this small binary f
 the running instance's control endpoint (a Unix socket, or a Windows named pipe),
 checks that its server runs as the same user, sends a one-line preamble naming the
 caller's pane, and relays newline-delimited JSON-RPC both ways. The MCP server itself
-lives in `sonicterm-app` (`src/app/mcp/`).
+lives in `sonicterm-mcp-server`, which the App hosts.
 
 ## Key files
 - `main.rs` - argument parsing (`--endpoint`, `--version`, `--help`,
@@ -51,7 +51,7 @@ The end-to-end path against a real app is `python3 scripts/mcp-smoke.py`
   bridge stays small and builds beside every app binary.
 
 ## Cross-references
-- Server: `crates/sonicterm-app/src/app/mcp/` (tools in `tools_read.rs` and
+- Server: `crates/sonicterm-mcp-server/src/` (tools in `tools_read.rs` and
   `tools_control.rs`, endpoints in `endpoint_unix.rs` and `endpoint_windows.rs`).
 - Packaged by: `scripts/macos-bundle.py`, `scripts/make-linux-packages.sh`, and
   `crates/sonicterm-windows/wix/main.wxs`.

@@ -17,6 +17,7 @@ verified=(
     sonicterm-cfg
     sonicterm-logging
     sonicterm-mcp
+    sonicterm-mcp-server
     sonicterm-resource
     sonicterm-text
     sonicterm-ui

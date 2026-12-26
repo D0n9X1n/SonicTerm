@@ -1186,7 +1186,9 @@ test `test_hooks_are_gated_unless_an_example_or_production_reads_them` reads eac
 crate's `Cargo.toml` to tell which callers build with the feature, and fails when
 a hook or field is ungated without a listed reason, when a listed hook has no
 remaining caller built without the feature, or when such a caller uses a gated
-hook.
+hook. `sonicterm-mcp-server` has a `test-support` feature of its own, for the
+fixtures and private steps the App's tests share; only `sonicterm-app`'s
+dev-dependencies turn it on.
 
 ### Source and check map
 

@@ -47,6 +47,7 @@ flowchart TD
 | `sonicterm-font-config` 与字体包装 crate | 字体配置和生成的 FFI 边界 | 应用与渲染器拓扑 |
 | `sonicterm-font` / `sonicterm-engine` / `sonicterm-text` | 字体发现、塑形、光栅化、图集数据和行字形缓存 | 窗口生命周期和 PTY 所有权 |
 | `sonicterm-gpu` | 损伤区域、行缓存、背景缓存、组帧、wgpu 和 Windows CPU 合成 | 应用拓扑和子进程 |
+| `sonicterm-mcp-server` | MCP 协议、端点、会话、工具、有界的窗格读取与等待 | 窗口、UI、渲染，以及对窗格或 PTY 的写入 |
 | `sonicterm-app` | winit 处理器、实时拓扑、PTY 接线、重绘调度和配置应用 | 已有 shell 接缝负责的 AppKit、Win32、X11 或 Wayland 平台设置 |
 | 平台 crate | 程序启动、原生菜单、拖放、背景效果钩子和包元数据 | 可复用的终端行为 |
 
@@ -221,4 +222,4 @@ agent 控制服务器运行期间，在进程根下另有一个 `Mcp` owner，�
 | 字体适配器 | `crates/sonicterm-engine/src/fontstack.rs` |
 | 资源总账与应用计费 | `crates/sonicterm-resource/src/`、`crates/sonicterm-app/src/app/retention.rs` |
 | 平台入口 | `crates/sonicterm-{mac,windows,linux}/src/main.rs` |
-| agent 控制服务器 | `crates/sonicterm-app/src/app/mcp.rs`、`crates/sonicterm-app/src/app/mcp/` |
+| agent 控制服务器 | `crates/sonicterm-mcp-server/src/`；App 一侧为 `crates/sonicterm-app/src/app/mcp.rs` 与 `crates/sonicterm-app/src/app/mcp/` |

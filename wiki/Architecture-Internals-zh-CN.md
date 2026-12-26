@@ -820,7 +820,8 @@ vcpkg binary cache。
 生产代码或本 crate 的生产代码调用的 hook 保持不屏蔽。源码测试
 `test_hooks_are_gated_unless_an_example_or_production_reads_them` 会读取每个 crate 的 `Cargo.toml`，判断哪些调用者
 在构建时带有该 feature，并在以下情况失败：某个 hook 或字段未被屏蔽且没有列出理由；某个列出的 hook 已没有不带该
-feature 构建的调用者；这样的调用者使用了被屏蔽的 hook。
+feature 构建的调用者；这样的调用者使用了被屏蔽的 hook。`sonicterm-mcp-server` 有自己的 `test-support` feature，
+供 App 测试共用其夹具与私有步骤；只有 `sonicterm-app` 的 dev-dependency 会开启它。
 
 ### 源码与检查索引
 

@@ -683,4 +683,4 @@ OSC 5522 读取文本以外的类型时经过同一系统层，每个类型上�
 | 启动器语法与启动队列 | `crates/sonicterm-app/src/{launch_cli,launch_queue}.rs`、`crates/sonicterm-app/src/app/{pane_launch,pane_exit}.rs` |
 | 直接命令启动与程序解析 | `crates/sonicterm-io/src/{pty,command_resolve}.rs` |
 | 资源查找 | `crates/sonicterm-cfg/src/assets.rs` |
-| agent 控制服务器 | `crates/sonicterm-app/src/app/mcp.rs`、`crates/sonicterm-app/src/app/mcp/{endpoint_unix,endpoint_windows,jsonrpc,lifecycle,read,tools_read}.rs` |
+| agent 控制服务器 | `crates/sonicterm-mcp-server/src/{endpoint_unix,endpoint_windows,server,jsonrpc,read,tools_read}.rs`、`crates/sonicterm-app/src/app/mcp/lifecycle.rs` |
