@@ -53,7 +53,7 @@ fn metadata(grid: GridRead<'_>, top: Option<u64>, ink: &RowInkTable) -> PaneMeta
             grid.rows(),
             Vec::new(),
         ),
-        scroll_ink: None,
+        prior_ink: None,
     }
 }
 

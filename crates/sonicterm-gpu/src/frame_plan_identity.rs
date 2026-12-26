@@ -176,8 +176,8 @@ impl PaneIdentity {
             || scrollback_len != previous_scrollback_len
             || view_top_abs != previous_view_top_abs;
         let live = |view: &Option<u64>, top: &u64, len: &u64| view.is_none() && top == len;
-        // Lines ever scrolled into history: a trim moves rows from `len` to `evicted` and keeps
-        // the sum, while a cleared or rebuilt history lowers it.
+        // Lines ever scrolled into history. A trim or a clear moves rows from `len` to `evicted` and
+        // keeps the sum, which repainting the pane alone covers; a rebuilt history can lower it.
         let advanced = !is_alt
             && scrollback_evicted >= previous_scrollback_evicted
             && scrollback_evicted.saturating_add(*scrollback_len)

@@ -639,7 +639,13 @@ fn only_a_commit_that_changes_the_screen_asks_for_a_frame() {
         };
         let commit = || Ime::Commit("a".into());
         assert_eq!(asks(&mut app, commit()), 0, "plain text waits for its echo");
-        assert_eq!(asks(&mut app, Ime::Commit(String::new())), 1, "an empty commit");
+        assert_eq!(asks(&mut app, Ime::Commit(String::new())), 0, "an empty commit");
+        // The order input methods deliver a commit in, with nothing composed before it.
+        let native = [Ime::Enabled, Ime::Preedit(String::new(), None), commit(), Ime::Disabled];
+        let requests: u64 = native.into_iter().map(|event| asks(&mut app, event)).sum();
+        assert_eq!(requests, 0, "a native commit without a composition");
+        assert_eq!(asks(&mut app, Ime::Preedit(" ".into(), None)), 0, "blank draws nothing");
+        assert_eq!(asks(&mut app, commit()), 0, "a blank preedit left nothing to clear");
         assert_eq!(asks(&mut app, Ime::Preedit("ni".into(), None)), 1, "a preedit is drawn");
         assert_eq!(asks(&mut app, commit()), 1, "the shown preedit is cleared");
         assert_eq!(asks(&mut app, commit()), 0, "nothing is shown any more");

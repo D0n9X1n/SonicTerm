@@ -32,7 +32,7 @@ impl App {
         };
         // A palette that declined the event leaves the remaining owners in their usual order.
         let route = ime_route_for(window, false);
-        let showed_preedit = !window.ime.preedit().is_empty();
+        let showed_preedit = window.ime.has_visible_preedit();
         let committed = match ime_event {
             Ime::Enabled => {
                 window.ime.handle_enabled();
@@ -57,14 +57,15 @@ impl App {
         };
         let active_pane =
             window.tab_states.get(window.tabs.active_index()).map(|tab| tab.active_pane);
-        // Text committed to a pane changes nothing until its echo, which asks for its own frame. An
-        // early frame would redraw the same picture and, under software pacing, delay the echo.
-        let awaits_echo = route == ImeRoute::Pane && !committed.is_empty() && !showed_preedit;
-        if !awaits_echo {
+        // Over a pane only a preedit is drawn: committed text waits for its echo, which asks for its
+        // own frame, and input methods send an empty preedit before each commit. A frame for either
+        // would repeat the picture on screen and, under software pacing, delay the echo.
+        let redraws = route != ImeRoute::Pane || showed_preedit || window.ime.has_visible_preedit();
+        if redraws {
             window.request_window_redraw();
         }
         if committed.is_empty() {
-            // When: committed is empty, composition changes require redraw but no search or PTY input.
+            // When: committed is empty, a composition change has no search or PTY input.
             return;
         }
         match route {

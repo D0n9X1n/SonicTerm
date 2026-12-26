@@ -2,6 +2,7 @@
 
 use super::super::frame_plan_tests::{facts, live_pane, rows_ack};
 use super::*;
+use sonicterm_render_model::boundary::grid::grid::Grid;
 use sonicterm_render_model::AckRows;
 
 /// Four stacked 100 px tall panes on a 240 x 400 surface, pane 8 active. Four 20 px rows sit at
@@ -38,7 +39,7 @@ fn scrolled(mut panes: [PaneMetadata; 4], moved: &[usize]) -> [PaneMetadata; 4] 
             pane.scrollback_len += 1;
             pane.dirty_rows = (0..4).collect();
             pane.row_ink = vec![None; 4];
-            pane.scroll_ink = Some(row_record(index as i32, 0).union(row_record(index as i32, 3)));
+            pane.prior_ink = Some(row_record(index as i32, 0).union(row_record(index as i32, 3)));
         }
     }
     panes
@@ -64,6 +65,45 @@ fn one_scrolled_pane_of_four_repaints_alone() {
     assert!(plan.change.scroll && !plan.change.full);
     assert_eq!(plan.acknowledged_rows(0, 7, 2), Some(AckRows::All));
     assert_eq!(plan.acknowledged_rows(2, 9, 1), Some(rows_ack([])));
+}
+
+/// A still pane that shows the cursor assembles the cursor's row too, since the frame's recolor
+/// record has to describe the glyphs under it, and no other row.
+#[test]
+fn a_still_pane_adds_only_its_cursor_row() {
+    let mut facts = stacked_facts();
+    facts.window.cursor_cell = Some(CursorCell { pane_id: 8, slot: 2, col: 1, span: 1 });
+    let first = FramePlan::build(facts.clone(), stacked(), None);
+    let plan = FramePlan::build(facts, scrolled(stacked(), &[0]), Some(&first.key));
+    assert_eq!(plan.mode, RenderMode::Partial);
+    assert_eq!(plan.damage, PixelRect { x: 0, y: 0, w: 240, h: 100 });
+    assert_eq!(emitted(&plan), [4, 1, 0, 0]);
+    assert!(plan.panes[1].emit_rows[2]);
+}
+
+/// Clearing history moves its rows into the evicted count, as `Grid::clear_scrollback` does. The
+/// view still follows live output, so the pane repaints whole and its neighbours stand still.
+#[test]
+fn a_cleared_history_repaints_its_pane_alone() {
+    let mut grid = Grid::new(4, 2);
+    for _ in 0..4 {
+        grid.linefeed();
+    }
+    let history = |grid: &Grid| (grid.scrollback_evicted(), grid.scrollback_len() as u64);
+    let before = history(&grid);
+    grid.clear_scrollback();
+    let after = history(&grid);
+    assert_eq!((before, after), ((0, 3), (3, 0)));
+    let with = |mut panes: [PaneMetadata; 4], (evicted, len)| {
+        (panes[0].scrollback_evicted, panes[0].scrollback_len) = (evicted, len);
+        panes
+    };
+    let first = FramePlan::build(stacked_facts(), with(stacked(), before), None);
+    let cleared = with(scrolled(stacked(), &[0]), after);
+    let plan = FramePlan::build(stacked_facts(), cleared, Some(&first.key));
+    assert_eq!(plan.mode, RenderMode::Partial);
+    assert_eq!(plan.damage, PixelRect { x: 0, y: 0, w: 240, h: 100 });
+    assert_eq!(emitted(&plan), [4, 0, 0, 0]);
 }
 
 /// History at its limit evicts a row per scroll and keeps its length; the pane still repaints
@@ -95,7 +135,7 @@ fn a_typing_pane_emits_its_rows_beside_a_scrolling_one() {
 #[test]
 fn presented_overhang_damages_and_emits_the_neighbour() {
     let mut panes = scrolled(stacked(), &[0]);
-    panes[0].scroll_ink = Some(PixelRect { x: 20, y: 90, w: 9, h: 35 });
+    panes[0].prior_ink = Some(PixelRect { x: 20, y: 90, w: 9, h: 35 });
     let plan = planned(stacked_facts(), panes);
     assert_eq!(plan.damage, PixelRect { x: 0, y: 0, w: 240, h: 125 });
     assert_eq!(emitted(&plan), [4, 1, 0, 0]);
@@ -113,7 +153,7 @@ fn new_overhang_falls_back_only_when_it_reaches_a_skipped_row() {
             rect.h += if slot == 3 { overhang } else { 0 };
             ink.stage(7, slot, crate::row_ink::RowInk { rect, abs_row: 0, content_seq: None });
         }
-        plan.widen_for_scroll_ink(&ink);
+        plan.widen_for_changed_ink(&ink);
         assert_eq!(plan.partial_reaches_unemitted_ink(), falls_back, "overhang {overhang}");
         assert_eq!(plan.damage.h, 100.max(98 + overhang), "overhang {overhang}");
     }
@@ -141,9 +181,9 @@ fn everything_else_keeps_the_whole_repaint() {
         ("window view", |facts, _| facts.window.viewport_top_abs = Some(20)),
         ("degraded", |facts, _| facts.degraded = true),
         ("style", |facts, _| facts.window.style_rev += 1),
-        ("unknown ink", |_, panes| panes[0].scroll_ink = None),
+        ("unknown ink", |_, panes| panes[0].prior_ink = None),
         ("scrolled back", |_, panes| panes[0].viewport_top_abs = Some(20)),
-        ("history cleared", |_, panes| panes[0].scrollback_len = 3),
+        ("history lost", |_, panes| panes[0].scrollback_len = 3),
         ("screen", |_, panes| panes[0].is_alt = true),
         ("epoch", |_, panes| panes[0].screen_epoch += 1),
         ("size", |_, panes| panes[0].size_generation += 1),

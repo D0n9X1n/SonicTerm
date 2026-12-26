@@ -374,8 +374,10 @@ or a retry floor. Software rendering still coalesces input to the software
 frame period. A timer or a display-link tick wakes deferred work.
 
 Text an input method commits to a pane asks for no frame of its own, because
-nothing changes until its echo. A commit that clears a preedit on screen, or that
-search or copy mode takes, asks for one at once.
+nothing changes until its echo. Neither does the empty preedit that comes before a
+commit, nor a blank one, which is never drawn. A visible preedit that appears,
+changes or goes away asks for a frame at once, as does any event that search or
+copy mode takes.
 
 ### 9. The event loop builds a complete frame
 

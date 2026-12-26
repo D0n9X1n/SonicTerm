@@ -42,9 +42,7 @@ impl GpuRenderer {
         // FrameKey hashes `i.preedit()` so composition changes re-render.
         let search_active = search_ime_anchor.is_some();
         let palette_active = palette_layout.is_some();
-        if !search_active
-            && !palette_active
-            && ime.map(|i| preedit_has_visible_ink(i.preedit())).unwrap_or(false)
+        if !search_active && !palette_active && ime.is_some_and(|state| state.has_visible_preedit())
         {
             // When: `!search_active && !palette_active` and the preedit has ink
             // — the other two anchor their own caret, leaving the cursor case.

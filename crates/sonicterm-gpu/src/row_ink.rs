@@ -217,11 +217,12 @@ impl RowInkTable {
         })
     }
 
-    /// The union of the records this pass staged for `pane_id`; `None` when it staged no row.
-    pub(crate) fn staged_extent(&self, pane_id: u64) -> Option<PixelRect> {
+    /// The union of the records this pass staged for the `(pane_id, slot)` pairs `wanted` accepts;
+    /// `None` when it staged none of them.
+    pub(crate) fn staged_extent(&self, wanted: impl Fn(u64, u16) -> bool) -> Option<PixelRect> {
         self.staged
             .iter()
-            .filter(|((owner, _), _)| *owner == pane_id)
+            .filter(|((pane_id, slot), _)| wanted(*pane_id, *slot))
             .map(|(_, ink)| ink.rect)
             .reduce(union_non_empty)
     }

@@ -249,7 +249,7 @@ pub fn __replacement_plans_noop(shape: &ReplacementShape, retained: bool) -> boo
         scrollbar_alpha: 0.0,
         dirty_rows,
         row_ink: Vec::new(),
-        scroll_ink: None,
+        prior_ink: None,
     };
     let before = FramePlan::build(facts.clone(), [input(1, Vec::new())], None);
     let previous = retained.then_some(&before.key);
@@ -281,9 +281,10 @@ pub(crate) struct PaneMetadata {
     /// Per viewport slot, the committed ink of the row it presented, when that record still
     /// describes the slot's current content; `None` when missing or stale.
     pub row_ink: Vec<Option<PixelRect>>,
-    /// Everything the pane's rows drew in the last presented frame, for a pane whose history moved
-    /// and whose repaint may stay inside its own area; `None` repaints the whole surface instead.
-    pub scroll_ink: Option<PixelRect>,
+    /// What the pane's changed rows drew in the last presented frame, which can reach past the
+    /// pane: every row of a pane whose history moved, otherwise the rows without a valid record.
+    /// `None` for a moved pane repaints the whole surface; for any other it adds no damage.
+    pub prior_ink: Option<PixelRect>,
 }
 
 // Uniform plans borrow the prefix matching each pane's height. Metadata can exceed the grid
@@ -318,8 +319,8 @@ pub(crate) struct PlannedPane {
     pub emit_rows: Cow<'static, [bool]>,
     /// Per viewport slot, the valid committed ink the planner was given.
     pub row_ink: Vec<Option<PixelRect>>,
-    /// The metadata's `scroll_ink`.
-    pub scroll_ink: Option<PixelRect>,
+    /// The metadata's `prior_ink`.
+    pub prior_ink: Option<PixelRect>,
     /// History advanced and only this pane repaints for it: every row is emitted.
     pub scrolled: bool,
 }
@@ -604,7 +605,7 @@ impl FramePlan {
                 // Filled once the mode is decided.
                 emit_rows: Cow::Borrowed(&[]),
                 row_ink: input.row_ink,
-                scroll_ink: input.scroll_ink,
+                prior_ink: input.prior_ink,
                 scrolled: false,
             });
         }
@@ -634,7 +635,10 @@ impl FramePlan {
             });
         if change.scroll {
             scroll::settle_scroll(&mut change, previous, &key, &mut panes);
-            scroll::add_scroll_damage(&mut dirt, &panes, surface);
+        }
+        if !facts.degraded {
+            // The degraded path repaints whole, or bounds its one row from the same records later.
+            scroll::add_changed_damage(&mut dirt, &panes, surface);
         }
         // Any class change repaints the whole surface on the degraded path, as every window
         // change did before classes existed; the hardware path damages only the class areas.

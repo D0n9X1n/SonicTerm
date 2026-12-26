@@ -44,7 +44,7 @@ pub(in crate::core) fn fallback_pane(
         scrollbar_alpha: 0.0,
         dirty_rows,
         row_ink,
-        scroll_ink: None,
+        prior_ink: None,
     }
 }
 
@@ -458,7 +458,7 @@ pub(in crate::core) fn policy_plan(
         scrollbar_alpha: 0.0,
         dirty_rows,
         row_ink,
-        scroll_ink: None,
+        prior_ink: None,
     };
     FramePlan::build(facts, [pane], previous)
 }

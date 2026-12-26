@@ -1,7 +1,8 @@
 //! Panes that scrolled while following live output: which of them repaint alone, and what for.
 //!
 //! A scroll moves every row of one pane and no pixel of another, so the frame damages that pane's
-//! rectangle and everything its rows drew outside it, before and after the scroll. The rest of the
+//! rectangle and everything its rows drew outside it, before and after the scroll. Every other
+//! changed row's ink is damaged the same way, since it can overhang its pane too. The rest of the
 //! partial plan is unchanged: other panes emit their dirty rows and the rows this damage reaches.
 
 use super::*;
@@ -35,7 +36,7 @@ pub(super) fn settle_scroll(
     for ((before, after), pane) in previous.panes.iter().zip(&key.panes).zip(panes.iter_mut()) {
         pane.scrolled = after.classify(before).scroll;
         let drawn = pane.full_clip.is_some();
-        bounded &= !pane.scrolled || (drawn && pane.scroll_ink.is_some());
+        bounded &= !pane.scrolled || (drawn && pane.prior_ink.is_some());
         still |= !pane.scrolled && drawn;
     }
     if !(bounded && still) {
@@ -47,29 +48,39 @@ pub(super) fn settle_scroll(
     }
 }
 
-/// Damage each scrolled pane's rectangle and the ink its rows last presented, which can overhang it.
-pub(super) fn add_scroll_damage(dirt: &mut DamageParts, panes: &[PlannedPane], surface: PixelRect) {
-    for pane in panes.iter().filter(|pane| pane.scrolled) {
-        for rect in [Some(pane.full_rect), pane.scroll_ink].into_iter().flatten() {
-            dirt.add_clipped(rect, surface);
+/// Damage each scrolled pane's rectangle, and the ink every changed row last presented. A dirty
+/// row's own strip stops at its pane, but its glyphs can overhang into the next one.
+pub(super) fn add_changed_damage(
+    dirt: &mut DamageParts,
+    panes: &[PlannedPane],
+    surface: PixelRect,
+) {
+    for pane in panes.iter().filter(|pane| pane.full_clip.is_some()) {
+        if pane.scrolled {
+            dirt.add_clipped(pane.full_rect, surface);
+        }
+        if let Some(ink) = pane.prior_ink.filter(|_| !pane.dirty_slots.is_empty()) {
+            dirt.add_clipped(ink, surface);
         }
     }
 }
 
 impl FramePlan {
-    /// Widen the damage by what this pass drew for scrolled panes: a new row's glyph can overhang
-    /// the pane as an old one could. The partial plan then checks the widened damage against the
-    /// rows it did not emit, as it does for the recolors.
-    pub(crate) fn widen_for_scroll_ink(&mut self, row_ink: &crate::row_ink::RowInkTable) {
-        for index in 0..self.panes.len() {
-            let pane = &self.panes[index];
-            if !pane.scrolled {
-                // When: the pane did not scroll, its dirty rows were damaged when planned.
-                continue;
-            }
-            if let Some(rect) = row_ink.staged_extent(pane.id) {
-                self.add_damage(rect);
-            }
+    /// Widen the damage by what this pass drew for changed rows, those of a scrolled pane and those
+    /// without a valid record: a new glyph can overhang the pane as an old one could. The partial
+    /// plan then checks the widened damage against the rows it did not emit, as for the recolors.
+    pub(crate) fn widen_for_changed_ink(&mut self, row_ink: &crate::row_ink::RowInkTable) {
+        if self.mode == RenderMode::Noop || self.key.degraded || self.damage == self.surface {
+            // When: `mode` is Noop, the path is degraded or damage covers the surface, no wider damage is read.
+            return;
+        }
+        let drawn = row_ink.staged_extent(|pane_id, slot| {
+            self.panes.iter().find(|pane| pane.id == pane_id).is_some_and(|pane| {
+                pane.scrolled || pane.row_ink.get(usize::from(slot)).copied().flatten().is_none()
+            })
+        });
+        if let Some(rect) = drawn {
+            self.add_damage(rect);
         }
     }
 }

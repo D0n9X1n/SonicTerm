@@ -475,11 +475,12 @@ impl App {
         let queued = self.submit_discrete(pane_id, bytes, source, &mut demand);
         if queued {
             // A successful control write also supersedes any earlier, still pending edit.
+            let source = flush.is_some().then_some(pane_id);
             if let Some(window) = self.registry.windows.get_mut(&owner) {
                 window.redraw.priority.replace_flush(
                     flush.map(|(signal, stamp, _)| (Arc::downgrade(&signal), stamp)),
                 );
-                window.accepted_source(demand, physical);
+                window.accepted_source(source, demand, physical);
             }
         } else if let Some((signal, stamp, previous)) = flush {
             // When: flush was armed but the queue refused this write, preserve any unspent earlier hint.

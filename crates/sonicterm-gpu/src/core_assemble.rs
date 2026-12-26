@@ -57,19 +57,32 @@ fn retained_key<'key>(
     })
 }
 
-/// What `pane`'s rows last presented, when its history moved since the previous frame, so the plan
-/// can bound a repaint of that pane alone. `None` with inline images, whose anchors move with it.
-fn moved_pane_ink(
+/// What the rows of `pane` that changed since the previous frame drew in it, which can reach past
+/// the rows and the pane: every row when its history moved, otherwise the rows `records` calls
+/// stale. `None` when a moved pane's ink is unknown or its inline images' anchors moved with it.
+fn changed_ink(
     row_ink: &crate::row_ink::RowInkTable,
     previous: Option<&FrameKey>,
     pane: &FramePane<'_>,
+    records: &[Option<PixelRect>],
 ) -> Option<PixelRect> {
     let prior = previous?.panes.iter().find(|prior| prior.id == pane.id)?;
     let moved = prior.scrollback_len != pane.grid.scrollback_len() as u64
         || prior.scrollback_evicted != pane.grid.scrollback_evicted();
-    (moved && pane.inline_images.is_empty())
-        .then(|| row_ink.committed_extent(pane.id, pane.grid.rows()))
-        .flatten()
+    if moved {
+        // When: the pane moved, every slot shows another row, so an unknown one leaves no bound.
+        return pane
+            .inline_images
+            .is_empty()
+            .then(|| row_ink.committed_extent(pane.id, pane.grid.rows()))
+            .flatten();
+    }
+    // A slot without a committed record presented no row, so it left nothing to erase.
+    (0u16..)
+        .zip(records)
+        .filter(|(_, record)| record.is_none())
+        .filter_map(|(slot, _)| row_ink.committed_rect(pane.id, slot))
+        .reduce(crate::row_ink::union_non_empty)
 }
 
 fn pane_metadata(
@@ -96,7 +109,7 @@ fn pane_metadata(
         scrollbar_alpha: pane.scrollbar_alpha,
         dirty_rows,
         row_ink,
-        scroll_ink: None,
+        prior_ink: None,
     }
 }
 
@@ -407,10 +420,11 @@ impl GpuRenderer {
                     // When: `partial_possible` is false, the plan cannot be partial and needs no record.
                     std::mem::take(&mut spare.ink)
                 };
-                let scroll_ink =
-                    partial_possible.then(|| moved_pane_ink(row_ink, previous, pane)).flatten();
+                let prior_ink = partial_possible
+                    .then(|| changed_ink(row_ink, previous, pane, &records))
+                    .flatten();
                 PaneMetadata {
-                    scroll_ink,
+                    prior_ink,
                     ..pane_metadata(pane, records, std::mem::take(&mut spare.dirty))
                 }
             },

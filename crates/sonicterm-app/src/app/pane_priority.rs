@@ -324,8 +324,11 @@ impl WindowState {
     }
 
     /// Supersede the hint even for accepted controls or stale projections, but never on refusal.
+    /// `source` is the pane whose next output its worker publishes at once. Repeats of the key keep
+    /// that ownership without a verified edit, which software rendering never has.
     pub(super) fn accepted_source(
         &mut self,
+        source: Option<u64>,
         demand: Option<Demand>,
         physical: Option<PhysicalKey>,
     ) {
@@ -334,10 +337,10 @@ impl WindowState {
             || physical.is_some_and(|key| {
                 self.pty_pressed_keys.len() == 1 && self.pty_pressed_keys.contains_key(&key)
             });
-        state.press = demand
-            .as_ref()
-            .filter(|_| sole && physical.is_some())
-            .map(|input| (input.pane_id, input.activation, input.tree_revision));
+        state.press = source.filter(|_| sole && physical.is_some()).and_then(|pane_id| {
+            let tab = self.tab_states.get(self.tabs.active_index())?;
+            Some((pane_id, self.tabs.activation(), tab.tree.revision()))
+        });
         state.pending = demand;
     }
 

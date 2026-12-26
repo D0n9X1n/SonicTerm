@@ -731,3 +731,39 @@ fn foreground_echo_is_published_at_once_under_software_rendering() {
         }
     }
 }
+
+// Holding a key keeps the early publication for every repeat, also under software rendering, where
+// no repeat has a verified edit. A second held key ends it.
+#[test]
+fn held_key_repeats_keep_publishing_at_once_under_software_rendering() {
+    if isolated() {
+        return;
+    }
+    for software in [false, true] {
+        let (mut app, windows) = private_input_test_windows();
+        app.set_software_render_degrade(software);
+        let (owner, pane_id) = windows[0];
+        let base = test_base();
+        let (key, _worker) = prepare(&mut app, owner, pane_id, base);
+        install(&mut app, pane_id, key);
+        app.registry.frontmost_window = Some(owner);
+        let read = at_ms(base, 50) + Duration::from_micros(1);
+        let flushes =
+            |app: &App| app.registry.pane(pane_id).unwrap().change_signal.take_input_flush(read);
+        for repeat in [false, true, true] {
+            app.wait_for_input_queues();
+            let writes = vec![key_write(pane_id, vec![b'a'])];
+            let routes = app.dispatch_pressed_keys(owner, PHYSICAL, repeat, false, writes);
+            let window = app.registry.windows.get_mut(&owner).unwrap();
+            window.pty_pressed_keys.insert(PHYSICAL, routes);
+            assert!(flushes(&app), "software {software}, repeat {repeat}");
+        }
+        app.wait_for_input_queues();
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        let routes = window.pty_pressed_keys[&PHYSICAL].clone();
+        window.pty_pressed_keys.insert(PhysicalKey::Code(KeyCode::KeyB), routes);
+        let writes = vec![key_write(pane_id, vec![b'a'])];
+        app.dispatch_pressed_keys(owner, PHYSICAL, true, false, writes);
+        assert!(!flushes(&app), "software {software}: two held keys leave no sole source");
+    }
+}

@@ -400,11 +400,11 @@ fn extents_union_one_panes_rows_and_need_every_committed_slot() {
     table.stage(7, 0, ink(rect(0, 10, 40, 20)));
     table.stage(7, 1, ink(rect(0, 0, 0, 0)));
     table.stage(9, 0, ink(rect(0, 200, 90, 20)));
-    assert_eq!(table.staged_extent(7), Some(rect(0, 10, 40, 20)));
-    assert_eq!(table.staged_extent(8), None);
+    assert_eq!(table.staged_extent(|pane, _| pane == 7), Some(rect(0, 10, 40, 20)));
+    assert_eq!(table.staged_extent(|pane, _| pane == 8), None);
     assert_eq!(table.committed_extent(7, 2), None, "nothing has presented");
     table.commit([(7_u64, 2_u16), (9, 1)]);
-    assert_eq!(table.staged_extent(7), None);
+    assert_eq!(table.staged_extent(|pane, _| pane == 7), None);
     assert_eq!(table.committed_extent(7, 2), Some(rect(0, 10, 40, 20)));
     assert_eq!(table.committed_extent(7, 3), None, "slot 2 has no record");
 }

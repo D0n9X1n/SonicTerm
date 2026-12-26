@@ -89,7 +89,7 @@ impl Side {
                 let records =
                     self.ink.valid_records(pane.id, pane.grid, top, pane.grid.rows(), Vec::new());
                 PaneMetadata {
-                    scroll_ink: moved_pane_ink(&self.ink, previous, pane),
+                    prior_ink: changed_ink(&self.ink, previous, pane, &records),
                     ..pane_metadata(pane, records, Vec::new())
                 }
             });
@@ -233,10 +233,12 @@ fn scrolled_pane_frames_match_a_whole_repaint() {
         for line in 0..=step % 3 {
             scroll_line(&mut grids[0], step * 3 + line);
         }
+        // The pane below types tall glyphs into its first row, whose ink reaches up into this one.
         let typed = step % 4 == 1;
         if typed {
-            grids[1].goto(1, (step % 5) as u16);
-            grids[1].put_char('W', Color::Default, Color::Default, CellFlags::empty());
+            let tall = ['\u{c1}', '中', 'W'][step / 4 % 3];
+            grids[1].goto((step / 12 % 2) as u16, (step % 5) as u16);
+            grids[1].put_char(tall, Color::Default, Color::Default, CellFlags::ITALIC);
         }
         let overhang = (step % 6 == 2).then_some(InjectedRowGlyph {
             pane_id: 1,
@@ -259,7 +261,8 @@ fn scrolled_pane_frames_match_a_whole_repaint() {
             assert_eq!(drawn.emitted[0], usize::from(ROWS), "step {step}");
             // Typing damages down to the third pane, whose first row's ink can reach up into it.
             assert!(typed || drawn.emitted[2] == 0, "step {step}");
-            alone += usize::from(drawn.emitted[1..] == [0, 0]);
+            // A tall glyph typed earlier keeps the second pane's first row under this damage.
+            alone += usize::from(drawn.emitted[1] <= 1 && drawn.emitted[2] == 0);
         }
         oracle.key = None;
         assert_eq!(oracle.draw(&grids, overhang, true).mode, RenderMode::Full);
@@ -279,4 +282,35 @@ fn scrolled_pane_frames_match_a_whole_repaint() {
         assert!(grids.iter().all(|grid| grid.dirty_count() == 0), "step {step}");
     }
     assert!(alone > 10 && fallbacks > 0, "{alone} alone, {fallbacks} fallbacks");
+}
+
+/// A tall glyph typed into, and then erased from, the first row of a pane reaches the pane above it.
+/// Both frames repaint those pixels, whether the pane above scrolls in the same frame or stands
+/// still, and a later unchanged pane keeps no trace.
+#[test]
+fn an_edit_beside_another_pane_repaints_its_overhang() {
+    for scrolls in [true, false] {
+        for tall in ['\u{c1}', '中', 'W'] {
+            let mut grids: Vec<Grid> = (0..PANES).map(|_| Grid::new(COLS, ROWS)).collect();
+            let (mut candidate, mut oracle) = (Side::new(), Side::new());
+            let first = candidate.draw(&grids, None, true);
+            acknowledge(&mut grids, &first);
+            for (step, character) in [tall, ' ', tall].into_iter().enumerate() {
+                if scrolls {
+                    // The last pane scrolls, so only the edit can damage the first one.
+                    scroll_line(&mut grids[2], step);
+                }
+                grids[1].goto(0, 2);
+                grids[1].put_char(character, Color::Default, Color::Default, CellFlags::ITALIC);
+                let drawn = candidate.draw(&grids, None, true);
+                assert!(drawn.fell_back || drawn.mode == RenderMode::Partial);
+                oracle.key = None;
+                oracle.draw(&grids, None, true);
+                let (narrow, full) = (candidate.target.pixels(), oracle.target.pixels());
+                let stale = (0..full.len()).filter(|at| !pixels_close(narrow[*at], full[*at]));
+                assert_eq!(stale.count(), 0, "scrolls {scrolls}, {tall} step {step}");
+                acknowledge(&mut grids, &drawn);
+            }
+        }
+    }
 }

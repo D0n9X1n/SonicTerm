@@ -1142,7 +1142,7 @@ compile until it has a class.
 | tab band | `tab_hash`, `hover_tab`, `close_override`, `process_privileged` | the tab band, padded upward by one native font-cell height, plus the last presented and the current tab-title glyph ink; nothing while the bar is hidden |
 | selection | `selection` | the active pane's rows whose selection quads differ |
 | scrollbar | a pane's `scrollbar_bucket` alone | the drawn scrollbar track, from the geometry the draw uses |
-| scroll | a pane's `scrollback_len`, `scrollback_evicted` and `view_top_abs`, when history only advanced and the view follows live output before and after | that pane's rectangle, plus everything its rows drew in the last presented frame and draw in this one, which can overhang it |
+| scroll | a pane's `scrollback_len`, `scrollback_evicted` and `view_top_abs`, when history only advanced, or was trimmed or cleared, and the view follows live output before and after | that pane's rectangle, plus everything its rows drew in the last presented frame and draw in this one, which can overhang it |
 | full | every other field, except the dirt and hover fields below | the whole surface |
 
 A scroll stays a scroll only when nothing drawn over the rows or anchored to them
@@ -1150,7 +1150,8 @@ exists. An active overlay, a selection, copy mode, a hovered link, a scrolled-ba
 active view, inline images in the scrolled pane, the degraded path, a missing ink
 record of that pane, or any full-class change in the same frame makes it full. So
 does a frame in which every drawn pane scrolled, since no still pane's pixels are
-left to keep; a window with one pane therefore repaints whole when it scrolls.
+left to keep; a window with one pane therefore repaints whole when it scrolls. A
+still pane that shows the cursor assembles the cursor's row as well.
 
 A pane's `revision` and `dirty_generation` are dirt fields, not a class: they are
 damaged through the ink-padded strips of the slots that draw the dirty live rows.
@@ -1214,8 +1215,9 @@ neighbouring pane's overhanging glyph or a tall glyph rows away is found. It is
 staged during assembly and committed only when the frame presents, and it is
 trusted only while the slot still shows the same absolute row with the same
 content stamp; a clean visible row with no valid record makes the frame `Full`,
-except in a scrolled pane, whose rows are all assembled. After assembly a scrolled
-pane's new ink, the recolor and the tab-title widening can still grow the damage; if
+except in a scrolled pane, whose rows are all assembled. A changed row's glyphs can
+overhang its pane, so on the hardware path the damage also covers what each changed
+row last presented. After assembly the new ink of changed rows, the recolor and the tab-title widening can still grow the damage; if
 the final damage reaches the record of a row the frame did not assemble, the
 frame is assembled again as `Full` in the same render call and counted once in
 `partial_fallbacks`.
