@@ -57,9 +57,14 @@ fn retained_key<'key>(
     })
 }
 
+/// Bounds of ink nothing recorded: it covers any surface, so the frame repaints whole.
+const UNKNOWN_INK: PixelRect = PixelRect { x: 0, y: 0, w: i32::MAX as u32, h: i32::MAX as u32 };
+
 /// What the rows of `pane` that changed since the previous frame drew in it, which can reach past
 /// the rows and the pane: every row when its history moved, otherwise the rows `records` calls
-/// stale. `None` when a moved pane's ink is unknown or its inline images' anchors moved with it.
+/// stale. A changed row whose record is gone drew somewhere unknown: retiring a pane's caches
+/// drops its records while the frame key stays. `None` repaints a moved pane's whole surface,
+/// which inline images need because their anchors move with the history.
 fn changed_ink(
     row_ink: &crate::row_ink::RowInkTable,
     previous: Option<&FrameKey>,
@@ -77,11 +82,10 @@ fn changed_ink(
             .then(|| row_ink.committed_extent(pane.id, pane.grid.rows()))
             .flatten();
     }
-    // A slot without a committed record presented no row, so it left nothing to erase.
     (0u16..)
         .zip(records)
         .filter(|(_, record)| record.is_none())
-        .filter_map(|(slot, _)| row_ink.committed_rect(pane.id, slot))
+        .map(|(slot, _)| row_ink.committed_rect(pane.id, slot).unwrap_or(UNKNOWN_INK))
         .reduce(crate::row_ink::union_non_empty)
 }
 

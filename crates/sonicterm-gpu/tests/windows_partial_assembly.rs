@@ -508,11 +508,12 @@ fn first_difference(first: &[u8], second: &[u8], width_px: u32) -> Option<(usize
 }
 
 /// The narrow frame's own checks: it applied the baseline's font-fallback generation, and it damaged
-/// less than the surface. A generation applied before the narrow frame clears the frame key, so
+/// less than the surface, or all of it when its pass is expected to fall back. A generation applied before the narrow frame clears the frame key, so
 /// production repaints that frame in full; the generation is checked first so that case fails by
 /// name rather than as a whole-surface narrow frame.
 fn check_narrow_frame(
     case: &str,
+    expect: Expect,
     baseline_generation: Option<u64>,
     narrow_generation: Option<u64>,
     narrow: &PresentedDamage,
@@ -524,9 +525,11 @@ fn check_narrow_frame(
              {narrow_generation:?}; rerun after warm-up"
         ),
     )?;
+    let narrows = expect == Expect::Partial;
+    let extent = if narrows { "less than" } else { "all of" };
     check(
-        !narrow.first_frame && narrow.is_narrow(),
-        &format!("{case}: the frame damages less than the surface: {narrow:?}"),
+        !narrow.first_frame && narrow.is_narrow() == narrows,
+        &format!("{case}: the frame damages {extent} the surface: {narrow:?}"),
     )
 }
 
@@ -562,7 +565,7 @@ fn narrow_matches_full(
     let narrow_generation = scene.font_generation;
     // The full comparison frame below replaces the scene's receipts, so keep the narrow frame's.
     let narrow_receipts = std::mem::take(&mut scene.receipts);
-    check_narrow_frame(case, baseline_generation, narrow_generation, &narrow)?;
+    check_narrow_frame(case, expect, baseline_generation, narrow_generation, &narrow)?;
     let assembled = match expect {
         Expect::Partial => {
             moved.partial_frames == 1
@@ -899,12 +902,14 @@ fn differing_pixels_are_counted_and_bounded_outside_the_exclusion() {
 
 /// A fallback applied between the baseline and the narrow frame makes production repaint the narrow
 /// frame in full; the check names the generation change, not the whole-surface damage. Matching
-/// generations with narrow damage pass, and a whole-surface frame at one generation still fails.
+/// generations with narrow damage pass, and a whole-surface frame at one generation still fails
+/// unless a fallback is expected, which must repaint everything.
 #[test]
 fn a_generation_change_before_the_narrow_frame_fails_by_name() {
     let surface = PixelRect { x: 0, y: 0, w: 640, h: 480 };
     let repainted = PresentedDamage { first_frame: true, damage: surface, surface };
-    let error = check_narrow_frame("edit", Some(0), Some(1), &repainted).unwrap_err();
+    let error =
+        check_narrow_frame("edit", Expect::Partial, Some(0), Some(1), &repainted).unwrap_err();
     assert!(
         error.contains("font fallback changed between baseline Some(0) and narrow Some(1)"),
         "{error}"
@@ -914,9 +919,15 @@ fn a_generation_change_before_the_narrow_frame_fails_by_name() {
         damage: PixelRect { x: 0, y: 191, w: 640, h: 60 },
         surface,
     };
-    assert_eq!(check_narrow_frame("edit", Some(0), Some(0), &narrow), Ok(()));
-    let error = check_narrow_frame("edit", Some(0), Some(0), &repainted).unwrap_err();
+    let checked = |expect, damage| check_narrow_frame("edit", expect, Some(0), Some(0), damage);
+    assert_eq!(checked(Expect::Partial, &narrow), Ok(()));
+    let error = checked(Expect::Partial, &repainted).unwrap_err();
     assert!(error.contains("damages less than the surface"), "{error}");
+    // A fallback repaints everything over a kept key; a narrow frame would mean none happened.
+    let fell_back = PresentedDamage { first_frame: false, ..repainted };
+    assert_eq!(checked(Expect::Fallback, &fell_back), Ok(()));
+    let error = checked(Expect::Fallback, &narrow).unwrap_err();
+    assert!(error.contains("damages all of the surface"), "{error}");
 }
 
 /// Partial assembly on a real wgpu renderer: narrowed frames equal full repaints, failures after

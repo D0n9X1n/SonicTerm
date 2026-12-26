@@ -344,3 +344,24 @@ fn a_fallback_clears_ink_the_forced_pass_has_no_record_of() {
     let stale = (0..full.len()).filter(|index| !pixels_close(narrow[*index], full[*index]));
     assert_eq!(stale.count(), 0);
 }
+
+/// Retiring a pane's caches, as a tab leaving its window does, drops its records but not the frame
+/// key. If the pane then comes back, an erased glyph's old ink is unknown and everything repaints.
+#[test]
+fn an_edit_without_ink_records_repaints_the_surface() {
+    let mut grids: Vec<Grid> = (0..PANES).map(|_| Grid::new(COLS, ROWS)).collect();
+    grids[1].goto(0, 2);
+    grids[1].put_char('\u{c1}', Color::Default, Color::Default, CellFlags::ITALIC);
+    let (mut candidate, mut oracle) = (Side::new(), Side::new());
+    let first = candidate.draw(&grids, None, true);
+    acknowledge(&mut grids, &first);
+    candidate.ink.drop_pane(2);
+    grids[1].goto(0, 2);
+    grids[1].put_char(' ', Color::Default, Color::Default, CellFlags::empty());
+    let drawn = candidate.draw(&grids, None, true);
+    assert_eq!((drawn.mode, drawn.fell_back), (RenderMode::Full, false));
+    oracle.draw(&grids, None, true);
+    let (narrow, full) = (candidate.target.pixels(), oracle.target.pixels());
+    let stale = (0..full.len()).filter(|index| !pixels_close(narrow[*index], full[*index]));
+    assert_eq!(stale.count(), 0);
+}
