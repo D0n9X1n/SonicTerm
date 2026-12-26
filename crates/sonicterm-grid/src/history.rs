@@ -190,6 +190,13 @@ impl History {
         }
     }
 
+    /// Give every cold row another turn. A new width changes what packing each row saves, and which
+    /// rows had their turn before depends on how far packing lagged behind the output.
+    pub(crate) fn reconsider_cold(&mut self) {
+        self.next_cold = 0;
+        self.skipped = 0..0;
+    }
+
     /// Pack the row at `index`, or widen `skipped` to it while a view reads it.
     fn pack_or_skip(&mut self, index: usize) {
         if !self.pack_row(index) {

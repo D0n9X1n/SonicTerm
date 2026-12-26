@@ -402,6 +402,33 @@ fn a_view_leaves_the_same_history_however_output_is_cut() {
     }
 }
 
+/// A row too varied to pack at one width can be worth packing once the window is wider. Every row
+/// must get that second look, not only those packing had yet to reach, or widening a window during
+/// a flood would keep a history that depends on how the output was cut.
+#[test]
+fn widening_during_a_flood_leaves_the_same_history_however_output_is_cut() {
+    let lines: Vec<Vec<u8>> = (0..4_631)
+        .map(|line| {
+            let text = (0..80).map(|column| 33 + ((line + column) % 90) as u8);
+            text.chain(*b"\r\n").collect()
+        })
+        .collect();
+    let mut kept_rows = Vec::new();
+    for chunk_bytes in [1_024, 4_096, 65_536] {
+        let mut fed = Fed::new(80, 24, 8_000);
+        fed.chunk(b"\x1b[4:2m");
+        lines[..3_607].concat().chunks(chunk_bytes).for_each(|chunk| fed.chunk(chunk));
+        fed.parser.resize_terminal(120, 24);
+        // The rest arrives the same way every time, so only the first cut can make a difference.
+        lines[3_607..].concat().chunks(1_024).for_each(|chunk| fed.chunk(chunk));
+        while fed.parser.grid_mut().compact_cold_history() {}
+        let grid = fed.parser.grid();
+        assert!(grid.budget_trimmed_rows() > 0, "the flood must reach the budget");
+        kept_rows.push((grid.scrollback_len(), grid.scrollback_evicted()));
+    }
+    assert!(kept_rows.iter().all(|kept| *kept == kept_rows[0]), "{kept_rows:?}");
+}
+
 /// A malformed character prints while the lead byte that exposed it waits for its own rest. What
 /// follows keeps its place behind that byte: text never overtakes it, a rendition does not color
 /// it, and a continuation byte that looks like a C1 introducer completes it.

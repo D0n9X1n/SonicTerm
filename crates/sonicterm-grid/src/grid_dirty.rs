@@ -365,6 +365,7 @@ impl Grid {
             line.set_content_seq(seq);
             unwrapped
         });
+        scrollback.reconsider_cold();
         #[cfg(test)]
         HISTORY_PASSES.with(|passes| passes.set(passes.get() + 1));
         cleared
