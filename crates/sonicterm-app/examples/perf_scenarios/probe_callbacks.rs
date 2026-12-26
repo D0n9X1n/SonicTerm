@@ -106,7 +106,7 @@ impl Probe {
             WindowEvent::KeyboardInput { event: key, is_synthetic: false, .. }
                 if is_main
                     && self.posted_key.is_some_and(|posted| {
-                        posted.is_event(&key.logical_key, key.state, key.repeat)
+                        posted.is_event((&key.logical_key, key.location), key.state, key.repeat)
                     }) =>
             {
                 Arrival::PostedKey

@@ -5,7 +5,7 @@
 //! run as for a pressed key. Posting reaches only that window; no other application sees input.
 
 use super::*;
-use winit::keyboard::Key;
+use winit::keyboard::{Key, KeyLocation};
 
 /// The virtual-key code of a typed character: letters share their capital's code, digits their own.
 #[cfg(any(windows, test))]
@@ -29,12 +29,17 @@ pub(super) struct PostedKey {
 }
 
 impl PostedKey {
-    /// Whether an arriving key event is this transition: another key, the other direction or a held
-    /// key's repeat came from the keyboard, not from the harness.
-    pub(super) fn is_event(self, logical: &Key, state: ElementState, repeat: bool) -> bool {
+    /// Whether an arriving key event is this transition: another key, one on the numeric keypad, the
+    /// other direction or a held key's repeat came from the keyboard, not from the harness.
+    pub(super) fn is_event(
+        self,
+        (logical, location): (&Key, KeyLocation),
+        state: ElementState,
+        repeat: bool,
+    ) -> bool {
         let same_key = matches!(logical, Key::Character(text)
             if text.chars().eq(std::iter::once(self.character)));
-        same_key && state == self.state && !repeat
+        same_key && location == KeyLocation::Standard && state == self.state && !repeat
     }
 }
 

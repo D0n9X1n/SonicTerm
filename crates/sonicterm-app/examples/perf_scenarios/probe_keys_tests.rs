@@ -30,13 +30,16 @@ fn only_the_posted_transition_is_taken_for_it() {
     let letter = |text: &str| Key::Character(text.into());
     for state in [ElementState::Pressed, ElementState::Released] {
         let other = if state.is_pressed() { ElementState::Released } else { ElementState::Pressed };
-        let posted = PostedKey { character: 'a', state };
-        assert!(posted.is_event(&letter("a"), state, false));
-        assert!(!posted.is_event(&letter("a"), state, true), "a repeat");
-        assert!(!posted.is_event(&letter("a"), other, false), "the other direction");
-        for key in [letter("b"), letter("A"), letter("ab"), Key::Named(NamedKey::Enter)] {
-            assert!(!posted.is_event(&key, state, false), "{key:?}");
+        let posted = PostedKey { character: '1', state };
+        let arrives =
+            |key: &Key, state, repeat| posted.is_event((key, KeyLocation::Standard), state, repeat);
+        assert!(arrives(&letter("1"), state, false));
+        assert!(!arrives(&letter("1"), state, true), "a repeat");
+        assert!(!arrives(&letter("1"), other, false), "the other direction");
+        for key in [letter("2"), letter("a"), letter("11"), Key::Named(NamedKey::Enter)] {
+            assert!(!arrives(&key, state, false), "{key:?}");
         }
+        assert!(!posted.is_event((&letter("1"), KeyLocation::Numpad), state, false), "the keypad");
     }
 }
 
