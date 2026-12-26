@@ -114,10 +114,12 @@ class Queries:
         import termios
         self.count += 1
         cell = (self.count % 23 + 2, self.count % 67 + 3)
+        # Assembled first, so the copy is not timed.
+        message = payload + f"\x1b[{cell[0]};{cell[1]}H".encode() + QUERY
         # An answer that arrives late must not count for this query.
         termios.tcflush(0, termios.TCIFLUSH)
         started = time.perf_counter_ns()
-        write_all(payload + f"\x1b[{cell[0]};{cell[1]}H".encode() + QUERY)
+        write_all(message)
         reply = b""
         while not reply.endswith(b"R"):
             left_s = REPLY_TIMEOUT_S - (time.perf_counter_ns() - started) / 1e9
@@ -131,8 +133,19 @@ class Queries:
         return elapsed_ns
 
 
+class Resizes:
+    """Whether the window was resized since the measurement began, even if it was put back."""
+    seen = False
+
+    @classmethod
+    def note(cls, _number, _frame):
+        cls.seen = True
+
+
 def check_grid():
     size = os.get_terminal_size(1)
+    if Resizes.seen:
+        raise Failed(f"the grid changed during the run; it is now {size.columns}x{size.lines}")
     if size != (COLS, ROWS):
         raise Failed(f"the grid is {size.columns}x{size.lines}, not {COLS}x{ROWS}")
 
@@ -162,6 +175,9 @@ def measure(args):
     queries = Queries()
     wait_for_grid()
     time.sleep(args.settle_s)
+    # A window may still settle before this; from here on, any resize spoils the run.
+    signal.signal(signal.SIGWINCH, Resizes.note)
+    check_grid()
     queries.answered(b"warm up\r\n")
     replies_ns = []
     for _ in range(args.samples):
@@ -172,6 +188,7 @@ def measure(args):
     mark(args.out, "idle-start")
     time.sleep(args.idle_s)
     mark(args.out, "idle-end")
+    check_grid()
     cases = {}
     # The order differs between blocks and is the same for every terminal in one.
     turn = args.block % len(CASES)
@@ -302,6 +319,14 @@ def usage(pid):
             "started": info.proc_start_abstime}
 
 
+def sample(pid, started):
+    """`usage` of the process that began at `started`; another one may hold its number by now."""
+    values = usage(pid)
+    if values["started"] != started:
+        raise Failed("the terminal ended during the run")
+    return values
+
+
 def processes():
     """Every process as pid -> (parent pid, executable path)."""
     table = {}
@@ -312,13 +337,16 @@ def processes():
     return table
 
 
-def owner_of(probe_pid, binary, table):
-    """The process that runs `binary` and is an ancestor of the probe: the terminal this run opened."""
+def owner_of(probe_pid, binary, table, before):
+    """The terminal this run opened: an ancestor of the probe that runs `binary` and was not among the
+    processes `before` the launch, so a terminal this tool itself runs in is never taken for it."""
     pid = probe_pid
     for _ in range(16):
         if pid not in table:
             break
         parent, executable = table[pid]
+        if pid in before:
+            break
         if executable == str(binary):
             return pid
         pid = parent
@@ -344,6 +372,14 @@ def end_process(pid, started):
 # --- outside: one run ----------------------------------------------------------------------------
 
 
+def executable_in(app, name):
+    """The executable `name` of the bundle, which must be a file inside it, links followed."""
+    binary = app / "Contents/MacOS" / name
+    if Path(name).name != name or not binary.is_file() or not binary.resolve().is_relative_to(app.resolve()):
+        raise Failed(f"{app} has no executable {name} inside itself")
+    return binary
+
+
 def bundle(app):
     """The bundle's property list and its executable, which must be a file inside the bundle."""
     try:
@@ -351,10 +387,7 @@ def bundle(app):
         name = info["CFBundleExecutable"]
     except (OSError, ValueError, KeyError) as error:
         raise Failed(f"{app} is not an app: {error}") from error
-    binary = app / "Contents/MacOS" / name
-    if Path(name).name != name or not binary.is_file() or not binary.resolve().is_relative_to(app.resolve()):
-        raise Failed(f"{app} names an executable outside itself")
-    return info, binary
+    return info, executable_in(app, name)
 
 
 def launch_plan(name, app, scratch, command):
@@ -392,7 +425,7 @@ def launch_plan(name, app, scratch, command):
                           f'initial_rows = {ROWS}, scrollback_lines = {HISTORY_ROWS}, '
                           f'font = wezterm.font("{FONT}"), font_size = {FONT_PT}, '
                           'check_for_updates = false }\n')
-        gui = app / "Contents/MacOS/wezterm-gui"
+        gui = executable_in(app, "wezterm-gui")
         return [str(gui), "--config-file", str(config), "start", "--always-new-process", "--",
                 *command], environment, gui
     if name == "Ghostty":
@@ -410,7 +443,7 @@ def app_version(name, app):
     """The version the measured app itself reports."""
     if name == "WezTerm":
         # Its property list holds a placeholder.
-        return helper([str(app / "Contents/MacOS/wezterm"), "--version"], timeout_s=20).split()[-1]
+        return helper([str(executable_in(app, "wezterm")), "--version"], timeout_s=20).split()[-1]
     return str(bundle(app)[0].get("CFBundleShortVersionString", "unknown")).lstrip("v")
 
 
@@ -438,14 +471,14 @@ def add_cpu(record, stages):
     record["idle_cpu_percent"] = 100 * cpu_s / wall_s
 
 
-def watch_probe(out, binary, process, timeout_s):
+def watch_probe(out, binary, process, before, timeout_s):
     """Sample the terminal at each stage mark until the probe reports; its pid, identity and samples."""
     deadline = time.monotonic() + timeout_s
     pid_file, pid, started, stages = Path(f"{out}.pid"), None, None, {}
     while True:
         finished = out.exists()
         if pid is None and pid_file.exists():
-            pid = owner_of(int(pid_file.read_text()), binary, processes())
+            pid = owner_of(int(pid_file.read_text()), binary, processes(), before)
             started = usage(pid)["started"]
             yield pid, started, stages
         if pid is not None:
@@ -453,7 +486,7 @@ def watch_probe(out, binary, process, timeout_s):
                 stage = marker.name.removeprefix(f"{out.name}.")
                 if stage.endswith(".seen") or stage in stages:
                     continue
-                stages[stage] = usage(pid)
+                stages[stage] = sample(pid, started)
                 Path(f"{marker}.seen").touch()
         if finished:
             yield pid, started, stages
@@ -476,13 +509,14 @@ def run_one(name, app, block, args):
                    "--idle-s", str(args.idle_s)]
         argv, extra, binary = launch_plan(name, app, scratch, command)
         version = app_version(name, app)
+        before = set(processes())
         launched_unix_s = time.time()
         process = subprocess.Popen(argv, env=clean_environment() | extra, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                    start_new_session=True)
         pid = started = None
         try:
-            for pid, started, stages in watch_probe(out, binary, process, args.timeout_s):
+            for pid, started, stages in watch_probe(out, binary, process, before, args.timeout_s):
                 pass
             record = json.loads(out.read_text())
             if "error" in record:
@@ -490,7 +524,7 @@ def run_one(name, app, block, args):
             if pid is None:
                 raise Failed("the terminal was never identified")
             time.sleep(1.0)
-            last = usage(pid)
+            last = sample(pid, started)
             record |= {"terminal": name, "version": version, "block": block,
                        "end_footprint_bytes": last["footprint_bytes"], "peak_footprint_bytes": last["peak_bytes"],
                        "startup_ms": 1000 * (record.pop("began_unix_s") - launched_unix_s)}
@@ -533,6 +567,12 @@ def check_record(record, samples, mib):
         raise Failed("invalid record: " + "; ".join(problems))
 
 
+def setup_of(samples, mib):
+    """The experiment as the file states it; `report` refuses a file that states another."""
+    return {"grid": [COLS, ROWS], "font": f"{FONT} {FONT_PT}", "history_rows": HISTORY_ROWS, "mib": mib,
+            "samples": samples}
+
+
 def run(args):
     apps = {}
     for entry in args.app:
@@ -543,16 +583,17 @@ def run(args):
     names = list(apps)
     data = {"schema": SCHEMA, "machine": helper(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"]).strip(),
             "system": platform.mac_ver()[0], "terminals": names, "blocks": args.blocks,
-            "setup": {"grid": [COLS, ROWS], "font": f"{FONT} {FONT_PT}", "history_rows": HISTORY_ROWS,
-                      "mib": args.mib, "samples": args.samples},
-            "records": [], "problems": []}
+            "setup": setup_of(args.samples, args.mib), "records": [], "problems": []}
+    # Written before the first run, so an older file is never mistaken for this comparison.
+    args.out.write_text(json.dumps(data, indent=1))
     for block in range(args.blocks):
         turn = block % len(names)
         for name in names[turn:] + names[:turn]:
             try:
                 data["records"].append(run_one(name, apps[name], block, args))
                 print(block, name, "ok", flush=True)
-            except (Failed, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            # Whatever is wrong with one app must be recorded and must not cost the others their runs.
+            except Exception as error:
                 data["problems"].append({"terminal": name, "block": block, "error": str(error) or repr(error)})
                 print(block, name, "FAILED", error, flush=True)
             # Kept after every run, so an interrupted comparison still shows what happened.
@@ -566,9 +607,14 @@ def run(args):
 def check_document(data):
     """Refuse a file that is not the whole requested comparison; return each terminal's version."""
     try:
+        samples, mib = data["setup"]["samples"], data["setup"]["mib"]
+        if data["setup"] != setup_of(samples, mib) or samples < MIN_SAMPLES or mib < 1:
+            raise Failed("the file states another setup than this version measures")
+        if len(data["terminals"]) != len(set(data["terminals"])):
+            raise Failed("the file lists a terminal twice")
         wanted = {(name, block) for name in data["terminals"] for block in range(data["blocks"])}
         for record in data["records"]:
-            check_record(record, data["setup"]["samples"], data["setup"]["mib"])
+            check_record(record, samples, mib)
         listed = [(entry["terminal"], entry["block"]) for entry in data["records"] + data["problems"]]
         versions = {(record["terminal"], record["version"]) for record in data["records"]}
     except (KeyError, TypeError) as error:
@@ -644,7 +690,17 @@ def at_least(least):
     return parse
 
 
+def positive(text):
+    """An argparse type for a finite number above zero."""
+    value = float(text)
+    if not 0 < value < math.inf:
+        raise argparse.ArgumentTypeError("must be a finite number above zero")
+    return value
+
+
 def main():
+    if sys.version_info < (3, 10):
+        sys.exit("terminal-compare: Python 3.10 or later is needed")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     inside = commands.add_parser("probe", help="measure the terminal this runs in; `run` starts it")
@@ -653,14 +709,14 @@ def main():
         command.add_argument("--out", type=Path, required=True)
         command.add_argument("--samples", type=at_least(MIN_SAMPLES), default=300)
         command.add_argument("--mib", type=at_least(1), default=16)
-        command.add_argument("--idle-s", type=float, default=4.0)
+        command.add_argument("--idle-s", type=positive, default=4.0)
     inside.add_argument("--block", type=at_least(0), required=True)
     inside.add_argument("--settle-s", type=float, default=1.0)
     inside.add_argument("--linger-s", type=float, default=30.0)
     outside.add_argument("--app", action="append", required=True, metavar="NAME=PATH")
     outside.add_argument("--blocks", type=at_least(1), default=10)
     outside.add_argument("--pause-s", type=float, default=2.0)
-    outside.add_argument("--timeout-s", type=float, default=180.0)
+    outside.add_argument("--timeout-s", type=positive, default=180.0)
     pinned = commands.add_parser("fetch", help="download and unpack the pinned terminals")
     pinned.add_argument("--into", type=Path, required=True)
     pinned.add_argument("--release", metavar="TAG", help="also fetch this SonicTerm release")

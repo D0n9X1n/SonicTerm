@@ -179,7 +179,7 @@ macOS 和 Windows 的六个任务使用 `full` 配置。Linux 在隔离的软件
 
 ### 与其他终端对比
 
-`scripts/terminal-compare.py` 在一台 Mac 上把 SonicTerm 与 Ghostty、kitty、Alacritty 和 WezTerm
+`scripts/terminal-compare.py`（需要 Python 3.10 或更高版本）在一台 Mac 上把 SonicTerm 与 Ghostty、kitty、Alacritty 和 WezTerm
 作对比。`fetch` 下载 `scripts/terminal-compare.json` 中固定的版本，SHA-256 不符就拒绝，并解包到一个
 空文件夹，不安装任何东西。`run` 依次打开每个终端，使用相同的网格、字体和请求的历史行数，在其中运行一个小程序。
 每一轮的先后顺序都会轮换。`report` 输出包含中位数与范围的 Markdown 表格。
@@ -192,7 +192,7 @@ python3 scripts/terminal-compare.py report /tmp/terminals.json
 ```
 
 运行期间窗口会打开并获得焦点，因此结束前不要使用这台 Mac。工具只结束自己的程序所在的那个终端，绝不结束
-同一应用的其他窗口。被对比的终端可能写入各自的偏好设置和缓存文件。网格发生变化、没有回复或缺少 CPU 采样的
+同一应用的其他窗口。被对比的终端可能写入各自的偏好设置和缓存文件。网格在任何时刻发生变化、没有回复或缺少 CPU 采样的
 运行会列为失败，不计入结果。文件缺少或重复某次运行时，`report` 会拒绝；某个终端没有任何有效运行时，它会失败。
 
 `Terminal comparison` 工作流（`.github/workflows/terminal-comparison.yml`）在 GitHub 托管的 Mac 上对已发布的

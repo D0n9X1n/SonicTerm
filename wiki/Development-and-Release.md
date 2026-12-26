@@ -205,7 +205,7 @@ shifted to input is not a gain. The aggregate checks evidence, not speed.
 
 ### Comparing with other terminals
 
-`scripts/terminal-compare.py` compares SonicTerm with Ghostty, kitty, Alacritty and
+`scripts/terminal-compare.py` (Python 3.10 or later) compares SonicTerm with Ghostty, kitty, Alacritty and
 WezTerm on one Mac. `fetch` downloads the builds pinned in
 `scripts/terminal-compare.json`, refuses one whose SHA-256 differs, and unpacks them
 into an empty folder without installing them. `run` opens each terminal in turn with the
@@ -222,7 +222,7 @@ python3 scripts/terminal-compare.py report /tmp/terminals.json
 Windows open and take focus during a run, so leave the Mac alone until it ends. The tool
 ends only the terminal its own program ran in, never another window of the same app.
 The compared terminals may write their own preference and cache files. A run whose grid
-changed, or that lacks an answer or a CPU sample, is listed as failed and is not
+changed at any moment, or that lacks an answer or a CPU sample, is listed as failed and is not
 counted. `report` refuses a file that lost or repeats a run, and fails when a terminal
 has no valid run.
 

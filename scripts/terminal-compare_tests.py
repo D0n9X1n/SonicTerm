@@ -84,8 +84,9 @@ class WorkloadTests(unittest.TestCase):
 class ProbeTests(unittest.TestCase):
     """The real probe in a pseudo-terminal whose other end answers as each case needs."""
 
-    def drive(self, answer=lambda count, cell: cell, resize_at=None, acknowledge=True):
-        """Run one probe. `answer` maps the query count and its cell to the reported cell, or None."""
+    def drive(self, answer=lambda count, cell: cell, resizes=None, acknowledge=True):
+        """Run one probe. `answer` maps the query count and its cell to the reported cell, or None;
+        `resizes` maps a query count to the widths the window takes before that answer."""
         import fcntl
         import pty
         import termios
@@ -95,36 +96,41 @@ class ProbeTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             out = Path(folder, "probe.json")
-            terminal, inside = pty.openpty()
+            argv = [sys.executable, "-I", str(SCRIPT), "probe", "--out", str(out), "--block", "1",
+                    "--samples", "100", "--mib", "1", "--idle-s", "0.01", "--settle-s", "0", "--linger-s", "0"]
+            # A forked pseudo-terminal controls its session, so a resize signals the probe as a window does.
+            child, terminal = pty.fork()
+            if child == 0:
+                os.execv(sys.executable, argv)
             resize(120)
-            process = subprocess.Popen(
-                [sys.executable, "-I", str(SCRIPT), "probe", "--out", str(out), "--block", "1", "--samples", "100",
-                 "--mib", "1", "--idle-s", "0", "--settle-s", "0", "--linger-s", "0"],
-                stdin=inside, stdout=inside, start_new_session=True)
-            os.close(inside)
             os.set_blocking(terminal, False)
-            pending, count, deadline = b"", 0, time.monotonic() + 60
+            pending, count, status, deadline = b"", 0, None, time.monotonic() + 60
             query = re.compile(rb"\x1b\[(\d+);(\d+)H\x1b\[6n")
             try:
-                while process.poll() is None and time.monotonic() < deadline:
+                while status is None and time.monotonic() < deadline:
+                    ended, code = os.waitpid(child, os.WNOHANG)
+                    status = code if ended else None
                     if acknowledge:
                         for marker in Path(folder).glob("probe.json.*-*"):
                             if marker.suffix != ".seen":
                                 Path(f"{marker}.seen").touch()
                     with contextlib.suppress(BlockingIOError, OSError):
                         pending += os.read(terminal, 1 << 20)
-                    for match in query.finditer(pending):
+                    asked = list(query.finditer(pending))
+                    for match in asked:
                         count += 1
-                        if count == resize_at:
-                            resize(80)
+                        for columns in (resizes or {}).get(count, ()):
+                            resize(columns)
+                            time.sleep(0.05)
                         cell = answer(count, (int(match[1]), int(match[2])))
                         if cell:
                             os.write(terminal, f"\x1b[{cell[0]};{cell[1]}R".encode())
-                    pending = pending[-64:] if not query.search(pending) else pending[pending.rindex(b"\x1b[6n") + 4:]
-                self.assertEqual(process.wait(timeout=10), 0)
+                    pending = pending[asked[-1].end():] if asked else pending[-64:]
+                self.assertEqual(status, 0)
             finally:
-                process.kill()
-                process.wait()
+                if status is None:
+                    os.kill(child, signal.SIGKILL)
+                    os.waitpid(child, 0)
                 os.close(terminal)
             return json.loads(out.read_text())
 
@@ -137,10 +143,10 @@ class ProbeTests(unittest.TestCase):
             self.assertEqual((entry["bytes"], entry["sha256"]), compare.payload_facts(case, 1), case)
 
     def test_a_window_resized_after_the_start_is_not_measured(self):
-        """The first check alone would pass, and the record would claim a grid the run did not keep."""
-        for resize_at in (5, 104):
-            with self.subTest(resize_at=resize_at):
-                self.assertIn("80x32", self.drive(resize_at=resize_at)["error"])
+        """The record would claim a grid the run did not keep, even when the window was put back."""
+        for resizes in ({5: [80]}, {5: [80, 120]}, {104: [80, 120]}):
+            with self.subTest(resizes=resizes):
+                self.assertIn("grid changed", self.drive(resizes=resizes)["error"])
 
     def test_an_answer_for_another_cell_is_refused(self):
         """A late or invented report would otherwise make an unanswered query look instant."""
@@ -164,6 +170,7 @@ class LaunchTests(unittest.TestCase):
         for name in ["SonicTerm", *json.loads(compare.PINS.read_text())]:
             with self.subTest(name), tempfile.TemporaryDirectory() as folder:
                 app, scratch = fake_app(folder), Path(folder, "scratch")
+                (app / "Contents/MacOS/wezterm-gui").write_text("not a program")
                 scratch.mkdir()
                 argv, extra, binary = compare.launch_plan(name, app, scratch, ["python3", "probe me"])
                 given = " ".join(argv) + "\n".join(path.read_text() for path in scratch.iterdir())
@@ -189,6 +196,14 @@ class LaunchTests(unittest.TestCase):
             with self.assertRaises(compare.Failed):
                 compare.bundle(app)
 
+    def test_wezterms_own_executables_must_be_inside_its_bundle_too(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app = fake_app(folder)
+            for use in (lambda: compare.launch_plan("WezTerm", app, Path(folder), []),
+                        lambda: compare.app_version("WezTerm", app)):
+                with self.assertRaisesRegex(compare.Failed, "wezterm"):
+                    use()
+
     def test_the_version_is_the_measured_apps_own(self):
         with tempfile.TemporaryDirectory() as folder:
             self.assertEqual(compare.app_version("kitty", fake_app(folder)), "1.2.3")
@@ -204,10 +219,17 @@ class ProcessTests(unittest.TestCase):
         """A person may open the same app during a run; its CPU, memory and life are not this run's."""
         binary = Path("/Apps/One.app/Contents/MacOS/one")
         table = {10: (1, str(binary)), 20: (1, str(binary)), 21: (20, "/usr/bin/login"), 22: (21, "/bin/python3")}
-        self.assertEqual(compare.owner_of(22, binary, table), 20)
-        for probe_pid, processes in ((22, {**table, 21: (1, "/usr/bin/login")}), (99, table)):
+        self.assertEqual(compare.owner_of(22, binary, table, before={1, 10}), 20)
+        for probe_pid, processes, before in ((22, {**table, 21: (1, "/usr/bin/login")}, {1}), (99, table, {1}),
+                                             (22, table, {1, 20})):
             with self.assertRaises(compare.Failed):
-                compare.owner_of(probe_pid, binary, processes)
+                compare.owner_of(probe_pid, binary, processes, before)
+
+    def test_a_sample_of_a_later_process_with_the_same_number_is_refused(self):
+        with mock.patch.object(compare, "usage", return_value={"started": 2}):
+            self.assertEqual(compare.sample(10, started=2), {"started": 2})
+            with self.assertRaises(compare.Failed):
+                compare.sample(10, started=1)
 
     @posix_only
     def test_only_the_identified_process_is_signalled(self):
@@ -261,11 +283,12 @@ class RecordTests(unittest.TestCase):
         """Whatever one terminal does, every requested run ends up in the file as a result or a failure."""
         def run_one(name, _app, block, _args):
             if name == "kitty":
-                raise [plistlib.InvalidFileException("bad"), ProcessLookupError(3, "gone")][block]
+                raise [IndexError("no version"), ProcessLookupError(3, "gone")][block]
             return record(name, block)
 
         with tempfile.TemporaryDirectory() as folder:
             out = Path(folder, "out.json")
+            out.write_text("an older comparison")
             args = argparse.Namespace(app=["SonicTerm=/one", "kitty=/two"], blocks=2, samples=100, mib=1,
                                       out=out, pause_s=0)
             with mock.patch.object(compare, "run_one", side_effect=run_one), \
@@ -279,7 +302,10 @@ class RecordTests(unittest.TestCase):
                 with self.assertRaises(compare.Failed):
                     compare.run(args)
 
-    def test_at_least_one_block_is_required(self):
+    def test_empty_or_endless_settings_are_refused(self):
+        for text in ("0", "-1", "nan", "inf"):
+            with self.subTest(text), self.assertRaises(argparse.ArgumentTypeError):
+                compare.positive(text)
         with self.assertRaises(argparse.ArgumentTypeError):
             compare.at_least(1)("0")
 
@@ -315,6 +341,8 @@ class ReportTests(unittest.TestCase):
         self.assertIn("kitty", error)
 
     def test_a_file_that_lost_or_repeats_a_run_is_refused(self):
+        whole = document([record(), record("kitty")])
+        self.assertIsNone(self.report(whole)[1])
         other_version = {**record("kitty", 1), "version": "2"}
         for name, data in {
             "lost": document([record()]),
@@ -323,6 +351,10 @@ class ReportTests(unittest.TestCase):
             "two versions": document([record("SonicTerm", 0), record("SonicTerm", 1), record("kitty"), other_version],
                                      blocks=2),
             "no blocks": document([], blocks=0),
+            "terminal twice": document([record()], terminals=["SonicTerm", "SonicTerm"]),
+            "other grid": {**whole, "setup": {**whole["setup"], "grid": [80, 24]}},
+            "other history": {**whole, "setup": {**whole["setup"], "history_rows": 1}},
+            "few samples": {**whole, "setup": {**whole["setup"], "samples": 0}},
         }.items():
             with self.subTest(name):
                 table, error = self.report(data)
