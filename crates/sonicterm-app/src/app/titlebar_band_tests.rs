@@ -379,6 +379,15 @@ fn the_bands_are_read_until_a_window_settles() {
         assert!(check.begin(now), "each wake reads the bands");
     }
     assert_eq!((now, reads), (start + BAND_SETTLE, 10));
+    // A first pass that runs late must not leave the end of the interval unread.
+    check.settle(start);
+    now = start + Duration::from_millis(5);
+    assert!(check.begin(now));
+    while let Some(wake) = check.wake() {
+        now = wake;
+        assert!(check.begin(now));
+    }
+    assert_eq!(now, start + BAND_SETTLE);
     check.switching = true;
     assert_eq!(check.wake(), Some(now + BAND_RECHECK), "a refused switch is tried again");
 }

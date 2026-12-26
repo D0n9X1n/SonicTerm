@@ -50,18 +50,23 @@ impl BandCheck {
         self.settled_at = Some(now + BAND_SETTLE);
     }
 
-    /// When the bands must be read again even if nothing else wakes the loop.
+    /// When the bands must be read again even if nothing else wakes the loop. The last read of a
+    /// settling window is at `settled_at` itself, however late the reads before it ran.
     fn wake(&self) -> Option<Instant> {
-        let next = self.read_at? + BAND_RECHECK;
-        let settling = self.settled_at.is_some_and(|settled_at| next <= settled_at);
-        (settling || self.switching).then_some(next)
+        let read_at = self.read_at?;
+        let next = read_at + BAND_RECHECK;
+        match self.settled_at.filter(|&settled_at| read_at < settled_at) {
+            Some(settled_at) => Some(next.min(settled_at)),
+            None => self.switching.then_some(next),
+        }
     }
 
     /// Whether the pass at `now` reads the bands, recording the read when it does.
     fn begin(&mut self, now: Instant) -> bool {
-        let due = self
-            .read_at
-            .is_none_or(|read_at| now.saturating_duration_since(read_at) >= BAND_RECHECK);
+        let due = self.read_at.is_none_or(|read_at| {
+            now.saturating_duration_since(read_at) >= BAND_RECHECK
+                || self.wake().is_some_and(|wake| wake <= now)
+        });
         if due {
             self.read_at = Some(now);
         }
