@@ -5,7 +5,7 @@
     "runner": "ubuntu22-container/X64"
   },
   "tolerance_pp": 1.0,
-  "reason": "CI's stable toolchain moved from rustc 1.99.1 to 1.100.0 (LLVM 23.1.5). The new instrumentation counts fewer coverable lines in unchanged sources (sonicterm-font parser.rs 930 -> 645 regions, font_bytes.rs 296 -> 198); no sonicterm-font or sonicterm-mac Rust source changed in this PR, and both crates' covered share fell with the new counting, not with lost tests. Measured by https://github.com/D0n9X1n/SonicTerm/actions/runs/43293106504 attempt 1, job linux-coverage, evidence artifact rust-logic-coverage-evidence-43293106504-1, on x86_64-unknown-linux-gnu on ubuntu22-container/X64 (image ubuntu:22.04) with rustc 1.100.0 (0ef1bc386 2026-11-09) and cargo-llvm-cov 0.9.0, at commit 184c10811fb7b0b49f1f8cf4fdbdb00f9a581fb3, the test merge of pull-request head b46e3fb24e03a94478adeb4a31b9f6a750d5d2b1.",
+  "reason": "The MCP server became its own crate, sonicterm-mcp-server, so it needs its own floor; every other floor is unchanged. Measured by https://github.com/D0n9X1n/SonicTerm/actions/runs/51884248402 attempt 1, job linux-coverage, evidence artifact rust-logic-coverage-evidence-51884248402-1, on x86_64-unknown-linux-gnu on ubuntu22-container/X64 (image ubuntu:22.04) with rustc 1.101.0 (4fe83d837 2026-12-22) and cargo-llvm-cov 0.9.1, at commit fa2bc3299ce3c532574f2a12581763015590c52f, the test merge of pull-request head 419edee95cc570abb403e5daa46ef6b529830d3f.",
   "crates": {
     "sonicterm-app": {
       "lines": 36754,
@@ -76,6 +76,11 @@
       "lines": 295,
       "covered": 207,
       "percent": 70.17
+    },
+    "sonicterm-mcp-server": {
+      "lines": 4968,
+      "covered": 4770,
+      "percent": 96.01
     },
     "sonicterm-render-model": {
       "lines": 217,
