@@ -305,6 +305,11 @@ the next cluster resets that pen to its lead terminal cell. Missing clusters are
 retried with successive fallback faces; final notdef or replacement output is
 used instead of stopping the application.
 
+A left-to-right run of printable ASCII whose result has one glyph for every byte,
+in order and none missing, is converted directly: each glyph takes one cell. The
+shaper still runs first and its glyphs decide, so a ligature that merges bytes,
+a missing glyph or a reordered cluster takes the general cluster handling.
+
 Frame shaping never waits for fallback discovery. A character no loaded face
 covers is scheduled once on the configuration's fallback worker and draws as
 notdef until a later frame merges its face. Each frame shape only tries the

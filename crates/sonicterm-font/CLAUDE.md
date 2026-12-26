@@ -9,7 +9,8 @@ keys. New font behavior should land here instead of depending on
 ## Key files
 - `db.rs` - font database and family/style lookup.
 - `locator/` - CoreText, GDI, and Fontconfig locators.
-- `shaper/harfbuzz.rs` - shaping boundary.
+- `shaper/harfbuzz.rs` - shaping boundary. A result with one glyph per printable ASCII byte skips the
+  cluster maps; the glyphs decide that, never the text, since ASCII can form ligatures.
 - `rasterizer/` - FreeType, HarfBuzz, and COLR raster support.
 - `parser.rs`, `rangeset.rs`, `units.rs`, `color.rs` - shared font helpers.
 - `loaded_font.rs` - loaded-face shaping, fallback adoption and rasterizer lookup;
