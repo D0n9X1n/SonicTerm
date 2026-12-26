@@ -111,16 +111,16 @@ pub enum MouseFormat {
     SgrPixels,
 }
 
-/// Terminal modes that decide how host pointer events are routed and encoded.
+/// Terminal modes that route and encode host pointer events and decide focus reports.
 ///
-/// Packed into one byte so the VT worker can publish them with one store and a pointer handler can
-/// read them without the parser lock.
+/// Packed into one byte: the VT worker publishes it with one store, and handlers need no lock.
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
 pub struct PointerModes {
     tracking: MouseTracking,
     format: MouseFormat,
     is_alt: bool,
     application_cursor: bool,
+    focus_reporting: bool,
 }
 
 /// Terminal modes that affect how host keyboard events are encoded for the PTY.

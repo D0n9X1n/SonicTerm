@@ -1,5 +1,5 @@
 //! Differential tests for the fused history pass: a grid resized by the fused code must equal one
-//! resized by the reference (pre-fusion) code in every row's cells, storage form, wrap bit and
+//! resized by the reference (separate passes) code in every row's cells, storage form, wrap bit and
 //! content stamp, in retained bytes and in revision, across seeded scripts of writes, wraps,
 //! scrolls, alternate-screen swaps and resizes.
 
@@ -18,7 +18,7 @@ fn height_only_resize_keeps_pinned_rows_that_need_no_line_edit() {
     grid.resize(80, 3);
     assert!(grid.row_content_seq_at_abs(0).unwrap() > sequence);
     assert!(wrapped.soft_wrapped_from_previous());
-    assert!(!grid.row(1).soft_wrapped_from_previous());
+    assert!(grid.row(1).soft_wrapped_from_previous());
     assert!(Arc::ptr_eq(&first, &grid.freeze_row(0).unwrap()));
     grid.resize(40, 3);
     assert_eq!((grid.row(0).len(), first.len()), (40, 80));
@@ -240,34 +240,35 @@ fn fused_resize_matches_the_reference_on_seeded_scripts() {
     }
 }
 
-/// A height-only resize clears history wraps and stamps only the rows it cleared: every other
-/// history row keeps its exact stamp, and the sequence is drawn once.
+/// A height-only resize, taller or shorter, keeps every wrap mark and history stamp and never walks
+/// history: no row leaves the one it continues. The blank rows it adds continue nothing.
 #[test]
-fn a_height_only_resize_restamps_only_the_unwrapped_history_rows() {
-    let mut grid = Grid::new(4, 2);
+fn a_height_only_resize_keeps_wraps_and_never_walks_history() {
+    let mut grid = Grid::new(4, 3);
     grid.set_scrollback_limit(16);
-    for character in "abcdefgh".chars() {
+    for character in "abcdefghijklmnopqr".chars() {
         grid.put_char(character, Color::Default, Color::Default, CellFlags::empty());
     }
-    grid.carriage_return();
-    grid.linefeed();
-    grid.scroll_up(2);
-    let before: Vec<(bool, u64)> = grid
-        .scrollback
-        .iter()
-        .map(|line| (line.soft_wrapped_from_previous(), line.content_seq()))
-        .collect();
-    assert!(before.iter().any(|(wrapped, _)| *wrapped), "the setup put a wrap into history");
-    assert!(before.iter().any(|(wrapped, _)| !*wrapped), "the setup kept an unwrapped history row");
-    grid.resize(4, 3);
-    for ((was_wrapped, stamp), line) in before.iter().zip(grid.scrollback.iter()) {
-        assert!(!line.soft_wrapped_from_previous());
-        if *was_wrapped {
-            assert!(line.content_seq() > *stamp, "a cleared row kept its stamp");
-        } else {
-            assert_eq!(line.content_seq(), *stamp, "an untouched row was restamped");
-        }
-    }
+    let marks = |grid: &Grid| -> Vec<bool> {
+        grid.scrollback
+            .iter()
+            .chain(grid.rows_iter())
+            .map(Line::soft_wrapped_from_previous)
+            .collect()
+    };
+    let stamps = |grid: &Grid| grid.scrollback.iter().map(Line::content_seq).collect::<Vec<_>>();
+    assert_eq!(marks(&grid), [false, true, true, true, true], "two rows are history");
+    let history = stamps(&grid);
+    let passes = || super::grid_dirty::HISTORY_PASSES.with(std::cell::Cell::get);
+    let before = passes();
+    grid.resize(4, 5);
+    assert_eq!(marks(&grid), [false, true, true, true, true, false, false]);
+    grid.resize(4, 2);
+    assert_eq!(marks(&grid), [false, true, true, true]);
+    assert_eq!(stamps(&grid), history);
+    assert_eq!(passes(), before);
+    grid.resize(5, 2);
+    assert!(marks(&grid).iter().all(|wrapped| !wrapped), "a new width still clears every mark");
 }
 
 /// A column change with no wrapped row anywhere still resizes and restamps every history row.

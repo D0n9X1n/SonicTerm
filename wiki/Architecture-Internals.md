@@ -260,7 +260,7 @@ correctness, not only speed.
   and carriage-return policies remain explicit per control.
 - Each `Line` packs an incoming automatic-wrap bit into its existing content
   sequence word. Only an actual margin wrap sets it. Hard line advances, screen
-  erases, scrolling, inserted or deleted lines, recycled rows, non-reflow resize,
+  erases, scrolling, inserted or deleted lines, recycled rows, a change of width,
   `row_mut`, and uncertain region surgery clear affected boundaries. Only the
   wrapping row's last column carries the continuation, as in xterm and WezTerm: an
   edit that changes it (a write there, EL0, EL2, EL1/ECH reaching it, ICH, DCH, or
@@ -893,13 +893,18 @@ write/flush, whose phase, size, elapsed time, and progress are observed separate
 
 Pointer handlers read a pane's mouse modes without its parser lock. After each
 parse the VT worker stores `Parser::pointer_input_snapshot` in the pane's
-`pointer_input` byte (tracking in bits 0-1, SGR bit 2, alternate screen bit 3,
-application cursor bit 4); pane construction and the parser test hooks store it
-too. One `Relaxed` store keeps the five bits coherent. No freshness bound is
+`pointer_input` byte (tracking in bits 0-1, report format in bits 2-4, alternate
+screen bit 5, application cursor bit 6, focus reporting bit 7); pane construction and the parser
+test hooks store it too. One `Relaxed` store keeps the bits coherent. No freshness bound is
 needed, because pointer events and mode changes are already unordered: a move
 during a parse routes with the last completed parse's modes. The main and child
-motion, wheel and press routes read that byte for protocol selection. Local
-scrollback wheel input and grid resize still take the parser lock. Scrollbar
+motion, wheel and press routes read that byte for protocol selection, and a focus
+change reads it to decide whether to send a report. Local scrolling only tries the
+parser lock; while the VT worker holds it, the scroll moves from the newest history
+position the viewport anchor or the published display view knows, and the next
+measurement corrects it. A focus or a key also only tries the lock to end a pane's done
+and error records. When it is busy, a later event ends the records that were held at
+that moment, wherever focus is by then; one that arrived afterwards stays. Grid resize still takes the lock. Scrollbar
 motion only probes it. On a miss the producer resolves the last requested position.
 The window validates the press before accepting that exact replacement outside redraw.
 The press pane, parser, tab activation, owner epoch, grid instance, screen, size

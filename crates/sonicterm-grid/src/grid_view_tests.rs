@@ -208,3 +208,37 @@ fn stream_snapshot_packing_respects_ownership_visibility_and_styles() {
     assert!(alternate.row_at_abs(0).unwrap().storage().is_flat());
     assert_eq!(view.row_at_abs(1).unwrap()[0].ch, 'a');
 }
+
+/// A viewport reports whether its last line goes on below, and a small search lends the displayed
+/// rows as well when a wrapped line crosses either edge, so that line can be read whole.
+#[test]
+fn a_view_and_a_small_search_expose_lines_that_cross_the_viewport() {
+    let mut grid = Grid::new(4, 3);
+    grid.set_scrollback_limit(16);
+    for character in "aaaabbbbcccc".chars() {
+        grid.put_char(character, Color::Default, Color::Default, CellFlags::empty());
+    }
+    for _ in 0..4 {
+        grid.carriage_return();
+        grid.linefeed();
+    }
+    assert_eq!(grid.scrollback_len(), 4);
+    let mut lent = |top: u64| {
+        let below = grid.freeze_view(Some(top)).continues_below();
+        let small = grid.freeze_small_search(top).unwrap();
+        let ranges: Vec<_> =
+            small.parts().1.iter().map(|rows| (rows.first(), rows.len())).collect();
+        (below, ranges)
+    };
+    assert_eq!(lent(0), (false, vec![(3, 4)]));
+    assert_eq!(lent(1), (false, vec![(0, 7)]), "the line starts above the view");
+    assert_eq!(lent(3), (false, vec![(0, 3), (6, 1)]));
+    grid.resize(4, 2);
+    for character in "aaaabbbbcccc".chars() {
+        grid.put_char(character, Color::Default, Color::Default, CellFlags::empty());
+    }
+    let top = grid.scrollback_len() as u64 - 1;
+    assert!(grid.freeze_view(Some(top)).continues_below(), "the line goes on below the view");
+    let rows = grid.scrollback_len() + usize::from(grid.rows);
+    assert_eq!(grid.freeze_small_search(top).unwrap().parts().1[0].len(), rows);
+}

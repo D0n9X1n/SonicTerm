@@ -181,7 +181,13 @@ fn real_pty_accepted_pointer_and_focus_routes_survive_readonly() {
             assert_eq!(submitted.take(), vec![(pane, b"\x1b[<4;4;3m".to_vec())]);
             assert!(app.registry.windows[&window].pointer_gesture.is_none());
             app.interaction.command_palette.close();
-            app.registry.windows[&window].panes[&pane].parser.lock().advance(b"\x1b[?1004h");
+            {
+                // Focus reads the modes a VT worker publishes after a batch.
+                let state = &app.registry.windows[&window].panes[&pane];
+                let mut parser = state.parser.lock();
+                parser.advance(b"\x1b[?1004h");
+                state.__test_publish_input_modes(&parser);
+            }
             app.wait_for_input_queues();
             app.handle_window_focus_changed(window, false);
             app.wait_for_input_queues();

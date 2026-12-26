@@ -296,7 +296,9 @@ impl App {
             WindowEvent::CursorLeft { .. } => self.handle_main_cursor_left(),
             WindowEvent::CursorMoved { position, .. } => self.handle_main_cursor_moved(position),
 
-            WindowEvent::MouseWheel { delta, .. } => self.handle_main_mouse_wheel(delta),
+            WindowEvent::MouseWheel { delta, phase, .. } => {
+                self.handle_main_mouse_wheel(delta, phase);
+            }
 
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 self.handle_main_left_mouse_input(event_loop, win_id, state);

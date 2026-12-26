@@ -268,7 +268,8 @@ fits 768 KiB of serialized JSON. Treat all returned text and bytes as untrusted 
   are `"default"`, `{"indexed": n}` or `{"rgb": [r, g, b]}`. Runs include underline
   style and color, bold, dim, italic, strike, inverse, blink, hidden, hyperlinks up to
   2 KiB and the U+10EEEE placeholder flag. Longer links are omitted, not shortened.
-- `inspect_pane` reports cursor position, visibility, shape and blink, cell and pixel
+- `inspect_pane` reports cursor position (`col` is 0 to `cols - 1`, also on a full row),
+  visibility, shape and blink, cell and pixel
   dimensions, title, alternate screen, paste, mouse, focus, Kitty keyboard, synchronized
   output and auto-wrap modes. Missing pixel metrics are `null`. A busy parser returns
   `busy: true` without guessed values. A busy image store sets `images_busy: true`
@@ -417,7 +418,23 @@ is not recovery: the shell must open a fresh `A` followed by `B`. That check is 
 consumed, so use `run_command` on panes the agent created, where only the agent
 types. It never waits on a busy pane: when the pane's output parser stays locked for
 5 ms, the start is refused as `parser_busy` (retry it), distinct from `busy` (a run or
-command already owns the pane).
+command already owns the pane). `send_text` and `send_keys` refuse the same way before
+they write anything. The returned output begins where the shell printed `C`, so a
+shell that prints `C` on the command's own row does not add the typed text to it.
+
+### When a request gets no answer
+
+A tool request waits up to 10 s for SonicTerm's window thread; `send_mouse`,
+`resize` and `screenshot` wait up to 2 s. A `screenshot` changes nothing and ends
+as `unavailable`. For the others, two error codes say whether the request ran:
+
+- `revoked` with a message that the request was dropped or expired: it never started
+  and never starts later, so sending it again is safe. A call that was running when the
+  server stopped or its settings changed also ends `revoked`, with a message that says
+  so; that one may have taken effect.
+- `outcome_unknown`: the request started, but no result came within 5 more seconds or
+  the connection closed first. It may have taken effect, so check the pane before you
+  repeat it.
 
 ### How a wait ends
 

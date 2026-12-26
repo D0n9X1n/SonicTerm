@@ -312,7 +312,7 @@ impl Parser {
                     if metadata_done {
                         if let Some(event) = capture.into_iterm2_event(
                             self.performer.grid.cursor.row,
-                            self.performer.grid.cursor.col,
+                            self.performer.grid.physical_cursor_col(),
                             &self.iterm2_metadata[..self.iterm2_metadata_len],
                         ) {
                             self.performer.push_media(event);

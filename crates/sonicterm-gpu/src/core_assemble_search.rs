@@ -54,41 +54,32 @@ impl GpuRenderer {
             let match_fg = hex_to_premultiplied_rgba(theme.colors.background.0.as_str(), 1.0);
             let current_bg = hex_to_premultiplied_rgba(theme.colors.bright.green.0.as_str(), 1.0);
             let current_fg = match_fg;
-            // Only walk matches whose row intersects the viewport. `matches`
-            // is row-sorted, so this is a binary-search-bounded slice — per
-            // frame cost is O(visible matches), not O(total matches), which
-            // otherwise grows with scrollback depth. `start`
-            // keeps `i` aligned with the full slice for the cur_idx compare.
-            let (vis_start, vis_end) = s.visible_match_range(view_top_abs, grid.rows());
-            for (i, m) in
-                s.matches[vis_start..vis_end].iter().enumerate().map(|(j, m)| (vis_start + j, m))
-            {
-                if u64::from(m.row) < view_top_abs || m.col_end <= m.col_start {
-                    // When: the match row is above the viewport, or the span is
-                    // empty — neither yields a highlight quad with area.
+            // `visible_spans` bisects the row-sorted matches, so the per-frame
+            // cost is O(visible matches), not O(total matches), which otherwise
+            // grows with scrollback depth. A match over a soft wrap paints one
+            // quad on each displayed row it covers.
+            let spans = s.visible_spans(view_top_abs, grid.rows(), grid.cols());
+            for (i, row, (col_start, col_end)) in spans {
+                if col_end <= col_start {
+                    // When: `col_end <= col_start`, the span is empty and has no highlight quad.
                     continue;
                 }
-                let visible_row = u64::from(m.row) - view_top_abs;
-                if visible_row >= u64::from(grid.rows()) {
-                    // When: `visible_row >= grid.rows` — the binary-searched
-                    // slice can include a row just past the last visible one.
-                    continue;
-                }
+                let visible_row = row - view_top_abs;
                 // derive x/w from the active-pane snapped-edge
                 // cache so match highlights share device-pixel edges
                 // with adjacent glyph cells at fractional DPI.
                 let cache_end =
-                    (m.col_end as usize).min(active_snapped_cell_x.len().saturating_sub(1));
-                let cs = (m.col_start as usize).min(cache_end);
+                    usize::from(col_end).min(active_snapped_cell_x.len().saturating_sub(1));
+                let cs = usize::from(col_start).min(cache_end);
                 let x = active_snapped_cell_x
                     .get(cs)
                     .copied()
-                    .unwrap_or(active_origin_x + f32::from(m.col_start) * self.cell_w);
+                    .unwrap_or(active_origin_x + f32::from(col_start) * self.cell_w);
                 let y = active_origin_y + (visible_row as f32) * self.cell_h;
                 let w = active_snapped_cell_x
                     .get(cache_end)
                     .map(|r| r - x)
-                    .unwrap_or_else(|| f32::from(m.col_end - m.col_start) * self.cell_w);
+                    .unwrap_or_else(|| f32::from(col_end - col_start) * self.cell_w);
                 let (bg_color, fg_color) = if Some(i) == cur_idx {
                     (current_bg, current_fg)
                 } else {

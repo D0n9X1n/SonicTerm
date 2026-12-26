@@ -22,10 +22,11 @@ pub(super) fn terminal_cursor_drawn_at_view(view_top_abs: u64, live_top_abs: u64
 }
 
 /// The first column and width in columns of the terminal cursor's block on `grid`: a cursor on
-/// either half of a wide character covers both halves.
+/// either half of a wide character covers both halves, and one waiting to wrap past a full row
+/// stands on the row's last character.
 pub(super) fn terminal_cursor_columns(grid: GridRead<'_>) -> (usize, usize) {
     let row = grid.row_at_abs(grid.scrollback_len() as u64 + u64::from(grid.cursor().row));
-    let mut first_col = grid.cursor().col as usize;
+    let mut first_col = usize::from(grid.cursor().col.min(grid.cols().saturating_sub(1)));
     let mut span = 1usize;
     if let Some(cell) = row.and_then(|row| row.get(first_col)) {
         if cell.flags.contains(CellFlags::WIDE_CONT) && first_col > 0 {

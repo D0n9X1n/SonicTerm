@@ -303,6 +303,10 @@ pub(in crate::app) fn dispatch_pointer(
                 }
             }
         }
+        if !request.claim.start() {
+            // When: `start` lost to the waiting connection, its client was told no event was sent.
+            return Err(LoopReply::Refused("revoked", "the pointer request expired".into()));
+        }
         let window = app.registry.windows.get_mut(&owner).unwrap();
         let prior_owner = app.interaction.pointer_window;
         let os_drag = app.interaction.os_drag_handoff_started;
@@ -351,9 +355,12 @@ pub(in crate::app) fn dispatch_pointer(
             window.splitter_drag.take(),
             window.splitter_hover.take(),
         );
+        let wheel = std::mem::take(&mut app.interaction.wheel);
         app.interaction.synthesizing_pointer = true;
         deliver(events, &hit, |event| route(app, owner, event));
         app.interaction.synthesizing_pointer = false;
+        // The user's own gesture goes on as if the agent's notches never happened.
+        app.interaction.wheel = wheel;
         app.interaction.pointer_window = prior_owner;
         app.interaction.os_drag_handoff_started = os_drag;
         app.interaction.field_pointer_capture = field;

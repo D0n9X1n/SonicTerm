@@ -538,16 +538,6 @@ impl App {
         self.testing.test_pty_write_sources.borrow_mut().push((pane_id, source));
     }
 
-    pub(super) fn queue_pane_input(
-        proxy: Option<&EventLoopProxy<UserEvent>>,
-        pane: &mut PaneState,
-        pane_id: u64,
-        source: PtyInputSource,
-        bytes: Vec<u8>,
-    ) -> bool {
-        Self::queue_discrete(proxy, pane, pane_id, source, bytes, &mut None)
-    }
-
     // Ordering: output_generation Acquire samples completed VT batches before the writer sees the input.
     fn queue_discrete(
         proxy: Option<&EventLoopProxy<UserEvent>>,

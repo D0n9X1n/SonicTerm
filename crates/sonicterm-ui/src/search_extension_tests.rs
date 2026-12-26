@@ -24,7 +24,7 @@ fn check_full_scan(search: &SearchState, grid: &Grid, query: &str) {
     for top in 0..=grid.scrollback_len() as u64 + u64::from(grid.rows) {
         let index = expected
             .iter()
-            .position(|hit| u64::from(hit.row) >= top)
+            .position(|hit| u64::from(hit.end_row) >= top)
             .or_else(|| expected.len().checked_sub(1));
         focused.anchor_to_viewport(top);
         assert_eq!(focused.current, index, "{query:?} at {top}");
@@ -159,7 +159,7 @@ fn empty_query_refresh_discards_public_hits_without_candidates() {
     let mut grid = grid_with_lines(12, 2, &["hit"]);
     let mut field = SearchState::new();
     field.set_query("", &grid);
-    let hit = MatchRange { row: 0, col_start: 0, col_end: 3 };
+    let hit = MatchRange::on_row(0, 0, 3);
     field.matches.push(hit);
     field.next();
     let seed = field.clone();
@@ -228,10 +228,10 @@ fn overlapping_starts_and_duplicate_hits_visit_each_candidate_row_once() {
     assert_eq!(
         search.matches,
         [
-            MatchRange { row: 0, col_start: 1, col_end: 4 },
-            MatchRange { row: 3, col_start: 0, col_end: 3 },
-            MatchRange { row: 3, col_start: 4, col_end: 7 },
-            MatchRange { row: 5, col_start: 2, col_end: 5 },
+            MatchRange::on_row(0, 1, 4),
+            MatchRange::on_row(3, 0, 3),
+            MatchRange::on_row(3, 4, 7),
+            MatchRange::on_row(5, 2, 5),
         ]
     );
     assert_eq!(search.work().rows_scanned - before.rows_scanned, 4);
@@ -290,7 +290,7 @@ fn sparse_history_refinements_stop_scanning_at_an_empty_candidate_set() {
 fn cold_history_eject_preserves_literal_regex_and_selection_columns() {
     let text = format!("{}界", "a".repeat(32));
     let grid = grid_with_lines(80, 2, &[&text, "other", "last"]);
-    let expected = [MatchRange { row: 0, col_start: 30, col_end: 34 }];
+    let expected = [MatchRange::on_row(0, 30, 34)];
     assert_eq!(find_in_grid(&grid, "aa界", true), expected);
     assert_eq!(find_regex_in_grid(&grid, "a{2}界", true).unwrap(), expected);
     let mut search = SearchState::new();
@@ -314,13 +314,7 @@ fn folded_extension_maps_combining_clusters_and_wide_leads_to_grid_columns() {
     let before = search.work();
     search.input_str("\u{307}\r界", &grid);
     check_full_scan(&search, &grid, "i\u{307}界");
-    assert_eq!(
-        search.matches,
-        [
-            MatchRange { row: 0, col_start: 1, col_end: 4 },
-            MatchRange { row: 2, col_start: 0, col_end: 3 },
-        ]
-    );
+    assert_eq!(search.matches, [MatchRange::on_row(0, 1, 4), MatchRange::on_row(2, 0, 3),]);
     assert_eq!(search.work().rows_scanned - before.rows_scanned, 3);
     assert_eq!(search.work().full_scans, before.full_scans);
 }
@@ -343,10 +337,10 @@ fn normalization_that_rewrites_the_prefix_finds_previously_impossible_rows() {
     }
 }
 
-/// Search is physical-row local even when copying would join the two rows. A split prefix
-/// cannot match across a soft wrap, but a later complete match on its continuation can.
+/// A soft wrap joins rows for search as it does for copying, so an extension can match across it
+/// and again on the continuation. Only the prefix's wrapped line is read again.
 #[test]
-fn wrapped_history_preserves_absolute_rows_and_never_joins_a_split_match() {
+fn wrapped_history_preserves_absolute_rows_and_joins_a_split_match() {
     let grid = grid_with_lines(6, 2, &["xxxxaabaab", "other", "none"]);
     assert!(grid.row_at_abs(1).unwrap().soft_wrapped_from_previous());
     let mut search = SearchState::new();
@@ -354,8 +348,9 @@ fn wrapped_history_preserves_absolute_rows_and_never_joins_a_split_match() {
     let before = search.work();
     search.input_str("b", &grid);
     check_full_scan(&search, &grid, "aab");
-    assert_eq!(search.matches, [MatchRange { row: 1, col_start: 1, col_end: 4 }]);
-    assert!(search.is_in_scrollback(&search.matches[0]));
+    let split = MatchRange { row: 0, col_start: 4, end_row: 1, col_end: 1 };
+    assert_eq!(search.matches, [split, MatchRange::on_row(1, 1, 4)]);
+    assert!(search.is_in_scrollback(&search.matches[1]));
     assert_eq!(search.work().rows_scanned - before.rows_scanned, 2);
 }
 

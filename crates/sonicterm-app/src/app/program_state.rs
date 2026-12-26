@@ -690,14 +690,34 @@ impl super::PaneState {
 
     /// The user saw the pane: end its done and error records under the parser lock and store the
     /// new summary. Locks only while the parser's own flag says such a record is held, so a record
-    /// whose summary event is still queued is acknowledged too. Returns whether any ended.
+    /// whose summary event is still queued is acknowledged too. A parser busy with output is not
+    /// waited for, because every window shares the event loop: the moment is kept instead, and
+    /// [`App::after_dispatch`] ends the records seen then. Returns whether any ended.
     pub(super) fn acknowledge_program_status(&mut self) -> bool {
+        self.acknowledge_program_status_seen_at(sonicterm_vt::vt::ProgramStatus::clock())
+    }
+
+    /// Try again to end the records the user saw while the parser was busy; one that arrived later
+    /// was not seen, so it stays. Returns whether any ended.
+    fn retry_program_status_acknowledgment(&mut self) -> bool {
+        self.status_seen_at.take().is_some_and(|at| self.acknowledge_program_status_seen_at(at))
+    }
+
+    fn acknowledge_program_status_seen_at(&mut self, seen_at: u64) -> bool {
+        self.status_seen_at = None;
         if !self.status_unseen.load(std::sync::atomic::Ordering::SeqCst) {
             // When: `status_unseen` is clear, the parser holds no done or error record to end.
             return false;
         }
-        let mut parser = crate::app::frame_counters::lock_parser(&self.parser);
-        let ended = parser.acknowledge_program_status();
+        let Some(mut parser) = crate::app::frame_counters::try_lock_parser_for(
+            &self.parser,
+            std::time::Duration::ZERO,
+        ) else {
+            // When: `try_lock_parser_for` found the parser busy, the records stay for another try.
+            self.status_seen_at = Some(seen_at);
+            return false;
+        };
+        let ended = parser.acknowledge_program_status_before(seen_at);
         let summary = parser.program_status_summary();
         drop(parser);
         self.store_program_status(summary);
@@ -774,6 +794,21 @@ impl App {
         // Only the frontmost window has a focused pane; others lost theirs on their blur.
         if let Some(win_id) = self.registry.frontmost_window {
             self.acknowledge_focused_status_in(win_id);
+        }
+        self.retry_status_acknowledgments();
+    }
+
+    /// End the records the user saw while a parser was busy. Any pane may owe this, because a key
+    /// also reaches broadcast receivers that never had focus.
+    fn retry_status_acknowledgments(&mut self) {
+        for window in self.registry.windows.values_mut() {
+            let mut ended = false;
+            for pane in window.panes.values_mut() {
+                ended |= pane.retry_program_status_acknowledgment();
+            }
+            if ended {
+                window.request_window_redraw();
+            }
         }
     }
 

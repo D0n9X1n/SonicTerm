@@ -15,6 +15,7 @@
 
 #[cfg(test)]
 use std::collections::HashMap;
+use std::time::Duration;
 
 use sonicterm_gpu::core::GpuRenderer;
 use sonicterm_grid::grid::Grid;
@@ -79,6 +80,9 @@ struct Pin {
     row: u64,
     /// `Grid::scrollback_evicted` when `row` was last resolved.
     evicted: u64,
+    /// The row was the live top when a busy parser was scrolled up, so nobody knows yet whether
+    /// history grew below it. The next measurement keeps the pin, or follows the tail if it did not.
+    at_known_top: bool,
 }
 
 /// How a pane's viewport chooses its top row.
@@ -96,7 +100,7 @@ enum AnchorMode {
 impl AnchorMode {
     /// Pin `top` against `evicted`, or follow the tail when `top` is `None`.
     fn at(top: Option<u64>, evicted: u64) -> Self {
-        top.map_or(Self::FollowTail, |row| Self::Pinned(Pin { row, evicted }))
+        top.map_or(Self::FollowTail, |row| Self::Pinned(Pin { row, evicted, at_known_top: false }))
     }
 
     /// The pinned row, if any.
@@ -155,6 +159,8 @@ pub(crate) struct ViewportAnchor {
     suspended_primary: Option<Pin>,
     /// The value this anchor last wrote to `viewport_top_abs`.
     projection: Option<u64>,
+    /// The history this anchor was last measured against.
+    measured: Option<ViewportBaseline>,
 }
 
 impl ViewportAnchor {
@@ -176,6 +182,15 @@ impl ViewportAnchor {
     pub(super) fn set_thumb(&mut self, field: &mut Option<u64>, target: u64, grid: &Grid) {
         let baseline = ViewportBaseline::of(grid);
         self.set(field, (target < baseline.live_top).then_some(target), baseline);
+    }
+
+    /// The newer of `displayed` and the history last measured. An older one would read as a replaced
+    /// grid and drop the pin.
+    fn newest_known(&self, displayed: Option<ViewportBaseline>) -> Option<ViewportBaseline> {
+        [self.measured, displayed]
+            .into_iter()
+            .flatten()
+            .max_by_key(|known| (known.screen.epoch, known.evicted, known.live_top))
     }
 
     pub(in crate::app) fn write_generation(&self) -> u64 {
@@ -239,6 +254,13 @@ impl ViewportAnchor {
         *field = self.projection;
     }
 
+    /// Hold the current live top, `at.live_top`, until a measurement shows whether history grew.
+    fn hold_known_top(&mut self, field: &mut Option<u64>, at: ViewportBaseline) {
+        self.set(field, Some(at.live_top), at);
+        let pin = Pin { row: at.live_top, evicted: at.evicted, at_known_top: true };
+        self.mode = AnchorMode::Pinned(pin);
+    }
+
     /// Follow the live tail on every screen; report whether the view moved.
     ///
     /// Submitting input returns the whole pane to its live output, so a
@@ -255,6 +277,7 @@ impl ViewportAnchor {
 
     /// Carry the anchor across any screen change since it was last resolved.
     fn follow_screen(&mut self, now: ViewportBaseline) {
+        self.measured = Some(now);
         let Some(previous) = self.screen.replace(now.screen) else {
             // When: `previous` is absent, the anchor was never resolved and belongs to `now`.
             return;
@@ -309,12 +332,18 @@ impl ViewportAnchor {
         }
         // `follow_screen` resets a pin whose count exceeds `now`, so this never saturates.
         let delta = now.evicted.saturating_sub(pin.evicted);
+        if pin.at_known_top && now.evicted == pin.evicted && pin.row >= now.live_top {
+            // When: `at_known_top` and no history grew, the row is the live tail itself.
+            self.mode = AnchorMode::FollowTail;
+            return;
+        }
+        let pinned = |row| Pin { row, evicted: now.evicted, at_known_top: false };
         self.mode = if pin.row >= delta {
-            AnchorMode::Pinned(Pin { row: pin.row - delta, evicted: now.evicted })
+            AnchorMode::Pinned(pinned(pin.row - delta))
         } else if now.live_top > 0 {
             // When: the pinned row was evicted but `live_top` shows history remains, clamp to
             // the oldest retained row.
-            AnchorMode::Pinned(Pin { row: 0, evicted: now.evicted })
+            AnchorMode::Pinned(pinned(0))
         } else {
             // When: the pinned row was evicted and no history remains, the view follows the
             // live tail again.
@@ -354,6 +383,50 @@ impl PaneState {
     /// The absolute row at the top of the view, clamped to the live screen.
     pub(crate) fn resolved_view_top(&self, grid: &Grid) -> u64 {
         GpuRenderer::resolved_view_top_abs_legacy(grid, self.resolved_viewport(grid))
+    }
+
+    /// Move the view by `delta_lines`, clamped to the retained history; negative goes back into it.
+    /// Reaching the live bottom follows new output again. Returns `false`, moving nothing, on the
+    /// alternate screen, which keeps no history, and for a pane no view was ever shown of.
+    ///
+    /// A parser busy with output is not waited for, because every window shares the event loop: the
+    /// move then starts from what the pane last showed, and the anchor moves the row as later
+    /// evictions are seen. With no older row known, a move back stops following the tail, so the
+    /// rows on screen stay there if the output pushes them into history.
+    pub(crate) fn scroll_view_by(&mut self, delta_lines: i32) -> bool {
+        let free = crate::app::frame_counters::try_lock_parser_for(&self.parser, Duration::ZERO)
+            .map(|parser| ViewportBaseline::of(parser.grid()));
+        let displayed =
+            || self.display_view().map(|view| ViewportBaseline::from_search(&view.payload.grid));
+        let Some(now) = free.or_else(|| self.viewport_anchor.newest_known(displayed())) else {
+            // When: neither the parser nor `newest_known` answers, no rows were shown to move from.
+            return false;
+        };
+        if now.screen.is_alt {
+            // When: `is_alt`, the program owns scrolling. A later busy parser is answered from here.
+            self.viewport_anchor.measured = Some(now);
+            return false;
+        }
+        let top = self
+            .viewport_anchor
+            .resolve(self.viewport_top_abs, now)
+            .map_or(now.live_top, |row| row.min(now.live_top));
+        let distance = u64::from(delta_lines.unsigned_abs());
+        let moved = if delta_lines < 0 {
+            top.saturating_sub(distance)
+        } else {
+            // When: `delta_lines` is positive the view moves toward the live bottom.
+            top.saturating_add(distance)
+        };
+        if free.is_none() && delta_lines < 0 && moved >= now.live_top {
+            // The known history is empty, but the busy parser may be adding rows to it.
+            self.viewport_anchor.hold_known_top(&mut self.viewport_top_abs, now);
+            self.adopt_display_view();
+        } else {
+            // When: `moved` lies inside the known history, or the move is down, it can be placed now.
+            self.set_viewport_top_at(now, (moved < now.live_top).then_some(moved));
+        }
+        true
     }
 
     /// Follow the live tail on every screen; report whether the view moved.

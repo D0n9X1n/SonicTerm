@@ -311,13 +311,25 @@ form exactly. Any other combination does nothing: `ESC # 8` (DECALN) does not re
 and `CSI 2 $ A` does not move it. A sequence past the parser's limits (32 parameters, 2
 intermediates) is also dropped whole, because its parameters would be a cut view of what was sent.
 
-CUD, CUF and CNL stop at the last row or column, whatever the count. For DECSTBM an omitted or 0
+CUU and CPL stop at the region's top margin when the cursor starts at or below it, and CUD and CNL
+stop at its bottom margin when the cursor starts at or above it; past those margins, and for CUF and
+CUB, the screen edge is the limit, whatever the count. For DECSTBM an omitted or 0
 margin is the screen edge, and a bottom margin past the screen is the last row. A pair whose top is
 still not above its bottom resets the region to the full screen. Every DECSTBM moves the cursor home.
 
 A scroll region confines autowrap as it confines LF, IND and NEL. A wrap on the bottom margin
 scrolls only the region. A wrap on the last row below the region scrolls nothing: the text restarts
 at column 0 of that same row, which is not marked as a continuation.
+
+A character in the last column leaves the cursor on that column with a wrap pending, and the next
+character starts the next row. While the wrap is pending, BS and CUB count from the last column.
+ICH, DCH and ECH edit the last column and cancel the wrap. EL and ED never move the cursor, so the
+pending wrap stays. EL 0 erases nothing there, and ED 0 erases only the rows below: both keep the
+character just printed. WezTerm, kitty and Alacritty do the same. An image sent there is anchored
+to the last column.
+
+While a program has set ANSI newline mode (`CSI 20 h`), received LF, VT and FF also return the
+cursor to column 0, and Enter sends CR LF.
 
 Each screen owns one saved cursor. `ESC 7` and `CSI ? 1048 h` save the position and the text
 attributes: foreground, background, SGR flags, and underline style and color. `ESC 8` and
@@ -979,7 +991,8 @@ when the insertion cursor carries the delayed-wrap sentinel. Repeated queries
 do not consume that wrap. LF, VT, FF, IND, and NEL share a margin-aware hard
 advance: scroll at the active region's bottom, otherwise advance within physical
 bounds without scrolling protected rows. LF/VT/FF use the current erase fill;
-IND/NEL use default fill, and only NEL returns to column zero. Hard advances
+IND/NEL use default fill. NEL always returns to column zero; LF, VT and FF do only in
+ANSI newline mode. Hard advances
 cancel delayed wrap and clear the destination's automatic-wrap provenance.
 
 Hosts resize through `Parser::resize`, which reuses grid bounds and resets
@@ -988,6 +1001,8 @@ margins set by bare `CSI r`. Duplicate-size requests preserve a valid partial
 region. Resize does not home the cursor or reset rendition, keyboard protocols,
 existing history, or an incomplete escape sequence; primary-screen scrolling
 still adds history, while proper subregions and the alternate screen do not.
+A change of height alone keeps every automatic-wrap mark and does not resize the
+history rows, which are visited only when the memory budget calls for compaction; a change of width clears the marks, because rows are not reflowed.
 
 Window and pane size changes go through `Parser::resize_terminal`. It differs from
 `Parser::resize` only when the bounded row count shrinks under a live prompt on the
@@ -1573,6 +1588,14 @@ event from moving SonicTerm's local scrollback. With tracking off, wheel input
 scrolls local history on the primary screen and sends cursor keys on the
 alternate screen. SGR encoding alone does not change that fallback. Main and
 child windows use the same routing rule.
+
+One wheel notch moves three lines. A trackpad splits one gesture into many small
+events, so each pane adds up their distance and moves, or reports, whole lines: the
+same distance gives the same number of lines however it was split. The first motion
+of a gesture moves one line at once, and that line counts toward the total. A new
+gesture starts with a new touch, after a rest of 500 ms, on another pane, or when the
+direction, the cell height or the route above changes. A notch after a trackpad motion
+always moves its full three lines.
 
 Right and middle buttons reach a pane only while its program tracks the mouse:
 button codes 2 and 1, `32 +` the code for motion while held under `?1002` and

@@ -108,6 +108,7 @@ pub struct GridView {
     dirty_generation: u64,
     history_ceiling: u64,
     reusable: bool,
+    continues_below: bool,
     slots: Vec<ViewSlot>,
     retention: ViewRetention,
 }
@@ -230,6 +231,9 @@ impl Grid {
             dirty_generation: self.dirty_generation(),
             history_ceiling: self.scrollback.stamp_ceiling(),
             reusable: self.selection_content_key().is_some(),
+            continues_below: self
+                .row_at_abs(view_top_abs + u64::from(self.rows))
+                .is_some_and(Line::soft_wrapped_from_previous),
             slots,
         }
     }
@@ -314,7 +318,8 @@ pub struct SmallSearch {
 }
 
 impl SmallSearch {
-    /// Borrow the viewport and its ordered, disjoint prefix and suffix together.
+    /// Borrow the viewport with the ordered, disjoint rows above and below it, or with every
+    /// row when a line crosses one of its edges.
     pub fn parts(&self) -> (&GridView, &[SearchRows]) {
         (&self.view, &self.segments)
     }
@@ -346,7 +351,16 @@ impl Grid {
         let mut segments = Vec::new();
         let top = view.view_top_abs() as usize;
         let rows = usize::from(self.rows);
-        for (mut first, end) in [(0, top), (top + rows, self.scrollback_len() + rows)] {
+        let total = self.scrollback_len() + rows;
+        let crosses_top =
+            top != 0 && view.row_at_abs(top as u64).is_some_and(Line::soft_wrapped_from_previous);
+        let ranges = if crosses_top || view.continues_below() {
+            [(0, total), (total, total)]
+        } else {
+            // When: crosses_top and continues_below are false, no line needs its displayed rows again.
+            [(0, top), (top + rows, total)]
+        };
+        for (mut first, end) in ranges {
             while first < end {
                 let loan = self.freeze_search_rows(&view, first, end)?;
                 first += loan.len();
@@ -416,6 +430,11 @@ impl GridView {
     /// Whether a prior scan may trust content stamps, including those on imported history.
     pub fn reusable_stamps(&self) -> bool {
         self.reusable
+    }
+
+    /// Whether the row below this viewport continues the last displayed row's line.
+    pub fn continues_below(&self) -> bool {
+        self.continues_below
     }
 
     /// Conservative high-water mark of history stamps at capture.

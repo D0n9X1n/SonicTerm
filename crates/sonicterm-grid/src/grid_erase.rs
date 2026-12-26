@@ -6,9 +6,14 @@ impl Grid {
         self.erase_line_to_end_with(Cell::default());
     }
 
-    /// Erase from cursor to end of line using `fill`.
+    /// Erase from cursor to end of line using `fill`. After a row is filled exactly, the cursor is
+    /// past its last cell, so nothing is erased and the next character still wraps: programs send
+    /// EL right after text, and erasing would drop its last character.
     pub fn erase_line_to_end_with(&mut self, fill: Cell) {
-        self.clear_pending_wrap();
+        if self.pending_wrap {
+            // When: `pending_wrap` is set, no cell lies after the cursor on this row.
+            return;
+        }
         let row = self.cursor.row as usize;
         let start = self.cursor.col as usize;
         let end = self.cols as usize;
@@ -27,9 +32,9 @@ impl Grid {
         self.erase_line_to_start_with(Cell::default());
     }
 
-    /// Erase from beginning of line to cursor inclusive using `fill`.
+    /// Erase from beginning of line to cursor inclusive using `fill`. Erasing never moves the cursor,
+    /// so a pending wrap stays and the next character starts the next row.
     pub fn erase_line_to_start_with(&mut self, fill: Cell) {
-        self.clear_pending_wrap();
         let row = self.cursor.row as usize;
         let end = (self.cursor.col as usize).min(self.cols as usize - 1) + 1;
         let (clear_start, clear_end) = self.wide_expanded_range(row, 0, end);
@@ -48,9 +53,8 @@ impl Grid {
         self.erase_line_with(Cell::default());
     }
 
-    /// Erase the entire current line using `fill`.
+    /// Erase the entire current line using `fill`, keeping a pending wrap.
     pub fn erase_line_with(&mut self, fill: Cell) {
-        self.clear_pending_wrap();
         let row = self.cursor.row as usize;
         for cell in self.visible[row].edit_cells() {
             *cell = fill.clone();
@@ -71,7 +75,6 @@ impl Grid {
 
     /// Erase from cursor to end of screen using `fill`.
     pub fn erase_below_with(&mut self, fill: Cell) {
-        self.clear_pending_wrap();
         self.erase_line_to_end_with(fill.clone());
         for row in (self.cursor.row as usize + 1)..self.rows as usize {
             let line = self.visible[row].edit_cells();
@@ -93,9 +96,8 @@ impl Grid {
         self.erase_above_with(Cell::default());
     }
 
-    /// Erase from start of screen to cursor using `fill`.
+    /// Erase from start of screen to cursor using `fill`, keeping a pending wrap.
     pub fn erase_above_with(&mut self, fill: Cell) {
-        self.clear_pending_wrap();
         for row in 0..self.cursor.row as usize {
             let line = self.visible[row].edit_cells();
             for cell in line.iter_mut() {
@@ -119,9 +121,8 @@ impl Grid {
         self.erase_screen_with(Cell::default());
     }
 
-    /// Erase the entire visible screen using `fill`.
+    /// Erase the entire visible screen using `fill`, keeping a pending wrap.
     pub fn erase_screen_with(&mut self, fill: Cell) {
-        self.clear_pending_wrap();
         for slot in &mut self.visible {
             let row = slot.edit_cells();
             for cell in row.iter_mut() {

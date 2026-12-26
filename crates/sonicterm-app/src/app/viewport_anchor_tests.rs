@@ -576,3 +576,133 @@ fn pin_viewport_top_repins_the_same_index() {
     assert_eq!(pane.reconcile_viewport(parser.lock().grid()), Some(3));
     assert_eq!(text_at(parser.lock().grid(), 3), repinned_text);
 }
+
+/// Run `act` while another thread holds `pane_id`'s parser, as the VT worker does during a large
+/// parse, and assert it did not wait for the release.
+fn while_the_parser_is_held(app: &mut App, pane_id: u64, act: impl FnOnce(&mut App)) {
+    let parser = std::sync::Arc::clone(&app.pane_by_id(pane_id).unwrap().parser);
+    let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let _guard = parser.lock();
+        held_tx.send(()).unwrap();
+        // A regression waits here instead of forever, and fails the bound below.
+        let _ = release_rx.recv_timeout(Duration::from_secs(5));
+    });
+    held_rx.recv().unwrap();
+    let started = std::time::Instant::now();
+    act(app);
+    let elapsed = started.elapsed();
+    let _ = release_tx.send(());
+    holder.join().unwrap();
+    assert!(elapsed < Duration::from_secs(2), "the event loop waited {elapsed:?}");
+}
+
+/// Scrolling a pane whose parser is busy, in a main or a child window, applies every motion in
+/// order at once, stays inside the history, and follows new output again at the bottom.
+#[test]
+fn a_busy_parser_never_delays_or_drops_a_scroll() {
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    let main_pane = app.__test_seed_tab("main");
+    let child = app.__test_seed_child_window(&["child"]);
+    let child_pane = app.__test_child_active_pane(child).unwrap();
+    for pane_id in [main_pane, child_pane] {
+        // Lines 0 to 11 on 3 rows leave 10 history rows.
+        seed_history(&app, pane_id, 100, 0..12);
+        let scroll = |app: &mut App, lines| {
+            if pane_id == main_pane {
+                app.scroll_pane(pane_id, lines);
+            } else {
+                let mode = app.config.appearance.scrollbar;
+                let window = app.registry.windows.get_mut(&child).unwrap();
+                crate::app::child_window::scroll_child_pane(window, pane_id, lines, mode);
+            }
+        };
+        let top = |app: &App| app.pane_by_id(pane_id).unwrap().viewport_top_abs;
+        scroll(&mut app, -2);
+        assert_eq!(top(&app), Some(8), "a free parser is measured directly");
+        while_the_parser_is_held(&mut app, pane_id, |app| {
+            // Past the oldest row and back: the turn counts from the edge, not from the excess.
+            for (lines, expected) in [(-3, Some(5)), (-99, Some(0)), (4, Some(4)), (99, None)] {
+                scroll(app, lines);
+                assert_eq!(top(app), expected, "pane {pane_id} by {lines}");
+            }
+            scroll(app, -1);
+        });
+        assert_eq!(top(&app), Some(9));
+    }
+}
+
+/// Output that evicts history while the parser was busy moves the scrolled row with its text.
+#[test]
+fn a_scroll_measured_before_an_eviction_keeps_its_text() {
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    let pane_id = app.__test_seed_tab("main");
+    seed_history(&app, pane_id, 10, 0..18);
+    app.scroll_pane(pane_id, -1);
+    let parser = std::sync::Arc::clone(&app.pane_by_id(pane_id).unwrap().parser);
+    let text = pane_text_at(&app, pane_id, 7);
+    let mut busy = parser.lock();
+    print_lines(&mut busy, 18..20);
+    // This thread holds the lock, so the scroll cannot see the two evictions.
+    app.scroll_pane(pane_id, -2);
+    drop(busy);
+    let grid_top = {
+        let guard = parser.lock();
+        app.pane_by_id(pane_id).unwrap().resolved_view_top(guard.grid())
+    };
+    assert_eq!(pane_text_at(&app, pane_id, grid_top), text);
+}
+
+/// The alternate screen keeps no history, so a scroll moves nothing there, busy or not.
+#[test]
+fn a_scroll_on_the_alternate_screen_moves_nothing() {
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    let pane_id = app.__test_seed_tab("main");
+    seed_history(&app, pane_id, 100, 0..12);
+    app.pane_by_id(pane_id).unwrap().parser.lock().advance(b"\x1b[?1049h");
+    app.scroll_pane(pane_id, -2);
+    assert_eq!(app.pane_by_id(pane_id).unwrap().viewport_top_abs, None);
+    while_the_parser_is_held(&mut app, pane_id, |app| app.scroll_pane(pane_id, -2));
+    assert_eq!(app.pane_by_id(pane_id).unwrap().viewport_top_abs, None);
+}
+
+/// Scrolling back while the parser is busy and no history is known yet stops following the tail:
+/// the rows on screen stay there once the output has pushed them into history. If it pushed none,
+/// the view follows the tail as before, so later output is still seen.
+#[test]
+fn a_scroll_back_before_any_history_holds_the_rows_on_screen() {
+    for (lines, expected) in [(2..6, Some(0)), (2..3, None)] {
+        let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+        let pane_id = app.__test_seed_tab("main");
+        // Lines 0 and 1 with the cursor's row below them fill the 3 rows.
+        seed_history(&app, pane_id, 100, 0..2);
+        let parser = std::sync::Arc::clone(&app.pane_by_id(pane_id).unwrap().parser);
+        app.main_mut().unwrap().panes.get_mut(&pane_id).unwrap().pin_viewport_top(None);
+        let mut busy = parser.lock();
+        let grew = lines.len() > 1;
+        if grew {
+            print_lines(&mut busy, lines);
+        }
+        app.scroll_pane(pane_id, -1);
+        app.scroll_pane(pane_id, -1);
+        let pane = app.main_mut().unwrap().panes.get_mut(&pane_id).unwrap();
+        assert_eq!(pane.reconcile_viewport(busy.grid()), expected, "grew: {grew}");
+        print_lines(&mut busy, 6..9);
+        assert_eq!(pane.reconcile_viewport(busy.grid()), expected, "grew: {grew}, later output");
+    }
+}
+
+/// A pane that was never measured or shown has no view to move, so a scroll there returns without
+/// waiting for its busy parser.
+#[test]
+fn scrolling_a_pane_never_shown_does_not_wait() {
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    let pane_id = app.__test_seed_tab("main");
+    let pane = app.main_mut().unwrap().panes.get_mut(&pane_id).unwrap();
+    pane.viewport_anchor = Default::default();
+    pane.publication.deactivate();
+    assert!(pane.display_view().is_none());
+    while_the_parser_is_held(&mut app, pane_id, |app| app.scroll_pane(pane_id, -2));
+    assert_eq!(app.pane_by_id(pane_id).unwrap().viewport_top_abs, None);
+}

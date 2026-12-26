@@ -529,18 +529,15 @@ fn finish(started: &RunStarted, state: RunState, wait: Duration) -> RunOutcome {
     let start = run.output_start.and_then(|token| grid.resolve_row(token));
     let end = run.end.and_then(|token| grid.resolve_row(token));
     outcome.output_truncated = run.output_start.is_some() && start.is_none();
-    // D at column 0 opens an empty row that holds none of the output.
-    let last = end.and_then(|row| row.checked_sub(u64::from(run.end_col == 0)));
-    if let Some(last) = last {
-        // A C row that left history leaves the oldest row kept as the span's start.
-        let start = start.unwrap_or(0);
-        let last_cols = (run.end_col > 0).then_some(run.end_col);
-        let span = RowSpan { start, last, last_cols };
-        let (lines, truncated) = collect_span(grid, span, ReadLimits::clamped(None, None));
-        outcome.output = lines;
-        outcome.truncated = truncated;
+    if let Some(end) = end {
+        let start = start.map(|row| (row, run.output_start_col));
+        if let Some(span) = RowSpan::of_output(grid, start, (end, run.end_col)) {
+            let (lines, truncated) = collect_span(grid, span, ReadLimits::clamped(None, None));
+            outcome.output = lines;
+            outcome.truncated = truncated;
+        }
     } else {
-        // When: no `last` row resolved, the D row left every screen and the output is gone.
+        // When: no `end` row resolved, the D row left every screen and the output is gone.
         outcome.output_truncated = true;
     }
     outcome

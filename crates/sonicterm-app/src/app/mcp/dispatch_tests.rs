@@ -25,6 +25,7 @@ fn request(shared: &McpShared, pane_id: u64) -> LoopRequest {
         deadline: Instant::now() + Duration::from_secs(5),
         closed: Arc::new(AtomicBool::new(false)),
         session: shared.sessions.open(),
+        claim: crate::app::mcp::RequestClaim::default(),
         reply,
     }
 }

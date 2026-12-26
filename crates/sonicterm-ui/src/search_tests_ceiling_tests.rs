@@ -19,7 +19,7 @@ fn check_ceiling_refresh(
         SearchMode::Regex => find_regex_in_grid(grid, &search.query, false).unwrap(),
     };
     assert_eq!(search.matches, full);
-    assert_eq!(search.current_match(), Some(MatchRange { row: focus, col_start: 0, col_end: 3 }));
+    assert_eq!(search.current_match(), Some(MatchRange::on_row(focus, 0, 3)));
     assert_eq!(search.work().full_scans, before.full_scans);
     assert_eq!(search.work().matcher_builds, before.matcher_builds);
     assert_eq!(search.work().rows_scanned - before.rows_scanned, scanned);

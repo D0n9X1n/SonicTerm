@@ -367,7 +367,10 @@ fn main_pointer_handlers_route_by_published_modes_while_the_parser_is_held() {
 
         let started = std::time::Instant::now();
         app.handle_main_cursor_moved(PhysicalPosition::new(25.0, 15.0));
-        app.handle_main_mouse_wheel(MouseScrollDelta::LineDelta(0.0, 1.0));
+        app.handle_main_mouse_wheel(
+            MouseScrollDelta::LineDelta(0.0, 1.0),
+            winit::event::TouchPhase::Moved,
+        );
         let elapsed = started.elapsed();
         let _ = release.send(());
         holder.join().unwrap();
@@ -415,8 +418,8 @@ fn child_pointer_handlers_route_by_published_modes_while_the_parser_is_held() {
         }
         crate::app::App::handle_child_mouse_wheel(
             app.registry.windows.get_mut(&child).unwrap(),
-            MouseScrollDelta::LineDelta(0.0, 1.0),
-            &None,
+            &mut app.interaction.wheel,
+            (MouseScrollDelta::LineDelta(0.0, 1.0), winit::event::TouchPhase::Moved),
             scrollbar,
         );
         let elapsed = started.elapsed();
@@ -479,7 +482,10 @@ fn main_wheel_follows_modes_published_from_parser_batches() {
         advance_published(pane, &batches);
         pane.viewport_top_abs = Some(10);
 
-        app.handle_main_mouse_wheel(MouseScrollDelta::LineDelta(0.0, 1.0));
+        app.handle_main_mouse_wheel(
+            MouseScrollDelta::LineDelta(0.0, 1.0),
+            winit::event::TouchPhase::Moved,
+        );
 
         let expected: Vec<(u64, Vec<u8>)> = [wheel]
             .into_iter()
@@ -518,8 +524,8 @@ fn child_wheel_follows_modes_published_from_parser_batches() {
 
         crate::app::App::handle_child_mouse_wheel(
             window,
-            MouseScrollDelta::LineDelta(0.0, 1.0),
-            &None,
+            &mut app.interaction.wheel,
+            (MouseScrollDelta::LineDelta(0.0, 1.0), winit::event::TouchPhase::Moved),
             config.appearance.scrollbar,
         );
 

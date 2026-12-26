@@ -319,16 +319,14 @@ impl Grid {
         self.bump();
     }
 
-    /// Clear every soft-wrap boundary, in history and on screen, and resize every history row to
-    /// `history_cols` when the columns changed, in one pass over history. Stamps exactly the rows
-    /// the separate passes did: every history row on a column change, otherwise only rows whose
-    /// wrap was cleared. The revision advances only when a wrap was cleared.
-    pub(super) fn clear_soft_wraps_and_resize_history(&mut self, history_cols: Option<usize>) {
+    /// Clear every soft-wrap boundary, in history and on screen, and resize and stamp every
+    /// history row to `history_cols`, in one pass over history. A visible row is stamped only when
+    /// its wrap was cleared, and the revision advances only then.
+    pub(super) fn clear_soft_wraps_and_resize_history(&mut self, history_cols: usize) {
         let wrap_seq = self.content_seq.saturating_add(1).min(MAX_LINE_CONTENT_SEQ);
         let history_cleared =
             Self::fused_history_pass(&mut self.scrollback, history_cols, wrap_seq);
-        let stamped_history =
-            history_cleared || (history_cols.is_some() && !self.scrollback.is_empty());
+        let stamped_history = !self.scrollback.is_empty();
         if stamped_history {
             // The pass stamped with the sequence it previewed; claim it now.
             self.content_seq = wrap_seq;
@@ -356,25 +354,15 @@ impl Grid {
     }
 
     /// The history half of [`Self::clear_soft_wraps_and_resize_history`]: clear each row's wrap,
-    /// resize it to `history_cols` if given, and stamp it with `seq` when either changed it.
+    /// resize it to `cols` and stamp it with `seq`.
     /// Returns whether any wrap was cleared.
-    pub(super) fn fused_history_pass(
-        scrollback: &mut History,
-        history_cols: Option<usize>,
-        seq: u64,
-    ) -> bool {
+    pub(super) fn fused_history_pass(scrollback: &mut History, cols: usize, seq: u64) -> bool {
         // `update_each` recounts each row after the change, so the history's totals stay exact.
         let cleared = scrollback.update_each(|row| {
             let unwrapped = row.set_soft_wrapped_from_previous(false);
-            if let Some(cols) = history_cols {
-                // The columns changed, so every row is resized and restamped.
-                let line = row.edit();
-                line.resize(cols, Cell::default());
-                line.set_content_seq(seq);
-            } else if unwrapped {
-                // When: `unwrapped` without a column change, only that row's identity moves.
-                row.edit().set_content_seq(seq);
-            }
+            let line = row.edit();
+            line.resize(cols, Cell::default());
+            line.set_content_seq(seq);
             unwrapped
         });
         #[cfg(test)]

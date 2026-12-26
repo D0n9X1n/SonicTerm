@@ -375,3 +375,61 @@ fn logs_carry_no_status_payload() {
     assert!(output.contains("OSC 7501 report discarded"), "{output}");
     assert!(!output.contains("secret"), "payload logged: {output}");
 }
+
+/// Focusing a pane whose parser is busy does not wait to end its done or error record. The record
+/// ends on the next event after the parser is free, also when focus has left the pane by then.
+#[test]
+fn a_busy_parser_delays_the_acknowledgment_and_not_the_focus() {
+    for state in ["done", "error"] {
+        let (mut app, child, _, back) = two_tabs();
+        feed(&mut app, back, &format!("\x1b]7501;state={state}\x07"));
+        let parser = Arc::clone(&app.registry.pane_mut(back).unwrap().parser);
+        // This thread holds the lock, so an acknowledgment that waited for it would never return.
+        let busy = parser.lock();
+        app.handle_window_focus_changed(child, true);
+        app.after_dispatch();
+        drop(busy);
+        assert!(markers(&mut app, child)[1].is_some(), "{state}: nothing could end yet");
+        app.handle_window_focus_changed(child, false);
+        app.after_dispatch();
+        assert_eq!(markers(&mut app, child)[1], None, "{state}");
+    }
+}
+
+/// A record that arrives after the user focused a busy pane was not seen then, so the late
+/// acknowledgment ends only the earlier one.
+#[test]
+fn a_late_acknowledgment_keeps_a_record_that_arrived_after_the_focus() {
+    let (mut app, child, _, back) = two_tabs();
+    feed(&mut app, back, "\x1b]7501;id=first:state=done\x07");
+    let parser = Arc::clone(&app.registry.pane_mut(back).unwrap().parser);
+    let mut busy = parser.lock();
+    app.handle_window_focus_changed(child, true);
+    app.after_dispatch();
+    // The same parse that kept the parser busy brings the second record.
+    busy.advance(b"\x1b]7501;id=second:state=error\x07");
+    drop(busy);
+    app.after_dispatch();
+    let status = parser.lock().program_status();
+    let states: Vec<_> = status.records().map(|record| record.state()).collect();
+    assert_eq!(states, [sonicterm_vt::vt::StatusState::Error]);
+}
+
+/// A key acknowledges every pane it reaches. A broadcast receiver that never had focus and whose
+/// parser was busy ends its record on a later event.
+#[test]
+fn a_key_acknowledges_a_busy_receiver_later() {
+    let (mut app, child, front, _) = two_tabs();
+    feed(&mut app, front, "\x1b]7501;state=done\x07");
+    let parser = Arc::clone(&app.registry.pane_mut(front).unwrap().parser);
+    let busy = parser.lock();
+    let key = crate::app::keyboard_protocol::EncodedKey {
+        bytes: b"x".to_vec(),
+        held: crate::app::keyboard_protocol::HeldKey::Legacy,
+    };
+    app.dispatch_terminal_key_writes(vec![(front, key)], true);
+    drop(busy);
+    assert!(markers(&mut app, child)[0].is_some(), "nothing could end yet");
+    app.after_dispatch();
+    assert_eq!(markers(&mut app, child)[0], None);
+}

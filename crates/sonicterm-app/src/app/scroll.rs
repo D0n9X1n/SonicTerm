@@ -13,7 +13,6 @@
 //! scroll semantics themselves and the host must not synthesize a viewport
 //! shift behind their back.
 
-use super::viewport_anchor::ViewportBaseline;
 use super::App;
 
 impl App {
@@ -29,7 +28,7 @@ impl App {
     ///
     /// Sole writer for wheel + keymap; scrollbar drag writes the
     /// same field via `scrollbar_input::set_active_pane_view_top`. Both pin
-    /// the new top against the eviction count read under the same lock.
+    /// the new top against the eviction count its row was measured at.
     #[doc(hidden)]
     pub fn scroll_pane(&mut self, pane_id: u64, delta_lines: i32) {
         if delta_lines == 0 {
@@ -37,55 +36,20 @@ impl App {
             // scrollbar active, so it is discarded before the parser lock.
             return;
         }
-        let Some(main) = self.main() else {
-            // When: main() has no workspace there is no pane map to resolve
+        let Some(main) = self.main_mut() else {
+            // When: main_mut() has no workspace there is no pane map to resolve
             // pane_id against, so the wheel event is dropped.
             return;
         };
-        let Some(pane) = main.panes.get(&pane_id) else {
+        let Some(pane) = main.panes.get_mut(&pane_id) else {
             // When: panes no longer holds pane_id the pane closed between the
             // wheel event and this lookup, so the scroll is dropped.
             return;
         };
-        // Snapshot scroll metrics under the parser lock. `lock` matches
-        // the scrollbar_input.rs pattern for input-side reads on the main
-        // thread; only render paths are required to use `try_lock`.
-        // We intentionally do NOT use `try_lock` here: dropping a wheel
-        // event because the PTY parser is mid-burst would be a worse UX
-        // than briefly waiting for it.
-        let (live_top, current_view_top, at) = {
-            let parser = crate::app::frame_counters::lock_parser(&pane.parser);
-            let grid = parser.grid();
-            if grid.is_alt() {
-                // When: grid.is_alt() the pane is a full-screen TUI that owns
-                // scroll itself, so the host must not shift its viewport.
-                return;
-            }
-            let live_top = grid.scrollback_len() as u64;
-            let current = pane.resolved_view_top(grid);
-            (live_top, current, ViewportBaseline::of(grid))
-        };
-        let new_view_top: u64 = if delta_lines < 0 {
-            current_view_top.saturating_sub((-(delta_lines as i64)) as u64)
-        } else {
-            // When: delta_lines is positive the view moves toward the live
-            // tail, and min(live_top) stops it passing the newest row.
-            current_view_top.saturating_add(delta_lines as u64).min(live_top)
-        };
-        let Some(main) = self.main_mut() else {
-            // When: main_mut() yields None the pane map cannot be written, so
-            // the snapshot is discarded rather than unwrapped into a panic.
+        if !pane.scroll_view_by(delta_lines) {
+            // When: scroll_view_by refused, the pane is a full-screen TUI that owns
+            // scroll itself, so the host must not shift its viewport.
             return;
-        };
-        if let Some(pane) = main.panes.get_mut(&pane_id) {
-            let top = if new_view_top >= live_top {
-                None
-            } else {
-                // When: new_view_top stays below live_top the pane keeps an
-                // explicit anchor instead of resuming auto-follow.
-                Some(new_view_top)
-            };
-            pane.set_viewport_top_at(at, top);
         }
         // The viewport is pane identity, so the frame plan repaints it without row dirt.
         if let Some(window) = main.window.as_ref() {

@@ -86,7 +86,7 @@ fn screenshot_spec_gdi_waits_for_presentation_and_owns_the_physical_crop() {
     pixels.fill(0);
     let shot = capture.tick(now, &errors, None).unwrap().unwrap();
     assert_eq!((shot.width, shot.height), (2, 1));
-    assert_eq!(shot.rgba, [75, 35, 5, 105, 76, 36, 6, 106]);
+    assert_eq!(shot.into_rgba(), [75, 35, 5, 105, 76, 36, 6, 106]);
     assert!(capture.deadline().is_none());
     assert_eq!(errors.snapshot().admitted_work, 0, "GDI requires no GPU readback");
 }
@@ -121,16 +121,19 @@ fn screenshot_spec_unpads_swizzles_and_clips_without_reading_the_next_row() {
     let mut padded = vec![0xEE; 512];
     padded[..16].copy_from_slice(&tight[..16]);
     padded[256..272].copy_from_slice(&tight[16..]);
-    let whole = rgba_frame(&padded, 4, 2, 256, None, &[]).unwrap();
-    assert_eq!(whole, rgba_frame(&tight, 4, 2, 16, None, &[]).unwrap());
-    assert_eq!((whole.width, whole.height, whole.rgba.len()), (4, 2, 32));
-    assert_eq!(&whole.rgba[..4], &[70, 30, 0, 100]);
-    assert_eq!(&whole.rgba[28..], &[77, 37, 7, 107]);
+    let whole = packed_frame(&padded, 4, 2, 256, None, &[]).unwrap();
+    assert_eq!(whole, packed_frame(&tight, 4, 2, 16, None, &[]).unwrap());
+    assert_eq!((whole.width, whole.height), (4, 2));
+    let rgba = whole.into_rgba();
+    assert_eq!(rgba.len(), 32);
+    assert_eq!(&rgba[..4], &[70, 30, 0, 100]);
+    assert_eq!(&rgba[28..], &[77, 37, 7, 107]);
     let clipped = PaneLayoutSnapshot { origin_x_logical: 3.0, ..pane() };
-    let shot = rgba_frame(&padded, 4, 2, 256, Some(7), &[clipped]).unwrap();
-    assert_eq!((shot.width, shot.height, shot.rgba), (1, 1, vec![77, 37, 7, 107]));
-    assert!(rgba_frame(&tight[..31], 4, 2, 16, None, &[]).is_err());
-    assert!(rgba_frame(&tight, 4, 2, 15, None, &[]).is_err());
+    let shot = packed_frame(&padded, 4, 2, 256, Some(7), &[clipped]).unwrap();
+    assert_eq!((shot.width, shot.height), (1, 1));
+    assert_eq!(shot.into_rgba(), [77, 37, 7, 107]);
+    assert!(packed_frame(&tight[..31], 4, 2, 16, None, &[]).is_err());
+    assert!(packed_frame(&tight, 4, 2, 15, None, &[]).is_err());
 }
 
 // A pending map must advance while the window is completely idle. Only capture ticks run
@@ -194,7 +197,7 @@ fn screenshot_spec_idle_map_progresses_with_only_empty_submits() {
     assert_eq!(capture.request_capture(None, Instant::now(), true, false), Err(CaptureError::Busy));
     let shot = finish_idle(&mut capture, &errors, &fixture);
     assert_eq!((shot.width, shot.height), (2, 1));
-    assert_eq!(shot.rgba, [255, 0, 0, 255].repeat(2));
+    assert_eq!(shot.into_rgba(), [255, 0, 0, 255].repeat(2));
     assert!(errors.snapshot().admitted_work >= 2, "mapped access requires a fresh gate");
 }
 
@@ -284,7 +287,7 @@ fn screenshot_spec_macos_drawn_kitty_image_survives_retained_capture() {
     fixture.queue.submit([encoder.finish()]);
     let errors = DeviceErrorState::new();
     submit(&mut capture, &errors, &fixture, PresentOutcome::Presented);
-    let pixels = finish_idle(&mut capture, &errors, &fixture).rgba;
+    let pixels = finish_idle(&mut capture, &errors, &fixture).into_rgba();
     assert_eq!(&pixels[..4], &[0, 0, 0, 255]);
     let offset = (3 * 16 + 2) * 4;
     assert_eq!(&pixels[offset..offset + 4], &[255, 0, 0, 255]);

@@ -1583,9 +1583,10 @@ because the comparison stopped, keeps its compare step as one class with a
 note; a `timing.json` that disagrees with the run still stops the report. An
 older run without it is read in historical mode: each job's evidence is the
 same-name artifact created inside its window, and its compare step stays one
-class. `--profile core|full|release` chooses the budget; a pull request defaults to
-`core`, and any other run to `release`, which has none. Pass `--profile full`
-for `perf-full`. The last job to finish in an attempt determines the critical
+class. A pull request's own comparison jobs name the profile whose budget applies, and
+any other run is a `release`, which has none; `full` has none either.
+`--profile core|full|release` overrides that. When the jobs name no profile or
+more than one, the report asks for `--profile` and exits 2. The last job to finish in an attempt determines the critical
 path (ties favor `perf-result`). Linux queue time counts even though the
 aggregate does not wait for Linux. A skipped Linux job adds no time.
 

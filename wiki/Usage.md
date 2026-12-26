@@ -168,6 +168,10 @@ finds it. Regex mode matches the raw characters without normalizing the pattern
 or the text; a match that includes a combining mark highlights the cell that
 holds it, and matches that start in the same cell count once.
 
+Text that the terminal wrapped at the right edge is searched as one line, so a match
+can continue on the next row. Every row it covers is highlighted and it counts once.
+A match never crosses a real line break.
+
 Typing, IME commits, and pasting update the selection without scrolling. Enter or
 Down moves forward; Shift+Enter or Up moves backward, wrapping at either end.
 If the selected match is offscreen, the first navigation press reveals it without
@@ -325,7 +329,7 @@ line. A real line break copies as a newline, with trailing spaces trimmed there
 and at the end of the selection. A row stops counting as wrapped, and copies as
 its own line, when an edit changes the last column of the row above it, or when
 a line-feed control, scrolling, an inserted or deleted line, a screen erase, or a
-resize reaches it. Rewriting or erasing the continuation row itself from its first
+change of width reaches it. Rewriting or erasing the continuation row itself from its first
 column keeps the wrap, as xterm and WezTerm do, so a shell that redraws a wrapped
 command line, such as zsh with syntax highlighting, still copies it as one line.
 A wide character that does not fit in the last column wraps early and leaves that

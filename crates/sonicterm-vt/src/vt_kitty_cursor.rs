@@ -80,7 +80,7 @@ impl Parser {
         let performer = &mut self.performer;
         let grid_cols = u32::from(performer.grid.cols);
         let start_row = u32::from(performer.grid.cursor.row);
-        let mut col = u32::from(performer.physical_cursor_col()).saturating_add(cols);
+        let mut col = u32::from(performer.grid.physical_cursor_col()).saturating_add(cols);
         let mut row = start_row.saturating_add(rows.saturating_sub(1));
         if col >= grid_cols && wrap {
             // The move passes the right edge, so the cursor wraps to the next row's start.

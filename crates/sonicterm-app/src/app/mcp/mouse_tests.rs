@@ -601,3 +601,25 @@ fn mcp_input_mouse_resize_wakes_after_pointer_delivery() {
         }
     }
 }
+
+/// Agent notches move their full distance and leave the user's trackpad gesture over another pane
+/// as it was: the next small motion there still adds to that gesture.
+#[test]
+fn mcp_input_mouse_wheel_leaves_the_users_gesture_alone() {
+    let mut fixture = Fixture::new(false);
+    fixture.feed(b"\x1b[?1049h");
+    let user_pane = fixture.pane + 1000;
+    let nudge = |fixture: &mut Fixture| {
+        fixture.app.interaction.wheel.travel(
+            MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(0.0, -1.0)),
+            winit::event::TouchPhase::Moved,
+            16.0,
+            (user_pane, crate::app::window_event::WheelRoute::LocalScrollback),
+            Instant::now(),
+        )
+    };
+    assert_eq!(nudge(&mut fixture), 1, "the gesture's first motion answers");
+    let writes = send(&mut fixture, json!([wheel(-1), wheel(-1)]));
+    assert_eq!(writes, vec![(fixture.pane, b"\x1b[B".repeat(3)); 2]);
+    assert_eq!(nudge(&mut fixture), 0, "the same gesture goes on");
+}

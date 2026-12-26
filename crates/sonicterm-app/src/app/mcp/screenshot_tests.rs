@@ -13,8 +13,9 @@ use crate::app::mcp::{jsonrpc, tools_read, Caller, LoopCall, LoopReply, LoopRequ
 
 const BASE64_LIMIT: usize = 560 * 1024;
 
+/// A frame of one color, RGBA (236, 34, 12, 255), as the renderer delivers it.
 fn solid(width: u32, height: u32) -> Pixels {
-    Pixels { width, height, rgba: [236, 34, 12, 255].repeat((width * height) as usize) }
+    Pixels { width, height, bgra: [12, 34, 236, 255].repeat((width * height) as usize) }
 }
 
 // Seeded high-entropy pixels make the byte limit, not a compressor-specific byte count,
@@ -22,7 +23,7 @@ fn solid(width: u32, height: u32) -> Pixels {
 fn noise(side: u32) -> Pixels {
     let mut pixels = solid(side, side);
     let mut seed = 0x5354_1234_u32;
-    for byte in &mut pixels.rgba {
+    for byte in &mut pixels.bgra {
         seed ^= seed << 13;
         seed ^= seed >> 17;
         seed ^= seed << 5;
@@ -84,7 +85,7 @@ fn worker_reply(
             let delivered = answer(&shared, &request);
             if let LoopReply::Screenshot(pixels) = &delivered {
                 // A successful loop reply carries tight pixels, not a pre-encoded image.
-                assert_eq!(pixels.rgba.len(), (pixels.width * pixels.height * 4) as usize);
+                assert_eq!(pixels.bgra.len(), (pixels.width * pixels.height * 4) as usize);
             }
             let _ = request.reply.try_send(delivered);
             let result = worker.join().unwrap();
@@ -145,9 +146,9 @@ fn screenshot_spec_worker_returns_one_png_and_text_at_the_requested_size() {
 #[test]
 fn screenshot_spec_downscales_portrait_and_preserves_small_rgba() {
     let _ = png(&encode(solid(256, 512), 256, BASE64_LIMIT), (128, 256));
-    let rgba = vec![3, 7, 251, 13, 20, 40, 60, 255];
-    let result = encode(Pixels { width: 2, height: 1, rgba: rgba.clone() }, 1600, BASE64_LIMIT);
-    assert_eq!(png(&result, (2, 1)).into_raw(), rgba);
+    let bgra = vec![251, 7, 3, 13, 60, 40, 20, 255];
+    let result = encode(Pixels { width: 2, height: 1, bgra }, 1600, BASE64_LIMIT);
+    assert_eq!(png(&result, (2, 1)).into_raw(), [3, 7, 251, 13, 20, 40, 60, 255]);
 }
 
 // A noisy 640 square cannot fit at native size. Halving once fits; the byte bound is

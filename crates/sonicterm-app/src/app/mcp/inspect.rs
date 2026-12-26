@@ -82,8 +82,9 @@ pub(super) fn call(shared: &McpShared, arguments: &Value, scope: &CallScope) -> 
         return tool_result("Parser busy", json!({"pane_id":pane_id.to_string(),"busy":true}));
     };
     let grid = parser.grid();
-    let (cols, rows, cursor, alt, wrap) =
-        (grid.cols, grid.rows, grid.cursor, grid.is_alt(), grid.autowrap());
+    let (cols, rows, cursor_row, alt, wrap) =
+        (grid.cols, grid.rows, grid.cursor.row, grid.is_alt(), grid.autowrap());
+    let cursor_col = grid.physical_cursor_col();
     let request = parser.cursor_request();
     let visible = parser.cursor_visible();
     let cell_px = parser.cell_pixel_size();
@@ -125,7 +126,7 @@ pub(super) fn call(shared: &McpShared, arguments: &Value, scope: &CallScope) -> 
             "pane_id":pane_id.to_string(),"busy":false,"title":title,"size":{"cols":cols,"rows":rows},
             "cell_px":cell_px.map(|(width,height)|json!({"width":width,"height":height})),
             "pixels":cell_px.map(|(width,height)|json!({"width":u64::from(width)*u64::from(cols),"height":u64::from(height)*u64::from(rows)})),
-            "cursor":{"row":cursor.row,"col":cursor.col,"visible":visible,"shape":shape,"blink":blink},
+            "cursor":{"row":cursor_row,"col":cursor_col,"visible":visible,"shape":shape,"blink":blink},
             "mouse_tracking":tracking,"mouse_format":format,"alt_screen":alt,"auto_wrap":wrap,"focus_reporting":focus,"bracketed_paste":paste,
             "kitty_keyboard_flags":flags,"synchronized_output":sync,"images_busy":images.is_none(),"images":[],"truncated":false
         }),

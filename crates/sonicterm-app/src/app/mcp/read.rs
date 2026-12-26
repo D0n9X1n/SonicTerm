@@ -176,15 +176,50 @@ pub(crate) struct ReadLine {
     pub(crate) cut: bool,
 }
 
-/// Rows a read covers, oldest to newest, and where the newest one ends.
+/// Rows a read covers, oldest to newest, and where the oldest starts and the newest ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RowSpan {
     /// The oldest row, absolute.
     pub(crate) start: u64,
+    /// The first cell of `start` to read.
+    pub(crate) first_col: u16,
     /// The newest row, absolute and inclusive.
     pub(crate) last: u64,
     /// Cells of `last` to read; `None` reads the whole row.
     pub(crate) last_cols: Option<u16>,
+}
+
+impl RowSpan {
+    /// The output of a command on `grid`: from `start`, C's row and column, to `end`, D's; `None`
+    /// when it is empty. A C whose row left history starts at the oldest kept row, so the output
+    /// that survives is still read.
+    pub(crate) fn of_output(
+        grid: &Grid,
+        start: Option<(u64, u16)>,
+        end: (u64, u16),
+    ) -> Option<Self> {
+        let (end_row, end_col) = end;
+        // D at column 0 opens an empty row that holds none of the output.
+        let last = end_row.checked_sub(u64::from(end_col == 0))?;
+        let last_cols = (end_col > 0).then_some(end_col);
+        let (mut start, mut first_col) = start.unwrap_or((0, 0));
+        if first_col > 0 {
+            // D at column 0 sits on the row below `last`, so it bounds no cell of `last` itself.
+            let limit = last_cols.filter(|_| start == last).map_or(usize::MAX, usize::from);
+            let blank = grid.row_at_abs(start).is_some_and(|row| {
+                let rest = row_cells_text_from(row, usize::from(first_col), limit, 0);
+                rest.text.is_empty() && !rest.cut
+            });
+            let wraps = start < last
+                && grid.row_at_abs(start + 1).is_some_and(|row| row.soft_wrapped_from_previous());
+            if blank && !wraps {
+                // Only the line break that ended the typed command follows C on its row, so the
+                // output starts on the next one, or there is none.
+                (start, first_col) = (start + 1, 0);
+            }
+        }
+        (start <= last).then_some(Self { start, first_col, last, last_cols })
+    }
 }
 
 /// What a read copied out of the pane.
@@ -241,7 +276,7 @@ pub(crate) fn read_pane(entry: &PaneEntry, mode: ReadMode, limits: ReadLimits) -
 /// Copy `mode` out of `grid` within `limits`; the caller holds the parser.
 pub(crate) fn snapshot(grid: &Grid, mode: ReadMode, limits: ReadLimits) -> ReadSnapshot {
     let mut snapshot = ReadSnapshot {
-        cursor: (grid.cursor.row, grid.cursor.col),
+        cursor: (grid.cursor.row, grid.physical_cursor_col()),
         alt_screen: grid.is_alt(),
         size: (grid.cols, grid.rows),
         oldest_row: Some(grid.row_token(0)),
@@ -255,7 +290,7 @@ pub(crate) fn snapshot(grid: &Grid, mode: ReadMode, limits: ReadLimits) -> ReadS
         ReadMode::Screen => {
             let first = grid.scrollback_len() as u64;
             let last = first + u64::from(grid.rows).saturating_sub(1);
-            let span = RowSpan { start: first, last, last_cols: None };
+            let span = RowSpan { start: first, first_col: 0, last, last_cols: None };
             let walk = Walk {
                 join_wraps: false,
                 skip_blank_tail: false,
@@ -265,7 +300,7 @@ pub(crate) fn snapshot(grid: &Grid, mode: ReadMode, limits: ReadLimits) -> ReadS
             collect_rows(grid, span, walk, &mut budget).fill(&mut snapshot);
         }
         ReadMode::Tail => {
-            let span = RowSpan { start: 0, last: newest_abs(grid), last_cols: None };
+            let span = RowSpan { start: 0, first_col: 0, last: newest_abs(grid), last_cols: None };
             collect_rows(grid, span, tail, &mut budget).fill(&mut snapshot);
         }
         ReadMode::History { before } | ReadMode::Search { before } => {
@@ -287,7 +322,7 @@ pub(crate) fn snapshot(grid: &Grid, mode: ReadMode, limits: ReadLimits) -> ReadS
                         ..tail
                     };
                     let last = last + u64::from(overlap);
-                    let span = RowSpan { start: 0, last, last_cols: None };
+                    let span = RowSpan { start: 0, first_col: 0, last, last_cols: None };
                     collect_rows(grid, span, walk, &mut budget).fill(&mut snapshot);
                 }
             }
@@ -299,17 +334,12 @@ pub(crate) fn snapshot(grid: &Grid, mode: ReadMode, limits: ReadLimits) -> ReadS
                 snapshot.exit_code = span.exit_code;
                 snapshot.output_truncated = span.output_truncated;
                 // The span indexes the primary screen, which is saved away while `is_alt`.
-                // D at column 0 opens an empty row that holds none of the output.
-                let last =
-                    span.end_row.and_then(|row| row.checked_sub(u64::from(span.end_col == 0)));
-                let last_cols = (span.end_col > 0).then_some(span.end_col);
-                // A C row that left history leaves the oldest kept row as the start, so the
-                // surviving output is still returned, marked `output_truncated`.
-                let start = span.output_start_row.unwrap_or(0);
-                let rows = last.map(|last| (start, last)).filter(|(start, last)| start <= last);
-                if let Some((start, last)) = rows {
-                    let rows = RowSpan { start, last, last_cols };
-                    let primary = grid.primary_screen();
+                let primary = grid.primary_screen();
+                let start = span.output_start_row.map(|row| (row, span.output_start_col));
+                let rows = span
+                    .end_row
+                    .and_then(|row| RowSpan::of_output(primary, start, (row, span.end_col)));
+                if let Some(rows) = rows {
                     let walk = Walk { skip_blank_tail: false, ..tail };
                     collect_rows(primary, rows, walk, &mut budget).fill(&mut snapshot);
                 }
@@ -480,7 +510,9 @@ fn collect_rows(grid: &Grid, span: RowSpan, walk: Walk, budget: &mut Budget) -> 
             // When: this is context or an additional row, reserve the pending text and its newline.
             budget.bytes.saturating_sub(pending_bytes + 1)
         };
-        let copy = row_cells_text_capped(row, width, room);
+        let first_col = usize::from(span.first_col);
+        let from = if abs == span.start { first_col } else { 0 };
+        let copy = row_cells_text_from(row, from, width, room);
         if context_row && (copy.cut || copy.text.len() + copy.trailing_blanks + 1 > budget.bytes) {
             // When: the context row exhausts the byte budget, discard it so older owned rows advance.
             // shortcut: overlap is omitted when its row leaves no byte room for an owned row.

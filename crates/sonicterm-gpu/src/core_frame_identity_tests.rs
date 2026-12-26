@@ -626,6 +626,20 @@ fn mixed_scrolled_back_edit_invalidates_both_rows_and_damages_one_slot() {
     assert_eq!(surviving_cached_rows(&plan), [102, 108], "quad cache");
 }
 
+/// After a full row the cursor stands on the last character, covering both halves of a wide one,
+/// until the next character wraps.
+#[test]
+fn a_cursor_waiting_to_wrap_covers_the_last_character() {
+    for (last, columns) in [("cd", (3, 1)), ("\u{4e2d}", (2, 2))] {
+        let mut grid = Grid::new(4, 2);
+        for character in "ab".chars().chain(last.chars()) {
+            grid.put_char(character, Color::Default, Color::Default, CellFlags::empty());
+        }
+        assert!(grid.pending_wrap());
+        assert_eq!(terminal_cursor_columns((&grid).into()), columns, "{last}");
+    }
+}
+
 /// The cursor is drawn when the view is live and hidden when it is scrolled back, even by
 /// three rows of a 24-row view that still displays the cursor's live row 5 at slot 8: the
 /// cursor follows the live top, not whether its row is in the viewport.

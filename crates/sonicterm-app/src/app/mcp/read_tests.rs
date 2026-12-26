@@ -214,3 +214,30 @@ fn limits_are_clamped() {
         ReadLimits { lines: 1, bytes: MAX_BYTES }
     );
 }
+
+/// After a row is filled exactly the reported cursor is on its last cell, and reading it leaves the
+/// next character to wrap.
+#[test]
+fn a_read_reports_the_cell_the_cursor_is_on() {
+    let pane = entry(4, 2);
+    pane.parser.lock().advance(b"abcd");
+    for _ in 0..2 {
+        let read = read_pane(&pane, ReadMode::Screen, ReadLimits::clamped(None, None));
+        assert_eq!(read.cursor, (0, 3));
+    }
+    pane.parser.lock().advance(b"Z");
+    assert_eq!(pane.parser.lock().grid().row(1)[0].ch, 'Z');
+}
+
+/// A wrapped line reads as one line after its pane grew or shrank in height.
+#[test]
+fn a_height_change_keeps_a_wrapped_line_whole() {
+    let entry = entry(4, 3);
+    entry.parser.lock().advance(b"abcdef");
+    for rows in [3, 6, 2] {
+        entry.parser.lock().resize(4, rows);
+        let read = read_pane(&entry, ReadMode::Tail, ReadLimits::clamped(None, None));
+        let lines: Vec<&str> = read.lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(lines, ["abcdef"], "at {rows} rows");
+    }
+}

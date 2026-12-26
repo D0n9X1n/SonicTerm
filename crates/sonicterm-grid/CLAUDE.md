@@ -24,9 +24,14 @@ cargo test -p sonicterm-grid
 - `size_generation` advances exactly when `resize` changes the bounded rows or
   columns. Callers holding cell addresses across a resize compare it rather than
   re-check addressability, which a resize can satisfy with different content.
+- `cursor.col == cols` means a wrap is pending. Read a column for display or an edit through
+  `physical_cursor_col`. No EL or ED clears the pending wrap, and EL 0 and ED 0 keep that last
+  character.
+- A height-only resize keeps every wrap mark and makes no resize pass over history; only the memory
+  budget's own compaction may visit it.
 - `Line::soft_wrapped_from_previous` is incoming logical-line provenance. Set it
   only on an actual margin wrap; hard linefeeds, scrolling, inserted or deleted
-  lines, whole-row screen erases, recycled rows, resize, `row_mut`, and uncertain
+  lines, whole-row screen erases, recycled rows, a width change, `row_mut`, and uncertain
   row surgery clear affected boundaries conservatively. As in xterm and WezTerm,
   only the wrapping row's last column carries the continuation:
   `revoke_successor_wrap` runs only when an edit changes that column (a write

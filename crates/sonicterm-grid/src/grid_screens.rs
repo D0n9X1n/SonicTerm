@@ -126,7 +126,7 @@ impl Grid {
                 // One pass resizes and restamps history; no wrap is cleared here, so a pass that
                 // changed only the height leaves history untouched.
                 let seq = self.content_seq.saturating_add(1).min(MAX_LINE_CONTENT_SEQ);
-                Self::fused_history_pass(&mut self.scrollback, Some(cols as usize), seq);
+                Self::fused_history_pass(&mut self.scrollback, usize::from(cols), seq);
                 if !self.scrollback.is_empty() {
                     // The pass stamped history with `seq`; claim it.
                     self.content_seq = seq;
@@ -182,7 +182,7 @@ impl Grid {
         for row in &mut self.visible {
             row.resize_to_cols(cols);
         }
-        let history_cols = (cols != self.cols).then_some(cols as usize);
+        let cols_changed = cols != self.cols;
         if rows > self.rows {
             for _ in self.rows..rows {
                 self.visible.push_back(make_row(cols));
@@ -198,11 +198,14 @@ impl Grid {
         self.dirty_rows.resize(rows as usize, true);
         self.dirty_stamps.resize(rows as usize, 0);
         self.row_content_seq.resize(rows as usize, self.content_seq);
-        // One pass over history clears every wrap boundary and, on a column change, resizes each
-        // row and restamps it. It runs after the drain, so evicted rows are never walked, and after
-        // the row metadata matches the new height. Matching padding widens a trim in constant time;
-        // a different pad can keep a short prefix and its fill compact as runs.
-        self.clear_soft_wraps_and_resize_history(history_cols);
+        if cols_changed {
+            // One pass over history clears every wrap boundary, resizes each row and restamps it. It
+            // runs after the drain, so evicted rows are never walked, and after the row metadata
+            // matches the new height. Matching padding widens a trim in constant time; a different
+            // pad can keep a short prefix and its fill compact as runs. A new height moves no row
+            // away from the one above it, so every wrap boundary stands and history is not walked.
+            self.clear_soft_wraps_and_resize_history(usize::from(cols));
+        }
         self.mark_all();
         self.content_changed_all();
         if let Some(alt) = self.alt_screen.as_mut() {

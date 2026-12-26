@@ -238,7 +238,10 @@ fn pixel_motion_reports_each_pixel_and_drops_only_an_identical_report() {
         flush_all(&mut app);
     }
     app.main_mut().unwrap().modifiers = ModifiersState::empty();
-    app.handle_main_mouse_wheel(MouseScrollDelta::LineDelta(0.0, 1.0));
+    app.handle_main_mouse_wheel(
+        MouseScrollDelta::LineDelta(0.0, 1.0),
+        winit::event::TouchPhase::Moved,
+    );
     assert_eq!(
         admitted(&submitted),
         [

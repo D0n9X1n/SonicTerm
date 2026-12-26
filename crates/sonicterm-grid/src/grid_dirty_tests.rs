@@ -222,7 +222,7 @@ fn every_dirty_mutation_advances_the_dirty_generation_and_clearing_does_not() {
         grid.clear_soft_wraps_in_visible_range(0, 6)
     });
     advances("clear_soft_wraps_and_resize_history", &mut wrapped(), &|grid| {
-        grid.clear_soft_wraps_and_resize_history(None)
+        grid.clear_soft_wraps_and_resize_history(8)
     });
     advances("resize", &mut clean(), &|grid| grid.resize(8, 4));
     let mut alternate = clean();

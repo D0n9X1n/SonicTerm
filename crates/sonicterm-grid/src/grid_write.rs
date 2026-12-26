@@ -377,8 +377,7 @@ impl Grid {
 
     /// Move the cursor one column to the left (does not erase).
     pub fn backspace(&mut self) {
-        self.clear_pending_wrap();
-        self.cursor.col = self.cursor.col.saturating_sub(1);
+        self.cursor.col = self.settle_cursor().col.saturating_sub(1);
         let row = self.cursor.row;
         self.mark_row(row);
         self.bump();

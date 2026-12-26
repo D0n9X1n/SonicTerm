@@ -65,6 +65,7 @@ impl McpShared {
             closed: Arc::new(AtomicBool::new(false)),
             // A notice reads no pane, so the session it carries is never checked.
             session: AgentSessionId::next(),
+            claim: super::RequestClaim::default(),
             reply,
         });
         let _ = self.wake();

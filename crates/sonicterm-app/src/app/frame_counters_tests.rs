@@ -414,7 +414,7 @@ pub(super) const PANE_PARSER_LOCKS: &[(&str, usize)] = &[
     // The About pane's column count, read for its layout and for the resize check, and its text feed.
     ("app/about_window.rs", 3),
     ("app/child_tabs.rs", 1),
-    ("app/child_window.rs", 2),
+    ("app/child_window.rs", 1),
     ("app/config_apply.rs", 1),
     ("app/keymap_dispatch/explicit_source.rs", 1),
     // The report pane's theme seed at creation, and the report feed that replaces its text.
@@ -428,10 +428,9 @@ pub(super) const PANE_PARSER_LOCKS: &[(&str, usize)] = &[
     ("app/pane_target.rs", 1),
     // OSC 7501: a focus or key acknowledgment, and a child exit, end records and read the summary.
     ("app/program_state.rs", 2),
-    ("app/mcp/control_loop.rs", 2),
+    ("app/mcp/control_loop.rs", 1),
     // run_command's start: the prompt check and pin, and the unpin after a refused write, both bounded.
     ("app/mcp/run.rs", 2),
-    ("app/scroll.rs", 1),
     // Handing a new pane's parser the shell token its shell was given.
     ("app/shell_token.rs", 1),
     ("app/search_handle.rs", 1),
@@ -441,8 +440,8 @@ pub(super) const PANE_PARSER_LOCKS: &[(&str, usize)] = &[
     ("app/spawn_pane.rs", 2),
     // Explicit icon reload reads each generated tab's active-pane title metadata.
     ("app/tab_icon_reload.rs", 1),
-    ("app/viewport_anchor.rs", 1),
-    ("app/window_keyboard.rs", 2),
+    ("app/viewport_anchor.rs", 2),
+    ("app/window_keyboard.rs", 1),
 ];
 
 /// The only functions allowed a plain parser lock: the VT worker's own section, which runs off

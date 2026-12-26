@@ -258,6 +258,11 @@ impl App {
             // `deadline` passed, the request is dropped unrun.
             return LoopReply::Refused("revoked", "the request was dropped before it ran".into());
         }
+        if !request.claim.start() {
+            // When: `start` lost to the waiting connection, which gave up after the checks above, its
+            // client was told nothing ran, so nothing may.
+            return LoopReply::Refused("revoked", "the request was dropped before it ran".into());
+        }
         let access = shared.access(request.session);
         // Read tools see only the panes the session's `"agent"` scope reaches under
         // `read = "agent"`; the creator is SonicTerm's own record, so nothing a client sends widens it.
@@ -490,3 +495,7 @@ thread_local! {
 #[cfg(test)]
 #[path = "lifecycle_tests.rs"]
 mod lifecycle_tests;
+
+#[cfg(test)]
+#[path = "lifecycle_claim_tests.rs"]
+mod lifecycle_claim_tests;

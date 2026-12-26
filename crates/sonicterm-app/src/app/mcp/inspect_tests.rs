@@ -289,3 +289,16 @@ fn inspect_parser_busy_withholds_unread_metadata() {
     drop(held);
     assert_eq!(success(&inspect(&mut fixture))["title"], "busy title");
 }
+
+/// After a row is filled exactly the reported cursor is on its last cell, and inspecting leaves the
+/// next character to wrap.
+#[test]
+fn inspect_reports_the_cell_the_cursor_is_on() {
+    let mut fixture = Fixture::new();
+    let parser = fixture.parser();
+    parser.lock().resize(4, 2);
+    fixture.output(b"abcd");
+    assert_eq!(success(&inspect(&mut fixture))["cursor"]["col"], 3);
+    fixture.output(b"Z");
+    assert_eq!(parser.lock().grid().row(1)[0].ch, 'Z');
+}

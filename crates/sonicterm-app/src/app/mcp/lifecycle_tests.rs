@@ -17,7 +17,7 @@ use crate::app::media::InlineMediaPool;
 use crate::app::window_state::window_redraw_requests;
 
 /// An App on private pools, as unit tests build one.
-fn test_app() -> App {
+pub(super) fn test_app() -> App {
     App::new(Theme::default(), Config::default(), Keymap::default())
         .with_capture_staging_pool(CaptureStagingPool::new())
         .with_inline_media_pool(InlineMediaPool::new())
@@ -450,7 +450,7 @@ fn local_view_coalesced_notice_after_reparent_or_aba_retries_only_fresh_demand()
 
 /// Install a running server with `config` and a placeholder endpoint, without binding anything,
 /// and make the App's config agree with it.
-fn install_server(app: &mut App, config: McpConfig) -> Arc<McpShared> {
+pub(super) fn install_server(app: &mut App, config: McpConfig) -> Arc<McpShared> {
     let shared = McpShared::new(config.control, None);
     app.config.mcp = config;
     let owner = app.register_mcp_owner();
@@ -467,12 +467,12 @@ fn install_server(app: &mut App, config: McpConfig) -> Arc<McpShared> {
 }
 
 /// The `[mcp]` values with the server on at `control`.
-fn enabled(control: McpControl) -> McpConfig {
+pub(super) fn enabled(control: McpControl) -> McpConfig {
     McpConfig { enabled: true, control, ..McpConfig::default() }
 }
 
 /// A queued `ListPanes` request with this admitting `generation` and `deadline`.
-fn request(
+pub(super) fn request(
     generation: u64,
     deadline: Instant,
     closed: bool,
@@ -484,13 +484,14 @@ fn request(
         deadline,
         closed: Arc::new(AtomicBool::new(closed)),
         session: crate::app::mcp::agents::AgentSessionId::next(),
+        claim: crate::app::mcp::RequestClaim::default(),
         reply,
     };
     (request, answer)
 }
 
 /// The reply's refusal code, or `None` when the request ran.
-fn refusal(reply: &LoopReply) -> Option<&'static str> {
+pub(super) fn refusal(reply: &LoopReply) -> Option<&'static str> {
     match reply {
         LoopReply::Refused(code, _) => Some(code),
         _ => None,
@@ -616,6 +617,7 @@ fn a_missing_pane_is_gone() {
         deadline: std::time::Instant::now() + Duration::from_secs(5),
         closed: Arc::new(AtomicBool::new(false)),
         session: crate::app::mcp::agents::AgentSessionId::next(),
+        claim: crate::app::mcp::RequestClaim::default(),
         reply,
     });
     app.drain_mcp_requests();
@@ -875,6 +877,7 @@ fn an_out_of_scope_refusal_names_the_fix() {
         deadline: std::time::Instant::now() + Duration::from_secs(5),
         closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         session: crate::app::mcp::agents::AgentSessionId::next(),
+        claim: crate::app::mcp::RequestClaim::default(),
         reply,
     });
     app.drain_mcp_requests();
@@ -962,6 +965,7 @@ fn a_requeued_request_that_expired_or_was_revoked_never_runs() {
             deadline,
             closed: Arc::new(AtomicBool::new(false)),
             session: shared.sessions.open(),
+            claim: crate::app::mcp::RequestClaim::default(),
             reply,
         };
         (request, answer)

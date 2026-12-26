@@ -78,7 +78,10 @@ impl App {
         let cursor = {
             let guard = crate::app::frame_counters::lock_parser(&pane.parser);
             let grid = guard.grid();
-            (grid.cursor.col as usize, grid.scrollback_len() + grid.cursor.row as usize)
+            (
+                usize::from(grid.physical_cursor_col()),
+                grid.scrollback_len() + grid.cursor.row as usize,
+            )
         };
         let state = Some(sonicterm_ui::copy_mode::CopyModeState::read_only_at(cursor));
         match kind {

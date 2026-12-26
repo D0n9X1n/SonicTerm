@@ -433,36 +433,40 @@ fn pointer_modes_round_trip_every_combination() {
     ];
     for tracking in trackings {
         for format in formats {
-            for flag_bits in 0u8..4 {
+            for flag_bits in 0u8..8 {
                 let modes =
-                    PointerModes::new(tracking, format, flag_bits & 1 != 0, flag_bits & 2 != 0);
+                    PointerModes::new(tracking, format, flag_bits & 1 != 0, flag_bits & 2 != 0)
+                        .with_focus_reporting(flag_bits & 4 != 0);
                 let decoded = PointerModes::from_bits(modes.bits());
                 assert_eq!(decoded, modes);
                 assert_eq!(decoded.tracking(), tracking);
                 assert_eq!(decoded.format(), format);
                 assert_eq!(decoded.is_alt(), flag_bits & 1 != 0);
                 assert_eq!(decoded.application_cursor(), flag_bits & 2 != 0);
+                assert_eq!(decoded.focus_reporting(), flag_bits & 4 != 0);
             }
         }
     }
-    // The documented layout: tracking in bits 0-1, format in bits 2-4, alt bit 5, app cursor bit 6.
+    // The documented layout: tracking in bits 0-1, format in bits 2-4, alt bit 5, app cursor bit 6,
+    // focus reporting bit 7.
     let all = PointerModes::new(MouseTracking::AnyMotion, MouseFormat::SgrPixels, true, true);
     assert_eq!(all.bits(), 0b0111_0011);
+    assert_eq!(all.with_focus_reporting(true).bits(), 0b1111_0011);
     assert_eq!(PointerModes::new(MouseTracking::Button, MouseFormat::X10, false, false).bits(), 1);
 }
 
-/// The parser's pointer snapshot follows tracking, SGR, alternate-screen and DECCKM
+/// The parser's pointer snapshot follows tracking, SGR, alternate-screen, DECCKM and focus-report
 /// changes, and RIS clears all of them, so publishing it after a batch is complete.
 #[test]
 fn pointer_input_snapshot_follows_mode_changes() {
     let mut parser = Parser::new(Grid::new(8, 2));
     assert_eq!(parser.pointer_input_snapshot(), 0);
 
-    parser.advance(b"\x1b[?1003h\x1b[?1016h\x1b[?1049h\x1b[?1h");
+    parser.advance(b"\x1b[?1003h\x1b[?1016h\x1b[?1049h\x1b[?1h\x1b[?1004h");
     let modes = PointerModes::from_bits(parser.pointer_input_snapshot());
     assert_eq!(modes.tracking(), MouseTracking::AnyMotion);
     assert_eq!(modes.format(), MouseFormat::SgrPixels);
-    assert!(modes.is_alt() && modes.application_cursor());
+    assert!(modes.is_alt() && modes.application_cursor() && modes.focus_reporting());
 
     parser.advance(b"\x1b[?1049l\x1b[?1016l");
     let modes = PointerModes::from_bits(parser.pointer_input_snapshot());

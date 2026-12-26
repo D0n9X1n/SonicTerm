@@ -91,7 +91,7 @@ pub(crate) mod tools_read;
 
 pub(crate) use lifecycle::McpServer;
 use loop_call::wait_reply;
-pub(crate) use loop_call::{LoopCall, LoopReply};
+pub(crate) use loop_call::{LoopCall, LoopReply, RequestClaim};
 
 /// The default limit on connections served at once (`[mcp] max_connections`).
 pub(crate) const MAX_CONNECTIONS: usize = sonicterm_cfg::config::DEFAULT_MCP_CONNECTIONS as usize;
@@ -179,6 +179,8 @@ pub(crate) struct LoopRequest {
     pub(crate) closed: Arc<AtomicBool>,
     /// The agent session that asked, whose `"agent"` scopes the loop applies.
     pub(crate) session: agents::AgentSessionId,
+    /// Decides once, between the loop and the waiting connection, whether the request runs.
+    pub(crate) claim: RequestClaim,
     /// Where the answer goes; the loop only `try_send`s.
     pub(crate) reply: SyncSender<LoopReply>,
 }
@@ -414,20 +416,23 @@ impl McpShared {
         }
         let screenshot = matches!(call, LoopCall::Screenshot { .. });
         let (reply, answer) = sync_channel(1);
+        let claim = RequestClaim::default();
         let request = LoopRequest {
             call,
             generation: scope.generation,
             deadline,
             closed: Arc::clone(closed),
             session: scope.session,
+            claim: claim.clone(),
             reply,
         };
         self.inbox.lock().push(request);
-        if !self.wake() {
-            // When: `wake` could not reach the event loop, nothing will answer the request.
+        if !self.wake() && claim.cancel() {
+            // When: `wake` could not reach the event loop and `cancel` won, the request never runs.
             return LoopReply::Refused("unavailable", "SonicTerm's event loop is gone".into());
         }
-        wait_reply(&answer, deadline, closed, screenshot)
+        let claim = (!screenshot).then_some(&claim);
+        wait_reply(&answer, deadline, closed, claim)
     }
 
     /// Wake the event loop once for a burst of requests; `false` when the loop is gone.

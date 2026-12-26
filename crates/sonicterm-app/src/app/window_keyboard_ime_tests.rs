@@ -124,7 +124,9 @@ fn source_focus_cleanup_preserves_peer_state_and_report_destinations() {
             ModifiersState::empty(),
             false,
         );
-        window.panes[&active].parser.lock().advance(b"\x1b[?1004h");
+        let pane = &window.panes[&active];
+        pane.parser.lock().advance(b"\x1b[?1004h");
+        pane.__test_publish_input_modes(&pane.parser.lock());
         app.registry.windows.get_mut(&other).unwrap().ime.handle_preedit("peer", None);
         app.registry.frontmost_window = Some(other);
         app.__test_enable_pty_write_log();
@@ -592,4 +594,28 @@ fn real_pty_refused_native_key_records_key_not_sent() {
         app.__test_input_record(main_id),
         Some(sonicterm_ui::status_line::InputState::KeyNotSent)
     );
+}
+
+/// A focus change reads the pane's published modes, so a pane whose parser is busy neither delays
+/// it nor changes what it reports, in the order the changes happened.
+#[test]
+fn a_focus_change_never_waits_for_a_busy_parser() {
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    let pane = app.__test_seed_tab("main");
+    let main = app.registry.main_window_id.unwrap();
+    let parser = std::sync::Arc::clone(&app.main().unwrap().panes[&pane].parser);
+    for reporting in [false, true] {
+        parser.lock().advance(if reporting { b"\x1b[?1004h" } else { b"\x1b[?1004l" });
+        app.main().unwrap().panes[&pane].__test_publish_input_modes(&parser.lock());
+        app.__test_enable_pty_write_log();
+        // This thread holds the lock across the calls, so any wait for it would never end.
+        let held = parser.lock();
+        for focused in [true, false, true] {
+            app.handle_window_focus_changed(main, focused);
+        }
+        drop(held);
+        let reports = [b"\x1b[I", b"\x1b[O", b"\x1b[I"].map(|bytes| (pane, bytes.to_vec()));
+        let expected = if reporting { reports.to_vec() } else { Vec::new() };
+        assert_eq!(app.__test_drain_pty_writes(), expected);
+    }
 }

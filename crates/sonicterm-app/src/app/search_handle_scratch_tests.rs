@@ -101,11 +101,5 @@ fn search_literal_scratch_keeps_expanding_fold_and_wide_spans() {
     assert_eq!(search.work().full_scans, before.full_scans);
     assert_eq!(search.work().matcher_builds, before.matcher_builds);
     assert_eq!(search.matches, find_in_grid(parser.grid(), &search.query, false));
-    assert_eq!(
-        search.matches,
-        [
-            MatchRange { row: 1, col_start: 35, col_end: 39 },
-            MatchRange { row: 2, col_start: 0, col_end: 4 },
-        ]
-    );
+    assert_eq!(search.matches, [MatchRange::on_row(1, 35, 39), MatchRange::on_row(2, 0, 4),]);
 }

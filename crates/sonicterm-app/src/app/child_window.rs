@@ -305,12 +305,17 @@ impl App {
             WindowEvent::CursorMoved { position, .. } => {
                 self.handle_child_cursor_moved(win_id, position)
             }
-            WindowEvent::MouseWheel { delta, .. } => Self::handle_child_mouse_wheel(
-                child,
-                delta,
-                &self.event_loop_proxy,
-                self.config.appearance.scrollbar,
-            ),
+            WindowEvent::MouseWheel { delta, phase, .. } => {
+                let input = Self::handle_child_mouse_wheel(
+                    child,
+                    &mut self.interaction.wheel,
+                    (delta, phase),
+                    self.config.appearance.scrollbar,
+                );
+                if let Some((pane_id, bytes)) = input {
+                    self.write_to_pane(pane_id, bytes, super::PtyInputSource::Wheel);
+                }
+            }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 self.handle_child_left_mouse_input(event_loop, win_id, state);
                 if state == ElementState::Released {
@@ -370,39 +375,15 @@ pub(super) fn scroll_child_pane(
         // the view nowhere and nothing needs marking dirty.
         return;
     }
-    let Some(pane) = child.panes.get(&pane_id) else {
+    let Some(pane) = child.panes.get_mut(&pane_id) else {
         // When: `panes` no longer holds `pane_id`, so the pane closed between
         // the wheel event and this scroll.
         return;
     };
-    let (live_top, current_view_top, at) = {
-        let parser = crate::app::frame_counters::lock_parser(&pane.parser);
-        let grid = parser.grid();
-        if grid.is_alt() {
-            // When: `grid.is_alt()` — the alt screen keeps no scrollback, and
-            // the wheel was already translated into reports for the child.
-            return;
-        }
-        let live_top = grid.scrollback_len() as u64;
-        let current = pane.resolved_view_top(grid);
-        (live_top, current, super::viewport_anchor::ViewportBaseline::of(grid))
-    };
-    let new_view_top: u64 = if delta_lines < 0 {
-        current_view_top.saturating_sub((-(delta_lines as i64)) as u64)
-    } else {
-        // When: `delta_lines` is positive, so the view walks forward and clamps
-        // at `live_top` rather than running past the newest row.
-        current_view_top.saturating_add(delta_lines as u64).min(live_top)
-    };
-    if let Some(pane) = child.panes.get_mut(&pane_id) {
-        let top = if new_view_top >= live_top {
-            None
-        } else {
-            // When: `new_view_top` stays above `live_top`, so the pane pins to
-            // that scrollback row instead of following the live bottom.
-            Some(new_view_top)
-        };
-        pane.set_viewport_top_at(at, top);
+    if !pane.scroll_view_by(delta_lines) {
+        // When: `scroll_view_by` refused, the pane shows its alternate screen, which keeps no
+        // scrollback, and the wheel was already translated into reports for the child.
+        return;
     }
     // Parity with the main window's wheel path (`scroll.rs` →
     // `mark_scrollbar_active`): a wheel scroll briefly shows the auto-hide

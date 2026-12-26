@@ -196,7 +196,7 @@ fn lead_col(grid: &Grid, cell: (u64, u16)) -> u16 {
 
 /// The cursor's column; a pending wrap puts it just past the row's last cell.
 fn cursor_col(grid: &Grid) -> usize {
-    usize::from(grid.cursor.col) + usize::from(grid.pending_wrap())
+    usize::from(grid.cursor.col)
 }
 
 /// Whether `cell` was typed at the prompt; a wide character's right half is never counted.

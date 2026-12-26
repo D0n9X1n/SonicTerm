@@ -4,6 +4,7 @@
 use std::sync::atomic::Ordering;
 
 use sonicterm_cfg::config::{McpControl, McpCreateAnchor};
+use sonicterm_vt::vt::Parser;
 
 use super::agents::Access;
 use super::LoopReply;
@@ -177,15 +178,13 @@ impl App {
             // When: `authorize_writable` refused the pane, nothing is written.
             return refusal.reply();
         }
-        let bracketed = self
-            .registry
-            .windows
-            .values()
-            .find_map(|window| window.panes.get(&pane_id))
-            .map(|pane| {
-                crate::app::frame_counters::lock_parser(&pane.parser).bracketed_paste_enabled()
-            })
-            .unwrap_or(false);
+        let bracketed = match self.read_parser_modes(pane_id, Parser::bracketed_paste_enabled) {
+            Ok(bracketed) => bracketed,
+            Err(refusal) => {
+                // When: `read_parser_modes` returned a `refusal`, nothing is written.
+                return refusal.reply();
+            }
+        };
         let mut bytes = match wrap_paste(text, bracketed) {
             Ok(bytes) => bytes,
             Err(refusal) => {
@@ -212,18 +211,30 @@ impl App {
             // When: `authorize_writable` refused the pane, nothing is written.
             return refusal.reply();
         }
-        let Some(snapshot) = self.pane_by_id(pane_id).map(|pane| {
-            KeyboardSnapshot::from_bits(
-                crate::app::frame_counters::lock_parser(&pane.parser).keyboard_input_snapshot(),
-            )
-        }) else {
-            // When: the pane vanished between the check and the read, nothing is written.
-            return Refusal::PaneGone.reply();
+        let snapshot = match self.read_parser_modes(pane_id, Parser::keyboard_input_snapshot) {
+            Ok(bits) => KeyboardSnapshot::from_bits(bits),
+            Err(refusal) => {
+                // When: `read_parser_modes` returned a `refusal`, nothing is written.
+                return refusal.reply();
+            }
         };
         match super::keys::encode_keys(keys, snapshot, cfg!(windows)) {
             Ok(bytes) => self.mcp_write(pane_id, bytes),
             Err(error) => LoopReply::Refused("invalid_arguments", format!("{error:?}")),
         }
+    }
+
+    /// Read one of the pane's input modes under its parser lock. The wait is bounded, so a parser its
+    /// VT worker holds cannot stall the event loop: the write is refused and the agent retries.
+    fn read_parser_modes<Modes>(
+        &self,
+        pane_id: u64,
+        read: impl FnOnce(&Parser) -> Modes,
+    ) -> Result<Modes, Refusal> {
+        let pane = self.pane_by_id(pane_id).ok_or(Refusal::PaneGone)?;
+        crate::app::frame_counters::try_lock_parser_for(&pane.parser, super::read::PARSER_WAIT)
+            .map(|parser| read(&parser))
+            .ok_or(Refusal::ParserBusy)
     }
 
     /// Scope, then the pane's run reservation: an agent run on the pane refuses every other

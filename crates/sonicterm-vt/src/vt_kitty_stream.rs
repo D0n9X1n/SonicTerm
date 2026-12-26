@@ -381,7 +381,7 @@ impl Parser {
             *chunk_seen = chunk_seen.saturating_add(seen);
         }
         let row = self.performer.grid.cursor.row;
-        let col = self.performer.grid.cursor.col;
+        let col = self.performer.grid.physical_cursor_col();
         match (phase, command) {
             // A continuation without more ends its transfer, which is dispatched or reported.
             (ScratchPhase::Continue | ScratchPhase::Swallow, Some(chunk)) if !chunk.more => {

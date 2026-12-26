@@ -224,6 +224,7 @@ pub(in crate::app::mcp) fn check_revocation(handler: Handler, mut args: Value) {
             deadline,
             closed: Arc::new(AtomicBool::new(false)),
             session: fixture.session,
+            claim: crate::app::mcp::RequestClaim::default(),
             reply,
         });
         if revoke {

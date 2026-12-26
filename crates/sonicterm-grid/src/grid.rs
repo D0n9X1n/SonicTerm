@@ -650,6 +650,22 @@ impl Grid {
         self.pending_wrap
     }
 
+    /// The column of the cell the cursor is on. A row filled to its last column leaves
+    /// `cursor.col` one past it until the next character wraps; reading this consumes nothing.
+    #[inline]
+    #[must_use]
+    pub fn physical_cursor_col(&self) -> u16 {
+        self.cursor.col.min(self.cols.saturating_sub(1))
+    }
+
+    /// Cancel a delayed wrap and rest the cursor on the cell it is on, so an edit or a move that
+    /// follows starts there and the next character is written there.
+    pub fn settle_cursor(&mut self) -> Pos {
+        self.clear_pending_wrap();
+        self.cursor.col = self.physical_cursor_col();
+        self.cursor
+    }
+
     fn clear_pending_wrap(&mut self) {
         self.pending_wrap = false;
     }
