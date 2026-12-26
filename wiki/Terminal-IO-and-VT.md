@@ -256,7 +256,8 @@ The master, the reader's duplicate and the writer's duplicate share one open fil
 description, which SonicTerm makes `O_NONBLOCK`. Any read or write of them can
 therefore find nothing ready. The reader then sleeps until there is output, and the
 writer sleeps until the PTY has room, so a large paste waits for the program to read it.
-A hangup ends the wait and the write fails. The child's side is a separate open file
+A hangup ends the wait. The write then fails, except on Linux, where the kernel may accept and
+drop it, so a finished write does not prove that a program read it. The child's side is a separate open file
 and stays blocking. `FD_CLOEXEC` is a per-descriptor flag, set on each duplicate alone.
 The writer's lifetime is independent: it keeps delivering after the master is dropped, and
 closing it leaves any other duplicate usable. Explicit user input is untouched:

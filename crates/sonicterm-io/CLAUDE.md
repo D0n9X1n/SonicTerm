@@ -64,7 +64,8 @@ cargo build -p sonicterm-io
   an error are returned first. `EIO` is the end of output; `EINTR` with nothing read
   is returned, so the reader thread checks for cancellation.
 - `WaitingWriter` sleeps in `poll` while the PTY is full and retries, so a large paste
-  waits for its reader; a hangup wakes it and the write fails.
+  waits for its reader; a hangup wakes it and ends the write, which
+  fails except where the kernel accepts and drops it (Linux).
 - Never hold parser/grid locks while writing to the PTY.
 - The writer flushes after every message. That costs nothing on either platform: the Unix
   writer wraps a `std::fs::File`, whose `flush` is a no-op, and the pinned Windows writer
