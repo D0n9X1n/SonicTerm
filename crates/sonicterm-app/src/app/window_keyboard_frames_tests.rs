@@ -97,31 +97,41 @@ fn a_modifier_change_without_a_hovered_target_asks_for_no_frame() {
 #[test]
 fn native_keys_sent_to_a_program_wait_for_their_echo() {
     use super::window_keyboard_tests::native_key_downs;
-    use crate::app::{mod_tests::input_test_app, pty_test_support::isolated};
+    use crate::app::{
+        mod_tests::{input_test_app, PtySubmissions},
+        pty_test_support::isolated,
+    };
     use winit::event::ElementState;
     if isolated() {
         return;
     }
-    let mut keys = native_key_downs(&[(0x41, 1 | (0x1e << 16)), (0x10, 1 | (0x2a << 16))]);
-    let mut shift = keys.pop().unwrap();
+    // The letter is posted last: Windows queues its character behind the messages already posted,
+    // and winit pairs a key only with the character that directly follows it.
+    let mut keys = native_key_downs(&[(0x10, 1 | (0x2a << 16)), (0x41, 1 | (0x1e << 16))]);
     let mut letter = keys.pop().unwrap();
+    let mut shift = keys.pop().unwrap();
     assert_eq!(shift.logical_key, Key::Named(NamedKey::Shift));
-    let (mut app, owner, _) = input_test_app();
+    let (mut app, owner, pane_id) = input_test_app();
     app.registry.frontmost_window = Some(owner);
-    for (state, repeat) in [
-        (ElementState::Pressed, false),
-        (ElementState::Pressed, true),
-        (ElementState::Released, false),
+    let submitted = PtySubmissions::start();
+    let typed = || vec![(pane_id, b"a".to_vec())];
+    for (state, repeat, sent) in [
+        (ElementState::Pressed, false, typed()),
+        (ElementState::Pressed, true, typed()),
+        (ElementState::Released, false, Vec::new()),
     ] {
-        for key in [&mut letter, &mut shift] {
-            app.wait_for_input_queues();
-            (key.state, key.repeat) = (state, repeat);
-            assert!(!app.handle_window_keyboard(owner, key, false), "{key:?}");
-        }
+        app.wait_for_input_queues();
+        (letter.state, letter.repeat) = (state, repeat);
+        assert!(!app.handle_window_keyboard(owner, &letter, false), "{letter:?}");
+        assert_eq!(submitted.take(), sent, "{letter:?}");
+        (shift.state, shift.repeat) = (state, repeat);
+        assert!(!app.handle_window_keyboard(owner, &shift, false), "{shift:?}");
+        assert!(submitted.take().is_empty(), "a bare modifier sends nothing");
     }
     app.wait_for_input_queues();
     let window = app.registry.windows.get_mut(&owner).unwrap();
     window.set_selection(Some(Selection::new(0, 0)));
     (letter.state, letter.repeat) = (ElementState::Pressed, false);
     assert!(app.handle_window_keyboard(owner, &letter, false), "the selection is cleared");
+    assert_eq!(submitted.take(), typed());
 }
