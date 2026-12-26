@@ -546,3 +546,13 @@ fn the_callbacks_run_the_bodies_the_tests_drive() {
     assert!(drive.contains("DriverState::Typing(_)=>self.inject_typing(event_loop)"), "{drive}");
     assert!(compact("inject_typing").contains("self.type_next(event_loop,Instant::now,"));
 }
+
+/// Both builds of a pair ask for one size: the configured grid with its chrome when the display has
+/// room, and a fixed share of the display when it does not, whatever size each window opened at.
+#[test]
+fn both_builds_ask_for_one_window_size() {
+    let cell_px = (8.0, 16.0);
+    assert_eq!(common_inner_size((120, 20), cell_px, Some((3840, 2160))), (992, 416));
+    assert_eq!(common_inner_size((250, 70), cell_px, Some((1024, 768))), (969, 646));
+    assert_eq!(common_inner_size((120, 20), cell_px, None), (992, 416));
+}
