@@ -605,8 +605,8 @@ Font files are not a counted class. Ordinary fonts stream from disk and are not
 held whole. A font with an `SVG `, `COLR` or `hvgl` table is opened whole once, as one
 shared buffer, while any FreeType face or HarfBuzz blob uses it; faces and
 blobs on it share that buffer instead of FreeType copying those tables per face.
-On macOS a buffer of at least 1 MiB is mapped from the file. A font under `/System`
-is mapped directly. Any other font is mapped from a private copy-on-write clone that no
+On macOS a buffer of at least 1 MiB is mapped from the file. A font on the
+read-only system volume is mapped directly. Any other font is mapped from a private copy-on-write clone that no
 path names, so a later change to the font cannot reach it. The kernel reads a mapping's pages
 as needed and can drop them again. Every other buffer, including one whose font
 cannot be cloned or mapped, is heap memory and lands in `DIFFERENCE`. See
@@ -623,8 +623,8 @@ retained frame texture, the glyph atlas texture, the image atlas texture, and
 the present pipeline's vertex, index and uniform buffers. The uniform buffer
 remains allocated when the pipeline reuses its projection. Skipping a queue
 write does not change the requested bytes. On an Apple silicon Mac the vertex figure
-is the sum of the window's mapped vertex buffers, updated after each submission
-(see [below](#driver-held-memory-while-presenting)).
+counts each of the window's mapped vertex buffers beside the small one the queue would write, and
+is updated after each submission (see [below](#driver-held-memory-while-presenting)).
 On other devices the counter-enabled upload slices use
 existing vertex capacity. Each active buffer has at most three leases sharing a
 busy mask. A callback retains only that mask, not the buffer. Queue writes

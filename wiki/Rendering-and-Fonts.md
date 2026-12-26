@@ -582,8 +582,8 @@ buffer. The painter uses exactly the bytes its FreeType face opened, even if the
 file is replaced or deleted on disk afterwards.
 
 On macOS a file of at least 1 MiB is mapped instead of read, so its pages cost memory only
-while they are used. The mapping must never change while a face reads it. macOS replaces the
-fonts under `/System` with new files, so those are mapped directly. Any other font may
+while they are used. The mapping must never change while a face reads it. Nothing can
+write to the read-only system volume, so its fonts are mapped directly. Any other font may
 be rewritten or truncated by its owner. SonicTerm maps a private copy-on-write
 clone of it, made in the temporary folder and unlinked at once. If the file system
 cannot clone the font, or the mapping fails, the font is read into memory. A smaller

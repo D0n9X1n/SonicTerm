@@ -41,8 +41,7 @@ flowchart LR
 
 ### 1. Window setup prepares the path
 
-The first pane's shell starts before the event loop runs, at the configured grid.
-`App::do_resumed` creates the first native window and renderer, enables IME,
+`App::do_resumed` starts the first pane's shell at the configured grid, then creates the first native window and renderer, enables IME,
 and records the monitor period. The first tab then takes that pane
 ([Runtime Lifecycle](Runtime-Lifecycle)). Later windows share the first adapter/device/queue
 through `GpuSharedContext`, but own their surfaces and drawing state.

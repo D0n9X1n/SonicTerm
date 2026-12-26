@@ -19,13 +19,13 @@ flowchart TD
     shell["create platform Shell"]
     loop["ShellRunner creates EventLoop&lt;UserEvent&gt;"]
     app["create App and install bridges"]
-    early["start the first pane"]
     resumed["resumed callback"]
+    early["start the first pane's program"]
     window["create native window + GpuRenderer"]
     pane["seed startup tabs<br/>the first tab takes the waiting pane"]
 
     platform --> diagnostics --> config --> logging --> assets --> shell
-    shell --> loop --> app --> early --> resumed --> window --> pane
+    shell --> loop --> app --> resumed --> early --> window --> pane
 ```
 
 macOS and Linux install panic and exit diagnostics before config loading.
@@ -103,9 +103,8 @@ privilege. The value participates in retained-frame identity.
 4. constructs `App` with the event-loop proxy;
 5. installs the optional hooks and backends;
 6. queues any startup tab payload;
-7. starts the first pane ([First window and pane](#first-window-and-pane));
-8. calls `run_app`;
-9. calls idempotent `App::finish_session` on both success and error, then returns
+7. calls `run_app`;
+8. calls idempotent `App::finish_session` on both success and error, then returns
    `ShellRunResult` with the original result and a separate teardown-settled flag.
 
 During construction, `App` builds the closed command palette once from the
@@ -124,7 +123,7 @@ creates an additional destination tab.
 
 | Callback | Responsibility |
 | --- | --- |
-| `resumed` | run the one-shot resumed hook; create the first native window, renderer, owner records, and tabs with their panes |
+| `resumed` | run the one-shot resumed hook; start the first pane's program; create the first native window, renderer, owner records, and tabs with their panes |
 | `user_event` | handle typed redraw, menu, open-script, drag, update, process-exit, path-probe, input-rejection, and smoke events |
 | `window_event` | handle keyboard, mouse, IME, resize, focus, redraw, and close for one `WindowId` |
 | `new_events` | service `WaitUntil` deadlines and request deferred frames |
@@ -137,22 +136,22 @@ window before drag cleanup scans the live window map.
 
 ### First window and pane
 
-The first pane starts before `run_app`, on every platform. A shell needs neither the
-window nor the renderer: its parser answers queries, its output queues, and its size is
-the configured grid. `App::prestart_first_pane` starts the agent control server first,
-when it is enabled, so this shell gets `SONICTERM_CONTROL` like every other one.
+`do_resumed` starts the first pane's program before it builds the window, on every platform. A
+shell's startup needs neither the window nor the renderer, and its size is the configured grid.
+The agent control server starts first, when it is enabled, so this shell gets `SONICTERM_CONTROL`
+like every other one. The platform has delivered what the launch should open by then, so opening a
+file from Finder starts one shell, not a default one as well.
 
 The pane runs the first queued terminal launch, or the default shell when none is
 queued. If a script draft comes first in the queue, no pane starts early, because a draft is typed into a
 pane that has a tab. Runtime smoke starts no pane early.
 
-The first main-window tab that asks for the same launch takes the pane, and the pane's
-output then wakes that window. If the window opened at another size, the pane is resized
-like any other. A request that arrives before the window exists, such as a file opened
-from Finder, can make the first tabs ask for something else. The pane that no tab took
-is then retired.
+The program's output, and any question it asks the terminal, waits in the pane's queue. Nothing
+parses it yet, because an image moves the cursor by cells whose pixel size only the renderer
+knows. The first main-window tab that asks for the same launch takes the pane, sizes it like any
+other, and only then starts the workers that parse its output. A pane that no tab took is retired.
 
-`do_resumed` first runs the one-shot `on_resumed` hook. It bounds the configured
+`do_resumed` first runs the one-shot `on_resumed` hook and starts that program. It bounds the configured
 cell geometry, creates the native window, enables IME, applies the native
 background, and reads the monitor refresh period.
 

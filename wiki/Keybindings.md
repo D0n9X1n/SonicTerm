@@ -91,18 +91,24 @@ the modes that need one. The field shows a dim mark on the left (`⌘` on macOS,
 `>` elsewhere) and `Esc` on the right; neither is part of the query, and a long
 query scrolls between them. In a very narrow window `Esc`, then the mark, is
 left out so the query keeps its room. Each row is one line. Its shortcut is at
-the right, and dim text beside it says what you may need to know: why a command
-cannot run here, the folder of a tab whose name you changed, or `✓` for the live
-font or theme. That text is cut first, then the label ends in `…` before the
-shortcut. The selected row has a soft fill; its text keeps its color.
+the right, and dim text can say what you may need to know: the folder of a tab
+whose name you changed, or `✓` for the live font or theme. That text is cut
+first, then the label ends in `…` before the shortcut. A command that cannot run
+here shows the reason instead of its shortcut; the reason is cut first, and in a
+very narrow window the label is cut too, so the start of the reason stays. The
+selected row has a soft fill that always differs from the panel; its text keeps
+its color.
 
 The panel is 620 logical pixels wide and at most 440 high, limited by the window,
 and it is only as tall as its list. Rows are 32 logical pixels high and group
 headings 26. A longer list ends in a partly visible row, which you can click.
+In a short window the panel first uses the space around it, then its own padding,
+and then drops the footer, so the selected row stays visible as long as the
+window holds the query field and one row.
 Headings, shortcuts, notes and the footer are one point smaller than the labels.
 All colors come from the active theme, chosen so that labels reach a contrast of
 at least 4.5:1 and dim text 3:1; a theme whose foreground cannot reach that uses
-its stronger white or black for the labels.
+a stronger white or black for the labels.
 
 With an empty query, the list starts with **Recent**: the last commands you ran
 from the palette, newest first, at most five. All windows share it, it is kept

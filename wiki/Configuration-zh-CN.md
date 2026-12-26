@@ -146,7 +146,7 @@ Scrollback 行数与内存预算会同时限制历史记录。包含丰富属性
 | `backdrop` | `"opaque"` | 可选 `opaque`、`mica`、`acrylic`、`tabbed`。Windows 会尽力应用对应 DWM 材质。Linux 在每次启动和显式重载时都会收敛为 `opaque`，请求其它值时记录一次 warning。macOS 只把非 `opaque` 值当作需要 alpha 的窗口；这些 Windows 材质名称不会选择 macOS 材质。 |
 | `opacity` | `1.0` | 终端背景透明度，会限制在 `0.0..=1.0`。 |
 | `scrollbar` | `"auto"` | 可选 `auto`、`always`、`never`。没有可滚动历史时，`always` 也不会显示。 |
-| `panel_padding` | `2.0` | 命令面板额外的内部 padding，单位为逻辑像素，加在固定的 16 像素之上。负值按 `0` 处理。 |
+| `panel_padding` | `2.0` | 命令面板额外的内部 padding，单位为逻辑像素，加在基础的 16 像素之上。窗口较小时，总内边距会缩小，以保持选中行可见。负值按 `0` 处理。 |
 | `software_render_mode` | `"auto"` | `auto` 在检测到软件 adapter 时降级；`force` 始终降级；`off` 从不降级。 |
 
 软件降级会降低帧率与动画成本。Windows 中，`software_render_mode = "force"`

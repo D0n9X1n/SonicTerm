@@ -224,8 +224,8 @@ ends only the terminal its own program ran in, never another window of the same 
 The compared terminals may write their own preference and cache files. A run whose grid
 changed at any moment, or that lacks an answer or a CPU sample, is listed as failed and is not
 counted. The table covers only the rounds in which every terminal finished, so a round one of
-them missed decides nothing; it says so when that leaves rounds out, and marks nothing best when no
-round is complete. `report` refuses a file that lost or repeats a run, and fails when a terminal
+them missed decides nothing; it says so when that leaves rounds out. With no complete round it
+prints no table and fails. `report` refuses a file that lost or repeats a run, and fails when a terminal
 has no valid run.
 
 The first word of an app's name says which terminal it is, so two builds of SonicTerm can run in the
@@ -244,7 +244,8 @@ The hash is that of the release's `mac-aarch64` DMG, from its `SHA256SUMS.txt`. 
 is refused when it differs.
 
 A hosted Mac has no accelerated OpenGL. kitty draws with nothing else, so the workflow leaves
-it out. WezTerm draws through Metal there (`--wezterm-front-end WebGpu`), and the report says so.
+it out (`--left-out kitty=<reason>`). WezTerm draws through Metal there (`--wezterm-front-end WebGpu`).
+The report states both.
 A failed run is listed with the end of what the terminal itself printed.
 
 While tuning on one Mac, measure SonicTerm alone and reuse the saved results of the other
@@ -634,8 +635,9 @@ What differs from macOS:
   the last native position, is dropped and counted in `result.json`'s
   `native_cursor_rest_events_dropped`. Any movement still invalidates the run,
   as does a first native move after GO: the pointer entered the window then.
-- **Grid.** The window opens at the grid its display and scale allow, such as
-  281x58 at 175% scale, so a run measures any grid. As on macOS, both sides of a
+- **Grid.** The harness gives the main window of both builds one size, room for the
+  configured grid or most of the display if that is smaller, so a run measures any
+  grid, such as 281x58 at 175% scale. As on macOS, both sides of a
   pair must share one grid, and the table's `grid` row records each side's grid.
 - **Variants.** S1, S5 and S11 have `gdi` and `wgpu` variants, which set
   `[appearance].software_render_mode` to `force` and `off`. On a CPU adapter the

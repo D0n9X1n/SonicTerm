@@ -167,7 +167,7 @@ the byte budget before the row count. See [Memory](Memory).
 | `backdrop` | `"opaque"` | Accepts `opaque`, `mica`, `acrylic`, or `tabbed`. Windows applies the named DWM material on a best-effort basis. Linux normalizes every startup and explicit reload to `opaque`, warning once when another value is requested. macOS treats non-opaque values as alpha-capable windows; the Windows material names do not select a macOS material. |
 | `opacity` | `1.0` | Terminal background opacity, clamped to `0.0..=1.0`. |
 | `scrollbar` | `"auto"` | Accepts `auto`, `always`, or `never`. `always` is still hidden when there is no history to scroll. |
-| `panel_padding` | `2.0` | Extra inner padding of the command palette in logical pixels, added to the 16 it always has. Negative values act as `0`. |
+| `panel_padding` | `2.0` | Extra inner padding of the command palette in logical pixels, added to a base of 16. A small window can shrink the total to keep the selected row visible. Negative values act as `0`. |
 | `software_render_mode` | `"auto"` | `auto` degrades when the adapter is software-rendered, `force` always degrades, and `off` never degrades. |
 
 Software degradation lowers frame and animation cost. On Windows,
