@@ -902,4 +902,4 @@ per-type cap, and a type the clipboard does not hold is omitted:
 | Launcher grammar and launch queue | `crates/sonicterm-app/src/{launch_cli,launch_queue}.rs`, `crates/sonicterm-app/src/app/{pane_launch,pane_exit}.rs` |
 | Direct command spawn and program resolution | `crates/sonicterm-io/src/{pty,command_resolve}.rs` |
 | Asset lookup | `crates/sonicterm-cfg/src/assets.rs` |
-| Agent control server | `crates/sonicterm-app/src/app/mcp.rs`, `crates/sonicterm-app/src/app/mcp/{endpoint_unix,endpoint_windows,jsonrpc,lifecycle,read,tools_read}.rs` |
+| Agent control server | `crates/sonicterm-mcp-server/src/{endpoint_unix,endpoint_windows,server,jsonrpc,read,tools_read}.rs`, `crates/sonicterm-app/src/app/mcp/lifecycle.rs` |

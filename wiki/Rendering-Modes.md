@@ -112,11 +112,14 @@ scrolled out of view, or the key changed with empty damage and no dirty live
 row. Any other frame is `Partial` or `Full`. A hardware frame is `Partial` when
 its damage is narrower than the surface and nothing forces a full repaint: it is
 not a first frame, has no full-class change, no overlay before or after, and a
-valid ink record for every clean visible row. A `Partial` frame assembles every
-dirty slot, every row whose ink-padded strip meets the damage, and every row
+valid ink record for every clean visible row. A pane that only scrolled while it
+follows live output is no full-class change beside a pane that stands still, so
+output in one split leaves the others' pixels in place. A `Partial` frame
+assembles every row of such a pane, every dirty slot, every row whose ink-padded strip meets the damage, and every row
 whose valid ink record meets the damage, the drawn cursor cell or the last
 presented recolor bounds ([Rendering and Fonts](Rendering-and-Fonts)). Every
-other frame is `Full`. The degraded path is never `Partial`.
+other frame is `Full`. The degraded path is `Partial` only for a one-row edit on
+[Windows CPU presentation](#windows-cpu-presentation).
 
 The private production `FramePlan` owns that key together with final mode,
 damage, pane full/content clips, resolved viewport rows, and expected revisions.
@@ -198,7 +201,11 @@ while output advances. The same pane and search must still be active without
 an intervening tab switch or newer input. Until the edited view is installed,
 redraws follow ordinary pacing. The first admitted attempt with that view
 spends the priority, even if it fails. Synchronized output, contention and surface
-timeouts still take precedence. Software rendering keeps its usual frame cap.
+timeouts still take precedence. Software rendering keeps its usual frame cap, but
+the foreground pane's next output after a keyboard or IME write is still published
+without a quiet wait. Repeats of one held key keep that. Input method events over a
+pane ask for a frame only when a visible preedit appears, changes or goes away, so
+committed text waits for its echo.
 
 A scrolled-back frame can satisfy pacing for its installed output generation
 without acknowledging hidden live rows. Its receipt must cover all visible live
@@ -434,7 +441,7 @@ A single tab's record fits inline. If the frame does not present, the bar
 restores the saved geometry by tab ID and keeps the latest measurements.
 
 S13 release comparisons include 8, 16 and 32 panes beside one flood. The `Scaling`
-row reports the cost of whole-window assembly.
+row reports how the cost grows with the panes that stand still beside it.
 
 ### Windows CPU presentation
 
@@ -448,11 +455,17 @@ CPU updates only a band of scanlines.
 For a single dirty row in one live primary pane, the CPU can clear and replay
 just the full-width band covering the planned strip, old and new row ink and
 cursor recolors, padded for pixel snapping. The clip limits writes, not texture
-coordinates. Every row is still assembled and the plan stays `Full`. The
-renderer requires a matching atlas, valid row records and a previously
-presented buffer of the same size. It repaints everything on uncertainty,
-including scrolls that move rows, selection changes, media, overlays, resize,
-font changes and presenter switches. A failed transfer invalidates the key so
+coordinates. The plan is `Partial`: it assembles the edited row and every row
+whose strip or ink record touches the scan lines the planned strip reaches, so
+the rows hashed for an edit do not grow with the still rows of the pane. After
+assembly the renderer computes the final band. If a row it did not assemble can
+draw on the band or one line beyond it, or the band cannot be proven, it
+assembles every row in the same call, before composing anything. A wider band
+that every assembled row covers is still clipped. The renderer requires a
+matching atlas, no missing glyph, valid row records and a previously presented
+buffer of the same size. It repaints everything on uncertainty, including
+scrolls that move rows, selection changes, media, overlays, resize, font changes
+and presenter switches. A failed transfer invalidates the key so
 the next expose rebuilds the frame.
 
 CPU composition contains no native-window or GDI imports and forbids unsafe code.
@@ -593,7 +606,7 @@ A frame whose only change is pane revisions, with every changed pane's dirt
 scrolled out of view, presents nothing on either path: the plan is `Noop` with
 empty damage and acknowledges no dirt. The rows stay dirty until a frame that
 shows them, which is a whole-surface `Full` because scrolling changes the
-viewport. While an overlay is active (IME preedit, search, palette,
+viewport, or a `Partial` when one pane of several scrolled with live output. While an overlay is active (IME preedit, search, palette,
 notification, link preview, drag chip, or focus flash) in the old or new key, any
 change to the frame key repaints the whole surface instead, because a preedit
 follows the live cursor, while the frame key records only the drawn cursor cell,
@@ -615,9 +628,9 @@ two ordered streams of visible highlight rectangles in one pass. When a highligh
 is added, removed, moved or resized, the planner adds that row's clipped damage
 once, without a temporary row list. Damage tracking, highlight drawing and
 selected-glyph recoloring use the same geometry without
-building temporary rectangle lists. Only the accelerated wgpu path narrows
-assembly. Degraded plans retain whole-surface damage. Windows GDI can limit CPU writes for an eligible row edit
-with cursor movement, but selection, focus, tab and scrollbar changes still
+building temporary rectangle lists. Degraded plans retain whole-surface damage and
+assemble every row, except that Windows GDI narrows both assembly and CPU writes
+for an eligible row edit, with or without cursor movement; selection, focus, tab and scrollbar changes still
 require full composition.
 
 ### Diagnostics

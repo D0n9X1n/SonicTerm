@@ -45,6 +45,8 @@ pub(crate) struct ChangeClass {
     pub selection: bool,
     /// A pane's scrollbar opacity bucket changed.
     pub scrollbar: bool,
+    /// History advanced under a pane that follows live output; only that pane is damaged.
+    pub scroll: bool,
 }
 
 /// Fixed-size identity of copy-mode state without retained quick-select text.
@@ -247,6 +249,7 @@ pub fn __replacement_plans_noop(shape: &ReplacementShape, retained: bool) -> boo
         scrollbar_alpha: 0.0,
         dirty_rows,
         row_ink: Vec::new(),
+        prior_ink: None,
     };
     let before = FramePlan::build(facts.clone(), [input(1, Vec::new())], None);
     let previous = retained.then_some(&before.key);
@@ -278,6 +281,10 @@ pub(crate) struct PaneMetadata {
     /// Per viewport slot, the committed ink of the row it presented, when that record still
     /// describes the slot's current content; `None` when missing or stale.
     pub row_ink: Vec<Option<PixelRect>>,
+    /// What the pane's changed rows drew in the last presented frame, which can reach past the
+    /// pane: every row of a pane whose history moved, otherwise the rows without a valid record.
+    /// `None` for a moved pane repaints the whole surface; for any other it adds no damage.
+    pub prior_ink: Option<PixelRect>,
 }
 
 // Uniform plans borrow the prefix matching each pane's height. Metadata can exceed the grid
@@ -312,6 +319,10 @@ pub(crate) struct PlannedPane {
     pub emit_rows: Cow<'static, [bool]>,
     /// Per viewport slot, the valid committed ink the planner was given.
     pub row_ink: Vec<Option<PixelRect>>,
+    /// The metadata's `prior_ink`.
+    pub prior_ink: Option<PixelRect>,
+    /// History advanced and only this pane repaints for it: every row is emitted.
+    pub scrolled: bool,
 }
 
 /// One deterministic decision bundle consumed by both production presenters.
@@ -323,7 +334,8 @@ pub(crate) struct FramePlan {
     pub active_view_top_abs: u64,
     pub mode: RenderMode,
     pub damage: PixelRect,
-    /// Candidate CPU writes only. The full plan still emits and acknowledges every row.
+    /// The strip of a single edited row on the degraded path, from which the CPU presenter's
+    /// scan-line band grows; `None` repaints every pixel.
     #[cfg(any(windows, test))]
     pub software_damage: Option<PixelRect>,
     pub damaged_rows: usize,
@@ -593,6 +605,8 @@ impl FramePlan {
                 // Filled once the mode is decided.
                 emit_rows: Cow::Borrowed(&[]),
                 row_ink: input.row_ink,
+                prior_ink: input.prior_ink,
+                scrolled: false,
             });
         }
         let active_index = panes.iter().position(|pane| pane.is_active).unwrap_or(0);
@@ -615,10 +629,17 @@ impl FramePlan {
         let previous = previous.filter(|_| key.panes.iter().all(|pane| pane.grid_identity != 0));
         let first_frame = previous.is_none();
         let unchanged = previous.is_some_and(|previous| previous == &key);
-        let change = previous
+        let mut change = previous
             .map_or(ChangeClass { full: true, ..ChangeClass::default() }, |previous| {
                 classify_frame(previous, &key)
             });
+        if change.scroll {
+            scroll::settle_scroll(&mut change, previous, &key, &mut panes);
+        }
+        if !facts.degraded {
+            // The degraded path repaints whole, or bounds its one row from the same records later.
+            scroll::add_changed_damage(&mut dirt, &panes, surface);
+        }
         // Any class change repaints the whole surface on the degraded path, as every window
         // change did before classes existed; the hardware path damages only the class areas.
         let window_changed = change.full || change.any_class();
@@ -713,6 +734,20 @@ impl FramePlan {
             )
         };
         let composed = dirt.rect();
+        // One edited row on the degraded path bounds what the CPU presenter rewrites, and, with a
+        // record for every clean row, which rows it needs. Only the Windows build has it.
+        #[cfg(any(windows, test))]
+        let software_damage = composed.filter(|rect| {
+            facts.degraded
+                && decided == RenderMode::Full
+                && *rect != surface
+                && software::is_single_row_edit(change, previous, &key, &panes)
+        });
+        #[cfg(any(windows, test))]
+        let software_reach =
+            software_damage.and_then(|rect| software::reach(rect, &panes, surface));
+        #[cfg(not(any(windows, test)))]
+        let software_reach: Option<PixelRect> = None;
         // A changed hardware frame narrows to the rows its damage can reach only when nothing
         // forces a whole repaint and every clean visible row has a record bounding its ink.
         let partial = decided == RenderMode::Full
@@ -723,30 +758,8 @@ impl FramePlan {
             && previous.is_some_and(|previous| !previous.window.overlay_active)
             && composed.is_some_and(|damage| damage != surface)
             && panes.iter().all(records_complete);
-        let mode = if partial { RenderMode::Partial } else { decided };
-        // Keep the pre-expansion strip separate from full assembly and surface damage. A scroll
-        // moving content between slots dirties multiple rows even at a fixed history length.
-        #[cfg(any(windows, test))]
-        let software_damage = composed.filter(|rect| {
-            facts.degraded
-                && mode == RenderMode::Full
-                && *rect != surface
-                && !change.full
-                && !change.focus
-                && !change.selection
-                && !change.scrollbar
-                && !change.tab_band
-                && !change.status_band
-                && !key.window.overlay_active
-                && key.window.copy_mode.is_none()
-                && key.window.selection.is_none()
-                && key.window.viewport_top_abs.is_none()
-                && key.window.hovered_url_cells.is_none()
-                && previous.is_some_and(|prior| prior.window.hovered_url_cells.is_none())
-                && matches!(panes.as_slice(), [pane] if !pane.is_alt && pane.is_active
-                    && pane.row_count > 1 && pane.dirty_slots.len() == 1
-                    && pane.view_top_abs == pane.scrollback_len && pane.full_clip.is_some())
-        });
+        let mode = if partial || software_reach.is_some() { RenderMode::Partial } else { decided };
+        let composed = software_reach.or(composed);
         // A Full plan is one full frame for the counting renderer building it.
         crate::frame_stats::note_full_frame(mode == RenderMode::Full);
         let damage = if first_frame || (facts.degraded && mode == RenderMode::Full) {
@@ -790,10 +803,10 @@ impl FramePlan {
                 )),
             };
         }
-        let damage_parts = if Some(damage) == composed {
+        let damage_parts = if software_reach.is_none() && Some(damage) == composed {
             dirt.parts
         } else {
-            // When: `damage` is not the `composed` union (first frame, degraded, fallback or empty),
+            // When: `damage` is a CPU band or not the `composed` union (first frame, degraded or empty),
             // the damage itself is its only part, so it is measured as wasting nothing.
             dirt.parts.clear();
             dirt.parts.push(damage);
@@ -847,32 +860,6 @@ pub(crate) fn effective_scrollbar_bucket(
         return 0;
     }
     (alpha.clamp(0.0, 1.0) * f32::from(u16::MAX)).round() as u16
-}
-
-/// Classify a changed key against the previous one: window fields, frame-wide policy and every
-/// pane pair. While an overlay is active on either side, any change to the key is `full`:
-/// overlays draw over everything in batch order, and a preedit follows the live cursor, which
-/// the key omits, so even a revision, dirty-generation or hover change can move overlay pixels.
-fn classify_frame(previous: &FrameKey, key: &FrameKey) -> ChangeClass {
-    let mut change = key.window.classify(&previous.window);
-    if previous.metrics != key.metrics
-        || previous.padding != key.padding
-        || previous.degraded != key.degraded
-        || previous.scrollbar_mode != key.scrollbar_mode
-        || previous.panes.len() != key.panes.len()
-    {
-        change.full = true;
-    }
-    for (before, after) in previous.panes.iter().zip(&key.panes) {
-        let pane_change = after.classify(before);
-        change.full |= pane_change.full;
-        change.scrollbar |= pane_change.scrollbar;
-    }
-    if previous != key && (previous.window.overlay_active || key.window.overlay_active) {
-        // Either key's overlay may have moved with the live cursor, so the whole surface repaints.
-        change.full = true;
-    }
-    change
 }
 
 /// Cell metrics and surface bounds every class-damage rectangle is computed with.
@@ -984,10 +971,18 @@ use damage::{add_class_damage, resolve_recolor, row_strip};
 pub(crate) use damage::{
     dirty_rows_damage_rect_with_ink_pad, pane_damage_rect_with_ink_pad, pane_scrollbar_geometry,
 };
+use identity::classify_frame;
 #[path = "frame_plan_rows.rs"]
 mod rows;
 pub(crate) use rows::{live_row_slot, resolved_view_top};
 use rows::{partial_emit_rows, records_complete};
+#[path = "frame_plan_scroll.rs"]
+mod scroll;
+#[cfg(any(windows, test))]
+#[path = "frame_plan_software.rs"]
+mod software;
+#[cfg(any(windows, test))]
+pub(crate) use software::SoftwareEvidence;
 
 #[cfg(test)]
 pub(crate) use rows::live_row_to_slot;

@@ -22,7 +22,9 @@ Path and URL detection is shared: `crates/sonicterm-cfg/src/url_scan.rs` and
 The agent bridge, `crates/sonicterm-mcp/`, is shared. Its
 `src/connect_unix.rs` is compiled only for Unix and belongs to the Unix area, and
 `src/connect_windows.rs` is compiled only for Windows and belongs to the Windows
-area.
+area. The control server, `crates/sonicterm-mcp-server/`, is shared the same way:
+its `src/endpoint_unix.rs` belongs to the Unix area and its
+`src/endpoint_windows.rs` to the Windows area.
 
 ## Taking work
 

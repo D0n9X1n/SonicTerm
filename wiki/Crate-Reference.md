@@ -2,7 +2,7 @@
 
 [简体中文](Crate-Reference-zh-CN)
 
-This is the canonical map of the 23 Rust crates in the Cargo workspace. The root
+This is the canonical map of the 24 Rust crates in the Cargo workspace. The root
 `Cargo.toml` supplies their version, edition, Rust version, authors, license, and
 repository metadata. `sonicterm-app` is the default workspace member. The
 shipping binaries are `sonicterm-mac`, `sonicterm-windows`, and
@@ -41,6 +41,7 @@ flowchart BT
     gpu["sonicterm-gpu"]
     app["sonicterm-app"]
     platforms["mac · windows · linux"]
+    mcpserver["sonicterm-mcp-server"]
     mcp["sonicterm-mcp"]
 
     resource --> types
@@ -72,6 +73,12 @@ flowchart BT
     app --> gpu
     app --> resource
     app --> logging
+    app --> mcpserver
+    mcpserver --> vt
+    mcpserver --> grid
+    mcpserver --> io
+    mcpserver --> cfg
+    mcpserver --> types
     platforms --> app
 ```
 
@@ -115,6 +122,7 @@ Compatibility traits need not drive production, and this is not an unsafe-call a
 | `sonicterm-windows` | Binary startup retains logging/session guards, installs Win32 menu/backdrop/OLE hooks, and runs `WindowsShell`. | `src/main.rs`, CLI and native GUI modules, and WiX assets; PTY/ConPTY process ownership remains in `sonicterm-io`. |
 | `sonicterm-linux` | Binary startup owns Linux capability normalization and packaged-font preflight, retains logging/session guards, then runs `LinuxShell`. | `src/main.rs` (launcher arguments through the shared `launch_cli` grammar) and package resources (terminal and open-script desktop entries, man page); the direct engine dependency serves font preflight, while X11/Wayland windows and terminal state remain app-owned. |
 | `sonicterm-mcp` | Each process owns one relay between its own stdio and one control-server connection; it holds no SonicTerm state and exits when either side closes. | Binary only: `--endpoint`, `--version`/`-V`, `--help`/`-h`, `--shell-integration zsh|bash` (prints the token-carrying OSC 133 integration), and the `SONICTERM_CONTROL`/`SONICTERM_PANE_ID` environment; a same-user peer check precedes any byte, and a default pane is never authorization. |
+| `sonicterm-mcp-server` | `McpShared` owns the request inbox, connection and session records, resume tokens, byte taps and the waiters' list; each connection owns its reader and its one running call. The App hosts it and owns every window and pane it names. | `McpShared`, `start_listener`, `LoopRequest`/`LoopCall`/`LoopReply`, `PaneEntry`, `PaneSignal`, and the `EventSink` that wakes the host; it never feeds a parser or writes a PTY, and no window, UI or renderer type enters it. |
 
 ## Contracts and terminal core
 
@@ -506,8 +514,8 @@ answer separate from the original application result.
 
 **First-party dependencies:** `sonicterm-cfg`,
 `sonicterm-gpu`, `sonicterm-grid`, `sonicterm-io`, `sonicterm-logging`,
-`sonicterm-render-model`, `sonicterm-resource`, `sonicterm-types`,
-`sonicterm-ui`, `sonicterm-vt`. Only tests and examples depend directly on
+`sonicterm-mcp-server`, `sonicterm-render-model`, `sonicterm-resource`,
+`sonicterm-types`, `sonicterm-ui`, `sonicterm-vt`. Only tests and examples depend directly on
 `sonicterm-text`.
 
 **Accessibility dependencies:** `accesskit` 0.25.1 and `accesskit_winit` 0.34.1
@@ -523,6 +531,23 @@ per-window `NSView.displayLink` and its tick target (`src/app/display_link.rs`).
 **Read:** `src/app/{mod,window_state,window_registry,session,input_dispatch}.rs`,
 `src/app/{event_loop,window_event,window_keyboard,window_pointer,spawn_pane,reaper_driver,keymap_dispatch,path_target,tear_out}.rs`,
 `src/shell.rs`.
+
+### `sonicterm-mcp-server`
+
+**Role:** the MCP control server a running SonicTerm hosts: the JSON-RPC
+protocol, the per-user socket or pipe, connections and sessions, scopes and
+resume tokens, tool definitions, bounded pane reads and waits, and the byte tap.
+It hands work only the event loop may do to the App as `LoopRequest`s, and wakes
+it through an installed `EventSink`. The App's side, which types, clicks,
+resizes, creates and closes panes and captures frames, is `src/app/mcp/` in
+`sonicterm-app`. Its tools are on [MCP Server](MCP-Server).
+
+**First-party dependencies:** `sonicterm-cfg`, `sonicterm-grid`,
+`sonicterm-io`, `sonicterm-types`, `sonicterm-vt`. Its tests also use
+`sonicterm-logging`.
+
+**Read:** `src/{server,loop_call,dispatch,tool_table,tools_read,tools_control,read,agents}.rs`,
+`src/endpoint_{unix,windows}.rs`.
 
 ## Platform crates
 

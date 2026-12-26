@@ -202,11 +202,15 @@ correctness, not only speed.
 - Classification is exhaustive: `WindowIdentity::classify` and
   `PaneIdentity::classify` destructure every field without `..`, so a new field
   does not compile until it has a class. Cursor, focus, tab-band, selection and
-  scrollbar changes damage only their areas. A pane's `revision` and
+  scrollbar changes damage only their areas. History that advances under a pane
+  following live output damages that pane and the ink its rows drew before and
+  after, while another drawn pane stands still and nothing is drawn over or
+  anchored to its rows. A pane's `revision` and
   `dirty_generation` are dirt fields, damaged through their dirty slots, and
   `hovered_url_cells` damages the old and new hovered rows. Every other field,
   any key change while an overlay is active in the old or new key, the degraded
-  path and the first frame damage the whole surface; a class change on an
+  path (except a one-row edit under Windows GDI) and the first frame damage the
+  whole surface; a class change on an
   alternate-screen pane damages that pane.
 - A local drag reuses its last selection only after checking the press pane,
   tab, screen, grid size and eviction state. The grid incarnation, content
@@ -219,13 +223,13 @@ correctness, not only speed.
   order under the scissor. `Noop` (an unchanged key, revision-only dirt all
   scrolled out of view, or a changed key with empty damage and no dirty live row)
   assembles nothing; any other frame is `Partial` or `Full`. `Full` assembles
-  every row; `Partial` assembles every dirty slot, every row whose padded strip
+  every row; `Partial` assembles every row of a scrolled pane, every dirty slot, every row whose padded strip
   meets the damage, every row whose valid ink record meets the damage, the drawn
   cursor cell or the last recolor bounds, and every non-row primitive whole. A
   row it does not emit keeps its pixels and its record. Ink records are committed only by a presented frame and trusted only for
   the absolute row and content stamp they were drawn from; a clean visible row
-  without one makes the frame `Full`, and a final damage that reaches a skipped
-  row's record reassembles the frame `Full` in the same call. This supersedes the
+  of a still pane without one makes the frame `Full`, and a final damage that reaches a skipped
+  row's record reassembles the frame `Full` in the same call; the hardware path then repaints the whole surface. This supersedes the
   earlier rule that narrow damage needs `Full` assembly. Ink that can exceed a
   row's padded strip is also damaged by its recorded bounds: the glyphs a cursor recolors (previous and current
   record) and the tab-title glyphs (last presented and current). Both are kept
@@ -379,11 +383,13 @@ correctness, not only speed.
   pane identity participates in the frame key, and a bucket change damages the full
   surface.
 - A degraded wgpu frame with work repaints the full surface. Windows GDI keeps
-  full assembly, receipts and native transfers. For an eligible single-row edit,
-  the CPU write band includes both the committed and staged ink of the edited
-  slot. A missing stamp, changed clean record or unverified atlas forces full
-  composition. Only a successful present publishes the buffer for reuse; a failed
-  transfer clears the frame key. Degraded scrollbars snap and
+  full assembly and native transfers, except that an eligible single-row edit
+  assembles only the rows its scan lines can touch and acknowledges only the
+  edited row. The CPU write band includes both the committed and staged ink of the
+  edited slot. A skipped row that can draw on the band, a missing stamp, a changed
+  clean record or an unverified atlas forces full assembly before composition. Only
+  a successful present publishes the buffer for reuse; a failed transfer clears the
+  frame key. Degraded scrollbars snap and
   arm one idle-hide deadline; accelerated scrollbars request bounded fade frames.
 - `FramePlan` reports `RenderMode::Noop` for an unchanged key on either presenter,
   or a changed degraded key with no visible work. It does not rebuild or clear
@@ -1186,7 +1192,9 @@ test `test_hooks_are_gated_unless_an_example_or_production_reads_them` reads eac
 crate's `Cargo.toml` to tell which callers build with the feature, and fails when
 a hook or field is ungated without a listed reason, when a listed hook has no
 remaining caller built without the feature, or when such a caller uses a gated
-hook.
+hook. `sonicterm-mcp-server` has a `test-support` feature of its own, for the
+fixtures and private steps the App's tests share; only `sonicterm-app`'s
+dev-dependencies turn it on.
 
 ### Source and check map
 

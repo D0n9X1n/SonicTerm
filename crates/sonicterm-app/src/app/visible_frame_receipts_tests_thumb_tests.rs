@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::app::{output_event::OutputEvent, spawn_pane::publish_grid_change};
+use sonicterm_mcp_server::test_support::SignalProbe;
 
 // Seed the actual press history into the projection before withholding the sole producer.
 fn frozen_thumb(child: bool) -> (App, WindowId, u64) {

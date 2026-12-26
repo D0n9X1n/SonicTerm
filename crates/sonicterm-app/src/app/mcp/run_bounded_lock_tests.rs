@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 use sonicterm_cfg::config::{Config, McpControl};
 use sonicterm_cfg::keymap::Keymap;
 use sonicterm_cfg::theme::Theme;
+use sonicterm_mcp_server::LoopReply;
 
 use super::*;
-use crate::app::mcp::LoopReply;
 use crate::app::App;
 
 /// An app with one agent pane at an empty integrated prompt, its PTY a live `cat` (or `cmd`), and
@@ -134,7 +134,7 @@ fn a_refused_write_returns_within_the_bound_and_the_next_start_replaces_the_pin(
 /// bounded wait with nothing written, and the same call succeeds once the parser is free.
 #[test]
 fn a_busy_parser_refuses_typing_within_its_bound() {
-    let keys = crate::app::mcp::keys::parse_keys(&["up".to_owned()]).unwrap();
+    let keys = sonicterm_mcp_server::test_support::parse_keys(&["up".to_owned()]).unwrap();
     type Call<'call> = Box<dyn Fn(&mut App, u64) -> LoopReply + 'call>;
     let calls: [(Call<'_>, &[u8]); 2] = [
         (

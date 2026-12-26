@@ -41,6 +41,8 @@ pub(super) fn flat_and_cluster(runs: &[(Cell, usize)]) -> (Line, Line) {
 pub(super) const LINE_SOURCE: &str = concat!(
     include_str!("line.rs"),
     "\n",
+    include_str!("line_tail.rs"),
+    "\n",
     include_str!("line_storage.rs"),
     "\n",
     include_str!("line_iter.rs")

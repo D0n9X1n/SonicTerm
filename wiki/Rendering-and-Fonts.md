@@ -1142,7 +1142,16 @@ compile until it has a class.
 | tab band | `tab_hash`, `hover_tab`, `close_override`, `process_privileged` | the tab band, padded upward by one native font-cell height, plus the last presented and the current tab-title glyph ink; nothing while the bar is hidden |
 | selection | `selection` | the active pane's rows whose selection quads differ |
 | scrollbar | a pane's `scrollbar_bucket` alone | the drawn scrollbar track, from the geometry the draw uses |
+| scroll | a pane's `scrollback_len`, `scrollback_evicted` and `view_top_abs`, when history only advanced, or was trimmed or cleared, and the view follows live output before and after | that pane's rectangle, plus everything its rows drew in the last presented frame and draw in this one, which can overhang it |
 | full | every other field, except the dirt and hover fields below | the whole surface |
+
+A scroll stays a scroll only when nothing drawn over the rows or anchored to them
+exists. An active overlay, a selection, copy mode, a hovered link, a scrolled-back
+active view, inline images in the scrolled pane, the degraded path, a missing ink
+record of that pane, or any full-class change in the same frame makes it full. So
+does a frame in which every drawn pane scrolled, since no still pane's pixels are
+left to keep; a window with one pane therefore repaints whole when it scrolls. A
+still pane that shows the cursor assembles the cursor's row as well.
 
 A pane's `revision` and `dirty_generation` are dirt fields, not a class: they are
 damaged through the ink-padded strips of the slots that draw the dirty live rows.
@@ -1176,9 +1185,10 @@ Some changes stay whole-surface or whole-pane:
   primary screen. A cursor move also dirties its old and new grid rows, and any dirty
   row damages the whole alternate-screen pane, so the frame of the move does; the glide
   frames that follow it do not;
-- degraded plans keep whole-surface damage. Windows GDI may restrict CPU writes
-  for a [single-row edit](Rendering-Modes#windows-cpu-presentation) even when
-  the cursor moves. The first frame always paints the whole surface.
+- degraded plans keep whole-surface damage, except that Windows GDI assembles and
+  rewrites only a band of scan lines for a
+  [single-row edit](Rendering-Modes#windows-cpu-presentation), even when the
+  cursor moves. The first frame always paints the whole surface.
 
 Classes changed in one frame union into the single damage rectangle, so a tab-band
 and a cursor change also repaint everything between them. The
@@ -1193,7 +1203,8 @@ Narrow damage is correct because every primitive that meets the damage is
 assembled and drawn in order under the scissor. A `Full` frame assembles every
 row. A `Partial` frame assembles every dirty slot, every row whose ink-padded
 strip meets the damage, and every row whose valid ink record meets the damage,
-the drawn cursor cell or the last presented cursor-recolor bounds; a row it does
+the drawn cursor cell or the last presented cursor-recolor bounds, and every row
+of a pane that scrolled, since each of its slots shows another row; a row it does
 not emit keeps its retained pixels and its record. Everything that is not a terminal row (pane
 chrome, cursor, selection, highlights, inline images, scrollbars, tab bar and
 overlays) is assembled whole and clipped by the scissor.
@@ -1203,14 +1214,19 @@ glyphs, tofu, background and underline quads, unclipped to the pane, so a
 neighbouring pane's overhanging glyph or a tall glyph rows away is found. It is
 staged during assembly and committed only when the frame presents, and it is
 trusted only while the slot still shows the same absolute row with the same
-content stamp; a clean visible row with no valid record makes the frame `Full`.
-After assembly the recolor and tab-title widening can still grow the damage; if
+content stamp; a clean visible row with no valid record makes the frame `Full`,
+except in a scrolled pane, whose rows are all assembled. A changed row's glyphs can
+overhang its pane, so on the hardware path the damage also covers what each changed
+row last presented. After assembly the new ink of changed rows, the recolor and the tab-title widening can still grow the damage; if
 the final damage reaches the record of a row the frame did not assemble, the
 frame is assembled again as `Full` in the same render call and counted once in
-`partial_fallbacks`.
+`partial_fallbacks`. On the hardware path that frame repaints the whole surface, as
+does one whose changed row has no committed record: what it drew before is then
+unknown. The Windows CPU presenter still rewrites only the scan lines it can prove.
 
 A presented `Partial` frame acknowledges, per pane, only the dirty live rows
-whose slot it assembled; a `Full` frame acknowledges every row. A dirty live row
+whose slot it assembled; a `Full` frame, and either frame for a scrolled pane,
+acknowledges every row. A dirty live row
 below a scrolled-back view has no slot, so it keeps its dirt bit until a frame
 draws it.
 

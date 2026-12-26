@@ -5,7 +5,9 @@
 //! background. Failures after a partial plan (an acquisition retry, an atlas change during
 //! assembly, a submission that fails after the retained draw) commit nothing, keep the dirt, clear
 //! the key and retry as a `Full` frame. The row-ink table grows with a 2,000-row pane and releases
-//! its records when the pane shrinks or closes, and a degraded frame is never partial.
+//! its records when the pane shrinks or closes, and a degraded frame narrows only for a one-row edit. A pane
+//! scrolling among still ones, through growing and full history, keeps their pixels and equals a
+//! renderer that repaints everything.
 //!
 //! Content-keyed glyph rows: a warm renderer whose scrolled rows replay from the row glyph cache
 //! draws what a cold oracle draws, through wgpu (scrolled Full and edited Partial frames) and
@@ -168,13 +170,14 @@ impl Layout {
     }
 }
 
-/// One pane a case draws: its id, rectangle, grid and inline images.
+/// One pane a case draws: its id, rectangle, grid, inline images and scrollbar opacity.
 struct ScenePane {
     id: u64,
     rect: PixelRect,
     grid: Grid,
     images: Vec<InlineImage>,
     active: bool,
+    scrollbar_alpha: f32,
 }
 
 /// What a case draws, besides the renderer's own state.
@@ -314,6 +317,7 @@ fn single(layout: &Layout) -> Scene {
             grid: dense_grid(layout.cols, layout.rows),
             images: Vec::new(),
             active: true,
+            scrollbar_alpha: 0.0,
         }],
         cursor_visible: false,
         selection: None,
@@ -347,7 +351,7 @@ fn frame_with_receipts(
             is_active: pane.active,
             cursor_style: CursorStyle::Configured,
             is_broadcast_participant: false,
-            scrollbar_alpha: 0.0,
+            scrollbar_alpha: pane.scrollbar_alpha,
             inline_images: Arc::new(pane.images.clone()),
             inline_media_revision: 0,
             colors: None,
@@ -504,11 +508,12 @@ fn first_difference(first: &[u8], second: &[u8], width_px: u32) -> Option<(usize
 }
 
 /// The narrow frame's own checks: it applied the baseline's font-fallback generation, and it damaged
-/// less than the surface. A generation applied before the narrow frame clears the frame key, so
+/// less than the surface, or all of it when its pass is expected to fall back. A generation applied before the narrow frame clears the frame key, so
 /// production repaints that frame in full; the generation is checked first so that case fails by
 /// name rather than as a whole-surface narrow frame.
 fn check_narrow_frame(
     case: &str,
+    expect: Expect,
     baseline_generation: Option<u64>,
     narrow_generation: Option<u64>,
     narrow: &PresentedDamage,
@@ -520,9 +525,11 @@ fn check_narrow_frame(
              {narrow_generation:?}; rerun after warm-up"
         ),
     )?;
+    let narrows = expect == Expect::Partial;
+    let extent = if narrows { "less than" } else { "all of" };
     check(
-        !narrow.first_frame && narrow.is_narrow(),
-        &format!("{case}: the frame damages less than the surface: {narrow:?}"),
+        !narrow.first_frame && narrow.is_narrow() == narrows,
+        &format!("{case}: the frame damages {extent} the surface: {narrow:?}"),
     )
 }
 
@@ -558,7 +565,7 @@ fn narrow_matches_full(
     let narrow_generation = scene.font_generation;
     // The full comparison frame below replaces the scene's receipts, so keep the narrow frame's.
     let narrow_receipts = std::mem::take(&mut scene.receipts);
-    check_narrow_frame(case, baseline_generation, narrow_generation, &narrow)?;
+    check_narrow_frame(case, expect, baseline_generation, narrow_generation, &narrow)?;
     let assembled = match expect {
         Expect::Partial => {
             moved.partial_frames == 1
@@ -679,12 +686,16 @@ type Case = fn(&mut GpuRenderer, &Layout, &ActiveEventLoop) -> Result<(), String
 fn settle_fallback(renderer: &mut GpuRenderer, layout: &Layout) -> Result<(), String> {
     // The dense grid's last row holds every text an edit writes; the underline case adds styles,
     // not glyphs.
-    let mut scene = single(layout);
+    settle_scene(renderer, &mut single(layout))
+}
+
+/// [`settle_fallback`] over the glyphs and styles `scene` draws.
+fn settle_scene(renderer: &mut GpuRenderer, scene: &mut Scene) -> Result<(), String> {
     let mut quiet = FallbackQuiet::new(Duration::from_secs(1));
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         renderer.invalidate_retained_frame();
-        present(renderer, &mut scene)?;
+        present(renderer, scene)?;
         let generation = scene.font_generation.ok_or("a presented frame records its fonts")?;
         let tofu = !renderer.last_missing_tofu().is_empty();
         if quiet.observe(generation, tofu, Instant::now()) {
@@ -717,8 +728,9 @@ fn run_cases(active: &ActiveEventLoop) -> Result<(), String> {
     settle_fallback(&mut renderer, &layout)?;
     let mut failures = Vec::new();
     // Recovery rebinds the device and degrading switches presenters, so those run last.
-    let cases: [(&str, Case); 14] = [
+    let cases: [(&str, Case); 15] = [
         ("pixel parity", pixel_parity),
+        ("a scrolling pane repaints alone", scrolling_pane_repaints_alone),
         ("emission and upload", emission_and_upload_shrink),
         ("overhanging records", overhanging_records),
         ("post-assembly fallback", post_assembly_fallback),
@@ -731,7 +743,7 @@ fn run_cases(active: &ActiveEventLoop) -> Result<(), String> {
         ("moved strip routes until presented", moved_strip_routes_until_presented),
         ("strip rasterizes anew after size changes", strip_rasterizes_anew_after_size_changes),
         ("submission failure", submission_failure),
-        ("degraded is never partial", degraded_is_never_partial),
+        ("degraded narrows only a one-row edit", degraded_narrows_only_a_one_row_edit),
     ];
     for (name, case) in cases {
         if let Err(error) = case(&mut renderer, &layout, active) {
@@ -890,12 +902,14 @@ fn differing_pixels_are_counted_and_bounded_outside_the_exclusion() {
 
 /// A fallback applied between the baseline and the narrow frame makes production repaint the narrow
 /// frame in full; the check names the generation change, not the whole-surface damage. Matching
-/// generations with narrow damage pass, and a whole-surface frame at one generation still fails.
+/// generations with narrow damage pass, and a whole-surface frame at one generation still fails
+/// unless a fallback is expected, which must repaint everything.
 #[test]
 fn a_generation_change_before_the_narrow_frame_fails_by_name() {
     let surface = PixelRect { x: 0, y: 0, w: 640, h: 480 };
     let repainted = PresentedDamage { first_frame: true, damage: surface, surface };
-    let error = check_narrow_frame("edit", Some(0), Some(1), &repainted).unwrap_err();
+    let error =
+        check_narrow_frame("edit", Expect::Partial, Some(0), Some(1), &repainted).unwrap_err();
     assert!(
         error.contains("font fallback changed between baseline Some(0) and narrow Some(1)"),
         "{error}"
@@ -905,14 +919,20 @@ fn a_generation_change_before_the_narrow_frame_fails_by_name() {
         damage: PixelRect { x: 0, y: 191, w: 640, h: 60 },
         surface,
     };
-    assert_eq!(check_narrow_frame("edit", Some(0), Some(0), &narrow), Ok(()));
-    let error = check_narrow_frame("edit", Some(0), Some(0), &repainted).unwrap_err();
+    let checked = |expect, damage| check_narrow_frame("edit", expect, Some(0), Some(0), damage);
+    assert_eq!(checked(Expect::Partial, &narrow), Ok(()));
+    let error = checked(Expect::Partial, &repainted).unwrap_err();
     assert!(error.contains("damages less than the surface"), "{error}");
+    // A fallback repaints everything over a kept key; a narrow frame would mean none happened.
+    let fell_back = PresentedDamage { first_frame: false, ..repainted };
+    assert_eq!(checked(Expect::Fallback, &fell_back), Ok(()));
+    let error = checked(Expect::Fallback, &narrow).unwrap_err();
+    assert!(error.contains("damages all of the surface"), "{error}");
 }
 
 /// Partial assembly on a real wgpu renderer: narrowed frames equal full repaints, failures after
 /// a partial plan commit nothing and retry Full, ink records grow and shrink with the pane, and a
-/// degraded frame is never partial.
+/// degraded frame narrows only for a one-row edit.
 #[cfg(target_os = "windows")]
 #[test]
 fn windows_partial_assembly_on_a_real_renderer() {
@@ -934,6 +954,9 @@ use parity::emission_and_upload_shrink;
 use parity::overhanging_records;
 use parity::parity_cases;
 use parity::post_assembly_fallback;
+#[path = "support/windows_partial_assembly_scroll.rs"]
+mod scroll;
+use scroll::scrolling_pane_repaints_alone;
 #[path = "support/windows_partial_assembly_failures.rs"]
 mod failures;
 use failures::acquisition_failure;
@@ -946,7 +969,7 @@ use strip::moved_strip_routes_until_presented;
 use strip::strip_rasterizes_anew_after_size_changes;
 #[path = "support/windows_partial_assembly_rows.rs"]
 mod rows;
-use rows::degraded_is_never_partial;
+use rows::degraded_narrows_only_a_one_row_edit;
 use rows::error_exits_discard_staged_keys;
 use rows::gdi_warm_and_cold_frames_match;
 use rows::row_ink_grows_and_shrinks;

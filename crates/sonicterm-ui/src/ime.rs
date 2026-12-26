@@ -58,6 +58,18 @@ impl ImeCursorThrottle {
     }
 }
 
+/// Whether an inline composition overlay draws anything for `preedit`: its glyphs and an underline
+/// at least one cell wide.
+///
+/// An empty or whitespace-only preedit has no glyph, so its underline alone would be a stray mark at
+/// the cursor. macOS can deliver a single marked space during ordinary typing. A real composition
+/// always carries a visible character. The renderer draws by this rule, and the app asks for a
+/// frame by it.
+#[must_use]
+pub fn preedit_has_visible_ink(preedit: &str) -> bool {
+    preedit.chars().any(|character| !character.is_whitespace())
+}
+
 /// Pure state machine driven by `winit::event::Ime` events.
 #[derive(Debug, Default, Clone)]
 pub struct ImeState {
@@ -150,6 +162,12 @@ impl ImeState {
     #[must_use]
     pub fn preedit(&self) -> &str {
         &self.preedit
+    }
+
+    /// Whether the current preedit draws anything, by [`preedit_has_visible_ink`].
+    #[must_use]
+    pub fn has_visible_preedit(&self) -> bool {
+        preedit_has_visible_ink(&self.preedit)
     }
 
     /// Read-only access to the preedit cursor.

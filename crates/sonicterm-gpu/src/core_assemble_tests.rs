@@ -11,8 +11,11 @@ fn overlay_ink_gate_controls_the_assembly_lookup() {
     let compact: String = assembly.split_whitespace().collect();
     assert!(compact.contains("letprevious=self.last_frame_key.as_ref();"));
     assert!(compact.contains(
-        "letpartial_possible=partial_ink_possible(force_full,self.software_render_degrade,\
+        "letpartial_possible=partial_ink_possible(force_full,degraded_whole,\
          overlay_active,previous"
+    ));
+    assert!(compact.contains(
+        "letdegraded_whole=self.software_render_degrade&&!self.uses_windows_software_presenter();"
     ));
     assert_eq!(compact.matches(".valid_records(").count(), 1);
     assert!(compact.contains("letrecords=ifpartial_possible{row_ink.valid_records("));
@@ -946,6 +949,8 @@ fn steady_redraw_edit_handoff_reuses_layers_and_receipts() {
             receipts,
             recolor: crate::cursor::RecolorRecord::default(),
             tab_ink: crate::cursor::RecolorBounds::Empty,
+            #[cfg(windows)]
+            software_rows: None,
         };
         let (assembled, layer_calls) = crate::lib_tests::allocations_of(|| handoff.pack(layers));
         let Assembled::Layers(layers) = assembled else { panic!("missing edit layers") };

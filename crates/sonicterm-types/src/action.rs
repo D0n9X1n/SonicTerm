@@ -50,6 +50,21 @@ pub enum ScrollAction {
     ToBottom,
 }
 
+impl ScrollAction {
+    /// The variant's name, which the palette's display names and the agent tools both show.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::LineUp => "LineUp",
+            Self::LineDown => "LineDown",
+            Self::PageUp => "PageUp",
+            Self::PageDown => "PageDown",
+            Self::ToTop => "ToTop",
+            Self::ToBottom => "ToBottom",
+        }
+    }
+}
+
 /// All actions a binding may trigger. The renaming makes the TOML pretty.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

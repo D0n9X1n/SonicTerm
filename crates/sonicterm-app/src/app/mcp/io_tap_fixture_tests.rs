@@ -1,12 +1,25 @@
 //! Shared contracts for pane reads. Drive the worker boundary directly so registration and
 //! per-tool behavior are checked independently, without binding sockets or touching a desktop.
 
-use crate::app::mcp::*;
-use crate::app::{media::InlineMediaPool, App, WindowRole};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
 use agents::{AgentSessionId, PaneOwner};
-use serde_json::json;
-use sonicterm_cfg::config::McpConfig;
-use sonicterm_vt::vt::CaptureStagingPool;
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use sonicterm_cfg::config::{McpConfig, McpControl, McpIsolation, McpRead};
+use sonicterm_mcp_server::test_support::CallScope;
+use sonicterm_mcp_server::test_support::{
+    cells, close_connection, dispatch, inspect, io_tap, reply_budget, spawn_connection, tool_table,
+    Caller, ScopeInternals, SessionInternals, SharedInternals,
+};
+use sonicterm_mcp_server::{LoopCall, McpShared};
+use sonicterm_vt::vt::{CaptureStagingPool, Parser};
+
+use crate::app::mcp::*;
+use crate::app::media::InlineMediaPool;
+use crate::app::{App, WindowRole};
 
 pub(in crate::app::mcp) type Handler = fn(&McpShared, &Value, &CallScope) -> Value;
 
@@ -54,7 +67,7 @@ impl Fixture {
     }
 
     pub(in crate::app::mcp) fn scope(&self) -> CallScope {
-        CallScope::admit_for(&self.shared, &self.closed, self.session)
+        CallScope::at(self.shared.generation(), Arc::clone(&self.closed), self.session)
     }
 
     pub(in crate::app::mcp) fn output(&self, bytes: &[u8]) {
@@ -118,25 +131,6 @@ fn reads(pane: u64) -> [(Handler, Value); 3] {
         (inspect::call, json!({"pane_id":pane.to_string()})),
         (io_tap::call, json!({"pane_id":pane,"action":"start"})),
     ]
-}
-
-/// A tool declaration must publish typed arguments and leave room for the standard refusal.
-#[test]
-fn read_tools_declare_matching_schemas() {
-    for (name, schema, fields) in [
-        ("io_tap", io_tap::schema(), &["pane_id", "action", "max_bytes"][..]),
-        ("read_cells", cells::schema(), &["pane_id", "first_row", "rows", "mode"][..]),
-        ("inspect_pane", inspect::schema(), &["pane_id"][..]),
-    ] {
-        assert_eq!(schema["name"], name);
-        assert_eq!(schema["annotations"]["readOnlyHint"], true);
-        for field in fields {
-            assert!(schema["inputSchema"]["properties"][*field].is_object(), "{name}.{field}");
-        }
-        assert_eq!(schema["outputSchema"]["properties"]["error"]["type"], "string");
-    }
-    let schema = io_tap::schema();
-    assert_eq!(schema["inputSchema"]["properties"]["max_bytes"]["default"], 65536);
 }
 
 /// The production list and dispatcher must agree, independent of a direct handler call.
@@ -212,21 +206,17 @@ pub(in crate::app::mcp) fn check_revocation(handler: Handler, mut args: Value) {
         let shared = fixture.shared.clone();
         let worker = std::thread::spawn(move || handler(&shared, &parameters, &scope));
         let deadline = Instant::now() + Duration::from_secs(5);
-        while fixture.shared.inbox.lock().is_empty() && !worker.is_finished() {
+        while fixture.shared.queued() == 0 && !worker.is_finished() {
             assert!(Instant::now() < deadline, "no lookup queued");
             std::thread::yield_now();
         }
-        assert!(!fixture.shared.inbox.lock().is_empty(), "read bypassed the MCP drain");
-        let (reply, sentinel) = sync_channel(1);
-        fixture.shared.inbox.lock().push(LoopRequest {
-            call: LoopCall::ResolvePane { pane_id: fixture.pane },
-            generation: fixture.scope().generation,
-            deadline,
-            closed: Arc::new(AtomicBool::new(false)),
-            session: fixture.session,
-            claim: crate::app::mcp::RequestClaim::default(),
-            reply,
-        });
+        assert!(fixture.shared.queued() > 0, "read bypassed the MCP drain");
+        // The sentinel's client stays connected when the read's own connection closes.
+        let connected = Arc::new(AtomicBool::new(false));
+        let (request, sentinel) =
+            CallScope::at(fixture.shared.generation(), connected, fixture.session)
+                .request(LoopCall::ResolvePane { pane_id: fixture.pane }, deadline);
+        fixture.shared.queue(request);
         if revoke {
             fixture.shared.set_read(McpRead::Any);
         } else {
@@ -236,7 +226,7 @@ pub(in crate::app::mcp) fn check_revocation(handler: Handler, mut args: Value) {
         fixture.app.drain_mcp_requests();
         dispatch::BUDGET_OVERRIDE.set(None);
         assert!(sentinel.try_recv().is_err());
-        assert_eq!(fixture.shared.inbox.lock().len(), 1);
+        assert_eq!(fixture.shared.queued(), 1);
         fixture.app.drain_mcp_requests();
         assert!(sentinel.try_recv().is_ok());
         refused(&worker.join().unwrap(), "revoked");
@@ -248,7 +238,7 @@ pub(in crate::app::mcp) fn check_revocation(handler: Handler, mut args: Value) {
 #[test]
 fn read_tools_round_trip_over_the_connection() {
     use crate::app::mcp::mcp_read_scope_tests::exchange;
-    use crate::app::mcp::mcp_tests::{call, connection, tool};
+    use sonicterm_mcp_server::test_support::{call, connection, tool};
     let mut fixture = Fixture::new();
     fixture.enable(true);
     let (mut client, transport) = connection();

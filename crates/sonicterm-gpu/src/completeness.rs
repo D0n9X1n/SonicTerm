@@ -3,7 +3,8 @@
 //!
 //! The renderer's latest missing-character lists describe one assembly, and a partial frame replaces
 //! them, so they are not a census of the scene. A `Full` frame assembles every visible row and its
-//! chrome, so its lists are. The certificate keeps that frame's scene key (its `FrameKey` without the
+//! chrome, so its lists are. A narrow CPU frame counts as one: it is drawn only over a certified scene
+//! that misses nothing, and misses nothing itself. The certificate keeps that frame's scene key (its `FrameKey` without the
 //! pane revision and dirty generation, which only mark dirt), the atlas content stamp and dimensions at
 //! present, and the distinct missing characters. A later presentation of the same scene and atlas adds
 //! its own missing characters, so a character drawn as tofu after the `Full` frame is never hidden; any

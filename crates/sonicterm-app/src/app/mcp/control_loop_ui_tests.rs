@@ -5,7 +5,7 @@
 //! format characters, and one session's messages are rate-limited and bounded by the notice queue.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -15,14 +15,18 @@ use sonicterm_cfg::config::{Config, McpConfig, McpControl, McpCreateAnchor, McpI
 use sonicterm_cfg::keymap::{Direction, Keymap};
 use sonicterm_cfg::theme::Theme;
 use sonicterm_grid::grid::Grid;
+use sonicterm_mcp_server::test_support::notices::{NOTIFY_MAX_CHARS, TITLE_MAX_CHARS};
+use sonicterm_mcp_server::test_support::CallScope;
+use sonicterm_mcp_server::test_support::{
+    tool_table, tools_control, Caller, SharedInternals, MAX_PENDING_NOTICES,
+};
+use sonicterm_mcp_server::McpShared;
 use sonicterm_ui::copy_mode::CopyModeState;
 use sonicterm_vt::vt::{CaptureStagingPool, Parser};
 
 use super::*;
 use crate::app::mcp::agents::{AgentSessionId, LiveSessions, PaneOwner};
-use crate::app::mcp::{
-    tools_control, tools_read, CallScope, Caller, McpServer, McpShared, MAX_PENDING_NOTICES,
-};
+use crate::app::mcp::McpServer;
 use crate::app::media::InlineMediaPool;
 use crate::app::{next_pane_id, PaneState};
 
@@ -111,7 +115,7 @@ fn call_through_loop(
     let caller = Caller { self_pane: None, client: Some(client.to_owned()), initialized: true };
     let worker = std::thread::spawn(move || {
         let scope = CallScope::admit(&worker_shared, &Arc::new(AtomicBool::new(false)));
-        tools_read::call(&worker_shared, &caller, &params, &scope)
+        tool_table::call(&worker_shared, &caller, &params, &scope)
     });
     let deadline = Instant::now() + Duration::from_secs(20);
     while !worker.is_finished() {
@@ -315,27 +319,6 @@ fn set_title_is_refused_on_a_tab_shared_with_a_pane_out_of_scope() {
     assert!(matches!(app.mcp_set_title(shared, agent, "x"), LoopReply::Titled(Some(_))));
 }
 
-/// Display text loses every control character and the invisible format characters that reorder
-/// or hide text (bidi overrides, zero-width marks, BOM, soft hyphen), then is capped by
-/// characters, never splitting one.
-#[test]
-fn display_text_drops_control_and_format_characters_then_caps_characters() {
-    let text = "a\u{202E}b\u{1b}[2J\u{200B}c\u{FEFF}\u{AD}\u{2066}d\u{7f}\u{85}e\ny";
-    assert_eq!(display_text(text, 64), "ab[2Jcdey");
-    assert_eq!(display_text(&"é".repeat(100), TITLE_MAX_CHARS).chars().count(), 64);
-    assert_eq!(display_text("\u{200B}\u{1b}", 64), "");
-}
-
-/// Every Unicode format character (Cf) is dropped, not only a listed subset: the prepended
-/// number mark U+0890, the Kaithi number sign U+110BD, the shorthand format overlap U+1BCA0 and
-/// the musical begin-beam U+1D173 vanish, and format-only text becomes blank.
-#[test]
-fn display_text_drops_every_format_character() {
-    let text = "a\u{0890}b\u{110BD}c\u{1BCA0}d\u{1D173}e";
-    assert_eq!(display_text(text, 64), "abcde");
-    assert_eq!(display_text("\u{0890}\u{110BD}\u{1BCA0}\u{1D173}", 64), "");
-}
-
 /// Through the tool path a message carries SonicTerm's prefix even from a client that names
 /// itself "SonicTerm", loses its control and format characters, is capped at 200 characters and
 /// frees its notice slot once shown; a title is sanitized and capped at 64 characters.
@@ -344,7 +327,7 @@ fn a_tool_path_message_carries_the_server_prefix_whatever_the_client_is_named() 
     let mut app = app();
     let pane = app.__test_seed_tab("agent");
     app.main_mut().unwrap().panes.get_mut(&pane).unwrap().creator =
-        PaneOwner::Agent(AgentSessionId::next());
+        PaneOwner::Agent(AgentSessionId::unconnected());
     let shared = install(&mut app, McpControl::Agent);
     let text = format!("done\u{1b}[2J\u{202E}{}", "x".repeat(300));
     let arguments = json!({ "pane_id": pane.to_string(), "text": text });
@@ -355,7 +338,7 @@ fn a_tool_path_message_carries_the_server_prefix_whatever_the_client_is_named() 
     let body = message.strip_prefix(&prefix).unwrap_or_else(|| panic!("{message}"));
     assert!(body.starts_with("done[2Jxx"), "{body}");
     assert_eq!(body.chars().count(), NOTIFY_MAX_CHARS);
-    assert_eq!(shared.pending_notices.load(Ordering::Acquire), 0, "the slot is freed once shown");
+    assert_eq!(shared.pending_notices(), 0, "the slot is freed once shown");
     let title = format!("\u{202E}{}", "t".repeat(100));
     let arguments = json!({ "pane_id": pane.to_string(), "title": title });
     let titled = call_through_loop(&mut app, &shared, "set_title", arguments, "SonicTerm");
@@ -369,7 +352,7 @@ fn a_full_notice_queue_refuses_a_message_before_it_is_queued() {
     let mut app = app();
     let pane = app.__test_seed_tab("agent");
     app.main_mut().unwrap().panes.get_mut(&pane).unwrap().creator =
-        PaneOwner::Agent(AgentSessionId::next());
+        PaneOwner::Agent(AgentSessionId::unconnected());
     let shared = install(&mut app, McpControl::Agent);
     for index in 0..MAX_PENDING_NOTICES {
         shared.notify(format!("notice {index}"));
@@ -378,9 +361,9 @@ fn a_full_notice_queue_refuses_a_message_before_it_is_queued() {
     let arguments = json!({ "pane_id": pane.to_string(), "text": "hello" });
     let refused = tools_control::call(&shared, "notify", &arguments, &scope).unwrap();
     assert_eq!(refused["structuredContent"]["error"], "queue_full", "{refused}");
-    assert_eq!(shared.inbox.lock().len() as u64, MAX_PENDING_NOTICES, "nothing more was queued");
+    assert_eq!(shared.queued() as u64, MAX_PENDING_NOTICES, "nothing more was queued");
     // The drain yields after its budget, so it runs until every notice was shown.
-    while !shared.inbox.lock().is_empty() {
+    while shared.queued() > 0 {
         app.drain_mcp_requests();
     }
     let shown = call_through_loop(&mut app, &shared, "notify", arguments, "agent");

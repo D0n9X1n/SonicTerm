@@ -3,6 +3,7 @@
 use crate::app::{
     tear_out::TearOutSource, App, Config, Grid, Keymap, Mutex, PaneState, Parser, Theme,
 };
+use sonicterm_mcp_server::test_support::SignalProbe;
 use sonicterm_types::PaneExitStatus;
 use std::sync::{atomic::Ordering, Arc};
 

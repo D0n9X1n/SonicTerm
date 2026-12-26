@@ -36,10 +36,10 @@ pub(super) fn row_ink_grows_and_shrinks(
     )
 }
 
-/// Test 11 at runtime: a degraded renderer presents through the GDI presenter, whose debug
-/// assertion rejects a partial frame; a one-row edit there is a `Full` software frame with surface
-/// damage and never partial.
-pub(super) fn degraded_is_never_partial(
+/// Test 11 at runtime: a degraded renderer presents through the GDI presenter. A one-row edit there
+/// is one `Partial` software frame that assembles fewer rows than the pane has and damages only its
+/// scan-line band; every edit it cannot bound is assembled and composed whole.
+pub(super) fn degraded_narrows_only_a_one_row_edit(
     renderer: &mut GpuRenderer,
     layout: &Layout,
     _active: &ActiveEventLoop,
@@ -205,12 +205,30 @@ pub(super) fn degraded_is_never_partial(
     let recovered = gdi_pixels(renderer)?;
     baseline(renderer, &mut scene)?;
     check(recovered == gdi_pixels(renderer)?, "failed transfer cannot seed stale pixels")?;
+    // The first and last rows have a neighbour on one side only; wide and erased cells and the
+    // recoloring cursor change there as anywhere else.
+    scene.cursor_visible = true;
+    for row in [0, layout.rows - 1] {
+        write(scene.grid(), row, 0, "MW");
+        baseline(renderer, &mut scene)?;
+        for text in ["中e", "  ", "xy"] {
+            write(scene.grid(), row, 0, text);
+            verify(renderer, &mut scene, "edge row", true)?;
+        }
+    }
     renderer.set_software_render_degrade(false);
     check(
-        moved.partial_frames == 0 && moved.full_frames == 1 && moved.software_frames == 1,
-        &format!("a degraded edit is one Full software frame: {moved:?}"),
+        moved.partial_frames == 1
+            && moved.full_frames == 0
+            && moved.partial_fallbacks == 0
+            && moved.software_frames == 1
+            && moved.row_cells_hashed < layout.cells(),
+        &format!("a degraded edit is one Partial software frame: {moved:?}"),
     )?;
-    check(damage.damage == damage.surface, &format!("degraded damage is the surface: {damage:?}"))
+    check(
+        damage.is_narrow() && u64::from(damage.damage.h) * u64::from(damage.surface.w) == cleared,
+        &format!("a degraded edit damages the band it rewrote: {damage:?}"),
+    )
 }
 
 /// A grid holding only unique, non-blank rows of Rec Mono fixture ASCII and block glyphs, so a cold

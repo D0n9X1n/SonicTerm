@@ -181,6 +181,22 @@ pub(super) fn app_sources(
     }
 }
 
+/// The sources a pane parser can be locked from: this crate's, and the control server's, which
+/// holds pane parsers off the event loop, under `mcp-server/`.
+fn lock_audit_sources() -> Vec<(String, String)> {
+    let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = crate_dir.join("src");
+    let mut sources = Vec::new();
+    app_sources(&root, &root, &mut sources);
+    let server = crate_dir.join("../sonicterm-mcp-server/src");
+    let mut served = Vec::new();
+    app_sources(&server, &server, &mut served);
+    // The fixtures are compiled only for tests, like the `test_hooks_` files.
+    served.retain(|(file, _)| file != "test_support.rs");
+    sources.extend(served.into_iter().map(|(file, text)| (format!("mcp-server/{file}"), text)));
+    sources
+}
+
 /// `text` with each line comment blanked to spaces, so commented-out code never counts; byte
 /// offsets and line numbers are unchanged. A line with a quote before `//` is kept whole.
 pub(super) fn without_line_comments(text: &str) -> String {
@@ -309,7 +325,7 @@ pub(super) fn parser_lock_audit(
     problems
 }
 
-/// Every plain `lock()` in the crate's non-test sources by file and receiver, each verified to
+/// Every plain `lock()` in this crate's and the control server's non-test sources by file and receiver, each verified to
 /// lock a mutex that is not a pane parser: event-loop proxies, the reaper's state, drag
 /// snapshots, media charges, command queues, redraw targets, the per-window native-request
 /// totals and the desktop notification worker and its completion slot. The worker's image-store and
@@ -355,27 +371,28 @@ pub(super) const NON_PARSER_LOCKS: &[(&str, &str, usize)] = &[
     ("app/accessibility.rs", "targets", 4),
     // The event-loop proxy a default-handler completion posts its result through.
     ("app/default_handlers.rs", "proxy", 1),
-    // The control server's request inbox, wake-up proxy, per-connection caller and reply writer.
-    ("app/mcp.rs", "caller", 4),
-    ("app/mcp.rs", "inbox", 2),
-    ("app/mcp.rs", "proxy", 1),
-    ("app/mcp.rs", "writer", 1),
+    // The control server's request inbox, event sink, per-connection caller and reply writer.
+    ("mcp-server/server.rs", "caller", 4),
+    ("mcp-server/server.rs", "inbox", 2),
+    // The sink is posted to, and replaced by a test.
+    ("mcp-server/server.rs", "sink", 2),
+    ("mcp-server/server.rs", "writer", 1),
     // The MCP server's list of sleeping waits' pane signals: weak pointers, never a parser.
-    ("app/mcp.rs", "waiters", 4),
+    ("mcp-server/server.rs", "waiters", 4),
     // The live agent sessions' records: names, counters and close flags, never a parser.
-    ("app/mcp/agents.rs", "live", 11),
+    ("mcp-server/agents.rs", "live", 11),
     // Diagnostic tap membership and copied stream pages never contain a parser.
-    ("app/mcp/io_tap_registry.rs", "slots", 5),
-    ("app/mcp/io_tap_registry.rs", "streams", 1),
-    ("app/mcp/io_tap.rs", "streams", 1),
+    ("mcp-server/io_tap_registry.rs", "slots", 5),
+    ("mcp-server/io_tap_registry.rs", "streams", 1),
+    ("mcp-server/io_tap.rs", "streams", 1),
     // The MCP inbox, where a connect notice or a departure is queued for the loop.
-    ("app/mcp/agent_notices.rs", "inbox", 1),
+    ("mcp-server/notices.rs", "inbox", 1),
     // The resume-token registry: session records, never a parser.
-    ("app/mcp/claims.rs", "records", 7),
+    ("mcp-server/claims.rs", "records", 7),
     // The MCP inbox, put back in order after a budgeted drain and checked for a backlog to wake.
-    ("app/mcp/dispatch.rs", "inbox", 2),
+    ("mcp-server/dispatch.rs", "inbox", 2),
     // A test's replacement recheck interval, read once per `wait_for`.
-    ("app/mcp/tools_read.rs", "recheck_override", 1),
+    ("mcp-server/tools_read.rs", "recheck_override", 1),
     // The native drop registry protects published bar geometry, not pane parsers.
     ("app/os_drag.rs", "snapshots", 5),
     ("app/os_drag.rs", "ended", 3),
@@ -394,9 +411,9 @@ pub(super) const NON_PARSER_LOCKS: &[(&str, &str, usize)] = &[
     // The image store's own lock and snapshot: its mutex guards image entries, never a parser.
     ("app/media_store.rs", "images", 1),
     // A pane's change signal: its mutex guards a counter and the closed flag, never a parser.
-    ("app/pane_signal.rs", "state", 5),
+    ("mcp-server/pane_signal.rs", "state", 5),
     // A test's per-signal park notifier, read while a wait parks; never a parser.
-    ("app/pane_signal.rs", "park_notifier", 1),
+    ("mcp-server/pane_signal.rs", "park_notifier", 1),
     ("app/guard_correlation.rs", "state", 5),
     // Search admission slots and the transient runner's queue contain no parser mutexes.
     ("app/history_search.rs", "LIVE", 3),
@@ -460,9 +477,7 @@ pub(super) fn event_loop_pane_parser_locks_go_through_lock_parser() {
     // An uncounted lock would hide event-loop waits. Every plain lock() outside the worker
     // section is a verified non-parser mutex and every converted site is listed, so a new
     // site of either kind fails until it is classified.
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut sources = Vec::new();
-    app_sources(&root, &root, &mut sources);
+    let sources = lock_audit_sources();
     let problems =
         parser_lock_audit(&sources, NON_PARSER_LOCKS, PANE_PARSER_LOCKS, WORKER_LOCK_SECTIONS);
     assert!(problems.is_empty(), "{problems:#?}");
@@ -758,9 +773,7 @@ pub(super) fn source_scans_read_a_crlf_checkout_as_they_read_an_lf_one() {
             differs.push(format!("source_span {start}"));
         }
     }
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut sources = Vec::new();
-    app_sources(&root, &root, &mut sources);
+    let sources = lock_audit_sources();
     let as_lf: Vec<_> = sources.iter().map(|(file, text)| (file.clone(), to_lf(text))).collect();
     let as_crlf: Vec<_> =
         sources.iter().map(|(file, text)| (file.clone(), to_crlf(text))).collect();

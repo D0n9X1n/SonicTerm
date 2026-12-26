@@ -1,12 +1,12 @@
 //! Inspection must not borrow renderer state or wait for an image decoder.
 
-use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+use sonicterm_mcp_server::test_support::inspect::{call, BEFORE_FORMAT};
+
 use crate::app::mcp::io_tap::fixture::{check_access, check_revocation, success, Fixture};
-use serde_json::json;
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-};
 
 fn inspect(fixture: &mut Fixture) -> Value {
     fixture.invoke(call, json!({"pane_id":fixture.pane}))
@@ -175,9 +175,9 @@ fn inspect_revoked_while_formatting_never_returns_the_snapshot() {
     let params = json!({"name":"inspect_pane","arguments":{"pane_id":fixture.pane}});
     let reply = fixture.scoped(
         |server, request, scope| {
-            crate::app::mcp::tools_read::call(
+            sonicterm_mcp_server::test_support::tool_table::call(
                 server,
-                &crate::app::mcp::Caller::default(),
+                &sonicterm_mcp_server::test_support::Caller::default(),
                 request,
                 scope,
             )

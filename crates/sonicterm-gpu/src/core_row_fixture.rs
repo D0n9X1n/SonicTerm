@@ -44,6 +44,7 @@ pub(in crate::core) fn fallback_pane(
         scrollbar_alpha: 0.0,
         dirty_rows,
         row_ink,
+        prior_ink: None,
     }
 }
 
@@ -457,6 +458,7 @@ pub(in crate::core) fn policy_plan(
         scrollbar_alpha: 0.0,
         dirty_rows,
         row_ink,
+        prior_ink: None,
     };
     FramePlan::build(facts, [pane], previous)
 }
@@ -711,6 +713,7 @@ impl FallbackFixture {
             current_recolor: crate::cursor::RecolorRecord::default(),
             previous_tab_ink,
             current_tab_ink: crate::cursor::RecolorBounds::Empty,
+            row_ink: &self.ink,
             handoff: &mut contracts::HandoffScratch::default(),
         };
         let ended = GpuRenderer::finish_assembly_pass(&mut plan, panes, pass_end);
@@ -738,6 +741,8 @@ impl FallbackFixture {
             receipts,
             recolor: crate::cursor::RecolorRecord::default(),
             tab_ink: crate::cursor::RecolorBounds::Empty,
+            #[cfg(windows)]
+            software_rows: None,
         }))
     }
 }

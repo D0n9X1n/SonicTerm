@@ -79,7 +79,7 @@ fn cluster_transfer_through_line() {
 /// Direct storage expansion must preserve the same ownership and independent mutation contract.
 #[test]
 fn cluster_transfer_through_storage() {
-    check_cluster_transfer(|line| line.storage.to_flat());
+    check_cluster_transfer(|line| line.row.storage_mut().to_flat());
 }
 
 /// Cluster form must charge one box per *stored* cell, not per logical column.

@@ -325,7 +325,7 @@ Each read retains its own echo timestamp and publishes one completed generation.
 
 Outside a synchronized-output hold, the worker coalesces redraw requests:
 
-- A foreground hardware terminal's keyboard or IME write can flush the next
+- A foreground terminal's keyboard or IME write, on either renderer, can flush the next
   nonempty batch received by the active pane within 150 ms. Only the latest hint
   counts. The native read must be strictly later than the write. A tied or
   earlier timestamp leaves the hint for another read. Dequeue time does not count.
@@ -372,6 +372,12 @@ attempt despite new output in that window. A callback before the edited view
 is installed does not spend that attempt. It cannot bypass synchronized output
 or a retry floor. Software rendering still coalesces input to the software
 frame period. A timer or a display-link tick wakes deferred work.
+
+Text an input method commits to a pane asks for no frame of its own, because
+nothing changes until its echo. Neither does the empty preedit that comes before a
+commit, nor a blank one, which is never drawn. A visible preedit that appears,
+changes or goes away asks for a frame at once, as does any event that search or
+copy mode takes.
 
 ### 9. The event loop builds a complete frame
 

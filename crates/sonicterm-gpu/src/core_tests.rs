@@ -35,6 +35,7 @@ pub(super) fn revision_plan(id: u64, revision: u64) -> FramePlan {
             scrollbar_alpha: 0.0,
             dirty_rows: vec![0, 1],
             row_ink: Vec::new(),
+            prior_ink: None,
         }],
         None,
     )

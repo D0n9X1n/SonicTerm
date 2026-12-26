@@ -2,70 +2,17 @@
 //! `set_title` and `notify`. Each is a control tool, checked by `authorize_control` when it runs;
 //! `focus_pane` and `notify` also share one message slot per agent session.
 //!
-//! Text an agent shows the user is cleaned on the connection's worker by [`display_text`] before
-//! it is queued, so the loop only ever receives bounded text without control or format characters.
+//! Text an agent shows the user is cleaned on the connection's worker before it is queued, so the
+//! loop only ever receives bounded text without control or format characters.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
 use std::time::Instant;
 
 use sonicterm_cfg::config::McpControl;
-use unicode_general_category::{get_general_category, GeneralCategory};
+use sonicterm_mcp_server::agents::{Access, AgentSessionId, LiveSessions, MessageAdmission};
+use sonicterm_mcp_server::{LoopReply, Refusal};
 use winit::window::UserAttentionType;
 
-use super::agents::{Access, AgentSessionId, LiveSessions, MessageAdmission};
-use super::control_loop::Refusal;
-use super::{LoopReply, McpShared, MAX_PENDING_NOTICES};
 use crate::app::App;
-
-/// The most characters a tab title set by `set_title` keeps.
-pub(crate) const TITLE_MAX_CHARS: usize = 64;
-/// The most characters of an agent's message `notify` shows.
-pub(crate) const NOTIFY_MAX_CHARS: usize = 200;
-
-/// `text` without control characters (Unicode Cc) or format characters (Cf), which reorder or
-/// hide text, cut to at most `max_chars` characters, so an agent cannot fake or hide what it shows.
-/// The categories come from the Unicode tables, so no hand-kept list can miss a format character.
-pub(crate) fn display_text(text: &str, max_chars: usize) -> String {
-    text.chars()
-        .filter(|character| {
-            !matches!(
-                get_general_category(*character),
-                GeneralCategory::Control | GeneralCategory::Format
-            )
-        })
-        .take(max_chars)
-        .collect()
-}
-
-/// One agent message's place in the notice queue; dropping it, with its request, frees the place.
-pub(crate) struct NoticeSlot {
-    /// The server's pending-notice counter this slot holds one of.
-    pending: Arc<AtomicU64>,
-}
-
-// Lifecycle: NoticeSlot drop frees its place in pending_notices however its request ends: shown,
-// refused, revoked, or dropped with the inbox when the server stops.
-impl Drop for NoticeSlot {
-    // Ordering: pending AcqRel pairs with the admitting increment in `admit_notice`.
-    fn drop(&mut self) {
-        self.pending.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-impl McpShared {
-    /// Take a place in the notice queue for an agent message; `None` when [`MAX_PENDING_NOTICES`]
-    /// notices already wait, so messages cannot grow the inbox.
-    // Ordering: pending_notices AcqRel makes the increment the single admission point, as `notify`'s.
-    pub(crate) fn admit_notice(&self) -> Option<NoticeSlot> {
-        if self.pending_notices.fetch_add(1, Ordering::AcqRel) >= MAX_PENDING_NOTICES {
-            // When: `MAX_PENDING_NOTICES` already wait, the message is refused and nothing queued.
-            self.pending_notices.fetch_sub(1, Ordering::AcqRel);
-            return None;
-        }
-        Some(NoticeSlot { pending: Arc::clone(&self.pending_notices) })
-    }
-}
 
 /// How `focus_pane` brings a window forward. Neither choice activates the app or focuses a
 /// window, so keys meant for another application never reach an agent's pane.

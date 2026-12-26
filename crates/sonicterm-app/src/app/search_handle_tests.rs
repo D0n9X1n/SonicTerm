@@ -3,6 +3,7 @@ use crate::app::{
     pane_publication::ViewRequest, visible_frame::DisplayFrame,
     window_state::window_redraw_requests_for,
 };
+use sonicterm_mcp_server::test_support::SignalProbe;
 use sonicterm_ui::copy_mode::CopyModeState;
 use sonicterm_ui::pane::Rect;
 use sonicterm_ui::search::{SearchMode, SearchState};

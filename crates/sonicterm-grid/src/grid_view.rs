@@ -113,12 +113,12 @@ pub struct GridView {
     retention: ViewRetention,
 }
 
-const LIVE_DIRTY: u64 = !MAX_LINE_CONTENT_SEQ;
+const LIVE_DIRTY: u64 = 1 << 63;
 
 #[derive(Debug)]
 struct ViewSlot {
     line: Arc<SharedLine>,
-    // The displayed row's 63-bit stamp leaves the high bit free; wrap stays on the line.
+    // The displayed row's stamp leaves the high bit free; wrap stays on the line.
     // Both dirty fields use the live row index, even when that row is offscreen.
     content_seq_and_dirty: u64,
     live_dirty_stamp: u64,

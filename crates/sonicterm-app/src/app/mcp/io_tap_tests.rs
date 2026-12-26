@@ -1,17 +1,25 @@
 //! Session-owned, opt-in byte inspection. Only synthetic data enters these fixtures.
 
-use super::*;
-use crate::app::input_dispatch::{MotionProfile, PtyInputSource};
-use crate::app::mcp::io_tap::fixture::{check_access, check_revocation, refused, success, Fixture};
-use crate::app::mcp::{
-    agents::PaneOwner, close_connection, dispatch, jsonrpc, Caller, LoopReply, McpControl, McpRead,
-};
-use base64::{engine::general_purpose::STANDARD, Engine};
-use serde_json::json;
-use sonicterm_io::pty::PtyHandle;
-use sonicterm_types::{OwnerKind, ResourceClass};
-use std::sync::{atomic::AtomicBool, Arc};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use std::time::Instant;
+
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
+use serde_json::{json, Value};
+use sonicterm_cfg::config::{McpControl, McpRead};
+use sonicterm_io::pty::PtyHandle;
+use sonicterm_mcp_server::test_support::io_tap::{call, BEFORE_FORMAT};
+use sonicterm_mcp_server::test_support::CallScope;
+use sonicterm_mcp_server::test_support::{
+    close_connection, dispatch, jsonrpc, Caller, ScopeInternals, SessionInternals, SharedInternals,
+};
+use sonicterm_mcp_server::LoopReply;
+use sonicterm_types::{OwnerKind, ResourceClass};
+
+use crate::app::input_dispatch::{MotionProfile, PtyInputSource};
+use crate::app::mcp::agents::PaneOwner;
+use crate::app::mcp::io_tap::fixture::{check_access, check_revocation, refused, success, Fixture};
 
 const RING: usize = 256 * 1024;
 const SYNTHETIC: &str = "0123456789abcdef0123456789abcdef";
@@ -350,8 +358,7 @@ fn io_tap_reload_turning_off_disposes_of_the_stream() {
 fn io_tap_disconnect_and_user_revocation_drop_the_stream() {
     stop_path(|fixture| {
         close_connection(&fixture.shared, &fixture.closed);
-        let departure = fixture.shared.sessions.close(fixture.session);
-        fixture.shared.report_departure(fixture.session, departure);
+        fixture.shared.depart(fixture.session);
     });
     stop_path(|fixture| assert!(fixture.shared.disconnect_agent(fixture.session)));
 }
@@ -387,7 +394,7 @@ fn io_tap_server_shutdown_deallocates_taps() {
     assert!(charged(&mut fixture) >= 2 * RING);
     fixture.app.config.mcp.enabled = false;
     fixture.app.reconcile_mcp();
-    assert!(fixture.shared.is_stopped());
+    assert!(fixture.shared.has_stopped());
     assert_eq!(fixture.shared.buffered(), 0);
     assert!(fixture.app.governor.snapshot(owner).is_err());
 }
@@ -556,9 +563,9 @@ fn io_tap_revoked_while_formatting_never_returns_the_snapshot() {
     let params = json!({"name":"io_tap","arguments":{"pane_id":fixture.pane,"action":"read"}});
     let reply = fixture.scoped(
         |server, request, scope| {
-            crate::app::mcp::tools_read::call(
+            sonicterm_mcp_server::test_support::tool_table::call(
                 server,
-                &crate::app::mcp::Caller::default(),
+                &sonicterm_mcp_server::test_support::Caller::default(),
                 request,
                 scope,
             )

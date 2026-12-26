@@ -1,14 +1,11 @@
 //! Drive the worker's real single-credit endpoint through the event loop's output consumer.
 
 use super::*;
-use crate::app::{
-    output_event::OutputEvent,
-    redraw::{
-        redraw_dispatch_tests::{at_ms, paced_owners, test_base},
-        FrameSettlement, RedrawCause,
-    },
-    window_state::window_redraw_requests,
-};
+use crate::app::output_event::OutputEvent;
+use crate::app::pane_signal::InputFlush;
+use crate::app::redraw::redraw_dispatch_tests::{at_ms, paced_owners, test_base};
+use crate::app::redraw::{FrameSettlement, RedrawCause};
+use crate::app::window_state::window_redraw_requests;
 
 /// The headless seeder changes the active tab directly. Give it the same display ownership
 /// and redraw target as a completed topology change before handing off the sole producer.

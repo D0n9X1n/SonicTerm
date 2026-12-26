@@ -1,21 +1,34 @@
 //! Shared, listener-free tool boundary. Only the native event queue is supplied by the test.
 
-use super::{actions, agents::PaneOwner, dispatch, mouse, resize, CallScope, McpServer, McpShared};
-use crate::app::{media::InlineMediaPool, next_pane_id, App, PaneState, UserEvent, WindowRole};
-use parking_lot::Mutex;
-use serde_json::{json, Value};
-use sonicterm_cfg::{
-    config::{Config, McpConfig, McpControl, McpCreateAnchor, McpIsolation, McpRead},
-    keymap::{Direction, Keymap},
-    theme::Theme,
-};
-use sonicterm_grid::grid::Grid;
-use sonicterm_ui::{copy_mode::CopyModeState, pane::Rect};
-use sonicterm_vt::vt::{CaptureStagingPool, Parser};
-use std::sync::{atomic::AtomicBool, mpsc::sync_channel, Arc};
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::sync_channel;
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use sonicterm_cfg::config::{
+    Config, McpConfig, McpControl, McpCreateAnchor, McpIsolation, McpRead,
+};
+use sonicterm_cfg::keymap::{Direction, Keymap};
+use sonicterm_cfg::theme::Theme;
+use sonicterm_grid::grid::Grid;
+use sonicterm_mcp_server::test_support::CallScope;
+use sonicterm_mcp_server::test_support::{
+    actions, dispatch, mouse, resize, ScopeInternals, SessionInternals, SharedInternals,
+};
+use sonicterm_mcp_server::McpShared;
+use sonicterm_ui::copy_mode::CopyModeState;
+use sonicterm_ui::pane::Rect;
+use sonicterm_vt::vt::{CaptureStagingPool, Parser};
 use winit::window::WindowId;
+
+use super::agents::PaneOwner;
+use super::McpServer;
+use crate::app::mcp::lifecycle::sink_to;
+use crate::app::media::InlineMediaPool;
+use crate::app::{next_pane_id, App, PaneState, UserEvent, WindowRole};
 
 pub(super) type Handler = fn(&McpShared, &Value, &CallScope) -> Value;
 
@@ -102,11 +115,7 @@ impl Fixture {
     pub fn start(&self, handler: Handler, args: Value) -> JoinHandle<Value> {
         let shared = self.shared.clone();
         // Copy the original admission, not a fresh generation after a policy change.
-        let scope = CallScope {
-            closed: self.scope.closed.clone(),
-            generation: self.scope.generation,
-            session: self.scope.session,
-        };
+        let scope = self.scope.clone();
         std::thread::spawn(move || handler(&shared, &args, &scope))
     }
 
@@ -136,7 +145,7 @@ impl Fixture {
 
     pub fn queued(&self, worker: &JoinHandle<Value>, count: usize) {
         let deadline = Instant::now() + Duration::from_secs(3);
-        while self.shared.inbox.lock().len() < count {
+        while self.shared.queued() < count {
             assert!(!worker.is_finished(), "tool returned before posting the loop request");
             assert!(Instant::now() < deadline, "missing loop request");
             std::thread::yield_now();
@@ -145,7 +154,10 @@ impl Fixture {
 }
 
 pub(super) fn bounded(reply: &Value) {
-    assert!(serde_json::to_vec(reply).unwrap().len() <= super::reply_budget::REPLY_BYTES_LIMIT);
+    assert!(
+        serde_json::to_vec(reply).unwrap().len()
+            <= sonicterm_mcp_server::test_support::reply_budget::REPLY_BYTES_LIMIT
+    );
 }
 
 pub(super) fn invalid_arguments(reply: &Value) {
@@ -182,8 +194,7 @@ fn mcp_input_control_scope_and_isolation_apply_to_each_targeted_tool() {
             let mut fixture = Fixture::new(false);
             fixture.feed(&b"history\r\n".repeat(60));
             fixture.shared.set_control(control);
-            fixture.scope =
-                CallScope::admit_for(&fixture.shared, &fixture.scope.closed, fixture.scope.session);
+            fixture.scope = fixture.scope.readmit(&fixture.shared);
             fixture.app.registry.pane_mut(fixture.pane).unwrap().creator = creator;
             fixture.app.main_mut().unwrap().copy_mode =
                 readonly.then(|| CopyModeState::read_only_at((0, 0)));
@@ -201,8 +212,7 @@ fn mcp_input_reports_are_not_terminal_targets() {
     for role in [WindowRole::MemoryReport, WindowRole::About] {
         let mut fixture = Fixture::new(true);
         fixture.shared.set_control(McpControl::Any);
-        fixture.scope =
-            CallScope::admit_for(&fixture.shared, &fixture.scope.closed, fixture.scope.session);
+        fixture.scope = fixture.scope.readmit(&fixture.shared);
         fixture.app.registry.windows.get_mut(&fixture.owner).unwrap().role = role;
         let mut requests = controls(fixture.pane).to_vec();
         requests.push((resize::call, json!({"window_index":1,"width_px":800,"height_px":480})));
@@ -223,7 +233,7 @@ fn mcp_input_all_four_tools_refuse_disconnected_stopped_and_stale_scopes() {
     for revoke in 0..3 {
         let mut fixture = Fixture::new(false);
         match revoke {
-            0 => assert!(fixture.shared.disconnect_agent(fixture.scope.session)),
+            0 => assert!(fixture.shared.disconnect_agent(fixture.scope.session())),
             1 => fixture.shared.stop(),
             _ => fixture.shared.set_read(McpRead::Any),
         }
@@ -232,7 +242,7 @@ fn mcp_input_all_four_tools_refuse_disconnected_stopped_and_stale_scopes() {
         for (handler, args) in requests {
             refused(&fixture.call(handler, args), "revoked");
         }
-        assert!(fixture.shared.inbox.lock().is_empty());
+        assert!(fixture.shared.queued() == 0);
     }
 }
 
@@ -245,7 +255,7 @@ fn mcp_input_each_mutation_uses_the_two_ms_drain_and_rechecks_queued_revocation(
         let mut fixture = Fixture::new(false);
         fixture.feed(&b"history\r\n".repeat(60));
         let (sender, events) = sync_channel(4);
-        fixture.shared.events.set(sender).unwrap();
+        fixture.shared.set_event_sink(sink_to(sender));
         let first = fixture
             .start(actions::run_call, json!({"pane_id":fixture.pane,"action":"Scroll(LineUp)"}));
         fixture.queued(&first, 1);
@@ -256,7 +266,7 @@ fn mcp_input_each_mutation_uses_the_two_ms_drain_and_rechecks_queued_revocation(
         dispatch::BUDGET_OVERRIDE.set(Some(Duration::ZERO));
         fixture.app.drain_mcp_requests();
         dispatch::BUDGET_OVERRIDE.set(None);
-        assert_eq!(fixture.shared.inbox.lock().len(), 1);
+        assert_eq!(fixture.shared.queued(), 1);
         assert!(!second.is_finished());
         assert_eq!(first.join().unwrap()["isError"], false);
         let before = fixture.app.registry.pane(fixture.pane).unwrap().viewport_top_abs;
@@ -271,36 +281,29 @@ fn mcp_input_each_mutation_uses_the_two_ms_drain_and_rechecks_queued_revocation(
 // rejection or scope check can make this test pass instead of the loop's decision.
 #[test]
 fn mcp_input_loop_refuses_typed_commands_for_another_session() {
-    use super::{LoopCall, LoopReply, LoopRequest};
+    use sonicterm_mcp_server::{LoopCall, LoopReply};
     let mut fixture = Fixture::new(false);
     let pane_id = fixture.pane;
     fixture.app.registry.pane_mut(pane_id).unwrap().creator = PaneOwner::agent_if(true);
     for call in [
         LoopCall::SendMouse {
             pane_id,
-            events: vec![mouse::PointerStep {
+            events: vec![sonicterm_mcp_server::mouse::PointerStep {
                 row: 0,
                 col: 0,
-                modifiers: winit::keyboard::ModifiersState::empty(),
-                kind: mouse::PointerKind::Wheel(1),
+                modifiers: sonicterm_mcp_server::keys::Modifiers::default(),
+                kind: sonicterm_mcp_server::mouse::PointerKind::Wheel(1),
             }],
         },
         LoopCall::Resize {
-            target: resize::Target::Pane(pane_id),
-            size: resize::Size::Pixels(640, 360),
+            target: sonicterm_mcp_server::screenshot::Target::Pane(pane_id),
+            size: sonicterm_mcp_server::resize::Size::Pixels(640, 360),
         },
         LoopCall::RunAction { pane_id, action: sonicterm_cfg::keymap::ScrollAction::ToTop },
     ] {
-        let (reply, answer) = sync_channel(1);
-        fixture.shared.inbox.lock().push(LoopRequest {
-            call,
-            generation: fixture.scope.generation,
-            deadline: Instant::now() + Duration::from_secs(2),
-            closed: fixture.scope.closed.clone(),
-            session: fixture.scope.session,
-            claim: crate::app::mcp::RequestClaim::default(),
-            reply,
-        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let (request, answer) = fixture.scope.request(call, deadline);
+        fixture.shared.queue(request);
         fixture.app.drain_mcp_requests();
         assert!(matches!(answer.try_recv(), Ok(LoopReply::Refused("out_of_scope", _))));
     }
@@ -311,30 +314,34 @@ fn mcp_input_loop_refuses_typed_commands_for_another_session() {
 // drain retains the original session and generation instead of constructing a fresh call.
 #[test]
 fn mcp_input_workers_queue_parsed_requests_with_the_original_scope() {
-    use super::LoopCall;
+    use sonicterm_mcp_server::LoopCall;
     for index in 0..3 {
         let mut fixture = Fixture::new(false);
         let (handler, arguments) = controls(fixture.pane)[index].clone();
         let worker = fixture.start(handler, arguments);
         fixture.queued(&worker, 1);
-        {
-            let inbox = fixture.shared.inbox.lock();
+        fixture.shared.with_inbox(&mut |inbox| {
             let request = &inbox[0];
-            assert_eq!(request.session, fixture.scope.session);
-            assert_eq!(request.generation, fixture.scope.generation);
-            assert!(Arc::ptr_eq(&request.closed, &fixture.scope.closed));
+            assert_eq!(request.session, fixture.scope.session());
+            assert!(fixture.scope.admitted(request), "the original admission");
             match &request.call {
                 LoopCall::SendMouse { pane_id, events } => {
                     assert_eq!(index, 0);
                     assert_eq!(*pane_id, fixture.pane);
                     assert_eq!(events.len(), 1);
                     assert_eq!((events[0].row, events[0].col), (1, 1));
-                    assert!(events[0].modifiers.is_empty());
-                    assert!(matches!(events[0].kind, mouse::PointerKind::Wheel(1)));
+                    assert_eq!(
+                        events[0].modifiers,
+                        sonicterm_mcp_server::keys::Modifiers::default()
+                    );
+                    assert!(matches!(
+                        events[0].kind,
+                        sonicterm_mcp_server::mouse::PointerKind::Wheel(1)
+                    ));
                 }
                 LoopCall::Resize {
-                    target: resize::Target::Pane(pane_id),
-                    size: resize::Size::Pixels(width, height),
+                    target: sonicterm_mcp_server::screenshot::Target::Pane(pane_id),
+                    size: sonicterm_mcp_server::resize::Size::Pixels(width, height),
                 } => {
                     assert_eq!(index, 1);
                     assert_eq!((*pane_id, *width, *height), (fixture.pane, 800, 480));
@@ -346,7 +353,7 @@ fn mcp_input_workers_queue_parsed_requests_with_the_original_scope() {
                 }
                 _ => panic!("unexpected loop request"),
             }
-        }
+        });
         fixture.shared.set_control(McpControl::Off);
         refused(&fixture.finish(worker), "revoked");
     }
@@ -355,22 +362,15 @@ fn mcp_input_workers_queue_parsed_requests_with_the_original_scope() {
 // A successful action is acknowledged by the loop only after it has moved the pane.
 #[test]
 fn mcp_input_loop_acknowledges_applied_scroll() {
-    use super::{LoopCall, LoopReply, LoopRequest};
+    use sonicterm_mcp_server::{LoopCall, LoopReply};
     let mut fixture = Fixture::new(false);
     fixture.feed(&b"scroll\r\n".repeat(90));
-    let (reply, answer) = sync_channel(1);
-    fixture.shared.inbox.lock().push(LoopRequest {
-        call: LoopCall::RunAction {
-            pane_id: fixture.pane,
-            action: sonicterm_cfg::keymap::ScrollAction::ToTop,
-        },
-        generation: fixture.scope.generation,
-        deadline: Instant::now() + Duration::from_secs(2),
-        closed: fixture.scope.closed.clone(),
-        session: fixture.scope.session,
-        claim: crate::app::mcp::RequestClaim::default(),
-        reply,
-    });
+    let scroll = LoopCall::RunAction {
+        pane_id: fixture.pane,
+        action: sonicterm_cfg::keymap::ScrollAction::ToTop,
+    };
+    let (request, answer) = fixture.scope.request(scroll, Instant::now() + Duration::from_secs(2));
+    fixture.shared.queue(request);
     fixture.app.drain_mcp_requests();
     let reply = answer.try_recv().expect("immediate scroll result");
     assert_eq!(std::mem::discriminant(&reply), std::mem::discriminant(&LoopReply::ActionRan));
@@ -381,10 +381,10 @@ fn mcp_input_loop_acknowledges_applied_scroll() {
 // extension or a mislabelled write is visible even before a client can issue a call.
 #[test]
 fn mcp_input_server_lists_each_tool_once_with_its_safety_and_error_schema() {
-    use super::mcp_tests::{call, connection};
+    use sonicterm_mcp_server::test_support::{call, connection};
     let shared = McpShared::new(McpControl::Off, None);
     let (mut client, transport) = connection();
-    super::spawn_connection(&shared, transport);
+    sonicterm_mcp_server::test_support::spawn_connection(&shared, transport);
     client.send(&call(1, "tools/list", json!({})));
     let reply = client.reply();
     shared.stop();
@@ -414,7 +414,12 @@ fn mcp_input_real_dispatch_reaches_each_registered_handler() {
     fixture.feed(&b"line\r\n".repeat(90));
     let pane = fixture.pane;
     let dispatch: Handler = |shared, params, scope| {
-        super::tool_table::call(shared, &super::Caller::default(), params, scope)
+        sonicterm_mcp_server::test_support::tool_table::call(
+            shared,
+            &sonicterm_mcp_server::test_support::Caller::default(),
+            params,
+            scope,
+        )
     };
     let list = fixture.call(dispatch, json!({"name":"list_actions","arguments":{}}));
     assert_eq!(list["structuredContent"]["actions"].as_array().map(Vec::len), Some(6), "{list}");

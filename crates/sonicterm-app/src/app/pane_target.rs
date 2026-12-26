@@ -5,10 +5,8 @@
 //! so nothing here ever falls back to the active or frontmost pane: a missing target fails and
 //! changes nothing.
 
-use std::ffi::OsString;
-use std::path::PathBuf;
-
 use sonicterm_cfg::keymap::Direction;
+pub(crate) use sonicterm_mcp_server::{AgentLaunch, CreatedPane, LaunchOutcome, Placement};
 use sonicterm_types::CommandLaunch;
 use sonicterm_ui::copy_mode::CopyModeState;
 use sonicterm_ui::pane::PaneTree;
@@ -25,47 +23,6 @@ pub(crate) struct PaneLocation {
     pub(crate) tab_index: usize,
     /// Whether that window is the main window.
     pub(crate) is_main: bool,
-}
-
-/// Where a new helper pane goes, relative to its anchor pane.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Placement {
-    /// A split to the anchor's right, in the anchor's tab.
-    Right,
-    /// A split below the anchor, in the anchor's tab.
-    Down,
-    /// A new tab in the anchor's window.
-    Tab,
-}
-
-/// What a helper pane runs: a program with arguments, or the configured shell when `argv` is
-/// empty.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct AgentLaunch {
-    /// The program and its arguments; empty runs the configured shell.
-    pub(crate) argv: Vec<OsString>,
-    /// The working directory; `None` inherits the anchor pane's trusted OSC 7 directory.
-    pub(crate) cwd: Option<PathBuf>,
-    /// The tab title for a new tab; ignored for a split.
-    pub(crate) title: Option<String>,
-}
-
-/// Whether the helper's process started.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum LaunchOutcome {
-    /// The PTY and its process started.
-    Started,
-    /// The process did not start; the pane is installed and held, showing why.
-    Failed,
-}
-
-/// A helper pane an agent created.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CreatedPane {
-    /// The new pane's id.
-    pub(crate) pane_id: u64,
-    /// Whether its process started.
-    pub(crate) launch: LaunchOutcome,
 }
 
 /// Why a targeted pane operation did nothing.
@@ -116,7 +73,7 @@ impl App {
         placement: Placement,
         agent_launch: AgentLaunch,
     ) -> Result<CreatedPane, TargetError> {
-        let session = crate::app::mcp::agents::AgentSessionId::next();
+        let session = crate::app::mcp::agents::AgentSessionId::unconnected();
         self.create_pane_for(anchor, placement, agent_launch, session)
     }
 

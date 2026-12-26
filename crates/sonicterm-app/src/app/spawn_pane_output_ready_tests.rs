@@ -3,6 +3,7 @@
 use super::super::spawn_pane_tests::*;
 use super::*;
 use crossbeam_channel::bounded;
+use sonicterm_mcp_server::test_support::SignalProbe;
 
 /// Compare one blocking receive per turn with draining the ready queue. Each prefix ends
 /// on the same original read, including incomplete UTF-8, CSI, OSC and a media terminator.

@@ -113,7 +113,7 @@ impl FramePlan {
         })
     }
 
-    /// A live `Full` plan draws every row; pinned and `Partial` plans acknowledge only dirty live
+    /// A live `Full` plan draws every row, as any plan does for a scrolled pane; pinned and `Partial` plans acknowledge only dirty live
     /// rows whose slots they emitted. History slots cannot clear dirt below the viewport.
     pub(crate) fn acknowledged_rows(
         &self,
@@ -127,6 +127,7 @@ impl FramePlan {
             RenderMode::Full if pane.view_top_abs == pane.scrollback_len => {
                 Some(sonicterm_render_model::AckRows::All)
             }
+            RenderMode::Partial if pane.scrolled => Some(sonicterm_render_model::AckRows::All),
             RenderMode::Full | RenderMode::Partial => Some(sonicterm_render_model::AckRows::Rows(
                 pane.dirty_live_rows
                     .iter()
@@ -162,13 +163,21 @@ impl FramePlan {
 }
 
 impl FramePlan {
-    /// Turn a partial plan into the `Full` plan assembly falls back to: every row emitted and
-    /// every pane acknowledged whole. Its damage stays the composed rectangle, as a hardware
-    /// `Full` keeps it, and the reassembled frame counts as one full frame. The fallback itself is
-    /// counted where assembly consumes it, since the forced pass usually plans `Full` already.
+    /// Turn a plan into the whole repaint assembly falls back to: every row emitted, every pane
+    /// acknowledged whole and the whole surface damaged. The forced pass gathers no ink records, so
+    /// its composed damage could miss what a changed row drew before; with every row assembled,
+    /// repainting everything needs no such bound. The reassembled frame counts as one full frame,
+    /// and the fallback itself is counted where assembly consumes it.
     pub(crate) fn force_full(&mut self) {
-        if self.mode != RenderMode::Partial {
-            // When: `mode` is not Partial, every row is already emitted or none is presented.
+        if self.mode == RenderMode::Noop {
+            // When: `mode` is Noop, no row is presented and no damage is read.
+            return;
+        }
+        self.damage = self.surface;
+        self.damage_parts.clear();
+        self.damage_parts.push(self.surface);
+        if self.mode == RenderMode::Full {
+            // When: `mode` is already Full, every row is emitted and the frame is counted.
             return;
         }
         self.mode = RenderMode::Full;
@@ -190,6 +199,11 @@ impl FramePlan {
             // When: `mode` is not Partial, every drawn row was emitted.
             return false;
         }
+        self.reaches_unemitted_ink(self.damage)
+    }
+
+    /// Whether `rect` reaches the committed ink of a drawn pane's row this plan does not emit.
+    pub(super) fn reaches_unemitted_ink(&self, rect: PixelRect) -> bool {
         self.panes.iter().filter(|pane| pane.full_clip.is_some()).any(|pane| {
             pane.emit_rows.iter().enumerate().any(|(slot, emitted)| {
                 !*emitted
@@ -198,7 +212,7 @@ impl FramePlan {
                         .get(slot)
                         .copied()
                         .flatten()
-                        .is_none_or(|record| meets(record, self.damage))
+                        .is_none_or(|record| meets(record, rect))
             })
         })
     }
@@ -229,8 +243,8 @@ pub(super) fn meets(left: PixelRect, right: PixelRect) -> bool {
 /// Whether every row of `pane` a partial frame could leave unemitted has a valid record. Dirty
 /// slots are always emitted, and a pane with no pixels on the surface draws no row.
 pub(super) fn records_complete(pane: &PlannedPane) -> bool {
-    if pane.full_clip.is_none() {
-        // When: full_clip is absent, no row can contribute pixels to this frame.
+    if pane.full_clip.is_none() || pane.scrolled {
+        // When: full_clip is absent or the pane scrolled, no row of it is drawn or left unemitted.
         return true;
     }
     let mut missing = (0..pane.row_count)
@@ -281,6 +295,11 @@ pub(super) fn partial_emit_rows(
     emit.resize(usize::from(pane.row_count), false);
     if pane.full_clip.is_none() {
         // When: `full_clip` is None, neither row loop draws this pane, so `emit` stays empty of rows.
+        return emit;
+    }
+    if pane.scrolled {
+        // When: the pane `scrolled`, its whole area is damaged and every slot shows another row.
+        emit.fill(true);
         return emit;
     }
     for slot in &pane.dirty_slots {

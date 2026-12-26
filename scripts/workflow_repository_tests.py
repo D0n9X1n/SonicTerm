@@ -471,10 +471,14 @@ jobs:
         # `sonicterm-io`'s `test-support` is turned on the same way, by its own dev-dependency on itself and
         # by sonicterm-app's dev-dependency, so workspace Clippy and tests build it; it only adds the Windows
         # job-object API the real-ConPTY fixture uses.
+        # `sonicterm-mcp-server`'s `test-support` holds the fixtures sonicterm-app's tests share, so only that
+        # crate's dev-dependency turns it on: workspace Clippy and tests build it on, and the App library lint
+        # builds it off.
         self.assertEqual(
             workflow_test_fixture.optional_feature_packages(),
             {"sonicterm-resource": ("test-util",),
              "sonicterm-io": ("test-support",),
+             "sonicterm-mcp-server": ("test-support",),
              "sonicterm-app": ("perf-counters", "perf-echo-trace", "perf-frame-texture",
                                "perf-hook-checkpoint-memory", "perf-hook-trim", "perf-presented-echo", "test-support")},
         )
@@ -489,6 +493,9 @@ jobs:
         app_dev_dependencies = app_manifest.split("\n[dev-dependencies]\n", 1)[1].split("\n[", 1)[0]
         # Through the workspace entry, which pins the version, so cargo-deny sees no wildcard.
         self.assertIn('sonicterm-app = { workspace = true, features = ["test-support"] }', app_dev_dependencies)
+        server_entry = 'sonicterm-mcp-server = { workspace = true, features = ["test-support"] }'
+        self.assertIn(server_entry, app_dev_dependencies)
+        self.assertEqual(app_manifest.count(server_entry), 1)
         feature_sets = ("perf-counters,perf-hook-checkpoint-memory,perf-hook-trim", "perf-frame-texture",
                         "perf-echo-trace", "perf-presented-echo")
         covered = [feature for feature_set in feature_sets for feature in feature_set.split(",")]

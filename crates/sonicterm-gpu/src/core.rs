@@ -117,7 +117,7 @@ use sonicterm_render_model::boundary::cfg::config::CursorShape;
 use sonicterm_render_model::boundary::ui::{
     command_palette::CommandPalette,
     copy_mode::{CopyModeState, QuickSelectHint, QuickSelectState},
-    ime::ImeState,
+    ime::{preedit_has_visible_ink, ImeState},
     overlays::{
         search_bar_label, NotificationBubble, NotificationBubbleLayout, NotificationLevel,
         PaletteLayout, SearchBarLayout, PALETTE_BORDER, PALETTE_PANEL_RADIUS, PALETTE_QUERY_RADIUS,
@@ -697,7 +697,6 @@ use overlay_geometry::palette_detail_positions;
 pub(crate) use overlay_geometry::palette_footer_font_size;
 use overlay_geometry::preedit_bg_rect;
 use overlay_geometry::preedit_caret_advance;
-use overlay_geometry::preedit_has_visible_ink;
 use overlay_geometry::read_only_badge_rect;
 use overlay_geometry::scrollbar_tint;
 use overlay_geometry::search_badge_content_width;

@@ -1,8 +1,9 @@
-use super::App;
 use sonicterm_cfg::config::Config;
 use sonicterm_cfg::keymap::{Action, Keymap};
 use sonicterm_cfg::theme::Theme;
 use winit::keyboard::{Key, NamedKey};
+
+use super::App;
 
 fn pointer_target(app: &App, index: usize) -> super::PalettePointerHit {
     super::PalettePointerHit::Row {
@@ -290,7 +291,8 @@ fn a_checklist_click_or_key_requests_one_redraw_per_terminal_window() {
 fn an_agents_row_click_opens_the_confirm_page_and_disconnects_nothing() {
     let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
     app.__test_seed_tab("main");
-    let shared = crate::app::mcp::McpShared::new(sonicterm_cfg::config::McpControl::Agent, None);
+    let shared =
+        sonicterm_mcp_server::McpShared::new(sonicterm_cfg::config::McpControl::Agent, None);
     let owner = app.register_mcp_owner();
     app.services.mcp_server = Some(crate::app::mcp::McpServer {
         shared: std::sync::Arc::clone(&shared),
@@ -357,7 +359,8 @@ fn an_agents_row_click_opens_the_confirm_page_and_disconnects_nothing() {
 fn a_confirm_page_ignores_item_clicks_and_an_outside_click_cancels() {
     let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
     app.__test_seed_tab("main");
-    let shared = crate::app::mcp::McpShared::new(sonicterm_cfg::config::McpControl::Agent, None);
+    let shared =
+        sonicterm_mcp_server::McpShared::new(sonicterm_cfg::config::McpControl::Agent, None);
     let owner = app.register_mcp_owner();
     app.services.mcp_server = Some(crate::app::mcp::McpServer {
         shared: std::sync::Arc::clone(&shared),

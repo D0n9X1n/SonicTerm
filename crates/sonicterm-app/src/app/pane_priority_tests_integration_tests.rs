@@ -705,3 +705,65 @@ fn real_pty_installed_tab_round_trip_revokes_priority() {
     assert_eq!(state.deferred_rule, Some(DeferRule::Streaming));
     assert!(state.priority.last_attempt.is_none());
 }
+
+// Software rendering keeps its frame limit, so typed input never draws ahead of it, but its echo is
+// published at once instead of after a quiet wait. A write to a pane in a background window is not.
+#[test]
+fn foreground_echo_is_published_at_once_under_software_rendering() {
+    if isolated() {
+        return;
+    }
+    let (mut app, windows) = private_input_test_windows();
+    app.set_software_render_degrade(true);
+    let base = test_base();
+    let read = base + Duration::from_micros(1);
+    for (owner, pane_id) in windows {
+        let (key, _worker) = prepare(&mut app, owner, pane_id, base);
+        install(&mut app, pane_id, key);
+        let other = windows.into_iter().find(|(id, _)| *id != owner).unwrap().0;
+        for front in [other, owner] {
+            app.registry.frontmost_window = Some(front);
+            let (bytes, physical) = (vec![b'a'], Some(PHYSICAL));
+            assert!(app.write_source_input(owner, pane_id, bytes, physical));
+            assert!(!priority(&app, owner).0, "no edit may pass the software frame limit");
+            let signal = &app.registry.pane(pane_id).unwrap().change_signal;
+            assert_eq!(signal.take_input_flush(read), front == owner, "front {front:?}");
+        }
+    }
+}
+
+// Holding a key keeps the early publication for every repeat, also under software rendering, where
+// no repeat has a verified edit. A second held key ends it.
+#[test]
+fn held_key_repeats_keep_publishing_at_once_under_software_rendering() {
+    if isolated() {
+        return;
+    }
+    for software in [false, true] {
+        let (mut app, windows) = private_input_test_windows();
+        app.set_software_render_degrade(software);
+        let (owner, pane_id) = windows[0];
+        let base = test_base();
+        let (key, _worker) = prepare(&mut app, owner, pane_id, base);
+        install(&mut app, pane_id, key);
+        app.registry.frontmost_window = Some(owner);
+        let read = at_ms(base, 50) + Duration::from_micros(1);
+        let flushes =
+            |app: &App| app.registry.pane(pane_id).unwrap().change_signal.take_input_flush(read);
+        for repeat in [false, true, true] {
+            app.wait_for_input_queues();
+            let writes = vec![key_write(pane_id, vec![b'a'])];
+            let routes = app.dispatch_pressed_keys(owner, PHYSICAL, repeat, false, writes);
+            let window = app.registry.windows.get_mut(&owner).unwrap();
+            window.pty_pressed_keys.insert(PHYSICAL, routes);
+            assert!(flushes(&app), "software {software}, repeat {repeat}");
+        }
+        app.wait_for_input_queues();
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        let routes = window.pty_pressed_keys[&PHYSICAL].clone();
+        window.pty_pressed_keys.insert(PhysicalKey::Code(KeyCode::KeyB), routes);
+        let writes = vec![key_write(pane_id, vec![b'a'])];
+        app.dispatch_pressed_keys(owner, PHYSICAL, true, false, writes);
+        assert!(!flushes(&app), "software {software}: two held keys leave no sole source");
+    }
+}

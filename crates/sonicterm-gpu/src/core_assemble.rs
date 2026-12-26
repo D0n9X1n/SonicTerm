@@ -57,6 +57,38 @@ fn retained_key<'key>(
     })
 }
 
+/// Bounds of ink nothing recorded: it covers any surface, so the frame repaints whole.
+const UNKNOWN_INK: PixelRect = PixelRect { x: 0, y: 0, w: i32::MAX as u32, h: i32::MAX as u32 };
+
+/// What the rows of `pane` that changed since the previous frame drew in it, which can reach past
+/// the rows and the pane: every row when its history moved, otherwise the rows `records` calls
+/// stale. A changed row whose record is gone drew somewhere unknown: retiring a pane's caches
+/// drops its records while the frame key stays. `None` repaints a moved pane's whole surface,
+/// which inline images need because their anchors move with the history.
+fn changed_ink(
+    row_ink: &crate::row_ink::RowInkTable,
+    previous: Option<&FrameKey>,
+    pane: &FramePane<'_>,
+    records: &[Option<PixelRect>],
+) -> Option<PixelRect> {
+    let prior = previous?.panes.iter().find(|prior| prior.id == pane.id)?;
+    let moved = prior.scrollback_len != pane.grid.scrollback_len() as u64
+        || prior.scrollback_evicted != pane.grid.scrollback_evicted();
+    if moved {
+        // When: the pane moved, every slot shows another row, so an unknown one leaves no bound.
+        return pane
+            .inline_images
+            .is_empty()
+            .then(|| row_ink.committed_extent(pane.id, pane.grid.rows()))
+            .flatten();
+    }
+    (0u16..)
+        .zip(records)
+        .filter(|(_, record)| record.is_none())
+        .map(|(slot, _)| row_ink.committed_rect(pane.id, slot).unwrap_or(UNKNOWN_INK))
+        .reduce(crate::row_ink::union_non_empty)
+}
+
 fn pane_metadata(
     pane: &FramePane<'_>,
     row_ink: Vec<Option<PixelRect>>,
@@ -81,6 +113,7 @@ fn pane_metadata(
         scrollbar_alpha: pane.scrollbar_alpha,
         dirty_rows,
         row_ink,
+        prior_ink: None,
     }
 }
 
@@ -295,12 +328,11 @@ impl GpuRenderer {
         let cursor_glide =
             self.sample_cursor_glide(drawn_cell, cursor_pane, glide_now, overlay_active);
         let previous = self.last_frame_key.as_ref();
-        let partial_possible = partial_ink_possible(
-            force_full,
-            self.software_render_degrade,
-            overlay_active,
-            previous,
-        );
+        // The CPU presenter narrows a one-row edit by the same records; degraded wgpu never does.
+        let degraded_whole =
+            self.software_render_degrade && !self.uses_windows_software_presenter();
+        let partial_possible =
+            partial_ink_possible(force_full, degraded_whole, overlay_active, previous);
         let row_ink = &self.row_ink;
         // A key alone cannot satisfy an expose if a failed GDI transfer retired the buffer.
         #[cfg(windows)]
@@ -392,14 +424,20 @@ impl GpuRenderer {
                     // When: `partial_possible` is false, the plan cannot be partial and needs no record.
                     std::mem::take(&mut spare.ink)
                 };
-                pane_metadata(pane, records, std::mem::take(&mut spare.dirty))
+                let prior_ink = partial_possible
+                    .then(|| changed_ink(row_ink, previous, pane, &records))
+                    .flatten();
+                PaneMetadata {
+                    prior_ink,
+                    ..pane_metadata(pane, records, std::mem::take(&mut spare.dirty))
+                }
             },
         );
         #[cfg(windows)]
         if plan.software_damage.is_some() && panes.iter().any(|pane| !pane.inline_images.is_empty())
         {
             // With inline images, placeholder placement can depend on unrelated rows.
-            plan.software_damage = None;
+            plan.abandon_software_edit();
         }
         record_pane_layout(&mut self.last_pane_layout, &plan, self.cell_w, self.cell_h);
         if plan.unchanged {
@@ -639,6 +677,7 @@ impl GpuRenderer {
             current_recolor: frame_recolor,
             previous_tab_ink: self.last_tab_ink,
             current_tab_ink: tab_ink,
+            row_ink: &self.row_ink,
             handoff: &mut self.handoff,
         };
         let receipts = match Self::finish_assembly_pass(&mut plan, panes, pass_end) {
@@ -650,6 +689,22 @@ impl GpuRenderer {
                 return Ok(early_exit);
             }
         };
+
+        let missing_chrome_chars = missing_chrome_scope.finish();
+        #[cfg(windows)]
+        let software_rows = self.software_write_rows(
+            &mut plan,
+            frame_recolor.bounds,
+            tab_ink,
+            missing_chars_this_frame.is_empty() && missing_chrome_chars.is_empty(),
+        );
+        #[cfg(windows)]
+        if software_presenter && plan.mode == RenderMode::Partial && software_rows.is_none() {
+            // When: `software_rows` is None, the CPU frame needs every row, so assemble them all.
+            self.handoff.discard_receipts(receipts);
+            self.recycle_failed_plan(plan);
+            return Ok(Assembled::PartialFallback);
+        }
 
         #[cfg(debug_assertions)]
         {
@@ -667,12 +722,14 @@ impl GpuRenderer {
             scratch: scratch_lease,
             field_candidates,
             missing_chars: missing_chars_this_frame,
-            missing_chrome_chars: missing_chrome_scope.finish(),
+            missing_chrome_chars,
             gpu_timing,
             plan,
             receipts,
             recolor: frame_recolor,
             tab_ink,
+            #[cfg(windows)]
+            software_rows,
         }))
     }
 }
@@ -749,6 +806,14 @@ fn record_pane_layout(
 #[cfg(test)]
 #[path = "core_assemble_broadcast_tests.rs"]
 mod core_assemble_broadcast_tests;
+
+#[cfg(test)]
+#[path = "core_assemble_software_tests.rs"]
+mod core_assemble_software_tests;
+
+#[cfg(test)]
+#[path = "core_assemble_scroll_tests.rs"]
+mod core_assemble_scroll_tests;
 
 #[cfg(test)]
 #[path = "core_assemble_tests.rs"]

@@ -109,3 +109,16 @@ fn disabled_clears_composition_state() {
     assert_eq!(ime.preedit(), "");
     assert_eq!(ime.cursor(), None);
 }
+
+/// Only a preedit with a glyph is drawn: empty and whitespace-only ones, on macOS a side effect of
+/// ordinary typing, are not, although they still count as composing.
+#[test]
+fn only_a_preedit_with_a_glyph_is_visible() {
+    let mut ime = ImeState::new();
+    for (text, visible) in [("", false), (" \t", false), ("ni", true), ("a b", true), ("你", true)]
+    {
+        ime.handle_preedit(text, None);
+        assert_eq!(ime.has_visible_preedit(), visible, "{text:?}");
+        assert_eq!(ime.is_composing(), !text.is_empty(), "{text:?}");
+    }
+}

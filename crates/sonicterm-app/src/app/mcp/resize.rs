@@ -1,126 +1,19 @@
-//! Whole-window resize. The UI requests a size once; only the connection waits for it.
+//! Whole-window resize on the event loop: check the size, request it once and hand the applied
+//! size to the connection that waits for it.
 
-pub(super) use super::screenshot::Target;
-use super::{
-    agents::Access,
-    jsonrpc::{tool_error, tool_result},
-    tools_read::pane_id_arg,
-    CallScope, LoopCall, LoopReply, McpShared,
-};
 use crate::app::App;
-use serde_json::{json, Value};
 use sonicterm_grid::grid::{MAX_GRID_AXIS, MAX_VISIBLE_GRID_CELLS};
-use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender};
-use std::time::{Duration, Instant};
+use sonicterm_mcp_server::{
+    agents::Access, resize::Size, screenshot::Target, LoopReply, PixelSize, Refusal,
+};
+use std::sync::mpsc::{sync_channel, SyncSender};
+use std::time::Instant;
 use winit::{dpi::PhysicalSize, window::WindowId};
-
-#[derive(Clone, Copy)]
-pub(crate) enum Size {
-    Pixels(u32, u32),
-    Cells(u32, u32),
-}
 
 pub(in crate::app) struct Pending {
     owner: WindowId,
     deadline: Instant,
-    sender: SyncSender<PhysicalSize<u32>>,
-}
-
-pub(super) fn schema() -> Value {
-    json!({
-        "name": "resize",
-        "description": "Request a terminal window inner size in physical pixels or, for an unsplit tab, cells. Requires control of all panes.",
-        "annotations": {"readOnlyHint": false, "destructiveHint": false},
-        "inputSchema": {
-            "type": "object",
-            "allOf": [
-                {"oneOf": [{"required": ["window_index"]}, {"required": ["pane_id"]}]},
-                {"oneOf": [
-                    {"required": ["width_px", "height_px"], "not": {"anyOf": [{"required": ["cols"]}, {"required": ["rows"]}]}},
-                    {"required": ["cols", "rows"], "not": {"anyOf": [{"required": ["width_px"]}, {"required": ["height_px"]}]}}
-                ]}
-            ],
-            "properties": {
-                "pane_id": {"type": "string"}, "window_index": {"type": "integer", "minimum": 0},
-                "width_px": {"type": "integer", "minimum": 200}, "height_px": {"type": "integer", "minimum": 100},
-                "cols": {"type": "integer", "minimum": 20, "maximum": MAX_GRID_AXIS},
-                "rows": {"type": "integer", "minimum": 5, "maximum": MAX_GRID_AXIS}
-            }
-        },
-        "outputSchema": {"type": "object", "properties": {
-            "pending": {"type": "boolean"}, "width_px": {"type": "integer"}, "height_px": {"type": "integer"},
-            "error": {"type": "string"}, "message": {"type": "string"}
-        }}
-    })
-}
-
-fn parse_size(args: &Value) -> Option<Size> {
-    let number = |value: &Value| u32::try_from(value.as_u64()?).ok();
-    match (args.get("width_px"), args.get("height_px"), args.get("cols"), args.get("rows")) {
-        (Some(width), Some(height), None, None) => {
-            Some(Size::Pixels(number(width)?, number(height)?))
-        }
-        (None, None, Some(cols), Some(rows)) => Some(Size::Cells(number(cols)?, number(rows)?)),
-        _ => None,
-    }
-}
-
-pub(super) fn call(shared: &McpShared, args: &Value, scope: &CallScope) -> Value {
-    let target = match (args.get("pane_id"), args.get("window_index")) {
-        (Some(_), None) => pane_id_arg(args).map(Target::Pane),
-        (None, Some(index)) => {
-            index.as_u64().and_then(|number| usize::try_from(number).ok()).map(Target::Window)
-        }
-        _ => None,
-    };
-    let (Some(target), Some(size)) = (target, parse_size(args)) else {
-        // When: target or size is ambiguous, reject the entire request before resolving window state.
-        return tool_error(
-            "invalid_arguments",
-            "specify one window_index or pane_id and one complete pixel or cell pair",
-        );
-    };
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let receiver = match shared.ask_until(LoopCall::Resize { target, size }, scope, deadline) {
-        LoopReply::Resizing(receiver) => receiver,
-        LoopReply::Refused(code, message) => {
-            // When: Refused carries the window decision, preserve its stable code on the wire.
-            return tool_error(code, &message);
-        }
-        _ => {
-            // When: ask_until returned no resize receipt, never report a pending request.
-            return tool_error("internal", "unexpected resize reply");
-        }
-    };
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let reply = receiver.recv_timeout(remaining.min(Duration::from_millis(100)));
-        if scope.revoked(shared) {
-            // When: scope changed while waiting, the native response is no longer authorized.
-            return tool_error("revoked", "the connection or its permissions changed");
-        }
-        match reply {
-            Ok(actual) => {
-                // When: actual is available, return the applied physical extent rather than the requested grid.
-                return tool_result(
-                    "Resized window",
-                    json!({"pending":false,"width_px":actual.width,"height_px":actual.height}),
-                );
-            }
-            Err(_) if Instant::now() >= deadline => {
-                // When: deadline passes after submission, leave the request pending rather than fabricating a size.
-                return tool_result("Resize pending", json!({"pending":true}));
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                // When: Disconnected before the deadline means no window can confirm this resize.
-                return tool_error("window_gone", "window unavailable");
-            }
-            Err(RecvTimeoutError::Timeout) => {
-                // When: Timeout is only a short interval, recheck permission and the original deadline.
-                continue;
-            }
-        }
-    }
+    sender: SyncSender<PixelSize>,
 }
 
 #[derive(Clone, Copy)]
@@ -131,11 +24,6 @@ struct Geometry {
     fullscreen: bool,
     maximized: bool,
     split: bool,
-}
-
-#[cfg(test)]
-fn plan(args: &Value, geometry: Geometry) -> Option<PhysicalSize<u32>> {
-    preflight(parse_size(args)?, geometry).ok()
 }
 
 fn preflight(size: Size, geometry: Geometry) -> Result<PhysicalSize<u32>, LoopReply> {
@@ -244,7 +132,7 @@ pub(super) fn submit(
     if access.control == sonicterm_cfg::config::McpControl::Off {
         // When: control is off, refuse before resolving the target, so the answer never reveals
         // which pane ids or window indices exist.
-        return super::control_loop::Refusal::ControlOff.reply();
+        return Refusal::ControlOff.reply();
     }
     let gone = || LoopReply::Refused("window_gone", "no such terminal window".into());
     let owner = match target {
@@ -256,7 +144,7 @@ pub(super) fn submit(
                 .filter(|slot| !app.registry.windows[&slot.window_id].role.is_report())
             else {
                 // When: pane_id does not name a terminal leaf, do not fall back to the current window.
-                return super::control_loop::Refusal::PaneGone.reply();
+                return Refusal::PaneGone.reply();
             };
             slot.window_id
         }
@@ -284,7 +172,7 @@ pub(super) fn submit(
     }
     let Some(metrics) = geometry(app, owner) else {
         // When: geometry is unavailable, never replace device limits with guessed dimensions.
-        return super::control_loop::Refusal::Unavailable.reply();
+        return Refusal::Unavailable.reply();
     };
     let size = match preflight(size, metrics) {
         Ok(size) => size,
@@ -323,7 +211,7 @@ pub(in crate::app) fn applied(app: &mut App, owner: WindowId, size: PhysicalSize
         // When: pending belongs to this owner, report the actual size even if the window manager clamped the request.
         let pending = app.services.resizes.swap_remove(index);
         // A disconnected worker has already returned or lost its connection.
-        let _ = pending.sender.try_send(size);
+        let _ = pending.sender.try_send(PixelSize { width: size.width, height: size.height });
     }
 }
 

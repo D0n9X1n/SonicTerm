@@ -28,15 +28,32 @@ fn software_frame_bounds_require_matching_complete_row_history() {
     present_rows(&mut table, 7, 3);
     table.stage(7, 0, ink(rect(0, 0, 100, 20), 0, 1));
     table.stage(7, 1, ink(rect(0, 24, 100, 31), 1, 2));
-    assert_eq!(table.software_edit_ink(7, 3, 0, 1), None);
+    assert_eq!(table.software_edit_ink(7, 0, 1, &[true; 3], &[]), None);
     table.stage(7, 2, ink(rect(0, 40, 100, 20), 2, 1));
-    assert_eq!(table.software_edit_ink(7, 3, 0, 1), Some(rect(0, 20, 100, 35)));
-    assert_eq!(table.software_edit_ink(7, 3, 1, 1), None);
+    assert_eq!(table.software_edit_ink(7, 0, 1, &[true; 3], &[]), Some(rect(0, 20, 100, 35)));
+    assert_eq!(table.software_edit_ink(7, 1, 1, &[true; 3], &[]), None);
     table.staged[0].1.content_seq = Some(3);
-    assert_eq!(table.software_edit_ink(7, 3, 0, 1), None);
+    assert_eq!(table.software_edit_ink(7, 0, 1, &[true; 3], &[]), None);
     table.staged[0].1.content_seq = Some(1);
     table.staged[1].1.content_seq = None;
-    assert_eq!(table.software_edit_ink(7, 3, 0, 1), None);
+    assert_eq!(table.software_edit_ink(7, 0, 1, &[true; 3], &[]), None);
+}
+
+/// A skipped slot needs a record the plan found valid and stages nothing; a row staged for a slot
+/// the plan skipped, or a missing record, leaves the edit unbounded.
+#[test]
+fn software_edit_ink_accepts_skipped_rows_only_with_valid_records() {
+    let mut table = RowInkTable::default();
+    present_rows(&mut table, 7, 4);
+    table.stage(7, 1, ink(rect(0, 24, 100, 31), 1, 2));
+    table.stage(7, 2, ink(rect(0, 40, 100, 20), 2, 1));
+    let emitted = [false, true, true, false];
+    let known = Some(rect(0, 0, 100, 20));
+    let bound = |emitted: &[bool], valid: &[_]| table.software_edit_ink(7, 0, 1, emitted, valid);
+    assert_eq!(bound(&emitted, &[known, None, known, known]), Some(rect(0, 20, 100, 35)));
+    assert_eq!(bound(&emitted, &[known, None, known, None]), None, "slot 3 is unknown");
+    assert_eq!(bound(&[false, true, false, false], &[known; 4]), None, "slot 2 was staged");
+    assert_eq!(bound(&[true, true, true, false], &[known; 4]), None, "slot 0 staged nothing");
 }
 
 /// Records describe presented pixels only: a frame that stages but never commits (a surface
@@ -332,7 +349,7 @@ fn frozen_edit_ink_uses_the_captured_stamps() {
             if slot == 1 { rect(4, 15, 40, 27) } else { rect(0, 20 * i32::from(slot), 80, 20) };
         table.stage_row(7, slot, frozen, 0, ink);
     }
-    assert_eq!(table.software_edit_ink(7, 3, 0, 1), Some(rect(0, 15, 80, 27)));
+    assert_eq!(table.software_edit_ink(7, 0, 1, &[true; 3], &[]), Some(rect(0, 15, 80, 27)));
     assert_ne!(
         table.valid_records(7, frozen, 0, 3, Vec::new()),
         table.valid_records(7, &grid, 0, 3, Vec::new())
@@ -372,4 +389,22 @@ fn steady_redraw_ink_refills_pixel_rects_without_carrying_stale_rows() {
         costs.push(calls);
     }
     assert_eq!(costs, [1, 0, 0, 0]);
+}
+
+/// A pane's committed extent unions what every slot presented, stale content included, and is
+/// unknown while a slot has no record; the staged extent reads this pass's rows of one pane only.
+#[test]
+fn extents_union_one_panes_rows_and_need_every_committed_slot() {
+    let mut table = RowInkTable::default();
+    let ink = |rect| RowInk { rect, abs_row: 3, content_seq: Some(1) };
+    table.stage(7, 0, ink(rect(0, 10, 40, 20)));
+    table.stage(7, 1, ink(rect(0, 0, 0, 0)));
+    table.stage(9, 0, ink(rect(0, 200, 90, 20)));
+    assert_eq!(table.staged_extent(|pane, _| pane == 7), Some(rect(0, 10, 40, 20)));
+    assert_eq!(table.staged_extent(|pane, _| pane == 8), None);
+    assert_eq!(table.committed_extent(7, 2), None, "nothing has presented");
+    table.commit([(7_u64, 2_u16), (9, 1)]);
+    assert_eq!(table.staged_extent(|pane, _| pane == 7), None);
+    assert_eq!(table.committed_extent(7, 2), Some(rect(0, 10, 40, 20)));
+    assert_eq!(table.committed_extent(7, 3), None, "slot 2 has no record");
 }

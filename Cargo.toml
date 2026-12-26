@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/sonicterm-types", "crates/sonicterm-resource", "crates/sonicterm-vt", "crates/sonicterm-grid", "crates/sonicterm-cfg", "crates/sonicterm-io", "crates/sonicterm-text", "crates/sonicterm-ui", "crates/sonicterm-render-model", "crates/sonicterm-gpu", "crates/sonicterm-app", "crates/sonicterm-mac", "crates/sonicterm-windows", "crates/sonicterm-linux", "crates/sonicterm-logging", "crates/sonicterm-engine", "crates/sonicterm-block-glyph", "crates/sonicterm-font", "crates/sonicterm-font-config", "crates/sonicterm-freetype", "crates/sonicterm-harfbuzz", "crates/sonicterm-fontconfig", "crates/sonicterm-mcp"]
+members = ["crates/sonicterm-types", "crates/sonicterm-resource", "crates/sonicterm-vt", "crates/sonicterm-grid", "crates/sonicterm-cfg", "crates/sonicterm-io", "crates/sonicterm-text", "crates/sonicterm-ui", "crates/sonicterm-render-model", "crates/sonicterm-gpu", "crates/sonicterm-app", "crates/sonicterm-mac", "crates/sonicterm-windows", "crates/sonicterm-linux", "crates/sonicterm-logging", "crates/sonicterm-engine", "crates/sonicterm-block-glyph", "crates/sonicterm-font", "crates/sonicterm-font-config", "crates/sonicterm-freetype", "crates/sonicterm-harfbuzz", "crates/sonicterm-fontconfig", "crates/sonicterm-mcp", "crates/sonicterm-mcp-server"]
 default-members = ["crates/sonicterm-app"]
 exclude = ["crates/sonicterm-winit"]
 
@@ -35,6 +35,7 @@ sonicterm-render-model = { path = "crates/sonicterm-render-model", version = "1.
 sonicterm-gpu = { path = "crates/sonicterm-gpu", version = "1.6.3" }
 sonicterm-app = { path = "crates/sonicterm-app", version = "1.6.3" }
 sonicterm-logging = { path = "crates/sonicterm-logging", version = "1.6.3" }
+sonicterm-mcp-server = { path = "crates/sonicterm-mcp-server", version = "1.6.3" }
 sonicterm-block-glyph = { path = "crates/sonicterm-block-glyph", version = "1.6.3" }
 sonicterm-engine = { path = "crates/sonicterm-engine", version = "1.6.3" }
 sonicterm-font = { path = "crates/sonicterm-font", version = "1.6.3" }

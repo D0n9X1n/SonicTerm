@@ -203,8 +203,9 @@ fn agent_ownership_does_not_change_tab_presentation() {
     let now = Instant::now();
     let pane = || PaneState::new(Arc::new(Mutex::new(Parser::new(Grid::new(80, 24)))), None);
     let mut helper = pane();
-    helper.creator =
-        crate::app::mcp::agents::PaneOwner::Agent(crate::app::mcp::agents::AgentSessionId::next());
+    helper.creator = crate::app::mcp::agents::PaneOwner::Agent(
+        crate::app::mcp::agents::AgentSessionId::unconnected(),
+    );
     let mut panes =
         crate::app::PaneMap::founding(HashMap::from([(10, pane()), (20, pane()), (21, helper)]));
     let mut split = PaneTree::leaf(20);

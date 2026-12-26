@@ -1,153 +1,20 @@
-//! Pane-relative pointer batches. The worker parses bounded input, the loop authorizes
+//! Pane-relative pointer batches. The server's worker parses bounded input, the loop authorizes
 //! it, and only a native user-event turn delivers it to the owning window.
 
-use super::{
-    jsonrpc::{tool_error, tool_result},
-    tools_read::pane_id_arg,
-    CallScope, LoopCall, LoopReply, LoopRequest, McpShared,
-};
-use crate::app::{App, UserEvent};
-use serde_json::{json, Value};
-use std::{
-    sync::{atomic::Ordering, Arc},
-    time::{Duration, Instant},
-};
+use crate::app::App;
+use sonicterm_mcp_server::mouse::{PointerButton, PointerKind, PointerStep};
+use sonicterm_mcp_server::{LoopCall, LoopEvent, LoopReply, LoopRequest, McpShared, Refusal};
+use std::{sync::Arc, time::Instant};
 use winit::{
     dpi::PhysicalPosition,
     event::{DeviceId, ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
-    keyboard::ModifiersState,
     window::WindowId,
 };
-
-const MAX_EVENTS: usize = 64;
-const MAX_DELTA: i64 = 10;
-const MAX_NOTCHES: u64 = 64;
-
-#[derive(Clone, Copy)]
-pub(crate) enum PointerKind {
-    Button(MouseButton, ElementState),
-    Move,
-    Drag(MouseButton),
-    Wheel(i8),
-}
-
-/// Zero-based pane coordinates, resolved to a new physical hit at delivery time.
-pub(crate) struct PointerStep {
-    pub(super) row: u32,
-    pub(super) col: u32,
-    pub(super) modifiers: ModifiersState,
-    pub(super) kind: PointerKind,
-}
 
 pub(in crate::app) struct Batch {
     request: LoopRequest,
     shared: Arc<McpShared>,
     owner: WindowId,
-}
-
-pub(super) fn schema() -> Value {
-    let coordinate = json!({"type":"integer","minimum":0,"maximum":u32::MAX});
-    json!({
-        "name": "send_mouse",
-        "description": "Send zero-based pane coordinates. Press, release and drag need a button. Wheel delta is signed notches, at most 64 absolute notches per batch.",
-        "annotations": {"readOnlyHint": false, "destructiveHint": true},
-        "inputSchema": {"type": "object", "required": ["pane_id", "events"], "properties": {
-            "pane_id": {"type": "string"},
-            "events": {"type": "array", "minItems": 1, "maxItems": MAX_EVENTS, "items": {
-                "type": "object", "required": ["kind", "row", "col"], "properties": {
-                    "kind": {"enum": ["press", "release", "move", "drag", "wheel"]},
-                    "button": {"enum": ["left", "right", "middle"]},
-                    "row": coordinate, "col": coordinate,
-                    "modifiers": {"type": "array", "items": {"enum": ["shift", "ctrl", "alt", "super"]}},
-                    "delta": {"type": "integer", "minimum": -MAX_DELTA, "maximum": MAX_DELTA}
-                }
-            }}
-        }},
-        "outputSchema": {"type": "object", "properties": {
-            "events": {"type": "integer"}, "error": {"type": "string"}, "message": {"type": "string"}
-        }}
-    })
-}
-
-fn parse(args: &Value) -> Option<Vec<PointerStep>> {
-    let input =
-        args["events"].as_array().filter(|items| (1..=MAX_EVENTS).contains(&items.len()))?;
-    let mut total = 0;
-    let mut steps = Vec::with_capacity(input.len());
-    for item in input {
-        let row = u32::try_from(item["row"].as_u64()?).ok()?;
-        let col = u32::try_from(item["col"].as_u64()?).ok()?;
-        let mut modifiers = ModifiersState::empty();
-        if let Some(names) = item.get("modifiers") {
-            // When: names is present, reject any malformed modifier rather than silently dropping it.
-            for name in names.as_array()? {
-                modifiers |= match name.as_str()? {
-                    "shift" => ModifiersState::SHIFT,
-                    "ctrl" => ModifiersState::CONTROL,
-                    "alt" => ModifiersState::ALT,
-                    "super" => ModifiersState::SUPER,
-                    _ => {
-                        // When: name is unknown, interpreting it as unmodified could send a different command.
-                        return None;
-                    }
-                };
-            }
-        }
-        let button = match item.get("button").map(Value::as_str) {
-            Some(Some("left")) => Some(MouseButton::Left),
-            Some(Some("right")) => Some(MouseButton::Right),
-            Some(Some("middle")) => Some(MouseButton::Middle),
-            None => None,
-            _ => {
-                // When: item supplies an invalid button, do not reinterpret the event as a left click.
-                return None;
-            }
-        };
-        let kind = match item["kind"].as_str()? {
-            "press" => PointerKind::Button(button?, ElementState::Pressed),
-            "release" => PointerKind::Button(button?, ElementState::Released),
-            "move" => PointerKind::Move,
-            "drag" => PointerKind::Drag(button?),
-            "wheel" => {
-                // When: the wheel item repeats reports, bound delta before taking its magnitude.
-                let delta = item["delta"]
-                    .as_i64()
-                    .filter(|delta| (-MAX_DELTA..=MAX_DELTA).contains(delta))?;
-                total += delta.unsigned_abs();
-                if total > MAX_NOTCHES {
-                    // When: total exceeds MAX_NOTCHES, even opposite directions must count toward the work bound.
-                    return None;
-                }
-                PointerKind::Wheel(delta as i8)
-            }
-            _ => {
-                // When: item has an unknown kind, reject all steps rather than deliver a valid prefix.
-                return None;
-            }
-        };
-        steps.push(PointerStep { row, col, modifiers, kind });
-    }
-    Some(steps)
-}
-
-pub(super) fn call(shared: &McpShared, args: &Value, scope: &CallScope) -> Value {
-    let (Some(pane_id), Some(events)) = (pane_id_arg(args), parse(args)) else {
-        // When: pane_id or any step is invalid, never deliver a partial prefix of events.
-        return tool_error(
-            "invalid_arguments",
-            "provide pane_id and 1 to 64 valid pointer events within the wheel limits",
-        );
-    };
-    let count = events.len();
-    match shared.ask_until(
-        LoopCall::SendMouse { pane_id, events },
-        scope,
-        Instant::now() + Duration::from_secs(2),
-    ) {
-        LoopReply::MouseSent => tool_result("Dispatched pointer events", json!({"events":count})),
-        LoopReply::Refused(code, message) => tool_error(code, &message),
-        _ => tool_error("internal", "unexpected pointer reply"),
-    }
 }
 
 struct GridHit {
@@ -162,19 +29,16 @@ fn hidden() -> LoopReply {
     LoopReply::Refused("not_visible", "the pane is not drawn".into())
 }
 
-// Ordering: closed and generation Acquire observe disconnects and policy changes between the two loop turns.
+/// Resolve and authorize the batch's pane now. Disconnects and policy changes between the two loop
+/// turns are seen again here.
 fn target(
     app: &App,
     shared: &McpShared,
     request: &LoopRequest,
     pane_id: u64,
 ) -> Result<GridHit, LoopReply> {
-    if request.closed.load(Ordering::Acquire)
-        || shared.is_stopped()
-        || shared.generation.load(Ordering::Acquire) != request.generation
-        || Instant::now() >= request.deadline
-    {
-        // When: the deadline or generation invalidates the queued request, never deliver it later.
+    if request.revoked(shared) || Instant::now() >= request.deadline {
+        // When: the deadline or `revoked` invalidates the queued request, never deliver it later.
         return Err(LoopReply::Refused(
             "revoked",
             "the pointer request expired or was revoked".into(),
@@ -182,15 +46,12 @@ fn target(
     }
     app.authorize_writable(shared.access(request.session), pane_id)
         .map_err(|reason| reason.reply())?;
-    let slot = app
-        .registry
-        .locate_pane(pane_id)
-        .ok_or_else(|| super::control_loop::Refusal::PaneGone.reply())?;
+    let slot = app.registry.locate_pane(pane_id).ok_or_else(|| Refusal::PaneGone.reply())?;
     let owner = slot.window_id;
     let window = &app.registry.windows[&owner];
     if window.role.is_report() {
         // When: role is a report, its grid is not a writable terminal.
-        return Err(super::control_loop::Refusal::PaneGone.reply());
+        return Err(Refusal::PaneGone.reply());
     }
     if !window.frame_deadlines_allowed()
         || window.tabs.active_index() != slot.tab_index
@@ -248,9 +109,9 @@ pub(super) fn queue(app: &mut App, shared: &Arc<McpShared>, request: LoopRequest
         Ok(hit) => {
             // When: hit identifies the authorized window, post the wake before retaining the request.
             // The UI owns this queue. A posted event cannot run until this drain returns.
-            if !shared.post_event(UserEvent::McpPointer) {
+            if !shared.post_event(LoopEvent::PointerDue) {
                 // When: post_event fails, never retain a batch that another wake might dispatch.
-                let _ = request.reply.try_send(super::control_loop::Refusal::Unavailable.reply());
+                let _ = request.reply.try_send(Refusal::Unavailable.reply());
                 return;
             }
             app.services.pointers.push_back(Batch {
@@ -421,6 +282,15 @@ pub(in crate::app) fn dispatch_pointer(
     let _ = request.reply.try_send(result.unwrap_or_else(|reason| reason));
 }
 
+/// The native button `button` names.
+fn native_button(button: PointerButton) -> MouseButton {
+    match button {
+        PointerButton::Left => MouseButton::Left,
+        PointerButton::Right => MouseButton::Right,
+        PointerButton::Middle => MouseButton::Middle,
+    }
+}
+
 fn deliver(events: &[PointerStep], hit: &GridHit, mut emit: impl FnMut(WindowEvent)) {
     let device_id = DeviceId::dummy();
     let mut held = Vec::new();
@@ -428,7 +298,9 @@ fn deliver(events: &[PointerStep], hit: &GridHit, mut emit: impl FnMut(WindowEve
     let mut modifiers = None;
     for step in events {
         if modifiers != Some(step.modifiers) {
-            emit(WindowEvent::ModifiersChanged(step.modifiers.into()));
+            emit(WindowEvent::ModifiersChanged(
+                super::keys::modifiers_state(step.modifiers).into(),
+            ));
             modifiers = Some(step.modifiers);
         }
         let point = hit.position(step);
@@ -438,20 +310,25 @@ fn deliver(events: &[PointerStep], hit: &GridHit, mut emit: impl FnMut(WindowEve
             position = Some(point);
         }
         match step.kind {
-            PointerKind::Button(button, state) => {
+            PointerKind::Press(button) => {
+                let button = native_button(button);
                 held.retain(|active| *active != button);
-                if state == ElementState::Pressed {
-                    held.push(button);
-                }
-                emit(WindowEvent::MouseInput { device_id, button, state });
+                held.push(button);
+                emit(WindowEvent::MouseInput { device_id, button, state: ElementState::Pressed });
+            }
+            PointerKind::Release(button) => {
+                let button = native_button(button);
+                held.retain(|active| *active != button);
+                emit(WindowEvent::MouseInput { device_id, button, state: ElementState::Released });
             }
             PointerKind::Wheel(delta) => emit(WindowEvent::MouseWheel {
                 device_id,
                 delta: MouseScrollDelta::LineDelta(0., f32::from(delta)),
                 phase: TouchPhase::Moved,
             }),
-            PointerKind::Drag(button) if !held.contains(&button) => {
+            PointerKind::Drag(button) if !held.contains(&native_button(button)) => {
                 // A standalone drag starts a hold here for subsequent motion.
+                let button = native_button(button);
                 emit(WindowEvent::MouseInput { device_id, button, state: ElementState::Pressed });
                 held.push(button);
             }

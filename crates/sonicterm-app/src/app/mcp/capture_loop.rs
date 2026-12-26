@@ -1,14 +1,13 @@
 //! UI-owned screenshot requests. The renderer owns the pixel state; only a reply sender,
 //! authority and stable target survive across turns here. No parser or worker lock is needed.
 
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 
 use sonicterm_gpu::core::CaptureError;
+use sonicterm_mcp_server::screenshot::Target;
+use sonicterm_mcp_server::{LoopCall, LoopReply, LoopRequest, McpShared};
 
-use super::screenshot::Target;
-use super::{LoopCall, LoopReply, LoopRequest, McpShared};
 use crate::app::redraw::RedrawCause;
 use crate::app::{App, WindowId};
 
@@ -40,16 +39,13 @@ fn capture_error(error: CaptureError) -> LoopReply {
 }
 
 impl App {
-    // Ordering: closed and generation Acquire observe disconnects and permission changes.
+    /// The window and pane `request` names, checked again against disconnects and permission changes.
     fn capture_target(
         &self,
         shared: &McpShared,
         request: &LoopRequest,
     ) -> Result<(WindowId, Option<u64>), LoopReply> {
-        if request.closed.load(Ordering::Acquire)
-            || shared.is_stopped()
-            || shared.generation.load(Ordering::Acquire) != request.generation
-        {
+        if request.revoked(shared) {
             // When: the request is revoked, do not look up its target or hand out pixels.
             return Err(refused("revoked"));
         }
@@ -206,9 +202,7 @@ impl App {
             if due.is_some_and(|wake| wake > now)
                 && capture.request.deadline > now
                 && renderer.device_accepts_gpu_work()
-                && !capture.shared.is_stopped()
-                && !capture.request.closed.load(Ordering::SeqCst)
-                && capture.shared.generation.load(Ordering::SeqCst) == capture.request.generation
+                && !capture.request.revoked(&capture.shared)
             {
                 // When: no capture deadline is due, do not submit work on unrelated callbacks.
                 return true;
@@ -242,3 +236,7 @@ impl App {
         self.services.captures = captures;
     }
 }
+
+#[cfg(test)]
+#[path = "capture_loop_scope_tests.rs"]
+mod capture_loop_scope_tests;

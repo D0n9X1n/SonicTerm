@@ -85,23 +85,6 @@ pub(super) fn search_badge_content_width(
     conservative_badge_text_width(fallback, shaped)
 }
 
-/// True when an IME preedit string carries visible ink worth drawing an
-/// inline composition overlay for.
-///
-/// The inline preedit overlay (composing glyphs + a one-cell-min underline
-/// at the terminal cursor) must only paint when there is real composition
-/// text. A preedit that is empty **or whitespace-only** has no glyph ink,
-/// yet the underline quad is clamped to `max(self.cell_w)` — so drawing it
-/// leaves a stray ~1-cell underscore mark at the cursor that lingers until
-/// the next repaint. macOS can momentarily deliver a single-space marked
-/// string during ordinary typing, which is exactly that case.
-///
-/// Real CJK / multi-key composition always carries non-whitespace ink, so
-/// gating on this never suppresses a genuine composition overlay.
-pub(super) fn preedit_has_visible_ink(preedit: &str) -> bool {
-    preedit.chars().any(|c| !c.is_whitespace())
-}
-
 /// Horizontal advance (px) for the terminal cursor caret while an inline IME
 /// composition is active, so the cursor block sits at the composition
 /// insertion point WezTerm-style.

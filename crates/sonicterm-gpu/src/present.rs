@@ -350,8 +350,11 @@ impl GpuRenderer {
         layers: &FrameLayers<'_>,
         timing: &mut FrameTiming,
     ) -> anyhow::Result<PresentOutcome> {
-        // A CPU band narrows writes, never assembly: full fallback needs every batch.
-        debug_assert!(!layers.partial, "the software presenter received a partial frame");
+        // Assembly proved the band against the skipped rows; without one, every row is needed.
+        debug_assert!(
+            !layers.partial || layers.software_rows.is_some(),
+            "a partial software frame needs its scan-line band"
+        );
         let before = self.device_errors.gate();
         let Some(frame_scope) = self.device_errors.enter_gpu_work("render.software") else {
             // When: `enter_gpu_work` refuses, assembly stopped the device; nothing is composed.

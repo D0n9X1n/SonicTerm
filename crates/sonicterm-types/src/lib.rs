@@ -12,6 +12,7 @@
 #![warn(clippy::min_ident_chars)]
 
 pub mod action;
+pub mod captured_frame;
 pub mod cell;
 pub mod color_overrides;
 pub mod geom;
@@ -31,6 +32,7 @@ pub mod traits;
 pub mod window_key;
 
 pub use action::{Action, BroadcastScope, Direction, ScrollAction};
+pub use captured_frame::CapturedFrame;
 pub use cell::{Cell, CellFlags, Color, FatAttributes, UnderlineStyle};
 pub use color_overrides::{ColorOverrides, DynamicColor, Rgb};
 pub use geom::{GeometryQuad, Pos};

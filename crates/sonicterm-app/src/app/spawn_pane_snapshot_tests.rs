@@ -1,6 +1,7 @@
 use super::*;
 use crate::app::pane_publication::ViewKey;
 use crate::app::spawn_pane::spawn_pane_tests::pane_and_worker_handles;
+use sonicterm_mcp_server::test_support::SignalProbe;
 use sonicterm_ui::search::SearchState;
 
 // Exercise the private worker path with the window fixture's own pane and counter handles.

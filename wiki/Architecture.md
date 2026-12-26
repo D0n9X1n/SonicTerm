@@ -51,6 +51,7 @@ live topology and is its only state authority.
 | `sonicterm-font-config` and font wrapper crates | font configuration and generated FFI boundaries | app and renderer topology |
 | `sonicterm-font` / `sonicterm-engine` / `sonicterm-text` | discovery, shaping, rasterization, atlas data, row glyph caches | window lifecycle and PTY ownership |
 | `sonicterm-gpu` | damage, row/background caches, frame assembly, wgpu, Windows CPU composition | app topology and child processes |
+| `sonicterm-mcp-server` | MCP protocol, endpoints, sessions, tools, bounded pane reads and waits | windows, UI, rendering, and pane or PTY writes |
 | `sonicterm-app` | winit handler, live topology, PTY wiring, redraw scheduling, config application | platform-only AppKit, Win32, X11, or Wayland setup |
 | platform crates | executable startup, native menus, drag/drop, backdrop hooks, package metadata | reusable terminal behavior |
 
@@ -273,4 +274,4 @@ The exact safety conditions are in
 | Font adapter | `crates/sonicterm-engine/src/fontstack.rs` |
 | Resource governor and app charging | `crates/sonicterm-resource/src/`, `crates/sonicterm-app/src/app/retention.rs` |
 | Platform entry points | `crates/sonicterm-{mac,windows,linux}/src/main.rs` |
-| Agent control server | `crates/sonicterm-app/src/app/mcp.rs`, `crates/sonicterm-app/src/app/mcp/` |
+| Agent control server | `crates/sonicterm-mcp-server/src/`; the App's side, `crates/sonicterm-app/src/app/mcp.rs` and `crates/sonicterm-app/src/app/mcp/` |

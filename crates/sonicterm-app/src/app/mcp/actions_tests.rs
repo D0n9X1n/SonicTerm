@@ -1,14 +1,12 @@
-use super::*;
-use crate::app::mcp::{
-    agents::PaneOwner,
-    input_tests::{bounded, invalid_arguments, refused, Fixture},
-};
 use serde_json::json;
-use sonicterm_cfg::{
-    config::{McpControl, McpRead},
-    keymap::Action,
-};
+use sonicterm_cfg::config::{McpControl, McpRead};
+use sonicterm_cfg::keymap::Action;
+use sonicterm_mcp_server::test_support::actions::{list_call, list_schema, run_call, run_schema};
+use sonicterm_mcp_server::test_support::{ScopeInternals, SharedInternals};
 use sonicterm_ui::command_palette::{action_display_name, all_actions};
+
+use crate::app::mcp::agents::PaneOwner;
+use crate::app::mcp::input_tests::{bounded, invalid_arguments, refused, Fixture};
 
 const NAMES: [&str; 6] = [
     "Scroll(LineUp)",
@@ -31,8 +29,7 @@ fn mcp_input_discovery_has_no_target_and_lists_only_six_canonical_names() {
         let fixture = Fixture::new(false);
         fixture.shared.set_control(McpControl::Off);
         fixture.shared.set_read(read);
-        let scope =
-            CallScope::admit_for(&fixture.shared, &fixture.scope.closed, fixture.scope.session);
+        let scope = fixture.scope.readmit(&fixture.shared);
         let result = list_call(&fixture.shared, &json!({}), &scope);
         bounded(&result);
         assert_eq!(result["isError"], false);
@@ -42,7 +39,7 @@ fn mcp_input_discovery_has_no_target_and_lists_only_six_canonical_names() {
         let mut expected = NAMES;
         expected.sort();
         assert_eq!(names, expected);
-        assert!(fixture.shared.inbox.lock().is_empty());
+        assert!(fixture.shared.queued() == 0);
     }
 }
 
@@ -71,7 +68,7 @@ fn mcp_input_run_action_refuses_every_other_palette_action_and_lookalike() {
         let args = json!({"pane_id":fixture.pane,"action":name});
         refused(&run_call(&fixture.shared, &args, &fixture.scope), "not_allowed");
     }
-    assert!(fixture.shared.inbox.lock().is_empty());
+    assert!(fixture.shared.queued() == 0);
 }
 
 // The only admissible values are existing Action display names; both fields are required.
@@ -94,7 +91,7 @@ fn mcp_input_run_schema_and_argument_types_are_enforced_before_dispatch() {
         let reply = run_call(&fixture.shared, &args, &fixture.scope);
         invalid_arguments(&reply);
     }
-    assert!(fixture.shared.inbox.lock().is_empty());
+    assert!(fixture.shared.queued() == 0);
 }
 
 // Use a non-frontmost child as well as main. Each page is one real grid height, not a
@@ -140,7 +137,7 @@ fn mcp_input_each_scroll_moves_only_its_explicit_active_pane() {
 fn mcp_input_inactive_tab_or_leaf_requires_focus_pane_first() {
     for split in [false, true] {
         let mut fixture = Fixture::new(false);
-        let creator = PaneOwner::Agent(fixture.scope.session);
+        let creator = PaneOwner::Agent(fixture.scope.session());
         let inactive = if split {
             fixture.split(creator)
         } else {
@@ -155,10 +152,10 @@ fn mcp_input_inactive_tab_or_leaf_requires_focus_pane_first() {
         assert!(matches!(
             fixture.app.mcp_focus_pane(
                 &fixture.shared.sessions,
-                fixture.shared.access(fixture.scope.session),
+                fixture.shared.access(fixture.scope.session()),
                 inactive
             ),
-            crate::app::mcp::LoopReply::Focused { .. }
+            sonicterm_mcp_server::LoopReply::Focused { .. }
         ));
         assert_eq!(fixture.call(run_call, args)["isError"], false);
     }

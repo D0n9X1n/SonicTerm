@@ -3627,6 +3627,7 @@ dependencies = [
  "sonicterm-grid",
  "sonicterm-io",
  "sonicterm-logging",
+ "sonicterm-mcp-server",
  "sonicterm-render-model",
  "sonicterm-resource",
  "sonicterm-text",
@@ -3874,6 +3875,31 @@ version = "1.6.3"
 dependencies = [
  "libc",
  "tempfile",
+ "windows",
+]
+
+[[package]]
+name = "sonicterm-mcp-server"
+version = "1.6.3"
+dependencies = [
+ "arc-swap",
+ "base64",
+ "getrandom 0.4.4",
+ "image",
+ "libc",
+ "parking_lot 0.13.0",
+ "regex",
+ "serde_json",
+ "sonicterm-cfg",
+ "sonicterm-grid",
+ "sonicterm-io",
+ "sonicterm-logging",
+ "sonicterm-types",
+ "sonicterm-vt",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
+ "unicode-general-category",
  "windows",
 ]
 

@@ -87,7 +87,7 @@ impl Grid {
                     self.row_storage_allocs = self.row_storage_allocs.saturating_add(1);
                 }
                 cells.resize(cols, fill);
-                RowSlot::Owned(Line::from_flat(cells))
+                RowSlot::Owned(Line::from_uniform(cells))
             } else if self.scrollback.len() >= self.scrollback_limit {
                 // When: `self.scrollback.len() >= self.scrollback_limit` with nothing released, recycle the oldest row unread.
                 let oldest = self.drain_scrollback_prefix(1).next();

@@ -5,6 +5,7 @@ use crate::app::{
     child_window::resize_visible_panes_in_child_for_pointer, pane_publication::ViewKey,
     redraw::RedrawCause, App, Config, Keymap, PaneState, Theme,
 };
+use sonicterm_mcp_server::test_support::SignalProbe;
 use sonicterm_ui::pane::Rect;
 use std::sync::{atomic::Ordering, Arc};
 

@@ -1,19 +1,22 @@
-use super::*;
-use crate::app::mcp::{
-    agents::PaneOwner,
-    input_tests::{bounded, invalid_arguments, refused, Fixture},
-};
-use crate::app::{hovered_url::HoveredUrl, UserEvent};
-use serde_json::json;
-use sonicterm_render_model::inputs::HoveredUrlCells;
-use sonicterm_ui::command_palette::PickerKind;
-use std::sync::{atomic::Ordering, mpsc::sync_channel};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::sync_channel;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use winit::{
-    event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
-    keyboard::ModifiersState,
-};
+
+use serde_json::{json, Value};
+use sonicterm_mcp_server::test_support::mouse::{call, schema};
+use sonicterm_mcp_server::test_support::{ScopeInternals, SharedInternals};
+use sonicterm_render_model::inputs::HoveredUrlCells;
+use sonicterm_ui::command_palette::PickerKind;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::keyboard::ModifiersState;
+
+use super::*;
+use crate::app::hovered_url::HoveredUrl;
+use crate::app::mcp::agents::PaneOwner;
+use crate::app::mcp::input_tests::{bounded, invalid_arguments, refused, Fixture};
+use crate::app::mcp::lifecycle::sink_to;
+use crate::app::UserEvent;
 
 fn args(pane: u64, events: Value) -> Value {
     json!({"pane_id":pane.to_string(),"events":events})
@@ -31,7 +34,7 @@ fn wheel(delta: i64) -> Value {
 // deliver pointer events, and the worker must still be waiting when the wake arrives.
 pub(super) fn queue(fixture: &mut Fixture, events: Value) -> JoinHandle<Value> {
     let (send, receive) = sync_channel(4);
-    fixture.shared.events.set(send).unwrap();
+    fixture.shared.set_event_sink(sink_to(send));
     let worker = fixture.start(call, args(fixture.pane, events));
     fixture.queued(&worker, 1);
     assert_eq!(receive.recv_timeout(Duration::from_secs(1)).unwrap(), UserEvent::McpRequest);
@@ -84,7 +87,7 @@ fn mcp_input_mouse_validates_event_types_and_wheel_limits_before_queueing() {
     ] {
         let result = call(&fixture.shared, &args(fixture.pane, events), &fixture.scope);
         invalid_arguments(&result);
-        assert!(fixture.shared.inbox.lock().is_empty());
+        assert!(fixture.shared.queued() == 0);
     }
     for events in [
         json!([wheel(11)]),
@@ -95,13 +98,13 @@ fn mcp_input_mouse_validates_event_types_and_wheel_limits_before_queueing() {
     ] {
         let result = call(&fixture.shared, &args(fixture.pane, events), &fixture.scope);
         refused(&result, "invalid_arguments");
-        assert!(fixture.shared.inbox.lock().is_empty());
+        assert!(fixture.shared.queued() == 0);
     }
     for invalid in
         [json!({"events":[wheel(1)]}), json!({"pane_id":1}), json!({"pane_id":1,"events":{}})]
     {
         invalid_arguments(&call(&fixture.shared, &invalid, &fixture.scope));
-        assert!(fixture.shared.inbox.lock().is_empty());
+        assert!(fixture.shared.queued() == 0);
     }
 }
 
@@ -227,7 +230,7 @@ fn mcp_input_mouse_revalidates_after_drain_before_the_first_synthetic_event() {
                 .unwrap()
                 .agent_run
                 .store(true, Ordering::Release),
-            _ => assert!(fixture.shared.disconnect_agent(fixture.scope.session)),
+            _ => assert!(fixture.shared.disconnect_agent(fixture.scope.session())),
         }
         dispatch_pointer(&mut fixture.app, |_, _, _| panic!("{reason} produced a pointer event"));
         refused(&fixture.finish(worker), reason);
@@ -253,7 +256,7 @@ fn mcp_input_mouse_times_out_without_dispatch_and_discards_late_work() {
 fn mcp_input_mouse_failed_pointer_wake_discards_the_batch() {
     let mut fixture = Fixture::new(false);
     let (sender, receiver) = sync_channel(1);
-    fixture.shared.events.set(sender).unwrap();
+    fixture.shared.set_event_sink(sink_to(sender));
     let worker = fixture.start(call, args(fixture.pane, json!([wheel(1)])));
     fixture.queued(&worker, 1);
     assert_eq!(receiver.recv_timeout(Duration::from_secs(1)).unwrap(), UserEvent::McpRequest);
@@ -491,7 +494,7 @@ fn mcp_input_mouse_preserves_an_existing_user_gesture() {
 fn mcp_input_mouse_pointer_wake_clamps_inside_the_addressed_split() {
     for child in [false, true] {
         let mut fixture = Fixture::new(child);
-        fixture.pane = fixture.split(PaneOwner::Agent(fixture.scope.session));
+        fixture.pane = fixture.split(PaneOwner::Agent(fixture.scope.session()));
         fixture.feed(b"\x1b[?1002h\x1b[?1006h");
         let writes = send(
             &mut fixture,
@@ -520,7 +523,7 @@ fn mcp_input_mouse_pointer_wake_clamps_inside_the_addressed_split() {
 fn mcp_input_mouse_shift_drag_keeps_the_selection_in_the_addressed_split() {
     for child in [false, true] {
         let mut fixture = Fixture::new(child);
-        fixture.pane = fixture.split(PaneOwner::Agent(fixture.scope.session));
+        fixture.pane = fixture.split(PaneOwner::Agent(fixture.scope.session()));
         fixture.feed(b"\x1b[?1000h\x1b[?1006habcdefghij");
         let events = [("press", 1), ("drag", 5), ("release", 5)].map(|(kind, col)| {
             let mut step = button(kind, "left", 0, col);
@@ -583,7 +586,6 @@ fn mcp_input_mouse_disables_target_activation_only_during_synthesis() {
 // Re-arm explicitly so a coalesced wake cannot hide a disconnected event receiver.
 #[test]
 fn mcp_input_mouse_resize_wakes_after_pointer_delivery() {
-    use crate::app::mcp::resize;
     for child in [false, true] {
         let mut fixture = Fixture::new(child);
         let events = json!([{"kind":"move","row":0,"col":0}]);
@@ -596,8 +598,8 @@ fn mcp_input_mouse_resize_wakes_after_pointer_delivery() {
             fixture.shared.wake_for_backlog();
             fixture.app.testing.mcp_native_size = Some((fixture.owner, fullscreen, maximized, 600));
             let args = json!({"pane_id":fixture.pane,"width_px":720,"height_px":400});
-            refused(&fixture.call(resize::call, args), code);
-            assert!(fixture.shared.inbox.lock().is_empty());
+            refused(&fixture.call(sonicterm_mcp_server::test_support::resize::call, args), code);
+            assert!(fixture.shared.queued() == 0);
         }
     }
 }

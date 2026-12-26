@@ -1529,9 +1529,9 @@ not a confidence guarantee. The caps keep a pull-request profile within its budg
 a release comparison runs every variant in full. With `perf-frame-texture`, S11's
 `end` checkpoint records `frame_texture_bytes`: 4 B under GDI on the head, `n/a`
 on a base without the feature. S9's and S12's `end` checkpoints record the
-renderer's glyph completeness: at each presented `Full` frame the renderer stores
-a certificate of that frame's scene (its frame key without pane revisions and
-dirty generations), the glyph atlas's content stamp and dimensions, and the
+renderer's glyph completeness: at each presented `Full` frame, and each narrow
+Windows GDI edit, which misses no glyph, the renderer stores a certificate of that
+frame's scene (its frame key without pane revisions and dirty generations), the glyph atlas's content stamp and dimensions, and the
 distinct missing terminal and chrome characters. A later frame of the same scene
 and atlas adds its missing characters and never removes one, so after partial
 updates the counts are a conservative upper bound, not an exact census. The

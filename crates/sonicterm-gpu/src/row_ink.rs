@@ -161,22 +161,28 @@ impl RowInkTable {
         records
     }
 
-    /// Bound the one edited slot across both frames, including ink erased by the edit. The
-    /// single-pane full pass stages every slot in order. Any unexplained change fails closed.
+    /// Bound the one edited slot `dirty` of `pane_id` across both frames, including ink erased by the edit.
+    /// Every emitted slot must have staged the row it presented before, unchanged unless it is the
+    /// edited one; every skipped slot must hold a record the plan found `valid`. Anything
+    /// unexplained fails closed.
     #[cfg(any(windows, test))]
     pub(crate) fn software_edit_ink(
         &self,
         pane_id: u64,
-        rows: u16,
         view_top: u64,
         dirty: u16,
+        emitted: &[bool],
+        valid: &[Option<PixelRect>],
     ) -> Option<PixelRect> {
-        if self.staged.len() != usize::from(rows) {
-            // When: staged is incomplete, an omitted row could have changed outside the clip.
-            return None;
-        }
+        let mut staged = self.staged.iter();
         let mut bounds = None;
-        for (slot, &(key, current)) in (0..rows).zip(&self.staged) {
+        for (slot, emitted) in (0u16..).zip(emitted) {
+            if !emitted {
+                // When: `emitted` is false, the slot's retained pixels must still show its content.
+                valid.get(usize::from(slot)).copied().flatten()?;
+                continue;
+            }
+            let &(key, current) = staged.next()?;
             let previous = self.committed.get(&key)?;
             if key != (pane_id, slot)
                 || current.abs_row != view_top.checked_add(u64::from(slot))?
@@ -194,12 +200,31 @@ impl RowInkTable {
                 return None;
             }
         }
-        bounds
+        // A row staged outside the plan belongs to no slot this walk checked.
+        bounds.filter(|_| staged.next().is_none())
     }
 
     /// The committed record of `slot` of `pane_id` as it stands, whatever content it describes.
     pub(crate) fn committed_rect(&self, pane_id: u64, slot: u16) -> Option<PixelRect> {
         self.committed.get(&(pane_id, slot)).map(|ink| ink.rect)
+    }
+
+    /// The union of the `rows` records `pane_id` last presented, whatever content they describe;
+    /// `None` while any slot has no record, since its pixels are then unbounded.
+    pub(crate) fn committed_extent(&self, pane_id: u64, rows: u16) -> Option<PixelRect> {
+        (0..rows).try_fold(PixelRect { x: 0, y: 0, w: 0, h: 0 }, |extent, slot| {
+            Some(union_non_empty(extent, self.committed_rect(pane_id, slot)?))
+        })
+    }
+
+    /// The union of the records this pass staged for the `(pane_id, slot)` pairs `wanted` accepts;
+    /// `None` when it staged none of them.
+    pub(crate) fn staged_extent(&self, wanted: impl Fn(u64, u16) -> bool) -> Option<PixelRect> {
+        self.staged
+            .iter()
+            .filter(|((pane_id, slot), _)| wanted(*pane_id, *slot))
+            .map(|(_, ink)| ink.rect)
+            .reduce(union_non_empty)
     }
 
     /// Drop every record of a pane that was closed.

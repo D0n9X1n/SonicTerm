@@ -2,7 +2,7 @@
 
 [English](Crate-Reference)
 
-本页是 Cargo workspace 中 23 个 Rust crate 的规范映射。根 `Cargo.toml`
+本页是 Cargo workspace 中 24 个 Rust crate 的规范映射。根 `Cargo.toml`
 统一提供版本、edition、Rust 版本、作者、许可证和仓库信息。默认 workspace member
 是 `sonicterm-app`。发布的二进制 crate 是 `sonicterm-mac`、
 `sonicterm-windows` 和 `sonicterm-linux`；Linux 可执行文件名为 `sonicterm`。
@@ -38,6 +38,7 @@ flowchart BT
     gpu["sonicterm-gpu"]
     app["sonicterm-app"]
     platforms["mac · windows · linux"]
+    mcpserver["sonicterm-mcp-server"]
     mcp["sonicterm-mcp"]
 
     resource --> types
@@ -69,6 +70,12 @@ flowchart BT
     app --> gpu
     app --> resource
     app --> logging
+    app --> mcpserver
+    mcpserver --> vt
+    mcpserver --> grid
+    mcpserver --> io
+    mcpserver --> cfg
+    mcpserver --> types
     platforms --> app
 ```
 
@@ -108,6 +115,7 @@ Android 和非 macOS Unix 目标启用；`config`、`freetype`、`harfbuzz` 是�
 | `sonicterm-windows` | 二进制启动保留 logging/session guard，安装 Win32 menu/backdrop/OLE hook，并运行 `WindowsShell`。 | `src/main.rs`、CLI 和原生 GUI 模块，以及 WiX 资源；PTY/ConPTY 进程所有权保留在 `sonicterm-io`。 |
 | `sonicterm-linux` | 二进制启动拥有 Linux 能力归一化与打包字体预检，保留 logging/session guard，然后运行 `LinuxShell`。 | `src/main.rs`（通过共用的 `launch_cli` 语法解析启动器参数）与包资源（终端与 open-script 桌面条目、man page）；直接 engine 依赖用于字体预检，X11/Wayland 窗口和终端状态仍由 app 拥有。 |
 | `sonicterm-mcp` | 每个进程拥有自身 stdio 与一个控制服务器连接之间的一条转发；不持有任何 SonicTerm 状态，任一端关闭即退出。 | 仅为二进制：`--endpoint`、`--version`/`-V`、`--help`/`-h`、`--shell-integration zsh|bash`（打印带密钥的 OSC 133 集成），以及 `SONICTERM_CONTROL`/`SONICTERM_PANE_ID` 环境变量；发送任何字节前先检查对端为同一用户，默认窗格从不构成授权。 |
+| `sonicterm-mcp-server` | `McpShared` 拥有请求收件箱、连接与会话记录、恢复令牌、字节 tap 和等待者列表；每个连接拥有自己的读取端和唯一正在运行的调用。App 承载它，并拥有它提到的所有窗口与窗格。 | `McpShared`、`start_listener`、`LoopRequest`/`LoopCall`/`LoopReply`、`PaneEntry`、`PaneSignal`，以及唤醒宿主的 `EventSink`；它从不向解析器送入数据，也不写 PTY，且不包含任何窗口、UI 或渲染器类型。 |
 
 ## 契约与终端核心
 
@@ -440,8 +448,8 @@ FreeType 名称、尺寸与库/流操作放在私有 `ftwrap_*` 同级文件中�
 
 **第一方依赖：** `sonicterm-cfg`、`sonicterm-gpu`、
 `sonicterm-grid`、`sonicterm-io`、`sonicterm-logging`、
-`sonicterm-render-model`、`sonicterm-resource`、`sonicterm-types`、
-`sonicterm-ui`、`sonicterm-vt`。只有测试和示例直接依赖 `sonicterm-text`。
+`sonicterm-mcp-server`、`sonicterm-render-model`、`sonicterm-resource`、
+`sonicterm-types`、`sonicterm-ui`、`sonicterm-vt`。只有测试和示例直接依赖 `sonicterm-text`。
 
 **辅助功能依赖：** `accesskit` 0.25.1 与 `accesskit_winit` 0.34.1，关闭默认 feature，启用
 `accesskit_unix`、`async-io` 和 `rwh_06`。它们引入 `accesskit_macos`、`accesskit_windows`（使用
@@ -454,6 +462,20 @@ crate 存在于 lockfile 中，用于每窗口的 `NSView.displayLink` 及其 ti
 **阅读：** `src/app/{mod,window_state,window_registry,session,input_dispatch}.rs`、
 `src/app/{event_loop,window_event,window_keyboard,window_pointer,spawn_pane,reaper_driver,keymap_dispatch,path_target,tear_out}.rs`、
 `src/shell.rs`。
+
+### `sonicterm-mcp-server`
+
+**职责：** 正在运行的 SonicTerm 所承载的 MCP 控制服务器：JSON-RPC 协议、每用户的套接字或管道、
+连接与会话、作用域与恢复令牌、工具定义、有界的窗格读取与等待，以及字节 tap。只有事件循环才能做的工作
+以 `LoopRequest` 交给 App，并通过已安装的 `EventSink` 唤醒它。App 一侧负责输入、点击、调整大小、
+创建与关闭窗格以及捕获帧，位于 `sonicterm-app` 的 `src/app/mcp/`。工具说明见
+[MCP 服务器](MCP-Server-zh-CN)。
+
+**第一方依赖：** `sonicterm-cfg`、`sonicterm-grid`、`sonicterm-io`、
+`sonicterm-types`、`sonicterm-vt`。其测试还使用 `sonicterm-logging`。
+
+**阅读：** `src/{server,loop_call,dispatch,tool_table,tools_read,tools_control,read,agents}.rs`、
+`src/endpoint_{unix,windows}.rs`。
 
 ## 平台 crate
 

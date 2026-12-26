@@ -378,7 +378,8 @@ impl GpuRenderer {
     /// End one assembly pass with the decisions every pass takes, in this order, so production
     /// and the fallback tests run the same code: an atlas whose content stamp moved since the
     /// pass started has stale UVs, so the pass is `AtlasRetry`; otherwise the plan's damage is
-    /// widened by this pass's recolors and tab-title ink against the last presented frame's; a
+    /// widened by the changed rows' new ink, and by this pass's recolors and tab-title ink
+    /// against the last presented frame's; a
     /// partial plan whose widened damage reaches a row it did not emit is `PartialFallback`,
     /// since the scissor would erase that row's ink; otherwise the plan's receipts are read under
     /// the same guards the plan was built from. `Err` carries the early exit.
@@ -394,6 +395,7 @@ impl GpuRenderer {
                 evictions: pass.atlas_evictions_at_start,
             });
         }
+        plan.widen_for_changed_ink(pass.row_ink);
         plan.widen_for_recolor(pass.previous_recolor, pass.current_recolor);
         plan.widen_for_tab_ink(pass.previous_tab_ink, pass.current_tab_ink);
         if plan.partial_reaches_unemitted_ink() {
@@ -405,57 +407,38 @@ impl GpuRenderer {
 }
 
 impl GpuRenderer {
-    /// Bound writes only after a complete assembly. A changed atlas, unresolved glyphs or
-    /// incomplete row history means the retained buffer cannot stand in for a fresh repaint.
+    /// The scan lines the CPU presenter may rewrite for this assembled pass, or `None` for every
+    /// pixel. A changed atlas, unresolved glyphs or a buffer of another size means the retained
+    /// frame cannot stand in for a fresh repaint; the plan checks the rows and recolors.
     #[cfg(windows)]
-    fn software_write_rows(&self, assembled: &AssembledLayers) -> Option<std::ops::Range<u32>> {
-        use crate::cursor::RecolorBounds;
-        let plan = &assembled.plan;
-        let mut damage = plan.software_damage?;
-        if !assembled.missing_chars.is_empty()
-            || !assembled.missing_chrome_chars.is_empty()
-            || !self.last_missing_chars.is_empty()
-            || !self.last_missing_chrome_chars.is_empty()
-            || self.last_tab_ink != assembled.tab_ink
-            || !matches!(
+    pub(super) fn software_write_rows(
+        &self,
+        plan: &mut FramePlan,
+        recolor: crate::cursor::RecolorBounds,
+        tab_ink: crate::cursor::RecolorBounds,
+        nothing_missing: bool,
+    ) -> Option<std::ops::Range<u32>> {
+        let certified = nothing_missing
+            && self.last_missing_chars.is_empty()
+            && self.last_missing_chrome_chars.is_empty()
+            && self.last_tab_ink == tab_ink
+            && self
+                .software_frame
+                .as_ref()
+                .is_some_and(|frame| frame.fits(self.config.width, self.config.height))
+            && matches!(
                 self.completeness_checkpoint(),
                 crate::completeness::CompletenessCheckpoint::Certified(_)
-            )
-        {
-            // When: missing_chars, changed tab_ink or an invalid completeness_checkpoint make clean rows uncertain, replay all pixels.
-            return None;
-        }
-        let pane = plan.panes.first()?;
-        let ink = self.row_ink.software_edit_ink(
-            pane.id,
-            pane.row_count,
-            pane.view_top_abs,
-            *pane.dirty_slots.first()?,
-        )?;
-        damage = crate::row_ink::union_non_empty(damage, ink);
-        for bounds in [self.last_recolor.bounds, assembled.recolor.bounds] {
-            match bounds {
-                RecolorBounds::Empty => {
-                    // When: bounds are Empty, the row strip alone covers the cursor.
-                }
-                RecolorBounds::Rect(rect) => damage = damage.union(rect),
-                RecolorBounds::Unbounded => {
-                    // When: bounds are Unbounded, ink could escape the cursor row, so repaint all pixels.
-                    return None;
-                }
-            }
-        }
-        // CPU glyphs round their origin after half-pixel stabilization. Include a scanline on
-        // either side of the outward-rounded ink so a snapped edge never escapes the clear.
-        let top = damage.y.saturating_sub(1).max(0) as u32;
-        let bottom = damage.bottom().saturating_add(1).min(plan.surface.bottom()) as u32;
-        (top < bottom && bottom - top < plan.surface.h).then_some(top..bottom)
+            );
+        plan.software_rows(crate::frame_plan::SoftwareEvidence {
+            row_ink: &self.row_ink,
+            certified,
+            recolors: [self.last_recolor.bounds, recolor],
+        })
     }
 
     /// Hand assembled batches to the presenter; on `Presented`, finish the frame and return its receipts.
     pub(super) fn present_layers(&mut self, assembled: AssembledLayers) -> Result<FrameOutcome> {
-        #[cfg(windows)]
-        let software_rows = self.software_write_rows(&assembled);
         let AssembledLayers {
             surface_width,
             surface_height,
@@ -469,6 +452,8 @@ impl GpuRenderer {
             receipts,
             recolor,
             tab_ink,
+            #[cfg(windows)]
+            software_rows,
         } = assembled;
         // The lease returns the scratch to the renderer when it drops, on every outcome, including
         // a presenter `Err` and unwinding.
@@ -626,7 +611,9 @@ impl GpuRenderer {
         crate::completeness::record_presented(
             &mut self.completeness,
             crate::completeness::Presented {
-                full: render_mode == RenderMode::Full,
+                // A partial CPU frame drew no missing glyph over a certified scene without one, so
+                // it certifies its scene as a full frame does.
+                full: render_mode == RenderMode::Full || software_presenter,
                 scene: plan.key.scene(),
                 stamp,
                 atlas_dims,

@@ -1,0 +1,59 @@
+[package]
+name = "sonicterm-mcp-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+description = "SonicTerm Terminal — local MCP control server: protocol, endpoints, sessions, tools and pane reads"
+
+[lints]
+workspace = true
+
+[dependencies]
+sonicterm-types.workspace = true
+sonicterm-cfg.workspace = true
+sonicterm-grid.workspace = true
+sonicterm-vt.workspace = true
+# The delivery probe a write's reply carries, and the input subscription a byte tap holds.
+sonicterm-io.workspace = true
+arc-swap.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
+serde_json = "1"
+regex.workspace = true
+getrandom.workspace = true
+unicode-general-category.workspace = true
+base64 = "0.23"
+# Screenshots are only encoded, never decoded.
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+# Peer credentials (`getpeereid`, `SO_PEERCRED`) and the effective uid.
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+# The named-pipe endpoint: overlapped IO with deadlines, its owner-only security descriptor, and
+# the discovery record beside it.
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+tracing-subscriber.workspace = true
+sonicterm-logging.workspace = true
+
+[features]
+# Fixtures and hooks the app's tests share with this crate's own. The app enables it only from its
+# dev-dependencies, so a release build of the platform binaries never compiles it.
+test-support = []

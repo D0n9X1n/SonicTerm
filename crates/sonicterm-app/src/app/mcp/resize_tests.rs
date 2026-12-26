@@ -1,18 +1,26 @@
-use super::*;
-use crate::app::mcp::{
-    agents::PaneOwner,
-    input_tests::{invalid_arguments, refused, Fixture},
-};
-use serde_json::json;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
 use sonicterm_cfg::config::{McpControl, McpCreateAnchor, McpIsolation};
 use sonicterm_grid::grid::{MAX_GRID_AXIS, MAX_VISIBLE_GRID_CELLS};
-use std::time::{Duration, Instant};
-use winit::{dpi::PhysicalSize, window::WindowId};
+use sonicterm_mcp_server::test_support::resize::{call, schema};
+use sonicterm_mcp_server::test_support::{parse_size, ScopeInternals, SharedInternals};
+use winit::dpi::PhysicalSize;
+use winit::window::WindowId;
+
+use super::*;
+use crate::app::mcp::agents::PaneOwner;
+use crate::app::mcp::input_tests::{invalid_arguments, refused, Fixture};
 
 // Observe only requests that have passed authorization and sizing, at the native boundary.
 // The fixture supplies no native window, so application requires a separate resize notice.
 thread_local! {
     pub(super) static REQUESTS: std::cell::RefCell<Vec<(WindowId, PhysicalSize<u32>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The checked size `args` asks for, as the worker's parse and the loop's preflight decide it.
+fn plan(args: &Value, geometry: Geometry) -> Option<PhysicalSize<u32>> {
+    preflight(parse_size(args)?, geometry).ok()
 }
 
 fn requests() -> Vec<(WindowId, PhysicalSize<u32>)> {
@@ -69,7 +77,7 @@ fn mcp_input_resize_schema_and_exclusive_pairs() {
     ] {
         let reply = call(&fixture.shared, &args, &fixture.scope);
         invalid_arguments(&reply);
-        assert!(fixture.shared.inbox.lock().is_empty(), "{args}");
+        assert!(fixture.shared.queued() == 0, "{args}");
     }
 }
 
@@ -221,7 +229,7 @@ fn mcp_input_resize_targets_the_requested_window_and_completes_on_applied_geomet
 #[test]
 fn mcp_input_resize_waits_only_on_the_connection_and_reports_pending() {
     let mut fixture = Fixture::new(false);
-    fixture.split(PaneOwner::Agent(fixture.scope.session));
+    fixture.split(PaneOwner::Agent(fixture.scope.session()));
     let pane = fixture.pane;
     let refusal = fixture.call(call, cells(pane));
     refused(&refusal, "invalid_arguments");
@@ -269,8 +277,7 @@ fn mcp_input_resize_authorizes_shared_agent_and_unrestricted_mixed_windows() {
         fixture.split(owner);
         fixture.shared.set_control(control);
         fixture.shared.set_agent_scope(McpIsolation::Shared, McpCreateAnchor::Any);
-        fixture.scope =
-            CallScope::admit_for(&fixture.shared, &fixture.scope.closed, fixture.scope.session);
+        fixture.scope = fixture.scope.readmit(&fixture.shared);
         let worker = fixture.start(call, pixels(fixture.pane));
         fixture.queued(&worker, 1);
         fixture.app.drain_mcp_requests();
@@ -336,8 +343,7 @@ fn mcp_input_resize_by_index_obeys_control_off_and_readonly() {
     for (control, code) in [(McpControl::Off, "control_off"), (McpControl::Any, "readonly")] {
         let mut fixture = Fixture::new(true);
         fixture.shared.set_control(control);
-        fixture.scope =
-            CallScope::admit_for(&fixture.shared, &fixture.scope.closed, fixture.scope.session);
+        fixture.scope = fixture.scope.readmit(&fixture.shared);
         if control == McpControl::Any {
             fixture.app.registry.windows.get_mut(&fixture.owner).unwrap().copy_mode =
                 Some(sonicterm_ui::copy_mode::CopyModeState::read_only_at((0, 0)));
@@ -357,8 +363,7 @@ fn mcp_input_resize_with_control_off_never_reveals_targets() {
     ] {
         let mut fixture = Fixture::new(true);
         fixture.shared.set_control(McpControl::Off);
-        fixture.scope =
-            CallScope::admit_for(&fixture.shared, &fixture.scope.closed, fixture.scope.session);
+        fixture.scope = fixture.scope.readmit(&fixture.shared);
         refused(&fixture.call(call, arguments), "control_off");
         assert!(requests().is_empty());
     }
