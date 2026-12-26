@@ -35,8 +35,8 @@ cargo build -p sonicterm-font
 - Keep platform discovery behind `locator/`; callers should not branch on
   CoreText/GDI/Fontconfig details.
 - Do not introduce direct dependencies on vendor font modules.
-- Map only bytes nothing can change: a font under `/System`, or a private, unlinked copy-on-write clone
-  of any other. Truncating a mapped file kills the process, so never map a user's font in place; when it
+- Map only bytes nothing can change: a font on a volume mounted read-only, or a private, unlinked copy-on-write
+  clone of any other. A path under `/System` proves nothing. Truncating a mapped file kills the process, so never map a user's font in place; when it
   cannot be cloned, read it.
 - `FontConfiguration::face_epoch` moves whenever `fonts` is cleared:
   `config_changed` bumps it right after the clear and before the fallible reload,

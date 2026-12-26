@@ -346,19 +346,27 @@ fn an_hvgl_face_is_shared_like_a_colour_face() {
     assert!(matches!(pin_whole_table_face(&source, 1), Cow::Owned(FontDataSource::Memory { .. })));
 }
 
-/// A large font outside `/System` is mapped from a private clone, so its owner can rewrite or
-/// truncate the file while a face still reads it. The clone leaves no file behind.
+/// A large font on a writable volume is mapped from a private clone, so its owner can rewrite or
+/// truncate the file while a face still reads it, also when its path starts with `/System`. The
+/// clone leaves no file behind.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_large_user_font_is_mapped_from_a_clone_its_owner_cannot_reach() {
     let font = TempFont::new();
-    let path = &font.0;
-    let original = vec![7u8; MIN_MAPPED_BYTES as usize + 5];
-    std::fs::write(path, &original).unwrap();
-    let bytes = shared_file_bytes(path, usize::MAX, "a test").unwrap();
-    assert!(matches!(*bytes, FontBuffer::Mapped(_)), "the temporary folder's volume clones files");
-    std::fs::write(path, b"short").unwrap();
-    assert!(bytes[..] == original[..], "a truncated file must not reach the mapping");
+    let ordinary = std::fs::canonicalize(font.0.parent().unwrap()).unwrap();
+    let ordinary = ordinary.join(font.0.file_name().unwrap());
+    let alias = Path::new("/System/Volumes/Data").join(ordinary.strip_prefix("/").unwrap());
+    for path in [&ordinary, &alias] {
+        let original = vec![7u8; MIN_MAPPED_BYTES as usize + 5];
+        std::fs::write(&ordinary, &original).unwrap();
+        let bytes = shared_file_bytes(path, usize::MAX, "a test").unwrap();
+        assert!(matches!(*bytes, FontBuffer::Mapped(_)), "the temporary volume clones files");
+        std::fs::write(&ordinary, b"short").unwrap();
+        assert!(bytes[..] == original[..], "{path:?}: a truncated file reached the mapping");
+    }
+    assert!(!on_read_only_volume(&File::open(&ordinary).unwrap()));
+    let system_file = File::open("/System/Library/CoreServices/SystemVersion.plist").unwrap();
+    assert!(on_read_only_volume(&system_file), "the system volume is mounted read-only");
     let prefix = format!("sonicterm-font-{}-", std::process::id());
     let left = std::fs::read_dir(std::env::temp_dir()).unwrap().filter_map(Result::ok);
     assert_eq!(

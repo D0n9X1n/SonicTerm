@@ -18,8 +18,8 @@
 //! malformed or unreadable one counts as no whole-kept table.
 //!
 //! On macOS a large file is mapped instead of read, so its pages are the kernel's to
-//! drop: a font under `/System` directly, any other through a private clone that
-//! nothing else can change. A smaller file, and every file elsewhere, is read into
+//! drop: a font on the read-only system volume directly, any other through a private
+//! clone that nothing else can change. A smaller file, and every file elsewhere, is read into
 //! memory once.
 //!
 //! The cache holds only `Weak` references, so the buffer lives exactly as long
@@ -76,23 +76,43 @@ impl From<Vec<u8>> for FontBuffer {
 /// The bytes of one font file generation, shared by every stream and blob opened on it.
 pub type FontBytes = Arc<FontBuffer>;
 
-/// Map the font at canonical `path`, open as `file`, when its pages cannot change afterwards. macOS
-/// replaces the fonts under `/System` by writing new files, never in place. Any other font may be
-/// rewritten or truncated by its owner while a face reads it, so a private copy-on-write clone is
-/// mapped instead, which costs no space and dies with the mapping.
+/// Map the font open as `file` when its pages cannot change afterwards. That holds on a volume
+/// mounted read-only, such as the system's own. Any other font may be rewritten or truncated by its
+/// owner while a face reads it, so a private copy-on-write clone is mapped instead, which costs no
+/// space and dies with the mapping. Where a font's path leads says nothing: writable files have
+/// paths under `/System` too.
 #[cfg(target_os = "macos")]
-fn map_unchanging(path: &Path, file: &File) -> Option<FontBuffer> {
+fn map_unchanging(file: &File) -> Option<FontBuffer> {
     let clone;
-    let source = if path.starts_with("/System") {
+    let source = if on_read_only_volume(file) {
         file
     } else {
-        // When: `path` is outside `/System`, only a clone of its contents is known to stay as it is.
+        // When: on_read_only_volume is false, only a clone of the contents is known to stay as it is.
         clone = private_clone(file)?;
         &clone
     };
-    // SAFETY: nothing rewrites a file under `/System` in place, and no one else can open the unlinked
+    // SAFETY: nothing can write a file on a read-only volume, and no one else can open the unlinked
     // clone, so the mapped bytes stay as they are for the life of the mapping.
     unsafe { memmap2::Mmap::map(source) }.ok().map(FontBuffer::Mapped)
+}
+
+/// Whether the volume that holds the open `file` is mounted read-only.
+#[cfg(target_os = "macos")]
+fn on_read_only_volume(file: &File) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut volume = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    let status =
+        // SAFETY: `file` is open for this call and `volume` has room for the one struct it fills.
+        unsafe { libc::fstatfs(file.as_raw_fd(), volume.as_mut_ptr()) };
+    if status != 0 {
+        // When: `status` reports failure, nothing is known about the volume.
+        return false;
+    }
+    let volume = {
+        // SAFETY: the successful `fstatfs` filled `volume`.
+        unsafe { volume.assume_init() }
+    };
+    volume.f_flags & libc::MNT_RDONLY as u32 != 0
 }
 
 /// A copy-on-write clone of `file` that no path names. `None` when the file system of the temporary
@@ -123,7 +143,7 @@ fn private_clone(file: &File) -> Option<File> {
 
 /// Other platforms read the font into memory.
 #[cfg(not(target_os = "macos"))]
-fn map_unchanging(_path: &Path, _file: &File) -> Option<FontBuffer> {
+fn map_unchanging(_file: &File) -> Option<FontBuffer> {
     None
 }
 
@@ -243,7 +263,7 @@ fn shared_file_bytes_with(
     }
     let unchanged_since = |file: &File| current(file).as_ref() == Some(&key.generation);
     let mapped = (matches_key && meta.len() >= MIN_MAPPED_BYTES)
-        .then(|| map_unchanging(&key.path, &file))
+        .then(|| map_unchanging(&file))
         .flatten()
         .filter(|_| unchanged_since(&file));
     if let Some(mapped) = mapped {
