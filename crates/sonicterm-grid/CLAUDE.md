@@ -59,7 +59,7 @@ cargo test -p sonicterm-grid
   row (`row_storage_allocs`); never allocate a trial encoding or clone a prefix.
   Cold history packing runs separately at VT batch boundaries. Keep its byte codes
   and exact styled cells row-local so readers never need a decoded cache.
-- A flat row remembers where its uniform end starts (`StampedStorage`), so an eject reads its text,
+- A flat row remembers where its uniform end starts (`StampedStorage`), so an eject or a display snapshot reads its text,
   not the window's width. Write known columns through `Line::cells_mut`, which keeps that column
   right; `as_vec_mut`, `as_flat_slice_mut` and `iter_mut` forget it and cost the next eject a full
   read. Only `line_tail.rs` touches the storage field, and debug builds check the claim.

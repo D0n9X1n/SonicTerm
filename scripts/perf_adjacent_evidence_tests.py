@@ -26,7 +26,7 @@ class AdjacentEvidenceTests(unittest.TestCase):
         self.identity.write_text("{}", encoding="utf-8")
 
     def test_full_campaign_matches_the_reviewed_counts_in_each_partition(self):
-        sizes = {"macOS": ((18, 94), (17, 90), (19, 98)), "Windows": ((14, 72), (17, 100), (23, 114))}
+        sizes = {"macOS": ((18, 94), (17, 90), (19, 98)), "Windows": ((16, 80), (17, 100), (23, 114))}
         total_sets = total_trials = 0
         for platform, shards in sizes.items():
             for index, size in enumerate(shards, 1):
@@ -45,7 +45,7 @@ class AdjacentEvidenceTests(unittest.TestCase):
                 total_trials += 2 * sum(expected.values())
         linux = self.reader.expected_sets("Linux", "full-software")
         self.assertEqual(linux, {("linux", f"{name}/default", "timed"): 2 for name in ("S2", "S3", "S7")})
-        self.assertEqual((total_sets + len(linux), total_trials + 2 * sum(linux.values())), (111, 580))
+        self.assertEqual((total_sets + len(linux), total_trials + 2 * sum(linux.values())), (113, 588))
         for platform, partition in (("macOS", "core-1"), ("Linux", "full-1"), ("other", "full-software")):
             with self.assertRaises(ValueError):
                 self.reader.expected_sets(platform, partition)

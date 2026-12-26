@@ -161,47 +161,15 @@ impl RowInkTable {
         records
     }
 
-    /// Bound the one edited slot `dirty` of `pane_id` across both frames, including ink erased by the edit.
-    /// Every emitted slot must have staged the row it presented before, unchanged unless it is the
-    /// edited one; every skipped slot must hold a record the plan found `valid`. Anything
-    /// unexplained fails closed.
+    /// Whether every row this pass staged that `changed` does not name draws exactly what its
+    /// committed record says, content stamp included. A clean row that draws anything else changed
+    /// without dirt, so dirt cannot bound the frame.
     #[cfg(any(windows, test))]
-    pub(crate) fn software_edit_ink(
-        &self,
-        pane_id: u64,
-        view_top: u64,
-        dirty: u16,
-        emitted: &[bool],
-        valid: &[Option<PixelRect>],
-    ) -> Option<PixelRect> {
-        let mut staged = self.staged.iter();
-        let mut bounds = None;
-        for (slot, emitted) in (0u16..).zip(emitted) {
-            if !emitted {
-                // When: `emitted` is false, the slot's retained pixels must still show its content.
-                valid.get(usize::from(slot)).copied().flatten()?;
-                continue;
-            }
-            let &(key, current) = staged.next()?;
-            let previous = self.committed.get(&key)?;
-            if key != (pane_id, slot)
-                || current.abs_row != view_top.checked_add(u64::from(slot))?
-                || previous.abs_row != current.abs_row
-                || previous.content_seq.is_none()
-                || current.content_seq.is_none()
-            {
-                // When: the slot or its absolute row cannot be verified, repaint the entire frame.
-                return None;
-            }
-            if slot == dirty {
-                bounds = Some(union_non_empty(previous.rect, current.rect));
-            } else if *previous != current {
-                // When: current differs from previous on a clean slot, dirt alone cannot bound the edit.
-                return None;
-            }
-        }
-        // A row staged outside the plan belongs to no slot this walk checked.
-        bounds.filter(|_| staged.next().is_none())
+    pub(crate) fn clean_rows_match(&self, changed: impl Fn(u64, u16) -> bool) -> bool {
+        self.staged
+            .iter()
+            .filter(|((pane_id, slot), _)| !changed(*pane_id, *slot))
+            .all(|(key, ink)| ink.content_seq.is_some() && self.committed.get(key) == Some(ink))
     }
 
     /// The committed record of `slot` of `pane_id` as it stands, whatever content it describes.

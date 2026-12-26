@@ -95,6 +95,26 @@ impl WindowRedrawState {
         self.pending != self.observed
     }
 
+    /// Whether a frame is owed for the marked causes. Input that asked for none is not: it keeps its
+    /// privilege for the echo that may follow, but nothing waits for it to settle.
+    pub(in crate::app) fn frame_owed(&self) -> bool {
+        (0..CAUSES).any(|index| {
+            let quiet = index == RedrawCause::Input as usize
+                && self.quiet_input == Some(self.pending[index]);
+            self.pending[index] != self.observed[index] && !quiet
+        })
+    }
+
+    /// Whether marked input still waits for a frame it asked for.
+    pub(in crate::app) fn input_owed(&self) -> bool {
+        self.input_pending() && self.quiet_input != Some(self.cause_generation(RedrawCause::Input))
+    }
+
+    /// The latest input asked for no frame, and none before it is still owed one.
+    pub(in crate::app) fn note_quiet_input(&mut self) {
+        self.quiet_input = Some(self.cause_generation(RedrawCause::Input));
+    }
+
     /// Capture cause identities without consuming later work.
     pub(in crate::app) fn snapshot(&self) -> CauseSnapshot {
         CauseSnapshot(self.pending)

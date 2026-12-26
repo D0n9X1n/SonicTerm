@@ -20,7 +20,7 @@ import perf_statistics
 # The expected short-run ceilings come from the reviewed scenario catalogue, not the upload.
 # A smaller count on both sides must not turn an incomplete comparison into a valid pair.
 SHORT_CAPS = {
-    "S1/atlas-retry": 2, "S1/status-line": 1, "S2/flood": 2, "S2/glide": 1, "S6/rest": 2,
+    "S1/atlas-retry": 2, "S1/status-line": 1, "S2/flood": 2, "S2/glide": 1, "S2/keys": 2, "S6/rest": 2,
     "S7/default": 3, "S8/history": 2, "S8/dense-stream": 2, "S11/release": 1, "S11/gdi": 2,
     "S11/wgpu": 2, "S11/kitty-placeholders": 2, "S12/status-line": 1, "S13/default": 1, "S13/sustained-4": 2,
 }

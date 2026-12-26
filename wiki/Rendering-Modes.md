@@ -118,8 +118,9 @@ output in one split leaves the others' pixels in place. A `Partial` frame
 assembles every row of such a pane, every dirty slot, every row whose ink-padded strip meets the damage, and every row
 whose valid ink record meets the damage, the drawn cursor cell or the last
 presented recolor bounds ([Rendering and Fonts](Rendering-and-Fonts)). Every
-other frame is `Full`. The degraded path is `Partial` only for a one-row edit on
-[Windows CPU presentation](#windows-cpu-presentation).
+other frame is `Full`. The degraded path is `Partial` only on
+[Windows CPU presentation](#windows-cpu-presentation), for edited rows, a scrolled
+pane and the cursor.
 
 The private production `FramePlan` owns that key together with final mode,
 damage, pane full/content clips, resolved viewport rows, and expected revisions.
@@ -203,9 +204,11 @@ redraws follow ordinary pacing. The first admitted attempt with that view
 spends the priority, even if it fails. Synchronized output, contention and surface
 timeouts still take precedence. Software rendering keeps its usual frame cap, but
 the foreground pane's next output after a keyboard or IME write is still published
-without a quiet wait. Repeats of one held key keep that. Input method events over a
-pane ask for a frame only when a visible preedit appears, changes or goes away, so
-committed text waits for its echo.
+without a quiet wait. Repeats of one held key keep that. A key sent to a
+program asks for no frame before its echo, unless it clears a selection, leaves
+history or finds the cursor hidden by its blink. Input method events over a
+pane ask for a frame only when a visible preedit appears, changes or goes away, or
+when they find the cursor hidden by its blink, so committed text waits for its echo.
 
 A scrolled-back frame can satisfy pacing for its installed output generation
 without acknowledging hidden live rows. Its receipt must cover all visible live
@@ -450,23 +453,27 @@ the same producer-built quads, text glyphs, color glyphs, and inline-image insta
 into a complete premultiplied BGRA buffer. The Windows-only `software_windows`
 bridge borrows the validated frame and presents it to the HWND with GDI
 `SetDIBitsToDevice`. The native transfer covers the whole frame, even when the
-CPU updates only a band of scanlines.
+CPU updates only part of it.
 
-For a single dirty row in one live primary pane, the CPU can clear and replay
-just the full-width band covering the planned strip, old and new row ink and
-cursor recolors, padded for pixel snapping. The clip limits writes, not texture
-coordinates. The plan is `Partial`: it assembles the edited row and every row
-whose strip or ink record touches the scan lines the planned strip reaches, so
-the rows hashed for an edit do not grow with the still rows of the pane. After
-assembly the renderer computes the final band. If a row it did not assemble can
-draw on the band or one line beyond it, or the band cannot be proven, it
-assembles every row in the same call, before composing anything. A wider band
-that every assembled row covers is still clipped. The renderer requires a
-matching atlas, no missing glyph, valid row records and a previously presented
-buffer of the same size. It repaints everything on uncertainty, including
-scrolls that move rows, selection changes, media, overlays, resize, font changes
-and presenter switches. A failed transfer invalidates the key so
-the next expose rebuilds the frame.
+When only rows, a pane that scrolled beside a still one, or the cursor changed,
+the CPU clears and replays one rectangle of the retained buffer. The plan is
+`Partial` by the hardware path's rules: the same damage, the same records of what
+rows drew and the same choice of rows, in any number of panes. The rectangle
+covers the planned damage, the old and new ink of every changed row and both
+cursor recolors, padded one pixel on each side because CPU glyphs snap to whole
+pixels. The clip limits writes, not texture coordinates. Typing in one split
+therefore rewrites a few rows of that pane, and output in one of several stacked
+panes rewrites that pane; two changes far apart rewrite the rectangle around both.
+
+After assembly the renderer computes the final rectangle. If a row it did not
+assemble can draw in it or one pixel beyond it, or the rectangle cannot be proven,
+it assembles every row in the same call, before composing anything. The renderer
+requires a matching atlas, no missing glyph, unchanged ink in every clean row and
+a previously presented buffer of the same size. It repaints everything on
+uncertainty, and for selection, focus, tab, status line and scrollbar changes,
+copy mode, hovered links, media, overlays, resize, font changes and presenter
+switches. A failed transfer invalidates the key so the next expose rebuilds the
+frame.
 
 CPU composition contains no native-window or GDI imports and forbids unsafe code.
 Frame composition compiles for Windows production and every host's unit tests; its shared
@@ -630,7 +637,7 @@ once, without a temporary row list. Damage tracking, highlight drawing and
 selected-glyph recoloring use the same geometry without
 building temporary rectangle lists. Degraded plans retain whole-surface damage and
 assemble every row, except that Windows GDI narrows both assembly and CPU writes
-for an eligible row edit, with or without cursor movement; selection, focus, tab and scrollbar changes still
+for edited rows, a scrolled pane and the cursor; selection, focus, tab and scrollbar changes still
 require full composition.
 
 ### Diagnostics

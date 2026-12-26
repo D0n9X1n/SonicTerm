@@ -41,9 +41,11 @@ pub(crate) const SCENARIOS: &[ScenarioSpec] = &[
     // around each pane creation show what it cost typing; the workflow runs it for a release tag.
     // S2/glide types as S2/default does with `cursor_animation = "smooth"`, so every echo glides the
     // cursor and the counters' damage figures show what a glide frame repaints; one short run a side.
+    // S2/keys types as S2/default does with Windows key messages instead of committed text, so each
+    // character takes the path a real key press takes; Windows only, two short runs a side.
     capped(
-        spec("S2", "typing latency", &["default", "flood", "spawn", "glide"], 300, 240),
-        &[("flood", 2), ("glide", 1)],
+        spec("S2", "typing latency", &["default", "flood", "spawn", "glide", "keys"], 300, 240),
+        &[("flood", 2), ("glide", 1), ("keys", 2)],
     ),
     // S3/history floods with the deepest history a user can configure, so the per-pane cell budget,
     // not the row limit, decides retention and every budget trim reads history's running totals. The
@@ -771,6 +773,8 @@ pub(crate) struct Plan {
     pub(crate) status_line: bool,
     /// Whether the scratch config sets `cursor_animation = "smooth"`, so the cursor glides.
     pub(crate) cursor_glide: bool,
+    /// Whether typing posts native key messages to the window rather than committing text.
+    pub(crate) native_keys: bool,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
@@ -779,6 +783,12 @@ impl Plan {
     /// so shows `History: trimmed`; `print`'s trim check applies only to such a plan.
     pub(crate) fn prints_linked_history(&self) -> bool {
         self.roles.contains(&Workload::PrintThenShell(Fixture::LinkedHistory))
+    }
+
+    /// The text an input method would commit for a typed `character`, or `None` when this plan
+    /// presses the character's key instead.
+    pub(crate) fn committed_text(&self, character: char) -> Option<String> {
+        (!self.native_keys).then(|| character.to_string())
     }
 }
 

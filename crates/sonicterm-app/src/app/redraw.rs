@@ -116,6 +116,10 @@ pub(super) struct AttemptClocks<'clocks> {
 pub(crate) struct WindowRedrawState {
     pending: [u64; CAUSES],
     observed: [u64; CAUSES],
+    /// The input generation whose event asked for no frame, so none may ever settle it.
+    quiet_input: Option<u64>,
+    /// Frames this window's state was asked for, to tell whether handling an event asked for one.
+    pub(super) asks: std::cell::Cell<u64>,
     pub(super) priority: super::pane_priority::PanePriority,
     /// UI edit identity for mouse and copy ranges. Applying a producer rebase preserves it.
     pub(super) selection_epoch: u64,
@@ -204,6 +208,8 @@ impl Default for WindowRedrawState {
         Self {
             pending: [0; CAUSES],
             observed: [0; CAUSES],
+            quiet_input: None,
+            asks: Default::default(),
             priority: Default::default(),
             selection_epoch: 0,
             overlay_dirty: false,

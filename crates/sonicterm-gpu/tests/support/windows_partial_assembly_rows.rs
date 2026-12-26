@@ -37,9 +37,9 @@ pub(super) fn row_ink_grows_and_shrinks(
 }
 
 /// Test 11 at runtime: a degraded renderer presents through the GDI presenter. A one-row edit there
-/// is one `Partial` software frame that assembles fewer rows than the pane has and damages only its
-/// scan-line band; every edit it cannot bound is assembled and composed whole.
-pub(super) fn degraded_narrows_only_a_one_row_edit(
+/// is one `Partial` software frame that assembles fewer rows than the pane has and damages only the
+/// area it rewrites; every change it cannot bound is assembled and composed whole.
+pub(super) fn degraded_frames_rewrite_what_changed(
     renderer: &mut GpuRenderer,
     layout: &Layout,
     _active: &ActiveEventLoop,
@@ -191,7 +191,7 @@ pub(super) fn degraded_narrows_only_a_one_row_edit(
     scene.panes[0].images.clear();
     verify(renderer, &mut scene, "remove media", false)?;
     scene.grid().scroll_region_up(3, 7, 1);
-    verify(renderer, &mut scene, "scroll region", false)?;
+    verify(renderer, &mut scene, "scroll region", true)?;
     scene.grid().scroll_up(1);
     verify(renderer, &mut scene, "scroll", false)?;
     write(scene.grid(), EDIT_ROW, 0, "fail");
@@ -226,8 +226,8 @@ pub(super) fn degraded_narrows_only_a_one_row_edit(
         &format!("a degraded edit is one Partial software frame: {moved:?}"),
     )?;
     check(
-        damage.is_narrow() && u64::from(damage.damage.h) * u64::from(damage.surface.w) == cleared,
-        &format!("a degraded edit damages the band it rewrote: {damage:?}"),
+        damage.is_narrow() && u64::from(damage.damage.h) * u64::from(damage.damage.w) == cleared,
+        &format!("a degraded edit damages the area it rewrote: {damage:?}"),
     )
 }
 

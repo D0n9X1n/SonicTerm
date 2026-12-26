@@ -245,7 +245,7 @@ pub(super) struct FrameLayers<'a> {
     pub(super) damage: PixelRect,
     /// Destination scanlines for CPU composition only; `None` repaints the full buffer.
     #[cfg(windows)]
-    pub(super) software_rows: Option<std::ops::Range<u32>>,
+    pub(super) software_area: Option<PixelRect>,
     /// Whether the plan was partial: rows outside the damage were not assembled.
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub(super) partial: bool,
@@ -350,10 +350,10 @@ impl GpuRenderer {
         layers: &FrameLayers<'_>,
         timing: &mut FrameTiming,
     ) -> anyhow::Result<PresentOutcome> {
-        // Assembly proved the band against the skipped rows; without one, every row is needed.
+        // Assembly proved the area against the skipped rows; without one, every row is needed.
         debug_assert!(
-            !layers.partial || layers.software_rows.is_some(),
-            "a partial software frame needs its scan-line band"
+            !layers.partial || layers.software_area.is_some(),
+            "a partial software frame needs its write area"
         );
         let before = self.device_errors.gate();
         let Some(frame_scope) = self.device_errors.enter_gpu_work("render.software") else {
@@ -370,11 +370,11 @@ impl GpuRenderer {
         self.last_frame_key = None;
         let mut candidate = match self.software_frame.take() {
             Some(mut retained) => {
-                retained.prepare_band(
+                retained.prepare_area(
                     self.config.width,
                     self.config.height,
                     bg_clear,
-                    layers.software_rows.clone(),
+                    layers.software_area,
                 )?;
                 retained
             }

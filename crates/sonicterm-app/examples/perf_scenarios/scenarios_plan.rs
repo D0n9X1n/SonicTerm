@@ -161,7 +161,7 @@ pub(crate) fn plan_for(id: &str, variant: &str, short: bool, host: Host) -> Opti
             vec![],
             vec![Step::Phase(timed("idle", PhaseKind::Hold, PhaseEnd::Hold(hold(60_000)))), end],
         ),
-        ("S2", "default" | "spawn" | "glide") => (
+        ("S2", "default" | "spawn" | "glide" | "keys") => (
             vec![Workload::IdleShell],
             vec![],
             vec![
@@ -615,6 +615,7 @@ pub(crate) fn plan_for(id: &str, variant: &str, short: bool, host: Host) -> Opti
         trim_experiment: (spec.id == "S12" && short).then_some(TRIM_EXPERIMENT),
         status_line: variant == "status-line",
         cursor_glide: variant == "glide",
+        native_keys: variant == "keys",
     })
 }
 

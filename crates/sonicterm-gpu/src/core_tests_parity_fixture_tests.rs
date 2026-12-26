@@ -18,6 +18,7 @@ pub(in crate::core) fn scrolled_back_cache_plan(dirty_live_rows: Vec<usize>) -> 
         vertical_ink_pad: 0.0,
         scrollbar_mode: ScrollbarMode::Never,
         degraded: false,
+        cpu_retained: true,
         tab_bar_top: None,
         status_band: None,
         scale: 1.0,

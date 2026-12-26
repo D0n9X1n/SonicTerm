@@ -264,7 +264,7 @@ class AdjacentWorkflowTests(unittest.TestCase):
         passed, text = self.aggregate()
         self.assertTrue(passed)
         # Six additional sets require 42 accepted trials without replacing a full-profile attempt.
-        for field in ("117", "622", "campaign", self.outputs["harness_hash"], self.outputs["parent"], self.outputs["candidate"]):
+        for field in ("119", "630", "campaign", self.outputs["harness_hash"], self.outputs["parent"], self.outputs["candidate"]):
             self.assertIn(field, text)
         for job in self.planned["shards"]:
             self.assertIn(f"{job['platform']}/{job['partition']}", text)

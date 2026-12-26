@@ -7,6 +7,25 @@ impl PlannedPane {
     pub(crate) fn rows(&self) -> impl ExactSizeIterator<Item = (u16, u64)> + '_ {
         (0..self.row_count).map(|slot| (slot, self.view_top_abs.saturating_add(u64::from(slot))))
     }
+
+    /// Whether the boxes the cursor and the scrollbar follow reach past this pane's rectangle onto
+    /// `surface`: the pane is smaller than one cell, has no width at all, or has negative padding.
+    /// Damage bounded by the rectangle would then leave their old pixels on screen.
+    pub(super) fn outgrows_rect(&self, surface: PixelRect) -> bool {
+        /// Room for the rounding of sums that should meet the edge exactly.
+        const ROUNDING_PX: f32 = 0.01;
+        let (layout, chrome, pane) = (self.layout, self.chrome, self.full_rect);
+        // What a box draws outside the surface is never seen.
+        let left = layout.x.min(chrome.x).max(surface.x as f32);
+        let top = layout.y.min(chrome.y).max(surface.y as f32);
+        let right = (layout.x + layout.w).max(chrome.x + chrome.w).min(surface.right() as f32);
+        let bottom = (layout.y + layout.h).max(chrome.y + chrome.h).min(surface.bottom() as f32);
+        let outside = left < pane.x as f32 - ROUNDING_PX
+            || top < pane.y as f32 - ROUNDING_PX
+            || right > pane.right() as f32 + ROUNDING_PX
+            || bottom > pane.bottom() as f32 + ROUNDING_PX;
+        outside && left < right && top < bottom
+    }
 }
 
 /// The absolute row at the top of a pane's view: its requested top, clamped to the live top.

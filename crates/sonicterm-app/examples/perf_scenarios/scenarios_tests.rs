@@ -87,8 +87,8 @@ pub(super) fn catalog_lists_thirteen_scenarios_with_their_variants() {
         ["default", "sustained-4", "wide-8", "wide-16", "wide-32"]
     );
     // S2/spawn is the release-only typing run that opens a tab every tenth character; S2/glide
-    // types with the cursor gliding.
-    assert_eq!(find("S2").unwrap().variants, ["default", "flood", "spawn", "glide"]);
+    // types with the cursor gliding; S2/keys types with Windows key messages.
+    assert_eq!(find("S2").unwrap().variants, ["default", "flood", "spawn", "glide", "keys"]);
     // S3/history and S3/resize are the release-only flood into budget-filling history and the
     // resizes over a flooded history.
     assert_eq!(find("S3").unwrap().variants, ["default", "history", "resize"]);
@@ -406,6 +406,8 @@ pub(super) const PHASE_KINDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("S2/default", "typing", "sustained", None),
     ("S2/glide", "idle", "hold", None),
     ("S2/glide", "typing", "sustained", None),
+    ("S2/keys", "idle", "hold", None),
+    ("S2/keys", "typing", "sustained", None),
     ("S2/spawn", "idle", "hold", None),
     ("S2/spawn", "typing", "sustained", None),
     ("S2/flood", "idle", "hold", None),

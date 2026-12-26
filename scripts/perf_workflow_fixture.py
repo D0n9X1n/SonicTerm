@@ -35,18 +35,19 @@ RESULT_NAME = "Performance comparison result"
 RESULT_NOT_RUN = "Performance comparison result (not run)"
 JOB_RESULTS = ("success", "failure", "cancelled", "skipped", "")
 # Variants only one platform measures. The Windows runner presents in software, where the cursor never glides,
-# and kitty graphics do not pass through ConPTY there; S11/gdi and S11/wgpu are Windows' presenter controls. The
+# and kitty graphics do not pass through ConPTY there; S11/gdi and S11/wgpu are Windows' presenter controls,
+# and S2/keys posts Windows key messages. The
 # other macOS-only variants are release-only workloads the Windows partitions never ran.
 PLATFORM_ONLY = {"S2/glide": "macOS", "S11/kitty-placeholders": "macOS", "S2/spawn": "macOS",
                  "S3/history": "macOS", "S3/resize": "macOS", "S11/burst": "macOS", "S11/burst-text": "macOS",
-                 "S11/gdi": "Windows", "S11/wgpu": "Windows"}
+                 "S2/keys": "Windows", "S11/gdi": "Windows", "S11/wgpu": "Windows"}
 # Variants only a release tag measures: full-length workloads a pull request's budget cannot hold.
 RELEASE_ONLY = ("S2/spawn", "S3/history", "S3/resize", "S11/burst", "S11/burst-text", "S13/wide-8", "S13/wide-16",
                 "S13/wide-32")
 # Catalogue variants no profile compares: the Windows smoke's presenter and role-exit cases, and S5's presenter runs.
 NOT_COMPARED = ("S1/gdi", "S1/wgpu", "S1/role-exit", "S5/gdi", "S5/wgpu")
 # The pull-request core set, as reviewed: the variants the PR default must keep measuring.
-CORE_VARIANTS = ("S1/default", "S2/default", "S2/flood", "S3/default", "S6/rest", "S9/default", "S10/sync",
+CORE_VARIANTS = ("S1/default", "S2/default", "S2/flood", "S2/keys", "S3/default", "S6/rest", "S9/default", "S10/sync",
                  "S11/default", "S12/default", "S13/default", "S13/sustained-4")
 # The variants a release runs the counters set for, where a platform measures them: the counters-derived figures a
 # release reads include pane creation, resize holds and burst image decoding on macOS.

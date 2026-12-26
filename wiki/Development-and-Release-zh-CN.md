@@ -159,8 +159,8 @@ macOS 和 Windows 的六个任务使用 `full` 配置。Linux 在隔离的软件
 
 相邻提交对比的 macOS `full-2` 任务保留完整的 S2 对照，并增加 `S2/spawn` 和专用的
 `S1/startup` 检查点。每个变体每侧计时五次、运行计数器两次。仅启动检查点每侧另跑两次
-调试 laps 和五次分配统计。这些数据集互相独立，不混入计时样本。七个任务共需 117 组数据和
-622 次有效试验。普通 PR 和发布的配置与预算不变。
+调试 laps 和五次分配统计。这些数据集互相独立，不混入计时样本。七个任务共需 119 组数据和
+630 次有效试验。普通 PR 和发布的配置与预算不变。
 
 `S1/startup` 启动新的示例进程，不清空系统缓存，也不启动打包应用。驱动从 `libproc`
 读取存活会话首进程的创建时间，以 PID 和原生窗口编号采样 WindowServer 的屏幕窗口列表，
@@ -815,6 +815,7 @@ Counters overhead 表覆盖同时具备两组运行的 S2、S3 和 S13 变体，
 | --- | --- |
 | `S2/flood` | S3 的输出洪流在第一个窗格中运行，同时 S2 的输入发往一个分屏窗格的 shell。 |
 | `S2/glide` | 仅在 macOS 上运行，每侧一次短运行。S2 的输入，临时配置中设置 `cursor_animation = "smooth"`，因此每次回显都让光标滑动到新单元格。计数器组的 `damage_permille_sum` 除以 `damaged_frames` 就是滑动帧重绘的表面占比。 |
+| `S2/keys` | 仅 Windows，每侧两次短运行。S2 的输入，但每个字符向测量窗口投递 `WM_KEYDOWN` 与 `WM_KEYUP`，而不是提交文本，因此消息队列、winit 的转换和 App 的按键处理都与真实按键相同。它不测量键盘或显示器。 |
 | `S2/spawn` | 仅在 macOS 上用于发布对比和相邻提交对比。S2 的输入，每输入十个字符就通过 `Action::NewTab` 打开一个标签页，再以 `Action::ActivateTab(0)` 回到输入窗格，因此每个窗格都在该字符回显待定时于事件循环上创建。计数器组以 `pane_create_ms` 报告每次创建；回显 p95 与 p99 相对 `S2` 的差，就是创建窗格给输入带来的代价。 |
 | `S6/flood` | 在 S3 的输出洪流期间进行 S6 的指针扫动。 |
 | `S6/selection-drag` | 在一屏静态密集文本上反复按下、在网格上移动并释放，持续 10 秒，只在网格区域内进行。 |
@@ -899,8 +900,7 @@ perf_scenarios --run <ID> [--variant <name>] [--short] --capture-delivery <scrat
   该次运行无效：smoke 立即失败，对比则重试该次运行。
 - harness 拒绝继承的 `NO_COLOR` 或 `RUST_LOG`，在打开任何窗口之前以退出码 2 退出：`NO_COLOR`
   会改变终端颜色，`RUST_LOG` 会替换配置的日志级别。
-- 它只用合成输入驱动真实的 `App`。输入文字是 `Ime::Commit`，跳过 keymap 与按键编码，因此 S2
-  两者都不测量；指针与滚轮事件是合成的；标签页、分屏与搜索通过 `App::run_action` 打开。在 macOS 与 Windows 上，窗口浮在
+- 它只用合成输入驱动真实的 `App`。输入文字是 `Ime::Commit`，跳过 keymap 与按键编码，因此只有 `S2/keys` 测量它们；指针与滚轮事件是合成的；标签页、分屏与搜索通过 `App::run_action` 打开。在 macOS 与 Windows 上，窗口浮在
   其它窗口之上但不获取键盘焦点；对它的任何物理输入、未请求的遮挡或焦点抢占都会使运行无效。
   在 Windows 上，窗口打开时静止在其下方的指针不算输入；任何指针移动都算。
 
@@ -1001,9 +1001,9 @@ gh workflow run perf.yml --ref v<version>
 
 所选 tag 中的 `perf.yml` 必须包含手动触发器。
 
-在 macOS 与 Windows 矩阵中，`core` 运行经审阅的核心变体：S1、S2、S2/flood、S3、S6/rest、S9、S10/sync、S11、S12、S13 与 S13/sustained-4。
+在 macOS 与 Windows 矩阵中，`core` 运行经审阅的核心变体：S1、S2、S2/flood、S3、S6/rest、S9、S10/sync、S11、S12、S13 与 S13/sustained-4，在 Windows 上还运行 S2/keys。
 `full` 运行每个 pull request 变体：目录中除仅限发布的变体，以及任何配置都不对比的 S1/gdi、S1/wgpu、S1/role-exit、S5/gdi
-与 S5/wgpu 之外的全部变体；S2/glide 与 S11/kitty-placeholders 只在 macOS 上运行，S11/gdi 与 S11/wgpu 只在 Windows 上运行。
+与 S5/wgpu 之外的全部变体；S2/glide 与 S11/kitty-placeholders 只在 macOS 上运行，S2/keys、S11/gdi 与 S11/wgpu 只在 Windows 上运行。
 `release` 再加上仅限发布的变体：两个平台上 S13 的宽布局，以及 macOS 上的 `S2/spawn`、`S3/history`、`S3/resize`、
 `S11/burst` 与 `S11/burst-text`。release 在两个平台上只为 S1、S1/atlas-retry、S2、S2/flood、S3、S6/rest、S10、S10/sync、S12 与每个 S13 变体运行计数器组，
 在 macOS 上还为 `S2/spawn`、`S3/resize` 和 `S11/burst` 运行计数器组，分别测量窗格创建、调整大小时的持锁时间和图像解码。
@@ -1014,11 +1014,11 @@ gh workflow run perf.yml --ref v<version>
 变体都在 harness 目录中，每个配置在每个平台上各运行一次；`release` 包含 `full`，`full` 包含 `core`；lap 组只在声明处运行；每个变体都有可运行的组（S1/atlas-retry 只运行计数器组，因此其分区必须给它该组）。
 
 在 `--short` 下，`S7` 每侧上限 3 次，`S2/flood` 上限 2 次，`S11/release`、`S1/status-line`、`S12/status-line` 与 `S13/default`
-上限 1 次，`S13/sustained-4`、`S11/gdi`、`S11/wgpu`、`S1/atlas-retry`、`S6/rest`、`S8/history` 与 `S8/dense-stream` 上限 2 次。
+上限 1 次，`S13/sustained-4`、`S2/keys`、`S11/gdi`、`S11/wgpu`、`S1/atlas-retry`、`S6/rest`、`S8/history` 与 `S8/dense-stream` 上限 2 次。
 每个组取请求次数和上限中的较小值：`S13/sustained-4` 在 `core` 中每侧运行两次计时和一次计数器，在 `full` 中两组各运行两次。
 重复的计时进程给出逐次运行的范围，不保证统计置信度。这些上限让 pull request 配置保持在预算内；release 对比完整运行每个变体。
 带 `perf-frame-texture` 时，S11 的 `end` 检查点记录 `frame_texture_bytes`：head 在 GDI 下为 4 B，未声明该 feature 的 base
-为 `n/a`。S9 与 S12 的 `end` 检查点记录渲染器的字形完整性：每次呈现 `Full` 帧，以及每次没有缺失字形的 Windows GDI 单行编辑帧时，渲染器保存一份证书，包含该帧的场景
+为 `n/a`。S9 与 S12 的 `end` 检查点记录渲染器的字形完整性：每次呈现 `Full` 帧，以及每次没有缺失字形的 Windows GDI 局部帧时，渲染器保存一份证书，包含该帧的场景
 （去掉窗格 revision 与 dirty generation 的帧键）、字形图集的内容戳与尺寸，以及终端与界面各自缺失的不同字符。之后同一场景、同一图集的帧会并入
 它的缺失字符，且从不移除，因此在部分更新之后，计数是保守的上界，而不是精确的清点。只有渲染器仍显示该场景、使用该图集时，读数才是带两项计数的
 `certified`；否则为 `unavailable`，原因是 `scene changed`、`atlas changed` 或 `no certificate`，没有 `perf_completeness_api` 的构建读为

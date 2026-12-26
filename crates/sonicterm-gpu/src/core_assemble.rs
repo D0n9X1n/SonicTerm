@@ -328,11 +328,18 @@ impl GpuRenderer {
         let cursor_glide =
             self.sample_cursor_glide(drawn_cell, cursor_pane, glide_now, overlay_active);
         let previous = self.last_frame_key.as_ref();
-        // The CPU presenter narrows a one-row edit by the same records; degraded wgpu never does.
-        let degraded_whole =
-            self.software_render_degrade && !self.uses_windows_software_presenter();
-        let partial_possible =
-            partial_ink_possible(force_full, degraded_whole, overlay_active, previous);
+        // The CPU presenter narrows by the same records, unless an inline image's placement can
+        // depend on unrelated rows; degraded wgpu never does. Its forced pass keeps the records,
+        // which still bound what it composes once every row is assembled.
+        let cpu_retained = self.uses_windows_software_presenter()
+            && panes.iter().all(|pane| pane.inline_images.is_empty());
+        let degraded_whole = self.software_render_degrade && !cpu_retained;
+        let partial_possible = partial_ink_possible(
+            force_full && !cpu_retained,
+            degraded_whole,
+            overlay_active,
+            previous,
+        );
         let row_ink = &self.row_ink;
         // A key alone cannot satisfy an expose if a failed GDI transfer retired the buffer.
         #[cfg(windows)]
@@ -398,6 +405,7 @@ impl GpuRenderer {
                 ),
                 scrollbar_mode: self.scrollbar_mode,
                 degraded: self.software_render_degrade,
+                cpu_retained,
                 tab_bar_top: self.tab_bar_visible.then(|| self.tab_bar_y_offset()),
                 status_band: self
                     .status_line_visible
@@ -433,12 +441,6 @@ impl GpuRenderer {
                 }
             },
         );
-        #[cfg(windows)]
-        if plan.software_damage.is_some() && panes.iter().any(|pane| !pane.inline_images.is_empty())
-        {
-            // With inline images, placeholder placement can depend on unrelated rows.
-            plan.abandon_software_edit();
-        }
         record_pane_layout(&mut self.last_pane_layout, &plan, self.cell_w, self.cell_h);
         if plan.unchanged {
             // When: `plan.unchanged` holds, retain the no-assembly fast path; the reblit runs after release.
@@ -692,15 +694,15 @@ impl GpuRenderer {
 
         let missing_chrome_chars = missing_chrome_scope.finish();
         #[cfg(windows)]
-        let software_rows = self.software_write_rows(
+        let software_area = self.software_write_area(
             &mut plan,
             frame_recolor.bounds,
             tab_ink,
             missing_chars_this_frame.is_empty() && missing_chrome_chars.is_empty(),
         );
         #[cfg(windows)]
-        if software_presenter && plan.mode == RenderMode::Partial && software_rows.is_none() {
-            // When: `software_rows` is None, the CPU frame needs every row, so assemble them all.
+        if software_presenter && plan.mode == RenderMode::Partial && software_area.is_none() {
+            // When: `software_area` is None, the CPU frame needs every row, so assemble them all.
             self.handoff.discard_receipts(receipts);
             self.recycle_failed_plan(plan);
             return Ok(Assembled::PartialFallback);
@@ -729,7 +731,7 @@ impl GpuRenderer {
             recolor: frame_recolor,
             tab_ink,
             #[cfg(windows)]
-            software_rows,
+            software_area,
         }))
     }
 }

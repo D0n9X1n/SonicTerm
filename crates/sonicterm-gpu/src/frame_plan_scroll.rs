@@ -7,8 +7,18 @@
 
 use super::*;
 
+/// Whether nothing is drawn over the rows or anchored to them: no overlay, selection, copy mode,
+/// hovered link or scrolled-back active view.
+pub(super) fn is_plain(window: &WindowIdentity) -> bool {
+    !window.overlay_active
+        && window.selection.is_none()
+        && window.copy_mode.is_none()
+        && window.hovered_url_cells.is_none()
+        && window.viewport_top_abs.is_none()
+}
+
 /// Mark the panes that scrolled when the frame may repaint them alone; otherwise turn the scroll
-/// into a full change. It may only when nothing drawn over or anchored to scrolled rows exists
+/// into a full change. It may only when the presenter `narrows` at all, nothing drawn over or anchored to scrolled rows exists
 /// (an overlay, selection, copy mode, hovered link or inline image), every scrolled pane's
 /// previous ink is known, and some drawn pane stands still, whose pixels are worth keeping.
 pub(super) fn settle_scroll(
@@ -16,16 +26,10 @@ pub(super) fn settle_scroll(
     previous: Option<&FrameKey>,
     key: &FrameKey,
     panes: &mut [PlannedPane],
+    narrows: bool,
 ) {
-    let plain = |window: &WindowIdentity| {
-        !window.overlay_active
-            && window.selection.is_none()
-            && window.copy_mode.is_none()
-            && window.hovered_url_cells.is_none()
-            && window.viewport_top_abs.is_none()
-    };
     let Some(previous) = previous.filter(|previous| {
-        !change.full && !key.degraded && plain(&previous.window) && plain(&key.window)
+        !change.full && narrows && is_plain(&previous.window) && is_plain(&key.window)
     }) else {
         // When: `previous` is absent or not plain, a repaint of the pane alone could leave stale pixels.
         *change = ChangeClass { full: true, scroll: false, ..*change };
@@ -74,14 +78,17 @@ impl FramePlan {
             // When: `mode` is Noop, the path is degraded or damage covers the surface, no wider damage is read.
             return;
         }
-        let drawn = row_ink.staged_extent(|pane_id, slot| {
-            self.panes.iter().find(|pane| pane.id == pane_id).is_some_and(|pane| {
-                pane.scrolled || pane.row_ink.get(usize::from(slot)).copied().flatten().is_none()
-            })
-        });
-        if let Some(rect) = drawn {
+        if let Some(rect) = row_ink.staged_extent(|pane_id, slot| self.row_changed(pane_id, slot)) {
             self.add_damage(rect);
         }
+    }
+
+    /// Whether `slot` of pane `pane_id` shows other content than the last presented frame did: the
+    /// pane scrolled, or the slot has no valid record.
+    pub(super) fn row_changed(&self, pane_id: u64, slot: u16) -> bool {
+        self.panes.iter().find(|pane| pane.id == pane_id).is_some_and(|pane| {
+            pane.scrolled || pane.row_ink.get(usize::from(slot)).copied().flatten().is_none()
+        })
     }
 }
 

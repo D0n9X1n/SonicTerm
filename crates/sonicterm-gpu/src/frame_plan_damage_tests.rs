@@ -372,9 +372,9 @@ fn scrollbar_fade_damages_exactly_the_drawn_track() {
     let plan = scrollbar_fade(padded_facts(2.0), pane(7, 1), 1.0, 0.5);
     assert_eq!(plan.damage, PixelRect { x: 72, y: 2, w: 16, h: 80 });
 
-    // A 10 px chrome (the one-cell floor) is narrower than the 16 px bar: the track is the chrome.
+    // A one-cell chrome is narrower than the 16 px bar: the track is the chrome.
     let mut narrow = pane(7, 1);
-    narrow.rect.w = 10;
+    narrow.rect.w = 24;
     let plan = scrollbar_fade(padded_facts(2.0), narrow, 1.0, 0.5);
     assert_eq!(plan.damage, PixelRect { x: 2, y: 2, w: 10, h: 80 });
 

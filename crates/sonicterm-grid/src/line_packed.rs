@@ -228,7 +228,13 @@ impl Line {
             return;
         }
         let blank = &ASCII_CELLS[usize::from(b' ')];
-        let Some(last) = cells.iter().rposition(|cell| !same_as_fill(cell, blank)) else {
+        // From the remembered column on every cell is the same, so the last one speaks for them all.
+        let tail = self.row.tail_start();
+        if tail < len && !same_as_fill(&cells[len - 1], blank) {
+            // When: the remembered `tail` is not `blank`, the last column counts as text, too long to pack.
+            return;
+        }
+        let Some(last) = cells[..tail].iter().rposition(|cell| !same_as_fill(cell, blank)) else {
             // When: all cells equal blank, the next write can reuse this empty row.
             return;
         };

@@ -162,17 +162,17 @@ fn a_partial_plan_reaching_unemitted_ink_is_reassembled_full() {
     assert!(orchestration.contains("Ok(Assembled::PartialFallback) =>"), "the fallback is caught");
 }
 
-/// A partial CPU frame lacks the rows outside its band, so a debug assertion in
-/// `present_software_frame` rejects one without a band, and assembly reassembles it whole first.
+/// A partial CPU frame lacks the rows outside its area, so a debug assertion in
+/// `present_software_frame` rejects one without an area, and assembly reassembles it whole first.
 #[test]
-fn the_software_presenter_asserts_a_partial_frame_has_its_band() {
+fn the_software_presenter_asserts_a_partial_frame_has_its_area() {
     let source = include_str!("present.rs").replace("\r\n", "\n");
     let body = method_body(&source, "    fn present_software_frame(");
-    assert!(body.contains("!layers.partial || layers.software_rows.is_some()"), "{body}");
+    assert!(body.contains("!layers.partial || layers.software_area.is_some()"), "{body}");
     let assemble = method_body(crate::core::CORE_SOURCE, "    pub(super) fn assemble_frame(");
     let compact: String = assemble.split_whitespace().collect();
     assert!(compact.contains(
-        "ifsoftware_presenter&&plan.mode==RenderMode::Partial&&software_rows.is_none(){"
+        "ifsoftware_presenter&&plan.mode==RenderMode::Partial&&software_area.is_none(){"
     ));
 }
 

@@ -312,8 +312,8 @@ pub(super) fn real_pty_field_selection_native_key_matrix() {
     run_field_selection_key_cases(&events[0], &events[1], &events[2]);
 }
 
-/// Enter is not printable echo evidence. Its accepted press must still release even a live-tail
-/// viewport, and retained repeats and releases must preserve the original PTY route without a hint.
+/// Enter is not printable echo evidence. Its accepted press keeps the published view of a pane at
+/// its live tail, and retained repeats and releases preserve the original PTY route without a hint.
 #[cfg(windows)]
 #[test]
 fn real_pty_enter_priority_preserves_viewport_and_held_route() {
@@ -337,11 +337,11 @@ fn real_pty_enter_priority_preserves_viewport_and_held_route() {
     let before = pane.viewport_anchor.write_generation();
     // Request a replacement of the seed using the real display binding.
     pane.display_changed();
-    let mut key = pane.display_key();
+    let key = pane.display_key();
     pane.request_view(key);
     assert!(pane.service_local_view());
     assert!(pane.take_ready_view(key).is_some());
-    let mut producer = pane.view_producer.try_recv().unwrap();
+    let producer = pane.view_producer.try_recv().unwrap();
     let submitted = PtySubmissions::start();
     for (repeat, state) in [
         (false, ElementState::Pressed),
@@ -355,7 +355,8 @@ fn real_pty_enter_priority_preserves_viewport_and_held_route() {
         let window = &app.registry.windows[&owner];
         let pane = &window.panes[&pane_id];
         assert_eq!(pane.viewport_top_abs, None);
-        assert_eq!(pane.viewport_anchor.write_generation(), before + 1);
+        assert_eq!(pane.viewport_anchor.write_generation(), before, "the tail keeps its view");
+        assert_eq!(pane.display_key(), key);
         assert_eq!(
             window.pty_pressed_keys.contains_key(&enter.physical_key),
             state == ElementState::Pressed
@@ -365,16 +366,6 @@ fn real_pty_enter_priority_preserves_viewport_and_held_route() {
             assert_eq!(submitted.take(), vec![(pane_id, vec![b'\r'])]);
         } else {
             assert!(submitted.take().is_empty());
-        }
-        if !repeat && state == ElementState::Pressed {
-            // Commit the post-release viewport before the held repeat; it must not revive the press.
-            key.viewport_write = before + 1;
-            let pane = app.registry.pane_mut(pane_id).unwrap();
-            pane.request_view(key);
-            pane.return_producer.try_send(producer).unwrap();
-            assert!(pane.service_local_view());
-            assert!(pane.take_ready_view(key).is_some());
-            producer = pane.view_producer.try_recv().unwrap();
         }
     }
     app.registry.pane(pane_id).unwrap().return_producer.try_send(producer).unwrap();

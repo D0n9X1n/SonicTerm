@@ -481,7 +481,9 @@ class ShardProfileTests(unittest.TestCase):
         # The pull-request default keeps every reviewed core variant across two macOS and three Windows partitions.
         for platform_name, partition_count in (("macOS", 2), ("Windows", 3)):
             with self.subTest(platform=platform_name):
-                self.assertEqual(sorted(self.labels("core", platform_name)), sorted(perf_workflow_fixture.CORE_VARIANTS))
+                expected = [variant for variant in perf_workflow_fixture.CORE_VARIANTS
+                            if perf_workflow_fixture.PLATFORM_ONLY.get(variant, platform_name) == platform_name]
+                self.assertEqual(sorted(self.labels("core", platform_name)), sorted(expected))
                 self.assertEqual(len(self.profiles["core"].partitions[platform_name]), partition_count)
 
     def test_full_runs_every_pull_request_variant_in_three_partitions_a_platform(self):

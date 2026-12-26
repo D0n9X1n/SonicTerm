@@ -180,7 +180,7 @@ The adjacent macOS `full-2` job keeps the full S2 control. It adds `S2/spawn`
 and a private `S1/startup` checkpoint, each with five timed and two counters
 runs per side. Only startup adds two debug laps runs and five allocation runs
 per side. These are separate datasets, not timing samples. The seven jobs
-require 117 sets and 622 accepted trials. Ordinary PR and release profiles and
+require 119 sets and 630 accepted trials. Ordinary PR and release profiles and
 budgets do not change.
 
 `S1/startup` starts a fresh example process, not a cold OS cache or the packaged
@@ -1236,6 +1236,7 @@ display with its refresh rate and scale.
 | --- | --- |
 | `S2/flood` | S3's flood runs in the first pane while S2's typing goes to a split pane's shell. |
 | `S2/glide` | macOS only, one short run a side. S2's typing with `cursor_animation = "smooth"` in the scratch config, so every echo glides the cursor to its new cell. The counters set's `damage_permille_sum` over `damaged_frames` is the share of the surface a glide frame repaints. |
+| `S2/keys` | Windows only, two short runs a side. S2's typing with a `WM_KEYDOWN` and `WM_KEYUP` posted to the measurement window for each character instead of committed text, so the message queue, winit's translation and the App's key handler run as for a pressed key. It does not measure the keyboard or the display. |
 | `S2/spawn` | Release and adjacent comparisons on macOS only. S2's typing with a tab opened through `Action::NewTab` after every tenth character, then `Action::ActivateTab(0)` back to the typing pane, so each pane is created on the event loop while that character's echo is pending. The counters set reports each creation as `pane_create_ms`; the echo p95 and p99 against `S2`'s are what creating panes cost typing. |
 | `S6/flood` | S6's pointer sweep during an S3 flood. |
 | `S6/selection-drag` | On a screen of static dense text, a repeated press, move across the grid, and release for 10 s, inside the grid area only. |
@@ -1347,7 +1348,7 @@ perf_scenarios --run <ID> [--variant <name>] [--short] --capture-delivery <scrat
   any window opens: `NO_COLOR` changes terminal colors, and `RUST_LOG` replaces
   the configured log level.
 - It drives the real `App` with synthetic input only. Typing is `Ime::Commit`,
-  which skips the keymap and key encoding, so S2 measures neither; pointer and
+  which skips the keymap and key encoding, so only `S2/keys` measures them; pointer and
   wheel events are synthetic; tabs, splits, and search open through
   `App::run_action`. On macOS and Windows the window floats above others without taking
   keyboard focus, and any physical input to it, an unrequested occlusion, or
@@ -1493,10 +1494,10 @@ gh workflow run perf.yml --ref v<version>
 The selected tag must contain a `perf.yml` with the manual trigger.
 
 In the macOS and Windows matrices, `core` runs the reviewed core variants: S1, S2, S2/flood, S3,
-S6/rest, S9, S10/sync, S11, S12, S13 and S13/sustained-4. `full` runs every
+S6/rest, S9, S10/sync, S11, S12, S13 and S13/sustained-4, and S2/keys on Windows. `full` runs every
 pull-request variant: the catalogue's variants except the release-only ones and
 S1/gdi, S1/wgpu, S1/role-exit, S5/gdi and S5/wgpu, which no profile compares;
-S2/glide and S11/kitty-placeholders run only on macOS, S11/gdi and S11/wgpu only
+S2/glide and S11/kitty-placeholders run only on macOS, S2/keys, S11/gdi and S11/wgpu only
 on Windows. `release` adds the release-only variants: S13's wide layouts on both
 platforms, and on macOS `S2/spawn`, `S3/history`, `S3/resize`, `S11/burst` and
 `S11/burst-text`. A release runs the counters set only for S1, S1/atlas-retry,
@@ -1521,7 +1522,7 @@ counters set, so its partition must give it one).
 
 Under `--short`, `S7` is capped at 3 runs per side, `S2/flood` at 2,
 `S11/release`, `S1/status-line`, `S12/status-line` and `S13/default` at 1,
-and `S13/sustained-4`, `S11/gdi`, `S11/wgpu`, `S1/atlas-retry`,
+and `S13/sustained-4`, `S2/keys`, `S11/gdi`, `S11/wgpu`, `S1/atlas-retry`,
 `S6/rest`, `S8/history` and `S8/dense-stream` at 2. Each set takes min(requested, cap):
 `S13/sustained-4` gets two timed runs and one counters run per side in `core`,
 and two of each in `full`. Its repeated timed processes expose a per-run range,
@@ -1530,7 +1531,7 @@ a release comparison runs every variant in full. With `perf-frame-texture`, S11'
 `end` checkpoint records `frame_texture_bytes`: 4 B under GDI on the head, `n/a`
 on a base without the feature. S9's and S12's `end` checkpoints record the
 renderer's glyph completeness: at each presented `Full` frame, and each narrow
-Windows GDI edit, which misses no glyph, the renderer stores a certificate of that
+Windows GDI frame, which misses no glyph, the renderer stores a certificate of that
 frame's scene (its frame key without pane revisions and dirty generations), the glyph atlas's content stamp and dimensions, and the
 distinct missing terminal and chrome characters. A later frame of the same scene
 and atlas adds its missing characters and never removes one, so after partial

@@ -633,6 +633,8 @@ fn only_a_commit_that_changes_the_screen_asks_for_a_frame() {
     let child = app.__test_seed_child_window(&["child"]);
     for owner in [main, child] {
         let asks = |app: &mut App, event: Ime| {
+            // Each native event is one dispatch, which asks a window for at most one frame.
+            let _dispatch = app.frame_dispatch_scope();
             let before = window_redraw_requests();
             app.handle_window_ime(owner, event);
             window_redraw_requests() - before

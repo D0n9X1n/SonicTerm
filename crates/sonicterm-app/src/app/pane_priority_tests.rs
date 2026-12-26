@@ -450,8 +450,8 @@ fn real_pty_unrelated_same_pane_edits_and_ambiguous_input_stay_paced() {
     }
 }
 
-// Exercise the queue seam without synthesizing a native key. An accepted Enter releases the
-// live viewport even when the offset does not move; its control bytes are not a visible edit.
+// Exercise the queue seam without synthesizing a native key. An accepted Enter at the live tail
+// keeps the published view, and its control bytes are not a visible edit of it.
 #[test]
 fn real_pty_enter_at_live_tail_never_arms_stale_geometry() {
     if isolated() {
@@ -470,18 +470,13 @@ fn real_pty_enter_at_live_tail_never_arms_stale_geometry() {
     assert_eq!(routes.len(), 1);
     let window = app.registry.windows.get_mut(&owner).unwrap();
     window.pty_pressed_keys.insert(enter, routes);
-    let pane = window.panes.get_mut(&pane_id).unwrap();
-    assert!(!pane.release_viewport());
-    assert_eq!(pane.viewport_anchor.write_generation(), key.viewport_write + 1);
-    // Enter reissues the live-tail viewport even when the top did not move. Check the
-    // actual replacement, not just the obsolete key that cannot qualify for priority.
-    let replacement = pane.display_key();
-    assert_ne!(replacement, key);
+    let pane = &window.panes[&pane_id];
+    assert!(pane.follows_tail());
+    assert_eq!(pane.display_key(), key);
     assert!(window.redraw.priority.pending.is_none());
     output(&app, pane_id, b"\r\n");
-    publish(&mut app, pane_id, &mut worker, replacement, 1);
+    publish(&mut app, pane_id, &mut worker, key, 1);
     assert!(!app.admit_published_redraw(owner, pane_id, key));
-    assert!(!app.admit_published_redraw(owner, pane_id, replacement));
 }
 
 // Even a coherent, currently requested scrollback projection cannot show the terminal echo.

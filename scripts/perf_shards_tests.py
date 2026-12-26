@@ -61,7 +61,7 @@ class ShardLoaderTests(unittest.TestCase):
             "Windows": [
                 ("S1", "S2", "S3", "S9"),
                 ("S2/flood", "S6/rest", "S10/sync", "S11", "S12"),
-                ("S13", "S13/sustained-4"),
+                ("S2/keys", "S13", "S13/sustained-4"),
             ],
         }
         profile = perf_shards.load_profiles()["core"]

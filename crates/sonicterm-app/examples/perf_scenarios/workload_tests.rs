@@ -246,6 +246,8 @@ pub(super) const ROLE_SCRIPT_PINS: &[(&str, &str)] = &[
     ("S2 flood short", "f8b4bbf8f0aea9ed8b93f7a311af9e2608a04b0170bd69941e5a27ba6e6f54de"),
     ("S2 glide full", "69898199a309b6c5383ce0eafd98358e62789d342af33bc24d5bc1c46ff72548"),
     ("S2 glide short", "aa9835dbaf68d2b99c045092d793073b00bc675d10d57f9b33ec5551ae69a763"),
+    ("S2 keys full", "fdd7bc23cc7944cf5ae5cc41ca2ce1778824b0c63eb1edce5137600f5daae3e1"),
+    ("S2 keys short", "4818f099ac13975e805549681de63969dd16978c3122cd22b781103849464d2f"),
     ("S2 spawn full", "62d4bfc9f65d6230a052b0e3357af560f4a6c5c855fecb5f7c67e56cca742846"),
     ("S2 spawn short", "16c9aa8f766e17c4b828800f79d8727f95576c8e3a973504b70e2e33b26b1d85"),
     ("S3 default full", "12b8b7fc1ddecb3119b906641ae11d5533bbfaa7ee48cd85cb58409fd7bac939"),

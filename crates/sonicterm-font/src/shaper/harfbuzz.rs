@@ -35,6 +35,44 @@ struct Info {
     y_offset: harfbuzz::hb_position_t,
 }
 
+impl Info {
+    /// One glyph as the shaper reported it, covering the single byte its cluster starts at.
+    fn new(info: &harfbuzz::hb_glyph_info_t, position: &harfbuzz::hb_glyph_position_t) -> Self {
+        Self {
+            cluster: info.cluster as usize,
+            len: 1,
+            codepoint: info.codepoint,
+            x_advance: position.x_advance,
+            y_advance: position.y_advance,
+            x_offset: position.x_offset,
+            y_offset: position.y_offset,
+        }
+    }
+}
+
+/// Whether the shaper gave every byte of `range` one glyph of its own, in order, and all of those
+/// bytes are printable ASCII. The glyphs decide this, not the text: a ligature, a missing glyph or
+/// a reordered cluster in ASCII text fails it, and that text needs the general cluster handling.
+fn is_one_glyph_per_byte(
+    infos: &[harfbuzz::hb_glyph_info_t],
+    positions: &[harfbuzz::hb_glyph_position_t],
+    text: &str,
+    range: &Range<usize>,
+) -> bool {
+    #[cfg(test)]
+    if GENERAL_PATH_ONLY.get() {
+        // When: GENERAL_PATH_ONLY is set, a test wants the result it compares the direct one with.
+        return false;
+    }
+    infos.len() == range.len()
+        && positions.len() == range.len()
+        && text.as_bytes()[range.clone()].iter().all(|byte| matches!(byte, b' '..=b'~'))
+        && infos
+            .iter()
+            .zip(range.clone())
+            .all(|(info, start)| info.codepoint != 0 && info.cluster as usize == start)
+}
+
 fn get_only_char(text: &str) -> Option<char> {
     let mut chars = text.chars();
     let first_char = chars.next()?;
@@ -360,6 +398,28 @@ impl HarfbuzzShaper {
 
         let hb_infos = buf.glyph_infos();
         let positions = buf.glyph_positions();
+
+        if direction == Direction::LeftToRight
+            && presentation_width.is_none()
+            && is_one_glyph_per_byte(hb_infos, positions, text, &range)
+        {
+            // When: `is_one_glyph_per_byte` holds, each glyph is one cell of its own byte, so no
+            // cluster needs a map, a merge or a fallback.
+            let glyphs: Vec<GlyphInfo> = hb_infos
+                .iter()
+                .zip(positions)
+                .map(|(info, position)| {
+                    let start = info.cluster as usize;
+                    make_glyphinfo(&text[start..start + 1], 1, font_idx, &Info::new(info, position))
+                })
+                .collect();
+            #[cfg(test)]
+            DIRECT_SHAPES.set(DIRECT_SHAPES.get() + 1);
+            if let Some(serial) = unused_pair {
+                self.finish_shape(font_idx, serial, glyphs.len(), dpi);
+            }
+            return Ok(glyphs);
+        }
 
         let mut cluster = Vec::with_capacity(text.len());
         let mut info_clusters: Vec<Vec<Info>> = Vec::with_capacity(text.len());
@@ -882,8 +942,16 @@ impl<'a> ClusterResolver<'a> {
 thread_local! {
     /// Faces this thread's shapers opened, so a test can count reopenings.
     static FACES_OPENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Shape results converted without cluster handling.
+    static DIRECT_SHAPES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Sends every result through the general cluster handling.
+    static GENERAL_PATH_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
 #[path = "harfbuzz_tests.rs"]
 mod harfbuzz_tests;
+
+#[cfg(test)]
+#[path = "harfbuzz_direct_tests.rs"]
+mod harfbuzz_direct_tests;

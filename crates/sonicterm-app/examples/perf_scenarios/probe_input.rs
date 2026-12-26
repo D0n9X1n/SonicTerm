@@ -531,7 +531,10 @@ impl Probe {
     /// Type the next character: the previous sample closes and this character's sample opens.
     pub(super) fn inject_typing(&mut self, event_loop: &ActiveEventLoop) {
         if self.type_next(event_loop, Instant::now, |probe, active, character| {
-            probe.window_input(active, WindowEvent::Ime(Ime::Commit(character.to_string())));
+            match probe.plan.committed_text(character) {
+                Some(text) => probe.window_input(active, WindowEvent::Ime(Ime::Commit(text))),
+                None => probe.post_key(active, character),
+            }
         }) {
             self.spawn_after_typing(event_loop);
         }

@@ -197,11 +197,12 @@ fn capture_delivery(_request: &RunArgs) -> u8 {
     REFUSED
 }
 
-/// Whether `host` runs `variant`: `gdi`, `wgpu` and `role-exit` run only on Windows, because on
-/// macOS a forced software mode only degrades pacing and the role script has no exiting program.
+/// Whether `host` runs `variant`: `gdi`, `wgpu`, `role-exit` and `keys` run only on Windows, because
+/// on macOS a forced software mode only degrades pacing, the role script has no exiting program and
+/// the harness can post no key message to its own window.
 #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) fn variant_supported(variant: &str, host: scenarios::Host) -> bool {
-    host == scenarios::Host::Windows || !matches!(variant, "gdi" | "wgpu" | "role-exit")
+    host == scenarios::Host::Windows || !matches!(variant, "gdi" | "wgpu" | "role-exit" | "keys")
 }
 
 /// A validated `--run` request.

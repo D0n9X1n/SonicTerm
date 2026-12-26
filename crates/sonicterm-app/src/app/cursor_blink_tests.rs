@@ -798,3 +798,58 @@ fn a_steady_cursor_request_never_blinks() {
         );
     }
 }
+
+/// Input that finds the blink's hidden phase on screen asks its own window for one frame, even when
+/// it changes nothing else and no program echoes it. With the cursor shown it asks for none.
+#[test]
+fn input_shows_a_hidden_cursor_once_without_an_echo() {
+    use crate::app::window_state::window_redraw_requests_for;
+    use winit::event::{Ime, WindowEvent};
+    let (mut app, main, child) = owners();
+    for (owner, other) in [(main, child), (child, main)] {
+        let asks = |app: &App, id: WindowId| window_redraw_requests_for(&app.registry.windows[&id]);
+        let before = (asks(&app, owner), asks(&app, other));
+        for (hidden, wanted) in [(false, 0), (true, 1)] {
+            let window = app.registry.windows.get_mut(&owner).unwrap();
+            let pane = window.tab_states[window.tabs.active_index()].active_pane;
+            let drawn = Instant::now() - BLINK_PHASE;
+            window.cursor_blink = CursorBlink::new(drawn);
+            assert!(!window.cursor_blink.sample(drawn, (pane, 0, 0), true));
+            if hidden {
+                assert!(window.cursor_blink.sample(drawn + BLINK_PHASE, (pane, 0, 0), true));
+            }
+            // The order an input method delivers a commit in; only the first event owes the frame.
+            for event in [Ime::Preedit(String::new(), None), Ime::Commit("a".into())] {
+                let _dispatch = app.frame_dispatch_scope();
+                app.do_window_event(None, owner, WindowEvent::Ime(event));
+            }
+            assert_eq!(asks(&app, owner) - before.0, wanted, "hidden {hidden}");
+        }
+        assert_eq!(asks(&app, other), before.1);
+    }
+}
+
+/// Input whose handler asks for a frame shows a hidden cursor in that frame and adds none.
+#[test]
+fn input_that_draws_shows_a_hidden_cursor_in_its_own_frame() {
+    use crate::app::window_state::window_redraw_requests_for;
+    use winit::event::WindowEvent;
+    let (mut app, main, child) = owners();
+    for owner in [main, child] {
+        let asked = [false, true].map(|hidden| {
+            let window = app.registry.windows.get_mut(&owner).unwrap();
+            let pane = window.tab_states[window.tabs.active_index()].active_pane;
+            let drawn = Instant::now() - BLINK_PHASE;
+            window.cursor_blink = CursorBlink::new(drawn);
+            assert!(!window.cursor_blink.sample(drawn, (pane, 0, 0), true));
+            let sampled = if hidden { drawn + BLINK_PHASE } else { drawn };
+            assert_eq!(window.cursor_blink.sample(sampled, (pane, 0, 0), true), hidden);
+            let before = window_redraw_requests_for(window);
+            let _dispatch = app.frame_dispatch_scope();
+            app.do_window_event(None, owner, WindowEvent::Focused(true));
+            window_redraw_requests_for(&app.registry.windows[&owner]) - before
+        });
+        assert!(asked[0] > 0, "gaining focus draws");
+        assert_eq!(asked[0], asked[1]);
+    }
+}
