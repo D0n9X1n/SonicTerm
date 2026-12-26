@@ -310,8 +310,13 @@ impl App {
         // Only accepted input changes the view. Viewport and selection identity carry this change
         // to the frame without dirtying hidden grids.
         if *logical == Key::Named(NamedKey::Enter) && !modifiers.shift_key() {
+            // A release replaces the published view, which costs a frame even where nothing moves, so
+            // a pane at its live tail keeps its view. A held scrollbar thumb still has to yield.
+            let thumb_held = window.thumb_binding.is_some();
             if let Some(pane) = window.panes.get_mut(&active_pane) {
-                changed |= pane.release_viewport();
+                if thumb_held || !pane.follows_tail() {
+                    changed |= pane.release_viewport();
+                }
             }
         }
         if !matches!(logical, Key::Named(named) if super::key_encoding::is_modifier_key(*named)) {

@@ -70,6 +70,17 @@ pub(super) fn is_quit_chord(key_str: &str, bound: Option<&Action>) -> bool {
     cfg!(target_os = "macos") && key_str == "super+q" && bound.is_none()
 }
 
+/// What an input event owes once its handler ran.
+#[derive(Clone, Copy, Debug)]
+struct PendingInput {
+    /// The window's frame asks before the handler ran.
+    asks: u64,
+    /// The last frame drew the blink's hidden phase, which this input ended.
+    cursor_was_hidden: bool,
+    /// A handler that asks for no frame leaves this input owing none.
+    quiet: bool,
+}
+
 impl App {
     pub(super) fn do_window_event(
         &mut self,
@@ -98,8 +109,16 @@ impl App {
         }
         // Main and child windows share one refresh, before the child dispatch below.
         self.refresh_monitor_for_event(win_id, &event);
-        let mut cursor_was_hidden = false;
+        let mut pending_input = None;
         if let Some(window) = self.registry.windows.get_mut(&win_id) {
+            // A key, modifier or IME event may change nothing on screen and ask for no frame.
+            let may_be_quiet = matches!(
+                event,
+                WindowEvent::KeyboardInput { .. }
+                    | WindowEvent::ModifiersChanged(_)
+                    | WindowEvent::Ime(_)
+            );
+            let owed = window.redraw.input_owed();
             // Input marks its source window's redraw and may restart its blink.
             if matches!(
                 event,
@@ -117,21 +136,54 @@ impl App {
             ) {
                 window.mark_redraw(super::redraw::RedrawCause::Input);
             }
-            if matches!(
+            // A key, IME or focus-in event restarts the blink with the cursor shown.
+            let cursor_was_hidden = matches!(
                 event,
                 WindowEvent::KeyboardInput { .. }
                     | WindowEvent::Ime(_)
                     | WindowEvent::Focused(true)
-            ) {
-                // A key, IME or focus-in event restarts the blink with the cursor shown.
-                cursor_was_hidden = window.cursor_blink.activity(Instant::now());
+            ) && window.cursor_blink.activity(Instant::now());
+            if may_be_quiet || cursor_was_hidden {
+                pending_input = Some(PendingInput {
+                    asks: window.redraw.asks.get(),
+                    cursor_was_hidden,
+                    quiet: may_be_quiet && !owed,
+                });
             }
         }
-        if cursor_was_hidden {
-            // The last frame drew the blink's hidden phase. Input that changes nothing else asks for
-            // no frame, and a program may not echo it, so the cursor's return needs its own.
-            self.request_redraw_once(win_id);
+        self.route_window_event(event_loop, win_id, event);
+        if let Some(input) = pending_input {
+            self.settle_window_input(win_id, input);
         }
+    }
+
+    /// Finish an input event once its handler ran. A handler that asked for a frame draws whatever
+    /// the event owes. Otherwise a cursor the last frame hid asks for its own frame, since a program
+    /// may not echo the input, and input that shows nothing is noted as owing none.
+    fn settle_window_input(&mut self, win_id: WindowId, input: PendingInput) {
+        let Some(window) = self.registry.windows.get_mut(&win_id) else {
+            // When: the handler closed win_id, no frame of it remains to ask for.
+            return;
+        };
+        if window.redraw.asks.get() != input.asks {
+            // When: asks advanced, the handler's own frame shows the cursor and settles the input.
+            return;
+        }
+        if input.cursor_was_hidden {
+            self.request_redraw_once(win_id);
+        } else if input.quiet {
+            // When: quiet input left the cursor as shown, nothing on screen waits for it.
+            window.redraw.note_quiet_input();
+        }
+    }
+
+    /// Route one window event to the overlay, pointer, keyboard or window handler that owns it.
+    fn route_window_event(
+        &mut self,
+        event_loop: Option<&ActiveEventLoop>,
+        win_id: WindowId,
+        event: WindowEvent,
+    ) {
         if matches!(
             &event,
             WindowEvent::MouseWheel { .. }
@@ -170,7 +222,9 @@ impl App {
             WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
                 // When: KeyboardInput arrives, source ownership precedes deferred creation and source redraw.
                 let needs_frame = self.handle_window_keyboard(win_id, &event, is_synthetic);
-                self.drain_pending_window_creates(event_loop.expect("native keyboard event"));
+                if let Some(event_loop) = event_loop {
+                    self.drain_pending_window_creates(event_loop);
+                }
                 if needs_frame {
                     self.finish_window_key(win_id);
                 }

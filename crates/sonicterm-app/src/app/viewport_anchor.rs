@@ -261,6 +261,14 @@ impl ViewportAnchor {
         self.mode = AnchorMode::Pinned(pin);
     }
 
+    /// Whether every screen already follows the live tail, with no assignment left to adopt.
+    fn follows_tail(&self, field: Option<u64>) -> bool {
+        self.mode == AnchorMode::FollowTail
+            && self.suspended_primary.is_none()
+            && field.is_none()
+            && !self.has_assignment(field)
+    }
+
     /// Follow the live tail on every screen; report whether the view moved.
     ///
     /// Submitting input returns the whole pane to its live output, so a
@@ -427,6 +435,11 @@ impl PaneState {
             self.set_viewport_top_at(now, (moved < now.live_top).then_some(moved));
         }
         true
+    }
+
+    /// Whether every screen of this pane already follows the live tail.
+    pub(super) fn follows_tail(&self) -> bool {
+        self.viewport_anchor.follows_tail(self.viewport_top_abs)
     }
 
     /// Follow the live tail on every screen; report whether the view moved.

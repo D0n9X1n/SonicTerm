@@ -66,11 +66,16 @@ fn an_accepted_press_needs_a_frame_only_for_a_change_of_its_window() {
             } else {
                 KeyRoutes::default()
             };
+            let window = &app.registry.windows[&owner];
+            let key_before = window.panes[&pane_id].display_key();
             let needs = app.settle_terminal_press(owner, pane_id, (KEY_A, key), modifiers, routes);
             assert_eq!(needs, needed, "case {case}");
             let window = &app.registry.windows[&owner];
             let kept = selected && (!accepted || *key == shift);
             assert_eq!(window.selection.is_some(), kept, "case {case}");
+            // A replaced view costs a frame of its own, so only the Enter that left history has one.
+            let replaced = window.panes[&pane_id].display_key() != key_before;
+            assert_eq!(replaced, *key == enter && needed, "case {case}");
         }
     }
 }
@@ -90,8 +95,61 @@ fn a_modifier_change_without_a_hovered_target_asks_for_no_frame() {
     }
 }
 
-/// Native key events through the whole handler: pressing, holding and releasing a letter sent to a
-/// program each wait for the echo, and a bare Shift changes nothing. The first press after a
+/// Enter is new input, so it takes the view back from a scrollbar thumb held at the live tail.
+#[test]
+fn enter_at_the_tail_still_overrides_a_held_thumb() {
+    use crate::app::scrollbar_input::ThumbBinding;
+    let (mut app, [owner, _]) = owners();
+    let pane_id = active_pane(&app, owner);
+    let enter = Key::Named(NamedKey::Enter);
+    let window = app.registry.windows.get_mut(&owner).unwrap();
+    assert!(window.panes[&pane_id].follows_tail());
+    let binding =
+        ThumbBinding::capture(window, pane_id, window.panes[&pane_id].parser.lock().grid());
+    window.thumb_binding = binding;
+    assert!(window.thumb_binding.is_some());
+    let writes = window.panes[&pane_id].viewport_anchor.write_generation();
+    let routes = KeyRoutes::from_iter([(pane_id, HeldKey::Legacy)]);
+    app.settle_terminal_press(owner, pane_id, (KEY_A, &enter), ModifiersState::empty(), routes);
+    let pane = &app.registry.windows[&owner].panes[&pane_id];
+    assert!(pane.viewport_anchor.write_generation() > writes);
+}
+
+/// Settle every marked cause of `owner`, as a presented frame does.
+fn present(app: &mut App, owner: WindowId) {
+    let now = std::time::Instant::now();
+    let snapshot = app.snapshot_window_redraw_at(owner, now).unwrap();
+    app.finish_window_redraw(owner, &snapshot, crate::app::redraw::FrameSettlement::Presented, now);
+}
+
+/// Input that shows nothing asks for no frame and owes none, so an idle window may still give its
+/// image atlas back, yet it stays pending for the echo's immediate frame. Input that asks is owed
+/// one, and later quiet input does not take that back.
+#[test]
+fn input_that_shows_nothing_leaves_no_frame_owed() {
+    use winit::event::{Ime, WindowEvent};
+    let shift = || WindowEvent::ModifiersChanged(ModifiersState::SHIFT.into());
+    let commit = || WindowEvent::Ime(Ime::Commit("a".into()));
+    let preedit = || WindowEvent::Ime(Ime::Preedit("n".into(), None));
+    let (mut app, windows) = owners();
+    for owner in windows {
+        for quiet in [shift(), commit()] {
+            present(&mut app, owner);
+            app.do_window_event(None, owner, quiet);
+            let window = &app.registry.windows[&owner];
+            assert!(window.redraw.input_pending() && !window.redraw.frame_owed());
+            assert!(window.image_atlas_release_collectable());
+        }
+        app.do_window_event(None, owner, preedit());
+        app.do_window_event(None, owner, shift());
+        assert!(app.registry.windows[&owner].redraw.frame_owed(), "the preedit is not drawn yet");
+        present(&mut app, owner);
+        assert!(!app.registry.windows[&owner].redraw.has_pending());
+    }
+}
+
+/// Native key events through the window's dispatcher: pressing, holding and releasing a letter sent
+/// to a program each wait for the echo, and a bare Shift changes nothing. The first press after a
 /// selection was made clears it, so that one is drawn.
 #[cfg(windows)]
 #[test]
@@ -114,6 +172,18 @@ fn native_keys_sent_to_a_program_wait_for_their_echo() {
     let (mut app, owner, pane_id) = input_test_app();
     app.registry.frontmost_window = Some(owner);
     let submitted = PtySubmissions::start();
+    let asks_of = |app: &mut App, owner: WindowId, key: &winit::event::KeyEvent| {
+        let before = window_redraw_requests_for(&app.registry.windows[&owner]);
+        let _dispatch = app.frame_dispatch_scope();
+        let device_id = winit::event::DeviceId::dummy();
+        let event = key.clone();
+        app.do_window_event(
+            None,
+            owner,
+            winit::event::WindowEvent::KeyboardInput { device_id, event, is_synthetic: false },
+        );
+        window_redraw_requests_for(&app.registry.windows[&owner]) - before
+    };
     let typed = || vec![(pane_id, b"a".to_vec())];
     for (state, repeat, sent) in [
         (ElementState::Pressed, false, typed()),
@@ -122,16 +192,16 @@ fn native_keys_sent_to_a_program_wait_for_their_echo() {
     ] {
         app.wait_for_input_queues();
         (letter.state, letter.repeat) = (state, repeat);
-        assert!(!app.handle_window_keyboard(owner, &letter, false), "{letter:?}");
+        assert_eq!(asks_of(&mut app, owner, &letter), 0, "{letter:?}");
         assert_eq!(submitted.take(), sent, "{letter:?}");
         (shift.state, shift.repeat) = (state, repeat);
-        assert!(!app.handle_window_keyboard(owner, &shift, false), "{shift:?}");
+        assert_eq!(asks_of(&mut app, owner, &shift), 0, "{shift:?}");
         assert!(submitted.take().is_empty(), "a bare modifier sends nothing");
     }
     app.wait_for_input_queues();
     let window = app.registry.windows.get_mut(&owner).unwrap();
     window.set_selection(Some(Selection::new(0, 0)));
     (letter.state, letter.repeat) = (ElementState::Pressed, false);
-    assert!(app.handle_window_keyboard(owner, &letter, false), "the selection is cleared");
+    assert_eq!(asks_of(&mut app, owner, &letter), 1, "the selection is cleared");
     assert_eq!(submitted.take(), typed());
 }

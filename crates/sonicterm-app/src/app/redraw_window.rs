@@ -15,14 +15,14 @@ impl WindowState {
     }
 
     /// Whether the release may be collected: the window is visible and idle, with no frame postponed by
-    /// pacing (`deferred`), no owner-local request in flight and no marked cause still unsettled. A
+    /// pacing (`deferred`), no owner-local request in flight and no frame owed for a marked cause. A
     /// native-only request is invisible here; a release racing one only makes that frame promote again,
     /// before any image is emitted, so it never draws a wrong pixel.
     pub(in crate::app) fn image_atlas_release_collectable(&self) -> bool {
         self.frame_deadlines_allowed()
             && !self.redraw.deferred
             && !self.redraw.request_in_flight
-            && !self.redraw.has_pending()
+            && !self.redraw.frame_owed()
     }
 
     /// Whether the release may run at `now`: collectable, and its deadline has passed.
