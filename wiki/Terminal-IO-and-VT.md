@@ -261,12 +261,14 @@ handles the delimiter normally and searches again only after passing it.
 The bound never carries over to another call, even when resuming after a reply
 or media event. The parser preserves the current style on every character.
 
-A printable ASCII run of two or more characters can update one flat row in a
-single edit. It must fit without wrapping or touching a wide pair and have no
-hyperlink, special underline style or underline color. Every character still
-advances the revision, dirty generation and content sequence. The row records
-the final stamp, the output tap receives the full run, and REP uses its last
-character. Other runs use individual writes.
+A printable ASCII run is divided at the right margin, and each row takes its part
+in a single edit. A part needs at least two characters, a flat row, no wide pair in
+its columns, and no hyperlink, special underline style or underline color. Every
+character still advances the revision, dirty generation and content sequence. The
+row records the final stamp, the output tap receives the full run, and REP uses its
+last character. The character that triggers a wrap is written alone, because it uses
+the scroll region and the styled blank. A row that refuses the edit takes its part
+one character at a time, and the next row is tried again.
 
 Printable ASCII runs skip the styled scroll blank when a cell fits. Non-ASCII
 characters skip it when at least three columns remain, enough for the widest

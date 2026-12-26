@@ -223,34 +223,50 @@ impl Performer {
         cell
     }
 
-    /// The stream has verified width-one ASCII. Only a wrap can consume the scroll region
-    /// and styled erase cell, whose hyperlink otherwise costs a discarded allocation per byte.
+    /// The stream has verified width-one ASCII. Each row takes its share of the run in one write;
+    /// only the character that triggers a wrap is printed alone, because only a wrap can consume
+    /// the scroll region and the styled erase cell.
     pub(super) fn print_ascii_run(&mut self, bytes: &[u8]) {
-        if bytes.len() > 1
-            && self.current_hyperlink.is_none()
+        let plain = self.current_hyperlink.is_none()
             && self.underline_style == UnderlineStyle::Single
-            && self.underline_color.is_none()
-            && self.grid.try_put_ascii_run(bytes, self.fg, self.bg, self.graphic_flags())
-        {
-            // When: try_put_ascii_run accepts the whole span, REP sees its last character
-            // and an armed tap still observes every graphic in order.
-            self.last_printed_char = bytes.last().copied().map(char::from);
-            if let Some(tap) = self.tap.as_mut() {
-                for &byte in bytes {
-                    tap.push(char::from(byte));
-                }
-            }
-            return;
-        }
-        for &byte in bytes {
-            let character = char::from(byte);
-            if self.grid.pending_wrap() || self.grid.cursor.col >= self.grid.cols {
+            && self.underline_color.is_none();
+        let mut rest = bytes;
+        while let Some(&first) = rest.first() {
+            let room = usize::from(self.grid.cols.saturating_sub(self.grid.cursor.col));
+            if self.grid.pending_wrap() || room == 0 {
                 // When: pending_wrap or a cursor sentinel left by a mode change can scroll, preserve the full wrap rendition.
-                self.print_graphic(character);
+                self.print_graphic(char::from(first));
+                rest = &rest[1..];
                 continue;
             }
-            self.write_graphic(character, None, Cell::default());
+            let (segment, after) = rest.split_at(room.min(rest.len()));
+            rest = after;
+            if plain && segment.len() > 1 && self.put_ascii_segment(segment) {
+                // When: put_ascii_segment took the whole segment, nothing in it is left to print.
+                continue;
+            }
+            // The segment fits on this row, so no character in it wraps, and a refusing row is
+            // asked once rather than again for every character.
+            for &byte in segment {
+                self.write_graphic(char::from(byte), None, Cell::default());
+            }
         }
+    }
+
+    /// Write a segment that fits on the cursor's row at once, or return false with nothing changed.
+    fn put_ascii_segment(&mut self, segment: &[u8]) -> bool {
+        if !self.grid.try_put_ascii_run(segment, self.fg, self.bg, self.graphic_flags()) {
+            // When: try_put_ascii_run refuses the row, the caller prints each character.
+            return false;
+        }
+        // REP repeats the segment's last character, and an armed tap observes every graphic in order.
+        self.last_printed_char = segment.last().copied().map(char::from);
+        if let Some(tap) = self.tap.as_mut() {
+            for &byte in segment {
+                tap.push(char::from(byte));
+            }
+        }
+        true
     }
 
     pub(super) fn print_graphic(&mut self, character: char) {
@@ -568,3 +584,7 @@ impl Performer {
 #[cfg(test)]
 #[path = "vt_performer_tests.rs"]
 mod vt_performer_tests;
+
+#[cfg(test)]
+#[path = "vt_performer_runs_tests.rs"]
+mod vt_performer_runs_tests;
