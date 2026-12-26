@@ -619,3 +619,37 @@ fn a_focus_change_never_waits_for_a_busy_parser() {
         assert_eq!(app.__test_drain_pty_writes(), expected);
     }
 }
+
+/// Text committed to a pane asks for no frame of its own: nothing has changed until its echo, and
+/// under software pacing that frame would delay the echo. A commit that clears a shown preedit, or
+/// that search or copy mode takes, still draws at once.
+#[test]
+fn only_a_commit_that_changes_the_screen_asks_for_a_frame() {
+    use crate::app::window_state::window_redraw_requests;
+    use sonicterm_ui::{copy_mode::CopyModeState, search::SearchState};
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    app.__test_seed_tab("main");
+    let main = app.registry.main_window_id.unwrap();
+    let child = app.__test_seed_child_window(&["child"]);
+    for owner in [main, child] {
+        let asks = |app: &mut App, event: Ime| {
+            let before = window_redraw_requests();
+            app.handle_window_ime(owner, event);
+            window_redraw_requests() - before
+        };
+        let commit = || Ime::Commit("a".into());
+        assert_eq!(asks(&mut app, commit()), 0, "plain text waits for its echo");
+        assert_eq!(asks(&mut app, Ime::Commit(String::new())), 1, "an empty commit");
+        assert_eq!(asks(&mut app, Ime::Preedit("ni".into(), None)), 1, "a preedit is drawn");
+        assert_eq!(asks(&mut app, commit()), 1, "the shown preedit is cleared");
+        assert_eq!(asks(&mut app, commit()), 0, "nothing is shown any more");
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        window.copy_mode = Some(CopyModeState::read_only_at((0, 0)));
+        assert_eq!(asks(&mut app, commit()), 1, "copy mode reports the dropped text");
+        let window = app.registry.windows.get_mut(&owner).unwrap();
+        window.copy_mode = None;
+        window.tab_states[0].search = Some(SearchState::new());
+        assert!(asks(&mut app, commit()) >= 1, "search shows its query");
+        app.registry.windows.get_mut(&owner).unwrap().tab_states[0].search = None;
+    }
+}

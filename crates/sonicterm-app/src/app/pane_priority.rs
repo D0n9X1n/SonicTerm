@@ -252,13 +252,12 @@ impl App {
             && self.accessibility.get(&owner).is_none_or(|state| state.focus.is_none())
     }
 
-    /// Identify the sole live source, even for IME and media edits that cannot bypass pacing.
+    /// Identify the sole live source, even for IME and media edits that cannot bypass pacing. Its
+    /// worker publishes the next output at once on either renderer; only hardware may also draw
+    /// ahead of pacing, which [`Self::input_demand`] decides.
     pub(super) fn input_source(&self, owner: WindowId, pane_id: u64) -> Option<&PaneState> {
-        if self.registry.frontmost_window != Some(owner)
-            || self.software_render_degrade
-            || !self.priority_terminal(owner)
-        {
-            // When: owner is not the foreground hardware terminal, its writes stay normally paced.
+        if self.registry.frontmost_window != Some(owner) || !self.priority_terminal(owner) {
+            // When: owner is not the foreground terminal, its output waits for quiet as usual.
             return None;
         }
         let window = self.registry.windows.get(&owner)?;
@@ -281,8 +280,9 @@ impl App {
     ) -> Option<Demand> {
         let window = self.registry.windows.get(&owner)?;
         let tab = window.tab_states.get(window.tabs.active_index())?;
-        if pane.inline_images.has_images() {
-            // When: inline_images may cover the edit, leave this input on ordinary pacing.
+        if self.software_render_degrade || pane.inline_images.has_images() {
+            // When: software_render_degrade paces every attempt, or inline_images may cover the
+            // edit, leave this input on ordinary pacing.
             return None;
         }
         let request = pane.live_demand()?;

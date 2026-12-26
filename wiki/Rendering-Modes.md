@@ -198,7 +198,10 @@ while output advances. The same pane and search must still be active without
 an intervening tab switch or newer input. Until the edited view is installed,
 redraws follow ordinary pacing. The first admitted attempt with that view
 spends the priority, even if it fails. Synchronized output, contention and surface
-timeouts still take precedence. Software rendering keeps its usual frame cap.
+timeouts still take precedence. Software rendering keeps its usual frame cap, but
+the foreground pane's next output after a keyboard or IME write is still published
+without a quiet wait. Text an input method commits to a pane asks for no frame
+before its echo, unless it clears a preedit on screen.
 
 A scrolled-back frame can satisfy pacing for its installed output generation
 without acknowledging hidden live rows. Its receipt must cover all visible live
