@@ -9,6 +9,7 @@ pub(super) fn facts(degraded: bool) -> FrameFacts {
         vertical_ink_pad: 0.0,
         scrollbar_mode: ScrollbarMode::Auto,
         degraded,
+        cpu_retained: true,
         tab_bar_top: Some(140.0),
         status_band: None,
         scale: 1.0,

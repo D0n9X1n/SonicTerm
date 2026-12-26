@@ -309,8 +309,8 @@ Set `level = "debug"`, restart, and reproduce the problem. The
 `render_timing` target records frame phases including grid walking, overlay
 assembly, glyph upload, surface acquisition, submission, and presentation. It
 identifies main or child renderers, `mode=full` or `mode=partial`, and `damaged_rows`.
-No-op frames return before completed-frame timing is emitted. A partial GPU plan
-can narrow row assembly. A Windows GDI scanline update still uses `mode=full`.
+No-op frames return before completed-frame timing is emitted. A partial plan
+narrows row assembly, on the GPU path and under Windows GDI.
 There is no separate render-timing option.
 
 The `body shape attempt` event covers synchronous shaper calls during one render
@@ -657,7 +657,7 @@ renderer that collected it.
 | `damaged_frames` | count | frames whose damage was recorded |
 | `damage_waste_permille_sum` | permille | sum of each frame's union-rectangle share of the surface minus the share its parts exactly cover; divide by `damaged_frames` for the mean waste |
 | `software_frames` | count | frames the software presenter drew, on Windows with software-render degradation |
-| `software_clipped_frames`, `software_full_frames` | count | CPU compositions restricted to a scanline band or covering the whole buffer, including work before a failed transfer; neither includes cached exposes |
+| `software_clipped_frames`, `software_full_frames` | count | CPU compositions restricted to part of the buffer or covering all of it, including work before a failed transfer; neither includes cached exposes |
 | `software_clear_pixels`, `software_compose_pixels` | pixels | destination area cleared and replayed respectively, counted once per stage, not per overlapping primitive; `row_cells_hashed` and `assembly` still describe assembly |
 | `software_blit_bytes`, `software_reblits` | bytes, count | full BGRA bytes offered to the Windows bridge (new and cached), and cached transfers alone; not a measure of compositor copies |
 | `gpu_frames` | count | frames drawn through wgpu, including degraded frames on macOS and Linux |

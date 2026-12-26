@@ -467,17 +467,18 @@ fn every_case_the_planner_cannot_narrow_stays_full() {
     assert_full(FramePlan::build(base, [moved], Some(&first.key)), "pane rectangle");
 }
 
-/// The degraded path narrows only a one-row edit of a single pane: every other input that narrows
-/// on the hardware path plans a `Full` frame with surface damage that emits every row.
+/// The degraded path emits what the hardware path does for an edit, and more only where its wider
+/// margin reaches.
 #[test]
-fn degraded_plans_narrow_only_a_one_row_edit() {
-    for edit in [ten_row_edit(true), cursor_reach_edit(true)] {
-        assert_eq!(edit.mode, RenderMode::Partial);
+fn degraded_plans_emit_the_hardware_paths_rows() {
+    for edit in [ten_row_edit, cursor_reach_edit, neighbour_edit] {
+        let (hardware, degraded) = (edit(false), edit(true));
+        assert_eq!((hardware.mode, degraded.mode), (RenderMode::Partial, RenderMode::Partial));
+        for index in 0..hardware.panes.len() {
+            let wider = emitted(&degraded, index);
+            assert!(emitted(&hardware, index).iter().all(|row| wider.contains(row)));
+        }
     }
-    assert_eq!(neighbour_edit(false).mode, RenderMode::Partial, "narrows on hardware");
-    let degraded = neighbour_edit(true);
-    assert_eq!((degraded.mode, degraded.damage), (RenderMode::Full, degraded.surface));
-    assert!(degraded.panes.iter().all(|pane| pane.emit_rows.iter().all(|emit| *emit)));
 }
 
 /// A presented plan acknowledges per pane: live `Full` every row, `Noop` nothing, and `Partial` the

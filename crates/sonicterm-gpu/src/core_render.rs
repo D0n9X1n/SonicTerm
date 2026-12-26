@@ -407,17 +407,17 @@ impl GpuRenderer {
 }
 
 impl GpuRenderer {
-    /// The scan lines the CPU presenter may rewrite for this assembled pass, or `None` for every
+    /// The area the CPU presenter may rewrite for this assembled pass, or `None` for every
     /// pixel. A changed atlas, unresolved glyphs or a buffer of another size means the retained
     /// frame cannot stand in for a fresh repaint; the plan checks the rows and recolors.
     #[cfg(windows)]
-    pub(super) fn software_write_rows(
+    pub(super) fn software_write_area(
         &self,
         plan: &mut FramePlan,
         recolor: crate::cursor::RecolorBounds,
         tab_ink: crate::cursor::RecolorBounds,
         nothing_missing: bool,
-    ) -> Option<std::ops::Range<u32>> {
+    ) -> Option<PixelRect> {
         let certified = nothing_missing
             && self.last_missing_chars.is_empty()
             && self.last_missing_chrome_chars.is_empty()
@@ -430,7 +430,7 @@ impl GpuRenderer {
                 self.completeness_checkpoint(),
                 crate::completeness::CompletenessCheckpoint::Certified(_)
             );
-        plan.software_rows(crate::frame_plan::SoftwareEvidence {
+        plan.software_area(crate::frame_plan::SoftwareEvidence {
             row_ink: &self.row_ink,
             certified,
             recolors: [self.last_recolor.bounds, recolor],
@@ -453,7 +453,7 @@ impl GpuRenderer {
             recolor,
             tab_ink,
             #[cfg(windows)]
-            software_rows,
+            software_area,
         } = assembled;
         // The lease returns the scratch to the renderer when it drops, on every outcome, including
         // a presenter `Err` and unwinding.
@@ -465,7 +465,7 @@ impl GpuRenderer {
             first_frame: plan.first_frame,
             damage: plan.damage,
             #[cfg(windows)]
-            software_rows,
+            software_area,
             partial: plan.mode == RenderMode::Partial,
             subpixel_aa,
             batches: FrameBatches {

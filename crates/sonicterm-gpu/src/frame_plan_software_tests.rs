@@ -1,8 +1,9 @@
-//! The plan of a one-row edit on the CPU presenter's path, and every case that needs whole rows.
+//! Which plans the CPU presenter may bound, the area it rewrites, and every case that needs whole
+//! rows.
 
 use super::super::frame_plan_tests::{
-    neighbour_edit, rows_ack, scrolled_back_pane, seeded, seeded_edit, ten_row_edit, ten_row_facts,
-    ten_row_pane,
+    emitted, facts, live_pane, neighbour_edit, rows_ack, seeded, seeded_edit, ten_row_edit,
+    ten_row_facts, ten_row_pane,
 };
 use super::*;
 use crate::row_ink::{RowInk, RowInkTable};
@@ -37,108 +38,197 @@ fn evidence(table: &RowInkTable) -> SoftwareEvidence<'_> {
     }
 }
 
-/// The edit assembles the rows its padded scan lines touch and acknowledges only the edited one,
-/// and its band becomes the damage once the ink is known.
+/// `seeded_edit`'s plan with no valid record for the edited row, as the renderer hands it over.
+fn stale_edit() -> FramePlan {
+    let first = FramePlan::build(degraded_facts(), [ten_row_pane()], None);
+    let mut edited = seeded(&degraded_facts(), &first, ten_row_pane());
+    edited.revision += 1;
+    edited.dirty_rows = vec![5];
+    edited.row_ink[5] = None;
+    FramePlan::build(degraded_facts(), [edited], Some(&first.key))
+}
+
+/// An edit assembles the rows its padded damage touches, acknowledges only the edited one, and its
+/// area, clipped to its pane's columns, becomes the damage once the ink is known.
 #[test]
-fn a_one_row_edit_assembles_the_rows_of_its_band() {
-    let mut plan = seeded_edit(&degraded_facts(), ten_row_pane(), &[5]);
-    let strip = plan.software_damage.expect("a one-row edit");
-    assert_eq!((strip.y, strip.h), (102, 20));
+fn an_edit_assembles_the_rows_of_its_area() {
+    let mut plan = stale_edit();
+    let strip = plan.software_damage.expect("a bounded edit");
+    assert_eq!(strip, PixelRect { x: 0, y: 102, w: 100, h: 20 });
     assert_eq!(plan.mode, RenderMode::Partial);
-    assert_eq!(plan.damage, PixelRect { x: 0, y: 100, w: plan.surface.w, h: 24 });
-    let emitted: Vec<bool> = plan.panes[0].emit_rows.to_vec();
-    assert_eq!(emitted, (0..10).map(|slot| (4..=6).contains(&slot)).collect::<Vec<_>>());
+    assert_eq!(plan.damage, PixelRect { x: 0, y: 100, w: 102, h: 24 });
+    assert_eq!(emitted(&plan, 0), [4, 5, 6]);
     assert_eq!(plan.acknowledged_rows(0, 7, 2), Some(rows_ack([5])));
     let table = staged(&plan, strip);
-    assert_eq!(plan.software_rows(evidence(&table)), Some(101..123));
-    assert_eq!(plan.damage, PixelRect { x: 0, y: 101, w: plan.surface.w, h: 22 });
-    assert_eq!(plan.damage_parts, [plan.damage]);
+    let area = PixelRect { x: 0, y: 101, w: 101, h: 22 };
+    assert_eq!(plan.software_area(evidence(&table)), Some(area));
+    assert_eq!((plan.damage, plan.damage_parts), (area, vec![area]));
 }
 
 /// Ink that leaves the emitted rows, a recolor that reaches past them or without bounds, an
-/// uncertified buffer and a row that changed without dirt give no band to a partial plan. The same
-/// ink gives a whole plan its wider band, since every row is there to redraw it.
+/// uncertified buffer and a row that changed without dirt give no area to a partial plan. The same
+/// ink gives a whole plan its wider area, since every row is there to redraw it.
 #[test]
-fn unbounded_edits_give_a_partial_plan_no_band() {
-    let partial = || seeded_edit(&degraded_facts(), ten_row_pane(), &[5]);
-    let strip = partial().software_damage.unwrap();
+fn unbounded_edits_give_a_partial_plan_no_area() {
+    let strip = stale_edit().software_damage.unwrap();
     let tall = PixelRect { x: 20, y: 60, w: 9, h: 62 };
-    let table = staged(&partial(), tall);
-    assert_eq!(partial().software_rows(evidence(&table)), None, "tall ink");
-    let mut whole = partial();
+    let table = staged(&stale_edit(), tall);
+    assert_eq!(stale_edit().software_area(evidence(&table)), None, "tall ink");
+    let mut whole = stale_edit();
     whole.force_full();
     let table = staged(&whole, tall);
-    assert_eq!(whole.software_rows(evidence(&table)), Some(59..123));
-    let table = staged(&partial(), strip);
+    let area = PixelRect { x: 0, y: 59, w: 101, h: 64 };
+    assert_eq!(whole.software_area(evidence(&table)), Some(area));
+    assert_eq!((whole.mode, whole.damage), (RenderMode::Full, whole.surface));
+    let table = staged(&stale_edit(), strip);
     for recolor in [RecolorBounds::Rect(tall), RecolorBounds::Unbounded] {
         for recolors in [[recolor, RecolorBounds::Empty], [RecolorBounds::Empty, recolor]] {
             let evidence = SoftwareEvidence { recolors, ..evidence(&table) };
-            assert_eq!(partial().software_rows(evidence), None, "{recolors:?}");
+            assert_eq!(stale_edit().software_area(evidence), None, "{recolors:?}");
         }
     }
     let uncertified = SoftwareEvidence { certified: false, ..evidence(&table) };
-    assert_eq!(partial().software_rows(uncertified), None, "uncertified");
-    let mut changed = RowInkTable::default();
-    for slot in 4..=6 {
-        let ink = RowInk { rect: strip, abs_row: 0, content_seq: Some(9) };
-        changed.stage(7, slot, ink);
-    }
-    assert_eq!(partial().software_rows(evidence(&changed)), None, "no committed rows");
+    assert_eq!(stale_edit().software_area(uncertified), None, "uncertified");
+    let mut changed = staged(&stale_edit(), strip);
+    let rect = PixelRect { x: 2, y: 82, w: 90, h: 20 };
+    changed.stage(7, 4, RowInk { rect, abs_row: 0, content_seq: Some(9) });
+    assert_eq!(stale_edit().software_area(evidence(&changed)), None, "a clean row changed");
 }
 
-/// A clean row without a record leaves the edit's strip but assembles every row, and giving up the
-/// edit restores the whole surface.
+/// The snap margin is part of the check: a skipped row whose ink touches the pixel beyond the area
+/// gives no area, although the area itself misses it.
 #[test]
-fn unknown_rows_and_abandoned_edits_assemble_whole() {
-    let facts = degraded_facts();
-    let first = FramePlan::build(facts.clone(), [ten_row_pane()], None);
-    let mut edited = seeded(&facts, &first, ten_row_pane());
+fn ink_beside_the_area_needs_every_row() {
+    for (gap_px, bounded) in [(2, true), (1, false)] {
+        let mut plan = stale_edit();
+        let strip = plan.software_damage.unwrap();
+        // The area ends one pixel below the edited ink; row 9's ink starts `gap_px` below that.
+        let below = strip.bottom() + 1 + gap_px - 1;
+        plan.panes[0].row_ink[9] = Some(PixelRect { x: 2, y: below, w: 80, h: 5 });
+        let table = staged(&plan, strip);
+        assert_eq!(plan.software_area(evidence(&table)).is_some(), bounded, "{gap_px}");
+    }
+}
+
+/// Without the CPU presenter's retained buffer, or with an unknown clean row, a degraded plan
+/// repaints whole and offers no area.
+#[test]
+fn unknown_rows_and_other_presenters_assemble_whole() {
+    let first = FramePlan::build(degraded_facts(), [ten_row_pane()], None);
+    let mut edited = seeded(&degraded_facts(), &first, ten_row_pane());
     edited.revision += 1;
     edited.dirty_rows = vec![5];
-    edited.row_ink[9] = None;
-    let plan = FramePlan::build(facts, [edited], Some(&first.key));
-    assert!(plan.software_damage.is_some());
-    assert_eq!((plan.mode, plan.damage), (RenderMode::Full, plan.surface));
-    let mut abandoned = ten_row_edit(true);
-    assert_eq!(abandoned.mode, RenderMode::Partial);
-    abandoned.abandon_software_edit();
-    assert!(abandoned.software_damage.is_none());
-    assert_eq!((abandoned.mode, abandoned.damage), (RenderMode::Full, abandoned.surface));
-    assert!(abandoned.panes[0].emit_rows.iter().all(|emit| *emit));
+    let unretained = FrameFacts { cpu_retained: false, ..degraded_facts() };
+    let mut unknown = edited.clone();
+    unknown.row_ink[9] = None;
+    for (facts, pane) in [(unretained, edited), (degraded_facts(), unknown)] {
+        let plan = FramePlan::build(facts, [pane], Some(&first.key));
+        assert!(plan.software_damage.is_none());
+        assert_eq!((plan.mode, plan.damage), (RenderMode::Full, plan.surface));
+    }
 }
 
-/// Every transition that is not a one-row edit of a single live pane offers no band and assembles
-/// whole, including a scroll at a fixed history length, which dirties several rows.
+/// Every change but edited rows, a scroll and the cursor offers no area and assembles whole, and so
+/// does anything drawn over the rows in either frame.
 #[test]
-fn uncertain_transitions_offer_no_band() {
+fn other_transitions_offer_no_area() {
     let base = degraded_facts();
     let first = FramePlan::build(base.clone(), [ten_row_pane()], None);
     assert!(first.software_damage.is_none());
     let mut edited = seeded(&base, &first, ten_row_pane());
     edited.revision = 2;
     edited.dirty_rows = vec![5];
-    for change in ["overlay", "scale", "font", "media", "scroll", "selection", "resize", "tab"] {
+    let selected = |facts: &mut FrameFacts| {
+        facts.window.selection = Some(Selection::new(25, 1));
+    };
+    for change in [
+        "overlay",
+        "scale",
+        "font",
+        "media",
+        "selection",
+        "hover",
+        "resize",
+        "tab",
+        "status",
+        "focus",
+    ] {
         let mut after = base.clone();
-        let mut pane = edited.clone();
         match change {
             "overlay" => after.window.overlay_active = true,
             "scale" => after.cell_h += 1.0,
             "font" => after.window.style_rev += 1,
             "media" => after.window.inline_media_hash += 1,
-            "scroll" => pane.dirty_rows = vec![4, 5, 6],
-            "selection" => after.window.selection = Some(Selection::new(25, 1)),
+            "selection" => selected(&mut after),
+            "hover" => {
+                let cells = HoveredUrlCells::single(7, 5, 1, 5, true);
+                after.window.hovered_url_cells = cells;
+            }
             "resize" => after.window.width += 20,
             "tab" => after.window.tab_hash += 1,
+            "status" => after.window.status_hash += 1,
+            "focus" => after.window.window_focused = !after.window.window_focused,
             _ => unreachable!(),
         }
-        let plan = FramePlan::build(after, [pane], Some(&first.key));
+        let plan = FramePlan::build(after, [edited.clone()], Some(&first.key));
         assert!(plan.software_damage.is_none(), "{change}");
         assert_eq!((plan.mode, plan.damage), (RenderMode::Full, plan.surface), "{change}");
     }
-    // Keep both keys on the same alternate screen or scrolled projection: only the row changes.
-    for pane in [PaneMetadata { is_alt: true, ..ten_row_pane() }, scrolled_back_pane()] {
-        assert!(seeded_edit(&base, pane, &[2]).software_damage.is_none());
-    }
-    assert!(neighbour_edit(true).software_damage.is_none());
-    assert!(ten_row_edit(false).software_damage.is_none());
+    // The selection stays where it was: its class is unset, but it is still drawn over the rows.
+    let mut held = base.clone();
+    selected(&mut held);
+    let first = FramePlan::build(held.clone(), [ten_row_pane()], None);
+    let plan = FramePlan::build(held, [edited], Some(&first.key));
+    assert_eq!((plan.mode, plan.damage), (RenderMode::Full, plan.surface), "held selection");
+    assert!(ten_row_edit(false).software_damage.is_none(), "the hardware path has no CPU area");
+}
+
+/// Several rows, the alternate screen and an edit in one of two panes are bounded as on the
+/// hardware path; the neighbour emits the row whose ink the edit reaches.
+#[test]
+fn edits_of_any_rows_in_any_pane_are_bounded() {
+    let several = seeded_edit(&degraded_facts(), ten_row_pane(), &[2, 3]);
+    assert_eq!((several.mode, several.damage.h), (RenderMode::Partial, 44));
+    let alternate = PaneMetadata { is_alt: true, ..ten_row_pane() };
+    let alternate = seeded_edit(&degraded_facts(), alternate, &[2]);
+    assert_eq!(alternate.mode, RenderMode::Partial);
+    assert!(alternate.panes[0].emit_rows.iter().all(|emit| *emit), "it damages its whole pane");
+    let split = neighbour_edit(true);
+    assert_eq!(split.mode, RenderMode::Partial);
+    assert_eq!(split.damage, PixelRect { x: 98, y: 20, w: 104, h: 24 });
+    assert!(emitted(&split, 0).contains(&1) && emitted(&split, 1).contains(&1));
+}
+
+/// A pane that scrolls beside a still one damages its own rectangle and assembles its own rows,
+/// plus the neighbour's rows within the snap margin; its receipt covers every row it showed.
+#[test]
+fn a_scrolled_pane_is_bounded_beside_a_still_one() {
+    let facts = FrameFacts {
+        window: WindowIdentity { width: 240, height: 200, ..Default::default() },
+        tab_bar_top: None,
+        degraded: true,
+        ..facts(false)
+    };
+    let pane = |index: i32| PaneMetadata {
+        rect: PixelRect { x: 0, y: 100 * index, w: 240, h: 100 },
+        is_active: index == 1,
+        ..live_pane(7 + index as u64, 1)
+    };
+    let first = FramePlan::build(facts.clone(), [pane(0), pane(1)], None);
+    let mut upper = seeded(&facts, &first, pane(0));
+    let lower = seeded(&facts, &first, pane(1));
+    upper.revision += 1;
+    upper.scrollback_len += 1;
+    upper.dirty_rows = (0..4).collect();
+    upper.row_ink = vec![None; 4];
+    upper.prior_ink = Some(upper.rect);
+    let plan = FramePlan::build(facts.clone(), [upper.clone(), lower.clone()], Some(&first.key));
+    assert_eq!(plan.mode, RenderMode::Partial);
+    assert_eq!(plan.software_damage, Some(PixelRect { x: 0, y: 0, w: 240, h: 100 }));
+    assert_eq!(plan.damage, PixelRect { x: 0, y: 0, w: 240, h: 102 });
+    assert_eq!((emitted(&plan, 0).len(), emitted(&plan, 1).len()), (4, 0));
+    assert_eq!(plan.acknowledged_rows(0, 7, 2), Some(sonicterm_render_model::AckRows::All));
+    upper.prior_ink = None;
+    let plan = FramePlan::build(facts, [upper, lower], Some(&first.key));
+    assert_eq!((plan.mode, plan.damage), (RenderMode::Full, plan.surface), "unknown old ink");
 }

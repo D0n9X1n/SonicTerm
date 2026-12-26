@@ -205,8 +205,39 @@ pub(super) fn scrolling_pane_repaints_alone(
     _layout: &Layout,
     active: &ActiveEventLoop,
 ) -> Result<(), String> {
-    let (window, mut candidate) = wgpu_renderer(active)?;
-    let (_oracle_window, mut oracle) = wgpu_renderer(active)?;
+    seeded_panes_match_a_whole_repaint(active, SoftwareRenderMode::Off)
+}
+
+/// The same sequence through the GDI presenter, which narrows by the same rules and composes only
+/// the changed area of its retained buffer.
+pub(super) fn degraded_panes_match_a_whole_repaint(
+    _renderer: &mut GpuRenderer,
+    _layout: &Layout,
+    active: &ActiveEventLoop,
+) -> Result<(), String> {
+    seeded_panes_match_a_whole_repaint(active, SoftwareRenderMode::Force)
+}
+
+/// The presented frame as BGRA bytes and its width: the retained texture, or the GDI buffer.
+fn presented_pixels(renderer: &mut GpuRenderer) -> Result<(Vec<u8>, u32), String> {
+    if renderer.is_software_render_degraded() {
+        let width_px = renderer.surface_size().0;
+        return Ok((super::rows::gdi_pixels(renderer)?.concat(), width_px));
+    }
+    retained_pixels(renderer)
+}
+
+fn seeded_panes_match_a_whole_repaint(
+    active: &ActiveEventLoop,
+    mode: SoftwareRenderMode,
+) -> Result<(), String> {
+    let (window, mut candidate) = renderer_in_mode(active, mode)?;
+    let (_oracle_window, mut oracle) = renderer_in_mode(active, mode)?;
+    let degraded = candidate.is_software_render_degraded();
+    check(
+        degraded == matches!(mode, SoftwareRenderMode::Force),
+        &format!("{mode:?} chose its presenter"),
+    )?;
     let layout = layout(&candidate, &window);
     for renderer in [&mut candidate, &mut oracle] {
         renderer.set_scrollbar_mode(ScrollbarMode::Auto);
@@ -246,8 +277,10 @@ pub(super) fn scrolling_pane_repaints_alone(
         let emitted = candidate.__take_emitted_rows();
         check(scene.font_generation == generation, &format!("{case}: the fonts held still"))?;
         if step.narrows() && !damage.first_frame {
+            // The CPU presenter repaints whole for a focus or scrollbar change, which some of
+            // these steps carry; the total below still requires most scrolls to narrow.
             check(
-                moved.partial_frames + moved.partial_fallbacks == 1,
+                degraded || moved.partial_frames + moved.partial_fallbacks == 1,
                 &format!("{case}: the scroll plans a partial frame: {moved:?}"),
             )?;
             narrowed += moved.partial_frames;
@@ -258,12 +291,13 @@ pub(super) fn scrolling_pane_repaints_alone(
                     .filter(|(pane_id, _)| *pane_id != SCROLL_ID && *pane_id != TYPING_ID)
                     .map(|(_, slots)| slots.len())
                     .sum();
-                alone += u64::from(still_rows == 0);
+                // The CPU area's snap margin reaches the first rows of the two panes below.
+                alone += u64::from(still_rows <= if degraded { 4 } else { 0 });
             }
         }
-        let (narrow_pixels, width_px) = retained_pixels(&mut candidate)?;
+        let (narrow_pixels, width_px) = presented_pixels(&mut candidate)?;
         baseline(&mut oracle, &mut full_scene)?;
-        let (full_pixels, _) = retained_pixels(&mut oracle)?;
+        let (full_pixels, _) = presented_pixels(&mut oracle)?;
         check(
             first_difference(&narrow_pixels, &full_pixels, width_px).is_none(),
             &format!(
@@ -273,7 +307,7 @@ pub(super) fn scrolling_pane_repaints_alone(
             ),
         )?;
     }
-    println!("scroll frames narrowed={narrowed} alone={alone} of {STEPS}");
+    println!("{mode:?} scroll frames narrowed={narrowed} alone={alone} of {STEPS}");
     check(
         narrowed > u64::from(STEPS) / 3 && alone > narrowed / 2,
         &format!("most scrolls narrow: {narrowed}, {alone} of them to the scrolled pane alone"),

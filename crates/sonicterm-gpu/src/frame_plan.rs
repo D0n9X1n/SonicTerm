@@ -176,6 +176,9 @@ pub(crate) struct FrameFacts {
     pub vertical_ink_pad: f32,
     pub scrollbar_mode: ScrollbarMode,
     pub degraded: bool,
+    /// On the degraded path, whether the Windows CPU presenter draws the frame and no inline image
+    /// is shown, so a plan may rewrite part of its retained buffer.
+    pub cpu_retained: bool,
     /// Top edge of the drawn tab bar in surface pixels; `None` while the bar is hidden.
     pub tab_bar_top: Option<f32>,
     /// Top edge and height of the status line band in surface pixels; `None` while it is hidden.
@@ -226,6 +229,7 @@ pub fn __replacement_plans_noop(shape: &ReplacementShape, retained: bool) -> boo
         vertical_ink_pad: 0.0,
         scrollbar_mode: ScrollbarMode::Auto,
         degraded: false,
+        cpu_retained: false,
         tab_bar_top: None,
         status_band: None,
         scale: 1.0,
@@ -334,8 +338,8 @@ pub(crate) struct FramePlan {
     pub active_view_top_abs: u64,
     pub mode: RenderMode,
     pub damage: PixelRect,
-    /// The strip of a single edited row on the degraded path, from which the CPU presenter's
-    /// scan-line band grows; `None` repaints every pixel.
+    /// The damage of a plan the CPU presenter may bound, from which its write area grows once the
+    /// pass's ink is known; `None` repaints every pixel.
     #[cfg(any(windows, test))]
     pub software_damage: Option<PixelRect>,
     pub damaged_rows: usize,
@@ -633,11 +637,12 @@ impl FramePlan {
             .map_or(ChangeClass { full: true, ..ChangeClass::default() }, |previous| {
                 classify_frame(previous, &key)
             });
+        let narrows = !facts.degraded || facts.cpu_retained;
         if change.scroll {
-            scroll::settle_scroll(&mut change, previous, &key, &mut panes);
+            scroll::settle_scroll(&mut change, previous, &key, &mut panes, narrows);
         }
-        if !facts.degraded {
-            // The degraded path repaints whole, or bounds its one row from the same records later.
+        if narrows {
+            // A degraded plan the CPU presenter cannot bound repaints every pixel anyway.
             scroll::add_changed_damage(&mut dirt, &panes, surface);
         }
         // Any class change repaints the whole surface on the degraded path, as every window
@@ -734,32 +739,28 @@ impl FramePlan {
             )
         };
         let composed = dirt.rect();
-        // One edited row on the degraded path bounds what the CPU presenter rewrites, and, with a
-        // record for every clean row, which rows it needs. Only the Windows build has it.
-        #[cfg(any(windows, test))]
-        let software_damage = composed.filter(|rect| {
-            facts.degraded
-                && decided == RenderMode::Full
-                && *rect != surface
-                && software::is_single_row_edit(change, previous, &key, &panes)
-        });
-        #[cfg(any(windows, test))]
-        let software_reach =
-            software_damage.and_then(|rect| software::reach(rect, &panes, surface));
-        #[cfg(not(any(windows, test)))]
-        let software_reach: Option<PixelRect> = None;
-        // A changed hardware frame narrows to the rows its damage can reach only when nothing
-        // forces a whole repaint and every clean visible row has a record bounding its ink.
+        // A changed frame narrows to the rows its damage can reach only when nothing forces a
+        // whole repaint and every clean visible row has a record bounding its ink. The CPU
+        // presenter takes fewer kinds of change and needs a wider margin.
         let partial = decided == RenderMode::Full
-            && !facts.degraded
+            && narrows
             && !first_frame
             && !change.full
             && !key.window.overlay_active
             && previous.is_some_and(|previous| !previous.window.overlay_active)
+            && (!facts.degraded
+                || previous.is_some_and(|previous| software::may_narrow(change, previous, &key)))
             && composed.is_some_and(|damage| damage != surface)
             && panes.iter().all(records_complete);
-        let mode = if partial || software_reach.is_some() { RenderMode::Partial } else { decided };
-        let composed = software_reach.or(composed);
+        let mode = if partial { RenderMode::Partial } else { decided };
+        #[cfg(any(windows, test))]
+        let software_damage = composed.filter(|_| partial && facts.degraded);
+        let composed = if partial && facts.degraded {
+            composed.and_then(|damage| software::reach(damage, surface))
+        } else {
+            // When: the plan is not both `partial` and degraded, its damage needs no wider margin.
+            composed
+        };
         // A Full plan is one full frame for the counting renderer building it.
         crate::frame_stats::note_full_frame(mode == RenderMode::Full);
         let damage = if first_frame || (facts.degraded && mode == RenderMode::Full) {
@@ -803,10 +804,10 @@ impl FramePlan {
                 )),
             };
         }
-        let damage_parts = if software_reach.is_none() && Some(damage) == composed {
+        let damage_parts = if !(partial && facts.degraded) && Some(damage) == composed {
             dirt.parts
         } else {
-            // When: `damage` is a CPU band or not the `composed` union (first frame, degraded or empty),
+            // When: `damage` is a CPU area or not the `composed` union (first frame, degraded or empty),
             // the damage itself is its only part, so it is measured as wasting nothing.
             dirt.parts.clear();
             dirt.parts.push(damage);
@@ -978,7 +979,6 @@ pub(crate) use rows::{live_row_slot, resolved_view_top};
 use rows::{partial_emit_rows, records_complete};
 #[path = "frame_plan_scroll.rs"]
 mod scroll;
-#[cfg(any(windows, test))]
 #[path = "frame_plan_software.rs"]
 mod software;
 #[cfg(any(windows, test))]

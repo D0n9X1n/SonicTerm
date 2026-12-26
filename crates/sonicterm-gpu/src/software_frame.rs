@@ -14,7 +14,7 @@ use crate::{
     wezterm_pipeline::{ndc_rect_to_pixels, ImageInstance},
 };
 #[cfg(any(target_os = "windows", test))]
-use sonicterm_render_model::boundary::cfg::config::SubpixelAaMode;
+use sonicterm_render_model::{boundary::cfg::config::SubpixelAaMode, geometry::PixelRect};
 #[cfg(any(target_os = "windows", test))]
 use sonicterm_text::{glyph_atlas::GlyphAtlas, GlyphInstance};
 
@@ -28,8 +28,9 @@ pub(crate) struct SoftwareFrame {
     width: u32,
     height: u32,
     pixels: Vec<u8>,
-    // Destination scanlines only: all geometry and sampling remain relative to the whole frame.
+    // Destination area only: all geometry and sampling remain relative to the whole frame.
     write_rows: std::ops::Range<u32>,
+    write_cols: std::ops::Range<u32>,
 }
 
 /// Borrowed native-blit view whose extent and initialized storage share one frame owner.
@@ -67,32 +68,37 @@ impl SoftwareFrame {
             height: size.height,
             pixels: vec![0; size.bytes],
             write_rows: 0..size.height,
+            write_cols: 0..size.width,
         };
         frame.clear(clear);
         Ok(frame)
     }
 
-    /// Whether this buffer holds a frame of `width` by `height`, so a band of it can be rewritten.
+    /// Whether this buffer holds a frame of `width` by `height`, so an area of it can be rewritten.
     pub(crate) fn fits(&self, width: u32, height: u32) -> bool {
         self.width == width && self.height == height
     }
 
-    /// Clear a proven scanline band only when its coordinates still describe this allocation.
-    pub(crate) fn prepare_band(
+    /// Clear a proven area, and clip the layers to it, only when its coordinates still describe this
+    /// allocation.
+    pub(crate) fn prepare_area(
         &mut self,
         width: u32,
         height: u32,
         clear: [f32; 4],
-        band: Option<std::ops::Range<u32>>,
+        area: Option<PixelRect>,
     ) -> anyhow::Result<()> {
-        if let Some(rows) =
-            band.filter(|rows| self.fits(width, height) && !rows.is_empty() && rows.end <= height)
-        {
-            self.write_rows = rows;
+        let inside = |area: &PixelRect| {
+            let whole = PixelRect { x: 0, y: 0, w: width, h: height };
+            self.fits(width, height) && !area.is_empty() && area.intersect(whole) == Some(*area)
+        };
+        if let Some(area) = area.filter(inside) {
+            self.write_rows = area.y as u32..area.bottom() as u32;
+            self.write_cols = area.x as u32..area.right() as u32;
             self.clear(clear);
             Ok(())
         } else {
-            // When: band is absent or the dimensions changed, rebuild all rows before presentation.
+            // When: `area` is absent or not `inside`, rebuild every pixel before presentation.
             self.prepare(width, height, clear)
         }
     }
@@ -107,6 +113,7 @@ impl SoftwareFrame {
         let size = validated_surface_size(width, height, MAX_SURFACE_DIMENSION)
             .ok_or_else(|| anyhow::anyhow!("unsafe software frame size {width}x{height}"))?;
         self.write_rows = 0..size.height;
+        self.write_cols = 0..size.width;
         if self.width != size.width || self.height != size.height {
             let old_capacity = self.pixels.capacity();
             self.width = size.width;
@@ -184,8 +191,9 @@ impl SoftwareFrame {
         self.draw_glyphs_with_subpixel_aa(glyph_atlas, glyphs, subpixel_aa);
         self.draw_quads(overlay_quads);
         self.draw_glyphs_with_subpixel_aa(glyph_atlas, overlay_glyphs, subpixel_aa);
-        let rows = self.write_rows.end - self.write_rows.start;
-        crate::frame_stats::note_software_composition(self.width, rows, rows < self.height);
+        let (cols, rows) = (self.write_cols.len() as u32, self.write_rows.len() as u32);
+        let clipped = rows < self.height || cols < self.width;
+        crate::frame_stats::note_software_composition(cols, rows, clipped);
     }
 
     /// Borrow the validated extent and initialized top-down BGRA storage as one native-blit view.
@@ -210,17 +218,25 @@ impl SoftwareFrame {
         self.pixel_bgra_at(x, y).expect("test pixel in bounds")
     }
 
+    /// The columns `start..end` of a span that may be written.
+    fn clip_cols(&self, start: i32, end: i32) -> (i32, i32) {
+        (start.max(self.write_cols.start as i32), end.min(self.write_cols.end as i32))
+    }
+
     fn clear(&mut self, color: [f32; 4]) {
         let px = linear_rgba_to_bgra(color);
         // A fixed-size store keeps clearing vectorizable without a cross-codegen-unit slice-copy helper.
         let stride = self.width as usize * 4;
         let bytes = self.write_rows.start as usize * stride..self.write_rows.end as usize * stride;
-        for pixel in self.pixels[bytes].as_chunks_mut::<4>().0 {
-            *pixel = px;
+        let cols = self.write_cols.start as usize * 4..self.write_cols.end as usize * 4;
+        for row in self.pixels[bytes].chunks_exact_mut(stride) {
+            for pixel in row[cols.clone()].as_chunks_mut::<4>().0 {
+                *pixel = px;
+            }
         }
         crate::frame_stats::note_software_clear(
-            self.width,
-            self.write_rows.end - self.write_rows.start,
+            self.write_cols.len() as u32,
+            self.write_rows.len() as u32,
         );
     }
 
@@ -246,7 +262,9 @@ impl SoftwareFrame {
                 ..end_row.min(self.write_rows.end as usize)
             {
                 let row_start = row * self.width as usize;
-                for col in first_col..end_col {
+                for col in first_col.max(self.write_cols.start as usize)
+                    ..end_col.min(self.write_cols.end as usize)
+                {
                     let offset = (row_start + col) * 4;
                     self.pixels[offset..offset + 4].copy_from_slice(&encoded);
                 }
@@ -305,7 +323,7 @@ impl SoftwareFrame {
             );
             for yy in y0.max(self.write_rows.start)..y1.min(self.write_rows.end) {
                 let v = v0 + (v1 - v0) * ((yy as f32 + 0.5 - y) / h);
-                for xx in x0..x1 {
+                for xx in x0.max(self.write_cols.start)..x1.min(self.write_cols.end) {
                     let u = u0 + (u1 - u0) * ((xx as f32 + 0.5 - x) / w);
                     let sample = sample_color_atlas_bilinear_in_rect(
                         atlas.pixels_bgra(),
@@ -353,6 +371,7 @@ impl SoftwareFrame {
         let y0 = (y - 0.5).ceil().max(0.0) as i32;
         let x1 = (x + w - 0.5).ceil().min(self.width as f32) as i32;
         let y1 = (y + h - 0.5).ceil().min(self.height as f32) as i32;
+        let (x0, x1) = self.clip_cols(x0, x1);
         let y0 = y0.max(self.write_rows.start as i32);
         let y1 = y1.min(self.write_rows.end as i32);
         if x1 <= x0 || y1 <= y0 {
@@ -389,6 +408,7 @@ impl SoftwareFrame {
         let y0 = y.floor().max(0.0) as i32;
         let x1 = (x + w).ceil().min(self.width as f32) as i32;
         let y1 = (y + h).ceil().min(self.height as f32) as i32;
+        let (x0, x1) = self.clip_cols(x0, x1);
         let y0 = y0.max(self.write_rows.start as i32);
         let y1 = y1.min(self.write_rows.end as i32);
         if x1 <= x0 || y1 <= y0 {
@@ -466,6 +486,7 @@ impl SoftwareFrame {
         let y0 = y.floor().max(0.0) as i32;
         let x1 = (x + size[0].max(w)).ceil().min(self.width as f32) as i32;
         let y1 = (y + size[1].max(h)).ceil().min(self.height as f32) as i32;
+        let (x0, x1) = self.clip_cols(x0, x1);
         let y0 = y0.max(self.write_rows.start as i32);
         let y1 = y1.min(self.write_rows.end as i32);
         if x1 <= x0 || y1 <= y0 {
@@ -562,6 +583,7 @@ impl SoftwareFrame {
         let y0 = unclipped_y0.max(0);
         let x1 = (draw_x + w - 0.5).ceil().min(self.width as f32) as i32;
         let y1 = (draw_y + h - 0.5).ceil().min(self.height as f32) as i32;
+        let (x0, x1) = self.clip_cols(x0, x1);
         let y0 = y0.max(self.write_rows.start as i32);
         let y1 = y1.min(self.write_rows.end as i32);
         if x1 <= x0 || y1 <= y0 {

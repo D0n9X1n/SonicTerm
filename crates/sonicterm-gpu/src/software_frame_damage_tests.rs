@@ -1,12 +1,12 @@
-//! Compare every retained byte with a fresh composition, including pixels outside the write band.
+//! Compare every retained byte with a fresh composition, including pixels outside the write area.
 
 use super::software_frame_tests::*;
 use super::*;
 
 /// The changing quad crosses translucent layers and a vertically varying tile. Replaying more
-/// than the cleared rows double-blends the shoulders; rebasing the UV loses the tile's middle.
+/// than the cleared pixels double-blends the shoulders; rebasing the UV loses the tile's middle.
 #[test]
-fn software_frame_band_matches_fresh_pixels_after_every_edit_and_erase() {
+fn software_frame_area_matches_fresh_pixels_after_every_edit_and_erase() {
     let clear = [0.02, 0.1, 0.2, 0.5];
     let mut atlas = GlyphAtlas::new(16, 16);
     let tile = atlas
@@ -84,9 +84,16 @@ fn software_frame_band_matches_fresh_pixels_after_every_edit_and_erase() {
                 .into_iter()
                 .enumerate()
         {
-            let band = (step != 0 && step != 3).then_some(3..7);
+            // The edit covers columns 1 to 11 and rows 3 to 7, so both areas hold it.
+            let area = [
+                None,
+                Some(PixelRect { x: 0, y: 3, w: 12, h: 4 }),
+                Some(PixelRect { x: 1, y: 3, w: 10, h: 4 }),
+                None,
+                Some(PixelRect { x: 1, y: 2, w: 10, h: 6 }),
+            ][step];
             let mut fresh = SoftwareFrame::new(12, 10, clear).unwrap();
-            retained.prepare_band(12, 10, clear, band.clone()).unwrap();
+            retained.prepare_area(12, 10, clear, area).unwrap();
             let mut base = vec![rounded];
             if edit {
                 base.push(QuadInstance::sharp(
@@ -111,19 +118,30 @@ fn software_frame_band_matches_fresh_pixels_after_every_edit_and_erase() {
                 );
             }
             assert_eq!(retained.pixels, fresh.pixels, "{mode:?} step {step}");
-            assert_eq!(retained.write_rows, band.unwrap_or(0..10));
+            let area = area.unwrap_or(PixelRect { x: 0, y: 0, w: 12, h: 10 });
+            assert_eq!(retained.write_rows, area.y as u32..area.bottom() as u32);
+            assert_eq!(retained.write_cols, area.x as u32..area.right() as u32);
         }
     }
 }
 
-/// A resize, restore, empty or out-of-range band must never leave pixels of the previous scene.
+/// A resize, restore, empty or out-of-range area must never leave pixels of the previous scene.
 #[test]
-fn software_frame_rejects_unusable_bands_by_repainting_all_rows() {
+fn software_frame_rejects_unusable_areas_by_repainting_everything() {
     let mut retained = SoftwareFrame::new(6, 8, [1.0; 4]).unwrap();
-    for (height, band) in [(5, 1..3), (8, 1..3), (8, 4..4), (8, 4..9)] {
+    let area = |x, y, w, h| PixelRect { x, y, w, h };
+    let inside = area(0, 1, 6, 2);
+    for (height, area) in [
+        (5, inside),
+        (8, inside),
+        (8, area(0, 4, 6, 0)),
+        (8, area(0, 4, 6, 5)),
+        (8, area(-1, 4, 6, 2)),
+        (8, area(1, 4, 6, 2)),
+    ] {
         retained.pixels.fill(255);
-        retained.prepare_band(6, height, [0.0; 4], Some(band)).unwrap();
-        assert_eq!(retained.write_rows, 0..height);
+        retained.prepare_area(6, height, [0.0; 4], Some(area)).unwrap();
+        assert_eq!((retained.write_rows.clone(), retained.write_cols.clone()), (0..height, 0..6));
         assert!(retained.pixels.iter().all(|byte| *byte == 0));
     }
 }

@@ -1,63 +1,51 @@
-//! The one-row edit on the Windows CPU presenter: which rows it assembles and which scan lines it
-//! rewrites. Everything it cannot bound is assembled and composed whole.
+//! Which frames the Windows CPU presenter may bound, and the area of its retained buffer they
+//! rewrite. Everything it cannot bound is assembled and composed whole.
 //!
-//! The presenter clears a full-width band of scan lines and replays the frame clipped to it, so a
-//! row is safe to skip only when its ink stays clear of that band. The CPU compositor snaps glyph
-//! edges to whole pixels, so ink can land one scan line outside its record on either side.
+//! The planner decides what a change damages and which rows it assembles by the hardware path's
+//! rules. The presenter then clears one rectangle and replays the frame clipped to it, so a row is
+//! safe to skip only when its ink stays clear of that rectangle. The CPU compositor snaps glyph
+//! edges to whole pixels, so ink can land one pixel outside its record on any side.
 
 use super::*;
+#[cfg(any(windows, test))]
 use crate::cursor::RecolorBounds;
 
-/// Scan lines a glyph's snapped edge can land outside its outward-rounded ink.
+/// Pixels a glyph's snapped edge can land outside its outward-rounded ink.
 const SNAP_PX: i32 = 1;
 
-/// Whether the change is one edited row, with or without a cursor move, of the only pane: a live
-/// primary pane under no overlay, selection, copy mode or hovered link. A scroll at a fixed
-/// history length moves content between slots, so it dirties several rows and is not one.
-pub(super) fn is_single_row_edit(
-    change: ChangeClass,
-    previous: Option<&FrameKey>,
-    key: &FrameKey,
-    panes: &[PlannedPane],
-) -> bool {
+/// `rect` grown by `grow_px` on every side, within `surface`.
+fn grown(rect: PixelRect, grow_px: i32, surface: PixelRect) -> Option<PixelRect> {
+    PixelRect {
+        x: rect.x.saturating_sub(grow_px),
+        y: rect.y.saturating_sub(grow_px),
+        w: rect.w.saturating_add(2 * grow_px as u32),
+        h: rect.h.saturating_add(2 * grow_px as u32),
+    }
+    .intersect(surface)
+}
+
+/// Whether the CPU presenter takes a partial plan for `change`: edited rows, panes that scrolled
+/// with live output, or the cursor, while nothing else is drawn over the rows. Every other class
+/// repaints whole.
+pub(super) fn may_narrow(change: ChangeClass, previous: &FrameKey, key: &FrameKey) -> bool {
     !(change.full
         || change.focus
         || change.selection
         || change.scrollbar
-        || change.scroll
         || change.tab_band
         || change.status_band)
-        && !key.window.overlay_active
-        && key.window.copy_mode.is_none()
-        && key.window.selection.is_none()
-        && key.window.viewport_top_abs.is_none()
-        && key.window.hovered_url_cells.is_none()
-        && previous.is_some_and(|prior| prior.window.hovered_url_cells.is_none())
-        && matches!(panes, [pane] if !pane.is_alt && pane.is_active
-            && pane.row_count > 1 && pane.dirty_slots.len() == 1
-            && pane.view_top_abs == pane.scrollback_len && pane.full_clip.is_some())
+        && scroll::is_plain(&previous.window)
+        && scroll::is_plain(&key.window)
 }
 
-/// The scan lines `rect` covers across `surface`, grown by `grow_px` on either side.
-fn scan_lines(rect: PixelRect, grow_px: i32, surface: PixelRect) -> Option<PixelRect> {
-    let height_px = rect.h.saturating_add(2 * grow_px as u32);
-    let top_px = rect.y.saturating_sub(grow_px);
-    PixelRect { x: surface.x, y: top_px, w: surface.w, h: height_px }.intersect(surface)
-}
-
-/// The scan lines whose rows an edit bounded by `strip` assembles: the band it is expected to
-/// rewrite and the line beyond each edge a skipped row could still draw on. `None` assembles every
-/// row, when some clean row's ink is unknown or the lines cover the surface.
-pub(super) fn reach(
-    strip: PixelRect,
-    panes: &[PlannedPane],
-    surface: PixelRect,
-) -> Option<PixelRect> {
-    scan_lines(strip, 2 * SNAP_PX, surface)
-        .filter(|lines| *lines != surface && panes.iter().all(records_complete))
+/// The pixels whose rows a frame damaging `damage` assembles: the area it is expected to rewrite and
+/// the pixel beyond each edge a skipped row could still draw on.
+pub(super) fn reach(damage: PixelRect, surface: PixelRect) -> Option<PixelRect> {
+    grown(damage, 2 * SNAP_PX, surface)
 }
 
 /// What one assembly pass knows about the retained CPU frame and the rows it staged.
+#[cfg(any(windows, test))]
 pub(crate) struct SoftwareEvidence<'pass> {
     /// Committed records of the presented frame and this pass's staged ones.
     pub row_ink: &'pass crate::row_ink::RowInkTable,
@@ -68,30 +56,28 @@ pub(crate) struct SoftwareEvidence<'pass> {
     pub recolors: [RecolorBounds; 2],
 }
 
+#[cfg(any(windows, test))]
 impl FramePlan {
-    /// The scan lines the CPU presenter may rewrite for this assembled one-row edit, covering the
-    /// planned strip, the edited row's old and new ink and both cursor recolors, padded for pixel
-    /// snapping. `None` when the evidence does not bound the edit or a row this plan did not emit
-    /// can draw on those lines: a partial plan must then be assembled whole, and a full one
-    /// composed whole. A partial plan's damage becomes the band.
-    pub(crate) fn software_rows(
-        &mut self,
-        evidence: SoftwareEvidence<'_>,
-    ) -> Option<std::ops::Range<u32>> {
+    /// The pixels the CPU presenter may rewrite for this assembled pass: the planned damage, what
+    /// every changed row draws now and both cursor recolors, padded for pixel snapping. `None` when
+    /// the evidence does not bound the change or a row this plan did not emit can draw there: a
+    /// partial plan must then be assembled whole, and a full one composed whole. A partial plan's
+    /// damage becomes the area.
+    pub(crate) fn software_area(&mut self, evidence: SoftwareEvidence<'_>) -> Option<PixelRect> {
         let mut damage = self.software_damage.filter(|_| evidence.certified)?;
-        let pane = self.panes.first()?;
-        let ink = evidence.row_ink.software_edit_ink(
-            pane.id,
-            pane.view_top_abs,
-            *pane.dirty_slots.first()?,
-            &pane.emit_rows,
-            &pane.row_ink,
-        )?;
-        damage = crate::row_ink::union_non_empty(damage, ink);
+        let changed = |pane_id, slot| self.row_changed(pane_id, slot);
+        if !evidence.row_ink.clean_rows_match(changed) {
+            // When: clean_rows_match fails, a row without dirt draws other ink, so dirt bounds nothing.
+            return None;
+        }
+        if let Some(ink) = evidence.row_ink.staged_extent(changed) {
+            // A changed row can draw past the damage planned for it.
+            damage = crate::row_ink::union_non_empty(damage, ink);
+        }
         for bounds in evidence.recolors {
             match bounds {
                 RecolorBounds::Empty => {
-                    // When: bounds are Empty, the row strip alone covers the cursor.
+                    // When: bounds are Empty, the damage already covers the cursor.
                 }
                 RecolorBounds::Rect(rect) => damage = damage.union(rect),
                 RecolorBounds::Unbounded => {
@@ -100,27 +86,20 @@ impl FramePlan {
                 }
             }
         }
-        let band = scan_lines(damage, SNAP_PX, self.surface)?;
-        let drawable = scan_lines(band, SNAP_PX, self.surface)?;
-        if band.h >= self.surface.h || self.reaches_unemitted_ink(drawable) {
-            // When: the band covers the surface or `reaches_unemitted_ink`, clipping saves nothing or loses ink.
-            return None;
-        }
+        let area = grown(damage, SNAP_PX, self.surface)?;
         if self.mode == RenderMode::Partial {
-            // The frame rewrites exactly this band, whatever strip the plan started from.
-            self.damage = band;
+            // When: mode is Partial, only emitted rows can be redrawn, so the area must miss all others.
+            let drawable = grown(area, SNAP_PX, self.surface)?;
+            if self.reaches_unemitted_ink(drawable) {
+                // When: `reaches_unemitted_ink` holds, clearing the area would lose a skipped row's ink.
+                return None;
+            }
+            // The frame rewrites exactly this area, whatever damage the plan started from.
+            self.damage = area;
             self.damage_parts.clear();
-            self.damage_parts.push(band);
+            self.damage_parts.push(area);
         }
-        Some(band.y as u32..band.bottom() as u32)
-    }
-
-    /// Give up the edit's narrow plan before assembly: every row is assembled and every pixel
-    /// composed. Inline images need it, since a placement can depend on unrelated rows.
-    pub(crate) fn abandon_software_edit(&mut self) {
-        if self.software_damage.take().is_some() {
-            self.force_full();
-        }
+        Some(area)
     }
 }
 

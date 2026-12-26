@@ -5,7 +5,7 @@
 //! background. Failures after a partial plan (an acquisition retry, an atlas change during
 //! assembly, a submission that fails after the retained draw) commit nothing, keep the dirt, clear
 //! the key and retry as a `Full` frame. The row-ink table grows with a 2,000-row pane and releases
-//! its records when the pane shrinks or closes, and a degraded frame narrows only for a one-row edit. A pane
+//! its records when the pane shrinks or closes, and a degraded frame narrows for edited rows, scrolled panes and the cursor. A pane
 //! scrolling among still ones, through growing and full history, keeps their pixels and equals a
 //! renderer that repaints everything.
 //!
@@ -728,7 +728,7 @@ fn run_cases(active: &ActiveEventLoop) -> Result<(), String> {
     settle_fallback(&mut renderer, &layout)?;
     let mut failures = Vec::new();
     // Recovery rebinds the device and degrading switches presenters, so those run last.
-    let cases: [(&str, Case); 15] = [
+    let cases: [(&str, Case); 16] = [
         ("pixel parity", pixel_parity),
         ("a scrolling pane repaints alone", scrolling_pane_repaints_alone),
         ("emission and upload", emission_and_upload_shrink),
@@ -743,7 +743,8 @@ fn run_cases(active: &ActiveEventLoop) -> Result<(), String> {
         ("moved strip routes until presented", moved_strip_routes_until_presented),
         ("strip rasterizes anew after size changes", strip_rasterizes_anew_after_size_changes),
         ("submission failure", submission_failure),
-        ("degraded narrows only a one-row edit", degraded_narrows_only_a_one_row_edit),
+        ("degraded frames rewrite only what changed", degraded_frames_rewrite_what_changed),
+        ("degraded panes match a whole repaint", degraded_panes_match_a_whole_repaint),
     ];
     for (name, case) in cases {
         if let Err(error) = case(&mut renderer, &layout, active) {
@@ -932,7 +933,7 @@ fn a_generation_change_before_the_narrow_frame_fails_by_name() {
 
 /// Partial assembly on a real wgpu renderer: narrowed frames equal full repaints, failures after
 /// a partial plan commit nothing and retry Full, ink records grow and shrink with the pane, and a
-/// degraded frame narrows only for a one-row edit.
+/// degraded frame narrows for edited rows, scrolled panes and the cursor.
 #[cfg(target_os = "windows")]
 #[test]
 fn windows_partial_assembly_on_a_real_renderer() {
@@ -956,6 +957,7 @@ use parity::parity_cases;
 use parity::post_assembly_fallback;
 #[path = "support/windows_partial_assembly_scroll.rs"]
 mod scroll;
+use scroll::degraded_panes_match_a_whole_repaint;
 use scroll::scrolling_pane_repaints_alone;
 #[path = "support/windows_partial_assembly_failures.rs"]
 mod failures;
@@ -969,7 +971,7 @@ use strip::moved_strip_routes_until_presented;
 use strip::strip_rasterizes_anew_after_size_changes;
 #[path = "support/windows_partial_assembly_rows.rs"]
 mod rows;
-use rows::degraded_narrows_only_a_one_row_edit;
+use rows::degraded_frames_rewrite_what_changed;
 use rows::error_exits_discard_staged_keys;
 use rows::gdi_warm_and_cold_frames_match;
 use rows::row_ink_grows_and_shrinks;

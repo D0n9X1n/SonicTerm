@@ -13,6 +13,7 @@ pub(in crate::core) fn fallback_facts() -> FrameFacts {
         vertical_ink_pad: 0.0,
         scrollbar_mode: ScrollbarMode::Never,
         degraded: false,
+        cpu_retained: true,
         tab_bar_top: None,
         status_band: None,
         scale: 1.0,
@@ -435,6 +436,7 @@ pub(in crate::core) fn policy_plan(
         vertical_ink_pad,
         scrollbar_mode: ScrollbarMode::Never,
         degraded: false,
+        cpu_retained: true,
         tab_bar_top: None,
         status_band: None,
         scale: 1.0,
@@ -742,7 +744,7 @@ impl FallbackFixture {
             recolor: crate::cursor::RecolorRecord::default(),
             tab_ink: crate::cursor::RecolorBounds::Empty,
             #[cfg(windows)]
-            software_rows: None,
+            software_area: None,
         }))
     }
 }

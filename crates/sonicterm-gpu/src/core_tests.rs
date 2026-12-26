@@ -12,6 +12,7 @@ pub(super) fn revision_plan(id: u64, revision: u64) -> FramePlan {
             vertical_ink_pad: 0.0,
             scrollbar_mode: ScrollbarMode::Never,
             degraded: false,
+            cpu_retained: true,
             tab_bar_top: None,
             status_band: None,
             scale: 1.0,

@@ -1152,7 +1152,7 @@ compile until it has a class.
 
 A scroll stays a scroll only when nothing drawn over the rows or anchored to them
 exists. An active overlay, a selection, copy mode, a hovered link, a scrolled-back
-active view, inline images in the scrolled pane, the degraded path, a missing ink
+active view, inline images in the scrolled pane, the degraded wgpu path, a missing ink
 record of that pane, or any full-class change in the same frame makes it full. So
 does a frame in which every drawn pane scrolled, since no still pane's pixels are
 left to keep; a window with one pane therefore repaints whole when it scrolls. A
@@ -1191,9 +1191,9 @@ Some changes stay whole-surface or whole-pane:
   row damages the whole alternate-screen pane, so the frame of the move does; the glide
   frames that follow it do not;
 - degraded plans keep whole-surface damage, except that Windows GDI assembles and
-  rewrites only a band of scan lines for a
-  [single-row edit](Rendering-Modes#windows-cpu-presentation), even when the
-  cursor moves. The first frame always paints the whole surface.
+  rewrites only the changed area for
+  [edited rows, a scrolled pane and the cursor](Rendering-Modes#windows-cpu-presentation).
+  The first frame always paints the whole surface.
 
 Classes changed in one frame union into the single damage rectangle, so a tab-band
 and a cursor change also repaint everything between them. The
@@ -1221,13 +1221,13 @@ staged during assembly and committed only when the frame presents, and it is
 trusted only while the slot still shows the same absolute row with the same
 content stamp; a clean visible row with no valid record makes the frame `Full`,
 except in a scrolled pane, whose rows are all assembled. A changed row's glyphs can
-overhang its pane, so on the hardware path the damage also covers what each changed
+overhang its pane, so the damage also covers what each changed
 row last presented. After assembly the new ink of changed rows, the recolor and the tab-title widening can still grow the damage; if
 the final damage reaches the record of a row the frame did not assemble, the
 frame is assembled again as `Full` in the same render call and counted once in
 `partial_fallbacks`. On the hardware path that frame repaints the whole surface, as
 does one whose changed row has no committed record: what it drew before is then
-unknown. The Windows CPU presenter still rewrites only the scan lines it can prove.
+unknown. The Windows CPU presenter still rewrites only the area it can prove.
 
 A presented `Partial` frame acknowledges, per pane, only the dirty live rows
 whose slot it assembled; a `Full` frame, and either frame for a scrolled pane,
