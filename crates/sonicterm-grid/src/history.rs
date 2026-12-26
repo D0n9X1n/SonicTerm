@@ -193,8 +193,10 @@ impl History {
     /// Pack the row at `index`, or widen `skipped` to it while a view reads it.
     fn pack_or_skip(&mut self, index: usize) {
         if !self.pack_row(index) {
-            let start = if self.skipped.is_empty() { index } else { self.skipped.start.min(index) };
-            self.skipped = start..self.skipped.end.max(index + 1);
+            // An empty span starts at the first row skipped; its own start means nothing.
+            let start = (!self.skipped.is_empty()).then_some(self.skipped.start);
+            self.skipped =
+                start.map_or(index, |start| start.min(index))..self.skipped.end.max(index + 1);
         }
     }
 
