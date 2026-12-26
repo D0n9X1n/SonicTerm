@@ -22,6 +22,7 @@ pub(super) fn spawn_writer_thread(
         .name("sonic-pty-writer".into())
         .spawn(move || {
             let _active = ActivePtyIoThread::enter();
+            crate::enter_interactive_thread();
             let mut last_was_reply = false;
             let mut reply_wake = replies.wake.clone();
             let sensitive = replies.sensitive.clone();

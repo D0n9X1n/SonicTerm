@@ -18,8 +18,8 @@ const MAX_GATHER_BYTES: usize = 64 * 1024;
 /// buffer refills it within a few; one that paused costs only microseconds.
 const MAX_EMPTY_READS: usize = 48;
 
-/// Wait until `descriptor` reports one of `events`, a hangup or an error.
-fn wait_for(descriptor: &impl AsRawFd, events: libc::c_short) -> io::Result<()> {
+/// Wait until `descriptor` reports one of `events`, a hangup or an error, and return what it reported.
+fn wait_for(descriptor: &impl AsRawFd, events: libc::c_short) -> io::Result<libc::c_short> {
     let mut entry = libc::pollfd { fd: descriptor.as_raw_fd(), events, revents: 0 };
     loop {
         let ready =
@@ -27,7 +27,7 @@ fn wait_for(descriptor: &impl AsRawFd, events: libc::c_short) -> io::Result<()> 
             unsafe { libc::poll(&raw mut entry, 1, -1) };
         if ready >= 0 {
             // When: ready is not negative, an event, a hangup or an error is there to be read.
-            return Ok(());
+            return Ok(entry.revents);
         }
         let error = io::Error::last_os_error();
         if error.kind() != io::ErrorKind::Interrupted {
@@ -144,11 +144,17 @@ impl WaitingWriter {
 
 impl Write for WaitingWriter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let mut hung_up = false;
         loop {
             match self.0.write(bytes) {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    // The terminal is full; its reader making room, or a hangup, ends the wait.
-                    wait_for(&self.0, libc::POLLOUT)?;
+                    // When: error is WouldBlock, the terminal is full; room or a hangup ends the wait.
+                    if hung_up {
+                        // When: hung_up is set and there is still no room, no one is left to make any.
+                        return Err(io::Error::from_raw_os_error(libc::EIO));
+                    }
+                    let reported = wait_for(&self.0, libc::POLLOUT)?;
+                    hung_up = reported & libc::POLLOUT == 0;
                 }
                 result => {
                     // When: result is a count or any other error, write_all owns what follows.

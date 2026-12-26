@@ -22,7 +22,9 @@ pub mod pty;
 pub mod pty_backend_feasibility;
 mod reply_spill_pool;
 mod reply_spool;
+mod thread_priority;
 pub use input_observer::InputSubscription;
+pub use thread_priority::enter_interactive_thread;
 
 pub use reply_spill_pool::{SpillPool, PROCESS_SPILL_BUDGET_BYTES};
 pub use reply_spool::{

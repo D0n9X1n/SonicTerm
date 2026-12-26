@@ -40,6 +40,7 @@ fn spawn_reader_thread_with(
         .name("sonic-pty-reader".into())
         .spawn(move || {
             let _active = ActivePtyIoThread::enter();
+            crate::enter_interactive_thread();
             // 64 KiB ring. We `split_to` the filled prefix into a `Bytes`
             // (refcounted view into the same allocation) on each read and
             // send it downstream. Once consumers drop their `Bytes`, the
