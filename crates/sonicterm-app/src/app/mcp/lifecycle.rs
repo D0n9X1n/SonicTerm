@@ -2,17 +2,22 @@
 //! answering the requests connection threads queue for the event loop.
 
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 
-use sonicterm_cfg::config::{McpConfig, McpControl, McpRead};
+use sonicterm_cfg::config::{McpConfig, McpRead};
 use sonicterm_resource::CommittedReservation;
 use sonicterm_types::{OwnerKind, ResourceAmount, ResourceClass};
+use winit::event_loop::EventLoopProxy;
 
-use super::{LoopCall, LoopReply, LoopRequest, McpShared, PaneEntry, PaneMetadata, TabTitle};
+use sonicterm_mcp_server::dispatch::{clock_now, drain_budget, drain_within};
+use sonicterm_mcp_server::{
+    inspect, start_listener, EndpointGuard, EventSink, LoopCall, LoopEvent, LoopReply, LoopRequest,
+    McpShared, PaneEntry, PaneMetadata, TabTitle,
+};
+
 use crate::app::owners::{tracking_only_owner_limits, OwnerGuard};
-use crate::app::{App, CopyModeState, WindowId};
+use crate::app::{App, CopyModeState, UserEvent, WindowId};
 
 /// A running control server: its shared state, its endpoint and the config it runs with.
 pub(crate) struct McpServer {
@@ -22,7 +27,7 @@ pub(crate) struct McpServer {
     pub(crate) endpoint: String,
     /// Removes the endpoint's file when the server is dropped; `None` in tests that bind nothing.
     /// Held only for its drop.
-    pub(crate) _endpoint_guard: Option<super::EndpointGuard>,
+    pub(crate) _endpoint_guard: Option<EndpointGuard>,
     /// The `[mcp]` values the server runs with.
     pub(crate) config: McpConfig,
     /// Connection buffers charged to `owner`; declared first so they are released before it.
@@ -47,9 +52,27 @@ impl Drop for McpServer {
     }
 }
 
-/// The config spelling of a control level.
-pub(crate) fn control_name(control: McpControl) -> &'static str {
-    control.as_str()
+/// Posts the server's events through `proxy`, as the App's own user events.
+fn event_sink(proxy: EventLoopProxy<UserEvent>) -> EventSink {
+    Box::new(move |event| proxy.send_event(user_event(event)).is_ok())
+}
+
+/// A sink that puts the App's events on `events`, so a headless test sees what the server posts;
+/// a full or closed channel refuses the event as a stopped event loop would.
+#[cfg(test)]
+pub(crate) fn sink_to(events: std::sync::mpsc::SyncSender<UserEvent>) -> EventSink {
+    Box::new(move |event| events.try_send(user_event(event)).is_ok())
+}
+
+/// The App's event for one of the server's.
+pub(crate) fn user_event(event: LoopEvent) -> UserEvent {
+    match event {
+        LoopEvent::RequestWaiting => UserEvent::McpRequest,
+        LoopEvent::PointerDue => UserEvent::McpPointer,
+        LoopEvent::LocalViewReleased { pane_id, ticket } => {
+            UserEvent::LocalViewReleased { pane_id, ticket }
+        }
+    }
 }
 
 impl App {
@@ -105,12 +128,12 @@ impl App {
             );
             return;
         }
-        let shared = McpShared::new(wanted.control, self.event_loop_proxy.clone());
+        let shared = McpShared::new(wanted.control, self.event_loop_proxy.clone().map(event_sink));
         shared.set_read(wanted.read());
         shared.set_agent_scope(wanted.isolation, wanted.create_anchor);
         shared.set_program_status_text(wanted.program_status_text);
         shared.set_connection_limit(wanted.max_connections());
-        match super::start_listener(&shared) {
+        match start_listener(&shared) {
             Ok((endpoint, guard)) => {
                 tracing::info!(target: "mcp", control = wanted.control.as_str(), "control server started");
                 let owner = self.register_mcp_owner();
@@ -174,7 +197,6 @@ impl App {
 
     /// Charge what every connection holds now to the `Mcp` owner. Runs with the retention sample,
     /// so the figure lags by at most one interval, like every other charge.
-    // Ordering: connections Acquire reads the live count; it is a sampled gauge.
     pub(crate) fn charge_mcp_connections(&mut self) {
         if let Some(shared) =
             self.services.mcp_server.as_ref().map(|server| Arc::clone(&server.shared))
@@ -194,8 +216,7 @@ impl App {
             bytes: usize::try_from(server.shared.buffered())
                 .unwrap_or(usize::MAX)
                 .saturating_add(server.shared.sessions.taps.bytes()),
-            items: usize::try_from(server.shared.connections.load(Ordering::Acquire))
-                .unwrap_or(usize::MAX),
+            items: usize::try_from(server.shared.connection_count()).unwrap_or(usize::MAX),
         };
         crate::app::retention::charge_classes(
             &self.governor,
@@ -220,42 +241,31 @@ impl App {
         };
         // The drain yields after its budget, so input events interleave with many agents' calls;
         // what it did not reach goes back ahead of anything that arrived meanwhile.
-        let budget = super::dispatch::drain_budget();
+        let budget = drain_budget();
         let requests = shared.take_requests();
-        let rest = super::dispatch::drain_within(
-            requests,
-            budget,
-            super::dispatch::clock_now,
-            |request| {
-                if let LoopCall::Screenshot { .. } = request.call {
-                    // When: the Screenshot request needs a fresh frame, transfer its sender without blocking the drain.
-                    self.begin_capture(&shared, request);
-                    return;
-                }
-                if let LoopCall::SendMouse { pane_id, .. } = request.call {
-                    // When: SendMouse requires native callbacks, transfer its one-shot sender to the pointer wake.
-                    super::mouse::queue(self, &shared, request, pane_id);
-                    return;
-                }
-                let reply = self.answer_mcp_request(&shared, &request);
-                // A full or disconnected reply channel means the waiter already gave up.
-                let _ = request.reply.try_send(reply);
-                // The handled request drops here, so a notice's slot frees once; a re-queued one keeps it.
-            },
-        );
+        let rest = drain_within(requests, budget, clock_now, |request| {
+            if let LoopCall::Screenshot { .. } = request.call {
+                // When: the Screenshot request needs a fresh frame, transfer its sender without blocking the drain.
+                self.begin_capture(&shared, request);
+                return;
+            }
+            if let LoopCall::SendMouse { pane_id, .. } = request.call {
+                // When: SendMouse requires native callbacks, transfer its one-shot sender to the pointer wake.
+                super::mouse::queue(self, &shared, request, pane_id);
+                return;
+            }
+            let reply = self.answer_mcp_request(&shared, &request);
+            // A full or disconnected reply channel means the waiter already gave up.
+            let _ = request.reply.try_send(reply);
+            // The handled request drops here, so a notice's slot frees once; a re-queued one keeps it.
+        });
         shared.requeue_front(rest);
     }
 
     /// Recheck a request against the server's current state, then do its work.
-    // Ordering: Acquire on `closed` and `generation` pairs with their writers' Release stores.
     fn answer_mcp_request(&mut self, shared: &McpShared, request: &LoopRequest) -> LoopReply {
-        if request.closed.load(Ordering::Acquire)
-            || shared.is_stopped()
-            || shared.generation.load(Ordering::Acquire) != request.generation
-            || Instant::now() >= request.deadline
-        {
-            // When: the client is `closed`, the server stopped or changed `generation`, or the
-            // `deadline` passed, the request is dropped unrun.
+        if request.revoked(shared) || Instant::now() >= request.deadline {
+            // When: the request was `revoked` or its `deadline` passed, it is dropped unrun.
             return LoopReply::Refused("revoked", "the request was dropped before it ran".into());
         }
         if !request.claim.start() {
@@ -345,7 +355,7 @@ impl App {
                 Some(entry) if readable(&entry) => match &request.call {
                     LoopCall::Inspect { .. } => {
                         let pane = self.registry.pane(*pane_id).expect("resolved pane");
-                        LoopReply::Inspection(Box::new(super::inspect::Target {
+                        LoopReply::Inspection(Box::new(inspect::Target {
                             entry,
                             images: pane.inline_images.clone(),
                             shape: self.config.terminal.cursor_shape.as_str(),
@@ -353,7 +363,7 @@ impl App {
                         }))
                     }
                     LoopCall::Tap { action, .. } => {
-                        super::io_tap::on_loop(self, shared, request, entry, action)
+                        super::io_tap::apply(self, shared, request, entry, action)
                     }
                     _ => LoopReply::Pane(entry),
                 },

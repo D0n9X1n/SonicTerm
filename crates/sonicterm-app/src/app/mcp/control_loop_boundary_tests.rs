@@ -14,13 +14,14 @@ use serde_json::{json, Value};
 use sonicterm_cfg::config::{Config, McpConfig, McpControl};
 use sonicterm_cfg::keymap::Keymap;
 use sonicterm_cfg::theme::Theme;
+use sonicterm_mcp_server::test_support::{tool_table, Caller};
+use sonicterm_mcp_server::{CallScope, McpShared};
 use sonicterm_ui::copy_mode::CopyModeState;
 use sonicterm_vt::vt::CaptureStagingPool;
 
 use super::*;
 use crate::app::input_dispatch::PtyInputSource;
 use crate::app::mcp::lifecycle::McpServer;
-use crate::app::mcp::{tools_read, CallScope, Caller, McpShared};
 use crate::app::media::InlineMediaPool;
 
 /// A headless app with private pools.
@@ -73,10 +74,10 @@ fn call_through_loop_within(
     let worker_shared = Arc::clone(shared);
     let params = json!({ "name": name, "arguments": arguments });
     let worker = std::thread::spawn(move || {
-        crate::app::mcp::reply_budget::REPLY_LIMIT_OVERRIDE.set(limit_bytes);
+        sonicterm_mcp_server::test_support::reply_budget::REPLY_LIMIT_OVERRIDE.set(limit_bytes);
         let scope = CallScope::admit(&worker_shared, &Arc::new(AtomicBool::new(false)));
         let caller = Caller { self_pane: None, client: None, initialized: true };
-        tools_read::call(&worker_shared, &caller, &params, &scope)
+        tool_table::call(&worker_shared, &caller, &params, &scope)
     });
     let deadline = Instant::now() + Duration::from_secs(20);
     while !worker.is_finished() {
@@ -221,25 +222,10 @@ fn only_typing_stamps_the_pane_and_only_the_first_is_kept() {
     assert_eq!(stamp.load(Ordering::SeqCst), first, "the first typing is kept");
     app.write_agent_input(pane_id, b"c".to_vec(), PtyInputSource::AgentRun).unwrap();
     assert_eq!(stamp.load(Ordering::SeqCst), first, "the agent's own command is not typing");
-    assert!(crate::app::mcp::run::typing_stamp(before) <= first, "stamped at admission");
-}
-
-/// A stamp claimed for a write that is then refused is taken back, unless a run reset it first.
-#[test]
-fn a_refused_write_takes_its_typing_stamp_back() {
-    use crate::app::mcp::run::{claim_typing_stamp, release_typing_stamp};
-    let stamp = std::sync::atomic::AtomicU64::new(0);
-    let at = Instant::now();
-    assert!(claim_typing_stamp(&stamp, at));
-    assert!(!claim_typing_stamp(&stamp, at + Duration::from_millis(1)), "the first is kept");
-    release_typing_stamp(&stamp, at);
-    assert_eq!(stamp.load(Ordering::SeqCst), 0);
-    assert!(claim_typing_stamp(&stamp, at));
-    stamp.store(0, Ordering::SeqCst);
-    let later = at + Duration::from_millis(3);
-    assert!(claim_typing_stamp(&stamp, later));
-    release_typing_stamp(&stamp, at);
-    assert_ne!(stamp.load(Ordering::SeqCst), 0, "another write's stamp is left alone");
+    assert!(
+        sonicterm_mcp_server::test_support::typing_stamp(before) <= first,
+        "stamped at admission"
+    );
 }
 
 /// Closing the only pane of a child window's last tab closes the tab and reaps the window; the
@@ -655,7 +641,7 @@ fn list_panes_bounds_program_status_by_its_own_sublimit() {
 /// and the omission makes the reply `partial`.
 #[test]
 fn list_panes_charges_every_cwd_to_the_reply_budget() {
-    use crate::app::mcp::jsonrpc::{response, MAX_LINE_BYTES};
+    use sonicterm_mcp_server::test_support::jsonrpc::{response, MAX_LINE_BYTES};
     let mut app = app();
     // Each directory serializes to about 14 KiB, so 80 of them would pass 1 MiB on their own.
     let directory = format!("/{}", "d".repeat(14 * 1024));

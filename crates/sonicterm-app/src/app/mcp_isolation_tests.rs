@@ -3,6 +3,7 @@
 //! drive or read the other's panes, under `"shared"` it can, `list_panes` names each pane's
 //! owner from the caller's side, and a pane outlives its session as `orphaned`.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -11,9 +12,12 @@ use sonicterm_cfg::config::{
 };
 use sonicterm_cfg::keymap::Keymap;
 use sonicterm_cfg::theme::Theme;
+use sonicterm_mcp_server::test_support::{
+    connection, spawn_connection, tool, Client, ScopeInternals, SessionInternals, SharedInternals,
+};
+use sonicterm_mcp_server::{CallScope, LoopCall, LoopReply, McpShared};
 
 use super::mcp_read_scope_tests::{exchange, refusal};
-use super::mcp_tests::{connection, tool, Client};
 use super::*;
 use crate::app::App;
 
@@ -158,7 +162,7 @@ fn create_anchor_agent_refuses_the_users_pane_as_anchor() {
 /// Wait until `shared` serves `count` connections, so a hang-up has fully ended its session.
 fn wait_for_connections(shared: &McpShared, count: u64) {
     let deadline = Instant::now() + Duration::from_secs(5);
-    while shared.connections.load(std::sync::atomic::Ordering::Acquire) > count {
+    while shared.connections() > count {
         assert!(Instant::now() < deadline, "the connection ended");
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -172,22 +176,16 @@ fn a_create_from_a_closed_connection_creates_nothing() {
         two_agents(McpIsolation::Shared, McpCreateAnchor::Any);
     let session = shared.sessions.open();
     let closed = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let (reply, answer) = std::sync::mpsc::sync_channel(1);
     let panes_before =
         app.registry.windows.values().map(|window| window.panes.len()).sum::<usize>();
-    shared.inbox.lock().push(LoopRequest {
-        call: LoopCall::CreatePane {
-            anchor: user,
-            placement: crate::app::pane_target::Placement::Tab,
-            launch: Default::default(),
-        },
-        generation: shared.generation.load(std::sync::atomic::Ordering::Acquire),
-        deadline: Instant::now() + Duration::from_secs(5),
-        closed,
-        session,
-        claim: crate::app::mcp::RequestClaim::default(),
-        reply,
-    });
+    let create = LoopCall::CreatePane {
+        anchor: user,
+        placement: crate::app::pane_target::Placement::Tab,
+        launch: Default::default(),
+    };
+    let (request, answer) = CallScope::at(shared.generation(), closed, session)
+        .request(create, Instant::now() + Duration::from_secs(5));
+    shared.queue(request);
     shared.sessions.close(session);
     app.drain_mcp_requests();
     assert!(matches!(answer.try_recv(), Ok(LoopReply::Refused("revoked", _))));
@@ -227,9 +225,10 @@ fn a_disconnect_during_a_create_leaves_an_orphaned_pane() {
     let (refused, _second) = send(&mut app, second, created.pane_id);
     assert_eq!(refused.as_deref(), Some("out_of_scope"));
     // The ownership view a "shared" reader would get names it orphaned.
-    let live = |id| shared.sessions.contains(id);
-    let view =
-        agents::OwnerView::of(agents::PaneOwner::Agent(session), shared.sessions.open(), live);
-    assert_eq!(view, agents::OwnerView::Orphaned);
+    let owner = agents::PaneOwner::Agent(session);
+    assert_eq!(
+        sonicterm_mcp_server::test_support::owner_view(&shared, owner, shared.sessions.open()),
+        "orphaned"
+    );
     shared.stop();
 }

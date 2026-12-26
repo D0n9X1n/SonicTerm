@@ -1,6 +1,7 @@
 //! Synchronized-output publication, batch coalescing and redraw delivery.
 
 use super::*;
+use crate::app::pane_signal::InputFlush;
 
 #[cfg(test)]
 thread_local! {

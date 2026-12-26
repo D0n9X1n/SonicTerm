@@ -133,7 +133,7 @@ fn pty_resize_failure_leaves_grid_resized_as_today() {
 /// Windows B moved up with its discarded rows, and Windows' plain clip cut B's row.
 #[test]
 fn pty_resize_failure_keeps_a_no_history_draft_refused() {
-    use crate::app::mcp::{control_loop::Refusal, run::check_prompt};
+    use sonicterm_mcp_server::{run::check_prompt, Refusal};
     let (pane, calls, _fail) = pane_with_failing_resize();
     let parser = pane.parser.clone();
     let output: String = (0..20).map(|line| format!("o{line}\r\n")).collect();
@@ -159,7 +159,7 @@ fn pty_resize_failure_keeps_a_no_history_draft_refused() {
 /// its tail must refuse readiness before the failed PTY operation, on both host resize paths.
 #[test]
 fn failed_native_resize_cannot_authorize_a_clipped_draft() {
-    use crate::app::mcp::{control_loop::Refusal, run::check_prompt};
+    use sonicterm_mcp_server::{run::check_prompt, Refusal};
     let (pane, calls, _fail) = pane_with_failing_resize();
     let parser = pane.parser.clone();
     {

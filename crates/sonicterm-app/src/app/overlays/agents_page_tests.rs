@@ -4,6 +4,8 @@
 //! already left is a no-op, Disconnect all ends every live session, the page also opens with the
 //! server off, and it attaches to the child window it was opened from.
 
+use sonicterm_mcp_server::test_support::SessionInternals;
+use sonicterm_mcp_server::test_support::SharedInternals;
 use std::sync::Arc;
 
 use sonicterm_cfg::config::{Config, McpConfig, McpControl, McpRead};
@@ -13,8 +15,9 @@ use sonicterm_ui::command_palette::{AgentRowKind as Kind, CommandPaletteMode, Co
 use winit::keyboard::{Key, NamedKey};
 
 use crate::app::mcp::agents::PaneOwner;
-use crate::app::mcp::{McpServer, McpShared};
+use crate::app::mcp::McpServer;
 use crate::app::App;
+use sonicterm_mcp_server::McpShared;
 
 /// An App with one user pane and a running server at `control = "agent"` and `read = "agent"`.
 fn app_with_server() -> (App, Arc<McpShared>, u64) {
@@ -147,7 +150,7 @@ fn enter_confirms_and_cancel_changes_nothing() {
     assert_eq!(shared.sessions.is_closed(chosen), Some(true));
     assert_eq!(shared.sessions.is_closed(other), Some(false), "only the chosen agent");
     assert_eq!(shown(&app).as_deref(), Some("Disconnected claude"));
-    assert!(shared.inbox.lock().is_empty(), "no separate departure notice is queued");
+    assert!(shared.queued() == 0, "no separate departure notice is queued");
     shared.stop();
 }
 

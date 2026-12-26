@@ -6,6 +6,7 @@ use std::sync::Weak;
 #[cfg(test)]
 use super::pane_publication::ViewKey;
 use super::pane_publication::{PaneView, ViewRequest};
+use super::pane_signal::InputFlush;
 use super::spawn_pane::SYNC_OUTPUT_TIMEOUT;
 use super::*;
 

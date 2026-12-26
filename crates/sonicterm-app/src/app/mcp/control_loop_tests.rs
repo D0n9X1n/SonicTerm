@@ -4,6 +4,7 @@
 
 use std::sync::atomic::Ordering;
 
+use serde_json::Value;
 use sonicterm_cfg::config::{Config, McpControl};
 use sonicterm_cfg::keymap::Keymap;
 use sonicterm_cfg::theme::Theme;
@@ -11,7 +12,6 @@ use sonicterm_ui::copy_mode::CopyModeState;
 use sonicterm_vt::vt::CaptureStagingPool;
 
 use super::*;
-use crate::app::mcp::keys;
 use crate::app::media::InlineMediaPool;
 use crate::app::pane_target::Placement;
 
@@ -133,7 +133,9 @@ fn send_text_refuses_an_embedded_paste_guard() {
 #[test]
 fn send_keys_follow_the_pane_modes() {
     let (mut app, _user, agent) = app_with_user_and_agent_panes();
-    let keys = keys::parse_keys(&["Up".to_owned(), "Ctrl+C".to_owned()]).unwrap();
+    let keys =
+        sonicterm_mcp_server::test_support::parse_keys(&["Up".to_owned(), "Ctrl+C".to_owned()])
+            .unwrap();
     app.mcp_send_keys(McpControl::Agent.into(), agent, &keys);
     assert_eq!(written(&app, agent), b"\x1b[A\x03");
     app.testing.test_pty_writes.lock().clear();
@@ -155,7 +157,7 @@ fn a_run_reservation_refuses_other_agent_writes() {
         refusal(&app.mcp_send_text(McpControl::Agent.into(), agent, "x", false)),
         Some("busy")
     );
-    let keys = keys::parse_keys(&["Enter".to_owned()]).unwrap();
+    let keys = sonicterm_mcp_server::test_support::parse_keys(&["Enter".to_owned()]).unwrap();
     assert_eq!(refusal(&app.mcp_send_keys(McpControl::Agent.into(), agent, &keys)), Some("busy"));
     assert!(written(&app, agent).is_empty());
 }
@@ -212,4 +214,47 @@ fn close_pane_closes_exactly_what_it_names() {
     assert_eq!(app.main().unwrap().tab_states.len(), 1, "a sole leaf closes its tab");
     assert_eq!(refusal(&app.mcp_close_pane(McpControl::Any.into(), user)), Some("last_tab"));
     assert!(app.main().unwrap().panes.contains_key(&user));
+}
+
+/// `list_panes` reports both panes of a split under the tab's one displayed label (`tab_title`,
+/// after the active pane's OSC 1) and each pane's own OSC 1 request (`icon_title`, `null` when it
+/// sent none), while `title` stays the OSC 0/2 title.
+#[test]
+fn list_panes_reports_the_tab_label_and_each_panes_icon_title() {
+    use sonicterm_cfg::{config::Config, keymap::Keymap, theme::Theme};
+    use sonicterm_mcp_server::test_support::pane_summary;
+    let mut app = crate::app::App::new(Theme::default(), Config::default(), Keymap::default());
+    let named = app.__test_seed_tab("main");
+    app.__test_set_main_pane_viewport(
+        sonicterm_ui::pane::Rect::new(0.0, 0.0, 800.0, 240.0),
+        10.0,
+        10.0,
+    );
+    app.__test_split_active_right();
+    let window = app.main_mut().expect("main window");
+    let other = window.tab_states[0].active_pane;
+    assert_ne!(other, named, "precondition: the split's new pane is active");
+    window.panes[&named].parser.lock().advance(b"\x1b]1;alpha\x07\x1b]2;window title\x07");
+    window.tab_states[0].active_pane = named;
+    let crate::app::WindowState { tabs, panes, .. } = window;
+    let parser = panes[&named].parser.lock();
+    crate::app::refresh_active_tab_title(tabs, named, &panes[&named], &parser, 0);
+    drop(parser);
+    let label = tabs.active().expect("one tab").title.clone();
+    let listed: Vec<Value> = app.mcp_pane_entries().iter().map(pane_summary).collect();
+    let summary = |pane_id: u64| {
+        let wanted = pane_id.to_string();
+        listed
+            .iter()
+            .find(|pane| pane["pane_id"].as_str() == Some(&wanted))
+            .expect("listed")
+            .clone()
+    };
+    for pane_id in [named, other] {
+        assert_eq!(summary(pane_id)["tab_title"], label.as_str(), "pane {pane_id}");
+    }
+    assert!(label.ends_with(" alpha"), "{label}");
+    assert_eq!(summary(named)["icon_title"], "alpha");
+    assert_eq!(summary(named)["title"], "window title");
+    assert_eq!(summary(other)["icon_title"], Value::Null);
 }

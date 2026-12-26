@@ -3,13 +3,15 @@
 //! panes with their handles, and stale, late or orphaned requests are dropped unrun.
 
 use std::collections::HashMap;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::sync_channel;
 use std::time::Duration;
 
-use sonicterm_cfg::config::Config;
+use sonicterm_cfg::config::{Config, McpControl};
 use sonicterm_cfg::keymap::Keymap;
 use sonicterm_cfg::theme::Theme;
+use sonicterm_mcp_server::test_support::{EntryInternals, ScopeInternals, SharedInternals};
+use sonicterm_mcp_server::CallScope;
 use sonicterm_vt::vt::CaptureStagingPool;
 
 use super::*;
@@ -31,7 +33,7 @@ fn local_view_fixture(
     let pane_id = app.__test_seed_tab("held");
     let shared = install_server(&mut app, enabled(McpControl::Agent));
     let (send, events) = sync_channel(capacity);
-    shared.events.set(send).unwrap();
+    shared.set_event_sink(sink_to(send));
     (app, pane_id, shared, events)
 }
 
@@ -46,7 +48,7 @@ fn local_view_wakes_after_the_last_mcp_reader_releases() {
     let (release, proceed) = sync_channel(1);
     let reader = entry.clone();
     let task = std::thread::spawn(move || {
-        let _guard = reader.try_parser_for(super::super::read::PARSER_WAIT).unwrap();
+        let _guard = reader.try_parser_for(sonicterm_mcp_server::PARSER_WAIT).unwrap();
         entered.send(()).unwrap();
         proceed.recv_timeout(Duration::from_secs(5)).unwrap();
     });
@@ -160,7 +162,7 @@ fn local_view_release_respects_hide_close_and_reused_pane_ids() {
     drop(held);
     let stale = local_ticket(events.try_recv().unwrap(), pane_id);
     let replacement = crate::app::PaneState::new_with_media_pool(
-        crate::app::mcp::test_entry(80, 24, 100).parser,
+        sonicterm_mcp_server::test_support::test_entry(80, 24, 100).parser,
         None,
         &app.inline_media_pool,
     );
@@ -208,12 +210,12 @@ fn local_view_refused_send_does_not_strand_the_release_ticket() {
     assert!(!pane.service_local_view());
     drop(guard);
     let (send, events) = sync_channel(1);
-    shared.events.set(send).unwrap();
+    shared.set_event_sink(sink_to(send));
     app.services.mcp_server = None;
-    let read = super::super::read::read_pane(
+    let read = sonicterm_mcp_server::test_support::read::read_pane(
         &entry,
-        super::super::read::ReadMode::Screen,
-        super::super::read::ReadLimits::clamped(None, None),
+        sonicterm_mcp_server::test_support::read::ReadMode::Screen,
+        sonicterm_mcp_server::test_support::read::ReadLimits::clamped(None, None),
     );
     assert!(!read.busy);
     let ticket =
@@ -226,12 +228,18 @@ fn local_view_refused_send_does_not_strand_the_release_ticket() {
 // destructor returns. Failed immediate and bounded attempts do not own anything to release.
 #[test]
 fn local_view_unlock_precedes_send_and_failed_probes_never_post() {
-    let (mut app, pane_id, shared, events) = local_view_fixture(2);
+    let (mut app, pane_id, shared, _) = local_view_fixture(2);
     let entry = app.mcp_resolve_pane(pane_id).unwrap();
-    assert!(shared.probe_on_send.set(Arc::clone(&entry.parser)).is_ok());
+    let parser = Arc::clone(&entry.parser);
+    let (send, events) = sync_channel(2);
+    let forward = sink_to(send);
+    shared.set_event_sink(Box::new(move |event| {
+        assert!(parser.try_lock().is_some(), "parser still locked at release send");
+        forward(event)
+    }));
     let pane = app.registry.pane_mut(pane_id).unwrap();
     let key = request_local_view(pane);
-    let reader = entry.try_parser_for(super::super::read::PARSER_WAIT).unwrap();
+    let reader = entry.try_parser_for(sonicterm_mcp_server::PARSER_WAIT).unwrap();
     assert!(!pane.service_local_view());
     assert!(entry.try_parser().is_none());
     assert!(entry.try_parser_for(Duration::ZERO).is_none());
@@ -285,8 +293,8 @@ fn local_view_release_leaves_a_parked_mcp_waiter_asleep() {
 // about-to-wait rearm, including a release that precedes the MCP wake rather than following it.
 #[test]
 fn local_view_release_and_mcp_request_keep_independent_credits_in_either_order() {
-    use super::super::dispatch::wake_pending;
     use crate::app::UserEvent;
+    use sonicterm_mcp_server::test_support::dispatch::wake_pending;
     for release_first in [false, true] {
         let (mut app, pane_id, shared, events) = local_view_fixture(4);
         let entry = app.mcp_resolve_pane(pane_id).unwrap();
@@ -294,13 +302,10 @@ fn local_view_release_and_mcp_request_keep_independent_credits_in_either_order()
         let key = request_local_view(pane);
         let reader = entry.try_parser().unwrap();
         assert!(!pane.service_local_view());
-        let (queued, answer) = request(
-            shared.generation.load(Ordering::Acquire),
-            Instant::now() + Duration::from_secs(5),
-            false,
-        );
+        let (queued, answer) =
+            request(shared.generation(), Instant::now() + Duration::from_secs(5), false);
         let queue_request = || {
-            shared.inbox.lock().push(queued);
+            shared.queue(queued);
             assert!(shared.wake());
             assert!(shared.wake());
         };
@@ -395,7 +400,7 @@ fn local_view_coalesced_notice_after_reparent_or_aba_retries_only_fresh_demand()
         }
         let shared = install_server(&mut app, enabled(McpControl::Agent));
         let (send, events) = sync_channel(3);
-        shared.events.set(send).unwrap();
+        shared.set_event_sink(sink_to(send));
         let entry = app.mcp_resolve_pane(pane_id).unwrap();
         let pane = app.registry.pane_mut(pane_id).unwrap();
         pane.parser.lock().advance(b"\x1b]2;prior\x07");
@@ -477,17 +482,19 @@ pub(super) fn request(
     deadline: Instant,
     closed: bool,
 ) -> (LoopRequest, std::sync::mpsc::Receiver<LoopReply>) {
-    let (reply, answer) = sync_channel(1);
-    let request = LoopRequest {
-        call: LoopCall::ListPanes { include_memory: false },
-        generation,
-        deadline,
-        closed: Arc::new(AtomicBool::new(closed)),
-        session: crate::app::mcp::agents::AgentSessionId::next(),
-        claim: crate::app::mcp::RequestClaim::default(),
-        reply,
-    };
-    (request, answer)
+    let session = crate::app::mcp::agents::AgentSessionId::next();
+    CallScope::at(generation, Arc::new(AtomicBool::new(closed)), session)
+        .request(LoopCall::ListPanes { include_memory: false }, deadline)
+}
+
+/// Queue a `ResolvePane` request from a fresh session, and return where its reply arrives.
+fn queue_resolve(shared: &McpShared, pane_id: u64) -> std::sync::mpsc::Receiver<LoopReply> {
+    let session = crate::app::mcp::agents::AgentSessionId::next();
+    let (request, answer) =
+        CallScope::at(shared.generation(), Arc::new(AtomicBool::new(false)), session)
+            .request(LoopCall::ResolvePane { pane_id }, Instant::now() + Duration::from_secs(5));
+    shared.queue(request);
+    answer
 }
 
 /// The reply's refusal code, or `None` when the request ran.
@@ -514,14 +521,14 @@ fn the_server_is_off_by_default() {
 fn an_unchanged_reload_keeps_the_generation() {
     let mut app = test_app();
     let shared = install_server(&mut app, enabled(McpControl::Agent));
-    let before = shared.generation.load(Ordering::Acquire);
+    let before = shared.generation();
     app.reconcile_mcp();
     assert!(app
         .services
         .mcp_server
         .as_ref()
         .is_some_and(|server| Arc::ptr_eq(&server.shared, &shared)));
-    assert_eq!(shared.generation.load(Ordering::Acquire), before);
+    assert_eq!(shared.generation(), before);
 }
 
 /// A control change bumps the generation in place, so work admitted before it is dropped.
@@ -529,14 +536,14 @@ fn an_unchanged_reload_keeps_the_generation() {
 fn a_control_change_revokes_queued_work() {
     let mut app = test_app();
     let shared = install_server(&mut app, enabled(McpControl::Agent));
-    let admitted = shared.generation.load(Ordering::Acquire);
+    let admitted = shared.generation();
     app.config.mcp = enabled(McpControl::Off);
     app.reconcile_mcp();
     assert_eq!(shared.control(), McpControl::Off);
-    assert_ne!(shared.generation.load(Ordering::Acquire), admitted);
+    assert_ne!(shared.generation(), admitted);
 
     let (queued, answer) = request(admitted, Instant::now() + Duration::from_secs(5), false);
-    shared.inbox.lock().push(queued);
+    shared.queue(queued);
     app.drain_mcp_requests();
     assert_eq!(refusal(&answer.try_recv().unwrap()), Some("revoked"));
 }
@@ -559,7 +566,7 @@ fn stale_late_or_orphaned_requests_are_dropped() {
     let mut app = test_app();
     app.__test_seed_tab("one");
     let shared = install_server(&mut app, enabled(McpControl::Agent));
-    let current = shared.generation.load(Ordering::Acquire);
+    let current = shared.generation();
     let later = Instant::now() + Duration::from_secs(5);
     let cases = [
         ("stale generation", request(current - 1, later, false)),
@@ -567,7 +574,7 @@ fn stale_late_or_orphaned_requests_are_dropped() {
         ("closed client", request(current, later, true)),
     ];
     for (label, (queued, answer)) in cases {
-        shared.inbox.lock().push(queued);
+        shared.queue(queued);
         app.drain_mcp_requests();
         assert_eq!(refusal(&answer.try_recv().unwrap()), Some("revoked"), "{label}");
     }
@@ -584,13 +591,14 @@ fn the_loop_resolves_panes_for_a_connection() {
     let asker = {
         let shared = Arc::clone(&shared);
         std::thread::spawn(move || {
-            let call = super::super::CallScope::admit(&shared, &Arc::new(AtomicBool::new(false)));
+            let call =
+                sonicterm_mcp_server::CallScope::admit(&shared, &Arc::new(AtomicBool::new(false)));
             shared.ask(LoopCall::ListPanes { include_memory: false }, &call)
         })
     };
     // Without an event-loop proxy the test plays the loop: wait for the request, then drain.
     let deadline = Instant::now() + Duration::from_secs(5);
-    while shared.inbox.lock().is_empty() && Instant::now() < deadline {
+    while shared.queued() == 0 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
     app.drain_mcp_requests();
@@ -610,16 +618,7 @@ fn the_loop_resolves_panes_for_a_connection() {
 fn a_missing_pane_is_gone() {
     let mut app = test_app();
     let shared = install_server(&mut app, enabled(McpControl::Agent));
-    let (reply, answer) = sync_channel(1);
-    shared.inbox.lock().push(LoopRequest {
-        call: LoopCall::ResolvePane { pane_id: 999_999 },
-        generation: shared.generation.load(Ordering::Acquire),
-        deadline: std::time::Instant::now() + Duration::from_secs(5),
-        closed: Arc::new(AtomicBool::new(false)),
-        session: crate::app::mcp::agents::AgentSessionId::next(),
-        claim: crate::app::mcp::RequestClaim::default(),
-        reply,
-    });
+    let answer = queue_resolve(&shared, 999_999);
     app.drain_mcp_requests();
     assert_eq!(refusal(&answer.try_recv().unwrap()), Some("pane_gone"));
 }
@@ -638,7 +637,7 @@ fn connection_buffers_are_charged_to_the_mcp_owner() {
         .map(OwnerGuard::id);
     let owner = owner.expect("the owner registers");
     shared.hold_bytes(4096);
-    shared.connections.store(1, Ordering::Release);
+    shared.set_connections(1);
     app.charge_mcp_connections();
     let snapshot = app.governor.snapshot(owner).unwrap();
     assert_eq!(snapshot.owner_kind, OwnerKind::Mcp);
@@ -826,7 +825,7 @@ fn the_read_notice_follows_start_reload_restart_and_explicit_keys() {
     // A fresh private directory the server creates itself, as it does its per-user one.
     let root = tempfile::tempdir().unwrap();
     let scratch = root.path().join("sonicterm");
-    crate::app::mcp::endpoint_unix::TEST_ENDPOINT_DIR.set(Some(scratch.clone()));
+    sonicterm_mcp_server::test_support::TEST_ENDPOINT_DIR.set(Some(scratch.clone()));
     let mut app = test_app();
     let without_read = McpConfig { enabled: true, read: None, ..McpConfig::default() };
     app.config.mcp = without_read;
@@ -859,7 +858,7 @@ fn the_read_notice_follows_start_reload_restart_and_explicit_keys() {
     }
     app.config.mcp = McpConfig::default();
     app.reconcile_mcp();
-    crate::app::mcp::endpoint_unix::TEST_ENDPOINT_DIR.set(None);
+    sonicterm_mcp_server::test_support::TEST_ENDPOINT_DIR.set(None);
 }
 
 /// A pane outside the read scope is refused with the fix in the message itself, since a headless
@@ -870,16 +869,7 @@ fn an_out_of_scope_refusal_names_the_fix() {
     let pane_id = app.__test_seed_tab("user");
     let shared = install_server(&mut app, enabled(McpControl::Agent));
     shared.set_read(sonicterm_cfg::config::McpRead::Agent);
-    let (reply, answer) = std::sync::mpsc::sync_channel(1);
-    shared.inbox.lock().push(crate::app::mcp::LoopRequest {
-        call: crate::app::mcp::LoopCall::ResolvePane { pane_id },
-        generation: shared.generation.load(std::sync::atomic::Ordering::Acquire),
-        deadline: std::time::Instant::now() + Duration::from_secs(5),
-        closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        session: crate::app::mcp::agents::AgentSessionId::next(),
-        claim: crate::app::mcp::RequestClaim::default(),
-        reply,
-    });
+    let answer = queue_resolve(&shared, pane_id);
     app.drain_mcp_requests();
     match answer.recv().unwrap() {
         LoopReply::Refused(code, message) => {
@@ -910,15 +900,15 @@ fn resolving_one_pane_orders_no_windows() {
 fn a_connection_limit_reload_revokes_nothing() {
     let mut app = test_app();
     let shared = install_server(&mut app, enabled(McpControl::Agent));
-    let before = shared.generation.load(std::sync::atomic::Ordering::Acquire);
+    let before = shared.generation();
     app.config.mcp.max_connections = 9;
     app.reconcile_mcp();
-    assert_eq!(shared.generation.load(std::sync::atomic::Ordering::Acquire), before);
-    assert_eq!(shared.connection_limit.load(std::sync::atomic::Ordering::Acquire), 9);
+    assert_eq!(shared.generation(), before);
+    assert_eq!(shared.connection_limit(), 9);
     // A control change still revokes.
     app.config.mcp.control = McpControl::Any;
     app.reconcile_mcp();
-    assert_ne!(shared.generation.load(std::sync::atomic::Ordering::Acquire), before);
+    assert_ne!(shared.generation(), before);
 }
 
 /// With a drain that yields after every request, eight queued notices take eight drains, each
@@ -931,23 +921,26 @@ fn a_yielding_drain_frees_each_notice_once() {
     for index in 0..8 {
         shared.notify(format!("notice {index}"));
     }
-    super::super::dispatch::BUDGET_OVERRIDE.set(Some(Duration::ZERO));
+    sonicterm_mcp_server::test_support::dispatch::BUDGET_OVERRIDE.set(Some(Duration::ZERO));
     for drain in 1..=8 {
         app.drain_mcp_requests();
-        assert_eq!(
-            shared.pending_notices.load(Ordering::Acquire),
-            8 - drain,
-            "after drain {drain}"
-        );
+        assert_eq!(shared.pending_notices(), 8 - drain, "after drain {drain}");
         // The drain posts no new wake-up: the flag the notices raised stays up through it, so no
         // user event can chain the next slice into this pass. Only `about_to_wait`, after the turn's
         // native input, posts one, and clears the flag once nothing waits.
-        assert!(super::super::dispatch::wake_pending(&shared), "drain {drain}");
+        assert!(
+            sonicterm_mcp_server::test_support::dispatch::wake_pending(&shared),
+            "drain {drain}"
+        );
         shared.wake_for_backlog();
-        assert_eq!(super::super::dispatch::wake_pending(&shared), drain < 8, "after drain {drain}");
+        assert_eq!(
+            sonicterm_mcp_server::test_support::dispatch::wake_pending(&shared),
+            drain < 8,
+            "after drain {drain}"
+        );
     }
-    super::super::dispatch::BUDGET_OVERRIDE.set(None);
-    assert!(shared.inbox.lock().is_empty());
+    sonicterm_mcp_server::test_support::dispatch::BUDGET_OVERRIDE.set(None);
+    assert!(shared.queued() == 0);
 }
 
 /// A re-queued request is checked again when its turn comes: one whose generation was revoked, or
@@ -958,17 +951,8 @@ fn a_requeued_request_that_expired_or_was_revoked_never_runs() {
     let mut app = test_app();
     let shared = install_server(&mut app, enabled(McpControl::Agent));
     let queue = |pane_id: u64, deadline: Instant| {
-        let (reply, answer) = sync_channel(1);
-        let request = LoopRequest {
-            call: LoopCall::ResolvePane { pane_id },
-            generation: shared.generation.load(std::sync::atomic::Ordering::Acquire),
-            deadline,
-            closed: Arc::new(AtomicBool::new(false)),
-            session: shared.sessions.open(),
-            claim: crate::app::mcp::RequestClaim::default(),
-            reply,
-        };
-        (request, answer)
+        CallScope::admit(&shared, &Arc::new(AtomicBool::new(false)))
+            .request(LoopCall::ResolvePane { pane_id }, deadline)
     };
     // One request expires while it waits in the inbox after a yield.
     let (expiring, expired_answer) = queue(1, Instant::now() + Duration::from_millis(5));
@@ -980,7 +964,7 @@ fn a_requeued_request_that_expired_or_was_revoked_never_runs() {
     // Another waits while the server's generation is revoked by a control change.
     let (stale, stale_answer) = queue(2, Instant::now() + Duration::from_secs(5));
     shared.requeue_front(vec![stale]);
-    shared.generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    shared.revoke_admitted();
     app.drain_mcp_requests();
     assert!(matches!(stale_answer.try_recv(), Ok(LoopReply::Refused("revoked", _))));
 

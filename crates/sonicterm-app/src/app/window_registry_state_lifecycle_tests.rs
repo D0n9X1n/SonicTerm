@@ -10,8 +10,9 @@
 
 use std::time::{Duration, Instant};
 
-use sonicterm_cfg::keymap::Direction;
-use sonicterm_cfg::{config::Config, keymap::Keymap, theme::Theme};
+use sonicterm_cfg::config::Config;
+use sonicterm_cfg::keymap::{Direction, Keymap};
+use sonicterm_cfg::theme::Theme;
 use sonicterm_types::PaneExitStatus;
 
 use crate::app::{App, PaneSignal, PaneState, WindowId};
@@ -163,24 +164,24 @@ struct Retired {
 /// waits on.
 struct PendingWait {
     pane: u64,
-    waiter: std::thread::JoinHandle<crate::app::mcp::tools_read::WaitReason>,
+    waiter: std::thread::JoinHandle<sonicterm_mcp_server::test_support::tools_read::WaitReason>,
 }
 
 /// Start a real `wait_for` on `pane` that only its pane's end can finish: no pattern matches,
 /// and its timeout is far past the run.
 fn start_wait(
     app: &App,
-    shared: &std::sync::Arc<crate::app::mcp::McpShared>,
+    shared: &std::sync::Arc<sonicterm_mcp_server::McpShared>,
     pane: u64,
 ) -> Option<PendingWait> {
     let entry = app.mcp_resolve_pane(pane)?;
     let shared = std::sync::Arc::clone(shared);
     let waiter = std::thread::spawn(move || {
-        let scope = crate::app::mcp::CallScope::admit(
+        let scope = sonicterm_mcp_server::CallScope::admit(
             &shared,
             &std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         );
-        let condition = crate::app::mcp::tools_read::WaitCondition {
+        let condition = sonicterm_mcp_server::test_support::tools_read::WaitCondition {
             regex: Some(regex::Regex::new("a pattern no pane prints").unwrap()),
             after: None,
             quiet: None,
@@ -188,7 +189,10 @@ fn start_wait(
             timeout: Duration::from_secs(120),
             recheck: Duration::from_millis(250),
         };
-        crate::app::mcp::tools_read::wait_until(&shared, &entry, &condition, &scope).reason
+        sonicterm_mcp_server::test_support::tools_read::wait_until(
+            &shared, &entry, &condition, &scope,
+        )
+        .reason
     });
     Some(PendingWait { pane, waiter })
 }
@@ -205,7 +209,7 @@ fn run(seed: u64) -> std::collections::HashSet<Step> {
     let outer = sonicterm_ui::pane::Rect::new(0.0, 0.0, 800.0, 500.0);
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut retired: Vec<Retired> = Vec::new();
-    let shared = crate::app::mcp::McpShared::new(sonicterm_cfg::config::McpControl::Any, None);
+    let shared = sonicterm_mcp_server::McpShared::new(sonicterm_cfg::config::McpControl::Any, None);
     let mut waits: Vec<PendingWait> = Vec::new();
     // One pane runs a real process, so its retirement must hand a PTY to the reaper.
     #[cfg(unix)]
@@ -252,7 +256,7 @@ fn run(seed: u64) -> std::collections::HashSet<Step> {
             1 if live.len() > 2 => {
                 let closed = matches!(
                     app.mcp_close_pane(sonicterm_cfg::config::McpControl::Any.into(), pane),
-                    crate::app::mcp::LoopReply::Closed
+                    sonicterm_mcp_server::LoopReply::Closed
                 );
                 closed.then(|| {
                     retired.push(Retired { signal, owner });
@@ -305,7 +309,7 @@ fn run(seed: u64) -> std::collections::HashSet<Step> {
                                 sonicterm_cfg::config::McpControl::Any.into(),
                                 placeholder
                             ),
-                            crate::app::mcp::LoopReply::Closed
+                            sonicterm_mcp_server::LoopReply::Closed
                         )
                         .then(|| retired.push(Retired { signal: removed, owner: removed_owner }))?;
                         Some(Step::TearOut)
@@ -368,7 +372,11 @@ fn run(seed: u64) -> std::collections::HashSet<Step> {
                 std::thread::sleep(Duration::from_millis(5));
             }
             let reason = wait.waiter.join().unwrap();
-            assert_eq!(reason, crate::app::mcp::tools_read::WaitReason::PaneClosed, "{context}");
+            assert_eq!(
+                reason,
+                sonicterm_mcp_server::test_support::tools_read::WaitReason::PaneClosed,
+                "{context}"
+            );
             closed_waits += 1;
         }
         check(&app, &retired, &context);
@@ -387,7 +395,7 @@ fn run(seed: u64) -> std::collections::HashSet<Step> {
         let reaper_work_before = reaper_work(&app);
         assert!(matches!(
             app.mcp_close_pane(sonicterm_cfg::config::McpControl::Any.into(), pane),
-            crate::app::mcp::LoopReply::Closed
+            sonicterm_mcp_server::LoopReply::Closed
         ));
         assert_custody(&app, reaper_work_before, &format!("seed {seed} end"));
         let (reaped, fallback) = app.services.pty_reaper.path_counts();
@@ -402,7 +410,11 @@ fn run(seed: u64) -> std::collections::HashSet<Step> {
     shared.stop();
     for wait in waits {
         let reason = wait.waiter.join().unwrap();
-        assert_eq!(reason, crate::app::mcp::tools_read::WaitReason::Revoked, "seed {seed}");
+        assert_eq!(
+            reason,
+            sonicterm_mcp_server::test_support::tools_read::WaitReason::Revoked,
+            "seed {seed}"
+        );
     }
     ran
 }

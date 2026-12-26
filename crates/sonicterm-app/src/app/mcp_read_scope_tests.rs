@@ -4,14 +4,18 @@
 //! a user's pane gains nothing. Under `"any"` every pane stays readable, and tightening the scope
 //! on reload revokes a running wait.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use sonicterm_cfg::config::{Config, McpConfig, McpControl, McpRead};
 use sonicterm_cfg::keymap::Keymap;
 use sonicterm_cfg::theme::Theme;
+use sonicterm_mcp_server::test_support::{
+    call, connection, spawn_connection, tool, Client, SharedInternals,
+};
+use sonicterm_mcp_server::McpShared;
 
-use super::mcp_tests::{call, connection, tool, Client};
 use super::*;
 use crate::app::App;
 
@@ -176,9 +180,9 @@ fn changing_only_the_read_scope_revokes_queued_requests() {
     // `set_read` alone bumps the generation, so a request admitted before the change is
     // refused as revoked even when `control` is untouched.
     let shared = McpShared::new(McpControl::Agent, None);
-    let before = shared.generation.load(std::sync::atomic::Ordering::Acquire);
+    let before = shared.generation();
     shared.set_read(McpRead::Agent);
-    assert_ne!(shared.generation.load(std::sync::atomic::Ordering::Acquire), before);
+    assert_ne!(shared.generation(), before);
     assert_eq!(shared.read(), McpRead::Agent);
     shared.set_read(McpRead::Any);
     assert_eq!(shared.read(), McpRead::Any);

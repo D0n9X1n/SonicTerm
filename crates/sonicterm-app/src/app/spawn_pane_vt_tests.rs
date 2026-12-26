@@ -635,7 +635,11 @@ fn every_production_parser_write_is_published() {
     let app_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app");
     let allowed = [("pane_exit.rs", 1), ("spawn_pane.rs", 1), ("memory_report_window.rs", 2)];
     let mut found = Vec::new();
-    let mut directories = vec![app_dir.clone()];
+    // The control server reads pane parsers on its own threads and may never write one, so it is
+    // scanned with no allowance.
+    let server_dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../sonicterm-mcp-server/src");
+    let mut directories = vec![app_dir.clone(), server_dir.clone()];
     // Every module under `src/app`, nested ones included, so a write in `mcp/` or `tear_out/` counts.
     while let Some(directory) = directories.pop() {
         for entry in std::fs::read_dir(&directory).unwrap() {
@@ -644,13 +648,20 @@ fn every_production_parser_write_is_published() {
                 directories.push(path);
                 continue;
             }
-            let name = path.strip_prefix(&app_dir).unwrap().to_string_lossy().replace('\\', "/");
+            let name = match path.strip_prefix(&app_dir) {
+                Ok(name) => name.to_string_lossy().replace('\\', "/"),
+                Err(_) => {
+                    let name = path.strip_prefix(&server_dir).unwrap().to_string_lossy();
+                    format!("mcp-server/{}", name.replace('\\', "/"))
+                }
+            };
             let file = path.file_name().unwrap().to_string_lossy().into_owned();
             if !file.ends_with(".rs")
                 || file.ends_with("_tests.rs")
                 || file.starts_with("test_hooks")
+                || file == "test_support.rs"
             {
-                // When: the `file` is a test or test hook, its parser writes build fixtures only.
+                // When: the `file` is a test or test fixture, its parser writes build fixtures only.
                 continue;
             }
             let source = std::fs::read_to_string(&path).unwrap();

@@ -3,18 +3,21 @@
 //! queue leaves the connection unannounced, and a departure is shown only while the session still
 //! owns panes when the loop handles it.
 
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use serde_json::json;
 use sonicterm_cfg::config::{Config, McpConfig, McpControl};
 use sonicterm_cfg::keymap::Keymap;
 use sonicterm_cfg::theme::Theme;
+use sonicterm_mcp_server::test_support::{
+    call, connection, spawn_connection, tool, wait_for_connections, Client, SharedInternals,
+    MAX_PENDING_NOTICES,
+};
+use sonicterm_mcp_server::McpShared;
 
 use super::super::agents::{AgentSessionId, PaneOwner};
 use super::super::mcp_read_scope_tests::exchange;
-use super::super::mcp_tests::{call, connection, tool, wait_for_connections, Client};
-use super::super::{spawn_connection, McpServer, McpShared, MAX_PENDING_NOTICES};
+use super::super::McpServer;
 use crate::app::App;
 
 /// An App with one user pane and a running server at `control = "agent"`.
@@ -52,15 +55,14 @@ fn shown(app: &App) -> Option<String> {
 
 /// The notices waiting in the inbox, as their text.
 fn queued_notices(shared: &McpShared) -> Vec<String> {
-    shared
-        .inbox
-        .lock()
-        .iter()
-        .filter_map(|request| match &request.call {
-            super::super::LoopCall::Notice { text, .. } => Some(text.clone()),
+    let mut texts = Vec::new();
+    shared.with_inbox(&mut |inbox| {
+        texts.extend(inbox.iter().filter_map(|request| match &request.call {
+            sonicterm_mcp_server::LoopCall::Notice { text, .. } => Some(text.clone()),
             _ => None,
-        })
-        .collect()
+        }));
+    });
+    texts
 }
 
 /// A probe (`claude mcp list`, a tool discovery) initializes, lists tools and leaves: nothing is
@@ -75,7 +77,7 @@ fn a_probe_is_silent() {
     assert!(wait_for_connections(&shared, 0), "the probe's connection ended");
     app.drain_mcp_requests();
     assert_eq!(shown(&app), None);
-    assert_eq!(shared.pending_notices.load(Ordering::Acquire), 0, "no slot left taken");
+    assert_eq!(shared.pending_notices(), 0, "no slot left taken");
     shared.stop();
 }
 
@@ -137,7 +139,7 @@ fn a_departure_with_owned_panes_shows_the_count() {
         shown(&app).as_deref(),
         Some("Agent disconnected: claude; 1 pane(s) left without an agent")
     );
-    assert_eq!(shared.pending_notices.load(Ordering::Acquire), 0);
+    assert_eq!(shared.pending_notices(), 0);
     shared.stop();
 }
 
@@ -157,16 +159,4 @@ fn a_departure_counts_panes_owned_when_the_loop_handles_it() {
         shown(&app).as_deref(),
         Some("Agent disconnected: unknown; 1 pane(s) left without an agent")
     );
-}
-
-/// A connect notice holds a notice slot like every other notice: one still queued when the server
-/// stops is dropped with the inbox, and dropping it frees its slot, so no place stays taken.
-#[test]
-fn a_connect_notice_dropped_at_stop_frees_its_slot() {
-    let shared = McpShared::new(McpControl::Agent, None);
-    assert!(shared.notify("Agent connected: claude".into()));
-    assert_eq!(shared.pending_notices.load(Ordering::Acquire), 1);
-    shared.stop();
-    drop(shared.take_requests());
-    assert_eq!(shared.pending_notices.load(Ordering::Acquire), 0, "the dropped notice freed it");
 }

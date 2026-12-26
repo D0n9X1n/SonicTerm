@@ -14,11 +14,14 @@ use serde_json::{json, Value};
 use sonicterm_cfg::config::{Config, McpConfig, McpControl, McpIsolation, McpRead};
 use sonicterm_cfg::keymap::Keymap;
 use sonicterm_cfg::theme::Theme;
+use sonicterm_mcp_server::test_support::{
+    connection, spawn_connection, tool, Client, ResumeInternals, SessionInternals, SharedInternals,
+};
+use sonicterm_mcp_server::McpShared;
 use sonicterm_ui::copy_mode::CopyModeState;
 
 use super::super::mcp_read_scope_tests::{exchange, refusal};
-use super::super::mcp_tests::{connection, tool, Client};
-use super::super::{spawn_connection, McpServer, McpShared};
+use super::super::McpServer;
 use super::*;
 
 /// An App whose server runs at `control = "agent"`, `read = "agent"` and `isolation =
@@ -57,10 +60,10 @@ fn connect(shared: &Arc<McpShared>) -> Client {
 
 /// Hang `client` up and wait until its connection ended, so its session is closed and drained.
 fn disconnect(shared: &McpShared, mut client: Client) {
-    let before = shared.connections.load(Ordering::Acquire);
+    let before = shared.connections();
     client.hang_up();
     let deadline = Instant::now() + Duration::from_secs(5);
-    while shared.connections.load(Ordering::Acquire) >= before {
+    while shared.connections() >= before {
         assert!(Instant::now() < deadline, "the connection ended");
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -165,53 +168,6 @@ fn source_of(app: &App, pane: u64) -> AgentSessionId {
     }
 }
 
-/// A session cannot claim its own token: it names no other session, so it is `not_found`.
-#[test]
-fn a_session_cannot_claim_its_own_token() {
-    let registry = ResumeRegistry::default();
-    let caller = AgentSessionId::next();
-    registry.connect(caller, None);
-    let own = registry.token_of(caller).unwrap();
-    assert_eq!(registry.take(caller, &own, &own), Err(ClaimRefusal::NotFound));
-    assert_eq!(registry.token_of(caller), Some(own), "and keeps it");
-}
-
-/// A closed session with a call still running is not drained: the claim is refused until its
-/// call slot clears.
-#[test]
-fn an_undrained_session_refuses() {
-    let registry = ResumeRegistry::default();
-    let slot = Arc::new(AtomicBool::new(true));
-    let source = AgentSessionId::next();
-    let caller = AgentSessionId::next();
-    registry.connect(source, Some(Arc::clone(&slot)));
-    registry.connect(caller, None);
-    registry.disconnect(source);
-    let (resume, own) = (registry.token_of(source).unwrap(), registry.token_of(caller).unwrap());
-    assert_eq!(registry.take(caller, &resume, &own), Err(ClaimRefusal::SessionLive));
-    slot.store(false, Ordering::Release);
-    assert_eq!(registry.take(caller, &resume, &own), Ok(source));
-}
-
-/// Two claims with one token: exactly one wins, the other finds it spent.
-#[test]
-fn two_claims_with_one_token_have_one_winner() {
-    let registry = ResumeRegistry::default();
-    let source = AgentSessionId::next();
-    let (left, right) = (AgentSessionId::next(), AgentSessionId::next());
-    for session in [source, left, right] {
-        registry.connect(session, None);
-    }
-    registry.disconnect(source);
-    let resume = registry.token_of(source).unwrap();
-    let outcomes = [left, right].map(|caller| {
-        let own = registry.token_of(caller).unwrap();
-        registry.take(caller, &resume, &own)
-    });
-    assert_eq!(outcomes.iter().filter(|outcome| outcome.is_ok()).count(), 1);
-    assert!(outcomes.contains(&Err(ClaimRefusal::NotFound)));
-}
-
 /// A claimant that already owns panes keeps them, and the claimed token cannot reach them: it is
 /// deleted, never an alias of the claimant's.
 #[test]
@@ -281,7 +237,7 @@ fn the_registry_stays_bounded_across_cycles() {
         disconnect(&shared, next);
     }
     app.prune_resume_tokens(&shared.sessions.tokens);
-    assert_eq!(shared.sessions.tokens.len(), 1, "only the last owner's record is kept");
+    assert_eq!(shared.sessions.tokens.record_count(), 1, "only the last owner's record is kept");
     shared.stop();
 }
 
@@ -388,7 +344,7 @@ fn no_token_reaches_a_log() {
     });
     let text = String::from_utf8(log.lock().clone()).unwrap();
     assert!(text.contains("agent claimed panes"), "{text}");
-    for secret in [resume.to_hex(), own.to_hex()] {
+    for secret in [resume, own].map(sonicterm_mcp_server::test_support::token_hex) {
         assert!(!text.contains(&secret), "a token was logged: {text}");
     }
     assert!(text.contains("ResumeToken(..)"));
@@ -407,4 +363,37 @@ impl std::io::Write for SharedLog {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+}
+
+/// A session disconnected from the page keeps refusing claims as `session_live` while its call
+/// slot is taken or its connection has not torn down; once it has, its token claims its panes.
+#[test]
+fn a_claim_waits_for_the_disconnected_session_to_tear_down() {
+    let shared = McpShared::new(McpControl::Agent, None);
+    let in_flight = Arc::new(AtomicBool::new(true));
+    let source = shared
+        .sessions
+        .open_connection(Some(Arc::clone(&in_flight)), Arc::new(AtomicBool::new(false)));
+    let caller = shared.sessions.open();
+    let tokens = &shared.sessions.tokens;
+    let (resume, own) = (tokens.token_of(source).unwrap(), tokens.token_of(caller).unwrap());
+    let mut app = App::new(
+        sonicterm_cfg::theme::Theme::default(),
+        sonicterm_cfg::config::Config::default(),
+        sonicterm_cfg::keymap::Keymap::default(),
+    );
+    let pane = app.__test_seed_tab("helper");
+    app.registry.pane_mut(pane).unwrap().creator = PaneOwner::Agent(source);
+    let access = Access::from(McpControl::Agent);
+    let access = Access { session: caller, ..access };
+    let refused =
+        |reply: LoopReply| matches!(reply, LoopReply::Refused(code, _) if code == "session_live");
+    assert!(shared.disconnect_agent(source));
+    assert!(refused(app.mcp_claim_panes(tokens, access, &resume, &own)), "before teardown");
+    shared.sessions.close(source);
+    assert!(refused(app.mcp_claim_panes(tokens, access, &resume, &own)), "a call still runs");
+    in_flight.store(false, Ordering::Release);
+    let claimed = app.mcp_claim_panes(tokens, access, &resume, &own);
+    assert!(matches!(claimed, LoopReply::Claimed(1)), "after teardown");
+    assert_eq!(app.registry.pane(pane).unwrap().creator, PaneOwner::Agent(caller));
 }

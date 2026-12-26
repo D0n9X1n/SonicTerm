@@ -93,6 +93,10 @@ drag/tear-out, and the platform shell abstractions.
   120 s deadline. Only Apply on that page calls a backend; startup and reload never do.
 - `src/app/pane_launch.rs`, `pane_exit.rs` - per-pane launch (shell, script draft or direct
   command, cwd, hold, title) and the exit policy with its local status line.
+- `src/app/mcp.rs`, `src/app/mcp/` - the App's side of the MCP control server: starting and
+  stopping it, draining its inbox, checking scopes against live panes, and typing, pointer input,
+  resizes, pane creation and captures. The server itself is `sonicterm-mcp-server`, which cannot
+  depend on this crate; a type both sides use belongs there.
 
 ## Local gate
 ```bash
@@ -458,6 +462,6 @@ cargo build -p sonicterm-app
 
 ## Cross-references
 - Consumes: `sonicterm-vt`, `sonicterm-grid`,
-  `sonicterm-io`, `sonicterm-cfg`, `sonicterm-render-model`,
+  `sonicterm-io`, `sonicterm-cfg`, `sonicterm-mcp-server`, `sonicterm-render-model`,
   `sonicterm-ui`, `sonicterm-gpu`.
 - Consumed by: `sonicterm-mac`, `sonicterm-windows`, `sonicterm-linux`.

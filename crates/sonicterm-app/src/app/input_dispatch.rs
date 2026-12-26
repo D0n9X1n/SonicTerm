@@ -1,6 +1,7 @@
 //! Terminal input dispatch: key targets and writes, PTY input queues with pointer-motion
 //! coalescing, and input-rejection reporting.
 
+use super::pane_signal::InputFlush;
 use super::*;
 
 /// Wrap clipboard text for paste, applying DECSET 2004 bracketed-paste
@@ -567,7 +568,8 @@ impl App {
         // Typing is stamped before the bytes can reach the shell, so a run never sees its C first;
         // a refused write takes the stamp back.
         let now = Instant::now();
-        let claimed = typing && crate::app::mcp::run::claim_typing_stamp(&pane.run_typed_at, now);
+        let claimed =
+            typing && sonicterm_mcp_server::run::claim_typing_stamp(&pane.run_typed_at, now);
         let sent = pane.pending_pointer_motion.send_ordered(bytes, |bytes| {
             #[cfg(test)]
             let submitted = mod_tests::submission_snapshot(&bytes);
@@ -594,7 +596,7 @@ impl App {
                 // A refused write takes back a stamp it claimed; a run that read the stamp
                 // meanwhile reports interference, which errs on the safe side.
                 if claimed {
-                    crate::app::mcp::run::release_typing_stamp(&pane.run_typed_at, now);
+                    sonicterm_mcp_server::run::release_typing_stamp(&pane.run_typed_at, now);
                 }
                 // Refused discrete input preserves attribution without retaining its payload.
                 Self::report_pty_input_rejection(
