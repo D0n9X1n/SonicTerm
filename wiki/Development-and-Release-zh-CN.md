@@ -181,18 +181,19 @@ macOS 和 Windows 的六个任务使用 `full` 配置。Linux 在隔离的软件
 
 `scripts/terminal-compare.py` 在一台 Mac 上把 SonicTerm 与 Ghostty、kitty、Alacritty 和 WezTerm
 作对比。`fetch` 下载 `scripts/terminal-compare.json` 中固定的版本，SHA-256 不符就拒绝，并解包到一个
-文件夹，不安装任何东西。`run` 依次打开每个终端，使用相同的网格、字体和历史行数，在其中运行一个小程序。
+空文件夹，不安装任何东西。`run` 依次打开每个终端，使用相同的网格、字体和请求的历史行数，在其中运行一个小程序。
 每一轮的先后顺序都会轮换。`report` 输出包含中位数与范围的 Markdown 表格。
 
 ```bash
 python3 scripts/terminal-compare.py fetch --into /tmp/terminals
-python3 scripts/terminal-compare.py run --work /tmp/terminals/work --out /tmp/terminals.json \
+python3 scripts/terminal-compare.py run --out /tmp/terminals.json \
   --app SonicTerm=/Applications/SonicTerm.app --app Ghostty=/tmp/terminals/Ghostty.app
 python3 scripts/terminal-compare.py report /tmp/terminals.json
 ```
 
-运行期间窗口会打开并获得焦点，因此结束前不要使用这台 Mac。网格不符、没有回复或缺少 CPU 采样的运行会
-列为失败，不计入结果。某个终端没有任何有效运行时，`report` 会失败。
+运行期间窗口会打开并获得焦点，因此结束前不要使用这台 Mac。工具只结束自己的程序所在的那个终端，绝不结束
+同一应用的其他窗口。被对比的终端可能写入各自的偏好设置和缓存文件。网格发生变化、没有回复或缺少 CPU 采样的
+运行会列为失败，不计入结果。文件缺少或重复某次运行时，`report` 会拒绝；某个终端没有任何有效运行时，它会失败。
 
 `Terminal comparison` 工作流（`.github/workflows/terminal-comparison.yml`）在 GitHub 托管的 Mac 上对已发布的
 版本执行同样的步骤。它只能由人手动启动：
@@ -207,6 +208,9 @@ gh workflow run terminal-comparison.yml -f release=v<version> -f sha256=<hash> -
 
 - 输出与回复时间在终端回答光标位置查询时结束。它包含读取和解释输出，不包含绘制，也没有按下任何按键。
 - CPU 时间和内存只属于终端自身的进程，不计入辅助进程和窗口服务器。
+- 每个终端都请求 8,000 行历史，在此网格下低于 SonicTerm 的单元格上限。Ghostty 按字节计数，因此给它 20 MB，
+  它可以保留更多行。
+- `screen` 场景在备用屏幕上原地重写各行，不统计帧数。
 - 结果只对该机器、这些版本和该设置成立。它不能作为 pull request 的证据；`Performance comparison` 才是。
 
 ### 运行对比

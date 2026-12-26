@@ -51,7 +51,7 @@ jobs:
           for name in SonicTerm Ghostty kitty Alacritty WezTerm; do
             apps+=(--app "$name=$RUNNER_TEMP/apps/$name.app")
           done
-          python3 -I scripts/terminal-compare.py run --work "$RUNNER_TEMP/work" \
+          python3 -I scripts/terminal-compare.py run \
             --out "$RUNNER_TEMP/terminals.json" --blocks "$BLOCKS" "${apps[@]}"
           python3 -I scripts/terminal-compare.py report "$RUNNER_TEMP/terminals.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Keep the raw results
