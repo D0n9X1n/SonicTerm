@@ -362,10 +362,11 @@ fn a_flood_keeps_the_same_history_however_it_is_cut() {
 }
 
 /// A row being read cannot be packed when its turn comes, and how many rows have had their turn
-/// depends on the chunk size. Once the reader lets go, those rows must be packed before any row is
-/// given up, so history still does not depend on how the output was cut.
+/// depends on the chunk size. A view therefore packs the cold rows it captures, and rows it let go
+/// are packed before any row is given up, so history still does not depend on how the output was
+/// cut: neither for a view released early nor for one held through the whole flood.
 #[test]
-fn a_released_view_leaves_the_same_history_however_output_is_cut() {
+fn a_view_leaves_the_same_history_however_output_is_cut() {
     let distinct: String = ('\u{100}'..'\u{174}').collect();
     let lines: Vec<String> = (0..3_615)
         .map(|line| {
@@ -373,26 +374,32 @@ fn a_released_view_leaves_the_same_history_however_output_is_cut() {
             format!("{line:04}{text}\r\n")
         })
         .collect();
-    let mut kept_rows = Vec::new();
-    for chunk_bytes in [1_024, 4_096, 65_536] {
-        let mut fed = Fed::new(120, 32, 8_000);
-        // A colored double underline gives each cell rare attributes of its own.
-        fed.chunk(b"\x1b[4:2;58;5;9m");
-        let feed = |fed: &mut Fed, range: std::ops::Range<usize>| {
-            for chunk in lines[range].concat().as_bytes().chunks(chunk_bytes) {
-                fed.chunk(chunk);
-            }
-        };
-        feed(&mut fed, 0..256);
-        let view = fed.parser.grid_mut().freeze_display_view(Some(0));
-        feed(&mut fed, 256..512);
-        drop(view);
-        feed(&mut fed, 512..lines.len());
-        while fed.parser.grid_mut().compact_cold_history() {}
-        let grid = fed.parser.grid();
-        kept_rows.push((grid.scrollback_len(), grid.budget_trimmed_rows(), grid.retained_amount()));
+    for (capture_at, top, release_at) in [(256, 0, 512), (768, 320, lines.len())] {
+        let mut kept_rows = Vec::new();
+        for chunk_bytes in [1_024, 4_096, 65_536] {
+            let mut fed = Fed::new(120, 32, 8_000);
+            // A colored double underline gives each cell rare attributes of its own.
+            fed.chunk(b"\x1b[4:2;58;5;9m");
+            let feed = |fed: &mut Fed, range: std::ops::Range<usize>| {
+                for chunk in lines[range].concat().as_bytes().chunks(chunk_bytes) {
+                    fed.chunk(chunk);
+                }
+            };
+            feed(&mut fed, 0..capture_at);
+            let view = fed.parser.grid_mut().freeze_display_view(Some(top));
+            feed(&mut fed, capture_at..release_at);
+            drop(view);
+            feed(&mut fed, release_at..lines.len());
+            while fed.parser.grid_mut().compact_cold_history() {}
+            let grid = fed.parser.grid();
+            kept_rows.push((
+                grid.scrollback_len(),
+                grid.scrollback_evicted(),
+                grid.budget_trimmed_rows(),
+            ));
+        }
+        assert!(kept_rows.iter().all(|kept| *kept == kept_rows[0]), "{top}: {kept_rows:?}");
     }
-    assert!(kept_rows.iter().all(|kept| *kept == kept_rows[0]), "{kept_rows:?}");
 }
 
 /// A malformed character prints while the lead byte that exposed it waits for its own rest. What

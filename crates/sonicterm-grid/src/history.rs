@@ -73,9 +73,9 @@ pub(crate) struct History {
     appended: usize,
     // Oldest row not yet considered. FIFO drains rebase it even at a constant history length.
     next_cold: usize,
-    // Considered rows a view was reading, retried by each pass until they can be packed. Without
-    // them, how long history lasts would depend on when a view happened to be open.
-    pinned: Vec<usize>,
+    // Span of the considered rows a view was reading. They are tried again before any row is given
+    // up, or how long history lasts would depend on when the view happened to be open.
+    skipped: std::ops::Range<usize>,
 }
 
 impl History {
@@ -113,8 +113,14 @@ impl History {
         matches!(self.rows.get(index), Some(RowSlot::Owned(_)))
     }
 
-    /// Compaction changes only reserved bytes; do not rescan rare attributes or other rows.
-    pub(crate) fn compact_for_view(&mut self, index: usize) {
+    /// Compaction changes only reserved bytes; do not rescan rare attributes or other rows. For a
+    /// display, a cold row whose turn has not come is packed first: a view keeps the form it reads,
+    /// which must not depend on how far packing lags behind the output.
+    pub(crate) fn compact_for_view(&mut self, index: usize, display: bool) {
+        let cold = index < self.rows.len().saturating_sub(Self::HOT_ROWS);
+        if display && cold && (index >= self.next_cold || self.skipped.contains(&index)) {
+            self.pack_row(index);
+        }
         let slot = &mut self.rows[index];
         let before = slot.read().approx_capacity_byte_size();
         slot.compact_for_view();
@@ -165,16 +171,31 @@ impl History {
     const HOT_ROWS: usize = 256;
     const PASS_ROWS: usize = 64;
 
-    /// Do not revisit declined rows on every pass, or advance a stamp for a representation-only
-    /// change.
+    /// Do not revisit declined or pinned rows on every pass, or advance a stamp for a
+    /// representation-only change.
     fn compact_cold_rows(&mut self, limit: usize) {
         self.appended = 0;
         let end = self.rows.len().saturating_sub(Self::HOT_ROWS).min(self.next_cold + limit);
-        let mut pinned = std::mem::take(&mut self.pinned);
-        pinned.retain(|&index| !self.pack_row(index));
-        pinned.extend((self.next_cold..end).filter(|&index| !self.pack_row(index)));
-        self.pinned = pinned;
+        for index in self.next_cold..end {
+            self.pack_or_skip(index);
+        }
         self.next_cold = end.max(self.next_cold);
+    }
+
+    /// Pack the rows a view was reading when their turn came and has let go since. The caller is
+    /// about to give rows up; an ordinary pass leaves these alone, so it stays short.
+    pub(crate) fn pack_skipped(&mut self) {
+        for index in std::mem::take(&mut self.skipped) {
+            self.pack_or_skip(index);
+        }
+    }
+
+    /// Pack the row at `index`, or widen `skipped` to it while a view reads it.
+    fn pack_or_skip(&mut self, index: usize) {
+        if !self.pack_row(index) {
+            let start = if self.skipped.is_empty() { index } else { self.skipped.start.min(index) };
+            self.skipped = start..self.skipped.end.max(index + 1);
+        }
     }
 
     /// Pack the row at `index` if that saves memory. Returns `false` when a view is reading it.
@@ -203,11 +224,8 @@ impl History {
             self.rows.range(..count).map(RowCost::of).fold(RowCost::default(), RowCost::add);
         self.totals = self.totals.sub(removed);
         self.next_cold = self.next_cold.saturating_sub(count);
-        self.pinned.retain_mut(|index| {
-            let kept = *index >= count;
-            *index = index.wrapping_sub(count);
-            kept
-        });
+        self.skipped =
+            self.skipped.start.saturating_sub(count)..self.skipped.end.saturating_sub(count);
         self.rows.drain(..count)
     }
 
@@ -263,7 +281,7 @@ impl History {
         let rows: VecDeque<_> = rows.into_iter().map(RowSlot::Owned).collect();
         let totals = rows.iter().map(RowCost::of).fold(RowCost::default(), RowCost::add);
         let stamp_ceiling = rows.iter().map(|row| row.read().content_seq()).max().unwrap_or(0);
-        Self { rows, totals, stamp_ceiling, appended: 0, next_cold: 0, pinned: Vec::new() }
+        Self { rows, totals, stamp_ceiling, appended: 0, next_cold: 0, skipped: 0..0 }
     }
 }
 

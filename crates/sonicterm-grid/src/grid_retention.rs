@@ -279,6 +279,7 @@ impl Grid {
             // When: primary_screen has no scrollback or retained_with_views fits, no eviction is needed.
             return;
         }
+        self.primary_history_mut().pack_skipped();
         while self.retained_with_views() > budget_bytes && self.primary_history_mut().compact_cold()
         {
         }

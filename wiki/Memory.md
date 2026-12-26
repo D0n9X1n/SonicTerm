@@ -176,7 +176,9 @@ rows before anything reads them. After a batch over 1 KiB, the VT worker finishe
 work once output pauses for 50 ms: it packs block after block of 64 rows, releases the
 parser lock between blocks, and stops when new output arrives. The
 newest 256 rows keep their eject form. A FIFO cursor skips rows already considered,
-including rows still held by a view. Rows packed as they left the screen need no more
+including rows still held by a view. A view on screen packs the cold rows it captures
+that were not considered yet, and rows a view held at their turn are tried again
+before any row is given up for the budget. Rows packed as they left the screen need no more
 work. Plain ASCII with default attributes uses
 literal bytes and a static table of 128 cells, with no per-row palette. Changing
 fixed-width counters then costs no extra dictionary entries. Other profitable

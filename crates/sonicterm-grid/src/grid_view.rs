@@ -181,7 +181,7 @@ impl Grid {
             // A donor row can reserve arbitrarily more than its width. Check only displayed
             // rows, before the new reader prevents in-place compaction.
             if abs < live {
-                self.scrollback.compact_for_view(abs as usize);
+                self.scrollback.compact_for_view(abs as usize, pack_text);
             } else {
                 // When: `abs` is at or beyond `live`, the row has no history charge to adjust.
                 let index = (abs - live) as usize;
@@ -394,7 +394,7 @@ impl Grid {
             let absolute = (first + index) as u64;
             // Donor rows can have much more reserved storage than their logical width.
             if first + index < self.scrollback_len() {
-                self.scrollback.compact_for_view(first + index);
+                self.scrollback.compact_for_view(first + index, false);
             } else {
                 // When: index names a live row, trim only its unique storage, never copy a pinned row.
                 let live = first + index - self.scrollback_len();
