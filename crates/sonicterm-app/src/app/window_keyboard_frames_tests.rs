@@ -115,6 +115,26 @@ fn enter_at_the_tail_still_overrides_a_held_thumb() {
     assert!(pane.viewport_anchor.write_generation() > writes);
 }
 
+/// A thumb held in another pane is none of Enter's business: the active pane keeps its view.
+#[test]
+fn enter_at_the_tail_ignores_the_thumb_of_another_pane() {
+    use crate::app::scrollbar_input::ThumbBinding;
+    let (mut app, [_, owner]) = owners();
+    assert!(app.__test_child_split_active_right(owner));
+    let pane_id = active_pane(&app, owner);
+    let window = app.registry.windows.get_mut(&owner).unwrap();
+    let sibling = *window.panes.keys().find(|id| **id != pane_id).unwrap();
+    let binding =
+        ThumbBinding::capture(window, sibling, window.panes[&sibling].parser.lock().grid());
+    window.thumb_binding = binding;
+    let key = window.panes[&pane_id].display_key();
+    let enter = Key::Named(NamedKey::Enter);
+    let routes = KeyRoutes::from_iter([(pane_id, HeldKey::Legacy)]);
+    let empty = ModifiersState::empty();
+    assert!(!app.settle_terminal_press(owner, pane_id, (KEY_A, &enter), empty, routes));
+    assert_eq!(app.registry.windows[&owner].panes[&pane_id].display_key(), key);
+}
+
 /// Settle every marked cause of `owner`, as a presented frame does.
 fn present(app: &mut App, owner: WindowId) {
     let now = std::time::Instant::now();
@@ -129,12 +149,17 @@ fn present(app: &mut App, owner: WindowId) {
 fn input_that_shows_nothing_leaves_no_frame_owed() {
     use winit::event::{Ime, WindowEvent};
     let shift = || WindowEvent::ModifiersChanged(ModifiersState::SHIFT.into());
+    let moved = || WindowEvent::CursorMoved {
+        device_id: winit::event::DeviceId::dummy(),
+        position: (3.0, 4.0).into(),
+    };
     let commit = || WindowEvent::Ime(Ime::Commit("a".into()));
     let preedit = || WindowEvent::Ime(Ime::Preedit("n".into(), None));
     let (mut app, windows) = owners();
     for owner in windows {
-        for quiet in [shift(), commit()] {
-            present(&mut app, owner);
+        // Each follows the one before with no frame between, so none may leave a debt behind.
+        present(&mut app, owner);
+        for quiet in [moved(), shift(), commit()] {
             app.do_window_event(None, owner, quiet);
             let window = &app.registry.windows[&owner];
             assert!(window.redraw.input_pending() && !window.redraw.frame_owed());

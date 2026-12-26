@@ -41,6 +41,11 @@ pub(in crate::app) struct ThumbBinding {
 }
 
 impl ThumbBinding {
+    /// Whether this gesture moves the view of `pane_id`.
+    pub(in crate::app) fn is_of(&self, pane_id: u64) -> bool {
+        self.pane_id == pane_id
+    }
+
     /// Capture under the same press guard that supplied the thumb's geometry.
     pub(in crate::app) fn capture(window: &WindowState, pane_id: u64, grid: &Grid) -> Option<Self> {
         let pane = window.panes.get(&pane_id)?;

@@ -111,16 +111,8 @@ impl App {
         self.refresh_monitor_for_event(win_id, &event);
         let mut pending_input = None;
         if let Some(window) = self.registry.windows.get_mut(&win_id) {
-            // A key, modifier or IME event may change nothing on screen and ask for no frame.
-            let may_be_quiet = matches!(
-                event,
-                WindowEvent::KeyboardInput { .. }
-                    | WindowEvent::ModifiersChanged(_)
-                    | WindowEvent::Ime(_)
-            );
-            let owed = window.redraw.input_owed();
             // Input marks its source window's redraw and may restart its blink.
-            if matches!(
+            let marks_input = matches!(
                 event,
                 WindowEvent::KeyboardInput { .. }
                     | WindowEvent::MouseInput { .. }
@@ -133,7 +125,9 @@ impl App {
                     | WindowEvent::Resized(_)
                     | WindowEvent::ScaleFactorChanged { .. }
                     | WindowEvent::Focused(_)
-            ) {
+            );
+            let owed = window.redraw.input_owed();
+            if marks_input {
                 window.mark_redraw(super::redraw::RedrawCause::Input);
             }
             // A key, IME or focus-in event restarts the blink with the cursor shown.
@@ -143,11 +137,11 @@ impl App {
                     | WindowEvent::Ime(_)
                     | WindowEvent::Focused(true)
             ) && window.cursor_blink.activity(Instant::now());
-            if may_be_quiet || cursor_was_hidden {
+            if marks_input {
                 pending_input = Some(PendingInput {
                     asks: window.redraw.asks.get(),
                     cursor_was_hidden,
-                    quiet: may_be_quiet && !owed,
+                    quiet: !owed,
                 });
             }
         }

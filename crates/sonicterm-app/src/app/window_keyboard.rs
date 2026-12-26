@@ -311,8 +311,9 @@ impl App {
         // to the frame without dirtying hidden grids.
         if *logical == Key::Named(NamedKey::Enter) && !modifiers.shift_key() {
             // A release replaces the published view, which costs a frame even where nothing moves, so
-            // a pane at its live tail keeps its view. A held scrollbar thumb still has to yield.
-            let thumb_held = window.thumb_binding.is_some();
+            // a pane at its live tail keeps its view. Its own held scrollbar thumb still has to yield.
+            let thumb_held =
+                window.thumb_binding.as_ref().is_some_and(|thumb| thumb.is_of(active_pane));
             if let Some(pane) = window.panes.get_mut(&active_pane) {
                 if thumb_held || !pane.follows_tail() {
                     changed |= pane.release_viewport();

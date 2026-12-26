@@ -207,8 +207,8 @@ the foreground pane's next output after a keyboard or IME write is still publish
 without a quiet wait. Repeats of one held key keep that. A key sent to a
 program asks for no frame before its echo, unless it clears a selection, leaves
 history or finds the cursor hidden by its blink. Input method events over a
-pane ask for a frame only when a visible preedit appears, changes or goes away, so
-committed text waits for its echo.
+pane ask for a frame only when a visible preedit appears, changes or goes away, or
+when they find the cursor hidden by its blink, so committed text waits for its echo.
 
 A scrolled-back frame can satisfy pacing for its installed output generation
 without acknowledging hidden live rows. Its receipt must cover all visible live
