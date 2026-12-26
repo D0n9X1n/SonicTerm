@@ -347,13 +347,15 @@ class RecordTests(unittest.TestCase):
             out = Path(folder, "out.json")
             out.write_text("an older comparison")
             args = argparse.Namespace(app=["SonicTerm=/one", "kitty=/two"], blocks=2, samples=100, mib=1,
-                                      out=out, pause_s=0, wezterm_front_end=None)
+                                      out=out, pause_s=0, wezterm_front_end=None,
+                                      left_out=["Ghostty=not here"])
             with mock.patch.object(compare, "run_one", side_effect=run_one), \
                     mock.patch.object(compare, "helper", return_value="chip"), \
                     contextlib.redirect_stdout(io.StringIO()):
                 compare.run(args)
                 data = json.loads(out.read_text())
                 self.assertEqual([len(data["records"]), len(data["problems"])], [2, 2])
+                self.assertEqual(data["left_out"], {"Ghostty": "not here"})
                 compare.check_document(data)
                 args.app.append("kitty=/three")
                 with self.assertRaises(compare.Failed):
@@ -403,15 +405,27 @@ class ReportTests(unittest.TestCase):
         self.assertIn("Median of the 1 of 2 blocks in which every terminal finished", table)
         self.assertIn("kitty, block 1: timeout", table)
 
-    def test_nothing_is_best_when_no_round_has_every_terminal(self):
+    def test_runs_no_round_shares_are_not_compared(self):
+        """Figures from different rounds met different conditions, so side by side they would mislead."""
         problems = [{"terminal": "kitty", "block": 1, "error": "timeout"},
                     {"terminal": "SonicTerm", "block": 0, "error": "timeout"}]
         records = [record("SonicTerm", 1, 100), record("kitty", 0, 90)]
         table, error = self.report(document(records, problems, blocks=2))
+        self.assertIn("no block has a valid run of every terminal", error)
+        self.assertNotIn("|", table)
+        self.assertIn("SonicTerm 1, kitty 1. Failed runs: 2.", table)
+        self.assertIn("kitty, block 1: timeout", table)
+
+    def test_a_terminal_left_out_is_named_with_its_reason(self):
+        """A reader of the table must learn that a terminal is missing and why."""
+        data = document([record("SonicTerm", 0)], terminals=("SonicTerm",))
+        table, error = self.report({**data, "left_out": {"kitty": "it needs OpenGL"}})
         self.assertIsNone(error)
-        self.assertNotIn("**", table)
-        self.assertIn("nothing is marked best", table)
-        self.assertIn("| 100 (100–100) | 90 (90–90) |", self.plain_row(table))
+        self.assertIn("- kitty was left out: it needs OpenGL", table)
+        self.assertEqual(compare.left_out(["kitty=a=b"], ["SonicTerm"]), {"kitty": "a=b"})
+        for entries in (["kitty"], ["kitty="], ["=why"], ["SonicTerm=why"], ["kitty=x", "kitty=y"]):
+            with self.subTest(entries), self.assertRaises(compare.Failed):
+                compare.left_out(entries, ["SonicTerm"])
 
     def test_two_builds_of_one_terminal_have_their_own_columns(self):
         """A release and a candidate are compared in the same rounds, and the older launch is named."""
@@ -518,6 +532,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("timeout-minutes", text)
         self.assertEqual(text.count("runs-on:"), 1)
         self.assertIn('--release-sha256 "$RELEASE_SHA256"', text)
+        # Every pinned terminal either runs or is named as left out.
+        for name in json.loads(compare.PINS.read_text()):
+            loop = text.split("for name in ", 1)[1].split(";", 1)[0].split()
+            self.assertNotEqual(name in loop, f'--left-out "{name}=' in text, name)
 
 
 if __name__ == "__main__":

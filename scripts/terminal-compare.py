@@ -615,6 +615,17 @@ def setup_of(samples, mib):
             "samples": samples}
 
 
+def left_out(entries, names):
+    """Terminals this comparison does not run, with the reason each report must give."""
+    reasons = {}
+    for entry in entries:
+        name, _, reason = entry.partition("=")
+        if not name or not reason or name in names or name in reasons:
+            raise Failed(f"--left-out takes one NAME=REASON per terminal that does not run, not {entry}")
+        reasons[name] = reason
+    return reasons
+
+
 def run(args):
     apps = {}
     for entry in args.app:
@@ -626,6 +637,7 @@ def run(args):
     data = {"schema": SCHEMA, "machine": helper(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"]).strip(),
             "system": platform.mac_ver()[0], "terminals": names, "blocks": args.blocks,
             "setup": setup_of(args.samples, args.mib), "wezterm_front_end": args.wezterm_front_end,
+            "left_out": left_out(args.left_out, names),
             "records": [], "problems": []}
     # Written before the first run, so an older file is never mistaken for this comparison.
     args.out.write_text(json.dumps(data, indent=1))
@@ -703,7 +715,7 @@ def report(args):
     names = [name for name in data["terminals"] if name in versions]
     groups = {}
     for record in data["records"]:
-        if shared and record["block"] not in shared:
+        if record["block"] not in shared:
             continue
         for label, (value, smaller) in figures(record).items():
             groups.setdefault((label, smaller), {}).setdefault(record["terminal"], []).append(value)
@@ -714,21 +726,21 @@ def report(args):
         basis = (f"Median of the {len(shared)} of {data['blocks']} blocks in which every terminal finished, "
                  "with the range.")
     else:
-        basis = ("No block has a valid run of every terminal, so nothing is marked best: each median covers that "
-                 "terminal's own runs, with the range.")
+        basis = "No block has a valid run of every terminal, so there is nothing to compare."
     print(f"{data['machine']}, macOS {data['system']}, {setup['grid'][0]}x{setup['grid'][1]} cells, "
           f"{setup['font']}, {setup['mib']} MiB per output case. Each terminal was asked for "
           f"{setup['history_rows']} history rows; Ghostty, which counts bytes, for {GHOSTTY_HISTORY_BYTES}. "
           f"{basis}\n")
-    print("| | " + " | ".join(f"{name} {versions[name]}" for name in names) + " |")
-    print("|---" * (len(names) + 1) + "|")
+    if shared:
+        print("| | " + " | ".join(f"{name} {versions[name]}" for name in names) + " |")
+        print("|---" * (len(names) + 1) + "|")
     for (label, smaller), values in groups.items():
         medians = {name: statistics.median(numbers) for name, numbers in values.items()}
         best = (min if smaller else max)(medians.values())
         cells = []
         for name in names:
             text = f"{medians[name]:.3g}"
-            text = f"**{text}**" if shared and medians[name] == best else text
+            text = f"**{text}**" if medians[name] == best else text
             cells.append(f"{text} ({min(values[name]):.3g}–{max(values[name]):.3g})")
         print(f"| {label} | " + " | ".join(cells) + " |")
     scripted = [f"{name} {versions[name]}" for name in names
@@ -744,9 +756,13 @@ def report(args):
           + f". Failed runs: {len(data['problems'])}.")
     for problem in data["problems"]:
         print(f"- {problem['terminal']}, block {problem['block']}: {problem['error']}")
+    for name, reason in data.get("left_out", {}).items():
+        print(f"- {name} was left out: {reason}")
     absent = [name for name, count in counts.items() if count == 0]
     if absent:
         raise Failed("no valid run of " + ", ".join(absent))
+    if not shared:
+        raise Failed("no block has a valid run of every terminal")
 
 
 def at_least(least):
@@ -784,6 +800,8 @@ def main():
     inside.add_argument("--linger-s", type=float, default=30.0)
     outside.add_argument("--app", action="append", required=True, metavar="NAME=PATH",
                          help='a terminal and its bundle; "SonicTerm candidate=PATH" adds a second build')
+    outside.add_argument("--left-out", action="append", default=[], metavar="NAME=REASON",
+                         help="name a terminal that cannot run here and why, for the report")
     outside.add_argument("--wezterm-front-end", choices=("WebGpu", "OpenGL", "Software"),
                          help="replace WezTerm's default, which needs a Mac with accelerated OpenGL")
     outside.add_argument("--blocks", type=at_least(1), default=10)
