@@ -3,7 +3,8 @@
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSApplication, NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSApplication, NSScreen, NSView, NSWindow, NSWindowButton, NSWindowStyleMask,
+    NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSUserDefaults};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -67,6 +68,24 @@ pub(super) fn titlebar_height_estimate() -> f32 {
         mtm,
     );
     (frame.size.height - content.size.height) as f32
+}
+
+/// The content size of `window` when its frame fills its screen's visible part, which excludes the
+/// menu bar and the Dock, logical px. `None` off the main thread or before a screen is known.
+pub(super) fn visible_screen_content(window: &Window) -> Option<winit::dpi::LogicalSize<f64>> {
+    let ns_window = ns_window(window)?;
+    // A window not yet on screen may report no screen; it opens on the main one.
+    let screen = ns_window.screen().or_else(|| NSScreen::mainScreen(MainThreadMarker::new()?))?;
+    let content = ns_window.contentRectForFrameRect(screen.visibleFrame()).size;
+    (content.width > 0.0 && content.height > 0.0)
+        .then(|| winit::dpi::LogicalSize::new(content.width, content.height))
+}
+
+/// Centre `window` on its screen, as AppKit places a new window.
+pub(super) fn recenter(window: &Window) {
+    if let Some(ns_window) = ns_window(window) {
+        ns_window.center();
+    }
 }
 
 /// The user's `AppleActionOnDoubleClick` preference, if set.

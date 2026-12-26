@@ -3,6 +3,8 @@
 use super::*;
 
 impl App {
+    /// The size a window opened from `source` asks for: that window's own size, or the configured
+    /// grid when there is no such window or it has no usable size.
     pub(in crate::app) fn window_request(
         &self,
         source: Option<WindowId>,
@@ -17,11 +19,10 @@ impl App {
                     window.is_minimized().unwrap_or(false),
                 )
             });
-        super::super::WindowRequest {
-            inner_size: inherited.unwrap_or_else(|| {
-                super::super::configured_window_size(&self.config, self.tab_bar_visible)
-            }),
-        }
+        inherited.map_or_else(
+            || super::super::configured_window_request(&self.config, self.tab_bar_visible),
+            |inner_size| super::super::WindowRequest { inner_size, grid: None },
+        )
     }
 
     pub(in crate::app) fn drain_pending_window_creates(&mut self, event_loop: &ActiveEventLoop) {
@@ -249,8 +250,9 @@ impl App {
             &mut renderer,
             &window,
             super::super::tear_out::ChildRendererOrigin::Fresh,
-        ) {
-            // When: configure_child_renderer rejects the surface size; drop the
+        ) || !self.fit_opening_window(&window, &mut renderer, request)
+        {
+            // When: the renderer rejects either the created or the fitted surface size; drop the
             // window rather than register one whose cell grid would be unusable.
             let real_inner = window.inner_size();
             tracing::error!(
@@ -259,6 +261,11 @@ impl App {
                 "Action::NewWindow rejected unsafe initial size"
             );
             return;
+        }
+
+        if request.grid.is_some() {
+            // The configured size replaced the estimate the window was placed with.
+            super::super::window_setup::titlebar::recenter_window(&window);
         }
 
         let win_id = window.id();

@@ -689,6 +689,16 @@ impl App {
         state.generation = state.generation.wrapping_add(1);
     }
 
+    /// Give a new window's `renderer` the strip's place, text size and visibility before its first
+    /// shell starts, so the strip already takes its rows from the opening grid.
+    pub(in crate::app) fn apply_strip_layout(&mut self, renderer: &mut GpuRenderer) {
+        self.apply_status_line_config();
+        let state = &self.status_line;
+        renderer.set_position(state.resolved.position);
+        renderer.set_font_scale(state.resolved.font_scale.as_f32());
+        renderer.set_visible(state.visible);
+    }
+
     /// Whether a sync has nothing to do: the strip is hidden, no assistive technology listens, no
     /// input is held, and the last full pass already took down whatever a shown strip set up.
     fn status_line_settled_hidden(&self) -> bool {
