@@ -305,13 +305,17 @@ impl App {
             WindowEvent::CursorMoved { position, .. } => {
                 self.handle_child_cursor_moved(win_id, position)
             }
-            WindowEvent::MouseWheel { delta, phase, .. } => Self::handle_child_mouse_wheel(
-                child,
-                &mut self.interaction.wheel,
-                (delta, phase),
-                &self.event_loop_proxy,
-                self.config.appearance.scrollbar,
-            ),
+            WindowEvent::MouseWheel { delta, phase, .. } => {
+                let input = Self::handle_child_mouse_wheel(
+                    child,
+                    &mut self.interaction.wheel,
+                    (delta, phase),
+                    self.config.appearance.scrollbar,
+                );
+                if let Some((pane_id, bytes)) = input {
+                    self.write_to_pane(pane_id, bytes, super::PtyInputSource::Wheel);
+                }
+            }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 self.handle_child_left_mouse_input(event_loop, win_id, state);
                 if state == ElementState::Released {

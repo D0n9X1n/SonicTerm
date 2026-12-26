@@ -355,9 +355,12 @@ pub(in crate::app) fn dispatch_pointer(
             window.splitter_drag.take(),
             window.splitter_hover.take(),
         );
+        let wheel = std::mem::take(&mut app.interaction.wheel);
         app.interaction.synthesizing_pointer = true;
         deliver(events, &hit, |event| route(app, owner, event));
         app.interaction.synthesizing_pointer = false;
+        // The user's own gesture goes on as if the agent's notches never happened.
+        app.interaction.wheel = wheel;
         app.interaction.pointer_window = prior_owner;
         app.interaction.os_drag_handoff_started = os_drag;
         app.interaction.field_pointer_capture = field;
@@ -445,8 +448,7 @@ fn deliver(events: &[PointerStep], hit: &GridHit, mut emit: impl FnMut(WindowEve
             PointerKind::Wheel(delta) => emit(WindowEvent::MouseWheel {
                 device_id,
                 delta: MouseScrollDelta::LineDelta(0., f32::from(delta)),
-                // Its own gesture, so whole notches move whole notches whatever the user did last.
-                phase: TouchPhase::Started,
+                phase: TouchPhase::Moved,
             }),
             PointerKind::Drag(button) if !held.contains(&button) => {
                 // A standalone drag starts a hold here for subsequent motion.

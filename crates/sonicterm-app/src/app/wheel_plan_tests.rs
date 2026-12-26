@@ -108,11 +108,13 @@ fn reaching_another_pane_starts_a_new_gesture() {
 }
 
 /// A mouse notch right after a trackpad nudge still moves three lines, and a nudge after a notch
-/// still answers.
+/// still answers, whether the system reports the trackpad in pixels or in parts of a notch.
 #[test]
 fn a_notch_is_never_shortened_by_a_trackpad_nudge() {
     let notch = MouseScrollDelta::LineDelta(0.0, -1.0);
-    assert_eq!(gesture_lines(&[pixels(-1.0), notch, pixels(-1.0)]), [1, 3, 1]);
+    for nudge in [pixels(-1.0), MouseScrollDelta::LineDelta(0.0, -0.125)] {
+        assert_eq!(gesture_lines(&[nudge, notch, notch, nudge]), [1, 3, 3, 1], "{nudge:?}");
+    }
 }
 
 /// A distance no screen has still gives a finite scroll.

@@ -49,13 +49,16 @@ impl Fixture {
         let delta = MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, height_px));
         if over_child {
             let scrollbar = self.app.config.appearance.scrollbar;
-            App::handle_child_mouse_wheel(
+            let input = App::handle_child_mouse_wheel(
                 self.app.registry.windows.get_mut(&self.child).unwrap(),
                 &mut self.app.interaction.wheel,
                 (delta, TouchPhase::Moved),
-                &None,
                 scrollbar,
             );
+            // The window event router writes it the same way.
+            if let Some((pane_id, bytes)) = input {
+                self.app.write_to_pane(pane_id, bytes, crate::app::PtyInputSource::Wheel);
+            }
         } else {
             self.app.handle_main_mouse_wheel(delta, TouchPhase::Moved);
         }
@@ -68,32 +71,27 @@ impl Fixture {
     }
 }
 
-/// 32 events of 2 px move four 16 px lines, the same as one event of 64 px, whether the lines
-/// scroll history, become mouse reports or become cursor keys.
+/// 64 px move four 16 px lines in one event, in 4 or in 32, in a main and a child window, whether
+/// the lines scroll history, become mouse reports or become cursor keys.
 #[test]
 fn a_split_motion_adds_up_through_the_window_handlers() {
-    for (parts, height_px) in [(1, 64.0), (32, 2.0)] {
+    for (parts, height_px) in [(1, 64.0), (4, 16.0), (32, 2.0)] {
         for over_child in [false, true] {
             let mut fixture = Fixture::new(b"");
             (0..parts).for_each(|_| fixture.wheel(over_child, height_px));
             assert_eq!(fixture.top(over_child), Some(16), "{parts} events, child {over_child}");
-        }
-        for (modes, line) in [
-            (b"\x1b[?1003h\x1b[?1006h".as_slice(), b"\x1b[<64;3;2M".as_slice()),
-            (b"\x1b[?1049h", b"\x1b[A"),
-        ] {
-            let mut fixture = Fixture::new(modes);
-            (0..parts).for_each(|_| fixture.wheel(false, height_px));
-            let sent: Vec<u8> = fixture
-                .app
-                .__test_pty_write_log()
-                .into_iter()
-                .flat_map(|(pane_id, bytes)| {
-                    assert_eq!(pane_id, fixture.main_pane);
-                    bytes
-                })
-                .collect();
-            assert_eq!(sent, line.repeat(4), "{parts} events");
+            for (modes, line) in [
+                (b"\x1b[?1003h\x1b[?1006h".as_slice(), b"\x1b[<64;3;2M".as_slice()),
+                (b"\x1b[?1049h", b"\x1b[A"),
+            ] {
+                let mut fixture = Fixture::new(modes);
+                (0..parts).for_each(|_| fixture.wheel(over_child, height_px));
+                let pane = if over_child { fixture.child_pane } else { fixture.main_pane };
+                let writes = fixture.app.__test_pty_write_log();
+                assert!(writes.iter().all(|(pane_id, _)| *pane_id == pane), "{writes:?}");
+                let sent: Vec<u8> = writes.into_iter().flat_map(|(_, bytes)| bytes).collect();
+                assert_eq!(sent, line.repeat(4), "{parts} events, child {over_child}");
+            }
         }
     }
 }

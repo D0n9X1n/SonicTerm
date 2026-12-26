@@ -218,7 +218,7 @@ impl std::fmt::Debug for StatusRecord {
 
 /// A stored record with its two clocks: last changed (tie order) and last reported (eviction).
 #[derive(Clone)]
-struct StoredRecord {
+pub(super) struct StoredRecord {
     record: Arc<StatusRecord>,
     changed_at: u64,
     reported_at: u64,
@@ -233,6 +233,13 @@ pub struct ProgramStatus {
 }
 
 impl ProgramStatus {
+    /// The stamp the next record change of any pane will carry. Records changed so far have a lower
+    /// one, so a caller that must wait for a parser can still end only what was held when it asked.
+    // Ordering: CHANGE_SEQUENCE uses Relaxed; it only orders stamps and publishes no other memory.
+    pub fn clock() -> u64 {
+        CHANGE_SEQUENCE.load(Ordering::Relaxed)
+    }
+
     /// Each record, oldest change first.
     pub fn records(&self) -> impl Iterator<Item = &StatusRecord> {
         self.records.iter().map(|stored| stored.record.as_ref())
@@ -288,7 +295,8 @@ impl ProgramStatus {
             }
             Report::Clear(Some(ancestor)) => {
                 // When: `report` is a `Clear` of `ancestor`, it and its descendants go.
-                return self.remove_where(|record| is_descendant_or_self(&record.id, &ancestor));
+                return self
+                    .remove_where(|stored| is_descendant_or_self(&stored.record.id, &ancestor));
             }
             Report::Set(record) => record,
         };
@@ -324,9 +332,9 @@ impl ProgramStatus {
     }
 
     /// Remove every record `ends` selects; returns whether any was removed.
-    fn remove_where(&mut self, ends: impl Fn(&StatusRecord) -> bool) -> bool {
+    fn remove_where(&mut self, ends: impl Fn(&StoredRecord) -> bool) -> bool {
         let before = self.records.len();
-        self.records.retain(|stored| !ends(&stored.record));
+        self.records.retain(|stored| !ends(stored));
         let changed = self.records.len() != before;
         if changed {
             self.generation += 1;
@@ -550,8 +558,8 @@ impl Performer {
     }
 
     /// Remove every record `ends` selects; marks the batch for a summary when any went.
-    pub(super) fn end_program_status(&mut self, ends: impl Fn(&StatusRecord) -> bool) -> bool {
-        let selected = self.program_status.records().any(&ends);
+    pub(super) fn end_program_status(&mut self, ends: impl Fn(&StoredRecord) -> bool) -> bool {
+        let selected = self.program_status.records.iter().any(&ends);
         // When: nothing is selected, the shared snapshot is not copied.
         if selected && Arc::make_mut(&mut self.program_status).remove_where(ends) {
             self.note_program_status_change();
@@ -568,7 +576,7 @@ impl Performer {
 
     /// An admitted OSC 133 prompt start ends working, blocked and idle records, in stream order.
     pub(super) fn end_transient_program_status(&mut self) -> bool {
-        self.end_program_status(|record| record.state.is_transient())
+        self.end_program_status(|stored| stored.record.state.is_transient())
     }
 
     /// Push one summary event when the batch changed the records.
@@ -619,8 +627,15 @@ impl Parser {
     /// The user saw the pane (focus or a key): end `done` and `error` records. Returns whether
     /// any ended.
     pub fn acknowledge_program_status(&mut self) -> bool {
-        let changed = self.performer.end_program_status(|record| {
-            matches!(record.state, StatusState::Done | StatusState::Error)
+        self.acknowledge_program_status_before(u64::MAX)
+    }
+
+    /// The user saw the pane when [`ProgramStatus::clock`] read `seen_at`: end the `done` and
+    /// `error` records held then, and keep any that changed since. Returns whether any ended.
+    pub fn acknowledge_program_status_before(&mut self, seen_at: u64) -> bool {
+        let changed = self.performer.end_program_status(|stored| {
+            stored.changed_at < seen_at
+                && matches!(stored.record.state, StatusState::Done | StatusState::Error)
         });
         self.performer.program_status_dirty = false;
         changed

@@ -211,6 +211,9 @@ pub struct PaneState {
     /// applied, so focus acknowledges its done and error records once, on the edge. It names the
     /// window, so a pane torn out into another window is a new edge there.
     pub(crate) status_focused: Option<WindowId>,
+    /// When the user saw the pane, by the status clock, while its busy parser could not end the
+    /// records seen; a later event ends them, wherever focus is by then.
+    pub(crate) status_seen_at: Option<u64>,
     /// The parser's own flag for a held `done` or `error` record, set before its summary event
     /// reaches the App, so an acknowledgment never waits on that event.
     pub(crate) status_unseen: Arc<std::sync::atomic::AtomicBool>,
@@ -430,6 +433,7 @@ impl PaneState {
             creator: crate::app::mcp::agents::PaneOwner::User,
             program_status: sonicterm_vt::vt::StatusSummary::default(),
             status_focused: None,
+            status_seen_at: None,
             status_unseen,
             exit_status: Arc::new(std::sync::OnceLock::new()),
             change_signal: Arc::default(),

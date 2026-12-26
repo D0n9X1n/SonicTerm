@@ -56,14 +56,32 @@ pub(super) struct WheelMotion {
     gesture: Option<Gesture>,
 }
 
+/// What one wheel event measures. A different unit is a different motion, so a mouse notch after a
+/// trackpad nudge moves its full distance, also where the system reports both in notches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MotionUnit {
+    Pixels,
+    PartOfNotch,
+    WholeNotches,
+}
+
+impl MotionUnit {
+    fn of(delta: MouseScrollDelta) -> Self {
+        match delta {
+            MouseScrollDelta::PixelDelta(_) => Self::Pixels,
+            MouseScrollDelta::LineDelta(_, ticks) if ticks.fract() == 0.0 => Self::WholeNotches,
+            MouseScrollDelta::LineDelta(..) => Self::PartOfNotch,
+        }
+    }
+}
+
 /// The gesture in progress and what must stay the same for an event to continue it.
 #[derive(Debug, Clone, Copy)]
 struct Gesture {
     /// The pane the gesture moves; the pointer reaching another one ends it.
     pane_id: u64,
     route: WheelRoute,
-    /// Reported in pixels rather than notches. A notch after a trackpad nudge is its own motion.
-    in_pixels: bool,
+    unit: MotionUnit,
     cell_height_px: f32,
     /// Distance so far in lines; negative goes back into history.
     travel_lines: f32,
@@ -76,7 +94,7 @@ impl WheelMotion {
     /// Lines `delta` moves now at a cell height of `cell_height_px`; negative lines scroll back into
     /// history, the opposite of winit's sign. A gesture's first motion moves one line at once, so a
     /// small nudge answers, and that line is part of the total. A new `phase`, a pause, a change of
-    /// direction, of pane, of `route`, of cell height or from pixels to notches starts a new gesture.
+    /// direction, of pane, of `route`, of cell height or of unit starts a new gesture.
     pub(super) fn travel(
         &mut self,
         delta: MouseScrollDelta,
@@ -85,7 +103,7 @@ impl WheelMotion {
         (pane_id, route): (u64, WheelRoute),
         now: Instant,
     ) -> i32 {
-        let in_pixels = matches!(delta, MouseScrollDelta::PixelDelta(_));
+        let unit = MotionUnit::of(delta);
         let lines = match delta {
             MouseScrollDelta::LineDelta(_, vertical_ticks) => -vertical_ticks * LINES_PER_TICK,
             MouseScrollDelta::PixelDelta(position) => -(position.y as f32) / cell_height_px,
@@ -98,7 +116,7 @@ impl WheelMotion {
             let continued = self.gesture.filter(|gesture| {
                 gesture.pane_id == pane_id
                     && gesture.route == route
-                    && gesture.in_pixels == in_pixels
+                    && gesture.unit == unit
                     && gesture.cell_height_px == cell_height_px
                     && gesture.travel_lines.is_sign_negative() == lines.is_sign_negative()
                     && now.saturating_duration_since(gesture.last_event_at) < GESTURE_GAP
@@ -106,7 +124,7 @@ impl WheelMotion {
             let mut gesture = continued.unwrap_or(Gesture {
                 pane_id,
                 route,
-                in_pixels,
+                unit,
                 cell_height_px,
                 travel_lines: 0.0,
                 moved_lines: 0,

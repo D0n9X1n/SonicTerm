@@ -4,7 +4,7 @@ use sonicterm_ui::tabbar_view::TabBarLayout;
 use winit::{
     dpi::PhysicalPosition,
     event::{ElementState, MouseScrollDelta, TouchPhase},
-    event_loop::{ActiveEventLoop, EventLoopProxy},
+    event_loop::ActiveEventLoop,
     window::WindowId,
 };
 
@@ -13,7 +13,7 @@ use super::input_dispatch::MotionProfile;
 use super::tab_gesture::TabPress;
 use super::{
     pane_id_at_point, scrollbar_input::HitOutcome, App, FrontmostKind, PointerCell,
-    PointerGestureOwner, UserEvent, WindowState,
+    PointerGestureOwner, WindowState,
 };
 
 impl App {
@@ -191,19 +191,19 @@ impl App {
         false
     }
 
-    /// Route one child-window wheel delta to the hovered pane.
+    /// Route one child-window wheel delta to the hovered pane. Scrolls the pane here, or returns the
+    /// pane and the bytes the caller writes to it through the path every window shares.
     pub(super) fn handle_child_mouse_wheel(
         child: &mut WindowState,
         wheel: &mut super::wheel_plan::WheelMotion,
         (delta, phase): (MouseScrollDelta, TouchPhase),
-        pty_event_proxy: &Option<EventLoopProxy<UserEvent>>,
         scrollbar_mode: sonicterm_cfg::config::ScrollbarMode,
-    ) {
+    ) -> Option<(u64, Vec<u8>)> {
         // The hovered pane's tracking mode takes precedence over screen-specific wheel fallbacks.
         let (cursor_x, cursor_y) = (child.cursor_pos.0 as f32, child.cursor_pos.1 as f32);
         if child.status_strip.as_ref().is_some_and(|strip| strip.contains(cursor_y)) {
             // When: the `status_strip` band `contains(cursor_y)`, the wheel is over the strip and no pane scrolls.
-            return;
+            return None;
         }
         let cell_h = child
             .renderer
@@ -213,7 +213,7 @@ impl App {
             .unwrap_or(16.0);
         let Some(pane_id) = child_pane_at_cursor(child, cursor_x, cursor_y) else {
             // When: no `pane_id` is under the cursor, the wheel has nothing to move.
-            return;
+            return None;
         };
         let cell = child_pane_cell_at(child, cursor_x, cursor_y).map(|(_, row, col)| (row, col));
         // All four modes come from one published byte; no parser lock.
@@ -254,22 +254,11 @@ impl App {
             std::time::Instant::now(),
         );
         match super::wheel_plan::plan_wheel(lines, target) {
-            super::wheel_plan::WheelPlan::None => {
-                // When: `WheelPlan::None`, the motion has not reached another line.
-            }
-            super::wheel_plan::WheelPlan::Input(payload) => {
-                if let Some(pane) = child.panes.get_mut(&pane_id) {
-                    Self::queue_pane_input(
-                        pty_event_proxy.as_ref(),
-                        pane,
-                        pane_id,
-                        super::PtyInputSource::Wheel,
-                        payload,
-                    );
-                }
-            }
+            super::wheel_plan::WheelPlan::None => None,
+            super::wheel_plan::WheelPlan::Input(payload) => Some((pane_id, payload)),
             super::wheel_plan::WheelPlan::Scroll(lines) => {
                 scroll_child_pane(child, pane_id, lines, scrollbar_mode);
+                None
             }
         }
     }

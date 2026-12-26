@@ -902,8 +902,9 @@ motion, wheel and press routes read that byte for protocol selection, and a focu
 change reads it to decide whether to send a report. Local scrolling only tries the
 parser lock; while the VT worker holds it, the scroll moves from the newest history
 position the viewport anchor or the published display view knows, and the next
-measurement corrects it. Focusing a pane also only tries the lock to end its done and
-error records; while the pane stays focused, a later event tries again. Grid resize still takes the lock. Scrollbar
+measurement corrects it. A focus or a key also only tries the lock to end a pane's done
+and error records. When it is busy, a later event ends the records that were held at
+that moment, wherever focus is by then; one that arrived afterwards stays. Grid resize still takes the lock. Scrollbar
 motion only probes it. On a miss the producer resolves the last requested position.
 The window validates the press before accepting that exact replacement outside redraw.
 The press pane, parser, tab activation, owner epoch, grid instance, screen, size
