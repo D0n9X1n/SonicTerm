@@ -35,6 +35,9 @@ const MIN_QUERY_EMS: f32 = 4.0;
 /// Fewest font sizes of width worth drawing a cut note in, or a label beside a shortcut.
 const MIN_PART_EMS: f32 = 3.0;
 
+/// Font sizes of width the reason of a command that cannot run keeps before its label does.
+const MIN_REASON_EMS: f32 = 6.0;
+
 /// Which of the renderer's two palette text sizes a run uses.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TextRole {
@@ -265,7 +268,8 @@ impl PalettePainter<'_> {
     }
 
     /// Paint one row: swatch and label from the left, shortcut and then note from the right. The
-    /// note gives way first, then the label is cut before the shortcut.
+    /// note gives way first, then the label is cut before the shortcut. The reason of a command that
+    /// cannot run keeps its first words even where that cuts the label.
     fn paint_row(&mut self, fonts: PaletteFonts<'_>, index: usize, mode: CommandPaletteMode) {
         let layout = self.layout;
         let row = layout.rows[index];
@@ -305,28 +309,25 @@ impl PalettePainter<'_> {
                 right = label_right;
             }
         }
-        self.fitted(
-            fonts,
-            TextRole::Body,
-            regular,
-            label,
-            label_ink,
-            (left, baseline),
-            right - left,
-            clip,
-        );
-        let Some(note) = &layout.row_notes[index] else {
-            // When: row_notes has nothing for this row, the label and shortcut are all of it.
-            return;
-        };
-        let note_room = right - left - label_w - gap;
-        let note_w = self.palette_text_width(fonts, TextRole::Small, regular, note);
-        if note_w <= note_room || note_room >= fonts.small_px * MIN_PART_EMS {
-            // A note is right-aligned and cut only as far as the label leaves it no room.
-            let shown_w = note_w.min(note_room);
-            let at = (right - shown_w, baseline);
-            self.fitted(fonts, TextRole::Small, regular, note, dim, at, shown_w, clip);
+        if let Some(note) = &layout.row_notes[index] {
+            let beside_label = right - left - label_w - gap;
+            // A reason may take room from the label, which keeps its own start.
+            let kept = (right - left - gap - fonts.body_px * MIN_PART_EMS)
+                .min(fonts.small_px * MIN_REASON_EMS);
+            let room = beside_label.max(if disabled { kept } else { beside_label });
+            let note_w = self.palette_text_width(fonts, TextRole::Small, regular, note);
+            if note_w <= room || room >= fonts.small_px * MIN_PART_EMS {
+                // The note is right-aligned, whole or cut to a part worth reading.
+                let shown_w = note_w.min(room);
+                let at = (right - shown_w, baseline);
+                self.fitted(fonts, TextRole::Small, regular, note, dim, at, shown_w, clip);
+                if shown_w > beside_label {
+                    right -= shown_w + gap;
+                }
+            }
         }
+        let at = (left, baseline);
+        self.fitted(fonts, TextRole::Body, regular, label, label_ink, at, right - left, clip);
     }
 
     /// Paint a color row's swatch at `left` and return how far it moves the label.

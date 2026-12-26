@@ -283,13 +283,10 @@ fn list_text_never_leaves_the_list() {
     }
 }
 
-/// A disabled command says why on the same line, left of its shortcut; the reason is cut or dropped
-/// before it can touch the label, and in a narrow panel the label is cut before the shortcut.
-#[test]
-fn right_hand_text_never_touches_the_label() {
+/// The palette with Copy to Clipboard found by name and bound to a shortcut. It cannot run without a
+/// selection.
+fn copy_command(selection_available: bool) -> CommandPalette {
     use sonicterm_render_model::boundary::cfg::keymap::{ActionWrapper, Binding, Keymap, Meta};
-    let _font_lock = crate::lib_tests::TRACKED_FONT_STACK_LOCK.lock().expect("font fixture lock");
-    let fonts = Fonts::tracked(1.0);
     let keymap = Keymap {
         meta: Meta { name: "row".into(), version: "1.0".into() },
         bindings: vec![Binding {
@@ -298,23 +295,72 @@ fn right_hand_text_never_touches_the_label() {
         }],
     };
     let i18n = sonicterm_render_model::boundary::ui::i18n::I18n::exactly("en");
-    let mut counts = Vec::new();
-    for width in [900.0, 420.0, 330.0, 260.0] {
-        let mut palette = open_palette();
-        palette.set_keymap(&keymap, &i18n);
-        palette.set_query("Copy to Clipboard");
+    let mut palette = open_palette();
+    palette.set_context(CommandContext {
+        window_available: true,
+        tab_count: 1,
+        pane_available: true,
+        selection_available,
+        ..CommandContext::default()
+    });
+    palette.set_keymap(&keymap, &i18n);
+    palette.set_query("Copy to Clipboard");
+    palette
+}
+
+/// The glyphs of the first row's label and of its right-hand text, after checking that both stay
+/// inside the row and apart.
+fn row_parts(painted: &Painted) -> (usize, usize) {
+    let row = painted.layout.rows[0].line;
+    let glyphs = painted.glyphs_in(row);
+    let inner = (row.x + PALETTE_ROW_PAD_X, row.x + row.w - PALETTE_ROW_PAD_X);
+    assert!(glyphs.iter().all(|glyph| glyph.0 >= inner.0 - 1.0 && glyph.2 <= inner.1 + 1.0));
+    let (label_end, right_start) = widest_gap(glyphs.clone());
+    assert!(right_start - label_end >= PALETTE_ROW_COLUMN_GAP - 3.0, "the parts are apart");
+    let label = glyphs.iter().filter(|glyph| glyph.0 < right_start).count();
+    (label, glyphs.len() - label)
+}
+
+/// A disabled command says why at the right of its row at every panel width: whole where it fits,
+/// else cut, and in the narrowest panels the label is cut too rather than losing the reason. Its
+/// shortcut is not drawn.
+#[test]
+fn a_disabled_row_always_shows_its_reason() {
+    let _font_lock = crate::lib_tests::TRACKED_FONT_STACK_LOCK.lock().expect("font fixture lock");
+    let fonts = Fonts::tracked(1.0);
+    let letters = |text: &str| text.chars().filter(|character| *character != ' ').count();
+    let (label, reason) = (letters("Copy to Clipboard"), letters("No text selected"));
+    let mut palette = copy_command(false);
+    let mut parts = |width: f32| {
         let painted = paint(&mut palette, &Theme::default(), &fonts, (width, 700.0));
-        let row = painted.layout.rows[0].line;
         assert_eq!(painted.layout.row_notes[0].as_deref(), Some("No text selected"));
-        let glyphs = painted.glyphs_in(row);
-        let inner = (row.x + PALETTE_ROW_PAD_X, row.x + row.w - PALETTE_ROW_PAD_X);
-        assert!(glyphs.iter().all(|glyph| glyph.0 >= inner.0 - 1.0 && glyph.2 <= inner.1 + 1.0));
-        let (label_end, right_start) = widest_gap(glyphs.clone());
-        assert!(right_start - label_end >= PALETTE_ROW_COLUMN_GAP - 3.0, "width {width}");
-        counts.push(glyphs.len());
+        row_parts(&painted)
+    };
+    assert_eq!(parts(900.0), (label, reason));
+    assert_eq!(parts(420.0), (label, reason));
+    let (shown_label, shown_reason) = parts(360.0);
+    assert_eq!(shown_label, label, "the reason gives way first");
+    assert!((5..reason).contains(&shown_reason), "the reason is cut, not dropped: {shown_reason}");
+    for width in [330.0, 300.0, 260.0, 240.0] {
+        let (shown_label, shown_reason) = parts(width);
+        assert!(shown_label >= 3, "width {width}: the label is still there: {shown_label}");
+        assert!(shown_reason >= 4, "width {width}: the reason is still there: {shown_reason}");
     }
-    assert!(counts[0] >= counts[1] && counts[1] > counts[2], "the reason gives way: {counts:?}");
-    assert!(counts[2] > counts[3], "then the label is cut: {counts:?}");
+    assert!(parts(260.0).0 < label, "then the label is cut");
+}
+
+/// The label of a command that can run is cut before its shortcut is.
+#[test]
+fn a_narrow_row_cuts_the_label_before_the_shortcut() {
+    let _font_lock = crate::lib_tests::TRACKED_FONT_STACK_LOCK.lock().expect("font fixture lock");
+    let fonts = Fonts::tracked(1.0);
+    let mut palette = copy_command(true);
+    let mut parts =
+        |width: f32| row_parts(&paint(&mut palette, &Theme::default(), &fonts, (width, 700.0)));
+    let (label, shortcut) = parts(900.0);
+    let (narrow_label, narrow_shortcut) = parts(260.0);
+    assert!(narrow_label < label, "{narrow_label} of {label}");
+    assert_eq!(narrow_shortcut, shortcut);
 }
 
 /// A confirmation page's long explanation wraps onto a second line inside its row instead of being

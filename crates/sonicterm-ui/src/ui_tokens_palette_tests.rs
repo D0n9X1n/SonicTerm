@@ -46,21 +46,55 @@ fn palette_surfaces_are_soft_steps_of_the_theme_background() {
     for (name, theme) in bundled_themes() {
         let colors = PaletteColors::from_theme(&theme);
         let fill = contrast(colors.selected, colors.panel);
-        assert!(fill > 1.03, "{name}: the selection is visible: {fill}");
+        assert!(fill >= SELECTION_CONTRAST, "{name}: the selection is visible: {fill}");
         assert!(fill < 1.8, "{name}: the selection is no solid block: {fill}");
         assert!(luminance(colors.field) <= luminance(colors.panel), "{name}: the field is sunk");
     }
 }
 
-/// A theme whose foreground reads poorly on its own background still gets readable labels and hints.
+/// A default theme with these two colors.
+fn theme_of(background: Color, foreground: Color) -> Theme {
+    let hex = |color: Color| {
+        sonicterm_cfg::theme::Hex(format!(
+            "#{:02x}{:02x}{:02x}",
+            color.red, color.green, color.blue
+        ))
+    };
+    let mut theme = Theme::default();
+    theme.colors.background = hex(background);
+    theme.colors.foreground = hex(foreground);
+    theme
+}
+
+/// The selected row differs from the panel and text reads on every surface, whatever a theme's
+/// background and foreground are: close or equal grays, black, white and saturated colors.
 #[test]
-fn palette_text_stays_readable_for_a_low_contrast_theme() {
-    for (background, foreground) in [("#777777", "#808080"), ("#202020", "#303030")] {
-        let mut theme = Theme::default();
-        theme.colors.background = sonicterm_cfg::theme::Hex(background.into());
-        theme.colors.foreground = sonicterm_cfg::theme::Hex(foreground.into());
-        let colors = PaletteColors::from_theme(&theme);
-        assert!(contrast(colors.label, colors.selected) >= LABEL_CONTRAST, "{background}");
-        assert!(contrast(colors.dim, colors.selected) >= HINT_CONTRAST, "{background}");
+fn any_theme_shows_its_selection_and_reads() {
+    let channel = [0x00, 0x33, 0x77, 0x80, 0xbb, 0xff];
+    let mut backgrounds: Vec<Color> =
+        (0..=255).map(|level| Color::rgb(level, level, level)).collect();
+    for red in channel {
+        for green in channel {
+            backgrounds.extend(channel.map(|blue| Color::rgb(red, green, blue)));
+        }
+    }
+    let gray = |level| Color::rgb(level, level, level);
+    for background in backgrounds {
+        let near = Color::rgb(
+            background.red.saturating_add(9),
+            background.green.saturating_add(9),
+            background.blue.saturating_add(9),
+        );
+        let foregrounds = [near, background, gray(0), gray(0x80), gray(255), Color::rgb(255, 0, 0)];
+        for foreground in foregrounds {
+            let colors = PaletteColors::from_theme(&theme_of(background, foreground));
+            let fill = contrast(colors.selected, colors.panel);
+            let case = format!("{foreground:?} on {background:?}");
+            assert!(fill >= SELECTION_CONTRAST, "{case}: the selection is visible: {fill}");
+            for surface in [colors.panel, colors.field, colors.selected] {
+                assert!(contrast(colors.label, surface) >= LABEL_CONTRAST, "{case}: label");
+                assert!(contrast(colors.dim, surface) >= HINT_CONTRAST, "{case}: hint");
+            }
+        }
     }
 }

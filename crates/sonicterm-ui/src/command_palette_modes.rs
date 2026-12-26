@@ -135,6 +135,7 @@ impl CommandPalette {
         self.items = (0..self.confirm_rows.len()).collect();
         self.selected = CONFIRM_CANCEL_ROW;
         self.scroll_offset = 0;
+        self.ensure_selected_in_view();
     }
 
     /// Title of the confirmation page.

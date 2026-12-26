@@ -2,7 +2,10 @@
 
 use super::*;
 use crate::command_label::CommandContext;
-use crate::command_palette::{PaletteEntry, StatusSegmentRow, StatusSegmentRowKind};
+use crate::command_palette::{
+    AgentRow, PaletteEntry, PickerKind, PickerRow, StatusSegmentRow, StatusSegmentRowKind,
+    TabColorChoice,
+};
 use sonicterm_cfg::keymap::Action;
 
 /// The extra inset the default configuration asks for.
@@ -139,7 +142,8 @@ fn a_short_list_makes_a_short_panel_that_does_not_scroll() {
     }
 }
 
-/// Narrow and short windows shrink the panel; nothing leaves the window or overlaps.
+/// Narrow and short windows shrink the panel; nothing leaves the window or overlaps, and the
+/// highlighted row is there, or the footer on a page without rows.
 #[test]
 fn small_windows_keep_the_panel_inside_and_its_parts_apart() {
     for scale in SCALES {
@@ -157,16 +161,218 @@ fn small_windows_keep_the_panel_inside_and_its_parts_apart() {
                     scale,
                 )
                 .unwrap();
-                assert!(layout.border.w <= window_w && layout.border.h <= window_h);
                 assert!(right(layout.border) <= window_w && bottom(layout.border) <= window_h);
-                assert!(layout.list.h >= 0.0 && layout.list.w >= 0.0);
                 assert!(layout.rows.iter().all(|row| within(row.rect, layout.list)));
+                let selected = layout.selected_row.map(|index| layout.rows[index]);
+                assert_eq!(selected.is_some(), !rename, "{window_w}x{window_h} at {scale}");
+                assert!(selected.is_none_or(|row| row.rect.h >= row.line.h - 1.0));
+                assert_eq!(layout.footer.is_some(), rename, "{window_w}x{window_h} at {scale}");
                 if let Some(footer) = &layout.footer {
                     assert!(bottom(footer.rect) <= bottom(layout.bg));
                     assert!(layout.rows.iter().all(|row| bottom(row.rect) <= footer.rect.y));
                 }
             }
         }
+    }
+}
+
+/// A command that cannot run here shows why in place of its shortcut, which would do nothing; the
+/// shortcut is back as soon as the command can run.
+#[test]
+fn a_disabled_command_shows_its_reason_instead_of_its_shortcut() {
+    use sonicterm_cfg::keymap::{ActionWrapper, Binding, Keymap, Meta};
+    let keymap = Keymap {
+        meta: Meta { name: "row".into(), version: "1.0".into() },
+        bindings: vec![Binding {
+            keys: "ctrl+alt+c".into(),
+            action: ActionWrapper(Action::CopyToClipboard),
+        }],
+    };
+    let mut palette = open_palette();
+    palette.set_keymap(&keymap, &crate::i18n::I18n::exactly("en"));
+    palette.set_query("Copy to Clipboard");
+    let hint = palette.shortcut_hint_for_visible_index(0).map(str::to_owned);
+    assert!(hint.is_some(), "test setup: the command has a shortcut");
+    let mut first_row = |selection_available| {
+        palette.set_context(CommandContext {
+            window_available: true,
+            tab_count: 1,
+            pane_available: true,
+            selection_available,
+            ..CommandContext::default()
+        });
+        let layout =
+            PaletteLayout::compute(&mut palette, 1400.0, 1000.0, DEFAULT_PADDING, 1.0).unwrap();
+        (layout.row_disabled[0], layout.row_shortcuts[0].clone(), layout.row_notes[0].clone())
+    };
+    assert_eq!(first_row(false), (true, None, Some("No text selected".into())));
+    assert_eq!(first_row(true), (false, hint, None));
+}
+
+/// Opens one palette page.
+type OpenPage = fn(&mut CommandPalette);
+
+/// Every page the palette can show, by name, with content past one short window.
+const PAGES: [(&str, OpenPage); 11] = [
+    ("commands", |palette| palette.open()),
+    ("query", |palette| {
+        palette.open();
+        palette.set_query("tab");
+    }),
+    ("no match", |palette| {
+        palette.open();
+        palette.set_query("no such command");
+    }),
+    ("tabs", |palette| {
+        let mut tabs = crate::tabs::TabBar::new();
+        for title in ["one", "two", "three"] {
+            tabs.push(crate::tabs::Tab::new(title));
+        }
+        palette.set_tabs(&tabs, &crate::i18n::I18n::exactly("en"));
+        palette.open_tabs();
+    }),
+    ("rename tab", |palette| palette.start_rename_tab("tab")),
+    ("rename window", |palette| palette.start_rename_window("name")),
+    ("tab color", |palette| {
+        let choice = |name: &str| TabColorChoice { name: name.into(), hex: None };
+        palette.start_tab_color_picker("tab", ["red", "green", "blue"].map(choice).to_vec());
+    }),
+    ("confirm", |palette| {
+        let items = (0..6).map(|item| format!("item {item}")).collect();
+        palette.start_confirm("title", "Apply", "Cancel", items);
+    }),
+    ("checklist", |palette| {
+        let row = |kind, label: &str| StatusSegmentRow {
+            kind,
+            label: label.into(),
+            note: String::new(),
+            name: String::new(),
+        };
+        let rows = vec![
+            row(StatusSegmentRowKind::Heading, "Core"),
+            row(StatusSegmentRowKind::ShowStrip, "Show"),
+            row(StatusSegmentRowKind::Heading, "More"),
+            row(StatusSegmentRowKind::Reset, "Reset"),
+        ];
+        palette.start_status_segments("title", "keys", rows, None);
+    }),
+    ("picker", |palette| {
+        let row = |index| PickerRow { value: format!("font {index}"), note: String::new() };
+        let rows = (0..8).map(row).collect();
+        palette.start_picker(PickerKind::FontFamily, "title", "keys", rows, "font 5");
+    }),
+    ("agents", |palette| {
+        let row = |kind, label: &str| AgentRow { kind, label: label.into() };
+        let rows = vec![
+            row(AgentRowKind::Info, "Endpoint"),
+            row(AgentRowKind::Session(9), "one"),
+            row(AgentRowKind::Session(4), "two"),
+            row(AgentRowKind::DisconnectAll, "Disconnect all"),
+        ];
+        palette.start_agents("title", "keys", rows);
+    }),
+];
+
+/// Height of the smallest window that holds the query field and one row, in logical pixels.
+const SMALLEST_PANEL: f32 = PALETTE_QUERY_HEIGHT + ROW_HEIGHT as f32 + 2.0 * PALETTE_BORDER;
+
+/// Whatever the padding, scale and window size are, the panel and its parts stay inside the window
+/// and apart, and the highlighted row is whole while the keyboard walks through the page, as long
+/// as the window can hold the query field and one row. One palette goes through every page, so no
+/// page depends on the height an earlier one published.
+#[test]
+fn every_window_that_holds_a_row_shows_the_highlighted_one() {
+    let heights = [SMALLEST_PANEL, 80.0, 90.0, 104.0, 120.0, 140.0, 180.0, 220.0, 240.0, 330.0];
+    let sizes = heights.into_iter().flat_map(|height| [(130.0, height), (420.0, height)]);
+    for (width, height) in sizes.chain([(1200.0, 700.0)]) {
+        for padding in [-4.0, 0.0, DEFAULT_PADDING, 16.0, 24.0, 40.0, 300.0, 1.0e30, f32::NAN] {
+            for scale in SCALES {
+                let mut palette = open_palette();
+                let window =
+                    Rect { x: 0.0, y: 0.0, w: (width * scale).ceil(), h: (height * scale).ceil() };
+                for (page, open_page) in PAGES {
+                    open_page(&mut palette);
+                    for step in 0..palette.visible().len().clamp(4, 40) {
+                        let case = format!(
+                            "{page} step {step} in {width}x{height} at {scale}, padding {padding}"
+                        );
+                        let layout = PaletteLayout::compute(
+                            &mut palette,
+                            window.w,
+                            window.h,
+                            padding,
+                            scale,
+                        )
+                        .unwrap();
+                        assert!(within(layout.border, window), "{case}: {:?}", layout.border);
+                        assert!(within(layout.query_row, layout.bg), "{case}: query");
+                        assert!(within(layout.list, layout.bg), "{case}: list {:?}", layout.list);
+                        assert!(layout.query_row.w >= 100.0 * scale, "{case}: query width");
+                        assert!(bottom(layout.query_row) <= layout.list.y, "{case}");
+                        assert!(layout.rows.iter().all(|row| within(row.rect, layout.list)));
+                        if let Some(footer) = &layout.footer {
+                            assert!(within(footer.rect, layout.bg), "{case}: footer");
+                            assert!(bottom(layout.list) <= footer.rect.y, "{case}: footer");
+                        }
+                        if layout.empty_label.is_some() {
+                            assert!(layout.list.h >= ROW_HEIGHT as f32 * scale - 1.0, "{case}");
+                        }
+                        if palette.selected() < palette.len() {
+                            let row = layout.rows[layout.selected_row.expect(&case)];
+                            assert_eq!(row.item_index, palette.selected(), "{case}");
+                            assert!(row.rect.h >= row.line.h - 1.0, "{case}: {row:?}");
+                        }
+                        palette.move_selection_down();
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A short window takes room from the outer margin first, then from the padding, then from the
+/// footer, and never from the last row.
+#[test]
+fn a_short_window_gives_up_margin_then_padding_then_the_footer() {
+    let mut palette = open_palette();
+    PAGES.iter().find(|(page, _)| *page == "picker").unwrap().1(&mut palette);
+    let mut layout_at = |height: f32| {
+        PaletteLayout::compute(&mut palette, 420.0, height, DEFAULT_PADDING, 1.0).unwrap()
+    };
+    let padding = |layout: &PaletteLayout| layout.query_row.y - layout.bg.y;
+
+    let roomy = layout_at(330.0);
+    assert!(roomy.border.h <= 330.0 - 96.0, "the margin is kept");
+    assert_eq!(padding(&roomy), 18.0);
+
+    // The panel needs 142: two borders, the padding, the field, a gap, a row, a gap, the footer.
+    let no_margin = layout_at(142.0);
+    assert_eq!((no_margin.border.y, no_margin.border.h), (0.0, 142.0));
+    assert_eq!(padding(&no_margin), 18.0);
+    assert!(no_margin.footer.is_some());
+
+    let tight = layout_at(110.0);
+    assert!(padding(&tight) < 18.0 && tight.footer.is_some());
+    assert_eq!(tight.list.h, 32.0);
+
+    let no_footer = layout_at(100.0);
+    assert!(no_footer.footer.is_none());
+    assert_eq!(no_footer.rows[no_footer.selected_row.unwrap()].rect.h, 32.0);
+}
+
+/// Rename pages list nothing, so their footer, with its keys or the refusal, stays in every window
+/// that holds it below the query field.
+#[test]
+fn a_short_window_keeps_a_rename_pages_footer() {
+    let mut palette = open_palette();
+    palette.start_rename_window("name");
+    palette.input_window_name("line\nbreak");
+    for scale in SCALES {
+        let height = 72.0 * scale + 4.0;
+        let layout = PaletteLayout::compute(&mut palette, 420.0 * scale, height, 40.0, scale);
+        let footer = layout.unwrap().footer.expect("the refusal is shown");
+        assert!(footer.is_error);
+        assert_eq!(footer.rect.h, (PALETTE_FOOTER_HEIGHT * scale).round());
     }
 }
 

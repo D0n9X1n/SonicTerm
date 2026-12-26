@@ -58,6 +58,9 @@ pub const PALETTE_ROW_COLUMN_GAP: f32 = 16.0;
 /// Height of the footer, in the modes that have one.
 pub const PALETTE_FOOTER_HEIGHT: f32 = 34.0;
 
+/// Width the query field keeps before the outer margin and the side padding do.
+const PALETTE_MIN_QUERY_WIDTH: f32 = 120.0;
+
 /// The dim mark before the query: the Command sign on macOS, a prompt elsewhere. It is drawn beside
 /// the query and is never part of the editable text.
 pub const PALETTE_QUERY_MARK: &str = if cfg!(target_os = "macos") { "⌘" } else { ">" };
@@ -93,7 +96,7 @@ pub struct PaletteLayout {
     pub query_placeholder: Option<String>,
     /// Label of each row in `rows`.
     pub row_labels: Vec<String>,
-    /// Shortcut of each row in `rows`, if it has one.
+    /// Shortcut of each row in `rows`, if it has one and its command can run now.
     pub row_shortcuts: Vec<Option<String>>,
     /// Dim text at the right of each row in `rows`: why a command cannot run, a tab's folder, a
     /// picker's or checklist's remark.
@@ -187,6 +190,41 @@ fn visible_part(line: Rect, list: Rect) -> Option<Rect> {
     (bottom - top >= 0.5).then_some(Rect { y: top, h: bottom - top, ..line })
 }
 
+/// How the panel's parts share a window's height, in physical pixels.
+struct HeightFit {
+    /// Tallest the panel may be.
+    tallest: f32,
+    /// Space above the query field, and below the list when no footer ends the panel.
+    pad: f32,
+    /// Space between the query field, the list and the footer.
+    gap: f32,
+    /// Height of the footer; zero without one.
+    footer_h: f32,
+}
+
+impl HeightFit {
+    /// Fit this wanted spacing and footer around `needed_h`, the height of the borders, the query
+    /// field and one row, into a window of `window_h`. What does not fit comes out of the outer
+    /// margin first, then out of the spacing, and then the footer goes, so a window with room for
+    /// `needed_h` shows a whole row.
+    fn into_window(self, window_h: f32, needed_h: f32, has_list: bool) -> Self {
+        let whole_window = self.tallest.min(window_h).floor();
+        let has_footer = self.footer_h > 0.0 && needed_h + self.footer_h <= whole_window;
+        let footer_h = if has_footer { self.footer_h } else { 0.0 };
+        let fixed_h = needed_h + footer_h;
+        let pad_count = if has_footer { 1.0 } else { 2.0 };
+        let gap_count = f32::from(u8::from(has_list) + u8::from(has_footer));
+        let space = self.pad * pad_count + self.gap * gap_count;
+        let tallest = (window_h - 96.0).max(120.0).max(fixed_h + space).min(whole_window);
+        // The gaps shrink in proportion and the padding takes the rest, so no strip of the next row
+        // is left over.
+        let left = (tallest - fixed_h).clamp(0.0, space);
+        let gap = (self.gap * left / space.max(1.0)).floor();
+        let pad = ((left - gap * gap_count) / pad_count).floor();
+        Self { tallest, pad, gap, footer_h }
+    }
+}
+
 impl PaletteLayout {
     /// Build the layout for a window of `window_w × window_h` physical pixels. Returns `None` when
     /// the palette is closed.
@@ -209,13 +247,11 @@ impl PaletteLayout {
         }
         let scale = scale.max(0.01);
         let border_px = (PALETTE_BORDER * scale).round().max(1.0);
-        let pad = ((PALETTE_BASE_PAD + panel_padding.max(0.0)) * scale).round();
-        let gap = (PALETTE_SECTION_GAP * scale).round();
+        // No panel is wider than its design width, so a larger inset means the same. A value that is
+        // no positive number adds nothing.
+        let extra_pad = Some(panel_padding).filter(|extra| *extra > 0.0).unwrap_or_default();
+        let wanted_pad = ((PALETTE_BASE_PAD + extra_pad.min(PALETTE_WIDTH)) * scale).round();
         let query_h = (PALETTE_QUERY_HEIGHT * scale).round();
-        let footer_label = footer_label(palette);
-        let footer_h = (PALETTE_FOOTER_HEIGHT * scale).round();
-        // Without a footer the panel ends with its own padding.
-        let below_list = footer_label.as_ref().map_or(pad, |_| gap + footer_h);
         let (empty_label, empty_hint) = empty_state(palette).unzip();
 
         // The panel is as tall as its content up to its maximum; the list scrolls past that.
@@ -226,13 +262,31 @@ impl PaletteLayout {
             palette.content_height()
         };
         let content_h = content as f32 * scale;
+        let footer_label = footer_label(palette);
+        let wanted_footer = if footer_label.is_some() { PALETTE_FOOTER_HEIGHT } else { 0.0 };
+        let wanted = HeightFit {
+            tallest: PALETTE_MAX_HEIGHT * scale,
+            pad: wanted_pad,
+            gap: (PALETTE_SECTION_GAP * scale).round(),
+            footer_h: (wanted_footer * scale).round(),
+        };
+        let row_h = (content.min(ROW_HEIGHT) as f32 * scale).ceil();
+        let needed_h = border_px * 2.0 + query_h + row_h;
+        let HeightFit { tallest, pad, gap, footer_h } =
+            wanted.into_window(window_h, needed_h, content > 0);
+        let footer_label = footer_label.filter(|_| footer_h > 0.0);
         let above_list = pad + query_h + if content > 0 { gap } else { 0.0 };
+        // Without a footer the panel ends with its own padding.
+        let below_list = footer_label.as_ref().map_or(pad, |_| gap + footer_h);
         let chrome_h = border_px * 2.0 + above_list + below_list;
-        let modal_w = (PALETTE_WIDTH * scale).min((window_w - 48.0).max(160.0)).round();
-        let modal_h = (chrome_h + content_h)
-            .min(PALETTE_MAX_HEIGHT * scale)
-            .min((window_h - 96.0).max(120.0))
-            .round();
+        let modal_h = (chrome_h + content_h).min(tallest).round();
+
+        // A narrow window takes room from the side margins first, then from the side padding.
+        let least_w = (PALETTE_MIN_QUERY_WIDTH * scale + border_px * 2.0).round();
+        let widest = (PALETTE_WIDTH * scale).min(window_w);
+        let modal_w =
+            (window_w - 48.0).max(160.0).max(least_w + wanted_pad * 2.0).min(widest).round();
+        let side_pad = wanted_pad.min(((modal_w - least_w) * 0.5).floor().max(0.0));
         let border = Rect {
             x: ((window_w - modal_w) * 0.5).max(0.0).round(),
             y: (window_h * PALETTE_TOP_RATIO)
@@ -248,8 +302,12 @@ impl PaletteLayout {
             w: (border.w - border_px * 2.0).max(0.0),
             h: (border.h - border_px * 2.0).max(0.0),
         };
-        let query_row =
-            Rect { x: bg.x + pad, y: bg.y + pad, w: (bg.w - pad * 2.0).max(0.0), h: query_h };
+        let query_row = Rect {
+            x: bg.x + side_pad,
+            y: bg.y + pad,
+            w: (bg.w - side_pad * 2.0).max(0.0),
+            h: query_h,
+        };
         let inset = (PALETTE_LIST_INSET * scale).round();
         let list_top = bg.y + above_list;
         let list = Rect {
@@ -263,7 +321,8 @@ impl PaletteLayout {
             content
         } else {
             // When: content_h is taller than the list, only whole logical pixels count as visible.
-            (list.h / scale).floor() as usize
+            // Zero would mean that nothing limits the list.
+            ((list.h / scale).floor() as usize).max(1)
         };
         palette.set_list_height(list_height);
 
@@ -327,6 +386,8 @@ impl PaletteLayout {
     /// Append what the row of `item_index` shows, in the order the parallel vectors keep.
     fn push_row_text(&mut self, palette: &CommandPalette, item_index: usize) {
         let mut disabled = palette.disabled_reason_for_visible_index(item_index).is_some();
+        // The shortcut of a command that cannot run does nothing, so its reason stands in its place.
+        let shortcut = palette.shortcut_hint_for_visible_index(item_index).filter(|_| !disabled);
         let mut swatch = None;
         let label = match palette.mode() {
             CommandPaletteMode::StatusSegments => {
@@ -357,8 +418,7 @@ impl PaletteLayout {
         };
         // A missing label keeps a blank row, so the later rows stay aligned with their items.
         self.row_labels.push(label.unwrap_or_default());
-        self.row_shortcuts
-            .push(palette.shortcut_hint_for_visible_index(item_index).map(str::to_owned));
+        self.row_shortcuts.push(shortcut.map(str::to_owned));
         self.row_notes.push(palette.note_for_visible_index(item_index).map(str::to_owned));
         self.row_disabled.push(disabled);
         self.row_swatches.push(swatch);

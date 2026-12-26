@@ -1,6 +1,7 @@
 //! Colors of the command palette, all taken from theme roles.
 //!
-//! Every surface is opaque, so the contrast checked here is the contrast on screen.
+//! Every surface is opaque, so the contrast checked here is the contrast on screen. The
+//! selected row's fill always differs visibly from the panel, whatever the theme's colors are.
 
 use sonicterm_cfg::theme::{Color, Theme};
 
@@ -10,12 +11,20 @@ pub const LABEL_CONTRAST: f32 = 4.5;
 /// Least contrast of dim text (shortcuts, notes, headings, placeholders) on every palette surface.
 pub const HINT_CONTRAST: f32 = 3.0;
 
+/// Least contrast of the selected row's fill with the panel around it.
+pub const SELECTION_CONTRAST: f32 = 1.15;
+
 /// How far the panel is raised from the terminal background, strongest first. A theme whose
 /// foreground has little contrast to spare gets a smaller step.
 const PANEL_STEPS: [f32; 3] = [0.05, 0.03, 0.0];
 
-/// How far the selected row's fill leaves the panel, strongest first.
+/// How far the selected row's fill leaves the panel toward the text, strongest first: a smaller
+/// step leaves the label more contrast.
 const FILL_STEPS: [f32; 4] = [0.13, 0.10, 0.08, 0.06];
+
+/// How far the fill leaves the panel away from the text, softest first: every step adds to the
+/// label's contrast, so the first visible one is enough.
+const AWAY_STEPS: [f32; 4] = [0.13, 0.20, 0.30, 0.45];
 
 /// The command palette's colors for one theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,24 +69,30 @@ impl PaletteColors {
         // themes whose foreground cannot reach the contrast on any of the steps.
         let bright = drawn(if dark { &colors.bright.white } else { &colors.ansi.black });
         let extreme = if dark { white } else { black };
-        let steps =
-            || PANEL_STEPS.into_iter().flat_map(|panel| FILL_STEPS.map(|fill| (panel, fill)));
-        let resolved = [foreground, bright, extreme].into_iter().find_map(|label| {
-            steps().find_map(|(panel_step, fill_step)| {
-                let (panel, field) = surfaces(panel_step);
-                let selected = panel.shift_toward(foreground, fill_step);
-                [panel, field, selected]
-                    .into_iter()
-                    .all(|surface| contrast(label, surface) >= LABEL_CONTRAST)
-                    .then_some((label, panel, field, selected))
+        let other_extreme = if dark { black } else { white };
+        let resolved = [foreground, bright, extreme, other_extreme].into_iter().find_map(|label| {
+            let away = if luminance(label) >= luminance(background) { black } else { white };
+            // A fill tinted by the theme's foreground comes first. A foreground close to the
+            // background makes no visible one, so the label's own color is next, then the side
+            // away from the label, which has room whenever the label's side has none.
+            let tints = [(foreground, FILL_STEPS), (label, FILL_STEPS), (away, AWAY_STEPS)];
+            tints.into_iter().find_map(|(tint, fill_steps)| {
+                PANEL_STEPS.into_iter().find_map(|panel_step| {
+                    let (panel, field) = surfaces(panel_step);
+                    let reads = |surface| contrast(label, surface) >= LABEL_CONTRAST;
+                    let selected = fill_steps
+                        .map(|fill_step| panel.shift_toward(tint, fill_step))
+                        .into_iter()
+                        .find(|fill| {
+                            reads(*fill) && contrast(*fill, panel) >= SELECTION_CONTRAST
+                        })?;
+                    (reads(panel) && reads(field)).then_some((label, panel, field, selected))
+                })
             })
         });
-        let (label, panel, field, selected) = resolved.unwrap_or_else(|| {
-            // A mid-gray background leaves only flat surfaces and the stronger extreme.
-            let white_reads = contrast(white, background) >= contrast(black, background);
-            let label = if white_reads { white } else { black };
-            (label, background, background, background)
-        });
+        // White or black reads on any flat background, so one of the candidates always resolves.
+        let (label, panel, field, selected) =
+            resolved.unwrap_or((other_extreme, background, background, foreground));
         let readable = |color: &Color| {
             [panel, field, selected]
                 .into_iter()
