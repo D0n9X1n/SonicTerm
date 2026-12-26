@@ -501,15 +501,20 @@ impl WindowState {
         }
     }
 
-    /// The clock streaming pacing reads: every attempt on the software path, `stream_clock` on hardware.
+    /// The clock streaming pacing reads: every attempt on the software path, `stream_clock` on
+    /// hardware, or the later slot an early timer-paced echo used up.
     pub(super) fn pacing_clock(&self, software: bool) -> Instant {
-        if software {
+        let attempt = if software {
             // On the CPU rasterizer every attempt is costly, so all of them pace.
             self.last_render
         } else {
-            // When: `software` is false, a settled keypress that drew nothing does not pace the echo.
+            // On hardware a settled keypress that drew nothing does not pace the echo.
             self.stream_clock
-        }
+        };
+        // An early echo counts at the slot it took, so it adds no frame. A display link paces by
+        // its ticks and takes no slot.
+        let borrowed = self.redraw.priority.borrowed_slot.filter(|_| self.timer_paced(software));
+        borrowed.map_or(attempt, |slot| slot.max(attempt))
     }
 
     /// The first instant `begin_window_redraw` admits this window: a surface timeout waits from the
@@ -550,6 +555,7 @@ impl WindowState {
             retry_armed: self.retry_not_before.is_some(),
         };
         self.redraw.complete_attempt(clocks, snapshot, outcome, at, software);
+        self.settle_slot(outcome, at);
         if matches!(
             outcome,
             redraw::FrameSettlement::SurfaceRetry(

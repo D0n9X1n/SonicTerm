@@ -334,7 +334,8 @@ pub(super) const NON_PARSER_LOCKS: &[(&str, &str, usize)] = &[
     ("menubar_bridge.rs", "proxy_slot()", 2),
     ("menubar_bridge.rs", "queue()", 2),
     ("launch_queue.rs", "proxy_slot()", 2),
-    ("launch_queue.rs", "queue()", 2),
+    // Posting, draining, and the look at what waits before the first window exists.
+    ("launch_queue.rs", "queue()", 3),
     ("os_drag_bridge.rs", "proxy_slot()", 2),
     ("os_drag_bridge.rs", "tab_queue()", 2),
     ("os_drag_bridge.rs", "file_queue()", 2),
@@ -397,6 +398,8 @@ pub(super) const NON_PARSER_LOCKS: &[(&str, &str, usize)] = &[
     ("app/os_drag.rs", "snapshots", 5),
     ("app/os_drag.rs", "ended", 3),
     ("app/pty_test_support.rs", "output", 3),
+    // The early pane's window, set when the first tab adopts it.
+    ("app/prestart.rs", "redraw_target", 1),
     ("app/redraw_target.rs", "redraw_target", 1),
     ("app/shared_gpu.rs", "proxy", 1),
     ("app/session.rs", "redraw_target", 1),
@@ -467,6 +470,8 @@ pub(super) const WORKER_LOCK_SECTIONS: &[(&str, &str)] = &[
     ("app/spawn_pane.rs", "process_pane_vt_batch_with"),
     // Only the VT producer may wait for the parser to freeze text.
     ("app/spawn_pane_snapshot.rs", "capture_worker_view"),
+    // The worker packing cold history between batches, one bounded block per lock.
+    ("app/history_backlog.rs", "on_quiet"),
     // The worker aborting an expired clipboard stream, between batches on the same thread.
     ("app/spawn_pane_vt.rs", "expire_clipboard_stream"),
     ("app/frame_counters.rs", "lock_counted"),

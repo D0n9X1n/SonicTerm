@@ -84,6 +84,10 @@ const PHYSICAL: PhysicalKey = PhysicalKey::Code(KeyCode::KeyA);
 #[path = "pane_priority_tests_integration_tests.rs"]
 mod pane_priority_tests_integration_tests;
 
+#[cfg(test)]
+#[path = "pane_priority_tests_early_slot_tests.rs"]
+mod pane_priority_tests_early_slot_tests;
+
 // Accepted input survives a pure input frame, but only a post-write committed publication earns
 // one non-streaming attempt. Neither a failed attempt nor an already held tick earns a second one.
 #[test]
@@ -320,8 +324,10 @@ fn real_pty_activation_and_failure_prevent_replay_across_periods() {
     publish(&mut app, pane_id, &mut worker, key, 2);
     assert!(app.admit_published_redraw(owner, pane_id, key));
     let snapshot = app.snapshot_window_redraw_at(owner, base).unwrap();
-    set_fake_now(at_ms(base, 10));
     app.complete_window_redraw(owner, &snapshot, FrameSettlement::Failed);
+    // The early limit has cleared, but another frame keeps the stream itself paced.
+    set_fake_now(at_ms(base, 10));
+    app.registry.windows.get_mut(&owner).unwrap().stream_clock = at_ms(base, 10);
     publish(&mut app, pane_id, &mut worker, key, 3);
     assert!(!app.admit_published_redraw(owner, pane_id, key));
     app.handle_window_ime(owner, Ime::Commit("c".into()));
@@ -980,8 +986,9 @@ fn real_pty_echo_obeys_retry_sync_software_and_expiry() {
     window.stream_clock = late;
     window.last_render = late;
     assert!(!app.admit_published_redraw(owner, pane_id, key));
-    app.set_software_render_degrade(true);
+    // An edit accepted before the software path takes over cannot lead its first frame.
     app.handle_window_ime(owner, Ime::Commit("a".into()));
+    app.set_software_render_degrade(true);
     output(&app, pane_id, b"a");
     publish(&mut app, pane_id, &mut worker, key, 3);
     assert!(!app.admit_published_redraw(owner, pane_id, key));

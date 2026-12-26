@@ -92,7 +92,8 @@ impl WindowState {
     }
 
     /// The Frame deadline of a deferred window: the timer rule's first admissible instant, raised to
-    /// the fallback ceiling while a `Link` admission waits for a tick.
+    /// the fallback ceiling while a `Link` admission waits for a tick, or lowered in a timer-paced
+    /// window to when an installed echo may lead.
     pub(super) fn frame_deadline(&self, period: Duration, software: bool) -> Instant {
         let floor = self.redraw_not_before(period, software);
         if self.redraw.pacing == Some(PacingMode::Link)
@@ -101,8 +102,9 @@ impl WindowState {
         {
             floor.max(self.link_ceiling(period, software))
         } else {
-            // When: `pacing` is not `Link`, `sync_hold` holds, or `link_permit_valid` is true, the floor decides.
-            floor
+            // When: `pacing` is not `Link`, `sync_hold` holds, or `link_permit_valid` is true, the
+            // floor decides unless a timer-paced echo may lead it.
+            self.early_echo_at(period, software).map_or(floor, |echo_at| floor.min(echo_at))
         }
     }
 

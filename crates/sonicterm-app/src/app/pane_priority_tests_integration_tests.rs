@@ -538,8 +538,8 @@ fn real_pty_installed_same_key_obeys_higher_gates_and_active_leaf() {
     }
 }
 
-// A failed frame cannot replay the spent edit. Its later completion keeps streaming paced
-// across the exact cooldown boundary for a second real press.
+// A failed frame cannot replay the spent edit. Streaming and the next early attempt both wait one
+// period from its completion, across the exact boundary for a second real press.
 #[test]
 fn real_pty_installed_spends_once_and_keeps_the_monitor_cooldown() {
     if isolated() {
@@ -565,11 +565,10 @@ fn real_pty_installed_spends_once_and_keeps_the_monitor_cooldown() {
     output(&app, pane_id, b"a");
     publish(&mut app, pane_id, &mut worker, key, 2);
     install(&mut app, pane_id, key);
-    set_fake_now(at_ms(base, 11) - Duration::from_nanos(1));
+    set_fake_now(at_ms(base, 14) - Duration::from_nanos(1));
     assert!(!admit_installed(&mut app, owner));
     assert_eq!(priority(&app, owner), (true, true));
-    set_fake_now(at_ms(base, 11));
-    assert!(!app.admit_window_redraw(owner));
+    set_fake_now(at_ms(base, 14));
     assert!(admit_installed(&mut app, owner));
     assert_eq!(priority(&app, owner), (false, true));
     assert_eq!(app.registry.pane(pane_id).unwrap().observed_output_generation, 0);
@@ -706,8 +705,8 @@ fn real_pty_installed_tab_round_trip_revokes_priority() {
     assert!(state.priority.last_attempt.is_none());
 }
 
-// Software rendering keeps its frame limit, so typed input never draws ahead of it, but its echo is
-// published at once instead of after a quiet wait. A write to a pane in a background window is not.
+// Under software rendering a foreground write records its edit and its echo is published at once
+// instead of after a quiet wait. A write to a pane in a background window gets neither.
 #[test]
 fn foreground_echo_is_published_at_once_under_software_rendering() {
     if isolated() {
@@ -725,15 +724,15 @@ fn foreground_echo_is_published_at_once_under_software_rendering() {
             app.registry.frontmost_window = Some(front);
             let (bytes, physical) = (vec![b'a'], Some(PHYSICAL));
             assert!(app.write_source_input(owner, pane_id, bytes, physical));
-            assert!(!priority(&app, owner).0, "no edit may pass the software frame limit");
+            assert_eq!(priority(&app, owner).0, front == owner, "front {front:?}");
             let signal = &app.registry.pane(pane_id).unwrap().change_signal;
             assert_eq!(signal.take_input_flush(read), front == owner, "front {front:?}");
         }
     }
 }
 
-// Holding a key keeps the early publication for every repeat, also under software rendering, where
-// no repeat has a verified edit. A second held key ends it.
+// Holding a key keeps the early publication for every repeat on both renderers, though no repeat
+// here has a visible echo. A second held key ends it.
 #[test]
 fn held_key_repeats_keep_publishing_at_once_under_software_rendering() {
     if isolated() {

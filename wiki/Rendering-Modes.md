@@ -172,7 +172,9 @@ The hardware path ignores the IME cap.
 | degraded software with IME composition | 83,333 µs (~12 fps) |
 
 On the degraded path, all redraws—including input redraws—are coalesced to the
-resolved period because every frame is CPU-expensive. Scrollbar auto-hide snaps
+resolved period because every frame is CPU-expensive. A verified echo of typed
+input can move the next frame forward, but adds none
+([frame scheduling](#owner-local-frame-scheduling)). Scrollbar auto-hide snaps
 immediately to visible after activity and snaps hidden at the 600 ms idle
 boundary. Accelerated windows keep the 150 ms fade-in and 300 ms fade-out. On
 both paths, a settled scrollbar requests no frames until its idle deadline
@@ -202,9 +204,9 @@ while output advances. The same pane and search must still be active without
 an intervening tab switch or newer input. Until the edited view is installed,
 redraws follow ordinary pacing. The first admitted attempt with that view
 spends the priority, even if it fails. Synchronized output, contention and surface
-timeouts still take precedence. Software rendering keeps its usual frame cap, but
-the foreground pane's next output after a keyboard or IME write is still published
-without a quiet wait. Repeats of one held key keep that. A key sent to a
+timeouts still take precedence. On both renderers, the foreground pane's next output
+after a keyboard or IME write is published without a quiet wait. Repeats of one held
+key keep that. A key sent to a
 program asks for no frame before its echo, unless it clears a selection, leaves
 history or finds the cursor hidden by its blink. Input method events over a
 pane ask for a frame only when a visible preedit appears, changes or goes away, or
@@ -216,14 +218,30 @@ damage and name no hidden rows. An empty row mask counts only when the entire
 view is history. While the pane stays scrolled back, further wheel input alone
 does not wait for another display-link tick. New output still follows the streaming rules.
 
-A foreground hardware terminal can also spend one early streaming attempt on a
-verified local edit. The active pane must still own the exact request and tab
+A foreground terminal can also spend one early streaming attempt on a
+verified local edit, on both renderers. The active pane must still own the exact request and tab
 activation. Its installed view must show the edit at a newer output generation,
-without inline images. Priority expires after 150 ms. Early attempts are at least
-one monitor period apart; a normally admitted matching frame also consumes the edit.
+without inline images. Priority expires after 150 ms. A normally admitted matching
+frame also consumes the edit.
 With a display link, an edit can lead only when no paced frame is pending and
 no frame has presented within one monitor period. Otherwise the next paced
-frame carries the latest edit and sibling output together.
+frame carries the latest edit and sibling output together. Early attempts there are
+at least one monitor period apart.
+
+Without a display link—degraded software rendering on every platform, and hardware
+on Windows, Linux and macOS before 14—the timer paces streaming, and an early frame
+takes the next streaming slot instead of adding a frame. The period is the monitor's
+on hardware and 25,000 µs in software. If the edit is installed before
+that slot is due, its frame draws at once. After that frame ends, the next streaming
+frame waits one period plus the time the early frame was ahead of its slot, so the
+frame cap holds. That wait is less than two periods, and the early frame also shows
+the other panes' output. An early attempt starts at least one period after
+the previous one ended. A second echo inside that period wakes the window at its end,
+or at the next streaming slot if that is sooner. An echo whose
+slot is already due is an ordinary frame. An early attempt that does not present
+takes no slot. On hardware, a pure input frame before the slot leaves that wait in
+place. A frame that must be retried ends it. Cover, synchronized output, contention, surface timeouts, IME
+composition, scrolled-back views and stale views keep their usual rules.
 
 Monitor periods are refreshed for each window on
 creation/adoption, move, scale, resize, focus gain and un-occlusion; an unavailable
@@ -238,7 +256,9 @@ contention floor pending. A keypress frame that found no echo yet therefore does
 not delay the echo by a period; the echo is still streaming work, paced from the
 previous non-exempt attempt. The surface-timeout retry waits from `last_render`,
 the degraded software path paces every attempt from `last_render`, and presented,
-cached, retried, failed and stopped attempts move both clocks. The armed Frame
+cached, retried, failed and stopped attempts move both clocks. Without a display
+link, pacing counts from the slot an early echo took when that is later than the
+clock. The armed Frame
 deadline uses the same clock choice as admission. The window counter
 `stream_clock_exempt` counts the attempts that kept `stream_clock`.
 Owner-addressed wake entries service only due windows; maintenance does not wake
@@ -267,8 +287,7 @@ software degradation turning on invalidate link pacing at the writer, which bump
 the generation and drops an unused tick. If no tick comes, the Frame deadline is
 a fallback ceiling two periods after the pacing clock. Input fast paths, the
 surface-timeout retry, the contention floor, the 25,000 µs and 83,333 µs periods,
-earlier macOS, Windows and Linux are unchanged: they install no link and pace
-from the timer.
+earlier macOS, Windows and Linux install no link and pace from the timer.
 
 A display-link-paced frame can still wait for a drawable. Admission and the
 synchronous present call run in the same `RedrawRequested` handler, so a frame
@@ -571,16 +590,31 @@ replacing the vertex and index buffers, do not require a write at the same size.
 The GPU path skips primitives that miss the damage scissor by more than one
 pixel. It tests the actual bounds, so ink crossing a pane edge can still draw.
 At each remaining position in draw order, matching corner coordinates, texture
-coordinates, colors, primitive kind and shader parameters reuse the uploaded
-quad. If only positions or texture coordinates change, the CPU updates those
-fields in place and uploads the whole changed quad. Changed slots form at most
-four vertex writes; further gaps are included in the last write. A replacement
-vertex buffer needs the entire used prefix.
+coordinates, colors, primitive kind and shader parameters reuse the quad the CPU
+already encoded. If only positions or texture coordinates change, the CPU updates those
+fields in place.
 This saves vertex work, not presentation: a frame that must draw still uses
-the retained attachment and copies it to the acquired surface. Only a successful
+the retained attachment and blits it to the acquired surface. Only a successful
 presentation retires damage. Software composition does not use this buffer.
 
-With frame counters on, the wgpu presenter tests three reusable slices in the
+#### Vertex and atlas uploads
+
+The device decides once how data reaches the GPU:
+
+| Device | Vertices | Indices and projection | New glyph and image tiles |
+| --- | --- | --- | --- |
+| Apple silicon Mac that can draw from mapped buffers | the whole frame, into a mapped buffer the GPU is not reading | a new buffer created with its contents | painted into the atlas texture by a render pass |
+| Any other | a queue write of each changed range | a queue write | a queue write of each merged rectangle |
+
+On the first path an ordinary frame records no copy command, which keeps the Metal
+driver's memory pool small ([Memory](Memory#driver-held-memory-while-presenting)). The
+frame never waits for a buffer: it takes one the GPU has finished with, or creates one.
+
+On the queue path a changed quad is written whole. Changed slots form at most
+four vertex writes; further gaps are included in the last write. A replacement
+vertex buffer needs the entire used prefix.
+
+With frame counters on, the queue path tests three reusable slices in the
 last three quarters of its vertex buffer. One nonempty batch fits a slice if
 it uses at most a quarter of the buffer. A queue completion releases the slice;
 cancellation drops the reservation. Growth, reset and device replacement isolate
@@ -588,8 +622,10 @@ late callbacks. A full set or a larger batch uses the ordinary queue-ordered
 path at offset zero. An unchanged batch can draw in place without a reservation.
 The CPU copy tracks one destination. At that offset only changed ranges are
 written. Switching offsets writes the whole used range, including unchanged gaps.
-Neither path maps memory, waits for completion or adds a submission. Timed runs
+Neither choice maps memory, waits for completion or adds a submission. Timed runs
 with counters off keep the ordinary path.
+
+#### Dirty rows and overlays
 
 Grid dirty rows index the live buffer, so the frame plan maps each one to the
 viewport slot that draws it. Live row `r` is absolute row `scrollback_len + r`.
@@ -675,7 +711,7 @@ frames are presented; see [Driver-held memory while presenting](Memory#driver-he
 | Retained frame and damage | `crates/sonicterm-gpu/src/core.rs` |
 | Device error containment | `crates/sonicterm-gpu/src/{device_errors,core,present}.rs` |
 | Shared-device recovery | `crates/sonicterm-app/src/app/{gpu_recovery,gpu_recovery_worker}.rs`, `crates/sonicterm-gpu/src/{recovery,recovery_context,rebind}.rs` |
-| GPU draw | `crates/sonicterm-gpu/src/wezterm_pipeline.rs` |
+| GPU draw and uploads | `crates/sonicterm-gpu/src/{wezterm_pipeline,wezterm_pipeline_buffers,mapped_upload}.rs` |
 | Retained-frame blit | `crates/sonicterm-gpu/src/core.rs` |
 | CPU composition and Windows bridge | `crates/sonicterm-gpu/src/{software_frame,software_windows}.rs` |
 | Windows backdrop override | `crates/sonicterm-windows/src/{main,software_presenter}.rs` |
