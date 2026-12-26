@@ -1190,6 +1190,8 @@ Some changes stay whole-surface or whole-pane:
   primary screen. A cursor move also dirties its old and new grid rows, and any dirty
   row damages the whole alternate-screen pane, so the frame of the move does; the glide
   frames that follow it do not;
+- a visible pane smaller than one cell plus its padding makes every change repaint the
+  whole surface, because its cursor and scrollbar are drawn past its rectangle;
 - degraded plans keep whole-surface damage, except that Windows GDI assembles and
   rewrites only the changed area for
   [edited rows, a scrolled pane and the cursor](Rendering-Modes#windows-cpu-presentation).

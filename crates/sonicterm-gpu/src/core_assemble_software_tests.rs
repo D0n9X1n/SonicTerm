@@ -498,3 +498,36 @@ fn a_split_rewrites_only_its_changed_part() {
         assert!(pixels(scrolled.area.unwrap()) * 3 < surface * 2, "{split:?} {scrolled:?}");
     }
 }
+
+/// A pane smaller than one cell draws its cursor past its own rectangle. Each cursor move in it
+/// still leaves the pixels of a whole frame, in a pane too narrow and in one too short for a cell.
+#[test]
+fn a_cursor_leaves_no_trail_beside_a_pane_smaller_than_a_cell() {
+    let (cols, rows) = (6, 4);
+    for split in [Split::SideBySide, Split::Stacked] {
+        let small = match split {
+            Split::SideBySide => Grid::new(1, rows),
+            Split::Stacked => Grid::new(cols, 1),
+        };
+        let mut grids = [small, dense(cols, rows)];
+        let [mut window, mut whole] = [(); 2].map(|()| {
+            let mut window = Window::new(split, 2, cols, rows);
+            match split {
+                Split::SideBySide => (window.rects[0].w, window.rects[1].x) = (8, 8),
+                Split::Stacked => (window.rects[0].h, window.rects[1].y) = (16, 16),
+            }
+            window
+        });
+        for step in 0..4 {
+            match split {
+                Split::SideBySide => grids[0].goto(step, 0),
+                Split::Stacked => grids[0].goto(0, step),
+            }
+            let drawn = window.draw(&grids, 0, None, true);
+            whole.key = None;
+            whole.draw(&grids, 0, None, true);
+            assert!(window.pixels() == whole.pixels(), "{split:?} {step}: {drawn:?}");
+            acknowledge(&mut grids, &drawn);
+        }
+    }
+}
