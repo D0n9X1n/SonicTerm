@@ -327,7 +327,7 @@ fn a_tool_path_message_carries_the_server_prefix_whatever_the_client_is_named() 
     let mut app = app();
     let pane = app.__test_seed_tab("agent");
     app.main_mut().unwrap().panes.get_mut(&pane).unwrap().creator =
-        PaneOwner::Agent(AgentSessionId::next());
+        PaneOwner::Agent(AgentSessionId::unconnected());
     let shared = install(&mut app, McpControl::Agent);
     let text = format!("done\u{1b}[2J\u{202E}{}", "x".repeat(300));
     let arguments = json!({ "pane_id": pane.to_string(), "text": text });
@@ -352,7 +352,7 @@ fn a_full_notice_queue_refuses_a_message_before_it_is_queued() {
     let mut app = app();
     let pane = app.__test_seed_tab("agent");
     app.main_mut().unwrap().panes.get_mut(&pane).unwrap().creator =
-        PaneOwner::Agent(AgentSessionId::next());
+        PaneOwner::Agent(AgentSessionId::unconnected());
     let shared = install(&mut app, McpControl::Agent);
     for index in 0..MAX_PENDING_NOTICES {
         shared.notify(format!("notice {index}"));

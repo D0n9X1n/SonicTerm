@@ -34,7 +34,9 @@ fn app_with_client_under(
     let user = app.__test_seed_tab("user");
     let agent = app.__test_seed_tab("agent");
     app.main_mut().unwrap().panes.get_mut(&agent).unwrap().creator =
-        crate::app::mcp::agents::PaneOwner::Agent(crate::app::mcp::agents::AgentSessionId::next());
+        crate::app::mcp::agents::PaneOwner::Agent(
+            crate::app::mcp::agents::AgentSessionId::unconnected(),
+        );
     app.config.mcp = McpConfig { enabled: true, control, read: Some(read), ..McpConfig::default() };
     let shared = McpShared::new(control, None);
     shared.set_read(read);

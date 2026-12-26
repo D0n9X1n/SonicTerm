@@ -257,7 +257,9 @@ fn a_helper_with_argv_is_held_after_its_real_exit() {
     let mut app = app();
     let anchor = app.__test_seed_tab("agent");
     app.main_mut().unwrap().panes.get_mut(&anchor).unwrap().creator =
-        crate::app::mcp::agents::PaneOwner::Agent(crate::app::mcp::agents::AgentSessionId::next());
+        crate::app::mcp::agents::PaneOwner::Agent(
+            crate::app::mcp::agents::AgentSessionId::unconnected(),
+        );
     let shared = install(&mut app, McpControl::Agent);
     let created = call_through_loop(
         &mut app,

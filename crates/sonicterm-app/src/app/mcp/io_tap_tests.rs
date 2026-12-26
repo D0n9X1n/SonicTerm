@@ -394,7 +394,7 @@ fn io_tap_server_shutdown_deallocates_taps() {
     assert!(charged(&mut fixture) >= 2 * RING);
     fixture.app.config.mcp.enabled = false;
     fixture.app.reconcile_mcp();
-    assert!(fixture.shared.is_stopped());
+    assert!(fixture.shared.has_stopped());
     assert_eq!(fixture.shared.buffered(), 0);
     assert!(fixture.app.governor.snapshot(owner).is_err());
 }

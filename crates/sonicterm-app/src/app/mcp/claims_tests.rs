@@ -297,8 +297,8 @@ fn a_session_without_a_token_still_runs() {
 fn control_off_refuses_and_readonly_does_not() {
     let (mut app, shared, _user) = server();
     let registry = &shared.sessions.tokens;
-    let source = AgentSessionId::next();
-    let caller = AgentSessionId::next();
+    let source = AgentSessionId::unconnected();
+    let caller = AgentSessionId::unconnected();
     registry.connect(source, None);
     registry.connect(caller, None);
     registry.disconnect(source);
@@ -321,8 +321,8 @@ fn control_off_refuses_and_readonly_does_not() {
 fn no_token_reaches_a_log() {
     let (mut app, shared, _user) = server();
     let registry = &shared.sessions.tokens;
-    let source = AgentSessionId::next();
-    let caller = AgentSessionId::next();
+    let source = AgentSessionId::unconnected();
+    let caller = AgentSessionId::unconnected();
     registry.connect(source, None);
     registry.connect(caller, None);
     registry.disconnect(source);

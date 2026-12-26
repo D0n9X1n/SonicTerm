@@ -115,7 +115,7 @@ Android 和非 macOS Unix 目标启用；`config`、`freetype`、`harfbuzz` 是�
 | `sonicterm-windows` | 二进制启动保留 logging/session guard，安装 Win32 menu/backdrop/OLE hook，并运行 `WindowsShell`。 | `src/main.rs`、CLI 和原生 GUI 模块，以及 WiX 资源；PTY/ConPTY 进程所有权保留在 `sonicterm-io`。 |
 | `sonicterm-linux` | 二进制启动拥有 Linux 能力归一化与打包字体预检，保留 logging/session guard，然后运行 `LinuxShell`。 | `src/main.rs`（通过共用的 `launch_cli` 语法解析启动器参数）与包资源（终端与 open-script 桌面条目、man page）；直接 engine 依赖用于字体预检，X11/Wayland 窗口和终端状态仍由 app 拥有。 |
 | `sonicterm-mcp` | 每个进程拥有自身 stdio 与一个控制服务器连接之间的一条转发；不持有任何 SonicTerm 状态，任一端关闭即退出。 | 仅为二进制：`--endpoint`、`--version`/`-V`、`--help`/`-h`、`--shell-integration zsh|bash`（打印带密钥的 OSC 133 集成），以及 `SONICTERM_CONTROL`/`SONICTERM_PANE_ID` 环境变量；发送任何字节前先检查对端为同一用户，默认窗格从不构成授权。 |
-| `sonicterm-mcp-server` | `McpShared` 拥有请求收件箱、连接与会话记录、恢复令牌、字节 tap 和等待者列表；每个连接拥有自己的读取端和唯一正在运行的调用。App 承载它，并拥有它提到的所有窗口与窗格。 | `McpShared`、`start_listener`、`LoopRequest`/`LoopCall`/`LoopReply`、`PaneEntry`、`CallScope`、`PaneSignal`，以及唤醒宿主的 `EventSink`；它从不向解析器送入数据，也不写 PTY，且不包含任何窗口、UI 或渲染器类型。 |
+| `sonicterm-mcp-server` | `McpShared` 拥有请求收件箱、连接与会话记录、恢复令牌、字节 tap 和等待者列表；每个连接拥有自己的读取端和唯一正在运行的调用。App 承载它，并拥有它提到的所有窗口与窗格。 | `McpShared`、`start_listener`、`LoopRequest`/`LoopCall`/`LoopReply`、`PaneEntry`、`PaneSignal`，以及唤醒宿主的 `EventSink`；它从不向解析器送入数据，也不写 PTY，且不包含任何窗口、UI 或渲染器类型。 |
 
 ## 契约与终端核心
 

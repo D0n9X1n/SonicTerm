@@ -73,7 +73,7 @@ impl App {
         placement: Placement,
         agent_launch: AgentLaunch,
     ) -> Result<CreatedPane, TargetError> {
-        let session = crate::app::mcp::agents::AgentSessionId::next();
+        let session = crate::app::mcp::agents::AgentSessionId::unconnected();
         self.create_pane_for(anchor, placement, agent_launch, session)
     }
 

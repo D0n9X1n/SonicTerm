@@ -148,7 +148,7 @@ fn a_departure_with_owned_panes_shows_the_count() {
 #[test]
 fn a_departure_counts_panes_owned_when_the_loop_handles_it() {
     let (mut app, _shared, user) = app_with_server();
-    let (left, claimer) = (AgentSessionId::next(), AgentSessionId::next());
+    let (left, claimer) = (AgentSessionId::unconnected(), AgentSessionId::unconnected());
     app.mcp_agent_left(left, Some("claude"));
     assert_eq!(shown(&app), None, "no panes");
     app.registry.pane_mut(user).unwrap().creator = PaneOwner::Agent(claimer);

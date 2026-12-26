@@ -24,8 +24,14 @@ static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 impl AgentSessionId {
     /// A fresh id no earlier session in this process had.
     // Ordering: NEXT_SESSION Relaxed; the counter only has to hand out distinct values.
-    pub fn next() -> Self {
+    pub(crate) fn next() -> Self {
         Self(NEXT_SESSION.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// A session no connection opened, for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn unconnected() -> Self {
+        Self::next()
     }
 
     /// The id as a number, for logs.
@@ -266,7 +272,7 @@ impl LiveSessions {
     }
 
     /// Whether `session` is still connected.
-    pub fn contains(&self, session: AgentSessionId) -> bool {
+    pub(crate) fn contains(&self, session: AgentSessionId) -> bool {
         self.live.lock().contains_key(&session)
     }
 

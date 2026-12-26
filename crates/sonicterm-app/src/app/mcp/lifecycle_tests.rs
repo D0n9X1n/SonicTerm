@@ -483,14 +483,14 @@ pub(super) fn request(
     deadline: Instant,
     closed: bool,
 ) -> (LoopRequest, std::sync::mpsc::Receiver<LoopReply>) {
-    let session = crate::app::mcp::agents::AgentSessionId::next();
+    let session = crate::app::mcp::agents::AgentSessionId::unconnected();
     CallScope::at(generation, Arc::new(AtomicBool::new(closed)), session)
         .request(LoopCall::ListPanes { include_memory: false }, deadline)
 }
 
 /// Queue a `ResolvePane` request from a fresh session, and return where its reply arrives.
 fn queue_resolve(shared: &McpShared, pane_id: u64) -> std::sync::mpsc::Receiver<LoopReply> {
-    let session = crate::app::mcp::agents::AgentSessionId::next();
+    let session = crate::app::mcp::agents::AgentSessionId::unconnected();
     let (request, answer) =
         CallScope::at(shared.generation(), Arc::new(AtomicBool::new(false)), session)
             .request(LoopCall::ResolvePane { pane_id }, Instant::now() + Duration::from_secs(5));
@@ -557,7 +557,7 @@ fn disabling_stops_the_server() {
     app.config.mcp = McpConfig::default();
     app.reconcile_mcp();
     assert!(app.services.mcp_server.is_none());
-    assert!(shared.is_stopped());
+    assert!(shared.has_stopped());
 }
 
 /// A stale generation, a passed deadline and a closed client each get `revoked` without the

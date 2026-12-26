@@ -357,8 +357,14 @@ impl McpShared {
 
     /// Whether the server was stopped.
     // Ordering: stopped Acquire pairs with the Release store in `stop`.
-    pub fn is_stopped(&self) -> bool {
+    pub(crate) fn is_stopped(&self) -> bool {
         self.stopped.load(Ordering::Acquire)
+    }
+
+    /// Whether the server was stopped, for the host's tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn has_stopped(&self) -> bool {
+        self.is_stopped()
     }
 
     /// Ask the event loop to do `call` for the tool call `scope`, waiting at most until

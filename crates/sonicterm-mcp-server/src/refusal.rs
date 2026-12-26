@@ -37,7 +37,7 @@ pub enum Refusal {
 
 impl Refusal {
     /// The code a tool error carries.
-    pub fn code(self) -> &'static str {
+    pub(crate) fn code(self) -> &'static str {
         match self {
             Self::ControlOff => "control_off",
             Self::OutOfScope | Self::OtherSession => "out_of_scope",
@@ -56,7 +56,7 @@ impl Refusal {
     }
 
     /// A one-line explanation for the agent.
-    pub fn message(self) -> &'static str {
+    pub(crate) fn message(self) -> &'static str {
         match self {
             Self::ControlOff => "control tools are off ([mcp] control = \"off\")",
             Self::OutOfScope => "the pane was not created by an agent; [mcp] control = \"agent\"",

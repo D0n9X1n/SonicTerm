@@ -219,7 +219,7 @@ fn a_disconnect_during_a_create_leaves_an_orphaned_pane() {
         app.registry.pane(created.pane_id).unwrap().creator,
         agents::PaneOwner::Agent(session)
     );
-    assert!(!shared.sessions.contains(session), "the session ended mid-create");
+    assert_eq!(shared.sessions.is_closed(session), None, "the session ended mid-create");
     // Another agent sees nothing of it under "session", and cannot drive it.
     let (listed, second) = owners(&mut app, second);
     assert!(listed.iter().all(|(pane, _)| *pane != created.pane_id), "{listed:?}");
