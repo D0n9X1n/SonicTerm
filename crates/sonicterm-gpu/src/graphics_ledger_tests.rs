@@ -357,6 +357,7 @@ fn hook_violations(sources: [&str; 5]) -> Vec<String> {
         "self.record_uniform_request();",
         "self.record_vertex_request();",
         "self.record_index_request();",
+        "self.record_ring();",
     ] {
         require(attach.is_some_and(|body| body.contains(record)), "attach reports its buffers");
     }

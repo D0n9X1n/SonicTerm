@@ -123,9 +123,9 @@ fn a_vertex_buffer_is_reused_only_after_its_frame_completes() {
     assert_eq!(ring.slots.len(), VertexRing::KEPT_SLOTS);
     let each = VertexRing::buffer_bytes(bytes.len() as u64);
     let kept = VertexRing::KEPT_SLOTS as u64;
-    assert_eq!(ring.allocated(), (kept * each, kept));
+    assert_eq!(ring.allocated(), ResourceSum { bytes: kept * each, resources: kept });
     ring.clear();
-    assert_eq!(ring.allocated(), (0, 0));
+    assert_eq!(ring.allocated(), ResourceSum::default());
 }
 
 /// A full screen's buffers must not outlive it: a frame that needs far less gives them up, while
@@ -138,10 +138,10 @@ fn a_much_smaller_frame_gives_up_large_vertex_buffers() {
     let mut ring = VertexRing::default();
     ring.write(&device, &vec![1; 4 << 20]);
     ring.submitted();
-    assert!(ring.allocated().0 >= 4 << 20);
+    assert!(ring.allocated().bytes >= 4 << 20);
     ring.write(&device, &[1; 64]);
     ring.submitted();
-    assert_eq!(ring.allocated(), (VertexRing::SIZE_STEP_BYTES, 1));
+    assert_eq!(ring.allocated(), ResourceSum::default().with(VertexRing::SIZE_STEP_BYTES));
     let grown = VertexRing::buffer_bytes(1 << 20);
     for byte_count in [1 << 20, (1 << 20) + 200, (1 << 20) - 200, grown] {
         assert!(VertexRing::suits(grown, byte_count), "{byte_count}");

@@ -654,7 +654,7 @@ fn the_mapped_ring_and_uniform_stay_exact_in_the_graphics_ledger() {
     let present = || ledger.snapshot().class(GraphicsClass::PresentBuffers);
     let quads: Vec<QuadInstance> = (0..6).map(red_column).collect();
     let check = |mapped: &FrameHarness, stage: &str| {
-        let (_, ring_buffers) = mapped.pipeline.ring_allocation();
+        let ring_buffers = mapped.pipeline.ring_now().live.resources;
         let expected = mapped.pipeline.present_buffer_bytes() + mapped.pipeline.uniform_buf.size();
         assert_eq!(present().live_bytes, expected, "{stage}");
         assert_eq!(present().live_resources, 3 + ring_buffers, "{stage}");
@@ -676,11 +676,52 @@ fn the_mapped_ring_and_uniform_stay_exact_in_the_graphics_ledger() {
     assert_eq!(uniforms_replaced, [true, false, true, true]);
     for _ in 0..2 {
         mapped.pipeline.reset_to_initial(&mapped.device);
-        assert_eq!(mapped.pipeline.ring_allocation(), (0, 0));
+        assert_eq!(mapped.pipeline.ring_now().live, ResourceSum::default());
         check(&mapped, "trimmed");
         mapped.draw(None, &quads, &[]);
         check(&mapped, "refilled");
     }
+}
+
+/// A larger frame replaces one mapped buffer. The ledger must count that one creation and one
+/// release, and nothing for the buffers that stayed; a frame that reuses a buffer counts nothing.
+#[test]
+fn a_mapped_buffer_that_stays_is_neither_created_nor_released() {
+    use crate::graphics_ledger::{GraphicsClass, GraphicsLedgerHandle};
+    const STEP_BYTES: u64 = 64 << 10;
+    let Some(mut mapped) = FrameHarness::mapped(1024) else {
+        return;
+    };
+    let ledger = GraphicsLedgerHandle::default();
+    mapped.pipeline.attach_graphics_ledger(ledger.clone());
+    let quads = |count: usize| vec![red_column(0); count];
+    let mut draw = |count: usize| {
+        let before = ledger.snapshot().class(GraphicsClass::PresentBuffers);
+        mapped.draw(None, &quads(count), &[]);
+        // The driver finishes with the frame's buffer before the next draw looks for one.
+        mapped.device.poll(wgpu::PollType::wait_indefinitely()).expect("the frame completes");
+        let after = ledger.snapshot().class(GraphicsClass::PresentBuffers);
+        (
+            (
+                after.created_bytes - before.created_bytes,
+                after.created_resources - before.created_resources,
+            ),
+            (
+                after.released_bytes - before.released_bytes,
+                after.released_resources - before.released_resources,
+            ),
+        )
+    };
+    draw(1);
+    assert_eq!(draw(1), ((0, 0), (0, 0)), "a reused buffer");
+    let frame_bytes = |count: u64| {
+        let bytes = count * (VERTICES_PER_QUAD * std::mem::size_of::<Vertex>()) as u64;
+        (bytes + bytes / 4).next_multiple_of(STEP_BYTES)
+    };
+    let grown = frame_bytes(900);
+    assert!(grown > STEP_BYTES, "the larger frame needs a larger buffer");
+    assert_eq!(draw(900), ((grown, 1), (STEP_BYTES, 1)), "one buffer replaced");
+    assert_eq!(draw(900), ((0, 0), (0, 0)), "the larger buffer is reused");
 }
 
 // Six solid cells cover three rows of each split. A new target is cleared on each

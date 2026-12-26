@@ -151,7 +151,7 @@ pub struct WeztermPipeline {
     /// The vertex buffers a device with mapped uploads draws from, instead of `vertex_buf`.
     mapped_vertices: Option<crate::mapped_upload::VertexRing>,
     /// The bytes and buffers of `mapped_vertices` the graphics ledger last heard of.
-    recorded_ring: (u64, u64),
+    recorded_ring: RecordedRing,
     index_buf: wgpu::Buffer,
     /// Vertices the vertex buffer holds.
     vertex_capacity: u64,
@@ -340,7 +340,7 @@ impl WeztermPipeline {
             upload_slots: Default::default(),
             pending_upload: None,
             mapped_vertices: crate::mapped_upload::supported(device).then(Default::default),
-            recorded_ring: (0, 0),
+            recorded_ring: RecordedRing::default(),
             index_buf,
             vertex_capacity,
             index_capacity,
@@ -811,7 +811,7 @@ use vertices::{assemble_vertices, draw_index_ranges};
 use vertices::{build_indices, orthographic_projection};
 #[path = "wezterm_pipeline_buffers.rs"]
 mod buffers;
-use buffers::{create_index_buffer, create_uniform_buffer, create_vertex_buffer};
+use buffers::{create_index_buffer, create_uniform_buffer, create_vertex_buffer, RecordedRing};
 pub(crate) use buffers::{release_excess, release_scratch_excess};
 
 #[cfg(any(target_os = "windows", test))]

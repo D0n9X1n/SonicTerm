@@ -11,6 +11,8 @@ use std::sync::Arc;
 
 use sonicterm_text::glyph_atlas::DirtyRect;
 
+use crate::graphics_ledger::ResourceSum;
+
 /// What a device must offer for these uploads: buffers that are both mapped and drawn from.
 pub(crate) const REQUIRED_FEATURES: wgpu::Features = wgpu::Features::MAPPABLE_PRIMARY_BUFFERS;
 
@@ -76,6 +78,8 @@ pub(crate) struct VertexRing {
     slots: Vec<VertexSlot>,
     /// The buffer the frame being encoded draws from, until its submission.
     current: Option<wgpu::Buffer>,
+    /// Every buffer made so far, kept or given up.
+    created: ResourceSum,
 }
 
 impl VertexRing {
@@ -95,10 +99,15 @@ impl VertexRing {
         size >= byte_count && size <= Self::buffer_bytes(byte_count) * 4
     }
 
-    /// Bytes the ring's buffers hold, and how many buffers those are.
-    pub(crate) fn allocated(&self) -> (u64, u64) {
+    /// The buffers the ring holds.
+    pub(crate) fn allocated(&self) -> ResourceSum {
         let buffers = self.slots.iter().map(|slot| &slot.buffer).chain(&self.current);
-        buffers.fold((0, 0), |(bytes, count), buffer| (bytes + buffer.size(), count + 1))
+        buffers.fold(ResourceSum::default(), |sum, buffer| sum.with(buffer.size()))
+    }
+
+    /// Every buffer the ring made so far.
+    pub(crate) fn created(&self) -> ResourceSum {
+        self.created
     }
 
     /// Write `bytes` into a buffer the GPU is not reading and return it for this frame's draw.
@@ -114,12 +123,16 @@ impl VertexRing {
         let ready = |slot: &VertexSlot| slot.state.load(Ordering::Acquire) == READY;
         let buffer = match self.slots.iter().position(ready) {
             Some(index) => self.slots.swap_remove(index).buffer,
-            None => mapped_buffer(
-                device,
-                "sonic-wezterm-present-vertices",
-                Self::buffer_bytes(byte_count),
-                wgpu::BufferUsages::VERTEX,
-            ),
+            None => {
+                let buffer = mapped_buffer(
+                    device,
+                    "sonic-wezterm-present-vertices",
+                    Self::buffer_bytes(byte_count),
+                    wgpu::BufferUsages::VERTEX,
+                );
+                self.created = self.created.with(buffer.size());
+                buffer
+            }
         };
         write_mapped(&buffer, bytes);
         self.current.insert(buffer)

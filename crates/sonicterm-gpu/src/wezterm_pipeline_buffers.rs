@@ -4,6 +4,15 @@ use super::*;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
+use crate::graphics_ledger::ResourceSum;
+
+/// What the ledger was last told about the mapped vertex buffers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) struct RecordedRing {
+    created: ResourceSum,
+    live: ResourceSum,
+}
+
 /// Three disjoint quarters in the existing vertex buffer. A new buffer gets a new mask,
 /// so stale callbacks cannot release its slots. No callback holds a GPU resource.
 #[derive(Default)]
@@ -151,26 +160,41 @@ impl WeztermPipeline {
         ledger: crate::graphics_ledger::GraphicsLedgerHandle,
     ) {
         self.graphics_ledger = Some(ledger);
-        self.recorded_ring = (0, 0);
+        // A ledger attached later learns the buffers that live, not the ones already given up.
+        let ring = self.ring_now();
+        self.recorded_ring =
+            RecordedRing { created: ring.created.since(ring.live), live: ResourceSum::default() };
         self.record_vertex_request();
+        self.record_ring();
         self.record_index_request();
         self.record_uniform_request();
     }
 }
 
 impl WeztermPipeline {
-    /// Record the vertex buffers' requested bytes in the attached ledger, if any: the buffer the queue
-    /// writes, and on a device with mapped uploads the ring beside it.
-    pub(super) fn record_vertex_request(&mut self) {
-        let (ring_bytes, ring_buffers) = self.ring_allocation();
-        self.recorded_ring = (ring_bytes, ring_buffers);
+    /// Record a new vertex buffer the queue writes in the attached ledger, if any.
+    pub(super) fn record_vertex_request(&self) {
         if let Some(ledger) = &self.graphics_ledger {
             ledger.replace(
                 crate::graphics_ledger::GraphicsSlot::PresentVertices,
-                self.vertex_buf.size() + ring_bytes,
-                1 + ring_buffers,
+                self.vertex_buf.size(),
+                1,
             );
         }
+    }
+
+    /// Record in the attached ledger, if any, the mapped vertex buffers made and given up since the
+    /// last call.
+    pub(super) fn record_ring(&mut self) {
+        let ring = self.ring_now();
+        if let Some(ledger) = &self.graphics_ledger {
+            ledger.update(
+                crate::graphics_ledger::GraphicsSlot::PresentRing,
+                ring.created.since(self.recorded_ring.created),
+                ring.live,
+            );
+        }
+        self.recorded_ring = ring;
     }
 
     /// Record a new uniform buffer in the attached ledger, if any.
@@ -203,21 +227,25 @@ impl WeztermPipeline {
     pub(crate) fn submitted(&mut self) {
         if let Some(ring) = &mut self.mapped_vertices {
             ring.submitted();
-            if self.ring_allocation() != self.recorded_ring {
-                self.record_vertex_request();
+            if self.ring_now() != self.recorded_ring {
+                // A frame that reused a buffer leaves the ledger alone.
+                self.record_ring();
             }
         }
     }
 
-    /// Bytes and buffers of the mapped ring; none on a device without mapped uploads.
-    fn ring_allocation(&self) -> (u64, u64) {
-        self.mapped_vertices.as_ref().map_or((0, 0), crate::mapped_upload::VertexRing::allocated)
+    /// The mapped ring's buffers; none on a device without mapped uploads.
+    fn ring_now(&self) -> RecordedRing {
+        self.mapped_vertices
+            .as_ref()
+            .map(|ring| RecordedRing { created: ring.created(), live: ring.allocated() })
+            .unwrap_or_default()
     }
 
     /// Bytes both present buffers request from the device.
     pub(crate) fn present_buffer_bytes(&self) -> u64 {
         self.vertex_buf.size()
-            + self.ring_allocation().0
+            + self.ring_now().live.bytes
             + self.index_capacity * std::mem::size_of::<u32>() as u64
     }
 }
@@ -240,6 +268,7 @@ impl WeztermPipeline {
         self.index_capacity = index_capacity;
         self.index_pattern_quads = 0;
         self.record_vertex_request();
+        self.record_ring();
         self.record_index_request();
     }
 }
