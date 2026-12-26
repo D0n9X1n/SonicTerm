@@ -73,6 +73,9 @@ pub(crate) struct History {
     appended: usize,
     // Oldest row not yet considered. FIFO drains rebase it even at a constant history length.
     next_cold: usize,
+    // Considered rows a view was reading, retried by each pass until they can be packed. Without
+    // them, how long history lasts would depend on when a view happened to be open.
+    pinned: Vec<usize>,
 }
 
 impl History {
@@ -162,27 +165,32 @@ impl History {
     const HOT_ROWS: usize = 256;
     const PASS_ROWS: usize = 64;
 
-    /// Do not revisit declined or pinned rows on every pass, or advance a stamp for a
-    /// representation-only change.
+    /// Do not revisit declined rows on every pass, or advance a stamp for a representation-only
+    /// change.
     fn compact_cold_rows(&mut self, limit: usize) {
         self.appended = 0;
         let end = self.rows.len().saturating_sub(Self::HOT_ROWS).min(self.next_cold + limit);
-        for index in self.next_cold..end {
-            let slot = &mut self.rows[index];
-            let Some(line) = slot.unique() else {
-                // When: unique fails, a view owns the exact backing; do not copy it for packing.
-                continue;
-            };
-            if line.packed() {
-                // When: the row was packed as it left the screen, there is nothing to price.
-                continue;
-            }
+        let mut pinned = std::mem::take(&mut self.pinned);
+        pinned.retain(|&index| !self.pack_row(index));
+        pinned.extend((self.next_cold..end).filter(|&index| !self.pack_row(index)));
+        self.pinned = pinned;
+        self.next_cold = end.max(self.next_cold);
+    }
+
+    /// Pack the row at `index` if that saves memory. Returns `false` when a view is reading it.
+    fn pack_row(&mut self, index: usize) -> bool {
+        let Some(line) = self.rows[index].unique() else {
+            // When: unique fails, a view owns the exact backing; do not copy it for packing.
+            return false;
+        };
+        if !line.packed() {
+            // A row packed as it left the screen has nothing left to price.
             let before = RowCost::payload(line);
             if line.pack_cold() {
                 self.totals = self.totals.sub(before).add(RowCost::payload(line));
             }
         }
-        self.next_cold = end.max(self.next_cold);
+        true
     }
 
     /// Remove the oldest `count` rows, subtracting their cost first; the caller may reuse or drop
@@ -195,6 +203,11 @@ impl History {
             self.rows.range(..count).map(RowCost::of).fold(RowCost::default(), RowCost::add);
         self.totals = self.totals.sub(removed);
         self.next_cold = self.next_cold.saturating_sub(count);
+        self.pinned.retain_mut(|index| {
+            let kept = *index >= count;
+            *index = index.wrapping_sub(count);
+            kept
+        });
         self.rows.drain(..count)
     }
 
@@ -250,7 +263,7 @@ impl History {
         let rows: VecDeque<_> = rows.into_iter().map(RowSlot::Owned).collect();
         let totals = rows.iter().map(RowCost::of).fold(RowCost::default(), RowCost::add);
         let stamp_ceiling = rows.iter().map(|row| row.read().content_seq()).max().unwrap_or(0);
-        Self { rows, totals, stamp_ceiling, appended: 0, next_cold: 0 }
+        Self { rows, totals, stamp_ceiling, appended: 0, next_cold: 0, pinned: Vec::new() }
     }
 }
 
