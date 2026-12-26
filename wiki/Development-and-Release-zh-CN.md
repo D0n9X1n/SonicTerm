@@ -193,7 +193,12 @@ python3 scripts/terminal-compare.py report /tmp/terminals.json
 
 运行期间窗口会打开并获得焦点，因此结束前不要使用这台 Mac。工具只结束自己的程序所在的那个终端，绝不结束
 同一应用的其他窗口。被对比的终端可能写入各自的偏好设置和缓存文件。网格在任何时刻发生变化、没有回复或缺少 CPU 采样的
-运行会列为失败，不计入结果。文件缺少或重复某次运行时，`report` 会拒绝；某个终端没有任何有效运行时，它会失败。
+运行会列为失败，不计入结果。表格只包含每个终端都完成的轮次，因此某个终端缺席的轮次不决定胜负；有轮次因此被排除时
+会注明，没有任何完整轮次时不标出最佳值。文件缺少或重复某次运行时，`report` 会拒绝；某个终端没有任何有效运行时，它会失败。
+
+应用名称的第一个词说明它是哪个终端，因此两个 SonicTerm 版本可以在同一轮次中运行：
+`--app SonicTerm=<path> --app "SonicTerm candidate=<path>"`。SonicTerm 用 `-e`、共同的网格和字体自身的行高启动，其他终端也使用字体自身的行高。v1.6.3 及更早版本
+不接受命令，打开的网格也与配置不同，因此工具把自己的程序作为它们的 shell 启动，用能打开共同网格的设置，并在报告中注明。
 
 `Terminal comparison` 工作流（`.github/workflows/terminal-comparison.yml`）在 GitHub 托管的 Mac 上对已发布的
 版本执行同样的步骤。它只能由人手动启动：
@@ -203,6 +208,11 @@ gh workflow run terminal-comparison.yml -f release=v<version> -f sha256=<hash> -
 ```
 
 该哈希是此版本 `mac-aarch64` DMG 的哈希，取自其 `SHA256SUMS.txt`。下载内容不符时会被拒绝。
+
+托管的 Mac 没有硬件加速的 OpenGL。kitty 只能用它绘制，因此该工作流不包含 kitty。WezTerm 在那里通过 Metal 绘制
+（`--wezterm-front-end WebGpu`），报告中会注明。失败的运行会附上该终端自己输出内容的结尾。
+
+在同一台 Mac 上调优时，只测量 SonicTerm，并复用其他终端已保存的结果，前提是它们的版本和测试内容都没有变化。
 
 这些数字的含义：
 

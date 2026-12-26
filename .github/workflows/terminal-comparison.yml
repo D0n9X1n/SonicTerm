@@ -47,12 +47,15 @@ jobs:
           --release "$RELEASE" --release-sha256 "$RELEASE_SHA256"
       - name: Compare
         run: |
+          # kitty draws only with accelerated OpenGL, which a hosted Mac does not have. WezTerm's
+          # default needs it too, so it draws through Metal here.
           apps=()
-          for name in SonicTerm Ghostty kitty Alacritty WezTerm; do
+          for name in SonicTerm Ghostty Alacritty WezTerm; do
             apps+=(--app "$name=$RUNNER_TEMP/apps/$name.app")
           done
           python3 -I scripts/terminal-compare.py run \
-            --out "$RUNNER_TEMP/terminals.json" --blocks "$BLOCKS" "${apps[@]}"
+            --out "$RUNNER_TEMP/terminals.json" --blocks "$BLOCKS" \
+            --wezterm-front-end WebGpu "${apps[@]}"
           python3 -I scripts/terminal-compare.py report "$RUNNER_TEMP/terminals.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Keep the raw results
         if: always()

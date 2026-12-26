@@ -223,8 +223,15 @@ Windows open and take focus during a run, so leave the Mac alone until it ends. 
 ends only the terminal its own program ran in, never another window of the same app.
 The compared terminals may write their own preference and cache files. A run whose grid
 changed at any moment, or that lacks an answer or a CPU sample, is listed as failed and is not
-counted. `report` refuses a file that lost or repeats a run, and fails when a terminal
+counted. The table covers only the rounds in which every terminal finished, so a round one of
+them missed decides nothing; it says so when that leaves rounds out, and marks nothing best when no
+round is complete. `report` refuses a file that lost or repeats a run, and fails when a terminal
 has no valid run.
+
+The first word of an app's name says which terminal it is, so two builds of SonicTerm can run in the
+same rounds: `--app SonicTerm=<path> --app "SonicTerm candidate=<path>"`. SonicTerm starts with `-e`,
+the common grid and the font's own line height, which is what the others use. v1.6.3 and older take no command and open another grid than configured, so the tool
+starts its program as their shell, with settings that open the common grid, and the report names them.
 
 The `Terminal comparison` workflow (`.github/workflows/terminal-comparison.yml`) runs the
 same steps for a published release on a GitHub-hosted Mac. Only a person starts it:
@@ -235,6 +242,13 @@ gh workflow run terminal-comparison.yml -f release=v<version> -f sha256=<hash> -
 
 The hash is that of the release's `mac-aarch64` DMG, from its `SHA256SUMS.txt`. The download
 is refused when it differs.
+
+A hosted Mac has no accelerated OpenGL. kitty draws with nothing else, so the workflow leaves
+it out. WezTerm draws through Metal there (`--wezterm-front-end WebGpu`), and the report says so.
+A failed run is listed with the end of what the terminal itself printed.
+
+While tuning on one Mac, measure SonicTerm alone and reuse the saved results of the other
+terminals, for as long as their versions and the workload stay the same.
 
 What the numbers mean:
 
