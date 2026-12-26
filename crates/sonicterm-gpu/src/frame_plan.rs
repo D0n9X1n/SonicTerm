@@ -638,7 +638,7 @@ impl FramePlan {
                 classify_frame(previous, &key)
             });
         // A pane drawn past its own rectangle cannot be bounded by it.
-        change.full |= panes.iter().any(PlannedPane::outgrows_rect);
+        change.full |= panes.iter().any(|pane| pane.outgrows_rect(surface));
         let narrows = !facts.degraded || facts.cpu_retained;
         if change.scroll {
             scroll::settle_scroll(&mut change, previous, &key, &mut panes, narrows);

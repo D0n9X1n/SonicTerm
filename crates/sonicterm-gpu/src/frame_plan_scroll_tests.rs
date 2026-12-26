@@ -227,8 +227,8 @@ fn a_still_pane_without_records_assembles_every_row() {
     assert_eq!(emitted(&plan), [4; 4]);
 }
 
-/// A pane smaller than one cell still draws a cell-sized cursor and scrollbar, so both reach its
-/// neighbour. A scroll or a cursor move in it repaints the whole surface on either presenter, and
+/// A pane smaller than one cell, even one without any width or height, still draws a cell-sized
+/// cursor and scrollbar, so both reach its neighbour. A scroll or a cursor move in it repaints the whole surface on either presenter, and
 /// a pane of exactly one cell stays bounded.
 #[test]
 fn a_pane_smaller_than_a_cell_repaints_whole() {
@@ -242,7 +242,9 @@ fn a_pane_smaller_than_a_cell_repaints_whole() {
             ..live_pane(if rect == small { 7 } else { 8 }, 1)
         })
     };
-    for (width_px, height_px, bounded) in [(8, 400, false), (100, 16, false), (14, 24, true)] {
+    for (width_px, height_px, bounded) in
+        [(0, 400, false), (100, 0, false), (8, 400, false), (100, 16, false), (14, 24, true)]
+    {
         for degraded in [false, true] {
             let case = format!("{width_px} x {height_px}, degraded {degraded}");
             let mut before = FrameFacts { degraded, ..stacked_facts() };

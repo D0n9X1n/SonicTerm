@@ -500,11 +500,14 @@ fn a_split_rewrites_only_its_changed_part() {
 }
 
 /// A pane smaller than one cell draws its cursor past its own rectangle. Each cursor move in it
-/// still leaves the pixels of a whole frame, in a pane too narrow and in one too short for a cell.
+/// still leaves the pixels of a whole frame, in a pane too narrow or too short for a cell or
+/// without any size, also while the other pane changes.
 #[test]
 fn a_cursor_leaves_no_trail_beside_a_pane_smaller_than_a_cell() {
     let (cols, rows) = (6, 4);
-    for split in [Split::SideBySide, Split::Stacked] {
+    for (split, small_px) in
+        [(Split::SideBySide, 8), (Split::SideBySide, 0), (Split::Stacked, 16), (Split::Stacked, 0)]
+    {
         let small = match split {
             Split::SideBySide => Grid::new(1, rows),
             Split::Stacked => Grid::new(cols, 1),
@@ -513,8 +516,12 @@ fn a_cursor_leaves_no_trail_beside_a_pane_smaller_than_a_cell() {
         let [mut window, mut whole] = [(); 2].map(|()| {
             let mut window = Window::new(split, 2, cols, rows);
             match split {
-                Split::SideBySide => (window.rects[0].w, window.rects[1].x) = (8, 8),
-                Split::Stacked => (window.rects[0].h, window.rects[1].y) = (16, 16),
+                Split::SideBySide => {
+                    (window.rects[0].w, window.rects[1].x) = (small_px, small_px as i32)
+                }
+                Split::Stacked => {
+                    (window.rects[0].h, window.rects[1].y) = (small_px, small_px as i32)
+                }
             }
             window
         });
@@ -523,10 +530,12 @@ fn a_cursor_leaves_no_trail_beside_a_pane_smaller_than_a_cell() {
                 Split::SideBySide => grids[0].goto(step, 0),
                 Split::Stacked => grids[0].goto(0, step),
             }
+            // An edit of the other pane gives the frame damage of its own beside the cursor's.
+            write_row(&mut grids[1], rows - 1, &step.to_string());
             let drawn = window.draw(&grids, 0, None, true);
             whole.key = None;
             whole.draw(&grids, 0, None, true);
-            assert!(window.pixels() == whole.pixels(), "{split:?} {step}: {drawn:?}");
+            assert!(window.pixels() == whole.pixels(), "{split:?} {small_px} {step}: {drawn:?}");
             acknowledge(&mut grids, &drawn);
         }
     }

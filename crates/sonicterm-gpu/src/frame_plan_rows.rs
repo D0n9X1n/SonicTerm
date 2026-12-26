@@ -8,17 +8,23 @@ impl PlannedPane {
         (0..self.row_count).map(|slot| (slot, self.view_top_abs.saturating_add(u64::from(slot))))
     }
 
-    /// Whether the boxes the cursor and the scrollbar follow reach past this pane's rectangle, as
-    /// when it is smaller than one cell. Damage bounded by the rectangle would then leave their old
-    /// pixels on screen.
-    pub(super) fn outgrows_rect(&self) -> bool {
+    /// Whether the boxes the cursor and the scrollbar follow reach past this pane's rectangle onto
+    /// `surface`, as when it is smaller than one cell or has no width at all. Damage bounded by the
+    /// rectangle would then leave their old pixels on screen.
+    pub(super) fn outgrows_rect(&self, surface: PixelRect) -> bool {
         /// Room for the rounding of sums that should meet the edge exactly.
         const ROUNDING_PX: f32 = 0.01;
         let right = (self.layout.x + self.layout.w).max(self.chrome.x + self.chrome.w);
         let bottom = (self.layout.y + self.layout.h).max(self.chrome.y + self.chrome.h);
-        self.full_clip.is_some()
-            && (right > self.full_rect.right() as f32 + ROUNDING_PX
-                || bottom > self.full_rect.bottom() as f32 + ROUNDING_PX)
+        let outside = right > self.full_rect.right() as f32 + ROUNDING_PX
+            || bottom > self.full_rect.bottom() as f32 + ROUNDING_PX;
+        let left = self.layout.x.min(self.chrome.x);
+        let top = self.layout.y.min(self.chrome.y);
+        outside
+            && left < surface.right() as f32
+            && top < surface.bottom() as f32
+            && right > surface.x as f32
+            && bottom > surface.y as f32
     }
 }
 
