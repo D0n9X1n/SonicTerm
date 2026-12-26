@@ -58,6 +58,8 @@ pub(super) const PTY_SOURCE: &str = concat!(
     "\n",
     include_str!("pty_writer_file.rs"),
     "\n",
+    include_str!("pty_gather.rs"),
+    "\n",
     include_str!("pty_spawn.rs"),
     "\n",
     include_str!("pty_reader.rs"),

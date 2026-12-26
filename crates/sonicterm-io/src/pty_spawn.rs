@@ -192,7 +192,11 @@ impl PtyHandle {
         #[cfg(not(unix))]
         let unix_session_id = None;
         let completion = PtyCompletion::new();
-        let (mut reader, reader_permit) = NativeValue::new(master.try_clone_reader()?);
+        #[cfg(unix)]
+        let source = super::gather::GatherReader::of(&*master)?;
+        #[cfg(not(unix))]
+        let source = master.try_clone_reader()?;
+        let (mut reader, reader_permit) = NativeValue::new(source);
         reader.phase = Some((completion.clone(), READER_PHASE));
         #[cfg(windows)]
         let (mut drain_reader, drain_permit) = NativeValue::new(master.try_clone_reader()?);

@@ -6,6 +6,8 @@ process information.
 
 ## Key files
 - `pty.rs` - PTY handle and platform process boundary, including `spawn_command`.
+- `pty_gather.rs` - Unix master IO: the gathering reader and the waiting writer over one nonblocking
+  open file.
 - `pty_direct.rs` - Unix direct launches: own PTY pair, `execve`-only child, descriptor sweep.
 - `command_resolve.rs` - program resolution for direct command launches.
 - `foreground_proc.rs` - foreground command detection.
@@ -41,20 +43,31 @@ cargo build -p sonicterm-io
 - The master-side input writer is built by `pty_writer`, never by calling
   `MasterPty::take_writer` at the spawn site. A writer's destructor is part of
   the child's input stream, so one seam decides it per platform. On Unix that
-  is a `std::fs::File` over an `F_DUPFD_CLOEXEC` duplicate of the master
+  is a `WaitingWriter` over an `F_DUPFD_CLOEXEC` duplicate of the master
   descriptor, whose close is silent; `portable-pty`'s Unix writer instead
   writes a newline and `VEOF` when dropped, which reaches the child as
   synthetic input no source produced. Destroying the writer must add nothing
   to the child's input stream; ordinary terminal input and parser-generated
-  replies are unaffected. The duplicate shares the master's open file
-  description, so
-  file-status flags such as `O_NONBLOCK` stay shared, while `FD_CLOEXEC` is
-  per-descriptor and set on the duplicate alone. A Unix master exposing no
+  replies are unaffected. `FD_CLOEXEC` is per-descriptor and set on the
+  duplicate alone. A Unix master exposing no
   descriptor is an error — never fall back to a writer that injects bytes.
   Windows keeps `take_writer`.
+- On Unix the master, the reader's duplicate and the writer's duplicate share one
+  open file, and `pty_gather` makes it `O_NONBLOCK`. Every read or write of any of
+  them can therefore return `EAGAIN`: go through `GatherReader` or `WaitingWriter`,
+  never a bare `File` or `try_clone_reader`. The child's side is a separate open
+  file and stays blocking.
+- `GatherReader` joins full reads (1 KiB or more, which the kernel may have cut) into
+  one chunk of at most 64 KiB. A shorter read, or a bounded run of empty reads, ends
+  the chunk, so an echo or a query's answer is never held for more output. With
+  nothing gathered it sleeps in `poll`, never on a timer. Bytes read before an end or
+  an error are returned first. `EIO` is the end of output; `EINTR` with nothing read
+  is returned, so the reader thread checks for cancellation.
+- `WaitingWriter` sleeps in `poll` while the PTY is full and retries, so a large paste
+  waits for its reader; a hangup wakes it and the write fails.
 - Never hold parser/grid locks while writing to the PTY.
 - The writer flushes after every message. That costs nothing on either platform: the Unix
-  writer is a `std::fs::File`, whose `flush` is a no-op, and the pinned Windows writer
+  writer wraps a `std::fs::File`, whose `flush` is a no-op, and the pinned Windows writer
   (`filedescriptor` 0.8.3, `windows.rs`) returns `Ok(())` without a call. The flush only marks a
   user-input message complete (`input_completed`), so keep it per message.
 - The reply spool caps live spilled bytes at `SPILL_BUDGET_BYTES` (16 MiB). A reply past it fails
