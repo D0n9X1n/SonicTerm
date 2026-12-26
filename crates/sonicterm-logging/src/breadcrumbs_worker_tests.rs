@@ -2,9 +2,9 @@
 
 use super::super::test_support::*;
 use super::*;
-use crate::process_memory::MemoryMetric;
 
-/// Deterministic sampler that exposes each delivered value to the test thread.
+/// Deterministic sampler that exposes each delivered value to the test thread. Each sample moves the
+/// figures by enough to be kept.
 struct SequenceSampler {
     next: AtomicU64,
     ticks: std::sync::mpsc::Sender<u64>,
@@ -19,8 +19,8 @@ impl PressureSampler for SequenceSampler {
         let value = self.next.fetch_add(1, Ordering::Relaxed);
         let _ = self.ticks.send(value);
         Some(ProcessPressure {
-            private_committed: MemoryMetric::Bytes(value),
-            resident: MemoryMetric::Bytes(value.saturating_add(1_000)),
+            private_committed: MemoryMetric::Bytes(value * STEADY_BYTES),
+            resident: MemoryMetric::Bytes(value * STEADY_BYTES + 1_000),
         })
     }
 }
@@ -66,10 +66,12 @@ fn immediate_pressure_sample_is_persisted() {
     let written =
         std::fs::read_to_string(breadcrumb_path(&dir, "immediate-pressure").expect("path"))
             .expect("read");
-    assert!(
-        written.contains("event=resource_history private_committed=41 resident=1041"),
-        "{written}"
+    let committed = 41 * STEADY_BYTES;
+    let expected = format!(
+        "event=resource_history private_committed={committed} resident={}",
+        committed + 1_000
     );
+    assert!(written.contains(&expected), "{written}");
     std::fs::remove_dir_all(dir).expect("remove scratch directory");
 }
 
@@ -286,8 +288,9 @@ fn long_sampling_run_keeps_mandatory_records_and_only_newest_history() {
             line.split_whitespace()
                 .find_map(|field| field.strip_prefix("private_committed="))
                 .expect("pressure value")
-                .parse()
+                .parse::<u64>()
                 .expect("numeric pressure value")
+                / STEADY_BYTES
         })
         .collect();
     assert!(retained.windows(2).all(|pair| pair[1] == pair[0] + 1), "{retained:?}");
@@ -489,4 +492,27 @@ fn valid_binding_cap_preserves_mandatory_and_newest_history() {
         .any(|line| line.contains("event=resource_history") && line.contains("virtual=")));
     assert!(std::fs::metadata(path).expect("metadata").len() <= max_file_bytes);
     std::fs::remove_dir_all(dir).expect("remove scratch directory");
+}
+
+/// An idle process must not rewrite its file: a sample is kept when a figure moved by the steady
+/// limit since the newest kept one, however many small steps that took, or when that one is old.
+#[test]
+fn steady_pressure_is_kept_once_until_it_moves_or_ages() {
+    let pressure = |committed: u64, resident: u64| ProcessPressure {
+        private_committed: MemoryMetric::Bytes(committed),
+        resident: MemoryMetric::Bytes(resident),
+    };
+    let base = 100 * STEADY_BYTES;
+    let mut state = WorkerState::new(4, 8);
+    assert!(state.note_pressure(pressure(base, base)));
+    for step in 0..4 {
+        assert!(!state.note_pressure(pressure(base + step * STEADY_BYTES / 4, base)), "{step}");
+    }
+    assert!(state.note_pressure(pressure(base + STEADY_BYTES, base)), "committed moved");
+    assert!(state.note_pressure(pressure(base + STEADY_BYTES, base - STEADY_BYTES)), "resident");
+    assert!(state.note_pressure(ProcessPressure::unsupported()), "a figure went away");
+    assert!(!state.note_pressure(ProcessPressure::unsupported()));
+    assert_eq!(state.history.len(), 4);
+    state.history.back_mut().unwrap().0 -= STEADY_RECORD_MS;
+    assert!(state.note_pressure(ProcessPressure::unsupported()), "the kept sample is old");
 }

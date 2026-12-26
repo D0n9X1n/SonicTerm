@@ -193,6 +193,9 @@ pub fn init_in(cfg: &LoggingConfig, dir: &Path) -> io::Result<LoggingGuard> {
     init_in_with_filter(dir, filter_for_level(cfg.level))
 }
 
+/// Log lines that can wait for the file writer.
+const QUEUED_LOG_LINES: usize = 16_384;
+
 /// [`init_in`] with `filter` as the directive string in place of a configured level's.
 /// `RUST_LOG` still wins when set. Isolated probes use it to admit some debug targets but not
 /// others.
@@ -208,7 +211,11 @@ pub fn init_in_with_filter(dir: &Path, filter: &str) -> io::Result<LoggingGuard>
     // `cleanup_old_files` to enforce size + count + age caps. Rotated
     // file names follow `sonicterm.log.YYYY-MM-DD`.
     let file_appender = tracing_appender::rolling::daily(dir, path::log_file_name());
-    let (file_writer, guard) = tracing_appender::non_blocking(file_appender);
+    // The writer's queue is allocated whole, so it is sized for bursts rather than left at the
+    // library's 128,000 lines. A full queue drops lines instead of blocking whoever logs.
+    let (file_writer, guard) = tracing_appender::non_blocking::NonBlockingBuilder::default()
+        .buffered_lines_limit(QUEUED_LOG_LINES)
+        .finish(file_appender);
 
     let filter_src = std::env::var("RUST_LOG").unwrap_or_else(|_| filter.to_owned());
     let file_filter =

@@ -1,7 +1,23 @@
 //! Bounded breadcrumb history, event batching, and atomic snapshot persistence.
 
 use super::*;
+use crate::process_memory::MemoryMetric;
 use std::collections::VecDeque;
+
+/// A figure that moved less than this since the newest kept sample adds nothing to the history.
+const STEADY_BYTES: u64 = 1 << 20;
+/// A steady process still records one sample this often, which shows how long it kept running.
+const STEADY_RECORD_MS: i64 = 60_000;
+
+/// Whether two readings of one figure are close enough to count as unchanged.
+fn steady(kept: MemoryMetric, sampled: MemoryMetric) -> bool {
+    match (kept, sampled) {
+        (MemoryMetric::Bytes(kept), MemoryMetric::Bytes(sampled)) => {
+            kept.abs_diff(sampled) < STEADY_BYTES
+        }
+        (kept, sampled) => kept == sampled,
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 struct CapturedEvent {
@@ -48,6 +64,21 @@ impl WorkerState {
             let _ = self.lifecycle.pop_front();
         }
         self.lifecycle.push_back(captured);
+    }
+
+    /// Keep `pressure` if it moved since the newest kept sample or that sample is old. Returns whether
+    /// there is something new to persist, so an idle process does not rewrite its file.
+    fn note_pressure(&mut self, pressure: ProcessPressure) -> bool {
+        let now = jiff::Timestamp::now().as_millisecond();
+        let kept = self.history.back().is_some_and(|(kept_at, newest)| {
+            (0..STEADY_RECORD_MS).contains(&(now - kept_at))
+                && steady(newest.private_committed, pressure.private_committed)
+                && steady(newest.resident, pressure.resident)
+        });
+        if !kept {
+            self.capture_pressure(pressure);
+        }
+        !kept
     }
 
     /// Timestamp one pressure sample and keep only the configured newest window.
@@ -135,8 +166,9 @@ pub(super) fn run_worker(
             // When: now reaches next_sample_at, sample before receiving another
             // caller event so a continuously populated queue cannot starve it.
             if let Some(pressure) = sampler.sample(cancellation) {
-                state.capture_pressure(pressure);
-                persist_state(path, &state, limits.max_file_bytes)?;
+                if state.note_pressure(pressure) {
+                    persist_state(path, &state, limits.max_file_bytes)?;
+                }
             }
             next_sample_at = Instant::now() + limits.pressure_interval;
             continue;

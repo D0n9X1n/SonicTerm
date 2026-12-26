@@ -19,7 +19,9 @@ its own section; a missing crash dump does not mean a clean exit.
   has its own override, `SONICTERM_CONFIG_DIR` (see [Configuration](Configuration)).
 
 `tracing-appender` uses daily names such as `sonicterm.log.YYYY-MM-DD`; the file
-with the newest modification time is active. Size rotation may add a Unix-time
+with the newest modification time is active. A writer thread fills it. Up to 16,384 lines
+can wait for that thread; when the queue is full, new lines are dropped, so logging never
+blocks the thread that logs. Size rotation may add a Unix-time
 suffix. On Windows, `~` means the current user's profile directory. Native
 runtime smokes on macOS, Windows, and Linux use the explicit `logs/` child of
 `SONICTERM_RUNTIME_SMOKE_DIR` instead of the user log tree; their separate
@@ -643,6 +645,10 @@ delta can break it, and nothing checks it.
 
 The renderer fields print on their window's line. Each count belongs to the
 renderer that collected it.
+
+An Apple silicon Mac writes a frame's vertices whole into a mapped buffer
+([Rendering Modes](Rendering-Modes#vertex-and-atlas-uploads)). There `vertex_bytes` is every vertex of
+the frame, written once, and it counts as one `upload_slot_uses`. The atlas fields count painted tiles.
 
 | Field | Unit | Meaning |
 | --- | --- | --- |
@@ -1301,7 +1307,10 @@ cases. Instead it leaves two pre-failure records:
    `row_quad_cache_bytes` / `row_quad_cache_items`, so the last complete
    pre-failure snapshot preserves both row-cache size and occupancy. A separate
    fixed-cost `event=resource_history private_committed=... resident=...` sample
-   is taken immediately and every 5 seconds, retaining at most 48 samples.
+   is taken immediately and every 5 seconds. It is kept, and the file rewritten,
+   only when a figure moved by at least 1 MiB since the newest kept sample or that
+   sample is 60 seconds old, so an idle terminal rarely writes. At most 48 samples
+   are retained.
    Virtual address space appears only in the full `event=resource` record.
 
 A breadcrumb rewrite replaces the old file atomically. The surviving file after

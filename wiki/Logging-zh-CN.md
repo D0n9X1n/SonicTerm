@@ -17,7 +17,8 @@
   目录有单独的覆盖变量 `SONICTERM_CONFIG_DIR`（见[配置](Configuration-zh-CN)）。
 
 `tracing-appender` 按天生成 `sonicterm.log.YYYY-MM-DD` 之类的文件；修改时间最新的
-文件正在使用。按大小轮转时还可能增加 Unix 时间后缀。在 Windows 上，`~` 表示当前
+文件正在使用，由一个写入线程写入。最多 16,384 行日志可以等待该线程；队列已满时丢弃新行，因此记录日志从不阻塞
+调用它的线程。按大小轮转时还可能增加 Unix 时间后缀。在 Windows 上，`~` 表示当前
 用户的配置文件目录。macOS、Windows 与 Linux 原生运行时 smoke 使用
 `SONICTERM_RUNTIME_SMOKE_DIR` 下显式的 `logs/` 子目录，不写入用户日志树；分开的
 `config/` 子目录承载配置与重载状态，并保留原有 `HOME`。外层 runner 会移除继承的
@@ -517,6 +518,9 @@ VT 字段输出在 `window=app` 行上。它们是 App 范围的单一汇总，�
 ### 渲染器字段
 
 渲染器字段输出在所属窗口的行上。每个计数属于收集它的渲染器。
+
+Apple 芯片的 Mac 把一帧的顶点整体写入映射缓冲区（见[渲染模式](Rendering-Modes-zh-CN#顶点与图集上传)）。此时
+`vertex_bytes` 是该帧的全部顶点，只写入一次，并计为一次 `upload_slot_uses`。图集字段统计绘制的图块。
 
 | 字段 | 单位 | 含义 |
 | --- | --- | --- |
@@ -1048,7 +1052,8 @@ grep -nE 'dispatch_sync_f_slow|redraw_target|__psynch_cvwait' \
    `row_quad_cache_bytes` / `row_quad_cache_items`，因此最后一份完整故障前快照会同时保留
    两个行缓存的大小与占用。另有固定成本的
    `event=resource_history private_committed=... resident=...` 采样：启动时立即一次，
-   之后每 5 秒一次，最多保留 48 条。虚拟地址空间只出现在完整 `event=resource` 记录中。
+   之后每 5 秒一次。只有当某项数值与上一条保留的样本相差至少 1 MiB，或该样本已满 60 秒时，
+   才会保留新样本并重写文件，因此空闲终端很少写盘。最多保留 48 条。虚拟地址空间只出现在完整 `event=resource` 记录中。
 
 诊断记录通过原子替换重写。硬终止后留下的是最近一份完整的故障前快照，不是转储，也不
 证明原因。默认文件预算为 64 KiB；自定义限制必须能容纳全部必保记录、生命周期容量和
