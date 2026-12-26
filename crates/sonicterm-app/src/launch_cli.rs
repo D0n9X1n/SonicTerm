@@ -1,4 +1,4 @@
-//! The frozen launcher command line shared by the Linux and Windows binaries.
+//! The frozen launcher command line shared by the Linux, macOS and Windows binaries.
 //!
 //! ```text
 //! sonicterm [TERMINAL-OPTION...] [(-e | --command | --) PROGRAM [ARG...]]
@@ -26,6 +26,8 @@ pub const USAGE_EXIT_CODE: u8 = 2;
 pub enum CliDialect {
     /// `sonicterm` on Linux.
     Linux,
+    /// `sonicterm-mac`, which skips the arguments macOS itself passes to an app.
+    MacOs,
     /// `sonicterm-windows.exe`, which adds `--refresh-shell-associations` and `--tear-out-payload`.
     Windows,
 }
@@ -159,6 +161,7 @@ impl UsageError {
 pub fn usage(dialect: CliDialect) -> &'static str {
     match dialect {
         CliDialect::Linux => LINUX_USAGE,
+        CliDialect::MacOs => MACOS_USAGE,
         CliDialect::Windows => WINDOWS_USAGE,
     }
 }
@@ -167,6 +170,22 @@ const LINUX_USAGE: &str = "\
 usage: sonicterm [OPTION...] [(-e | --command | --) PROGRAM [ARG...]]
        sonicterm --open-script PATH
        sonicterm --help
+
+Options (only before -e, --command or --):
+  -T TITLE, --title=TITLE      window title and first tab label
+  --dir=PATH, --working-directory=PATH
+                               first tab's working directory
+  --hold                       keep the first pane open after its process exits
+
+-e, --command and -- take one program name and pass every later argument to it
+unchanged, without a shell: -e \"cmd args\" names a program called \"cmd args\".
+--open-script PATH types a command that runs PATH at the prompt; it does not run it.
+";
+
+const MACOS_USAGE: &str = "\
+usage: sonicterm-mac [OPTION...] [(-e | --command | --) PROGRAM [ARG...]]
+       sonicterm-mac --open-script PATH
+       sonicterm-mac --help
 
 Options (only before -e, --command or --):
   -T TITLE, --title=TITLE      window title and first tab label
@@ -223,12 +242,25 @@ where
     I: IntoIterator<Item = S>,
     S: Into<OsString>,
 {
-    let mut tokens =
-        args.into_iter().map(Into::into).skip(1).enumerate().map(|(index, arg)| (index + 1, arg));
+    let mut tokens = args
+        .into_iter()
+        .map(Into::into)
+        .skip(1)
+        .enumerate()
+        .map(|(index, arg)| (index + 1, arg))
+        .peekable();
     let mut seen = Seen::default();
     let mut title = None;
     let mut command = None;
     while let Some((position, arg)) = tokens.next() {
+        if dialect == CliDialect::MacOs {
+            // When: `dialect` is MacOs, the system may add arguments; a program's own come after the delimiter.
+            if let Some(takes_value) = system_argument(&arg) {
+                // When: system_argument names one macOS passes, skip it and its value; nobody typed it.
+                let _ = tokens.next_if(|(_, next)| takes_value && !is_delimiter(next));
+                continue;
+            }
+        }
         seen.token_count += 1;
         if is_delimiter(&arg) {
             // When: `is_delimiter` matches, every later token is the program and its arguments.
@@ -431,6 +463,25 @@ fn is_delimiter(arg: &OsStr) -> bool {
     arg == "-e" || arg == "--command" || arg == "--"
 }
 
+/// Whether `arg` is one macOS passes to an app, and if so whether a value follows it: the process
+/// serial number of a Launch Services start, or a user default set for one run, such as
+/// `-ApplePersistenceIgnoreState YES` from `open -F`.
+fn system_argument(arg: &OsStr) -> Option<bool> {
+    let text = arg.to_str()?;
+    let serial = text.strip_prefix("-psn_").is_some_and(|number| {
+        !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit() || byte == b'_')
+    });
+    if serial {
+        // When: serial matches `-psn_<high>_<low>`, the number is part of the same argument.
+        return Some(false);
+    }
+    let system_default = ["-Apple", "-NS"].iter().any(|prefix| {
+        text.strip_prefix(prefix)
+            .is_some_and(|name| name.starts_with(|first: char| first.is_ascii_uppercase()))
+    });
+    system_default.then_some(true)
+}
+
 /// Whether `arg` looks like an option rather than a positional value.
 fn is_option_like(arg: &OsStr) -> bool {
     let lossy = arg.to_string_lossy();
@@ -462,9 +513,10 @@ fn strip_option_prefix(arg: &OsStr, prefix: &str) -> Option<OsString> {
 /// Turn parsed terminal options into a launch, choosing the first pane's cwd.
 ///
 /// Linux starts every launch without `--dir` in the process cwd when it is a
-/// directory, else `home`. Windows does that for a command launch only; a
-/// plain shell keeps its `%USERPROFILE%` default, because the installer's
-/// shortcuts start the process in the install folder.
+/// directory, else `home`. Windows and macOS do that for a command launch only; a
+/// plain shell keeps its home default, because the installer's shortcuts start the
+/// process in the install folder and Launch Services starts an app in `/`. For the
+/// same reason a macOS command never takes `/` as the cwd a launcher chose.
 #[must_use]
 pub fn terminal_launch(
     cli: TerminalCli,
@@ -472,6 +524,8 @@ pub fn terminal_launch(
     process_cwd: Option<PathBuf>,
     home: Option<PathBuf>,
 ) -> TerminalLaunch {
+    let process_cwd =
+        process_cwd.filter(|cwd| dialect != CliDialect::MacOs || cwd != Path::new("/"));
     let (cwd, cwd_source) = match cli.dir {
         Some(dir) => (Some(dir), Some(CwdSource::Dir)),
         None if dialect == CliDialect::Linux || cli.command.is_some() => {
