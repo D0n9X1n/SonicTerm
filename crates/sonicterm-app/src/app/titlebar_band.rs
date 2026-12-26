@@ -23,6 +23,9 @@ fn double_click_limits() -> (Duration, (f32, f32)) {
 
 /// How long a pass that follows no event may trust the last band read.
 const BAND_RECHECK: Duration = Duration::from_millis(100);
+/// How long the bands are read again after a window moved, resized or changed focus. A full-screen
+/// transition ends after its last such event, and its end sends none.
+const BAND_SETTLE: Duration = Duration::from_secs(1);
 
 /// Whether a wait pass must ask the platform for each window's band again. Reading one asks the
 /// native window for its zoom, focus and button frames, and the run loop also turns for timers
@@ -30,12 +33,28 @@ const BAND_RECHECK: Duration = Duration::from_millis(100);
 #[derive(Debug, Default)]
 pub(in crate::app) struct BandCheck {
     read_at: Option<Instant>,
+    settled_at: Option<Instant>,
+    /// A window still shows another titlebar than it wants, so the bands are read until it changes.
+    switching: bool,
 }
 
 impl BandCheck {
     /// An event may have changed a window's band, so the next pass reads it.
     pub(in crate::app) fn invalidate(&mut self) {
         self.read_at = None;
+    }
+
+    /// A window's frame or focus changed at `now` and may keep changing without another event.
+    pub(in crate::app) fn settle(&mut self, now: Instant) {
+        self.invalidate();
+        self.settled_at = Some(now + BAND_SETTLE);
+    }
+
+    /// When the bands must be read again even if nothing else wakes the loop.
+    fn wake(&self) -> Option<Instant> {
+        let next = self.read_at? + BAND_RECHECK;
+        let settling = self.settled_at.is_some_and(|settled_at| next <= settled_at);
+        (settling || self.switching).then_some(next)
     }
 
     /// Whether the pass at `now` reads the bands, recording the read when it does.
@@ -290,23 +309,29 @@ impl App {
     }
 
     /// Bring the bands up to date in the wait pass at `now`, unless nothing since the last read
-    /// could have changed them.
-    pub(in crate::app) fn refresh_window_bands_if_stale(&mut self, now: Instant) {
+    /// could have changed them. Returns when a window that is still changing needs another pass.
+    pub(in crate::app) fn refresh_window_bands_if_stale(
+        &mut self,
+        now: Instant,
+    ) -> Option<Instant> {
         if self.band_check.begin(now) {
             self.refresh_window_bands();
         }
+        self.band_check.wake()
     }
 
     /// Bring every terminal window's band up to date with its platform metrics, hide its native
     /// title text while the band shows the name, and refit its panes when the band moved them.
     pub(in crate::app) fn refresh_window_bands(&mut self) {
         let mut refits = Vec::new();
+        let mut switching = false;
         let palette_window = self.palette_window();
         for (window_id, window) in &mut self.registry.windows {
             let caption = if let Some(native) = window.window.as_ref() {
                 // When: a native window exists, read its actual band after sync so a deferred
                 // titlebar switch keeps the band that is still shown.
                 let synced = titlebar::sync_titlebar(native, window.titlebar);
+                switching |= !synced && native.fullscreen().is_none();
                 let shown = titlebar::shown_mode(window.titlebar, synced);
                 let band = titlebar::read_window_band(native, shown);
                 titlebar::sync_fullscreen_shadow(native, window.titlebar);
@@ -365,6 +390,7 @@ impl App {
                 }
             }
         }
+        self.band_check.switching = switching;
         for window_id in refits {
             self.refit_window_panes(window_id);
         }

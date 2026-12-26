@@ -157,6 +157,34 @@ fn a_document_opened_at_launch_starts_one_shell() {
     directory.close().unwrap();
 }
 
+/// The startup counters must time the program's launch where it happens. Timed at the tab instead, a
+/// slow launch would not show in any step, and one pane would count twice.
+#[cfg(unix)]
+#[test]
+fn the_startup_counters_time_the_early_launch_once() {
+    let _guard =
+        crate::launch_queue::TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _ = crate::launch_queue::drain();
+    let directory = tempfile::tempdir().unwrap();
+    let (mut app, _starts) = app_counting_starts(directory.path());
+    app.force_frame_counters_on().unwrap();
+    app.prestart_first_pane();
+    let counted = |app: &App| {
+        let counters = app.frame_counters.as_ref().unwrap();
+        (counters.startup.pane_spawn_ns, counters.pane_create.count())
+    };
+    let (launch_ns, created) = counted(&app);
+    assert!(launch_ns > 0, "the launch is timed before any window exists");
+    assert_eq!(created, 1);
+    app.__test_synthetic_main();
+    app.seed_initial_tabs();
+    assert_eq!(counted(&app).1, 1, "the tab that takes the pane creates none");
+    app.new_tab("next");
+    assert_eq!(counted(&app).1, 2);
+    drop(app);
+    directory.close().unwrap();
+}
+
 /// A first tab that asks for something else must get exactly that, and the unused pane must end
 /// instead of running on with no window.
 #[cfg(unix)]

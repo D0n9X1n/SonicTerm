@@ -302,6 +302,8 @@ pub(super) enum DueCause {
     TaskbarProgress,
     /// A changed native window title waits out its write interval; never a frame.
     NativeTitle,
+    /// A window's titlebar may still be changing with no event to tell; never a frame by itself.
+    TitlebarBand,
 }
 
 /// A headless window's stand-in for the renderer's interval release: its deadline and how often it ran.
@@ -801,6 +803,7 @@ impl App {
                 | DueCause::StatusLine
                 | DueCause::TaskbarProgress
                 | DueCause::NativeTitle
+                | DueCause::TitlebarBand
                 | DueCause::PointerMotion
                 | DueCause::GpuRecovery
                 | DueCause::Smoke => {

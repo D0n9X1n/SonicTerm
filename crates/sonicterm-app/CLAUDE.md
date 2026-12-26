@@ -70,7 +70,8 @@ drag/tear-out, and the platform shell abstractions.
   `fit_opening_window` after its renderer exists and before a shell of its own starts.
 - `src/app/window_setup/titlebar.rs`, `titlebar_macos.rs`, `titlebar_windows.rs` (the snap layouts
   subclass, its decisions in `snap_route.rs`), `src/app/titlebar_band.rs` - the integrated
-  titlebar: creation attributes per `[window] titlebar`, the band read back from AppKit each pass
+  titlebar: creation attributes per `[window] titlebar`, the band read back from AppKit after each
+  event and until the window settles (`BandCheck`; a bare wake asks AppKit nothing)
   (traffic-light centre, zoom-button edge, none in full screen), and band presses (window drag, the
   system titlebar double-click, Windows caption buttons and edge resize). A consumed band press owns
   its release (`band_press_consumed`); Close replays `CloseRequested`.

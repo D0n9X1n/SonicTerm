@@ -358,6 +358,31 @@ fn a_bare_wake_does_not_read_the_bands_again() {
     assert!(check.begin(start + BAND_RECHECK / 2 + BAND_RECHECK), "an old read is not trusted");
 }
 
+/// A full-screen transition ends without an event, after its last resize. The bands are read again
+/// on their own until a window has settled, and for as long as its titlebar has yet to switch, and
+/// then the loop may sleep.
+#[test]
+fn the_bands_are_read_until_a_window_settles() {
+    let start = std::time::Instant::now();
+    let mut check = BandCheck::default();
+    assert_eq!(check.wake(), None);
+    check.invalidate();
+    assert!(check.begin(start));
+    assert_eq!(check.wake(), None, "a key press needs one read");
+    check.settle(start);
+    let mut now = start;
+    let mut reads = 0;
+    assert!(check.begin(now));
+    while let Some(wake) = check.wake() {
+        now = wake;
+        reads += 1;
+        assert!(check.begin(now), "each wake reads the bands");
+    }
+    assert_eq!((now, reads), (start + BAND_SETTLE, 10));
+    check.switching = true;
+    assert_eq!(check.wake(), Some(now + BAND_RECHECK), "a refused switch is tried again");
+}
+
 /// A wait pass records focus loss once. Re-reading the same focus adds no damage.
 #[test]
 fn idle_caption_refresh_retains_the_dimmed_buttons_until_reveal() {

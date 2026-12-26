@@ -57,9 +57,14 @@ impl App {
             // When: first_launch is None, the first tab starts its own pane.
             return;
         };
+        let started = Instant::now();
         let id = next_pane_id();
         let size = window_setup::configured_grid(&self.config);
         let state = self.start_pane_program(id, &launch, Some(size));
+        // The program's launch is timed here, where it happens; the tab that takes the pane adds
+        // only its own work.
+        self.note_pane_create(started);
+        self.note_startup(started, |spans| &mut spans.pane_spawn_ns);
         self.services.prestarted = Some(PrestartedPane { id, launch, state });
     }
 

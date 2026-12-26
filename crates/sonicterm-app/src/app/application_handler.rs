@@ -44,7 +44,14 @@ impl ApplicationHandler<UserEvent> for App {
         }
         if !drawing {
             // A window's focus, size, zoom or titlebar mode can change only in one of these events.
-            self.band_check.invalidate();
+            match event {
+                WindowEvent::Resized(_)
+                | WindowEvent::Moved(_)
+                | WindowEvent::Focused(_)
+                | WindowEvent::Occluded(_)
+                | WindowEvent::ScaleFactorChanged { .. } => self.band_check.settle(Instant::now()),
+                _ => self.band_check.invalidate(),
+            }
         }
         let event_loop = Some(event_loop);
         self.do_window_event(event_loop, win_id, event);
