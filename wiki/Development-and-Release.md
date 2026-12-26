@@ -49,7 +49,7 @@ python3 scripts/local-gate.py
 | `window-owner` | `bash scripts/check-window-owner-registration.sh` | macOS, Windows, Linux | `local` | `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `workflow-supply-chain` | `bash scripts/check-workflow-supply-chain.sh` | macOS, Windows, Linux | `local` | `rust`, `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `macos-gate-custody` | `python3 scripts/local-gate_tests.py RunnerTests.test_a_zombie_only_group_kill_is_refused_on_macos_and_the_step_is_still_reaped` | macOS | `local` | `bash` | `macos-core` |
-| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/pane-snapshot.yml .github/workflows/perf-adjacent.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
+| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/pane-snapshot.yml .github/workflows/perf-adjacent.yml .github/workflows/terminal-comparison.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
 | `native-dependency-delta` | `python3 scripts/native-dependency-delta.py --with-tests` | macOS, Windows, Linux | `local` | `python`, `network` | `tooling` |
 | `cargo-deny` | `cargo deny --locked check` | macOS, Windows, Linux | `local` | `rust`, `cargo-deny` | `linux-core` |
 | `workspace-crates` | `bash scripts/check-workspace-crates.sh` | macOS, Windows, Linux | `local` | `rust`, `native`, `bash` | `macos-core`, `windows-tests-workspace`, `linux-core` |
@@ -202,6 +202,51 @@ input in the original pane after the other launches. Check prompt, injection,
 echo and retained-window latency alongside content, and S2 versus `S2/spawn`
 coverage, p95 and p99 alongside `pane_create_ms`. A faster blank frame or work
 shifted to input is not a gain. The aggregate checks evidence, not speed.
+
+### Comparing with other terminals
+
+`scripts/terminal-compare.py` (Python 3.10 or later) compares SonicTerm with Ghostty, kitty, Alacritty and
+WezTerm on one Mac. `fetch` downloads the builds pinned in
+`scripts/terminal-compare.json`, refuses one whose SHA-256 differs, and unpacks them
+into an empty folder without installing them. `run` opens each terminal in turn with the
+same grid, font and requested history and runs a small program in it. The order rotates
+from round to round. `report` prints a Markdown table of medians and ranges.
+
+```bash
+python3 scripts/terminal-compare.py fetch --into /tmp/terminals
+python3 scripts/terminal-compare.py run --out /tmp/terminals.json \
+  --app SonicTerm=/Applications/SonicTerm.app --app Ghostty=/tmp/terminals/Ghostty.app
+python3 scripts/terminal-compare.py report /tmp/terminals.json
+```
+
+Windows open and take focus during a run, so leave the Mac alone until it ends. The tool
+ends only the terminal its own program ran in, never another window of the same app.
+The compared terminals may write their own preference and cache files. A run whose grid
+changed at any moment, or that lacks an answer or a CPU sample, is listed as failed and is not
+counted. `report` refuses a file that lost or repeats a run, and fails when a terminal
+has no valid run.
+
+The `Terminal comparison` workflow (`.github/workflows/terminal-comparison.yml`) runs the
+same steps for a published release on a GitHub-hosted Mac. Only a person starts it:
+
+```bash
+gh workflow run terminal-comparison.yml -f release=v<version> -f sha256=<hash> -f blocks=10
+```
+
+The hash is that of the release's `mac-aarch64` DMG, from its `SHA256SUMS.txt`. The download
+is refused when it differs.
+
+What the numbers mean:
+
+- An output or reply time ends when the terminal answers a cursor-position query. It
+  covers reading and interpreting output, not drawing it, and no key is pressed.
+- CPU time and memory belong to the terminal's own process. Helper processes and the
+  window server are not counted.
+- Each terminal is asked for 8,000 history rows, which fits under SonicTerm's cell limit
+  at this grid. Ghostty counts bytes, so it gets 20 MB and can keep more rows.
+- The `screen` case rewrites rows in place on the alternate screen. It counts no frames.
+- A result holds for that machine, those versions and that setup only. It is no evidence
+  for a pull request; `Performance comparison` is.
 
 ### Running a comparison
 
