@@ -209,7 +209,8 @@ correctness, not only speed.
   `dirty_generation` are dirt fields, damaged through their dirty slots, and
   `hovered_url_cells` damages the old and new hovered rows. Every other field,
   any key change while an overlay is active in the old or new key, the degraded
-  path and the first frame damage the whole surface; a class change on an
+  path (except a one-row edit under Windows GDI) and the first frame damage the
+  whole surface; a class change on an
   alternate-screen pane damages that pane.
 - A local drag reuses its last selection only after checking the press pane,
   tab, screen, grid size and eviction state. The grid incarnation, content
@@ -382,11 +383,13 @@ correctness, not only speed.
   pane identity participates in the frame key, and a bucket change damages the full
   surface.
 - A degraded wgpu frame with work repaints the full surface. Windows GDI keeps
-  full assembly, receipts and native transfers. For an eligible single-row edit,
-  the CPU write band includes both the committed and staged ink of the edited
-  slot. A missing stamp, changed clean record or unverified atlas forces full
-  composition. Only a successful present publishes the buffer for reuse; a failed
-  transfer clears the frame key. Degraded scrollbars snap and
+  full assembly and native transfers, except that an eligible single-row edit
+  assembles only the rows its scan lines can touch and acknowledges only the
+  edited row. The CPU write band includes both the committed and staged ink of the
+  edited slot. A skipped row that can draw on the band, a missing stamp, a changed
+  clean record or an unverified atlas forces full assembly before composition. Only
+  a successful present publishes the buffer for reuse; a failed transfer clears the
+  frame key. Degraded scrollbars snap and
   arm one idle-hide deadline; accelerated scrollbars request bounded fade frames.
 - `FramePlan` reports `RenderMode::Noop` for an unchanged key on either presenter,
   or a changed degraded key with no visible work. It does not rebuild or clear

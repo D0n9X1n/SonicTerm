@@ -5,7 +5,7 @@
 //! background. Failures after a partial plan (an acquisition retry, an atlas change during
 //! assembly, a submission that fails after the retained draw) commit nothing, keep the dirt, clear
 //! the key and retry as a `Full` frame. The row-ink table grows with a 2,000-row pane and releases
-//! its records when the pane shrinks or closes, and a degraded frame is never partial. A pane
+//! its records when the pane shrinks or closes, and a degraded frame narrows only for a one-row edit. A pane
 //! scrolling among still ones, through growing and full history, keeps their pixels and equals a
 //! renderer that repaints everything.
 //!
@@ -740,7 +740,7 @@ fn run_cases(active: &ActiveEventLoop) -> Result<(), String> {
         ("moved strip routes until presented", moved_strip_routes_until_presented),
         ("strip rasterizes anew after size changes", strip_rasterizes_anew_after_size_changes),
         ("submission failure", submission_failure),
-        ("degraded is never partial", degraded_is_never_partial),
+        ("degraded narrows only a one-row edit", degraded_narrows_only_a_one_row_edit),
     ];
     for (name, case) in cases {
         if let Err(error) = case(&mut renderer, &layout, active) {
@@ -921,7 +921,7 @@ fn a_generation_change_before_the_narrow_frame_fails_by_name() {
 
 /// Partial assembly on a real wgpu renderer: narrowed frames equal full repaints, failures after
 /// a partial plan commit nothing and retry Full, ink records grow and shrink with the pane, and a
-/// degraded frame is never partial.
+/// degraded frame narrows only for a one-row edit.
 #[cfg(target_os = "windows")]
 #[test]
 fn windows_partial_assembly_on_a_real_renderer() {
@@ -958,7 +958,7 @@ use strip::moved_strip_routes_until_presented;
 use strip::strip_rasterizes_anew_after_size_changes;
 #[path = "support/windows_partial_assembly_rows.rs"]
 mod rows;
-use rows::degraded_is_never_partial;
+use rows::degraded_narrows_only_a_one_row_edit;
 use rows::error_exits_discard_staged_keys;
 use rows::gdi_warm_and_cold_frames_match;
 use rows::row_ink_grows_and_shrinks;

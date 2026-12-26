@@ -30,7 +30,7 @@ fn chrome_tofu_is_published_only_by_a_presented_frame() {
             .count(),
         1
     );
-    assert!(assemble.contains("missing_chrome_chars: missing_chrome_scope.finish()"));
+    assert!(assemble.contains("let missing_chrome_chars = missing_chrome_scope.finish();"));
     assert!(
         include_str!("core_assemble_preedit.rs").contains("cached.missing_chrome_chars"),
         "a preedit cache hit replays its tofu"
@@ -52,14 +52,15 @@ fn the_finish_slice_reads_a_crlf_checkout_as_an_lf_one() {
 }
 
 /// Source pin (the renderer path needs a device): every presented frame feeds the completeness
-/// certificate, marked `Full` only by its plan's mode, with the plan's scene and the atlas stamp read
+/// certificate, marked `Full` by its plan's mode or by the CPU presenter, whose narrow frames are proven
+/// to miss no glyph, with the plan's scene and the atlas stamp read
 /// at present, and before the missing lists move into the renderer's latest readout.
 #[test]
 fn every_presented_frame_feeds_the_completeness_certificate() {
     let finish = finish_successful_frame_source(crate::core::CORE_SOURCE);
     let record = finish.find("crate::completeness::record_presented(").expect("records the frame");
     for field in [
-        "full: render_mode == RenderMode::Full,",
+        "full: render_mode == RenderMode::Full || software_presenter,",
         "scene: plan.key.scene(),",
         "missing_terminal: &missing_chars_this_frame,",
         "missing_chrome: &missing_chrome_chars,",
@@ -161,13 +162,18 @@ fn a_partial_plan_reaching_unemitted_ink_is_reassembled_full() {
     assert!(orchestration.contains("Ok(Assembled::PartialFallback) =>"), "the fallback is caught");
 }
 
-/// The GDI presenter needs every batch for a full fallback even when CPU writes are clipped.
-/// A debug assertion in `present_software_frame` rejects partial assembly.
+/// A partial CPU frame lacks the rows outside its band, so a debug assertion in
+/// `present_software_frame` rejects one without a band, and assembly reassembles it whole first.
 #[test]
-fn the_software_presenter_asserts_it_never_receives_a_partial_frame() {
+fn the_software_presenter_asserts_a_partial_frame_has_its_band() {
     let source = include_str!("present.rs").replace("\r\n", "\n");
     let body = method_body(&source, "    fn present_software_frame(");
-    assert!(body.contains("debug_assert!(!layers.partial"), "{body}");
+    assert!(body.contains("!layers.partial || layers.software_rows.is_some()"), "{body}");
+    let assemble = method_body(crate::core::CORE_SOURCE, "    pub(super) fn assemble_frame(");
+    let compact: String = assemble.split_whitespace().collect();
+    assert!(compact.contains(
+        "ifsoftware_presenter&&plan.mode==RenderMode::Partial&&software_rows.is_none(){"
+    ));
 }
 
 /// The seams that fail a frame after its plan keep the frame key when armed, so the failing frame

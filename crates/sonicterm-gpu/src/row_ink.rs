@@ -161,22 +161,28 @@ impl RowInkTable {
         records
     }
 
-    /// Bound the one edited slot across both frames, including ink erased by the edit. The
-    /// single-pane full pass stages every slot in order. Any unexplained change fails closed.
+    /// Bound the one edited slot `dirty` of `pane_id` across both frames, including ink erased by the edit.
+    /// Every emitted slot must have staged the row it presented before, unchanged unless it is the
+    /// edited one; every skipped slot must hold a record the plan found `valid`. Anything
+    /// unexplained fails closed.
     #[cfg(any(windows, test))]
     pub(crate) fn software_edit_ink(
         &self,
         pane_id: u64,
-        rows: u16,
         view_top: u64,
         dirty: u16,
+        emitted: &[bool],
+        valid: &[Option<PixelRect>],
     ) -> Option<PixelRect> {
-        if self.staged.len() != usize::from(rows) {
-            // When: staged is incomplete, an omitted row could have changed outside the clip.
-            return None;
-        }
+        let mut staged = self.staged.iter();
         let mut bounds = None;
-        for (slot, &(key, current)) in (0..rows).zip(&self.staged) {
+        for (slot, emitted) in (0u16..).zip(emitted) {
+            if !emitted {
+                // When: `emitted` is false, the slot's retained pixels must still show its content.
+                valid.get(usize::from(slot)).copied().flatten()?;
+                continue;
+            }
+            let &(key, current) = staged.next()?;
             let previous = self.committed.get(&key)?;
             if key != (pane_id, slot)
                 || current.abs_row != view_top.checked_add(u64::from(slot))?
@@ -194,7 +200,8 @@ impl RowInkTable {
                 return None;
             }
         }
-        bounds
+        // A row staged outside the plan belongs to no slot this walk checked.
+        bounds.filter(|_| staged.next().is_none())
     }
 
     /// The committed record of `slot` of `pane_id` as it stands, whatever content it describes.

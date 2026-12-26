@@ -118,7 +118,8 @@ output in one split leaves the others' pixels in place. A `Partial` frame
 assembles every row of such a pane, every dirty slot, every row whose ink-padded strip meets the damage, and every row
 whose valid ink record meets the damage, the drawn cursor cell or the last
 presented recolor bounds ([Rendering and Fonts](Rendering-and-Fonts)). Every
-other frame is `Full`. The degraded path is never `Partial`.
+other frame is `Full`. The degraded path is `Partial` only for a one-row edit on
+[Windows CPU presentation](#windows-cpu-presentation).
 
 The private production `FramePlan` owns that key together with final mode,
 damage, pane full/content clips, resolved viewport rows, and expected revisions.
@@ -453,11 +454,17 @@ CPU updates only a band of scanlines.
 For a single dirty row in one live primary pane, the CPU can clear and replay
 just the full-width band covering the planned strip, old and new row ink and
 cursor recolors, padded for pixel snapping. The clip limits writes, not texture
-coordinates. Every row is still assembled and the plan stays `Full`. The
-renderer requires a matching atlas, valid row records and a previously
-presented buffer of the same size. It repaints everything on uncertainty,
-including scrolls that move rows, selection changes, media, overlays, resize,
-font changes and presenter switches. A failed transfer invalidates the key so
+coordinates. The plan is `Partial`: it assembles the edited row and every row
+whose strip or ink record touches the scan lines the planned strip reaches, so
+the rows hashed for an edit do not grow with the still rows of the pane. After
+assembly the renderer computes the final band. If a row it did not assemble can
+draw on the band or one line beyond it, or the band cannot be proven, it
+assembles every row in the same call, before composing anything. A wider band
+that every assembled row covers is still clipped. The renderer requires a
+matching atlas, no missing glyph, valid row records and a previously presented
+buffer of the same size. It repaints everything on uncertainty, including
+scrolls that move rows, selection changes, media, overlays, resize, font changes
+and presenter switches. A failed transfer invalidates the key so
 the next expose rebuilds the frame.
 
 CPU composition contains no native-window or GDI imports and forbids unsafe code.
@@ -620,9 +627,9 @@ two ordered streams of visible highlight rectangles in one pass. When a highligh
 is added, removed, moved or resized, the planner adds that row's clipped damage
 once, without a temporary row list. Damage tracking, highlight drawing and
 selected-glyph recoloring use the same geometry without
-building temporary rectangle lists. Only the accelerated wgpu path narrows
-assembly. Degraded plans retain whole-surface damage. Windows GDI can limit CPU writes for an eligible row edit
-with cursor movement, but selection, focus, tab and scrollbar changes still
+building temporary rectangle lists. Degraded plans retain whole-surface damage and
+assemble every row, except that Windows GDI narrows both assembly and CPU writes
+for an eligible row edit, with or without cursor movement; selection, focus, tab and scrollbar changes still
 require full composition.
 
 ### Diagnostics

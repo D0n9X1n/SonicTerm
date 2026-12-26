@@ -1018,7 +1018,7 @@ gh workflow run perf.yml --ref v<version>
 每个组取请求次数和上限中的较小值：`S13/sustained-4` 在 `core` 中每侧运行两次计时和一次计数器，在 `full` 中两组各运行两次。
 重复的计时进程给出逐次运行的范围，不保证统计置信度。这些上限让 pull request 配置保持在预算内；release 对比完整运行每个变体。
 带 `perf-frame-texture` 时，S11 的 `end` 检查点记录 `frame_texture_bytes`：head 在 GDI 下为 4 B，未声明该 feature 的 base
-为 `n/a`。S9 与 S12 的 `end` 检查点记录渲染器的字形完整性：每次呈现 `Full` 帧时，渲染器保存一份证书，包含该帧的场景
+为 `n/a`。S9 与 S12 的 `end` 检查点记录渲染器的字形完整性：每次呈现 `Full` 帧，以及每次没有缺失字形的 Windows GDI 单行编辑帧时，渲染器保存一份证书，包含该帧的场景
 （去掉窗格 revision 与 dirty generation 的帧键）、字形图集的内容戳与尺寸，以及终端与界面各自缺失的不同字符。之后同一场景、同一图集的帧会并入
 它的缺失字符，且从不移除，因此在部分更新之后，计数是保守的上界，而不是精确的清点。只有渲染器仍显示该场景、使用该图集时，读数才是带两项计数的
 `certified`；否则为 `unavailable`，原因是 `scene changed`、`atlas changed` 或 `no certificate`，没有 `perf_completeness_api` 的构建读为

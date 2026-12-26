@@ -741,6 +741,8 @@ impl FallbackFixture {
             receipts,
             recolor: crate::cursor::RecolorRecord::default(),
             tab_ink: crate::cursor::RecolorBounds::Empty,
+            #[cfg(windows)]
+            software_rows: None,
         }))
     }
 }

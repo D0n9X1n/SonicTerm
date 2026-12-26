@@ -72,6 +72,11 @@ impl SoftwareFrame {
         Ok(frame)
     }
 
+    /// Whether this buffer holds a frame of `width` by `height`, so a band of it can be rewritten.
+    pub(crate) fn fits(&self, width: u32, height: u32) -> bool {
+        self.width == width && self.height == height
+    }
+
     /// Clear a proven scanline band only when its coordinates still describe this allocation.
     pub(crate) fn prepare_band(
         &mut self,
@@ -80,9 +85,9 @@ impl SoftwareFrame {
         clear: [f32; 4],
         band: Option<std::ops::Range<u32>>,
     ) -> anyhow::Result<()> {
-        if let Some(rows) = band.filter(|rows| {
-            self.width == width && self.height == height && !rows.is_empty() && rows.end <= height
-        }) {
+        if let Some(rows) =
+            band.filter(|rows| self.fits(width, height) && !rows.is_empty() && rows.end <= height)
+        {
             self.write_rows = rows;
             self.clear(clear);
             Ok(())

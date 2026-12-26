@@ -413,6 +413,9 @@ pub(super) struct AssembledLayers {
     pub(super) recolor: crate::cursor::RecolorRecord,
     /// Where this frame's tab-title glyphs draw; kept as `last_tab_ink` only if it presents.
     pub(super) tab_ink: crate::cursor::RecolorBounds,
+    /// The scan lines the CPU presenter may rewrite; `None` rewrites every pixel.
+    #[cfg(windows)]
+    pub(super) software_rows: Option<std::ops::Range<u32>>,
 }
 
 #[cfg(test)]

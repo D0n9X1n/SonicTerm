@@ -333,7 +333,8 @@ pub(crate) struct FramePlan {
     pub active_view_top_abs: u64,
     pub mode: RenderMode,
     pub damage: PixelRect,
-    /// Candidate CPU writes only. The full plan still emits and acknowledges every row.
+    /// The strip of a single edited row on the degraded path, from which the CPU presenter's
+    /// scan-line band grows; `None` repaints every pixel.
     #[cfg(any(windows, test))]
     pub software_damage: Option<PixelRect>,
     pub damaged_rows: usize,
@@ -729,6 +730,20 @@ impl FramePlan {
             )
         };
         let composed = dirt.rect();
+        // One edited row on the degraded path bounds what the CPU presenter rewrites, and, with a
+        // record for every clean row, which rows it needs. Only the Windows build has it.
+        #[cfg(any(windows, test))]
+        let software_damage = composed.filter(|rect| {
+            facts.degraded
+                && decided == RenderMode::Full
+                && *rect != surface
+                && software::is_single_row_edit(change, previous, &key, &panes)
+        });
+        #[cfg(any(windows, test))]
+        let software_reach =
+            software_damage.and_then(|rect| software::reach(rect, &panes, surface));
+        #[cfg(not(any(windows, test)))]
+        let software_reach: Option<PixelRect> = None;
         // A changed hardware frame narrows to the rows its damage can reach only when nothing
         // forces a whole repaint and every clean visible row has a record bounding its ink.
         let partial = decided == RenderMode::Full
@@ -739,30 +754,8 @@ impl FramePlan {
             && previous.is_some_and(|previous| !previous.window.overlay_active)
             && composed.is_some_and(|damage| damage != surface)
             && panes.iter().all(records_complete);
-        let mode = if partial { RenderMode::Partial } else { decided };
-        // Keep the pre-expansion strip separate from full assembly and surface damage. A scroll
-        // moving content between slots dirties multiple rows even at a fixed history length.
-        #[cfg(any(windows, test))]
-        let software_damage = composed.filter(|rect| {
-            facts.degraded
-                && mode == RenderMode::Full
-                && *rect != surface
-                && !change.full
-                && !change.focus
-                && !change.selection
-                && !change.scrollbar
-                && !change.tab_band
-                && !change.status_band
-                && !key.window.overlay_active
-                && key.window.copy_mode.is_none()
-                && key.window.selection.is_none()
-                && key.window.viewport_top_abs.is_none()
-                && key.window.hovered_url_cells.is_none()
-                && previous.is_some_and(|prior| prior.window.hovered_url_cells.is_none())
-                && matches!(panes.as_slice(), [pane] if !pane.is_alt && pane.is_active
-                    && pane.row_count > 1 && pane.dirty_slots.len() == 1
-                    && pane.view_top_abs == pane.scrollback_len && pane.full_clip.is_some())
-        });
+        let mode = if partial || software_reach.is_some() { RenderMode::Partial } else { decided };
+        let composed = software_reach.or(composed);
         // A Full plan is one full frame for the counting renderer building it.
         crate::frame_stats::note_full_frame(mode == RenderMode::Full);
         let damage = if first_frame || (facts.degraded && mode == RenderMode::Full) {
@@ -806,10 +799,10 @@ impl FramePlan {
                 )),
             };
         }
-        let damage_parts = if Some(damage) == composed {
+        let damage_parts = if software_reach.is_none() && Some(damage) == composed {
             dirt.parts
         } else {
-            // When: `damage` is not the `composed` union (first frame, degraded, fallback or empty),
+            // When: `damage` is a CPU band or not the `composed` union (first frame, degraded or empty),
             // the damage itself is its only part, so it is measured as wasting nothing.
             dirt.parts.clear();
             dirt.parts.push(damage);
@@ -981,6 +974,11 @@ pub(crate) use rows::{live_row_slot, resolved_view_top};
 use rows::{partial_emit_rows, records_complete};
 #[path = "frame_plan_scroll.rs"]
 mod scroll;
+#[cfg(any(windows, test))]
+#[path = "frame_plan_software.rs"]
+mod software;
+#[cfg(any(windows, test))]
+pub(crate) use software::SoftwareEvidence;
 
 #[cfg(test)]
 pub(crate) use rows::live_row_to_slot;

@@ -191,6 +191,11 @@ impl FramePlan {
             // When: `mode` is not Partial, every drawn row was emitted.
             return false;
         }
+        self.reaches_unemitted_ink(self.damage)
+    }
+
+    /// Whether `rect` reaches the committed ink of a drawn pane's row this plan does not emit.
+    pub(super) fn reaches_unemitted_ink(&self, rect: PixelRect) -> bool {
         self.panes.iter().filter(|pane| pane.full_clip.is_some()).any(|pane| {
             pane.emit_rows.iter().enumerate().any(|(slot, emitted)| {
                 !*emitted
@@ -199,7 +204,7 @@ impl FramePlan {
                         .get(slot)
                         .copied()
                         .flatten()
-                        .is_none_or(|record| meets(record, self.damage))
+                        .is_none_or(|record| meets(record, rect))
             })
         })
     }
