@@ -1,0 +1,347 @@
+//! A deterministic differential fuzz: how a stream is cut into chunks must never show.
+//!
+//! One byte per chunk sends every escape sequence and every multibyte character through `vte`, so
+//! it is the oracle for the whole-unit paths a longer chunk takes.
+use super::*;
+use crate::vt::{vt_fuzz_tests::Xorshift, vt_test_support::*};
+
+/// Streams the gate compares; `SONICTERM_FUZZ_ITERS` raises the count for a longer local run.
+const GATE_STREAMS: usize = 6_000;
+
+/// Text of every width class, with the characters that join, overflow or act as controls.
+const TEXT: &[&str] = &[
+    "plain words ",
+    "x",
+    "日本語",
+    "界",
+    "é",
+    "e\u{301}",
+    "\u{301}",
+    "\u{200d}",
+    "👨\u{200d}👩\u{200d}👧",
+    "🙂",
+    "🇫🇷",
+    "─│┌█▓",
+    "\u{17d8}",
+    "한글",
+    "\u{ad}",
+    "\u{85}",
+    "\u{9b}",
+    "\u{fffd}",
+    "a\u{300}\u{301}\u{302}\u{303}b",
+];
+
+/// Whole sequences: the ones a chunk may take directly, the ones it must hand over, and the mode
+/// changes that alter what the text after them does. Insert mode and the character sets are not
+/// implemented, so they must be ignored the same way however they are cut.
+const SEQUENCES: &[&str] = &[
+    "\x1b[m",
+    "\x1b[0;1;31;44m",
+    "\x1b[38;5;200m",
+    "\x1b[48;2;1;2;300;4m",
+    "\x1b[38;2;7m",
+    "\x1b[;;7;m",
+    "\x1b[99999999;1m",
+    "\x1b[4:3;58:5:2m",
+    "\x1b[38:2::1:2:3m",
+    "\x1b[4m",
+    "\x1b[24;59m",
+    "\x1b[>4;1m",
+    "\x1b[?4m",
+    "\x1b[1$m",
+    "\x1b[ m",
+    "\x1b[1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;31m",
+    "\x1b[1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;32m",
+    "\x1b[3b",
+    "\x1b[b",
+    "\x1b[H",
+    "\x1b[2;3H",
+    "\x1b[9999C",
+    "\x1b[2D",
+    "\x1b[A",
+    "\x1b[2B",
+    "\x1b[K",
+    "\x1b[1K",
+    "\x1b[J",
+    "\x1b[2J",
+    "\x1b[3J",
+    "\x1b[2@",
+    "\x1b[2P",
+    "\x1b[3X",
+    "\x1b[L",
+    "\x1b[M",
+    "\x1b[2S",
+    "\x1b[T",
+    "\x1b[2;3r",
+    "\x1b[r",
+    "\x1b[?6h",
+    "\x1b[?6l",
+    "\x1b[?7l",
+    "\x1b[?7h",
+    "\x1b[4h",
+    "\x1b[4l",
+    "\x1b[20h",
+    "\x1b[20l",
+    "\x1b[?25l",
+    "\x1b[?1;1000;1006;2004h",
+    "\x1b[?1049h",
+    "\x1b[?1049l",
+    "\x1b[?2026h",
+    "\x1b[?2026l",
+    "\x1b[?2026$p",
+    "\x1b[6n",
+    "\x1b[c",
+    "\x1b[>q",
+    "\x1b[>1u",
+    "\x1b[?u",
+    "\x1b[<u",
+    "\x1b[3 q",
+    "\x1b7",
+    "\x1b8",
+    "\x1bD",
+    "\x1bM",
+    "\x1bE",
+    "\x1bc",
+    "\x1b(0",
+    "\x1b(B",
+    "\x1b#8",
+    "\x0e",
+    "\x0f",
+    "\x1b]0;title\x07",
+    "\x1b]2;title 界\x1b\\",
+    "\x1b]8;id=one;https://example.com/\x07",
+    "\x1b]8;;https://example.org/\x1b\\",
+    "\x1b]8;;\x07",
+    "\x1b]133;A\x07$ \x1b]133;B\x07",
+    "\x1b]133;C\x07",
+    "\x1b]133;D;1\x07",
+    "\x1b]9;note\x07",
+    "\x1b]4;1;#102030\x07",
+    "\x1b]12;red\x1b\\",
+    "\x1bP$qm\x1b\\",
+    "\x1bP$q r\x1b\\",
+    "\x1bPq#1~~\x1b\\",
+    "\x1bP1;2|ignored\x1b\\",
+    "\x1b_Ga=q,i=1,f=24,s=1,v=1;AAAA\x1b\\",
+    "\x1b_other\x1b\\",
+    "\x1b^private\x1b\\",
+];
+
+/// Bytes that are not whole: cut and malformed characters, unfinished and cancelled sequences.
+const FRAGMENTS: &[&[u8]] = &[
+    b"\x80",
+    b"\x9b",
+    b"\x9c",
+    b"\xc0\xaf",
+    b"\xc3",
+    b"\xe2",
+    b"\xe2\x94",
+    b"\xe2\xc3",
+    b"\xed\xa0\x80",
+    b"\xf0\x9f",
+    b"\xf0\x9f\x99",
+    b"\xf0\x80",
+    b"\xf5",
+    b"\xff",
+    b"\x7f",
+    b"\x00",
+    b"\x18",
+    b"\x1a",
+    b"\x1b",
+    b"\x1b[",
+    b"\x1b[3",
+    b"\x1b[31",
+    b"\x1b[3\x181m",
+    b"\x1b[3\n1m",
+    b"\x1b[3\x7f1m",
+    b"\x1b[3\xe21m",
+    b"\x1b[3?1m",
+    b"\x1b[1 1m",
+    b"\x1b]0;cut",
+    b"\x1bPcut",
+    b"\x1b\\",
+];
+
+const CONTROLS: &[u8] = b"\r\n\t\x08\x07\x0b\x0c";
+
+/// One stream of up to a few hundred bytes, weighted towards text and valid sequences.
+fn stream(rng: &mut Xorshift) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for _ in 0..1 + rng.below(40) {
+        match rng.below(16) {
+            0..=2 => bytes.extend((0..rng.below(60)).map(|_| b' ' + rng.below(95) as u8)),
+            3..=6 => {
+                for _ in 0..1 + rng.below(6) {
+                    bytes.extend_from_slice(TEXT[rng.below(TEXT.len())].as_bytes());
+                }
+            }
+            7..=8 => bytes.push(CONTROLS[rng.below(CONTROLS.len())]),
+            9 => bytes.extend_from_slice(b"\r\n"),
+            10..=13 => {
+                bytes.extend_from_slice(SEQUENCES[rng.below(SEQUENCES.len())].as_bytes());
+            }
+            14 => bytes.extend_from_slice(FRAGMENTS[rng.below(FRAGMENTS.len())]),
+            _ => {
+                // A CSI of random parameter and intermediate bytes, often longer than a whole one.
+                bytes.extend_from_slice(b"\x1b[");
+                bytes.extend((0..rng.below(90)).map(|_| b"0123456789;;;:?>$ "[rng.below(18)]));
+                bytes.push(b"mmmmHJKbrhl@"[rng.below(12)]);
+            }
+        }
+    }
+    bytes
+}
+
+/// A parser and everything it has handed to its host.
+struct Fed {
+    parser: Parser,
+    events: Vec<VtEvent>,
+    replies: Vec<u8>,
+}
+
+impl Fed {
+    fn new(cols: u16, rows: u16, history: usize) -> Self {
+        let mut grid = Grid::new(cols, rows);
+        grid.set_scrollback_limit(history);
+        let mut parser = Parser::new_with_staging_pool(grid, None, CaptureStagingPool::new());
+        parser.set_cell_pixel_size(8.0, 16.0);
+        parser.set_theme_fg(1, 2, 3);
+        Self { parser, events: Vec::new(), replies: Vec::new() }
+    }
+
+    /// Parse one chunk as the PTY worker does: whatever a call leaves is offered again.
+    fn chunk(&mut self, mut chunk: &[u8]) {
+        let mut idle_calls = 0;
+        while !chunk.is_empty() {
+            let (consumed, events, replies) = self.parser.advance_with_replies(chunk);
+            self.events.extend(events);
+            self.replies.extend(replies);
+            // A call may stop for the host before its first byte, but never twice in a row.
+            idle_calls = if consumed == 0 { idle_calls + 1 } else { 0 };
+            assert!(idle_calls < 2, "the parser stalled on {chunk:?}");
+            chunk = &chunk[consumed..];
+        }
+    }
+
+    /// The parser state later output depends on and the grid does not show.
+    fn state(&self) -> String {
+        let (parser, performer) = (&self.parser, &self.parser.performer);
+        let rendition = (
+            performer.fg,
+            performer.bg,
+            performer.flags,
+            performer.underline_style,
+            performer.underline_color,
+        );
+        let modes = (
+            (performer.scroll_top, performer.scroll_bottom, performer.newline_mode),
+            (performer.app_cursor_keys, performer.app_keypad, performer.bracketed_paste),
+            (performer.mouse_tracking, performer.mouse_format, performer.cursor_visible),
+            (performer.modify_other_keys, &performer.kitty_kbd_flags, performer.cursor_request),
+            (parser.synchronized_output(), parser.grid().is_alt()),
+        );
+        let stream = (
+            parser.escape_family,
+            parser.pending_esc,
+            parser.raw_osc.is_some(),
+            parser.live_capture_count(),
+            performer.fast_path_ready,
+        );
+        format!("{rendition:?} {modes:?} {:?} {stream:?}", (parser.title(), parser.icon_title()))
+    }
+}
+
+fn assert_same_effects(actual: &Fed, expected: &Fed, context: &str) {
+    assert_eq!(
+        String::from_utf8_lossy(&actual.replies),
+        String::from_utf8_lossy(&expected.replies),
+        "{context}: replies"
+    );
+    let (events, reference) = (&actual.events, &expected.events);
+    assert_eq!(format!("{events:?}"), format!("{reference:?}"), "{context}: events");
+    assert_eq!(actual.state(), expected.state(), "{context}: parser state");
+    assert_same_output(&actual.parser, &expected.parser, context);
+}
+
+/// The rows whose content stamp moved past `since`. A run stamps its row once for several writes,
+/// so the stamps may differ in order; which rows a reader finds changed may not.
+fn changed_rows(fed: &Fed, since: u64) -> Vec<u64> {
+    let grid = fed.parser.grid();
+    let rows = grid.scrollback_len() as u64 + u64::from(grid.rows);
+    (0..rows)
+        .filter(|row| grid.row_content_seq_at_abs(*row).is_some_and(|stamp| stamp > since))
+        .collect()
+}
+
+/// The same bytes as one chunk, in random pieces, and one byte at a time leave the same cells,
+/// history, cursor, modes, change counters, events and replies.
+#[test]
+fn a_stream_means_the_same_however_it_is_cut() {
+    let streams = std::env::var("SONICTERM_FUZZ_ITERS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(GATE_STREAMS);
+    let mut rng = Xorshift(0x05EE_DC07_5EED);
+    for round in 0..streams {
+        let cols = [1, 2, 3, 8, 20, 81][rng.below(6)];
+        let rows = [1, 2, 4, 9][rng.below(4)];
+        let history = [0, 3, 200][rng.below(3)];
+        let [mut whole, mut pieces, mut single] = [(); 3].map(|()| Fed::new(cols, rows, history));
+        // An armed tap turns some whole-run writes off, so most rounds leave it unarmed.
+        let _taps = (rng.below(4) == 0)
+            .then(|| [&mut whole, &mut pieces, &mut single].map(|fed| fed.parser.arm_output_tap()));
+        // Several streams on one screen, so later ones overwrite wide, linked and packed rows.
+        for step in 0..3 {
+            let bytes = stream(&mut rng);
+            let since = single.parser.grid().content_seq();
+            whole.chunk(&bytes);
+            let mut rest = bytes.as_slice();
+            while !rest.is_empty() {
+                let (piece, after) = rest.split_at(1 + rng.below(rest.len().min(40)));
+                pieces.chunk(piece);
+                rest = after;
+            }
+            for byte in &bytes {
+                single.chunk(std::slice::from_ref(byte));
+            }
+            let context = format!(
+                "round {round} step {step} at {cols}x{rows}+{history}: \"{}\"",
+                bytes.escape_ascii()
+            );
+            assert_same_effects(&whole, &single, &format!("whole, {context}"));
+            assert_same_effects(&pieces, &single, &format!("pieces, {context}"));
+            let changed = changed_rows(&single, since);
+            assert_eq!(changed_rows(&whole, since), changed, "whole, {context}");
+            assert_eq!(changed_rows(&pieces, since), changed, "pieces, {context}");
+        }
+        // End any open sequence, then print through both saved cursors to compare them too.
+        let probe = b"\x18\x1b8Q\x1b[?1049l\x1b8R\x1b[2b";
+        for fed in [&mut whole, &mut pieces, &mut single] {
+            fed.chunk(probe);
+        }
+        assert_same_effects(&whole, &single, &format!("whole, round {round} saved cursors"));
+        assert_same_effects(&pieces, &single, &format!("pieces, round {round} saved cursors"));
+    }
+}
+
+/// A malformed character prints while the lead byte that exposed it waits for its own rest. What
+/// follows keeps its place behind that byte: text never overtakes it, a rendition does not color
+/// it, and a continuation byte that looks like a C1 introducer completes it.
+#[test]
+fn a_lead_byte_after_a_malformed_character_is_not_overtaken() {
+    for (input, text) in [
+        (b"\xe2\xc3A".as_slice(), "\u{fffd}\u{fffd}A"),
+        (b"\xe2\xc3\x1b[31mA", "\u{fffd}\u{fffd}A"),
+        (b"\xe2\xc3\xc3\xa9A", "\u{fffd}\u{fffd}éA"),
+        (b"\xe2\xc3\x9fA", "\u{fffd}ßA"),
+    ] {
+        for split in 0..input.len() {
+            let mut fed = Fed::new(8, 1, 0);
+            fed.chunk(&input[..split]);
+            fed.chunk(&input[split..]);
+            let context = format!("\"{}\" split {split}", input.escape_ascii());
+            assert_eq!(row_text(&fed.parser, 0).trim_end(), text, "{context}");
+            assert_eq!(fed.parser.grid().row(0)[1].fg, Color::Default, "{context}");
+        }
+    }
+}

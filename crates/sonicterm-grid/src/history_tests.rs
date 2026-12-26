@@ -37,12 +37,13 @@ fn row(width: usize, glyph: char, link_every: usize) -> Line {
 }
 
 /// Pushes, front drains (consumed or not), in-place changes and shrinks keep the totals equal to
-/// a fresh sum over the rows after every operation, for flat, clustered and trimmed rows with and
+/// a fresh sum over the rows after every operation, for flat, clustered, trimmed and packed rows with and
 /// without rare-attribute boxes.
 #[test]
 fn every_operation_keeps_the_totals_exact() {
     let mut history = History::default();
     assert!(history.totals_match_rows());
+    let mut packed_rows = 0;
     for index in 0..40 {
         let mut line = row(10 + index % 7, if index % 3 == 0 { ' ' } else { 'x' }, index % 4);
         if index % 5 == 0 {
@@ -51,10 +52,15 @@ fn every_operation_keeps_the_totals_exact() {
         } else if index % 5 == 1 {
             // Trimmed storage, as the scroll path stores a row with a blank tail.
             let _ = line.try_trim();
+        } else if index % 5 == 2 {
+            // Packed storage, as the scroll path stores default text.
+            let _ = line.compact_for_history(&mut None);
+            packed_rows += usize::from(line.packed());
         }
         history.push_back(RowSlot::Owned(line));
         assert!(history.totals_match_rows(), "after push {index}");
     }
+    assert!(packed_rows > 0, "some rows must reach the packed form");
     // A drain counts from its creation, whether its rows are consumed, reused or dropped.
     let reused = history.drain_front(3).next();
     assert!(history.totals_match_rows(), "after a partially consumed drain");

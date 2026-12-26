@@ -1,49 +1,11 @@
 //! Printable ASCII runs longer than the row they start on.
 use super::*;
-use crate::vt::Parser;
+use crate::vt::{vt_test_support::*, Parser};
 
 fn parser(cols: u16, rows: u16, history: usize) -> Parser {
     let mut grid = Grid::new(cols, rows);
     grid.set_scrollback_limit(history);
     Parser::new_with_staging_pool(grid, None, CaptureStagingPool::new())
-}
-
-/// Every effect of a run a caller can observe, at the grid and in the parser.
-fn assert_same(actual: &Parser, expected: &Parser, context: &str) {
-    assert_eq!(
-        actual.performer.last_printed_char, expected.performer.last_printed_char,
-        "{context}: the character REP repeats"
-    );
-    assert_eq!(actual.output_tap_since(0), expected.output_tap_since(0), "{context}: tap");
-    let linked = |cell: &Cell| cell.hyperlink().is_some();
-    let (actual, expected) = (actual.grid(), expected.grid());
-    assert_eq!(actual.cursor, expected.cursor, "{context}: cursor");
-    assert_eq!(actual.pending_wrap(), expected.pending_wrap(), "{context}: pending wrap");
-    assert_eq!(actual.revision(), expected.revision(), "{context}: revision");
-    assert_eq!(actual.content_seq(), expected.content_seq(), "{context}: content sequence");
-    assert_eq!(actual.dirty_generation(), expected.dirty_generation(), "{context}: dirty stamps");
-    assert!(actual.dirty_rows().eq(expected.dirty_rows()), "{context}: dirty rows");
-    assert_eq!(actual.lines_scrolled(), expected.lines_scrolled(), "{context}: scrolls");
-    assert_eq!(actual.scrollback_len(), expected.scrollback_len(), "{context}: history rows");
-    for row in 0..actual.scrollback_len() as u64 + u64::from(actual.rows) {
-        let mut line = actual.row_at_abs(row).unwrap().clone();
-        let reference = expected.row_at_abs(row).unwrap();
-        for (cell, other) in line.iter_mut().zip(reference.iter()) {
-            // Each parser numbers its links itself, so take the reference's number for a cell
-            // linked in both before comparing whole cells.
-            assert_eq!(linked(cell), linked(other), "{context}: link in row {row}");
-            if linked(cell) {
-                cell.set_hyperlink(other.hyperlink());
-            }
-        }
-        // Line equality covers every cell, its flags and the incoming soft-wrap mark.
-        assert_eq!(&line, reference, "{context}: row {row}");
-        assert_eq!(
-            actual.row_content_seq_at_abs(row),
-            expected.row_content_seq_at_abs(row),
-            "{context}: stamp of row {row}"
-        );
-    }
 }
 
 /// A run that wraps is written row by row: only the character that starts each new row is printed
@@ -131,7 +93,9 @@ fn runs_split_anywhere_equal_byte_by_byte_printing() {
                 runs.advance(piece);
                 rest = after;
             }
-            assert_same(&runs, &single, &format!("round {round} step {step} cols {cols}"));
+            let context = format!("round {round} step {step} cols {cols}");
+            assert_same_output(&runs, &single, &context);
+            assert_same_row_stamps(&runs, &single, &context);
         }
     }
 }

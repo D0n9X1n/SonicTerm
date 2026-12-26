@@ -14,6 +14,7 @@
 pub mod action;
 pub mod captured_frame;
 pub mod cell;
+pub mod cluster_text;
 pub mod color_overrides;
 pub mod geom;
 pub mod glyph_key;
@@ -34,6 +35,7 @@ pub mod window_key;
 pub use action::{Action, BroadcastScope, Direction, ScrollAction};
 pub use captured_frame::CapturedFrame;
 pub use cell::{Cell, CellFlags, Color, FatAttributes, UnderlineStyle};
+pub use cluster_text::ClusterText;
 pub use color_overrides::{ColorOverrides, DynamicColor, Rgb};
 pub use geom::{GeometryQuad, Pos};
 pub use glyph_key::{GlyphKey, GlyphRasterVariant};

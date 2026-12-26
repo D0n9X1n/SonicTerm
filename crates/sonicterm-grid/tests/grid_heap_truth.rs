@@ -11,8 +11,9 @@
 use std::cell::Cell as CountCell;
 use std::sync::atomic::Ordering;
 
-use sonicterm_grid::grid::{Cell, CellFlags, Color, Grid, MAX_GRID_CELLS};
+use sonicterm_grid::grid::{Cell, CellFlags, Color, Grid, GridView, MAX_GRID_CELLS};
 use sonicterm_grid::hyperlink::HyperlinkId;
+use sonicterm_grid::line::{Line, LineStorage};
 
 #[path = "support/heap_counter.rs"]
 mod heap_counter;
@@ -31,6 +32,11 @@ fn held() -> usize {
     LIVE_BYTES.load(Ordering::Relaxed)
 }
 
+/// Whether `line` is stored as byte codes.
+fn is_packed(line: &Line) -> bool {
+    matches!(line.storage(), LineStorage::Packed { .. })
+}
+
 fn budget() -> usize {
     MAX_GRID_CELLS as usize * std::mem::size_of::<Cell>()
 }
@@ -40,7 +46,8 @@ fn fill_by_scrolling(cols: u16, rows: u32, linked: bool) -> Grid {
     scroll_text(cols, rows, linked, false)
 }
 
-/// Alternating columns prevent long runs from hiding byte-budget pressure at wide widths.
+/// Alternating colored columns stay flat, so no compact form hides byte-budget pressure at wide
+/// widths.
 fn scroll_text(cols: u16, rows: u32, linked: bool, alternate: bool) -> Grid {
     let mut grid = Grid::new(cols, 24);
     // A user config sets this directly: `scrollback` is a plain `usize` in
@@ -57,8 +64,12 @@ fn scroll_text(cols: u16, rows: u32, linked: bool, alternate: bool) -> Grid {
                     Some(HyperlinkId(u64::from(row) + 1)),
                 );
             } else {
-                let letter = if alternate && column % 2 == 1 { 'y' } else { 'x' };
-                grid.put_char(letter, Color::Default, Color::Default, CellFlags::empty());
+                let (letter, color) = match (alternate, column % 2) {
+                    (false, _) => ('x', Color::Default),
+                    (true, 0) => ('x', Color::Indexed(2)),
+                    (true, _) => ('y', Color::Indexed(2)),
+                };
+                grid.put_char(letter, color, Color::Default, CellFlags::empty());
             }
         }
         grid.put_char('\n', Color::Default, Color::Default, CellFlags::empty());
@@ -254,10 +265,11 @@ fn enforcement_sees_the_same_figure_the_governor_is_charged() {
 
 /// Grapheme extras must be counted, not assumed small.
 ///
-/// `FatAttributes::extras` is an `Option<Box<str>>` holding a cell's trailing
-/// zero-width codepoints. `size_of::<FatAttributes>()` describes the pointer
-/// and not the string behind it, so a figure built from it alone would report
-/// a grid of accented text the same as a grid of plain linked cells.
+/// `FatAttributes::extras` holds a cell's trailing zero-width codepoints: a
+/// few inside the box, more in a string of their own that
+/// `size_of::<FatAttributes>()` does not describe. A figure built from the box
+/// alone would report a grid of heavily marked text the same as a grid of plain
+/// linked cells. One mark covers the inline form, the larger counts the string.
 ///
 /// With a full scrollback of combining marks the string payload is the larger
 /// term, so leaving it out would understate real heap by about half.
@@ -461,128 +473,9 @@ fn plain(character: char) -> Cell {
     Cell::plain(character, Color::Default, Color::Default, CellFlags::empty())
 }
 
-/// Rewrite the bottom visible row in place as one of three eject shapes: 0 uniform (compresses),
-/// 1 thirty letters then blanks (trims), 2 a letter in every column (stays flat). Writing plain
-/// cells over plain cells allocates nothing.
-fn write_bottom_row_kind(grid: &mut Grid, kind: usize) {
-    let cols = usize::from(grid.cols);
-    let bottom = grid.rows - 1;
-    let row = grid.row_mut(bottom);
-    match kind {
-        0 => row.fill_range(0, cols, plain('=')),
-        1 => {
-            for column in 0..30 {
-                row.set(column, plain(char::from(b'a' + (column % 26) as u8)));
-            }
-            row.fill_range(30, cols, Cell::default());
-        }
-        _ => {
-            for column in 0..cols {
-                row.set(column, plain(char::from(b'a' + (column % 26) as u8)));
-            }
-        }
-    }
-}
-
-/// A 200x50 grid whose history is at its limit, filled with rows of the given kinds.
-fn grid_at_history_capacity(pattern: [usize; 3]) -> Grid {
-    let mut grid = Grid::new(200, 50);
-    let mut step = 0;
-    loop {
-        write_bottom_row_kind(&mut grid, pattern[step % 3]);
-        let before = grid.scrollback_len();
-        grid.scroll_up(1);
-        step += 1;
-        if grid.scrollback_len() == before && before > 0 {
-            // When: one more scroll did not grow history, it is at its limit.
-            break;
-        }
-    }
-    grid
-}
-
-/// Scroll `rows` rows of the given kinds, writing each outside the measured window, and return the
-/// allocation events counted inside `scroll_up_with` alone.
-fn measured_scrolls(
-    grid: &mut Grid,
-    pattern: [usize; 3],
-    rows: usize,
-    fills: &mut Vec<Cell>,
-) -> usize {
-    let mut events = 0;
-    for step in 0..rows {
-        write_bottom_row_kind(grid, pattern[step % 3]);
-        let fill = fills.pop().unwrap_or_default();
-        let before = alloc_events();
-        grid.scroll_up_with(1, fill);
-        events += alloc_events() - before;
-    }
-    events
-}
-
-/// An all-uniform stream at history capacity takes at most one allocation per scrolled row: the
-/// ejected row's released buffer becomes the blank row, and the oldest row is dropped rather than
-/// rebuilt from its cells. Before, each scroll allocated the one-cluster vector and rebuilt the
-/// recycled oldest row, about two per row.
-#[test]
-fn a_uniform_stream_at_capacity_allocates_at_most_once_per_row() {
-    let _serialised = MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-
-    let mut grid = grid_at_history_capacity([0, 0, 0]);
-    let rows = 3_000;
-    let mut fills = Vec::new();
-    let events = measured_scrolls(&mut grid, [0, 0, 0], rows, &mut fills);
-    assert!(events <= rows, "{events} allocation events for {rows} scrolled uniform rows");
-}
-
-/// Pin: a stream cycling trimmed, compressed and flat ejects at capacity, with a plain fill, also
-/// stays within one allocation per scrolled row.
-#[test]
-fn a_mixed_stream_at_capacity_allocates_at_most_once_per_row() {
-    let _serialised = MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-
-    let mut grid = grid_at_history_capacity([1, 0, 2]);
-    let rows = 3_000;
-    let mut fills = Vec::new();
-    let events = measured_scrolls(&mut grid, [1, 0, 2], rows, &mut fills);
-    assert!(events <= rows, "{events} allocation events for {rows} scrolled mixed rows");
-}
-
-/// With a fill carrying a hyperlink and a combining mark, row-storage events stay at most one per
-/// row, and every other event is a fill clone: at most `cols` clones of the fill per row (the
-/// written rows' first cells are plain, so compression clones nothing that allocates).
-#[test]
-fn an_attribute_bearing_fill_adds_only_its_own_clones() {
-    let _serialised = MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-
-    let mut fill = Cell::default();
-    fill.set_hyperlink(Some(HyperlinkId(9)));
-    fill.set_extras(Some("\u{0301}".into()));
-    for pattern in [[0usize, 0, 0], [1, 0, 2]] {
-        let mut grid = grid_at_history_capacity(pattern);
-        let cols = usize::from(grid.cols);
-        let rows = 600;
-        // One clone of the fill per scroll is handed in; clone them before measuring.
-        let mut fills: Vec<Cell> = (0..rows).map(|_| fill.clone()).collect();
-        let before = alloc_events();
-        let probe = fill.clone();
-        let per_fill_clone = alloc_events() - before;
-        drop(probe);
-        assert!(per_fill_clone >= 1, "precondition: cloning the fill must allocate");
-
-        let storage_before = grid.row_storage_allocs();
-        let events = measured_scrolls(&mut grid, pattern, rows, &mut fills);
-        let storage_events = (grid.row_storage_allocs() - storage_before) as usize;
-        assert!(
-            storage_events <= rows,
-            "pattern {pattern:?}: {storage_events} row buffers for {rows} rows"
-        );
-        let clone_events = events.saturating_sub(storage_events);
-        assert!(
-            clone_events <= rows * cols * per_fill_clone,
-            "pattern {pattern:?}: {clone_events} attribute events exceed {rows} x {cols} fill clones"
-        );
-    }
+/// A colored cell. A row that starts or ends with one never packs as it leaves the screen.
+fn tinted(character: char) -> Cell {
+    Cell::plain(character, Color::Indexed(2), Color::Default, CellFlags::empty())
 }
 
 /// Trimming moves cells: a row whose prefix holds 40 hyperlinked cells is trimmed with exactly one
@@ -612,73 +505,25 @@ fn trimming_moves_hyperlinked_cells_without_cloning_them() {
     drop(released);
 }
 
-/// Warm the deque before measuring. Whether a rich flat row earns runs or stays trimmed,
-/// eject must move its representatives without a trial buffer or any rare-attribute clones.
-#[test]
-fn cold_history_eject_allocates_only_the_final_row_buffer() {
-    let _serialised = MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let baseline = LOCAL_BYTES.with(CountCell::get);
-    let mut grid = Grid::new(80, 1);
-    grid.set_scrollback_limit(2);
-    grid.scroll_up(1);
-    // The full-width span is uniformly rich. The blank scroll fill needs none of those
-    // payloads, so only the single cluster buffer may allocate.
-    for span in [1, 10, 20, 40, 80] {
-        let row = grid.row_mut(0);
-        for (column, cell) in row.iter_mut().enumerate() {
-            if column < 40 || span == 80 {
-                cell.ch = 'x';
-                cell.set_hyperlink(Some(HyperlinkId(1 + (column / span % 2) as u64)));
-                cell.set_extras(Some("\u{0301}".into()));
-            } else {
-                cell.set_hyperlink(Some(HyperlinkId(3)));
-            }
-        }
-        assert!(row.storage().is_flat());
-        let original = row.clone();
-        let stamp = grid.row_content_seq_at_abs(grid.scrollback_len() as u64).unwrap();
-        let storage = grid.row_storage_allocs();
-        let before = alloc_events();
-        grid.scroll_up(1);
-        assert_eq!(alloc_events() - before, 1, "span {span}");
-        assert_eq!(grid.row_storage_allocs() - storage, 1);
-        let reads = alloc_events();
-        let stored = grid.scrollback_row(1).unwrap();
-        assert_eq!(stored, &original);
-        assert!(stored.get_range(19, 42).eq(original.get_range(19, 42)));
-        assert_eq!(grid.row_content_seq_at_abs(1), Some(stamp));
-        if span == 80 {
-            assert_eq!(stored.len(), 80);
-            assert_eq!(stored[79].hyperlink(), Some(HyperlinkId(1)));
-            assert_eq!(stored[79].extras(), Some("\u{0301}"));
-            assert!(stored.iter().all(|cell| cell == &stored[0]));
-        } else {
-            assert_eq!(stored[79].hyperlink(), Some(HyperlinkId(3)));
-        }
-        assert!(grid.row(0).iter().all(|cell| *cell == Cell::default()));
-        assert_eq!(alloc_events(), reads);
-        drop(original);
-        check_view_heap(&grid, baseline);
-        assert_eq!(stored.is_trimmed(), span <= 10, "span {span}");
-        assert_eq!(stored.is_clustered(), span >= 20, "span {span}");
-    }
-    drop(grid);
-    assert_eq!(LOCAL_BYTES.with(CountCell::get), baseline);
-}
-
-/// Trimmed history is charged what it holds: after short rows fill history, its reported figure
-/// tracks the real heap, and history retains at most half its flat figure.
+/// Compact history is charged what it holds: after short rows fill history, trimmed or packed, its
+/// reported figure tracks the real heap, and history retains at most half its flat figure.
 #[test]
 fn trimmed_history_is_charged_what_it_holds() {
     let _serialised = MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for color in [Color::Indexed(2), Color::Default] {
+        check_short_history(color);
+    }
+}
 
+fn check_short_history(color: Color) {
     let before = held();
+    let exact = LOCAL_BYTES.with(CountCell::get);
     let mut grid = Grid::new(200, 24);
     grid.set_scrollback_limit(usize::MAX);
     for line_index in 0..3_000usize {
         for column in 0..20 {
             let letter = char::from(b'a' + ((line_index + column) % 26) as u8);
-            grid.put_char(letter, Color::Default, Color::Default, CellFlags::empty());
+            grid.put_char(letter, color, Color::Default, CellFlags::empty());
         }
         grid.carriage_return();
         grid.linefeed();
@@ -687,7 +532,10 @@ fn trimmed_history_is_charged_what_it_holds() {
     let reported = grid.retained_amount().bytes;
 
     let history = grid.retained_amount_by_region().history;
-    assert!(grid.scrollback_trimmed_rows() >= 2_900, "precondition: history must be trimmed");
+    let packs = color == Color::Default;
+    let compact = |row: &&Line| if packs { is_packed(row) } else { row.is_trimmed() };
+    let stored = grid.scrollback_iter().filter(compact).count();
+    assert!(stored >= 2_900, "precondition: history must be compact in {color:?}");
     let flat_history = history.items * 200 * std::mem::size_of::<Cell>();
     assert!(
         history.bytes * 2 <= flat_history,
@@ -699,6 +547,7 @@ fn trimmed_history_is_charged_what_it_holds() {
         (0.85..=1.15).contains(&ratio),
         "reported {reported} against real heap {truth} ({ratio:.2}x)"
     );
+    check_view_heap(&grid, exact);
     drop(grid);
 }
 
@@ -801,16 +650,39 @@ fn view_heap_tracks_overwrites_and_either_release_order() {
 #[test]
 fn view_heap_survives_eviction_resize_screen_swap_and_grid_drop() {
     let _serialised = MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let baseline = LOCAL_BYTES.with(CountCell::get);
-    let mut grid = Grid::new(80, 3);
+    for packs in [false, true] {
+        check_view_heap_survives(packs);
+    }
+}
+
+/// Eject a uniform row, then a short one starting with a linked cell. Colored rows become one run and
+/// a trim; default ones pack, with the linked cell in the palette of enough text to pay for it.
+fn eject_two_compact_rows(grid: &mut Grid, packs: bool) {
+    if packs {
+        grid.row_mut(1).fill_range(1, 20, plain('q'));
+    } else {
+        grid.row_mut(0).fill_range(0, 80, tinted(' '));
+        grid.row_mut(1)[0] = tinted('q');
+    }
     grid.row_mut(1)[0].set_hyperlink(Some(HyperlinkId(9)));
     grid.scroll_up(2);
+}
+
+fn assert_two_compact_rows(view: &GridView, packs: bool) {
+    let (uniform, linked) = (view.row_at_abs(0).unwrap(), view.row_at_abs(1).unwrap());
+    assert_eq!(is_packed(uniform) && is_packed(linked), packs);
+    assert_eq!(uniform.is_clustered() && linked.is_trimmed(), !packs);
+}
+
+fn check_view_heap_survives(packs: bool) {
+    let baseline = LOCAL_BYTES.with(CountCell::get);
+    let mut grid = Grid::new(80, 3);
+    eject_two_compact_rows(&mut grid, packs);
     let expected = grid.view_allocation_bytes(Some(0));
     let before = LOCAL_BYTES.with(CountCell::get);
     let primary = grid.freeze_view(Some(0));
     assert_eq!(LOCAL_BYTES.with(CountCell::get) - before, expected as isize);
-    assert!(primary.row_at_abs(0).unwrap().is_clustered());
-    assert!(primary.row_at_abs(1).unwrap().is_trimmed());
+    assert_two_compact_rows(&primary, packs);
     check_view_heap(&grid, baseline);
     grid.set_scrollback_limit(0);
     check_view_heap(&grid, baseline);
@@ -873,14 +745,19 @@ fn view_heap_churn_releases_each_generation() {
 #[test]
 fn view_heap_grid_drop_transfers_still_shared_backings() {
     let _serialised = MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for packs in [false, true] {
+        check_grid_drop_transfers(packs);
+    }
+}
+
+fn check_grid_drop_transfers(packs: bool) {
     let held = || LOCAL_BYTES.with(CountCell::get);
     let baseline = held();
     let mut grid = Grid::new(80, 3);
     let receipt = grid.view_retention();
     let empty = receipt.retained_amount();
-    grid.row_mut(1)[0].set_hyperlink(Some(HyperlinkId(9)));
     grid.row_mut(2)[0].set_extras(Some("\u{0301}".into()));
-    grid.scroll_up(2);
+    eject_two_compact_rows(&mut grid, packs);
     let view = grid.freeze_view(Some(0));
     for row in 0..3 {
         assert!(std::ptr::eq(grid.row_at_abs(row).unwrap(), view.row_at_abs(row).unwrap()));
@@ -890,8 +767,7 @@ fn view_heap_grid_drop_transfers_still_shared_backings() {
     let extra = receipt.retained_amount();
     assert_eq!(extra.items, 0);
     assert_eq!(held() - baseline, extra.bytes as isize);
-    assert!(view.row_at_abs(0).unwrap().is_clustered());
-    assert!(view.row_at_abs(1).unwrap().is_trimmed());
+    assert_two_compact_rows(&view, packs);
     assert_eq!(view.row_at_abs(1).unwrap()[0].hyperlink(), Some(HyperlinkId(9)));
     assert_eq!(view.row_at_abs(2).unwrap()[0].extras(), Some("\u{0301}"));
     drop(view);

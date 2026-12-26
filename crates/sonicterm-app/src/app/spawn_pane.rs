@@ -38,6 +38,7 @@ use winit::{
 };
 
 use super::{
+    history_backlog::HistoryBacklog,
     key_encoding::{encode_key, encode_logical, key_event_to_string, key_name},
     mark_all_panes_dirty, next_pane_id, pick_prompt_target, resize_all_panes, shell_quote_posix,
     with_integrated_titlebar, App, FrontmostKind, PaneState, TabState, UserEvent, WindowState,
@@ -380,9 +381,10 @@ pub(super) fn spawn_pane_workers(
                     send_pane_output(&worker_handles, proxy, pane_id);
                 }
             };
+            let mut history = HistoryBacklog::default();
             loop {
                 let now = Instant::now();
-                let wait = worker_handles.clipboard_wait(now, flush.wait(now));
+                let wait = history.wait(worker_handles.clipboard_wait(now, flush.wait(now)));
                 let received = views.wait_for_input(
                     &out_rx,
                     &policy_wakeups,
@@ -413,6 +415,7 @@ pub(super) fn spawn_pane_workers(
                         |bytes, received_at| {
                             let read_at = bytes.read_at();
                             worker_handles.count_output(bytes.len());
+                            history.receive(bytes.len());
                             flush.receive(bytes.len(), received_at);
                             worker_handles.take_ready_output(
                                 Instant::now(),
@@ -436,6 +439,7 @@ pub(super) fn spawn_pane_workers(
                         // When: recv_timeout returns Timeout, flush any trailing pending redraw.
                         flush.on_quiet(&worker_handles, Instant::now(), publish);
                         worker_handles.settle_clipboard_intake(Instant::now(), &mut send_reply);
+                        history.on_quiet(&worker_handles.parser, || out_rx.is_empty());
                         #[cfg(windows)]
                         if exit_probe.has_exited().unwrap_or(false) {
                             // When: exit_probe reports the child exited on Windows, report it and stop polling.

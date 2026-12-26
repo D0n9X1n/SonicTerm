@@ -1,8 +1,7 @@
 //! A screen's history rows and the running totals of what they retain.
 //!
-//! Retention used to sum every history row whenever it asked what the grid held: on the scroll path
-//! every 512 rows, and again after each 64-row block a trim dropped, all under the parser lock.
-//! [`History`] keeps those sums as it changes instead. Its rows are reachable only through methods
+//! Retention asks what the grid holds on the scroll path and after each block a trim drops, under the
+//! parser lock, so [`History`] keeps those sums as it changes rather than walk its rows. Its rows are reachable only through methods
 //! that keep the totals exact, so no caller can change a row's storage behind the totals' back.
 
 use std::collections::VecDeque;
@@ -70,6 +69,8 @@ pub(crate) struct History {
     // A row cloned from another grid may arrive with a newer stamp than the local clock.
     // Removing a prefix can leave this high, which only disables an optional shortcut.
     stamp_ceiling: u64,
+    // Rows appended since the last cold pass, which tell a flood from ordinary output.
+    appended: usize,
     // Oldest row not yet considered. FIFO drains rebase it even at a constant history length.
     next_cold: usize,
 }
@@ -140,26 +141,48 @@ impl History {
         self.totals = self.totals.add(RowCost::of(&row));
         self.stamp_ceiling = self.stamp_ceiling.max(row.read().content_seq());
         self.rows.push_back(row);
+        self.appended += 1;
     }
 
-    /// Pack at most one block per parser turn. Do not revisit declined or pinned rows
-    /// on every turn, or advance a stamp for a representation-only change.
-    pub(crate) fn compact_cold(&mut self) {
-        const HOT_ROWS: usize = 256;
-        const BLOCK_ROWS: usize = 64;
-        let end = self.rows.len().saturating_sub(HOT_ROWS).min(self.next_cold + BLOCK_ROWS);
+    /// Pack what one parser batch may. A flood evicts most rows before anything reads them, so it
+    /// packs only a few; a quiet pass catches up afterwards.
+    pub(crate) fn compact_cold_after_output(&mut self) {
+        const FLOOD_ROWS: usize = 32;
+        const FLOOD_PASS_ROWS: usize = 8;
+        let limit = if self.appended > FLOOD_ROWS { FLOOD_PASS_ROWS } else { Self::PASS_ROWS };
+        self.compact_cold_rows(limit);
+    }
+
+    /// Pack at most one block, and return whether cold rows are left to consider.
+    pub(crate) fn compact_cold(&mut self) -> bool {
+        self.compact_cold_rows(Self::PASS_ROWS);
+        self.next_cold < self.rows.len().saturating_sub(Self::HOT_ROWS)
+    }
+
+    const HOT_ROWS: usize = 256;
+    const PASS_ROWS: usize = 64;
+
+    /// Do not revisit declined or pinned rows on every pass, or advance a stamp for a
+    /// representation-only change.
+    fn compact_cold_rows(&mut self, limit: usize) {
+        self.appended = 0;
+        let end = self.rows.len().saturating_sub(Self::HOT_ROWS).min(self.next_cold + limit);
         for index in self.next_cold..end {
             let slot = &mut self.rows[index];
             let Some(line) = slot.unique() else {
                 // When: unique fails, a view owns the exact backing; do not copy it for packing.
                 continue;
             };
+            if line.packed() {
+                // When: the row was packed as it left the screen, there is nothing to price.
+                continue;
+            }
             let before = RowCost::payload(line);
             if line.pack_cold() {
                 self.totals = self.totals.sub(before).add(RowCost::payload(line));
             }
         }
-        self.next_cold = end;
+        self.next_cold = end.max(self.next_cold);
     }
 
     /// Remove the oldest `count` rows, subtracting their cost first; the caller may reuse or drop
@@ -215,13 +238,19 @@ impl History {
         self.rows.iter().map(RowCost::of).fold(RowCost::default(), RowCost::add) == self.totals
     }
 
+    /// Every slot, oldest first, for tests that count what each one holds.
+    #[cfg(test)]
+    pub(crate) fn slots(&self) -> impl Iterator<Item = &RowSlot> {
+        self.rows.iter()
+    }
+
     /// A history over `rows`, with their cost summed, for tests that build history directly.
     #[cfg(test)]
     pub(crate) fn from_rows(rows: VecDeque<Line>) -> Self {
         let rows: VecDeque<_> = rows.into_iter().map(RowSlot::Owned).collect();
         let totals = rows.iter().map(RowCost::of).fold(RowCost::default(), RowCost::add);
         let stamp_ceiling = rows.iter().map(|row| row.read().content_seq()).max().unwrap_or(0);
-        Self { rows, totals, stamp_ceiling, next_cold: 0 }
+        Self { rows, totals, stamp_ceiling, appended: 0, next_cold: 0 }
     }
 }
 

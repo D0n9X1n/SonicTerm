@@ -167,22 +167,25 @@ fn plain_cells_charge_nothing() {
     assert_eq!(LineStorage::Flat(flat).fat_attribute_bytes(), 0);
 }
 
-/// Grapheme extras are a second allocation and must be charged as one.
+/// Grapheme extras too long for the box are a second allocation and must be charged as one.
 ///
-/// `FatAttributes::extras` is an `Option<Box<str>>`. `size_of::<FatAttributes>()`
-/// describes the fat pointer, never the string behind it, so a figure built
-/// only from the box size reports a cell of combining marks identically to a
-/// cell with none. Ordinary output reaches this: accented text and ZWJ emoji
-/// both land here.
+/// `size_of::<FatAttributes>()` never describes a string outside it, so a figure
+/// built only from the box size reports a cell of many combining marks
+/// identically to a cell with one. Ordinary output reaches this: ZWJ emoji and
+/// stacked marks land here. A lone mark fits in the box and must cost no more.
 #[test]
 fn extras_payload_is_charged_beyond_the_box() {
     let fat = std::mem::size_of::<sonicterm_types::FatAttributes>();
 
+    let mut with_mark = plain_cell('a');
+    with_mark.set_extras(Some("\u{0301}".into()));
+    assert_eq!(LineStorage::Flat(vec![with_mark]).fat_attribute_bytes(), fat);
+
     let mut with_extras = plain_cell('a');
-    // Four combining acute accents: 2 bytes UTF-8 each.
-    with_extras.set_extras(Some(String::from("\u{0301}\u{0301}\u{0301}\u{0301}").into_boxed_str()));
+    // Sixteen combining acute accents: 2 bytes UTF-8 each.
+    with_extras.set_extras(Some("\u{0301}".repeat(16).into_boxed_str()));
     let extras_len = with_extras.extras().map_or(0, str::len);
-    assert_eq!(extras_len, 8, "precondition: the payload is the bytes behind the pointer");
+    assert_eq!(extras_len, 32, "precondition: the payload is the bytes behind the pointer");
 
     let storage = LineStorage::Flat(vec![with_extras]);
     assert_eq!(
@@ -200,16 +203,16 @@ fn extras_payload_is_charged_beyond_the_box() {
 #[test]
 fn a_longer_extras_payload_costs_more() {
     let mut short = plain_cell('a');
-    short.set_extras(Some(String::from("\u{0301}").into_boxed_str()));
+    short.set_extras(Some("\u{0301}".repeat(16).into_boxed_str()));
     let mut long = plain_cell('a');
-    long.set_extras(Some("\u{0301}".repeat(16).into_boxed_str()));
+    long.set_extras(Some("\u{0301}".repeat(31).into_boxed_str()));
 
     let short_bytes = LineStorage::Flat(vec![short]).fat_attribute_bytes();
     let long_bytes = LineStorage::Flat(vec![long]).fat_attribute_bytes();
 
     assert!(
         long_bytes > short_bytes,
-        "a 32-byte payload must report above a 2-byte one (short {short_bytes}, long {long_bytes})"
+        "a 62-byte payload must report above a 32-byte one (short {short_bytes}, long {long_bytes})"
     );
     assert_eq!(
         long_bytes - short_bytes,

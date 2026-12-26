@@ -15,11 +15,11 @@ const GATE_ITERATIONS: usize = 20_000;
 const MAX_REPLY_BYTES_PER_INPUT_BYTE: usize = 64;
 
 /// A xorshift64* generator: the same seed gives the same streams on every platform.
-struct Xorshift(u64);
+pub(super) struct Xorshift(pub(super) u64);
 
 impl Xorshift {
     /// The next 64 random bits.
-    fn next_u64(&mut self) -> u64 {
+    pub(super) fn next_u64(&mut self) -> u64 {
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
         self.0 ^= self.0 >> 27;
@@ -27,7 +27,7 @@ impl Xorshift {
     }
 
     /// A value in `0..bound`.
-    fn below(&mut self, bound: usize) -> usize {
+    pub(super) fn below(&mut self, bound: usize) -> usize {
         (self.next_u64() % bound as u64) as usize
     }
 }

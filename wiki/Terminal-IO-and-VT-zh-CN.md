@@ -18,7 +18,7 @@ flowchart TD
     child["子进程"] --> reader["sonic-pty-reader"]
     reader --> output["有界 Receiver&lt;PtyOutputChunk&gt;"]
     output --> worker["每窗格 VT 工作线程"]
-    worker --> parser["vte::Parser + Performer"]
+    worker --> parser["Parser：整体处理路径与 vte<br/>+ Performer"]
     parser --> grid["Grid + VtEvent"]
     grid --> redraw["类型化重绘事件"]
     redraw --> app["winit 应用与渲染器"]
@@ -32,8 +32,14 @@ flowchart TD
 
 读取线程把可复用的 64 KiB `BytesMut` 环形缓冲拆成引用计数的 `bytes::Bytes`
 视图。输出通道最多保留 64 个数据块。通道满时读取线程等待，由操作系统 PTY
-施加背压，不会继续增长。排队视图最多可固定 64 个不同的环形缓冲，即 4 MiB；
-实测普通 shell 工作负载只固定一个 64 KiB 环形缓冲。
+施加背压，不会继续增长。排队视图最多可固定 64 个不同的环形缓冲，即 4 MiB。
+小块输出共用一个 64 KiB 环形缓冲；大量输出合并成大块后，每块可能各固定一个环形缓冲。
+
+在 Unix 上，读取线程先合并大量输出，再交出数据块，因为一次 PTY 读取可能只返回 1 KiB（macOS 每次最多返回这么多），
+而每个数据块都要唤醒一次并取一次解析器锁。主端为非阻塞。只要每次读取返回 1 KiB 或更多，读取线程就把它们合并成
+一个不超过 64 KiB 的数据块。一次较短的读取或短暂的连续空读会立即结束该数据块，因此按键回显和查询应答从不
+等待更多输出。没有任何数据时，读取线程休眠到输出到达为止，不使用定时器。输出结束或出错之前读到的字节会先交付。
+Windows 按每次原生读取的结果直接交出数据块。
 
 终端输入不阻塞。通道最多保存四条 `Vec<u8>` 消息，每条最多 16 MiB。消息过大、
 队列已满或写入端断开时，会返回带类型的 `PtyInputError`，其中携带被拒绝的字节，
@@ -46,7 +52,7 @@ flowchart TD
 规则加引号；每种 shell 的规则见[使用](Usage-zh-CN)。
 
 每条被接受的用户输入消息在非阻塞发送外的短暂提交锁内获得一个序号（模 2^20），因此序号
-顺序就是通道顺序。writer 只在用户输入消息 flush 成功后才计为完成（在两个平台上 flush 都不做任何事：Unix 的 writer 是普通文件，
+顺序就是通道顺序。writer 只在用户输入消息 flush 成功后才计为完成（在两个平台上 flush 都不做任何事：Unix 的 writer 包装普通文件，
 固定版本的 Windows writer 的 `flush` 立即返回，因此逐条 flush 不增加系统调用）；解析器回复从不改动序号。
 每个序号的提交时间存放在八个槽位之一。`PtyHandle::input_progress()` 不加锁读取这些原子量，
 返回 `Idle`、最早未完成的写入（`Oldest`，含其提交时间以及前面是否有回复）、读取与完成竞争时的
@@ -180,19 +186,26 @@ writer 不会新增任何合成输入。普通终端输入和解析器生成的�
 字节的 writer。Windows 仍使用 `portable-pty` 的 writer，其 ConPTY 析构不会向子进程
 写入任何内容。
 
-该副本与主端共享同一个打开文件描述，因此 `O_NONBLOCK` 等文件状态标志保持共享，此处
-也不会修改它们；而 `FD_CLOEXEC` 是每个描述符独立的标志，只设置在该副本上。副本的生命期
-是独立的：主端释放后它仍能继续投递，关闭它也不影响其他副本继续可用。显式用户输入不受
-影响：用户输入的 Ctrl+D 仍然会结束一个规范模式 shell。
+主端、读取端副本与写入端副本共享同一个打开文件描述，SonicTerm 把它设为 `O_NONBLOCK`。因此对它们的任何
+读写都可能暂时无法进行：读取线程休眠到有输出为止，writer 休眠到 PTY 有空间为止，所以大段粘贴会等待程序读取。
+对端挂断会结束等待，写入随即失败。子进程一侧是另一个打开文件，保持阻塞。`FD_CLOEXEC` 是每个描述符独立的标志，
+只设置在各个副本上。writer 的生命期是独立的：主端释放后它仍能继续投递，关闭它也不影响其他副本继续可用。
+显式用户输入不受影响：用户输入的 Ctrl+D 仍然会结束一个规范模式 shell。
 
 ### VT 解析器与协议
 
 `sonicterm-vt::Parser` 包装 `vte::Parser` 与 SonicTerm `Performer`。`Performer`
-拥有 `Grid` 和终端属性。状态机处于基态时，解析器查找下一个 ESC、BEL 或 LF；若未找到，
-则以输入切片的末尾为界。写入连续字节前，解析器逐字节确认它们都是可打印的 ASCII 字符。
-制表符或 UTF-8 字符可以中断这段写入，无需重复查找。解析器正常处理分隔符，只有越过它后
-才再次查找。查找边界不会跨调用保留，即使在回复或媒体事件后继续解析时也是如此。
-解析器为每个字符保留当前样式。
+拥有 `Grid` 和终端属性。状态机处于基态时，解析器整体处理以下单元，不逐字节推进：
+
+- 连续的可打印 ASCII 字符；
+- 有效的 UTF-8 文本；
+- 从 BS 到 CR 的行控制字符；
+- 不超过 64 字节的 CSI 序列。只含数字和分号的 SGR 直接应用。其他 CSI 一次性交给 `vte`，并结束本段，
+  因此它的回复会先发出，之后的字节再解析。
+
+其余内容走逐字节路径：OSC、DCS、APC、其他控制字符、格式错误的 UTF-8，以及被数据块末尾截断的单元。两条路径
+得到的单元格、模式和事件完全相同，因此数据流在哪里被切开都不影响结果。每次向前查看的长度都有上限，
+解析时间保持线性。解析器为每个字符保留当前样式。
 
 连续的可打印 ASCII 字符按右边界分段，每行一次写入自己的一段。每段至少有两个字符，所在行必须是
 平铺行，所占列不触及宽字符，且不带超链接、特殊下划线样式或下划线颜色。每个字符仍推进修订号、
@@ -200,8 +213,11 @@ writer 不会新增任何合成输入。普通终端输入和解析器生成的�
 触发换行的字符单独写入，因为它要用到滚动区域和带样式的空白单元格。某一行拒绝整段写入时，
 该行的那一段逐字写入，下一行再重新尝试。
 
+有效的 UTF-8 文本在没有超链接、特殊下划线和输出监听器时也成段写入。网格接收当前行放得下的字符及其
+组合符号；换行、放不下的字符和宽字符修复交给逐字路径。
+
 连续可打印 ASCII 字符在当前行能放下时，不准备滚屏所需的带样式空白单元格。
-非 ASCII 字符在至少还剩三列时也跳过这一步，因为最宽的 Unicode 标量只占三列。具体宽度仍由网格决定。
+逐字路径上的非 ASCII 字符在至少还剩三列时也跳过这一步，因为最宽的 Unicode 标量只占三列。具体宽度仍由网格决定。
 若等待自动换行或光标已越过末列，则使用完整的滚动区域和填充规则。
 
 宽字符修复与滚屏填充是两种操作。写入时若只覆盖了宽字符的一部分，网格只在新字形
@@ -1256,9 +1272,11 @@ mouse ownership 与 OSC 52 实际配置见 [终端复用器](Terminal-Multiplexe
 64 行删除最老历史。降低配置行数时会立即删除旧行。
 
 双宽字符使用带 `WIDE` 的首单元格和带 `WIDE_CONT` 的续单元格。范围修改会围绕它们
-扩展或修复，不能留下半个字形。组合字符附着到前一个首单元格。`Line` 用
-`Flat(Vec<Cell>)` 保存任意行，用显著更小的游程 `Cluster(Vec<Cluster>)` 保存重复行；
-两种表示的迭代和哈希结果相同。缩小列数时只检查新的最右单元格，在任一存储形式中将
+扩展或修复，不能留下半个字形。在只有一列的网格中，双宽字符占用这一列，并像其他字符一样前进一行。
+组合字符附着到前一个首单元格。关闭自动换行时，紧跟在末列字符之后的组合符号会附着到该字符，尽管光标仍停在该列。
+
+解析器写入的行是平铺的 `Vec<Cell>`。历史中的行可以是打包文本、相同单元格的游程或截短的前缀，规则见
+[内存](Memory-zh-CN)。各种形式的迭代和哈希结果相同。缩小列数时只检查新的最右单元格，在每种存储形式中都将
 失去续格的 `WIDE` 首格替换为尺寸调整填充。可见行、历史和已保存主屏幕中的完整字符对
 保持不变。这不是 reflow：重新扩大行宽不会恢复被裁剪文本，也不会凭空补回续格。
 
@@ -1271,12 +1289,14 @@ mouse ownership 与 OSC 52 实际配置见 [终端复用器](Terminal-Multiplexe
 | 主题 | 主要路径 |
 | --- | --- |
 | PTY、shell、队列、析构 | `crates/sonicterm-io/src/pty.rs` |
+| Unix 合并读取与等待写入 | `crates/sonicterm-io/src/pty_gather.rs` |
 | 窗格工作线程与重绘合并 | `crates/sonicterm-app/src/app/spawn_pane.rs` |
 | 主窗口/子窗口输入路由 | `crates/sonicterm-app/src/app/{window_event,window_keyboard,window_pointer,child_window,child_window_pointer}.rs` |
 | 原生指针光标决定 | `crates/sonicterm-app/src/app/pointer_cursor.rs` |
 | 鼠标报告编码 | `crates/sonicterm-app/src/app/mouse_report.rs` |
 | OSC 22 指针形状 | `crates/sonicterm-vt/src/vt_pointer_shape.rs` |
 | VT 解析器与模式 | `crates/sonicterm-vt/src/vt.rs` |
+| 整体处理与逐字节解析路径 | `crates/sonicterm-vt/src/vt_stream.rs` |
 | 带种子的模糊测试 | `crates/sonicterm-vt/src/vt_fuzz_tests.rs`（解析器；`SONICTERM_FUZZ_ITERS` 可提高其 20,000 次迭代）、`crates/sonicterm-io/src/reply_spool_tests.rs`（回复缓冲）、`crates/sonicterm-app/src/app/spawn_pane_vt_fuzz_tests.rs`（经批量发布器的图像片段） |
-| 网格与行存储 | `crates/sonicterm-grid/src/{grid,line,hyperlink}.rs` |
+| 网格与行存储 | `crates/sonicterm-grid/src/{grid,line,line_tail,line_packed,hyperlink}.rs` |
 | 选区与复制 | `crates/sonicterm-ui/src/selection.rs`、`crates/sonicterm-app/src/app/misc.rs` |

@@ -1,4 +1,5 @@
 use super::*;
+use sonicterm_grid::grid::printable_ascii_len;
 
 impl EscapeFamily {
     fn from_ground(byte: u8) -> Self {
@@ -80,12 +81,44 @@ impl EscapeFamily {
     }
 }
 
+/// The length of the CSI sequence at the start of `bytes`, when it is short, whole, and holds no
+/// byte that would act inside it.
+fn complete_csi_len(bytes: &[u8]) -> Option<usize> {
+    const MAX_WHOLE_CSI_BYTES: usize = 64;
+    if bytes.get(1) != Some(&b'[') {
+        // When: the second of bytes is not `[`, another kind of sequence starts, or the chunk ends.
+        return None;
+    }
+    let body = &bytes[2..bytes.len().min(MAX_WHOLE_CSI_BYTES)];
+    let end = body.iter().position(|byte| !(0x20..=0x3f).contains(byte));
+    #[cfg(test)]
+    vt_stream_tests::note_examined(2 + end.unwrap_or(body.len()));
+    let end = end?;
+    (0x40..=0x7e).contains(&body[end]).then_some(end + 3)
+}
+
+/// The valid text at the start of `bytes`, up to the first C0 control. The look-ahead is bounded,
+/// so input that stops the writer at every character is still read in linear time.
+fn valid_text(bytes: &[u8]) -> &str {
+    const MAX_TEXT_BYTES: usize = 256;
+    let window = &bytes[..bytes.len().min(MAX_TEXT_BYTES)];
+    let end = window.iter().position(|byte| *byte < 0x20 || *byte == 0x7f);
+    let span = &window[..end.unwrap_or(window.len())];
+    #[cfg(test)]
+    vt_stream_tests::note_examined(span.len());
+    match std::str::from_utf8(span) {
+        Ok(text) => text,
+        // Malformed or cut bytes end the text; vte owns them.
+        Err(error) => std::str::from_utf8(&span[..error.valid_up_to()]).unwrap_or_default(),
+    }
+}
+
 impl Parser {
     /// Feed raw PTY bytes and drain queued events.
     ///
-    /// In ground state, the ASCII fast path searches for ESC, BEL or LF and reuses
-    /// that bound within this call. It writes only verified printable runs (`0x20` to
-    /// `0x7e`) directly to the grid. Other bytes still go through the parser.
+    /// In ground state, printable runs, valid UTF-8 text, line controls and whole CSI sequences
+    /// are taken as units. Every other byte, and a unit the end of `bytes` cuts, goes through the
+    /// per-byte parser, so where a stream is cut never changes what it does.
     pub fn advance(&mut self, bytes: &[u8]) -> Vec<VtEvent> {
         self.advance_prefix(bytes).1
     }
@@ -103,8 +136,6 @@ impl Parser {
         self.release_idle_tap();
         let mut offset = 0;
         let len = bytes.len();
-        // Absolute within this slice only: a yield can resume with a different buffer.
-        let mut next_delimiter = None;
         while offset < len {
             if self
                 .performer
@@ -159,7 +190,7 @@ impl Parser {
                 // Abandon the pending query before an unrelated OSC/APC can bypass vte.
                 self.performer.clear_decrqss();
             }
-            if self.consume_raw_osc_byte(bytes[offset]) {
+            if self.raw_osc.is_some() && self.consume_raw_osc_byte(bytes[offset]) {
                 // When: consume_raw_osc_byte owns bytes[offset], bypass vte so its private OSC Vec cannot retain a second copy.
                 offset += 1;
                 continue;
@@ -191,36 +222,12 @@ impl Parser {
                 offset += 1;
                 continue;
             }
-            // When: escape_family is Ground and performer permits it, choose the printable ASCII bypass rather than vte.
             if self.escape_family == EscapeFamily::Ground && self.performer.fast_path_ready {
-                // At equality the delimiter still needs scalar dispatch. A control or UTF-8
-                // character before it ends a printable run without invalidating the search.
-                let bound = match next_delimiter {
-                    Some(bound) if offset <= bound => bound,
-                    _ => {
-                        let relative = memchr::memchr3(0x1B, 0x07, 0x0A, &bytes[offset..])
-                            .unwrap_or(len - offset);
-                        #[cfg(test)]
-                        vt_stream_tests::note_search(relative, len - offset);
-                        let bound = offset + relative;
-                        next_delimiter = Some(bound);
-                        bound
-                    }
-                };
-                let upper = bound - offset;
-                let mut run_end = 0;
-                while run_end < upper {
-                    let byte = bytes[offset + run_end];
-                    if !(0x20..=0x7E).contains(&byte) {
-                        // When: byte is not printable ASCII, stop before the fast path bypasses vte control or UTF-8 decoding.
-                        break;
-                    }
-                    run_end += 1;
-                }
-                // When: run_end covers printable ASCII, so direct graphic dispatch preserves the same cells while skipping vte.
-                if run_end > 0 {
-                    self.performer.print_ascii_run(&bytes[offset..offset + run_end]);
-                    offset += run_end;
+                // When: escape_family is Ground, whole runs and sequences need no per-byte state.
+                let taken = self.consume_ground(&bytes[offset..]);
+                if taken > 0 {
+                    // When: taken is positive, a reply may now be owed before the next byte.
+                    offset += taken;
                     continue;
                 }
             }
@@ -228,10 +235,68 @@ impl Parser {
             offset += 1;
         }
         // Keep cold allocation out of the scroll loop. Every consumer can borrow the packed rows.
-        self.performer.grid.compact_cold_history();
+        self.performer.grid.compact_cold_history_after_output();
         // One summary per advance, after every change in it.
         self.performer.publish_program_status();
         (offset, std::mem::take(&mut self.performer.events))
+    }
+
+    /// Consume whole units from ground state: printable runs, line controls, valid UTF-8 and SGR
+    /// sequences, none of which can owe a reply or open a capture. Any other complete CSI ends the
+    /// span, so the caller can deliver what it asks for. Zero leaves the first byte to the per-byte
+    /// path, which also owns a sequence cut by the end of `bytes`.
+    fn consume_ground(&mut self, bytes: &[u8]) -> usize {
+        let mut offset = 0;
+        while let Some(&byte) = bytes.get(offset) {
+            let rest = &bytes[offset..];
+            match byte {
+                0x20..=0x7e => {
+                    let length = printable_ascii_len(rest);
+                    #[cfg(test)]
+                    vt_stream_tests::note_examined(length);
+                    self.performer.print_ascii_run(&rest[..length]);
+                    offset += length;
+                }
+                0x08..=0x0d => {
+                    self.performer.execute(byte);
+                    offset += 1;
+                }
+                0x1b => {
+                    // When: byte is ESC, only a whole CSI is taken here.
+                    let Some(length) = complete_csi_len(rest) else {
+                        // When: complete_csi_len finds no whole CSI, vte and the captures own the bytes.
+                        break;
+                    };
+                    self.performer.clear_decrqss();
+                    offset += length;
+                    let parameters = &rest[2..length - 1];
+                    if rest[length - 1] == b'm' && self.performer.apply_plain_sgr(parameters) {
+                        // When: apply_plain_sgr took the sequence, nothing else needs to see it.
+                        continue;
+                    }
+                    self.inner.advance(&mut self.performer, &rest[..length]);
+                    break;
+                }
+                0xc2..=0xf4 => {
+                    // When: byte leads a character, valid text is written without vte.
+                    let length = self.performer.print_text_run(valid_text(rest));
+                    if length == 0 {
+                        // When: length is zero, the character is a C1 control, malformed or cut short.
+                        break;
+                    }
+                    offset += length;
+                }
+                _ => {
+                    // When: byte is another control or malformed, the per-byte path owns it.
+                    break;
+                }
+            }
+        }
+        if offset > 0 {
+            // Every unit ends in ground, where execute and csi_dispatch leave the flag clear.
+            self.performer.fast_path_ready = true;
+        }
+        offset
     }
 
     pub(super) fn feed_vte_byte(&mut self, byte: u8) {
@@ -268,6 +333,11 @@ impl Parser {
             self.escape_bytes_in_flight = 0;
             if previous_family != EscapeFamily::Ground || (was_fast_path_ready && byte < 0xc0) {
                 self.performer.fast_path_ready = true;
+            }
+            if matches!(byte, 0xc2..=0xf4) {
+                // vte holds a lead byte even if printing the malformed character before it set
+                // fast_path_ready, and nothing may be written ahead of it.
+                self.performer.fast_path_ready = false;
             }
         }
         if matches!(byte, 0x18 | 0x1a) {
@@ -367,3 +437,7 @@ impl Parser {
 #[cfg(test)]
 #[path = "vt_stream_tests.rs"]
 mod vt_stream_tests;
+
+#[cfg(test)]
+#[path = "vt_stream_chunks_tests.rs"]
+mod vt_stream_chunks_tests;

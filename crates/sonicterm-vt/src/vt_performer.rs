@@ -8,7 +8,10 @@ thread_local! {
     pub(super) static ERASE_FILL_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn parse_ext_color(slice: &[u16], iter: &mut vte::ParamsIter<'_>) -> Option<Color> {
+fn parse_ext_color<'params>(
+    slice: &[u16],
+    iter: &mut impl Iterator<Item = &'params [u16]>,
+) -> Option<Color> {
     if slice.len() > 1 {
         // When: slice contains colon subparameters, parse it alone so malformed colors cannot consume the next SGR.
         return match slice {
@@ -253,6 +256,58 @@ impl Performer {
         }
     }
 
+    /// Apply an SGR whose parameters are only digits and semicolons, or change nothing.
+    pub(super) fn apply_plain_sgr(&mut self, text: &[u8]) -> bool {
+        let mut values = [0u16; 32];
+        let mut count = 0;
+        for &byte in text {
+            match byte {
+                b'0'..=b'9' => {
+                    values[count] =
+                        values[count].saturating_mul(10).saturating_add(u16::from(byte - b'0'));
+                }
+                b';' if count + 1 < values.len() => count += 1,
+                _ => {
+                    // When: byte is no digit, or one parameter too many, vte decides what it means.
+                    return false;
+                }
+            }
+        }
+        self.reset_last_printed_char();
+        self.apply_sgr(values[..=count].iter().map(std::slice::from_ref));
+        self.fast_path_ready = true;
+        true
+    }
+
+    /// Print valid text without C0 controls, stopping before a C1 control. Return the bytes taken.
+    pub(super) fn print_text_run(&mut self, text: &str) -> usize {
+        let plain = self.current_hyperlink.is_none()
+            && self.underline_style == UnderlineStyle::Single
+            && self.underline_color.is_none()
+            && self.tap.is_none();
+        let mut offset = 0;
+        while let Some(character) = text[offset..].chars().next() {
+            if plain {
+                // When: plain holds, no cell needs rare attributes or the tap, so write in bulk.
+                let (taken, last) =
+                    self.grid.put_text_run(&text[offset..], self.fg, self.bg, self.graphic_flags());
+                if let Some(last) = last {
+                    // When: last is a character, the grid took text up to it; ask again after it.
+                    self.last_printed_char = Some(last);
+                    offset += taken;
+                    continue;
+                }
+            }
+            if ('\u{80}'..='\u{9f}').contains(&character) {
+                // When: character is a C1 control, vte decides what it does.
+                break;
+            }
+            self.print_graphic(character);
+            offset += character.len_utf8();
+        }
+        offset
+    }
+
     /// Write a segment that fits on the cursor's row at once, or return false with nothing changed.
     fn put_ascii_segment(&mut self, segment: &[u8]) -> bool {
         if !self.grid.try_put_ascii_run(segment, self.fg, self.bg, self.graphic_flags()) {
@@ -491,8 +546,7 @@ impl Performer {
         self.note_pointer_shape();
     }
 
-    pub(super) fn apply_sgr(&mut self, params: &Params) {
-        let mut iter = params.iter();
+    pub(super) fn apply_sgr<'params>(&mut self, mut iter: impl Iterator<Item = &'params [u16]>) {
         while let Some(slice) = iter.next() {
             let parameter = slice.first().copied().unwrap_or(0);
             // When: parameter selects a supported SGR mutation; unsupported values leave the current rendition unchanged for forward compatibility.

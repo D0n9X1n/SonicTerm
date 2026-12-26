@@ -22,7 +22,15 @@ cargo test -p sonicterm-vt
 ```
 
 ## Guardrails
-- Preserve SWAR/ASCII fast paths when changing parser hot loops.
+- Preserve the whole-unit paths in `Parser::consume_ground` when changing parser hot loops. From
+  ground state it takes printable runs, valid UTF-8 text, BS to CR and whole CSI sequences (at most
+  64 bytes, all of them in the chunk) without the per-byte path; plain digit-and-semicolon SGR skips
+  `vte` too. A CSI other than a plain SGR ends the span, so its reply is delivered before later
+  bytes. Everything else, and any unit the chunk's end cuts, goes through `feed_vte_byte`.
+- Where a stream is cut never shows: a whole-unit path must leave exactly what the per-byte path
+  leaves (cells, REP's character, pending wrap, tap, change counters, `fast_path_ready`). It must not
+  run while `vte` holds a partial character, and it must look ahead a bounded distance, so parsing
+  stays linear. `vt_stream_chunks_tests.rs` compares both; add new sequences to its lists.
 - Do not flatten styled rows in ways that lose per-cell foreground,
   background, inverse, underline, or hyperlink data.
 - Parser changes affect rendering and input semantics; add targeted tests

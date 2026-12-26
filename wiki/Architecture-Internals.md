@@ -242,7 +242,9 @@ correctness, not only speed.
   one vertex buffer and separate draw ranges, preserving content source-over and
   LCD blending while erasing prior ink without alpha accumulation. The CPU scratch
   mirrors queued geometry, not presented pixels. Exact matches at the same vertex
-  offset skip encoding. Replacing the buffer invalidates all upload credit.
+  offset skip encoding. Replacing the buffer invalidates all upload credit. A device
+  with mapped uploads instead writes every vertex into a buffer of the frame's own,
+  which the GPU is not reading, so no frame in flight can see the write.
 - Projected background-cache validity includes the viewport row slot. Each
   `(pane id, absolute row)` owns one projection, replaced when its hash changes;
   dirty invalidation remains absolute and pane-local with the same capacity cap.
@@ -272,6 +274,12 @@ correctness, not only speed.
   erasing or writing a continuation row from column 0 keeps its own. The bit
   travels into scrollback and enters row equality/hash identity, so an evicted
   predecessor remains detectable without increasing the row header.
+- The same word holds what a row knows about its cells: where its uniform end starts, how
+  far its start is plain ASCII, and whether no cell owns a rare-attribute box. Code that
+  trusts a fact skips the cells it covers, so a wrong fact would show stale text or leak
+  a box. Only `line_tail.rs` can reach a row's storage. A caller gets named columns, which
+  keeps or lowers the facts, or the whole storage, which forgets them. Debug builds read
+  the cells to check each claim.
 - Recorded-wrap URI and local-target reconstruction joins at most 32 visible
   rows and 16 KiB across those boundaries, enough for a 1024-character target at
   ordinary widths; the scanner still caps each target at 4 KiB. URI resolution precedes
@@ -551,6 +559,13 @@ set -g allow-passthrough on
 Both options trust pane output. Arbitrary DCS passthrough remains outside
 SonicTerm's OSC 52 parser; the multiplexer must validate and unwrap it.
 
+The parser takes some units whole from ground state: text runs, line controls and
+short CSI sequences ([Terminal IO and VT](Terminal-IO-and-VT)). A whole-unit path must
+leave exactly what the per-byte path leaves: cells, cursor, pending wrap, the character
+REP repeats, the output tap and the change counters. It must not run while `vte` holds
+part of a character, and its look-ahead must be bounded. `vt_stream_chunks_tests.rs`
+cuts streams at different points and compares the results.
+
 CAN and SUB cancel an active escape sequence. The parser resets escape
 accounting before a cancelled DCS or APC media sequence can emit a partial
 image. A host-cancelled stalled capture discards the remaining payload until its
@@ -626,7 +641,9 @@ Some wgpu paths are fatal whatever handler is installed. Production code never
 polls the device or the instance, uses no render bundles, and acquires only from
 a successfully configured surface. `WeztermPipeline` creates its uniform buffer
 with `create_buffer`, not `wgpu::util`'s `create_buffer_init`, whose `expect`
-panics when the buffer is invalid. These rules avoid the fatal paths found in
+panics when the buffer is invalid. `mapped_upload.rs` creates buffers already mapped
+with the same call and writes one only if its mapping is available, so a refused buffer
+also reaches the error handler. These rules avoid the fatal paths found in
 the pinned wgpu source. They do not prove that the backend never panics: the
 test fault hook's bounded poll and wgpu's own destructors keep exceptional fatal
 paths.
@@ -638,7 +655,8 @@ rectangle into its own buffer and start `map_async`. While the map is pending,
 a bounded timer submits an empty queue batch every 10 ms to drive callbacks even
 when no frame is due. Only a successful callback permits `get_mapped_range`;
 the loop copies the rows, drops the view and unmaps the buffer. These two mapping
-calls are the narrow exceptions to the source check. The device gate covers the
+calls, and one reviewed call in each of three functions of `mapped_upload.rs`, are the
+narrow exceptions to the source check. The device gate covers the
 copy, submission and mapped access. No device poll is needed. Device loss, a
 presenter switch or a two-second timeout abandons the capture. A GPU texture
 without `COPY_SRC` is refused before encoding a copy. Windows GDI copies the
@@ -991,7 +1009,9 @@ success clears the latch. The latch gates the log line only. Warning suppression
 never suppresses a resize attempt; an invalid size and a successful duplicate
 are decided at the IO boundary, not by the latch.
 
-The PTY reader uses a reusable 64 KiB `BytesMut` allocation. It sends
+The PTY reader uses a reusable 64 KiB `BytesMut` allocation. On Unix, `GatherReader`
+joins full reads into one chunk of at most 64 KiB and returns at the first short read or
+a short run of empty ones, so nothing waits for more output. The reader sends
 `PtyOutputChunk` views through a 64-slot channel. A full channel blocks the
 reader and lets the operating system apply back-pressure; output is not dropped.
 
@@ -1080,9 +1100,11 @@ an invariant of writer *construction*, not of teardown ordering: a writer's
 destructor is part of the child's input stream, so `pty_writer` decides it once
 per platform rather than at the spawn site. Unix writes through an
 `F_DUPFD_CLOEXEC` duplicate of the master descriptor, whose close is silent. The
-duplicate shares the master's open file description, so file-status flags such
-as `O_NONBLOCK` remain shared, while `FD_CLOEXEC` is a per-descriptor flag set
-on the duplicate alone; its lifetime is independent, so it keeps delivering
+master and the reader's and writer's duplicates share one open file description, and
+`pty_gather.rs` makes it `O_NONBLOCK`. Every read or write of them can return
+`EAGAIN`, so only `GatherReader` and `WaitingWriter`, which sleep in `poll`, may use
+them. `FD_CLOEXEC` is a per-descriptor flag set
+on each duplicate alone. The writer's lifetime is independent, so it keeps delivering
 after the master is dropped. A Unix master exposing no descriptor is an
 `Unsupported` error; there is no fallback to `portable-pty`'s Unix writer, which
 writes a newline and `VEOF` when dropped whenever the line discipline reports
@@ -1205,9 +1227,12 @@ dev-dependencies turn it on.
 | Resource inventory and baseline | `scripts/test-resource-inventory.sh`, `scripts/test-resource-baseline-evidence.sh` |
 | Damage and present completion | `crates/sonicterm-gpu/src/core.rs` |
 | GPU fault smoke phases | `crates/sonicterm-app/src/app/runtime_smoke.rs`, `crates/sonicterm-app/src/app/event_loop.rs`, `crates/sonicterm-app/src/app/window_event.rs`, `scripts/native-smoke-runner.py` |
-| GPU error containment | `crates/sonicterm-gpu/src/{device_errors,core,present,wezterm_pipeline}.rs` |
+| GPU error containment | `crates/sonicterm-gpu/src/{device_errors,core,present,wezterm_pipeline,mapped_upload}.rs` |
 | Glyph atlas and row caches | `crates/sonicterm-text/src/{glyph_atlas,row_glyph_cache}.rs`, `crates/sonicterm-gpu/src/row_quad_cache.rs` |
+| PTY gathering and waiting | `crates/sonicterm-io/src/pty_gather.rs`, `crates/sonicterm-io/src/pty_gather_tests.rs` |
 | PTY teardown | `crates/sonicterm-io/src/pty.rs` |
+| Where a stream is cut | `crates/sonicterm-vt/src/vt_stream.rs`, `crates/sonicterm-vt/src/vt_stream_chunks_tests.rs` |
+| What a row remembers about its cells | `crates/sonicterm-grid/src/line_tail.rs`, `crates/sonicterm-grid/src/line_tail_tests.rs` |
 | Pointer modes without the parser lock | `crates/sonicterm-vt/src/vt.rs` (`PointerModes`), `crates/sonicterm-app/src/app/{pane_state,spawn_pane,window_pointer,child_window_pointer}.rs` |
 | Exit publication and process identity | `crates/sonicterm-io/src/pty.rs`, `crates/sonicterm-io/src/pty_tests.rs` |
 | Foreground-probe worker and result map | `crates/sonicterm-app/src/app/fg_probe.rs`, `crates/sonicterm-app/src/app/fg_probe_tests.rs` |

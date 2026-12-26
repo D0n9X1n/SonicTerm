@@ -1,11 +1,17 @@
 use std::iter::repeat_n;
 
 use super::*;
+use crate::line::LineStorage;
 
 impl RowSlot {
     /// Reuse a unique buffer, or replace a pinned row without copying any of its discarded cells.
     fn recycle(&mut self, cols: usize, fill: Cell, allocations: &mut u64) {
         if let Some(line) = self.unique() {
+            // When: unique lends the line, no view reads it, so its own buffer becomes the blank.
+            if line.blank_in_place(cols, &fill) {
+                // When: blank_in_place reset only the written columns, the rest already repeats fill.
+                return;
+            }
             if line.clear_for_reuse(cols) {
                 *allocations = allocations.saturating_add(1);
             }
@@ -61,46 +67,40 @@ impl Grid {
             if let Some(stamp) = stamp.filter(|stamp| *stamp > row.read().content_seq()) {
                 row.scroll_edit(&mut self.row_storage_allocs).set_content_seq(stamp);
             }
-            let released = row.unique().and_then(Line::compact_for_history);
-            if released.is_some() {
-                // the row was compressed or trimmed, its new small buffer is one allocation.
+            // Full history gives up its oldest row first, so the arriving one can reuse its buffers.
+            let mut spare = None;
+            if self.scrollback.len() >= self.scrollback_limit {
+                let oldest = self.drain_scrollback_prefix(1).next();
+                // A row a view still reads keeps its buffers.
+                spare = oldest.and_then(|mut slot| slot.unique().map(Line::take_emptied));
+            }
+            let ejected = row.unique().and_then(|line| line.compact_for_history(&mut spare));
+            let mut cells = match ejected {
+                Some(ejected) => {
+                    self.row_storage_allocs += u64::from(ejected.allocated);
+                    ejected.cells
+                }
+                None => match spare {
+                    // The arriving row stays as it is, so the evicted one's buffer becomes the blank.
+                    Some(LineStorage::Flat(cells) | LineStorage::Trimmed { cells, .. }) => cells,
+                    _ => Vec::new(),
+                },
+            };
+            // Trims and runs leave only copies of the ejected fill, so a matching scroll fill needs
+            // copies only for the missing columns.
+            debug_assert!(cells.windows(2).all(|pair| pair[0] == pair[1]));
+            if !cells.first().is_some_and(|cell| crate::line::same_as_fill(cell, &fill)) {
+                // the released copies differ from the scroll's fill, so they are cleared before refilling.
+                cells.clear();
+            }
+            cells.truncate(cols);
+            if cells.capacity() < cols {
+                // the buffer was narrower than `cols`, growing it allocated.
+                cells.reserve_exact(cols - cells.len());
                 self.row_storage_allocs = self.row_storage_allocs.saturating_add(1);
             }
-            let mut blank = if let Some(cells) = released {
-                // the eject released a `cols`-wide buffer, it becomes the blank row.
-                if self.scrollback.len() >= self.scrollback_limit {
-                    // history is at capacity, drop its oldest row; that frees, not allocates.
-                    drop(self.drain_scrollback_prefix(1));
-                }
-                // Trims and runs leave only copies of the ejected fill, so a matching scroll
-                // fill needs clones only for the missing columns.
-                let mut cells = cells;
-                debug_assert!(cells.windows(2).all(|pair| pair[0] == pair[1]));
-                if !cells.first().is_some_and(|cell| crate::line::same_as_fill(cell, &fill)) {
-                    // the released copies differ from the scroll's fill, so they are cleared before refilling.
-                    cells.clear();
-                }
-                cells.truncate(cols);
-                if cells.capacity() < cols {
-                    // the released buffer was narrower than `cols`, growing it allocated.
-                    cells.reserve_exact(cols - cells.len());
-                    self.row_storage_allocs = self.row_storage_allocs.saturating_add(1);
-                }
-                cells.resize(cols, fill);
-                RowSlot::Owned(Line::from_uniform(cells))
-            } else if self.scrollback.len() >= self.scrollback_limit {
-                // When: `self.scrollback.len() >= self.scrollback_limit` with nothing released, recycle the oldest row unread.
-                let oldest = self.drain_scrollback_prefix(1).next();
-                // PANIC: safe — `len >= limit >= 1` here (limit == 0 handled above), and a non-empty
-                // VecDeque always yields `Some`. `>=` holds an over-limit history steady.
-                let mut recycled = oldest.unwrap();
-                recycled.recycle(cols, fill, &mut self.row_storage_allocs);
-                recycled
-            } else {
-                // When: history is below capacity and nothing was released, allocate a blank row.
-                self.row_storage_allocs = self.row_storage_allocs.saturating_add(1);
-                RowSlot::Owned(Line::flat_filled(cols, fill))
-            };
+            crate::line::fill_to(&mut cells, cols, fill);
+            let mut blank = RowSlot::Owned(Line::from_uniform(cells));
             self.scrollback.push_back(row);
             blank.edit().set_content_seq(changed_at);
             self.visible.push_back(blank);
@@ -121,10 +121,8 @@ impl Grid {
         }
         // Enforce the retained budget on the scroll path, amortized.
         //
-        // Enforcement previously ran only on alt-screen transitions and
-        // resize, so a grid growing through ordinary output was never checked
-        // at all. Measured: 63 MiB retained against a 24 MiB budget at 80
-        // columns with linked cells, reached by `cat` alone with no resize.
+        // Alt-screen transitions and resizes enforce it too, but ordinary output
+        // reaches neither, and `cat` alone can fill history past the budget.
         //
         // Amortized because the check walks every row: per-scroll it would
         // make a long `cat` quadratic in history depth. One walk per
@@ -312,3 +310,7 @@ impl Grid {
 #[cfg(test)]
 #[path = "grid_scroll_tests.rs"]
 mod grid_scroll_tests;
+
+#[cfg(test)]
+#[path = "grid_scroll_eject_tests.rs"]
+mod grid_scroll_eject_tests;

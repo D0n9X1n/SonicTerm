@@ -79,15 +79,6 @@ fn printable_stream_splits_keep_scalar_state_and_replies() {
     }
 }
 
-/// IDs are process-unique, so compare each link's client ID and URI before normalizing the
-/// handle for full cell equality. Missing registry entries must not compare as absent links.
-fn link(
-    parser: &Parser,
-    handle: Option<HyperlinkId>,
-) -> Option<&sonicterm_grid::hyperlink::Hyperlink> {
-    handle.map(|handle| parser.hyperlinks().lookup(handle).unwrap())
-}
-
 /// Force only ground graphics through vte. The stream still owns incomplete UTF-8, raw OSC,
 /// escapes and reply yields. Compare after each chunk or reply, not only the final screen.
 fn compare_ascii_chunks(input: &[u8], split: usize, cols: u16) -> (usize, usize) {
@@ -126,39 +117,10 @@ fn compare_ascii_chunks(input: &[u8], split: usize, cols: u16) -> (usize, usize)
             assert_eq!(replies, expected_replies, "split={split}");
             assert_eq!(format!("{events:?}"), format!("{expected_events:?}"), "split={split}");
             assert_eq!(runs.synchronized_output(), scalar.synchronized_output());
-            assert_eq!(runs.output_tap_since(0), scalar.output_tap_since(0));
-            assert_eq!(runs.performer.last_printed_char, scalar.performer.last_printed_char);
             assert_eq!(runs.performer.fast_path_ready, scalar.performer.fast_path_ready);
             assert_eq!(runs.escape_family, scalar.escape_family);
-            assert_eq!(
-                link(&runs, runs.current_hyperlink()),
-                link(&scalar, scalar.current_hyperlink())
-            );
-            let actual = runs.grid();
-            let expected = scalar.grid();
-            assert_eq!(actual.cursor, expected.cursor);
-            assert_eq!(actual.pending_wrap(), expected.pending_wrap());
-            assert_eq!(actual.autowrap(), expected.autowrap());
-            assert_eq!(actual.semantic(), expected.semantic());
-            assert_eq!(actual.revision(), expected.revision());
-            assert_eq!(actual.dirty_generation(), expected.dirty_generation());
-            assert!(actual.dirty_rows().eq(expected.dirty_rows()));
-            assert_eq!(actual.lines_scrolled(), expected.lines_scrolled());
-            assert_eq!(actual.scrollback_len(), expected.scrollback_len());
-            // Line equality includes all cells and the incoming soft-wrap mark, not row stamps.
-            for row in 0..actual.scrollback_len() as u64 + u64::from(actual.rows) {
-                let mut line = actual.row_at_abs(row).unwrap().clone();
-                let reference = expected.row_at_abs(row).unwrap();
-                for (cell, other) in line.iter_mut().zip(reference.iter()) {
-                    assert_eq!(link(&runs, cell.hyperlink()), link(&scalar, other.hyperlink()));
-                    cell.set_hyperlink(other.hyperlink());
-                }
-                assert_eq!(&line, reference, "split={split}");
-                assert_eq!(
-                    actual.row_content_seq_at_abs(row),
-                    expected.row_content_seq_at_abs(row)
-                );
-            }
+            assert_same_output(&runs, &scalar, &format!("split={split}"));
+            assert_same_row_stamps(&runs, &scalar, &format!("split={split}"));
             chunk = &chunk[consumed..];
         }
     }
@@ -522,106 +484,74 @@ fn split_utf8_continuations_are_not_media_introducers() {
 }
 
 thread_local! {
-    // Only the measured invocation on this thread contributes (calls, logical bytes searched).
-    static SEARCH_WORK: std::cell::Cell<Option<(usize, usize)>> = const { std::cell::Cell::new(None) };
+    // Bytes the whole-unit paths looked at on this thread, whether or not they took them.
+    static EXAMINED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The upper bound excludes a hit, but finding it searched the delimiter too. A miss
-/// searched the whole suffix. Count neither vectorized read-ahead nor scalar verification.
-pub(super) fn note_search(upper: usize, remaining: usize) {
-    if let Some((calls, span)) = SEARCH_WORK.get() {
-        SEARCH_WORK.set(Some((calls + 1, span + upper + usize::from(upper < remaining))));
-    }
+/// Called by each whole-unit path with the bytes it read to decide how much it can take.
+pub(super) fn note_examined(count: usize) {
+    EXAMINED.set(EXAMINED.get() + count);
 }
 
-fn search_work<Output>(advance: impl FnOnce() -> Output) -> (Output, (usize, usize)) {
-    struct Restore(Option<(usize, usize)>);
-
-    // Lifecycle: restore the enclosing scope even if parsing unwinds.
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            SEARCH_WORK.set(self.0);
+/// Parsing is linear: however a chunk interrupts the whole-unit paths, each byte is examined a
+/// bounded number of times, so a longer chunk costs no more per byte.
+#[test]
+fn whole_unit_paths_never_rescan_a_chunk() {
+    // Ordinary output looks at each byte at most twice: a character that starts a run is examined
+    // with it, and a run that ends in one byte left to the parser is not looked at again.
+    let ordinary = [
+        "aa",
+        "a\t",
+        "a\r",
+        "a\n",
+        "a\x7f",
+        "a\x07",
+        "a界",
+        "界",
+        "a\u{1f61f}",
+        "a\u{301}",
+        "\x1b[31mab",
+        "\x1b[2;3Hab\n",
+        "\x1b]0;t\x07a",
+    ];
+    // These stop a bounded look-ahead at once: text cut by a C1 control or a malformed byte, and
+    // escapes that never become a whole sequence.
+    let interrupted: [&[u8]; 8] = [
+        "é\u{85}".as_bytes(),
+        b"\xc3\xa9\x80",
+        b"\xc3\xa9\xff",
+        b"\xe2\x94",
+        b"\xe2",
+        b"\x1b[",
+        b"\x1b[11111111111111111111111111111111111111111111111111111111111111\x18",
+        b"\x1b[1\x7f",
+    ];
+    let cases = ordinary
+        .iter()
+        .map(|unit| (unit.as_bytes(), 2))
+        .chain(interrupted.into_iter().map(|unit| (unit, 256)));
+    for (unit, most_per_byte) in cases {
+        for length in [4096, 65_536] {
+            let input = unit.repeat(length / unit.len());
+            let mut parser = ascii_parser(80);
+            EXAMINED.set(0);
+            parser.advance(&input);
+            let examined = EXAMINED.get();
+            assert!(examined > 0, "{unit:?}: nothing measured");
+            assert!(
+                examined <= input.len() * most_per_byte,
+                "\"{}\" in {} bytes: {examined} examined",
+                unit.escape_ascii(),
+                input.len()
+            );
         }
     }
-
-    let _restore = Restore(SEARCH_WORK.replace(Some((0, 0))));
-    let output = advance();
-    (output, SEARCH_WORK.get().expect("active search scope"))
-}
-
-/// With no ESC, BEL or LF, a scalar control or UTF-8 character must not restart the
-/// suffix search. The printable control also rules out disabling the search altogether.
-#[test]
-fn ascii_bound_delimiter_free_regions_search_once() {
-    let cases = ["aa", "a\t", "a\r", "a\x7f", "a界", "a\u{1f61f}", "a\u{301}"];
-    let measured = cases.map(|unit| {
-        let mut parser = ascii_parser(80);
-        let input = unit.repeat(4096 / unit.len());
-        search_work(|| parser.advance(input.as_bytes())).1
-    });
-    let expected = cases.map(|unit| (1, 4096 / unit.len() * unit.len()));
-    assert_eq!(measured, expected, "{cases:?}");
-}
-
-/// The first and last byte of a search can both be a hit. Consecutive delimiters,
-/// multibyte text and resuming ground after capture must not rescan a hit.
-#[test]
-fn ascii_bound_delimiters_and_capture_transitions_stay_within_each_slice() {
-    for input in [
-        b"\x07ab\x07".as_slice(),
-        b"\ncd\n",
-        b"\x1b[32mab\x1b",
-        b"ab\x07\n\x07\x1b\x1b[0mcd\n",
-        "a\t界\x07b\r\u{1f61f}\n\x1b]0;title\x07c\u{301}\tZ".as_bytes(),
-        b"a\tb\x1b]8;;https://example.com\x1b\\c\rd\x1b]8;;\x07Z",
-        b"a\t\x9fXignored\x9cb\rZ\x07",
-    ] {
-        let mut parser = ascii_parser(32);
-        let (_, (calls, span)) = search_work(|| parser.advance(input));
-        assert!(calls > 0 && span <= input.len(), "{input:?}: {calls} searches, span {span}");
-        for split in 1..input.len() {
-            let mut parser = ascii_parser(32);
-            for chunk in [&input[..split], &input[split..]] {
-                let (_, (_, span)) = search_work(|| parser.advance(chunk));
-                assert!(span <= chunk.len(), "{input:?} split {split}: span {span}");
-            }
-        }
-    }
-    for delimiter in [0x1b, 0x07, 0x0a] {
-        let mut parser = ascii_parser(8);
-        let (_, work) = search_work(|| parser.advance(&[b'a', b'b', delimiter]));
-        assert_eq!(work, (1, 3), "the final hit counts exactly once: {delimiter:#x}");
-    }
-    let mut parser = ascii_parser(8);
-    let (events, (_, span)) = search_work(|| parser.advance(b"\x07\n\x07Z"));
-    assert!((1..=4).contains(&span));
-    assert!(matches!(events.as_slice(), [VtEvent::Bell, VtEvent::Bell]));
-    assert_eq!(parser.grid().row(1)[0].ch, 'Z');
-}
-
-/// A bound belongs to one input slice, never to the parser. Keep the buffers alive so
-/// short and long invocations cannot share storage, including around a split CSI.
-#[test]
-fn ascii_bound_fresh_inputs_do_not_reuse_a_previous_offset() {
-    let mut parser = ascii_parser(80);
-    let buffers = [vec![b'a'; 4096], vec![b'b'], vec![b'c'; 512], Vec::new(), vec![b'd', 0x1b]];
-    for bytes in &buffers {
-        let (_, work) = search_work(|| parser.advance(bytes));
-        assert_eq!(work, (usize::from(!bytes.is_empty()), bytes.len()));
-    }
-    assert_eq!(parser.escape_family, EscapeFamily::Esc);
-    let suffix = b"[31m\rZ";
-    let (_, (calls, span)) = search_work(|| parser.advance(suffix));
-    assert!(calls > 0 && span <= suffix.len());
-    assert_eq!(parser.escape_family, EscapeFamily::Ground);
-    let cell = &parser.grid().row(parser.grid().cursor.row)[0];
-    assert_eq!((cell.ch, cell.fg), ('Z', Color::Indexed(1)));
 }
 
 /// Compare styled cells, REP, taps, sync, replies and parser state after every split,
 /// including between UTF-8 bytes that look like C1 OSC or APC introducers.
 #[test]
-fn ascii_bound_every_split_matches_scalar_dispatch() {
+fn every_split_matches_scalar_dispatch() {
     for input in [
         "\x1b[31;44;4:3ma\tb\r界\u{301}c\x1b[3b\x7f\u{1f61f}d\x07\n\x1b[0mZ".as_bytes(),
         "\x1b[?2026hA\t\u{201d}B\x1b[6n\rC\x1b[?2026$pD\x1b[?2026l\x1b[5nend".as_bytes(),
@@ -639,25 +569,23 @@ fn ascii_bound_every_split_matches_scalar_dispatch() {
     }
 }
 
-/// Yield exactly after DSR. The separately owned suffix must be searched from its own
-/// first byte; a pending bound cannot skip a control, a second query or its reply.
+/// Yield exactly after DSR. The separately owned suffix is parsed from its own first byte, so no
+/// control, second query or reply in it is skipped.
 #[test]
-fn ascii_bound_reply_yields_restart_on_a_fresh_suffix() {
+fn reply_yields_resume_on_a_fresh_suffix() {
     let mut parser = ascii_parser(40);
     let input = b"ab\tcd\x1b[5nX\rY\x1b[5nZ";
-    let ((taken, _, reply), (_, span)) = search_work(|| parser.advance_with_replies(input));
+    let (taken, _, reply) = parser.advance_with_replies(input);
     assert_eq!(taken, b"ab\tcd\x1b[5n".len());
     assert_eq!(reply, b"\x1b[0n");
-    assert!(span <= input.len());
     let suffix = input[taken..].to_vec();
-    let ((taken, _, reply), (calls, span)) = search_work(|| parser.advance_with_replies(&suffix));
+    let (taken, _, reply) = parser.advance_with_replies(&suffix);
     assert_eq!(taken, b"X\rY\x1b[5n".len());
     assert_eq!(reply, b"\x1b[0n");
-    assert!(calls > 0 && span <= suffix.len());
     assert_eq!(parser.grid().row(0)[0].ch, 'Y');
     let tail = suffix[taken..].to_vec();
-    let ((taken, _, reply), work) = search_work(|| parser.advance_with_replies(&tail));
-    assert_eq!((taken, work), (1, (1, 1)));
+    let (taken, _, reply) = parser.advance_with_replies(&tail);
+    assert_eq!(taken, 1);
     assert!(reply.is_empty());
     assert_eq!(parser.grid().row(0)[1].ch, 'Z');
 }
@@ -665,7 +593,7 @@ fn ascii_bound_reply_yields_restart_on_a_fresh_suffix() {
 /// Use the private staging pool in ascii_parser. A media yield can consume zero bytes
 /// when the preceding chunk ended at the boundary. Retry the same suffix, never skip it.
 #[test]
-fn ascii_bound_media_yields_keep_the_suffix_and_its_own_search() {
+fn media_yields_keep_the_suffix() {
     for (prefix, protocol) in [
         (b"ab\x9fGa=T,f=100,q=2,c=1,r=1;AAAA\x9c".as_slice(), MediaProtocol::Kitty),
         (b"ab\x1b_Ga=T,f=100,q=2,c=1,r=1;AAAA\x1b\\", MediaProtocol::Kitty),
@@ -687,12 +615,8 @@ fn ascii_bound_media_yields_keep_the_suffix_and_its_own_search() {
                         break;
                     }
                     let fresh = chunk[offset..].to_vec();
-                    let ((taken, emitted, replies), (calls, span)) =
-                        search_work(|| parser.advance_with_replies(&fresh));
-                    assert!(
-                        taken <= fresh.len() && span <= fresh.len(),
-                        "{protocol:?} split {split}"
-                    );
+                    let (taken, emitted, replies) = parser.advance_with_replies(&fresh);
+                    assert!(taken <= fresh.len(), "{protocol:?} split {split}");
                     assert!(replies.is_empty());
                     events.extend(emitted);
                     offset += taken;
@@ -701,8 +625,6 @@ fn ascii_bound_media_yields_keep_the_suffix_and_its_own_search() {
                         yielded = true;
                         assert_eq!(base + offset, boundary, "{protocol:?} split {split}");
                         assert_eq!(row_text(&parser, 0).trim_end(), "ab");
-                    } else if chunk.ends_with(suffix) {
-                        assert!(calls > 0, "resumed text must search its own buffer");
                     }
                 }
                 assert_eq!(offset, chunk.len(), "{protocol:?} split {split}");
@@ -717,59 +639,23 @@ fn ascii_bound_media_yields_keep_the_suffix_and_its_own_search() {
     }
 }
 
-/// A tab must not force a second search up to the same hit. An ESC in ground is a hit,
-/// but vte owns a second ESC in the escape family, so that byte contributes no search work.
+/// Resume after a reply, then alternate shorter and longer buffers with different delimiters:
+/// each call parses exactly its own bytes, whatever the call before it held.
 #[test]
-fn ascii_bound_zero_slack_delimiters_on_both_entry_points() {
-    for replies in [false, true] {
-        for (input, expected) in [
-            (b"\x07".as_slice(), (1, 1)),
-            (b"\n", (1, 1)),
-            (b"\x1b", (1, 1)),
-            (b"\x1b\x1b", (1, 1)),
-            (b"a\x1b\x1b", (1, 2)),
-            (b"a\nb\x07c\x1b", (3, 6)),
-            (b"a\t\nb\t\x07c\t\x1b", (3, 9)),
-            (b"a\n\n\x07\x07b", (5, 6)),
-        ] {
-            let mut parser = ascii_parser(40);
-            let (events, work) = search_work(|| {
-                if replies {
-                    let (taken, events, reply) = parser.advance_with_replies(input);
-                    assert_eq!(taken, input.len());
-                    assert!(reply.is_empty());
-                    events
-                } else {
-                    parser.advance(input)
-                }
-            });
-            assert_eq!(work, expected, "{input:?} replies={replies}");
-            if input.ends_with(b"\x1b") {
-                assert_eq!(parser.escape_family, EscapeFamily::Esc);
-            }
-            let bells = events.iter().filter(|event| matches!(event, VtEvent::Bell)).count();
-            assert_eq!(bells, input.iter().filter(|&&byte| byte == 7).count());
-        }
-    }
-}
-
-/// The query's ESC is far beyond the new suffix's first hit. Keep the original allocation
-/// live while resuming, then alternate shorter and longer inputs with different delimiters.
-#[test]
-fn ascii_bound_earlier_hits_in_fresh_buffers_after_reply() {
+fn buffers_after_a_reply_are_parsed_on_their_own() {
     let mut parser = ascii_parser(160);
     let mut input = vec![b'a'; 48];
     input.extend_from_slice(b"\x1b[5nX\x07Y");
-    let ((taken, events, reply), work) = search_work(|| parser.advance_with_replies(&input));
-    assert_eq!((taken, work), (52, (1, 49)));
+    let (taken, events, reply) = parser.advance_with_replies(&input);
+    assert_eq!(taken, 52);
     assert!(events.is_empty());
     assert_eq!(reply, b"\x1b[0n");
     let shorter = input[taken..].to_vec();
     let mut longer = b"A\n".to_vec();
     longer.extend_from_slice(&[b'b'; 64]);
     for (bytes, bell) in [(&shorter, true), (&longer, false), (&shorter, true)] {
-        let ((read, events, reply), work) = search_work(|| parser.advance_with_replies(bytes));
-        assert_eq!((read, work), (bytes.len(), (2, bytes.len())));
+        let (read, events, reply) = parser.advance_with_replies(bytes);
+        assert_eq!(read, bytes.len());
         assert!(reply.is_empty());
         if bell {
             assert!(matches!(events.as_slice(), [VtEvent::Bell]));
@@ -784,15 +670,13 @@ fn ascii_bound_earlier_hits_in_fresh_buffers_after_reply() {
 /// A quiet store must swallow the APC, not print its header or payload, even when a tab
 /// broke the preceding ASCII run and the ESC and underscore arrive in different buffers.
 #[test]
-fn ascii_bound_tab_before_kitty_apc_at_every_split() {
+fn tab_before_kitty_apc_at_every_split() {
     let input = b"A\tB\x1b_Ga=t,f=100,i=7,q=2;AAAA\x1b\\Z";
     for split in 0..=input.len() {
         let mut parser = ascii_parser(40);
         let mut events = Vec::new();
         for chunk in [&input[..split], &input[split..]] {
-            let (emitted, (_, span)) = search_work(|| parser.advance(chunk));
-            assert!(span <= chunk.len(), "split {split}");
-            events.extend(emitted);
+            events.extend(parser.advance(chunk));
         }
         let media = only_media(events);
         assert_eq!(media.protocol, MediaProtocol::Kitty);
@@ -803,16 +687,15 @@ fn ascii_bound_tab_before_kitty_apc_at_every_split() {
     }
 }
 
-/// C1 APC and ST are not search delimiters. The first search can see the BEL past the
-/// media yield; the independently allocated suffix must search and dispatch it again.
+/// A C1 APC yields for the host after its ST. The BEL past the yield belongs to the
+/// independently allocated suffix and is dispatched once, from there.
 #[test]
-fn ascii_bound_c1_kitty_yield_forgets_a_hit_beyond_the_prefix() {
+fn c1_kitty_yield_leaves_the_suffix_for_the_next_call() {
     let mut parser = ascii_parser(40);
     let prefix = b"A\tB\x9fGa=T,f=100,q=2,c=1,r=1;AAAA\x9c";
     let input = [prefix.as_slice(), b"X\x07Y"].concat();
-    let ((taken, events, reply), work) = search_work(|| parser.advance_with_replies(&input));
+    let (taken, events, reply) = parser.advance_with_replies(&input);
     assert_eq!(taken, prefix.len());
-    assert_eq!(work, (1, taken + 2));
     assert!(reply.is_empty());
     assert_eq!(events.len(), 1);
     let media = only_media(events);
@@ -820,37 +703,23 @@ fn ascii_bound_c1_kitty_yield_forgets_a_hit_beyond_the_prefix() {
     assert_eq!(media.data, b"AAAA");
     assert_eq!(row_text(&parser, 0).trim_end(), "A       B");
     let suffix = input[taken..].to_vec();
-    let ((read, events, reply), work) = search_work(|| parser.advance_with_replies(&suffix));
-    assert_eq!((read, work), (suffix.len(), (2, suffix.len())));
+    let (read, events, reply) = parser.advance_with_replies(&suffix);
+    assert_eq!(read, suffix.len());
     assert!(matches!(events.as_slice(), [VtEvent::Bell]));
     assert!(reply.is_empty());
     assert_eq!(row_text(&parser, 0).trim_end(), "A       BXY");
     assert_eq!(parser.live_capture_count(), 0);
 }
 
-/// Malformed UTF-8 can consume a delimiter while the fast path is suspended. Compare every
-/// split with scalar dispatch, then measure each real prefix separately, excluding the oracle.
+/// Malformed UTF-8 can consume a control while the whole-unit paths are suspended. Every split
+/// must still match scalar dispatch once they resume.
 #[test]
-fn ascii_bound_interrupted_utf8_never_rescans_a_suffix() {
+fn interrupted_utf8_resumes_like_scalar_dispatch() {
     for prefix in [b"\xe2\n".as_slice(), b"\xe2\x07", b"\xe2\x1b[31m", b"ab\xe2\tXYZ\n", b"\xe2\t"]
     {
         let input = [prefix, b"text\tmore\rinterrupted\x08end-of-region\x07Z"].concat();
         for split in 0..=input.len() {
             compare_ascii_chunks(&input, split, 64);
-            let mut parser = ascii_parser(64);
-            let mut searches = 0;
-            for chunk in [&input[..split], &input[split..]] {
-                let ((taken, _, reply), (calls, span)) =
-                    search_work(|| parser.advance_with_replies(chunk));
-                assert_eq!(taken, chunk.len());
-                assert!(reply.is_empty());
-                assert!(
-                    span <= chunk.len(),
-                    "{prefix:?} split {split}: {calls} calls, span {span}"
-                );
-                searches += calls;
-            }
-            assert!(searches > 0, "{prefix:?} split {split}");
         }
     }
 }
@@ -866,10 +735,10 @@ fn check_cancelled_suffix(parser: &Parser, events: &[VtEvent]) {
     assert!(!parser.discarding_oversized_escape);
 }
 
-/// CAN and SUB release either private capture immediately. A C1 introducer can put the
-/// cached hit beyond the cancellation; a split inside the payload starts a new invocation.
+/// CAN and SUB release either private capture immediately, and the text after them prints,
+/// whether the cancellation shares a buffer with the capture or starts one.
 #[test]
-fn ascii_bound_can_and_sub_resume_ground_after_media() {
+fn can_and_sub_resume_ground_after_media() {
     for prefix in [b"A\x9fGa=T,f=100,q=2;AAAA".as_slice(), b"A\x1b_Gf=100;AAAA", b"A\x1bPq#1~~"] {
         for cancel in [0x18, 0x1a] {
             let input = [prefix, &[cancel], b"X\tafter-interruption\x07Z"].concat();
@@ -877,12 +746,7 @@ fn ascii_bound_can_and_sub_resume_ground_after_media() {
                 let mut parser = ascii_parser(64);
                 let mut events = Vec::new();
                 for chunk in [&input[..split], &input[split..]] {
-                    let (emitted, (calls, span)) = search_work(|| parser.advance(chunk));
-                    assert!(span <= chunk.len(), "{prefix:?} {cancel:#x} split {split}");
-                    if chunk.ends_with(b"Z") {
-                        assert!(calls > 0);
-                    }
-                    events.extend(emitted);
+                    events.extend(parser.advance(chunk));
                     if chunk == prefix {
                         assert_eq!(parser.live_capture_count(), 1);
                         assert_eq!(row_text(&parser, 0).trim_end(), "A");
@@ -895,30 +759,25 @@ fn ascii_bound_can_and_sub_resume_ground_after_media() {
 }
 
 /// Host cancellation frees staging but must swallow printable bytes through ST. Split ST
-/// across calls to distinguish discard work from the first eligible ground search.
+/// across calls, so the backslash that completes it is neither printed nor left behind.
 #[test]
-fn ascii_bound_host_cancel_discards_the_tail_before_fresh_ground() {
+fn host_cancel_discards_the_tail_before_fresh_ground() {
     for prefix in [b"A\x1b_Gf=100;AAAA".as_slice(), b"A\x1bPq#1~~"] {
         let mut parser = ascii_parser(64);
-        let (events, (calls, span)) = search_work(|| parser.advance(prefix));
-        assert!(events.is_empty());
-        assert!(calls > 0 && span <= prefix.len());
+        assert!(parser.advance(prefix).is_empty());
         assert_eq!(parser.live_capture_count(), 1);
         assert!(parser.cancel_capture() > 0);
         assert_eq!(parser.live_capture_count(), 0);
         assert!(parser.discarding_oversized_escape);
         for tail in [b"ignored-printable-payload".as_slice(), b"more\x1b"] {
-            let (events, work) = search_work(|| parser.advance(tail));
-            assert_eq!(work, (0, 0));
-            assert!(events.is_empty());
+            assert!(parser.advance(tail).is_empty());
             assert_eq!(row_text(&parser, 0).trim_end(), "A");
             assert!(parser.discarding_oversized_escape);
         }
         let fresh = b"\\X\tafter-interruption\x07Z";
-        let ((taken, events, reply), work) = search_work(|| parser.advance_with_replies(fresh));
+        let (taken, events, reply) = parser.advance_with_replies(fresh);
         assert_eq!(taken, fresh.len());
         assert!(reply.is_empty());
-        assert_eq!(work, (2, fresh.len() - 1), "the ST backslash is not ground");
         check_cancelled_suffix(&parser, &events);
     }
 }

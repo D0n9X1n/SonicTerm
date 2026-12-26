@@ -1,0 +1,116 @@
+//! The zero-width characters that follow a cell's own, stored without an allocation when short.
+
+use std::hash::{Hash, Hasher};
+
+/// Trailing characters of one grapheme cluster. A lone combining mark or variation selector, which
+/// is what ordinary text holds, fits inside; a longer ZWJ sequence goes to the heap.
+#[derive(Clone)]
+pub struct ClusterText(Repr);
+
+#[derive(Clone)]
+enum Repr {
+    /// `length` bytes of valid UTF-8 at the start of `bytes`.
+    Inline {
+        length: u8,
+        bytes: [u8; INLINE_BYTES],
+    },
+    Heap(Box<str>),
+}
+
+/// What fits beside the length in the space a boxed string and its tag take.
+const INLINE_BYTES: usize = 22;
+
+impl ClusterText {
+    /// The characters.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match &self.0 {
+            // Only whole strings are stored, so the bytes are valid; the fallback cannot be reached.
+            Repr::Inline { length, bytes } => {
+                std::str::from_utf8(&bytes[..usize::from(*length)]).unwrap_or_default()
+            }
+            Repr::Heap(text) => text,
+        }
+    }
+
+    /// Bytes this text holds on the heap: none while it fits inside.
+    #[must_use]
+    pub fn heap_bytes(&self) -> usize {
+        match &self.0 {
+            Repr::Inline { .. } => 0,
+            Repr::Heap(text) => text.len(),
+        }
+    }
+
+    /// Append one character, moving to the heap only when it no longer fits.
+    pub fn push(&mut self, character: char) {
+        if let Repr::Inline { length, bytes } = &mut self.0 {
+            // When: the text is Inline, its spare bytes may hold the character.
+            let start = usize::from(*length);
+            let end = start + character.len_utf8();
+            if end <= INLINE_BYTES {
+                // When: `end` is within INLINE_BYTES, no allocation is needed.
+                character.encode_utf8(&mut bytes[start..end]);
+                *length = end as u8;
+                return;
+            }
+        }
+        let mut text = String::with_capacity(self.as_str().len() + character.len_utf8());
+        text.push_str(self.as_str());
+        text.push(character);
+        self.0 = Repr::Heap(text.into_boxed_str());
+    }
+
+    /// The characters as an owned string.
+    #[must_use]
+    pub fn into_boxed_str(self) -> Box<str> {
+        match self.0 {
+            Repr::Inline { .. } => Box::from(self.as_str()),
+            Repr::Heap(text) => text,
+        }
+    }
+}
+
+impl From<char> for ClusterText {
+    fn from(character: char) -> Self {
+        let mut text = Self(Repr::Inline { length: 0, bytes: [0; INLINE_BYTES] });
+        text.push(character);
+        text
+    }
+}
+
+impl From<Box<str>> for ClusterText {
+    fn from(text: Box<str>) -> Self {
+        if text.len() > INLINE_BYTES {
+            // When: `text` does not fit inside, it keeps the allocation it came with.
+            return Self(Repr::Heap(text));
+        }
+        let mut bytes = [0; INLINE_BYTES];
+        bytes[..text.len()].copy_from_slice(text.as_bytes());
+        Self(Repr::Inline { length: text.len() as u8, bytes })
+    }
+}
+
+impl std::fmt::Debug for ClusterText {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.as_str().fmt(formatter)
+    }
+}
+
+impl PartialEq for ClusterText {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for ClusterText {}
+
+impl Hash for ClusterText {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
+    }
+}
+
+#[cfg(test)]
+#[path = "cluster_text_tests.rs"]
+mod cluster_text_tests;

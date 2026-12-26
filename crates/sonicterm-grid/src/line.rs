@@ -23,19 +23,13 @@
 //! hashing and debug output that ignore the form, so callers never see which
 //! form a row is in.
 
-use sonicterm_types::cell::{Cell, CellFlags, FatAttributes};
+use sonicterm_types::cell::{Cell, CellFlags};
 
 const MIN_EXACT_HALF_COMPACTION_ITEMS: usize = 1024;
 /// Fill columns a trimmed row must leave; one would save nothing over storing it.
 const MIN_TRIMMED_FILL_COLUMNS: usize = 2;
 /// Bytes a trim must save; smaller rows keep their plain form.
 const MIN_TRIM_SAVING_BYTES: usize = 256;
-
-#[cfg(test)]
-thread_local! {
-    // Count the cells an eject reads to find a row's blank end, apart from concurrent tests.
-    static FILL_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
 
 fn shrink_vec_if_excessive<T>(items: &mut Vec<T>) {
     let len = items.len();
@@ -61,8 +55,15 @@ pub use line_packed::PackedRow;
 
 #[path = "line_tail.rs"]
 mod line_tail;
-pub(crate) use line_tail::MAX_LINE_CONTENT_SEQ;
 use line_tail::{uniform_before, StampedStorage};
+pub(crate) use line_tail::{Facts, MAX_LINE_CONTENT_SEQ};
+
+#[path = "line_fill.rs"]
+mod line_fill;
+#[cfg(test)]
+pub(crate) use line_fill::FILL_COMPARISONS;
+use line_fill::{count_comparison, take_trimmed};
+pub(crate) use line_fill::{fill_to, refill_prefix, same_as_fill, stamp_cell};
 
 /// Storage for a row of cells.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,26 +89,16 @@ pub enum LineStorage {
     },
 }
 
-/// The part of a trimmed row's stored `cells` that `[start, end)` covers, its fill, and how many
-/// fill columns of the window lie past the prefix. `end` must not exceed the logical width.
-/// Whether `cell` equals `fill`, deciding on the plain fields when neither carries a rare-attribute box.
-///
-/// Equal to `cell == fill`, but the eject scans call it on every trailing blank of a history row, and
-/// the derived comparison is not inlined across crates because it may compare the boxed attributes.
-#[inline]
-pub(crate) fn same_as_fill(cell: &Cell, fill: &Cell) -> bool {
-    #[cfg(test)]
-    FILL_COMPARISONS.set(FILL_COMPARISONS.get() + 1);
-    if !cell.has_fat() && !fill.has_fat() {
-        // When: neither cell has rare attributes, the plain fields decide equality.
-        return cell.ch == fill.ch
-            && cell.fg == fill.fg
-            && cell.bg == fill.bg
-            && cell.flags == fill.flags;
-    }
-    cell == fill
+/// What a row leaving the screen handed back when it was stored compactly.
+pub(crate) struct Ejected {
+    /// The row's buffer, holding only copies of its fill.
+    pub(crate) cells: Vec<Cell>,
+    /// Whether the compact form needed a new buffer.
+    pub(crate) allocated: bool,
 }
 
+/// The part of a trimmed row's stored `cells` that `[start, end)` covers, its fill, and how many
+/// fill columns of the window lie past the prefix. `end` must not exceed the logical width.
 fn trimmed_window(cells: &[Cell], start: usize, end: usize) -> (&[Cell], &Cell, usize) {
     let stored = cells.len() - 1;
     let prefix = &cells[start.min(stored)..end.min(stored)];
@@ -196,7 +187,9 @@ impl Eq for Line {}
 impl Line {
     /// Build a flat line of `len` clones of `fill`.
     pub fn flat_filled(len: usize, fill: Cell) -> Self {
-        Self::from_uniform(vec![fill; len])
+        let mut cells = Vec::with_capacity(len);
+        fill_to(&mut cells, len, fill);
+        Self::from_uniform(cells)
     }
 
     /// Build directly from a `Vec<Cell>` in flat form.
@@ -270,6 +263,10 @@ impl Line {
     /// [`Self::approx_capacity_byte_size`] rather than folded into it because
     /// that function is `capacity`-based and O(1); this one walks the row.
     pub fn fat_attribute_bytes(&self) -> usize {
+        if self.row.unboxed() {
+            // When: the row is known to be unboxed, no cell needs reading.
+            return 0;
+        }
         self.row.storage().fat_attribute_bytes()
     }
 
@@ -278,10 +275,13 @@ impl Line {
         match self.row.storage_mut() {
             LineStorage::Flat(cells) | LineStorage::Trimmed { cells, .. } => cells.shrink_to_fit(),
             LineStorage::Cluster(clusters) => clusters.shrink_to_fit(),
-            LineStorage::Packed { .. } => {
-                // When: Packed uses boxed slices, it has no spare capacity to reclaim.
-            }
+            LineStorage::Packed { row, .. } => row.shrink_to_fit(),
         }
+    }
+
+    /// Whether the row is already stored as byte codes.
+    pub(crate) fn packed(&self) -> bool {
+        matches!(self.row.storage(), LineStorage::Packed { .. })
     }
 
     /// Returns `true` if the line is currently in cluster form.
@@ -306,9 +306,21 @@ impl Line {
         self.trim_releasing(false)
     }
 
-    /// Compact an unpinned eject, returning its full-capacity buffer with only fill copies left.
-    pub(crate) fn compact_for_history(&mut self) -> Option<Vec<Cell>> {
-        self.compress_uniform(true).or_else(|| self.trim_releasing(true))
+    /// Compact an unpinned eject, reusing `spare`'s buffers when they fit, and return its
+    /// full-capacity buffer with only fill copies left.
+    pub(crate) fn compact_for_history(
+        &mut self,
+        spare: &mut Option<LineStorage>,
+    ) -> Option<Ejected> {
+        self.pack_for_history(spare).or_else(|| {
+            let cells = self.compress_uniform(true).or_else(|| self.trim_releasing(true))?;
+            Some(Ejected { cells, allocated: true })
+        })
+    }
+
+    /// See [`StampedStorage::take_emptied`].
+    pub(crate) fn take_emptied(&mut self) -> LineStorage {
+        self.row.take_emptied()
     }
 
     fn trim_releasing(&mut self, allow_runs: bool) -> Option<Vec<Cell>> {
@@ -336,6 +348,7 @@ impl Line {
             // When: `fill_columns` is under two or `saving` is under a quarter of the row or 256 bytes, keep `Flat`.
             return None;
         }
+        let unboxed = self.row.unboxed();
         let cells = self.as_vec_mut();
         let runs = if allow_runs {
             history_runs(cells, stored)
@@ -347,23 +360,15 @@ impl Line {
             LineStorage::Cluster(runs)
         } else {
             // When: runs are disabled or unprofitable, move the prefix and one fill into the trim.
-            let mut trimmed = Vec::with_capacity(stored + 1);
-            let fill = cells.pop()?;
-            if stored <= cells.len() - stored {
-                // Each removed prefix cell can be replaced by an equal tail copy. Taking
-                // them in ascending order preserves the prefix without sliding the fill.
-                for column in 0..stored {
-                    trimmed.push(cells.swap_remove(column));
-                }
-            } else {
-                // When: stored exceeds the remaining fill, the tail cannot cover the prefix.
-                trimmed.extend(cells.drain(..stored));
-            }
-            trimmed.push(fill);
-            LineStorage::Trimmed { cells: trimmed, len: row_len }
+            LineStorage::Trimmed { cells: take_trimmed(cells, stored)?, len: row_len }
         };
         let released = std::mem::take(cells);
-        *self.row.storage_mut() = storage;
+        if unboxed {
+            self.row.set_unboxed_storage(storage);
+        } else {
+            // When: unboxed is unknown, some cell may own rare attributes.
+            *self.row.storage_mut() = storage;
+        }
         Some(released)
     }
 
@@ -454,13 +459,36 @@ impl Line {
                 return;
             }
         }
-        for slot in self.cells_mut(start, end) {
-            *slot = cell.clone();
+        if self.row.unboxed()
+            && !cell.has_fat()
+            && matches!(self.row.storage(), LineStorage::Flat(_))
+        {
+            // Columns in the row's blank end that already repeat `cell` need no write.
+            let tail = self.row.tail_start().max(start);
+            let blank_end = end == len && tail < len && self.get(len - 1) == Some(&cell);
+            let (cells, facts) = self.row.run_cells_mut(start, if blank_end { tail } else { end });
+            for slot in cells {
+                stamp_cell(slot, &cell);
+            }
+            self.row.restore_facts(facts, start, end, line_packed::plain_ascii(&cell));
+        } else {
+            // When: the row is not known to be unboxed, each cell drops what it owns.
+            for slot in self.cells_mut(start, end) {
+                *slot = cell.clone();
+            }
         }
-        if end == len {
-            // the fill reaches the last column, so it is the row's blank end from `start` on.
+        if start == 0 && end == len {
+            // The fill replaced every cell, so all that is known follows from it.
+            self.row.set_uniform();
+        } else if end == len {
+            // When: `end` is the row's length, the fill is its blank end from `start` on.
             self.row.set_tail(start);
         }
+    }
+
+    /// Fill every cell with `cell`.
+    pub(crate) fn fill_all(&mut self, cell: Cell) {
+        self.fill_range(0, self.len(), cell);
     }
 
     /// Borrow columns `[start, end)` for writing, expanding the row to flat first. Prefer this to
@@ -468,6 +496,54 @@ impl Line {
     #[inline]
     pub(crate) fn cells_mut(&mut self, start: usize, end: usize) -> &mut [Cell] {
         self.row.cells_mut(start, end)
+    }
+
+    /// See [`StampedStorage::run_cells_mut`].
+    #[inline]
+    pub(crate) fn run_cells_mut(&mut self, start: usize, end: usize) -> (&mut [Cell], Facts) {
+        self.row.run_cells_mut(start, end)
+    }
+
+    /// See [`StampedStorage::restore_facts`].
+    #[inline]
+    pub(crate) fn restore_facts(&mut self, facts: Facts, start: usize, end: usize, plain: bool) {
+        self.row.restore_facts(facts, start, end, plain);
+    }
+
+    /// Store `cell` at `column`, keeping what is known about the rest of the row.
+    #[inline]
+    pub(crate) fn put(&mut self, column: usize, cell: Cell) {
+        self.row.put(column, cell);
+    }
+
+    /// Whether every cell is known to be plain ASCII in the default colors.
+    #[inline]
+    pub(crate) fn plain(&self) -> bool {
+        self.row.plain()
+    }
+
+    /// The column from which every cell is known to be the same; the row's length when unknown.
+    #[inline]
+    pub(crate) fn tail_start(&self) -> usize {
+        self.row.tail_start()
+    }
+
+    /// Blank an unpinned flat row in place when its known end already repeats `fill`, or return
+    /// false with nothing changed.
+    pub(crate) fn blank_in_place(&mut self, cols: usize, fill: &Cell) -> bool {
+        let tail = self.row.tail_start();
+        let reusable = self.row.unboxed()
+            && matches!(self.row.storage(), LineStorage::Flat(cells)
+                if cells.len() == cols && tail < cols && same_as_fill(&cells[cols - 1], fill));
+        if reusable {
+            // When: the row is reusable, only the columns before its blank end need the fill.
+            self.row.reset_stamp_keeping_unboxed();
+            let (cells, _) = self.row.run_cells_mut(0, cols);
+            // SAFETY: the row was unboxed, so no cell in it owns rare attributes.
+            unsafe { refill_prefix(cells, tail) };
+            self.row.set_uniform();
+        }
+        reusable
     }
 
     /// Force the storage to `Flat`. No-op if already flat. A trimmed row expands in its own
@@ -661,10 +737,10 @@ impl Line {
         }
         match self.row.storage_mut() {
             LineStorage::Flat(cells) => {
-                cells.resize(new_len, fill);
+                fill_to(cells, new_len, fill);
                 if cur == 0 {
                     // the row was empty, so the fill is all it holds.
-                    self.row.set_tail(0);
+                    self.row.set_uniform();
                 }
             }
             LineStorage::Cluster(clusters) => {

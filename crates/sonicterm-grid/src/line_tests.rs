@@ -371,7 +371,10 @@ fn cold_history_eject_preserves_a_single_rich_cell_and_its_buffer() {
     let mut line = Line::from_flat(cells);
     line.set_content_seq(41);
     line.set_soft_wrapped_from_previous(true);
-    let released = line.compact_for_history().expect("uniform singleton");
+    let released = line
+        .compact_for_history(&mut None)
+        .map(|ejected| ejected.cells)
+        .expect("uniform singleton");
     assert_eq!(released.as_ptr(), buffer);
     assert!(released.capacity() >= 1);
     drop(released);
@@ -392,7 +395,7 @@ fn compress_releasing_and_history_leave_mixed_rich_cells_intact() {
     let mut line = original.clone();
     assert!(line.compress_releasing().is_none());
     assert_eq!(line, original);
-    assert!(line.compact_for_history().is_none());
+    assert!(line.compact_for_history(&mut None).map(|ejected| ejected.cells).is_none());
     assert!(line.storage().is_flat());
     assert_eq!(line, original);
 }
@@ -847,7 +850,7 @@ fn trimmed_accounting_counts_stored_cells_and_one_fill() {
     let mut linked_fill = blank();
     linked_fill.set_hyperlink(Some(HyperlinkId(3)));
     let mut line = Line::from_flat(padded(text_cells(&"t".repeat(40)), linked_fill, 200));
-    let fat = std::mem::size_of::<FatAttributes>();
+    let fat = std::mem::size_of::<sonicterm_types::FatAttributes>();
     assert_eq!(line.fat_attribute_bytes(), 160 * fat);
     assert!(line.try_trim().is_some());
     let LineStorage::Trimmed { cells, .. } = line.storage() else { panic!("trims") };
@@ -930,7 +933,10 @@ fn short_history_prefix_keeps_interior_fill_cells_in_place() {
         let address = |cell: &Cell| cell.extras().unwrap().as_ptr();
         let interior: Vec<_> = cells[prefix..128 - prefix - 1].iter().map(address).collect();
         let mut line = Line::from_flat(cells);
-        let released = line.compact_for_history().expect("profitable trim");
+        let released = line
+            .compact_for_history(&mut None)
+            .map(|ejected| ejected.cells)
+            .expect("profitable trim");
         assert!(line.iter().eq(original.iter()));
         assert_eq!(released.as_ptr(), buffer);
         assert_eq!(released.len(), 128 - prefix - 1);

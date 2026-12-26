@@ -76,8 +76,9 @@ the target.
 
 On supported 64-bit targets, `size_of::<Cell>() = 24 B`. The character, colors
 and flags are inline. Plain text needs no per-cell allocation. A link, combining
-text or special underline uses one optional attribute box; the combining text
-also owns its bytes. This keeps flat rows directly mutable, including independent
+text or special underline uses one optional attribute box. Combining text of at
+most 22 UTF-8 bytes is stored inside the box; a longer cluster has its own
+allocation. This keeps flat rows directly mutable, including independent
 borrows of the character and flags.
 
 A 16-byte inline slot reduces plain-row storage but moves common fields into the
@@ -112,34 +113,49 @@ row's uniform blank end is remembered, the check reads the text and not the
 blank columns of a wide window.
 Raw viewport captures and search loans do not request it.
 
-Each viewport slot packs the displayed row's 55-bit content stamp and a dirty
+Each viewport slot packs the displayed row's 46-bit content stamp and a dirty
 bit into one 64-bit integer. The dirty bit and a separate 64-bit dirty stamp refer to the
 live row at the same index, even when it is offscreen. The shared line keeps
 its own soft-wrap flag.
 
-An unpinned row can compact as it scrolls into history. If every cell is identical,
-the grid moves one cell into a single run without cloning its rare attributes or
-combining text. The original buffer keeps its capacity for the next row. For other
-rows the grid first checks whether trimming the repeated tail (the fill) saves at
-least 256 B and a quarter of the inline cell storage. The fill must span at least
-two columns and cannot be half of a wide character. A trimmed row stores the
-prefix, one fill cell and the width. When the remaining fill can replace the
-entire prefix, the grid moves the prefix into history in order and takes cells
-from the end to fill the gaps, leaving the intervening cells in place.
+An unpinned row compacts as it scrolls into history. It takes the first of these
+forms that applies:
 
-A flat row remembers a column, to the next multiple of 16, from which every cell is the
-same, so finding the fill reads the row's text and not the blank columns of a wide
-window. New blank rows and erases to the end of a line set it, writes to named columns
-move it past them, and any other change forgets it, after which the whole row is read.
-It shares the 64-bit word that holds the row's content stamp and soft-wrap mark, so
-stored rows are no larger.
+- **Packed text.** The row starts and ends in the default colors without
+  attributes, and is mostly plain. Each stored column is one byte. A code below
+  128 is that ASCII character; a higher code selects one of at most 64 other cells
+  kept with the row, such as a wide, styled or linked cell. The second halves of
+  plain wide characters share one entry. The last code repeats through the tail.
+  A row with other cells packs only when that is smaller than its cells.
+- **One run.** Every cell is identical, so one cell and a count are enough. The
+  cell moves; its rare attributes and combining text are not cloned.
+- **A trimmed prefix.** The row's end repeats one cell, the fill. The row keeps the
+  prefix, one fill cell and the width. This must save at least 256 B and a quarter
+  of the inline cell storage. The fill must span at least two columns and cannot be
+  half of a wide character.
+- **Two to four runs,** including the fill, in place of a trimmed prefix. They must
+  save another 256 B and at least a quarter of the trimmed row's bytes. Both costs
+  include rare attributes and combining text. Different link IDs or styles break a
+  run even when the letters look alike.
 
-If the entire row fits in two to four runs including the fill, the grid stores
-runs instead only when they save another 256 B and at least a quarter of the
-trimmed row's bytes. Both costs include rare attributes and combining text.
-Different link IDs or styles break a run even when the letters look alike.
-The grid moves one cell per run without allocating a trial buffer. Readers can
-borrow either form without expanding the row.
+Any other row keeps its cells. The grid moves cells into the new form without
+cloning them or allocating a trial buffer. The original buffer, left with only copies
+of the fill, becomes the next blank row at the bottom of the screen. Readers borrow
+every form without expanding the row.
+
+A flat row remembers three facts about its cells:
+
+- a column from which every cell is the same, so finding the fill reads the row's
+  text and not the blank columns of a wide window;
+- a column before which every cell is plain ASCII in the default colors, so those
+  cells need no comparison;
+- whether no cell owns a rare-attribute box, so the row is priced, refilled and
+  freed without visiting its cells.
+
+Both columns are kept in steps of 16. A blank row starts with all three, and an erase to
+the end of a line sets the first. Each write keeps what still holds. Any other change
+forgets them, after which the whole row is read. They share the 64-bit word that holds the
+row's content stamp and soft-wrap mark, so stored rows are no larger.
 
 When a trimmed row widens, matching padding changes only its width. With different
 padding, a prefix of at most six cells can become at most eight runs including the
@@ -148,13 +164,20 @@ the widened flat row's inline bytes, excluding rare attributes and combining tex
 Otherwise the grid expands the row to exactly the new width. A row already stored
 as runs can extend its last run or append a new one.
 
-Scrolling unpinned rows reuses released buffers and allocates at most one row
-buffer per row. Recycling a pinned row allocates a blank buffer instead of
-copying discarded cells.
+Scrolling allocates at most one row buffer per row; a packed row's parts count as
+one. When history is full, the grid evicts its oldest row first. The arriving packed
+row then reuses that row's buffers if they fit without much waste, and is charged
+their full capacity. A row that a view still reads keeps its buffers. Recycling a
+pinned row allocates a blank buffer instead of copying discarded cells.
 
-After each VT batch the grid considers up to 64 cold rows, oldest first. The
-newest 256 keep their eject form. A FIFO cursor skips rows already considered,
-including rows still held by a view. Plain ASCII with default attributes uses
+After each VT batch the grid considers up to 64 cold rows, oldest first. If more than
+32 rows arrived since the last pass, it considers only 8, because a flood evicts most
+rows before anything reads them. After a batch over 1 KiB, the VT worker finishes the
+work once output pauses for 50 ms: it packs block after block of 64 rows, releases the
+parser lock between blocks, and stops when new output arrives. The
+newest 256 rows keep their eject form. A FIFO cursor skips rows already considered,
+including rows still held by a view. Rows packed as they left the screen need no more
+work. Plain ASCII with default attributes uses
 literal bytes and a static table of 128 cells, with no per-row palette. Changing
 fixed-width counters then costs no extra dictionary entries. Other profitable
 flat or trimmed rows get a dictionary of up to 255 distinct styled cells. One byte per stored
@@ -427,6 +450,8 @@ Renderer memory is separate because it is window-owned rather than pane-owned:
   wgpu sync it follows the vertex buffer's rule using the largest staged write.
   Coverage bytes borrowed directly from the atlas count toward uploaded bytes,
   not staging use. A covered-window trim releases the lists and staging buffers.
+  On an Apple silicon Mac, a sync also gathers its tiles in one temporary list. The
+  list is freed when the sync ends and is not reported.
   The item count is 1 while the vertex buffer holds an allocation, otherwise 0.
   Dropping the renderer frees all of them. The class's 34.5 MiB upload envelope
   allows two 16 MiB staging buffers plus 2.5 MiB for rect capacity during sync
@@ -577,10 +602,14 @@ memory sample, every 30 s, and each pane's `InlineMediaRetained` charge is
 unchanged.
 
 Font files are not a counted class. Ordinary fonts stream from disk and are not
-held whole. A font with an `SVG `, `COLR` or `hvgl` table is held whole once, in a
-shared heap buffer, while any FreeType face or HarfBuzz blob uses it; faces and
+held whole. A font with an `SVG `, `COLR` or `hvgl` table is opened whole once, as one
+shared buffer, while any FreeType face or HarfBuzz blob uses it; faces and
 blobs on it share that buffer instead of FreeType copying those tables per face.
-Like any font bytes, the buffer lands in `DIFFERENCE`. See
+On macOS a buffer of at least 1 MiB is mapped from the file. A font under `/System`
+is mapped directly. Any other font is mapped from a private copy-on-write clone that no
+path names, so a later change to the font cannot reach it. The kernel reads a mapping's pages
+as needed and can drop them again. Every other buffer, including one whose font
+cannot be cloned or mapped, is heap memory and lands in `DIFFERENCE`. See
 [Rendering and Fonts](Rendering-and-Fonts).
 
 ### Graphics memory
@@ -593,9 +622,12 @@ by class: the surface (width x height x bytes per pixel x drawable count), the
 retained frame texture, the glyph atlas texture, the image atlas texture, and
 the present pipeline's vertex, index and uniform buffers. The uniform buffer
 remains allocated when the pipeline reuses its projection. Skipping a queue
-write does not change the requested bytes. The counter-enabled upload slices use
+write does not change the requested bytes. On an Apple silicon Mac the vertex figure
+is the sum of the window's mapped vertex buffers, updated after each submission
+(see [below](#driver-held-memory-while-presenting)).
+On other devices the counter-enabled upload slices use
 existing vertex capacity. Each active buffer has at most three leases sharing a
-busy mask. A callback retains only that mask, not the buffer. Queue writes still
+busy mask. A callback retains only that mask, not the buffer. Queue writes
 use wgpu staging; these counters do not measure physical residency.
 The ledger is updated where those
 resources are created, rebuilt, resized, trimmed and dropped, so a
@@ -622,8 +654,8 @@ history stays in the log.
 These are **requests**. The driver decides physical residency: it may pad,
 compress, defer the release of a dropped resource, or keep drawables in the
 compositor. The ledger does not count the legacy text and quad pipelines' instance
-buffers, which no renderer builds in production, or the test-only frame readback
-buffer.
+buffers, which no renderer builds in production, the temporary buffers of a painted
+atlas upload, or the test-only frame readback buffer.
 
 **What Metal has allocated.** On macOS, the Memory Usage report shows
 `metal_current_allocated_bytes` when the app's shared wgpu device can report
@@ -655,58 +687,34 @@ in it.
 
 #### Driver-held memory while presenting
 
-On Metal, the driver holds graphics memory while frames are being presented.
-The figures below are local, diagnostic readings of `footprint`'s "Owned
-physical footprint (unmapped) (graphics)" on one Apple M3 Pro host. The probe
-rows come from a standalone wgpu 30.0.1 probe at 1600x1280 px, Fifo, frame
-latency 2. The SonicTerm rows come from SonicTerm at 80x40 with a scratch
-config:
+On Metal, the driver holds graphics memory for the process while frames are being
+presented, and releases it some time after presentation stops. It keeps a much
+larger pool when frames record any copy command, however small. Queue writes to a
+buffer or a texture are copies; drawing is not.
 
-| While presenting | Graphics |
-| --- | --- |
-| Clear and present only (probe) | about 107 MB |
-| Any frame that records a buffer copy (`queue.write_buffer` or `copy_buffer_to_buffer`, any size; even one 1 KB copy per second) (probe) | about 180 MB |
-| SonicTerm drawing at 80x40, scratch config | about 220 MB |
-| SonicTerm idle window, no presentation | 28 MB |
-| Probe, 5 s after presentation stops | under 4 MB |
+On an Apple silicon Mac the CPU and the GPU share memory, so an ordinary frame
+records no copy (`crates/sonicterm-gpu/src/mapped_upload.rs`):
 
-SonicTerm can draw without a vertex upload when all slots match. This does not
-rule out other copies. The probe's memory had been released when it was read
-5 s after presentation stopped; how soon it is released is not measured.
-Whether the higher figure persists after the last copy while presentation
-continues is also not measured. On this host, frame latency 1 and fewer warm
-spares did not reduce it, and hidden warm spares cost no physical graphics
-memory. A frame path that records no copy at all (vertex data written into
-mapped buffers the draw reads) stayed at the clear-only figure in the probe,
-but only while no frame copied: new glyphs (atlas writes), buffer growth or a
-fallback bring the copy back. SonicTerm does not use such a path.
+- **Vertices.** Each frame writes all its vertices into a mapped buffer that the GPU
+  is not reading, and draws from it. A window keeps at most three of these buffers
+  between frames. Each is sized to a frame, with a quarter to spare, in steps of
+  64 KiB. The next frame drops a buffer far larger than it needs.
+- **Indices and projection.** When they change, a new buffer is created with its
+  contents.
+- **Glyph and image tiles.** A render pass paints the new tiles into the atlas texture
+  from mapped buffers that are freed afterwards.
 
-The figure is held once for the shared device, not once per window. Every
-window shares one device and queue, so these readings cannot tell a per-process
-cost from a per-device one. In a release build at scale 2, each window's shell
-printed a line every 50 ms (952x905 pt windows, `footprint` read after 45 s):
+This needs a device that can draw from mapped buffers. Every other device, including
+an Intel Mac, uses queue writes. An MCP screenshot still records a copy, because it reads the
+frame back.
 
-| Windows presenting | Graphics | Change |
-| --- | --- | --- |
-| 1 | 246 MB | — |
-| 2 | 272 MB | +26 MB |
-| 4 | 322 MB | +76 MB, about 25 MB per window |
-
-Each added window brings its own frame texture, GPU glyph atlas and present
-buffers, not another copy of the presenting cost. One window that printed for
-20 s and then went quiet read 221 MB while printing and 29 MB in every later
-sample, from about 10 s to 100 s after its output stopped; when it is released
-within those first 10 s is not measured. With frame latency 1 instead of 2 the
-same window read 221 MB, and its total footprint 309 MB against 310 MB, so
-frame latency changed only the drawable limit, not this figure.
+Every window shares one device and queue. An added window brings its own frame
+texture, atlas textures and present buffers.
 
 The Memory Usage report's `GPU (OS)` row and the `graphics_os_*` snapshot
-fields read the kernel's per-task graphics ledgers, not the `footprint`
-category above. `GPU requested` shows only what SonicTerm asked for. The three
-are related diagnostic readings with different coverage, and their difference
-is not a measure of driver-held memory: on CI, `GPU (OS)` read 14.6-18.1 MB
-while `GPU requested` read 42-43 MB. CI's macOS runners are virtual machines
-and do not reproduce the driver-held figures above.
+fields read the kernel's per-task graphics ledgers. `GPU requested` shows only what
+SonicTerm asked for. The two have different coverage, and their difference
+does not measure driver-held memory.
 
 ### Aggregate snapshot
 
@@ -869,7 +877,7 @@ Backend-only occlusion never starts the 30 s count.
 
 The trim releases, inside the device gate: the retained frame texture, down to
 1×1 on the GPU presenter (the software presenter's is already 1×1); both present
-buffers, back to their initial 4,096 quads, and the vertex scratch; the row
+buffers, back to their initial 4,096 quads (mapped vertex buffers are all dropped), and the vertex scratch; the row
 glyph, row quad and row ink caches; both atlas uploads' staging buffers and rect
 lists; the held frame scratch (a lent one is dropped when its lease returns);
 the chrome title and run tables, keeping the palette; and a promoted image atlas
@@ -909,7 +917,8 @@ removed, as request sizes, not residency, and outside the total.
 While a window is visible, the present buffers shrink too: at the end of each
 600-draw window, empty draws included, if their capacity exceeds four times that window's peak use
 and the initial 4,096 quads, both are recreated at twice the peak rounded up to
-a power of two, never below 4,096 quads.
+a power of two, never below 4,096 quads. On an Apple silicon Mac this resizes the index
+buffer and drops the mapped vertex buffers, which also follow each frame's size.
 
 ### Detailed retention and reclamation
 
@@ -1081,8 +1090,10 @@ nonadjacent counts, reused launches, mismatches or a non-`ok` reading give
 | OS footprint, peak, threads and child-process walk | `crates/sonicterm-logging/src/process_report.rs` |
 | OS graphics figure (macOS kernel ledgers, Windows DXGI usage) | `crates/sonicterm-logging/src/graphics_memory.rs` |
 | Per-renderer requested GPU bytes by class | `crates/sonicterm-gpu/src/graphics_ledger.rs` |
+| Uploads without copies | `crates/sonicterm-gpu/src/mapped_upload.rs` |
 | Inline-media limits | `crates/sonicterm-app/src/app/media.rs` |
 | Grid and hyperlink limits | `crates/sonicterm-grid/src/{grid,hyperlink}.rs` |
+| Row forms, what a row remembers, history packing | `crates/sonicterm-grid/src/{line,line_tail,line_packed,history}.rs` |
 | Parser capture limits | `crates/sonicterm-vt/src/vt.rs`, `crates/sonicterm-vt/src/vt/staging.rs` |
 | PTY queue limits | `crates/sonicterm-io/src/pty.rs` |
 | Renderer retention and allocator report | `crates/sonicterm-gpu/src/core.rs` |

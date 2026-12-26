@@ -1,12 +1,14 @@
-//! Selection, search and URL detection read trimmed history rows exactly as they read flat ones.
+//! Selection, search and URL detection read compact history rows exactly as they read flat ones.
 //!
-//! The grid stores short rows that scroll into history trimmed: their cells up to the last one
-//! that differs from the fill, then the fill once. These tests build a 200-column history from
-//! 1,000 known short rows and check every consumer against the text the generator wrote.
+//! The grid packs a mostly plain row that scrolls into history, one byte for each column. It trims a
+//! short row whose fill is coloured: its cells up to the last one that differs from the fill, then
+//! the fill once. These tests build a 200-column history of both kinds from 1,000 known short rows
+//! and check every consumer against the text the generator wrote.
 
 #![warn(clippy::min_ident_chars)]
 
 use sonicterm_grid::grid::{Cell, CellFlags, Color, Grid};
+use sonicterm_grid::line::LineStorage;
 use sonicterm_ui::search::{find_in_grid, find_regex_in_grid};
 use sonicterm_ui::selection::Selection;
 
@@ -65,17 +67,17 @@ fn history_row_text(grid: &Grid, row: usize) -> String {
         .collect()
 }
 
-/// The history is stored trimmed (at least 900 rows) and retains at most half its flat figure,
-/// so every check below reads trimmed rows.
+/// Every history row is stored compactly, the coloured prompts trimmed and the rest packed, and the
+/// history retains at most half its flat figure, so every check below reads both forms.
 #[test]
-fn the_history_is_stored_trimmed() {
+fn the_history_is_stored_packed_and_trimmed() {
     let grid = grid_with_known_history();
     assert_eq!(grid.scrollback_len(), HISTORY_ROWS);
-    assert!(
-        grid.scrollback_trimmed_rows() >= 900,
-        "{} rows trimmed",
-        grid.scrollback_trimmed_rows()
-    );
+    for (row, line) in grid.scrollback_iter().enumerate() {
+        let coloured = line_at_history_row(row) % 5 == 4;
+        assert_eq!(line.is_trimmed(), coloured, "history row {row}");
+        assert_eq!(matches!(line.storage(), LineStorage::Packed { .. }), !coloured, "row {row}");
+    }
     let flat_bytes = HISTORY_ROWS * usize::from(COLS) * std::mem::size_of::<Cell>();
     let history_bytes = grid.retained_amount_by_region().history.bytes;
     assert!(history_bytes * 2 <= flat_bytes, "history {history_bytes} against flat {flat_bytes}");

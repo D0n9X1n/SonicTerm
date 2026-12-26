@@ -500,11 +500,11 @@ pub(super) fn hardwrap_lines(
 pub(super) const HARDWRAP_HEAD: &str = "* Done: #1349 (";
 pub(super) const LONG_URI: &str = "https://example.com/aaaaaaaaaa/bbbbbbbbbb/cccccccccc/dddddddddd";
 
-/// Lines written into the trimmed-history grid; history keeps the last 1,000 that scrolled out.
-pub(super) const TRIMMED_HISTORY_LINES: usize = 1_100;
+/// Lines written into the compact-history grid; history keeps the last 1,000 that scrolled out.
+pub(super) const COMPACT_HISTORY_LINES: usize = 1_100;
 
 /// Generated line `line`: words, CJK wide pairs, a URL, a path, or a prompt with a coloured tail.
-pub(super) fn trimmed_history_line(line: usize) -> String {
+pub(super) fn compact_history_line(line: usize) -> String {
     match line % 5 {
         0 => format!("alpha beta {line} gamma"),
         1 => format!("中文{line}字"),
@@ -514,13 +514,22 @@ pub(super) fn trimmed_history_line(line: usize) -> String {
     }
 }
 
-/// A 200x24 grid whose 1,000 history rows are the generated short lines, stored trimmed.
-pub(super) fn grid_with_trimmed_history() -> Grid {
+/// Whether generated line `line` starts in a style, which stores its history row trimmed. The
+/// others start in the default style and are packed.
+pub(super) fn compact_history_line_is_styled(line: usize) -> bool {
+    line / 5 % 2 == 1
+}
+
+/// A 200x24 grid whose 1,000 history rows are the generated short lines: five lines in the default
+/// style, then five in a colour, so every kind of line is stored both packed and trimmed.
+pub(super) fn grid_with_compact_history() -> Grid {
     let coloured = Cell::plain(' ', Color::Default, Color::Indexed(4), CellFlags::empty());
     let mut grid = Grid::new(200, 24);
-    for line in 0..TRIMMED_HISTORY_LINES {
-        for character in trimmed_history_line(line).chars() {
-            grid.put_char(character, Color::Default, Color::Default, CellFlags::empty());
+    for line in 0..COMPACT_HISTORY_LINES {
+        let foreground =
+            if compact_history_line_is_styled(line) { Color::Indexed(2) } else { Color::Default };
+        for character in compact_history_line(line).chars() {
+            grid.put_char(character, foreground, Color::Default, CellFlags::empty());
         }
         if line % 5 == 4 {
             grid.erase_line_to_end_with(coloured.clone());

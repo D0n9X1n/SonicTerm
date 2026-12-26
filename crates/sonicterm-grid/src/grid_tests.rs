@@ -1,4 +1,5 @@
 use super::*;
+use crate::grid::grid_test_support::{is_packed, tinted};
 
 // A row mask is embedded in every partial receipt, including those retained between frames.
 #[cfg(target_pointer_width = "64")]
@@ -301,22 +302,26 @@ fn frozen_eject_and_eviction_share_instead_of_copying_a_grapheme() {
 
 #[test]
 fn frozen_compact_history_charges_each_shared_header_once_and_preserves_storage() {
-    // Eject before capturing to exercise packed and trimmed storage, not just flat rows.
-    let mut grid = Grid::new(80, 2);
-    grid.row_mut(1)[0].ch = 'q';
-    grid.scroll_up(2);
+    // Eject before capturing to exercise every compact form, not just flat rows.
+    let mut grid = Grid::new(80, 3);
+    grid.row_mut(0).fill_range(0, 80, tinted(' '));
+    grid.row_mut(1)[0] = tinted('q');
+    grid.row_mut(2)[0].ch = 'p';
+    grid.scroll_up(3);
     let before = grid.retained_amount().bytes;
     let payload = grid.scrollback_approx_bytes();
     let cluster = grid.freeze_row(0).unwrap();
     let trimmed = grid.freeze_row(1).unwrap();
-    assert!(cluster.is_clustered() && trimmed.is_trimmed());
+    let packed = grid.freeze_row(2).unwrap();
+    assert!(cluster.is_clustered() && trimmed.is_trimmed() && is_packed(&packed));
     assert!(std::sync::Arc::ptr_eq(&trimmed, &grid.freeze_row(1).unwrap()));
     let header = std::mem::size_of::<SharedLine>() + 2 * std::mem::size_of::<usize>();
-    assert_eq!(grid.retained_amount().bytes, before + 2 * header);
+    assert_eq!(grid.retained_amount().bytes, before + 3 * header);
     assert_eq!(grid.scrollback_approx_bytes(), payload);
     assert!(grid.scrollback.totals_match_rows());
-    grid.resize(80, 3);
+    grid.resize(80, 4);
     assert!(std::sync::Arc::ptr_eq(&trimmed, &grid.freeze_row(1).unwrap()));
+    assert!(std::sync::Arc::ptr_eq(&packed, &grid.freeze_row(2).unwrap()));
     grid.enter_alt_screen();
     assert_eq!(grid.retained_amount_by_region().total(), grid.retained_amount());
     grid.resize(40, 2);
@@ -326,6 +331,7 @@ fn frozen_compact_history_charges_each_shared_header_once_and_preserves_storage(
     grid.clear_scrollback();
     assert_eq!(grid.scrollback.totals(), crate::history::RowCost::default());
     assert_eq!((cluster.len(), trimmed.len(), trimmed[0].ch), (80, 80, 'q'));
+    assert_eq!((packed.len(), packed[0].ch, packed[79].ch), (80, 'p', ' '));
 }
 
 #[test]
@@ -440,7 +446,7 @@ fn frozen_view_clamps_to_live_and_promotes_only_displayed_rows() {
     assert_eq!(after_trim.budget_trimmed_at_clear(), grid.budget_trimmed_at_clear());
     assert_eq!(after_trim.scrollback_evicted(), grid.scrollback_evicted());
     assert_eq!(view.budget_trimmed_rows(), 0);
-    assert!(view.row_at_abs(790).unwrap().is_clustered());
+    assert!(is_packed(view.row_at_abs(790).unwrap()), "the view keeps the compact form");
 }
 
 #[test]

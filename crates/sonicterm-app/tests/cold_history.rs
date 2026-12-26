@@ -1,4 +1,5 @@
-//! Compare the parser's retained grid with the same ejections without batch maintenance.
+//! Compare the parser's retained grid with the same rows trimmed, and with the same ejections
+//! without batch maintenance.
 
 #![warn(clippy::min_ident_chars)]
 
@@ -6,7 +7,7 @@ use std::collections::HashSet;
 
 use sonicterm_grid::grid::{Cell, CellFlags, Color, Grid, UnderlineStyle};
 use sonicterm_grid::hyperlink::HyperlinkId;
-use sonicterm_grid::line::LineStorage;
+use sonicterm_grid::line::{Line, LineStorage};
 use sonicterm_render_model::kitty_placeholder::{decode_row, PlaceholderRun};
 use sonicterm_ui::search::{find_in_grid, find_regex_in_grid};
 use sonicterm_ui::selection::Selection;
@@ -27,9 +28,33 @@ fn check_heap(grid: &Grid, before: isize) -> usize {
     bytes
 }
 
-// SU on the full region calls the same scroll_up_with as the direct grid control.
-// Drop both parsers before measuring so only the two complete grid families count.
-fn corpus(lines: &[&str], through_parser: bool) -> (Grid, usize) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Path {
+    /// The smallest of flat, trimmed and run storage for each row, with no byte codes at all.
+    Runs,
+    /// What a row becomes as it leaves the screen, with no maintenance after it.
+    Eject,
+    /// The same ejections through the parser, which runs a cold pass after each batch.
+    Parser,
+}
+
+/// Store the flat `line` as whichever of a trim and any number of runs holds fewer bytes.
+fn store_without_codes(line: &mut Line) {
+    let mut runs = LineStorage::cluster_from_flat(line.as_flat_slice());
+    if let LineStorage::Cluster(clusters) = &mut runs {
+        clusters.shrink_to_fit();
+    }
+    drop(line.compress_releasing().or_else(|| line.try_trim()));
+    let bytes = runs.approx_capacity_byte_size() + runs.fat_attribute_bytes();
+    if bytes < line.approx_capacity_byte_size() + line.fat_attribute_bytes() {
+        let LineStorage::Cluster(clusters) = runs else { unreachable!("built as runs") };
+        *line = Line::from_clusters(clusters);
+    }
+}
+
+// SU on the full region calls the same scroll_up_with as the direct grid controls.
+// Drop the parsers before measuring so only the complete grid families count.
+fn corpus(lines: &[&str], path: Path) -> (Grid, usize) {
     let before = live();
     let mut parser =
         Parser::new_with_staging_pool(Grid::new(COLUMNS, ROWS), None, CaptureStagingPool::new());
@@ -37,9 +62,13 @@ fn corpus(lines: &[&str], through_parser: bool) -> (Grid, usize) {
     for start in (0..DEPTH).step_by(usize::from(ROWS)) {
         for row in 0..ROWS {
             write_row(parser.grid_mut(), row, lines[(start + usize::from(row)) % lines.len()]);
-            let _ = parser.grid_mut().row_mut(row);
+            // Take the same mutable borrow on every path so all content stamps match.
+            let line = parser.grid_mut().row_mut(row);
+            if path == Path::Runs {
+                store_without_codes(line);
+            }
         }
-        if through_parser {
+        if path == Path::Parser {
             let (taken, events, replies) = parser.advance_with_replies(b"\x1b[24S");
             assert_eq!(taken, 5);
             assert!(events.is_empty() && replies.is_empty());
@@ -56,15 +85,19 @@ fn corpus(lines: &[&str], through_parser: bool) -> (Grid, usize) {
     (grid, bytes)
 }
 
-/// The baseline includes all profitable eject runs and trims, not just flat cells. Read every
-/// column in both directions and keep the exact same stamps, geometry and header population.
+/// The baseline stores each row in its best runs or trim, not just flat cells. Read every column in
+/// both directions and keep the exact same stamps, geometry and header population. Packing at eject
+/// reaches the saving on its own, the cold pass never gives it back, and the hot rows keep the form
+/// the eject gave them.
 #[test]
 fn cold_history_equal_content_saves_a_fifth_including_indexes() {
     let mixed = [BUILD, SHELL, EDITOR].concat();
     for lines in [mixed.as_slice(), EDITOR, BUILD, SHELL] {
         let before = live();
-        let (direct, original) = corpus(lines, false);
-        let (cold, retained) = corpus(lines, true);
+        let (direct, original) = corpus(lines, Path::Runs);
+        let (eject, ejected) = corpus(lines, Path::Eject);
+        let (cold, retained) = corpus(lines, Path::Parser);
+        assert!(!direct.scrollback_iter().any(|row| row.storage().is_flat()));
         assert_eq!(cold.scrollback_capacity(), direct.scrollback_capacity());
         assert_eq!(cold.revision(), direct.revision());
         assert_eq!(cold.content_seq(), direct.content_seq());
@@ -75,6 +108,7 @@ fn cold_history_equal_content_saves_a_fifth_including_indexes() {
             let expected = direct.row_at_abs(index).unwrap();
             let actual = cold.row_at_abs(index).unwrap();
             assert_eq!(actual, expected, "row {index}");
+            assert_eq!(eject.row_at_abs(index), Some(expected), "ejected row {index}");
             assert_eq!(cold.row_content_seq_at_abs(index), direct.row_content_seq_at_abs(index));
             assert!(actual.get_range(1, 119).rev().eq(expected.get_range(1, 119).rev()));
             for (column, cell) in expected.iter().enumerate() {
@@ -84,14 +118,15 @@ fn cold_history_equal_content_saves_a_fifth_including_indexes() {
         assert_eq!(alloc_events(), reads, "borrowed scans cannot decode a row buffer");
         assert_eq!(
             cold.scrollback_row(DEPTH - 1).unwrap().storage(),
-            direct.scrollback_row(DEPTH - 1).unwrap().storage()
+            eject.scrollback_row(DEPTH - 1).unwrap().storage()
         );
         assert!(retained * 5 <= original * 4, "{retained} vs {original}");
-        drop((direct, cold));
+        assert!(retained <= ejected, "{retained} vs {ejected}");
+        drop((direct, eject, cold));
         assert_eq!(live(), before);
         // Print outside the measurement: stderr capture can allocate its own buffer.
         eprintln!(
-            "cold_history rows={DEPTH} first={:?} production={original} packed={retained}",
+            "cold_history rows={DEPTH} first={:?} runs={original} ejected={ejected} cold={retained}",
             lines[0]
         );
     }
@@ -102,7 +137,7 @@ fn cold_history_equal_content_saves_a_fifth_including_indexes() {
 #[test]
 fn cold_history_search_and_resize_stay_within_one_block() {
     let before = live();
-    let (mut grid, retained) = corpus(EDITOR, true);
+    let (mut grid, retained) = corpus(EDITOR, Path::Parser);
     let limit = 64 * usize::from(COLUMNS) * size_of::<Cell>();
     let start = live();
     PEAK.set(start);
@@ -118,10 +153,10 @@ fn cold_history_search_and_resize_stay_within_one_block() {
         assert_eq!((hit.col_start, hit.col_end), (17, 21));
     }
     drop((hits, regex));
-    assert!(
-        grid.scrollback_row(0).unwrap().approx_capacity_byte_size()
-            < grid.scrollback_row(DEPTH - EDITOR.len()).unwrap().approx_capacity_byte_size()
-    );
+    // The first row holds two dozen wide characters and still costs a fraction of its cells.
+    assert!(packed(&grid, 0));
+    let first_bytes = grid.scrollback_row(0).unwrap().approx_capacity_byte_size();
+    assert!(first_bytes * 2 < usize::from(COLUMNS) * size_of::<Cell>(), "{first_bytes} bytes");
     // The tail-only drag must not build even a transient full-history cache.
     let start = live();
     PEAK.set(start);
@@ -215,44 +250,54 @@ fn packed(grid: &Grid, index: usize) -> bool {
     matches!(grid.scrollback_row(index).unwrap().storage(), LineStorage::Packed { .. })
 }
 
-/// One SU creates three full cold blocks in one parser turn. Each pass must visit
-/// exactly the oldest remaining block, not the entire backlog or the same block twice.
+/// Write shell text whose first cell is colored. Such a row is trimmed as it leaves the screen, so
+/// it is packed only once a cold pass visits it.
+fn write_colored_start(grid: &mut Grid, row: u16) {
+    write_row(grid, row, SHELL[0]);
+    grid.row_mut(row)[0].fg = Color::Indexed(2);
+}
+
+/// One SU creates three full cold blocks in one parser turn. A turn that floods history packs only
+/// a few rows; each later pass must visit exactly the oldest remaining block, not the entire backlog
+/// or the same rows twice, and report whether any are left.
 #[test]
 fn cold_history_batch_cap_limits_one_parser_turn() {
     let mut grid = Grid::new(COLUMNS, 448);
     for row in 0..448 {
-        write_row(&mut grid, row, SHELL[0]);
+        write_colored_start(&mut grid, row);
     }
     let mut parser = Parser::new_with_staging_pool(grid, None, CaptureStagingPool::new());
     parser.advance(b"\x1b[448S");
     let grid = parser.grid_mut();
     assert_eq!(grid.scrollback_len(), 448);
-    for expected in [64, 128, 192, 192] {
+    for (expected, more_left) in [(8, true), (72, true), (136, false), (192, false), (192, false)] {
         for index in 0..448 {
             assert_eq!(packed(grid, index), index < expected, "cut {expected}, row {index}");
         }
-        grid.compact_cold_history();
+        assert_eq!(grid.compact_cold_history(), more_left, "after cut {expected}");
     }
 }
 
-/// All these rows are profitable and unpinned. Pin the entire hot suffix, not just its last row.
+/// All these rows are profitable and unpinned, and their colored start leaves them to the cold pass.
+/// Check the entire hot suffix, not just its last row.
 #[test]
 fn cold_history_hot_window_keeps_exactly_the_newest_256_rows() {
-    let (grid, _) = corpus(&SHELL[..1], true);
+    let (grid, _) = corpus(&BUILD[..1], Path::Parser);
     for index in 0..DEPTH {
         assert_eq!(packed(&grid, index), index < DEPTH - 256, "row {index}");
     }
 }
 
-/// Clusters around the only pinned candidate require no allocation. An eligible row
-/// just beyond this block proves the cursor actually crossed the pin without returning to it.
+/// The blank rows around the only pinned candidate are packed already and require no allocation. An
+/// eligible row just beyond this block proves the cursor actually crossed the pin without returning
+/// to it.
 #[test]
 fn cold_history_pinned_row_is_skipped_without_detach_or_copy() {
     let before = live();
     let mut grid = Grid::new(COLUMNS, 1);
     for index in 0..321 {
         if matches!(index, 31 | 64) {
-            write_row(&mut grid, 0, SHELL[0]);
+            write_colored_start(&mut grid, 0);
         }
         grid.scroll_up(1);
     }
