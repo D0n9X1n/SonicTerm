@@ -142,7 +142,7 @@ python3 scripts/local-gate.py
 | `window-owner` | `bash scripts/check-window-owner-registration.sh` | macOS, Windows, Linux | `local` | `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `workflow-supply-chain` | `bash scripts/check-workflow-supply-chain.sh` | macOS, Windows, Linux | `local` | `rust`, `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `macos-gate-custody` | `python3 scripts/local-gate_tests.py RunnerTests.test_a_zombie_only_group_kill_is_refused_on_macos_and_the_step_is_still_reaped` | macOS | `local` | `bash` | `macos-core` |
-| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/pane-snapshot.yml .github/workflows/perf-adjacent.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
+| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/pane-snapshot.yml .github/workflows/perf-adjacent.yml .github/workflows/terminal-comparison.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
 | `native-dependency-delta` | `python3 scripts/native-dependency-delta.py --with-tests` | macOS, Windows, Linux | `local` | `python`, `network` | `tooling` |
 | `cargo-deny` | `cargo deny --locked check` | macOS, Windows, Linux | `local` | `rust`, `cargo-deny` | `linux-core` |
 | `workspace-crates` | `bash scripts/check-workspace-crates.sh` | macOS, Windows, Linux | `local` | `rust`, `native`, `bash` | `macos-core`, `windows-tests-workspace`, `linux-core` |
@@ -393,7 +393,7 @@ a reproduction.
   was opened without them.
 - **Workflows use GitHub Actions platform limits without job or step
   `timeout-minutes` overrides.** This applies to CI, Performance comparison,
-  Pane snapshot comparison, Adjacent commit comparison, Release and Wiki publication.
+  Pane snapshot comparison, Adjacent commit comparison, Terminal comparison, Release and Wiki publication.
   Local and native process deadlines are independent and remain required. Scripts that capture child-process output must bound and reap the
   child process tree so timeout evidence and checksums survive. Keep the timeout
   policy tests green when adding or renaming workflow jobs and steps.
@@ -405,6 +405,9 @@ a reproduction.
   (`.github/workflows/perf-adjacent.yml`) on GitHub-hosted runners, never from a
   local comparison: a developer's input, focus changes and load invalidate runs
   or widen the noise.
+  - **Other terminals:** `Terminal comparison` (`.github/workflows/terminal-comparison.yml`)
+    compares a published release with other terminals on a Mac. Only a person starts it, and
+    only when asked; it is never pull-request evidence. See `wiki/Development-and-Release.md`.
   - **Adjacent commits:** Add `perf-adjacent` after selecting one exact first-parent
     pair in the same-repository PR body. Both sides use the PR head's harness.
     Require all seven shards and the aggregate in one attempt. This does not

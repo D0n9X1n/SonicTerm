@@ -47,7 +47,7 @@ python3 scripts/local-gate.py
 | `window-owner` | `bash scripts/check-window-owner-registration.sh` | macOS、Windows、Linux | `local` | `bash` | `tooling`、`windows-checks`、`linux-core` |
 | `workflow-supply-chain` | `bash scripts/check-workflow-supply-chain.sh` | macOS、Windows、Linux | `local` | `rust`、`bash` | `tooling`、`windows-checks`、`linux-core` |
 | `macos-gate-custody` | `python3 scripts/local-gate_tests.py RunnerTests.test_a_zombie_only_group_kill_is_refused_on_macos_and_the_step_is_still_reaped` | macOS | `local` | `bash` | `macos-core` |
-| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/pane-snapshot.yml .github/workflows/perf-adjacent.yml` | macOS、Windows、Linux | `local` | `actionlint` | `tooling` |
+| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/pane-snapshot.yml .github/workflows/perf-adjacent.yml .github/workflows/terminal-comparison.yml` | macOS、Windows、Linux | `local` | `actionlint` | `tooling` |
 | `native-dependency-delta` | `python3 scripts/native-dependency-delta.py --with-tests` | macOS、Windows、Linux | `local` | `python`、`network` | `tooling` |
 | `cargo-deny` | `cargo deny --locked check` | macOS、Windows、Linux | `local` | `rust`、`cargo-deny` | `linux-core` |
 | `workspace-crates` | `bash scripts/check-workspace-crates.sh` | macOS、Windows、Linux | `local` | `rust`、`native`、`bash` | `macos-core`、`windows-tests-workspace`、`linux-core` |
@@ -176,6 +176,42 @@ macOS 和 Windows 的六个任务使用 `full` 配置。Linux 在隔离的软件
 再次向原窗格输入。对照内容、提示符、注入、回显和原窗口延迟；结合 `pane_create_ms`
 查看 S2 与 `S2/spawn` 的覆盖率、p95 和 p99。空白帧更快或将工作移到输入阶段不算改进。
 汇总只查证据，不判断速度。
+
+### 与其他终端对比
+
+`scripts/terminal-compare.py`（需要 Python 3.10 或更高版本）在一台 Mac 上把 SonicTerm 与 Ghostty、kitty、Alacritty 和 WezTerm
+作对比。`fetch` 下载 `scripts/terminal-compare.json` 中固定的版本，SHA-256 不符就拒绝，并解包到一个
+空文件夹，不安装任何东西。`run` 依次打开每个终端，使用相同的网格、字体和请求的历史行数，在其中运行一个小程序。
+每一轮的先后顺序都会轮换。`report` 输出包含中位数与范围的 Markdown 表格。
+
+```bash
+python3 scripts/terminal-compare.py fetch --into /tmp/terminals
+python3 scripts/terminal-compare.py run --out /tmp/terminals.json \
+  --app SonicTerm=/Applications/SonicTerm.app --app Ghostty=/tmp/terminals/Ghostty.app
+python3 scripts/terminal-compare.py report /tmp/terminals.json
+```
+
+运行期间窗口会打开并获得焦点，因此结束前不要使用这台 Mac。工具只结束自己的程序所在的那个终端，绝不结束
+同一应用的其他窗口。被对比的终端可能写入各自的偏好设置和缓存文件。网格在任何时刻发生变化、没有回复或缺少 CPU 采样的
+运行会列为失败，不计入结果。文件缺少或重复某次运行时，`report` 会拒绝；某个终端没有任何有效运行时，它会失败。
+
+`Terminal comparison` 工作流（`.github/workflows/terminal-comparison.yml`）在 GitHub 托管的 Mac 上对已发布的
+版本执行同样的步骤。它只能由人手动启动：
+
+```bash
+gh workflow run terminal-comparison.yml -f release=v<version> -f sha256=<hash> -f blocks=10
+```
+
+该哈希是此版本 `mac-aarch64` DMG 的哈希，取自其 `SHA256SUMS.txt`。下载内容不符时会被拒绝。
+
+这些数字的含义：
+
+- 输出与回复时间在终端回答光标位置查询时结束。它包含读取和解释输出，不包含绘制，也没有按下任何按键。
+- CPU 时间和内存只属于终端自身的进程，不计入辅助进程和窗口服务器。
+- 每个终端都请求 8,000 行历史，在此网格下低于 SonicTerm 的单元格上限。Ghostty 按字节计数，因此给它 20 MB，
+  它可以保留更多行。
+- `screen` 场景在备用屏幕上原地重写各行，不统计帧数。
+- 结果只对该机器、这些版本和该设置成立。它不能作为 pull request 的证据；`Performance comparison` 才是。
 
 ### 运行对比
 

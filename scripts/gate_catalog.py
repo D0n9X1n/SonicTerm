@@ -119,7 +119,7 @@ STEPS = (
          ("macos",), 60, "local", ("bash",), ("macos-core",)),
     gate_model.Step("workflow-syntax", ("actionlint", "-shellcheck=", "-pyflakes=", ".github/workflows/ci.yml",
                              ".github/workflows/perf.yml", ".github/workflows/pane-snapshot.yml",
-                             ".github/workflows/perf-adjacent.yml"),
+                             ".github/workflows/perf-adjacent.yml", ".github/workflows/terminal-comparison.yml"),
          gate_model.HOSTS, 60, "local", ("actionlint",), ("tooling",)),
     # The vendored trees' delta from their pinned archives is platform independent, so CI runs it once, in
     # tooling; it downloads those archives, so it needs the network as cargo-deny does.

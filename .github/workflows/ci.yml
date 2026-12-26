@@ -56,7 +56,7 @@ jobs:
         run: bash scripts/install-pinned-tool.sh actionlint
 
       - name: Validate workflow syntax and contexts
-        run: actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/pane-snapshot.yml .github/workflows/perf-adjacent.yml
+        run: actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/pane-snapshot.yml .github/workflows/perf-adjacent.yml .github/workflows/terminal-comparison.yml
 
       # Downloads each vendored library's pinned archive and holds the tree's delta to its local_modifications.
       - name: Check vendored native trees against their upstream archives

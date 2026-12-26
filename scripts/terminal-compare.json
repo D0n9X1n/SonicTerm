@@ -1,0 +1,26 @@
+{
+  "Ghostty": {
+    "version": "1.4.0",
+    "url": "https://release.files.ghostty.org/1.4.0/Ghostty.dmg",
+    "sha256": "3a02075dbd24318d778426af41dee5507d53ecc4578ede96912ec9ce6d18d3e8",
+    "app": "Ghostty.app"
+  },
+  "kitty": {
+    "version": "0.51.1",
+    "url": "https://github.com/kovidgoyal/kitty/releases/download/v0.51.1/kitty-0.51.1.dmg",
+    "sha256": "7a1c492103d7e5ff825351bdda1833bdf6f95d33da9e1ae22e52f61cc5ec013e",
+    "app": "kitty.app"
+  },
+  "Alacritty": {
+    "version": "0.17.0",
+    "url": "https://github.com/alacritty/alacritty/releases/download/v0.17.0/Alacritty-v0.17.0.dmg",
+    "sha256": "ad8d7de35fb38e43184776cac6dfee05ca325caa0b6639a06a55e54e4b026620",
+    "app": "Alacritty.app"
+  },
+  "WezTerm": {
+    "version": "20240203",
+    "url": "https://github.com/wezterm/wezterm/releases/download/20240203-110809-5046fc22/WezTerm-macos-20240203-110809-5046fc22.zip",
+    "sha256": "e77388cad55f2e9da95a220a89206a6c58f865874a629b7c3ea3c162f5692224",
+    "app": "WezTerm-macos-20240203-110809-5046fc22/WezTerm.app"
+  }
+}
