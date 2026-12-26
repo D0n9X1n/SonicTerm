@@ -229,7 +229,7 @@ correctness, not only speed.
   row it does not emit keeps its pixels and its record. Ink records are committed only by a presented frame and trusted only for
   the absolute row and content stamp they were drawn from; a clean visible row
   of a still pane without one makes the frame `Full`, and a final damage that reaches a skipped
-  row's record reassembles the frame `Full` in the same call. This supersedes the
+  row's record reassembles the frame `Full` in the same call and repaints the whole surface. This supersedes the
   earlier rule that narrow damage needs `Full` assembly. Ink that can exceed a
   row's padded strip is also damaged by its recorded bounds: the glyphs a cursor recolors (previous and current
   record) and the tab-title glyphs (last presented and current). Both are kept

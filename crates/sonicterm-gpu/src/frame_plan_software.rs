@@ -120,9 +120,6 @@ impl FramePlan {
     pub(crate) fn abandon_software_edit(&mut self) {
         if self.software_damage.take().is_some() {
             self.force_full();
-            self.damage = self.surface;
-            self.damage_parts.clear();
-            self.damage_parts.push(self.surface);
         }
     }
 }

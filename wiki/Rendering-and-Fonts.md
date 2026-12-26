@@ -1219,7 +1219,8 @@ except in a scrolled pane, whose rows are all assembled. A changed row's glyphs 
 overhang its pane, so on the hardware path the damage also covers what each changed
 row last presented. After assembly the new ink of changed rows, the recolor and the tab-title widening can still grow the damage; if
 the final damage reaches the record of a row the frame did not assemble, the
-frame is assembled again as `Full` in the same render call and counted once in
+frame is assembled again as `Full` in the same render call, repaints the whole
+surface and is counted once in
 `partial_fallbacks`.
 
 A presented `Partial` frame acknowledges, per pane, only the dirty live rows

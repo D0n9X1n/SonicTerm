@@ -163,13 +163,21 @@ impl FramePlan {
 }
 
 impl FramePlan {
-    /// Turn a partial plan into the `Full` plan assembly falls back to: every row emitted and
-    /// every pane acknowledged whole. Its damage stays the composed rectangle, as a hardware
-    /// `Full` keeps it, and the reassembled frame counts as one full frame. The fallback itself is
-    /// counted where assembly consumes it, since the forced pass usually plans `Full` already.
+    /// Turn a plan into the whole repaint assembly falls back to: every row emitted, every pane
+    /// acknowledged whole and the whole surface damaged. The forced pass gathers no ink records, so
+    /// its composed damage could miss what a changed row drew before; with every row assembled,
+    /// repainting everything needs no such bound. The reassembled frame counts as one full frame,
+    /// and the fallback itself is counted where assembly consumes it.
     pub(crate) fn force_full(&mut self) {
-        if self.mode != RenderMode::Partial {
-            // When: `mode` is not Partial, every row is already emitted or none is presented.
+        if self.mode == RenderMode::Noop {
+            // When: `mode` is Noop, no row is presented and no damage is read.
+            return;
+        }
+        self.damage = self.surface;
+        self.damage_parts.clear();
+        self.damage_parts.push(self.surface);
+        if self.mode == RenderMode::Full {
+            // When: `mode` is already Full, every row is emitted and the frame is counted.
             return;
         }
         self.mode = RenderMode::Full;

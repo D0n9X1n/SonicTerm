@@ -84,14 +84,15 @@ impl Side {
                 padding: [0.0; 4],
                 ..fallback_facts()
             };
+            // Production gathers no records on the forced pass, so neither does this one.
+            let gathers = partial_ink_possible(fell_back, false, false, previous);
             let inputs = panes.iter().map(|pane| {
                 let top = pane.grid.scrollback_len() as u64;
-                let records =
-                    self.ink.valid_records(pane.id, pane.grid, top, pane.grid.rows(), Vec::new());
-                PaneMetadata {
-                    prior_ink: changed_ink(&self.ink, previous, pane, &records),
-                    ..pane_metadata(pane, records, Vec::new())
-                }
+                let rows = if gathers { pane.grid.rows() } else { 0 };
+                let records = self.ink.valid_records(pane.id, pane.grid, top, rows, Vec::new());
+                let prior_ink =
+                    gathers.then(|| changed_ink(&self.ink, previous, pane, &records)).flatten();
+                PaneMetadata { prior_ink, ..pane_metadata(pane, records, Vec::new()) }
             });
             let mut plan = FramePlan::build(facts, inputs, previous);
             if fell_back {
@@ -313,4 +314,33 @@ fn an_edit_beside_another_pane_repaints_its_overhang() {
             }
         }
     }
+}
+
+/// One edit erases a glyph that reached the pane above and draws one that reaches the pane below, so
+/// the pass falls back. The forced pass knows no earlier ink and must still clear the erased glyph.
+#[test]
+fn a_fallback_clears_ink_the_forced_pass_has_no_record_of() {
+    let mut grids: Vec<Grid> = (0..PANES).map(|_| Grid::new(COLS, ROWS)).collect();
+    grids[1].goto(0, 2);
+    grids[1].put_char('\u{c1}', Color::Default, Color::Default, CellFlags::ITALIC);
+    grids[2].put_char('█', Color::Default, Color::Default, CellFlags::empty());
+    let (mut candidate, mut oracle) = (Side::new(), Side::new());
+    let first = candidate.draw(&grids, None, true);
+    acknowledge(&mut grids, &first);
+    grids[1].goto(0, 2);
+    grids[1].put_char(' ', Color::Default, Color::Default, CellFlags::empty());
+    grids[1].goto(ROWS - 1, 0);
+    grids[1].put_char('g', Color::Default, Color::Default, CellFlags::empty());
+    let descender = Some(InjectedRowGlyph {
+        pane_id: 2,
+        slot: ROWS - 1,
+        rect_px: (0.0, 84.0, 9.0, 20.0),
+        color: [1.0, 0.0, 1.0, 1.0],
+    });
+    let drawn = candidate.draw(&grids, descender, true);
+    assert!(drawn.fell_back && drawn.mode == RenderMode::Full);
+    oracle.draw(&grids, descender, true);
+    let (narrow, full) = (candidate.target.pixels(), oracle.target.pixels());
+    let stale = (0..full.len()).filter(|index| !pixels_close(narrow[*index], full[*index]));
+    assert_eq!(stale.count(), 0);
 }
