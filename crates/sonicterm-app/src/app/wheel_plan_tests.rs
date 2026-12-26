@@ -117,6 +117,33 @@ fn a_notch_is_never_shortened_by_a_trackpad_nudge() {
     }
 }
 
+/// A notch moves exactly three lines after any motion, also after one whose sum is not exact in
+/// binary and lands just short of a whole line.
+#[test]
+fn a_notch_after_an_inexact_sum_moves_exactly_three_lines() {
+    let wheel_units = |units: f32| MouseScrollDelta::LineDelta(0.0, -units / 120.0);
+    let notch = MouseScrollDelta::LineDelta(0.0, -1.0);
+    let motions = [
+        vec![wheel_units(52.0), wheel_units(108.0)],
+        vec![wheel_units(12.0); 10],
+        vec![pixels(-2.0); 12],
+        vec![pixels(-1.6); 10],
+    ];
+    for motion in motions {
+        for cell_height_px in [12.0, 16.0, 17.5] {
+            let mut gesture = WheelMotion::default();
+            let mut step = |delta| {
+                let over = (1, WheelRoute::LocalScrollback);
+                gesture.travel(delta, TouchPhase::Moved, cell_height_px, over, Instant::now())
+            };
+            motion.iter().for_each(|delta| {
+                step(*delta);
+            });
+            assert_eq!([step(notch), step(notch)], [3, 3], "{motion:?} at {cell_height_px} px");
+        }
+    }
+}
+
 /// A high-resolution wheel mixes parts of a notch with whole notches in one motion. However they
 /// alternate, the total stays within one line of the whole distance.
 #[test]

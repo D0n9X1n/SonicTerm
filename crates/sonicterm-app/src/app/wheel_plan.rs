@@ -74,8 +74,8 @@ impl WheelMotion {
     /// Lines `delta` moves now at a cell height of `cell_height_px`; negative lines scroll back into
     /// history, the opposite of winit's sign. A gesture's first motion moves one line at once, so a
     /// small nudge answers, and that line is part of the total. No event moves less than its own
-    /// whole lines, so a mouse notch after a nudge is never shortened, and the total still stays
-    /// within that first line of the distance. A new `phase`, a pause, or a change of direction,
+    /// whole lines, and one of whole lines moves exactly those, so a mouse notch after a nudge is
+    /// never shortened or stretched; the total stays within one line of the distance. A new `phase`, a pause, or a change of direction,
     /// pane, `route` or cell height starts a new gesture.
     pub(super) fn travel(
         &mut self,
@@ -113,7 +113,11 @@ impl WheelMotion {
             gesture.last_event_at = now;
             // The casts saturate, so an absurd distance stays a finite scroll.
             let target = gesture.travel_lines.abs().max(1.0) as i32;
-            let step = target.saturating_sub(gesture.moved_lines).max(lines.abs() as i32);
+            let own = lines.abs() as i32;
+            let due = target.saturating_sub(gesture.moved_lines).max(own);
+            // Rounding in the sum may put a line due here that a whole notch did not travel.
+            let is_whole = lines.fract() == 0.0;
+            let step = if is_whole { own } else { due };
             gesture.moved_lines = gesture.moved_lines.saturating_add(step);
             self.gesture = Some(gesture);
             moved = step * lines.signum() as i32;
