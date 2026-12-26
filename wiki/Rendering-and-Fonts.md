@@ -1192,7 +1192,7 @@ Some changes stay whole-surface or whole-pane:
   frames that follow it do not;
 - a cursor and a scrollbar are laid out in a box of at least one cell inside the pane's
   padding. While that box reaches past the rectangle of any pane on screen, as in a split
-  squeezed below one cell, every change repaints the whole surface;
+  squeezed below one cell or one with negative padding, every change repaints the whole surface;
 - degraded plans keep whole-surface damage, except that Windows GDI assembles and
   rewrites only the changed area for
   [edited rows, a scrolled pane and the cursor](Rendering-Modes#windows-cpu-presentation).

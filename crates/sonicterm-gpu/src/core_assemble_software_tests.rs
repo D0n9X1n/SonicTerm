@@ -28,6 +28,7 @@ struct Window {
     missing: Vec<char>,
     rects: Vec<PixelRect>,
     surface: (u32, u32),
+    padding: [f32; 4],
 }
 
 /// How one presented frame was assembled and composed.
@@ -75,6 +76,7 @@ impl Window {
             missing: Vec::new(),
             rects,
             surface,
+            padding: fallback_facts().padding,
         }
     }
 
@@ -129,6 +131,7 @@ impl Window {
                     vertical_ink_pad: CELL.1.ceil(),
                     degraded: true,
                     previous_recolor: self.recolor,
+                    padding: self.padding,
                     ..fallback_facts()
                 };
                 let inputs = panes.iter().map(|pane| {
@@ -536,6 +539,32 @@ fn a_cursor_leaves_no_trail_beside_a_pane_smaller_than_a_cell() {
             whole.key = None;
             whole.draw(&grids, 0, None, true);
             assert!(window.pixels() == whole.pixels(), "{split:?} {small_px} {step}: {drawn:?}");
+            acknowledge(&mut grids, &drawn);
+        }
+    }
+}
+
+/// Negative padding moves a pane's cells, and so its cursor, over the pane before it. Each cursor
+/// move still leaves the pixels of a whole frame.
+#[test]
+fn a_cursor_leaves_no_trail_before_a_pane_with_negative_padding() {
+    let (cols, rows) = (6, 4);
+    // Left, right, top and bottom padding.
+    for (split, padding) in
+        [(Split::SideBySide, [-4.0, 8.0, 2.0, 2.0]), (Split::Stacked, [2.0, 2.0, -6.0, 10.0])]
+    {
+        let mut grids = [dense(cols, rows), dense(cols, rows)];
+        let [mut window, mut whole] =
+            [(); 2].map(|()| Window { padding, ..Window::new(split, 2, cols, rows) });
+        for step in 0..4 {
+            match split {
+                Split::SideBySide => grids[1].goto(step, 0),
+                Split::Stacked => grids[1].goto(0, step),
+            }
+            let drawn = window.draw(&grids, 1, None, true);
+            whole.key = None;
+            whole.draw(&grids, 1, None, true);
+            assert!(window.pixels() == whole.pixels(), "{split:?} {step}: {drawn:?}");
             acknowledge(&mut grids, &drawn);
         }
     }

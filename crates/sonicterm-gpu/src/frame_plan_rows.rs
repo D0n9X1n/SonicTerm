@@ -9,22 +9,22 @@ impl PlannedPane {
     }
 
     /// Whether the boxes the cursor and the scrollbar follow reach past this pane's rectangle onto
-    /// `surface`, as when it is smaller than one cell or has no width at all. Damage bounded by the
-    /// rectangle would then leave their old pixels on screen.
+    /// `surface`: the pane is smaller than one cell, has no width at all, or has negative padding.
+    /// Damage bounded by the rectangle would then leave their old pixels on screen.
     pub(super) fn outgrows_rect(&self, surface: PixelRect) -> bool {
         /// Room for the rounding of sums that should meet the edge exactly.
         const ROUNDING_PX: f32 = 0.01;
-        let right = (self.layout.x + self.layout.w).max(self.chrome.x + self.chrome.w);
-        let bottom = (self.layout.y + self.layout.h).max(self.chrome.y + self.chrome.h);
-        let outside = right > self.full_rect.right() as f32 + ROUNDING_PX
-            || bottom > self.full_rect.bottom() as f32 + ROUNDING_PX;
-        let left = self.layout.x.min(self.chrome.x);
-        let top = self.layout.y.min(self.chrome.y);
-        outside
-            && left < surface.right() as f32
-            && top < surface.bottom() as f32
-            && right > surface.x as f32
-            && bottom > surface.y as f32
+        let (layout, chrome, pane) = (self.layout, self.chrome, self.full_rect);
+        // What a box draws outside the surface is never seen.
+        let left = layout.x.min(chrome.x).max(surface.x as f32);
+        let top = layout.y.min(chrome.y).max(surface.y as f32);
+        let right = (layout.x + layout.w).max(chrome.x + chrome.w).min(surface.right() as f32);
+        let bottom = (layout.y + layout.h).max(chrome.y + chrome.h).min(surface.bottom() as f32);
+        let outside = left < pane.x as f32 - ROUNDING_PX
+            || top < pane.y as f32 - ROUNDING_PX
+            || right > pane.right() as f32 + ROUNDING_PX
+            || bottom > pane.bottom() as f32 + ROUNDING_PX;
+        outside && left < right && top < bottom
     }
 }
 

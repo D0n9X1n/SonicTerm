@@ -228,8 +228,8 @@ fn a_still_pane_without_records_assembles_every_row() {
 }
 
 /// A pane smaller than one cell, even one without any width or height, still draws a cell-sized
-/// cursor and scrollbar, so both reach its neighbour. A scroll or a cursor move in it repaints the whole surface on either presenter, and
-/// a pane of exactly one cell stays bounded.
+/// cursor and scrollbar, so both reach its neighbour. A scroll or a cursor move in it repaints the
+/// whole surface on either presenter, and a pane of exactly one cell stays bounded.
 #[test]
 fn a_pane_smaller_than_a_cell_repaints_whole() {
     let split = |narrow_px: u32, height_px: u32| {
@@ -275,5 +275,27 @@ fn a_pane_smaller_than_a_cell_repaints_whole() {
                 assert_eq!(plan.damage == plan.surface, !bounded, "{case}: {:?}", plan.damage);
             }
         }
+    }
+}
+
+/// Negative padding moves a pane's boxes over the edge it pads. That edge matters only where another
+/// pane is beside it: past the surface nothing is drawn, so a lone pane stays bounded.
+#[test]
+fn negative_padding_repaints_whole_only_beside_another_pane() {
+    let surface = PixelRect { x: 0, y: 0, w: 240, h: 160 };
+    let left_half = PixelRect { w: 120, ..surface };
+    let right_half = PixelRect { x: 120, ..left_half };
+    let bottom_half = PixelRect { y: 80, h: 80, ..surface };
+    for (padding, rect, outgrows) in [
+        ([-4.0, 2.0, 2.0, 2.0], right_half, true),
+        ([2.0, -4.0, 2.0, 2.0], left_half, true),
+        ([2.0, 2.0, -4.0, 2.0], bottom_half, true),
+        ([2.0, 2.0, 2.0, -4.0], PixelRect { y: 0, ..bottom_half }, true),
+        ([-4.0; 4], surface, false),
+        ([2.0; 4], right_half, false),
+    ] {
+        let facts = FrameFacts { padding, ..facts(false) };
+        let plan = FramePlan::build(facts, [PaneMetadata { rect, ..live_pane(7, 1) }], None);
+        assert_eq!(plan.panes[0].outgrows_rect(surface), outgrows, "{padding:?} {rect:?}");
     }
 }
