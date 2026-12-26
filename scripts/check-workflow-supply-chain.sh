@@ -43,6 +43,8 @@ fi
   "$ROOT/scripts/perf_adjacent_workflow_tests.py" \
   "$ROOT/scripts/perf_pane_workflow.py" \
   "$ROOT/scripts/perf_pane_workflow_tests.py" \
+  "$ROOT/scripts/terminal-compare.py" \
+  "$ROOT/scripts/terminal-compare_tests.py" \
   "$ROOT/scripts/perf-critical-path.py" \
   "$ROOT/scripts/perf-critical-path_tests.py" \
   "$ROOT/scripts/perf-flags.py" \
@@ -71,6 +73,7 @@ fi
   "$PY" mcp_smoke_process_tests.py
   "$PY" perf-compare_tests.py
   "$PY" perf-critical-path_tests.py
+  "$PY" terminal-compare_tests.py
   "$PY" perf-flags_tests.py
   "$PY" install-pinned-tool_tests.py
   "$PY" -I setup-windows-conpty_tests.py
@@ -83,7 +86,8 @@ fi
 # available locally or on another host, without requiring a second platform-specific installer.
 if command -v actionlint >/dev/null 2>&1; then
   actionlint -shellcheck= -pyflakes= "$ROOT/.github/workflows/ci.yml" "$ROOT/.github/workflows/perf.yml" \
-    "$ROOT/.github/workflows/pane-snapshot.yml" "$ROOT/.github/workflows/perf-adjacent.yml"
+    "$ROOT/.github/workflows/pane-snapshot.yml" "$ROOT/.github/workflows/perf-adjacent.yml" \
+    "$ROOT/.github/workflows/terminal-comparison.yml"
 fi
 
 exec "$PY" "$ROOT/scripts/check-workflow-supply-chain.py" --root "$ROOT"

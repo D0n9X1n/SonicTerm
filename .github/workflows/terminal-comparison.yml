@@ -1,0 +1,63 @@
+name: Terminal comparison
+
+# Started by hand only: it holds a macOS runner, which CI and releases need.
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Published SonicTerm release tag to compare, such as v1.6.3
+        required: true
+        type: string
+      sha256:
+        description: SHA-256 of that release's Apple Silicon DMG, from its SHA256SUMS.txt
+        required: true
+        type: string
+      blocks:
+        description: Rounds; every terminal runs once in each
+        default: "10"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terminal-comparison
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  compare:
+    name: Compare terminals on macOS
+    runs-on: macos-15
+    env:
+      RELEASE: ${{ inputs.release }}
+      RELEASE_SHA256: ${{ inputs.sha256 }}
+      BLOCKS: ${{ inputs.blocks }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the terminals
+        run: >-
+          python3 -I scripts/terminal-compare.py fetch --into "$RUNNER_TEMP/apps"
+          --release "$RELEASE" --release-sha256 "$RELEASE_SHA256"
+      - name: Compare
+        run: |
+          apps=()
+          for name in SonicTerm Ghostty kitty Alacritty WezTerm; do
+            apps+=(--app "$name=$RUNNER_TEMP/apps/$name.app")
+          done
+          python3 -I scripts/terminal-compare.py run --work "$RUNNER_TEMP/work" \
+            --out "$RUNNER_TEMP/terminals.json" --blocks "$BLOCKS" "${apps[@]}"
+          python3 -I scripts/terminal-compare.py report "$RUNNER_TEMP/terminals.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Keep the raw results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: terminal-comparison-${{ inputs.release }}
+          path: ${{ runner.temp }}/terminals.json
+          if-no-files-found: warn

@@ -49,7 +49,7 @@ python3 scripts/local-gate.py
 | `window-owner` | `bash scripts/check-window-owner-registration.sh` | macOS, Windows, Linux | `local` | `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `workflow-supply-chain` | `bash scripts/check-workflow-supply-chain.sh` | macOS, Windows, Linux | `local` | `rust`, `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `macos-gate-custody` | `python3 scripts/local-gate_tests.py RunnerTests.test_a_zombie_only_group_kill_is_refused_on_macos_and_the_step_is_still_reaped` | macOS | `local` | `bash` | `macos-core` |
-| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/pane-snapshot.yml .github/workflows/perf-adjacent.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
+| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/pane-snapshot.yml .github/workflows/perf-adjacent.yml .github/workflows/terminal-comparison.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
 | `native-dependency-delta` | `python3 scripts/native-dependency-delta.py --with-tests` | macOS, Windows, Linux | `local` | `python`, `network` | `tooling` |
 | `cargo-deny` | `cargo deny --locked check` | macOS, Windows, Linux | `local` | `rust`, `cargo-deny` | `linux-core` |
 | `workspace-crates` | `bash scripts/check-workspace-crates.sh` | macOS, Windows, Linux | `local` | `rust`, `native`, `bash` | `macos-core`, `windows-tests-workspace`, `linux-core` |
@@ -202,6 +202,45 @@ input in the original pane after the other launches. Check prompt, injection,
 echo and retained-window latency alongside content, and S2 versus `S2/spawn`
 coverage, p95 and p99 alongside `pane_create_ms`. A faster blank frame or work
 shifted to input is not a gain. The aggregate checks evidence, not speed.
+
+### Comparing with other terminals
+
+`scripts/terminal-compare.py` compares SonicTerm with Ghostty, kitty, Alacritty and
+WezTerm on one Mac. `fetch` downloads the builds pinned in
+`scripts/terminal-compare.json`, refuses one whose SHA-256 differs, and unpacks them
+into a folder without installing them. `run` opens each terminal in turn with the same
+grid, font and history size and runs a small program in it. The order rotates from
+round to round. `report` prints a Markdown table of medians and ranges.
+
+```bash
+python3 scripts/terminal-compare.py fetch --into /tmp/terminals
+python3 scripts/terminal-compare.py run --work /tmp/terminals/work --out /tmp/terminals.json \
+  --app SonicTerm=/Applications/SonicTerm.app --app Ghostty=/tmp/terminals/Ghostty.app
+python3 scripts/terminal-compare.py report /tmp/terminals.json
+```
+
+Windows open and take focus during a run, so leave the Mac alone until it ends. A run
+with another grid, without an answer or without a CPU sample is listed as failed and
+is not counted. `report` fails when a terminal has no valid run.
+
+The `Terminal comparison` workflow (`.github/workflows/terminal-comparison.yml`) runs the
+same steps for a published release on a GitHub-hosted Mac. Only a person starts it:
+
+```bash
+gh workflow run terminal-comparison.yml -f release=v<version> -f sha256=<hash> -f blocks=10
+```
+
+The hash is that of the release's `mac-aarch64` DMG, from its `SHA256SUMS.txt`. The download
+is refused when it differs.
+
+What the numbers mean:
+
+- An output or reply time ends when the terminal answers a cursor-position query. It
+  covers reading and interpreting output, not drawing it, and no key is pressed.
+- CPU time and memory belong to the terminal's own process. Helper processes and the
+  window server are not counted.
+- A result holds for that machine, those versions and that setup only. It is no evidence
+  for a pull request; `Performance comparison` is.
 
 ### Running a comparison
 
