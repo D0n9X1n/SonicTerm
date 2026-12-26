@@ -104,7 +104,9 @@ and it is only as tall as its list. Rows are 32 logical pixels high and group
 headings 26. A longer list ends in a partly visible row, which you can click.
 In a short window the panel first uses the space around it, then its own padding,
 and then drops the footer, so the selected row stays visible as long as the
-window holds the query field and one row.
+window holds the query field and one row. In a narrow window it gives up the space
+at its sides and then its side padding, so a row keeps room for the start of its
+label and of the reason beside it.
 Headings, shortcuts, notes and the footer are one point smaller than the labels.
 All colors come from the active theme, chosen so that labels reach a contrast of
 at least 4.5:1 and dim text 3:1; a theme whose foreground cannot reach that uses

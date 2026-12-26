@@ -35,7 +35,8 @@ const MIN_QUERY_EMS: f32 = 4.0;
 /// Fewest font sizes of width worth drawing a cut note in, or a label beside a shortcut.
 const MIN_PART_EMS: f32 = 3.0;
 
-/// Font sizes of width the reason of a command that cannot run keeps before its label does.
+/// Font sizes of width the reason of a command that cannot run keeps before its label does. A row
+/// too narrow for that and the start of the label is shared equally.
 const MIN_REASON_EMS: f32 = 6.0;
 
 /// Which of the renderer's two palette text sizes a run uses.
@@ -312,12 +313,14 @@ impl PalettePainter<'_> {
         if let Some(note) = &layout.row_notes[index] {
             let beside_label = right - left - label_w - gap;
             // A reason may take room from the label, which keeps its own start.
-            let kept = (right - left - gap - fonts.body_px * MIN_PART_EMS)
+            let both = (right - left - gap).max(0.0);
+            let kept = (both - fonts.body_px * MIN_PART_EMS)
+                .max(both * 0.5)
                 .min(fonts.small_px * MIN_REASON_EMS);
             let room = beside_label.max(if disabled { kept } else { beside_label });
             let note_w = self.palette_text_width(fonts, TextRole::Small, regular, note);
-            if note_w <= room || room >= fonts.small_px * MIN_PART_EMS {
-                // The note is right-aligned, whole or cut to a part worth reading.
+            if disabled || note_w <= room || room >= fonts.small_px * MIN_PART_EMS {
+                // The note is right-aligned, whole or cut; only a reason is drawn however short.
                 let shown_w = note_w.min(room);
                 let at = (right - shown_w, baseline);
                 self.fitted(fonts, TextRole::Small, regular, note, dim, at, shown_w, clip);

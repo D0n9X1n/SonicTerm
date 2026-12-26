@@ -330,6 +330,54 @@ fn every_window_that_holds_a_row_shows_the_highlighted_one() {
     }
 }
 
+/// Every configured padding, from none to more than any window holds.
+const PADDINGS: [f32; 11] =
+    [-4.0, 0.0, DEFAULT_PADDING, 16.0, 40.0, 80.0, 120.0, 300.0, 5000.0, f32::INFINITY, f32::NAN];
+
+/// Rows stay wide enough for the start of a label and of the text beside it, whatever the padding
+/// is: 160 logical pixels, and close to half of the panel, because a larger font comes with a wider
+/// smallest window.
+#[test]
+fn no_padding_makes_the_rows_too_narrow_for_their_text() {
+    for scale in SCALES {
+        for width in [264.0, 300.0, 420.0, 540.0, 620.0, 1400.0] {
+            for padding in PADDINGS {
+                let mut palette = open_palette();
+                let (window_w, window_h) = (width * scale, 700.0 * scale);
+                let layout =
+                    PaletteLayout::compute(&mut palette, window_w, window_h, padding, scale)
+                        .unwrap();
+                let case = format!("{width} wide at {scale}, padding {padding}");
+                assert!(layout.border.x >= 0.0 && right(layout.border) <= window_w, "{case}");
+                assert!(within(layout.list, layout.bg), "{case}");
+                let least = (160.0 * scale).max(layout.border.w * 0.5 - 14.0 * scale) - 2.0;
+                for row in &layout.rows {
+                    assert!(row.rect.w >= least, "{case}: {} of {least}", row.rect.w);
+                }
+            }
+        }
+    }
+}
+
+/// A narrow window takes room from the side margin first, then from the side padding, and leaves
+/// both alone while the rows are wide enough.
+#[test]
+fn a_narrow_window_gives_up_side_margin_then_side_padding() {
+    let mut palette = open_palette();
+    let mut sides = |width: f32, padding: f32| {
+        let layout = PaletteLayout::compute(&mut palette, width, 700.0, padding, 1.0).unwrap();
+        (layout.border.x, layout.query_row.x - layout.bg.x)
+    };
+    assert_eq!(sides(264.0, DEFAULT_PADDING), (24.0, 18.0), "both fit");
+    let (margin, side_pad) = sides(264.0, 14.0);
+    assert!(margin < 24.0, "the margin gives way: {margin}");
+    assert_eq!(side_pad, 30.0, "the padding does not yet");
+    let (margin, side_pad) = sides(264.0, 40.0);
+    assert_eq!(margin, 0.0);
+    assert!(side_pad > 18.0 && side_pad < 56.0, "then the padding does: {side_pad}");
+    assert_eq!(sides(1400.0, 40.0).1, 56.0, "a wide window keeps the configured padding");
+}
+
 /// A short window takes room from the outer margin first, then from the padding, then from the
 /// footer, and never from the last row.
 #[test]

@@ -5,26 +5,33 @@ use sonicterm_render_model::boundary::cfg::keymap::Action;
 use sonicterm_render_model::boundary::ui::command_label::CommandContext;
 use sonicterm_render_model::boundary::ui::command_palette::PaletteEntry;
 
-/// Fonts of one scale factor for a 13 px terminal font.
+/// The palette's fonts at one scale factor.
 struct Fonts {
     body: sonicterm_engine::FontStack,
     small: sonicterm_engine::FontStack,
+    /// Logical size of the terminal font; the small text is one smaller.
+    size: f32,
     scale: f32,
 }
 
 impl Fonts {
+    /// Fonts for a 13 px terminal font.
     fn tracked(scale: f32) -> Self {
-        let body = crate::lib_tests::tracked_font_stack(f64::from(13.0 * scale));
-        let small = body.with_font_size(f64::from(12.0 * scale));
-        Self { body, small, scale }
+        Self::sized(13.0, scale)
+    }
+
+    fn sized(size: f32, scale: f32) -> Self {
+        let body = crate::lib_tests::tracked_font_stack(f64::from(size * scale));
+        let small = body.with_font_size(f64::from((size - 1.0) * scale));
+        Self { body, small, size, scale }
     }
 
     fn palette(&self) -> PaletteFonts<'_> {
         PaletteFonts {
             body: &self.body,
-            body_px: 13.0 * self.scale,
+            body_px: self.size * self.scale,
             small: &self.small,
-            small_px: 12.0 * self.scale,
+            small_px: (self.size - 1.0) * self.scale,
         }
     }
 }
@@ -40,16 +47,28 @@ struct Painted {
     surface: (f32, f32),
 }
 
-/// Lay out and paint `palette` for a window of `surface` physical pixels, as the renderer does.
+/// Lay out and paint `palette` for a window of `surface` physical pixels, as the renderer does with
+/// the default panel padding.
 fn paint(
     palette: &mut CommandPalette,
     theme: &Theme,
     fonts: &Fonts,
     surface: (f32, f32),
 ) -> Painted {
+    paint_padded(palette, theme, fonts, surface, 2.0)
+}
+
+/// [`paint`] with a configured `panel_padding`.
+fn paint_padded(
+    palette: &mut CommandPalette,
+    theme: &Theme,
+    fonts: &Fonts,
+    surface: (f32, f32),
+    panel_padding: f32,
+) -> Painted {
     let text = FieldText::palette(palette, "");
-    let layout =
-        PaletteLayout::compute(palette, surface.0, surface.1, 2.0, fonts.scale).expect("open");
+    let layout = PaletteLayout::compute(palette, surface.0, surface.1, panel_padding, fonts.scale)
+        .expect("open");
     let colors = PaletteColors::from_theme(theme);
     let (mut quads, mut glyphs) = (Vec::new(), Vec::new());
     let mut atlas = GlyphAtlas::new(1024, 1024);
@@ -309,7 +328,8 @@ fn copy_command(selection_available: bool) -> CommandPalette {
 }
 
 /// The glyphs of the first row's label and of its right-hand text, after checking that both stay
-/// inside the row and apart.
+/// inside the row and apart. The parts are told apart by the widest gap, so the font must be small
+/// enough for a space between words to be narrower than the gap between columns.
 fn row_parts(painted: &Painted) -> (usize, usize) {
     let row = painted.layout.rows[0].line;
     let glyphs = painted.glyphs_in(row);
@@ -347,6 +367,31 @@ fn a_disabled_row_always_shows_its_reason() {
         assert!(shown_reason >= 4, "width {width}: the reason is still there: {shown_reason}");
     }
     assert!(parts(260.0).0 < label, "then the label is cut");
+}
+
+/// No configured padding hides the reason: the smallest window of 30 columns and wider ones show its
+/// start beside the start of the label, at every scale and with a large font.
+#[test]
+fn every_padding_leaves_room_for_the_start_of_the_reason() {
+    let _font_lock = crate::lib_tests::TRACKED_FONT_STACK_LOCK.lock().expect("font fixture lock");
+    let mut palette = copy_command(false);
+    let sizes = [1.0, 1.5, 2.0, 3.0].map(|scale| (13.0, scale));
+    for (size, scale) in sizes.into_iter().chain([(20.0, 1.0), (20.0, 2.0)]) {
+        let fonts = Fonts::sized(size, scale);
+        // A 13 px font has columns of about 8 px, and 264 px hold 30 of them with their margins.
+        let smallest = (264.0 * size / 13.0).floor();
+        for width in [smallest, smallest + 60.0, smallest + 156.0, 1200.0] {
+            for padding in [0.0, 2.0, 40.0, 80.0, 120.0, 300.0, 5000.0, f32::INFINITY] {
+                let surface = ((width * scale).floor(), 700.0 * scale);
+                let painted =
+                    paint_padded(&mut palette, &Theme::default(), &fonts, surface, padding);
+                let (label, reason) = row_parts(&painted);
+                let case = format!("{size} px at {scale}, {width} wide, padding {padding}");
+                assert!(label >= 3, "{case}: {label} glyphs of the label");
+                assert!(reason >= 4, "{case}: {reason} glyphs of the reason");
+            }
+        }
+    }
 }
 
 /// The label of a command that can run is cut before its shortcut is.

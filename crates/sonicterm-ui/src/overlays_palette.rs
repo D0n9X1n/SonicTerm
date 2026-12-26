@@ -58,8 +58,9 @@ pub const PALETTE_ROW_COLUMN_GAP: f32 = 16.0;
 /// Height of the footer, in the modes that have one.
 pub const PALETTE_FOOTER_HEIGHT: f32 = 34.0;
 
-/// Width the query field keeps before the outer margin and the side padding do.
-const PALETTE_MIN_QUERY_WIDTH: f32 = 120.0;
+/// Width the query field keeps before the outer margin and the side padding do. Its rows then hold
+/// the start of a label and of the reason beside it.
+const PALETTE_MIN_QUERY_WIDTH: f32 = 172.0;
 
 /// The dim mark before the query: the Command sign on macOS, a prompt elsewhere. It is drawn beside
 /// the query and is never part of the editable text.
@@ -281,9 +282,12 @@ impl PaletteLayout {
         let chrome_h = border_px * 2.0 + above_list + below_list;
         let modal_h = (chrome_h + content_h).min(tallest).round();
 
-        // A narrow window takes room from the side margins first, then from the side padding.
-        let least_w = (PALETTE_MIN_QUERY_WIDTH * scale + border_px * 2.0).round();
+        // A narrow window takes room from the side margins first, then from the side padding. Half of
+        // the width stays with the content too: a larger font needs wider rows, and it comes with a
+        // wider smallest window.
         let widest = (PALETTE_WIDTH * scale).min(window_w);
+        let least_query_w = (PALETTE_MIN_QUERY_WIDTH * scale).max(widest * 0.5);
+        let least_w = (least_query_w + border_px * 2.0).round();
         let modal_w =
             (window_w - 48.0).max(160.0).max(least_w + wanted_pad * 2.0).min(widest).round();
         let side_pad = wanted_pad.min(((modal_w - least_w) * 0.5).floor().max(0.0));
