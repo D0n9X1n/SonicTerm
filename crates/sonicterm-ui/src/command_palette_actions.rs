@@ -52,7 +52,7 @@ pub fn action_display_name(action: &Action) -> String {
         Action::EditConfigFile => "EditConfigFile".into(),
         Action::OpenKeymapFile => "OpenKeymapFile".into(),
         Action::CheckForUpdates => "CheckForUpdates".into(),
-        Action::Scroll(scroll) => format!("Scroll({})", scroll_name(*scroll)),
+        Action::Scroll(scroll) => format!("Scroll({})", scroll.name()),
         Action::ScrollToPrevPrompt => "ScrollToPrevPrompt".into(),
         Action::ScrollToNextPrompt => "ScrollToNextPrompt".into(),
         Action::ReloadConfig => "ReloadConfig".into(),
@@ -93,17 +93,6 @@ fn dir_name(direction: Direction) -> &'static str {
         Direction::Right => "Right",
         Direction::Up => "Up",
         Direction::Down => "Down",
-    }
-}
-
-fn scroll_name(scroll: ScrollAction) -> &'static str {
-    match scroll {
-        ScrollAction::LineUp => "LineUp",
-        ScrollAction::LineDown => "LineDown",
-        ScrollAction::PageUp => "PageUp",
-        ScrollAction::PageDown => "PageDown",
-        ScrollAction::ToTop => "ToTop",
-        ScrollAction::ToBottom => "ToBottom",
     }
 }
 
