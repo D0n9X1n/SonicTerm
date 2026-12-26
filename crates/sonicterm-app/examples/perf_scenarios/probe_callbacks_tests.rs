@@ -583,3 +583,14 @@ fn a_short_display_keeps_compared_panes_one_size() {
         }
     }
 }
+
+/// A pane-matrix run is compared only with runs of the same pane count, and its workload needs rows,
+/// so it takes all the room the display has instead of a shorter window's share.
+#[test]
+fn a_matrix_window_does_not_shrink_with_the_stacked_ones() {
+    let stacked = scenarios::plan("S13", "wide-16", false).expect("an S13 variant");
+    let matrix = scenarios::MatrixCell::parse("16:all").expect("a matrix cell").plan();
+    assert_eq!(matrix.scenario, "S13", "the matrix runs the same scenario");
+    assert_eq!(scenarios::compared_rows(&stacked, 20), 40);
+    assert_eq!(scenarios::compared_rows(&matrix, 20), 20);
+}
