@@ -110,7 +110,7 @@ copies a pinned packed row directly into a writable buffer. Empty, styled,
 wide, alternate-screen and already pinned rows skip this packing step.
 Raw viewport captures and search loans do not request it.
 
-Each viewport slot packs the displayed row's 63-bit content stamp and a dirty
+Each viewport slot packs the displayed row's 55-bit content stamp and a dirty
 bit into one 64-bit integer. The dirty bit and a separate 64-bit dirty stamp refer to the
 live row at the same index, even when it is offscreen. The shared line keeps
 its own soft-wrap flag.
@@ -124,6 +124,13 @@ two columns and cannot be half of a wide character. A trimmed row stores the
 prefix, one fill cell and the width. When the remaining fill can replace the
 entire prefix, the grid moves the prefix into history in order and takes cells
 from the end to fill the gaps, leaving the intervening cells in place.
+
+A flat row remembers a column, to the next multiple of 16, from which every cell is the
+same, so finding the fill reads the row's text and not the blank columns of a wide
+window. New blank rows and erases to the end of a line set it, writes to named columns
+move it past them, and any other change forgets it, after which the whole row is read.
+It shares the 64-bit word that holds the row's content stamp and soft-wrap mark, so
+stored rows are no larger.
 
 If the entire row fits in two to four runs including the fill, the grid stores
 runs instead only when they save another 256 B and at least a quarter of the

@@ -32,9 +32,8 @@ impl Grid {
             return false;
         }
         let line = self.visible[usize::from(row)].edit();
-        let cells = line.as_flat_slice_mut();
         let flags = flags.difference(wide);
-        for (cell, &byte) in cells[start..end].iter_mut().zip(bytes) {
+        for (cell, &byte) in line.cells_mut(start, end).iter_mut().zip(bytes) {
             *cell = Cell::plain(char::from(byte), fg, bg, flags);
         }
         // Each graphic advances all three counters. Only the final stamp can

@@ -218,7 +218,7 @@ impl Line {
     /// Pack only short plain output before display readers can pin the entire blank tail.
     /// Leave empty rows writable and avoid a dictionary trial on the publication path.
     pub(crate) fn pack_display_text(&mut self) {
-        let LineStorage::Flat(cells) = &self.storage else {
+        let LineStorage::Flat(cells) = self.row.storage() else {
             // When: storage is not Flat, the row already has a compact representation.
             return;
         };
@@ -234,17 +234,15 @@ impl Line {
         };
         let stored = last + 2;
         if stored <= len / 2 && cells[..stored].iter().all(plain_ascii) {
-            self.storage = LineStorage::Packed { row: PackedRow::ascii(&cells[..stored]), len };
+            *self.row.storage_mut() =
+                LineStorage::Packed { row: PackedRow::ascii(&cells[..stored]), len };
         }
     }
 
     /// A cell edit needs a writable buffer, not a second copy of the packed codes.
     pub(crate) fn clone_for_write(&self) -> Self {
-        if matches!(self.storage, LineStorage::Packed { .. }) {
-            Self {
-                storage: LineStorage::Flat(self.to_vec()),
-                content_seq_and_flags: self.content_seq_and_flags,
-            }
+        if matches!(self.row.storage(), LineStorage::Packed { .. }) {
+            Self { row: self.row.with_storage(LineStorage::Flat(self.to_vec())) }
         } else {
             // When: matches! excludes Packed, preserve the ordinary copy-on-write representation.
             self.clone()
@@ -253,7 +251,7 @@ impl Line {
 
     /// Keep each row separately addressable. A rejected encoding has not moved any cells.
     pub(crate) fn pack_cold(&mut self) -> bool {
-        let (cells, len) = match &mut self.storage {
+        let (cells, len) = match self.row.storage_mut() {
             LineStorage::Flat(cells) => {
                 let len = cells.len();
                 (cells, len)
@@ -281,7 +279,7 @@ impl Line {
             // When: pack declines this palette, keep the source's exact storage and attributes.
             return false;
         };
-        self.storage = LineStorage::Packed { row, len };
+        *self.row.storage_mut() = LineStorage::Packed { row, len };
         true
     }
 }
