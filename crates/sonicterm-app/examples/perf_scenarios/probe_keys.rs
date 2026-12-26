@@ -5,6 +5,7 @@
 //! run as for a pressed key. Posting reaches only that window; no other application sees input.
 
 use super::*;
+use winit::keyboard::Key;
 
 /// The virtual-key code of a typed character: letters share their capital's code, digits their own.
 #[cfg(any(windows, test))]
@@ -24,7 +25,17 @@ fn key_data(scan_code: u32, pressed: bool) -> isize {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PostedKey {
     character: char,
-    pub(super) state: ElementState,
+    state: ElementState,
+}
+
+impl PostedKey {
+    /// Whether an arriving key event is this transition: another key, the other direction or a held
+    /// key's repeat came from the keyboard, not from the harness.
+    pub(super) fn is_event(self, logical: &Key, state: ElementState, repeat: bool) -> bool {
+        let same_key = matches!(logical, Key::Character(text)
+            if text.chars().eq(std::iter::once(self.character)));
+        same_key && state == self.state && !repeat
+    }
 }
 
 impl Probe {
@@ -41,6 +52,12 @@ impl Probe {
             let released = PostedKey { character, state: ElementState::Released };
             self.post_transition(event_loop, released);
         }
+    }
+
+    /// Why the ending phase is invalid when its last posted transition never arrived: no later key
+    /// would report the loss, and its sample measured nothing.
+    pub(super) fn lost_key_problem(&self) -> Option<String> {
+        self.posted_key.map(|key| format!("the phase ended before {key:?} arrived"))
     }
 
     fn post_transition(&mut self, event_loop: &ActiveEventLoop, key: PostedKey) {

@@ -688,3 +688,15 @@ fn s13_runs_the_same_sustained_flood_in_two_and_four_panes() {
     assert_eq!(script, "exec yes");
     assert!(!script.contains("sleep"), "a sustained flood never pauses");
 }
+
+/// `S2/keys` presses keys and every other plan commits text, so the pair differs in nothing but the
+/// way a character arrives.
+#[test]
+fn only_the_keys_variant_presses_keys() {
+    for plan in all_plans() {
+        let presses = (plan.scenario, plan.variant) == ("S2", "keys");
+        let committed = plan.committed_text('a');
+        assert_eq!(committed.is_none(), presses, "{}/{}", plan.scenario, plan.variant);
+        assert!(committed.is_none_or(|text| text == "a"));
+    }
+}

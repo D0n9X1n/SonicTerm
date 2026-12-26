@@ -784,6 +784,12 @@ impl Plan {
     pub(crate) fn prints_linked_history(&self) -> bool {
         self.roles.contains(&Workload::PrintThenShell(Fixture::LinkedHistory))
     }
+
+    /// The text an input method would commit for a typed `character`, or `None` when this plan
+    /// presses the character's key instead.
+    pub(crate) fn committed_text(&self, character: char) -> Option<String> {
+        (!self.native_keys).then(|| character.to_string())
+    }
 }
 
 /// A phase of `kind` with no driver, no entry actions and no throughput figure.

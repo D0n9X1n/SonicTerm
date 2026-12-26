@@ -473,7 +473,8 @@ impl Probe {
         let problem = self
             .park_problem(phase)
             .or_else(|| self.status_line_problem(phase))
-            .or_else(|| self.kitty_problem(phase));
+            .or_else(|| self.kitty_problem(phase))
+            .or_else(|| self.lost_key_problem());
         if let Some(reason) = problem {
             // When: a parked phase measured nothing, a status-line phase broke the strip's idle
             // contract, or the kitty workload's pane did not hold what its plan put there.
