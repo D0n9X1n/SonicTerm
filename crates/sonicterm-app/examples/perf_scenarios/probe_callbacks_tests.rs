@@ -552,7 +552,34 @@ fn the_callbacks_run_the_bodies_the_tests_drive() {
 #[test]
 fn both_builds_ask_for_one_window_size() {
     let cell_px = (8.0, 16.0);
-    assert_eq!(common_inner_size((120, 20), cell_px, Some((3840, 2160))), (992, 416));
-    assert_eq!(common_inner_size((250, 70), cell_px, Some((1024, 768))), (969, 646));
-    assert_eq!(common_inner_size((120, 20), cell_px, None), (992, 416));
+    assert_eq!(common_inner_size((120, 20), 20, cell_px, Some((3840, 2160))), (992, 416));
+    assert_eq!(common_inner_size((250, 70), 70, cell_px, Some((1024, 768))), (969, 646));
+    assert_eq!(common_inner_size((120, 20), 20, cell_px, None), (992, 416));
+}
+
+/// S13 compares panes across window heights, so a display too short for the tallest window must
+/// shorten the others by the same share: their panes stay within the one row the verdict allows.
+#[test]
+fn a_short_display_keeps_compared_panes_one_size() {
+    let cell_px = (8.0, 17.0);
+    for monitor_px in [(1024, 768), (1280, 800), (1440, 900), (1920, 1080), (3840, 2160)] {
+        for group in [["default", "sustained-4"].as_slice(), &["wide-8", "wide-16", "wide-32"]] {
+            let pane_rows: Vec<i64> = group
+                .iter()
+                .map(|variant| {
+                    let plan = scenarios::plan("S13", variant, false).expect("an S13 variant");
+                    let grid = workload::configured_grid(&plan);
+                    let tallest_rows = scenarios::compared_rows(&plan, grid.1);
+                    let (_, height) =
+                        common_inner_size(grid, tallest_rows, cell_px, Some(monitor_px));
+                    let stacked = scenarios::s13_wide_rows(variant)
+                        .unwrap_or(if *variant == "sustained-4" { 4 } else { 2 });
+                    // Three rows is what the band, tab bar and padding take at this cell size.
+                    ((height as f32 / cell_px.1 - 3.0) / stacked as f32).floor() as i64
+                })
+                .collect();
+            let (least, most) = (pane_rows.iter().min().unwrap(), pane_rows.iter().max().unwrap());
+            assert!(most - least <= 1, "{monitor_px:?} {group:?}: {pane_rows:?}");
+        }
+    }
 }

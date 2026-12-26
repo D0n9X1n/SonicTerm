@@ -852,12 +852,12 @@ pub(crate) use matrix::MatrixCell;
 
 #[path = "scenarios_plan.rs"]
 mod plan;
-#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
-pub(crate) use plan::plan_for;
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub(crate) use plan::s13_wide_rows;
 #[cfg(test)]
 pub(crate) use plan::{all_plans, all_plans_on};
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
+pub(crate) use plan::{compared_rows, plan_for};
 #[path = "scenarios_progress.rs"]
 mod progress;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]

@@ -619,6 +619,21 @@ pub(crate) fn plan_for(id: &str, variant: &str, short: bool, host: Host) -> Opti
     })
 }
 
+/// The rows of the tallest window whose panes a report compares with `plan`'s. A display too short
+/// for that one shortens every window of the group alike, so their panes stay one size.
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
+pub(crate) fn compared_rows(plan: &Plan, configured_rows: usize) -> usize {
+    if plan.scenario != "S13" {
+        // When: scenario is not S13, no report compares this window's panes with another variant's.
+        return configured_rows;
+    }
+    let tallest = if s13_wide_rows(plan.variant).is_some() { "wide-32" } else { "sustained-4" };
+    match s13_wide_rows(tallest) {
+        Some(rows) => rows * usize::from(S13_WIDE_PANE_ROWS),
+        None => 4 * usize::from(S13_PANE_ROWS),
+    }
+}
+
 /// Every listed scenario, variant and length, for the tests that pin all plans.
 #[cfg(test)]
 pub(crate) fn all_plans() -> Vec<Plan> {
