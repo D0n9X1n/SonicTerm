@@ -13,6 +13,10 @@ impl ApplicationHandler<UserEvent> for App {
         self.note_frame_user_wake();
         let started = self.frame_clock_start();
         let event_loop = Some(event_loop);
+        if !matches!(event, UserEvent::PaneOutput { .. } | UserEvent::DisplayLinkTick { .. }) {
+            // Every event but output and a display tick can reach a window's titlebar.
+            self.band_check.invalidate();
+        }
         self.do_user_event(event_loop, event);
         self.after_dispatch();
         self.note_frame_dispatch(frame_counters::DispatchKind::UserEvent, started);
@@ -37,6 +41,10 @@ impl ApplicationHandler<UserEvent> for App {
         if redraw {
             // the gate is on, a redraw is counted and takes its panes' pending flushes.
             self.note_redraw_requested(win_id);
+        }
+        if !drawing {
+            // A window's focus, size, zoom or titlebar mode can change only in one of these events.
+            self.band_check.invalidate();
         }
         let event_loop = Some(event_loop);
         self.do_window_event(event_loop, win_id, event);

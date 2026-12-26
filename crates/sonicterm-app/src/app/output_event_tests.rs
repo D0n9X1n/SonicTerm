@@ -798,9 +798,8 @@ fn native_output_arms_delegate_clock_sampling_to_the_service() {
     }
 }
 
-/// Both output arms of `do_user_event` call only `service_output_event`. In the app sources a
-/// `PaneOutput` is built by the VT worker, and once by the adoption of the early pane, whose worker
-/// had no window to wake before; no `RequestRedraw` is built.
+/// Both output arms of `do_user_event` call only `service_output_event`; in the app sources a
+/// `PaneOutput` is built only by the VT worker in `spawn_pane.rs` and no `RequestRedraw` is built.
 #[test]
 fn output_arms_route_only_through_the_service_and_only_the_worker_builds_pane_output() {
     let (_, event_loop) = crate::app::source_scan_support::code_views(concat!(
@@ -852,17 +851,7 @@ fn output_arms_route_only_through_the_service_and_only_the_worker_builds_pane_ou
         }
     }
     builders.sort();
-    assert_eq!(
-        builders,
-        ["prestart.rs: UserEvent::PaneOutput", "spawn_pane_output.rs: UserEvent::PaneOutput"]
-    );
-    // The early pane's one event belongs to its adoption, after the target names a window.
-    let early = include_str!("prestart.rs");
-    let adoption = early.find("fn adopt_prestarted(").unwrap();
-    let target =
-        adoption + early[adoption..].find("redraw_target.lock() = Some(window_id)").unwrap();
-    let retirement = early.find("fn retire_prestarted(").unwrap();
-    assert!((target..retirement).contains(&early.find("UserEvent::PaneOutput").unwrap()));
+    assert_eq!(builders, ["spawn_pane_output.rs: UserEvent::PaneOutput"]);
 }
 
 /// `owners()` with the alerts segment listed on the child window's strip.

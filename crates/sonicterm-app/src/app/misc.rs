@@ -303,7 +303,9 @@ impl App {
         launch: super::pane_launch::PaneLaunch,
     ) {
         let create_started = std::time::Instant::now();
-        let (pane_id, pane) = self.adopt_prestarted(&launch).unwrap_or_else(|| {
+        let early = self.adopt_prestarted(&launch);
+        let adopted = early.as_ref().map(|(pane_id, _)| *pane_id);
+        let (pane_id, pane) = early.unwrap_or_else(|| {
             let pane_id = next_pane_id();
             (pane_id, self.spawn_pane(pane_id, &launch))
         });
@@ -317,7 +319,11 @@ impl App {
             self.retire_pane(crate::app::DetachedPane::unattached(pane_id, pane));
         }
         self.resize_visible_panes();
+        if let Some(pane_id) = adopted {
+            self.start_adopted_workers(pane_id);
+        }
     }
+
     pub(super) fn close_tab_at(&mut self, index: usize) {
         let Some(main) = self.main_mut() else {
             // When: main_mut has no WindowState; there is no tab list to close

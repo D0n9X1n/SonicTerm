@@ -372,6 +372,7 @@ pub(super) fn spawn_pane_workers(
     std::thread::Builder::new()
         .name(vt_thread_name.into())
         .spawn(move || {
+            sonicterm_io::enter_interactive_thread();
             let mut command_started: Option<Instant> = None;
             let mut send_reply = vt::reply_sink(pane_id, input_state, in_tx_reply);
             let mut flush = OutputFlush::new(pane_id, &worker_handles);
@@ -623,10 +624,10 @@ impl App {
         self.spawn_pane_sized(pane_id, launch, None)
     }
 
-    /// Spawn a main-window pane at `size` cells, or the main renderer's whole-window size when
-    /// `size` is `None`; an agent's helper starts at the size its split will give it.
-    // Lock order: test_pane_launches releases before parser; neither guard survives PTY or worker creation.
-    pub(super) fn spawn_pane_sized(
+    /// Start a pane's program at `size` cells, or the main renderer's whole-window size when `size` is
+    /// `None`. Its output queues until [`App::start_pane_workers`] parses it.
+    // Lock order: test_pane_launches releases before parser; neither guard survives PTY creation.
+    pub(super) fn start_pane_program(
         &self,
         pane_id: u64,
         launch: &super::pane_launch::PaneLaunch,
@@ -700,9 +701,6 @@ impl App {
         state.guard_correlation = self.attach_guard_correlation(pane_id, &mut frame_counters);
         state.frame_counters = frame_counters;
         state.redraw_target = redraw_target;
-        if state.pty.is_some() {
-            spawn_pane_workers(pane_id, &state, self.event_loop_proxy.clone(), "sonicterm-vt-loop");
-        }
         state
     }
 }

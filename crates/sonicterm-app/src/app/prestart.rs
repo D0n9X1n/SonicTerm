@@ -1,8 +1,9 @@
-//! The first pane, started before the event loop builds the window it will appear in.
+//! The first pane, whose program starts before the window it will appear in is built.
 //!
-//! AppKit, the window and the renderer take most of a launch, and a shell needs none of them: its
-//! parser answers queries, its output queues, and its size is the configured grid. The pane waits
-//! here until the first tab asks for the same launch, and is retired if no tab does.
+//! The window, the renderer and its fonts take most of a launch, and a shell's startup needs none of
+//! them. The program runs at the configured grid and its output queues. Nothing parses it yet: an
+//! image, for one, moves the cursor by cells whose pixel size only the renderer knows. The pane
+//! waits here until the first tab asks for the same launch, and is retired if no tab does.
 
 use super::pane_launch::PaneLaunch;
 use super::*;
@@ -15,7 +16,7 @@ pub(in crate::app) struct PrestartedPane {
     state: PaneState,
 }
 
-/// The launch the first tab will ask for, given what the platform queued before the event loop.
+/// The launch the first tab will ask for, given what the platform queued before the first window.
 /// `None` waits for the window: a script draft is typed once its tab exists.
 fn first_launch(queued: &[LaunchRequest]) -> Option<PaneLaunch> {
     let launches = |request: &&LaunchRequest| !matches!(request, LaunchRequest::Notice(_));
@@ -27,22 +28,44 @@ fn first_launch(queued: &[LaunchRequest]) -> Option<PaneLaunch> {
 }
 
 impl App {
-    /// Start the first tab's program now. The control server starts first, so that its shell gets
-    /// `SONICTERM_CONTROL` like every later one.
-    pub(crate) fn prestart_first_pane(&mut self) {
+    /// Start a main-window pane at `size` cells, or the main renderer's whole-window size when `size`
+    /// is `None`, and parse its output; an agent's helper starts at the size its split will give it.
+    pub(in crate::app) fn spawn_pane_sized(
+        &self,
+        pane_id: u64,
+        launch: &PaneLaunch,
+        size: Option<(u16, u16)>,
+    ) -> PaneState {
+        let state = self.start_pane_program(pane_id, launch, size);
+        self.start_pane_workers(pane_id, &state);
+        state
+    }
+
+    /// Parse the output of a pane whose program runs.
+    fn start_pane_workers(&self, pane_id: u64, state: &PaneState) {
+        if state.pty.is_some() {
+            let proxy = self.event_loop_proxy.clone();
+            spawn_pane::spawn_pane_workers(pane_id, state, proxy, "sonicterm-vt-loop");
+        }
+    }
+
+    /// Start the first tab's program now. The caller started the control server, so its shell gets
+    /// `SONICTERM_CONTROL` like every later one. By now the platform delivered what this launch
+    /// should open, so a document gets one shell, not a default one as well.
+    pub(in crate::app) fn prestart_first_pane(&mut self) {
         let Some(launch) = first_launch(&crate::launch_queue::queued()) else {
             // When: first_launch is None, the first tab starts its own pane.
             return;
         };
-        self.reconcile_mcp();
         let id = next_pane_id();
         let size = window_setup::configured_grid(&self.config);
-        let state = self.spawn_pane_sized(id, &launch, Some(size));
+        let state = self.start_pane_program(id, &launch, Some(size));
         self.services.prestarted = Some(PrestartedPane { id, launch, state });
     }
 
     /// Take the waiting pane for a main-window tab that asks for `launch`, and point its output at
-    /// that window. Another launch leaves it waiting.
+    /// that window. Another launch leaves it waiting. Once the tab has sized the pane, the caller
+    /// starts its workers with [`Self::start_adopted_workers`].
     pub(in crate::app) fn adopt_prestarted(
         &mut self,
         launch: &PaneLaunch,
@@ -50,11 +73,14 @@ impl App {
         let window_id = self.registry.main_window_id?;
         let pane = self.services.prestarted.take_if(|pane| pane.launch == *launch)?;
         *pane.state.redraw_target.lock() = Some(window_id);
-        if let Some(proxy) = &self.event_loop_proxy {
-            // When: a `proxy` exists, output parsed earlier had no window to wake, so wake this one.
-            let _ = proxy.send_event(UserEvent::PaneOutput { window_id, pane_id: pane.id });
-        }
         Some((pane.id, pane.state))
+    }
+
+    /// Parse an adopted pane's output, now that it has its window's cells.
+    pub(in crate::app) fn start_adopted_workers(&self, pane_id: u64) {
+        if let Some(pane) = self.pane_by_id(pane_id) {
+            self.start_pane_workers(pane_id, pane);
+        }
     }
 
     /// End a waiting pane that no tab took.

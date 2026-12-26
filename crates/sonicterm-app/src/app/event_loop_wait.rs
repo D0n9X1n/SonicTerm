@@ -239,7 +239,7 @@ impl App {
         // tree read them, so a trailing-edge title reaches the strip in the same pass. A changed
         // title that waits out its write interval arms a wake to write it.
         due.extend(self.native_title_wake(now));
-        self.refresh_window_bands();
+        self.refresh_window_bands_if_stale(now);
         if let Some(deadline) = self.sync_status_line(now) {
             // A strip sample or pending path check is due; wake for it without a frame.
             due.push(super::super::redraw::DueWork {

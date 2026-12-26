@@ -247,6 +247,7 @@ impl App {
             frame_counters: super::frame_counters::AppFrameCounters::from_tracing(recording),
             dispatch_redraws: super::redraw::DispatchRedraws::default(),
             pending_caption_close: Vec::new(),
+            band_check: Default::default(),
             accessibility: Default::default(),
             event_loop_proxy,
             path_workers,

@@ -21,6 +21,35 @@ fn double_click_limits() -> (Duration, (f32, f32)) {
     titlebar::system_double_click_limits()
 }
 
+/// How long a pass that follows no event may trust the last band read.
+const BAND_RECHECK: Duration = Duration::from_millis(100);
+
+/// Whether a wait pass must ask the platform for each window's band again. Reading one asks the
+/// native window for its zoom, focus and button frames, and the run loop also turns for timers
+/// that belong to the system, so a pass that follows no event reuses the last read.
+#[derive(Debug, Default)]
+pub(in crate::app) struct BandCheck {
+    read_at: Option<Instant>,
+}
+
+impl BandCheck {
+    /// An event may have changed a window's band, so the next pass reads it.
+    pub(in crate::app) fn invalidate(&mut self) {
+        self.read_at = None;
+    }
+
+    /// Whether the pass at `now` reads the bands, recording the read when it does.
+    fn begin(&mut self, now: Instant) -> bool {
+        let due = self
+            .read_at
+            .is_none_or(|read_at| now.saturating_duration_since(read_at) >= BAND_RECHECK);
+        if due {
+            self.read_at = Some(now);
+        }
+        due
+    }
+}
+
 /// What a left press in an integrated window's band does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BandPress {
@@ -258,6 +287,14 @@ impl App {
             self.request_redraw_once(window_id);
         }
         tracing::info!("integrated titlebar -> {}", mode == TitlebarMode::Integrated);
+    }
+
+    /// Bring the bands up to date in the wait pass at `now`, unless nothing since the last read
+    /// could have changed them.
+    pub(in crate::app) fn refresh_window_bands_if_stale(&mut self, now: Instant) {
+        if self.band_check.begin(now) {
+            self.refresh_window_bands();
+        }
     }
 
     /// Bring every terminal window's band up to date with its platform metrics, hide its native

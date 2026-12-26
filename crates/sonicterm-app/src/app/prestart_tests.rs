@@ -1,4 +1,5 @@
-//! The pane started before the event loop: which launch it serves, and that nothing starts twice.
+//! The pane started before the first window: which launch it serves, that nothing starts twice, and
+//! that nothing reads its output too early.
 
 use super::*;
 
@@ -82,6 +83,76 @@ fn the_first_tab_adopts_the_early_pane_and_the_next_starts_its_own() {
     app.new_tab("next");
     assert_ne!(app.main_active_pane_id(), Some(early_id));
     wait_for_starts(&starts, 2);
+    drop(app);
+    directory.close().unwrap();
+}
+
+/// Output that arrives before the window exists must wait unread: reading an image moves the cursor
+/// by cells whose pixel size is not known yet. Once the first tab took the pane it is all parsed.
+#[cfg(unix)]
+#[test]
+fn early_output_waits_for_the_tab_and_is_then_read_whole() {
+    let _guard =
+        crate::launch_queue::TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _ = crate::launch_queue::drain();
+    let directory = tempfile::tempdir().unwrap();
+    let (mut app, starts) = app_counting_starts(directory.path());
+    let shell = app.config.terminal.shell.clone().unwrap();
+    let body = std::fs::read_to_string(&shell).unwrap();
+    std::fs::write(&shell, body.replace("exec cat", "printf 'early text'\nexec cat")).unwrap();
+    app.prestart_first_pane();
+    wait_for_starts(&starts, 1);
+    let early = app.services.prestarted.as_ref().unwrap();
+    let parser = Arc::clone(&early.state.parser);
+    let first_row = || {
+        let parser = parser.lock();
+        parser.grid().row(0).iter().map(|cell| cell.ch).collect::<String>()
+    };
+    let queue = early.state.pty.as_ref().unwrap().out_rx.clone();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while queue.is_empty() {
+        assert!(Instant::now() < deadline, "the program printed nothing");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(first_row().trim(), "", "output was read before the window existed");
+
+    app.__test_synthetic_main();
+    app.seed_initial_tabs();
+    while !first_row().starts_with("early text") {
+        assert!(Instant::now() < deadline, "the queued output was never read");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(app);
+    directory.close().unwrap();
+}
+
+/// The platform delivers a document before the first window is built, so opening one starts one
+/// shell, in its own tab, and no default shell beside it.
+#[cfg(unix)]
+#[test]
+fn a_document_opened_at_launch_starts_one_shell() {
+    let _guard =
+        crate::launch_queue::TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _ = crate::launch_queue::drain();
+    let directory = tempfile::tempdir().unwrap();
+    let (mut app, starts) = app_counting_starts(directory.path());
+    let script =
+        sonicterm_types::OpenScriptRequest::resolve("draft.sh".into(), directory.path()).unwrap();
+    crate::launch_queue::push_scripts(vec![script]);
+    app.prestart_first_pane();
+    assert!(app.services.prestarted.is_none());
+    app.__test_synthetic_main();
+    app.seed_initial_tabs();
+    assert_eq!(app.__test_tab_count(), 1);
+    wait_for_starts(&starts, 1);
+    assert!(app.finish_session(), "the shell did not settle");
+    assert_eq!(std::fs::read_to_string(&starts).unwrap().lines().count(), 1);
+    // The early start comes after the platform's launch events, and before the window.
+    let event_loop = include_str!("event_loop.rs");
+    let resumed = event_loop.split_once("fn do_resumed(").unwrap().1;
+    let early = resumed.find("self.prestart_first_pane();").unwrap();
+    assert!(resumed.find("self.reconcile_mcp();").unwrap() < early);
+    assert!(early < resumed.find("event_loop.create_window(").unwrap());
     drop(app);
     directory.close().unwrap();
 }

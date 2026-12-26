@@ -209,7 +209,6 @@ impl ShellRunner {
         let proxy = event_loop.create_proxy();
         Self::install_bridges(&proxy);
         let mut app = self.into_app(proxy);
-        app.prestart_first_pane();
 
         let result = event_loop.run_app(&mut app).context("run event loop");
         let teardown_settled = app.finish_session();

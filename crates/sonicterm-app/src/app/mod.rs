@@ -555,6 +555,8 @@ pub struct App {
     /// Windows whose Close caption button an assistive technology pressed; each closes through its
     /// own close request at the next `about_to_wait`, which has the event loop.
     pub(super) pending_caption_close: Vec<WindowId>,
+    /// When the windows' titlebar bands were last read from the platform.
+    band_check: titlebar_band::BandCheck,
     /// Each terminal window's adapter and strip focus by window id, warm spares included.
     pub(super) accessibility:
         std::collections::HashMap<WindowId, accessibility::WindowAccessibility>,

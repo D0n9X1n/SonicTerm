@@ -344,6 +344,20 @@ fn idle_caption_toggle_keeps_the_new_mode_until_reveal() {
     );
 }
 
+/// A pass that follows no event reuses the last band read until it is stale, so a system timer
+/// that turns the run loop cannot keep asking the native window; any event reads it again.
+#[test]
+fn a_bare_wake_does_not_read_the_bands_again() {
+    let start = std::time::Instant::now();
+    let mut check = BandCheck::default();
+    assert!(check.begin(start), "the first pass reads the bands");
+    assert!(!check.begin(start + BAND_RECHECK / 2));
+    check.invalidate();
+    assert!(check.begin(start + BAND_RECHECK / 2), "an event makes the next pass read them");
+    assert!(!check.begin(start + BAND_RECHECK));
+    assert!(check.begin(start + BAND_RECHECK / 2 + BAND_RECHECK), "an old read is not trusted");
+}
+
 /// A wait pass records focus loss once. Re-reading the same focus adds no damage.
 #[test]
 fn idle_caption_refresh_retains_the_dimmed_buttons_until_reveal() {

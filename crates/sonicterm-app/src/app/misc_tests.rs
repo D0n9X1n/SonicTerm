@@ -952,17 +952,18 @@ fn new_window_opens_with_the_configured_grid() {
     }
     run_on_native_event_loop(|event_loop| {
         let mut config = Config::default();
-        config.window.cols = 60;
-        config.window.rows = 15;
+        (config.window.cols, config.window.rows) = (60, 15);
         config.status_line.enabled = true;
         let mut app = App::new(Theme::default(), config, Keymap::default());
         app.create_new_terminal_window(event_loop, app.window_request(None));
-        let settled = app.finish_session();
-        let state = app.registry.windows.values().next().expect("New Window adds a window");
-        assert_eq!(state.renderer.as_ref().expect("New Window renderer").cells(), (60, 15));
-        let parser = state.panes.values().next().expect("the first pane").parser.lock();
-        assert_eq!((parser.grid().cols, parser.grid().rows), (60, 15));
-        assert!(settled, "native PTY teardown did not settle");
+        // Read before the session settles, which takes the pane out of the window.
+        let grids = app.registry.windows.values().next().map(|state| {
+            let parser = state.panes.values().next().expect("the first pane").parser.lock();
+            let pane_grid = (parser.grid().cols, parser.grid().rows);
+            (state.renderer.as_ref().expect("New Window renderer").cells(), pane_grid)
+        });
+        assert!(app.finish_session(), "native PTY teardown did not settle");
+        assert_eq!(grids, Some(((60, 15), (60, 15))));
     });
 }
 

@@ -62,9 +62,10 @@ drag/tear-out, and the platform shell abstractions.
 - `src/app/tab_icon_reload.rs` - publishes icon overrides and refreshes generated terminal-tab labels without changing raw/report titles or activation.
 - `src/app/live_font.rs` - live font size and family changes in every window and the
   `LiveFontRequest` each renderer receives.
-- `src/app/prestart.rs` - the first pane, started at the configured grid before the event loop builds a
-  window. `RuntimeServices::prestarted` holds it until the first main-window tab that asks for the same
-  launch adopts it; `seed_initial_tabs` retires it otherwise. A queued script draft and runtime smoke start none.
+- `src/app/prestart.rs` - the first pane, whose program `do_resumed` starts at the configured grid before it
+  builds the window. `RuntimeServices::prestarted` holds it, its output unread, until the first main-window tab
+  that asks for the same launch adopts and sizes it, which starts its workers; `seed_initial_tabs` retires it
+  otherwise. A queued script draft and runtime smoke start none.
 - `src/app/window_setup/opening.rs` - a new window's opening size: every creation path calls
   `fit_opening_window` after its renderer exists and before a shell of its own starts.
 - `src/app/window_setup/titlebar.rs`, `titlebar_macos.rs`, `titlebar_windows.rs` (the snap layouts

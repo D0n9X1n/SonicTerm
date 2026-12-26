@@ -122,6 +122,15 @@ pub(super) fn code_views(text: &str) -> (String, String) {
     (String::from_utf8(code).unwrap(), String::from_utf8(bare).unwrap())
 }
 
+/// The one place that starts a main-window pane's worker takes a pane `start_pane_program` finished.
+pub(in crate::app) fn assert_main_pane_starts_its_worker_last() {
+    let main = include_str!("spawn_pane.rs");
+    assert_eq!(main.matches("spawn_pane_workers(").count(), 1, "only its definition");
+    let creator = include_str!("prestart.rs").split_once("fn spawn_pane_sized(").unwrap().1;
+    let built = creator.find("self.start_pane_program(").unwrap();
+    assert!(built < creator.find("self.start_pane_workers(").unwrap());
+}
+
 #[cfg(test)]
 #[path = "source_scan_support_tests.rs"]
 mod source_scan_support_tests;

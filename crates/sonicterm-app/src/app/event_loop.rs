@@ -514,6 +514,10 @@ impl App {
         }
         // The control server starts before the first pane, so its shell gets `SONICTERM_CONTROL`.
         self.reconcile_mcp();
+        if self.services.runtime_smoke.is_none() {
+            // A smoke enrolls the pane it starts itself.
+            self.prestart_first_pane();
+        }
 
         let request = self.window_request(None);
         let attrs = super::with_app_icon(super::with_backdrop_transparency(
