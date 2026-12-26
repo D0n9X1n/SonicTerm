@@ -9,27 +9,27 @@ and the same font on one Mac.
 
 | | SonicTerm 1.6.4 | Ghostty 1.4.0 | kitty 0.51.1 | Alacritty 0.17.0 | WezTerm 20240203 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Start to program running (ms) | **104** (97.1–117) | 282 (265–295) | 439 (415–521) | 262 (237–281) | 190 (176–221) |
-| Idle query reply, p50 (ms) | **0.0284** (0.0272–0.029) | 0.16 (0.111–0.173) | 0.0651 (0.0543–0.0823) | 0.0572 (0.0535–0.071) | 4.57 (3.81–4.59) |
-| Idle query reply, p99 (ms) | **0.0955** (0.0895–0.115) | 0.259 (0.232–0.283) | 0.543 (0.339–1.07) | 0.571 (0.251–2.12) | 4.7 (3.91–4.79) |
-| Output speed, plain (MiB/s) | **264** (235–274) | 239 (166–268) | 104 (97.3–109) | 121 (96.8–128) | 34.9 (34.6–35.2) |
-| Output speed, color (MiB/s) | **241** (236–262) | 174 (146–180) | 99.1 (92.1–101) | 136 (117–145) | 49.4 (48.2–51.2) |
-| Output speed, unicode (MiB/s) | **255** (243–281) | 226 (171–295) | 106 (93.4–111) | 132 (128–136) | 34.8 (33.7–35.3) |
-| Output speed, wrapped (MiB/s) | **272** (252–283) | 246 (197–271) | 132 (109–143) | 137 (117–149) | 37.1 (34.9–37.4) |
-| Output speed, screen (MiB/s) | **265** (255–275) | 245 (160–276) | 134 (116–140) | 131 (113–139) | 20.6 (20.4–21) |
-| CPU per MiB of output (ms) | **7.58** (7.26–7.67) | 10.5 (8.97–12.4) | 10.5 (9.89–10.8) | 8.06 (7.79–8.41) | 37.9 (36.7–38.6) |
-| Idle CPU (%) | 0.0788 (0.067–0.408) | 0.396 (0.334–0.453) | 0.227 (0.194–0.314) | **0.0445** (0.0318–0.0547) | 0.354 (0.339–0.792) |
-| Memory after the run (MiB) | **89.9** (89.2–107) | 193 (192–193) | 250 (248–252) | 105 (104–107) | 263 (254–272) |
-| Lifetime peak memory (MiB) | 265 (260–267) | **210** (208–211) | 250 (248–252) | 286 (284–290) | 269 (261–278) |
+| Start to program running (ms) | **150** (141–166) | 282 (265–295) | 439 (415–521) | 262 (237–281) | 190 (176–221) |
+| Idle query reply, p50 (ms) | **0.0461** (0.043–0.0489) | 0.16 (0.111–0.173) | 0.0651 (0.0543–0.0823) | 0.0572 (0.0535–0.071) | 4.57 (3.81–4.59) |
+| Idle query reply, p99 (ms) | **0.177** (0.157–0.234) | 0.259 (0.232–0.283) | 0.543 (0.339–1.07) | 0.571 (0.251–2.12) | 4.7 (3.91–4.79) |
+| Output speed, plain (MiB/s) | **260** (194–310) | 239 (166–268) | 104 (97.3–109) | 121 (96.8–128) | 34.9 (34.6–35.2) |
+| Output speed, color (MiB/s) | **232** (177–251) | 174 (146–180) | 99.1 (92.1–101) | 136 (117–145) | 49.4 (48.2–51.2) |
+| Output speed, unicode (MiB/s) | **237** (190–288) | 226 (171–295) | 106 (93.4–111) | 132 (128–136) | 34.8 (33.7–35.3) |
+| Output speed, wrapped (MiB/s) | **281** (246–318) | 246 (197–271) | 132 (109–143) | 137 (117–149) | 37.1 (34.9–37.4) |
+| Output speed, screen (MiB/s) | **267** (229–310) | 245 (160–276) | 134 (116–140) | 131 (113–139) | 20.6 (20.4–21) |
+| CPU per MiB of output (ms) | 8.15 (7.43–9.48) | 10.5 (8.97–12.4) | 10.5 (9.89–10.8) | **8.06** (7.79–8.41) | 37.9 (36.7–38.6) |
+| Idle CPU (%) | 0.117 (0.0828–0.142) | 0.396 (0.334–0.453) | 0.227 (0.194–0.314) | **0.0445** (0.0318–0.0547) | 0.354 (0.339–0.792) |
+| Memory after the run (MiB) | **90.9** (89.2–110) | 193 (192–193) | 250 (248–252) | 105 (104–107) | 263 (254–272) |
+| Lifetime peak memory (MiB) | 268 (267–271) | **210** (208–211) | 250 (248–252) | 286 (284–290) | 269 (261–278) |
 
 Bold is the best median in its row. The range of all runs is in brackets.
 
-**SonicTerm is best in 10 of the 12 rows.** It starts a program first, answers first, prints fastest in
-all five cases, uses the least CPU for that output and holds the least memory afterwards.
+**SonicTerm is best in 9 of the 12 rows.** It starts a program first, answers first, prints fastest in
+all five cases and holds the least memory afterwards.
 
-- **Output speed:** Ghostty is close in all but the color case. Their ranges overlap, so either can win
-  a single run.
-- **Idle CPU:** second. Alacritty uses less.
+- **Output speed:** Ghostty is close, most of all with plain and Unicode text. Their ranges overlap, so
+  either can win a single run.
+- **CPU:** second in both rows, behind Alacritty. For output the two are about equal.
 - **Peak memory:** third. The graphics driver sets aside memory for a window's first frames, and
   gives it back about a second later. Ghostty and kitty peak lower.
 
@@ -69,8 +69,10 @@ all five cases, uses the least CPU for that output and holds the least memory af
   terminal's defaults otherwise.
 - **Work:** 300 questions, 4 seconds of idling and five kinds of output of 16 MiB each. Every
   terminal got the same bytes.
-- **Runs:** 5 for SonicTerm and 10 for each other terminal, on the same day. The others are their
-  official builds. A run counts only if the grid never changed and every question was answered.
+- **Runs:** 10 for each terminal, on the same day. SonicTerm ran on its own
+  after the others, with a newer version of the tool, which no longer counts its own copy of
+  the data, about 1% of the fastest result. The others are their official builds. A run counts only if the
+  grid never changed and every question was answered.
 - **CPU and memory:** the terminal's own process, without helper processes or the window server.
 
 [Development and Release](Development-and-Release#comparing-with-other-terminals) has the commands
