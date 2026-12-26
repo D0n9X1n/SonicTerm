@@ -112,8 +112,10 @@ scrolled out of view, or the key changed with empty damage and no dirty live
 row. Any other frame is `Partial` or `Full`. A hardware frame is `Partial` when
 its damage is narrower than the surface and nothing forces a full repaint: it is
 not a first frame, has no full-class change, no overlay before or after, and a
-valid ink record for every clean visible row. A `Partial` frame assembles every
-dirty slot, every row whose ink-padded strip meets the damage, and every row
+valid ink record for every clean visible row. A pane that only scrolled while it
+follows live output is no full-class change beside a pane that stands still, so
+output in one split leaves the others' pixels in place. A `Partial` frame
+assembles every row of such a pane, every dirty slot, every row whose ink-padded strip meets the damage, and every row
 whose valid ink record meets the damage, the drawn cursor cell or the last
 presented recolor bounds ([Rendering and Fonts](Rendering-and-Fonts)). Every
 other frame is `Full`. The degraded path is never `Partial`.
@@ -437,7 +439,7 @@ A single tab's record fits inline. If the frame does not present, the bar
 restores the saved geometry by tab ID and keeps the latest measurements.
 
 S13 release comparisons include 8, 16 and 32 panes beside one flood. The `Scaling`
-row reports the cost of whole-window assembly.
+row reports how the cost grows with the panes that stand still beside it.
 
 ### Windows CPU presentation
 
@@ -596,7 +598,7 @@ A frame whose only change is pane revisions, with every changed pane's dirt
 scrolled out of view, presents nothing on either path: the plan is `Noop` with
 empty damage and acknowledges no dirt. The rows stay dirty until a frame that
 shows them, which is a whole-surface `Full` because scrolling changes the
-viewport. While an overlay is active (IME preedit, search, palette,
+viewport, or a `Partial` when one pane of several scrolled with live output. While an overlay is active (IME preedit, search, palette,
 notification, link preview, drag chip, or focus flash) in the old or new key, any
 change to the frame key repaints the whole surface instead, because a preedit
 follows the live cursor, while the frame key records only the drawn cursor cell,

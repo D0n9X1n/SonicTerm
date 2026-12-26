@@ -202,6 +202,23 @@ impl RowInkTable {
         self.committed.get(&(pane_id, slot)).map(|ink| ink.rect)
     }
 
+    /// The union of the `rows` records `pane_id` last presented, whatever content they describe;
+    /// `None` while any slot has no record, since its pixels are then unbounded.
+    pub(crate) fn committed_extent(&self, pane_id: u64, rows: u16) -> Option<PixelRect> {
+        (0..rows).try_fold(PixelRect { x: 0, y: 0, w: 0, h: 0 }, |extent, slot| {
+            Some(union_non_empty(extent, self.committed_rect(pane_id, slot)?))
+        })
+    }
+
+    /// The union of the records this pass staged for `pane_id`; `None` when it staged no row.
+    pub(crate) fn staged_extent(&self, pane_id: u64) -> Option<PixelRect> {
+        self.staged
+            .iter()
+            .filter(|((owner, _), _)| *owner == pane_id)
+            .map(|(_, ink)| ink.rect)
+            .reduce(union_non_empty)
+    }
+
     /// Drop every record of a pane that was closed.
     pub(crate) fn drop_pane(&mut self, pane_id: u64) {
         self.committed.retain(|(owner, _), _| *owner != pane_id);

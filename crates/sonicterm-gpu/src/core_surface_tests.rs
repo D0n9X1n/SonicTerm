@@ -413,6 +413,7 @@ fn opacity_plan(
         scrollbar_alpha: 0.0,
         dirty_rows: Vec::new(),
         row_ink: Vec::new(),
+        scroll_ink: None,
     };
     FramePlan::build(facts, [pane(7, 0), pane(8, 2)], previous)
 }
@@ -604,6 +605,7 @@ fn selection_plan(
         scrollbar_alpha: 0.0,
         dirty_rows: Vec::new(),
         row_ink: Vec::new(),
+        scroll_ink: None,
     };
     FramePlan::build(facts, [pane], previous)
 }

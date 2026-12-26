@@ -306,7 +306,7 @@ pub(super) enum Assembled {
 
 /// What ending one assembly pass reads besides its plan and panes: the atlas content stamp when
 /// the pass started and now, the evictions when it started, and the recolors and tab-title ink of
-/// the last presented frame and of this pass.
+/// the last presented frame and of this pass, and the row ink this pass staged.
 pub(super) struct PassEnd<'pass> {
     pub(super) atlas_stamp_at_start: GlyphContentStamp,
     pub(super) atlas_stamp_now: GlyphContentStamp,
@@ -315,6 +315,7 @@ pub(super) struct PassEnd<'pass> {
     pub(super) current_recolor: crate::cursor::RecolorRecord,
     pub(super) previous_tab_ink: crate::cursor::RecolorBounds,
     pub(super) current_tab_ink: crate::cursor::RecolorBounds,
+    pub(super) row_ink: &'pass crate::row_ink::RowInkTable,
     /// Keep the output at home until the atlas and damage checks both pass.
     pub(super) handoff: &'pass mut HandoffScratch,
 }

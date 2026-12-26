@@ -373,3 +373,21 @@ fn steady_redraw_ink_refills_pixel_rects_without_carrying_stale_rows() {
     }
     assert_eq!(costs, [1, 0, 0, 0]);
 }
+
+/// A pane's committed extent unions what every slot presented, stale content included, and is
+/// unknown while a slot has no record; the staged extent reads this pass's rows of one pane only.
+#[test]
+fn extents_union_one_panes_rows_and_need_every_committed_slot() {
+    let mut table = RowInkTable::default();
+    let ink = |rect| RowInk { rect, abs_row: 3, content_seq: Some(1) };
+    table.stage(7, 0, ink(rect(0, 10, 40, 20)));
+    table.stage(7, 1, ink(rect(0, 0, 0, 0)));
+    table.stage(9, 0, ink(rect(0, 200, 90, 20)));
+    assert_eq!(table.staged_extent(7), Some(rect(0, 10, 40, 20)));
+    assert_eq!(table.staged_extent(8), None);
+    assert_eq!(table.committed_extent(7, 2), None, "nothing has presented");
+    table.commit([(7_u64, 2_u16), (9, 1)]);
+    assert_eq!(table.staged_extent(7), None);
+    assert_eq!(table.committed_extent(7, 2), Some(rect(0, 10, 40, 20)));
+    assert_eq!(table.committed_extent(7, 3), None, "slot 2 has no record");
+}

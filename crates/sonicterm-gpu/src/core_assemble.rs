@@ -57,6 +57,21 @@ fn retained_key<'key>(
     })
 }
 
+/// What `pane`'s rows last presented, when its history moved since the previous frame, so the plan
+/// can bound a repaint of that pane alone. `None` with inline images, whose anchors move with it.
+fn moved_pane_ink(
+    row_ink: &crate::row_ink::RowInkTable,
+    previous: Option<&FrameKey>,
+    pane: &FramePane<'_>,
+) -> Option<PixelRect> {
+    let prior = previous?.panes.iter().find(|prior| prior.id == pane.id)?;
+    let moved = prior.scrollback_len != pane.grid.scrollback_len() as u64
+        || prior.scrollback_evicted != pane.grid.scrollback_evicted();
+    (moved && pane.inline_images.is_empty())
+        .then(|| row_ink.committed_extent(pane.id, pane.grid.rows()))
+        .flatten()
+}
+
 fn pane_metadata(
     pane: &FramePane<'_>,
     row_ink: Vec<Option<PixelRect>>,
@@ -81,6 +96,7 @@ fn pane_metadata(
         scrollbar_alpha: pane.scrollbar_alpha,
         dirty_rows,
         row_ink,
+        scroll_ink: None,
     }
 }
 
@@ -392,7 +408,12 @@ impl GpuRenderer {
                     // When: `partial_possible` is false, the plan cannot be partial and needs no record.
                     std::mem::take(&mut spare.ink)
                 };
-                pane_metadata(pane, records, std::mem::take(&mut spare.dirty))
+                let scroll_ink =
+                    partial_possible.then(|| moved_pane_ink(row_ink, previous, pane)).flatten();
+                PaneMetadata {
+                    scroll_ink,
+                    ..pane_metadata(pane, records, std::mem::take(&mut spare.dirty))
+                }
             },
         );
         #[cfg(windows)]
@@ -639,6 +660,7 @@ impl GpuRenderer {
             current_recolor: frame_recolor,
             previous_tab_ink: self.last_tab_ink,
             current_tab_ink: tab_ink,
+            row_ink: &self.row_ink,
             handoff: &mut self.handoff,
         };
         let receipts = match Self::finish_assembly_pass(&mut plan, panes, pass_end) {
@@ -749,6 +771,10 @@ fn record_pane_layout(
 #[cfg(test)]
 #[path = "core_assemble_broadcast_tests.rs"]
 mod core_assemble_broadcast_tests;
+
+#[cfg(test)]
+#[path = "core_assemble_scroll_tests.rs"]
+mod core_assemble_scroll_tests;
 
 #[cfg(test)]
 #[path = "core_assemble_tests.rs"]

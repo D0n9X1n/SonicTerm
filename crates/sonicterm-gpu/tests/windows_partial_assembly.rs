@@ -5,7 +5,9 @@
 //! background. Failures after a partial plan (an acquisition retry, an atlas change during
 //! assembly, a submission that fails after the retained draw) commit nothing, keep the dirt, clear
 //! the key and retry as a `Full` frame. The row-ink table grows with a 2,000-row pane and releases
-//! its records when the pane shrinks or closes, and a degraded frame is never partial.
+//! its records when the pane shrinks or closes, and a degraded frame is never partial. A pane
+//! scrolling among still ones, through growing and full history, keeps their pixels and equals a
+//! renderer that repaints everything.
 //!
 //! Content-keyed glyph rows: a warm renderer whose scrolled rows replay from the row glyph cache
 //! draws what a cold oracle draws, through wgpu (scrolled Full and edited Partial frames) and
@@ -168,13 +170,14 @@ impl Layout {
     }
 }
 
-/// One pane a case draws: its id, rectangle, grid and inline images.
+/// One pane a case draws: its id, rectangle, grid, inline images and scrollbar opacity.
 struct ScenePane {
     id: u64,
     rect: PixelRect,
     grid: Grid,
     images: Vec<InlineImage>,
     active: bool,
+    scrollbar_alpha: f32,
 }
 
 /// What a case draws, besides the renderer's own state.
@@ -314,6 +317,7 @@ fn single(layout: &Layout) -> Scene {
             grid: dense_grid(layout.cols, layout.rows),
             images: Vec::new(),
             active: true,
+            scrollbar_alpha: 0.0,
         }],
         cursor_visible: false,
         selection: None,
@@ -347,7 +351,7 @@ fn frame_with_receipts(
             is_active: pane.active,
             cursor_style: CursorStyle::Configured,
             is_broadcast_participant: false,
-            scrollbar_alpha: 0.0,
+            scrollbar_alpha: pane.scrollbar_alpha,
             inline_images: Arc::new(pane.images.clone()),
             inline_media_revision: 0,
             colors: None,
@@ -679,12 +683,16 @@ type Case = fn(&mut GpuRenderer, &Layout, &ActiveEventLoop) -> Result<(), String
 fn settle_fallback(renderer: &mut GpuRenderer, layout: &Layout) -> Result<(), String> {
     // The dense grid's last row holds every text an edit writes; the underline case adds styles,
     // not glyphs.
-    let mut scene = single(layout);
+    settle_scene(renderer, &mut single(layout))
+}
+
+/// [`settle_fallback`] over the glyphs and styles `scene` draws.
+fn settle_scene(renderer: &mut GpuRenderer, scene: &mut Scene) -> Result<(), String> {
     let mut quiet = FallbackQuiet::new(Duration::from_secs(1));
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         renderer.invalidate_retained_frame();
-        present(renderer, &mut scene)?;
+        present(renderer, scene)?;
         let generation = scene.font_generation.ok_or("a presented frame records its fonts")?;
         let tofu = !renderer.last_missing_tofu().is_empty();
         if quiet.observe(generation, tofu, Instant::now()) {
@@ -717,8 +725,9 @@ fn run_cases(active: &ActiveEventLoop) -> Result<(), String> {
     settle_fallback(&mut renderer, &layout)?;
     let mut failures = Vec::new();
     // Recovery rebinds the device and degrading switches presenters, so those run last.
-    let cases: [(&str, Case); 14] = [
+    let cases: [(&str, Case); 15] = [
         ("pixel parity", pixel_parity),
+        ("a scrolling pane repaints alone", scrolling_pane_repaints_alone),
         ("emission and upload", emission_and_upload_shrink),
         ("overhanging records", overhanging_records),
         ("post-assembly fallback", post_assembly_fallback),
@@ -934,6 +943,9 @@ use parity::emission_and_upload_shrink;
 use parity::overhanging_records;
 use parity::parity_cases;
 use parity::post_assembly_fallback;
+#[path = "support/windows_partial_assembly_scroll.rs"]
+mod scroll;
+use scroll::scrolling_pane_repaints_alone;
 #[path = "support/windows_partial_assembly_failures.rs"]
 mod failures;
 use failures::acquisition_failure;

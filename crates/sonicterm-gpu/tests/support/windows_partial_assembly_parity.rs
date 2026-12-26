@@ -235,6 +235,7 @@ pub(super) fn overhanging_records(
                 grid: dense_grid(half_cols, layout.rows),
                 images: Vec::new(),
                 active: true,
+                scrollbar_alpha: 0.0,
             },
             ScenePane {
                 id: NEIGHBOUR_ID,
@@ -242,6 +243,7 @@ pub(super) fn overhanging_records(
                 grid: dense_grid(half_cols, layout.rows),
                 images: Vec::new(),
                 active: false,
+                scrollbar_alpha: 0.0,
             },
         ],
         cursor_visible: false,

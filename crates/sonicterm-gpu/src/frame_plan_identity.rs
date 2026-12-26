@@ -11,6 +11,7 @@ impl ChangeClass {
             || self.focus
             || self.selection
             || self.scrollbar
+            || self.scroll
     }
 }
 
@@ -124,13 +125,16 @@ impl WindowIdentity {
             focus: window_focused != previous_window_focused,
             selection: selection != previous_selection,
             scrollbar: false,
+            scroll: false,
         }
     }
 }
 
 impl PaneIdentity {
     /// Classify every field that differs from `previous`. Revision and dirty generation are dirt,
-    /// damaged through the plan's dirty slots, so they set no class.
+    /// damaged through the plan's dirty slots, so they set no class. History that only advanced
+    /// under a view following live output is `scroll`; any other move of the history or view is
+    /// `full`.
     pub(crate) fn classify(&self, previous: &Self) -> ChangeClass {
         let Self {
             id,
@@ -168,21 +172,34 @@ impl PaneIdentity {
             is_alt: previous_is_alt,
             scrollbar_bucket: previous_scrollbar_bucket,
         } = previous;
+        let moved = scrollback_evicted != previous_scrollback_evicted
+            || scrollback_len != previous_scrollback_len
+            || view_top_abs != previous_view_top_abs;
+        let live = |view: &Option<u64>, top: &u64, len: &u64| view.is_none() && top == len;
+        // Lines ever scrolled into history: a trim moves rows from `len` to `evicted` and keeps
+        // the sum, while a cleared or rebuilt history lowers it.
+        let advanced = !is_alt
+            && scrollback_evicted >= previous_scrollback_evicted
+            && scrollback_evicted.saturating_add(*scrollback_len)
+                >= previous_scrollback_evicted.saturating_add(*previous_scrollback_len);
+        let scroll = moved
+            && advanced
+            && live(viewport_top_abs, view_top_abs, scrollback_len)
+            && live(previous_viewport_top_abs, previous_view_top_abs, previous_scrollback_len);
         ChangeClass {
-            full: id != previous_id
+            full: (moved && !scroll)
+                || id != previous_id
                 || grid_identity != previous_grid_identity
                 || screen_epoch != previous_screen_epoch
                 || size_generation != previous_size_generation
-                || scrollback_evicted != previous_scrollback_evicted
                 || rect != previous_rect
                 || cols != previous_cols
                 || rows != previous_rows
-                || scrollback_len != previous_scrollback_len
                 || viewport_top_abs != previous_viewport_top_abs
-                || view_top_abs != previous_view_top_abs
                 || is_active != previous_is_active
                 || is_alt != previous_is_alt,
             scrollbar: scrollbar_bucket != previous_scrollbar_bucket,
+            scroll,
             tab_band: false,
             status_band: false,
             cursor: false,
@@ -190,6 +207,33 @@ impl PaneIdentity {
             selection: false,
         }
     }
+}
+
+/// Classify a changed key against the previous one: window fields, frame-wide policy and every
+/// pane pair. While an overlay is active on either side, any change to the key is `full`:
+/// overlays draw over everything in batch order, and a preedit follows the live cursor, which
+/// the key omits, so even a revision, dirty-generation or hover change can move overlay pixels.
+pub(super) fn classify_frame(previous: &FrameKey, key: &FrameKey) -> ChangeClass {
+    let mut change = key.window.classify(&previous.window);
+    if previous.metrics != key.metrics
+        || previous.padding != key.padding
+        || previous.degraded != key.degraded
+        || previous.scrollbar_mode != key.scrollbar_mode
+        || previous.panes.len() != key.panes.len()
+    {
+        change.full = true;
+    }
+    for (before, after) in previous.panes.iter().zip(&key.panes) {
+        let pane_change = after.classify(before);
+        change.full |= pane_change.full;
+        change.scrollbar |= pane_change.scrollbar;
+        change.scroll |= pane_change.scroll;
+    }
+    if previous != key && (previous.window.overlay_active || key.window.overlay_active) {
+        // Either key's overlay may have moved with the live cursor, so the whole surface repaints.
+        change.full = true;
+    }
+    change
 }
 
 impl FrameKey {

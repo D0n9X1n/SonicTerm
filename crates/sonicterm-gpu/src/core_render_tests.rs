@@ -219,6 +219,7 @@ fn scratch_survives_atlas_retry_before_receipt_issuance() {
         current_recolor: Default::default(),
         previous_tab_ink: crate::cursor::RecolorBounds::Empty,
         current_tab_ink: crate::cursor::RecolorBounds::Empty,
+        row_ink: &Default::default(),
         handoff: &mut handoff,
     };
     let result = GpuRenderer::finish_assembly_pass(&mut plan, &[], pass);

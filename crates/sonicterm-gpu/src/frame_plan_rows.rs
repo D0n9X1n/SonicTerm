@@ -113,7 +113,7 @@ impl FramePlan {
         })
     }
 
-    /// A live `Full` plan draws every row; pinned and `Partial` plans acknowledge only dirty live
+    /// A live `Full` plan draws every row, as any plan does for a scrolled pane; pinned and `Partial` plans acknowledge only dirty live
     /// rows whose slots they emitted. History slots cannot clear dirt below the viewport.
     pub(crate) fn acknowledged_rows(
         &self,
@@ -127,6 +127,7 @@ impl FramePlan {
             RenderMode::Full if pane.view_top_abs == pane.scrollback_len => {
                 Some(sonicterm_render_model::AckRows::All)
             }
+            RenderMode::Partial if pane.scrolled => Some(sonicterm_render_model::AckRows::All),
             RenderMode::Full | RenderMode::Partial => Some(sonicterm_render_model::AckRows::Rows(
                 pane.dirty_live_rows
                     .iter()
@@ -229,8 +230,8 @@ pub(super) fn meets(left: PixelRect, right: PixelRect) -> bool {
 /// Whether every row of `pane` a partial frame could leave unemitted has a valid record. Dirty
 /// slots are always emitted, and a pane with no pixels on the surface draws no row.
 pub(super) fn records_complete(pane: &PlannedPane) -> bool {
-    if pane.full_clip.is_none() {
-        // When: full_clip is absent, no row can contribute pixels to this frame.
+    if pane.full_clip.is_none() || pane.scrolled {
+        // When: full_clip is absent or the pane scrolled, no row of it is drawn or left unemitted.
         return true;
     }
     let mut missing = (0..pane.row_count)
@@ -281,6 +282,11 @@ pub(super) fn partial_emit_rows(
     emit.resize(usize::from(pane.row_count), false);
     if pane.full_clip.is_none() {
         // When: `full_clip` is None, neither row loop draws this pane, so `emit` stays empty of rows.
+        return emit;
+    }
+    if pane.scrolled {
+        // When: the pane `scrolled`, its whole area is damaged and every slot shows another row.
+        emit.fill(true);
         return emit;
     }
     for slot in &pane.dirty_slots {

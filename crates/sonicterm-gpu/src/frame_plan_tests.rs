@@ -90,6 +90,7 @@ pub(super) fn pane(id: u64, revision: u64) -> PaneMetadata {
         scrollbar_alpha: 0.0,
         dirty_rows: Vec::new(),
         row_ink: Vec::new(),
+        scroll_ink: None,
     }
 }
 

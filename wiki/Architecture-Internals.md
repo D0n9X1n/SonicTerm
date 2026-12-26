@@ -202,7 +202,10 @@ correctness, not only speed.
 - Classification is exhaustive: `WindowIdentity::classify` and
   `PaneIdentity::classify` destructure every field without `..`, so a new field
   does not compile until it has a class. Cursor, focus, tab-band, selection and
-  scrollbar changes damage only their areas. A pane's `revision` and
+  scrollbar changes damage only their areas. History that advances under a pane
+  following live output damages that pane and the ink its rows drew before and
+  after, while another drawn pane stands still and nothing is drawn over or
+  anchored to its rows. A pane's `revision` and
   `dirty_generation` are dirt fields, damaged through their dirty slots, and
   `hovered_url_cells` damages the old and new hovered rows. Every other field,
   any key change while an overlay is active in the old or new key, the degraded
@@ -219,12 +222,12 @@ correctness, not only speed.
   order under the scissor. `Noop` (an unchanged key, revision-only dirt all
   scrolled out of view, or a changed key with empty damage and no dirty live row)
   assembles nothing; any other frame is `Partial` or `Full`. `Full` assembles
-  every row; `Partial` assembles every dirty slot, every row whose padded strip
+  every row; `Partial` assembles every row of a scrolled pane, every dirty slot, every row whose padded strip
   meets the damage, every row whose valid ink record meets the damage, the drawn
   cursor cell or the last recolor bounds, and every non-row primitive whole. A
   row it does not emit keeps its pixels and its record. Ink records are committed only by a presented frame and trusted only for
   the absolute row and content stamp they were drawn from; a clean visible row
-  without one makes the frame `Full`, and a final damage that reaches a skipped
+  of a still pane without one makes the frame `Full`, and a final damage that reaches a skipped
   row's record reassembles the frame `Full` in the same call. This supersedes the
   earlier rule that narrow damage needs `Full` assembly. Ink that can exceed a
   row's padded strip is also damaged by its recorded bounds: the glyphs a cursor recolors (previous and current

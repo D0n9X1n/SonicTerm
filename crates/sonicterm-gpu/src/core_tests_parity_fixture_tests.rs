@@ -41,6 +41,7 @@ pub(in crate::core) fn scrolled_back_cache_plan(dirty_live_rows: Vec<usize>) -> 
         scrollbar_alpha: 0.0,
         dirty_rows,
         row_ink: Vec::new(),
+        scroll_ink: None,
     };
     let baseline = FramePlan::build(frame_facts(), [metadata(1, Vec::new())], None);
     FramePlan::build(frame_facts(), [metadata(2, dirty_live_rows)], Some(&baseline.key))

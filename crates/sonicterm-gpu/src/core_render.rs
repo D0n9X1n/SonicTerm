@@ -378,7 +378,8 @@ impl GpuRenderer {
     /// End one assembly pass with the decisions every pass takes, in this order, so production
     /// and the fallback tests run the same code: an atlas whose content stamp moved since the
     /// pass started has stale UVs, so the pass is `AtlasRetry`; otherwise the plan's damage is
-    /// widened by this pass's recolors and tab-title ink against the last presented frame's; a
+    /// widened by the scrolled panes' new ink, and by this pass's recolors and tab-title ink
+    /// against the last presented frame's; a
     /// partial plan whose widened damage reaches a row it did not emit is `PartialFallback`,
     /// since the scissor would erase that row's ink; otherwise the plan's receipts are read under
     /// the same guards the plan was built from. `Err` carries the early exit.
@@ -394,6 +395,7 @@ impl GpuRenderer {
                 evictions: pass.atlas_evictions_at_start,
             });
         }
+        plan.widen_for_scroll_ink(pass.row_ink);
         plan.widen_for_recolor(pass.previous_recolor, pass.current_recolor);
         plan.widen_for_tab_ink(pass.previous_tab_ink, pass.current_tab_ink);
         if plan.partial_reaches_unemitted_ink() {
