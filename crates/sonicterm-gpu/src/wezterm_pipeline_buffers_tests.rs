@@ -1,6 +1,7 @@
 //! Presentation buffer allocation, growth, release and ledger contracts.
 
-use super::super::wezterm_pipeline_tests::*;
+use super::super::wezterm_pipeline_harness_tests::*;
+use super::super::wezterm_pipeline_tests::{headless_device_and_queue, uniform_test_device};
 use super::*;
 
 /// New and warm windows reuse the exact immutable pipelines, not the mutable uniform,
@@ -636,6 +637,50 @@ fn present_buffer_growth_and_reset_move_the_graphics_ledger() {
     let dropped = present(&ledger);
     assert_eq!((dropped.live_bytes, dropped.live_resources), (0, 0));
     assert_eq!(dropped.created_bytes, dropped.released_bytes);
+}
+
+/// On a device with mapped uploads the ledger must hold exactly the buffers that live: the ring as it
+/// fills, is trimmed and is refilled to the same size, and each uniform buffer a resize replaces.
+/// What is drawn equals the frames of a device whose queue writes the buffers.
+#[test]
+fn the_mapped_ring_and_uniform_stay_exact_in_the_graphics_ledger() {
+    use crate::graphics_ledger::{GraphicsClass, GraphicsLedgerHandle};
+    let Some(mut mapped) = FrameHarness::mapped(4) else {
+        return;
+    };
+    let mut plain = FrameHarness::new(4);
+    let ledger = GraphicsLedgerHandle::default();
+    mapped.pipeline.attach_graphics_ledger(ledger.clone());
+    let present = || ledger.snapshot().class(GraphicsClass::PresentBuffers);
+    let quads: Vec<QuadInstance> = (0..6).map(red_column).collect();
+    let check = |mapped: &FrameHarness, stage: &str| {
+        let (_, ring_buffers) = mapped.pipeline.ring_allocation();
+        let expected = mapped.pipeline.present_buffer_bytes() + mapped.pipeline.uniform_buf.size();
+        assert_eq!(present().live_bytes, expected, "{stage}");
+        assert_eq!(present().live_resources, 3 + ring_buffers, "{stage}");
+        assert!(stage == "attached" || stage == "trimmed" || ring_buffers > 0, "{stage}");
+    };
+    check(&mapped, "attached");
+    let mut uniforms_replaced = Vec::new();
+    for (stage, width) in [("first", 8), ("same", 8), ("wide", 16), ("narrow", 8)] {
+        let before = present().created_resources;
+        let uniform = mapped.pipeline.uniform_buf.clone();
+        let size = [width, HARNESS_HEIGHT];
+        let drawn = mapped.draw_sized(size, None, &quads, &[]);
+        assert_eq!(drawn.pixels, plain.draw_sized(size, None, &quads, &[]).pixels, "{stage}");
+        check(&mapped, stage);
+        let replaced = uniform != mapped.pipeline.uniform_buf;
+        assert!(!replaced || present().created_resources > before, "{stage}");
+        uniforms_replaced.push(replaced);
+    }
+    assert_eq!(uniforms_replaced, [true, false, true, true]);
+    for _ in 0..2 {
+        mapped.pipeline.reset_to_initial(&mapped.device);
+        assert_eq!(mapped.pipeline.ring_allocation(), (0, 0));
+        check(&mapped, "trimmed");
+        mapped.draw(None, &quads, &[]);
+        check(&mapped, "refilled");
+    }
 }
 
 // Six solid cells cover three rows of each split. A new target is cleared on each

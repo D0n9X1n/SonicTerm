@@ -95,10 +95,10 @@ impl VertexRing {
         size >= byte_count && size <= Self::buffer_bytes(byte_count) * 4
     }
 
-    /// Bytes the ring's buffers hold.
-    pub(crate) fn allocated_bytes(&self) -> u64 {
-        self.slots.iter().map(|slot| slot.buffer.size()).sum::<u64>()
-            + self.current.as_ref().map_or(0, wgpu::Buffer::size)
+    /// Bytes the ring's buffers hold, and how many buffers those are.
+    pub(crate) fn allocated(&self) -> (u64, u64) {
+        let buffers = self.slots.iter().map(|slot| &slot.buffer).chain(&self.current);
+        buffers.fold((0, 0), |(bytes, count), buffer| (bytes + buffer.size(), count + 1))
     }
 
     /// Write `bytes` into a buffer the GPU is not reading and return it for this frame's draw.

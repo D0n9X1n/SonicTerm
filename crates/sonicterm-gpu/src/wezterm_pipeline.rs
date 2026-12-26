@@ -150,8 +150,8 @@ pub struct WeztermPipeline {
     pub(crate) pending_upload: Option<buffers::UploadLease>,
     /// The vertex buffers a device with mapped uploads draws from, instead of `vertex_buf`.
     mapped_vertices: Option<crate::mapped_upload::VertexRing>,
-    /// The bytes of `mapped_vertices` the graphics ledger last heard of.
-    recorded_ring_bytes: u64,
+    /// The bytes and buffers of `mapped_vertices` the graphics ledger last heard of.
+    recorded_ring: (u64, u64),
     index_buf: wgpu::Buffer,
     /// Vertices the vertex buffer holds.
     vertex_capacity: u64,
@@ -340,7 +340,7 @@ impl WeztermPipeline {
             upload_slots: Default::default(),
             pending_upload: None,
             mapped_vertices: crate::mapped_upload::supported(device).then(Default::default),
-            recorded_ring_bytes: 0,
+            recorded_ring: (0, 0),
             index_buf,
             vertex_capacity,
             index_capacity,
@@ -534,6 +534,7 @@ impl WeztermPipeline {
                 );
                 self.uniform_bind_group =
                     uniform_bind_group(device, &self.programs, &self.uniform_buf);
+                self.record_uniform_request();
             } else {
                 // When: the device has no mapped_vertices, the queue orders the write.
                 queue.write_buffer(&self.uniform_buf, 0, uniform_bytes);
@@ -795,6 +796,10 @@ fn shader_source(dual_source: bool) -> String {
 #[cfg(test)]
 #[path = "wezterm_pipeline_tests.rs"]
 mod wezterm_pipeline_tests;
+
+#[cfg(test)]
+#[path = "wezterm_pipeline_harness_tests.rs"]
+mod wezterm_pipeline_harness_tests;
 
 #[cfg(test)]
 #[path = "wezterm_pipeline_pane_colors_tests.rs"]

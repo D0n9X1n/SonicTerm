@@ -150,24 +150,35 @@ impl WeztermPipeline {
         &mut self,
         ledger: crate::graphics_ledger::GraphicsLedgerHandle,
     ) {
-        ledger.replace(
-            crate::graphics_ledger::GraphicsSlot::PresentUniform,
-            std::mem::size_of::<ShaderUniform>() as u64,
-            1,
-        );
         self.graphics_ledger = Some(ledger);
+        self.recorded_ring = (0, 0);
         self.record_vertex_request();
         self.record_index_request();
+        self.record_uniform_request();
     }
 }
 
 impl WeztermPipeline {
-    /// Record the vertex buffer's requested bytes in the attached ledger, if any.
-    pub(super) fn record_vertex_request(&self) {
+    /// Record the vertex buffers' requested bytes in the attached ledger, if any: the buffer the queue
+    /// writes, and on a device with mapped uploads the ring beside it.
+    pub(super) fn record_vertex_request(&mut self) {
+        let (ring_bytes, ring_buffers) = self.ring_allocation();
+        self.recorded_ring = (ring_bytes, ring_buffers);
         if let Some(ledger) = &self.graphics_ledger {
             ledger.replace(
                 crate::graphics_ledger::GraphicsSlot::PresentVertices,
-                self.vertex_buffer_bytes(),
+                self.vertex_buf.size() + ring_bytes,
+                1 + ring_buffers,
+            );
+        }
+    }
+
+    /// Record a new uniform buffer in the attached ledger, if any.
+    pub(super) fn record_uniform_request(&self) {
+        if let Some(ledger) = &self.graphics_ledger {
+            ledger.replace(
+                crate::graphics_ledger::GraphicsSlot::PresentUniform,
+                self.uniform_buf.size(),
                 1,
             );
         }
@@ -192,24 +203,22 @@ impl WeztermPipeline {
     pub(crate) fn submitted(&mut self) {
         if let Some(ring) = &mut self.mapped_vertices {
             ring.submitted();
-            let bytes = ring.allocated_bytes();
-            if std::mem::replace(&mut self.recorded_ring_bytes, bytes) != bytes {
+            if self.ring_allocation() != self.recorded_ring {
                 self.record_vertex_request();
             }
         }
     }
 
-    /// Bytes requested for vertices: the ring's buffers on a device with mapped uploads.
-    fn vertex_buffer_bytes(&self) -> u64 {
-        match &self.mapped_vertices {
-            Some(ring) => ring.allocated_bytes(),
-            None => self.vertex_capacity * std::mem::size_of::<Vertex>() as u64,
-        }
+    /// Bytes and buffers of the mapped ring; none on a device without mapped uploads.
+    fn ring_allocation(&self) -> (u64, u64) {
+        self.mapped_vertices.as_ref().map_or((0, 0), crate::mapped_upload::VertexRing::allocated)
     }
 
     /// Bytes both present buffers request from the device.
     pub(crate) fn present_buffer_bytes(&self) -> u64 {
-        self.vertex_buffer_bytes() + self.index_capacity * std::mem::size_of::<u32>() as u64
+        self.vertex_buf.size()
+            + self.ring_allocation().0
+            + self.index_capacity * std::mem::size_of::<u32>() as u64
     }
 }
 
