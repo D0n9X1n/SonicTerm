@@ -224,7 +224,7 @@ impl RetainedPixelFixture {
             self.pipeline.glyph_bind_group_layout(),
             crate::atlas_upload::AtlasBindingKind::Glyph,
         );
-        self.glyph_upload.sync(&self.queue, atlas);
+        self.glyph_upload.sync(&self.device, &self.queue, atlas);
     }
 
     pub(in crate::core) fn draw(

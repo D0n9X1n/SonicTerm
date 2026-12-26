@@ -35,7 +35,7 @@ impl Display for FontOrigin {
 pub enum FontDataSource {
     OnDisk(PathBuf),
     BuiltIn { name: &'static str, data: &'static [u8] },
-    Memory { name: String, data: Arc<Box<[u8]>> },
+    Memory { name: String, data: crate::font_bytes::FontBytes },
 }
 
 impl FontDataSource {

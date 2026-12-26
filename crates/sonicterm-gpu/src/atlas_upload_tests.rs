@@ -129,10 +129,10 @@ pub(super) fn render_instances_readback(
         AtlasBindingKind::Glyph,
     );
     if glyphs.is_empty() {
-        image_upload.sync(&queue, atlas);
+        image_upload.sync(&device, &queue, atlas);
     } else {
         // When: glyphs are drawn, the glyph binding receives the atlas's pending tiles.
-        glyph_upload.sync(&queue, atlas);
+        glyph_upload.sync(&device, &queue, atlas);
     }
     assert_eq!(atlas.pixels_bgra(), cpu_pixels, "GPU upload must not rewrite CPU atlas bytes");
 
@@ -271,7 +271,7 @@ pub(crate) fn render_glyph_readback_on(
         pipeline.glyph_bind_group_layout(),
         AtlasBindingKind::Glyph,
     );
-    glyph_upload.sync(&queue, &mut atlas);
+    glyph_upload.sync(&device, &queue, &mut atlas);
     assert_eq!(atlas.pixels_bgra(), cpu_pixels, "GPU upload must preserve CPU glyph bytes");
 
     let width = tiles.len() as u32;

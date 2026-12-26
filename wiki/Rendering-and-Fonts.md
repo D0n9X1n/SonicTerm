@@ -572,9 +572,8 @@ it seeks to the requested offset and reads from there. A HarfBuzz blob reads
 the file into its own buffer. A font face whose table directory lists an `SVG `, `COLR`
 or `hvgl` table is different, because FreeType extracts those tables (and
 `CPAL`) whole and keeps them for the face's life; on a callback stream every face
-held its own copy, 18.55 MiB of `SVG ` for a colour emoji font, and 58.7 MB of
-`hvgl` for each of the 32 faces of Apple's `PingFangUI.ttc`. Such a file is read once,
-whole, into one shared, immutable heap buffer per file generation (canonical
+would hold its own copy of tables that can be tens of megabytes. Such a file is opened once,
+whole, as one shared, immutable buffer per file generation (canonical
 path, length, modification time and, on Unix, device and inode; Windows uses
 path, length and modification time). Every FreeType face on it opens as a memory
 stream, so the colour tables point into that buffer instead of being copied, and
@@ -582,14 +581,22 @@ every HarfBuzz blob, including the lazy SVG/COLRv1 painter, wraps the same
 buffer. The painter uses exactly the bytes its FreeType face opened, even if the
 file is replaced or deleted on disk afterwards.
 
+On macOS a file of at least 1 MiB is mapped instead of read, so its pages cost memory only
+while they are used. The mapping must never change while a face reads it. macOS replaces the
+fonts under `/System` with new files, so those are mapped directly. Any other font may
+be rewritten or truncated by its owner. SonicTerm maps a private copy-on-write
+clone of it, made in the temporary folder and unlinked at once. If the file system
+cannot clone the font, or the mapping fails, the font is read into memory. A smaller
+file, and every font on Windows and Linux, is read into memory.
+
 The decision is made per face from a bounded read of the sfnt table directory
 (the `ttcf` header and the requested face's offset for a collection, then at most
 256 table records). A malformed or unreadable directory counts as none of those
 tables and keeps the callback stream. The cache holds only weak references: the
 buffer is freed when the last face and blob using it close, and a file changed on
 disk is a new generation with a fresh buffer. Faces themselves are not shared.
-Ordinary fonts are not shared because holding every font file whole, a 75 MiB CJK
-`.ttc` included, cost more memory than the whole-kept tables it saved.
+Ordinary fonts are not shared, because holding every font file whole, large CJK
+collections included, costs more memory than the whole-kept tables would save.
 
 ### Native source versions and configuration
 
@@ -896,12 +903,14 @@ premultiplied sRGB-encoded BGRA8. Every write records a tight dirty rectangle as
 intersecting records so the newest bytes cannot be interpreted with the prior
 tile's kind. Each upload counts the drained rectangles before merging them
 in place, first horizontally and then vertically, only within the same pixel
-kind. A coverage rectangle one row tall or spanning complete atlas rows goes straight to the
-queue from the CPU atlas. Other coverage rectangles are packed row by row.
+kind. A coverage rectangle one row tall or spanning complete atlas rows is uploaded
+straight from the CPU atlas. Other coverage rectangles are packed row by row.
 Both paths preserve the bytes. In color rectangles, staging copies opaque BGRA
 pixels unchanged, zeros fully transparent pixels and converts only translucent
 pixels so the sRGB view decodes them as premultiplied linear color. The CPU
-bytes are never rewritten.
+bytes are never rewritten. On an Apple silicon Mac a render pass paints the merged
+rectangles into the texture; other devices write them through the queue. The texture's
+bytes are the same either way ([Rendering Modes](Rendering-Modes#vertex-and-atlas-uploads)).
 
 One `Bgra8Unorm` glyph texture exposes both views without duplicating the pixel
 payload. Its bind group pairs the unorm coverage view and sRGB color view with
@@ -1326,7 +1335,7 @@ The adapted WezTerm implementation is attributed in
 | Shared colour and `hvgl` font buffers | `crates/sonicterm-font/src/font_bytes.rs` |
 | Rasterization and native wrappers | `crates/sonicterm-font/src/rasterizer/`, `crates/sonicterm-font/src/{ftwrap,hbwrap,fcwrap}.rs` |
 | CPU atlas and row cache | `crates/sonicterm-text/src/{glyph_atlas,row_glyph_cache,shape}.rs` |
-| Atlas upload and image atlas | `crates/sonicterm-gpu/src/{core,atlas_upload}.rs` |
+| Atlas upload and image atlas | `crates/sonicterm-gpu/src/{core,atlas_upload,mapped_upload}.rs` |
 | Presentation seam and outcomes | `crates/sonicterm-gpu/src/{present,core}.rs` |
 | Custom glyphs | `crates/sonicterm-block-glyph/src/` |
 | Inline-image decode and retention | `crates/sonicterm-app/src/app/media.rs` |

@@ -70,6 +70,18 @@ pub(super) fn create_uniform_buffer(
     })
 }
 
+/// Create the vertex buffer the queue writes, holding `vertex_capacity` vertices. A device with
+/// mapped uploads never draws from it, so it gets the smallest one.
+pub(super) fn create_vertex_buffer(device: &wgpu::Device, vertex_capacity: u64) -> wgpu::Buffer {
+    let vertices = if crate::mapped_upload::supported(device) { 1 } else { vertex_capacity };
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("sonic-wezterm-present-vertices"),
+        size: vertices * std::mem::size_of::<Vertex>() as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
 /// Create an unmapped index buffer holding `index_capacity` indices.
 ///
 /// Every index buffer goes through here, at creation and at growth. A plain
@@ -155,7 +167,7 @@ impl WeztermPipeline {
         if let Some(ledger) = &self.graphics_ledger {
             ledger.replace(
                 crate::graphics_ledger::GraphicsSlot::PresentVertices,
-                self.vertex_capacity * std::mem::size_of::<Vertex>() as u64,
+                self.vertex_buffer_bytes(),
                 1,
             );
         }
@@ -176,10 +188,28 @@ impl WeztermPipeline {
 }
 
 impl WeztermPipeline {
+    /// Let the buffers of a frame just submitted be written again once the GPU is done with it.
+    pub(crate) fn submitted(&mut self) {
+        if let Some(ring) = &mut self.mapped_vertices {
+            ring.submitted();
+            let bytes = ring.allocated_bytes();
+            if std::mem::replace(&mut self.recorded_ring_bytes, bytes) != bytes {
+                self.record_vertex_request();
+            }
+        }
+    }
+
+    /// Bytes requested for vertices: the ring's buffers on a device with mapped uploads.
+    fn vertex_buffer_bytes(&self) -> u64 {
+        match &self.mapped_vertices {
+            Some(ring) => ring.allocated_bytes(),
+            None => self.vertex_capacity * std::mem::size_of::<Vertex>() as u64,
+        }
+    }
+
     /// Bytes both present buffers request from the device.
     pub(crate) fn present_buffer_bytes(&self) -> u64 {
-        self.vertex_capacity * std::mem::size_of::<Vertex>() as u64
-            + self.index_capacity * std::mem::size_of::<u32>() as u64
+        self.vertex_buffer_bytes() + self.index_capacity * std::mem::size_of::<u32>() as u64
     }
 }
 
@@ -189,13 +219,11 @@ impl WeztermPipeline {
     pub(super) fn recreate_buffers(&mut self, device: &wgpu::Device, quads: u64) {
         let vertex_capacity = quads * VERTICES_PER_QUAD as u64;
         let index_capacity = quads * INDICES_PER_QUAD as u64;
-        self.vertex_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("sonic-wezterm-present-vertices"),
-            size: vertex_capacity * std::mem::size_of::<Vertex>() as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        self.vertex_buf = create_vertex_buffer(device, vertex_capacity);
         self.index_buf = create_index_buffer(device, index_capacity, INDEX_BUFFER_USAGE);
+        if let Some(ring) = &mut self.mapped_vertices {
+            ring.clear();
+        }
         self.vertex_initialized = false;
         self.vertex_capacity = vertex_capacity;
         self.upload_slots.reset();
@@ -235,7 +263,11 @@ impl WeztermPipeline {
     /// not hold it yet (the first frame and the first after growth); return the bytes written.
     ///
     /// Runs inside the renderer's device-error boundary like every other frame write.
-    pub(super) fn upload_index_pattern(&mut self, queue: &wgpu::Queue) -> usize {
+    pub(super) fn upload_index_pattern(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> usize {
         let quad_capacity = self.index_capacity / INDICES_PER_QUAD as u64;
         if self.index_pattern_quads >= quad_capacity {
             // When: `index_pattern_quads` already covers `quad_capacity`; every draw range is a prefix.
@@ -243,7 +275,19 @@ impl WeztermPipeline {
         }
         let pattern = build_indices(quad_capacity as usize);
         let pattern_bytes: &[u8] = bytemuck::cast_slice(&pattern);
-        queue.write_buffer(&self.index_buf, 0, pattern_bytes);
+        if self.mapped_vertices.is_some() {
+            // A buffer created with its contents needs no copy; the old one may still be in flight.
+            self.index_buf = crate::mapped_upload::buffer_with(
+                device,
+                "sonic-wezterm-present-indices",
+                pattern_bytes,
+                INDEX_BUFFER_USAGE,
+            );
+            self.record_index_request();
+        } else {
+            // When: the device has no mapped_vertices, the queue orders the write.
+            queue.write_buffer(&self.index_buf, 0, pattern_bytes);
+        }
         self.index_pattern_quads = quad_capacity;
         pattern_bytes.len()
     }
@@ -273,12 +317,7 @@ impl WeztermPipeline {
             while cap < vertices {
                 cap *= 2;
             }
-            self.vertex_buf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("sonic-wezterm-present-vertices"),
-                size: cap * std::mem::size_of::<Vertex>() as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+            self.vertex_buf = create_vertex_buffer(device, cap);
             self.vertex_initialized = false;
             self.vertex_capacity = cap;
             self.upload_slots.reset();

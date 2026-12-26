@@ -66,15 +66,40 @@ fn on_disk_blob_survives_source_file_replacement() {
     std::fs::remove_file(path).unwrap();
 }
 
+/// HarfBuzz takes 32-bit lengths, so a longer blob must be refused rather than cut.
 #[test]
-fn blob_lengths_are_checked_and_mmap_dependency_is_removed() {
+fn blob_lengths_are_checked() {
     assert_eq!(checked_blob_len(0).unwrap(), 0);
     assert_eq!(checked_blob_len(c_uint::MAX as usize).unwrap(), c_uint::MAX);
     #[cfg(target_pointer_width = "64")]
     assert!(checked_blob_len(c_uint::MAX as usize + 1).is_err());
+}
 
-    const MANIFEST: &str = include_str!("../Cargo.toml");
-    assert!(!MANIFEST.lines().any(|line| line.trim_start().starts_with("memmap2 =")));
+/// A mapped font that its owner truncates would crash the process. Only `font_bytes.rs` may map
+/// one, because it maps nothing another program can change, and only macOS needs it to.
+#[test]
+fn only_the_shared_font_buffer_maps_files() {
+    let manifest = include_str!("../Cargo.toml").replace("\r\n", "\n");
+    assert_eq!(manifest.matches("memmap2").count(), 1);
+    let macos =
+        manifest.split_once("[target.'cfg(target_os = \"macos\")'.dependencies]\n").unwrap().1;
+    assert!(macos.split("\n[").next().unwrap().contains("\nmemmap2 ="));
+    let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut pending = vec![sources];
+    let mut mapping = Vec::new();
+    while let Some(directory) = pending.pop() {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if !path.to_string_lossy().ends_with("_tests.rs")
+                && std::fs::read_to_string(&path).is_ok_and(|text| text.contains("Mmap::map"))
+            {
+                mapping.push(path.file_name().unwrap().to_os_string());
+            }
+        }
+    }
+    assert_eq!(mapping, ["font_bytes.rs"]);
 }
 
 #[test]

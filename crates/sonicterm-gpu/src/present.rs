@@ -464,8 +464,10 @@ impl GpuRenderer {
         // Push new glyph tiles to the GPU texture before any draw call samples
         // it: after frame assembly populated the dirty rects, and before the
         // WezTerm presentation draw call in the render pass below.
-        let image_upload_stats = self.image_upload.sync(&self.queue, &mut self.image_atlas);
-        let glyph_upload_stats = self.glyph_upload.sync(&self.queue, &mut self.glyph_atlas);
+        let image_upload_stats =
+            self.image_upload.sync(&self.device, &self.queue, &mut self.image_atlas);
+        let glyph_upload_stats =
+            self.glyph_upload.sync(&self.device, &self.queue, &mut self.glyph_atlas);
         let retained_inline_media_bytes = self.retained_inline_media_bytes;
         self.log_atlas_upload_stats("image", image_upload_stats, retained_inline_media_bytes);
         self.log_atlas_upload_stats("glyph", glyph_upload_stats, retained_inline_media_bytes);
@@ -570,6 +572,7 @@ impl GpuRenderer {
         lap(timing, "render_pass");
         frame_scope.set_operation("render.submit");
         self.queue.submit(Some(encoder.finish()));
+        self.present_pipeline.submitted();
         lap(timing, "queue_submit");
         let after_submit = self.device_errors.gate();
         if !decide_frame_outcome(before, after_submit, after_submit).presents() {

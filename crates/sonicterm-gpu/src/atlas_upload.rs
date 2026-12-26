@@ -68,6 +68,8 @@ pub struct AtlasUpload {
     width: u32,
     height: u32,
     lists: UploadLists,
+    /// Compiled with the first tile this atlas paints, on a device with mapped uploads.
+    painter: Option<crate::mapped_upload::TilePainter>,
 }
 
 /// Build the nearest-filtered sampler descriptor used for glyph-atlas pixels.
@@ -122,6 +124,12 @@ impl AtlasUpload {
         bgl: &wgpu::BindGroupLayout,
         binding_kind: AtlasBindingKind,
     ) -> Self {
+        // Painted tiles, and wgpu's own first clear, need no copy when the texture is a target.
+        let upload_usage = if crate::mapped_upload::supported(device) {
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+        } else {
+            wgpu::TextureUsages::COPY_DST
+        };
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("sonic-atlas"),
             size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -129,7 +137,7 @@ impl AtlasUpload {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Bgra8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | upload_usage,
             view_formats: &[wgpu::TextureFormat::Bgra8UnormSrgb],
         });
         let coverage_view = texture.create_view(&wgpu::TextureViewDescriptor {
@@ -195,13 +203,26 @@ impl AtlasUpload {
             width,
             height,
             lists: UploadLists::default(),
+            painter: None,
         }
     }
 
     /// Push every kind-bearing dirty rect since the last sync to the GPU.
-    pub(crate) fn sync(&mut self, queue: &wgpu::Queue, atlas: &mut GlyphAtlas) -> AtlasUploadStats {
+    pub(crate) fn sync(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        atlas: &mut GlyphAtlas,
+    ) -> AtlasUploadStats {
         let texture = &self.texture;
+        let painting = texture.usage().contains(wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let mut tiles = crate::mapped_upload::TileBatch::new(self.width, self.height);
         let stats = self.lists.sync_with(atlas, |rect, payload| {
+            if painting {
+                // When: `painting`, the render pass below writes this tile.
+                tiles.push(rect, payload);
+                return;
+            }
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture,
@@ -218,6 +239,12 @@ impl AtlasUpload {
                 wgpu::Extent3d { width: rect.w, height: rect.h, depth_or_array_layers: 1 },
             );
         });
+        if !tiles.is_empty() {
+            let painter = self.painter.get_or_insert_with(|| {
+                crate::mapped_upload::TilePainter::new(device, texture.format())
+            });
+            painter.paint(device, queue, &self.coverage_view, &tiles);
+        }
         if stats.upload_calls != 0 {
             // A retry at surface acquisition does not undo texture writes already queued.
             crate::frame_stats::note_texture_writes(self.binding_kind, stats);

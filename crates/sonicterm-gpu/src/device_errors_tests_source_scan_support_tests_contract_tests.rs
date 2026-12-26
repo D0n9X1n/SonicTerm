@@ -93,6 +93,24 @@ fn screenshot_spec_fatal_scan_rejects_unreviewed_calls_next_to_capture() {
     assert!(banned_calls("other.rs", &source).iter().any(|error| error.ends_with("map_async")));
 }
 
+/// The reviewed mapped-upload calls exempt neither a second one in the same function nor a read of
+/// a range that may be missing, and the same text in another file is still refused.
+#[test]
+fn the_fatal_scan_rejects_unreviewed_calls_in_mapped_uploads() {
+    let file = "mapped_upload.rs";
+    let source = include_str!("mapped_upload.rs").replace("\r\n", "\n");
+    assert_eq!(banned_calls(file, &source), Vec::<String>::new());
+    assert_eq!(banned_calls("other.rs", &source).len(), 3);
+    let write = "if let Ok(mut view) = buffer.get_mapped_range_mut(..padded) {";
+    assert!(source.contains(write));
+    let unchecked =
+        source.replace(write, "{ let mut view = buffer.get_mapped_range_mut(..).unwrap();");
+    assert!(!banned_calls(file, &unchecked).is_empty());
+    let doubled = source
+        .replace("    buffer.unmap();", "    buffer.get_mapped_range(..);\n    buffer.unmap();");
+    assert!(doubled != source && !banned_calls(file, &doubled).is_empty());
+}
+
 /// Mutation controls: the structural checks pass the renderer as written, and
 /// fail on an ungated method in a second `impl GpuRenderer` block, a discarded
 /// `accepts_gpu_work()` or gate scope, work outside or before the gate, a

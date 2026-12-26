@@ -1,14 +1,13 @@
-//! One shared, immutable heap buffer per generation of a font file whose faces keep tables whole.
+//! One shared, immutable buffer per generation of a font file whose faces keep tables whole.
 //!
 //! A FreeType face opened on a callback stream copies every frame it extracts:
 //! `FT_Stream_EnterFrame` allocates and reads when the stream has a `read`
 //! callback. Most tables are read in small frames and dropped, but
 //! `tt_face_load_svg` and `tt_face_load_colr` extract the whole `SVG `, `COLR`
 //! and `CPAL` tables and keep them for the face's life, so each face on a colour
-//! font held its own copy (18.55 MiB of `SVG ` for NotoColorEmoji). FreeType's
-//! HVF driver does the same with the `hvgl` outline table, which every face of
-//! Apple's `PingFangUI.ttc` shares (58.7 MB, so one 32-face traversal would copy
-//! 1.75 GiB). A memory stream (`read: None`) makes the same call point into
+//! font would hold its own copy. FreeType's HVF driver does the same with the
+//! `hvgl` outline table, which every face of Apple's `PingFangUI.ttc` shares, so a
+//! traversal of its faces would copy the table once for each. A memory stream (`read: None`) makes the same call point into
 //! `base` instead.
 //!
 //! Only a face whose table directory lists `SVG `, `COLR` or `hvgl` is opened on
@@ -17,6 +16,11 @@
 //! whole, ordinary CJK collections included, cost more than the tables it saved.
 //! The directory is read with a bounded read of the header and table records; a
 //! malformed or unreadable one counts as no whole-kept table.
+//!
+//! On macOS a large file is mapped instead of read, so its pages are the kernel's to
+//! drop: a font under `/System` directly, any other through a private clone that
+//! nothing else can change. A smaller file, and every file elsewhere, is read into
+//! memory once.
 //!
 //! The cache holds only `Weak` references, so the buffer lives exactly as long
 //! as some face or blob uses it. Faces are not shared; only bytes are.
@@ -40,8 +44,88 @@ use anyhow::Context;
 
 use crate::locator::FontDataSource;
 
+/// The bytes of one font file, in memory or mapped from a file nothing can change.
+#[derive(Debug)]
+pub enum FontBuffer {
+    /// Bytes this process owns.
+    Heap(Box<[u8]>),
+    /// Pages of the file, which the kernel reads and drops as needed.
+    #[cfg(target_os = "macos")]
+    Mapped(memmap2::Mmap),
+}
+
+impl std::ops::Deref for FontBuffer {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        // When: the variant only names where the bytes are; readers see one slice.
+        match self {
+            Self::Heap(bytes) => bytes,
+            #[cfg(target_os = "macos")]
+            Self::Mapped(bytes) => bytes,
+        }
+    }
+}
+
+impl From<Vec<u8>> for FontBuffer {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::Heap(bytes.into_boxed_slice())
+    }
+}
+
 /// The bytes of one font file generation, shared by every stream and blob opened on it.
-pub type FontBytes = Arc<Box<[u8]>>;
+pub type FontBytes = Arc<FontBuffer>;
+
+/// Map the font at canonical `path`, open as `file`, when its pages cannot change afterwards. macOS
+/// replaces the fonts under `/System` by writing new files, never in place. Any other font may be
+/// rewritten or truncated by its owner while a face reads it, so a private copy-on-write clone is
+/// mapped instead, which costs no space and dies with the mapping.
+#[cfg(target_os = "macos")]
+fn map_unchanging(path: &Path, file: &File) -> Option<FontBuffer> {
+    let clone;
+    let source = if path.starts_with("/System") {
+        file
+    } else {
+        // When: `path` is outside `/System`, only a clone of its contents is known to stay as it is.
+        clone = private_clone(file)?;
+        &clone
+    };
+    // SAFETY: nothing rewrites a file under `/System` in place, and no one else can open the unlinked
+    // clone, so the mapped bytes stay as they are for the life of the mapping.
+    unsafe { memmap2::Mmap::map(source) }.ok().map(FontBuffer::Mapped)
+}
+
+/// A copy-on-write clone of `file` that no path names. `None` when the file system of the temporary
+/// folder cannot clone it, as on another volume; the caller then reads the font into memory.
+// Ordering: Relaxed suffices for NEXT; it only makes the names of concurrent clones differ.
+#[cfg(target_os = "macos")]
+fn private_clone(file: &File) -> Option<File> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = format!("sonicterm-font-{}-{serial}", std::process::id());
+    let target = std::env::temp_dir().join(name);
+    let target_text = std::ffi::CString::new(target.as_os_str().as_bytes()).ok()?;
+    let status =
+        // SAFETY: `file` is open for this call and `target_text` is a NUL-terminated path; the call fails
+        // rather than follow or replace anything already at that path.
+        unsafe { libc::fclonefileat(file.as_raw_fd(), libc::AT_FDCWD, target_text.as_ptr(), 0) };
+    if status != 0 {
+        // When: `status` reports failure, nothing was created.
+        return None;
+    }
+    let clone = File::open(&target);
+    // The open handle keeps the clone alive; without a name it cannot be changed or left behind.
+    let removed = std::fs::remove_file(&target);
+    clone.ok().filter(|_| removed.is_ok())
+}
+
+/// Other platforms read the font into memory.
+#[cfg(not(target_os = "macos"))]
+fn map_unchanging(_path: &Path, _file: &File) -> Option<FontBuffer> {
+    None
+}
 
 /// What identifies one generation of a file's contents, read from an open handle's metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -88,8 +172,11 @@ fn file_id(_meta: &Metadata) -> Option<(u64, u64)> {
     None
 }
 
+/// A smaller font is read into memory: a mapping and its clone would save less than they cost.
+const MIN_MAPPED_BYTES: u64 = 1024 * 1024;
+
 /// One cache slot: its own lock serializes a miss on that file, so one buffer is published.
-type Slot = Arc<Mutex<Weak<Box<[u8]>>>>;
+type Slot = Arc<Mutex<Weak<FontBuffer>>>;
 
 /// Every file generation with a live buffer, or with a load in progress.
 static CACHE: LazyLock<Mutex<HashMap<FileKey, Slot>>> = LazyLock::new(Default::default);
@@ -154,6 +241,17 @@ fn shared_file_bytes_with(
         // When: `held` upgrades and `matches_key`, a face or blob holds this generation; share it.
         return Ok(bytes);
     }
+    let unchanged_since = |file: &File| current(file).as_ref() == Some(&key.generation);
+    let mapped = (matches_key && meta.len() >= MIN_MAPPED_BYTES)
+        .then(|| map_unchanging(&key.path, &file))
+        .flatten()
+        .filter(|_| unchanged_since(&file));
+    if let Some(mapped) = mapped {
+        // When: `mapped` holds this generation, its pages cost memory only while they are read.
+        let bytes: FontBytes = Arc::new(mapped);
+        *held = Arc::downgrade(&bytes);
+        return Ok(bytes);
+    }
     // One byte past `max_len` is enough to tell that the file grew beyond it during the read.
     let limit = u64::try_from(max_len).unwrap_or(u64::MAX).saturating_add(1);
     let mut data = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
@@ -165,7 +263,7 @@ fn shared_file_bytes_with(
         anyhow::bail!("{} is too large to pass to {library}! (len={len})", path.display());
     }
     let unchanged = matches_key && current(&file).as_ref() == Some(&key.generation);
-    let bytes: FontBytes = Arc::new(data.into_boxed_slice());
+    let bytes: FontBytes = Arc::new(data.into());
     if unchanged {
         // Only bytes read while the handle kept this key's generation are published.
         *held = Arc::downgrade(&bytes);

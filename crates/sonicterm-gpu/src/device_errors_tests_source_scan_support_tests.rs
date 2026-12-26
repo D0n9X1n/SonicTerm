@@ -665,6 +665,22 @@ pub(super) fn banned_calls(name: &str, text: &str) -> Vec<String> {
             }
         }
     }
+    // A mapped upload's callers hold the frame's gate, and each of these calls reports a refused
+    // buffer instead of panicking. One call in each function is reviewed.
+    if name == "mapped_upload.rs" {
+        for (function, call) in [
+            ("fn mapped_buffer(", "mapped_at_creation: true"),
+            ("fn write_mapped(", "if let Ok(mut view) = buffer.get_mapped_range_mut("),
+            ("fn submitted(", "buffer.map_async(wgpu::MapMode::Write, .."),
+        ] {
+            let Some(start) = source.find(function) else { continue };
+            let body = source[start..].split("\nfn ").next().unwrap();
+            let member = BANNED.iter().find_map(|banned| call.find(banned)).unwrap();
+            if let Some(found) = body.find(call) {
+                reviewed.push(start + found + member);
+            }
+        }
+    }
     let mut offset = 0;
     for (index, line) in source.lines().enumerate() {
         for banned in BANNED {

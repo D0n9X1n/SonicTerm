@@ -148,6 +148,10 @@ pub struct WeztermPipeline {
     /// Only counting runs try disjoint vertex slices. The presenter takes the lease before submit.
     upload_slots: buffers::UploadSlots,
     pub(crate) pending_upload: Option<buffers::UploadLease>,
+    /// The vertex buffers a device with mapped uploads draws from, instead of `vertex_buf`.
+    mapped_vertices: Option<crate::mapped_upload::VertexRing>,
+    /// The bytes of `mapped_vertices` the graphics ledger last heard of.
+    recorded_ring_bytes: u64,
     index_buf: wgpu::Buffer,
     /// Vertices the vertex buffer holds.
     vertex_capacity: u64,
@@ -319,22 +323,10 @@ impl WeztermPipeline {
             device,
             wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         );
-        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("sonic-wezterm-uniform-bg"),
-            layout: &programs.uniform_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_buf.as_entire_binding(),
-            }],
-        });
+        let uniform_bind_group = uniform_bind_group(device, &programs, &uniform_buf);
         let vertex_capacity = initial_quads * VERTICES_PER_QUAD as u64;
         let index_capacity = initial_quads * INDICES_PER_QUAD as u64;
-        let vertex_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("sonic-wezterm-present-vertices"),
-            size: vertex_capacity * std::mem::size_of::<Vertex>() as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let vertex_buf = create_vertex_buffer(device, vertex_capacity);
         let index_buf = create_index_buffer(device, index_capacity, INDEX_BUFFER_USAGE);
 
         Self {
@@ -347,6 +339,8 @@ impl WeztermPipeline {
             vertex_buf,
             upload_slots: Default::default(),
             pending_upload: None,
+            mapped_vertices: crate::mapped_upload::supported(device).then(Default::default),
+            recorded_ring_bytes: 0,
             index_buf,
             vertex_capacity,
             index_capacity,
@@ -456,12 +450,14 @@ impl WeztermPipeline {
         self.ensure_capacity(device, used_vertices as u64, u64::from(main_range.end));
         self.shrink_if_oversized(device, (used_vertices / VERTICES_PER_QUAD) as u64);
 
-        let index_bytes = self.upload_index_pattern(queue);
+        let index_bytes = self.upload_index_pattern(device, queue);
         let counting = crate::frame_stats::collecting_uploads();
         let offset = if !counting {
             0
-        } else if self.vertex_initialized && batch.writes.is_empty() {
-            // When: writes is empty, even a shortened prefix can draw in place without a reservation.
+        } else if self.mapped_vertices.is_some()
+            || self.vertex_initialized && batch.writes.is_empty()
+        {
+            // When: mapped_vertices writes a whole buffer, or writes is empty, even a shortened prefix can draw in place without a reservation.
             self.vertex_offset
         } else {
             // When: counting a changed batch, reserve one slice for all its ranges or use the ordered prefix.
@@ -476,14 +472,26 @@ impl WeztermPipeline {
             batch.writes.clear();
             batch.writes.push(0..used_vertices);
         }
-        let vertex_writes = batch.writes.len();
+        let mapped = self.mapped_vertices.is_some();
         let mut written = 0;
         let mut glyph_quads = 0;
+        let vertex_buf = if let Some(ring) = &mut self.mapped_vertices {
+            // Each frame owns its buffer, so it writes every vertex and no earlier frame can see it.
+            batch.writes.clear();
+            batch.writes.push(0..used_vertices);
+            ring.write(device, bytemuck::cast_slice(&vertices)).clone()
+        } else {
+            // When: the device has no mapped_vertices, the queue copies only what changed.
+            self.vertex_buf.clone()
+        };
+        let vertex_writes = batch.writes.len();
         for range in batch.writes {
             let start = offset + (range.start * std::mem::size_of::<Vertex>()) as u64;
             let changed = &vertices[range];
             let bytes = bytemuck::cast_slice(changed);
-            queue.write_buffer(&self.vertex_buf, start, bytes);
+            if !mapped {
+                queue.write_buffer(&vertex_buf, start, bytes);
+            }
             written += bytes.len();
             if counting {
                 // Coalescing can include unchanged glyphs, so count the actual queued payload.
@@ -516,7 +524,20 @@ impl WeztermPipeline {
                 projection: orthographic_projection(surface_w, surface_h),
             };
             let uniform_bytes = bytemuck::bytes_of(&uniform);
-            queue.write_buffer(&self.uniform_buf, 0, uniform_bytes);
+            if self.mapped_vertices.is_some() {
+                // The buffer still bound by a frame in flight is replaced, never rewritten.
+                self.uniform_buf = crate::mapped_upload::buffer_with(
+                    device,
+                    "sonic-wezterm-uniform",
+                    uniform_bytes,
+                    wgpu::BufferUsages::UNIFORM,
+                );
+                self.uniform_bind_group =
+                    uniform_bind_group(device, &self.programs, &self.uniform_buf);
+            } else {
+                // When: the device has no mapped_vertices, the queue orders the write.
+                queue.write_buffer(&self.uniform_buf, 0, uniform_bytes);
+            }
             uniform_written = uniform_bytes.len();
             self.uniform_surface_bits = Some(surface_bits);
             #[cfg(test)]
@@ -532,7 +553,7 @@ impl WeztermPipeline {
                 glyph_quads * VERTICES_PER_QUAD * std::mem::size_of::<Vertex>(),
                 index_bytes != 0,
                 uniform_written,
-                self.pending_upload.is_some(),
+                mapped || self.pending_upload.is_some(),
             );
         }
         let pipeline = match subpixel_aa {
@@ -546,7 +567,7 @@ impl WeztermPipeline {
         pass.set_bind_group(0, &self.uniform_bind_group, &[]);
         pass.set_bind_group(1, image_atlas_bind_group, &[]);
         pass.set_bind_group(2, glyph_atlas_bind_group, &[]);
-        pass.set_vertex_buffer(0, self.vertex_buf.slice(offset..));
+        pass.set_vertex_buffer(0, vertex_buf.slice(offset..));
         pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
         if !reset_range.is_empty() {
             // Retained ink and pane fills replace pixels independently of content alpha and LCD
@@ -557,6 +578,19 @@ impl WeztermPipeline {
         pass.set_pipeline(pipeline);
         pass.draw_indexed(main_range, 0, 0..1);
     }
+}
+
+/// Bind `uniform_buf` where every present program reads the projection.
+fn uniform_bind_group(
+    device: &wgpu::Device,
+    programs: &PresentPrograms,
+    uniform_buf: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("sonic-wezterm-uniform-bg"),
+        layout: &programs.uniform_bind_group_layout,
+        entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform_buf.as_entire_binding() }],
+    })
 }
 
 fn premultiplied_alpha_blend() -> wgpu::BlendState {
@@ -772,7 +806,7 @@ use vertices::{assemble_vertices, draw_index_ranges};
 use vertices::{build_indices, orthographic_projection};
 #[path = "wezterm_pipeline_buffers.rs"]
 mod buffers;
-use buffers::{create_index_buffer, create_uniform_buffer};
+use buffers::{create_index_buffer, create_uniform_buffer, create_vertex_buffer};
 pub(crate) use buffers::{release_excess, release_scratch_excess};
 
 #[cfg(any(target_os = "windows", test))]

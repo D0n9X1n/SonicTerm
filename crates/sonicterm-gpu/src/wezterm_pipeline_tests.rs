@@ -58,7 +58,7 @@ pub(super) fn render_warp_glyph(
         pipeline.glyph_bind_group_layout(),
         crate::atlas_upload::AtlasBindingKind::Glyph,
     );
-    glyph_upload.sync(&queue, &mut atlas);
+    glyph_upload.sync(&device, &queue, &mut atlas);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("LCD capability target"),
         size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },

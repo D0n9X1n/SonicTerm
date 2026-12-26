@@ -166,7 +166,11 @@ impl Side {
                 return Drawn { mode: plan.mode, fell_back, emitted, receipts: Vec::new() };
             }
             // The texture made for the empty atlas keeps every earlier tile; only new ones upload.
-            self.target.glyph_upload.sync(&self.target.queue, &mut self.rig.atlas);
+            self.target.glyph_upload.sync(
+                &self.target.device,
+                &self.target.queue,
+                &mut self.rig.atlas,
+            );
             self.target.draw_glyphs(
                 plan.first_frame,
                 plan.damage,
