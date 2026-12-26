@@ -84,7 +84,7 @@ class WorkloadTests(unittest.TestCase):
 class ProbeTests(unittest.TestCase):
     """The real probe in a pseudo-terminal whose other end answers as each case needs."""
 
-    def drive(self, answer=lambda count, cell: cell, resizes=None, acknowledge=True):
+    def drive(self, answer=lambda count, cell: cell, resizes=None, acknowledge=True, resize_before_memory=()):
         """Run one probe. `answer` maps the query count and its cell to the reported cell, or None;
         `resizes` maps a query count to the widths the window takes before that answer."""
         import fcntl
@@ -113,6 +113,10 @@ class ProbeTests(unittest.TestCase):
                     if acknowledge:
                         for marker in Path(folder).glob("probe.json.*-*"):
                             if marker.suffix != ".seen":
+                                if marker.name.endswith("memory-end") and not Path(f"{marker}.seen").exists():
+                                    for columns in resize_before_memory:
+                                        resize(columns)
+                                        time.sleep(0.05)
                                 Path(f"{marker}.seen").touch()
                     with contextlib.suppress(BlockingIOError, OSError):
                         pending += os.read(terminal, 1 << 20)
@@ -147,6 +151,8 @@ class ProbeTests(unittest.TestCase):
         for resizes in ({5: [80]}, {5: [80, 120]}, {104: [80, 120]}):
             with self.subTest(resizes=resizes):
                 self.assertIn("grid changed", self.drive(resizes=resizes)["error"])
+        # Memory is read last, and a resize changes it as well.
+        self.assertIn("grid changed", self.drive(resize_before_memory=(80, 120))["error"])
 
     def test_an_answer_for_another_cell_is_refused(self):
         """A late or invented report would otherwise make an unanswered query look instant."""

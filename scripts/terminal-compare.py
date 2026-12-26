@@ -206,6 +206,10 @@ def measure(args):
         cases[case] = {"bytes": len(data), "elapsed_ns": elapsed_ns,
                        "sha256": hashlib.sha256(data).hexdigest()}
         time.sleep(args.settle_s * 0.4)
+    time.sleep(args.settle_s)
+    # The launcher reads the memory of the whole run here, so a resize until then spoils it too.
+    mark(args.out, "memory-end")
+    check_grid()
     size = os.get_terminal_size(1)
     return {"schema": SCHEMA, "began_unix_s": began_unix_s, "replies_ns": replies_ns, "cases": cases,
             "grid": [size.columns, size.lines]}
@@ -229,7 +233,7 @@ def probe(args):
         partial = Path(f"{args.out}.partial")
         partial.write_text(json.dumps(result))
         partial.rename(args.out)
-    # Stay open while the launcher reads the terminal's memory; it ends the terminal.
+    # Stay open until the launcher ends the terminal, so none closes itself early.
     time.sleep(args.linger_s)
 
 
@@ -523,8 +527,9 @@ def run_one(name, app, block, args):
                 raise Failed(record["error"])
             if pid is None:
                 raise Failed("the terminal was never identified")
-            time.sleep(1.0)
-            last = sample(pid, started)
+            last = stages.get("memory-end")
+            if last is None:
+                raise Failed("no memory sample")
             record |= {"terminal": name, "version": version, "block": block,
                        "end_footprint_bytes": last["footprint_bytes"], "peak_footprint_bytes": last["peak_bytes"],
                        "startup_ms": 1000 * (record.pop("began_unix_s") - launched_unix_s)}
