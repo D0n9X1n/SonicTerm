@@ -45,6 +45,46 @@ fn an_eject_reads_text_columns_not_the_window_width() {
     }
 }
 
+/// Cells compared while a display snapshot packs a screen of rows holding `text`, first as new rows
+/// and then rewritten and erased to their end while the first snapshot still holds them.
+fn snapshot_comparisons(cols: u16, text: &[u8]) -> [usize; 2] {
+    let mut grid = Grid::new(cols, 4);
+    let mut held = Vec::new();
+    [false, true].map(|erases| {
+        for row in 0..4 {
+            grid.goto(row, 0);
+            for &byte in text {
+                grid.put_char(char::from(byte), Color::Default, Color::Default, CellFlags::empty());
+            }
+            if erases {
+                grid.erase_line_to_end();
+            }
+        }
+        FILL_COMPARISONS.set(0);
+        held.push(grid.freeze_display_view(None));
+        let comparisons = FILL_COMPARISONS.get();
+        for row in 0..4 {
+            let packed = matches!(grid.row(row).storage(), LineStorage::Packed { .. });
+            assert!(packed, "row {row} erases {erases}");
+            assert_eq!(grid.row(row)[0].ch, char::from(text[0]));
+        }
+        comparisons
+    })
+}
+
+/// A snapshot reads a short row as far as its text, however wide the window is, for new rows and
+/// for rows rewritten after an earlier snapshot.
+#[test]
+fn a_snapshot_reads_text_columns_not_the_window_width() {
+    for text in [&b"y"[..], b"twenty columns text."] {
+        let narrow = snapshot_comparisons(125, text);
+        assert_eq!(narrow, snapshot_comparisons(4096, text));
+        // Each row: its last column, back over the step to the text, then the text itself.
+        let most = 4 * (1 + TAIL_STEP_COLUMNS + text.len() + 2);
+        assert!(narrow.iter().all(|comparisons| *comparisons <= most), "{narrow:?} over {most}");
+    }
+}
+
 /// The tail fits in bits the stamp word already had, so no stored row grows.
 #[test]
 fn the_tail_adds_no_bytes_to_a_row() {
@@ -90,7 +130,8 @@ fn whole_row_borrows_forget_the_tail() {
 }
 
 /// The grid's own edits in any order leave each row compacting exactly as a row of the same cells
-/// with nothing remembered: the same form, contents and released buffer.
+/// with nothing remembered: the same form, contents and released buffer. Packing for a snapshot
+/// decides the same way too, and keeps the row's stamp and wrap mark.
 #[test]
 fn compaction_after_any_edits_equals_the_full_scan() {
     let mut state = 0x2545_f491_4f6c_dd1d_u64;
@@ -158,6 +199,12 @@ fn compaction_after_any_edits_equals_the_full_scan() {
                 }
                 let mut scanned = Line::from_flat(kept.to_vec());
                 let context = format!("round {round} step {step} row {row}");
+                let mut shown = (kept.clone(), scanned.clone());
+                shown.0.pack_display_text();
+                shown.1.pack_display_text();
+                assert_eq!(shown.0.storage(), shown.1.storage(), "{context}: snapshot form");
+                let marks = |line: &Line| (line.content_seq(), line.soft_wrapped_from_previous());
+                assert_eq!(marks(&shown.0), marks(&kept), "{context}: stamp and wrap mark");
                 let released = (kept.compact_for_history(), scanned.compact_for_history());
                 assert_eq!(released.0, released.1, "{context}: released cells");
                 assert_eq!(kept.storage(), scanned.storage(), "{context}: stored form");

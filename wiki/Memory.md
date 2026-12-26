@@ -107,7 +107,9 @@ nonempty plain ASCII text as bytes with one trailing blank code. The prefix
 and blank must fit in half the row. This keeps a short row compact if it
 scrolls into history while pinned or a repaint displaces it. A cell write
 copies a pinned packed row directly into a writable buffer. Empty, styled,
-wide, alternate-screen and already pinned rows skip this packing step.
+wide, alternate-screen and already pinned rows skip this packing step. While the
+row's uniform blank end is remembered, the check reads the text and not the
+blank columns of a wide window.
 Raw viewport captures and search loans do not request it.
 
 Each viewport slot packs the displayed row's 55-bit content stamp and a dirty
