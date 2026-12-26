@@ -180,6 +180,7 @@ impl App {
                 gpu_recovery: None,
                 font_catalog_worker: None,
                 warm_pressure: Default::default(),
+                prestarted: None,
                 runtime_smoke: None,
             },
             redraw_request_count: std::sync::atomic::AtomicUsize::new(0),
@@ -284,6 +285,7 @@ impl App {
         self.cancel_memory_report_sampling();
         // Agents lose the endpoint before their panes go, so no request races the teardown.
         self.services.mcp_server = None;
+        self.retire_prestarted();
         let panes: Vec<_> = self
             .registry
             .windows

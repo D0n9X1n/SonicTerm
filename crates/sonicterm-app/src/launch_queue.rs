@@ -65,6 +65,11 @@ pub(crate) fn drain() -> Vec<LaunchRequest> {
     pending.drain(..).collect()
 }
 
+/// What is waiting, left in the queue.
+pub(crate) fn queued() -> Vec<LaunchRequest> {
+    queue().lock().map(|pending| pending.iter().cloned().collect()).unwrap_or_default()
+}
+
 #[cfg(test)]
 pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
 

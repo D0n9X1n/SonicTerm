@@ -69,7 +69,7 @@ by six owners, each a field of `App`:
 flowchart LR
   App["App: event loop, applies actions"]
   App --> Reg["WindowRegistry (registry): windows, main and frontmost id, window keys, warm windows"]
-  App --> Run["RuntimeServices (services): foreground probe, MCP server, PTY reaper, GPU recovery, font catalog worker, runtime smoke"]
+  App --> Run["RuntimeServices (services): foreground probe, MCP server, PTY reaper, GPU recovery, font catalog worker, early first pane, runtime smoke"]
   App --> Int["InteractionState (interaction): palette, edit targets, field pointer captures, OS drag and drop, broadcast"]
   App --> Diag["DiagnosticsState (diagnostics): counters, retention and trim samples, breadcrumbs"]
   App --> Fonts["FontState (fonts): font directories, configured size, weight and family, font catalog and picker"]
@@ -82,7 +82,9 @@ one window whose `WindowState` holds it, and every lookup by pane id goes throug
 the registry (`pane`, `window_of_pane`, `locate_pane` for its window and tab). The
 map is a `WindowMap`: the app reads it and changes a window in place, but only the
 registry's `insert_window` and `remove_window` add or drop one, and in debug builds
-both check that no pane belongs to two windows. `insert_window` is called only from
+both check that no pane belongs to two windows. The first pane starts before any window
+exists, so `RuntimeServices` holds it until the first tab takes it
+([Runtime Lifecycle](Runtime-Lifecycle)). `insert_window` is called only from
 `App::insert_window_registered`, which also registers the window's governor owner;
 `scripts/check-window-owner-registration.sh` enforces that.
 

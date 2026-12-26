@@ -942,6 +942,30 @@ fn new_window_without_any_renderer_opens_its_own_device() {
     });
 }
 
+/// A window opened from no other holds exactly the configured grid, and its first shell starts at
+/// that size, with the measured cell, padding, tab bar, status line and titlebar band in place.
+#[cfg(windows)]
+#[test]
+fn new_window_opens_with_the_configured_grid() {
+    if crate::app::pty_test_support::isolated() {
+        return;
+    }
+    run_on_native_event_loop(|event_loop| {
+        let mut config = Config::default();
+        config.window.cols = 60;
+        config.window.rows = 15;
+        config.status_line.enabled = true;
+        let mut app = App::new(Theme::default(), config, Keymap::default());
+        app.create_new_terminal_window(event_loop, app.window_request(None));
+        let settled = app.finish_session();
+        let state = app.registry.windows.values().next().expect("New Window adds a window");
+        assert_eq!(state.renderer.as_ref().expect("New Window renderer").cells(), (60, 15));
+        let parser = state.panes.values().next().expect("the first pane").parser.lock();
+        assert_eq!((parser.grid().cols, parser.grid().rows), (60, 15));
+        assert!(settled, "native PTY teardown did not settle");
+    });
+}
+
 #[test]
 fn scrolled_view_keeps_its_text_when_full_history_evicts_a_row() {
     // Once history is full each output line evicts the oldest row; a scrolled-back view keeps

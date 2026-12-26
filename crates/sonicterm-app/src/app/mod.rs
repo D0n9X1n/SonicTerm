@@ -301,10 +301,12 @@ pub use pane_state::{
     next_pane_id, CommandPhase, CommandQueue, LastCommand, PaneCommandEvent, PaneCommandState,
     PaneState,
 };
+mod history_backlog;
 mod history_search;
 mod jobs;
 mod path_target;
 mod perf_present;
+mod prestart;
 #[cfg(feature = "perf-presented-echo")]
 mod snapshot_echo;
 // Pins both S10 attribution signatures here, in the parent, in every build: a gate on the methods, their
@@ -430,11 +432,11 @@ pub use window_setup::{
     with_app_icon, with_backdrop_transparency, with_integrated_titlebar, with_option_as_alt,
 };
 use window_setup::{
-    apply_window_dpi_transition, apply_window_request, apply_window_state_minimum,
-    configured_window_size, inherited_window_size, WindowRequest,
+    apply_window_dpi_transition, apply_window_state_minimum, configured_window_request,
+    inherited_window_size, WindowRequest,
 };
 #[cfg(test)]
-use window_setup::{dpi_transition_inner_size, dpi_transition_size_scale};
+use window_setup::{configured_window_size, dpi_transition_inner_size, dpi_transition_size_scale};
 use window_state::TopologyChange;
 pub use window_state::{SplitterDragState, WindowRole, WindowState};
 

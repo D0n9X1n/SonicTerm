@@ -484,6 +484,7 @@ impl App {
 
     pub(super) fn seed_initial_tabs(&mut self) {
         self.drain_launch_requests_with_fallback(true);
+        self.retire_prestarted();
     }
 
     pub(super) fn do_resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -514,16 +515,14 @@ impl App {
         // The control server starts before the first pane, so its shell gets `SONICTERM_CONTROL`.
         self.reconcile_mcp();
 
+        let request = self.window_request(None);
         let attrs = super::with_app_icon(super::with_backdrop_transparency(
             with_integrated_titlebar(
                 Window::default_attributes()
                     .with_title(super::NATIVE_WINDOW_TITLE)
                     .with_visible(false)
                     .with_decorations(true)
-                    .with_inner_size(super::configured_window_size(
-                        &self.config,
-                        self.tab_bar_visible,
-                    )),
+                    .with_inner_size(request.inner_size),
                 self.config.window.titlebar,
             ),
             self.config.appearance.backdrop,
@@ -718,7 +717,11 @@ impl App {
         }
         self.note_startup(renderer_started, |spans| &mut spans.renderer_ns);
         renderer.set_titlebar_inset(0.0);
-        let _ = super::apply_terminal_window_minimum(&window, &mut renderer);
+        if !self.fit_opening_window(&window, &mut renderer, request) {
+            // The window keeps the size it was created at, whose grid may differ from the config.
+            tracing::warn!("the renderer rejected the configured window size");
+        }
+        super::window_setup::titlebar::recenter_window(&window);
         // Apply the user's `tab_close_button_color` from sonicterm.toml
         // BEFORE the first frame so a custom always-visible × shows
         // up on the very first paint, not after a config edit.

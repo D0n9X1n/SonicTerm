@@ -217,7 +217,9 @@ pub(super) fn all_terminal_window_creation_paths_apply_the_minimum() {
         include_str!("tear_out_warm.rs")
     );
 
-    assert!(main.contains("apply_terminal_window_minimum(&window, &mut renderer)"));
+    assert!(main.contains("self.fit_opening_window(&window, &mut renderer, request)"));
+    let opening = include_str!("window_setup/opening.rs");
+    assert!(opening.contains("let minimum = refresh_dpi_minimum(window, renderer);"));
     assert!(tear_out.contains("apply_terminal_window_minimum(window, renderer)"));
     assert!(tear_out.contains("fn create_warm_window"));
     assert!(tear_out.contains("fn install_torn_out_window"));

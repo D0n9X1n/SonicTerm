@@ -64,7 +64,7 @@ crate 中身份不变的类型。
 flowchart LR
   App["App：事件循环，应用操作"]
   App --> Reg["WindowRegistry（registry）：窗口、主窗口与最前窗口 id、窗口 key、预备窗口"]
-  App --> Run["RuntimeServices（services）：前台进程探测、MCP 服务器、PTY 回收器、GPU 恢复、字体目录 worker、运行时冒烟"]
+  App --> Run["RuntimeServices（services）：前台进程探测、MCP 服务器、PTY 回收器、GPU 恢复、字体目录 worker、提前启动的首个窗格、运行时冒烟"]
   App --> Int["InteractionState（interaction）：命令面板、编辑目标、字段指针捕获、系统拖放、广播"]
   App --> Diag["DiagnosticsState（diagnostics）：计数器、保留与裁剪采样、面包屑"]
   App --> Fonts["FontState（fonts）：字体目录、配置的字号、粗细与字体族、字体目录与选择器"]
@@ -76,7 +76,8 @@ flowchart LR
 所有按窗格 id 的查找都经过注册表（`pane`、`window_of_pane`，以及给出窗口与标签页的
 `locate_pane`）。窗口表是一个 `WindowMap`：应用可以读取它并原地修改某个窗口，但只有注册表的
 `insert_window` 和 `remove_window` 能添加或移除窗口，且两者在 debug 构建中都会检查没有窗格同时
-属于两个窗口。只有 `App::insert_window_registered` 调用 `insert_window`，它同时注册窗口的
+属于两个窗口。首个窗格在任何窗口出现之前启动，因此由 `RuntimeServices` 持有，直到首个标签页接管它
+（见[运行时生命周期](Runtime-Lifecycle-zh-CN)）。只有 `App::insert_window_registered` 调用 `insert_window`，它同时注册窗口的
 governor owner；`scripts/check-window-owner-registration.sh` 强制这一点。
 
 窗口的窗格归属是一个 `PaneMap`（`window_registry_panes.rs`）。应用可以读取它并原地修改某个窗格自身的
