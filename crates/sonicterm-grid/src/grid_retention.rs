@@ -1,5 +1,5 @@
 use super::*;
-use crate::history::RowCost;
+use crate::history::{History, RowCost};
 
 impl Grid {
     /// Bytes retained by cell storage across primary and alternate screens.
@@ -267,6 +267,9 @@ impl Grid {
     /// be finite. `bounded_scrollback_rows` already bounds it — by cell count,
     /// which understates a row carrying rare-attribute boxes by up to 2.7x.
     ///
+    /// Packs every cold row first. A flood leaves packing behind, so without this the rows that fit
+    /// would depend on how the output was split into batches.
+    ///
     /// Drops in blocks rather than one row at a time. Each check reads
     /// history's running totals and walks only the visible rows, so a block
     /// costs the rows it drops.
@@ -275,6 +278,9 @@ impl Grid {
         {
             // When: primary_screen has no scrollback or retained_with_views fits, no eviction is needed.
             return;
+        }
+        while self.retained_with_views() > budget_bytes && self.primary_history_mut().compact_cold()
+        {
         }
         const TRIM_BLOCK_ROWS: usize = 64;
         while !self.primary_screen().scrollback.is_empty()
@@ -293,11 +299,12 @@ impl Grid {
             }
             self.budget_trimmed_rows = self.budget_trimmed_rows.saturating_add(removed as u64);
         }
-        let history = self
-            .alt_screen
-            .as_mut()
-            .map_or(&mut self.scrollback, |primary| &mut primary.scrollback);
-        compact_scrollback_capacity(history);
+        compact_scrollback_capacity(self.primary_history_mut());
+    }
+
+    /// The primary screen's history, whichever screen is shown.
+    fn primary_history_mut(&mut self) -> &mut History {
+        self.alt_screen.as_mut().map_or(&mut self.scrollback, |primary| &mut primary.scrollback)
     }
 
     /// `true` when rows are holding materially more capacity than they use.

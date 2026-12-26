@@ -46,9 +46,9 @@ fn fill_by_scrolling(cols: u16, rows: u32, linked: bool) -> Grid {
     scroll_text(cols, rows, linked, false)
 }
 
-/// Alternating colored columns stay flat, so no compact form hides byte-budget pressure at wide
-/// widths.
-fn scroll_text(cols: u16, rows: u32, linked: bool, alternate: bool) -> Grid {
+/// `unpackable` rows hold a different letter in every column, so byte codes save nothing, they stay
+/// flat, and no compact form hides byte-budget pressure at wide widths.
+fn scroll_text(cols: u16, rows: u32, linked: bool, unpackable: bool) -> Grid {
     let mut grid = Grid::new(cols, 24);
     // A user config sets this directly: `scrollback` is a plain `usize` in
     // TOML, passed to `set_scrollback_limit` unchanged.
@@ -64,12 +64,8 @@ fn scroll_text(cols: u16, rows: u32, linked: bool, alternate: bool) -> Grid {
                     Some(HyperlinkId(u64::from(row) + 1)),
                 );
             } else {
-                let (letter, color) = match (alternate, column % 2) {
-                    (false, _) => ('x', Color::Default),
-                    (true, 0) => ('x', Color::Indexed(2)),
-                    (true, _) => ('y', Color::Indexed(2)),
-                };
-                grid.put_char(letter, color, Color::Default, CellFlags::empty());
+                let letter = if unpackable { distinct_letter(column) } else { 'x' };
+                grid.put_char(letter, Color::Default, Color::Default, CellFlags::empty());
             }
         }
         grid.put_char('\n', Color::Default, Color::Default, CellFlags::empty());
@@ -469,6 +465,11 @@ fn shrinking_the_scrollback_limit_returns_real_memory() {
 }
 
 /// A plain cell holding `character`.
+/// A one-column letter no other column has.
+fn distinct_letter(column: u16) -> char {
+    char::from_u32(0x100 + u32::from(column % 0x200)).expect("Latin letters")
+}
+
 fn plain(character: char) -> Cell {
     Cell::plain(character, Color::Default, Color::Default, CellFlags::empty())
 }
@@ -777,7 +778,7 @@ fn check_grid_drop_transfers(packs: bool) {
     assert_eq!(held(), baseline);
 }
 
-/// A distinct last column keeps each linked row flat, forcing the byte ceiling ahead of
+/// A different letter in every column keeps each linked row flat, forcing the byte ceiling ahead of
 /// the row limit. Re-pin the oldest history for each amortized budget check.
 #[test]
 fn view_heap_oldest_pins_stay_bounded_across_byte_trims() {
@@ -789,9 +790,12 @@ fn view_heap_oldest_pins_stay_bounded_across_byte_trims() {
     let empty = receipt.retained_amount();
     let fill_interval = |grid: &mut Grid| {
         for _ in 0..512 {
-            let mut linked = plain('x');
-            linked.set_hyperlink(Some(HyperlinkId(7)));
-            grid.row_mut(0).fill_range(0, 511, linked);
+            for column in 0..512 {
+                let mut linked = plain(distinct_letter(column));
+                linked.set_hyperlink(Some(HyperlinkId(7)));
+                let start = usize::from(column);
+                grid.row_mut(0).fill_range(start, start + 1, linked);
+            }
             grid.scroll_up(1);
         }
     };

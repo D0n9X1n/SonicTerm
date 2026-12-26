@@ -324,6 +324,43 @@ fn a_stream_means_the_same_however_it_is_cut() {
     }
 }
 
+/// How many rows history keeps under its memory budget must not depend on how a flood was cut: a
+/// large chunk leaves packing behind, and packing has to catch up before any row is given up. The
+/// first text fits once packed. The second has no two equal cells in a row, so it cannot be packed
+/// and the oldest rows go.
+#[test]
+fn a_flood_keeps_the_same_history_however_it_is_cut() {
+    let distinct: String = ('\u{100}'..'\u{174}').collect();
+    for (lines, text, gives_up_rows) in [(3_650, "aZ".repeat(58), false), (4_500, distinct, true)] {
+        // A colored double underline gives each cell rare attributes of its own.
+        let mut stream = b"\x1b[4:2;58;5;9m".to_vec();
+        for line in 0..lines {
+            stream.extend_from_slice(format!("{line:04}{text}\r\n").as_bytes());
+        }
+        let mut reference: Option<Fed> = None;
+        for chunk_bytes in [1_024, 4_096, 65_536] {
+            let mut fed = Fed::new(120, 32, 8_000);
+            for chunk in stream.chunks(chunk_bytes) {
+                fed.chunk(chunk);
+            }
+            while fed.parser.grid_mut().compact_cold_history() {}
+            let grid = fed.parser.grid();
+            assert_eq!(grid.budget_trimmed_rows() > 0, gives_up_rows, "{lines} by {chunk_bytes}");
+            if let Some(reference) = &reference {
+                let context = format!("{lines} lines by {chunk_bytes} bytes");
+                let kept = reference.parser.grid();
+                assert_eq!(grid.scrollback_len(), kept.scrollback_len(), "{context}");
+                assert_eq!(grid.scrollback_evicted(), kept.scrollback_evicted(), "{context}");
+                assert_eq!(grid.budget_trimmed_rows(), kept.budget_trimmed_rows(), "{context}");
+                assert!(grid.scrollback_iter().eq(kept.scrollback_iter()), "{context}");
+                assert_eq!(grid.retained_amount(), kept.retained_amount(), "{context}");
+            } else {
+                reference = Some(fed);
+            }
+        }
+    }
+}
+
 /// A malformed character prints while the lead byte that exposed it waits for its own rest. What
 /// follows keeps its place behind that byte: text never overtakes it, a rendition does not color
 /// it, and a continuation byte that looks like a C1 introducer completes it.
