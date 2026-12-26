@@ -208,7 +208,7 @@ fn acknowledge(grids: &mut [Grid], drawn: &Drawn) {
 
 /// Three stacked panes: the first scrolls through growing and full history, the second types now
 /// and then, the third stands still, the scrolled row sometimes overhangs its pane and some frames
-/// fail. After every presented frame the retained pixels equal a whole repaint by a second
+/// fail. After every presented frame the retained pixels match a whole repaint by a second
 /// renderer; the third pane assembles no row for a scroll that does not fall back; a failed frame leaves
 /// every dirty row dirty.
 #[test]
@@ -264,8 +264,10 @@ fn scrolled_pane_frames_match_a_whole_repaint() {
         oracle.key = None;
         assert_eq!(oracle.draw(&grids, overhang, true).mode, RenderMode::Full);
         let (narrow, full) = (candidate.target.pixels(), oracle.target.pixels());
+        // A partial frame draws the background a whole one clears, and an adapter may round the two
+        // one step apart. Stale ink differs by far more.
         let differing: Vec<_> = (0..full.len())
-            .filter(|index| narrow[*index] != full[*index])
+            .filter(|index| !pixels_close(narrow[*index], full[*index]))
             .map(|index| {
                 let (row_px, col_px) = (index / SURFACE.0 as usize, index % SURFACE.0 as usize);
                 (col_px, row_px, narrow[index], full[index])
