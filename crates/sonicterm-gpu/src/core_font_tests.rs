@@ -79,13 +79,14 @@ fn longest_palette_footer_fits_supported_panel_width_with_natural_spacing() {
     use sonicterm_render_model::boundary::ui::command_palette::{
         CommandPalette, CommandPaletteMode,
     };
-    use sonicterm_render_model::boundary::ui::overlays::{PaletteLayout, PALETTE_WIDTH};
+    use sonicterm_render_model::boundary::ui::overlays::{
+        PaletteLayout, PALETTE_ROW_PAD_X, PALETTE_WIDTH,
+    };
 
     let _font_lock = crate::lib_tests::TRACKED_FONT_STACK_LOCK.lock().expect("font fixture lock");
     let mut longest = String::new();
     let mut supported_width = 0.0_f32;
     for mode in [
-        CommandPaletteMode::Commands,
         CommandPaletteMode::RenameTab,
         CommandPaletteMode::RenameWindow,
         CommandPaletteMode::TabColor,
@@ -96,7 +97,7 @@ fn longest_palette_footer_fits_supported_panel_width_with_natural_spacing() {
     ] {
         let mut palette = CommandPalette::new();
         match mode {
-            CommandPaletteMode::Commands => palette.open(),
+            CommandPaletteMode::Commands => unreachable!("the plain list has no footer"),
             CommandPaletteMode::RenameTab => palette.start_rename_tab("tab"),
             CommandPaletteMode::RenameWindow => palette.start_rename_window("window"),
             CommandPaletteMode::TabColor => palette.start_tab_color_picker("tab", Vec::new()),
@@ -125,14 +126,16 @@ fn longest_palette_footer_fits_supported_panel_width_with_natural_spacing() {
         }
         let layout = PaletteLayout::compute(&mut palette, 4000.0, 2400.0, 0.0, 1.0)
             .expect("open palette has layout");
-        assert_eq!(layout.footer.w, PALETTE_WIDTH - 2.0);
-        if layout.footer_label.chars().count() > longest.chars().count() {
-            longest = layout.footer_label;
-            supported_width = layout.footer.w;
+        let footer = layout.footer.expect("the mode has a footer");
+        assert_eq!(footer.rect.w, PALETTE_WIDTH - 2.0);
+        // The footer lines up with the row labels, so it has a label's width.
+        supported_width = layout.list.w - PALETTE_ROW_PAD_X * 2.0;
+        if footer.label.chars().count() > longest.chars().count() {
+            longest = footer.label;
         }
     }
 
-    let available = supported_width - PALETTE_FOOTER_INSET_X * 2.0;
+    let available = supported_width;
     for body_font_size in [13.0_f64, 14.5, 18.0] {
         let footer_font_size = f64::from(palette_footer_font_size(body_font_size as f32));
         let stack = crate::lib_tests::tracked_font_stack(footer_font_size);

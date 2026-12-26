@@ -7,6 +7,8 @@ pub(super) struct CommandPresentation {
     pub(super) label: String,
     pub(super) search: String,
     pub(super) hint: Option<String>,
+    /// The folder of a tab whose title does not show it; `None` for every other row.
+    pub(super) folder: Option<String>,
 }
 
 // Resolve Fluent once; insert literal values into cached phrase slots during layout.
@@ -33,11 +35,12 @@ impl TextSlot {
 
 #[derive(Debug, Clone, Hash)]
 pub(crate) struct PaletteText {
-    pub(crate) search_placeholder: String,
+    pub(crate) command_placeholder: String,
+    /// Heading of the recent commands above the grouped list.
+    pub(super) recent: String,
     pub(crate) tabs_placeholder: String,
     pub(crate) tabs_empty: String,
     pub(crate) tabs_hint: String,
-    pub(crate) tabs_footer: String,
     pub(crate) rename_placeholder: String,
     pub(crate) window_name_placeholder: String,
     pub(crate) window_name_footer: String,
@@ -48,8 +51,6 @@ pub(crate) struct PaletteText {
     pub(crate) rename_footer: String,
     pub(crate) color_footer: String,
     pub(crate) confirm_footer: String,
-    command_footer_one: TextSlot,
-    command_footer_other: TextSlot,
     color_title: TextSlot,
     pub(super) categories: [String; 7],
     pub(super) disabled_reasons: [String; 7],
@@ -60,15 +61,6 @@ impl PaletteText {
         let text = |key, fallback: &str| {
             i18n.and_then(|i18n| i18n.try_t_args(key, None)).unwrap_or_else(|| fallback.to_string())
         };
-        let footer = |kind, noun| {
-            let args = [("count", TEXT_SLOT), ("count-kind", kind)];
-            TextSlot::new(
-                i18n.and_then(|i18n| i18n.try_t_args("palette-command-footer", Some(&args)))
-                    .unwrap_or_else(|| {
-                        format!("{TEXT_SLOT} {noun} · ↑↓ navigate · ↵ run · esc close")
-                    }),
-            )
-        };
         let color_title = TextSlot::new(
             i18n.and_then(|i18n| {
                 i18n.try_t_args("palette-color-title", Some(&[("title", TEXT_SLOT)]))
@@ -76,17 +68,11 @@ impl PaletteText {
             .unwrap_or_else(|| format!("Color for {TEXT_SLOT}")),
         );
         Self {
-            search_placeholder: text(
-                "palette-search-placeholder",
-                "Search commands, settings, shortcuts…",
-            ),
+            command_placeholder: text("palette-placeholder", "Type a command…"),
+            recent: text("palette-recent", "Recent"),
             tabs_placeholder: text("palette-tabs-placeholder", "Search tabs…"),
             tabs_empty: text("palette-tabs-empty", "No tabs found"),
             tabs_hint: text("palette-tabs-hint", "Search a tab title or position"),
-            tabs_footer: text(
-                "palette-tabs-footer",
-                "All tabs · ↑↓ navigate · ↵ switch · esc close",
-            ),
             rename_placeholder: text("palette-rename-placeholder", "New tab title…"),
             window_name_placeholder: text(
                 "palette-window-name-placeholder",
@@ -109,8 +95,6 @@ impl PaletteText {
             rename_footer: text("palette-rename-footer", "↵ rename · esc cancel"),
             color_footer: text("palette-color-footer", "↑↓ choose color · ↵ apply · esc cancel"),
             confirm_footer: text("palette-confirm-footer", "↑↓ choose · ↵ confirm · esc cancel"),
-            command_footer_one: footer("one", "command"),
-            command_footer_other: footer("other", "commands"),
             color_title,
             categories: CommandCategory::ALL.map(|category| {
                 let (key, fallback) = category.message();
@@ -121,12 +105,6 @@ impl PaletteText {
                 text(key, fallback)
             }),
         }
-    }
-
-    /// Format the current result count through the locale's cached whole phrase.
-    pub(crate) fn command_footer(&self, count: usize) -> String {
-        let phrase = if count == 1 { &self.command_footer_one } else { &self.command_footer_other };
-        phrase.render(&count.to_string())
     }
 
     /// Preserve literal tab titles inside the locale's phrase; the renderer owns any caret.

@@ -40,6 +40,9 @@ Linux package 面向 x86_64，并保证最多需要 glibc 2.35 ABI。`.deb` 会�
 - macOS：`Cmd+Shift+P`
 - Windows 和 Linux：`Alt+Shift+P`
 
+打开时先列出最近从面板运行的命令，然后按分组列出全部命令。输入文字可搜索所有命令，按 Enter 运行选中的命令；
+按键和各行的说明见[快捷键](Keybindings-zh-CN)。
+
 搜索 **关于 SonicTerm** 或 **版本** 后按 Enter，或在 macOS 应用菜单、Windows 的 SonicTerm 菜单中选择
 **关于 SonicTerm**，即可打开“关于”窗口。再次打开时会聚焦已打开的窗口。窗口显示：
 
@@ -660,8 +663,7 @@ Windows 上打开 URI 与打开已验证本地目标使用同一条不经过 she
 
 ### 从启动器运行命令
 
-在 Linux 和 Windows 上，启动器（或你自己）可以让 SonicTerm 在新窗口中运行一个程序。
-macOS 不读取启动选项。
+启动器（或你自己）可以让 SonicTerm 在新窗口中运行一个程序。
 
 ```text
 sonicterm [OPTION...] [(-e | --command | --) PROGRAM [ARG...]]
@@ -669,7 +671,9 @@ sonicterm --open-script PATH
 sonicterm --help
 ```
 
-Windows 可执行文件是 `sonicterm-windows.exe`，选项相同。
+Windows 可执行文件是 `sonicterm-windows.exe`，macOS 可执行文件是
+`SonicTerm.app/Contents/MacOS/sonicterm-mac`，两者的选项相同。在 macOS 上，也可以用
+`open -na SonicTerm --args -e PROGRAM` 启动。
 
 | 选项 | 含义 |
 | --- | --- |
@@ -695,11 +699,14 @@ Windows 可执行文件是 `sonicterm-windows.exe`，选项相同。
   都会打印用法并以状态 `2` 退出（在 Windows 上，只有从控制台启动时才会显示用法）。无法
   启动的程序仍会打开标签页并显示原因；不会改为启动 shell。
 - **工作目录。**没有 `--dir` 时，Linux 让第一个标签页从当前目录开始（否则 `$HOME`），
-  无论是 shell 还是命令。Windows 对命令这样处理；普通 shell 从 `%USERPROFILE%` 开始。
-  目录不存在是错误，绝不会悄悄改用 `$HOME`。
+  无论是 shell 还是命令。Windows 和 macOS 对命令这样处理；普通 shell 从用户主目录开始。
+  macOS 系统从 `/` 启动每个应用，因此在 macOS 上从 `/` 启动的命令也从主目录开始。
+  `--dir` 的目录不存在是错误，绝不会悄悄改用 `$HOME`。
 - **退出。**程序以状态 `0` 退出时窗格关闭。其它退出码、信号、未知状态或 `--hold` 会保留
   窗格，并在输出中加入一行，例如 `[process exited with code 1]` 或
   `[process killed by signal SIGKILL]`。这一行由 SonicTerm 写入，不会发送给程序。
+- **macOS 添加的参数。**macOS 版本会忽略系统自身在 `-e`、`--command` 或 `--` 之前传给应用的参数：
+  `-psn_…`，以及带值的 `-NS…` 或 `-Apple…` 设置。
 - **每次启动一个窗口。**每次调用都会启动新的进程和窗口。
 
 要让其它 Linux 程序打开 SonicTerm 作为终端，见[平台集成](Platform-Integration-zh-CN)和

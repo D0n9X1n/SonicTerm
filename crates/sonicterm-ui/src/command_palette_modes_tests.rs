@@ -176,18 +176,19 @@ fn confirmation_page_choices_follow_cancel_and_report_their_index() {
 /// A status-segment checklist: toggles, one heading with two segments, and Reset.
 fn status_rows() -> Vec<StatusSegmentRow> {
     use sonicterm_cfg::status_line::StatusSegmentId as Seg;
-    let row = |kind, label: &str, name: &str| StatusSegmentRow {
+    let row = |kind, label: &str, name: &str, note: &str| StatusSegmentRow {
         kind,
         label: label.to_owned(),
+        note: note.to_owned(),
         name: name.to_owned(),
     };
     vec![
-        row(StatusSegmentRowKind::ShowStrip, "✓ Show status line", ""),
-        row(StatusSegmentRowKind::HideSensitive, "  Hide sensitive segments", ""),
-        row(StatusSegmentRowKind::Heading, "Core", ""),
-        row(StatusSegmentRowKind::Segment(Seg::Mode), "✓ Mode — left", "Mode"),
-        row(StatusSegmentRowKind::Segment(Seg::Mem), "  Speicher", "Speicher"),
-        row(StatusSegmentRowKind::Reset, "Reset to configuration", ""),
+        row(StatusSegmentRowKind::ShowStrip, "✓ Show status line", "", ""),
+        row(StatusSegmentRowKind::HideSensitive, "  Hide sensitive segments", "", ""),
+        row(StatusSegmentRowKind::Heading, "Core", "", ""),
+        row(StatusSegmentRowKind::Segment(Seg::Mode), "✓ Mode", "Mode", "left"),
+        row(StatusSegmentRowKind::Segment(Seg::Mem), "  Speicher", "Speicher", ""),
+        row(StatusSegmentRowKind::Reset, "Reset to configuration", "", ""),
     ]
 }
 
@@ -245,10 +246,12 @@ fn status_segment_rows_refresh_in_place_and_close_clean() {
     let mut palette = CommandPalette::new();
     palette.start_status_segments("Segments", "footer", status_rows(), Some(Seg::Mem));
     let mut rows = status_rows();
-    rows[4].label = "✓ Speicher — right".to_owned();
+    rows[4].label = "✓ Speicher".to_owned();
+    rows[4].note = "right".to_owned();
     palette.update_status_segments(rows);
     assert_eq!(palette.selected_status_row(), Some(StatusSegmentRowKind::Segment(Seg::Mem)));
-    assert_eq!(palette.status_segment_rows()[4].label, "✓ Speicher — right");
+    assert_eq!(palette.status_segment_rows()[4].label, "✓ Speicher");
+    assert_eq!(palette.note_for_visible_index(4), Some("right"));
     palette.close();
     assert!(palette.status_segment_rows().is_empty());
     assert_eq!(palette.selected_status_row(), None);
@@ -277,7 +280,7 @@ fn font_family_picker_filters_and_highlights_the_live_family() {
     let mut palette = CommandPalette::new();
     let rows: Vec<PickerRow> = ["Consolas", "Menlo", "Monaco"]
         .iter()
-        .map(|family| PickerRow { value: (*family).into(), label: format!("  {family}") })
+        .map(|family| PickerRow { value: (*family).into(), note: String::new() })
         .collect();
     palette.start_picker(PickerKind::FontFamily, "Type to filter fonts", "footer", rows, "Monaco");
     assert_eq!(palette.mode(), CommandPaletteMode::Picker);
@@ -293,18 +296,15 @@ fn font_family_picker_filters_and_highlights_the_live_family() {
     assert!(palette.picker_rows().is_empty());
 }
 
-/// A theme picker filters on the row label, so typing `light` keeps the rows tagged light, and a
+/// A theme picker filters on the row note too, so typing `light` keeps the rows tagged light, and a
 /// late font catalog refresh cannot replace its rows: `update_picker` only touches its own kind.
 #[test]
-fn theme_picker_filters_by_label_and_ignores_another_kinds_refresh() {
+fn theme_picker_filters_by_note_and_ignores_another_kinds_refresh() {
     let mut palette = CommandPalette::new();
     let rows: Vec<PickerRow> =
         [("github-light", "light"), ("nord", "dark"), ("rose-pine-dawn", "light")]
             .iter()
-            .map(|(name, tone)| PickerRow {
-                value: (*name).into(),
-                label: format!("  {name} · {tone}"),
-            })
+            .map(|(name, tone)| PickerRow { value: (*name).into(), note: (*tone).into() })
             .collect();
     palette.start_picker(PickerKind::Theme, "Type to filter themes", "footer", rows, "nord");
     assert_eq!(palette.picker_kind(), Some(PickerKind::Theme));
@@ -312,12 +312,12 @@ fn theme_picker_filters_by_label_and_ignores_another_kinds_refresh() {
     // Theme names match exactly: `Nord` is another file, so the live `nord` row stays highlighted.
     let mut cased = palette.clone();
     let rows = vec![
-        PickerRow { value: "Nord".into(), label: "  Nord · light".into() },
-        PickerRow { value: "nord".into(), label: "✓ nord · dark".into() },
+        PickerRow { value: "Nord".into(), note: "light".into() },
+        PickerRow { value: "nord".into(), note: "dark · ✓".into() },
     ];
     cased.start_picker(PickerKind::Theme, "themes", "footer", rows, "nord");
     assert_eq!(cased.selected_picker_value(), Some("nord"));
-    let font_rows = vec![PickerRow { value: "Menlo".into(), label: "  Menlo".into() }];
+    let font_rows = vec![PickerRow { value: "Menlo".into(), note: String::new() }];
     palette.update_picker(PickerKind::FontFamily, "fonts", font_rows);
     assert_eq!(
         palette.picker_title(),

@@ -72,7 +72,7 @@ fn opens_with_light_themes_first_and_the_live_one_marked() {
     assert!(listed.iter().position(|name| name == "paper").unwrap() < first_dark, "light first");
     let rows = app.interaction.command_palette.picker_rows();
     let mine = rows.iter().find(|row| row.value == "mine").unwrap();
-    assert_eq!(mine.label, "✓ mine · dark");
+    assert_eq!(mine.note, "dark  ✓");
 }
 
 /// Arrows apply the highlighted theme live; Escape restores the theme the picker opened with from

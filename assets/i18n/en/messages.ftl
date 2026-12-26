@@ -46,6 +46,7 @@ prefs-cancel = Cancel
 prefs-reset-to-default = Reset to default
 prefs-unsaved-changes = Unsaved changes
 palette-placeholder = Type a command…
+palette-recent = Recent
 search-placeholder = Find in terminal…
 tab-new = New Tab
 tab-close = Close Tab
@@ -170,7 +171,6 @@ palette-go-to-tab = Go to Tab { $number }: { $title }
 palette-tabs-placeholder = Search tabs…
 palette-tabs-empty = No tabs found
 palette-tabs-hint = Search a tab title or position
-palette-tabs-footer = All tabs · ↑↓ navigate · ↵ switch · esc close
 command-disabled-window = No terminal window
 command-disabled-tab = No active tab
 command-disabled-pane = No active pane
@@ -180,18 +180,12 @@ command-disabled-tab-index = Tab no longer exists
 command-disabled-neighbor = No pane in that direction
 palette-about-title = About SonicTerm
 palette-about-search = about SonicTerm version build
-palette-search-placeholder = Search commands, settings, shortcuts…
 palette-rename-placeholder = New tab title…
 palette-no-matches = No commands found
 palette-empty-hint = Try settings, split, font, shortcut
 palette-rename-footer = ↵ rename · esc cancel
 palette-color-footer = ↑↓ choose color · ↵ apply · esc cancel
 palette-color-title = Color for { $title }
-palette-command-footer =
-    { $count } { $count-kind ->
-        [one] command
-       *[other] commands
-    } · ↑↓ navigate · ↵ run · esc close
 memory-report-window-title = Memory Usage
 memory-report-copied = Copied the memory report
 about-window-title = About SonicTerm

@@ -6,6 +6,10 @@
 
 use sonicterm_cfg::theme::Theme;
 
+#[path = "ui_tokens_palette.rs"]
+mod palette;
+pub use palette::{contrast, PaletteColors, HINT_CONTRAST, LABEL_CONTRAST};
+
 /// Theme-derived UI chrome palette. Built from a [`Theme`] via
 /// [`UiPalette::from_theme`]; every field is a linear-sRGB premultiplied
 /// `[r, g, b, a]` ready for wgpu.

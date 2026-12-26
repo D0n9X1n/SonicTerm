@@ -9,9 +9,11 @@ scrollbar, broadcast UI, and shared UI tokens.
 - `tabs.rs`, `tabbar_view.rs`, `tab_spans.rs`, `tab_title.rs` - tab UI.
 - `tab_icons.rs` - built-in executable glyphs and immutable process-wide override snapshots; tests use scoped thread-local policies.
 - `command_palette.rs`, `command_label.rs` - command UI; private `command_palette_modes.rs`,
-  `command_palette_presentation.rs`, and `command_palette_actions.rs` hold typed modes, cached
-  localized phrases, and the canonical action catalog without moving palette ownership.
-- `search.rs`, `overlays.rs` - search state, marker-free field display and overlay layout.
+  `command_palette_presentation.rs`, `command_palette_list.rs` and `command_palette_actions.rs` hold
+  typed modes, cached localized phrases, the list (recent commands, headings, highlight, scroll and
+  trackpad travel) and the canonical action catalog without moving palette ownership.
+- `search.rs`, `overlays.rs`, `overlays_palette.rs` - search state, marker-free field display, overlay
+  layout and the palette's own layout; `ui_tokens_palette.rs` resolves the palette's theme colors.
 - `search_matcher.rs`, `search_wraps.rs`, `search_rescan.rs`, `search_segments.rs` - matchers over
   gathered rows, the units a wrapped line is searched in, and the synchronous and resumable scans.
 - `text_edit.rs` - UTF-8 caret/anchor selection and atomic range edits shared by palette and search.

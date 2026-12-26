@@ -216,3 +216,51 @@ fn go_to_tab_vanished_child_never_activates_main() {
         .iter()
         .any(|entry| matches!(entry, PaletteEntry::Tab { .. })));
 }
+
+/// A command run with Enter leads the next palette opened in any window, and one started from its
+/// shortcut is not remembered.
+#[test]
+fn commands_run_from_the_palette_are_recent_in_every_window() {
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    app.__test_seed_tab("main");
+    let main = app.registry.main_window_id.unwrap();
+    let child = app.__test_seed_child_window(&["child"]);
+    app.run_action_for_window(&Action::OpenCommandPalette, main);
+    app.interaction.command_palette.set_query("Toggle Tab Bar");
+    assert!(app.command_palette_handle_logical_key(&Key::Named(NamedKey::Enter)));
+    assert!(!app.interaction.command_palette.is_open());
+    app.run_action_for_window(&Action::ToggleStatusLine, main);
+    app.run_action_for_window(&Action::OpenCommandPalette, child);
+    let palette = &app.interaction.command_palette;
+    assert_eq!(app.interaction.palette_attached_window, Some(child));
+    assert_eq!(palette.current(), Some(&PaletteEntry::Command(Action::ToggleTabBar)));
+    assert!(palette.is_recent_row(0) && !palette.is_recent_row(1), "only the palette's own run");
+}
+
+/// Enter on a command that cannot run here keeps the palette open and remembers nothing.
+#[test]
+fn a_disabled_command_is_not_remembered() {
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    app.__test_seed_tab("main");
+    assert!(app.run_action(&Action::OpenCommandPalette));
+    app.interaction.command_palette.set_query("Copy to Clipboard");
+    assert!(app.command_palette_handle_logical_key(&Key::Named(NamedKey::Enter)));
+    assert!(app.interaction.command_palette.is_open());
+    app.interaction.command_palette.set_query("");
+    assert!(!app.interaction.command_palette.is_recent_row(0));
+}
+
+/// Page Down and Page Up move the highlight by the rows on screen and leave the query alone.
+#[test]
+fn page_keys_move_the_highlight_through_the_command_list() {
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    app.__test_seed_tab("main");
+    assert!(app.run_action(&Action::OpenCommandPalette));
+    let row_height = sonicterm_ui::command_palette::ROW_HEIGHT;
+    app.interaction.command_palette.set_list_height(5 * row_height);
+    app.command_palette_handle_logical_key(&Key::Named(NamedKey::PageDown));
+    assert_eq!(app.interaction.command_palette.selected(), 5);
+    app.command_palette_handle_logical_key(&Key::Named(NamedKey::PageUp));
+    assert_eq!(app.interaction.command_palette.selected(), 0);
+    assert_eq!(app.interaction.command_palette.query(), "");
+}

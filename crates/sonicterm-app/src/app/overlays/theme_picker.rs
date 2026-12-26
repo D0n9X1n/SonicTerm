@@ -118,7 +118,7 @@ impl App {
     }
 
     /// The picker rows: light themes first, then dark, each by name, with `current` marked and
-    /// every row tagged light or dark so typing either word filters by it.
+    /// every row noted light or dark so typing either word filters by it.
     fn theme_rows(&self, current: &str, candidates: &[(String, Theme)]) -> Vec<PickerRow> {
         let mut listed: Vec<(String, Appearance)> =
             candidates.iter().map(|(name, theme)| (name.clone(), theme.appearance)).collect();
@@ -134,9 +134,9 @@ impl App {
         listed
             .into_iter()
             .map(|(name, appearance)| {
-                let mark = if name == current { "✓ " } else { "  " };
                 let tone = if appearance == Appearance::Light { &light } else { &dark };
-                PickerRow { label: format!("{mark}{name} · {tone}"), value: name }
+                let mark = if name == current { "  ✓" } else { "" };
+                PickerRow { note: format!("{tone}{mark}"), value: name }
             })
             .collect()
     }
