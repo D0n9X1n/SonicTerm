@@ -666,3 +666,43 @@ fn a_scroll_on_the_alternate_screen_moves_nothing() {
     while_the_parser_is_held(&mut app, pane_id, |app| app.scroll_pane(pane_id, -2));
     assert_eq!(app.pane_by_id(pane_id).unwrap().viewport_top_abs, None);
 }
+
+/// Scrolling back while the parser is busy and no history is known yet stops following the tail:
+/// the rows on screen stay there once the output has pushed them into history. If it pushed none,
+/// the view follows the tail as before, so later output is still seen.
+#[test]
+fn a_scroll_back_before_any_history_holds_the_rows_on_screen() {
+    for (lines, expected) in [(2..6, Some(0)), (2..3, None)] {
+        let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+        let pane_id = app.__test_seed_tab("main");
+        // Lines 0 and 1 with the cursor's row below them fill the 3 rows.
+        seed_history(&app, pane_id, 100, 0..2);
+        let parser = std::sync::Arc::clone(&app.pane_by_id(pane_id).unwrap().parser);
+        app.main_mut().unwrap().panes.get_mut(&pane_id).unwrap().pin_viewport_top(None);
+        let mut busy = parser.lock();
+        let grew = lines.len() > 1;
+        if grew {
+            print_lines(&mut busy, lines);
+        }
+        app.scroll_pane(pane_id, -1);
+        app.scroll_pane(pane_id, -1);
+        let pane = app.main_mut().unwrap().panes.get_mut(&pane_id).unwrap();
+        assert_eq!(pane.reconcile_viewport(busy.grid()), expected, "grew: {grew}");
+        print_lines(&mut busy, 6..9);
+        assert_eq!(pane.reconcile_viewport(busy.grid()), expected, "grew: {grew}, later output");
+    }
+}
+
+/// A pane that was never measured or shown has no view to move, so a scroll there returns without
+/// waiting for its busy parser.
+#[test]
+fn scrolling_a_pane_never_shown_does_not_wait() {
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    let pane_id = app.__test_seed_tab("main");
+    let pane = app.main_mut().unwrap().panes.get_mut(&pane_id).unwrap();
+    pane.viewport_anchor = Default::default();
+    pane.publication.deactivate();
+    assert!(pane.display_view().is_none());
+    while_the_parser_is_held(&mut app, pane_id, |app| app.scroll_pane(pane_id, -2));
+    assert_eq!(app.pane_by_id(pane_id).unwrap().viewport_top_abs, None);
+}

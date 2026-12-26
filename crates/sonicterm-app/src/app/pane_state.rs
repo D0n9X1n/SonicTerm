@@ -125,8 +125,6 @@ pub struct PaneState {
     pub viewport_top_abs: Option<u64>,
     /// Eviction identity behind `viewport_top_abs`; see `viewport_anchor`.
     pub(super) viewport_anchor: viewport_anchor::ViewportAnchor,
-    /// The wheel gesture over this pane.
-    pub(super) wheel: super::wheel_plan::WheelMotion,
     /// Cached foreground-process identity/privilege plus the last probe time.
     ///
     /// The probe walks the whole process table, so it must not run on every
@@ -402,7 +400,6 @@ impl PaneState {
             redraw_target: Arc::new(Mutex::new(None)),
             viewport_top_abs: None,
             viewport_anchor: viewport_anchor::ViewportAnchor::default(),
-            wheel: super::wheel_plan::WheelMotion::default(),
             fg_proc_cache: None,
             fg_probe: None,
             fg_demanded_at: None,

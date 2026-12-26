@@ -80,6 +80,9 @@ struct Pin {
     row: u64,
     /// `Grid::scrollback_evicted` when `row` was last resolved.
     evicted: u64,
+    /// The row was the live top when a busy parser was scrolled up, so nobody knows yet whether
+    /// history grew below it. The next measurement keeps the pin, or follows the tail if it did not.
+    at_known_top: bool,
 }
 
 /// How a pane's viewport chooses its top row.
@@ -97,7 +100,7 @@ enum AnchorMode {
 impl AnchorMode {
     /// Pin `top` against `evicted`, or follow the tail when `top` is `None`.
     fn at(top: Option<u64>, evicted: u64) -> Self {
-        top.map_or(Self::FollowTail, |row| Self::Pinned(Pin { row, evicted }))
+        top.map_or(Self::FollowTail, |row| Self::Pinned(Pin { row, evicted, at_known_top: false }))
     }
 
     /// The pinned row, if any.
@@ -251,6 +254,13 @@ impl ViewportAnchor {
         *field = self.projection;
     }
 
+    /// Hold the current live top, `at.live_top`, until a measurement shows whether history grew.
+    fn hold_known_top(&mut self, field: &mut Option<u64>, at: ViewportBaseline) {
+        self.set(field, Some(at.live_top), at);
+        let pin = Pin { row: at.live_top, evicted: at.evicted, at_known_top: true };
+        self.mode = AnchorMode::Pinned(pin);
+    }
+
     /// Follow the live tail on every screen; report whether the view moved.
     ///
     /// Submitting input returns the whole pane to its live output, so a
@@ -322,12 +332,18 @@ impl ViewportAnchor {
         }
         // `follow_screen` resets a pin whose count exceeds `now`, so this never saturates.
         let delta = now.evicted.saturating_sub(pin.evicted);
+        if pin.at_known_top && now.evicted == pin.evicted && pin.row >= now.live_top {
+            // When: `at_known_top` and no history grew, the row is the live tail itself.
+            self.mode = AnchorMode::FollowTail;
+            return;
+        }
+        let pinned = |row| Pin { row, evicted: now.evicted, at_known_top: false };
         self.mode = if pin.row >= delta {
-            AnchorMode::Pinned(Pin { row: pin.row - delta, evicted: now.evicted })
+            AnchorMode::Pinned(pinned(pin.row - delta))
         } else if now.live_top > 0 {
             // When: the pinned row was evicted but `live_top` shows history remains, clamp to
             // the oldest retained row.
-            AnchorMode::Pinned(Pin { row: 0, evicted: now.evicted })
+            AnchorMode::Pinned(pinned(0))
         } else {
             // When: the pinned row was evicted and no history remains, the view follows the
             // live tail again.
@@ -371,22 +387,24 @@ impl PaneState {
 
     /// Move the view by `delta_lines`, clamped to the retained history; negative goes back into it.
     /// Reaching the live bottom follows new output again. Returns `false`, moving nothing, on the
-    /// alternate screen, which keeps no history.
+    /// alternate screen, which keeps no history, and for a pane no view was ever shown of.
     ///
     /// A parser busy with output is not waited for, because every window shares the event loop: the
-    /// move is then measured against the newest history the pane is known to have had, and the
-    /// anchor moves the row as later evictions are seen, so no motion is lost or misplaced.
+    /// move then starts from what the pane last showed, and the anchor moves the row as later
+    /// evictions are seen. With no older row known, a move back stops following the tail, so the
+    /// rows on screen stay there if the output pushes them into history.
     pub(crate) fn scroll_view_by(&mut self, delta_lines: i32) -> bool {
         let free = crate::app::frame_counters::try_lock_parser_for(&self.parser, Duration::ZERO)
             .map(|parser| ViewportBaseline::of(parser.grid()));
         let displayed =
             || self.display_view().map(|view| ViewportBaseline::from_search(&view.payload.grid));
-        let now = free.or_else(|| self.viewport_anchor.newest_known(displayed())).unwrap_or_else(
-            // Nothing has measured this pane yet, so there is no view to move without asking it.
-            || ViewportBaseline::of(crate::app::frame_counters::lock_parser(&self.parser).grid()),
-        );
+        let Some(now) = free.or_else(|| self.viewport_anchor.newest_known(displayed())) else {
+            // When: neither the parser nor `newest_known` answers, no rows were shown to move from.
+            return false;
+        };
         if now.screen.is_alt {
-            // When: `is_alt`, the program owns scrolling.
+            // When: `is_alt`, the program owns scrolling. A later busy parser is answered from here.
+            self.viewport_anchor.measured = Some(now);
             return false;
         }
         let top = self
@@ -400,7 +418,14 @@ impl PaneState {
             // When: `delta_lines` is positive the view moves toward the live bottom.
             top.saturating_add(distance)
         };
-        self.set_viewport_top_at(now, (moved < now.live_top).then_some(moved));
+        if free.is_none() && delta_lines < 0 && moved >= now.live_top {
+            // The known history is empty, but the busy parser may be adding rows to it.
+            self.viewport_anchor.hold_known_top(&mut self.viewport_top_abs, now);
+            self.adopt_display_view();
+        } else {
+            // When: `moved` lies inside the known history, or the move is down, it can be placed now.
+            self.set_viewport_top_at(now, (moved < now.live_top).then_some(moved));
+        }
         true
     }
 

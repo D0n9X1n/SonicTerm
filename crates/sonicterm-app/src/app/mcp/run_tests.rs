@@ -458,11 +458,17 @@ fn evicted_input_start_needs_a_fresh_prompt_pair() {
 fn every_reader_starts_a_commands_output_at_c() {
     use crate::app::mcp::read::{read_pane, ReadMode};
     let wide = "\u{4e2d}\u{6587}";
-    let cases: [(&str, String, &[&str]); 9] = [
+    let cases: [(&str, String, &[&str]); 11] = [
         ("C at column 0", "ls\r\n{C}a\r\nb\r\n{D}".into(), &["a", "b"]),
         ("a blank first output line stays", "ls\r\n{C}\r\na\r\n{D}".into(), &["", "a"]),
         ("C before the typed line break", "ls{C}\r\na\r\n{D}".into(), &["a"]),
         ("output beside the command", "ls{C}RESULT{D}".into(), &["RESULT"]),
+        (
+            "output beside the command, then its line break",
+            "ls{C}RESULT\r\n{D}".into(),
+            &["RESULT"],
+        ),
+        ("wrapped output, then its line break", "ls{C}abcdefgh\r\n{D}".into(), &["abcdefgh"]),
         ("output beside the command, then more", "ls{C} one\r\ntwo{D}".into(), &[" one", "two"]),
         ("wide characters", format!("{wide}{{C}}{wide}!{{D}}"), &["\u{4e2d}\u{6587}!"]),
         ("a full row before C", "12345678{C}out{D}".into(), &["out"]),
@@ -498,11 +504,20 @@ fn every_reader_starts_a_commands_output_at_c() {
 fn output_whose_first_row_left_history_is_read_whole() {
     use crate::app::mcp::read::{read_pane, ReadMode};
     let entry = crate::app::mcp::test_entry(10, 2, 1);
-    entry.parser.lock().advance(b"\x1b]133;A\x07$ \x1b]133;B\x07ls\x1b]133;C\x07x");
+    entry.parser.lock().advance(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+    let seq = entry.parser.lock().grid().newest_prompt().unwrap().seq;
+    assert!(entry.parser.lock().grid_mut().pin_run(seq));
+    let started = RunStarted { entry: entry.clone(), seq };
+    entry.parser.lock().advance(b"ls\x1b]133;C\x07x");
     entry.parser.lock().advance(b"\r\none\r\ntwo\r\nthree\r\n\x1b]133;D;0\x07\x1b]133;A\x07");
-    let read =
-        read_pane(&entry, ReadMode::LastCommand { seq: None }, ReadLimits::clamped(None, None));
-    let lines: Vec<&str> = read.lines.iter().map(|line| line.text.as_str()).collect();
-    assert_eq!(lines, ["two", "three"]);
-    assert!(read.output_truncated);
+    for seq in [None, Some(seq)] {
+        let read =
+            read_pane(&entry, ReadMode::LastCommand { seq }, ReadLimits::clamped(None, None));
+        let lines: Vec<&str> = read.lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(lines, ["two", "three"], "by {seq:?}");
+        assert!(read.output_truncated, "by {seq:?}");
+    }
+    let outcome = finish(&started, RunState::Completed, Duration::from_secs(1));
+    assert_eq!(outcome.output, ["two", "three"], "run_command");
+    assert!(outcome.output_truncated, "run_command");
 }

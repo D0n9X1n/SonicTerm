@@ -615,7 +615,8 @@ def report_budget_s(record: Mapping, profile: str | None) -> int | None:
     if profile is None and record["run"].get("event") != "pull_request":
         profile = "release"
     if profile is None:
-        names = [row["name"] for rows in record["jobs"].values() for row in rows]
+        # Every run lists the full profile's Linux job, skipped unless that profile runs.
+        names = [row["name"] for rows in record["jobs"].values() for row in rows if row.get("conclusion") != "skipped"]
         named = sorted({match[1] for match in map(_COMPARISON_PROFILE.search, names) if match})
         if len(named) != 1:
             found = f"the jobs name {', '.join(named)}" if named else "no comparison job names one"

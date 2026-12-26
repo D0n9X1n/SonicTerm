@@ -176,7 +176,7 @@ impl RequestClaim {
     }
 
     /// Give the request up; `false` when the loop already started it.
-    fn cancel(&self) -> bool {
+    pub(crate) fn cancel(&self) -> bool {
         self.settle(Self::CANCELLED)
     }
 
@@ -197,12 +197,23 @@ const STARTED_WAIT: Duration = Duration::from_secs(5);
 /// Wait for the loop's reply until `deadline`, giving up early when the client goes away. A request
 /// with a `claim` counts as unrun only if the loop has not started it; once started, its reply is
 /// waited for a little longer. A screenshot has none: it changes nothing, so its deadline is final.
-// Ordering: closed Acquire pairs with the reader's Release store when it sees EOF.
 pub(super) fn wait_reply(
+    answer: &Receiver<LoopReply>,
+    deadline: Instant,
+    closed: &AtomicBool,
+    claim: Option<&RequestClaim>,
+) -> LoopReply {
+    wait_reply_for(answer, deadline, closed, claim, STARTED_WAIT)
+}
+
+/// [`wait_reply`] with the time a started request is given past its deadline.
+// Ordering: closed Acquire pairs with the reader's Release store when it sees EOF.
+fn wait_reply_for(
     answer: &Receiver<LoopReply>,
     mut deadline: Instant,
     closed: &AtomicBool,
     claim: Option<&RequestClaim>,
+    started_wait: Duration,
 ) -> LoopReply {
     let unrun = || LoopReply::Refused("revoked", "the request was dropped before it ran".into());
     let unanswered = || {
@@ -236,7 +247,7 @@ pub(super) fn wait_reply(
                 return unrun();
             }
             extended = true;
-            deadline = now + STARTED_WAIT;
+            deadline = now + started_wait;
         }
         let wait = deadline.saturating_duration_since(now).min(Duration::from_millis(100));
         match answer.recv_timeout(wait) {

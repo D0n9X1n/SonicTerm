@@ -23,6 +23,8 @@ pub(in crate::app) struct InteractionState {
     /// The client window the pointer is over (its last enter or move, until it leaves that window);
     /// only this window writes the native cursor.
     pub(in crate::app) pointer_window: Option<WindowId>,
+    /// The one pointer's wheel gesture, whichever window and pane it is over.
+    pub(in crate::app) wheel: super::wheel_plan::WheelMotion,
     /// A terminal gesture supplied by an agent cannot activate a host link or path.
     pub(in crate::app) synthesizing_pointer: bool,
     /// One modal press retains its source and target until release or an intervening input change.

@@ -154,6 +154,7 @@ impl App {
                 tab_edit_target: None,
                 agent_disconnect: None,
                 pointer_window: None,
+                wheel: Default::default(),
                 synthesizing_pointer: false,
                 palette_pointer_capture: None,
                 field_pointer_capture: None,

@@ -355,10 +355,13 @@ impl App {
                 .main_window_id
                 .map_or((0, 0), |window_id| self.pane_pixel(window_id, pane_id)),
         };
-        let lines =
-            self.main_mut().and_then(|window| window.panes.get_mut(&pane_id)).map_or(0, |pane| {
-                pane.wheel.travel(delta, phase, cell_h, target.route(), std::time::Instant::now())
-            });
+        let lines = self.interaction.wheel.travel(
+            delta,
+            phase,
+            cell_h,
+            (pane_id, target.route()),
+            std::time::Instant::now(),
+        );
         match super::wheel_plan::plan_wheel(lines, target) {
             super::wheel_plan::WheelPlan::None => {
                 // When: `WheelPlan::None`, the motion has not reached another line.

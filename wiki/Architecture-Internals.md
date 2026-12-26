@@ -893,8 +893,8 @@ write/flush, whose phase, size, elapsed time, and progress are observed separate
 
 Pointer handlers read a pane's mouse modes without its parser lock. After each
 parse the VT worker stores `Parser::pointer_input_snapshot` in the pane's
-`pointer_input` byte (tracking in bits 0-1, SGR bit 2, alternate screen bit 3,
-application cursor bit 4, focus reporting bit 7); pane construction and the parser
+`pointer_input` byte (tracking in bits 0-1, report format in bits 2-4, alternate
+screen bit 5, application cursor bit 6, focus reporting bit 7); pane construction and the parser
 test hooks store it too. One `Relaxed` store keeps the bits coherent. No freshness bound is
 needed, because pointer events and mode changes are already unordered: a move
 during a parse routes with the last completed parse's modes. The main and child
@@ -902,7 +902,8 @@ motion, wheel and press routes read that byte for protocol selection, and a focu
 change reads it to decide whether to send a report. Local scrolling only tries the
 parser lock; while the VT worker holds it, the scroll moves from the newest history
 position the viewport anchor or the published display view knows, and the next
-measurement corrects it. Grid resize still takes the lock. Scrollbar
+measurement corrects it. Focusing a pane also only tries the lock to end its done and
+error records; while the pane stays focused, a later event tries again. Grid resize still takes the lock. Scrollbar
 motion only probes it. On a miss the producer resolves the last requested position.
 The window validates the press before accepting that exact replacement outside redraw.
 The press pane, parser, tab activation, owner epoch, grid instance, screen, size

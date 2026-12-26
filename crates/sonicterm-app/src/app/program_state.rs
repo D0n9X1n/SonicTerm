@@ -690,13 +690,22 @@ impl super::PaneState {
 
     /// The user saw the pane: end its done and error records under the parser lock and store the
     /// new summary. Locks only while the parser's own flag says such a record is held, so a record
-    /// whose summary event is still queued is acknowledged too. Returns whether any ended.
+    /// whose summary event is still queued is acknowledged too. A parser busy with output is not
+    /// waited for, because every window shares the event loop: the pane then counts as not seen
+    /// yet, and while it stays focused the next event tries again. Returns whether any ended.
     pub(super) fn acknowledge_program_status(&mut self) -> bool {
         if !self.status_unseen.load(std::sync::atomic::Ordering::SeqCst) {
             // When: `status_unseen` is clear, the parser holds no done or error record to end.
             return false;
         }
-        let mut parser = crate::app::frame_counters::lock_parser(&self.parser);
+        let Some(mut parser) = crate::app::frame_counters::try_lock_parser_for(
+            &self.parser,
+            std::time::Duration::ZERO,
+        ) else {
+            // When: `try_lock_parser_for` found the parser busy, the records stay for another try.
+            self.status_focused = None;
+            return false;
+        };
         let ended = parser.acknowledge_program_status();
         let summary = parser.program_status_summary();
         drop(parser);
@@ -730,10 +739,12 @@ pub(super) fn acknowledge_focused_status(
     let mut ended = false;
     for (pane_id, pane) in window.panes.iter_mut() {
         let now_focused = (Some(*pane_id) == focused).then_some(win_id);
-        if now_focused.is_some() && pane.status_focused != now_focused {
+        let gained = now_focused.is_some() && pane.status_focused != now_focused;
+        pane.status_focused = now_focused;
+        if gained {
+            // A busy parser clears `status_focused` again, so the next event repeats this edge.
             ended |= pane.acknowledge_program_status();
         }
-        pane.status_focused = now_focused;
     }
     ended
 }

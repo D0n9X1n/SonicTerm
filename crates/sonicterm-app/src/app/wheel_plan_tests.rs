@@ -31,7 +31,9 @@ fn gesture_lines(deltas: &[MouseScrollDelta]) -> Vec<i32> {
     let scroll = WheelRoute::LocalScrollback;
     (0..)
         .zip(deltas)
-        .map(|(index, delta)| motion.travel(*delta, TouchPhase::Moved, 16.0, scroll, at(index)))
+        .map(|(index, delta)| {
+            motion.travel(*delta, TouchPhase::Moved, 16.0, (1, scroll), at(index))
+        })
         .collect()
 }
 
@@ -74,8 +76,8 @@ fn a_new_gesture_answers_its_first_motion() {
     let scroll = WheelRoute::LocalScrollback;
     let after_nudge = |delta, phase, height_px, route, at| {
         let mut motion = WheelMotion::default();
-        assert_eq!(motion.travel(pixels(-1.0), TouchPhase::Moved, 16.0, scroll, start), 1);
-        motion.travel(delta, phase, height_px, route, at)
+        assert_eq!(motion.travel(pixels(-1.0), TouchPhase::Moved, 16.0, (1, scroll), start), 1);
+        motion.travel(delta, phase, height_px, (1, route), at)
     };
     let nudge = pixels(-1.0);
     assert_eq!(after_nudge(nudge, TouchPhase::Moved, 16.0, scroll, soon), 0, "the same gesture");
@@ -86,11 +88,31 @@ fn a_new_gesture_answers_its_first_motion() {
     assert_eq!(after_nudge(nudge, TouchPhase::Moved, 16.0, WheelRoute::CursorKeys, soon), 1);
 
     let mut motion = WheelMotion::default();
-    let mut step = |delta, phase| motion.travel(delta, phase, 16.0, scroll, start);
+    let mut step = |delta, phase| motion.travel(delta, phase, 16.0, (1, scroll), start);
     assert_eq!(step(pixels(-15.0), TouchPhase::Moved), 1);
     assert_eq!(step(pixels(0.0), TouchPhase::Moved), 0);
     assert_eq!(step(pixels(-17.0), TouchPhase::Ended), 1, "32 px are two lines");
     assert_eq!(step(pixels(-1.0), TouchPhase::Moved), 1, "the last gesture ended");
+}
+
+/// The pointer has one gesture: moving to another pane and back starts a new one each time, so every
+/// pane answers its first motion.
+#[test]
+fn reaching_another_pane_starts_a_new_gesture() {
+    let mut motion = WheelMotion::default();
+    let mut nudge = |pane_id| {
+        let over = (pane_id, WheelRoute::LocalScrollback);
+        motion.travel(pixels(-1.0), TouchPhase::Moved, 16.0, over, Instant::now())
+    };
+    assert_eq!([nudge(1), nudge(2), nudge(1), nudge(1)], [1, 1, 1, 0]);
+}
+
+/// A mouse notch right after a trackpad nudge still moves three lines, and a nudge after a notch
+/// still answers.
+#[test]
+fn a_notch_is_never_shortened_by_a_trackpad_nudge() {
+    let notch = MouseScrollDelta::LineDelta(0.0, -1.0);
+    assert_eq!(gesture_lines(&[pixels(-1.0), notch, pixels(-1.0)]), [1, 3, 1]);
 }
 
 /// A distance no screen has still gives a finite scroll.

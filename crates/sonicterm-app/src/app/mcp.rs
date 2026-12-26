@@ -427,8 +427,8 @@ impl McpShared {
             reply,
         };
         self.inbox.lock().push(request);
-        if !self.wake() {
-            // When: `wake` could not reach the event loop, nothing will answer the request.
+        if !self.wake() && claim.cancel() {
+            // When: `wake` could not reach the event loop and `cancel` won, the request never runs.
             return LoopReply::Refused("unavailable", "SonicTerm's event loop is gone".into());
         }
         let claim = (!screenshot).then_some(&claim);

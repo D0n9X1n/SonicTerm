@@ -809,6 +809,7 @@ fn torn_out_window_strip_consumes_press_and_wheel() {
     let wheel = |app: &mut App| {
         App::handle_child_mouse_wheel(
             app.registry.windows.get_mut(&child).unwrap(),
+            &mut app.interaction.wheel,
             (MouseScrollDelta::LineDelta(0.0, 1.0), winit::event::TouchPhase::Moved),
             &None,
             scrollbar,

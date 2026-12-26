@@ -424,8 +424,9 @@ shell that prints `C` on the command's own row does not add the typed text to it
 
 ### When a request gets no answer
 
-Every tool request waits up to 10 s for SonicTerm's window thread. Two error codes say
-whether it ran:
+A tool request waits up to 10 s for SonicTerm's window thread; `send_mouse`,
+`resize` and `screenshot` wait up to 2 s. A `screenshot` changes nothing and ends
+as `unavailable`. For the others, two error codes say whether the request ran:
 
 - `revoked` with a message that the request was dropped or expired: it never started
   and never starts later, so sending it again is safe. A call that was running when the

@@ -323,9 +323,10 @@ at column 0 of that same row, which is not marked as a continuation.
 
 A character in the last column leaves the cursor on that column with a wrap pending, and the next
 character starts the next row. While the wrap is pending, BS and CUB count from the last column.
-ICH, DCH and ECH edit the last column and cancel the wrap. EL 0 erases nothing there, and ED 0
-erases only the rows below: both keep the character just printed and the pending wrap, as WezTerm,
-kitty and iTerm2 do.
+ICH, DCH and ECH edit the last column and cancel the wrap. EL and ED never move the cursor, so the
+pending wrap stays. EL 0 erases nothing there, and ED 0 erases only the rows below: both keep the
+character just printed. WezTerm, kitty and Alacritty do the same. An image sent there is anchored
+to the last column.
 
 While a program has set ANSI newline mode (`CSI 20 h`), received LF, VT and FF also return the
 cursor to column 0, and Enter sends CR LF.
@@ -1000,8 +1001,8 @@ margins set by bare `CSI r`. Duplicate-size requests preserve a valid partial
 region. Resize does not home the cursor or reset rendition, keyboard protocols,
 existing history, or an incomplete escape sequence; primary-screen scrolling
 still adds history, while proper subregions and the alternate screen do not.
-A change of height alone keeps every automatic-wrap mark and does not visit the
-history rows; a change of width clears the marks, because rows are not reflowed.
+A change of height alone keeps every automatic-wrap mark and does not resize the
+history rows, which are visited only when the memory budget calls for compaction; a change of width clears the marks, because rows are not reflowed.
 
 Window and pane size changes go through `Parser::resize_terminal`. It differs from
 `Parser::resize` only when the bounded row count shrinks under a live prompt on the
@@ -1592,8 +1593,9 @@ One wheel notch moves three lines. A trackpad splits one gesture into many small
 events, so each pane adds up their distance and moves, or reports, whole lines: the
 same distance gives the same number of lines however it was split. The first motion
 of a gesture moves one line at once, and that line counts toward the total. A new
-gesture starts with a new touch, after a rest of 500 ms, or when the direction, the
-cell height or the route above changes.
+gesture starts with a new touch, after a rest of 500 ms, on another pane, or when the
+direction, the cell height or the route above changes. A notch after a trackpad motion
+always moves its full three lines.
 
 Right and middle buttons reach a pane only while its program tracks the mouse:
 button codes 2 and 1, `32 +` the code for motion while held under `?1002` and

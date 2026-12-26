@@ -37,3 +37,23 @@ fn a_request_given_up_in_the_inbox_writes_nothing() {
         assert_eq!(app.__test_pty_write_log(), expected);
     }
 }
+
+/// A request whose wake-up the event loop refused is answered `unavailable` and never runs, even if
+/// a later drain finds it in the inbox.
+#[test]
+fn a_request_whose_wake_failed_never_runs() {
+    let mut app = test_app();
+    let pane_id = app.__test_seed_tab("one");
+    app.__test_enable_pty_write_log();
+    let shared = install_server(&mut app, enabled(McpControl::Any));
+    let (send, _events) = std::sync::mpsc::sync_channel(1);
+    // The channel is full, so it refuses the wake-up as a closed event loop would.
+    send.send(crate::app::UserEvent::McpRequest).unwrap();
+    shared.events.set(send).unwrap();
+    let scope = crate::app::mcp::CallScope::admit(&shared, &Arc::new(AtomicBool::new(false)));
+    let call = LoopCall::SendText { pane_id, text: "ls".into(), submit: true };
+    assert_eq!(refusal(&shared.ask(call, &scope)), Some("unavailable"));
+    assert_eq!(shared.inbox.lock().len(), 1, "the drain below reaches it");
+    app.drain_mcp_requests();
+    assert_eq!(app.__test_pty_write_log(), Vec::new());
+}

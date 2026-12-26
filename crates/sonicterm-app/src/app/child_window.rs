@@ -307,6 +307,7 @@ impl App {
             }
             WindowEvent::MouseWheel { delta, phase, .. } => Self::handle_child_mouse_wheel(
                 child,
+                &mut self.interaction.wheel,
                 (delta, phase),
                 &self.event_loop_proxy,
                 self.config.appearance.scrollbar,

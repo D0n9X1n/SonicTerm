@@ -228,3 +228,16 @@ fn a_read_reports_the_cell_the_cursor_is_on() {
     pane.parser.lock().advance(b"Z");
     assert_eq!(pane.parser.lock().grid().row(1)[0].ch, 'Z');
 }
+
+/// A wrapped line reads as one line after its pane grew or shrank in height.
+#[test]
+fn a_height_change_keeps_a_wrapped_line_whole() {
+    let entry = entry(4, 3);
+    entry.parser.lock().advance(b"abcdef");
+    for rows in [3, 6, 2] {
+        entry.parser.lock().resize(4, rows);
+        let read = read_pane(&entry, ReadMode::Tail, ReadLimits::clamped(None, None));
+        let lines: Vec<&str> = read.lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(lines, ["abcdef"], "at {rows} rows");
+    }
+}

@@ -194,6 +194,7 @@ impl App {
     /// Route one child-window wheel delta to the hovered pane.
     pub(super) fn handle_child_mouse_wheel(
         child: &mut WindowState,
+        wheel: &mut super::wheel_plan::WheelMotion,
         (delta, phase): (MouseScrollDelta, TouchPhase),
         pty_event_proxy: &Option<EventLoopProxy<UserEvent>>,
         scrollbar_mode: sonicterm_cfg::config::ScrollbarMode,
@@ -245,9 +246,13 @@ impl App {
                 .is_some_and(sonicterm_ui::copy_mode::CopyModeState::is_read_only),
             cell,
         };
-        let lines = child.panes.get_mut(&pane_id).map_or(0, |pane| {
-            pane.wheel.travel(delta, phase, cell_h, target.route(), std::time::Instant::now())
-        });
+        let lines = wheel.travel(
+            delta,
+            phase,
+            cell_h,
+            (pane_id, target.route()),
+            std::time::Instant::now(),
+        );
         match super::wheel_plan::plan_wheel(lines, target) {
             super::wheel_plan::WheelPlan::None => {
                 // When: `WheelPlan::None`, the motion has not reached another line.

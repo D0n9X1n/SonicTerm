@@ -71,3 +71,18 @@ fn one_side_settles_each_request() {
         assert_ne!(started, cancelled);
     }
 }
+
+/// A started request that never answers is given up after the extra wait, and never called unrun.
+#[test]
+fn a_started_request_that_stays_silent_has_an_unknown_outcome() {
+    let claim = RequestClaim::default();
+    assert!(claim.start());
+    // The sender stays connected, so only the extended deadline can end the wait.
+    let (_reply, answer) = sync_channel::<LoopReply>(1);
+    let started = Instant::now();
+    let extra = Duration::from_millis(150);
+    let open = AtomicBool::new(false);
+    let reply = wait_reply_for(&answer, started, &open, Some(&claim), extra);
+    assert_eq!(code(&reply), Some("outcome_unknown"));
+    assert!(started.elapsed() >= extra, "the extra wait was granted");
+}

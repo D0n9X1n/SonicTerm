@@ -445,7 +445,8 @@ fn deliver(events: &[PointerStep], hit: &GridHit, mut emit: impl FnMut(WindowEve
             PointerKind::Wheel(delta) => emit(WindowEvent::MouseWheel {
                 device_id,
                 delta: MouseScrollDelta::LineDelta(0., f32::from(delta)),
-                phase: TouchPhase::Moved,
+                // Its own gesture, so whole notches move whole notches whatever the user did last.
+                phase: TouchPhase::Started,
             }),
             PointerKind::Drag(button) if !held.contains(&button) => {
                 // A standalone drag starts a hold here for subsequent motion.

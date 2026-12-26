@@ -418,6 +418,7 @@ fn child_pointer_handlers_route_by_published_modes_while_the_parser_is_held() {
         }
         crate::app::App::handle_child_mouse_wheel(
             app.registry.windows.get_mut(&child).unwrap(),
+            &mut app.interaction.wheel,
             (MouseScrollDelta::LineDelta(0.0, 1.0), winit::event::TouchPhase::Moved),
             &None,
             scrollbar,
@@ -524,6 +525,7 @@ fn child_wheel_follows_modes_published_from_parser_batches() {
 
         crate::app::App::handle_child_mouse_wheel(
             window,
+            &mut app.interaction.wheel,
             (MouseScrollDelta::LineDelta(0.0, 1.0), winit::event::TouchPhase::Moved),
             &None,
             config.appearance.scrollbar,

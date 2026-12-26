@@ -346,6 +346,13 @@ class BudgetTests(unittest.TestCase):
                                                 (2702, ["full-1", "full-software"], 0), (2702, ["full-software"], 0)):
             with self.subTest(elapsed_s=elapsed_s, partitions=partitions):
                 self.assertEqual(self.exit_code(self.comparison(elapsed_s, *partitions)), expected)
+        # A core run also lists the full profile's Linux job, skipped, and is still held to the core budget.
+        core = self.comparison(1501, "core-1", "full-software")
+        for rows in core["jobs"].values():
+            for row in rows:
+                if row["name"] == LINUX:
+                    row["conclusion"] = "skipped"
+        self.assertEqual(self.exit_code(core), 1)
         # An explicit profile wins over the jobs' names.
         self.assertEqual(self.exit_code(self.comparison(2702, "full-1"), "--profile", "core"), 1)
 

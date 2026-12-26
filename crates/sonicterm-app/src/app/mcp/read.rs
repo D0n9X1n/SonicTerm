@@ -204,8 +204,8 @@ impl RowSpan {
         let last_cols = (end_col > 0).then_some(end_col);
         let (mut start, mut first_col) = start.unwrap_or((0, 0));
         if first_col > 0 {
-            let output_end = usize::from(end_col);
-            let limit = if start == last { output_end } else { usize::MAX };
+            // D at column 0 sits on the row below `last`, so it bounds no cell of `last` itself.
+            let limit = last_cols.filter(|_| start == last).map_or(usize::MAX, usize::from);
             let blank = grid.row_at_abs(start).is_some_and(|row| {
                 let rest = row_cells_text_from(row, usize::from(first_col), limit, 0);
                 rest.text.is_empty() && !rest.cut

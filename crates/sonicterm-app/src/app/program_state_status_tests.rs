@@ -375,3 +375,22 @@ fn logs_carry_no_status_payload() {
     assert!(output.contains("OSC 7501 report discarded"), "{output}");
     assert!(!output.contains("secret"), "payload logged: {output}");
 }
+
+/// Focusing a pane whose parser is busy does not wait to end its done or error record. The record
+/// ends on the next event after the parser is free, as long as the pane is still focused.
+#[test]
+fn a_busy_parser_delays_the_acknowledgment_and_not_the_focus() {
+    for state in ["done", "error"] {
+        let (mut app, child, _, back) = two_tabs();
+        feed(&mut app, back, &format!("\x1b]7501;state={state}\x07"));
+        let parser = Arc::clone(&app.registry.pane_mut(back).unwrap().parser);
+        // This thread holds the lock, so an acknowledgment that waited for it would never return.
+        let busy = parser.lock();
+        app.handle_window_focus_changed(child, true);
+        app.after_dispatch();
+        drop(busy);
+        assert!(markers(&mut app, child)[1].is_some(), "{state}: nothing could end yet");
+        app.after_dispatch();
+        assert_eq!(markers(&mut app, child)[1], None, "{state}");
+    }
+}

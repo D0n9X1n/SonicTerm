@@ -615,7 +615,7 @@ impl Perform for Performer {
                 // introducer) sets nothing.
                 let payload = join_osc_params(params.get(1..).unwrap_or(&[]));
                 let row = self.grid.cursor.row;
-                let col = self.grid.cursor.col;
+                let col = self.grid.physical_cursor_col();
                 if let Some(event) = parse_iterm2_file_event(payload.as_bytes(), row, col) {
                     self.push_media(event);
                 }
@@ -686,7 +686,8 @@ impl Perform for Performer {
     fn unhook(&mut self) {
         self.fast_path_ready = false;
         if let Some(capture) = self.dcs_capture.take() {
-            if let Some(event) = capture.into_event(self.grid.cursor.row, self.grid.cursor.col) {
+            let col = self.grid.physical_cursor_col();
+            if let Some(event) = capture.into_event(self.grid.cursor.row, col) {
                 self.push_media(event);
             }
         }
@@ -761,6 +762,10 @@ fn join_osc_params(params: &[&[u8]]) -> String {
 #[cfg(test)]
 #[path = "vt_dispatch_tests.rs"]
 mod vt_dispatch_tests;
+
+#[cfg(test)]
+#[path = "vt_dispatch_full_row_tests.rs"]
+mod vt_dispatch_full_row_tests;
 
 #[cfg(test)]
 #[path = "vt_dispatch_shell_token_tests.rs"]
