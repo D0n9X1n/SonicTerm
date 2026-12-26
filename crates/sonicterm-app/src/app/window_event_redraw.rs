@@ -44,8 +44,8 @@ impl App {
 mod window_event_redraw_tests;
 
 impl App {
-    /// Ask the key's window for a frame once the key is handled, unless a step of the key
-    /// already asked during this dispatch.
+    /// Ask the key's window for the frame its handling needs, unless a step of the key already
+    /// asked during this dispatch.
     pub(in crate::app) fn finish_window_key(&mut self, win_id: WindowId) {
         self.request_redraw_once(win_id);
     }

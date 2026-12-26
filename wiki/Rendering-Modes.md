@@ -203,7 +203,9 @@ redraws follow ordinary pacing. The first admitted attempt with that view
 spends the priority, even if it fails. Synchronized output, contention and surface
 timeouts still take precedence. Software rendering keeps its usual frame cap, but
 the foreground pane's next output after a keyboard or IME write is still published
-without a quiet wait. Repeats of one held key keep that. Input method events over a
+without a quiet wait. Repeats of one held key keep that. A key sent to a
+program asks for no frame before its echo, unless it clears a selection, leaves
+history or finds the cursor hidden by its blink. Input method events over a
 pane ask for a frame only when a visible preedit appears, changes or goes away, so
 committed text waits for its echo.
 

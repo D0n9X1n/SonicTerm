@@ -98,8 +98,9 @@ impl App {
         }
         // Main and child windows share one refresh, before the child dispatch below.
         self.refresh_monitor_for_event(win_id, &event);
+        let mut cursor_was_hidden = false;
         if let Some(window) = self.registry.windows.get_mut(&win_id) {
-            // When: the source `window` is live, input marks its redraw and may restart its blink.
+            // Input marks its source window's redraw and may restart its blink.
             if matches!(
                 event,
                 WindowEvent::KeyboardInput { .. }
@@ -122,10 +123,14 @@ impl App {
                     | WindowEvent::Ime(_)
                     | WindowEvent::Focused(true)
             ) {
-                // When: matches finds a key, IME or Focused(true) event, restart the blink shown;
-                // the redraw marked above already carries a hidden cursor back on.
-                let _ = window.cursor_blink.activity(Instant::now());
+                // A key, IME or focus-in event restarts the blink with the cursor shown.
+                cursor_was_hidden = window.cursor_blink.activity(Instant::now());
             }
+        }
+        if cursor_was_hidden {
+            // The last frame drew the blink's hidden phase. Input that changes nothing else asks for
+            // no frame, and a program may not echo it, so the cursor's return needs its own.
+            self.request_redraw_once(win_id);
         }
         if matches!(
             &event,
@@ -164,9 +169,11 @@ impl App {
             }
             WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
                 // When: KeyboardInput arrives, source ownership precedes deferred creation and source redraw.
-                self.handle_window_keyboard(win_id, &event, is_synthetic);
+                let needs_frame = self.handle_window_keyboard(win_id, &event, is_synthetic);
                 self.drain_pending_window_creates(event_loop.expect("native keyboard event"));
-                self.finish_window_key(win_id);
+                if needs_frame {
+                    self.finish_window_key(win_id);
+                }
                 return;
             }
             WindowEvent::Focused(focused) => {

@@ -1,0 +1,127 @@
+//! Which keys ask their window for a frame. A key sent to a program waits for its echo.
+
+use super::*;
+use crate::app::{
+    keyboard_protocol::{HeldKey, KeyRoutes},
+    window_state::window_redraw_requests_for,
+};
+use sonicterm_cfg::{config::Config, keymap::Keymap, theme::Theme};
+use sonicterm_ui::selection::Selection;
+use winit::keyboard::{KeyCode, PhysicalKey, SmolStr};
+
+const KEY_A: PhysicalKey = PhysicalKey::Code(KeyCode::KeyA);
+
+fn owners() -> (App, [WindowId; 2]) {
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    app.__test_seed_tab("main");
+    let main = app.registry.main_window_id.unwrap();
+    let child = app.__test_seed_child_window(&["child"]);
+    (app, [main, child])
+}
+
+fn active_pane(app: &App, owner: WindowId) -> u64 {
+    let window = &app.registry.windows[&owner];
+    window.tab_states[window.tabs.active_index()].active_pane
+}
+
+/// An accepted press needs a frame only when it changed the window: it cleared a selection, or Enter
+/// left history. A plain key, a key typed while scrolled back and a modifier change nothing; a
+/// refused press keeps the view and still asks, so its notice is drawn.
+#[test]
+fn an_accepted_press_needs_a_frame_only_for_a_change_of_its_window() {
+    let letter = Key::Character(SmolStr::new("a"));
+    let enter = Key::Named(NamedKey::Enter);
+    let shift = Key::Named(NamedKey::Shift);
+    // (key, modifiers, accepted, selection, scrolled back), then whether a frame is needed.
+    let cases = [
+        (&letter, ModifiersState::empty(), true, false, false, false),
+        (&letter, ModifiersState::empty(), true, true, false, true),
+        (&letter, ModifiersState::empty(), true, false, true, false),
+        (&enter, ModifiersState::empty(), true, false, false, false),
+        (&enter, ModifiersState::empty(), true, false, true, true),
+        (&enter, ModifiersState::SHIFT, true, false, true, false),
+        (&shift, ModifiersState::empty(), true, true, false, false),
+        (&letter, ModifiersState::empty(), false, true, true, true),
+    ];
+    let (mut app, windows) = owners();
+    for owner in windows {
+        let pane_id = active_pane(&app, owner);
+        for (case, (key, modifiers, accepted, selected, scrolled, needed)) in
+            cases.into_iter().enumerate()
+        {
+            let window = app.registry.windows.get_mut(&owner).unwrap();
+            window.set_selection(selected.then(|| Selection::new(0, 0)));
+            let pane = window.panes.get_mut(&pane_id).unwrap();
+            pane.release_viewport();
+            if scrolled {
+                let mut parser = pane.parser.lock();
+                for _ in 0..200 {
+                    parser.advance(b"line\r\n");
+                }
+                drop(parser);
+                pane.pin_viewport_top(Some(3));
+            }
+            let routes = if accepted {
+                KeyRoutes::from_iter([(pane_id, HeldKey::Legacy)])
+            } else {
+                KeyRoutes::default()
+            };
+            let needs = app.settle_terminal_press(owner, pane_id, (KEY_A, key), modifiers, routes);
+            assert_eq!(needs, needed, "case {case}");
+            let window = &app.registry.windows[&owner];
+            let kept = selected && (!accepted || *key == shift);
+            assert_eq!(window.selection.is_some(), kept, "case {case}");
+        }
+    }
+}
+
+/// A modifier alone changes nothing on screen unless it lights a hovered target, so it must not
+/// start a new software frame period just before the letter it is held for.
+#[test]
+fn a_modifier_change_without_a_hovered_target_asks_for_no_frame() {
+    let (mut app, windows) = owners();
+    for owner in windows {
+        let before = window_redraw_requests_for(&app.registry.windows[&owner]);
+        for modifiers in [ModifiersState::SHIFT, ModifiersState::empty()] {
+            app.handle_window_modifiers_changed(owner, modifiers);
+            assert_eq!(app.registry.windows[&owner].modifiers, modifiers);
+        }
+        assert_eq!(window_redraw_requests_for(&app.registry.windows[&owner]), before);
+    }
+}
+
+/// Native key events through the whole handler: pressing, holding and releasing a letter sent to a
+/// program each wait for the echo, and a bare Shift changes nothing. The first press after a
+/// selection was made clears it, so that one is drawn.
+#[cfg(windows)]
+#[test]
+fn native_keys_sent_to_a_program_wait_for_their_echo() {
+    use super::window_keyboard_tests::native_key_downs;
+    use crate::app::{mod_tests::input_test_app, pty_test_support::isolated};
+    use winit::event::ElementState;
+    if isolated() {
+        return;
+    }
+    let mut keys = native_key_downs(&[(0x41, 1 | (0x1e << 16)), (0x10, 1 | (0x2a << 16))]);
+    let mut shift = keys.pop().unwrap();
+    let mut letter = keys.pop().unwrap();
+    assert_eq!(shift.logical_key, Key::Named(NamedKey::Shift));
+    let (mut app, owner, _) = input_test_app();
+    app.registry.frontmost_window = Some(owner);
+    for (state, repeat) in [
+        (ElementState::Pressed, false),
+        (ElementState::Pressed, true),
+        (ElementState::Released, false),
+    ] {
+        for key in [&mut letter, &mut shift] {
+            app.wait_for_input_queues();
+            (key.state, key.repeat) = (state, repeat);
+            assert!(!app.handle_window_keyboard(owner, key, false), "{key:?}");
+        }
+    }
+    app.wait_for_input_queues();
+    let window = app.registry.windows.get_mut(&owner).unwrap();
+    window.set_selection(Some(Selection::new(0, 0)));
+    (letter.state, letter.repeat) = (ElementState::Pressed, false);
+    assert!(app.handle_window_keyboard(owner, &letter, false), "the selection is cleared");
+}

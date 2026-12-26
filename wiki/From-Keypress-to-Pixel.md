@@ -373,9 +373,12 @@ is installed does not spend that attempt. It cannot bypass synchronized output
 or a retry floor. Software rendering still coalesces input to the software
 frame period. A timer or a display-link tick wakes deferred work.
 
-Text an input method commits to a pane asks for no frame of its own, because
-nothing changes until its echo. Neither does the empty preedit that comes before a
-commit, nor a blank one, which is never drawn. A visible preedit that appears,
+A key sent to a program, or text an input method commits to a pane, asks for no
+frame of its own, because nothing changes until its echo. A press asks for one when
+it clears a selection or Enter leaves history, and any input does when the blink has
+hidden the cursor, so the cursor returns even if nothing is echoed. Keys that
+SonicTerm itself handles always ask. The empty preedit that comes before a commit
+asks for none either, nor does a blank one, which is never drawn. A visible preedit that appears,
 changes or goes away asks for a frame at once, as does any event that search or
 copy mode takes.
 

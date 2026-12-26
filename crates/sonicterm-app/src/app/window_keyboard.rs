@@ -65,17 +65,21 @@ impl App {
             .is_some_and(|copy| copy.quick_select.is_none())
     }
 
-    /// Route native keys through source-window owners while retaining accepted terminal holds.
+    /// Route native keys through source-window owners while retaining accepted terminal holds, and
+    /// return whether the window needs a frame for the key itself. A key only sent to a program
+    /// changes nothing until its echo, which asks for its own frame: an earlier one would repeat
+    /// the picture on screen and, under software pacing, delay the echo. Every other key answers
+    /// `true`, since its owner may have changed the window.
     pub(super) fn handle_window_keyboard(
         &mut self,
         win_id: WindowId,
         event: &KeyEvent,
         is_synthetic: bool,
-    ) {
+    ) -> bool {
         let Some(modifiers) = self.registry.windows.get(&win_id).map(|window| window.modifiers)
         else {
             // When: win_id is absent, a stale native event cannot borrow the main window's state.
-            return;
+            return true;
         };
         if event.state == ElementState::Released {
             // When: event is Released, complete only destinations that admitted its physical press.
@@ -97,14 +101,14 @@ impl App {
                 );
                 self.dispatch_terminal_key_writes(writes, !is_synthetic);
             }
-            return;
+            return false;
         }
         let quit = key_event_to_string(event, modifiers)
             .is_some_and(|chord| is_quit_chord(&chord, self.keymap.lookup(&chord)));
         if !quit && self.status_focus_key(win_id, &event.logical_key, event.repeat) {
             // When: `status_focus_key` consumed the key, the strip owns focus: a held key's repeat
             // never reaches a pane through a retained route, and only quit passes through.
-            return;
+            return true;
         }
         if let Some(mut targets) = self.registry.windows.get(&win_id).and_then(|window| {
             terminal_repeat_targets(&window.pty_pressed_keys, event.physical_key, event.repeat)
@@ -121,14 +125,14 @@ impl App {
                 window.pty_pressed_keys.insert(event.physical_key, targets);
             }
             self.dispatch_pressed_keys(win_id, event.physical_key, true, is_synthetic, writes);
-            return;
+            return false;
         }
         if let Some(chord) = key_event_to_string(event, modifiers) {
             // When: key_event_to_string resolves a chord, check quit before any local input owner.
             if is_quit_chord(&chord, self.keymap.lookup(&chord)) {
                 // When: chord requests quit, its confirmation belongs to the originating window.
                 self.on_quit_chord_pressed(win_id, event.repeat);
-                return;
+                return true;
             }
         }
         match self.window_key_owner(win_id) {
@@ -143,7 +147,7 @@ impl App {
                     // When: toggle is false, the attached palette consumes native text and edits.
                     self.command_palette_handle_key(event);
                 }
-                return;
+                return true;
             }
             Some(WindowKeyOwner::Composition) => {
                 // When: Composition owns input, the OS IME supplies text and Escape only cancels preedit.
@@ -152,7 +156,7 @@ impl App {
                         window.ime.cancel();
                     }
                 }
-                return;
+                return true;
             }
             Some(WindowKeyOwner::Search) => {
                 // When: Search owns input, field edits precede non-edit keymap actions and READONLY navigation.
@@ -162,7 +166,7 @@ impl App {
                 {
                     // When: command only selects, apply it without a rescan or keymap dispatch.
                     self.search_apply_selection_command(win_id, command);
-                    return;
+                    return true;
                 }
                 let text_edit = command.is_some()
                     || super::text_edit::printable_event_text(event, modifiers).is_some();
@@ -190,15 +194,15 @@ impl App {
                             &chord, &action,
                         ) {
                             // When: terminal_input_passthrough_binding accepts chord, search consumes Alt+V without paste or text.
-                            return;
+                            return true;
                         }
                         // The action dispatches on the source window without terminal fallback.
                         self.run_action_for_window(&action, win_id);
-                        return;
+                        return true;
                     }
                 }
                 self.search_handle_key(win_id, event, modifiers);
-                return;
+                return true;
             }
             Some(WindowKeyOwner::Copy) => {
                 // When: Copy owns input, quick-select hints remain local and other copy modes permit only safe actions.
@@ -211,13 +215,13 @@ impl App {
                                 && self.run_action_for_window(&action, win_id)
                             {
                                 // When: action is permitted and consumed, it cannot also navigate copy mode.
-                                return;
+                                return true;
                             }
                         }
                     }
                 }
                 self.handle_window_copy_key(win_id, &event.logical_key);
-                return;
+                return true;
             }
             Some(WindowKeyOwner::Terminal) => {
                 // When: Terminal owns this window, configured bindings still precede protocol encoding.
@@ -226,19 +230,19 @@ impl App {
                     // press, and nothing is encoded because its pane has no shell.
                     let chords = key_event_to_strings(event, modifiers);
                     self.handle_memory_report_key(win_id, &chords, event.repeat);
-                    return;
+                    return true;
                 }
                 if self.is_about_window(win_id) {
                     // When: win_id is the About window, its own keys and the gate handle the press,
                     // and nothing is encoded because its pane has no shell.
                     let chords = key_event_to_strings(event, modifiers);
                     self.handle_about_key(win_id, &chords, event.repeat);
-                    return;
+                    return true;
                 }
             }
             None => {
                 // When: win_id disappeared, do not substitute another input owner.
-                return;
+                return true;
             }
         }
         for chord in key_event_to_strings(event, modifiers) {
@@ -250,45 +254,71 @@ impl App {
                 }
                 if self.run_action_for_window(&action, win_id) {
                     // When: action consumed input, terminal encoding must not duplicate it.
-                    return;
+                    return true;
                 }
             }
         }
         if event.repeat {
             // When: repeat has no accepted hold, it cannot acquire the currently active terminal.
-            return;
+            return false;
         }
         let Some(active_pane) = self.registry.windows.get(&win_id).and_then(|window| {
             window.tab_states.get(window.tabs.active_index()).map(|tab| tab.active_pane)
         }) else {
             // When: win_id has no active tab, there is no source pane for input or broadcast.
-            return;
+            return true;
         };
         let targets = self.terminal_key_targets(active_pane);
         let writes =
             self.encoded_terminal_key_writes(event, modifiers, &targets, None, is_synthetic);
+        if writes.is_empty() {
+            // When: writes is empty, as for a modifier alone, the program receives nothing and no view changes.
+            return false;
+        }
         let delivered =
             self.dispatch_pressed_keys(win_id, event.physical_key, false, is_synthetic, writes);
+        self.settle_terminal_press(
+            win_id,
+            active_pane,
+            (event.physical_key, &event.logical_key),
+            modifiers,
+            delivered,
+        )
+    }
+
+    /// Apply what a press sent to `active_pane` changes in its window: Enter returns the view to live
+    /// output, and every key but a modifier clears the selection. Returns whether the window needs a
+    /// frame for either, or because every destination refused the key.
+    fn settle_terminal_press(
+        &mut self,
+        win_id: WindowId,
+        active_pane: u64,
+        (physical, logical): (winit::keyboard::PhysicalKey, &Key),
+        modifiers: ModifiersState,
+        delivered: super::keyboard_protocol::KeyRoutes,
+    ) -> bool {
         if delivered.is_empty() {
             // When: delivered is empty, refused input must not clear selection or move the viewport.
-            return;
+            return true;
         }
         let Some(window) = self.registry.windows.get_mut(&win_id) else {
             // When: win_id disappeared, accepted peer routes cannot mutate a replacement window.
-            return;
+            return true;
         };
-        window.pty_pressed_keys.insert(event.physical_key, delivered);
-        // Only accepted input changes the view. The source key dispatch requests a frame;
-        // viewport and selection identity carry this change without dirtying hidden grids.
-        if event.logical_key == Key::Named(NamedKey::Enter) && !modifiers.shift_key() {
+        window.pty_pressed_keys.insert(physical, delivered);
+        let mut changed = false;
+        // Only accepted input changes the view. Viewport and selection identity carry this change
+        // to the frame without dirtying hidden grids.
+        if *logical == Key::Named(NamedKey::Enter) && !modifiers.shift_key() {
             if let Some(pane) = window.panes.get_mut(&active_pane) {
-                pane.release_viewport();
+                changed |= pane.release_viewport();
             }
         }
-        if !matches!(event.logical_key, Key::Named(key) if super::key_encoding::is_modifier_key(key))
-        {
+        if !matches!(logical, Key::Named(named) if super::key_encoding::is_modifier_key(*named)) {
+            changed |= window.selection.is_some();
             window.set_selection(None);
         }
+        changed
     }
 
     /// Apply source modifiers and refresh that window's existing target hover.
@@ -302,10 +332,8 @@ impl App {
             return;
         };
         window.modifiers = modifiers;
+        // Only the hovered target shows a modifier, and its refresh asks for the frame it needs.
         self.refresh_target_hover(win_id);
-        if let Some(window) = self.registry.windows.get(&win_id) {
-            window.request_window_redraw();
-        }
     }
 
     /// Apply native focus and release only the source window's held input owners.
@@ -567,6 +595,10 @@ mod window_keyboard_tests;
 #[cfg(test)]
 #[path = "window_keyboard_copy_tests.rs"]
 mod window_keyboard_copy_tests;
+
+#[cfg(test)]
+#[path = "window_keyboard_frames_tests.rs"]
+mod window_keyboard_frames_tests;
 
 #[path = "window_keyboard_ime.rs"]
 mod ime;

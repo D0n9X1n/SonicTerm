@@ -62,7 +62,7 @@ impl App {
         // would repeat the picture on screen and, under software pacing, delay the echo.
         let redraws = route != ImeRoute::Pane || showed_preedit || window.ime.has_visible_preedit();
         if redraws {
-            window.request_window_redraw();
+            self.request_redraw_once(win_id);
         }
         if committed.is_empty() {
             // When: committed is empty, a composition change has no search or PTY input.
@@ -75,7 +75,9 @@ impl App {
             }
             ImeRoute::CopyMode => {
                 // Copy mode owns the keyboard, so the commit is dropped; the status line says so.
-                window.ime_discarded_at = Some(std::time::Instant::now());
+                if let Some(window) = self.registry.windows.get_mut(&win_id) {
+                    window.ime_discarded_at = Some(std::time::Instant::now());
+                }
             }
             ImeRoute::Pane | ImeRoute::Palette => {
                 if let Some(active_pane) = active_pane {
