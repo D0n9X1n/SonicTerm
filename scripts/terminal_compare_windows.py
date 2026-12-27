@@ -384,17 +384,31 @@ def app_version(name, app):
     path = str(executable(name, app))
     if core.kind_of(name) in ("WezTerm", "Rio"):
         return json.loads(PINS.read_text())[core.kind_of(name)]["version"]
+    if core.kind_of(name) == "SonicTerm":
+        return stated_version(path)
+    value = version_value(path, "\\")
+    # `VS_FIXEDFILEINFO`: after its signature and own version, the file version as two 32-bit words.
+    high, low = struct.unpack_from("<II", value, 8)
+    return ".".join(map(str, (high >> 16, high & 0xFFFF, low >> 16, low & 0xFFFF)))
+
+
+def stated_version(path):
+    """The version as the program's text states it: its numbers alone would show a prerelease as the release."""
+    language, code_page = struct.unpack_from("<HH", version_value(path, "\\VarFileInfo\\Translation"))
+    entry = f"\\StringFileInfo\\{language:04x}{code_page:04x}\\FileVersion"
+    return version_value(path, entry, ctypes.sizeof(ctypes.c_wchar)).decode("utf-16-le").rstrip("\0")
+
+
+def version_value(path, entry, unit_bytes=1):
+    """One entry of a program's version resource. Windows counts text in characters and the rest in bytes."""
     library = ctypes.WinDLL("version", use_last_error=True)
     size = library.GetFileVersionInfoSizeW(ctypes.c_wchar_p(path), None)
     data = ctypes.create_string_buffer(size or 1)
     value, length = ctypes.c_void_p(), ctypes.c_uint32()
     if not (size and library.GetFileVersionInfoW(ctypes.c_wchar_p(path), 0, size, data)
-            and library.VerQueryValueW(data, ctypes.c_wchar_p("\\"), ctypes.byref(value), ctypes.byref(length))):
+            and library.VerQueryValueW(data, ctypes.c_wchar_p(entry), ctypes.byref(value), ctypes.byref(length))):
         raise core.Failed(f"{path} states no version")
-    # `VS_FIXEDFILEINFO`: after its signature and own version, the file version as two 32-bit words.
-    high, low = struct.unpack_from("<II", ctypes.string_at(value, length.value), 8)
-    parts = [high >> 16, high & 0xFFFF, low >> 16, low & 0xFFFF]
-    return ".".join(map(str, parts[:3] if core.kind_of(name) == "SonicTerm" else parts))
+    return ctypes.string_at(value, length.value * unit_bytes)
 
 
 def machine():

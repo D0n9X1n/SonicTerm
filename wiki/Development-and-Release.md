@@ -158,7 +158,8 @@ into an empty folder without installing them. `run` opens each terminal in turn 
 same grid, font and requested history and runs a small program in it. The order rotates
 from round to round. `report` prints a Markdown table of medians and ranges. With `--require-lead` it
 also counts the best rows of each terminal, lists the rows SonicTerm lost, and fails unless SonicTerm
-has more best rows than every other terminal.
+has more best rows than every other terminal. That needs the ten rounds and every terminal a release is
+compared with, so a shorter comparison never shows a lead.
 
 ```bash
 python3 scripts/terminal-compare.py fetch --into /tmp/terminals
@@ -211,7 +212,7 @@ way there, with these differences:
   Its cost is part of every output and reply time. Its helper process is not part of CPU and memory.
 - Memory is the process's private memory.
 - A hosted Windows machine has no GPU, so every terminal draws in software. WezTerm uses WebGpu's software
-  adapter there, which costs it far more time than a GPU would. Alacritty as released cannot draw there, so
+  adapter there, so its numbers say nothing about WezTerm on a GPU. Alacritty as released cannot draw there, so
   the workflow leaves it out. Ghostty and kitty have no Windows version.
 
 A hosted Mac has no accelerated OpenGL. kitty draws with nothing else, so the workflow leaves

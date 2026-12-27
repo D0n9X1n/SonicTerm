@@ -12,6 +12,7 @@ import io
 import json
 import os
 from pathlib import Path
+import platform
 import plistlib
 import re
 import shutil
@@ -384,6 +385,7 @@ class RecordTests(unittest.TestCase):
 
 class ReportTests(unittest.TestCase):
     def report(self, data, require_lead=False):
+        """What `report` prints and its error, by default without the terminals and blocks of a release."""
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder, "data.json")
             path.write_text(json.dumps(data))
@@ -460,7 +462,32 @@ class ReportTests(unittest.TestCase):
     def lead(self, *others, **changes):
         """The report that requires a lead of SonicTerm, whose record gets `changes`, over `others`."""
         records = [{**record(), **changes}, *others]
-        return self.report(document(records, terminals=[entry["terminal"] for entry in records]), require_lead=True)
+        return self.small_lead(document(records, terminals=[entry["terminal"] for entry in records]))
+
+    def small_lead(self, data):
+        """The same check on fewer terminals and blocks than a release needs, which keeps the fixtures short."""
+        small = {"LEAD_TERMINALS": {"macOS": ("SonicTerm", "kitty")}, "LEAD_BLOCKS": 1}
+        with mock.patch.multiple(compare, **small):
+            return self.report(data, require_lead=True)
+
+    def test_a_lead_needs_every_terminal_and_block_of_a_release(self):
+        """A rival that is not in the file at all looks beaten: here the missing one is best in every row."""
+        for system, names in compare.LEAD_TERMINALS.items():
+            def comparison(taking_part, blocks=10):
+                records = [record(name, block, {"SonicTerm": 100, names[-1]: 200}.get(name, 50))
+                           for name in taking_part for block in range(blocks)]
+                data = {**document(records, terminals=taking_part, blocks=blocks), "os": system}
+                return {**data, "setup": compare.setup_of(100, 1, system)}
+
+            with self.subTest(system):
+                self.assertIn("does not lead", self.report(comparison(names), require_lead=True)[1])
+                self.assertIn(f"needs {names[-1]} in", self.report(comparison(names[:-1]), require_lead=True)[1])
+                with mock.patch.dict(compare.LEAD_TERMINALS, {system: names[:-1]}):
+                    self.assertIsNone(self.report(comparison(names[:-1]), require_lead=True)[1])
+                    table, error = self.report(comparison(names[:-1], blocks=9), require_lead=True)
+                self.assertIn("too few", error)
+                # Someone who tries a short comparison still sees the counts.
+                self.assertIn("Best rows out of 12: SonicTerm 12", table)
 
     def test_a_lead_in_most_rows_passes_and_still_names_the_lost_ones(self):
         """The two reply rows are lost, five output rows are won and the other five are shared."""
@@ -497,25 +524,27 @@ class ReportTests(unittest.TestCase):
 
     def test_a_lead_needs_a_rival_and_a_complete_comparison(self):
         """Nothing measured against anything must never count as a lead."""
-        self.assertIn("another terminal", self.lead()[1])
+        self.assertIn("needs kitty", self.lead()[1])
         for names in (("kitty", "Ghostty"), ("SonicTerm candidate", "kitty")):
             data = document([record(name) for name in names], terminals=names)
-            self.assertIn("needs SonicTerm", self.report(data, require_lead=True)[1])
+            self.assertIn("needs SonicTerm", self.small_lead(data)[1])
         failed = {"terminal": "kitty", "block": 0, "error": "the terminal did not answer"}
-        self.assertIn("no valid run of kitty", self.report(document([record()], [failed]), require_lead=True)[1])
+        self.assertIn("no valid run of kitty", self.small_lead(document([record()], [failed]))[1])
         # A lead over half the rounds or fewer would rest on what the failed ones left.
         ahead = [record("kitty", block, speed_mib_s=50) for block in range(4)]
         for whole, too_few in (2, True), (3, False):
             finished = [record("SonicTerm", block) for block in range(whole)]
             lost = [{"terminal": "SonicTerm", "block": block, "error": "no answer"} for block in range(whole, 4)]
-            error = self.report(document(finished + ahead, lost, blocks=4), require_lead=True)[1]
+            error = self.small_lead(document(finished + ahead, lost, blocks=4))[1]
             self.assertEqual("too few" in (error or ""), too_few, error)
 
     def test_only_a_required_lead_decides_the_exit_status(self):
         """A workflow step reads the exit status, and a report made for tuning must not fail on a deficit."""
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder, "data.json")
-            path.write_text(json.dumps(document([record(), record("kitty")])))
+            names = compare.LEAD_TERMINALS["macOS"]
+            records = [record(name, block) for name in names for block in range(compare.LEAD_BLOCKS)]
+            path.write_text(json.dumps(document(records, terminals=names, blocks=compare.LEAD_BLOCKS)))
             for options, status in ((), 0), (("--require-lead",), 1):
                 finished = subprocess.run([sys.executable, "-I", "-X", "utf8", str(SCRIPT), "report", *options, str(path)],
                                           capture_output=True, encoding="utf-8", timeout=60)
@@ -814,6 +843,11 @@ class WindowsTests(unittest.TestCase):
                 compare.report(types.SimpleNamespace(file=path, require_lead=False))
 
     @windows_only
+    def test_a_programs_version_is_the_text_it_states(self):
+        """Its numbers drop a prerelease's suffix. Python's own text differs from its numbers too."""
+        self.assertEqual(windows.stated_version(sys.base_prefix + r"\python.exe"), platform.python_version())
+
+    @windows_only
     def test_a_process_is_measured_named_and_ended_by_its_identity(self):
         """The structures and calls match this Windows; an ended child counts as gone although its handle is open."""
         child = subprocess.Popen([sys.executable, "-I", "-c", "import time\nwhile time.process_time() < 0.5: pass\n"
@@ -880,14 +914,17 @@ class WorkflowTests(unittest.TestCase):
         # The numbers reach the summary before the exit status decides, and the raw file is kept either way.
         self.assertIn('| tee -a "$GITHUB_STEP_SUMMARY"', self.text)
         self.assertLess(self.text.index("--require-lead"), self.text.index("if: always()"))
+        # A comparison started by hand must not cancel the waiting one of a release, which would stop the release.
+        self.assertIn("group: terminal-comparison-${{ inputs.package != '' && github.run_id || 'by-hand' }}-", self.text)
         self.assertIn("${{ github.run_attempt }}", self.text, "a repeated job must not replace the first result")
 
     def test_every_pinned_terminal_runs_or_is_named_as_left_out(self):
+        """The summary must account for each terminal, and a release needs those its lead is judged against."""
         branch = self.text.split('if [ "$SYSTEM" = windows ]; then\n            #', 1)[1]
         on_windows, on_a_mac = branch.split("          fi\n", 1)[0].split("          else\n")
         for lines, pins, others in ((on_windows, windows.PINS, ["Alacritty"]), (on_a_mac, compare.PINS, [])):
             loop = lines.split("for name in ", 1)[1].split(";", 1)[0].split()
-            self.assertIn("SonicTerm", loop)
+            self.assertEqual(tuple(loop), compare.LEAD_TERMINALS["Windows" if pins == windows.PINS else "macOS"])
             for name in (*json.loads(pins.read_text()), *others):
                 self.assertNotEqual(name in loop, f'--left-out "{name}=' in lines, name)
 

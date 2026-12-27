@@ -83,11 +83,11 @@ measures ten rounds:
 
 SonicTerm leads on a system when it has the best median in more rows than every other terminal there.
 A shared best median counts for each terminal that has it. A tie for the most rows fails, and so does a
-comparison in which a terminal has no valid run, or in which half the rounds or fewer count. If SonicTerm does not lead on both systems, `publish`
+comparison in which one of these terminals is missing or has no valid run, or in which half the rounds or fewer count. If SonicTerm does not lead on both systems, `publish`
 is skipped and nothing is published.
 
-The job summary shows the table, the count of best rows and each row SonicTerm lost, whether the job
-passes or fails. The raw results stay with the run as `terminal-comparison-<system>-<tag>-<attempt>`.
+The job summary shows the table, the count of best rows and each row SonicTerm lost, whether SonicTerm
+leads or not. There is no table when no round has a valid run of every terminal. The raw results stay with the run as `terminal-comparison-<system>-<tag>-<attempt>`.
 
 Hosted machines vary, so rerun a failed comparison once. The same packages are measured again, and
 publishing continues when it passes:

@@ -45,7 +45,7 @@ the packages that tag built, and publishes only when SonicTerm leads on macOS an
 Windows ([Release Process](Release-Process#comparison-with-other-terminals)). A person
 can also start it for a published release ([Comparing with other
 terminals](Development-and-Release#comparing-with-other-terminals)). A pull request or a
-push never starts it, and it is never pull-request evidence.
+branch push never starts it, and it is never pull-request evidence.
 
 Never merge or enable auto-merge while a required pull-request job is queued,
 in progress, missing, cancelled, unexpectedly skipped, or failed. The macOS,

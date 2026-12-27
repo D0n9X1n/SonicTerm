@@ -45,9 +45,10 @@ on:
 permissions:
   contents: read
 
-# The version is part of the group, so a comparison started by hand cannot displace a waiting release's.
+# A newer waiting run cancels an older one of its group, so a release's comparison has a group of its own,
+# which one started by hand cannot join.
 concurrency:
-  group: terminal-comparison-${{ inputs.release }}-${{ inputs.system }}
+  group: terminal-comparison-${{ inputs.package != '' && github.run_id || 'by-hand' }}-${{ inputs.release }}-${{ inputs.system }}
   cancel-in-progress: false
 
 defaults:

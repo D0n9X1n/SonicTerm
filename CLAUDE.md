@@ -403,13 +403,13 @@ a reproduction.
     compares SonicTerm with other terminals on a Mac, and with Windows Terminal, WezTerm and Rio on
     a Windows runner without a GPU. It runs on every version tag, on the packages that tag
     built, and gates publishing (see [Release](#release)). A person can also start it by hand for a
-    published release, only when asked. No pull request or push starts it, and it is never pull-request
+    published release, only when asked. No pull request or branch push starts it, and it is never pull-request
     evidence. The run measures every terminal in one environment, so the numbers in README and on
     `wiki/Performance-History.md` come from it: update both from the release's own run. While tuning
     locally, measure SonicTerm alone and reuse the saved results of the other terminals for as
     long as their versions and the workload stay the same. See `wiki/Development-and-Release.md`.
   - **When:** the before/after comparison starts only when the `perf` label is added to a
-    pull request; a push or a version tag never starts it. For merge
+    pull request; no push starts it, of a branch or of a version tag. For merge
     evidence on a new head, remove and add the label again. It compares the merge
     base with the head and must finish within 25 minutes of the run's creation,
     queue time included (`scripts/perf-critical-path.py` accounts for it). When you

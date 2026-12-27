@@ -72,10 +72,10 @@ Rust target build 均独立于 cache，避免 tag 专属 cache 条目挤出有�
 | `compare-windows` | MSI | 没有 GPU 的托管 Windows 机器上的 Windows Terminal、WezTerm 和 Rio |
 
 在一个系统上，SonicTerm 取得最佳中位数的行数多于那里的每个其他终端，才算领先。并列的最佳中位数为每个
-取得它的终端各计一行。最多行数并列算失败，某个终端没有任何有效运行，或计入的轮次不超过一半，也算失败。只要 SonicTerm 没有在两个系统上
+取得它的终端各计一行。最多行数并列算失败，上述某个终端缺失或没有任何有效运行，或计入的轮次不超过一半，也算失败。只要 SonicTerm 没有在两个系统上
 都领先，`publish` 就会被跳过，不发布任何内容。
 
-无论 job 通过还是失败，job summary 都会显示表格、最佳行数以及 SonicTerm 落后的每一行。原始结果以
+无论 SonicTerm 是否领先，job summary 都会显示表格、最佳行数以及 SonicTerm 落后的每一行。没有任何一轮包含每个终端的有效运行时，就没有表格。原始结果以
 `terminal-comparison-<system>-<tag>-<attempt>` 保留在该次运行中。
 
 托管机器之间有差异，因此失败的对比要重跑一次。它再次测量同样的安装包，通过后继续发布：

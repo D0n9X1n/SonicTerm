@@ -54,6 +54,10 @@ CASES = ("plain", "color", "unicode", "wrapped", "screen")
 LAST_SONICTERM_WITHOUT_COMMAND = (1, 6, 3)
 REPLY_TIMEOUT_S, MARK_TIMEOUT_S, HELPER_TIMEOUT_S = 60, 5, 120
 MIN_SAMPLES = 100
+# What a release is compared with, and in how many blocks. Fewer of either would show an easier lead.
+LEAD_TERMINALS = {"macOS": ("SonicTerm", "Ghostty", "Alacritty", "WezTerm"),
+                  "Windows": ("SonicTerm", "WindowsTerminal", "WezTerm", "Rio")}
+LEAD_BLOCKS = 10
 
 
 class Failed(Exception):
@@ -791,14 +795,21 @@ def shared_blocks(data):
     return {block for block, names in finished.items() if names == set(data["terminals"])}
 
 
-def require_lead(rows):
+def require_field(data):
+    """Refuse a comparison without a terminal that a release is compared with. The file lists only what it was asked to
+    run, so a rival missing from it would otherwise pass for one that SonicTerm beat."""
+    system = data.get("os", "macOS")
+    missing = [name for name in LEAD_TERMINALS[system] if name not in data["terminals"]]
+    if missing:
+        raise Failed(f"a lead on {system} needs {' and '.join(missing)} in the comparison")
+
+
+def require_lead(rows, enough):
     """Print how many rows each terminal is best in and where SonicTerm is not, and refuse the comparison
     unless SonicTerm is best in more rows than every other terminal. `rows` maps a label to each terminal's
     median and to the terminals with the best one. Terminals that share the best median all count, as in
-    the table."""
+    the table. Without `enough` blocks the counts are printed, but show no lead."""
     names = list(next(iter(rows.values()))[0])
-    if "SonicTerm" not in names or len(names) < 2:
-        raise Failed("a lead needs SonicTerm and another terminal")
     counts = {name: sum(name in best for _, best in rows.values()) for name in names}
     print(f"\nBest rows out of {len(rows)}: " + ", ".join(f"{name} {count}" for name, count in counts.items()) + ".")
     for label, (medians, best) in rows.items():
@@ -806,6 +817,9 @@ def require_lead(rows):
             print(f"- {label}: SonicTerm {medians['SonicTerm']:.3g}, "
                   + " and ".join(f"{name} {medians[name]:.3g}" for name in best))
     ahead = [name for name in names if name != "SonicTerm" and counts[name] >= counts["SonicTerm"]]
+    if not enough:
+        print("\n**Too few blocks count to show a lead.**")
+        raise Failed("too few blocks count to show a lead")
     if ahead:
         print(f"\n**SonicTerm does not lead:** it must be best in more rows than {' and '.join(ahead)}.")
         raise Failed("SonicTerm does not lead")
@@ -873,9 +887,8 @@ def report(args):
     if not shared:
         raise Failed("no block has a valid run of every terminal")
     if args.require_lead:
-        if 2 * len(shared) <= data["blocks"]:
-            raise Failed(f"only {len(shared)} of {data['blocks']} blocks count, too few to show a lead")
-        require_lead(rows)
+        require_field(data)
+        require_lead(rows, enough=data["blocks"] >= LEAD_BLOCKS and 2 * len(shared) > data["blocks"])
 
 
 def at_least(least):
@@ -931,7 +944,8 @@ def main():
     table = commands.add_parser("report", help="print the Markdown table of a `run` file")
     table.add_argument("file", type=Path)
     table.add_argument("--require-lead", action="store_true",
-                       help="fail unless SonicTerm is best in more rows than every other terminal")
+                       help="fail unless every terminal a release is compared with took part and SonicTerm is best "
+                            "in more rows than each of them")
     args = parser.parse_args()
     try:
         {"probe": probe, "run": run, "report": report, "fetch": fetch}[args.command](args)

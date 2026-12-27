@@ -140,7 +140,8 @@ CI 的 Windows 对比表测量软件渲染路径；硬件 GPU 的数字来自本
 作对比。`fetch` 下载 `scripts/terminal-compare.json` 中固定的版本，SHA-256 不符就拒绝，并解包到一个
 空文件夹，不安装任何东西。`run` 依次打开每个终端，使用相同的网格、字体和请求的历史行数，在其中运行一个小程序。
 每一轮的先后顺序都会轮换。`report` 输出包含中位数与范围的 Markdown 表格。加上 `--require-lead` 时，
-它还会统计每个终端的最佳行数，列出 SonicTerm 落后的行，并且只有 SonicTerm 的最佳行数多于每个其他终端时才成功。
+它还会统计每个终端的最佳行数，列出 SonicTerm 落后的行，并且只有 SonicTerm 的最佳行数多于每个其他终端时才成功。这需要十轮，
+以及发布时所对比的每个终端，因此更短的对比从不表明领先。
 
 ```bash
 python3 scripts/terminal-compare.py fetch --into /tmp/terminals
@@ -181,7 +182,7 @@ Windows Terminal、WezTerm 和 Rio 作对比。工具在那里的工作方式相
 - WezTerm 和 Rio 的版本取自其固定信息，因为 WezTerm 的程序在每个版本中都报告同一个版本号。
 - 程序的输出经过 ConPTY，它把光标位置查询留给终端回答。每个输出与回复时间都包含它的开销，CPU 与内存不包含它的辅助进程。
 - 内存是该进程的专用内存。
-- 托管的 Windows 机器没有 GPU，因此每个终端都用软件绘制。WezTerm 在那里使用 WebGpu 的软件适配器，耗时远高于使用 GPU 时。
+- 托管的 Windows 机器没有 GPU，因此每个终端都用软件绘制。WezTerm 在那里使用 WebGpu 的软件适配器，因此其数字不能说明 WezTerm 使用 GPU 时的表现。
   Alacritty 的发布版本在那里无法绘制，因此该工作流不包含它。Ghostty 和 kitty 没有 Windows 版本。
 
 托管的 Mac 没有硬件加速的 OpenGL。kitty 只能用它绘制，因此该工作流不包含 kitty（`--left-out kitty=<原因>`）。WezTerm 在那里通过

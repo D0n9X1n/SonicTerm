@@ -28,7 +28,7 @@ job 在确切 head 上那次符合条件的运行中的 SUCCESS，按 run id 读
 `.github/workflows/terminal-comparison.yml`（`Terminal comparison`）将 SonicTerm 与其他终端对比。Release workflow 对每个
 版本 tag 都用该 tag 构建的安装包运行它，只有 SonicTerm 在 macOS 与 Windows 上都领先才发布（见
 [发布流程](Release-Process-zh-CN#与其他终端对比)）。人也可以为已发布的版本启动它（见
-[与其他终端对比](Development-and-Release-zh-CN#与其他终端对比)）。pull request 或 push 从不启动它，它也从不作为
+[与其他终端对比](Development-and-Release-zh-CN#与其他终端对比)）。pull request 或分支 push 从不启动它，它也从不作为
 pull request 证据。
 
 只要任一必需的 pull-request job 仍在排队、运行、缺失、被取消、意外跳过或失败，就绝不能
