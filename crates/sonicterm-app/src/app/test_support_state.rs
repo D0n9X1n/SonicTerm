@@ -16,6 +16,9 @@ pub struct TestSupportState {
     /// Native resize inputs for a headless window: owner, fullscreen, maximized and maximum texture axis.
     #[cfg(test)]
     pub(in crate::app) mcp_native_size: Option<(WindowId, bool, bool, u32)>,
+    /// Every theme a reload handed a window, with its opacity: a headless window has no renderer to ask.
+    #[cfg(test)]
+    pub(in crate::app) theme_deliveries: Vec<(WindowId, String, f32)>,
     /// Collect resolved clicks instead of invoking any host opener in pointer tests.
     #[cfg(test)]
     pub(in crate::app) mcp_activation_attempts: Option<Vec<u64>>,

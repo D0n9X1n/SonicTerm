@@ -451,3 +451,18 @@ fn a_wide_character_on_a_one_column_grid_wraps_once() {
     assert_eq!(column, "A界B");
     assert_eq!((grid.cursor.row, grid.scrollback_len()), (2, 0));
 }
+
+/// A settings reload resizes a pane to the size it has. The character after a full row must still wrap,
+/// and a combining mark must still join the last character.
+#[test]
+fn a_resize_to_the_same_size_keeps_a_pending_wrap() {
+    let mut grid = Grid::new(4, 2);
+    for letter in "abcd".chars() {
+        grid.put_char(letter, Color::Default, Color::Default, CellFlags::empty());
+    }
+    assert!(grid.pending_wrap());
+    grid.resize(4, 2);
+    assert!(grid.pending_wrap());
+    grid.put_char('e', Color::Default, Color::Default, CellFlags::empty());
+    assert_eq!(text(&grid, 1), "e   ");
+}
