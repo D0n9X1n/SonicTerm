@@ -131,3 +131,15 @@ fn does_not_flag_real_gpus() {
     assert!(!software_rendering_from("Apple M3 Max", wgpu::DeviceType::IntegratedGpu));
     assert!(!software_rendering_from("Intel(R) Iris(R) Xe", wgpu::DeviceType::IntegratedGpu));
 }
+
+/// Every device reserves descriptors for the bindings a window can use, not for the million wgpu
+/// assumes, and asks for no other limit than wgpu's default.
+#[test]
+fn a_device_reserves_only_the_bindings_windows_use() {
+    for software in [false, true] {
+        let limits = device_descriptor_for(software, wgpu::Features::empty()).required_limits;
+        assert_eq!(limits.max_non_sampler_bindings, 16_384);
+        let max_non_sampler_bindings = wgpu::Limits::default().max_non_sampler_bindings;
+        assert_eq!(wgpu::Limits { max_non_sampler_bindings, ..limits }, wgpu::Limits::default());
+    }
+}
