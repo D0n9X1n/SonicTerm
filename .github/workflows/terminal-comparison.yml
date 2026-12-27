@@ -94,7 +94,7 @@ jobs:
             # WezTerm's default needs one too, so it draws with WebGpu's software adapter.
             setup=(--idle-s 20 --wezterm-front-end WebGpu
               --left-out "Alacritty=as released it needs a later OpenGL than a hosted Windows machine has")
-            for name in SonicTerm WindowsTerminal WezTerm Rio; do
+            for name in SonicTerm "SonicTerm previous" WindowsTerminal WezTerm Rio; do
               setup+=(--app "$name=$RUNNER_TEMP/apps/$name")
             done
           else
@@ -102,16 +102,16 @@ jobs:
             # default needs it too, so it draws through Metal here.
             setup=(--wezterm-front-end WebGpu
               --left-out "kitty=it needs accelerated OpenGL, which a hosted Mac does not have")
-            for name in SonicTerm Ghostty Alacritty WezTerm; do
+            for name in SonicTerm "SonicTerm previous" Ghostty Alacritty WezTerm; do
               setup+=(--app "$name=$RUNNER_TEMP/apps/$name.app")
             done
           fi
           "$PYTHON" -I scripts/terminal-compare.py run \
             --out "$RUNNER_TEMP/terminals.json" --blocks "$BLOCKS" "${setup[@]}"
-      - name: Require SonicTerm to lead
+      - name: Require SonicTerm to lead and to lose nothing
         run: |
           # The summary keeps the table and the rows SonicTerm lost, whether it leads or not.
-          "$PYTHON" -I -X utf8 scripts/terminal-compare.py report --require-lead "$RUNNER_TEMP/terminals.json" \
+          "$PYTHON" -I -X utf8 scripts/terminal-compare.py report --require-lead "$RELEASE" "$RUNNER_TEMP/terminals.json" \
             | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Keep the raw results
         if: always()

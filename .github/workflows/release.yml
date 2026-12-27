@@ -63,6 +63,13 @@ jobs:
       - name: Validate tag against every workspace package
         run: python3 scripts/prepare-release-assets.py check-version --tag "${{ github.ref_name }}"
 
+      - name: Require the newest published release as the one to compare with
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          newest="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+          python3 -I scripts/terminal-compare.py previous --tag "$newest"
+
       - name: Test release asset tooling
         run: bash scripts/test-release-assets.sh
 

@@ -4,8 +4,8 @@
 `fetch` downloads the pinned builds in `terminal-compare.json` and unpacks them into a folder; nothing
 is installed. `run` opens each terminal in turn with the same grid, font and requested history, runs
 `probe` inside it, and records the terminal's own CPU time and memory from outside. `report` turns the
-records into a Markdown table, and with `--require-lead` fails unless SonicTerm is best in the most
-rows. A block is one run of every terminal; the order rotates from block to
+records into a Markdown table, and with `--require-lead` applies the rules of
+`terminal_compare_release.py` for a release. A block is one run of every terminal; the order rotates from block to
 block, so no terminal always goes first. The first word of an app's name says which terminal it is, so
 two builds of one can run together, as `SonicTerm` and `SonicTerm candidate`.
 
@@ -54,10 +54,9 @@ CASES = ("plain", "color", "unicode", "wrapped", "screen")
 LAST_SONICTERM_WITHOUT_COMMAND = (1, 6, 3)
 REPLY_TIMEOUT_S, MARK_TIMEOUT_S, HELPER_TIMEOUT_S = 60, 5, 120
 MIN_SAMPLES = 100
-# What a release is compared with, and in how many blocks. Fewer of either would show an easier lead.
-LEAD_TERMINALS = {"macOS": ("SonicTerm", "Ghostty", "Alacritty", "WezTerm"),
-                  "Windows": ("SonicTerm", "WindowsTerminal", "WezTerm", "Rio")}
-LEAD_BLOCKS = 10
+# A build of this name is SonicTerm's previous release, against which `report --require-lead` looks for losses.
+# It is measured like any other terminal, but SonicTerm does not compete with itself for the best median.
+PREVIOUS = "SonicTerm previous"
 
 
 class Failed(Exception):
@@ -65,16 +64,26 @@ class Failed(Exception):
 
 
 @functools.lru_cache(maxsize=None)
+def release_rules():
+    """The module that decides whether a comparison lets a release go out."""
+    return sibling("terminal_compare_release")
+
+
+def sibling(name):
+    """A module beside this script, which an isolated interpreter does not find by itself."""
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(f"{name}.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.core = sys.modules[__name__]
+    return module
+
+
+@functools.lru_cache(maxsize=None)
 def host():
     """The module whose names fit this system: this one, or its Windows half."""
     if sys.platform != "win32":
         return sys.modules[__name__]
-    path = Path(__file__).with_name("terminal_compare_windows.py")
-    spec = importlib.util.spec_from_file_location("terminal_compare_windows", path)
-    windows = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(windows)
-    windows.core = sys.modules[__name__]
-    return windows
+    return sibling("terminal_compare_windows")
 
 
 def percentile(values, percent):
@@ -368,6 +377,17 @@ def fetch(args):
                 raise Failed(f"{name}: expected SHA-256 {pin['sha256']}, got {digest}")
             host().unpack(archive, pin["app"], host().target_of(args.into, name))
         print(name, pin["version"], "ready", flush=True)
+
+
+def previous(args):
+    """Refuse a release unless both systems compare it with SonicTerm `args.tag`, the newest published one.
+    A pin left behind would hide what got worse since."""
+    for pins in PINS, PINS.with_name("terminal_compare_windows.json"):
+        pin = json.loads(pins.read_text())[PREVIOUS]
+        if pin["version"] != args.tag:
+            raise Failed(f"{pins.name} pins {PREVIOUS} {pin['version']}; the newest published release is {args.tag}")
+        if not pin["url"].startswith(f"{RELEASES}/{args.tag}/"):
+            raise Failed(f"{pins.name} calls {PREVIOUS} {args.tag} but downloads {pin['url']}")
 
 
 # --- outside: processes --------------------------------------------------------------------------
@@ -674,7 +694,7 @@ def check_record(record, samples, mib):
             (len(record["replies_ns"]) != samples or not all(number(value, 1) for value in record["replies_ns"]),
              "it lacks replies"),
             (sorted(record["cases"]) != sorted(CASES), "it lacks a case"),
-            (not all(number(record[key]) for key in ("startup_ms", "idle_cpu_percent")), "a time is not valid"),
+            (not number(record["startup_ms"], 1) or not number(record["idle_cpu_percent"]), "a time is not valid"),
             (not number(record["end_footprint_bytes"], 1)
              or not number(record["peak_footprint_bytes"], record["end_footprint_bytes"]), "its memory is not valid"),
         ) if wrong]
@@ -722,8 +742,7 @@ def run(args):
     # Written before the first run, so an older file is never mistaken for this comparison.
     args.out.write_text(json.dumps(data, indent=1))
     for block in range(args.blocks):
-        turn = block % len(names)
-        for name in names[turn:] + names[:turn]:
+        for name in order_of(names, block):
             try:
                 data["records"].append(run_one(name, apps[name], block, args))
                 print(block, name, "ok", flush=True)
@@ -734,6 +753,14 @@ def run(args):
             # Kept after every run, so an interrupted comparison still shows what happened.
             args.out.write_text(json.dumps(data, indent=1))
             time.sleep(args.pause_s)
+
+
+def order_of(names, block):
+    """The order the terminals run in. Each starts a block in turn, and every second time around the order is
+    turned back to front, so that no terminal always runs right after another one."""
+    turn, backwards = block % len(names), block // len(names) % 2 == 1
+    order = names[turn:] + names[:turn]
+    return order[::-1] if backwards else order
 
 
 def machine():
@@ -795,37 +822,6 @@ def shared_blocks(data):
     return {block for block, names in finished.items() if names == set(data["terminals"])}
 
 
-def require_field(data):
-    """Refuse a comparison without a terminal that a release is compared with. The file lists only what it was asked to
-    run, so a rival missing from it would otherwise pass for one that SonicTerm beat."""
-    system = data.get("os", "macOS")
-    missing = [name for name in LEAD_TERMINALS[system] if name not in data["terminals"]]
-    if missing:
-        raise Failed(f"a lead on {system} needs {' and '.join(missing)} in the comparison")
-
-
-def require_lead(rows, enough):
-    """Print how many rows each terminal is best in and where SonicTerm is not, and refuse the comparison
-    unless SonicTerm is best in more rows than every other terminal. `rows` maps a label to each terminal's
-    median and to the terminals with the best one. Terminals that share the best median all count, as in
-    the table. Without `enough` blocks the counts are printed, but show no lead."""
-    names = list(next(iter(rows.values()))[0])
-    counts = {name: sum(name in best for _, best in rows.values()) for name in names}
-    print(f"\nBest rows out of {len(rows)}: " + ", ".join(f"{name} {count}" for name, count in counts.items()) + ".")
-    for label, (medians, best) in rows.items():
-        if "SonicTerm" not in best:
-            print(f"- {label}: SonicTerm {medians['SonicTerm']:.3g}, "
-                  + " and ".join(f"{name} {medians[name]:.3g}" for name in best))
-    ahead = [name for name in names if name != "SonicTerm" and counts[name] >= counts["SonicTerm"]]
-    if not enough:
-        print("\n**Too few blocks count to show a lead.**")
-        raise Failed("too few blocks count to show a lead")
-    if ahead:
-        print(f"\n**SonicTerm does not lead:** it must be best in more rows than {' and '.join(ahead)}.")
-        raise Failed("SonicTerm does not lead")
-    print("\n**SonicTerm leads.**")
-
-
 def report(args):
     data = json.loads(args.file.read_text())
     versions = check_document(data)
@@ -858,12 +854,13 @@ def report(args):
     rows = {}
     for (label, smaller), values in groups.items():
         medians = {name: statistics.median(numbers) for name, numbers in values.items()}
-        best = (min if smaller else max)(medians.values())
-        rows[label] = medians, [name for name in names if medians[name] == best]
+        ranked = {name: median for name, median in medians.items() if name != PREVIOUS}
+        best = (min if smaller else max)(ranked.values())
+        rows[label] = ranked, [name for name in ranked if ranked[name] == best]
         cells = []
         for name in names:
             text = f"{medians[name]:.3g}"
-            text = f"**{text}**" if medians[name] == best else text
+            text = f"**{text}**" if name in rows[label][1] else text
             cells.append(f"{text} ({min(values[name]):.3g}–{max(values[name]):.3g})")
         print(f"| {label} | " + " | ".join(cells) + " |")
     scripted = [f"{name} {versions[name]}" for name in names
@@ -887,8 +884,7 @@ def report(args):
     if not shared:
         raise Failed("no block has a valid run of every terminal")
     if args.require_lead:
-        require_field(data)
-        require_lead(rows, enough=data["blocks"] >= LEAD_BLOCKS and 2 * len(shared) > data["blocks"])
+        release_rules().require(data, rows, shared, versions, args.require_lead)
 
 
 def at_least(least):
@@ -941,14 +937,16 @@ def main():
                         help="take that version from this folder instead of its published release; the folder holds "
                              "the package and the *.asset.json in which its build recorded the hash")
     source.add_argument("--release-sha256", metavar="HASH", help="the hash its Apple Silicon DMG, or on Windows its MSI, must have")
+    newest = commands.add_parser("previous", help="check that the pinned previous release is the newest published one")
+    newest.add_argument("--tag", required=True)
     table = commands.add_parser("report", help="print the Markdown table of a `run` file")
     table.add_argument("file", type=Path)
-    table.add_argument("--require-lead", action="store_true",
-                       help="fail unless every terminal a release is compared with took part and SonicTerm is best "
-                            "in more rows than each of them")
+    table.add_argument("--require-lead", metavar="TAG",
+                       help="fail unless SonicTerm is that release, every terminal it is compared with took part, it is best in "
+                            "more rows than each of them, and no row got clearly worse than in its previous release")
     args = parser.parse_args()
     try:
-        {"probe": probe, "run": run, "report": report, "fetch": fetch}[args.command](args)
+        {"probe": probe, "run": run, "report": report, "fetch": fetch, "previous": previous}[args.command](args)
     except Failed as error:
         sys.exit(f"terminal-compare: {error}")
 

@@ -1,4 +1,10 @@
 {
+  "SonicTerm previous": {
+    "version": "v1.6.5",
+    "url": "https://github.com/D0n9X1n/SonicTerm/releases/download/v1.6.5/SonicTerm-v1.6.5-windows-x86_64.msi",
+    "sha256": "ce911a055e474e44a664330b1080d3944425e9c950488bda0f55eac90c167715",
+    "app": "sonicterm-windows.exe"
+  },
   "WindowsTerminal": {
     "version": "1.25.3551.0",
     "url": "https://github.com/microsoft/terminal/releases/download/v1.25.3551.0/Microsoft.WindowsTerminal_1.25.3551.0_x64.zip",
