@@ -250,11 +250,11 @@ fn packed(grid: &Grid, index: usize) -> bool {
     matches!(grid.scrollback_row(index).unwrap().storage(), LineStorage::Packed { .. })
 }
 
-/// Write shell text whose first cell is colored. Such a row is trimmed as it leaves the screen, so
+/// Write shell text whose first cell has a color no code has. Such a row is trimmed as it leaves the screen, so
 /// it is packed only once a cold pass visits it.
 fn write_colored_start(grid: &mut Grid, row: u16) {
     write_row(grid, row, SHELL[0]);
-    grid.row_mut(row)[0].fg = Color::Indexed(2);
+    grid.row_mut(row)[0].fg = Color::Rgb(1, 2, 3);
 }
 
 /// One SU creates three full cold blocks in one parser turn. A turn that floods history packs only

@@ -237,11 +237,11 @@ fn grow_first_adjacent_resize_reuses_populated_history_capacity() {
     assert_eq!(retained_after_second_grow, retained_after_grow);
 }
 
-/// Colored lines of 70 characters ended by CR LF, so each history row is 70 characters and 10
-/// blanks. A 10-column tail saves under 256 bytes, so every row stays flat and these tests measure
+/// Lines of 70 characters in a color no code has, ended by CR LF, so each history row is 70 characters
+/// and 10 blanks. A 10-column tail saves under 256 bytes, so every row stays flat and these tests measure
 /// `Vec` capacity, not a compact form.
 fn grid_with_scrollback(rows: usize) -> Grid {
-    let grid = grid_with_scrollback_in(rows, Color::Indexed(2));
+    let grid = grid_with_scrollback_in(rows, Color::Rgb(1, 2, 3));
     let written = grid.scrollback_len() - 1;
     assert!(grid.scrollback_iter().take(written).all(|row| row.storage().is_flat()));
     grid

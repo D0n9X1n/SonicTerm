@@ -521,13 +521,13 @@ pub(super) fn compact_history_line_is_styled(line: usize) -> bool {
 }
 
 /// A 200x24 grid whose 1,000 history rows are the generated short lines: five lines in the default
-/// style, then five in a colour, so every kind of line is stored both packed and trimmed.
+/// style, then five in a colour no code has, so every kind of line is stored both packed and trimmed.
 pub(super) fn grid_with_compact_history() -> Grid {
     let coloured = Cell::plain(' ', Color::Default, Color::Indexed(4), CellFlags::empty());
     let mut grid = Grid::new(200, 24);
     for line in 0..COMPACT_HISTORY_LINES {
         let foreground =
-            if compact_history_line_is_styled(line) { Color::Indexed(2) } else { Color::Default };
+            if compact_history_line_is_styled(line) { Color::Rgb(1, 2, 3) } else { Color::Default };
         for character in compact_history_line(line).chars() {
             grid.put_char(character, foreground, Color::Default, CellFlags::empty());
         }

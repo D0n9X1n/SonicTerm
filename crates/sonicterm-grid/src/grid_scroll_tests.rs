@@ -333,18 +333,23 @@ fn row_text(row: &Line) -> String {
 }
 
 /// Short output in history keeps only its content: 1,000 rows of 40 characters at 200 columns
-/// retain at most half their flat figure, every one is trimmed or packed, and each reads back.
+/// retain at most half their flat figure, every one is trimmed or stored as codes, and each reads back.
 #[test]
 fn short_rows_in_history_retain_at_most_half_their_flat_bytes() {
     let flat_row = 200 * std::mem::size_of::<Cell>();
-    // Packed text costs less than a tenth, because each character is one byte.
-    for (color, packs, share) in [(Color::Indexed(2), false, 2), (Color::Default, true, 10)] {
-        check_short_rows(color, packs, flat_row / share);
+    // Codes cost less than a tenth: one byte for each plain character and two for each colored one.
+    let forms: [(Color, fn(&Line) -> bool, usize); 3] = [
+        (Color::Rgb(1, 2, 3), Line::is_trimmed, 2),
+        (Color::Default, is_packed, 10),
+        (Color::Indexed(2), is_colored, 10),
+    ];
+    for (color, form, share) in forms {
+        check_short_rows(color, form, flat_row / share);
     }
 }
 
 /// Fill history with short rows of `color` and check their form, text and `most_bytes` for each.
-fn check_short_rows(color: Color, packs: bool, most_bytes: usize) {
+fn check_short_rows(color: Color, form: fn(&Line) -> bool, most_bytes: usize) {
     let mut grid = Grid::new(200, 24);
     let history_rows = 1_000;
     let mut seed = 0;
@@ -353,8 +358,7 @@ fn check_short_rows(color: Color, packs: bool, most_bytes: usize) {
         seed += 1;
     }
     assert_eq!(grid.scrollback_len(), history_rows);
-    assert!(grid.scrollback_iter().all(|row| is_packed(row) == packs));
-    assert_eq!(grid.scrollback_trimmed_rows(), if packs { 0 } else { history_rows });
+    assert!(grid.scrollback_iter().all(form), "{color:?}");
     let history_bytes = grid.retained_amount_by_region().history.bytes;
     assert!(
         history_bytes <= history_rows * most_bytes,
@@ -375,12 +379,15 @@ fn check_short_rows(color: Color, packs: bool, most_bytes: usize) {
     }
 }
 
-/// Trimmed and packed history whose fill is the blank a resize pads with survives a ±1 column drag:
+/// Trimmed and coded history whose fill is the blank a resize pads with survives a ±1 column drag:
 /// each row keeps its form at each width, reads back unchanged, and its retained bytes return exactly.
 #[test]
 fn trimmed_history_survives_an_adjacent_resize_round_trip() {
-    let compact: [(Color, fn(&Line) -> bool); 2] =
-        [(Color::Indexed(2), Line::is_trimmed), (Color::Default, is_packed)];
+    let compact: [(Color, fn(&Line) -> bool); 3] = [
+        (Color::Rgb(1, 2, 3), Line::is_trimmed),
+        (Color::Default, is_packed),
+        (Color::Indexed(2), is_colored),
+    ];
     for (color, form) in compact {
         let mut grid = Grid::new(80, 24);
         for seed in 0..600 {

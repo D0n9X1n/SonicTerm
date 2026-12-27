@@ -6,9 +6,10 @@ tracking, wide-character handling, and hyperlink references.
 
 ## Key files
 - `grid.rs` - grid mutation, scrollback, resize, dirty tracking.
-- `line.rs` - row storage (flat, cluster, trimmed or packed) and cell/span helpers.
+- `line.rs` - row storage (flat, cluster, trimmed, packed or colored) and cell/span helpers.
 - `line_tail.rs` - the private owner of a row's storage: its stamp word and what it remembers about the cells.
 - `line_packed.rs` - byte-coded rows: packing at eject, the cold pass, and their resizes.
+- `line_colored.rs` - colored ASCII rows: two-byte codes into one fixed table of cells.
 - `line_text.rs` - the bottom row written as codes from its first character, and its copy into history.
 - `line_fill.rs` - bitwise comparing, writing and releasing of fill copies.
 - `hyperlink.rs` - hyperlink metadata.
@@ -53,9 +54,12 @@ cargo test -p sonicterm-grid
   `drain_front`, `compact_cold`, `update_each` and `shrink_rows`, which keep the totals exact,
   so a check reads them and walks only the visible rows. A debug build
   re-sums history on every 64th read and asserts the totals match.
-- Rows are stored `Flat`, `Cluster`, `Trimmed` or `Packed`; read them through `iter`,
+- Rows are stored `Flat`, `Cluster`, `Trimmed`, `Packed` or `Colored`; read them through `iter`,
   `get` and `get_range`, never `as_vec`/`as_flat_slice`, which panic on the
-  other forms. On unpinned scroll eject, `compact_for_history` first packs a row
+  other forms. On unpinned scroll eject, `compact_for_history` first stores a row of colored ASCII text
+  as `Colored`: every cell needs a code in the fixed table (a palette foreground, or bold in the default or
+  one of 16 ANSI colors, on the default background), and at least one is styled, so plain text always stays
+  `Packed`. Nothing is reserved for a row that does not qualify. Else it packs a row
   that starts and ends in the default rendition and has at most 64 other cells,
   if that is smaller than its cells. Else it can replace an
   eligible trim with at most four runs including the fill. Price against the

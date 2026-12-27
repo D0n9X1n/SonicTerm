@@ -34,7 +34,7 @@ fn plain(character: char) -> Cell {
 
 /// A colored cell. A row that starts or ends with one never packs as it leaves the screen.
 fn tinted(character: char) -> Cell {
-    Cell::plain(character, Color::Indexed(2), Color::Default, CellFlags::empty())
+    Cell::plain(character, Color::Rgb(1, 2, 3), Color::Default, CellFlags::empty())
 }
 
 /// Whether `line` is stored as byte codes.

@@ -129,6 +129,12 @@ packed like the others first, so a view pins no spare room and the budget counts
 An unpinned row compacts as it scrolls into history. It takes the first of these
 forms that applies:
 
+- **Colored text.** Every character is ASCII on the default background, in the default color, one of
+  the 256 palette colors, or bold in the default color or one of the 16 ANSI colors, and at least one is
+  not plain. Each stored column is a two-byte code into one fixed table that holds every such cell. The
+  table is part of the program file, so no pane reserves memory for it. In a colored log nearly every pair
+  of character and color is different, so a palette kept with the row would save nothing. The last code
+  repeats through the tail. A row of at most four long repeats becomes runs instead.
 - **Packed text.** The row starts and ends in the default colors without
   attributes, and is mostly plain. Each stored column is one byte. A code below
   128 is that ASCII character; a higher code selects one of at most 64 other cells
@@ -173,8 +179,8 @@ Otherwise the grid expands the row to exactly the new width. A row already store
 as runs can extend its last run or append a new one.
 
 Scrolling allocates at most one row buffer per row; a packed row's parts count as
-one. When history is full, the grid evicts its oldest row first. The arriving packed
-row then reuses that row's buffers if they fit without much waste, and is charged
+one. When history is full, the grid evicts its oldest row first. An arriving row stored as
+codes then reuses that row's buffers if they fit without much waste, and is charged
 their full capacity. A row that a view still reads keeps its buffers. Recycling a
 pinned row allocates a blank buffer instead of copying discarded cells.
 
@@ -189,13 +195,14 @@ that were not considered yet, and rows a view held at their turn are tried again
 before any row is given up for the budget. Rows packed as they left the screen need no more
 work. Plain ASCII with default attributes uses
 literal bytes and a static table of 128 cells, with no per-row palette. Changing
-fixed-width counters then costs no extra dictionary entries. Other profitable
+fixed-width counters then costs no extra dictionary entries. A row of colored text a view held takes the
+colored form now. Other profitable
 flat or trimmed rows get a dictionary of up to 255 distinct styled cells. One byte per stored
 column selects the whole cell, including flags, link ID, underline, wide markers
 and combining text. The last code repeats through the tail. A row that needs
 more codes or would not save bytes stays intact. Existing runs stay compressed.
 
-Search and viewport snapshots borrow dictionary cells directly. There is no
+Search and viewport snapshots borrow dictionary and table cells directly. There is no
 decoded history cache. Resizing clips or extends codes one row at a time and
 repairs a clipped wide lead. A frozen row keeps its own backing, not its neighbors.
 The grid charges the directory, codes, dictionary and rare payloads once. On

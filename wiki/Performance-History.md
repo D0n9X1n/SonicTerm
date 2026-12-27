@@ -85,8 +85,8 @@ five cases, uses the least CPU for it, and gives the quickest typical answer.
   read as one unit, and a run of characters is written into its row in one step.
 - **A row knows itself.** It remembers where its text ends and whether it holds anything special,
   so scrolling a row away or erasing it does not read it again.
-- **History is packed.** A row that leaves the screen is stored in about one byte for each
-  character, in the buffers of the oldest row that history gives up.
+- **History is packed.** A row that leaves the screen is stored in one byte for each
+  plain character or two for each colored one, in the buffers of the oldest row that history gives up.
 - **Output arrives in batches.** The reader gathers what is ready and hands it over at once when
   the program pauses, so a flood is cheap and an echo is not held back.
 - **The shell starts first.** It starts while the window is still being built.
