@@ -12,6 +12,7 @@ import io
 import json
 import os
 from pathlib import Path
+import platform
 import plistlib
 import re
 import shutil
@@ -29,6 +30,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/terminal-compare.py"
 WORKFLOW = ROOT / ".github/workflows/terminal-comparison.yml"
+RELEASE_WORKFLOW = ROOT / ".github/workflows/release.yml"
 SPEC = importlib.util.spec_from_file_location("terminal_compare", SCRIPT)
 compare = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = compare
@@ -382,14 +384,15 @@ class RecordTests(unittest.TestCase):
 
 
 class ReportTests(unittest.TestCase):
-    def report(self, data):
+    def report(self, data, require_lead=False):
+        """What `report` prints and its error, by default without the terminals and blocks of a release."""
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder, "data.json")
             path.write_text(json.dumps(data))
             output = io.StringIO()
             try:
                 with contextlib.redirect_stdout(output):
-                    compare.report(types.SimpleNamespace(file=path))
+                    compare.report(types.SimpleNamespace(file=path, require_lead=require_lead))
             except compare.Failed as error:
                 return output.getvalue(), str(error)
             return output.getvalue(), None
@@ -456,6 +459,98 @@ class ReportTests(unittest.TestCase):
         self.assertIn("kitty, block 0: the terminal did not answer", table)
         self.assertIn("kitty", error)
 
+    def lead(self, *others, **changes):
+        """The report that requires a lead of SonicTerm, whose record gets `changes`, over `others`."""
+        records = [{**record(), **changes}, *others]
+        return self.small_lead(document(records, terminals=[entry["terminal"] for entry in records]))
+
+    def small_lead(self, data):
+        """The same check on fewer terminals and blocks than a release needs, which keeps the fixtures short."""
+        small = {"LEAD_TERMINALS": {"macOS": ("SonicTerm", "kitty")}, "LEAD_BLOCKS": 1}
+        with mock.patch.multiple(compare, **small):
+            return self.report(data, require_lead=True)
+
+    def test_a_lead_needs_every_terminal_and_block_of_a_release(self):
+        """A rival that is not in the file at all looks beaten: here the missing one is best in every row."""
+        for system, names in compare.LEAD_TERMINALS.items():
+            def comparison(taking_part, blocks=10):
+                records = [record(name, block, {"SonicTerm": 100, names[-1]: 200}.get(name, 50))
+                           for name in taking_part for block in range(blocks)]
+                data = {**document(records, terminals=taking_part, blocks=blocks), "os": system}
+                return {**data, "setup": compare.setup_of(100, 1, system)}
+
+            with self.subTest(system):
+                self.assertIn("does not lead", self.report(comparison(names), require_lead=True)[1])
+                self.assertIn(f"needs {names[-1]} in", self.report(comparison(names[:-1]), require_lead=True)[1])
+                with mock.patch.dict(compare.LEAD_TERMINALS, {system: names[:-1]}):
+                    self.assertIsNone(self.report(comparison(names[:-1]), require_lead=True)[1])
+                    table, error = self.report(comparison(names[:-1], blocks=9), require_lead=True)
+                self.assertIn("too few", error)
+                # Someone who tries a short comparison still sees the counts.
+                self.assertIn("Best rows out of 12: SonicTerm 12", table)
+
+    def test_a_lead_in_most_rows_passes_and_still_names_the_lost_ones(self):
+        """The two reply rows are lost, five output rows are won and the other five are shared."""
+        table, error = self.lead(record("kitty", speed_mib_s=50), replies_ns=[200_000] * 100)
+        self.assertIsNone(error)
+        self.assertIn("\nBest rows out of 12: SonicTerm 10, kitty 7.\n", table)
+        self.assertIn("- Idle query reply, p50 (ms): SonicTerm 0.2, kitty 0.1\n", table)
+        self.assertEqual(table.count("\n- "), 2, table)
+        self.assertIn("**SonicTerm leads.**", table)
+
+    def test_a_tie_or_a_deficit_in_best_rows_fails_with_the_numbers_shown(self):
+        """A release may not go out level with another terminal, and the reason must be readable."""
+        slower_start = {"startup_ms": 300.0}
+        faster_idle = {"idle_cpu_percent": 0.05}
+        for name, other, changes, counts in (
+            ("every row shared", record("kitty"), {}, "SonicTerm 12, kitty 12"),
+            ("one row each", {**record("kitty"), **faster_idle}, {"startup_ms": 100.0}, "SonicTerm 11, kitty 11"),
+            ("behind", record("kitty"), slower_start, "SonicTerm 11, kitty 12"),
+        ):
+            with self.subTest(name):
+                table, error = self.lead(other, **changes)
+                self.assertIn("does not lead", error)
+                self.assertIn(f"Best rows out of 12: {counts}.", table)
+                self.assertIn("| Output speed, plain (MiB/s) |", table)
+                self.assertIn("**SonicTerm does not lead:** it must be best in more rows than kitty.", table)
+
+    def test_the_lead_is_over_every_other_terminal(self):
+        """Being ahead of one terminal is not enough when another one is ahead of SonicTerm."""
+        table, error = self.lead(record("kitty", speed_mib_s=50), record("Ghostty", speed_mib_s=200))
+        self.assertIn("does not lead", error)
+        self.assertIn("Best rows out of 12: SonicTerm 7, kitty 7, Ghostty 12.", table)
+        self.assertIn("**SonicTerm does not lead:** it must be best in more rows than kitty and Ghostty.", table)
+        self.assertIn("- Output speed, plain (MiB/s): SonicTerm 100, Ghostty 200\n", table)
+
+    def test_a_lead_needs_a_rival_and_a_complete_comparison(self):
+        """Nothing measured against anything must never count as a lead."""
+        self.assertIn("needs kitty", self.lead()[1])
+        for names in (("kitty", "Ghostty"), ("SonicTerm candidate", "kitty")):
+            data = document([record(name) for name in names], terminals=names)
+            self.assertIn("needs SonicTerm", self.small_lead(data)[1])
+        failed = {"terminal": "kitty", "block": 0, "error": "the terminal did not answer"}
+        self.assertIn("no valid run of kitty", self.small_lead(document([record()], [failed]))[1])
+        # A lead over half the rounds or fewer would rest on what the failed ones left.
+        ahead = [record("kitty", block, speed_mib_s=50) for block in range(4)]
+        for whole, too_few in (2, True), (3, False):
+            finished = [record("SonicTerm", block) for block in range(whole)]
+            lost = [{"terminal": "SonicTerm", "block": block, "error": "no answer"} for block in range(whole, 4)]
+            error = self.small_lead(document(finished + ahead, lost, blocks=4))[1]
+            self.assertEqual("too few" in (error or ""), too_few, error)
+
+    def test_only_a_required_lead_decides_the_exit_status(self):
+        """A workflow step reads the exit status, and a report made for tuning must not fail on a deficit."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "data.json")
+            names = compare.LEAD_TERMINALS["macOS"]
+            records = [record(name, block) for name in names for block in range(compare.LEAD_BLOCKS)]
+            path.write_text(json.dumps(document(records, terminals=names, blocks=compare.LEAD_BLOCKS)))
+            for options, status in ((), 0), (("--require-lead",), 1):
+                finished = subprocess.run([sys.executable, "-I", "-X", "utf8", str(SCRIPT), "report", *options, str(path)],
+                                          capture_output=True, encoding="utf-8", timeout=60)
+                self.assertEqual((finished.returncode, "does not lead" in finished.stderr), (status, bool(status)))
+                self.assertIn("| Output speed, plain (MiB/s) |", finished.stdout)
+
     def test_a_file_that_lost_or_repeats_a_run_is_refused(self):
         whole = document([record(), record("kitty")])
         self.assertIsNone(self.report(whole)[1])
@@ -497,7 +592,7 @@ class DownloadTests(unittest.TestCase):
                     mock.patch.object(compare, "download", side_effect=lambda _url, path: path.write_bytes(payload)), \
                     mock.patch.object(compare, "unpack") as unpack, contextlib.redirect_stdout(io.StringIO()):
                 try:
-                    compare.fetch(types.SimpleNamespace(into=into, release=None))
+                    compare.fetch(types.SimpleNamespace(into=into, release=None, package=None))
                     error = None
                 except compare.Failed as failure:
                     error = str(failure)
@@ -526,6 +621,65 @@ class DownloadTests(unittest.TestCase):
         for tag, digest in (("v1.6.3", None), ("v1.6.3", "abc"), ("main", "a" * 64), ("v1.6.3/../x", "a" * 64)):
             with self.subTest(tag=tag, digest=digest), self.assertRaises(compare.Failed):
                 compare.release_pin(tag, digest)
+
+    def fetch_built(self, name="SonicTerm-v1.6.6-mac-aarch64.dmg", tag="v1.6.6", release="v1.6.6", records=1,
+                    digest=hashlib.sha256(b"built").hexdigest()):
+        """Fetch a package from the folder a build left, and return what was unpacked and the error. The
+        folder holds the package `name` and `records` build records of `tag` with the hash `digest`."""
+        with tempfile.TemporaryDirectory() as folder:
+            pins, package = Path(folder, "pins.json"), Path(folder, "package")
+            pins.write_text("{}")
+            package.mkdir()
+            (package / name).write_bytes(b"built")
+            for number in range(records):
+                (package / f"{number}.asset.json").write_text(
+                    json.dumps({"tag": tag, "asset": {"name": name, "sha256": digest}}))
+            unpacked = []
+            with mock.patch.object(compare, "PINS", pins), \
+                    mock.patch.object(compare, "download", side_effect=AssertionError("it must not download")), \
+                    mock.patch.object(compare, "unpack", side_effect=lambda archive, _app, target: unpacked.append(
+                        (archive.name, archive.read_bytes(), target.name))), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                try:
+                    compare.fetch(types.SimpleNamespace(into=Path(folder, "apps"), release=release, package=package,
+                                                        release_sha256=None))
+                except compare.Failed as failure:
+                    return unpacked, str(failure)
+            return unpacked, None
+
+    def test_a_built_package_is_measured_without_a_download(self):
+        """A release compares the files it is about to publish, which no address serves yet."""
+        self.assertEqual(self.fetch_built(),
+                         ([("SonicTerm-v1.6.6-mac-aarch64.dmg", b"built", "SonicTerm.app")], None))
+        name = "SonicTerm-v1.7.0-rc.1-mac-aarch64.dmg"
+        self.assertIsNone(self.fetch_built(name, "v1.7.0-rc.1", "v1.7.0-rc.1")[1], "a prerelease is compared too")
+
+    def test_a_built_package_must_be_the_one_its_build_recorded(self):
+        """Other bytes, another version or a missing record would compare something that is not published."""
+        for reason, changes in {
+            "expected SHA-256": {"digest": "a" * 64},
+            "needs a tag": {"digest": None},
+            "a record of v1.6.5": {"tag": "v1.6.5"},
+            "has no SonicTerm-v1.6.6": {"name": "SonicTerm-v1.6.6-mac-x86_64.dmg"},
+            "holds 0 build records": {"records": 0},
+            "holds 2 build records": {"records": 2},
+            "needs --release": {"release": None},
+        }.items():
+            with self.subTest(reason):
+                unpacked, error = self.fetch_built(**changes)
+                self.assertEqual(unpacked, [])
+                self.assertIn(reason, error)
+
+    def test_the_build_record_is_the_one_the_release_writes(self):
+        """The two scripts agree on the record only as long as this reads what the other one wrote."""
+        with tempfile.TemporaryDirectory() as folder:
+            asset = Path(folder, "SonicTerm-v1.6.6-mac-aarch64.dmg")
+            asset.write_bytes(b"built")
+            subprocess.run([sys.executable, str(ROOT / "scripts/prepare-release-assets.py"), "fragment",
+                            "--tag", "v1.6.6", "--asset", str(asset), "--platform", "macos", "--arch", "aarch64",
+                            "--kind", "dmg", "--output", str(Path(folder, "macos-aarch64-dmg.asset.json"))],
+                           check=True, timeout=60)
+            self.assertEqual(compare.recorded_sha256(Path(folder), "v1.6.6"), hashlib.sha256(b"built").hexdigest())
 
     def test_a_helper_that_hangs_or_fails_is_reported(self):
         for program in ("import time; time.sleep(30)", "raise SystemExit(3)"):
@@ -581,7 +735,7 @@ class WindowsTests(unittest.TestCase):
         console.drop_input()
         self.assertTrue(console.resized())
 
-    def test_both_terminals_get_the_common_setup_and_the_probe(self):
+    def test_every_terminal_gets_the_common_setup_and_the_probe(self):
         """Another font, size, grid or history would be other work. Sizes count different inches."""
         with tempfile.TemporaryDirectory() as folder:
             app = self.folder_of(folder, *windows.EXECUTABLES.values())
@@ -604,6 +758,23 @@ class WindowsTests(unittest.TestCase):
             self.assertEqual(settings["profiles"]["defaults"]["historySize"], 8000)
             self.assertEqual(settings["profiles"]["defaults"]["font"], {"face": "Consolas", "size": 10.5})
             self.assertEqual(compare.FONT_LABELS["Windows"], f"{windows.FONT} {windows.FONT_PX} px")
+            argv, extra, binary = windows.launch_plan("Rio", app, Path(folder), command)
+            self.assertEqual((argv[1:], extra), (["-e", *command], {"RIO_CONFIG_HOME": folder}))
+            settings = Path(folder, "config.toml").read_text()
+            # Rio opens one column more than it is asked for.
+            for line in ("columns = 119", "rows = 32", "scrollback-history-limit = 8000", "size = 14.0",
+                         'family = "Consolas"'):
+                self.assertIn(line, settings)
+            for front_end in (None, "WebGpu"):
+                argv, extra, binary = windows.launch_plan("WezTerm", app, Path(folder), command, front_end)
+                self.assertEqual(argv[-3:], ["--", *command])
+                settings = Path(folder, "wezterm.lua").read_text()
+                for part in ("initial_cols = 120", "initial_rows = 32", "scrollback_lines = 8000",
+                             'font("Consolas")', "font_size = 10.5"):
+                    self.assertIn(part, settings)
+                # Only a run that asks for WebGpu may take the software adapter: the default is WezTerm's own.
+                self.assertEqual("webgpu_force_fallback_adapter = true" in settings, front_end is not None)
+                self.assertEqual('front_end = "WebGpu"' in settings, front_end is not None)
             with self.assertRaisesRegex(compare.Failed, "no launch plan"):
                 windows.launch_plan("kitty", app, Path(folder), command)
         with tempfile.TemporaryDirectory() as folder, self.assertRaisesRegex(compare.Failed, "sonicterm-windows"):
@@ -619,6 +790,13 @@ class WindowsTests(unittest.TestCase):
             self.assertRegex(pin["url"], r"^https://.*\.zip$")
             self.assertRegex(pin["sha256"], r"^[0-9a-f]{64}$")
             self.assertIn(pin["version"], pin["url"])
+
+    def test_a_program_that_misstates_its_version_gets_the_pinned_one(self):
+        """WezTerm's executable says 1.0.0.0 in every release, which would name no build at all."""
+        with tempfile.TemporaryDirectory() as folder:
+            app = self.folder_of(folder, *windows.EXECUTABLES.values())
+            for name, version in (("WezTerm", "20240203"), ("Rio", "0.6.0")):
+                self.assertEqual(windows.app_version(name, app), version)
 
     def test_an_archive_is_unpacked_to_the_terminals_own_folder(self):
         """An MSI puts the program somewhere below the target; more or less than one is not guessed at."""
@@ -657,12 +835,17 @@ class WindowsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()) as printed:
             path = Path(folder, "out.json")
             path.write_text(json.dumps(data))
-            compare.report(types.SimpleNamespace(file=path))
+            compare.report(types.SimpleNamespace(file=path, require_lead=False))
             self.assertIn("test, Windows 1, 120x32 cells, Consolas 14 px", printed.getvalue())
             self.assertNotIn("Ghostty", printed.getvalue())
             path.write_text(json.dumps({**data, "os": "macOS"}))
             with self.assertRaisesRegex(compare.Failed, "another setup"):
-                compare.report(types.SimpleNamespace(file=path))
+                compare.report(types.SimpleNamespace(file=path, require_lead=False))
+
+    @windows_only
+    def test_a_programs_version_is_the_text_it_states(self):
+        """Its numbers drop a prerelease's suffix. Python's own text differs from its numbers too."""
+        self.assertEqual(windows.stated_version(sys.base_prefix + r"\python.exe"), platform.python_version())
 
     @windows_only
     def test_a_process_is_measured_named_and_ended_by_its_identity(self):
@@ -700,25 +883,66 @@ class WindowsTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
-    def test_only_a_person_starts_it(self):
-        """The runs hold a Mac that CI and releases need, so no push, label, tag or schedule starts one."""
-        text = WORKFLOW.read_text(encoding="utf-8")
-        triggers = text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+    """The comparison workflow, which a release calls and a person can start."""
+
+    def setUp(self):
+        self.text = WORKFLOW.read_text(encoding="utf-8")
+        self.release = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+
+    def job(self, name):
+        """One job of the release workflow."""
+        return re.split(r"\n  (?=[a-z][a-z0-9_-]*:\n)", self.release.split(f"\n  {name}:\n", 1)[1], maxsplit=1)[0]
+
+    def test_only_a_release_or_a_person_starts_it(self):
+        """The runs hold a Mac that CI needs, so no push, label or schedule starts one by itself."""
+        triggers = self.text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
         names = [line.strip() for line in triggers.splitlines() if line.startswith("  ") and line[2] != " "]
-        self.assertEqual(names, ["workflow_dispatch:"])
-        self.assertIn("permissions:\n  contents: read\n", text)
-        self.assertNotIn("timeout-minutes", text)
-        # One run measures one system, each on its own machine.
-        for system, runner in (("macos", "macos-15"), ("windows", "windows-latest")):
-            self.assertEqual(text.count(f"    if: inputs.system == '{system}'\n    runs-on: {runner}\n"), 1)
-        self.assertEqual(text.count("runs-on:"), 2)
-        self.assertEqual(text.count('--release-sha256 "$RELEASE_SHA256"'), 2)
-        for name in (*json.loads(windows.PINS.read_text()), "SonicTerm"):
-            self.assertIn(f'--app "{name}=$RUNNER_TEMP/apps/{name}"', text)
-        # Every pinned terminal either runs or is named as left out.
-        for name in json.loads(compare.PINS.read_text()):
-            loop = text.split("for name in ", 1)[1].split(";", 1)[0].split()
-            self.assertNotEqual(name in loop, f'--left-out "{name}=' in text, name)
+        self.assertEqual(names, ["workflow_call:", "workflow_dispatch:"])
+        self.assertIn("permissions:\n  contents: read\n", self.text)
+        for text in (self.text, self.release):
+            self.assertNotIn("timeout-minutes", text)
+
+    def test_every_run_measures_the_same_and_must_lead(self):
+        """Both systems share one job, which has no condition that could skip it or let it pass."""
+        self.assertEqual(self.text.count("runs-on:"), 1)
+        self.assertIn("runs-on: ${{ inputs.system == 'windows' && 'windows-latest' || 'macos-15' }}\n", self.text)
+        self.assertEqual(re.findall(r"(?m)^ +if: (.+)$", self.text), ["inputs.package != ''", "always()"])
+        self.assertNotIn("continue-on-error", self.text)
+        self.assertIn("BLOCKS: ${{ inputs.blocks || '10' }}\n", self.text)
+        self.assertEqual(self.text.count("report --require-lead"), 1)
+        self.assertIn("defaults:\n  run:\n    shell: bash\n", self.text, "this shell fails a pipe whose first command fails")
+        # The numbers reach the summary before the exit status decides, and the raw file is kept either way.
+        self.assertIn('| tee -a "$GITHUB_STEP_SUMMARY"', self.text)
+        self.assertLess(self.text.index("--require-lead"), self.text.index("if: always()"))
+        # A comparison started by hand must not cancel the waiting one of a release, which would stop the release.
+        self.assertIn("group: terminal-comparison-${{ inputs.package != '' && github.run_id || 'by-hand' }}-", self.text)
+        self.assertIn("${{ github.run_attempt }}", self.text, "a repeated job must not replace the first result")
+
+    def test_every_pinned_terminal_runs_or_is_named_as_left_out(self):
+        """The summary must account for each terminal, and a release needs those its lead is judged against."""
+        branch = self.text.split('if [ "$SYSTEM" = windows ]; then\n            #', 1)[1]
+        on_windows, on_a_mac = branch.split("          fi\n", 1)[0].split("          else\n")
+        for lines, pins, others in ((on_windows, windows.PINS, ["Alacritty"]), (on_a_mac, compare.PINS, [])):
+            loop = lines.split("for name in ", 1)[1].split(";", 1)[0].split()
+            self.assertEqual(tuple(loop), compare.LEAD_TERMINALS["Windows" if pins == windows.PINS else "macOS"])
+            for name in (*json.loads(pins.read_text()), *others):
+                self.assertNotEqual(name in loop, f'--left-out "{name}=' in lines, name)
+
+    def test_a_release_is_published_only_after_it_leads_on_both_systems(self):
+        """Each comparison takes the package its build uploaded, and publishing waits for both."""
+        for name, build, system, package in (("compare-macos", "build-mac-aarch64", "macos", "macos-packaged-aarch64"),
+                                             ("compare-windows", "build-windows", "windows", "release-assets-windows")):
+            job = self.job(name)
+            self.assertIn(f"    needs: [{build}]\n    uses: ./.github/workflows/terminal-comparison.yml\n", job)
+            given = dict(re.findall(r"(?m)^      ([a-z]+): (.+)$", job.split("    with:\n", 1)[1]))
+            self.assertEqual(given, {"release": "${{ github.ref_name }}", "system": system, "package": package})
+            self.assertIn(f"          name: {package}\n", self.job(build))
+            self.assertIn(".asset.json\n", self.job(build).split(f"          name: {package}\n", 1)[1])
+            self.assertNotRegex(job, r"(?m)^    (?:if|permissions|continue-on-error):")
+        publish = self.job("publish")
+        self.assertIn("    needs: [package-mac, build-windows, package-linux, compare-macos, compare-windows]\n", publish)
+        # A condition such as always() would publish after a failed comparison.
+        self.assertNotRegex(publish, r"(?m)^    if:")
 
 
 if __name__ == "__main__":

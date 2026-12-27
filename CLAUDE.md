@@ -142,7 +142,7 @@ python3 scripts/local-gate.py
 | `window-owner` | `bash scripts/check-window-owner-registration.sh` | macOS, Windows, Linux | `local` | `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `workflow-supply-chain` | `bash scripts/check-workflow-supply-chain.sh` | macOS, Windows, Linux | `local` | `rust`, `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `macos-gate-custody` | `python3 scripts/local-gate_tests.py RunnerTests.test_a_zombie_only_group_kill_is_refused_on_macos_and_the_step_is_still_reaped` | macOS | `local` | `bash` | `macos-core` |
-| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/terminal-comparison.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
+| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/release.yml .github/workflows/terminal-comparison.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
 | `native-dependency-delta` | `python3 scripts/native-dependency-delta.py --with-tests` | macOS, Windows, Linux | `local` | `python`, `network` | `tooling` |
 | `cargo-deny` | `cargo deny --locked check` | macOS, Windows, Linux | `local` | `rust`, `cargo-deny` | `linux-core` |
 | `workspace-crates` | `bash scripts/check-workspace-crates.sh` | macOS, Windows, Linux | `local` | `rust`, `native`, `bash` | `macos-core`, `windows-tests-workspace`, `linux-core` |
@@ -400,13 +400,16 @@ a reproduction.
   local comparison: a developer's input, focus changes and load invalidate runs
   or widen the noise.
   - **Other terminals:** `Terminal comparison` (`.github/workflows/terminal-comparison.yml`)
-    compares a published release with other terminals on a Mac, or with Windows Terminal on a
-    Windows runner without a GPU (`system=windows`). Only a person starts it, and only when asked; it is never pull-request evidence. The run measures every terminal in one
-    environment, so published comparison numbers come from it. Until a release has such a run, a
-    page may show the local result, and must say which runs were made separately. While tuning
+    compares SonicTerm with other terminals on a Mac, and with Windows Terminal, WezTerm and Rio on
+    a Windows runner without a GPU. It runs on every version tag, on the packages that tag
+    built, and gates publishing (see [Release](#release)). A person can also start it by hand for a
+    published release, only when asked. No pull request or branch push starts it, and it is never pull-request
+    evidence. The run measures every terminal in one environment, so the numbers in README and on
+    `wiki/Performance-History.md` come from it: update both from the release's own run. While tuning
     locally, measure SonicTerm alone and reuse the saved results of the other terminals for as
     long as their versions and the workload stay the same. See `wiki/Development-and-Release.md`.
-  - **When:** adding the `perf` label starts it and a push does not; for merge
+  - **When:** the before/after comparison starts only when the `perf` label is added to a
+    pull request; no push starts it, of a branch or of a version tag. For merge
     evidence on a new head, remove and add the label again. It compares the merge
     base with the head and must finish within 25 minutes of the run's creation,
     queue time included (`scripts/perf-critical-path.py` accounts for it). When you
@@ -574,6 +577,14 @@ workspace package. The tag workflow builds:
 - Windows x64 `.msi`
 - Linux x86_64 `.deb` and `.tar.gz`
 - a validated asset manifest, checksums, and release notes from commits since the previous reachable tag
+
+Before it publishes, the workflow compares those exact packages with other terminals: the Apple
+Silicon `.dmg` on a hosted Mac and the `.msi` on hosted Windows, ten rounds each. SonicTerm must
+have more best rows than every other terminal on both systems; a tie for first fails. If it does
+not lead, nothing is published. Rerun a failed comparison job once
+(`gh run rerun <run-id> --failed`), because hosted machines vary. If it fails again, fix the cause
+and release under a new version. The job summary shows the numbers and the lost rows either way.
+After publishing, update README and `wiki/Performance-History.md` in both languages from that run.
 
 Release notes also list deduplicated resolved issues proven by GitHub closure
 metadata and exact base-exclusive/head-inclusive ancestry, including merge

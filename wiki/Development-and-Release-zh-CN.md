@@ -47,7 +47,7 @@ python3 scripts/local-gate.py
 | `window-owner` | `bash scripts/check-window-owner-registration.sh` | macOS、Windows、Linux | `local` | `bash` | `tooling`、`windows-checks`、`linux-core` |
 | `workflow-supply-chain` | `bash scripts/check-workflow-supply-chain.sh` | macOS、Windows、Linux | `local` | `rust`、`bash` | `tooling`、`windows-checks`、`linux-core` |
 | `macos-gate-custody` | `python3 scripts/local-gate_tests.py RunnerTests.test_a_zombie_only_group_kill_is_refused_on_macos_and_the_step_is_still_reaped` | macOS | `local` | `bash` | `macos-core` |
-| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/terminal-comparison.yml` | macOS、Windows、Linux | `local` | `actionlint` | `tooling` |
+| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/release.yml .github/workflows/terminal-comparison.yml` | macOS、Windows、Linux | `local` | `actionlint` | `tooling` |
 | `native-dependency-delta` | `python3 scripts/native-dependency-delta.py --with-tests` | macOS、Windows、Linux | `local` | `python`、`network` | `tooling` |
 | `cargo-deny` | `cargo deny --locked check` | macOS、Windows、Linux | `local` | `rust`、`cargo-deny` | `linux-core` |
 | `workspace-crates` | `bash scripts/check-workspace-crates.sh` | macOS、Windows、Linux | `local` | `rust`、`native`、`bash` | `macos-core`、`windows-tests-workspace`、`linux-core` |
@@ -139,7 +139,9 @@ CI 的 Windows 对比表测量软件渲染路径；硬件 GPU 的数字来自本
 `scripts/terminal-compare.py`（需要 Python 3.10 或更高版本）在一台 Mac 上把 SonicTerm 与 Ghostty、kitty、Alacritty 和 WezTerm
 作对比。`fetch` 下载 `scripts/terminal-compare.json` 中固定的版本，SHA-256 不符就拒绝，并解包到一个
 空文件夹，不安装任何东西。`run` 依次打开每个终端，使用相同的网格、字体和请求的历史行数，在其中运行一个小程序。
-每一轮的先后顺序都会轮换。`report` 输出包含中位数与范围的 Markdown 表格。
+每一轮的先后顺序都会轮换。`report` 输出包含中位数与范围的 Markdown 表格。加上 `--require-lead` 时，
+它还会统计每个终端的最佳行数，列出 SonicTerm 落后的行，并且只有 SonicTerm 的最佳行数多于每个其他终端时才成功。这需要十轮，
+以及发布时所对比的每个终端，因此更短的对比从不表明领先。
 
 ```bash
 python3 scripts/terminal-compare.py fetch --into /tmp/terminals
@@ -157,8 +159,12 @@ python3 scripts/terminal-compare.py report /tmp/terminals.json
 `--app SonicTerm=<path> --app "SonicTerm candidate=<path>"`。SonicTerm 用 `-e`、共同的网格和字体自身的行高启动，其他终端也使用字体自身的行高。v1.6.3 及更早版本
 不接受命令，打开的网格也与配置不同，因此工具把自己的程序作为它们的 shell 启动，用能打开共同网格的设置，并在报告中注明。
 
-`Terminal comparison` 工作流（`.github/workflows/terminal-comparison.yml`）在 GitHub 托管的 Mac 上对已发布的
-版本执行同样的步骤。它只能由人手动启动：
+`Terminal comparison` 工作流（`.github/workflows/terminal-comparison.yml`）在 GitHub 托管的机器上执行同样的步骤，
+并且始终要求领先。Release workflow 对每个版本 tag 都会在发布任何内容之前调用它（见
+[发布流程](Release-Process-zh-CN#与其他终端对比)）。那时 `fetch --package <folder>` 从构建填充的文件夹取得安装包，
+并从旁边的 `*.asset.json` 记录取得哈希。README 与[性能](Performance-History-zh-CN)页面显示该版本自己那次运行的数字。
+
+人也可以为已发布的版本启动它，这里是在 Mac 上：
 
 ```bash
 gh workflow run terminal-comparison.yml -f release=v<version> -f sha256=<hash> -f blocks=10
@@ -167,14 +173,17 @@ gh workflow run terminal-comparison.yml -f release=v<version> -f sha256=<hash> -
 该哈希是此版本 `mac-aarch64` DMG 的哈希，取自其 `SHA256SUMS.txt`。下载内容不符时会被拒绝。
 
 加上 `-f system=windows` 并给出此版本 MSI 的哈希时，该工作流改为在 GitHub 托管的 Windows 机器上把 SonicTerm 与
-Windows Terminal 作对比。工具在那里的工作方式相同，区别如下：
+Windows Terminal、WezTerm 和 Rio 作对比。工具在那里的工作方式相同，区别如下：
 
-- `scripts/terminal_compare_windows.json` 固定 Windows Terminal 的便携版本。Windows Installer 只解包 MSI，不安装。
+- `scripts/terminal_compare_windows.json` 固定其他每个终端的便携版本。Windows Installer 只解包 MSI，不安装。
   `--app` 是一个文件夹。
-- 两个终端都以 14 像素高绘制 Consolas。SonicTerm 按每英寸 72 点计算，Windows Terminal 按 96 点，因此两者设置中的数字不同。
+- 每个终端都以 14 像素高绘制 Consolas。SonicTerm 按每英寸 72 点计算，Windows Terminal 和 WezTerm 按 96 点，Rio 按像素计算，
+  因此它们设置中的数字不同。
+- WezTerm 和 Rio 的版本取自其固定信息，因为 WezTerm 的程序在每个版本中都报告同一个版本号。
 - 程序的输出经过 ConPTY，它把光标位置查询留给终端回答。每个输出与回复时间都包含它的开销，CPU 与内存不包含它的辅助进程。
 - 内存是该进程的专用内存。
-- 托管的 Windows 机器没有 GPU，因此两个终端都用软件绘制。
+- 托管的 Windows 机器没有 GPU，因此每个终端都用软件绘制。WezTerm 在那里使用 WebGpu 的软件适配器，因此其数字不能说明 WezTerm 使用 GPU 时的表现。
+  Alacritty 的发布版本在那里无法绘制，因此该工作流不包含它。Ghostty 和 kitty 没有 Windows 版本。
 
 托管的 Mac 没有硬件加速的 OpenGL。kitty 只能用它绘制，因此该工作流不包含 kitty（`--left-out kitty=<原因>`）。WezTerm 在那里通过
 Metal 绘制（`--wezterm-front-end WebGpu`）。报告中会注明这两点。失败的运行会附上该终端自己输出内容的结尾。

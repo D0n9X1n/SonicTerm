@@ -47,6 +47,9 @@ class RepositoryTests(unittest.TestCase):
                 if not stripped.startswith(("uses:", "- uses:")):
                     continue
                 ref = stripped.split("uses:", 1)[1].split("#")[0].strip()
+                # A workflow of this repository has no outside revision to pin; it runs at the caller's commit.
+                if ref.startswith("./") and (workflow_test_fixture._HERE.parent / ref).is_file():
+                    continue
                 revision = ref.rpartition("@")[2]
                 if not workflow_test_fixture.checker.SHA_PIN.match(revision):
                     unpinned.append(f"{path.name}:{number}: {ref}")
@@ -316,7 +319,8 @@ jobs:
         self.assertIn("run: bash scripts/install-pinned-tool.sh actionlint", block)
         # The mandatory syntax step must cover the opt-in comparison even when its PR label is absent.
         syntax = ("actionlint", "-shellcheck=", "-pyflakes=", ".github/workflows/ci.yml",
-                  ".github/workflows/perf.yml", ".github/workflows/terminal-comparison.yml")
+                  ".github/workflows/perf.yml", ".github/workflows/release.yml",
+                  ".github/workflows/terminal-comparison.yml")
         gate = workflow_test_fixture.load_local_gate()
         with self.subTest(source="catalog"):
             self.assertEqual([step.argv for step in gate.STEPS if step.id == "workflow-syntax"], [syntax])

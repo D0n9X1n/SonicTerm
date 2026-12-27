@@ -1,7 +1,23 @@
 name: Terminal comparison
 
-# Started by hand only: it holds a runner, and CI and releases need the macOS ones.
+# Release calls it for every version tag, with the package that run built, and publishes only when it
+# passes. A person can also start it for a published release. Nothing else starts it: it holds a
+# runner, and CI needs the macOS ones.
 on:
+  workflow_call:
+    inputs:
+      release:
+        description: SonicTerm version tag of the package
+        required: true
+        type: string
+      system:
+        description: Where to compare, macos or windows
+        required: true
+        type: string
+      package:
+        description: Artifact of this run that holds the package and the SHA-256 its build recorded
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       release:
@@ -9,7 +25,7 @@ on:
         required: true
         type: string
       system:
-        description: Where to compare; on Windows with Windows Terminal, drawing in software
+        description: Where to compare; on Windows every terminal draws in software
         default: macos
         required: true
         type: choice
@@ -29,78 +45,78 @@ on:
 permissions:
   contents: read
 
+# A newer waiting run cancels an older one of its group, so a release's comparison has a group of its own,
+# which one started by hand cannot join.
 concurrency:
-  group: terminal-comparison-${{ inputs.system }}
+  group: terminal-comparison-${{ inputs.package != '' && github.run_id || 'by-hand' }}-${{ inputs.release }}-${{ inputs.system }}
   cancel-in-progress: false
 
 defaults:
   run:
     shell: bash
 
-env:
-  RELEASE: ${{ inputs.release }}
-  RELEASE_SHA256: ${{ inputs.sha256 }}
-  BLOCKS: ${{ inputs.blocks }}
-
 jobs:
+  # One job serves both systems, so none is ever skipped here: jobs that need a skipped one are skipped too.
   compare:
-    name: Compare terminals on macOS
-    if: inputs.system == 'macos'
-    runs-on: macos-15
+    name: Compare terminals on ${{ inputs.system }}
+    runs-on: ${{ inputs.system == 'windows' && 'windows-latest' || 'macos-15' }}
+    env:
+      RELEASE: ${{ inputs.release }}
+      SYSTEM: ${{ inputs.system }}
+      PACKAGE: ${{ inputs.package }}
+      RELEASE_SHA256: ${{ inputs.sha256 }}
+      BLOCKS: ${{ inputs.blocks || '10' }}
+      PYTHON: ${{ inputs.system == 'windows' && 'python' || 'python3' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Download the terminals
-        run: >-
-          python3 -I scripts/terminal-compare.py fetch --into "$RUNNER_TEMP/apps"
-          --release "$RELEASE" --release-sha256 "$RELEASE_SHA256"
+      - name: Take the package this run built
+        if: inputs.package != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.package }}
+          path: ${{ runner.temp }}/package
+      - name: Get the terminals
+        run: |
+          # Either source states the hash the package must have; another one is refused.
+          if [ -n "$PACKAGE" ]; then
+            source=(--package "$RUNNER_TEMP/package")
+          else
+            source=(--release-sha256 "$RELEASE_SHA256")
+          fi
+          "$PYTHON" -I scripts/terminal-compare.py fetch --into "$RUNNER_TEMP/apps" --release "$RELEASE" "${source[@]}"
       - name: Compare
         run: |
-          # kitty draws only with accelerated OpenGL, which a hosted Mac does not have. WezTerm's
-          # default needs it too, so it draws through Metal here.
-          apps=()
-          for name in SonicTerm Ghostty Alacritty WezTerm; do
-            apps+=(--app "$name=$RUNNER_TEMP/apps/$name.app")
-          done
-          python3 -I scripts/terminal-compare.py run \
-            --out "$RUNNER_TEMP/terminals.json" --blocks "$BLOCKS" \
-            --left-out "kitty=it needs accelerated OpenGL, which a hosted Mac does not have" \
-            --wezterm-front-end WebGpu "${apps[@]}"
-          python3 -I scripts/terminal-compare.py report "$RUNNER_TEMP/terminals.json" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Keep the raw results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: terminal-comparison-${{ inputs.release }}
-          path: ${{ runner.temp }}/terminals.json
-          if-no-files-found: warn
-
-  compare-windows:
-    name: Compare terminals on Windows
-    if: inputs.system == 'windows'
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Download the terminals
-        run: >-
-          python -I scripts/terminal-compare.py fetch --into "$RUNNER_TEMP/apps"
-          --release "$RELEASE" --release-sha256 "$RELEASE_SHA256"
-      - name: Compare
+          if [ "$SYSTEM" = windows ]; then
+            # Windows counts CPU time in steps of 1/64 second, so idling lasts longer here.
+            # That machine has no GPU and only OpenGL 1.1. Alacritty draws with nothing but a later OpenGL.
+            # WezTerm's default needs one too, so it draws with WebGpu's software adapter.
+            setup=(--idle-s 20 --wezterm-front-end WebGpu
+              --left-out "Alacritty=as released it needs a later OpenGL than a hosted Windows machine has")
+            for name in SonicTerm WindowsTerminal WezTerm Rio; do
+              setup+=(--app "$name=$RUNNER_TEMP/apps/$name")
+            done
+          else
+            # kitty draws only with accelerated OpenGL, which a hosted Mac does not have. WezTerm's
+            # default needs it too, so it draws through Metal here.
+            setup=(--wezterm-front-end WebGpu
+              --left-out "kitty=it needs accelerated OpenGL, which a hosted Mac does not have")
+            for name in SonicTerm Ghostty Alacritty WezTerm; do
+              setup+=(--app "$name=$RUNNER_TEMP/apps/$name.app")
+            done
+          fi
+          "$PYTHON" -I scripts/terminal-compare.py run \
+            --out "$RUNNER_TEMP/terminals.json" --blocks "$BLOCKS" "${setup[@]}"
+      - name: Require SonicTerm to lead
         run: |
-          # Windows counts CPU time in steps of 1/64 second, so idling lasts longer here.
-          python -I scripts/terminal-compare.py run \
-            --out "$RUNNER_TEMP/terminals.json" --blocks "$BLOCKS" --idle-s 20 \
-            --app "SonicTerm=$RUNNER_TEMP/apps/SonicTerm" \
-            --app "WindowsTerminal=$RUNNER_TEMP/apps/WindowsTerminal"
-          python -I -X utf8 scripts/terminal-compare.py report "$RUNNER_TEMP/terminals.json" \
+          # The summary keeps the table and the rows SonicTerm lost, whether it leads or not.
+          "$PYTHON" -I -X utf8 scripts/terminal-compare.py report --require-lead "$RUNNER_TEMP/terminals.json" \
             | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Keep the raw results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: terminal-comparison-windows-${{ inputs.release }}
+          name: terminal-comparison-${{ inputs.system }}-${{ inputs.release }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/terminals.json
           if-no-files-found: warn

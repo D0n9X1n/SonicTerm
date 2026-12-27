@@ -26,6 +26,10 @@ flowchart TD
     dmg["汇集并验证两个 DMG"]
     msi["构建、验证并登记 x64 MSI"]
     linux["构建、验证、smoke 并登记 deb + tar.gz"]
+    cmpmac["在托管的 Mac 上<br/>将 aarch64 DMG 与其他终端对比"]
+    cmpwin["在托管的 Windows 上<br/>将 MSI 与其他终端对比"]
+    leads{"SonicTerm 在两个系统上都领先？"}
+    stop["不发布任何内容"]
     manifest["合并 fragment<br/>验证五个必需 tuple 与 hash"]
     notes["生成 manifest 驱动的 release note"]
     publish["发布精确验证后的路径"]
@@ -37,13 +41,17 @@ flowchart TD
     validate --> linux
     macx --> dmg
     maca --> dmg
+    maca --> cmpmac --> leads
+    msi --> cmpwin --> leads
+    leads -- 否 --> stop
+    leads -- 是 --> manifest
     dmg --> manifest
     msi --> manifest
     linux --> manifest
     manifest --> notes --> publish
 ```
 
-三个打包链都会阻断发布。两个 macOS 架构和 Windows release job 都会在 artifact 继续流转前，
+三个打包链和两个对比都会阻断发布。两个 macOS 架构和 Windows release job 都会在 artifact 继续流转前，
 以默认、`frame-validation` 和 `device-recovery` 三种场景运行刚构建的发行二进制原生 smoke；Windows 不会重复运行
 GDI 测试，因为 release 来源验证已要求完全相同 commit 的成功 `main` CI 结果，其中已经证明
 `EXERCISED`。Windows Release 会恢复由
@@ -51,6 +59,33 @@ GDI 测试，因为 release 来源验证已要求完全相同 commit 的成功 `
 Rust target build 均独立于 cache，避免 tag 专属 cache 条目挤出有界的 CI 依赖 cache。Linux 链
 用带原生进程期限的独立步骤，在 X11 与 Wayland 上运行默认、frame-validation 和 device-recovery
 包冒烟场景；只有全部通过后其 artifact 才能进入发布。
+
+### 与其他终端对比
+
+每个版本在发布前都会与其他终端对比。`compare-macos` 与 `compare-windows` job 调用
+`.github/workflows/terminal-comparison.yml`。每个 job 取得同一次运行中构建 job 上传的安装包，SHA-256 与构建时
+记录的不同就拒绝，然后测量十轮：
+
+| Job | 安装包 | 其他终端 |
+| --- | --- | --- |
+| `compare-macos` | `mac-aarch64` DMG | 托管 Mac 上的 Ghostty、Alacritty 和 WezTerm |
+| `compare-windows` | MSI | 没有 GPU 的托管 Windows 机器上的 Windows Terminal、WezTerm 和 Rio |
+
+在一个系统上，SonicTerm 取得最佳中位数的行数多于那里的每个其他终端，才算领先。并列的最佳中位数为每个
+取得它的终端各计一行。最多行数并列算失败，上述某个终端缺失或没有任何有效运行，或计入的轮次不超过一半，也算失败。只要 SonicTerm 没有在两个系统上
+都领先，`publish` 就会被跳过，不发布任何内容。
+
+无论 SonicTerm 是否领先，job summary 都会显示表格、最佳行数以及 SonicTerm 落后的每一行。没有任何一轮包含每个终端的有效运行时，就没有表格。原始结果以
+`terminal-comparison-<system>-<tag>-<attempt>` 保留在该次运行中。
+
+托管机器之间有差异，因此失败的对比要重跑一次。它再次测量同样的安装包，通过后继续发布：
+
+```sh
+gh run rerun <run-id> --failed
+```
+
+工作流从不自行重复对比。如果再次失败，就修复原因，并用新版本号发布。
+[开发与发布](Development-and-Release-zh-CN#与其他终端对比)说明对比测量什么，以及如何手动启动。
 
 ### 发布资产
 
@@ -141,3 +176,4 @@ manifest/download 集成检查。
   并在相关场景检查 adapter 日志。
 
 推送后，验证每个 release job，以及实际上传的精确资产和 checksum。本地生成 package 不等于发布。
+然后用该次 release 运行的对比表格更新 README 与[性能](Performance-History-zh-CN)页面，中英文都要更新。

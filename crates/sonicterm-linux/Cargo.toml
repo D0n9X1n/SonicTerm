@@ -27,8 +27,10 @@ tracing.workspace = true
 libc.workspace = true
 
 # The launcher progress signal; the same zbus `ashpd` already builds, driven by `async-io`.
+# Earlier versions of zbus 6 stop reading when a peer sends an unknown header field, and `deny.toml` cannot
+# report that, because its exception for zbus 5 covers them too.
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = { version = "6", default-features = false, features = ["default-rt"] }
+zbus = { version = "6.9", default-features = false, features = ["default-rt"] }
 async-io = "2.6"
 
 [[bin]]

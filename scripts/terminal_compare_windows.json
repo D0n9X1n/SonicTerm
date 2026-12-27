@@ -4,5 +4,17 @@
     "url": "https://github.com/microsoft/terminal/releases/download/v1.25.3551.0/Microsoft.WindowsTerminal_1.25.3551.0_x64.zip",
     "sha256": "46ec9ce3b2a5ab413bd16136302b8213fd56a2ea7d5f94a9f6a3866ff31ede52",
     "app": "terminal-1.25.3551.0"
+  },
+  "WezTerm": {
+    "version": "20240203",
+    "url": "https://github.com/wezterm/wezterm/releases/download/20240203-110809-5046fc22/WezTerm-windows-20240203-110809-5046fc22.zip",
+    "sha256": "57e5d03b585303d81e8b8e96d1230362852eb39aca92b3b29c7a42cfb82f9ac4",
+    "app": "WezTerm-windows-20240203-110809-5046fc22"
+  },
+  "Rio": {
+    "version": "0.6.0",
+    "url": "https://github.com/raphamorim/rio/releases/download/v0.6.0/rio-portable-x86_64.zip",
+    "sha256": "35c22f283139a9171e60156f3458abf4053d3b54fa80202679f6d47c77817b47",
+    "app": "."
   }
 }
