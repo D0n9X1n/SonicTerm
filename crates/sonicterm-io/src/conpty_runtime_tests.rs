@@ -1,13 +1,19 @@
 use super::*;
 
-/// Every production spawn admits the runtime before portable-pty can initialize its process-wide loader.
+/// Every console call comes from one lookup, which admits the runtime before it reads any export.
 #[test]
-fn runtime_admission_precedes_native_pty_open() {
-    let source = include_str!("pty_spawn.rs");
-    let body = source.split_once("    fn spawn_built(").unwrap().1;
-    let admission = body.find("crate::conpty_runtime::ensure_ready()?").expect("runtime admission");
-    let open = body.find("native_pty_system()").unwrap();
-    assert!(admission < open, "runtime validation must precede native library discovery");
+fn runtime_admission_precedes_every_console_call() {
+    let source = include_str!("conpty_runtime.rs");
+    let body = source.split_once("fn console_api() ->").unwrap().1;
+    let admission = body.find("ensure_ready()?").expect("runtime admission");
+    assert!(admission < body.find("CONSOLE_API.get_or_init").unwrap());
+    assert!(console_api().is_ok(), "this Windows has pseudoconsoles");
+    // `portable-pty`'s own console would load a library that nothing checked.
+    let spawn = include_str!("pty_spawn.rs");
+    let native = spawn.find("native_pty_system()").expect("the Unix console");
+    assert!(
+        spawn[..native].rfind("#[cfg(not(windows))]") > spawn[..native].rfind("#[cfg(windows)]")
+    );
 }
 
 /// SHA-256 uses the system provider and matches known empty and short-message digests.

@@ -2,7 +2,7 @@
 //!
 //! Every wait here is a bound on a hang, never a measure of speed.
 use super::*;
-use crate::pty::{native_pty_system, PtyHandle, PtySize};
+use crate::pty::{PtyHandle, PtySize};
 use portable_pty::MasterPty;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
@@ -210,7 +210,7 @@ fn an_interrupted_read_loses_nothing() {
 /// A real PTY in raw mode, and its child side as a blocking file.
 fn raw_pty() -> (Box<dyn MasterPty + Send>, File) {
     let size = PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 };
-    let pair = native_pty_system().openpty(size).expect("open a pty");
+    let pair = portable_pty::native_pty_system().openpty(size).expect("open a pty");
     let child_side = std::fs::OpenOptions::new()
         .read(true)
         .write(true)

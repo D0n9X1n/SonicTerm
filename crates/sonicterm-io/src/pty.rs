@@ -19,7 +19,7 @@ use anyhow::Result;
 use bytes::{Bytes, BytesMut};
 use crossbeam_channel::{Receiver, Sender};
 use parking_lot::Mutex;
-use portable_pty::{native_pty_system, Child, CommandBuilder, PtySize};
+use portable_pty::{Child, CommandBuilder, PtySize};
 pub use sonicterm_types::PaneExitStatus;
 
 pub use crate::command_resolve::CommandSpawnError;
@@ -879,7 +879,9 @@ mod pty_writer_file;
 #[cfg(unix)]
 #[path = "pty_gather.rs"]
 mod gather;
-
+#[cfg(windows)]
+#[path = "pty_console.rs"]
+mod pty_console;
 #[cfg(unix)]
 #[path = "pty_direct.rs"]
 mod pty_direct;

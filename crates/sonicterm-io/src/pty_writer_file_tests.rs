@@ -33,7 +33,7 @@ impl RawPtyFixture {
     fn open() -> Self {
         use std::os::unix::fs::OpenOptionsExt;
 
-        let pair = native_pty_system()
+        let pair = portable_pty::native_pty_system()
             .openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })
             .expect("open a real pty pair");
         let tty_name = pair.master.tty_name().expect("master exposes its tty path");

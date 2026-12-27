@@ -168,14 +168,21 @@ impl PtyHandle {
         rows: u16,
         opts: &ShellSpawnOpts,
     ) -> Result<Self> {
+        let size = PtySize { rows, cols, pixel_width: 0, pixel_height: 0 };
         #[cfg(windows)]
-        crate::conpty_runtime::ensure_ready()?;
-        let pty_system = native_pty_system();
-        let pair = pty_system.openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })?;
-
-        let child = pair.slave.spawn_command(builder)?;
-        drop(pair.slave);
-        Self::wire_native(pair.master, child, program_path, opts)
+        {
+            let master = super::pty_console::ConsoleMaster::open(size)?;
+            let child = master.spawn(&builder)?;
+            Self::wire_native(Box::new(master), Box::new(child), program_path, opts)
+        }
+        #[cfg(not(windows))]
+        {
+            let pty_system = portable_pty::native_pty_system();
+            let pair = pty_system.openpty(size)?;
+            let child = pair.slave.spawn_command(builder)?;
+            drop(pair.slave);
+            Self::wire_native(pair.master, child, program_path, opts)
+        }
     }
 
     /// Wire a started child and its PTY master: the reader, writer, resize and teardown; of
