@@ -259,7 +259,7 @@ fn screenshot_spec_macos_drawn_kitty_image_survives_retained_capture() {
         fixture.pipeline.image_bind_group_layout(),
         AtlasBindingKind::Image,
     );
-    upload.sync(&fixture.queue, &mut atlas);
+    upload.sync(&fixture.device, &fixture.queue, &mut atlas);
     let mut encoder = fixture.device.create_command_encoder(&Default::default());
     let mut capture = FrameCapture::default();
     capture.request_capture(None, Instant::now(), true, false).unwrap();

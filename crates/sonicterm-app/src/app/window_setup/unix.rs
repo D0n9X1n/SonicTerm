@@ -1,6 +1,7 @@
 //! Window setup shared by macOS and Linux, compiled for every target except
 //! Windows: the theme background request has no window class to retarget,
-//! and a DPI transition's target size gets no monitor work-area cap.
+//! and a DPI transition's target size gets no monitor work-area cap. An opening window is still
+//! kept within its screen.
 
 use super::*;
 
@@ -18,4 +19,26 @@ pub(super) fn destination_available_inner_size(
     _minimum: winit::dpi::PhysicalSize<u32>,
 ) -> winit::dpi::PhysicalSize<u32> {
     winit::dpi::PhysicalSize::new(u32::MAX, u32::MAX)
+}
+
+/// The largest inner size `window` can open at: the part of its screen free of the menu bar and
+/// the Dock, less the window's own frame.
+#[cfg(target_os = "macos")]
+pub(super) fn opening_available_inner_size(window: &Window) -> winit::dpi::PhysicalSize<u32> {
+    titlebar::visible_screen_content(window)
+        .map_or(winit::dpi::PhysicalSize::new(u32::MAX, u32::MAX), |content| {
+            content.to_physical(window.scale_factor())
+        })
+}
+
+/// The largest inner size `window` can open at: its monitor's, when the display server names one.
+/// The window manager still makes room for its own panels and decorations.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub(super) fn opening_available_inner_size(window: &Window) -> winit::dpi::PhysicalSize<u32> {
+    window
+        .current_monitor()
+        .or_else(|| window.primary_monitor())
+        .map(|monitor| monitor.size())
+        .filter(|size| size.width > 0 && size.height > 0)
+        .unwrap_or(winit::dpi::PhysicalSize::new(u32::MAX, u32::MAX))
 }

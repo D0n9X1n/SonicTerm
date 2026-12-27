@@ -17,9 +17,10 @@ fn picker_app(family: &str) -> (App, winit::window::WindowId) {
     (app, child)
 }
 
-/// The picker's row labels, in display order.
+/// The picker's families in display order, each followed by its note when it has one.
 fn labels(app: &App) -> Vec<String> {
-    app.interaction.command_palette.picker_rows().iter().map(|row| row.label.clone()).collect()
+    let rows = app.interaction.command_palette.picker_rows();
+    rows.iter().map(|row| format!("{} {}", row.value, row.note).trim_end().to_owned()).collect()
 }
 
 /// The bindable action lists the catalog with the live family marked; an arrow applies the
@@ -29,7 +30,7 @@ fn arrows_preview_live_and_escape_restores() {
     let (mut app, child) = picker_app("Menlo");
     assert!(app.run_action_for_window(&Action::ChooseFontFamily, child));
     assert_eq!(app.interaction.command_palette.mode(), CommandPaletteMode::Picker);
-    assert_eq!(labels(&app), ["✓ Menlo", "  Monaco", "  Rec Mono"]);
+    assert_eq!(labels(&app), ["Menlo ✓", "Monaco", "Rec Mono"]);
     app.command_palette_handle_logical_key(&Key::Named(NamedKey::ArrowDown));
     assert_eq!(app.config.font.family, "Monaco");
     app.command_palette_handle_logical_key(&Key::Named(NamedKey::Escape));
@@ -76,11 +77,11 @@ fn an_open_picker_fills_in_when_the_catalog_lands() {
     let (mut app, child) = picker_app("Menlo");
     app.fonts.font_catalog = FontCatalog::Loading;
     assert!(app.run_action_for_window(&Action::ChooseFontFamily, child));
-    assert_eq!(labels(&app), ["✓ Menlo"]);
+    assert_eq!(labels(&app), ["Menlo ✓"]);
     app.interaction.command_palette.input_str("e");
     let catalog = vec!["Menlo".to_string(), "Monaco".to_string(), "Rec Mono".to_string()];
     app.adopt_font_catalog(catalog);
-    assert_eq!(labels(&app), ["✓ Menlo", "  Rec Mono"]);
+    assert_eq!(labels(&app), ["Menlo ✓", "Rec Mono"]);
     assert_eq!(app.interaction.command_palette.query(), "e");
     assert_eq!(app.interaction.command_palette.selected_picker_value(), Some("Menlo"));
     assert_eq!(

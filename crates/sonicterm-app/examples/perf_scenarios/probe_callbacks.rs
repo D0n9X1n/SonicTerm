@@ -2,6 +2,36 @@
 
 use super::*;
 
+/// The content size, in pixels, both builds of a pair give their window: room for `grid` cells of
+/// `cell_px` with its chrome, within the usable part of `monitor_px`. Builds may open the
+/// configured grid at different sizes, and a pair is compared only on one grid. When a window of
+/// `tallest_rows` would not fit, this one gets the same share of its rows as that one would.
+pub(super) fn common_inner_size(
+    grid: (usize, usize),
+    tallest_rows: usize,
+    cell_px: (f32, f32),
+    monitor_px: Option<(u32, u32)>,
+) -> (u32, u32) {
+    // The tab bar, status line, titlebar band and padding take less than this at any scale.
+    const CHROME_ROWS: f32 = 6.0;
+    const CHROME_COLS: f32 = 4.0;
+    let width = ((grid.0 as f32 + CHROME_COLS) * cell_px.0).ceil() as u32;
+    let height_for = |rows: f32| ((rows + CHROME_ROWS) * cell_px.1).ceil() as u32;
+    let height = height_for(grid.1 as f32);
+    let Some((monitor_width, monitor_height)) = monitor_px else {
+        // When: monitor_px is None, winit reports no display to stay within.
+        return (width, height);
+    };
+    // The system titlebar, menu bar and taskbar need the rest of the display.
+    let usable_height = monitor_height / 20 * 17;
+    let usable_rows = (usable_height as f32 / cell_px.1 - CHROME_ROWS).max(1.0);
+    let share = (usable_rows / tallest_rows as f32).min(1.0);
+    (
+        width.min(monitor_width / 20 * 19),
+        height.min(height_for(grid.1 as f32 * share)).min(usable_height),
+    )
+}
+
 /// The probe callback bodies, each run inside its outer-callback record.
 impl Probe {
     /// An `ApplicationHandler` callback of `kind` starts: it becomes the running outer callback, and an
@@ -43,6 +73,16 @@ impl Probe {
             self.invalidate(event_loop, "the App opened no main window".to_owned());
             return;
         };
+        if let Some(cell_px) = self.app.main_renderer().map(|renderer| renderer.cell_size()) {
+            // Asked before the first frame, so the whole run is measured at the pair's one size.
+            let monitor_px = window
+                .current_monitor()
+                .map(|monitor| (monitor.size().width, monitor.size().height));
+            let grid = workload::configured_grid(&self.plan);
+            let tallest_rows = scenarios::compared_rows(&self.plan, grid.1);
+            let (width, height) = common_inner_size(grid, tallest_rows, cell_px, monitor_px);
+            let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(width, height));
+        }
         // The floating level keeps this inactive app's window above other apps' normal windows
         // without activating it, so it renders while the user's application keeps focus.
         window.set_window_level(WindowLevel::AlwaysOnTop);

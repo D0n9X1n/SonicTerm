@@ -242,12 +242,13 @@ fn missing_required_chrome(
 /// that a resident body tile draws each with pixels, whatever fallback face drew it.
 const S9_REPRESENTATIVE_CODEPOINTS: [char; 6] = ['😀', '🍣', '🌏', '漢', '字', 'あ'];
 
-/// Open the command palette so the main frame draws it: no window is named frontmost, which routes
-/// the palette to main (no attached window). Naming the seeded main key would misroute it, since the
-/// attached native window carries another id. Fails when the palette is not open on main.
+/// Open the palette's tab color page so the main frame draws it with its footer, which the plain
+/// command list has none of: no window is named frontmost, which routes the palette to main (no
+/// attached window). Naming the seeded main key would misroute it, since the attached native window
+/// carries another id. Fails when the palette is not open on main.
 fn open_palette_on_main_frame(app: &mut sonicterm_app::app::App) -> Result<(), String> {
     app.__test_set_frontmost_window(None);
-    if !app.run_action(&sonicterm_cfg::keymap::Action::OpenCommandPalette) {
+    if !app.run_action(&sonicterm_cfg::keymap::Action::UpdateTabColor) {
         // When: run_action refuses the action, the palette cannot be measured.
         return Err("the palette open action was refused".to_owned());
     }
@@ -266,8 +267,8 @@ fn open_palette_on_main_frame(app: &mut sonicterm_app::app::App) -> Result<(), S
 
 /// The working-set helper against the real renderer, compared by tile identity rather than by
 /// configuration-local glyph keys: the S9 and S12 fixtures drawn on a Windows
-/// window with the tab bar and three titles, the cursor and the command palette open with its
-/// footer and detail rows, at scale 1 and 2. It lives beside the fixtures it draws.
+/// window with the tab bar and three titles, the cursor and the palette's tab color page open with
+/// its footer and rows, at scale 1 and 2. It lives beside the fixtures it draws.
 ///
 /// What it proves: the completion wait needs a presented frame whose terminal rows and chrome
 /// report no missing glyph, and both reports now include a shaped glyph that drew nothing (refused,

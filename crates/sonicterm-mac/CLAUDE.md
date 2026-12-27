@@ -7,6 +7,7 @@ this process, wires OS tab drag/drop, then runs `sonicterm_app::MacShell`.
 
 ## Key files
 - `main.rs` - startup, asset lookup, menu hooks, window-ready setup.
+- `launch.rs` - the command line, parsed by the shared `launch_cli`: launch options, smoke, usage.
 - `menubar.rs` - NSMenu construction and selector bridge.
 - `open_documents.rs` - `kAEOpenDocuments` and `kAEGetURL` handler install; routes each
   classified file to a draft, a run or a refusal.

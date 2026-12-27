@@ -237,14 +237,22 @@ fn grow_first_adjacent_resize_reuses_populated_history_capacity() {
     assert_eq!(retained_after_second_grow, retained_after_grow);
 }
 
-/// Lines of 70 characters ended by CR LF, so each history row is 70 characters and 10 blanks. A
-/// 10-column tail saves under 256 bytes, so every row stays flat and these tests measure `Vec`
-/// capacity, not the trimmed form.
+/// Colored lines of 70 characters ended by CR LF, so each history row is 70 characters and 10
+/// blanks. A 10-column tail saves under 256 bytes, so every row stays flat and these tests measure
+/// `Vec` capacity, not a compact form.
 fn grid_with_scrollback(rows: usize) -> Grid {
+    let grid = grid_with_scrollback_in(rows, Color::Indexed(2));
+    let written = grid.scrollback_len() - 1;
+    assert!(grid.scrollback_iter().take(written).all(|row| row.storage().is_flat()));
+    grid
+}
+
+/// The same lines in `color`; rows in the default one pack as they leave the screen.
+fn grid_with_scrollback_in(rows: usize, color: Color) -> Grid {
     let mut grid = Grid::new(80, 24);
     for _ in 0..rows {
         for _ in 0..70 {
-            grid.put_char('x', Color::Default, Color::Default, CellFlags::empty());
+            grid.put_char('x', color, Color::Default, CellFlags::empty());
         }
         grid.carriage_return();
         grid.linefeed();
@@ -276,6 +284,21 @@ fn an_adjacent_resize_round_trip_returns_its_capacity() {
         leaked as f64 / 1048576.0,
         before as f64 / 1048576.0
     );
+}
+
+/// Packed history holds no cell per column, so the same drag returns its bytes exactly and even a
+/// much wider window costs it nothing.
+#[test]
+fn a_resize_round_trip_leaves_packed_history_at_the_same_bytes() {
+    let mut grid = grid_with_scrollback_in(12_000, Color::Default);
+    assert!(grid.scrollback_iter().all(is_packed));
+    let history = |grid: &Grid| grid.retained_amount_by_region().history;
+    let before = history(&grid);
+    for width in [81, 80, 200, 80] {
+        grid.resize(width, 24);
+        assert_eq!(history(&grid), before, "{width} columns");
+        assert!(grid.scrollback_iter().all(|row| is_packed(row) && row.len() == width as usize));
+    }
 }
 
 /// Dragging must not reallocate every row on every frame.

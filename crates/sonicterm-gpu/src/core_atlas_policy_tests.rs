@@ -219,8 +219,12 @@ fn atlas_sync_and_bind_groups_are_wired_by_role() {
             .concat()
             .replace("\r\n", "\n");
 
-    assert!(source.contains("self.image_upload.sync(&self.queue, &mut self.image_atlas)"));
-    assert!(source.contains("self.glyph_upload.sync(&self.queue, &mut self.glyph_atlas)"));
+    let compact: String = source.split_whitespace().collect();
+    for role in ["image", "glyph"] {
+        let sync =
+            format!("self.{role}_upload.sync(&self.device,&self.queue,&mutself.{role}_atlas");
+        assert!(compact.contains(&sync), "{role}");
+    }
     assert!(source.contains("self.image_upload.image_bind_group()"));
     assert!(source.contains("self.glyph_upload.glyph_bind_group()"));
     assert!(source.contains("AtlasBindingKind::Image"));

@@ -8,16 +8,37 @@
 //! wrong: a caller gets either named columns, which move the column past them, or the whole
 //! storage, which forgets it.
 
-use super::{same_as_fill, Cell, LineStorage};
+use super::{line_packed::plain_ascii, same_as_fill, Cell, LineStorage};
 
 const SOFT_WRAPPED_FROM_PREVIOUS: u64 = 1 << 63;
 const TAIL_SHIFT: u32 = 55;
 const TAIL_CODES: u64 = 0xff;
 const TAIL_MASK: u64 = TAIL_CODES << TAIL_SHIFT;
-/// The tail is remembered to this many columns, which lets eight bits cover the widest grid.
+/// The tail and the plain start are remembered to this many columns, which lets eight bits cover
+/// the widest grid.
 const TAIL_STEP_COLUMNS: usize = 16;
+/// How many steps of columns at the start of the row are plain ASCII in the default colors with no
+/// attributes. Zero knows nothing.
+const PLAIN_SHIFT: u32 = 47;
+const PLAIN_MASK: u64 = TAIL_CODES << PLAIN_SHIFT;
+/// No cell owns rare attributes, so the cells can be priced, copied and freed without reading them.
+const UNBOXED: u64 = 1 << 46;
+/// Everything known about the cells, which any change not described to this module forgets.
+const FACTS_MASK: u64 = TAIL_MASK | PLAIN_MASK | UNBOXED;
 /// The largest content stamp a row can hold; a stamp saturates here instead of reaching the flags.
-pub(crate) const MAX_LINE_CONTENT_SEQ: u64 = (1 << TAIL_SHIFT) - 1;
+pub(crate) const MAX_LINE_CONTENT_SEQ: u64 = UNBOXED - 1;
+
+/// What a row knew about its cells before a writer borrowed some of them.
+#[derive(Clone, Copy)]
+pub(crate) struct Facts(u64);
+
+impl Facts {
+    /// The same facts, less UNBOXED when the run gave a cell rare attributes.
+    #[inline]
+    pub(crate) fn boxed_if(self, boxed: bool) -> Self {
+        Self(self.0 & !(UNBOXED * u64::from(boxed)))
+    }
+}
 
 /// Storage plus one packed word, so neither the tail nor the wrap mark enlarges a stored row.
 #[derive(Clone)]
@@ -36,13 +57,58 @@ impl StampedStorage {
     /// A flat row whose cells are all equal.
     pub(super) fn uniform(cells: Vec<Cell>) -> Self {
         let mut row = Self::new(LineStorage::Flat(cells));
-        row.set_tail(0);
+        row.set_uniform();
         row
+    }
+
+    /// Record that every cell of this flat row equals its first.
+    pub(super) fn set_uniform(&mut self) {
+        self.stamp &= !FACTS_MASK;
+        self.set_tail(0);
+        if let LineStorage::Flat(cells) = &self.storage {
+            // When: the storage is Flat, its first cell speaks for all of them.
+            let Some(cell) = cells.first() else {
+                // When: `cells` is empty, there is no cell to describe.
+                return;
+            };
+            if !cell.has_fat() {
+                self.stamp |= UNBOXED;
+                if plain_ascii(cell) {
+                    let steps = cells.len().div_ceil(TAIL_STEP_COLUMNS) as u64;
+                    self.stamp |= steps.min(TAIL_CODES) << PLAIN_SHIFT;
+                }
+            }
+        }
+    }
+
+    /// Whether every cell is plain ASCII in the default colors.
+    #[inline]
+    pub(super) fn plain(&self) -> bool {
+        self.plain_until() >= self.storage.len()
+    }
+
+    /// A column before which every cell is plain ASCII in the default colors.
+    #[inline]
+    pub(super) fn plain_until(&self) -> usize {
+        ((self.stamp & PLAIN_MASK) >> PLAIN_SHIFT) as usize * TAIL_STEP_COLUMNS
+    }
+
+    /// Whether no cell owns rare attributes.
+    #[inline]
+    pub(super) fn unboxed(&self) -> bool {
+        self.stamp & UNBOXED != 0
+    }
+
+    /// Replace the storage with another form of the same cells, none of which owns rare attributes.
+    pub(super) fn set_unboxed_storage(&mut self, storage: LineStorage) {
+        *self.storage_mut() = storage;
+        self.stamp |= UNBOXED;
+        debug_assert!(self.facts_hold());
     }
 
     /// The same stamp and wrap mark over other storage, whose tail is not known.
     pub(super) fn with_storage(&self, storage: LineStorage) -> Self {
-        Self { storage, stamp: self.stamp & !TAIL_MASK }
+        Self { storage, stamp: self.stamp & !FACTS_MASK }
     }
 
     #[inline]
@@ -53,7 +119,7 @@ impl StampedStorage {
     /// Borrow everything for a change of any kind, and forget the tail.
     #[inline]
     pub(super) fn storage_mut(&mut self) -> &mut LineStorage {
-        self.stamp &= !TAIL_MASK;
+        self.stamp &= !FACTS_MASK;
         &mut self.storage
     }
 
@@ -64,6 +130,7 @@ impl StampedStorage {
         if !matches!(self.storage, LineStorage::Flat(_)) {
             self.storage_mut().to_flat();
         }
+        self.stamp &= !(PLAIN_MASK | UNBOXED);
         let code = (self.stamp & TAIL_MASK) >> TAIL_SHIFT;
         if code != 0 && end > (code as usize - 1) * TAIL_STEP_COLUMNS {
             self.stamp = self.stamp & !TAIL_MASK | Self::tail_code(end) << TAIL_SHIFT;
@@ -72,6 +139,78 @@ impl StampedStorage {
             LineStorage::Flat(cells) => &mut cells[start..end],
             _ => unreachable!("just expanded"),
         }
+    }
+
+    /// Borrow columns `[start, end)` of a flat row for a writer that stores no rare attributes and
+    /// reports what it wrote through [`Self::restore_facts`]. Until then nothing is known.
+    #[inline]
+    pub(super) fn run_cells_mut(&mut self, start: usize, end: usize) -> (&mut [Cell], Facts) {
+        let facts = Facts(self.stamp & FACTS_MASK);
+        self.stamp &= !FACTS_MASK;
+        match &mut self.storage {
+            LineStorage::Flat(cells) => (&mut cells[start..end], facts),
+            _ => unreachable!("a run writer checks that the row is flat"),
+        }
+    }
+
+    /// Keep what still holds of `facts` after a run over columns `[start, end)`; `plain` says
+    /// whether the run itself was plain ASCII in the default colors.
+    #[inline]
+    pub(super) fn restore_facts(&mut self, facts: Facts, start: usize, end: usize, plain: bool) {
+        let mut stamp = facts.0;
+        if !plain {
+            let steps =
+                ((stamp & PLAIN_MASK) >> PLAIN_SHIFT).min((start / TAIL_STEP_COLUMNS) as u64);
+            stamp = stamp & !PLAIN_MASK | steps << PLAIN_SHIFT;
+        }
+        let code = (stamp & TAIL_MASK) >> TAIL_SHIFT;
+        if code != 0 && end > (code as usize - 1) * TAIL_STEP_COLUMNS {
+            stamp = stamp & !TAIL_MASK | Self::tail_code(end) << TAIL_SHIFT;
+        }
+        self.stamp |= stamp;
+        debug_assert!(self.facts_hold(), "a run ending at {end} broke what the row knew");
+    }
+
+    /// Store `cell` at `column` of the row, expanding it to flat first.
+    #[inline]
+    pub(super) fn put(&mut self, column: usize, cell: Cell) {
+        let facts = Facts(self.stamp & FACTS_MASK).boxed_if(cell.has_fat());
+        let plain = plain_ascii(&cell);
+        let flat = matches!(self.storage, LineStorage::Flat(_));
+        self.cells_mut(column, column + 1)[0] = cell;
+        if flat {
+            self.stamp &= !FACTS_MASK;
+            self.restore_facts(facts, column, column + 1, plain);
+        }
+    }
+
+    /// Take the storage out with its cells dropped but its buffers kept, leaving an empty row.
+    pub(super) fn take_emptied(&mut self) -> LineStorage {
+        let unboxed = self.unboxed();
+        let mut storage = std::mem::replace(self.storage_mut(), LineStorage::Flat(Vec::new()));
+        if let LineStorage::Flat(cells) | LineStorage::Trimmed { cells, .. } = &mut storage {
+            // When: the storage is Flat or Trimmed, its cell buffer can become another row's.
+            if unboxed {
+                // When: `unboxed` is known, forgetting the cells leaks nothing.
+                // SAFETY: zero is within capacity, and UNBOXED cells own no box that would leak.
+                unsafe { cells.set_len(0) };
+            } else {
+                // When: `unboxed` is not known, the vector drops whatever the cells own.
+                cells.clear();
+            }
+        }
+        storage
+    }
+
+    /// Read every cell the remembered facts cover. Only debug builds and tests pay for this.
+    pub(super) fn facts_hold(&self) -> bool {
+        let cells = match &self.storage {
+            LineStorage::Flat(cells) | LineStorage::Trimmed { cells, .. } => cells.as_slice(),
+            LineStorage::Cluster(_) | LineStorage::Packed { .. } => &[],
+        };
+        self.tail_holds()
+            && (!self.unboxed() || self.storage.fat_attribute_bytes() == 0)
+            && cells.iter().take(self.plain_until()).all(plain_ascii)
     }
 
     /// Record that every cell from `start` to the end of this flat row is the same.
@@ -131,7 +270,12 @@ impl StampedStorage {
         self.stamp = self.stamp & !SOFT_WRAPPED_FROM_PREVIOUS | u64::from(wrapped) << 63;
     }
 
-    /// Forget the stamp, the wrap mark and the tail.
+    /// Forget the stamp, the wrap mark and all but that no cell owns rare attributes.
+    pub(super) fn reset_stamp_keeping_unboxed(&mut self) {
+        self.stamp &= UNBOXED;
+    }
+
+    /// Forget the stamp, the wrap mark and everything known about the cells.
     pub(super) fn reset_stamp(&mut self) {
         self.stamp = 0;
     }
@@ -145,6 +289,21 @@ pub(super) fn uniform_before(cells: &[Cell], tail: usize) -> bool {
         return false;
     };
     cells[..tail].iter().all(|cell| same_as_fill(cell, first)) && same_as_fill(last, first)
+}
+
+// Lifecycle: UNBOXED cells own nothing, so StampedStorage frees their buffer without visiting each.
+impl Drop for StampedStorage {
+    fn drop(&mut self) {
+        if !self.unboxed() {
+            // When: unboxed is unknown, the vector drops every cell itself.
+            return;
+        }
+        if let LineStorage::Flat(cells) | LineStorage::Trimmed { cells, .. } = &mut self.storage {
+            // When: the storage is Flat or Trimmed, it holds one cell per column to skip.
+            // SAFETY: zero is within capacity, and UNBOXED cells own no box that would leak.
+            unsafe { cells.set_len(0) };
+        }
+    }
 }
 
 #[cfg(test)]

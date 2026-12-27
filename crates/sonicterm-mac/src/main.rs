@@ -34,23 +34,6 @@ fn runtime_exit_code(
     result.as_ref().map_or_else(|failure| failure.exit_code(), |()| 0)
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-#[cfg(any(target_os = "macos", test))]
-fn runtime_smoke_requested_from<I, S>(args: I) -> Result<bool>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<std::ffi::OsStr>,
-{
-    let mut args = args.into_iter();
-    let _program = args.next();
-    let remaining = args.collect::<Vec<_>>();
-    let requested = remaining.iter().any(|arg| arg.as_ref() == "--runtime-smoke");
-    if requested && (remaining.len() != 1 || remaining[0].as_ref() != "--runtime-smoke") {
-        anyhow::bail!("--runtime-smoke cannot be combined with other launch arguments")
-    }
-    Ok(requested)
-}
-
 #[cfg(target_os = "macos")]
 fn runtime_smoke_root() -> std::path::PathBuf {
     std::env::var_os("SONICTERM_RUNTIME_SMOKE_DIR")
@@ -130,6 +113,8 @@ mod default_handlers;
 mod dock_progress;
 #[cfg(target_os = "macos")]
 mod executable_classify;
+#[cfg(any(target_os = "macos", test))]
+mod launch;
 #[cfg(target_os = "macos")]
 mod open_documents;
 #[cfg(target_os = "macos")]
@@ -162,9 +147,20 @@ fn detect_process_privilege() -> sonicterm_app::ProcessPrivilege {
 
 fn main() -> Result<std::process::ExitCode> {
     #[cfg(target_os = "macos")]
-    if runtime_smoke_requested_from(std::env::args_os())? {
-        let code = u8::try_from(run_mac_runtime_smoke()?)?;
-        return Ok(std::process::ExitCode::from(code));
+    match launch::from_command_line() {
+        launch::MacStartup::App(requests) => {
+            // Queued before the shell installs its proxy, so the first window opens them.
+            let _ = sonicterm_app::launch_queue::push_requests(requests);
+        }
+        launch::MacStartup::RuntimeSmoke => {
+            // When: the command line asks for the release smoke, run it alone and report its code.
+            let code = u8::try_from(run_mac_runtime_smoke()?)?;
+            return Ok(std::process::ExitCode::from(code));
+        }
+        launch::MacStartup::Exit(code) => {
+            // When: usage was printed, for `--help` or a broken command line, no window opens.
+            return Ok(std::process::ExitCode::from(code));
+        }
     }
     // Install panic hook BEFORE config load so a panic during load
     // still produces a crash dump. Logger init is deferred until

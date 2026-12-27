@@ -3,7 +3,7 @@ use sonicterm_cfg::keymap::{Action, Keymap};
 use sonicterm_cfg::theme::Theme;
 use winit::keyboard::{Key, NamedKey};
 
-use super::App;
+use super::{App, PaletteEntry};
 
 fn pointer_target(app: &App, index: usize) -> super::PalettePointerHit {
     super::PalettePointerHit::Row {
@@ -17,7 +17,10 @@ fn press_palette_target(app: &mut App, window_id: winit::window::WindowId, index
     assert!(app.interaction.command_palette.select_visible_index(index));
     app.interaction.palette_pointer_capture = Some(super::PalettePointerCapture {
         window_id,
-        target: super::PalettePointerTarget::Entry(entry),
+        target: super::PalettePointerTarget::Entry {
+            entry,
+            recent: app.interaction.command_palette.is_recent_row(index),
+        },
     });
 }
 
@@ -170,6 +173,73 @@ fn palette_pointer_wheel_is_bounded_and_modal() {
     assert!(app.command_palette_handle_pointer_event(window_id, &wheel(-1.0)));
     assert_eq!(app.interaction.command_palette.query(), "literal");
     assert!(app.__test_pty_write_log().is_empty());
+}
+
+/// A trackpad moves the highlight by the distance the fingers travel, one row per row height, and
+/// drops an unfinished row when the gesture ends, reverses or meets another page; a notched wheel
+/// still moves one row per notch.
+#[test]
+fn palette_trackpad_travel_moves_by_distance_and_a_notch_by_one_row() {
+    use winit::dpi::PhysicalPosition;
+    use winit::event::{DeviceId, MouseScrollDelta, TouchPhase, WindowEvent};
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    for title in ["one", "two", "three", "four", "five", "six"] {
+        app.__test_seed_tab(title);
+    }
+    let window_id = app.registry.main_window_id.unwrap();
+    app.open_tab_selector(window_id);
+    let row_px = sonicterm_ui::command_palette::ROW_HEIGHT as f64;
+    let send = |app: &mut App, delta, phase| {
+        let event = WindowEvent::MouseWheel { device_id: DeviceId::dummy(), delta, phase };
+        assert!(app.command_palette_handle_pointer_event(window_id, &event));
+        app.interaction.command_palette.selected()
+    };
+    let pixels =
+        |rows: f64| MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, rows * row_px));
+    let moved = TouchPhase::Moved;
+    assert_eq!(send(&mut app, pixels(-0.5), TouchPhase::Started), 0);
+    assert_eq!(send(&mut app, pixels(-0.5), moved), 1, "half a row twice is one row");
+    assert_eq!(send(&mut app, pixels(-2.5), moved), 3, "a fast swipe crosses several rows");
+    assert_eq!(send(&mut app, pixels(0.6), moved), 3, "a reversal starts from rest");
+    assert_eq!(send(&mut app, pixels(0.4), moved), 2);
+    send(&mut app, pixels(-0.9), moved);
+    assert_eq!(send(&mut app, pixels(0.0), TouchPhase::Ended), 2);
+    assert_eq!(send(&mut app, pixels(-0.9), TouchPhase::Started), 2, "each gesture is its own");
+    assert_eq!(send(&mut app, MouseScrollDelta::LineDelta(0.0, -3.0), moved), 3);
+    assert_eq!(send(&mut app, pixels(-1.0e300), moved), 5, "bounded by the last row");
+    assert_eq!(send(&mut app, pixels(f64::NAN), moved), 5);
+    app.open_tab_selector(window_id);
+    assert_eq!(send(&mut app, pixels(-0.5), moved), 0, "a reopened list starts from rest");
+}
+
+/// A recent command has two rows. A press on one and a release on the other runs nothing; a press
+/// and release on either one runs it.
+#[test]
+fn palette_pointer_keeps_a_recent_row_apart_from_its_groups_row() {
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    app.__test_seed_tab("main");
+    let window_id = app.registry.main_window_id.unwrap();
+    let command = PaletteEntry::Command(Action::ToggleTabBar);
+    app.interaction.command_palette.note_run(&command);
+    let rows = |app: &App| {
+        let visible = app.interaction.command_palette.visible();
+        let found = visible.iter().enumerate().filter(|(_, entry)| ***entry == command);
+        found.map(|(index, _)| index).collect::<Vec<_>>()
+    };
+    assert!(app.run_action(&Action::OpenCommandPalette));
+    let [recent, grouped] = rows(&app)[..] else { panic!("the command is listed twice") };
+    assert_eq!(recent, 0);
+    press_palette_target(&mut app, window_id, recent);
+    let release = pointer_target(&app, grouped);
+    app.release_command_palette_pointer(window_id, Some(release));
+    assert!(app.interaction.command_palette.is_open(), "another row is not the pressed one");
+    for index in [recent, grouped] {
+        press_palette_target(&mut app, window_id, index);
+        let release = pointer_target(&app, index);
+        app.release_command_palette_pointer(window_id, Some(release));
+        assert!(!app.interaction.command_palette.is_open(), "row {index} runs the command");
+        assert!(app.run_action(&Action::OpenCommandPalette));
+    }
 }
 
 /// Closing the host or changing attachment cannot send a captured click into another window.

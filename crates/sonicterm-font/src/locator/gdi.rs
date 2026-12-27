@@ -70,10 +70,7 @@ fn extract_raw_font_data(font: HFONT, name: &str) -> anyhow::Result<FontDataSour
         DeleteDC(hdc);
         let data = data?;
 
-        Ok(FontDataSource::Memory {
-            data: Arc::new(data.into_boxed_slice()),
-            name: name.to_string(),
-        })
+        Ok(FontDataSource::Memory { data: Arc::new(data.into()), name: name.to_string() })
     }
 }
 

@@ -118,7 +118,7 @@ Compatibility traits need not drive production, and this is not an unsafe-call a
 | `sonicterm-block-glyph` | Callers own returned CPU bitmap tiles; block geometry uses transient raster state, not a shared renderer or font-face owner. | `BlockKey`, `SizedBlockKey`, `block_sprite_with_cell_metrics`, and `glue::BlockRasterTile`; no first-party dependency, with preserved WezTerm attribution. |
 | `sonicterm-gpu` | `GpuRenderer` owns per-window surfaces, retained frame, pipelines, atlases, caches, software frame, and font stacks. `GpuSharedContext` shares wgpu-refcounted device/queue handles, not a second device. | `GpuRenderer::new`, `new_with_shared_context`, `render`, `render_snapshot_releasing`, `render_releasing`, `render_with_outcome`, `try_resize`, `retained_amounts`, and `live_renderer_count`; UI/grid types cross render-model. The retained report describes this instance, while the live count tracks lifecycle. CPU success is observable; wgpu success here is submit/present invocation. |
 | `sonicterm-app` | `App` owns live `WindowState` objects, warm renderers, routing, and resource coordination. Each window owns tabs/panes; each pane owns parser/PTY/image state. | `App`, `WindowState`, `PaneState`, `run_action_for_window`, and platform `Shell` wrappers; redraw borrows installed text without parser locks and probes visible images at draw time. Presented receipts are matched immediately; producers clear eligible rows outside redraw. Native workers do not resolve UI windows. |
-| `sonicterm-mac` | Binary startup retains logging/session guards, installs AppKit hooks, and hands event-loop ownership to `MacShell`. | `src/main.rs` and menu/open-document/drag modules; AppKit calls remain on the main thread, terminal behavior stays in shared app/IO crates. |
+| `sonicterm-mac` | Binary startup retains logging/session guards, installs AppKit hooks, and hands event-loop ownership to `MacShell`. | `src/main.rs`, `src/launch.rs` (launch options through the shared `launch_cli` grammar) and menu/open-document/drag modules; AppKit calls remain on the main thread, terminal behavior stays in shared app/IO crates. |
 | `sonicterm-windows` | Binary startup retains logging/session guards, installs Win32 menu/backdrop/OLE hooks, and runs `WindowsShell`. | `src/main.rs`, CLI and native GUI modules, and WiX assets; PTY/ConPTY process ownership remains in `sonicterm-io`. |
 | `sonicterm-linux` | Binary startup owns Linux capability normalization and packaged-font preflight, retains logging/session guards, then runs `LinuxShell`. | `src/main.rs` (launcher arguments through the shared `launch_cli` grammar) and package resources (terminal and open-script desktop entries, man page); the direct engine dependency serves font preflight, while X11/Wayland windows and terminal state remain app-owned. |
 | `sonicterm-mcp` | Each process owns one relay between its own stdio and one control-server connection; it holds no SonicTerm state and exits when either side closes. | Binary only: `--endpoint`, `--version`/`-V`, `--help`/`-h`, `--shell-integration zsh|bash` (prints the token-carrying OSC 133 integration), and the `SONICTERM_CONTROL`/`SONICTERM_PANE_ID` environment; a same-user peer check precedes any byte, and a default pane is never authorization. |
@@ -135,7 +135,7 @@ shell quoting, paste encoding, executable-name normalization, resource types, an
 
 **First-party dependencies:** none.
 
-**Read:** `src/{cell,action,glyph_key,geom,process_name,resource}.rs`, `src/traits/`.
+**Read:** `src/{cell,cluster_text,action,glyph_key,geom,process_name,resource}.rs`, `src/traits/`.
 
 `normalize_proc_name` gives process probes and tab-icon overrides the same key: a
 basename across both path separators, one login-shell prefix removed, ASCII
@@ -195,6 +195,10 @@ and line storage.
 
 **First-party dependencies:** `sonicterm-types`.
 
+`Line` stores a row flat, as packed text, as runs or as a trimmed prefix; `line_tail.rs`
+alone reaches that storage. `history.rs` packs cold rows and keeps the history totals.
+[Memory](Memory) gives the rules.
+
 `Grid::freeze_view` shares only the displayed rows. `GridView` retains their
 absolute coordinates and content stamps. Dirty stamps refer to live rows;
 scrollback slots cannot acknowledge hidden live content.
@@ -203,7 +207,7 @@ rows held only by views. Add its byte count once to the grid region totals,
 not once per view. `Grid::view_allocation_bytes` prices the next freeze under
 the same grid borrow; it does not reserve space for later writes.
 
-**Read:** `src/{grid,grid_view,line,hyperlink}.rs`.
+**Read:** `src/{grid,grid_view,history,line,line_tail,line_packed,hyperlink}.rs`.
 
 ### `sonicterm-vt`
 
@@ -218,7 +222,7 @@ and displayed OSC 8 links as `TerminalFacts`. Freeze the viewport and capture
 these facts under the same parser guard: a metadata change need not change the
 grid revision. A view does not retain the full link registry.
 
-**Read:** `src/{vt,vt_display}.rs`, `tests/autowrap/main.rs`,
+**Read:** `src/{vt,vt_stream,vt_display}.rs`, `tests/autowrap/main.rs`,
 `tests/control_sequences/main.rs`.
 
 ### `sonicterm-io`
@@ -233,7 +237,7 @@ from actual worker exit and joins.
 
 **First-party dependencies:** `sonicterm-types`.
 
-**Read:** `src/{pty,proc_info,proc_info_macos,fg_select,foreground_proc}.rs`.
+**Read:** `src/{pty,pty_gather,proc_info,proc_info_macos,fg_select,foreground_proc}.rs`.
 
 `fg_select` ranks macOS foreground candidates over an ordered batch snapshot;
 `proc_info_macos` owns exact-size native metadata and tty-descriptor reads. The
@@ -343,8 +347,10 @@ The palette separates metadata, presentation, and execution:
 **Read:** `src/{tabs,pane,command_palette,command_label,search,selection,copy_mode,ime,overlays,i18n}.rs`.
 
 `command_palette.rs` retains its state owner and public paths. Private siblings
-`command_palette_modes.rs`, `command_palette_presentation.rs`, and
-`command_palette_actions.rs` hold typed modes, cached phrases, and canonical actions.
+`command_palette_modes.rs`, `command_palette_presentation.rs`,
+`command_palette_list.rs` and `command_palette_actions.rs` hold typed modes, cached phrases,
+the list with its recent commands, headings and scrolling, and canonical actions.
+`overlays_palette.rs` lays the palette out and `ui_tokens_palette.rs` resolves its colors.
 
 ### `sonicterm-render-model`
 
@@ -484,7 +490,7 @@ returns in its `FrameOutcome`, with a presented frame's receipts. The
 `render_with_outcome` compatibility wrapper returns the outcome alone, and `render`
 maps it back to its `Result<()>`.
 
-**Read:** `src/{core,present,frame_plan,atlas_upload,row_quad_cache,chrome_text,cursor,color,software_frame,software_windows}.rs`.
+**Read:** `src/{core,present,frame_plan,atlas_upload,mapped_upload,row_quad_cache,chrome_text,cursor,color,software_frame,software_windows}.rs`.
 
 `core.rs` retains the renderer owner and public paths. Private `core_*` siblings own
 constructors, surface policy, settings, frame lifecycle and row emission. `core_assemble.rs`

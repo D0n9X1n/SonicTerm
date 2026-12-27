@@ -322,26 +322,31 @@ fn osc8_continuation_needs_blank_margins() {
     assert_eq!(hover_spans_after(30, 4, &before, 1, 3), [hover_span(1, 2, 6)]);
 }
 
-/// Path and URL detection on trimmed history rows resolve the generated targets with their exact
-/// cell spans, through the single-row lookups and the logical-line scan, as on flat rows.
+/// Path and URL detection on packed and on trimmed history rows resolve the generated targets with
+/// their exact cell spans, through the single-row lookups and the logical-line scan, as on flat rows.
 #[test]
-fn path_and_url_detection_read_trimmed_history_rows() {
-    let grid = grid_with_trimmed_history();
+fn path_and_url_detection_read_packed_and_trimmed_history_rows() {
+    let grid = grid_with_compact_history();
     assert_eq!(grid.scrollback_len(), 1_000);
-    assert!(grid.scrollback_trimmed_rows() >= 900, "precondition: history must be trimmed");
-    let first_history_line = TRIMMED_HISTORY_LINES - 23 - 1_000;
-    let mut checked = [0usize; 2];
+    let first_history_line = COMPACT_HISTORY_LINES - 23 - 1_000;
+    // URL and path rows, each counted packed and trimmed.
+    let mut checked = [[0usize; 2]; 2];
     for row in 0..1_000usize {
         let line = first_history_line + row;
         let history_row = grid.row_at_abs(row as u64).expect("history row");
-        assert!(history_row.is_trimmed(), "row {row} is stored trimmed");
+        let styled = compact_history_line_is_styled(line);
+        if matches!(line % 5, 2 | 3) {
+            let storage = history_row.storage();
+            assert_eq!(storage.is_trimmed(), styled, "row {row}");
+            assert!(!storage.is_flat() && !storage.is_cluster(), "row {row} is stored compactly");
+        }
         match line % 5 {
             2 => {
                 let url = format!("https://example.com/page{line}");
                 let found = target_at_row_cell(history_row, 10, PathStyle::Posix).expect("URL");
                 assert_eq!(found.matched.target, DetectedTarget::Uri(url.clone()));
                 assert_eq!((found.start_col, usize::from(found.end_col)), (4, 4 + url.len()));
-                checked[0] += 1;
+                checked[0][usize::from(styled)] += 1;
             }
             3 => {
                 let path = format!("./src/file{line}.rs");
@@ -359,7 +364,7 @@ fn path_and_url_detection_read_trimmed_history_rows() {
                 assert!(scan.candidates.iter().any(
                     |candidate| candidate.target == DetectedTarget::PathCandidate(path.clone())
                 ));
-                checked[1] += 1;
+                checked[1][usize::from(styled)] += 1;
             }
             _ => {
                 assert!(
@@ -369,7 +374,7 @@ fn path_and_url_detection_read_trimmed_history_rows() {
             }
         }
     }
-    assert_eq!(checked, [200, 200], "every URL and path row was checked");
+    assert_eq!(checked, [[100, 100], [100, 100]], "every URL and path row was checked");
 }
 
 /// Detection reads only the displayed frame: from every cell of every scrolled-back view over

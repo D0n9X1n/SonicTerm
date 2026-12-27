@@ -310,3 +310,42 @@ fn the_unix_account_home_is_the_passwd_home() {
     assert_eq!(account_home(), sonicterm_io::pty::passwd_home());
     assert!(account_home().is_some_and(|home| home.is_dir()));
 }
+
+/// macOS arguments are skipped only on macOS, only before the delimiter, and only in the shapes
+/// the system uses; a skipped argument never makes the smoke or a launch look combined.
+#[test]
+fn macos_skips_only_the_arguments_the_system_adds() {
+    let mac = |args: &[&str]| parse(CliDialect::MacOs, args);
+    assert_eq!(terminal(mac(&["-psn_0_12345"])), TerminalCli::default());
+    assert!(terminal(mac(&["-AppleLanguages", "(en)", "--hold"])).hold);
+    assert_eq!(
+        mac(&["-NSQuitAlwaysKeepsWindows", "NO", "--runtime-smoke"]),
+        Ok(LaunchCli::RuntimeSmoke)
+    );
+    // A default without a value does not swallow the delimiter.
+    let command = terminal(mac(&["-ApplePersistenceIgnoreState", "-e", "ls"])).command.unwrap();
+    assert_eq!(command.program, "ls");
+    for unknown in ["-psn", "-psn_", "-psn_x", "-NS", "-NSlower", "-Apple", "-apple", "-N"] {
+        assert_eq!(rule(mac(&[unknown])), UsageRule::UnknownOption, "{unknown}");
+    }
+    assert_eq!(rule(linux(&["-psn_0_12345"])), UsageRule::UnknownOption);
+}
+
+/// Launch Services starts an app in `/`, so a macOS command without `--dir` starts at home then,
+/// and in the current directory when a shell started it. A plain shell keeps its own default.
+#[test]
+fn a_macos_command_starts_in_the_callers_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let (cwd, home) = (root.path().join("work"), root.path().join("home"));
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let command = terminal(parse(CliDialect::MacOs, &["-e", "ls"]));
+    let start = |cli: &TerminalCli, from: PathBuf| {
+        let launch =
+            terminal_launch(cli.clone(), CliDialect::MacOs, Some(from), Some(home.clone()));
+        (launch.cwd, launch.cwd_source)
+    };
+    assert_eq!(start(&command, cwd.clone()), (Some(cwd.clone()), Some(CwdSource::Process)));
+    assert_eq!(start(&command, "/".into()), (Some(home.clone()), Some(CwdSource::Home)));
+    assert_eq!(start(&TerminalCli::default(), cwd), (None, None));
+}

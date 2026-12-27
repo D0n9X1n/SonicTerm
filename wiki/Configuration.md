@@ -97,7 +97,7 @@ For shaping and fallback details, see [Rendering and Fonts](Rendering-and-Fonts)
 
 **Font: Choose Family…** (`choose_font_family`) enumerates the installed
 monospace families on a worker thread the first time the picker opens and lists
-them in the palette, with the live family marked `✓`; typing filters them. Moving the highlight with the arrow keys applies the
+them in the palette, with the live family marked `✓` at the right; typing filters them. Moving the highlight with the arrow keys applies the
 highlighted family live to every window, Enter or a click keeps it for the session,
 and Escape or a click outside restores the family the picker opened with. Rows are
 drawn in the palette's own face; the terminal text previews the family. Before the
@@ -119,6 +119,9 @@ writes `[font] family` by the rule in [Saving current settings](#saving-current-
 | `warm_window_pool` | `1` | Target number of hidden child windows for fast tab tear-out. `0` disables the pool. Hardware rendering caps it at `5`; software rendering caps any nonzero value at `1`. On macOS, starting at `0` defers pressure monitoring until the pool is enabled. Setting `0` later keeps the existing monitor. Warnings pause refill; critical pressure releases unused spares. Refill can resume 30 seconds after maintenance processes a return to normal. The setting does not change. See [Memory](Memory). |
 
 `cols` and `rows` set startup size and the fallback when no usable source window exists.
+Such a window holds exactly that grid: once the fonts are measured, and while the window is still
+hidden, it is resized for the real cell size, the padding, the tab bar, the status line and the
+titlebar band. A grid larger than the screen has room for is cut down to it.
 New and torn-out windows inherit the initiating window's logical client size,
 including warm-pool adoption. Size is captured before deferred creation; later
 focus changes do not replace it. Maximized/fullscreen state is not inherited.
@@ -164,7 +167,7 @@ the byte budget before the row count. See [Memory](Memory).
 | `backdrop` | `"opaque"` | Accepts `opaque`, `mica`, `acrylic`, or `tabbed`. Windows applies the named DWM material on a best-effort basis. Linux normalizes every startup and explicit reload to `opaque`, warning once when another value is requested. macOS treats non-opaque values as alpha-capable windows; the Windows material names do not select a macOS material. |
 | `opacity` | `1.0` | Terminal background opacity, clamped to `0.0..=1.0`. |
 | `scrollbar` | `"auto"` | Accepts `auto`, `always`, or `never`. `always` is still hidden when there is no history to scroll. |
-| `panel_padding` | `2.0` | Inner padding for floating panels in logical pixels. Negative values act as `0`. |
+| `panel_padding` | `2.0` | Extra inner padding of the command palette in logical pixels, added to a base of 16. A small window can shrink the total to keep the selected row visible. Negative values act as `0`. |
 | `software_render_mode` | `"auto"` | `auto` degrades when the adapter is software-rendered, `force` always degrades, and `off` never degrades. |
 
 Software degradation lowers frame and animation cost. On Windows,

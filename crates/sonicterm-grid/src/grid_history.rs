@@ -31,9 +31,14 @@ impl Grid {
         self.scrollback.drain_front(count)
     }
 
-    /// Run one bounded cold-history pass after a parser batch, outside scroll and redraw.
-    pub fn compact_cold_history(&mut self) {
-        self.scrollback.compact_cold();
+    /// Run one bounded cold-history pass outside scroll and redraw. Return whether rows are left.
+    pub fn compact_cold_history(&mut self) -> bool {
+        self.scrollback.compact_cold()
+    }
+
+    /// Run the pass one parser batch may take, which is short while output floods.
+    pub fn compact_cold_history_after_output(&mut self) {
+        self.scrollback.compact_cold_after_output();
     }
 
     /// Number of rows currently stored in the scrollback buffer.
@@ -47,8 +52,8 @@ impl Grid {
         self.scrollback.iter().filter(|row| row.is_trimmed()).count()
     }
 
-    /// Row-storage buffers (`Vec<Cell>` or `Vec<Cluster>`) the scroll path created or grew since
-    /// this grid was built; attribute clones of the fill are not counted.
+    /// Row-storage buffers the scroll path created or grew since this grid was built. A packed row's
+    /// header, codes and palette count once together; attribute clones of the fill are not counted.
     #[doc(hidden)]
     pub fn row_storage_allocs(&self) -> u64 {
         self.row_storage_allocs

@@ -139,3 +139,10 @@ pub(super) fn destination_available_inner_size(
         work_height.saturating_sub(decoration_height).max(minimum.height),
     )
 }
+
+/// The largest inner size `window` can open at: its monitor's work area, less its frame.
+#[cfg(target_os = "windows")]
+pub(super) fn opening_available_inner_size(window: &Window) -> winit::dpi::PhysicalSize<u32> {
+    let scale = window.scale_factor();
+    destination_available_inner_size(window, scale, scale, winit::dpi::PhysicalSize::new(1, 1))
+}

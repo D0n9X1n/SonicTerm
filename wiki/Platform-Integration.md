@@ -300,7 +300,7 @@ uses an opaque window because the GDI presenter cannot composite transparency.
 ### CLI and shell-file registration
 
 `sonicterm-windows.exe` reads its arguments with `std::env::args_os()` through the
-launcher grammar it shares with Linux (`crates/sonicterm-app/src/launch_cli.rs`;
+launcher grammar it shares with Linux and macOS (`crates/sonicterm-app/src/launch_cli.rs`;
 see [Usage](Usage) for the options). It also accepts the windowless
 `--refresh-shell-associations` and the private `--tear-out-payload`, which keeps
 its last value when repeated and cannot be combined with any other mode.

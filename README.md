@@ -25,17 +25,31 @@
 ## Why SonicTerm
 
 - **Native, not a web page.** One small app per platform, every cell, glyph and overlay drawn on the GPU (Metal, D3D12, Vulkan), with a full software path on Windows when there is no GPU.
+- **Fast.** Best in 9 of 12 measurements against Ghostty, kitty, Alacritty and WezTerm on one Mac: it starts a program first, answers first and reads output fastest. [See the numbers](wiki/Performance-History.md).
 - **Built for agents.** Kitty, Sixel and iTerm2 images inline, Mermaid diagrams as pictures, agents in split panes, and an [MCP server](wiki/MCP-Server.md) that lets an agent drive the terminal.
 - **Modern comforts.** A command palette for every action, tabs you drag between windows, broadcast input, READONLY mode, and clickable file paths.
 - **Bounded memory.** Grids, images, captures and PTY queues each keep their own limits; **Memory Usage** opens a copyable report of what each subsystem holds.
 - **Config is just files.** Plain TOML in `~/.sonicterm`, thirteen light and dark themes previewed live, no preferences pane.
+
+## How fast
+
+| Median on an Apple M3 Pro | SonicTerm | Ghostty | kitty | Alacritty | WezTerm |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Start to program running | **150 ms** | 282 ms | 439 ms | 262 ms | 190 ms |
+| Reply to a program, p99 | **0.18 ms** | 0.26 ms | 0.54 ms | 0.57 ms | 4.7 ms |
+| Plain text output | **260 MiB/s** | 239 MiB/s | 104 MiB/s | 121 MiB/s | 35 MiB/s |
+| Colored output | **232 MiB/s** | 174 MiB/s | 99 MiB/s | 136 MiB/s | 49 MiB/s |
+| CPU per MiB of output | 8.2 ms | 10.5 ms | 10.5 ms | **8.1 ms** | 37.9 ms |
+| Memory after 80 MiB of output | **91 MiB** | 193 MiB | 250 MiB | 105 MiB | 263 MiB |
+
+Same bytes, grid and font for every terminal; SonicTerm ran on its own after the others. The full table, the three rows SonicTerm does not win and how it was measured are on the [Performance](wiki/Performance-History.md) page.
 
 ## A closer look
 
 <table>
   <tr>
     <td width="50%"><a href="assets/screenshots/split-panes.png"><img src="assets/screenshots/split-panes.png" alt="SonicTerm with Claude Code, a Copilot review and btop in three split panes" width="100%"/></a><br/><sub><b>Split panes</b> — an agent, a reviewer and btop, each with its own PTY.</sub></td>
-    <td width="50%"><a href="assets/screenshots/command-palette.png"><img src="assets/screenshots/command-palette.png" alt="SonicTerm command palette filtered to pane commands over a split-pane session" width="100%"/></a><br/><sub><b>Command palette</b> — every action, with the shortcut your keymap binds.</sub></td>
+    <td width="50%"><a href="assets/screenshots/command-palette.png"><img src="assets/screenshots/command-palette.png" alt="SonicTerm command palette with recent commands first, then commands grouped under small headings, each with its shortcut at the right" width="100%"/></a><br/><sub><b>Command palette</b> — every action, with the shortcut your keymap binds.</sub></td>
   </tr>
   <tr>
     <td width="50%"><a href="assets/screenshots/themes.png"><img src="assets/screenshots/themes.png" alt="The same Rust source in SonicTerm under Tokyo Night, Catppuccin Mocha, Gruvbox Dark Hard and Nord" width="100%"/></a><br/><sub><b>Thirteen themes</b> — preview each live; every window repaints at once.</sub></td>
@@ -73,7 +87,7 @@ Inside tmux, add `set -g allow-passthrough on` and start Claude Code with mermai
 
 ## Documentation
 
-[Usage](wiki/Usage.md) · [Configuration](wiki/Configuration.md) · [Keybindings](wiki/Keybindings.md) · [Themes](wiki/Themes.md) · [Multiplexers](wiki/Terminal-Multiplexers.md) · [MCP server](wiki/MCP-Server.md) · [Logging](wiki/Logging.md) · [Packaging](wiki/Packaging.md) — also in [简体中文](wiki/Home-zh-CN.md).
+[Usage](wiki/Usage.md) · [Performance](wiki/Performance-History.md) · [Configuration](wiki/Configuration.md) · [Keybindings](wiki/Keybindings.md) · [Themes](wiki/Themes.md) · [Multiplexers](wiki/Terminal-Multiplexers.md) · [MCP server](wiki/MCP-Server.md) · [Logging](wiki/Logging.md) · [Packaging](wiki/Packaging.md) — also in [简体中文](wiki/Home-zh-CN.md).
 
 ## Thanks, WezTerm
 

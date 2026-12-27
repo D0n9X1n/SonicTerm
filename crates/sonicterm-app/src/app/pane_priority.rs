@@ -39,6 +39,11 @@ pub(super) struct PanePriority {
     /// Only a sole, unambiguous held route may renew a press. Never retain the key itself.
     press: Option<(u64, u64, u64)>,
     last_attempt: Option<Instant>,
+    /// How far an admitted early timer-paced attempt runs ahead of the streaming slot it takes.
+    claimed_lead: Option<Duration>,
+    /// The slot the last early timer-paced frame used up: its end plus that lead. Pacing counts from
+    /// it, so the frame moves a scheduled one forward instead of adding one.
+    pub(super) borrowed_slot: Option<Instant>,
 }
 
 // Diagnostics expose neither the expected edit width nor viewport coordinates.
@@ -253,8 +258,8 @@ impl App {
     }
 
     /// Identify the sole live source, even for IME and media edits that cannot bypass pacing. Its
-    /// worker publishes the next output at once on either renderer; only hardware may also draw
-    /// ahead of pacing, which [`Self::input_demand`] decides.
+    /// worker publishes the next output at once; drawing it ahead of pacing needs the verified
+    /// edit [`Self::input_demand`] captures.
     pub(super) fn input_source(&self, owner: WindowId, pane_id: u64) -> Option<&PaneState> {
         if self.registry.frontmost_window != Some(owner) || !self.priority_terminal(owner) {
             // When: owner is not the foreground terminal, its output waits for quiet as usual.
@@ -280,9 +285,8 @@ impl App {
     ) -> Option<Demand> {
         let window = self.registry.windows.get(&owner)?;
         let tab = window.tab_states.get(window.tabs.active_index())?;
-        if self.software_render_degrade || pane.inline_images.has_images() {
-            // When: software_render_degrade paces every attempt, or inline_images may cover the
-            // edit, leave this input on ordinary pacing.
+        if pane.inline_images.has_images() {
+            // When: inline_images may cover the edit, leave this input on ordinary pacing.
             return None;
         }
         let request = pane.live_demand()?;
@@ -325,7 +329,7 @@ impl WindowState {
 
     /// Supersede the hint even for accepted controls or stale projections, but never on refusal.
     /// `source` is the pane whose next output its worker publishes at once. Repeats of the key keep
-    /// that ownership without a verified edit, which software rendering never has.
+    /// that ownership even without a verified edit.
     pub(super) fn accepted_source(
         &mut self,
         source: Option<u64>,
@@ -346,14 +350,21 @@ impl WindowState {
 
     /// Validate the accepted source independently of whether its edit is installed yet.
     pub(super) fn priority_source(&self, now: Instant) -> Option<(&Demand, &PaneState)> {
+        self.current_source().filter(|(demand, _)| {
+            now.checked_duration_since(demand.accepted_at)
+                .is_some_and(|age| age < SYNC_OUTPUT_TIMEOUT)
+        })
+    }
+
+    /// The pending edit while its original tab, pane and request still stand, whatever its age.
+    fn current_source(&self) -> Option<(&Demand, &PaneState)> {
         let demand = self.redraw.priority.pending.as_ref()?;
         let tab = self.tab_states.get(self.tabs.active_index())?;
-        if now.checked_duration_since(demand.accepted_at)? >= SYNC_OUTPUT_TIMEOUT
-            || self.tabs.activation() != demand.activation
+        if self.tabs.activation() != demand.activation
             || tab.active_pane != demand.pane_id
             || tab.tree.revision() != demand.tree_revision
         {
-            // When: demand expired or lost its original activation, returning to the pane cannot revive it.
+            // When: demand lost its original activation, returning to the pane cannot revive it.
             return None;
         }
         let pane = self.panes.get(&demand.pane_id)?;
@@ -366,6 +377,54 @@ impl WindowState {
             .priority
             .last_attempt
             .is_none_or(|last| now.saturating_duration_since(last) >= period)
+    }
+
+    /// Whether the timer paces this window's streaming: always in software, and on hardware when
+    /// no display link is installed. An early echo then takes the next slot instead of adding one.
+    pub(super) fn timer_paced(&self, software: bool) -> bool {
+        software || self.display_link.source.is_none()
+    }
+
+    /// When an installed echo may first be admitted ahead of a timer-paced streaming slot: at once,
+    /// or one period after the last early attempt. Higher gates keep their own deadlines. An
+    /// expired edit still wakes once, so that admission can drop it.
+    pub(super) fn early_echo_at(&self, period: Duration, software: bool) -> Option<Instant> {
+        if !self.timer_paced(software)
+            || self.redraw.timeout_pending
+            || self.retry_not_before.is_some()
+            || self.redraw.sync_hold()
+        {
+            // When: timer_paced is false, or timeout_pending, retry_not_before or sync_hold refuses
+            // the frame, the edit has no say.
+            return None;
+        }
+        let (demand, pane) = self.current_source()?;
+        demand.ready(pane, RedrawCandidate::Installed).then(|| {
+            self.redraw.priority.last_attempt.map_or(self.last_render, |last| last + period)
+        })
+    }
+
+    /// Record how far the admitted attempt leads its slot at `now`, given when that slot is due;
+    /// an ordinary attempt passes `None` and takes no slot.
+    pub(super) fn claim_slot(&mut self, now: Instant, early_due: Option<Instant>) {
+        self.redraw.priority.claimed_lead = early_due.map(|due| due.saturating_duration_since(now));
+    }
+
+    /// Charge the claimed lead once its frame reaches the screen. Any other outcome leaves pacing
+    /// to the attempt clock, so a retry never waits for a slot no frame used.
+    pub(super) fn settle_slot(&mut self, outcome: super::redraw::FrameSettlement, at: Instant) {
+        use super::redraw::FrameSettlement;
+        let shown = matches!(outcome, FrameSettlement::Presented | FrameSettlement::Cached);
+        let state = &mut self.redraw.priority;
+        if let Some(lead) = state.claimed_lead.take() {
+            // A frame can outlast a period. Counting the next early attempt from its end keeps the
+            // borrowed time below two periods.
+            state.last_attempt = Some(at);
+            state.borrowed_slot = shown.then(|| at + lead);
+        } else if !shown && outcome != FrameSettlement::Settled {
+            // When: outcome owes a retry, a slot charged earlier must not outlast the retry's own wake.
+            state.borrowed_slot = None;
+        }
     }
 
     /// An admitted candidate consumes its demand even on failure or a normally paced attempt.

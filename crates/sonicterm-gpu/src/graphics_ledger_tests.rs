@@ -353,9 +353,12 @@ fn hook_violations(sources: [&str; 5]) -> Vec<String> {
     let attach = pipeline
         .find("fn attach_graphics_ledger")
         .and_then(|offset| function_body(pipeline, offset));
-    for record in
-        ["PresentUniform", "self.record_vertex_request();", "self.record_index_request();"]
-    {
+    for record in [
+        "self.record_uniform_request();",
+        "self.record_vertex_request();",
+        "self.record_index_request();",
+        "self.record_ring();",
+    ] {
         require(attach.is_some_and(|body| body.contains(record)), "attach reports its buffers");
     }
     // The drop logs its teardown record, then releases the ledger.
@@ -423,8 +426,15 @@ fn hook_violations(sources: [&str; 5]) -> Vec<String> {
         "self.index_buf = ",
         "record_index_request()",
     );
-    if vertices < 2 || indices < 2 {
-        violations.push(format!("present buffer installs {vertices}/{indices}, expected 2+"));
+    let uniforms = check_installs_record(
+        &mut violations,
+        "wezterm_pipeline.rs",
+        pipeline,
+        "self.uniform_buf = ",
+        "record_uniform_request()",
+    );
+    if vertices < 2 || indices < 2 || uniforms < 1 {
+        violations.push(format!("present installs {vertices}/{indices}/{uniforms}, too few"));
     }
     violations
 }
@@ -470,7 +480,7 @@ const PINNED_HOOKS: [(usize, &str, &str); 26] = [
     (2, "fn commit_rebind(", "self.record_image_atlas_request();"),
     (3, "fn rebuild_glyph_upload_if_needed(", "self.record_glyph_atlas_request();"),
     (3, "fn rebuild_image_upload_if_needed(", "self.record_image_atlas_request();"),
-    (4, "fn attach_graphics_ledger(", "crate::graphics_ledger::GraphicsSlot::PresentUniform,"),
+    (4, "fn attach_graphics_ledger(", "self.record_uniform_request();"),
     (4, "fn recreate_buffers(", "self.record_vertex_request();"),
     (4, "fn recreate_buffers(", "self.record_index_request();"),
     (4, "fn ensure_capacity(", "self.record_vertex_request();"),

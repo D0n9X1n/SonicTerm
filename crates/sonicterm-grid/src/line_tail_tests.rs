@@ -8,8 +8,8 @@ fn plain(character: char) -> Cell {
     Cell::plain(character, Color::Default, Color::Default, CellFlags::empty())
 }
 
-/// Cells compared while a row of `text_columns` characters scrolls into history.
-fn eject_comparisons(cols: u16, text_columns: usize) -> usize {
+/// Cells compared while a row of `text_columns` characters in `color` scrolls into history.
+fn eject_comparisons(cols: u16, text_columns: usize, color: Color) -> usize {
     let mut grid = Grid::new(cols, 2);
     let mut comparisons = 0;
     // The first scrolls eject the initial rows; the last one ejects a row that was recycled.
@@ -17,7 +17,7 @@ fn eject_comparisons(cols: u16, text_columns: usize) -> usize {
         grid.carriage_return();
         for index in 0..text_columns {
             let character = char::from(b'a' + (index % 26) as u8);
-            grid.put_char(character, Color::Default, Color::Default, CellFlags::empty());
+            grid.put_char(character, color, Color::Default, CellFlags::empty());
         }
         grid.goto(1, 0);
         FILL_COMPARISONS.set(0);
@@ -27,16 +27,22 @@ fn eject_comparisons(cols: u16, text_columns: usize) -> usize {
     }
     let ejected = grid.scrollback_iter().last().unwrap();
     assert_eq!(ejected.iter().filter(|cell| cell.ch != ' ').count(), text_columns);
+    assert_eq!(ejected.packed(), color == Color::Default);
     comparisons
 }
 
-/// A row leaving the screen is read as far as its text, however wide the window is.
+/// A row leaving the screen is read as far as its text, however wide the window is, whether it packs
+/// or is trimmed.
 #[test]
 fn an_eject_reads_text_columns_not_the_window_width() {
-    for text_columns in [1, 5, 40] {
-        let narrow = eject_comparisons(125, text_columns);
-        let wide = eject_comparisons(4096, text_columns);
-        assert_eq!(narrow, wide, "{text_columns} text columns");
+    let colors = [Color::Default, Color::Indexed(2)];
+    for (text_columns, color) in
+        [1, 5, 40].into_iter().flat_map(|text| colors.map(|color| (text, color)))
+    {
+        let narrow = eject_comparisons(125, text_columns, color);
+        let wide = eject_comparisons(4096, text_columns, color);
+        assert_eq!(narrow, wide, "{text_columns} text columns in {color:?}");
+        assert!(narrow >= text_columns.min(2), "the scan is counted");
         // The tail is remembered to a step, and pricing a run encoding reads a few more cells.
         assert!(
             narrow <= text_columns + TAIL_STEP_COLUMNS + 8,
@@ -205,7 +211,10 @@ fn compaction_after_any_edits_equals_the_full_scan() {
                 assert_eq!(shown.0.storage(), shown.1.storage(), "{context}: snapshot form");
                 let marks = |line: &Line| (line.content_seq(), line.soft_wrapped_from_previous());
                 assert_eq!(marks(&shown.0), marks(&kept), "{context}: stamp and wrap mark");
-                let released = (kept.compact_for_history(), scanned.compact_for_history());
+                let compact = |line: &mut Line| {
+                    line.compact_for_history(&mut None).map(|ejected| ejected.cells)
+                };
+                let released = (compact(&mut kept), compact(&mut scanned));
                 assert_eq!(released.0, released.1, "{context}: released cells");
                 assert_eq!(kept.storage(), scanned.storage(), "{context}: stored form");
             }

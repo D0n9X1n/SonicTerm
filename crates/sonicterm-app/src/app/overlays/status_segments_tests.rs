@@ -27,6 +27,12 @@ fn label(app: &App, id: Seg) -> String {
     rows.iter().find(|row| row.kind == Kind::Segment(id)).map(|row| row.label.clone()).unwrap()
 }
 
+/// The dim note at the right of `id`'s row.
+fn note(app: &App, id: Seg) -> String {
+    let rows = app.interaction.command_palette.status_segment_rows();
+    rows.iter().find(|row| row.kind == Kind::Segment(id)).map(|row| row.note.clone()).unwrap()
+}
+
 #[test]
 fn the_checklist_lists_every_implemented_segment_grouped_in_catalog_order() {
     // Toggles first, then one heading per group that has an implemented segment, in catalog
@@ -65,7 +71,8 @@ fn the_checklist_lists_every_implemented_segment_grouped_in_catalog_order() {
     );
     let mem_side = app.current_status_line().segment(Seg::Mem).map(|segment| segment.side);
     assert_eq!(mem_side, Some(StatusSide::Right), "the developer preset shows mem on the right");
-    assert_eq!(label(&app, Seg::Mem), "✓ Mem — right");
+    assert_eq!(label(&app, Seg::Mem), "✓ Mem");
+    assert_eq!(note(&app, Seg::Mem), "right");
     assert_eq!(
         app.interaction.palette_attached_window,
         Some(child),
@@ -171,12 +178,12 @@ fn sensitive_rows_stay_listed_and_toggleable_while_hidden() {
             })
             .expect("the catalog has a sensitive segment");
         app.open_status_segments(Some(child), Some(sensitive));
-        assert!(label(&app, sensitive).ends_with(tag), "{locale}: {}", label(&app, sensitive));
+        assert!(note(&app, sensitive).ends_with(tag), "{locale}: {}", note(&app, sensitive));
         let shown = |app: &mut App| app.current_status_line().segment(sensitive).is_some();
         let before = shown(&mut app);
         app.command_palette_handle_logical_key(&Key::Named(NamedKey::Enter));
         assert_ne!(shown(&mut app), before, "{locale}: the hidden row still toggles");
-        assert!(label(&app, sensitive).ends_with(tag), "{locale}");
+        assert!(note(&app, sensitive).ends_with(tag), "{locale}");
     }
 }
 

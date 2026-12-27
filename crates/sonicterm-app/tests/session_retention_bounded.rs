@@ -12,8 +12,9 @@
 //! The seams do not all have the same contract, and asserting one blanket
 //! "everything converges" claim over them is wrong:
 //!
-//! * **Grid** reaches a true steady state. Once scrollback is full, evicting
-//!   one row per new row holds it flat forever.
+//! * **Grid** reaches a true steady state. Once scrollback is full, a new row
+//!   takes the evicted one's buffers, which can leave a short row a little
+//!   spare. That spare is bounded, and the figure is flat once buffers settle.
 //! * **Hyperlinks** grow monotonically until their cap. Links in retained
 //!   scrollback are still reachable by scrolling back to them, so freeing one
 //!   early would break a link the user can still see. Growth stops at the cap,
@@ -33,8 +34,12 @@ use sonicterm_vt::vt::Parser;
 
 const SCROLLBACK_ROWS: usize = 5_000;
 const LINES_PER_ROUND: usize = 40;
-/// Round at which scrollback is full and the grid seam must stop growing.
+/// Round at which scrollback is full, so the grid seam can only gain spare buffer space.
 const PLATEAU_ROUND: usize = SCROLLBACK_ROWS / LINES_PER_ROUND;
+/// Round by which every history buffer has held this session's longest line.
+const SETTLED_ROUND: usize = PLATEAU_ROUND * 20;
+/// Bytes one short row may keep spare in a longer row's buffers.
+const SPARE_ROW_BYTES: usize = 72;
 
 /// Roughly one screenful of mixed shell output, repeated to simulate a session.
 fn write_session_burst(parser: &mut Parser, round: usize) {
@@ -69,17 +74,14 @@ fn measure(pane: &PaneState) -> PaneRetention {
 
 /// Cells reach a true steady state once scrollback is full.
 ///
-/// This is the seam that dominates a pane's footprint — ~14.5 MiB here against
-/// a few hundred KiB for everything else — so it is the one whose flatness
-/// determines whether a long session is bounded. Scrollback eviction must hold
-/// it exactly level: one row in, one row out.
+/// This is the seam that dominates a pane's footprint, so it is the one whose
+/// flatness determines whether a long session is bounded. Eviction hands its
+/// buffers to the arriving row: what a short row leaves spare in them must stay
+/// under a fixed amount per row, and once every buffer has held the longest line
+/// the figure must be exactly level, one row in and one row out.
 #[test]
 fn the_grid_seam_plateaus_once_scrollback_is_full() {
     let pane = pane();
-
-    for round in 0..PLATEAU_ROUND {
-        write_session_burst(&mut pane.parser.lock(), round);
-    }
     // Sum the three grid regions: the property under test is that grid
     // storage as a whole plateaus, and splitting it by region for attribution
     // must not change that.
@@ -87,18 +89,23 @@ fn the_grid_seam_plateaus_once_scrollback_is_full() {
         let retention = measure(pane);
         retention.grid_visible.bytes + retention.grid_history.bytes + retention.grid_alternate.bytes
     };
-    let at_plateau = grid_bytes(&pane);
-
-    // Three times as much work again after the plateau.
-    for round in PLATEAU_ROUND..PLATEAU_ROUND * 4 {
-        write_session_burst(&mut pane.parser.lock(), round);
-    }
-    let after = grid_bytes(&pane);
-
+    let work = |rounds: std::ops::Range<usize>| {
+        for round in rounds {
+            write_session_burst(&mut pane.parser.lock(), round);
+        }
+        grid_bytes(&pane)
+    };
+    let when_full = work(0..PLATEAU_ROUND);
+    let settled = work(PLATEAU_ROUND..SETTLED_ROUND);
+    assert!(
+        settled <= when_full + SCROLLBACK_ROWS * SPARE_ROW_BYTES,
+        "reused buffers keep too much: {when_full} when full, {settled} once settled"
+    );
+    let after = work(SETTLED_ROUND..SETTLED_ROUND + PLATEAU_ROUND * 3);
     assert_eq!(
-        after, at_plateau,
-        "the grid seam must stay exactly flat once scrollback is full: \
-         {at_plateau} at round {PLATEAU_ROUND}, {after} after three times more work"
+        after, settled,
+        "the grid seam must stay exactly flat once its buffers settled: \
+         {settled} at round {SETTLED_ROUND}, {after} after three more turns of history"
     );
     assert_eq!(
         pane.parser.lock().grid().scrollback_len(),

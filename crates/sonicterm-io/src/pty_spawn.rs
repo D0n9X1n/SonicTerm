@@ -192,7 +192,13 @@ impl PtyHandle {
         #[cfg(not(unix))]
         let unix_session_id = None;
         let completion = PtyCompletion::new();
-        let (mut reader, reader_permit) = NativeValue::new(master.try_clone_reader()?);
+        #[cfg(unix)]
+        let arrival = diagnostic_timestamps.then(super::pty_reader::ArrivalTime::default);
+        #[cfg(unix)]
+        let source = super::gather::GatherReader::of(&*master, arrival.clone())?;
+        #[cfg(not(unix))]
+        let source = master.try_clone_reader()?;
+        let (mut reader, reader_permit) = NativeValue::new(source);
         reader.phase = Some((completion.clone(), READER_PHASE));
         #[cfg(windows)]
         let (mut drain_reader, drain_permit) = NativeValue::new(master.try_clone_reader()?);
@@ -232,12 +238,16 @@ impl PtyHandle {
 
         // Reader thread: pty -> out_rx.
         let output_meter = Arc::new(QueuedOutputMeter::default());
+        #[cfg(unix)]
+        let stamp = arrival.map_or(ReadStamp::Off, ReadStamp::Arrived);
+        #[cfg(not(unix))]
+        let stamp = if diagnostic_timestamps { ReadStamp::Returned } else { ReadStamp::Off };
         let reader_thread = spawn_reader_thread(
             Box::new(reader),
             out_tx,
             reader_cancel_rx,
             output_meter.clone(),
-            diagnostic_timestamps,
+            stamp,
         );
         // Writer thread: in_rx -> pty.
         let queued_input_bytes = Arc::new(AtomicUsize::new(0));

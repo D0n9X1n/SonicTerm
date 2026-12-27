@@ -83,7 +83,7 @@ fn about_entry_identity_and_availability_are_ui_only() {
     });
     assert_eq!(palette.current(), Some(&PaletteEntry::About));
     assert_eq!(palette.disabled_reason_for_visible_index(0), None);
-    assert_eq!(palette.detail_for_visible_index(0).as_deref(), Some("Settings"));
+    assert_eq!(palette.note_for_visible_index(0), None, "an available command needs no note");
 }
 
 /// Pointer highlighting validates display indices without bypassing disabled commands or other picker modes.
@@ -98,10 +98,14 @@ fn pointer_selection_is_bounded_and_preserves_command_availability() {
     assert!(!palette.select_visible_index(usize::MAX));
     assert_eq!(palette.selected(), 0);
     palette.set_query("");
-    palette.set_visible_rows(2);
+    palette.set_list_height(2 * ROW_HEIGHT);
     let last = palette.len() - 1;
     assert!(palette.select_visible_index(last));
-    assert_eq!(palette.scroll_offset(), last - 1);
+    assert_eq!(
+        palette.scroll_offset() + palette.list_height(),
+        palette.content_height(),
+        "the last row ends the visible part"
+    );
     palette.start_rename_tab("literal title");
     assert!(!palette.select_visible_index(0));
     assert_eq!(palette.query(), "literal title");
@@ -145,12 +149,13 @@ fn tab_selector_keeps_only_live_targets_reachable_by_arrows() {
         ..CommandContext::default()
     });
     palette.open_tabs();
-    palette.set_visible_rows(3);
+    palette.set_list_height(3 * ROW_HEIGHT);
     assert_eq!(palette.len(), tabs.len());
     for tab in tabs.tabs() {
         assert!(matches!(palette.current(), Some(PaletteEntry::Tab { id, .. }) if *id == tab.id));
-        assert!(palette.selected() >= palette.scroll_offset());
-        assert!(palette.selected() < palette.scroll_offset() + 3);
+        let top = palette.selected() * ROW_HEIGHT;
+        assert!(top >= palette.scroll_offset());
+        assert!(top + ROW_HEIGHT <= palette.scroll_offset() + 3 * ROW_HEIGHT);
         palette.move_selection_down();
     }
     assert_eq!(palette.selected(), 0);
@@ -190,7 +195,7 @@ fn go_to_tab_tracks_identity_instead_of_title_or_position() {
     palette.set_tabs(&tabs, &translator("en"));
     palette.open();
     palette.set_query("Go to Tab");
-    palette.set_visible_rows(1);
+    palette.set_list_height(ROW_HEIGHT);
     assert_eq!(
         palette.visible().iter().filter(|entry| matches!(entry, PaletteEntry::Tab { .. })).count(),
         2
@@ -586,7 +591,7 @@ fn palette_core_text_edits_refilter_and_preserve_unicode_suffixes() {
 fn palette_selection_movement_keeps_filtered_rows_and_highlight() {
     let mut palette = CommandPalette::new();
     palette.open();
-    palette.set_visible_rows(3);
+    palette.set_list_height(3 * ROW_HEIGHT);
     palette.set_query("tab");
     palette.move_selection_down();
     palette.move_selection_down();

@@ -14,14 +14,18 @@ mod windows_os;
 #[path = "window_setup/titlebar.rs"]
 pub(crate) mod titlebar;
 
-#[cfg(not(target_os = "windows"))]
-use unix::destination_available_inner_size;
+#[path = "window_setup/opening.rs"]
+mod opening;
+pub(super) use opening::{configured_grid, configured_window_request};
+
 #[cfg(not(target_os = "windows"))]
 pub use unix::install_native_window_background;
-#[cfg(target_os = "windows")]
-use windows_os::destination_available_inner_size;
+#[cfg(not(target_os = "windows"))]
+use unix::{destination_available_inner_size, opening_available_inner_size};
 #[cfg(target_os = "windows")]
 pub use windows_os::install_native_window_background;
+#[cfg(target_os = "windows")]
+use windows_os::{destination_available_inner_size, opening_available_inner_size};
 
 /// `attrs` for a window with titlebar `mode`: every window-creation site passes through here, so
 /// terminal windows get the configured titlebar and report windows pass
@@ -161,19 +165,23 @@ pub fn with_backdrop_transparency(
     }
 }
 
+/// How large a new window opens.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct WindowRequest {
+    /// The size to create the native window at: an existing window's own size, or an estimate.
     pub(super) inner_size: winit::dpi::LogicalSize<f64>,
+    /// The columns and rows the window must hold once its fonts are measured; `None` keeps
+    /// `inner_size`, which another window lent.
+    pub(super) grid: Option<(u16, u16)>,
 }
 
+/// The logical size to create a configured window at, before any font is measured. It assumes a
+/// cell width, so [`App::fit_opening_window`] corrects it.
 pub(super) fn configured_window_size(
     config: &Config,
     tab_bar_visible: bool,
 ) -> winit::dpi::LogicalSize<f64> {
-    let (cols, rows) = sonicterm_grid::grid::bounded_grid_size(
-        u64::from(config.window.cols),
-        u64::from(config.window.rows),
-    );
+    let (cols, rows) = configured_grid(config);
     let width = f32::from(cols) * 9.0 + config.window.padding_left + config.window.padding_right;
     let height = f32::from(rows) * config.font.size * config.font.line_height
         + config.window.padding_top
@@ -223,24 +231,6 @@ pub(super) fn inherited_window_size(
         return None;
     }
     Some(physical.to_logical(scale))
-}
-
-pub(super) fn apply_window_request(
-    window: &Window,
-    renderer: &mut GpuRenderer,
-    request: WindowRequest,
-) -> bool {
-    let minimum = refresh_dpi_minimum(window, renderer);
-    let desired = request.inner_size.to_physical::<u32>(window.scale_factor());
-    let desired = winit::dpi::PhysicalSize::new(
-        desired.width.max(minimum.width),
-        desired.height.max(minimum.height),
-    );
-    // An asynchronous request leaves the current extent authoritative until Resized supplies the accepted dimensions.
-    let actual = window.request_inner_size(desired).unwrap_or_else(|| window.inner_size());
-    // A requested window presents its first frame, which no synchronized hold can keep back.
-    renderer.try_resize_outcome(actual.width, actual.height)
-        != sonicterm_gpu::core::ResizeOutcome::Rejected
 }
 
 /// Compute the physical inner-window floor that preserves a 30×10 terminal grid.

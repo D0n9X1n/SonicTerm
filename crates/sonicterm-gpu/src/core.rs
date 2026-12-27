@@ -120,9 +120,8 @@ use sonicterm_render_model::boundary::ui::{
     ime::{preedit_has_visible_ink, ImeState},
     overlays::{
         search_bar_label, NotificationBubble, NotificationBubbleLayout, NotificationLevel,
-        PaletteLayout, SearchBarLayout, PALETTE_BORDER, PALETTE_PANEL_RADIUS, PALETTE_QUERY_RADIUS,
-        PALETTE_ROW_RADIUS, SEARCH_BAR_HEIGHT, SEARCH_BAR_ICON_GAP, SEARCH_BAR_PAD_LEFT,
-        SEARCH_BAR_PAD_RIGHT,
+        PaletteLayout, SearchBarLayout, SEARCH_BAR_HEIGHT, SEARCH_BAR_ICON_GAP,
+        SEARCH_BAR_PAD_LEFT, SEARCH_BAR_PAD_RIGHT,
     },
     pane::{Rect as PaneRect, SplitAxis, SplitterRect},
     search::SearchState,
@@ -693,7 +692,6 @@ mod overlay_geometry;
 use overlay_geometry::conservative_badge_text_width;
 use overlay_geometry::estimate_badge_text_width;
 use overlay_geometry::notification_layout_below;
-use overlay_geometry::palette_detail_positions;
 pub(crate) use overlay_geometry::palette_footer_font_size;
 use overlay_geometry::preedit_bg_rect;
 use overlay_geometry::preedit_caret_advance;
@@ -704,7 +702,6 @@ use overlay_geometry::search_bar_layout_below;
 use overlay_geometry::splitter_color_from_theme;
 pub use overlay_geometry::SurfaceAppearance;
 use overlay_geometry::NOTIFICATION_CLOSE_ICON;
-use overlay_geometry::PALETTE_FOOTER_INSET_X;
 use overlay_geometry::READ_ONLY_BADGE_BASELINE_NUDGE_Y;
 use overlay_geometry::READ_ONLY_BADGE_ICON;
 use overlay_geometry::READ_ONLY_BADGE_LABEL;

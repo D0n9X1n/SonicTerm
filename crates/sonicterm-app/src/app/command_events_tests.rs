@@ -98,13 +98,13 @@ fn a_quiet_desktop_expires_done_chrome_exactly_once() {
 #[test]
 fn both_desktop_spawn_paths_attach_the_signal_before_the_worker_clones_it() {
     // A worker without its pane's signal would strand commands behind the empty check.
-    for (source, start) in [
-        (include_str!("spawn_pane.rs"), "spawn_pane_workers(pane_id, &state"),
-        (include_str!("child_tabs.rs"), "super::spawn_pane::spawn_pane_workers("),
-    ] {
-        let before = source.split_once(start).expect("worker startup").0;
-        assert!(before.contains(".command_pending = self.command_signal();"));
-    }
+    const ATTACH: &str = ".command_pending = self.command_signal();";
+    let child = include_str!("child_tabs.rs");
+    let before = child.split_once("super::spawn_pane::spawn_pane_workers(").expect("worker").0;
+    assert!(before.contains(ATTACH));
+    let main = include_str!("spawn_pane.rs");
+    assert!(main.split_once("fn start_pane_program(").unwrap().1.contains(ATTACH));
+    crate::app::source_scan_support::assert_main_pane_starts_its_worker_last();
 }
 
 #[test]

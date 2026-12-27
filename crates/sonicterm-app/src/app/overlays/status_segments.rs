@@ -100,7 +100,12 @@ impl App {
             .is_some_and(|renderer| renderer.window_band().integrated);
         let shown = self.current_status_line();
         let check = |on: bool| if on { "✓ " } else { "  " };
-        let row = |kind, label: String, name: String| StatusSegmentRow { kind, label, name };
+        let row = |kind, label: String, name: String| StatusSegmentRow {
+            kind,
+            label,
+            note: String::new(),
+            name,
+        };
         let mut rows = vec![
             row(
                 StatusSegmentRowKind::ShowStrip,
@@ -143,25 +148,27 @@ impl App {
             for id in ids {
                 let name = self.i18n.translate(&name_key(id));
                 let side = shown.segment(id).map(|segment| segment.side);
-                let mut label = format!("{}{name}", check(side.is_some()));
-                if let Some(side) = side {
-                    label.push_str(" — ");
-                    label.push_str(&self.i18n.translate(side_key(side)));
-                }
+                // The row's note, from the left: the list the segment is in, then its tags.
+                let mut notes: Vec<&str> = Vec::new();
+                notes.extend(side.map(side_key));
                 if integrated && id == StatusSegmentId::Window {
                     // The row moves the name within the strip; the band shows it either way.
-                    label.push_str(" · ");
-                    label.push_str(&self.i18n.translate("status-checklist-in-titlebar"));
+                    notes.push("status-checklist-in-titlebar");
                 }
                 if id.meta().sensitivity != Sensitivity::None {
-                    label.push_str(" · ");
-                    label.push_str(&self.i18n.translate("status-checklist-sensitive"));
+                    notes.push("status-checklist-sensitive");
                     if shown.hide_sensitive {
-                        label.push_str(" · ");
-                        label.push_str(&self.i18n.translate("status-checklist-hidden"));
+                        notes.push("status-checklist-hidden");
                     }
                 }
-                rows.push(row(StatusSegmentRowKind::Segment(id), label, name));
+                let notes: Vec<String> =
+                    notes.into_iter().map(|key| self.i18n.translate(key)).collect();
+                rows.push(StatusSegmentRow {
+                    kind: StatusSegmentRowKind::Segment(id),
+                    label: format!("{}{name}", check(side.is_some())),
+                    note: notes.join(" · "),
+                    name,
+                });
             }
         }
         rows.push(row(

@@ -409,3 +409,45 @@ fn ascii_run_stamps_once_per_changed_row_without_touching_the_snapshot() {
         assert_eq!((control, stores), (17, 2));
     }
 }
+
+/// With wrapping off, a combining mark joins the character the last write left in the last column.
+/// Once the cursor was moved there instead, the mark joins the cell before it, as elsewhere.
+#[test]
+fn a_mark_joins_the_last_column_only_right_after_it_was_written() {
+    let plain = (Color::Default, Color::Default, CellFlags::empty());
+    for in_run in [false, true] {
+        let mut grid = Grid::new(4, 2);
+        grid.set_autowrap(false);
+        if in_run {
+            assert!(grid.try_put_ascii_run(b"ABCe", plain.0, plain.1, plain.2));
+        } else {
+            "ABCe"
+                .chars()
+                .for_each(|character| grid.put_char(character, plain.0, plain.1, plain.2));
+        }
+        grid.put_char('\u{301}', plain.0, plain.1, plain.2);
+        let marks: Vec<_> = grid.row(0).iter().map(|cell| cell.extras().unwrap_or("")).collect();
+        assert_eq!(marks, ["", "", "", "\u{301}"], "written as a run: {in_run}");
+        assert_eq!(grid.cursor.col, 3);
+        grid.goto(0, 3);
+        grid.put_char('\u{302}', plain.0, plain.1, plain.2);
+        assert_eq!(grid.row(0)[2].extras(), Some("\u{302}"));
+        assert_eq!(grid.row(0)[3].extras(), Some("\u{301}"));
+    }
+    let mut grid = Grid::new(4, 2);
+    grid.set_autowrap(false);
+    "ABC\u{301}".chars().for_each(|character| grid.put_char(character, plain.0, plain.1, plain.2));
+    assert_eq!(grid.row(0)[2].extras(), Some("\u{301}"), "the last column was not written yet");
+}
+
+/// A wide character on a one-column grid takes that column, so a full row wraps once, not twice.
+#[test]
+fn a_wide_character_on_a_one_column_grid_wraps_once() {
+    let mut grid = Grid::new(1, 3);
+    for character in ['A', '界', 'B'] {
+        grid.put_char(character, Color::Default, Color::Default, CellFlags::empty());
+    }
+    let column: String = (0..3).map(|row| grid.row(row)[0].ch).collect();
+    assert_eq!(column, "A界B");
+    assert_eq!((grid.cursor.row, grid.scrollback_len()), (2, 0));
+}

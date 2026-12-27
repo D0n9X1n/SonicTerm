@@ -1,8 +1,7 @@
 //! A screen's history rows and the running totals of what they retain.
 //!
-//! Retention used to sum every history row whenever it asked what the grid held: on the scroll path
-//! every 512 rows, and again after each 64-row block a trim dropped, all under the parser lock.
-//! [`History`] keeps those sums as it changes instead. Its rows are reachable only through methods
+//! Retention asks what the grid holds on the scroll path and after each block a trim drops, under the
+//! parser lock, so [`History`] keeps those sums as it changes rather than walk its rows. Its rows are reachable only through methods
 //! that keep the totals exact, so no caller can change a row's storage behind the totals' back.
 
 use std::collections::VecDeque;
@@ -70,8 +69,13 @@ pub(crate) struct History {
     // A row cloned from another grid may arrive with a newer stamp than the local clock.
     // Removing a prefix can leave this high, which only disables an optional shortcut.
     stamp_ceiling: u64,
+    // Rows appended since the last cold pass, which tell a flood from ordinary output.
+    appended: usize,
     // Oldest row not yet considered. FIFO drains rebase it even at a constant history length.
     next_cold: usize,
+    // Span of the considered rows a view was reading. They are tried again before any row is given
+    // up, or how long history lasts would depend on when the view happened to be open.
+    skipped: std::ops::Range<usize>,
 }
 
 impl History {
@@ -109,8 +113,14 @@ impl History {
         matches!(self.rows.get(index), Some(RowSlot::Owned(_)))
     }
 
-    /// Compaction changes only reserved bytes; do not rescan rare attributes or other rows.
-    pub(crate) fn compact_for_view(&mut self, index: usize) {
+    /// Compaction changes only reserved bytes; do not rescan rare attributes or other rows. For a
+    /// display, a cold row whose turn has not come is packed first: a view keeps the form it reads,
+    /// which must not depend on how far packing lags behind the output.
+    pub(crate) fn compact_for_view(&mut self, index: usize, display: bool) {
+        let cold = index < self.rows.len().saturating_sub(Self::HOT_ROWS);
+        if display && cold && (index >= self.next_cold || self.skipped.contains(&index)) {
+            self.pack_row(index);
+        }
         let slot = &mut self.rows[index];
         let before = slot.read().approx_capacity_byte_size();
         slot.compact_for_view();
@@ -140,26 +150,77 @@ impl History {
         self.totals = self.totals.add(RowCost::of(&row));
         self.stamp_ceiling = self.stamp_ceiling.max(row.read().content_seq());
         self.rows.push_back(row);
+        self.appended += 1;
     }
 
-    /// Pack at most one block per parser turn. Do not revisit declined or pinned rows
-    /// on every turn, or advance a stamp for a representation-only change.
-    pub(crate) fn compact_cold(&mut self) {
-        const HOT_ROWS: usize = 256;
-        const BLOCK_ROWS: usize = 64;
-        let end = self.rows.len().saturating_sub(HOT_ROWS).min(self.next_cold + BLOCK_ROWS);
+    /// Pack what one parser batch may. A flood evicts most rows before anything reads them, so it
+    /// packs only a few; a quiet pass catches up afterwards.
+    pub(crate) fn compact_cold_after_output(&mut self) {
+        const FLOOD_ROWS: usize = 32;
+        const FLOOD_PASS_ROWS: usize = 8;
+        let limit = if self.appended > FLOOD_ROWS { FLOOD_PASS_ROWS } else { Self::PASS_ROWS };
+        self.compact_cold_rows(limit);
+    }
+
+    /// Pack at most one block, and return whether cold rows are left to consider.
+    pub(crate) fn compact_cold(&mut self) -> bool {
+        self.compact_cold_rows(Self::PASS_ROWS);
+        self.next_cold < self.rows.len().saturating_sub(Self::HOT_ROWS)
+    }
+
+    const HOT_ROWS: usize = 256;
+    const PASS_ROWS: usize = 64;
+
+    /// Do not revisit declined or pinned rows on every pass, or advance a stamp for a
+    /// representation-only change.
+    fn compact_cold_rows(&mut self, limit: usize) {
+        self.appended = 0;
+        let end = self.rows.len().saturating_sub(Self::HOT_ROWS).min(self.next_cold + limit);
         for index in self.next_cold..end {
-            let slot = &mut self.rows[index];
-            let Some(line) = slot.unique() else {
-                // When: unique fails, a view owns the exact backing; do not copy it for packing.
-                continue;
-            };
+            self.pack_or_skip(index);
+        }
+        self.next_cold = end.max(self.next_cold);
+    }
+
+    /// Pack the rows a view was reading when their turn came and has let go since. The caller is
+    /// about to give rows up; an ordinary pass leaves these alone, so it stays short.
+    pub(crate) fn pack_skipped(&mut self) {
+        for index in std::mem::take(&mut self.skipped) {
+            self.pack_or_skip(index);
+        }
+    }
+
+    /// Give every cold row another turn. A new width changes what packing each row saves, and which
+    /// rows had their turn before depends on how far packing lagged behind the output.
+    pub(crate) fn reconsider_cold(&mut self) {
+        self.next_cold = 0;
+        self.skipped = 0..0;
+    }
+
+    /// Pack the row at `index`, or widen `skipped` to it while a view reads it.
+    fn pack_or_skip(&mut self, index: usize) {
+        if !self.pack_row(index) {
+            // An empty span starts at the first row skipped; its own start means nothing.
+            let start = (!self.skipped.is_empty()).then_some(self.skipped.start);
+            self.skipped =
+                start.map_or(index, |start| start.min(index))..self.skipped.end.max(index + 1);
+        }
+    }
+
+    /// Pack the row at `index` if that saves memory. Returns `false` when a view is reading it.
+    fn pack_row(&mut self, index: usize) -> bool {
+        let Some(line) = self.rows[index].unique() else {
+            // When: unique fails, a view owns the exact backing; do not copy it for packing.
+            return false;
+        };
+        if !line.packed() {
+            // A row packed as it left the screen has nothing left to price.
             let before = RowCost::payload(line);
             if line.pack_cold() {
                 self.totals = self.totals.sub(before).add(RowCost::payload(line));
             }
         }
-        self.next_cold = end;
+        true
     }
 
     /// Remove the oldest `count` rows, subtracting their cost first; the caller may reuse or drop
@@ -172,6 +233,8 @@ impl History {
             self.rows.range(..count).map(RowCost::of).fold(RowCost::default(), RowCost::add);
         self.totals = self.totals.sub(removed);
         self.next_cold = self.next_cold.saturating_sub(count);
+        self.skipped =
+            self.skipped.start.saturating_sub(count)..self.skipped.end.saturating_sub(count);
         self.rows.drain(..count)
     }
 
@@ -215,13 +278,19 @@ impl History {
         self.rows.iter().map(RowCost::of).fold(RowCost::default(), RowCost::add) == self.totals
     }
 
+    /// Every slot, oldest first, for tests that count what each one holds.
+    #[cfg(test)]
+    pub(crate) fn slots(&self) -> impl Iterator<Item = &RowSlot> {
+        self.rows.iter()
+    }
+
     /// A history over `rows`, with their cost summed, for tests that build history directly.
     #[cfg(test)]
     pub(crate) fn from_rows(rows: VecDeque<Line>) -> Self {
         let rows: VecDeque<_> = rows.into_iter().map(RowSlot::Owned).collect();
         let totals = rows.iter().map(RowCost::of).fold(RowCost::default(), RowCost::add);
         let stamp_ceiling = rows.iter().map(|row| row.read().content_seq()).max().unwrap_or(0);
-        Self { rows, totals, stamp_ceiling, next_cold: 0 }
+        Self { rows, totals, stamp_ceiling, appended: 0, next_cold: 0, skipped: 0..0 }
     }
 }
 

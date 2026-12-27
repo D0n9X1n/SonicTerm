@@ -10,9 +10,9 @@
 //! Filtering is a VSCode-style fuzzy match using
 //! [`nucleo_matcher`]: each candidate label gets a score, results are
 //! sorted descending by score, and ties fall back to the canonical
-//! order returned by [`all_actions`]. Empty query groups commands by category
-//! with their relative canonical order preserved. Subsequence matching is the underlying ranker,
-//! so substring runs score above scattered matches.
+//! order returned by [`all_actions`]. Empty query lists the recent commands, then groups every
+//! command by category with their relative canonical order preserved. Subsequence matching is the
+//! underlying ranker, so substring runs score above scattered matches.
 
 use nucleo_matcher::{
     pattern::{CaseMatching, Normalization, Pattern},
@@ -26,7 +26,7 @@ use crate::command_label::{
     ALL_VARIANT_KINDS,
 };
 use crate::i18n::I18n;
-use crate::tabs::{TabBar, TabId};
+use crate::tabs::{Tab, TabBar, TabId};
 use crate::text_edit::{EditOutcome, TextEdit, TextSelection};
 use std::hash::{Hash, Hasher};
 
@@ -89,13 +89,13 @@ pub enum PickerKind {
     Theme,
 }
 
-/// One picker row: the value it applies and the text it shows, which marks the live one.
+/// One picker row: the value it applies, which is also its label, and the dim text at its right.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PickerRow {
     /// The value the row applies: a font family or a theme name.
     pub value: String,
-    /// The row's text: the value, marked when it is the live one.
-    pub label: String,
+    /// What the row says about the value: a theme's tone, and `✓` for the live one. May be empty.
+    pub note: String,
 }
 
 /// What one status line checklist row does when it is activated.
@@ -120,8 +120,10 @@ pub enum StatusSegmentRowKind {
 pub struct StatusSegmentRow {
     /// What activating the row does.
     pub kind: StatusSegmentRowKind,
-    /// The text the row shows: check mark, label, list and tags.
+    /// The text the row shows: its check mark and what it toggles.
     pub label: String,
+    /// The dim text at the row's right: the list a segment is in, and its tags. May be empty.
+    pub note: String,
     /// The localized segment name the query also matches; empty for other rows.
     pub name: String,
 }
@@ -144,7 +146,7 @@ impl StatusSegmentRow {
 }
 
 /// One row of a confirmation page.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ConfirmRow {
     /// Carry out the change the page describes.
     Apply(String),
@@ -170,7 +172,7 @@ impl ConfirmRow {
 /// The row a confirmation page highlights when it opens, so a stray Enter cancels.
 const CONFIRM_CANCEL_ROW: usize = 1;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TabColorChoice {
     pub name: String,
     pub hex: Option<String>,
@@ -264,8 +266,24 @@ impl PaletteEntry {
             search.push(' ');
             search.push_str(hint);
         }
-        CommandPresentation { label, search, hint }
+        CommandPresentation { label, search, hint, folder: None }
     }
+}
+
+/// The folder part of a tab's automatic title when a user's or a program's name replaced that title,
+/// so the tab list can still say where the tab is. The number and icon before it are left out.
+fn hidden_folder(tab: &Tab) -> Option<&str> {
+    if tab.title == tab.auto_title {
+        // When: title is still auto_title, the row's label shows the folder already.
+        return None;
+    }
+    let numbered = tab.auto_title.strip_prefix('#').and_then(|rest| rest.split_once(' '));
+    let body = numbered.map_or(tab.auto_title.as_str(), |(_, body)| body).trim();
+    let folder = match body.split_once(' ') {
+        Some((icon, folder)) if icon.chars().count() == 1 => folder.trim_start(),
+        _ => body,
+    };
+    (!folder.is_empty()).then_some(folder)
 }
 
 /// State for the command palette overlay. Owned by `App`.
@@ -282,19 +300,20 @@ pub struct CommandPalette {
     presentation: Vec<CommandPresentation>,
     text: PaletteText,
     presentation_hash: u64,
-    /// Command indices into `all`, or color-choice indices in TabColor mode.
+    /// Command indices into `all`, or color-choice indices in TabColor mode. The first
+    /// `recent_rows` of them repeat recent commands above the groups.
     items: Vec<usize>,
+    recent_rows: usize,
+    /// Commands run from the palette in this process, newest first; every window shares them.
+    recent: Vec<PaletteEntry>,
     selected: usize,
     context: CommandContext,
-    /// First visible item index in the rendered viewport. Maintained by
-    /// [`Self::ensure_selected_in_view`] so that arrow-key navigation
-    /// keeps the highlighted row inside the modal even when the
-    /// filtered list is longer than `visible_rows`.
+    /// Logical pixels of the list above its visible part, kept so the highlighted row shows whole.
     scroll_offset: usize,
-    /// Cached count of rows the renderer can actually display, set via
-    /// [`Self::set_visible_rows`]. Zero means "unconstrained" — used by
-    /// tests that don't know the modal size yet.
-    visible_rows: usize,
+    /// Logical height of the list's visible part; zero until a layout sets it.
+    list_height: usize,
+    /// Trackpad travel that has not made a whole row yet.
+    wheel: list::WheelTravel,
     tab_color_title: String,
     tab_color_choices: Vec<TabColorChoice>,
     /// Title and rows of the confirmation page while `mode` is `Confirm`.
@@ -348,10 +367,13 @@ impl CommandPalette {
             text: PaletteText::new(configured.map(|(_, i18n)| i18n)),
             presentation_hash: 0,
             items: Vec::new(),
+            recent_rows: 0,
+            recent: Vec::new(),
             selected: 0,
             context: CommandContext::default(),
             scroll_offset: 0,
-            visible_rows: 0,
+            list_height: 0,
+            wheel: list::WheelTravel::default(),
             tab_color_title: String::new(),
             tab_color_choices: Vec::new(),
             confirm_title: String::new(),
@@ -368,6 +390,7 @@ impl CommandPalette {
             session: 0,
         };
         palette.refresh_commands(configured);
+        palette.refresh_identity();
         // Stable grouping puts the first canonical tab command ahead of any added bindings.
         palette.refilter();
         palette
@@ -454,18 +477,26 @@ impl CommandPalette {
         self.all.get(*self.items.get(visible_index)?)?.disabled_reason(&self.context)
     }
 
-    /// Localized category and availability text for a command row.
-    pub fn detail_for_visible_index(&self, visible_index: usize) -> Option<String> {
-        if self.mode != CommandPaletteMode::Commands {
-            // When: `mode` is not Commands, command category details do not describe these rows.
-            return None;
-        }
-        let entry = self.all.get(*self.items.get(visible_index)?)?;
-        let category = &self.text.categories[entry.category() as usize];
-        Some(match entry.disabled_reason(&self.context) {
-            Some(reason) => format!("{category} · {}", self.text.disabled_reasons[reason as usize]),
-            None => category.clone(),
-        })
+    /// The dim text at the right of a row, if it has any: why a command cannot run here, the folder
+    /// of a tab whose title hides it, or what a picker or checklist row says about its value.
+    pub fn note_for_visible_index(&self, visible_index: usize) -> Option<&str> {
+        let index = *self.items.get(visible_index)?;
+        let note = match self.mode {
+            CommandPaletteMode::Commands => self.command_note(index),
+            CommandPaletteMode::StatusSegments => {
+                self.status_rows.get(index).map(|row| row.note.as_str())
+            }
+            CommandPaletteMode::Picker => self.picker_items.get(index).map(|row| row.note.as_str()),
+            _ => None,
+        };
+        note.filter(|note| !note.is_empty())
+    }
+
+    /// Why entry `index` of `all` cannot run here, else the folder its tab's title hides.
+    fn command_note(&self, index: usize) -> Option<&str> {
+        let reason = self.all.get(index)?.disabled_reason(&self.context);
+        let folder = self.presentation.get(index)?.folder.as_deref();
+        reason.map(|why| self.text.disabled_reasons[why as usize].as_str()).or(folder)
     }
 
     /// Keybinding hint for a row of [`Self::visible`], in the same display order.
@@ -485,7 +516,11 @@ impl CommandPalette {
     pub fn presentation_hash(&self) -> u64 {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         self.presentation_hash.hash(&mut hash);
+        std::mem::discriminant(&self.mode).hash(&mut hash);
         self.tabs_only.hash(&mut hash);
+        // A changed Recent group can keep the row count, so the order itself is part of the frame.
+        self.items.hash(&mut hash);
+        self.recent_rows.hash(&mut hash);
         self.window_name_error.hash(&mut hash);
         // Caret and anchor both change what the query field paints, including same-caret reanchoring.
         self.cursor().hash(&mut hash);
@@ -496,6 +531,15 @@ impl CommandPalette {
             self.status_title.hash(&mut hash);
             self.status_footer.hash(&mut hash);
             self.status_rows.hash(&mut hash);
+        }
+        // Two confirmation pages, or two color pages, can differ only in their text.
+        if self.mode == CommandPaletteMode::Confirm {
+            self.confirm_title.hash(&mut hash);
+            self.confirm_rows.hash(&mut hash);
+        }
+        if self.mode == CommandPaletteMode::TabColor {
+            self.tab_color_title.hash(&mut hash);
+            self.tab_color_choices.hash(&mut hash);
         }
         // A picker reopened after the live value moved changes only row text.
         if self.mode == CommandPaletteMode::Picker {
@@ -595,14 +639,20 @@ impl CommandPalette {
 
     /// Rebuild command bindings and localized text while retaining the current tab-target inventory.
     pub fn set_keymap(&mut self, keymap: &Keymap, i18n: &I18n) {
-        let selected = self.highlighted().cloned();
-        let targets: Vec<_> =
-            self.all.drain(..).filter(|entry| matches!(entry, PaletteEntry::Tab { .. })).collect();
+        let highlight = self.highlight();
+        let first_tab = self.tab_start();
+        let targets = self.all.split_off(first_tab);
+        let mut folders = self.presentation.split_off(first_tab);
         self.all = actions::command_entries(Some(keymap));
+        let first_tab = self.all.len();
         self.all.extend(targets);
         self.text = PaletteText::new(Some(i18n));
         self.refresh_commands(Some((keymap, i18n)));
-        self.refilter_preserving_entry(selected);
+        for (fresh, kept) in self.presentation[first_tab..].iter_mut().zip(&mut folders) {
+            fresh.folder = kept.folder.take();
+        }
+        self.refresh_identity();
+        self.refilter_preserving(highlight);
     }
 
     fn refresh_commands(&mut self, configured: Option<(&Keymap, &I18n)>) {
@@ -619,45 +669,54 @@ impl CommandPalette {
                 entry.presentation(configured.map(|(_, i18n)| i18n), hint)
             })
             .collect();
-        self.refresh_identity();
+    }
+
+    /// Where the live tab targets start in `all`.
+    fn tab_start(&self) -> usize {
+        self.all
+            .iter()
+            .position(|entry| matches!(entry, PaletteEntry::Tab { .. }))
+            .unwrap_or(self.all.len())
     }
 
     /// Refresh translated text without changing literal targets, input, or noncommand picker selection.
     pub fn set_locale(&mut self, i18n: &I18n) {
-        let selected = self.highlighted().cloned();
+        let highlight = self.highlight();
         for (entry, presentation) in self.all.iter().zip(&mut self.presentation) {
+            let folder = presentation.folder.take();
             *presentation = entry.presentation(Some(i18n), presentation.hint.take());
+            presentation.folder = folder;
         }
         self.text = PaletteText::new(Some(i18n));
         self.refresh_identity();
-        self.refilter_preserving_entry(selected);
+        self.refilter_preserving(highlight);
     }
 
     /// Refresh only the attached window's live tab targets, preserving selection by TabId.
     pub fn set_tabs(&mut self, tabs: &TabBar, i18n: &I18n) {
-        let command_count = self
-            .all
-            .iter()
-            .position(|entry| matches!(entry, PaletteEntry::Tab { .. }))
-            .unwrap_or(self.all.len());
-        let unchanged = self.all.len() - command_count == tabs.len()
-            && self.all[command_count..].iter().zip(tabs.tabs()).enumerate().all(|(position, (entry, tab))| {
-                matches!(entry, PaletteEntry::Tab { id, title, position: previous } if *id == tab.id && title == &tab.title && *previous == position)
-            });
-        if unchanged {
-            // When: tab identity, title, and position are unchanged, retain cached strings and selection.
+        let command_count = self.tab_start();
+        let shown = |palette: &Self, position: usize| {
+            let index = command_count + position;
+            let tab = &tabs.tabs()[position];
+            matches!(palette.all.get(index), Some(PaletteEntry::Tab { id, title, position: previous }) if *id == tab.id && title == &tab.title && *previous == position)
+                && palette.presentation[index].folder.as_deref() == hidden_folder(tab)
+        };
+        if self.all.len() - command_count == tabs.len()
+            && (0..tabs.len()).all(|position| shown(self, position))
+        {
+            // When: tab identity, title, folder and position are unchanged, retain cached strings and selection.
             return;
         }
-        let selected = self.highlighted().cloned();
+        let highlight = self.highlight();
         for (position, tab) in tabs.tabs().iter().enumerate() {
-            let index = command_count + position;
-            if matches!(self.all.get(index), Some(PaletteEntry::Tab { id, title, position: previous }) if *id == tab.id && title == &tab.title && *previous == position)
-            {
-                // When: the existing tab entry matches, retain its translated presentation and allocated strings.
+            if shown(self, position) {
+                // When: the existing tab entry is shown as is, retain its translated presentation and allocated strings.
                 continue;
             }
+            let index = command_count + position;
             let entry = PaletteEntry::Tab { id: tab.id, title: tab.title.clone(), position };
-            let presentation = entry.presentation(Some(i18n), None);
+            let mut presentation = entry.presentation(Some(i18n), None);
+            presentation.folder = hidden_folder(tab).map(str::to_owned);
             if index < self.all.len() {
                 self.all[index] = entry;
                 self.presentation[index] = presentation;
@@ -670,7 +729,7 @@ impl CommandPalette {
         self.all.truncate(command_count + tabs.len());
         self.presentation.truncate(command_count + tabs.len());
         self.refresh_identity();
-        self.refilter_preserving_entry(selected);
+        self.refilter_preserving(highlight);
     }
 
     fn refresh_identity(&mut self) {
@@ -686,35 +745,21 @@ impl CommandPalette {
         self.presentation_hash = hash.finish();
     }
 
-    fn refilter_preserving_entry(&mut self, selected: Option<PaletteEntry>) {
-        if self.mode != CommandPaletteMode::Commands {
-            // When: `mode` uses title or color state, refresh text but preserve its separate `items` indices.
-            return;
-        }
-        let scroll = self.scroll_offset;
-        let keep_absence =
-            self.selected == NO_SELECTION || matches!(selected, Some(PaletteEntry::Tab { .. }));
-        self.refilter();
-        self.selected = selected
-            .as_ref()
-            .and_then(|entry| {
-                self.items.iter().position(|&index| self.all[index].same_identity(entry))
-            })
-            .unwrap_or(if keep_absence { NO_SELECTION } else { 0 });
-        self.scroll_offset = if self.items.is_empty() { 0 } else { scroll };
-        self.ensure_selected_in_view();
-    }
-
     /// Replace attached-window facts without changing the highlighted action or translating text.
     pub fn set_context(&mut self, context: CommandContext) {
         if self.context == context {
             // When: `context` is unchanged, retain the existing selection and presentation identity.
             return;
         }
-        // Availability affects row details and execution, not the search text or category order.
-        // Keep the ranked indices and highlight, but invalidate the painted presentation.
+        // Availability affects row notes and execution, not the search text or category order.
+        // Keep the ranked indices and highlight, but invalidate the painted presentation. Only the
+        // Recent group lists by availability.
         self.context = context;
         self.refresh_identity();
+        if !self.recent.is_empty() && self.query.is_empty() && !self.tabs_only {
+            let highlight = self.highlight();
+            self.refilter_preserving(highlight);
+        }
     }
 
     /// Replace the selection, or insert at the cursor, with one typed character and re-filter.
@@ -813,109 +858,6 @@ impl CommandPalette {
         true
     }
 
-    /// Highlight the next row, wrapping to the top past the last one.
-    pub fn move_selection_down(&mut self) {
-        if self.mode == CommandPaletteMode::Confirm {
-            // When: `mode` is `Confirm`, only the page's Apply, Cancel and choice rows can be chosen.
-            self.step_confirm_selection(true);
-            return;
-        }
-        if self.has_unselectable_rows() {
-            // When: `has_unselectable_rows` holds (checklist or Agents page), headings and info rows are skipped.
-            self.step_status_selection(true);
-            return;
-        }
-        if self.items.is_empty() {
-            // When: `items` is empty, there is no row to highlight, so the view resets to the top.
-            self.selected = 0;
-            self.scroll_offset = 0;
-            return;
-        }
-        self.selected = if self.selected == NO_SELECTION {
-            0
-        } else {
-            // When: `selected` names a real item, advance and wrap without overflowing the absence sentinel.
-            (self.selected + 1) % self.items.len()
-        };
-        self.ensure_selected_in_view();
-    }
-
-    /// Highlight the previous row, wrapping to the bottom past the first one.
-    pub fn move_selection_up(&mut self) {
-        if self.mode == CommandPaletteMode::Confirm {
-            // When: `mode` is `Confirm`, only the page's Apply, Cancel and choice rows can be chosen.
-            self.step_confirm_selection(false);
-            return;
-        }
-        if self.has_unselectable_rows() {
-            // When: `has_unselectable_rows` holds (checklist or Agents page), headings and info rows are skipped.
-            self.step_status_selection(false);
-            return;
-        }
-        if self.items.is_empty() {
-            // When: `items` is empty, there is no row to highlight, so the view resets to the top.
-            self.selected = 0;
-            self.scroll_offset = 0;
-            return;
-        }
-        self.selected = if self.selected == 0 || self.selected == NO_SELECTION {
-            self.items.len() - 1
-        } else {
-            // When: `selected` is nonzero, stepping back stays inside the list without wrapping.
-            self.selected - 1
-        };
-        self.ensure_selected_in_view();
-    }
-
-    /// Current first-visible-row offset. The renderer uses this to draw
-    /// only items `[scroll_offset .. scroll_offset + visible_rows]` and
-    /// to position the highlight relative to that window.
-    pub fn scroll_offset(&self) -> usize {
-        self.scroll_offset
-    }
-
-    /// Number of rows the renderer can show. Set by the renderer once
-    /// it knows the modal height (see [`crate::overlays::PaletteLayout`]).
-    /// A zero value means "unconstrained" and disables clamping — useful
-    /// only for tests; production layout always sets a concrete value.
-    pub fn set_visible_rows(&mut self, rows: usize) {
-        self.visible_rows = rows;
-        self.ensure_selected_in_view();
-    }
-
-    /// Number of rows the renderer last reported it can display.
-    pub fn visible_rows(&self) -> usize {
-        self.visible_rows
-    }
-
-    /// Clamp `scroll_offset` so `selected` is always inside the
-    /// `[scroll_offset, scroll_offset + visible_rows)` half-open window.
-    /// When `visible_rows == 0` this is a no-op (no constraint known).
-    fn ensure_selected_in_view(&mut self) {
-        if self.visible_rows == 0 || self.items.is_empty() {
-            // When: `visible_rows` is zero or `items` is empty, no window constrains the selection.
-            return;
-        }
-        if self.selected == NO_SELECTION {
-            // When: the selected tab disappeared, clamp the viewport without choosing another entry.
-            self.scroll_offset =
-                self.scroll_offset.min(self.items.len().saturating_sub(self.visible_rows));
-            return;
-        }
-        if self.selected < self.scroll_offset {
-            self.scroll_offset = self.selected;
-        } else if self.selected >= self.scroll_offset + self.visible_rows {
-            // When: `selected` sits past the window, scroll down so it becomes the last row.
-            self.scroll_offset = self.selected + 1 - self.visible_rows;
-        }
-        // Don't leave a trailing gap of empty rows at the bottom when the
-        // list shrinks under us (post-refilter).
-        let max_off = self.items.len().saturating_sub(self.visible_rows);
-        if self.scroll_offset > max_off {
-            self.scroll_offset = max_off;
-        }
-    }
-
     /// The highlighted entry, including a disabled row whose identity must survive refresh.
     pub fn highlighted(&self) -> Option<&PaletteEntry> {
         if self.mode != CommandPaletteMode::Commands {
@@ -929,41 +871,6 @@ impl CommandPalette {
     pub fn current(&self) -> Option<&PaletteEntry> {
         self.highlighted().filter(|entry| entry.disabled_reason(&self.context).is_none())
     }
-
-    /// Rank query matches with canonical ties; group the complete empty-query list by category.
-    fn refilter(&mut self) {
-        if self.query.is_empty() {
-            self.items = (0..self.all.len())
-                .filter(|&index| {
-                    !self.tabs_only || matches!(self.all[index], PaletteEntry::Tab { .. })
-                })
-                .collect();
-            self.items.sort_by_key(|&index| self.all[index].category());
-        } else {
-            // When: `query` is non-empty, every candidate is scored and ranked instead of listed.
-            let mut matcher = Matcher::new(Config::DEFAULT);
-            let pattern = Pattern::parse(&self.query, CaseMatching::Ignore, Normalization::Smart);
-            let mut scratch: Vec<char> = Vec::new();
-            let mut scored: Vec<(usize, u32)> = self
-                .all
-                .iter()
-                .enumerate()
-                .filter(|(_, entry)| !self.tabs_only || matches!(entry, PaletteEntry::Tab { .. }))
-                .filter_map(|(entry_index, _)| {
-                    scratch.clear();
-                    let haystack =
-                        Utf32Str::new(&self.presentation[entry_index].search, &mut scratch);
-                    pattern.score(haystack, &mut matcher).map(|score| (entry_index, score))
-                })
-                .collect();
-            scored.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(&right.0)));
-            self.items = scored.into_iter().map(|(entry_index, _)| entry_index).collect();
-        }
-        if self.selected != NO_SELECTION && self.selected >= self.items.len() {
-            self.selected = 0;
-        }
-        self.ensure_selected_in_view();
-    }
 }
 
 #[cfg(test)]
@@ -974,6 +881,8 @@ mod command_palette_tests;
 mod actions;
 #[path = "command_palette_agents.rs"]
 mod agents;
+#[path = "command_palette_list.rs"]
+mod list;
 #[path = "command_palette_modes.rs"]
 mod modes;
 #[path = "command_palette_presentation.rs"]
@@ -983,5 +892,7 @@ pub use actions::{
     action_display_name, all_actions, covers_every_variant_kind, palette_actions, palette_lists,
 };
 pub use agents::{AgentRow, AgentRowKind};
+pub(crate) use list::ListLineKind;
+pub use list::{HEADING_HEIGHT, MAX_RECENT_COMMANDS, ROW_HEIGHT};
 use presentation::CommandPresentation;
 pub(crate) use presentation::PaletteText;

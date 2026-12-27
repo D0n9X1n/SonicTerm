@@ -125,7 +125,7 @@ fn empty_tab_selector_uses_localized_empty_chrome_without_query() {
             layout.query_placeholder.as_deref(),
             Some(palette.text().tabs_placeholder.as_str())
         );
-        assert_eq!(layout.footer_label, palette.text().tabs_footer);
+        assert_eq!(layout.footer, None, "the plain tab list has no footer");
     }
 }
 
@@ -328,64 +328,6 @@ fn literal_block_glyphs_survive_marker_free_labels() {
     assert_eq!(layout.query_label, "Color for a▏b");
 }
 
-// Row and footer insets leave breathing room without growing the modal beyond its viewport cap.
-#[test]
-fn command_palette_uses_padded_spacing_tokens() {
-    assert_eq!(PALETTE_ROW_HEIGHT, 25.0);
-    assert_eq!(PALETTE_DETAIL_HEIGHT, 16.0);
-    assert_eq!(PALETTE_ROW_GAP, 8.0);
-    assert_eq!(PALETTE_ROW_PAD_X, 12.0);
-    assert_eq!(PALETTE_FOOTER_HEIGHT, 42.0);
-}
-
-// Scaled rows preserve an eight-pixel highlight gap and keep pointer targets above the footer.
-#[test]
-fn command_palette_padded_rows_stay_above_footer_at_each_scale() {
-    for scale in [1.0, 1.5, 2.0] {
-        for height in [420.0, 1000.0] {
-            let mut palette = CommandPalette::new();
-            palette.open();
-            let layout =
-                PaletteLayout::compute(&mut palette, 1200.0, height, PALETTE_INNER_PAD, scale)
-                    .expect("open palette has layout");
-            assert_eq!(layout.footer.h, 42.0 * scale);
-            for row in &layout.rows {
-                assert_eq!(row.rect.h, 41.0 * scale);
-                assert!(row.rect.y + row.rect.h <= layout.footer.y);
-            }
-            for rows in layout.rows.windows(2) {
-                assert_eq!(rows[1].rect.y - (rows[0].rect.y + rows[0].rect.h), 8.0 * scale);
-            }
-        }
-    }
-}
-
-// Padded command details retain six visible rows and center the query icon on a roomy viewport.
-#[test]
-fn command_palette_layout_keeps_six_padded_rows_visible() {
-    let mut palette = CommandPalette::new();
-    palette.open();
-    palette.input_char('r');
-    let layout = PaletteLayout::compute(&mut palette, 1800.0, 1000.0, PALETTE_INNER_PAD, 1.0)
-        .expect("open palette has layout");
-
-    assert_eq!(layout.border.h, PALETTE_HEIGHT);
-    assert_eq!(layout.query_row.h, PALETTE_QUERY_HEIGHT);
-    assert!(layout.rows.len() >= 6, "command details must leave a useful visible list");
-    for row in &layout.rows {
-        assert_eq!(row.rect.h, PALETTE_ROW_HEIGHT + PALETTE_DETAIL_HEIGHT);
-        assert!(row.rect.y + row.rect.h <= layout.footer.y);
-    }
-    assert_eq!(layout.row_details.len(), layout.rows.len());
-    assert!(layout.row_details.iter().all(Option::is_some));
-    assert_eq!(layout.footer.h, PALETTE_FOOTER_HEIGHT);
-    assert_eq!(
-        layout.query_icon.y,
-        layout.query_row.y + (layout.query_row.h - layout.query_icon.h) * 0.5,
-        "query icon remains vertically centered after compacting padding"
-    );
-}
-
 /// Contract: a confirmation page shows its title in the query row, Apply and Cancel as live rows,
 /// each affected item dimmed, and the confirmation footer.
 #[test]
@@ -399,5 +341,6 @@ fn confirmation_page_layout_dims_item_rows() {
     assert_eq!(layout.row_disabled, vec![false, false, true]);
     assert_eq!(layout.selected_row, Some(1));
     assert_eq!(layout.empty_label, None);
-    assert_eq!(layout.footer_label, palette.text().confirm_footer);
+    assert_eq!(layout.footer.unwrap().label, palette.text().confirm_footer);
+    assert!(!layout.query_editable, "a page title is not typed into");
 }

@@ -32,8 +32,7 @@ pub(in crate::app) struct AgentDisconnect {
 }
 
 /// Display columns every row, the confirm title and each confirm line fit in. The palette draws a
-/// row as one line clipped at its edge, about 60 columns at the default font, so text past this
-/// width would be cut off.
+/// row as one line, about 68 columns at the default font, and cuts longer text with an ellipsis.
 pub(in crate::app) const AGENT_ROW_COLUMNS: usize = 56;
 
 /// `elapsed` in its largest whole unit: seconds, minutes or hours.

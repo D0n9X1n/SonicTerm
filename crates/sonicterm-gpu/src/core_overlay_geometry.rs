@@ -6,20 +6,6 @@ pub(crate) fn palette_footer_font_size(body_font_size: f32) -> f32 {
     (body_font_size - 1.0).max(1.0)
 }
 
-// Returns label baseline, subtitle top, and subtitle baseline in row-relative raster pixels.
-pub(super) fn palette_detail_positions(
-    row_height: f32,
-    label_size: f32,
-    detail_size: f32,
-    gap: f32,
-) -> (f32, f32, f32) {
-    let top = ((row_height - label_size - gap - detail_size) * 0.5).max(0.0);
-    let detail_top = (top + label_size + gap).min((row_height - detail_size).max(0.0));
-    (top + label_size * 0.8, detail_top, detail_top + detail_size * 0.8)
-}
-
-pub(super) const PALETTE_FOOTER_INSET_X: f32 = 18.0;
-
 pub(super) const READ_ONLY_BADGE_ICON: &str = "";
 
 pub(super) const READ_ONLY_BADGE_LABEL: &str = "READONLY";

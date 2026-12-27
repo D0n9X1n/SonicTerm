@@ -19,6 +19,8 @@ pub(crate) const SOURCE: &str = concat!(
     "\n",
     include_str!("core_assemble_palette.rs"),
     "\n",
+    include_str!("core_assemble_palette_paint.rs"),
+    "\n",
     include_str!("core_assemble_preedit.rs"),
     "\n",
     include_str!("core_assemble_search.rs"),

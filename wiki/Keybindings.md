@@ -78,34 +78,64 @@ macOS displays modifier glyphs such as `⌘⇧P`; Windows uses names such as
 `Alt` on Windows/Linux. Literal `+` keys remain visible, for example `Alt++`.
 This changes hint text only, not key matching or existing search aliases.
 
-Command labels, placeholders, empty-state text, rename/color-picker prompts,
-and footer hints follow the active English, Chinese, or Japanese locale. Search
+Command labels, group headings, placeholders, empty-state text, rename/color-picker
+prompts, and footer hints follow the active English, Chinese, or Japanese locale. Search
 matches localized labels, English labels and aliases, and live shortcut hints.
 Missing translations fall back to English. Locale or keymap reload preserves
 the query, caret, text selection, and selected command when it still matches;
 rename text and color-picker selection remain unchanged. Concrete bound actions retain their
 literal arguments.
 
-Command rows allocate 25 logical pixels plus 16 pixels for details, with an
-8-pixel row gap and 12-pixel horizontal text insets. Label and subtitle form a
-vertically centered block with a 4-pixel internal gap. At the 13/12-pixel font
-sizes, this leaves equal 6-pixel top and bottom em-box margins. The footer is 42 pixels
-high with symmetric 18-pixel insets; the preferred panel height is 440 pixels,
-still limited by the viewport. Category/availability subtitles and the footer
-use the existing native font one point smaller than the command label. Subtitles,
-shortcut hints, and footer text are dimmed; command label size stays unchanged.
+The palette is one panel: a query field, the list below it, and a footer only in
+the modes that need one. The field shows a dim mark on the left (`⌘` on macOS,
+`>` elsewhere) and `Esc` on the right; neither is part of the query, and a long
+query scrolls between them. In a very narrow window `Esc`, then the mark, is
+left out so the query keeps its room. Each row is one line. Its shortcut is at
+the right, and dim text can say what you may need to know: the folder of a tab
+whose name you changed, or `✓` for the live font or theme. That text is cut
+first, then the label ends in `…` before the shortcut. A command that cannot run
+here shows the reason instead of its shortcut; the reason is cut first, and in a
+very narrow window the label is cut too, so the start of the reason stays. The
+selected row has a soft fill that always differs from the panel; its text keeps
+its color.
 
-With an empty query, commands appear in a fixed category order, preserving their
-relative order inside each category. A typed query retains fuzzy-score ranking.
-Each command row shows its category and, when disabled, its reason. Unavailable
-commands remain searchable; Enter on one keeps the palette open without
-executing it. Context follows the palette's attached window, not another
-window's tab count. Missing tabs, panes, selection, focus neighbors, and READONLY
-restrictions are reported. Copy requires a nonempty selection whose cells, and
-the automatic wraps joining its rows, still match; a busy parser temporarily
-leaves Copy disabled rather than blocking the UI. Same-value repaints preserve
-valid selections unless they change where automatic wrapping joins the selected
-rows.
+The panel is 620 logical pixels wide and at most 440 high, limited by the window,
+and it is only as tall as its list. Rows are 32 logical pixels high and group
+headings 26. A longer list ends in a partly visible row, which you can click.
+In a short window the panel first uses the space around it, then its own padding,
+and then drops the footer, so the selected row stays visible as long as the
+window holds the query field and one row. In a narrow window it gives up the space
+at its sides and then its side padding, so a row keeps room for the start of its
+label and of the reason beside it.
+Headings, shortcuts, notes and the footer are one point smaller than the labels.
+All colors come from the active theme, chosen so that labels reach a contrast of
+at least 4.5:1 and dim text 3:1; a theme whose foreground cannot reach that uses
+a stronger white or black for the labels.
+
+With an empty query, the list starts with **Recent**: the last commands you ran
+from the palette, newest first, at most five. All windows share it, it is kept
+only while SonicTerm runs, and it is hidden until you run one. A recent command
+that cannot run in this window is left out, and every recent command also stays
+in its own group. Tabs you switch to are not listed there. Below it, commands
+appear in a fixed category order under a heading for each category, preserving
+their relative order inside it. A typed query is one flat list without headings,
+ranked by fuzzy score.
+
+`↑` and `↓` move one row and wrap at the ends; `Page Up` and `Page Down` move by
+the rows on screen and stop at the ends. No key, wheel step or click selects a
+heading. Unavailable commands remain searchable; Enter on one keeps the palette
+open without executing it. Context follows the palette's attached window, not
+another window's tab count. Missing tabs, panes, selection, focus neighbors, and
+READONLY restrictions are reported. Copy requires a nonempty selection whose
+cells, and the automatic wraps joining its rows, still match; a busy parser
+temporarily leaves Copy disabled rather than blocking the UI. Same-value repaints
+preserve valid selections unless they change where automatic wrapping joins the
+selected rows.
+
+The footer shows key help while you rename a tab or window, pick a color, font,
+theme or status line segment, look at agents, or confirm something. A refused
+window name shows its reason there. The plain command and tab lists have no
+footer.
 
 **About SonicTerm** has no default shortcut. Search `about`, `SonicTerm`,
 `version`, or their localized equivalents in the palette, choose it from the app
@@ -155,11 +185,14 @@ zones. An empty selector explains that no tabs are available. A selector opened
 by pointer in READONLY owns its keyboard input in both main and child windows;
 Escape closes it without leaving READONLY.
 
-Palette rows activate only when press and release identify the same entry and
-its live context still permits execution. Reordering or closing a tab cannot
+Palette rows activate only when press and release identify the same row and
+its live context still permits execution; a recent command's two rows count as
+different rows. Reordering or closing a tab cannot
 retarget a held click to a replacement. Clicking outside dismisses on release;
-query-field clicks do not execute. Wheel input moves selection without wrapping
-at either end and never reaches the terminal while the modal owns the pointer.
+query-field and heading clicks do not execute. A wheel notch moves the selection one
+row; a trackpad moves it by the distance your fingers travel, one row per row
+height. Neither wraps at the ends or reaches the terminal while the modal owns the
+pointer.
 IME composition suppresses row activation. A terminal, tab, scrollbar, or divider
 gesture that began before the palette opened keeps its paired release.
 

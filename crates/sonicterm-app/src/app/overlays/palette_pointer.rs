@@ -1,7 +1,9 @@
-use sonicterm_ui::command_palette::{CommandPaletteMode, PaletteEntry, StatusSegmentRowKind};
+use sonicterm_ui::command_palette::{
+    CommandPaletteMode, PaletteEntry, StatusSegmentRowKind, ROW_HEIGHT,
+};
 use sonicterm_ui::overlays::PaletteLayout;
 use winit::{
-    event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
+    event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
     keyboard::{Key, NamedKey},
     window::WindowId,
 };
@@ -14,7 +16,12 @@ pub(in crate::app) struct PalettePointerCapture {
 }
 
 pub(super) enum PalettePointerTarget {
-    Entry(PaletteEntry),
+    /// A command or tab row, by what it runs. A recent command has a second row in its own group,
+    /// so `recent` tells which of the two was pressed.
+    Entry {
+        entry: PaletteEntry,
+        recent: bool,
+    },
     /// A status line checklist row, by what it does.
     StatusRow(StatusSegmentRowKind),
     /// A picker row, by the value it applies.
@@ -109,18 +116,22 @@ impl App {
         window_id: WindowId,
         hit: Option<PalettePointerHit>,
     ) {
+        // A press highlights its row where it is; a row cut by the list's edge must not scroll away
+        // from the pointer before the release.
+        let palette = &mut self.interaction.command_palette;
         self.interaction.palette_pointer_capture = match hit {
             Some(PalettePointerHit::Row { index, entry }) => {
                 // Capture the displayed identity before any live target refresh can move this row.
-                self.interaction.command_palette.select_visible_index(index);
+                let recent = palette.is_recent_row(index);
+                palette.select_in_place(|palette| palette.select_visible_index(index));
                 Some(PalettePointerCapture {
                     window_id,
-                    target: PalettePointerTarget::Entry(entry),
+                    target: PalettePointerTarget::Entry { entry, recent },
                 })
             }
             Some(PalettePointerHit::PickerRow { index, value }) => {
                 // A picker row is highlighted on press and applied on release.
-                self.interaction.command_palette.select_picker_row(index).then_some(
+                palette.select_in_place(|palette| palette.select_picker_row(index)).then_some(
                     PalettePointerCapture {
                         window_id,
                         target: PalettePointerTarget::PickerRow(value),
@@ -129,7 +140,7 @@ impl App {
             }
             Some(PalettePointerHit::AgentRow { index, kind }) => {
                 // An info row cannot be pressed; a row is highlighted on press.
-                self.interaction.command_palette.select_agent_row(index).then_some(
+                palette.select_in_place(|palette| palette.select_agent_row(index)).then_some(
                     PalettePointerCapture {
                         window_id,
                         target: PalettePointerTarget::AgentRow(kind),
@@ -138,7 +149,7 @@ impl App {
             }
             Some(PalettePointerHit::ConfirmRow { index }) => {
                 // Only Apply and Cancel can be pressed; a text line is not a button.
-                self.interaction.command_palette.select_confirm_row(index).then_some(
+                palette.select_in_place(|palette| palette.select_confirm_row(index)).then_some(
                     PalettePointerCapture {
                         window_id,
                         target: PalettePointerTarget::ConfirmRow(index),
@@ -147,7 +158,7 @@ impl App {
             }
             Some(PalettePointerHit::StatusRow { index, kind }) => {
                 // A heading cannot be pressed; a row is highlighted on press.
-                self.interaction.command_palette.select_status_row(index).then_some(
+                palette.select_in_place(|palette| palette.select_status_row(index)).then_some(
                     PalettePointerCapture {
                         window_id,
                         target: PalettePointerTarget::StatusRow(kind),
@@ -221,8 +232,11 @@ impl App {
                 self.interaction.palette_attached_window = None;
                 self.request_redraw_for_overlay(Some(window_id));
             }
-            (PalettePointerTarget::Entry(pressed), Some(PalettePointerHit::Row { entry, .. }))
-                if pressed.same_identity(&entry) =>
+            (
+                PalettePointerTarget::Entry { entry: pressed, recent },
+                Some(PalettePointerHit::Row { index, entry }),
+            ) if pressed.same_identity(&entry)
+                && self.interaction.command_palette.is_recent_row(index) == recent =>
             {
                 // Revalidate live context before delegating the displayed identity to the Enter route.
                 self.refresh_command_palette_context();
@@ -363,8 +377,11 @@ impl App {
                 }
                 true
             }
-            WindowEvent::MouseWheel { delta, .. } => {
+            WindowEvent::MouseWheel { delta, phase, .. } => {
                 // When: `MouseWheel` belongs to the modal, cancel held clicks and keep all deltas away from the PTY.
+                let scale =
+                    window.renderer.as_ref().map_or(1.0, |renderer| renderer.scale_factor());
+                let row_px = ROW_HEIGHT as f64 * f64::from(scale);
                 self.interaction.palette_pointer_capture = None;
                 if self.interaction.command_palette.mode() != CommandPaletteMode::Commands
                     || self.palette_ime_is_composing()
@@ -372,31 +389,29 @@ impl App {
                     // When: `command_palette` is editing a title/color or composing, wheel input cannot change its selection.
                     return true;
                 }
-                let vertical = match delta {
-                    MouseScrollDelta::LineDelta(_, vertical_lines) => f64::from(*vertical_lines),
-                    MouseScrollDelta::PixelDelta(position) => position.y,
+                if *phase == TouchPhase::Started {
+                    // Fingers touched the trackpad again: travel left from before is not theirs.
+                    self.interaction.command_palette.end_wheel_travel();
+                }
+                self.refresh_command_palette_context();
+                // The layout pass publishes the visible height the highlight must stay in.
+                let _ = self.command_palette_pointer_hit(window_id);
+                let palette = &mut self.interaction.command_palette;
+                let rows = match delta {
+                    MouseScrollDelta::LineDelta(_, lines) if lines.is_finite() && *lines != 0.0 => {
+                        // One notch is one row, whatever count the wheel reports for it.
+                        palette.end_wheel_travel();
+                        -(lines.signum() as isize)
+                    }
+                    MouseScrollDelta::LineDelta(..) => 0,
+                    MouseScrollDelta::PixelDelta(position) => {
+                        palette.wheel_travel(position.y / row_px)
+                    }
                 };
-                if vertical.is_finite() && vertical != 0.0 {
-                    // When: `vertical` is finite and nonzero, move at most one row without looping over event magnitudes.
-                    self.refresh_command_palette_context();
-                    let _ = self.command_palette_pointer_hit(window_id);
-                    let last = self.interaction.command_palette.len().saturating_sub(1);
-                    let selected = self.interaction.command_palette.selected();
-                    let next = if selected >= self.interaction.command_palette.len() {
-                        if vertical > 0.0 {
-                            last
-                        } else {
-                            // When: `vertical` moves forward from no selection, begin at the first row.
-                            0
-                        }
-                    } else if vertical > 0.0 {
-                        // When: `vertical` moves backward, clamp to the first row rather than wrapping.
-                        selected.saturating_sub(1)
-                    } else {
-                        // When: `vertical` moves forward from a row, clamp to the last row rather than wrapping.
-                        (selected + 1).min(last)
-                    };
-                    self.interaction.command_palette.select_visible_index(next);
+                if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                    palette.end_wheel_travel();
+                }
+                if palette.step_selection(rows) {
                     self.request_redraw_for_overlay(Some(window_id));
                 }
                 true

@@ -62,6 +62,7 @@ impl Grid {
             alt_semantic_floor: 0,
             autowrap: self.autowrap,
             pending_wrap: false,
+            wrote_last_column: false,
         };
         self.alt_screen = Some(Box::new(saved));
         // The alternate screen's generations start past every earlier alternate screen's.

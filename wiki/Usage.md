@@ -46,6 +46,10 @@ The command palette is the quickest way to discover actions:
 - macOS: `Cmd+Shift+P`
 - Windows and Linux: `Alt+Shift+P`
 
+It opens with the commands you ran most recently from it, then every command under
+its group. Type to search all of them, and press Enter to run the selected one; see
+[Keybindings](Keybindings) for its keys and rows.
+
 Search **About SonicTerm** or **version** and press Enter, or choose **About
 SonicTerm** in the app menu on macOS or the SonicTerm menu on Windows, to open the
 About window. Opening it again focuses the window that is already open. It shows:
@@ -917,8 +921,7 @@ behavior, see [Configuration](Configuration).
 
 ### Run a command from a launcher
 
-On Linux and Windows, a launcher (or you) can ask SonicTerm to run one program
-in a new window. macOS reads no launch options.
+A launcher (or you) can ask SonicTerm to run one program in a new window.
 
 ```text
 sonicterm [OPTION...] [(-e | --command | --) PROGRAM [ARG...]]
@@ -926,7 +929,9 @@ sonicterm --open-script PATH
 sonicterm --help
 ```
 
-The Windows executable is `sonicterm-windows.exe` and takes the same options.
+The Windows executable is `sonicterm-windows.exe` and the macOS one is
+`SonicTerm.app/Contents/MacOS/sonicterm-mac`; both take the same options. On macOS,
+`open -na SonicTerm --args -e PROGRAM` starts it too.
 
 | Option | Meaning |
 | --- | --- |
@@ -956,13 +961,17 @@ to the program, so `sonicterm -e ls -T x` passes `-T x` to `ls`.
   program that cannot start still opens its tab, which shows the reason; no shell
   starts in its place.
 - **Working directory.** Without `--dir`, Linux starts the first tab in the
-  current directory (else `$HOME`), for a shell or a command. Windows does that for
-  a command; a plain shell starts in `%USERPROFILE%`. A missing directory is an
+  current directory (else `$HOME`), for a shell or a command. Windows and macOS do that
+  for a command; a plain shell starts in the home directory. On macOS a command started
+  from `/`, where the system starts every app, also starts at home. A missing `--dir` is an
   error, never silently `$HOME`.
 - **Exit.** A pane closes when its program exits with status `0`. Any other exit,
   a signal, an unknown status, or `--hold` keeps the pane and adds one line such as
   `[process exited with code 1]` or `[process killed by signal SIGKILL]` to its
   output. The line is written by SonicTerm, not sent to the program.
+- **Arguments macOS adds.** The macOS build ignores the arguments the system itself passes
+  to an app before `-e`, `--command` or `--`: `-psn_…`, and `-NS…` or `-Apple…` settings with
+  their value.
 - **One window per launch.** Each invocation starts a new process and window.
 
 To make SonicTerm the terminal other Linux programs open, see

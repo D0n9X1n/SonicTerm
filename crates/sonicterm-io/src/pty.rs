@@ -46,9 +46,10 @@ type Incoming = PtyOutputChunk;
 /// A slot holds a view into the reader's 64 KiB ring, not a buffer of its own,
 /// and one ring backs many views. The bound that matters is therefore the
 /// number of distinct rings the queued views pin: at most one per slot, so
-/// 4 MiB worst case, and one ring — 64 KiB — for every real shell workload
-/// measured. Once full, the reader blocks and lets the OS PTY apply
-/// backpressure instead of growing process memory without limit.
+/// 4 MiB worst case. Small output shares one ring; a flood on Unix, gathered
+/// into chunks of up to a whole ring, can reach the worst case. Once full, the
+/// reader stops reading and lets the OS PTY apply backpressure instead of
+/// growing process memory without limit.
 pub const PTY_OUTPUT_QUEUE_CAPACITY: usize = 64;
 /// Maximum pending terminal-input messages retained per pane.
 pub const PTY_INPUT_QUEUE_CAPACITY: usize = 4;
@@ -876,6 +877,10 @@ mod pty_resize;
 mod pty_writer_file;
 
 #[cfg(unix)]
+#[path = "pty_gather.rs"]
+mod gather;
+
+#[cfg(unix)]
 #[path = "pty_direct.rs"]
 mod pty_direct;
 #[path = "pty_spawn.rs"]
@@ -907,7 +912,7 @@ pub use pty_output::{
 };
 #[cfg(test)]
 use pty_reader::send_pty_output;
-use pty_reader::spawn_reader_thread;
+use pty_reader::{spawn_reader_thread, ReadStamp};
 use pty_resize::resize_callback;
 use pty_sensitive_reply::next_pty_incarnation;
 pub(crate) use pty_sensitive_reply::sensitive_reply_channel;

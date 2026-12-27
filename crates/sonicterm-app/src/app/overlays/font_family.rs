@@ -62,8 +62,8 @@ impl App {
         let rows = families
             .into_iter()
             .map(|family| {
-                let mark = if family.eq_ignore_ascii_case(current) { "✓ " } else { "  " };
-                PickerRow { label: format!("{mark}{family}"), value: family }
+                let mark = if family.eq_ignore_ascii_case(current) { "✓" } else { "" };
+                PickerRow { note: mark.to_owned(), value: family }
             })
             .collect();
         (self.i18n.translate(title_key), rows)

@@ -54,7 +54,7 @@ fn warp_retained_redraw_clears_overhanging_glyph_ink() {
         pipeline.glyph_bind_group_layout(),
         crate::atlas_upload::AtlasBindingKind::Glyph,
     );
-    glyph_upload.sync(&queue, &mut atlas);
+    glyph_upload.sync(&device, &queue, &mut atlas);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("retained overhang test target"),
         size: wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },

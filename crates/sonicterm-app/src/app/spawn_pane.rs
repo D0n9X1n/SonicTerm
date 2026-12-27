@@ -38,6 +38,7 @@ use winit::{
 };
 
 use super::{
+    history_backlog::HistoryBacklog,
     key_encoding::{encode_key, encode_logical, key_event_to_string, key_name},
     mark_all_panes_dirty, next_pane_id, pick_prompt_target, resize_all_panes, shell_quote_posix,
     with_integrated_titlebar, App, FrontmostKind, PaneState, TabState, UserEvent, WindowState,
@@ -371,6 +372,7 @@ pub(super) fn spawn_pane_workers(
     std::thread::Builder::new()
         .name(vt_thread_name.into())
         .spawn(move || {
+            sonicterm_io::enter_interactive_thread();
             let mut command_started: Option<Instant> = None;
             let mut send_reply = vt::reply_sink(pane_id, input_state, in_tx_reply);
             let mut flush = OutputFlush::new(pane_id, &worker_handles);
@@ -380,9 +382,10 @@ pub(super) fn spawn_pane_workers(
                     send_pane_output(&worker_handles, proxy, pane_id);
                 }
             };
+            let mut history = HistoryBacklog::default();
             loop {
                 let now = Instant::now();
-                let wait = worker_handles.clipboard_wait(now, flush.wait(now));
+                let wait = history.wait(now, worker_handles.clipboard_wait(now, flush.wait(now)));
                 let received = views.wait_for_input(
                     &out_rx,
                     &policy_wakeups,
@@ -413,6 +416,7 @@ pub(super) fn spawn_pane_workers(
                         |bytes, received_at| {
                             let read_at = bytes.read_at();
                             worker_handles.count_output(bytes.len());
+                            history.receive(bytes.len(), received_at);
                             flush.receive(bytes.len(), received_at);
                             worker_handles.take_ready_output(
                                 Instant::now(),
@@ -436,6 +440,8 @@ pub(super) fn spawn_pane_workers(
                         // When: recv_timeout returns Timeout, flush any trailing pending redraw.
                         flush.on_quiet(&worker_handles, Instant::now(), publish);
                         worker_handles.settle_clipboard_intake(Instant::now(), &mut send_reply);
+                        history
+                            .on_quiet(&worker_handles.parser, Instant::now(), || out_rx.is_empty());
                         #[cfg(windows)]
                         if exit_probe.has_exited().unwrap_or(false) {
                             // When: exit_probe reports the child exited on Windows, report it and stop polling.
@@ -619,10 +625,10 @@ impl App {
         self.spawn_pane_sized(pane_id, launch, None)
     }
 
-    /// Spawn a main-window pane at `size` cells, or the main renderer's whole-window size when
-    /// `size` is `None`; an agent's helper starts at the size its split will give it.
-    // Lock order: test_pane_launches releases before parser; neither guard survives PTY or worker creation.
-    pub(super) fn spawn_pane_sized(
+    /// Start a pane's program at `size` cells, or the main renderer's whole-window size when `size` is
+    /// `None`. Its output queues until [`App::start_pane_workers`] parses it.
+    // Lock order: test_pane_launches releases before parser; neither guard survives PTY creation.
+    pub(super) fn start_pane_program(
         &self,
         pane_id: u64,
         launch: &super::pane_launch::PaneLaunch,
@@ -696,9 +702,6 @@ impl App {
         state.guard_correlation = self.attach_guard_correlation(pane_id, &mut frame_counters);
         state.frame_counters = frame_counters;
         state.redraw_target = redraw_target;
-        if state.pty.is_some() {
-            spawn_pane_workers(pane_id, &state, self.event_loop_proxy.clone(), "sonicterm-vt-loop");
-        }
         state
     }
 }

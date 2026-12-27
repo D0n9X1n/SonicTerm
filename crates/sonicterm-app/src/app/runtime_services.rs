@@ -27,6 +27,8 @@ pub(in crate::app) struct RuntimeServices {
     pub(in crate::app) font_catalog_worker: Option<std::thread::JoinHandle<()>>,
     /// Memory pressure may restrict unused warm spares, never live windows.
     pub(in crate::app) warm_pressure: warm_window_pool::WarmPressure,
+    /// The first tab's pane, from before the event loop until its window takes or refuses it.
+    pub(in crate::app) prestarted: Option<prestart::PrestartedPane>,
     /// Hidden Linux package-smoke state; absent during ordinary application runs.
     pub(in crate::app) runtime_smoke: Option<runtime_smoke::RuntimeSmokeState>,
 }

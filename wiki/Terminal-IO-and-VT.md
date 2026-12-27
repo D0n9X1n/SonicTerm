@@ -21,7 +21,7 @@ flowchart TD
     child["child process"] --> reader["sonic-pty-reader"]
     reader --> output["bounded Receiver&lt;PtyOutputChunk&gt;"]
     output --> worker["per-pane VT worker"]
-    worker --> parser["vte::Parser + Performer"]
+    worker --> parser["Parser: whole-unit paths and vte<br/>+ Performer"]
     parser --> grid["Grid + VtEvent"]
     grid --> redraw["typed redraw event"]
     redraw --> app["winit app and renderer"]
@@ -36,8 +36,17 @@ flowchart TD
 The reader splits a reusable 64 KiB `BytesMut` ring into reference-counted
 `bytes::Bytes` views. The output channel holds at most 64 chunks. A full channel
 blocks the reader and lets the OS PTY apply backpressure; it does not grow.
-Queued views can pin at most 64 distinct rings, or 4 MiB, although measured
-shell workloads pin one 64 KiB ring.
+Queued views can pin at most 64 distinct rings, or 4 MiB. Small output shares one
+64 KiB ring. A flood gathered into large chunks can pin a ring for each chunk.
+
+On Unix the reader gathers a flood before it hands on a chunk, because a PTY read can
+return as little as 1 KiB (the most macOS returns), and each chunk costs a wake and a
+parser lock. The master is nonblocking. While reads return 1 KiB or more, the reader joins
+them into one chunk of at most 64 KiB. A shorter read, or a short run of empty reads,
+ends the chunk at once, so a key's echo or a query's answer is never held for more
+output. With nothing gathered, the reader sleeps until output arrives; it uses no
+timer. Bytes read before the end of the output or an error are delivered first. Windows
+hands on each native read as it is.
 
 Terminal input is non-blocking. Its channel holds four `Vec<u8>` messages, each
 at most 16 MiB. Oversize, full-queue, and disconnected-writer failures return a
@@ -57,7 +66,7 @@ shell's rule.
 Each accepted user-input message gets an ordinal (modulo 2^20) under a short
 admission lock around the non-blocking send, so ordinal order is channel order.
 The writer counts a user-input message complete only after its flush succeeds
-(a no-op on both platforms: the Unix writer is a plain file, and the pinned Windows
+(a no-op on both platforms: the Unix writer wraps a plain file, and the pinned Windows
 writer's `flush` returns at once, so flushing each message adds no system call);
 parser replies never touch the ordinals. Each ordinal's admission time sits in
 one of eight slots. `PtyHandle::input_progress()` reads these atomics, with no
@@ -119,7 +128,7 @@ its own clipboard deadline check, parser sections, replies and publication.
 Outside synchronized output, a pending event can cover a new tail immediately.
 A foreground hardware terminal key or IME write can also flush the active pane's
 first nonempty batch read within 150 ms. The reader stamps the native read before
-queueing. Only a strictly later read can take this hint, not an earlier or tied
+queueing; a chunk gathered from several reads carries the time of the last one that found bytes. Only a strictly later read can take this hint, not an earlier or tied
 read. A held update consumes
 it without releasing text. Otherwise 3 ms of quiet, 128 KiB or 8 ms of pending age
 triggers a flush. Every pane constructor uses the same host-event processor. Parser advancement and mode
@@ -243,23 +252,34 @@ unsolicited newline and Ctrl+D to the child. A Unix master that exposes no
 descriptor is an error rather than a fall back to that writer. Windows keeps
 `portable-pty`'s writer, whose ConPTY destructor writes nothing to the child.
 
-The duplicate shares the master's open file description, so file-status flags
-such as `O_NONBLOCK` remain shared and are not altered here. `FD_CLOEXEC` is a
-per-descriptor flag instead, set on the duplicate alone. The duplicate's
-lifetime is independent: it keeps delivering after the master is dropped, and
+The master, the reader's duplicate and the writer's duplicate share one open file
+description, which SonicTerm makes `O_NONBLOCK`. Any read or write of them can
+therefore find nothing ready. The reader then sleeps until there is output, and the
+writer sleeps until the PTY has room, so a large paste waits for the program to read it.
+A hangup ends the wait. The write then fails, except on Linux, where the kernel may accept and
+drop it, so a finished write does not prove that a program read it. The child's side is a separate open file
+and stays blocking. `FD_CLOEXEC` is a per-descriptor flag, set on each duplicate alone.
+The writer's lifetime is independent: it keeps delivering after the master is dropped, and
 closing it leaves any other duplicate usable. Explicit user input is untouched:
 a typed Ctrl+D still ends a canonical shell.
 
 ### VT parser and protocols
 
 `sonicterm-vt::Parser` wraps `vte::Parser` and a SonicTerm `Performer`. The
-performer owns the `Grid` and terminal attributes. In ground state, the parser
-searches for the next ESC, BEL or LF, using the end of the input slice if none
-is found. It checks each byte for printable ASCII before writing a run. A tab
-or a UTF-8 character can end the run without repeating the search. The parser
-handles the delimiter normally and searches again only after passing it.
-The bound never carries over to another call, even when resuming after a reply
-or media event. The parser preserves the current style on every character.
+performer owns the `Grid` and terminal attributes. In ground state the parser takes
+these units whole, without stepping through them byte by byte:
+
+- a run of printable ASCII;
+- valid UTF-8 text;
+- a line control from BS to CR;
+- a CSI sequence of at most 64 bytes. An SGR of only digits and semicolons is applied
+  directly. Any other CSI goes to `vte` in one call and ends the span, so its reply is
+  delivered before later bytes are parsed.
+
+Everything else takes the per-byte path: OSC, DCS, APC, other controls, malformed
+UTF-8, and any unit that the end of the chunk cuts. Both paths leave the same cells, modes and
+events, so where a stream is cut never changes the result. Each look-ahead is bounded,
+so parsing time stays linear. The parser preserves the current style on every character.
 
 A printable ASCII run is divided at the right margin, and each row takes its part
 in a single edit. A part needs at least two characters, a flat row, no wide pair in
@@ -270,8 +290,13 @@ last character. The character that triggers a wrap is written alone, because it 
 the scroll region and the styled blank. A row that refuses the edit takes its part
 one character at a time, and the next row is tried again.
 
-Printable ASCII runs skip the styled scroll blank when a cell fits. Non-ASCII
-characters skip it when at least three columns remain, enough for the widest
+Valid UTF-8 text is also written in runs when it has no hyperlink, special underline
+or output tap. The grid takes the characters that fit on the row together with their
+combining marks. It leaves a wrap, a clipped character and wide-pair repair to the
+one-character path.
+
+Printable ASCII runs skip the styled scroll blank when a cell fits. On the
+one-character path, non-ASCII characters skip it when at least three columns remain, enough for the widest
 scalar. The grid still determines the exact width. A pending wrap or a cursor
 past the last column uses the full scroll-region and fill rules.
 
@@ -1696,12 +1721,17 @@ it drops oldest history in 64-row blocks. Lowering the configured row limit
 drops old rows immediately.
 
 Width-two characters use a `WIDE` lead cell and `WIDE_CONT` continuation. Range
-mutations expand or repair around them so half a glyph cannot remain. Combining
-characters attach to the previous lead cell. `Line` stores arbitrary rows as
-`Flat(Vec<Cell>)` and materially smaller repetitive rows as run-length
-`Cluster(Vec<Cluster>)`; both representations iterate and hash identically.
+mutations expand or repair around them so half a glyph cannot remain. In a grid
+one column wide, a width-two character takes that one column and advances one row, like
+any other character. Combining
+characters attach to the previous lead cell. With autowrap off, a mark that follows a
+character written in the last column joins that character, although the cursor stays on it.
+
+A row the parser writes is a flat `Vec<Cell>`. A row in history can be packed text,
+runs of equal cells, or a trimmed prefix; [Memory](Memory) gives the rules. Every form
+iterates and hashes identically.
 A column shrink checks only the new rightmost cell and replaces a clipped
-`WIDE` lead with the resize fill in either storage form. Complete pairs remain
+`WIDE` lead with the resize fill in every form. Complete pairs remain
 intact across visible, history, and saved-primary rows. This is not reflow:
 regrowth cannot resurrect clipped text or invent its continuation.
 
@@ -1716,12 +1746,14 @@ fixed screen positions that changed.
 | Topic | Primary paths |
 | --- | --- |
 | PTY, shell, queues, teardown | `crates/sonicterm-io/src/pty.rs` |
+| Unix gathering reader and waiting writer | `crates/sonicterm-io/src/pty_gather.rs` |
 | Pane worker and redraw coalescing | `crates/sonicterm-app/src/app/spawn_pane.rs` |
 | Main/child input routing | `crates/sonicterm-app/src/app/{window_event,window_keyboard,window_pointer,child_window,child_window_pointer}.rs` |
 | Native pointer cursor decision | `crates/sonicterm-app/src/app/pointer_cursor.rs` |
 | Mouse report encodings | `crates/sonicterm-app/src/app/mouse_report.rs` |
 | OSC 22 pointer shapes | `crates/sonicterm-vt/src/vt_pointer_shape.rs` |
 | VT parser and modes | `crates/sonicterm-vt/src/vt.rs` |
+| Whole-unit and per-byte parsing paths | `crates/sonicterm-vt/src/vt_stream.rs` |
 | Seeded fuzz tests | `crates/sonicterm-vt/src/vt_fuzz_tests.rs` (parser; `SONICTERM_FUZZ_ITERS` raises its 20,000 iterations), `crates/sonicterm-io/src/reply_spool_tests.rs` (reply spool), `crates/sonicterm-app/src/app/spawn_pane_vt_fuzz_tests.rs` (image fragments through the batch publisher) |
-| Grid and line storage | `crates/sonicterm-grid/src/{grid,line,hyperlink}.rs` |
+| Grid and line storage | `crates/sonicterm-grid/src/{grid,line,line_tail,line_packed,hyperlink}.rs` |
 | Selection and copy | `crates/sonicterm-ui/src/selection.rs`, `crates/sonicterm-app/src/app/misc.rs` |

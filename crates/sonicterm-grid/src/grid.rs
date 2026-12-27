@@ -560,6 +560,9 @@ pub struct Grid {
     alt_semantic_floor: u64,
     autowrap: bool,
     pending_wrap: bool,
+    /// With wrapping off, the last write filled the last column and left the cursor on it, so a
+    /// combining mark belongs to that cell and not to the one before the cursor.
+    wrote_last_column: bool,
 }
 
 impl Grid {
@@ -626,6 +629,7 @@ impl Grid {
             alt_semantic_floor: 0,
             autowrap: true,
             pending_wrap: false,
+            wrote_last_column: false,
         }
     }
 
@@ -636,7 +640,7 @@ impl Grid {
             return;
         }
         self.autowrap = enabled;
-        self.pending_wrap = false;
+        self.clear_pending_wrap();
         self.bump();
     }
 
@@ -668,6 +672,7 @@ impl Grid {
 
     fn clear_pending_wrap(&mut self) {
         self.pending_wrap = false;
+        self.wrote_last_column = false;
     }
 
     /// Borrow a visible row.
@@ -866,6 +871,7 @@ mod grid_screens;
 
 #[path = "grid_write.rs"]
 mod grid_write;
+pub use grid_write::printable_ascii_len;
 
 #[path = "grid_scroll.rs"]
 mod grid_scroll;
@@ -897,6 +903,10 @@ mod grid_test_support;
 #[cfg(test)]
 #[path = "grid_resize_reference.rs"]
 mod grid_resize_reference;
+
+#[cfg(test)]
+#[path = "grid_differential_tests.rs"]
+mod grid_differential_tests;
 
 #[cfg(test)]
 #[path = "grid_tests.rs"]

@@ -56,9 +56,7 @@ impl Grid {
     /// Erase the entire current line using `fill`, keeping a pending wrap.
     pub fn erase_line_with(&mut self, fill: Cell) {
         let row = self.cursor.row as usize;
-        for cell in self.visible[row].edit_cells() {
-            *cell = fill.clone();
-        }
+        self.visible[row].edit_cells().fill_all(fill);
         self.mark_row(row as u16);
         self.content_changed_row(row as u16);
         // EL2 erases the last column, so it revokes the outgoing wrap but never this row's incoming one.
@@ -78,9 +76,7 @@ impl Grid {
         self.erase_line_to_end_with(fill.clone());
         for row in (self.cursor.row as usize + 1)..self.rows as usize {
             let line = self.visible[row].edit_cells();
-            for cell in line.iter_mut() {
-                *cell = fill.clone();
-            }
+            line.fill_all(fill.clone());
             line.set_soft_wrapped_from_previous(false);
         }
         // Mark cursor.row..rows
@@ -100,9 +96,7 @@ impl Grid {
     pub fn erase_above_with(&mut self, fill: Cell) {
         for row in 0..self.cursor.row as usize {
             let line = self.visible[row].edit_cells();
-            for cell in line.iter_mut() {
-                *cell = fill.clone();
-            }
+            line.fill_all(fill.clone());
             line.set_soft_wrapped_from_previous(false);
         }
         // Erase first so a pinned packed row expands directly into its writable buffer.
@@ -125,9 +119,7 @@ impl Grid {
     pub fn erase_screen_with(&mut self, fill: Cell) {
         for slot in &mut self.visible {
             let row = slot.edit_cells();
-            for cell in row.iter_mut() {
-                *cell = fill.clone();
-            }
+            row.fill_all(fill.clone());
             row.set_soft_wrapped_from_previous(false);
         }
         self.mark_all();

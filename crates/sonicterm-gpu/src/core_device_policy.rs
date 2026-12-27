@@ -83,6 +83,10 @@ pub fn selected_optional_device_features(
 ) -> wgpu::Features {
     if windows_host {
         adapter_features & wgpu::Features::DUAL_SOURCE_BLENDING
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        // When: `cfg!` finds an Apple silicon Mac, memory is unified, so the GPU can draw from the
+        // buffers the CPU writes; LCD presentation stays disabled.
+        adapter_features & crate::mapped_upload::REQUIRED_FEATURES
     } else {
         // When: `windows_host` is false, LCD presentation stays disabled and requests no feature.
         wgpu::Features::empty()

@@ -1,0 +1,236 @@
+//! The pane started before the first window: which launch it serves, that nothing starts twice, and
+//! that nothing reads its output too early.
+
+use super::*;
+
+/// Requests that open no tab of their own leave the default launch to the first tab; a program or
+/// folder starts early; a script draft waits, because it is typed into a pane that has a tab.
+#[test]
+fn the_early_pane_serves_the_first_request_that_opens_a_tab() {
+    let notice = || LaunchRequest::Notice("a warning".into());
+    assert_eq!(first_launch(&[]), Some(PaneLaunch::default()));
+    assert_eq!(first_launch(&[notice()]), Some(PaneLaunch::default()));
+    let folder = sonicterm_types::TerminalLaunch {
+        cwd: Some(std::path::PathBuf::from("/tmp")),
+        ..Default::default()
+    };
+    let queued = [notice(), LaunchRequest::Terminal(folder.clone())];
+    assert_eq!(first_launch(&queued), Some(PaneLaunch::for_terminal(folder)));
+    let directory = tempfile::tempdir().unwrap();
+    let script =
+        sonicterm_types::OpenScriptRequest::resolve("draft.sh".into(), directory.path()).unwrap();
+    assert_eq!(first_launch(&[LaunchRequest::Script(script)]), None);
+}
+
+/// The early program reads the configured size, so it starts early only on a screen that surely holds
+/// that window. Where it may not fit, or a large font makes it so, the program waits.
+#[test]
+fn nothing_starts_early_on_a_screen_the_window_may_not_fit() {
+    let screen = |width: f64, height: f64| Some(winit::dpi::LogicalSize::new(width, height));
+    let mut config = Config::default();
+    (config.window.cols, config.window.rows) = (120, 32);
+    (config.font.size, config.font.line_height) = (13.0, 1.0);
+    assert!(configured_grid_fits(&config, None), "no screen to compare with");
+    assert!(configured_grid_fits(&config, screen(1920.0, 1080.0)));
+    assert!(!configured_grid_fits(&config, screen(1920.0, 600.0)));
+    assert!(!configured_grid_fits(&config, screen(1000.0, 1080.0)));
+    config.font.size = 30.0;
+    assert!(!configured_grid_fits(&config, screen(1920.0, 1080.0)));
+    (config.window.cols, config.window.rows) = (300, 100);
+    config.font.size = 13.0;
+    assert!(!configured_grid_fits(&config, screen(1920.0, 1080.0)));
+    let mut app = App::new(Theme::default(), config, Keymap::default());
+    app.prestart_first_pane(screen(1920.0, 1080.0));
+    assert!(app.services.prestarted.is_none());
+}
+
+/// An app whose shell appends one line to `starts` each time it starts.
+#[cfg(unix)]
+fn app_counting_starts(directory: &std::path::Path) -> (App, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let starts = directory.join("starts");
+    let shell = directory.join("sh");
+    let body = format!("#!/bin/sh\necho started >> '{}'\nexec cat\n", starts.display());
+    std::fs::write(&shell, body).unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut config = Config::default();
+    config.terminal.shell = Some(shell.to_string_lossy().into_owned());
+    config.window.cols = 97;
+    config.window.rows = 23;
+    (App::new(Theme::default(), config, Keymap::default()), starts)
+}
+
+/// Wait until the shell started `count` times, bounded only against a hang.
+#[cfg(unix)]
+fn wait_for_starts(starts: &std::path::Path, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let started = || std::fs::read_to_string(starts).unwrap_or_default().lines().count();
+    while started() < count {
+        assert!(Instant::now() < deadline, "the shell started {} of {count} times", started());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The first tab must take the running pane, already at the configured grid and now waking the
+/// main window, rather than start a second shell. The next tab starts its own.
+#[cfg(unix)]
+#[test]
+fn the_first_tab_adopts_the_early_pane_and_the_next_starts_its_own() {
+    let _guard =
+        crate::launch_queue::TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _ = crate::launch_queue::drain();
+    let directory = tempfile::tempdir().unwrap();
+    let (mut app, starts) = app_counting_starts(directory.path());
+    app.prestart_first_pane(None);
+    let early = app.services.prestarted.as_ref().expect("a pane waits for the first tab");
+    let early_id = early.id;
+    let grid_size = {
+        let parser = early.state.parser.lock();
+        (parser.grid().cols, parser.grid().rows)
+    };
+    assert_eq!(grid_size, (97, 23));
+    assert_eq!(*early.state.redraw_target.lock(), None, "no window can be woken yet");
+    wait_for_starts(&starts, 1);
+
+    app.__test_synthetic_main();
+    app.seed_initial_tabs();
+    assert!(app.services.prestarted.is_none());
+    assert_eq!(app.main_active_pane_id(), Some(early_id));
+    let main_id = app.registry.main_window_id;
+    let pane = app.registry.pane_mut(early_id).unwrap();
+    assert_eq!(*pane.redraw_target.lock(), main_id);
+    assert_eq!(std::fs::read_to_string(&starts).unwrap().lines().count(), 1);
+
+    app.new_tab("next");
+    assert_ne!(app.main_active_pane_id(), Some(early_id));
+    wait_for_starts(&starts, 2);
+    drop(app);
+    directory.close().unwrap();
+}
+
+/// Output that arrives before the window exists must wait unread: reading an image moves the cursor
+/// by cells whose pixel size is not known yet. Once the first tab took the pane it is all parsed.
+#[cfg(unix)]
+#[test]
+fn early_output_waits_for_the_tab_and_is_then_read_whole() {
+    let _guard =
+        crate::launch_queue::TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _ = crate::launch_queue::drain();
+    let directory = tempfile::tempdir().unwrap();
+    let (mut app, starts) = app_counting_starts(directory.path());
+    let shell = app.config.terminal.shell.clone().unwrap();
+    let body = std::fs::read_to_string(&shell).unwrap();
+    std::fs::write(&shell, body.replace("exec cat", "printf 'early text'\nexec cat")).unwrap();
+    app.prestart_first_pane(None);
+    wait_for_starts(&starts, 1);
+    let early = app.services.prestarted.as_ref().unwrap();
+    let parser = Arc::clone(&early.state.parser);
+    let first_row = || {
+        let parser = parser.lock();
+        parser.grid().row(0).iter().map(|cell| cell.ch).collect::<String>()
+    };
+    let queue = early.state.pty.as_ref().unwrap().out_rx.clone();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while queue.is_empty() {
+        assert!(Instant::now() < deadline, "the program printed nothing");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(first_row().trim(), "", "output was read before the window existed");
+
+    app.__test_synthetic_main();
+    app.seed_initial_tabs();
+    while !first_row().starts_with("early text") {
+        assert!(Instant::now() < deadline, "the queued output was never read");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(app);
+    directory.close().unwrap();
+}
+
+/// The platform delivers a document before the first window is built, so opening one starts one
+/// shell, in its own tab, and no default shell beside it.
+#[cfg(unix)]
+#[test]
+fn a_document_opened_at_launch_starts_one_shell() {
+    let _guard =
+        crate::launch_queue::TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _ = crate::launch_queue::drain();
+    let directory = tempfile::tempdir().unwrap();
+    let (mut app, starts) = app_counting_starts(directory.path());
+    let script =
+        sonicterm_types::OpenScriptRequest::resolve("draft.sh".into(), directory.path()).unwrap();
+    crate::launch_queue::push_scripts(vec![script]);
+    app.prestart_first_pane(None);
+    assert!(app.services.prestarted.is_none());
+    app.__test_synthetic_main();
+    app.seed_initial_tabs();
+    assert_eq!(app.__test_tab_count(), 1);
+    wait_for_starts(&starts, 1);
+    assert!(app.finish_session(), "the shell did not settle");
+    assert_eq!(std::fs::read_to_string(&starts).unwrap().lines().count(), 1);
+    // The early start comes after the platform's launch events, and before the window.
+    let event_loop = include_str!("event_loop.rs");
+    let resumed = event_loop.split_once("fn do_resumed(").unwrap().1;
+    let early = resumed.find("self.prestart_first_pane(screen);").unwrap();
+    assert!(resumed.find("self.reconcile_mcp();").unwrap() < early);
+    assert!(early < resumed.find("event_loop.create_window(").unwrap());
+    drop(app);
+    directory.close().unwrap();
+}
+
+/// The startup counters must time the program's launch where it happens. Timed at the tab instead, a
+/// slow launch would not show in any step, and one pane would count twice.
+#[cfg(unix)]
+#[test]
+fn the_startup_counters_time_the_early_launch_once() {
+    let _guard =
+        crate::launch_queue::TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _ = crate::launch_queue::drain();
+    let directory = tempfile::tempdir().unwrap();
+    let (mut app, _starts) = app_counting_starts(directory.path());
+    app.force_frame_counters_on().unwrap();
+    app.prestart_first_pane(None);
+    let counted = |app: &App| {
+        let counters = app.frame_counters.as_ref().unwrap();
+        (counters.startup.pane_spawn_ns, counters.pane_create.count())
+    };
+    let (launch_ns, created) = counted(&app);
+    assert!(launch_ns > 0, "the launch is timed before any window exists");
+    assert_eq!(created, 1);
+    app.__test_synthetic_main();
+    app.seed_initial_tabs();
+    assert_eq!(counted(&app).1, 1, "the tab that takes the pane creates none");
+    app.new_tab("next");
+    assert_eq!(counted(&app).1, 2);
+    drop(app);
+    directory.close().unwrap();
+}
+
+/// A first tab that asks for something else must get exactly that, and the unused pane must end
+/// instead of running on with no window.
+#[cfg(unix)]
+#[test]
+fn an_early_pane_no_tab_asks_for_is_retired() {
+    let _guard =
+        crate::launch_queue::TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _ = crate::launch_queue::drain();
+    let directory = tempfile::tempdir().unwrap();
+    let (mut app, _starts) = app_counting_starts(directory.path());
+    app.prestart_first_pane(None);
+    let early_id = app.services.prestarted.as_ref().expect("a pane waits").id;
+    // This request arrives after the pane started, before the window exists.
+    let folder = sonicterm_types::TerminalLaunch {
+        cwd: Some(directory.path().to_path_buf()),
+        ..Default::default()
+    };
+    crate::launch_queue::push_requests(vec![LaunchRequest::Terminal(folder)]);
+    app.__test_synthetic_main();
+    app.seed_initial_tabs();
+    assert!(app.services.prestarted.is_none());
+    assert_eq!(app.__test_tab_count(), 1);
+    assert_ne!(app.main_active_pane_id(), Some(early_id));
+    assert!(app.registry.pane_mut(early_id).is_none());
+    drop(app);
+    directory.close().unwrap();
+}

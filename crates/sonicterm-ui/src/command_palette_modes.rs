@@ -135,6 +135,7 @@ impl CommandPalette {
         self.items = (0..self.confirm_rows.len()).collect();
         self.selected = CONFIRM_CANCEL_ROW;
         self.scroll_offset = 0;
+        self.ensure_selected_in_view();
     }
 
     /// Title of the confirmation page.
@@ -351,13 +352,16 @@ impl CommandPalette {
         &self.picker_footer
     }
 
-    /// Keep every picker row for an empty query, else the rows whose label contains it, without
-    /// case; the label holds the value, so a theme row also matches its `light` or `dark` tag.
+    /// Keep every picker row for an empty query, else the rows whose value or note contains it,
+    /// without case; a theme's note holds its tone, so `light` and `dark` filter by it.
     pub(super) fn filter_picker_rows(&mut self) {
         let query = self.query.trim().to_lowercase();
         self.items = (0..self.picker_items.len())
             .filter(|&index| {
-                query.is_empty() || self.picker_items[index].label.to_lowercase().contains(&query)
+                let row = &self.picker_items[index];
+                query.is_empty()
+                    || row.value.to_lowercase().contains(&query)
+                    || row.note.to_lowercase().contains(&query)
             })
             .collect();
     }
@@ -432,7 +436,7 @@ impl CommandPalette {
             // When: down is false, the highlight steps back, wrapping to the last action row.
             (current + actions - 1) % actions
         };
-        self.scroll_offset = 0;
+        self.ensure_selected_in_view();
     }
 
     /// Whether the open page has rows the highlight skips (checklist headings, Agents info rows)

@@ -3,6 +3,7 @@
 pub use harfbuzz::*;
 
 use crate::color::SrgbaPixel;
+use crate::font_bytes::FontBuffer;
 use crate::locator::{FontDataHandle, FontDataSource};
 use crate::rasterizer::colr::{ColorLine, ColorStop, DrawOp};
 use anyhow::{ensure, Context, Error};
@@ -181,18 +182,18 @@ impl Blob {
                 // When: `source` is `Memory`, retain an Arc for the HarfBuzz blob lifetime.
                 let data_ptr = data.as_ptr();
                 let data_len = checked_blob_len(data.len())?;
-                let user_data: *const Box<[u8]> = Arc::into_raw(Arc::clone(data));
+                let user_data: *const FontBuffer = Arc::into_raw(Arc::clone(data));
 
                 extern "C" fn release_arc(user_data: *mut c_void) {
-                    let user_data = user_data as *const Box<[u8]>;
-                    let user_data: Arc<Box<[u8]>> =
+                    let user_data = user_data as *const FontBuffer;
+                    let user_data: Arc<FontBuffer> =
                         // SAFETY: HarfBuzz passes the unreclaimed pointer produced by the
                         // matching `Arc::into_raw`, and invokes this callback at most once.
                         unsafe { Arc::from_raw(user_data) };
                     drop(user_data);
                 }
 
-                // SAFETY: `data_ptr` names `data_len` readable boxed bytes; the raw Arc keeps
+                // SAFETY: `data_ptr` names `data_len` readable bytes; the raw Arc keeps
                 // them alive until HarfBuzz invokes the callback.
                 unsafe {
                     hb_blob_create_or_fail(

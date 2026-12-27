@@ -1,7 +1,24 @@
-use super::Grid;
+use super::{Cell, CellFlags, Color, Grid};
+use crate::line::{Line, LineStorage};
 
 pub(super) fn text(grid: &Grid, row: u16) -> String {
     grid.row(row).iter().map(|cell| cell.ch).collect()
+}
+
+/// A cell holding `character` in the default rendition.
+pub(super) fn plain(character: char) -> Cell {
+    Cell::plain(character, Color::Default, Color::Default, CellFlags::empty())
+}
+
+/// A colored cell. A row that starts or ends with one leaves the screen as runs, trimmed or flat,
+/// because packing at eject is for text in the default rendition.
+pub(super) fn tinted(character: char) -> Cell {
+    Cell::plain(character, Color::Indexed(2), Color::Default, CellFlags::empty())
+}
+
+/// Whether `line` is stored as byte codes.
+pub(super) fn is_packed(line: &Line) -> bool {
+    matches!(line.storage(), LineStorage::Packed { .. })
 }
 
 pub(super) fn dirty_rows_vec(grid: &Grid) -> Vec<usize> {

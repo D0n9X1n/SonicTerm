@@ -13,42 +13,6 @@ fn palette_query_keeps_literal_bar_glyph() {
     assert!(CORE_SRC.contains("FieldText::palette("), "palette caret comes from the field display");
 }
 
-// Two-line command text shares equal outer margins instead of pushing details against the highlight.
-#[test]
-fn palette_detail_block_has_balanced_padding() {
-    for scale in [1.0, 1.5, 2.0] {
-        let height = (sonicterm_render_model::boundary::ui::overlays::PALETTE_ROW_HEIGHT
-            + sonicterm_render_model::boundary::ui::overlays::PALETTE_DETAIL_HEIGHT)
-            * scale;
-        let label = 13.0 * scale;
-        let detail = 12.0 * scale;
-        let gap = 4.0 * scale;
-        let (label_baseline, detail_top, detail_baseline) =
-            palette_detail_positions(height, label, detail, gap);
-        let top = label_baseline - label * 0.8;
-        let bottom = height - (detail_baseline + detail * 0.2);
-        assert!((top - bottom).abs() < 0.001);
-        assert!((detail_top - (top + label) - gap).abs() < 0.001);
-        assert!((bottom - 7.5 * 0.8 * scale).abs() < 0.001);
-    }
-}
-
-// Oversized fonts retain a visible subtitle clip inside the fixed-height row.
-#[test]
-fn palette_detail_large_fonts_keep_a_visible_clip() {
-    for scale in [1.0, 1.5, 2.0] {
-        for size in [22.0, 34.0] {
-            let height = 38.0 * scale;
-            let detail_size = (size - 1.0) * scale;
-            let (_, detail_top, baseline) =
-                palette_detail_positions(height, size * scale, detail_size, 4.0 * scale);
-            assert!(detail_top >= 0.0);
-            assert!(height - detail_top >= detail_size - 0.001);
-            assert!(baseline < height);
-        }
-    }
-}
-
 #[test]
 fn palette_footer_is_one_logical_pixel_smaller_and_native_at_windows_scales() {
     // Contract: footer text stays one logical pixel smaller and rasterizes at native scale.
@@ -68,26 +32,16 @@ fn palette_footer_is_one_logical_pixel_smaller_and_native_at_windows_scales() {
     }
 }
 
+/// Small palette text shapes and rasterizes at the footer stack's own size with natural advances, and
+/// every run is trimmed to its clip.
 #[test]
-fn palette_footer_uses_native_regular_natural_spacing_and_scaled_geometry() {
-    // Contract: footer rendering uses its native regular stack, natural advances, and inset clip.
-    const CORE_SRC: &str = crate::core::CORE_SOURCE;
-    let start = CORE_SRC
-        .find("if let Some(footer_stack) = self.palette_footer_font_stack.as_ref()")
-        .expect("footer must use its native stack");
-    let end = CORE_SRC[start..]
-        .find("// Inline IME preedit at the TERMINAL CURSOR")
-        .map(|offset| start + offset)
-        .expect("footer block must end before inline IME rendering");
-    let footer = &CORE_SRC[start..end];
-
-    assert!(footer.contains("let mut footer_rasterizer = footer_stack.clone();"));
-    assert!(footer.contains("let footer_native_em = footer_font_size;"));
-    assert!(footer.contains("chrome_text::layout_with_raster_variant("));
-    assert!(footer.contains("GlyphRasterVariant::PaletteFooter"));
-    assert!(footer.contains("ChromeAttrs::default(),"), "footer text remains regular");
-    assert!(!footer.contains("tracking"), "footer must keep the font's natural advances");
-    assert!(!footer.contains("bold: true"), "footer must not request a bold face");
-    assert!(footer.contains("self.chrome_px(PALETTE_FOOTER_INSET_X)"));
-    assert!(footer.contains("Some(ChromeClip {"));
+fn palette_small_text_uses_native_size_natural_spacing_and_a_clip() {
+    let paint = include_str!("core_assemble_palette_paint.rs").replace("\r\n", "\n");
+    assert!(paint.contains(
+        "TextRole::Small => (self.small, self.small_px, GlyphRasterVariant::PaletteFooter)"
+    ));
+    assert!(paint.contains("ChromeShapedRun::shape(stack, text, attrs, font_px, font_px)"));
+    assert!(!paint.contains("tracking"), "small text keeps the font's natural advances");
+    assert_eq!(paint.matches("chrome_text::layout_prepared(").count(), 1, "one emitter");
+    assert!(paint.contains("clip_glyphs_to_rect(&mut *self.glyphs, first, clip, sw, sh);"));
 }

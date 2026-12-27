@@ -1,12 +1,9 @@
 use super::*;
 
-/// The box and its separately allocated extras follow each stored representative.
+/// The box and any separately allocated cluster text follow each stored representative.
+#[inline]
 pub(super) fn cell_fat_bytes(cell: &Cell) -> usize {
-    if !cell.has_fat() {
-        // When: `cell.has_fat()` is false, the cell owns no rare-attribute allocation.
-        return 0;
-    }
-    std::mem::size_of::<FatAttributes>() + cell.extras().map_or(0, str::len)
+    cell.rare_heap_bytes()
 }
 
 impl LineStorage {
@@ -60,7 +57,7 @@ impl LineStorage {
                 cells.capacity() * std::mem::size_of::<Cell>()
             }
             LineStorage::Cluster(clusters) => clusters.capacity() * std::mem::size_of::<Cluster>(),
-            LineStorage::Packed { row, .. } => row.bytes(),
+            LineStorage::Packed { row, .. } => row.capacity_bytes(),
         }
     }
 
@@ -68,20 +65,18 @@ impl LineStorage {
     ///
     /// [`Cell`] keeps hyperlink ids, grapheme extras, and non-default
     /// underline metadata behind an `Option<Box<FatAttributes>>`, so a linked
-    /// cell costs its inline 24 bytes *plus* a 40-byte heap allocation.
+    /// cell costs its inline 24 bytes *plus* a heap allocation twice that size.
     /// [`Self::approx_capacity_byte_size`] multiplies capacity by the inline
     /// size and therefore counts only the pointer, never what it points at —
-    /// a row of linked cells under-reports by 40 bytes per cell, which is
+    /// a row of linked cells under-reports by one box per cell, which is
     /// larger than the figure it does report.
     ///
-    /// The box is not the whole cost. `FatAttributes::extras` is itself an
-    /// `Option<Box<str>>` holding a cell's trailing zero-width codepoints, up
-    /// to [`MAX_CELL_EXTRAS_BYTES`](crate::grid::MAX_CELL_EXTRAS_BYTES) of
-    /// them, in a second allocation the box's own size does not describe.
-    /// Ordinary output reaches it: any combining mark or ZWJ emoji appends
-    /// there. Counting only `size_of::<FatAttributes>()` under-reports a grid
-    /// of accented or emoji text by up to **1.99x**, so the payload is
-    /// measured per cell rather than assumed small.
+    /// The box is not the whole cost. `FatAttributes::extras` holds a cell's
+    /// trailing zero-width codepoints, up to
+    /// [`MAX_CELL_EXTRAS_BYTES`](crate::grid::MAX_CELL_EXTRAS_BYTES) of them.
+    /// A lone combining mark fits inside the box, but a longer sequence such as
+    /// a ZWJ emoji moves to a second allocation the box's own size does not
+    /// describe, so the payload is measured per cell rather than assumed small.
     ///
     /// Counted per *stored* cell rather than per logical column: in cluster
     /// form a run of N identical linked cells holds one `Cell`, hence one box.

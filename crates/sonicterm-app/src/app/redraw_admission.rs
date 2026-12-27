@@ -44,7 +44,6 @@ impl App {
                 .is_some_and(|window| window.redraw.priority.has_pending());
         let foreground = check_priority
             && self.registry.frontmost_window == Some(id)
-            && !self.software_render_degrade
             && self.priority_terminal(id);
         let Some(window) = self.registry.windows.get_mut(&id) else {
             // When: `id` no longer names a live `window`, refuse without using a sibling.
@@ -157,6 +156,8 @@ impl App {
         };
         let mut ready = false;
         let mut early = false;
+        // When the timer's next streaming slot is due; a link-paced window has none to take.
+        let mut slot_due = None;
         // Classify the link permit from the exact decision that governed admission.
         let mut streaming = false;
         // The watched pane's generation, loaded beside the streaming check only when that check runs.
@@ -170,12 +171,18 @@ impl App {
                 ready = source.is_some_and(|(demand, pane)| demand.ready(pane, candidate));
                 // An edit can lead an idle display, but cannot add a second drawable between
                 // link ticks. A pending stream carries the latest installed edit on its own permit.
-                let slot_free = window.display_link.source.is_none()
-                    || (window.redraw.pacing.is_none()
+                // Under the timer an edit leads only a slot not yet due, and takes that slot.
+                let slot_free = if window.timer_paced(software) {
+                    slot_due = Some(window.pacing_clock(software) + period);
+                    slot_due.is_some_and(|due| now < due)
+                } else {
+                    // When: `timer_paced` is false, a pending or recent link-paced frame owns the slot.
+                    window.redraw.pacing.is_none()
                         && window
                             .redraw
                             .last_present
-                            .is_none_or(|last| now.saturating_duration_since(last) >= period));
+                            .is_none_or(|last| now.saturating_duration_since(last) >= period)
+                };
                 early = ready && slot_free && window.priority_available(now, period);
                 let input_pending = window.redraw.input_pending();
                 admission_check = window.watched_observation();
@@ -207,6 +214,9 @@ impl App {
             },
         );
         let defer = rule.is_some();
+        if !defer {
+            window.claim_slot(now, slot_due.filter(|_| early));
+        }
         if !defer && ready {
             // A failed presentation must not give a second attempt to the same publication.
             window.spend_priority(now, early);

@@ -37,6 +37,7 @@ pub mod catalog;
 mod diagnostic_timing;
 mod fallback_notice;
 mod font_bytes;
+pub use font_bytes::FontBuffer;
 mod hbwrap;
 
 pub mod color;

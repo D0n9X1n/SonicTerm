@@ -122,6 +122,22 @@ pub(crate) fn sync_fullscreen_shadow(window: &Window, mode: TitlebarMode) {
     let _ = (window, mode);
 }
 
+/// The content size a window like `window` has when it fills the free part of its screen, logical
+/// px; `None` when AppKit cannot be asked.
+#[cfg(target_os = "macos")]
+pub(super) fn visible_screen_content(window: &Window) -> Option<winit::dpi::LogicalSize<f64>> {
+    macos::visible_screen_content(window)
+}
+
+/// Put `window` back in the middle of its screen after its opening size changed. winit centres a
+/// new macOS window at the size it was created with; elsewhere the window system places it.
+pub(crate) fn recenter_window(window: &Window) {
+    #[cfg(target_os = "macos")]
+    macos::recenter(window);
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
+}
+
 /// Whether this platform can switch a live window between the integrated and system titlebars:
 /// macOS only, since Windows always uses the integrated one and Linux always uses its own.
 pub(crate) const fn titlebar_switchable() -> bool {

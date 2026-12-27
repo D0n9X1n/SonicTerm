@@ -1,4 +1,5 @@
 use super::*;
+use crate::grid::grid_test_support::tinted;
 
 /// Make compaction worthwhile with two identical flat rows, one in history and one live.
 /// The hyperlink gives each row a rare-attribute box that must not be cloned to free slack.
@@ -700,12 +701,14 @@ fn view_bound_maximum_generations_exhaust_history_before_retaining_a_residual() 
         let receipt = grid.view_retention();
         let empty = receipt.retained_amount();
         // A history prefix plus live rows makes eviction and COW transfer different
-        // parts of the same viewport. The last cell keeps each ejected row flat.
+        // parts of the same viewport. A colored first cell and the last one keep each ejected row flat.
         for row in 0..grid.rows {
+            grid.row_mut(row)[0] = tinted(' ');
             grid.row_mut(row)[4095].ch = 'h';
         }
         grid.scroll_up(65);
         assert_eq!(grid.scrollback_len(), 65);
+        assert!(grid.scrollback_iter().all(|row| row.storage().is_flat()));
         for row in 0..grid.rows {
             grid.row_mut(row)[4095].ch = 'a';
         }

@@ -39,6 +39,7 @@ drag/tear-out, and the platform shell abstractions.
 - `src/app/event_loop.rs` - window creation and window-ready hooks; `event_loop_wait.rs` owns
   due-work deadlines and wait servicing.
 - `src/app/spawn_pane.rs` - PTY thread pump and redraw coalescing.
+- `src/app/history_backlog.rs` - when the VT worker packs history rows a flood left unpacked.
 - `src/app/echo_watch.rs` - the per-pane S2 echo watch the perf harness arms and takes.
 - `src/app/reaper_driver.rs` - one App-owned native PTY teardown driver and retained transport custody.
 - `src/app/path_target.rs` - contextual target resolution, openability probes, and direct-open workers.
@@ -61,9 +62,16 @@ drag/tear-out, and the platform shell abstractions.
 - `src/app/tab_icon_reload.rs` - publishes icon overrides and refreshes generated terminal-tab labels without changing raw/report titles or activation.
 - `src/app/live_font.rs` - live font size and family changes in every window and the
   `LiveFontRequest` each renderer receives.
+- `src/app/prestart.rs` - the first pane, whose program `do_resumed` starts at the configured grid before it
+  builds the window, unless the screen may not hold that grid. `RuntimeServices::prestarted` holds it, its output unread, until the first main-window tab
+  that asks for the same launch adopts and sizes it, which starts its workers; `seed_initial_tabs` retires it
+  otherwise. A queued script draft and runtime smoke start none.
+- `src/app/window_setup/opening.rs` - a new window's opening size: every creation path calls
+  `fit_opening_window` after its renderer exists and before a shell of its own starts.
 - `src/app/window_setup/titlebar.rs`, `titlebar_macos.rs`, `titlebar_windows.rs` (the snap layouts
   subclass, its decisions in `snap_route.rs`), `src/app/titlebar_band.rs` - the integrated
-  titlebar: creation attributes per `[window] titlebar`, the band read back from AppKit each pass
+  titlebar: creation attributes per `[window] titlebar`, the band read back from AppKit after each
+  event and until the window settles (`BandCheck`; a bare wake asks AppKit nothing)
   (traffic-light centre, zoom-button edge, none in full screen), and band presses (window drag, the
   system titlebar double-click, Windows caption buttons and edge resize). A consumed band press owns
   its release (`band_press_consumed`); Close replays `CloseRequested`.
@@ -85,7 +93,8 @@ drag/tear-out, and the platform shell abstractions.
   the pointer-gesture types.
 - `src/shell.rs` - shared shell runner with thin macOS, Windows, and Linux builders.
 - `src/launch_cli.rs` - the frozen launcher grammar (`-e`/`--command`/`--`, `-T`, `--dir=`,
-  `--hold`, `--open-script`) shared by the Linux and Windows binaries; usage errors exit 2.
+  `--hold`, `--open-script`) shared by the Linux, macOS and
+  Windows binaries; usage errors exit 2.
 - `src/launch_queue.rs` - the one queue platform boundaries use for terminal launches and
   script drafts; requests wait until a main window exists.
 - `src/default_handlers.rs`, `src/app/default_handlers.rs` - the "set as default" palette
@@ -238,7 +247,8 @@ cargo build -p sonicterm-app
   ownership. Search input has priority over READONLY; quick-select retains its
   hint keys. In READONLY, only the explicit safe action whitelist may execute.
 - Select the native drop owner before every main, warm, tear-out or new window
-  is created. Failed registration must precede PTY startup or pane transfer.
+  is created. Failed registration must precede PTY startup or pane transfer. Only the first
+  pane (`prestart.rs`) starts before a window exists.
 - Every window after the first uses `App::shared_gpu_context`, including warm-pool
   and tear-out windows. Recovery owns the committed context; a discarded partial
   rebind must never become the context for another window.
@@ -281,7 +291,10 @@ cargo build -p sonicterm-app
   link runs only while a `Link` admission is pending; ticks carry a generation, and a frame may
   still wait in `nextDrawable`. A local matcher edit on macOS hardware may bypass streaming once
   for the active search owner. A verified foreground terminal edit in an installed live
-  publication can also bypass streaming once per monitor period. Neither bypasses Sync or retries.
+  publication can also lead streaming. With a display link it leads only an idle one, at most once
+  per monitor period. Without one (`timer_paced`: software everywhere, hardware on Windows, Linux and
+  older macOS) it takes the next streaming slot early, at most once per period: once presented, it is
+  paced from that slot (`borrowed_slot`), so it adds no frame. None bypasses Sync or retries.
   `request_redraw(&self)` stays native-only.
   Structural parking excludes every frame deadline; Output maintains commands but cannot
   unpark. Device-stop reporting runs before this suppression. Native evidence is separate

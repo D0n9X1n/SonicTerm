@@ -51,7 +51,7 @@ impl App {
                         DestinationUnwind::warm(warm, DestinationDisposition::RetireWarm),
                     ));
                 }
-                if !super::super::apply_window_request(&warm.window, &mut warm.renderer, request) {
+                if !self.fit_opening_window(&warm.window, &mut warm.renderer, request) {
                     // When: inherited sizing exceeds renderer bounds, retire the mutated hidden window and restore its source.
                     return Err(DestinationFailure::new(
                         ChildRendererOrigin::WarmPool,
@@ -148,8 +148,9 @@ impl App {
                     &mut renderer,
                     &window,
                     ChildRendererOrigin::Fresh,
-                ) {
-                    // When: fresh configuration rejects the hidden destination,
+                ) || !self.fit_opening_window(&window, &mut renderer, request)
+                {
+                    // When: fresh configuration or fitting rejects the hidden destination,
                     // its renderer and window remain owned by the failure.
                     return Err(DestinationFailure::new(
                         ChildRendererOrigin::Fresh,

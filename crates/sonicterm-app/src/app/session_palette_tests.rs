@@ -5,7 +5,10 @@ use crate::lib_tests::CountAllocations;
 use sonicterm_cfg::keymap::{Action, ActionWrapper, Binding, Meta};
 use sonicterm_ui::{
     command_label::{pretty_keys, CommandContext, DisabledReason},
-    command_palette::PaletteEntry::{self, Command},
+    command_palette::{
+        PaletteEntry::{self, Command},
+        ROW_HEIGHT,
+    },
     i18n::I18n,
     tabs::{Tab, TabBar},
 };
@@ -43,16 +46,13 @@ fn assert_palette(actual: &CommandPalette, expected: &CommandPalette) {
     assert_eq!(actual.highlighted(), expected.highlighted());
     assert_eq!(actual.current(), expected.current());
     assert_eq!(actual.scroll_offset(), expected.scroll_offset());
-    assert_eq!(actual.visible_rows(), expected.visible_rows());
+    assert_eq!(actual.list_height(), expected.list_height());
     assert_eq!(actual.presentation_hash(), expected.presentation_hash());
     assert_eq!(actual.visible(), expected.visible());
     assert_eq!(actual.len(), expected.len());
     for index in 0..expected.len() {
         assert_eq!(actual.label_for_visible_index(index), expected.label_for_visible_index(index));
-        assert_eq!(
-            actual.detail_for_visible_index(index),
-            expected.detail_for_visible_index(index)
-        );
+        assert_eq!(actual.note_for_visible_index(index), expected.note_for_visible_index(index));
         assert_eq!(
             actual.shortcut_hint_for_visible_index(index),
             expected.shortcut_hint_for_visible_index(index)
@@ -83,11 +83,13 @@ fn palette_context_changes_reuse_the_ranked_results() {
             palette.open();
         }
         let counter = CountAllocations::start();
+        // The grouped list can reuse its storage, so a ranked query is the counted rebuild.
+        palette.set_query("tab");
         palette.set_query(query);
         let rebuilds = counter.count();
         drop(counter);
         assert!(rebuilds > 0);
-        palette.set_visible_rows(2);
+        palette.set_list_height(2 * ROW_HEIGHT);
         let target = if tabs_only {
             palette.len() - 1
         } else {
@@ -338,7 +340,7 @@ fn session_palette_reload_preserves_identity_and_replaces_hints_and_bindings() {
                 palette.open();
                 palette.set_context(context);
                 palette.set_tabs(&tabs, &app.i18n);
-                palette.set_visible_rows(4);
+                palette.set_list_height(4 * ROW_HEIGHT);
                 let index = palette.visible().iter().position(|row| **row == copy).unwrap();
                 assert!(palette.select_visible_index(index));
             }

@@ -206,7 +206,7 @@ fn palette_locale_refresh_preserves_selected_action_and_valid_scroll() {
         ..CommandContext::default()
     });
     palette.open();
-    palette.set_visible_rows(4);
+    palette.set_list_height(4 * crate::command_palette::ROW_HEIGHT);
     for _ in 0..12 {
         palette.move_selection_down();
     }
@@ -357,7 +357,7 @@ fn palette_locale_refresh_in_other_modes_preserves_rows_but_refreshes_commands()
                         TabColorChoice { name: "blue".into(), hex: Some("#0000ff".into()) },
                     ],
                 );
-                palette.set_visible_rows(1);
+                palette.set_list_height(crate::command_palette::ROW_HEIGHT);
                 palette.move_selection_up();
             }
             CommandPaletteMode::RenameWindow => {
@@ -513,25 +513,13 @@ fn palette_chrome_localizes_every_mode_without_changing_geometry() {
     use crate::command_palette::{CommandPalette, TabColorChoice};
     use crate::overlays::PaletteLayout;
     let mut baseline = None;
-    for (
-        locale,
-        placeholder,
-        none,
-        hint,
-        noun,
-        navigation,
-        rename,
-        rename_hint,
-        color,
-        color_hint,
-    ) in [
+    for (locale, placeholder, none, hint, recent, rename, rename_hint, color, color_hint) in [
         (
             "en",
-            "Search commands, settings, shortcuts…",
+            "Type a command…",
             "No commands found",
             "Try settings, split, font, shortcut",
-            "commands",
-            "↑↓ navigate · ↵ run · esc close",
+            "Recent",
             "New tab title…",
             "↵ rename · esc cancel",
             "Color for literal {name} 中文",
@@ -539,11 +527,10 @@ fn palette_chrome_localizes_every_mode_without_changing_geometry() {
         ),
         (
             "zh-CN",
-            "搜索命令、设置、快捷键…",
+            "输入命令…",
             "未找到命令",
             "试试设置、分屏、字体、快捷键",
-            "个命令",
-            "↑↓ 导航 · ↵ 执行 · esc 关闭",
+            "最近使用",
             "新标签页标题…",
             "↵ 重命名 · esc 取消",
             "literal {name} 中文 的颜色",
@@ -551,11 +538,10 @@ fn palette_chrome_localizes_every_mode_without_changing_geometry() {
         ),
         (
             "ja",
-            "コマンド、設定、ショートカットを検索…",
+            "コマンドを入力…",
             "コマンドが見つかりません",
             "設定、分割、フォント、ショートカットを試してください",
-            "件のコマンド",
-            "↑↓ 移動 · ↵ 実行 · esc 閉じる",
+            "最近使用した項目",
             "新しいタブ名…",
             "↵ 名前を変更 · esc キャンセル",
             "literal {name} 中文 の色",
@@ -573,9 +559,13 @@ fn palette_chrome_localizes_every_mode_without_changing_geometry() {
         palette.open();
         let layout = PaletteLayout::compute(&mut palette, 1200.0, 800.0, 3.0, 1.5).unwrap();
         assert_eq!(layout.query_placeholder.as_deref(), Some(placeholder), "{locale}");
-        let spacing = if locale == "ja" { "" } else { " " };
-        assert_eq!(layout.footer_label, format!("{}{spacing}{noun} · {navigation}", palette.len()));
-        let geometry = (layout.border, layout.query_row, layout.footer);
+        assert_eq!(layout.footer, None, "the plain list has no footer");
+        assert_eq!(
+            layout.headings[0].label,
+            crate::command_label::CommandCategory::Tabs.label(&translator(locale)),
+            "nothing has run yet"
+        );
+        let geometry = (layout.border, layout.query_row, layout.list);
         if let Some(expected) = baseline {
             assert_eq!(geometry, expected);
         } else {
@@ -585,11 +575,15 @@ fn palette_chrome_localizes_every_mode_without_changing_geometry() {
         let layout = PaletteLayout::compute(&mut palette, 1200.0, 800.0, 3.0, 1.5).unwrap();
         assert_eq!(layout.empty_label.as_deref(), Some(none));
         assert_eq!(layout.empty_hint.as_deref(), Some(hint));
-        assert_eq!(layout.footer_label, format!("0{spacing}{noun} · {navigation}"));
+        assert_eq!(layout.footer, None);
+        palette.note_run(&Command(sonicterm_cfg::keymap::Action::NewTab));
+        palette.open();
+        let layout = PaletteLayout::compute(&mut palette, 1200.0, 800.0, 3.0, 1.5).unwrap();
+        assert_eq!(layout.headings[0].label, recent);
         palette.start_rename_tab("");
         let layout = PaletteLayout::compute(&mut palette, 1200.0, 800.0, 3.0, 1.5).unwrap();
         assert_eq!(layout.query_placeholder.as_deref(), Some(rename));
-        assert_eq!(layout.footer_label, rename_hint);
+        assert_eq!(layout.footer.unwrap().label, rename_hint);
         palette.set_query("literal {name} 中文");
         palette.move_cursor_left();
         let query = palette.query().to_string();
@@ -603,12 +597,12 @@ fn palette_chrome_localizes_every_mode_without_changing_geometry() {
         );
         let layout = PaletteLayout::compute(&mut palette, 1200.0, 800.0, 3.0, 1.5).unwrap();
         assert_eq!(layout.query_label, color);
-        assert_eq!(layout.footer_label, color_hint);
-        assert_eq!(layout.row_labels, ["user color — literal {name} 中文"]);
+        assert_eq!(layout.footer.unwrap().label, color_hint);
+        assert_eq!(layout.row_labels, ["user color"], "the field already names the tab");
     }
 }
 
-/// Missing chrome translations remain English and the single-command footer keeps its original grammar.
+/// Missing chrome translations remain English instead of showing message keys.
 #[test]
 fn palette_chrome_falls_back_to_english_without_raw_keys() {
     use crate::command_palette::CommandPalette;
@@ -626,10 +620,11 @@ fn palette_chrome_falls_back_to_english_without_raw_keys() {
     palette.open();
     palette.set_locale(&i18n);
     let layout = PaletteLayout::compute(&mut palette, 1200.0, 800.0, 0.0, 1.0).unwrap();
-    assert_eq!(layout.query_placeholder.as_deref(), Some("Search commands, settings, shortcuts…"));
-    palette.set_query("cmd+q");
+    assert_eq!(layout.query_placeholder.as_deref(), Some("Type a command…"));
+    palette.note_run(&Command(sonicterm_cfg::keymap::Action::QuitApp));
+    palette.open();
     let layout = PaletteLayout::compute(&mut palette, 1200.0, 800.0, 0.0, 1.0).unwrap();
-    assert_eq!(layout.footer_label, "1 command · ↑↓ navigate · ↵ run · esc close");
+    assert_eq!(layout.headings[0].label, "Recent");
 }
 
 /// Chrome-only catalog changes invalidate retained display identity even with unchanged action labels.
@@ -645,17 +640,22 @@ fn palette_chrome_identity_includes_whole_phrase_ordering() {
         ..CommandContext::default()
     });
     palette.open();
-    palette.set_query("cmd+q");
     let original = palette.presentation_hash();
     let mut i18n = translator("en");
     i18n.active_bundle = Bundle::new_concurrent(vec!["en".parse().unwrap()]);
-    i18n.active_bundle.add_resource(FluentResource::try_new(
-        "palette-command-footer = Results: { $count } end\npalette-color-title = [{ $title }] chosen\n".into()
-    ).unwrap()).unwrap();
+    i18n.active_bundle
+        .add_resource(
+            FluentResource::try_new(
+                "palette-placeholder = Run what?\npalette-color-title = [{ $title }] chosen\n"
+                    .into(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
     palette.set_locale(&i18n);
     assert_ne!(palette.presentation_hash(), original);
     let layout = PaletteLayout::compute(&mut palette, 1200.0, 800.0, 0.0, 1.0).unwrap();
-    assert_eq!(layout.footer_label, "Results: 1 end");
+    assert_eq!(layout.query_placeholder.as_deref(), Some("Run what?"));
     palette.start_tab_color_picker(
         "literal {title}",
         vec![TabColorChoice { name: "one".into(), hex: None }],
@@ -664,15 +664,15 @@ fn palette_chrome_identity_includes_whole_phrase_ordering() {
     assert_eq!(layout.query_label, "[literal {title}] chosen");
 }
 
-/// Disabled reasons and categories share localized cached text while all commands remain discoverable.
+/// A disabled row says why at its right in the shipped language while the command stays discoverable.
 #[test]
-fn palette_details_localize_disabled_reasons_and_keep_row_alignment() {
+fn palette_notes_localize_disabled_reasons_and_keep_row_alignment() {
     use crate::command_palette::CommandPalette;
     use crate::overlays::PaletteLayout;
     for (locale, expected) in [
-        ("en", "Clipboard · No text selected"),
-        ("zh-CN", "剪贴板 · 未选择文本"),
-        ("ja", "クリップボード · テキストが選択されていません"),
+        ("en", "No text selected"),
+        ("zh-CN", "未选择文本"),
+        ("ja", "テキストが選択されていません"),
     ] {
         let mut palette = CommandPalette::new();
         palette.set_context(CommandContext {
@@ -685,9 +685,9 @@ fn palette_details_localize_disabled_reasons_and_keep_row_alignment() {
         palette.open();
         palette.set_query("Copy to Clipboard");
         let layout = PaletteLayout::compute(&mut palette, 1400.0, 1000.0, 0.0, 1.5).unwrap();
-        assert_eq!(layout.row_details.first().and_then(|text| text.as_deref()), Some(expected));
+        assert_eq!(layout.row_notes.first().and_then(|text| text.as_deref()), Some(expected));
         assert_eq!(layout.row_disabled.first(), Some(&true));
-        assert_eq!(layout.row_details.len(), layout.rows.len());
+        assert_eq!(layout.row_notes.len(), layout.rows.len());
         assert_eq!(layout.row_disabled.len(), layout.rows.len());
         assert!(palette.current().is_none());
     }

@@ -53,7 +53,7 @@ fn body_shape_candidates_distinguish_same_named_memory_buffers() {
     let make = || FontDataHandle {
         source: FontDataSource::Memory {
             name: "same".into(),
-            data: std::sync::Arc::new(vec![7u8].into_boxed_slice()),
+            data: std::sync::Arc::new(vec![7u8].into()),
         },
         index: 0,
         variation: 0,

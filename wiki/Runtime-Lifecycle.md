@@ -20,11 +20,12 @@ flowchart TD
     loop["ShellRunner creates EventLoop&lt;UserEvent&gt;"]
     app["create App and install bridges"]
     resumed["resumed callback"]
+    early["start the first pane's program"]
     window["create native window + GpuRenderer"]
-    pane["seed startup tabs and PTY panes"]
+    pane["seed startup tabs<br/>the first tab takes the waiting pane"]
 
     platform --> diagnostics --> config --> logging --> assets --> shell
-    shell --> loop --> app --> resumed --> window --> pane
+    shell --> loop --> app --> resumed --> early --> window --> pane
 ```
 
 macOS and Linux install panic and exit diagnostics before config loading.
@@ -115,14 +116,14 @@ and execution checks without reranking results or moving the highlight.
 
 A startup tab payload cannot be installed before a `WindowState` exists.
 `new_tab_from_payload` therefore stores it in `pending_os_drag_payloads`.
-After `resumed` creates the default startup shell, the app drains that queue and
+After `resumed` seeds the default shell tab, the app drains that queue and
 creates an additional destination tab.
 
 `App` implements `ApplicationHandler<UserEvent>`:
 
 | Callback | Responsibility |
 | --- | --- |
-| `resumed` | run the one-shot resumed hook; create the first native window, renderer, owner records, tabs, and panes |
+| `resumed` | run the one-shot resumed hook; start the first pane's program; create the first native window, renderer, owner records, and tabs with their panes |
 | `user_event` | handle typed redraw, menu, open-script, drag, update, process-exit, path-probe, input-rejection, and smoke events |
 | `window_event` | handle keyboard, mouse, IME, resize, focus, redraw, and close for one `WindowId` |
 | `new_events` | service `WaitUntil` deadlines and request deferred frames |
@@ -135,7 +136,24 @@ window before drag cleanup scans the live window map.
 
 ### First window and pane
 
-`do_resumed` first runs the one-shot `on_resumed` hook. It bounds the configured
+`do_resumed` starts the first pane's program before it builds the window, on every platform. A
+shell's startup needs neither the window nor the renderer, and its size is the configured grid.
+If the primary screen may be too small for that grid, in any usual font, the program starts with
+its tab instead, so it never reads a size the window does not have.
+The agent control server starts first, when it is enabled, so this shell gets `SONICTERM_CONTROL`
+like every other one. The platform has delivered what the launch should open by then, so opening a
+file from Finder starts one shell, not a default one as well.
+
+The pane runs the first queued terminal launch, or the default shell when none is
+queued. If a script draft comes first in the queue, no pane starts early, because a draft is typed into a
+pane that has a tab. Runtime smoke starts no pane early.
+
+The program's output, and any question it asks the terminal, waits in the pane's queue. Nothing
+parses it yet, because an image moves the cursor by cells whose pixel size only the renderer
+knows. The first main-window tab that asks for the same launch takes the pane, sizes it like any
+other, and only then starts the workers that parse its output. A pane that no tab took is retired.
+
+`do_resumed` first runs the one-shot `on_resumed` hook and starts that program. It bounds the configured
 cell geometry, creates the native window, enables IME, applies the native
 background, and reads the monitor refresh period.
 
@@ -156,9 +174,9 @@ A new window or warm spare can reuse immutable presentation pipelines, their
 layouts and the blitter from a completed renderer on the same device and
 format. Each window owns its uniform, vertex and index buffers, atlas bindings,
 retained frame, caches and fonts. A replacement device builds new programs.
-A new tab uses its window's renderer. PTY launch still waits for the final
-cell geometry and successful native registration; no setup work waits for
-first input.
+A new tab uses its window's renderer. Every PTY launch except the early first pane
+waits for the final cell geometry and successful native registration; no setup work
+waits for first input.
 
 The app then:
 
@@ -166,7 +184,8 @@ The app then:
 2. runs `on_window_ready` for platform work that needs a real handle;
 3. creates the main `WindowState`;
 4. inserts it with a `Window` resource owner;
-5. creates startup script tabs or one default shell tab;
+5. creates the tabs the launch queue asks for, or one default shell tab, and retires an
+   early pane no tab took;
 6. replays queued OS-drag payloads;
 7. records `Ready` breadcrumbs.
 
@@ -407,7 +426,8 @@ Each window owns cause generations, input immediacy, its raw monitor period,
 last actual present, and suppression state. The public `last_render: Instant`
 is the last-attempt clock. On hardware, streaming is paced from `stream_clock`,
 which a settled input attempt that presented nothing does not advance; timeout,
-contention, software and every other outcome stay paced by attempts.
+contention, software and every other outcome stay paced by attempts. Without a
+display link, a presented early echo is paced from the streaming slot it took.
 `request_redraw(&self)` remains a native pass-through. Software degradation is resolved from global policy at decision time.
 Visible output controls burst pacing. Each attempt captures its window's cause
 generations and the synchronized-output reset counts from the projected views.
@@ -416,7 +436,8 @@ Completion cannot spend another window's causes or credit a later publication.
 `RedrawRequested` can still be delayed to the next frame boundary. Hardware
 uses the monitor period. Resolved degradation uses 25 ms, or 83.333 ms during
 IME composition. Pure user input bypasses pacing on hardware; degradation can
-coalesce it.
+coalesce it. Without a display link, on either renderer, a verified echo can take
+the next streaming slot early.
 
 The event loop combines these deadlines into one `ControlFlow::WaitUntil`:
 

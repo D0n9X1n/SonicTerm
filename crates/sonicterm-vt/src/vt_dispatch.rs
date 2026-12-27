@@ -328,7 +328,7 @@ impl Perform for Performer {
                     self.grid.cursor.col = 0;
                 }
             }
-            'm' => self.apply_sgr(params),
+            'm' => self.apply_sgr(params.iter()),
             '@' => {
                 // ICH — Insert `count` blank cells at the cursor on the current
                 // row, shifting trailing cells right and dropping overflow.

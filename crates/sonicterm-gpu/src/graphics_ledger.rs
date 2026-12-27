@@ -91,11 +91,13 @@ pub(crate) enum GraphicsSlot {
     PresentIndices,
     /// The present uniform buffer.
     PresentUniform,
+    /// The mapped vertex buffers a device that draws from CPU memory uses.
+    PresentRing,
 }
 
 impl GraphicsSlot {
     /// Number of slots, the length of the ledger's slot array.
-    const COUNT: usize = 7;
+    const COUNT: usize = 8;
 
     /// The class this slot reports under.
     const fn class(self) -> GraphicsClass {
@@ -104,9 +106,10 @@ impl GraphicsSlot {
             Self::FrameTexture => GraphicsClass::FrameTexture,
             Self::GlyphAtlas => GraphicsClass::GlyphAtlas,
             Self::ImageAtlas => GraphicsClass::ImageAtlas,
-            Self::PresentVertices | Self::PresentIndices | Self::PresentUniform => {
-                GraphicsClass::PresentBuffers
-            }
+            Self::PresentVertices
+            | Self::PresentIndices
+            | Self::PresentUniform
+            | Self::PresentRing => GraphicsClass::PresentBuffers,
         }
     }
 
@@ -120,6 +123,7 @@ impl GraphicsSlot {
             Self::PresentVertices => 4,
             Self::PresentIndices => 5,
             Self::PresentUniform => 6,
+            Self::PresentRing => 7,
         }
     }
 }
@@ -244,6 +248,28 @@ impl GraphicsLedger {
     }
 }
 
+/// Bytes and count of some GPU resources.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct ResourceSum {
+    pub(crate) bytes: u64,
+    pub(crate) resources: u64,
+}
+
+impl ResourceSum {
+    /// This sum with one more resource of `bytes`.
+    pub(crate) fn with(self, bytes: u64) -> Self {
+        Self { bytes: self.bytes + bytes, resources: self.resources + 1 }
+    }
+
+    /// What this sum holds beyond `earlier`, which it includes.
+    pub(crate) fn since(self, earlier: Self) -> Self {
+        Self {
+            bytes: self.bytes.saturating_sub(earlier.bytes),
+            resources: self.resources.saturating_sub(earlier.resources),
+        }
+    }
+}
+
 /// A renderer's graphics ledger, shared with the present pipeline that grows its own buffers.
 ///
 /// Cloning shares the same ledger. Reads and writes of the totals take one lock briefly
@@ -281,6 +307,28 @@ impl GraphicsLedgerHandle {
             .replace(slot, SlotRequest { bytes, resources, estimated });
     }
 
+    /// Bring a `slot` that holds several resources to `live`, having `created` some since its last
+    /// record. The difference was released, so a resource that stayed counts as neither.
+    pub(crate) fn update(&self, slot: GraphicsSlot, created: ResourceSum, live: ResourceSum) {
+        let mut ledger = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = ledger.slots[slot.index()].unwrap_or_default();
+        let held = ResourceSum { bytes: held.bytes, resources: held.resources };
+        let released = ResourceSum {
+            bytes: held.bytes + created.bytes,
+            resources: held.resources + created.resources,
+        }
+        .since(live);
+        let tally = &mut ledger.snapshot.classes[slot.class().index()];
+        tally.created_bytes += created.bytes;
+        tally.created_resources += created.resources;
+        tally.released_bytes += released.bytes;
+        tally.released_resources += released.resources;
+        tally.live_bytes = tally.live_bytes + created.bytes - released.bytes;
+        tally.live_resources = tally.live_resources + created.resources - released.resources;
+        ledger.slots[slot.index()] =
+            Some(SlotRequest { bytes: live.bytes, resources: live.resources, estimated: false });
+    }
+
     /// Release every slot, as a renderer's drop does.
     pub(crate) fn release_all(&self) {
         let mut ledger = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -292,6 +340,7 @@ impl GraphicsLedgerHandle {
             GraphicsSlot::PresentVertices,
             GraphicsSlot::PresentIndices,
             GraphicsSlot::PresentUniform,
+            GraphicsSlot::PresentRing,
         ] {
             ledger.release(slot);
         }

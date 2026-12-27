@@ -122,9 +122,8 @@ pub const PTY_READ_RING_BYTES: usize = 64 * 1024;
 /// Worst-case ring memory one pane's output queue can pin.
 ///
 /// Reached only if every queued view came from a different ring, which needs
-/// reads large enough to exhaust an allocation each. Real shells do not do
-/// this: every `/bin/sh` workload measured pinned exactly one ring, because
-/// PTY reads arrive far smaller than the ring.
+/// reads large enough to exhaust an allocation each. A flood the Unix reader
+/// gathers can do this while the parser is behind; small reads share one ring.
 #[must_use]
 pub const fn max_queued_output_ring_bytes() -> usize {
     PTY_OUTPUT_QUEUE_CAPACITY.saturating_mul(PTY_READ_RING_BYTES)

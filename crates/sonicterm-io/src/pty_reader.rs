@@ -11,16 +11,42 @@ pub(super) fn send_pty_output(
     }
 }
 
-/// Pump `reader` into `tx` on a dedicated thread. With `stamp_reads`, each chunk carries the
-/// instant its native read returned; the flag is fixed for the reader's life.
+/// Where a reader that makes several native reads for one chunk leaves the time of the last one
+/// that found bytes.
+pub(super) type ArrivalTime = Arc<Mutex<Option<Instant>>>;
+
+/// The time each chunk carries, fixed for the reader's life.
+pub(super) enum ReadStamp {
+    /// None.
+    Off,
+    /// When the read returned.
+    #[cfg_attr(unix, allow(dead_code))]
+    Returned,
+    /// When the source's newest byte was read, which can be before the read returned.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Arrived(ArrivalTime),
+}
+
+impl ReadStamp {
+    /// The time of the chunk whose read just returned.
+    fn now(&self) -> Option<Instant> {
+        match self {
+            Self::Off => None,
+            Self::Returned => Some(Instant::now()),
+            Self::Arrived(arrival) => arrival.lock().take().or_else(|| Some(Instant::now())),
+        }
+    }
+}
+
+/// Pump `reader` into `tx` on a dedicated thread, giving each chunk the time `stamp` names.
 pub(super) fn spawn_reader_thread(
     reader: Box<dyn Read + Send>,
     tx: Sender<Incoming>,
     cancel: Receiver<()>,
     meter: Arc<QueuedOutputMeter>,
-    stamp_reads: bool,
+    stamp: ReadStamp,
 ) -> PtyIoThread {
-    spawn_reader_thread_with(reader, tx, cancel, meter, stamp_reads, || {}, || {})
+    spawn_reader_thread_with(reader, tx, cancel, meter, stamp, || {}, || {})
 }
 
 /// As [`spawn_reader_thread`], with `after_read` run right after each successful nonempty read is
@@ -31,7 +57,7 @@ fn spawn_reader_thread_with(
     tx: Sender<Incoming>,
     cancel: Receiver<()>,
     meter: Arc<QueuedOutputMeter>,
-    stamp_reads: bool,
+    stamp: ReadStamp,
     mut after_read: impl FnMut() + Send + 'static,
     mut before_refill: impl FnMut() + Send + 'static,
 ) -> PtyIoThread {
@@ -40,6 +66,7 @@ fn spawn_reader_thread_with(
         .name("sonic-pty-reader".into())
         .spawn(move || {
             let _active = ActivePtyIoThread::enter();
+            crate::enter_interactive_thread();
             // 64 KiB ring. We `split_to` the filled prefix into a `Bytes`
             // (refcounted view into the same allocation) on each read and
             // send it downstream. Once consumers drop their `Bytes`, the
@@ -91,8 +118,8 @@ fn spawn_reader_thread_with(
                 match reader.read(&mut buf[..]) {
                     Ok(0) => break,
                     Ok(n) => {
-                        // The stamp is the read's return: taken before any split, charge or send.
-                        let read_at = stamp_reads.then(Instant::now);
+                        // Taken before any split, charge or send.
+                        let read_at = stamp.now();
                         after_read();
                         // Only the `n` bytes the read reported leave; the rest of the window stays
                         // initialized in `buf` for the next read to overwrite.

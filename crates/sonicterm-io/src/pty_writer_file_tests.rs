@@ -447,12 +447,13 @@ fn dropping_the_handle_still_cleans_up_the_leader_and_a_same_session_descendant(
 #[cfg(unix)]
 #[test]
 fn the_duplicated_master_descriptor_is_cloexec_independent_and_silent() {
+    use crate::pty::gather::nonblocking_duplicate;
     use std::os::fd::AsRawFd;
 
     let mut fixture = RawPtyFixture::open();
     let master_fd = fixture.master_fd();
 
-    let mut first = unix_master_writer_file(fixture.master()).expect("duplicate the master");
+    let mut first = nonblocking_duplicate(fixture.master()).expect("duplicate the master");
     let first_fd = first.as_raw_fd();
     assert_ne!(
         first_fd, master_fd,
@@ -477,7 +478,7 @@ fn the_duplicated_master_descriptor_is_cloexec_independent_and_silent() {
     assert_eq!(fixture.read_exactly(1), b"x", "the duplicate must deliver a typed byte");
 
     let mut second =
-        unix_master_writer_file(fixture.master()).expect("duplicate the master a second time");
+        nonblocking_duplicate(fixture.master()).expect("duplicate the master a second time");
     drop(first);
     let residue = fixture.drain_residue();
     assert!(residue.is_empty(), "closing a duplicated master descriptor typed {residue:?}");

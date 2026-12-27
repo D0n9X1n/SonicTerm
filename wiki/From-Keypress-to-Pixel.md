@@ -41,8 +41,9 @@ flowchart LR
 
 ### 1. Window setup prepares the path
 
-`App::do_resumed` creates the first native window and renderer, enables IME,
-and records the monitor period. Later windows share the first adapter/device/queue
+`App::do_resumed` starts the first pane's shell at the configured grid, then creates the first native window and renderer, enables IME,
+and records the monitor period. The first tab then takes that pane
+([Runtime Lifecycle](Runtime-Lifecycle)). Later windows share the first adapter/device/queue
 through `GpuSharedContext`, but own their surfaces and drawing state.
 
 Every presenter requires successful wgpu initialization: Windows CPU/GDI is not
@@ -234,7 +235,8 @@ boundary.
 allocation. It splits filled prefixes into reference-counted `Bytes` views and
 wraps them in `PtyOutputChunk`. This is reusable flat storage, not a circular
 ring data structure. If old views pin the allocation, `reserve` can allocate
-another 64 KiB ring.
+another 64 KiB ring. On Unix the reader joins the full reads of a flood into one chunk
+of at most 64 KiB. The single echoed `A` is a short read, so it is handed on at once.
 
 The output channel holds 64 chunks. A full channel does not drop output. The
 reader waits in a blocking select, which lets the operating system's PTY buffers
@@ -258,10 +260,11 @@ dispatch yields the consumed prefix, events, and replies; the worker releases
 the lock before handling events and batching replies, then resumes the remaining
 suffix. Complete replies reach the separate reply FIFO outside parser locks.
 
-Plain ASCII `A` takes the parser's printable fast path to
-`Performer::print_graphic`. Other printable UTF-8 reaches the same operation
-through vte. Controls and escapes use `execute`, `csi_dispatch`, `osc_dispatch`,
-`esc_dispatch`, or DCS `hook`/`put`/`unhook`. Kitty graphics APC input is
+Plain ASCII `A` is a run of one printable character, which goes to
+`Performer::print_ascii_run`. Longer runs, and other valid UTF-8 text, can be written to a
+row in one edit. Line controls and whole short CSI sequences are also taken as units.
+`vte` parses the rest byte by byte. Controls and escapes use `execute`, `csi_dispatch`,
+`osc_dispatch`, `esc_dispatch`, or DCS `hook`/`put`/`unhook`. Kitty graphics APC input is
 intercepted before vte.
 
 The performer applies the current foreground, background, bold, italic,
@@ -285,7 +288,7 @@ keeps its incoming wrap, as xterm and WezTerm do, so zsh's `\r ESC[K` redraw of 
 wrapped line stays one logical line. The bit is packed into the row's
 existing content-sequence word, so `Line` does not grow, and it participates in
 row equality and hashing. Without autowrap, the cursor stays on the final
-column.
+column, and a combining mark that follows joins the character just written there.
 
 Dirty means “this row changed.” The dirty bit, content sequence, wrap provenance,
 and grid revision are separate bookkeeping signals for repaint work, logical
@@ -366,7 +369,9 @@ destination pane rectangles, without a whole-window intermediate size.
 Zoom-hidden siblings keep their prior size until they become visible.
 
 A second pacing gate may defer streaming output to the next frame boundary.
-Hardware keeps pure input redraws immediate. Terminal echo stays paced. On
+Hardware keeps pure input redraws immediate. Terminal echo stays paced, but a
+verified echo can move one frame forward
+([Rendering Modes](Rendering-Modes#owner-local-frame-scheduling)). On
 macOS hardware a change to the local search matcher can request one immediate
 attempt despite new output in that window. A callback before the edited view
 is installed does not spend that attempt. It cannot bypass synchronized output
@@ -444,8 +449,8 @@ sentinels are documented in [Rendering and Fonts](Rendering-and-Fonts).
 
 ### 13. The selected presenter produces pixels
 
-On wgpu, `AtlasUpload::sync` uploads dirty rectangles; a cached `A` needs no
-upload. Drawing updates the retained offscreen frame inside its damage scissor,
+On wgpu, `AtlasUpload::sync` moves dirty rectangles into the atlas texture; a cached
+`A` needs no upload. Drawing updates the retained offscreen frame inside its damage scissor,
 blits it to the surface, submits commands, and calls `queue.present(frame)`.
 
 On Windows with degradation enabled, the same prepared instances are composed

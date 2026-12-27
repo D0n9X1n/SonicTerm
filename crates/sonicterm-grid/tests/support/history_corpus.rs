@@ -2,15 +2,15 @@
 
 use super::heap_counter::{live, PEAK};
 use super::history_rows::{write_row, BUILD, COLUMNS, DEPTH, EDITOR, ROWS, SHELL};
-use super::{check_view_heap, CellFlags, Color, Grid};
+use super::{check_view_heap, is_packed, CellFlags, Color, Grid};
 
 /// Fill a grid with text carrying grapheme extras, the way accented or ZWJ
 /// emoji output does.
 ///
 /// Each lead character is followed by `marks` zero-width combining marks. Those
-/// do not advance the cursor; they are appended to the lead cell's extras
-/// string, one heap allocation per cell that the cell's own size does not
-/// describe.
+/// do not advance the cursor; they are appended to the lead cell's extras. A few
+/// fit in the cell's rare-attribute box, and more take a heap allocation per cell
+/// that neither the cell's nor the box's own size describes.
 pub(super) fn fill_with_extras(cols: u16, rows: u32, marks: usize) -> Grid {
     let mut grid = Grid::new(cols, 24);
     grid.set_scrollback_limit(usize::MAX);
@@ -91,7 +91,11 @@ pub(super) fn compare() {
         let (prefix, prefix_bytes, prefix_peak) = measure(lines, Form::Prefix);
         let (current, current_bytes, current_peak) = measure(lines, Form::Production);
         assert!(flat.scrollback_iter().all(|row| row.storage().is_flat()));
-        assert!(prefix.scrollback_trimmed_rows() > 0 && current.scrollback_trimmed_rows() > 0);
+        assert!(prefix.scrollback_trimmed_rows() > 0);
+        // Every corpus line ends in blanks, so production leaves none of them flat.
+        assert!(current.scrollback_iter().any(is_packed));
+        assert!(!current.scrollback_iter().any(|row| row.storage().is_flat()));
+        assert!(current_bytes <= prefix_bytes, "{label}: {current_bytes} over {prefix_bytes}");
         let reads = super::alloc_events();
         for (index, row) in flat.scrollback_iter().enumerate() {
             assert_eq!(Some(row), prefix.scrollback_row(index));

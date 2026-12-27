@@ -5,7 +5,8 @@
 is installed. `run` opens each terminal in turn with the same grid, font and requested history, runs
 `probe` inside it, and records the terminal's own CPU time and memory from outside. `report` turns the
 records into a Markdown table. A block is one run of every terminal; the order rotates from block to
-block, so no terminal always goes first.
+block, so no terminal always goes first. The first word of an app's name says which terminal it is, so
+two builds of one can run together, as `SonicTerm` and `SonicTerm candidate`.
 
 What the numbers mean: a probe time ends when the terminal answers a cursor-position query sent after
 the output, so it covers reading and interpreting that output. It is not the time until the picture is
@@ -42,6 +43,8 @@ GHOSTTY_HISTORY_BYTES = 20_000_000
 QUERY = b"\x1b[6n"
 REPLY = re.compile(rb"\x1b\[(\d+);(\d+)R")
 CASES = ("plain", "color", "unicode", "wrapped", "screen")
+# The newest SonicTerm for macOS that takes no command and opens another grid than its config asks for.
+LAST_SONICTERM_WITHOUT_COMMAND = (1, 6, 3)
 REPLY_TIMEOUT_S, MARK_TIMEOUT_S, HELPER_TIMEOUT_S = 60, 5, 120
 MIN_SAMPLES = 100
 
@@ -394,22 +397,45 @@ def bundle(app):
     return info, executable_in(app, name)
 
 
-def launch_plan(name, app, scratch, command):
-    """The argument list, extra environment and executable of one terminal with the common setup."""
-    binary = bundle(app)[1]
-    environment = {}
-    if name == "SonicTerm":
-        # The window is sized from an assumed cell; these values open COLS x ROWS with FONT, and the
-        # probe checks it.
-        # The macOS build takes no command argument, so the probe takes the shell's place.
+def kind_of(name):
+    """The terminal a display name stands for: its first word."""
+    return name.split(" ")[0]
+
+
+def takes_command(version):
+    """Whether SonicTerm `version` runs a command given with `-e` in a window of the configured grid."""
+    number = re.match(r"(\d+)\.(\d+)\.(\d+)", version)
+    if not number:
+        raise Failed(f"SonicTerm's version is {version}, so its launch options are not known")
+    return tuple(map(int, number.groups())) > LAST_SONICTERM_WITHOUT_COMMAND
+
+
+def sonicterm_plan(app, binary, scratch, command):
+    """How to start SonicTerm: with `-e`, or for an older build with the probe in the shell's place."""
+    # Its default line height is taller than the font's own, which the other terminals use.
+    argv, cols, rows, shell_line, line_height = [str(binary), "-e", *command], COLS, ROWS, "", "line_height = 1.0\n"
+    if not takes_command(app_version("SonicTerm", app)):
+        # That build sizes its window from an assumed cell; these values open COLS x ROWS with FONT, and
+        # the probe checks it.
         shell = scratch / "probe.sh"
         shell.write_text("#!/bin/sh\nexec " + shlex.join(command) + "\n")
         shell.chmod(0o700)
-        (scratch / "sonicterm.toml").write_text(
-            f'[window]\ncols = 107\nrows = 38\n\n[terminal]\nscrollback = {HISTORY_ROWS}\nshell = "{shell}"\n\n'
-            f'[font]\nfamily = "{FONT}"\nsize = {FONT_PT}.0\n')
-        environment = {"SONICTERM_CONFIG_DIR": str(scratch), "SONICTERM_LOG_DIR": str(scratch / "logs")}
-        return [str(binary)], environment, binary
+        argv, cols, rows, shell_line, line_height = [str(binary)], 107, 38, f'shell = "{shell}"\n', ""
+    (scratch / "sonicterm.toml").write_text(
+        f'[window]\ncols = {cols}\nrows = {rows}\n\n[terminal]\nscrollback = {HISTORY_ROWS}\n{shell_line}\n'
+        f'[font]\nfamily = "{FONT}"\nsize = {FONT_PT}.0\n{line_height}')
+    return argv, {"SONICTERM_CONFIG_DIR": str(scratch), "SONICTERM_LOG_DIR": str(scratch / "logs")}, binary
+
+
+def launch_plan(name, app, scratch, command, wezterm_front_end=None):
+    """The argument list, extra environment and executable of one terminal with the common setup.
+
+    `wezterm_front_end` replaces WezTerm's default drawing API, for a Mac that lacks it."""
+    binary = bundle(app)[1]
+    environment = {}
+    name = kind_of(name)
+    if name == "SonicTerm":
+        return sonicterm_plan(app, binary, scratch, command)
     if name == "kitty":
         options = [f"initial_window_width={COLS}c", f"initial_window_height={ROWS}c",
                    "remember_window_size=no", f"font_family={FONT}", f"font_size={FONT_PT}",
@@ -425,10 +451,11 @@ def launch_plan(name, app, scratch, command):
         return [str(binary), "--config-file", str(config), "-e", *command], environment, binary
     if name == "WezTerm":
         config = scratch / "wezterm.lua"
+        front_end = f'front_end = "{wezterm_front_end}", ' if wezterm_front_end else ""
         config.write_text(f'local wezterm = require "wezterm"\nreturn {{ initial_cols = {COLS}, '
                           f'initial_rows = {ROWS}, scrollback_lines = {HISTORY_ROWS}, '
                           f'font = wezterm.font("{FONT}"), font_size = {FONT_PT}, '
-                          'check_for_updates = false }\n')
+                          f'{front_end}check_for_updates = false }}\n')
         gui = executable_in(app, "wezterm-gui")
         return [str(gui), "--config-file", str(config), "start", "--always-new-process", "--",
                 *command], environment, gui
@@ -445,7 +472,7 @@ def launch_plan(name, app, scratch, command):
 
 def app_version(name, app):
     """The version the measured app itself reports."""
-    if name == "WezTerm":
+    if kind_of(name) == "WezTerm":
         # Its property list holds a placeholder.
         return helper([str(executable_in(app, "wezterm")), "--version"], timeout_s=20).split()[-1]
     return str(bundle(app)[0].get("CFBundleShortVersionString", "unknown")).lstrip("v")
@@ -503,21 +530,29 @@ def watch_probe(out, binary, process, before, timeout_s):
         time.sleep(0.002)
 
 
+def last_words(log, limit=300):
+    """The end of what the terminal itself printed, which often says why it opened no window."""
+    text = " ".join(log.read_bytes()[-4 * limit:].decode("utf-8", "replace").split())
+    return f"; it said: {text[-limit:]}" if text else ""
+
+
 def run_one(name, app, block, args):
     """Open `name` once, probe it, end it, and return the checked record."""
-    with tempfile.TemporaryDirectory(prefix=f"terminal-{name}-", ignore_cleanup_errors=True) as folder:
+    prefix = f"terminal-{kind_of(name)}-"
+    with tempfile.TemporaryDirectory(prefix=prefix, ignore_cleanup_errors=True) as folder:
         scratch = Path(folder).resolve()
         out = scratch / "probe.json"
         command = [sys.executable, "-I", str(Path(__file__).resolve()), "probe", "--out", str(out),
                    "--block", str(block), "--samples", str(args.samples), "--mib", str(args.mib),
                    "--idle-s", str(args.idle_s)]
-        argv, extra, binary = launch_plan(name, app, scratch, command)
+        argv, extra, binary = launch_plan(name, app, scratch, command, args.wezterm_front_end)
         version = app_version(name, app)
         before = set(processes())
         launched_unix_s = time.time()
-        process = subprocess.Popen(argv, env=clean_environment() | extra, stdin=subprocess.DEVNULL,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                   start_new_session=True)
+        said = scratch / "terminal.log"
+        with said.open("wb") as log:
+            process = subprocess.Popen(argv, env=clean_environment() | extra, stdin=subprocess.DEVNULL,
+                                       stdout=log, stderr=log, start_new_session=True)
         pid = started = None
         try:
             for pid, started, stages in watch_probe(out, binary, process, before, args.timeout_s):
@@ -536,6 +571,8 @@ def run_one(name, app, block, args):
             add_cpu(record, stages)
             check_record(record, args.samples, args.mib)
             return record
+        except Failed as error:
+            raise Failed(f"{error}{last_words(said)}") from error
         finally:
             if pid is not None:
                 end_process(pid, started)
@@ -578,6 +615,17 @@ def setup_of(samples, mib):
             "samples": samples}
 
 
+def left_out(entries, names):
+    """Terminals this comparison does not run, with the reason each report must give."""
+    reasons = {}
+    for entry in entries:
+        name, _, reason = entry.partition("=")
+        if not name or not reason or name in names or name in reasons:
+            raise Failed(f"--left-out takes one NAME=REASON per terminal that does not run, not {entry}")
+        reasons[name] = reason
+    return reasons
+
+
 def run(args):
     apps = {}
     for entry in args.app:
@@ -588,7 +636,9 @@ def run(args):
     names = list(apps)
     data = {"schema": SCHEMA, "machine": helper(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"]).strip(),
             "system": platform.mac_ver()[0], "terminals": names, "blocks": args.blocks,
-            "setup": setup_of(args.samples, args.mib), "records": [], "problems": []}
+            "setup": setup_of(args.samples, args.mib), "wezterm_front_end": args.wezterm_front_end,
+            "left_out": left_out(args.left_out, names),
+            "records": [], "problems": []}
     # Written before the first run, so an older file is never mistaken for this comparison.
     args.out.write_text(json.dumps(data, indent=1))
     for block in range(args.blocks):
@@ -649,22 +699,41 @@ def figures(record):
     return result
 
 
+def shared_blocks(data):
+    """The blocks in which every terminal has a valid run: only there did they meet the same conditions."""
+    finished = {}
+    for record in data["records"]:
+        finished.setdefault(record["block"], set()).add(record["terminal"])
+    return {block for block, names in finished.items() if names == set(data["terminals"])}
+
+
 def report(args):
     data = json.loads(args.file.read_text())
     versions = check_document(data)
+    shared = shared_blocks(data)
     # Only terminals with a valid run have columns; the others are named below the table.
     names = [name for name in data["terminals"] if name in versions]
     groups = {}
     for record in data["records"]:
+        if record["block"] not in shared:
+            continue
         for label, (value, smaller) in figures(record).items():
             groups.setdefault((label, smaller), {}).setdefault(record["terminal"], []).append(value)
     setup = data["setup"]
+    if len(shared) == data["blocks"]:
+        basis = "Median of all blocks, with the range."
+    elif shared:
+        basis = (f"Median of the {len(shared)} of {data['blocks']} blocks in which every terminal finished, "
+                 "with the range.")
+    else:
+        basis = "No block has a valid run of every terminal, so there is nothing to compare."
     print(f"{data['machine']}, macOS {data['system']}, {setup['grid'][0]}x{setup['grid'][1]} cells, "
           f"{setup['font']}, {setup['mib']} MiB per output case. Each terminal was asked for "
           f"{setup['history_rows']} history rows; Ghostty, which counts bytes, for {GHOSTTY_HISTORY_BYTES}. "
-          "Median of all blocks, with the range.\n")
-    print("| | " + " | ".join(f"{name} {versions[name]}" for name in names) + " |")
-    print("|---" * (len(names) + 1) + "|")
+          f"{basis}\n")
+    if shared:
+        print("| | " + " | ".join(f"{name} {versions[name]}" for name in names) + " |")
+        print("|---" * (len(names) + 1) + "|")
     for (label, smaller), values in groups.items():
         medians = {name: statistics.median(numbers) for name, numbers in values.items()}
         best = (min if smaller else max)(medians.values())
@@ -674,15 +743,26 @@ def report(args):
             text = f"**{text}**" if medians[name] == best else text
             cells.append(f"{text} ({min(values[name]):.3g}–{max(values[name]):.3g})")
         print(f"| {label} | " + " | ".join(cells) + " |")
+    scripted = [f"{name} {versions[name]}" for name in names
+                if kind_of(name) == "SonicTerm" and not takes_command(versions[name])]
+    if scripted:
+        print(f"\n{', '.join(scripted)} takes no command, so a shell script starts its program; "
+              "its start time includes that.")
+    if data.get("wezterm_front_end") and any(kind_of(name) == "WezTerm" for name in names):
+        print(f"\nWezTerm drew with its {data['wezterm_front_end']} front end, not its default one.")
     counts = {name: sum(record["terminal"] == name for record in data["records"]) for name in data["terminals"]}
     print(f"\nValid runs out of {data['blocks']}: "
           + ", ".join(f"{name} {count}" for name, count in counts.items())
           + f". Failed runs: {len(data['problems'])}.")
     for problem in data["problems"]:
         print(f"- {problem['terminal']}, block {problem['block']}: {problem['error']}")
+    for name, reason in data.get("left_out", {}).items():
+        print(f"- {name} was left out: {reason}")
     absent = [name for name, count in counts.items() if count == 0]
     if absent:
         raise Failed("no valid run of " + ", ".join(absent))
+    if not shared:
+        raise Failed("no block has a valid run of every terminal")
 
 
 def at_least(least):
@@ -718,7 +798,12 @@ def main():
     inside.add_argument("--block", type=at_least(0), required=True)
     inside.add_argument("--settle-s", type=float, default=1.0)
     inside.add_argument("--linger-s", type=float, default=30.0)
-    outside.add_argument("--app", action="append", required=True, metavar="NAME=PATH")
+    outside.add_argument("--app", action="append", required=True, metavar="NAME=PATH",
+                         help='a terminal and its bundle; "SonicTerm candidate=PATH" adds a second build')
+    outside.add_argument("--left-out", action="append", default=[], metavar="NAME=REASON",
+                         help="name a terminal that cannot run here and why, for the report")
+    outside.add_argument("--wezterm-front-end", choices=("WebGpu", "OpenGL", "Software"),
+                         help="replace WezTerm's default, which needs a Mac with accelerated OpenGL")
     outside.add_argument("--blocks", type=at_least(1), default=10)
     outside.add_argument("--pause-s", type=float, default=2.0)
     outside.add_argument("--timeout-s", type=positive, default=180.0)

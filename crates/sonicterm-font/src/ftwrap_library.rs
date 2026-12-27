@@ -163,7 +163,7 @@ enum StreamBacking {
     // FreeType's own cursor. A miss invalidates it until a successful disk read.
     File(BufReader<File>, Option<u64>),
     Static(&'static [u8]),
-    Memory(Arc<Box<[u8]>>),
+    Memory(crate::font_bytes::FontBytes),
 }
 
 impl FreeTypeStream {

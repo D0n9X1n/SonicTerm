@@ -33,14 +33,14 @@ SPEC.loader.exec_module(compare)
 posix_only = unittest.skipIf(os.name == "nt", "a pseudo-terminal needs a POSIX host")
 
 
-def record(terminal="SonicTerm", block=0, speed_mib_s=100):
+def record(terminal="SonicTerm", block=0, speed_mib_s=100, version="1.6.4"):
     """A valid record of `terminal` that read every case at `speed_mib_s`."""
     cases = {}
     for case in compare.CASES:
         size, digest = compare.payload_facts(case, 1)
         cases[case] = {"bytes": size, "sha256": digest, "cpu_s": 0.01,
                        "elapsed_ns": int(size / 1048576 * 1e9 / speed_mib_s)}
-    return {"schema": compare.SCHEMA, "terminal": terminal, "version": "1", "block": block,
+    return {"schema": compare.SCHEMA, "terminal": terminal, "version": version, "block": block,
             "startup_ms": 200.0, "replies_ns": [100_000] * 100, "cases": cases, "idle_cpu_percent": 0.1,
             "end_footprint_bytes": 1 << 27, "peak_footprint_bytes": 1 << 28, "grid": [120, 32]}
 
@@ -51,13 +51,13 @@ def document(records, problems=(), terminals=("SonicTerm", "kitty"), blocks=1):
             "setup": {"grid": [120, 32], "font": "Menlo 13", "history_rows": 8000, "mib": 1, "samples": 100}}
 
 
-def fake_app(folder, executable="fake"):
+def fake_app(folder, executable="fake", version="v1.2.3"):
     """An inert bundle whose executable is an ordinary file."""
     app = Path(folder, "Fake.app")
     (app / "Contents/MacOS").mkdir(parents=True)
     (app / "Contents/MacOS/fake").write_text("not a program")
     (app / "Contents/Info.plist").write_bytes(plistlib.dumps(
-        {"CFBundleExecutable": executable, "CFBundleShortVersionString": "v1.2.3"}))
+        {"CFBundleExecutable": executable, "CFBundleShortVersionString": version}))
     return app
 
 
@@ -188,6 +188,57 @@ class LaunchTests(unittest.TestCase):
                 if name == "SonicTerm":
                     self.assertEqual(set(extra), {"SONICTERM_CONFIG_DIR", "SONICTERM_LOG_DIR"})
 
+    def test_wezterm_draws_with_the_front_end_asked_for(self):
+        """Without the option its own default is measured, so the option must leave no trace there."""
+        for front_end in (None, "WebGpu"):
+            with self.subTest(front_end), tempfile.TemporaryDirectory() as folder:
+                app, scratch = fake_app(folder), Path(folder, "scratch")
+                (app / "Contents/MacOS/wezterm-gui").write_text("not a program")
+                scratch.mkdir()
+                compare.launch_plan("WezTerm", app, scratch, ["python3"], front_end)
+                settings = (scratch / "wezterm.lua").read_text()
+                self.assertEqual("front_end" in settings, front_end is not None)
+                self.assertIn("check_for_updates = false }", settings)
+                if front_end:
+                    self.assertIn('front_end = "WebGpu", check', settings)
+
+    def test_what_a_terminal_printed_is_quoted_briefly(self):
+        """A failed run is only explained by the terminal's own words, often its last line."""
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder, "terminal.log")
+            log.write_bytes(b"")
+            self.assertEqual(compare.last_words(log), "")
+            log.write_bytes(b"noise " * 10_000 + b"\xff no pixel\n format\n")
+            said = compare.last_words(log)
+            self.assertTrue(said.endswith("no pixel format"), said)
+            self.assertLess(len(said), 330)
+
+    def sonicterm_plan(self, version, name="SonicTerm"):
+        """The argument list, settings file and script names that start SonicTerm `version`."""
+        with tempfile.TemporaryDirectory() as folder:
+            app, scratch = fake_app(folder, version=version), Path(folder, "scratch")
+            scratch.mkdir()
+            argv, _, _ = compare.launch_plan(name, app, scratch, ["python3", "probe me"])
+            scripts = [path.name for path in scratch.glob("*.sh")]
+            return argv, (scratch / "sonicterm.toml").read_text(), scripts
+
+    def test_sonicterm_is_started_as_its_version_allows(self):
+        """A build without `-e` still opens the common grid; a later one asks for it and gets a command."""
+        for version in ("v1.6.3", "1.5.0"):
+            argv, settings, scripts = self.sonicterm_plan(version)
+            self.assertEqual((len(argv), scripts), (1, ["probe.sh"]), version)
+            self.assertIn("cols = 107\nrows = 38\n", settings)
+            self.assertIn("shell = ", settings)
+            self.assertNotIn("line_height", settings)
+        for version in ("v1.6.4", "1.7.0", "2.0.0", "1.6.10"):
+            argv, settings, scripts = self.sonicterm_plan(version, "SonicTerm candidate")
+            self.assertEqual((argv[1:], scripts), (["-e", "python3", "probe me"], []), version)
+            self.assertIn("cols = 120\nrows = 32\n", settings)
+            self.assertNotIn("shell = ", settings)
+            self.assertTrue(settings.endswith("size = 13.0\nline_height = 1.0\n"), settings)
+        with self.assertRaisesRegex(compare.Failed, "launch options"):
+            self.sonicterm_plan("unknown")
+
     def test_an_executable_outside_the_bundle_is_refused(self):
         for executable in ("/bin/sleep", "../../../elsewhere", "absent"):
             with self.subTest(executable), tempfile.TemporaryDirectory() as folder:
@@ -296,13 +347,15 @@ class RecordTests(unittest.TestCase):
             out = Path(folder, "out.json")
             out.write_text("an older comparison")
             args = argparse.Namespace(app=["SonicTerm=/one", "kitty=/two"], blocks=2, samples=100, mib=1,
-                                      out=out, pause_s=0)
+                                      out=out, pause_s=0, wezterm_front_end=None,
+                                      left_out=["Ghostty=not here"])
             with mock.patch.object(compare, "run_one", side_effect=run_one), \
                     mock.patch.object(compare, "helper", return_value="chip"), \
                     contextlib.redirect_stdout(io.StringIO()):
                 compare.run(args)
                 data = json.loads(out.read_text())
                 self.assertEqual([len(data["records"]), len(data["problems"])], [2, 2])
+                self.assertEqual(data["left_out"], {"Ghostty": "not here"})
                 compare.check_document(data)
                 args.app.append("kitty=/three")
                 with self.assertRaises(compare.Failed):
@@ -338,6 +391,51 @@ class ReportTests(unittest.TestCase):
         self.assertIn("| 100 (100–100) | **200** (200–200) |", row)
         self.assertIn("Valid runs out of 2: SonicTerm 2, kitty 1. Failed runs: 1.", table)
         self.assertIn("kitty, block 1: the grid is 80x24", table)
+
+    def plain_row(self, table):
+        return next(line for line in table.splitlines() if line.startswith("| Output speed, plain"))
+
+    def test_a_round_one_terminal_missed_does_not_decide_the_best(self):
+        """A slow round must not count against a terminal when the other one failed that round."""
+        failed = {"terminal": "kitty", "block": 1, "error": "timeout"}
+        records = [record("SonicTerm", 0, 100), record("kitty", 0, 90), record("SonicTerm", 1, 10)]
+        table, error = self.report(document(records, [failed], blocks=2))
+        self.assertIsNone(error)
+        self.assertIn("| **100** (100–100) | 90 (90–90) |", self.plain_row(table))
+        self.assertIn("Median of the 1 of 2 blocks in which every terminal finished", table)
+        self.assertIn("kitty, block 1: timeout", table)
+
+    def test_runs_no_round_shares_are_not_compared(self):
+        """Figures from different rounds met different conditions, so side by side they would mislead."""
+        problems = [{"terminal": "kitty", "block": 1, "error": "timeout"},
+                    {"terminal": "SonicTerm", "block": 0, "error": "timeout"}]
+        records = [record("SonicTerm", 1, 100), record("kitty", 0, 90)]
+        table, error = self.report(document(records, problems, blocks=2))
+        self.assertIn("no block has a valid run of every terminal", error)
+        self.assertNotIn("|", table)
+        self.assertIn("SonicTerm 1, kitty 1. Failed runs: 2.", table)
+        self.assertIn("kitty, block 1: timeout", table)
+
+    def test_a_terminal_left_out_is_named_with_its_reason(self):
+        """A reader of the table must learn that a terminal is missing and why."""
+        data = document([record("SonicTerm", 0)], terminals=("SonicTerm",))
+        table, error = self.report({**data, "left_out": {"kitty": "it needs OpenGL"}})
+        self.assertIsNone(error)
+        self.assertIn("- kitty was left out: it needs OpenGL", table)
+        self.assertEqual(compare.left_out(["kitty=a=b"], ["SonicTerm"]), {"kitty": "a=b"})
+        for entries in (["kitty"], ["kitty="], ["=why"], ["SonicTerm=why"], ["kitty=x", "kitty=y"]):
+            with self.subTest(entries), self.assertRaises(compare.Failed):
+                compare.left_out(entries, ["SonicTerm"])
+
+    def test_two_builds_of_one_terminal_have_their_own_columns(self):
+        """A release and a candidate are compared in the same rounds, and the older launch is named."""
+        names = ("SonicTerm", "SonicTerm candidate")
+        records = [record(names[0], 0, 100, "1.6.3"), record(names[1], 0, 200)]
+        table, error = self.report(document(records, terminals=names))
+        self.assertIsNone(error)
+        self.assertIn("| | SonicTerm 1.6.3 | SonicTerm candidate 1.6.4 |", table)
+        self.assertIn("| 100 (100–100) | **200** (200–200) |", self.plain_row(table))
+        self.assertIn("\nSonicTerm 1.6.3 takes no command", table)
 
     def test_a_terminal_without_a_valid_run_is_shown_and_fails_the_report(self):
         failed = {"terminal": "kitty", "block": 0, "error": "the terminal did not answer"}
@@ -434,6 +532,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("timeout-minutes", text)
         self.assertEqual(text.count("runs-on:"), 1)
         self.assertIn('--release-sha256 "$RELEASE_SHA256"', text)
+        # Every pinned terminal either runs or is named as left out.
+        for name in json.loads(compare.PINS.read_text()):
+            loop = text.split("for name in ", 1)[1].split(";", 1)[0].split()
+            self.assertNotEqual(name in loop, f'--left-out "{name}=' in text, name)
 
 
 if __name__ == "__main__":

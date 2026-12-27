@@ -121,18 +121,22 @@ pub(crate) fn shared_headless_device() -> (wgpu::Device, wgpu::Queue) {
 }
 
 /// The process's shared headless device with the optional features production selects, such as
-/// dual-source blending where the adapter offers it. Off Windows production selects none, so this
-/// is the plain device itself: one device, created once, so no two test threads ever create one.
+/// dual-source blending or mapped uploads where the adapter offers them. Where production selects
+/// none this is the plain device itself: one device, created once, so no two test threads ever
+/// create one.
 pub(crate) fn shared_featured_device() -> (wgpu::Device, wgpu::Queue) {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", all(target_os = "macos", target_arch = "aarch64")))]
     {
         static FEATURED: std::sync::OnceLock<(wgpu::Device, wgpu::Queue)> =
             std::sync::OnceLock::new();
         shared_device(&FEATURED, |adapter| {
-            crate::core::selected_optional_device_features(adapter.features(), true)
+            crate::core::selected_optional_device_features(
+                adapter.features(),
+                cfg!(target_os = "windows"),
+            )
         })
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", all(target_os = "macos", target_arch = "aarch64"))))]
     {
         shared_headless_device()
     }

@@ -17,6 +17,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::cluster_text::ClusterText;
 use crate::hyperlink_id::HyperlinkId;
 
 /// 24-bit RGB color or an indexed palette slot.
@@ -99,7 +100,7 @@ pub struct FatAttributes {
     /// separate `put_char` calls; the four zero-width codepoints
     /// get appended here so the shaper sees the full cluster on a
     /// single shape pass.
-    pub extras: Option<Box<str>>,
+    pub extras: Option<ClusterText>,
     /// Optional non-default underline style. The default single underline
     /// stays implicit so normal underlined cells do not allocate just for
     /// style metadata.
@@ -182,7 +183,7 @@ impl Cell {
     /// Read the trailing zero-width codepoint cluster, if any.
     #[inline]
     pub fn extras(&self) -> Option<&str> {
-        self.fat.as_ref().and_then(|fat| fat.extras.as_deref())
+        self.fat.as_ref().and_then(|fat| fat.extras.as_ref()).map(ClusterText::as_str)
     }
 
     /// Read this cell's underline style. Cells without a fat style use the
@@ -228,6 +229,7 @@ impl Cell {
     /// Passing `None` clears and collapses to `None` if otherwise empty.
     #[inline]
     pub fn set_extras(&mut self, extras: Option<Box<str>>) {
+        let extras = extras.map(ClusterText::from);
         match (&mut self.fat, extras) {
             (Some(fat), cluster) => {
                 fat.extras = cluster;
@@ -310,7 +312,25 @@ impl Cell {
                 self.fat = None;
             }
         }
-        taken
+        taken.map(ClusterText::into_boxed_str)
+    }
+
+    /// Append a zero-width character to this cell's cluster.
+    pub fn push_extra(&mut self, character: char) {
+        let fat = self.fat.get_or_insert_default();
+        match &mut fat.extras {
+            Some(cluster) => cluster.push(character),
+            None => fat.extras = Some(ClusterText::from(character)),
+        }
+    }
+
+    /// Heap bytes this cell owns for rare attributes: the box and any cluster text outside it.
+    #[doc(hidden)]
+    #[inline]
+    pub fn rare_heap_bytes(&self) -> usize {
+        self.fat.as_ref().map_or(0, |fat| {
+            size_of::<FatAttributes>() + fat.extras.as_ref().map_or(0, ClusterText::heap_bytes)
+        })
     }
 
     /// Internal: whether this cell has materialized its fat box.

@@ -652,7 +652,7 @@ fn small_glyph_and_image_syncs_retain_one_list_and_scratch_until_trim() {
         let sink = crate::frame_stats::FrameStatsSink::default();
         {
             let _counting = crate::frame_stats::CollectGuard::enter(Some(&sink));
-            assert_eq!(glyph_upload.sync(&queue, &mut glyphs), expected);
+            assert_eq!(glyph_upload.sync(&device, &queue, &mut glyphs), expected);
         }
         let glyph = sink.snapshot();
         assert_eq!(
@@ -662,7 +662,7 @@ fn small_glyph_and_image_syncs_retain_one_list_and_scratch_until_trim() {
         assert_eq!((glyph.image_upload_calls, glyph.image_upload_bytes), (0, 0));
         {
             let _counting = crate::frame_stats::CollectGuard::enter(Some(&sink));
-            assert_eq!(image_upload.sync(&queue, &mut images), expected);
+            assert_eq!(image_upload.sync(&device, &queue, &mut images), expected);
         }
         let both = sink.snapshot();
         assert_eq!(
@@ -726,8 +726,8 @@ fn the_staging_part_counts_each_uploads_staging_buffer_after_a_large_sync() {
         pipeline.image_bind_group_layout(),
         AtlasBindingKind::Image,
     );
-    let glyph_stats = glyph_upload.sync(&queue, &mut glyphs);
-    let _image_stats = image_upload.sync(&queue, &mut images);
+    let glyph_stats = glyph_upload.sync(&device, &queue, &mut glyphs);
+    let _image_stats = image_upload.sync(&device, &queue, &mut images);
     assert_eq!(glyph_stats.dirty_rects, 5000, "the large sync ran");
     assert!(glyph_upload.lists.scratch.capacity() > 0, "precondition: staging is retained");
 
@@ -767,7 +767,7 @@ fn releasing_the_image_upload_frees_its_staging_from_the_upload_staging_part() {
         pipeline.image_bind_group_layout(),
         AtlasBindingKind::Image,
     );
-    let _stats = promoted.sync(&queue, &mut images);
+    let _stats = promoted.sync(&device, &queue, &mut images);
     let vertex = pipeline.vertex_scratch_retained();
     let before = crate::core::upload_staging_amount(vertex, &glyph_upload, &promoted).bytes;
     let promoted_kept = upload_retained_bytes(&promoted);

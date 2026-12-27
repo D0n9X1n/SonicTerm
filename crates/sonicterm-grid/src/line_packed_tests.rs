@@ -161,9 +161,16 @@ fn cold_history_capacity_recycles_the_oldest_packed_slot_as_a_clean_blank() {
 }
 
 /// Keep the FIFO length, row width, hot suffix and allocation shape fixed. Only the number
-/// of distinct plain digits changes as the oldest packed build lines are replaced.
+/// of distinct plain digits changes as the oldest packed build lines are replaced. A row a view
+/// reads as it leaves the screen stays flat, so only the cold pass packs it, once it is old enough.
 #[test]
 fn cold_history_fixed_width_counters_plateau_at_full_scrollback() {
+    for pinned in [false, true] {
+        check_counter_plateau(pinned);
+    }
+}
+
+fn check_counter_plateau(pinned: bool) {
     const LIMIT: usize = 320;
     let mut grid = Grid::new(120, 1);
     grid.set_scrollback_limit(LIMIT);
@@ -178,18 +185,21 @@ fn cold_history_fixed_width_counters_plateau_at_full_scrollback() {
             for (column, character) in text.chars().enumerate() {
                 row[column].ch = character;
             }
+            let view = pinned.then(|| grid.freeze_view(None));
             grid.scroll_up(1);
+            drop(view);
             grid.compact_cold_history();
         }
         assert_eq!(grid.scrollback_len(), LIMIT);
         assert_eq!(grid.budget_trimmed_rows(), 0);
         for (index, row) in grid.scrollback_iter().enumerate() {
-            assert_eq!(matches!(row.storage(), LineStorage::Packed { .. }), index < 64);
+            let packs = !pinned || index < 64;
+            assert_eq!(matches!(row.storage(), LineStorage::Packed { .. }), packs);
             let prefix = format!("[{round:05}:{:02}]", index % 40);
             assert!(row.get_range(0, prefix.len()).map(|cell| cell.ch).eq(prefix.chars()));
         }
         let held = grid.retained_amount().bytes;
-        assert_eq!(held, *plateau.get_or_insert(held), "counter {round:05}");
+        assert_eq!(held, *plateau.get_or_insert(held), "counter {round:05} pinned {pinned}");
     }
 }
 

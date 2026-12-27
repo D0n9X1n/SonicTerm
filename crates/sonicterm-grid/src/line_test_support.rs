@@ -1,6 +1,13 @@
 use super::*;
 use sonicterm_types::{CellFlags, Color, HyperlinkId};
 
+impl Line {
+    /// Whether everything this row remembers about its cells is true of them.
+    pub(crate) fn facts_hold(&self) -> bool {
+        self.row.facts_hold()
+    }
+}
+
 pub(super) fn blank() -> Cell {
     Cell::default()
 }
@@ -40,6 +47,8 @@ pub(super) fn flat_and_cluster(runs: &[(Cell, usize)]) -> (Line, Line) {
 /// Source bans cover the row facade, storage operations and borrowed iterators together.
 pub(super) const LINE_SOURCE: &str = concat!(
     include_str!("line.rs"),
+    "\n",
+    include_str!("line_fill.rs"),
     "\n",
     include_str!("line_tail.rs"),
     "\n",

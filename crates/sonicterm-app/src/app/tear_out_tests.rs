@@ -23,7 +23,7 @@ pub(super) fn tear_out_constructor_uses_captured_dimensions() {
     );
     let prepare = source_method(source, "prepare_tear_out_destination");
     assert!(prepare.contains(".with_inner_size(request.inner_size)"));
-    assert!(prepare.contains("apply_window_request("));
+    assert!(prepare.contains("fit_opening_window("));
     assert!(!prepare.contains("LogicalSize::new(800.0, 500.0)"));
 }
 

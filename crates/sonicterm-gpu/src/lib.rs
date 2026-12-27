@@ -49,6 +49,7 @@ pub mod device_errors;
 pub mod field_geometry;
 /// Requested GPU bytes per renderer, by resource class: requests, not driver residency.
 pub mod graphics_ledger;
+mod mapped_upload;
 /// Quad pipeline (`QuadInstance` + WGSL): cursor blocks, selection tint,
 /// rounded chrome, underlines, focus borders.
 pub mod quad;

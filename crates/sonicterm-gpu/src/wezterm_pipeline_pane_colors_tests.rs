@@ -183,7 +183,7 @@ fn wgpu_pixels_with_overlay(
         pipeline.glyph_bind_group_layout(),
         crate::atlas_upload::AtlasBindingKind::Glyph,
     );
-    glyph_upload.sync(&queue, atlas);
+    glyph_upload.sync(&device, &queue, atlas);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("pane colors split target"),
         size: wgpu::Extent3d { width: WIDTH_PX, height: HEIGHT_PX, depth_or_array_layers: 1 },

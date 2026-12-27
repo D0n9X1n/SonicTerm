@@ -379,6 +379,7 @@ impl App {
                         self.request_redraw_for_overlay(self.interaction.palette_attached_window);
                         return true;
                     };
+                    self.interaction.command_palette.note_run(&action);
                     let source_window =
                         self.interaction.palette_attached_window.or(self.registry.main_window_id);
                     let action = match action {
@@ -469,6 +470,11 @@ impl App {
                 }
                 Key::Named(NamedKey::ArrowUp) => {
                     self.interaction.command_palette.move_selection_up();
+                    true
+                }
+                Key::Named(page @ (NamedKey::PageDown | NamedKey::PageUp)) => {
+                    self.interaction.command_palette.step_page(*page == NamedKey::PageDown);
+                    self.request_redraw_for_overlay(self.interaction.palette_attached_window);
                     true
                 }
                 Key::Named(NamedKey::Backspace)

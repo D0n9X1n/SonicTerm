@@ -7,7 +7,9 @@ tracking, wide-character handling, and hyperlink references.
 ## Key files
 - `grid.rs` - grid mutation, scrollback, resize, dirty tracking.
 - `line.rs` - row storage (flat, cluster, trimmed or packed) and cell/span helpers.
-- `line_tail.rs` - the private owner of a row's storage: its stamp word and the remembered blank end.
+- `line_tail.rs` - the private owner of a row's storage: its stamp word and what it remembers about the cells.
+- `line_packed.rs` - byte-coded rows: packing at eject, the cold pass, and their resizes.
+- `line_fill.rs` - bitwise comparing, writing and releasing of fill copies.
 - `hyperlink.rs` - hyperlink metadata.
 - `lib.rs` - public exports.
 
@@ -52,15 +54,20 @@ cargo test -p sonicterm-grid
   re-sums history on every 64th read and asserts the totals match.
 - Rows are stored `Flat`, `Cluster`, `Trimmed` or `Packed`; read them through `iter`,
   `get` and `get_range`, never `as_vec`/`as_flat_slice`, which panic on the
-  other forms. On unpinned scroll eject, `compact_for_history` can replace an
+  other forms. On unpinned scroll eject, `compact_for_history` first packs a row
+  that starts and ends in the default rendition and has at most 64 other cells,
+  if that is smaller than its cells. Else it can replace an
   eligible trim with at most four runs including the fill. Price against the
   trimmed row including rare attributes, not the flat input. `try_trim` itself
   still only trims. Keep eject at most one row-buffer allocation per scrolled
-  row (`row_storage_allocs`); never allocate a trial encoding or clone a prefix.
+  row (`row_storage_allocs`, which counts a packed row's header, codes and palette
+  once); never clone a prefix, and try no
+  encoding that a constant-time check already refuses. Full history evicts first, and the arriving packed row takes the evicted one's buffers only when they fit without much waste.
   Cold history packing runs separately at VT batch boundaries. Keep its byte codes
   and exact styled cells row-local so readers never need a decoded cache.
 - A flat row remembers where its uniform end starts (`StampedStorage`), so an eject or a display snapshot reads its text,
-  not the window's width. Write known columns through `Line::cells_mut`, which keeps that column
+  not the window's width. It also remembers a plain ASCII start, and `UNBOXED`: no cell owns a rare-attribute box. Drops,
+  refills and prices skip the cells of an `UNBOXED` row, so a wrong claim leaks. Write known columns through `Line::cells_mut`, which keeps that column
   right; `as_vec_mut`, `as_flat_slice_mut` and `iter_mut` forget it and cost the next eject a full
   read. Only `line_tail.rs` touches the storage field, and debug builds check the claim.
 - `Grid::freeze_view` shares only displayed rows. `RowSlot` promotes a row

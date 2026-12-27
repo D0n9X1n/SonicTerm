@@ -79,6 +79,14 @@ pub(crate) fn config_toml(plan: &Plan, scratch: &str, laps: bool) -> String {
     config_toml_with_shell(plan, &format!("{scratch}/workload/role.sh"), laps)
 }
 
+/// The `(columns, rows)` the scratch config asks for.
+pub(crate) fn configured_grid(plan: &Plan) -> (usize, usize) {
+    (
+        plan.window_cols.map_or(GRID_COLS, usize::from),
+        plan.window_rows.map_or(GRID_ROWS, usize::from),
+    )
+}
+
 /// The scratch `sonicterm.toml` with `shell` as every pane's program.
 ///
 /// `shell` is written as a TOML literal string, so it must hold no `'` or control character;
@@ -86,8 +94,7 @@ pub(crate) fn config_toml(plan: &Plan, scratch: &str, laps: bool) -> String {
 pub(crate) fn config_toml_with_shell(plan: &Plan, shell: &str, laps: bool) -> String {
     let level = if laps { "debug" } else { "info" };
     let scrollback = plan.scrollback_rows;
-    let rows = plan.window_rows.map_or(GRID_ROWS, usize::from);
-    let cols = plan.window_cols.map_or(GRID_COLS, usize::from);
+    let (cols, rows) = configured_grid(plan);
     // A status-line run bounds presents by their causes, so the cursor must not blink there.
     let blink = if plan.status_line { "cursor_blink = false\n" } else { "" };
     // A base without cursor animation ignores the key, so both sides run the same config.

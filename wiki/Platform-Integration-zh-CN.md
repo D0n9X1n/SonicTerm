@@ -237,7 +237,7 @@ winit 创建 HWND 前，`sonicterm-windows` 会请求
 
 ### CLI 与脚本文件注册
 
-`sonicterm-windows.exe` 通过 `std::env::args_os()` 读取参数，使用与 Linux 共用的启动器
+`sonicterm-windows.exe` 通过 `std::env::args_os()` 读取参数，使用与 Linux、macOS 共用的启动器
 语法（`crates/sonicterm-app/src/launch_cli.rs`；选项见[用法](Usage-zh-CN)）。它另外接受
 不创建窗口的 `--refresh-shell-associations`，以及私有的 `--tear-out-payload`：重复时取最后
 一个值，且不能与其它任何模式组合。

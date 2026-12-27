@@ -475,7 +475,7 @@ fn startup_warm_adoption_activates_after_sizing_before_commit() {
     let warm = prepare.split_once("Some(mut warm) =>").unwrap().1;
     let warm = warm.split_once("None =>").unwrap().0;
     let activate = warm.find("!warm.renderer.activate_warm_surface()").unwrap();
-    assert!(warm.find("apply_window_request(").unwrap() < activate);
+    assert!(warm.find("fit_opening_window(").unwrap() < activate);
     let failure = &warm[activate..warm.find("let resize_ms =").unwrap()];
     assert!(failure.contains("!warm.renderer.device_accepts_gpu_work()"));
     assert!(failure.contains("DestinationDisposition::RetireWarm"));

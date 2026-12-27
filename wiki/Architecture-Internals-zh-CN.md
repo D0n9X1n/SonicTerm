@@ -179,7 +179,8 @@ SonicTerm 会跨帧保留已经画好的像素。因此，损伤区域决定画�
 - 替换完整表面时只清除一次保留 attachment；局部损伤在裁剪范围内使用无混合背景重置。
   重置与内容共享一个顶点缓冲区并使用不同绘制区间，保留内容的 source-over 与 LCD 混合，
   同时擦除旧墨迹而不累积 alpha。CPU 暂存区记录已送入队列的几何数据，不代表已呈现的像素。
-  同一顶点偏移处完全匹配时跳过编码。更换缓冲区后必须重新上传全部已用顶点。
+  同一顶点偏移处完全匹配时跳过编码。更换缓冲区后必须重新上传全部已用顶点。使用映射上传的设备则让每帧把
+  全部顶点写入自己的缓冲区，GPU 此时没有在读取它，因此在途的帧不会看到这次写入。
 - 投影背景缓存的有效性包含视口行位置。每个 `(pane id, absolute row)` 只持有一个投影，
   哈希变化时替换旧值；脏行失效仍按绝对行且限制在所属窗格，容量上限不变。
 - 内联图像可见性对原始目标、窗格内容和表面求交，同一结果控制图集驻留与绘制。可见 UV
@@ -199,6 +200,10 @@ SonicTerm 会跨帧保留已经画好的像素。因此，损伤区域决定画�
   EL1/ECH、ICH、DCH，或在最后一列 cell 上添加组合符号）会撤销下一行的传入 bit，而从第 0 列
   擦除或写入续行会保留其自身的 bit。该 bit 会随行进入 scrollback，并参与行相等性与 hash，
   因此前驱被淘汰后仍可检测，同时不会增大行 header。
+- 同一个 word 还记录该行已知的单元格信息：统一的行尾从哪一列开始、行首有多长是普通 ASCII，以及是否没有
+  单元格持有稀有属性盒。信任这些信息的代码会跳过对应的单元格，因此错误的信息会显示旧文本或泄漏属性盒。
+  只有 `line_tail.rs` 能接触行的存储。调用方要么拿到指定的列（信息随之保留或收窄），要么拿到整个存储
+  （信息随之清除）。debug 构建会读取单元格核对每项信息。
 - 记录换行的 URI 与本地目标会跨这些已记录边界重建最多 32 个可见行和 16 KiB，足以在常见宽度下
   容纳 1024 个字符的目标；扫描器仍把每个目标限制在 4 KiB。URI 解析先于
   本地目标配置开关，预览、每个高亮片段和激活时的重新查找都使用完整候选；不完整的链不会
@@ -383,6 +388,11 @@ set -g allow-passthrough on
 两项设置都表示信任 pane 输出。任意 DCS passthrough 不进入 SonicTerm 的 OSC 52 解析器；
 multiplexer 必须先验证并解包。
 
+解析器在基态下会整体处理一些单元：文本段、行控制字符和较短的 CSI 序列（见[终端 IO 与 VT](Terminal-IO-and-VT-zh-CN)）。
+整体处理路径的结果必须与逐字节路径完全相同，包括单元格、光标、等待中的换行、REP 重复的字符、输出监听器和
+变更计数器。`vte` 持有半个字符时不得走整体处理路径，向前查看的长度也必须有上限。
+`vt_stream_chunks_tests.rs` 在不同位置切开数据流，并比较结果。
+
 CAN 和 SUB 会取消当前转义序列。解析器会先重置转义记账，防止被取消的 DCS 或 APC 媒体
 序列输出不完整图像。主机取消停滞捕获后，解析器会丢弃剩余负载直到结束边界，不会把它打印
 到网格。
@@ -438,6 +448,7 @@ flowchart LR
 有些 wgpu 路径无论安装什么处理器都是致命的。生产代码从不轮询设备或实例，不使用 render
 bundle，并且只从成功配置的表面获取纹理。`WeztermPipeline` 用 `create_buffer` 创建 uniform
 缓冲区，而不使用 `wgpu::util` 的 `create_buffer_init`，后者在缓冲区无效时会通过 `expect` panic。
+`mapped_upload.rs` 用同一调用创建已映射的缓冲区，并且只在映射可用时才写入，因此被拒绝的缓冲区同样交给错误处理器。
 这些规则避开了固定版本 wgpu 源码中已知的致命路径，但并不证明后端永远不会 panic：测试故障钩子的
 有界轮询和 wgpu 自身的析构函数仍保留例外的致命路径。
 
@@ -445,7 +456,7 @@ bundle，并且只从成功配置的表面获取纹理。`WeztermPipeline` 用 `
 请求会强制绘制完整帧。只有呈现成功后，`frame_capture.rs` 才将指定的物理像素矩形复制到自己的缓冲区，
 并启动 `map_async`。映射等待期间，有界定时器每 10 毫秒向队列提交一次空批次，即使无需绘制也能推进回调。
 只有回调成功后才可调用 `get_mapped_range`；事件循环复制各行、释放视图并解除映射。源码检查只为这两处映射
-调用设例外。复制、提交和访问映射数据都受设备闸门保护，无需轮询设备。设备丢失、切换呈现器或两秒超时即放弃截图。
+调用，以及 `mapped_upload.rs` 三个函数中各一处经审查的调用设例外。复制、提交和访问映射数据都受设备闸门保护，无需轮询设备。设备丢失、切换呈现器或两秒超时即放弃截图。
 若 GPU 纹理没有 `COPY_SRC` 标志，则在编码复制命令前拒绝截图。
 Windows GDI 直接复制已呈现的 CPU 帧。MCP 工作线程在事件循环外编码 PNG。
 
@@ -679,7 +690,8 @@ spawn 时的尺寸预填。
 日志行。告警抑制绝不会抑制一次尺寸调整尝试；无效尺寸和成功的重复请求由 IO 边界决定，
 与闩锁无关。
 
-PTY reader 使用可复用的 64 KiB `BytesMut` 分配，并通过 64 槽通道发送
+PTY reader 使用可复用的 64 KiB `BytesMut` 分配。在 Unix 上，`GatherReader` 把读满的结果合并成一个不超过
+64 KiB 的数据块，遇到第一次较短的读取或短暂的连续空读就返回，因此不会为更多输出而等待。reader 通过 64 槽通道发送
 `PtyOutputChunk` 视图。通道满时 reader 阻塞，让操作系统施加背压；输出不会被丢弃。
 
 每窗格 VT 工作线程锁定自己的解析器以推进 VT 状态、快照模式、冻结显示文本或清除已确认的脏行。
@@ -738,9 +750,10 @@ sink 托管时不轮询。`App::finish_session` 在关闭接纳前退役所有�
 和解析器生成的应答不受影响，因为应答是终端自身产生的合法输入。这是 writer *构建*的
 不变量，而非拆除顺序的不变量：writer 的析构本身就是子进程输入流的一部分，因此由
 `pty_writer` 按平台一次性决定，而不是在 spawn 处决定。Unix 通过主端描述符的
-`F_DUPFD_CLOEXEC` 副本写入，关闭该副本是静默的。该副本与主端共享同一个打开文件描述，
-因此 `O_NONBLOCK` 等文件状态标志保持共享；而 `FD_CLOEXEC` 是每个描述符独立的标志，只
-设置在该副本上。副本的生命期是独立的：主端释放后它仍能继续投递。Unix 主端若不提供
+`F_DUPFD_CLOEXEC` 副本写入，关闭该副本是静默的。主端、读取端副本与写入端副本共享同一个打开文件描述，
+`pty_gather.rs` 把它设为 `O_NONBLOCK`。对它们的每次读写都可能返回 `EAGAIN`，因此只能通过在 `poll` 中休眠的
+`GatherReader` 和 `WaitingWriter` 使用。`FD_CLOEXEC` 是每个描述符独立的标志，只
+设置在各个副本上。writer 的生命期是独立的：主端释放后它仍能继续投递。Unix 主端若不提供
 描述符，则返回 `Unsupported` 错误；不存在回退到 `portable-pty` Unix writer 的路径——
 只要线路规程报告了 `VEOF`，那个 writer 在析构时就会写入一个换行和该 `VEOF`。Windows
 仍使用该 crate 的 writer，其 ConPTY 析构不写入任何内容。
@@ -833,9 +846,12 @@ feature 构建的调用者；这样的调用者使用了被屏蔽的 hook。`son
 | 资源清单与基线 | `scripts/test-resource-inventory.sh`、`scripts/test-resource-baseline-evidence.sh` |
 | 损伤区域与呈现完成 | `crates/sonicterm-gpu/src/core.rs` |
 | GPU 故障 smoke 阶段 | `crates/sonicterm-app/src/app/runtime_smoke.rs`、`crates/sonicterm-app/src/app/event_loop.rs`、`crates/sonicterm-app/src/app/window_event.rs`、`scripts/native-smoke-runner.py` |
-| GPU 错误隔离 | `crates/sonicterm-gpu/src/{device_errors,core,present,wezterm_pipeline}.rs` |
+| GPU 错误隔离 | `crates/sonicterm-gpu/src/{device_errors,core,present,wezterm_pipeline,mapped_upload}.rs` |
 | 字形图集与行缓存 | `crates/sonicterm-text/src/{glyph_atlas,row_glyph_cache}.rs`、`crates/sonicterm-gpu/src/row_quad_cache.rs` |
+| PTY 合并读取与等待 | `crates/sonicterm-io/src/pty_gather.rs`、`crates/sonicterm-io/src/pty_gather_tests.rs` |
 | PTY 拆除 | `crates/sonicterm-io/src/pty.rs` |
+| 数据流的切分位置 | `crates/sonicterm-vt/src/vt_stream.rs`、`crates/sonicterm-vt/src/vt_stream_chunks_tests.rs` |
+| 行记住的单元格信息 | `crates/sonicterm-grid/src/line_tail.rs`、`crates/sonicterm-grid/src/line_tail_tests.rs` |
 | 不持解析器锁的指针模式 | `crates/sonicterm-vt/src/vt.rs`（`PointerModes`）、`crates/sonicterm-app/src/app/{pane_state,spawn_pane,window_pointer,child_window_pointer}.rs` |
 | 退出发布与进程身份 | `crates/sonicterm-io/src/pty.rs`、`crates/sonicterm-io/src/pty_tests.rs` |
 | 前台探测 worker 与结果映射 | `crates/sonicterm-app/src/app/fg_probe.rs`、`crates/sonicterm-app/src/app/fg_probe_tests.rs` |

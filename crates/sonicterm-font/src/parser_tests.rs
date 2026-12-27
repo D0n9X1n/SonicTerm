@@ -38,7 +38,7 @@ fn font(family: &str, weight: FontWeight, stretch: FontStretch, style: FontStyle
         handle: FontDataHandle {
             source: FontDataSource::Memory {
                 name: format!("{family}.ttf"),
-                data: Default::default(),
+                data: std::sync::Arc::new(Vec::new().into()),
             },
             index: 0,
             variation: 0,

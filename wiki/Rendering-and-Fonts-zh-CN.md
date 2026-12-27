@@ -431,19 +431,23 @@ BGRA 彩色位图按非透明区域的半开边界裁剪，保留最后一行和
 缓冲区取出数据；否则会定位到请求的偏移量并从那里读取。HarfBuzz blob 把文件读入自己的缓冲区。
 表目录中列出 `SVG `、`COLR` 或 `hvgl` 表的字体 face
 则不同：FreeType 会整份提取这些表（以及 `CPAL`），并在 face 存续期间一直保留；在回调流上每个
-face 都持有自己的副本，彩色 emoji 字体的 `SVG ` 表就有 18.55 MiB，Apple `PingFangUI.ttc` 的
-32 个 face 每个都要复制 58.7 MB 的 `hvgl`。这样的文件按文件版本（规范
+face 都会持有自己的副本，而这些表可达数十 MB。这样的文件按文件版本（规范
 路径、长度、修改时间，在 Unix 上还有设备号与 inode；Windows 使用路径、长度与修改时间）
-整份读入一个共享的只读堆缓冲区，只读一次。该文件上的每个 FreeType face 都以内存流打开，
+整份打开为一块共享的只读缓冲区，只打开一次。该文件上的每个 FreeType face 都以内存流打开，
 彩色表直接指向这块缓冲区而不被复制；每个 HarfBuzz blob（包括延迟构建的 SVG/COLRv1
 绘制器）都包装同一块缓冲区。绘制器使用的正是其 FreeType face 打开的字节，即使之后磁盘上
 的文件被替换或删除。
+
+在 macOS 上，不小于 1 MiB 的文件会被映射而不是读入，因此它的页只有在使用时才占用内存。face 读取期间，映射的
+内容绝不能变化。系统卷以只读方式挂载，因此直接映射其中的字体。其他字体可能被其所有者改写或截断，
+SonicTerm 映射的是它的一份私有写时复制克隆，克隆创建在临时文件夹中并立即取消链接。如果文件系统无法克隆该字体，
+或映射失败，就把字体读入内存。更小的文件，以及 Windows 和 Linux 上的所有字体，都读入内存。
 
 是否共享按 face 决定，依据是对 sfnt 表目录的有界读取（字体集先读 `ttcf` 头和所请求 face
 的偏移，然后最多读取 256 条表记录）。格式错误或无法读取的表目录视为不含这些表，继续使用
 回调流。缓存只保存弱引用：最后一个使用它的 face 与 blob 关闭时缓冲区即被释放；磁盘上被
 修改的文件属于新版本，会得到新的缓冲区。face 本身不共享。普通字体不共享，是因为把每个
-字体文件（包括 75 MiB 的 CJK `.ttc`）整份保留所占的内存，多于它节省的整份保留表。
+字体文件（包括大型 CJK 字体集）整份保留所占的内存，多于它能节省的整份保留表。
 
 ### 原生源码版本与配置
 
@@ -634,10 +638,11 @@ CPU 图集契约会区分像素含义：单色与 DirectWrite 次像素图块是
 字形像素则是预乘、sRGB 编码的 BGRA8。每次写入都会把紧密脏矩形记录为 `Coverage` 或
 `Color`；淘汰槽位中的替换写入会取代与它相交的旧记录，避免用旧图块类型解释最新字节。
 每次上传先统计从图集取出的矩形数，再就地合并相同像素类型的矩形，先横向、后纵向。
-覆盖率矩形只有一行或占满整行时，直接把 CPU 图集中的字节提交给队列。
+覆盖率矩形只有一行或占满整行时，直接上传 CPU 图集中的字节。
 其他覆盖率矩形逐行打包。两条路径都保留原始字节。打包彩色矩形时，不透明像素的 BGRA 字节
 原样复制，完全透明的像素清零，只有半透明像素需要转换，使 sRGB view 解码后得到预乘线性颜色。
-CPU 字节始终不会被重写。
+CPU 字节始终不会被重写。在 Apple 芯片的 Mac 上，一次渲染通道把合并后的矩形绘制到纹理中；其他设备通过队列
+写入。两种方式写入纹理的字节相同（见[渲染模式](Rendering-Modes-zh-CN#顶点与图集上传)）。
 
 一个 `Bgra8Unorm` 字形纹理同时提供两个 view，不复制像素负载。其 bind group 把 unorm
 覆盖率 view 和 sRGB 彩色 view 分别配对最近点 sampler。普通字形（包括带次像素标记的实例）
@@ -957,7 +962,7 @@ Result 适配器只为 Timeout/Occluded 恢复原生重试，不对其它原因�
 | 共享彩色与 `hvgl` 字体缓冲区 | `crates/sonicterm-font/src/font_bytes.rs` |
 | 光栅化与原生包装 | `crates/sonicterm-font/src/rasterizer/`、`crates/sonicterm-font/src/{ftwrap,hbwrap,fcwrap}.rs` |
 | CPU 图集与行缓存 | `crates/sonicterm-text/src/{glyph_atlas,row_glyph_cache,shape}.rs` |
-| 图集上传与图像图集 | `crates/sonicterm-gpu/src/{core,atlas_upload}.rs` |
+| 图集上传与图像图集 | `crates/sonicterm-gpu/src/{core,atlas_upload,mapped_upload}.rs` |
 | 呈现交接点与结果 | `crates/sonicterm-gpu/src/{present,core}.rs` |
 | 自定义字形 | `crates/sonicterm-block-glyph/src/` |
 | 内联图像解码与保留 | `crates/sonicterm-app/src/app/media.rs` |
