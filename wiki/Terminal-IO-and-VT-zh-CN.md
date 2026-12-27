@@ -71,6 +71,12 @@ Windows 按每次原生读取的结果直接交出数据块。
 输出批次结束时刷新；小回复无需每次查询都写文件。提交可能执行同步文件 IO，但不等待
 原生输入容量，因此先输出有限查询突发、再读取回复的子进程仍能推进。
 
+没有任何内容等待 writer 时（没有排队的回复、没有已接受的 UI 输入、没有敏感回复，也没有正在进行的写入），不超过
+4 KiB 的回复不进入 FIFO。VT worker 自己把它写入原生输入，因此提出查询的程序不必再等待 writer 线程被唤醒。
+该写入从不等待：Unix 上描述符是非阻塞的；Windows 上 worker 先查询管道的剩余空间，放不下的回复留给 writer。
+如果输入只接受了一部分，writer 线程会先写完剩余部分，再写其他内容，即使暂存区此后已经失败也是如此；在此之前，剩余部分
+计入常驻回复字节。writer 从取出一条消息起，直到写完为止，都持有该输入的锁，因此消息不会被拆开，回复也不会越过更早的回复。
+
 现有原生 writer 在 UI 输入与总计最多 32 KiB 的完整回复提交之间选择；长度帧保证键盘字节
 不会插入回复内部。每轮回复之后，已就绪的 UI 输入优先获得一次写入机会。两条流各自保持
 字节顺序，但不承诺不同生产者之间的顺序。每个窗格未消费的溢出字节上限为 16 MiB
@@ -183,8 +189,7 @@ writer 不会新增任何合成输入。普通终端输入和解析器生成的�
 因为应答是终端自身产生的合法输入。而 `portable-pty` 自带的 Unix writer 在析构时，只要
 线路规程报告了 `VEOF`，就会写入一个换行和该 `VEOF`，因此拆除过程会向子进程投递一次
 用户未请求的换行和 Ctrl+D。Unix 主端若不提供描述符，则返回错误，而不是回退到那个会注入
-字节的 writer。Windows 仍使用 `portable-pty` 的 writer，其 ConPTY 析构不会向子进程
-写入任何内容。
+字节的 writer。Windows 上的输入是一条管道，关闭该端不会向子进程写入任何内容。
 
 主端、读取端副本与写入端副本共享同一个打开文件描述，SonicTerm 把它设为 `O_NONBLOCK`。因此对它们的任何
 读写都可能暂时无法进行：读取线程休眠到有输出为止，writer 休眠到 PTY 有空间为止，所以大段粘贴会等待程序读取。
@@ -687,7 +692,7 @@ Windows 发行版在 `sonicterm-windows.exe` 旁边的 `conpty` 文件夹中附�
 SonicTerm 按固定值核对这两个文件的大小和 SHA-256 摘要，在进程运行期间保持该文件夹
 和两个文件处于打开状态，使它们无法被替换或删除，并从该绝对路径加载 `conpty.dll`。
 `conpty` 文件夹存在但无效时，窗格启动失败，绝不退回系统 ConPTY。文件夹不存在时
-（例如源码构建），除非 DLL 搜索路径上有 `conpty.dll`，portable-pty 使用系统自带的
+（例如源码构建），除非 DLL 搜索路径上有 `conpty.dll`，SonicTerm 使用系统自带的
 ConPTY。日志以 `Windows console runtime selected` 记录所选结果：`kind="packaged"`
 及版本，或 `kind="development-discovery"`。`SONICTERM_REQUIRE_CONPTY=1` 使文件夹
 缺失成为错误；Windows CI 与发布冒烟测试设置该变量，用
@@ -695,6 +700,10 @@ ConPTY。日志以 `Windows console runtime selected` 记录所选结果：`kind
 并要求出现 `packaged` 记录。
 源码构建可用 `python scripts/setup-windows-conpty.py --destination target/debug`
 放置同样的文件。
+
+SonicTerm 自己创建每个伪控制台并启动其中的程序。伪控制台的两条管道都能容纳 128 KiB，与 Windows Terminal 相同，因此大量输出的程序很少需要
+等待 SonicTerm 读取；Windows 的默认值是 4 KiB。SonicTerm 不要求控制台继承光标位置：否则控制台会先让第一个程序等待，直到终端作答，
+而新窗格的光标总是在左上角。
 
 转发情况由真实 ConPTY 协议夹具取证，Windows 上由 `windows-conpty-forms` gate 步骤运行。
 两个 `#[ignore]` 测试二进制 `windows_conpty_protocol_forms`（传输行，位于 `sonicterm-io`）
@@ -1275,7 +1284,7 @@ mouse ownership 与 OSC 52 实际配置见 [终端复用器](Terminal-Multiplexe
 扩展或修复，不能留下半个字形。在只有一列的网格中，双宽字符占用这一列，并像其他字符一样前进一行。
 组合字符附着到前一个首单元格。关闭自动换行时，紧跟在末列字符之后的组合符号会附着到该字符，尽管光标仍停在该列。
 
-解析器写入的行是平铺的 `Vec<Cell>`。历史中的行可以是打包文本、相同单元格的游程或截短的前缀，规则见
+解析器写入的行是平铺的 `Vec<Cell>`；例外是，有历史的屏幕上，最底行的普通文本从第一个字符起就写成打包文本。历史中的行可以是打包文本、相同单元格的游程或截短的前缀，规则见
 [内存](Memory-zh-CN)。各种形式的迭代和哈希结果相同。缩小列数时只检查新的最右单元格，在每种存储形式中都将
 失去续格的 `WIDE` 首格替换为尺寸调整填充。可见行、历史和已保存主屏幕中的完整字符对
 保持不变。这不是 reflow：重新扩大行宽不会恢复被裁剪文本，也不会凭空补回续格。

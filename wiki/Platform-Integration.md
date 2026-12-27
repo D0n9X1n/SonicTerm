@@ -872,7 +872,7 @@ per-type cap, and a type the clipboard does not hold is omitted:
 | Capability | macOS | Windows | Linux |
 | --- | --- | --- | --- |
 | Window backend | winit + AppKit hooks | winit + Win32 hooks | winit + X11 or Wayland |
-| Local PTY | portable-pty Unix PTY | portable-pty ConPTY | portable-pty Unix PTY |
+| Local PTY | portable-pty Unix PTY | ConPTY | portable-pty Unix PTY |
 | Default glyph rasterizer | FreeType | DirectWrite, with FreeType fallback | FreeType |
 | Font discovery | CoreText | DirectWrite/GDI | packaged font directory + Fontconfig |
 | Tab OS handoff | NSPasteboard publication, no `NSDraggingSession` | OLE/COM drag/drop | in-process only |

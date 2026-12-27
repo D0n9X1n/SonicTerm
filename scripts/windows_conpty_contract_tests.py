@@ -24,10 +24,21 @@ class PackagedRuntimeTests(unittest.TestCase):
                 self.assertIn(f"{target}/sonicterm-windows.exe --runtime-smoke", block)
 
     def test_runtime_validation_precedes_the_only_production_open(self):
-        # All shell and direct-command paths converge on spawn_built before the upstream loader is initialized.
-        source = (ROOT / "crates/sonicterm-io/src/pty_spawn.rs").read_text(encoding="utf-8")
-        body = source.split("    fn spawn_built(", 1)[1]
-        self.assertLess(body.index("crate::conpty_runtime::ensure_ready()?"), body.index("native_pty_system()"))
+        # Every shell and direct command opens its console in spawn_built, which on Windows is
+        # ConsoleMaster::open. It gets the console functions only from console_api, which checks the
+        # runtime before it hands them out.
+        source = {
+            path.name: path.read_text(encoding="utf-8")
+            for path in (ROOT / "crates/sonicterm-io/src").glob("*.rs")
+            if not path.stem.endswith("_tests")
+        }
+        opens = [name for name, text in source.items() if "ConsoleMaster::open(" in text]
+        self.assertEqual(opens, ["pty_spawn.rs"])
+        self.assertIn("ConsoleMaster::open(", source["pty_spawn.rs"].split("    fn spawn_built(", 1)[1])
+        opening = source["pty_console.rs"].split("    pub(super) fn open(", 1)[1].split("\n    }\n", 1)[0]
+        self.assertLess(opening.index("console_api()?"), opening.index("(api.create)("))
+        providing = source["conpty_runtime.rs"].split("fn console_api(", 1)[1].split("\n}\n", 1)[0]
+        self.assertLess(providing.index("ensure_ready()?"), providing.index("find_console_api("))
 
 
 if __name__ == "__main__":

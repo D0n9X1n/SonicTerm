@@ -18,8 +18,11 @@ use parking_lot::Mutex;
 use portable_pty::{Child, ChildKiller, CommandBuilder, ExitStatus, MasterPty, PtySize};
 use windows::{
     core::{PCWSTR, PWSTR},
+    Wdk::Storage::FileSystem::{
+        FilePipeLocalInformation, NtQueryInformationFile, FILE_PIPE_LOCAL_INFORMATION,
+    },
     Win32::{
-        Foundation::{HANDLE, INVALID_HANDLE_VALUE, STILL_ACTIVE, WAIT_OBJECT_0},
+        Foundation::{HANDLE, INVALID_HANDLE_VALUE, STILL_ACTIVE, WAIT_OBJECT_0, WAIT_TIMEOUT},
         System::{
             Console::{COORD, HPCON},
             Pipes::CreatePipe,
@@ -30,6 +33,7 @@ use windows::{
                 INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
                 PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTF_USESTDHANDLES, STARTUPINFOEXW,
             },
+            IO::IO_STATUS_BLOCK,
         },
     },
 };
@@ -40,8 +44,11 @@ use crate::conpty_runtime::{console_api, ConsoleApi};
 /// read can fill the reader's ring.
 pub(super) const CONSOLE_PIPE_BYTES: u32 = 128 * 1024;
 
-/// Inherit the cursor, keep rows on a resize, and accept native key records.
-const CONSOLE_FLAGS: u32 = 0x1 | 0x2 | 0x4;
+/// Keep rows on a resize, and accept native key records. Not `PSEUDOCONSOLE_INHERIT_CURSOR`: a
+/// console that inherits the cursor holds its first program back until the terminal has said where
+/// that is. A new pane's cursor is at the top left, and the first pane starts before its window can
+/// answer.
+const CONSOLE_FLAGS: u32 = 0x2 | 0x4;
 
 /// An anonymous pipe with room for [`CONSOLE_PIPE_BYTES`]: its reading and its writing end.
 fn pipe() -> Result<(OwnedHandle, OwnedHandle)> {
@@ -114,6 +121,16 @@ impl ConsoleMaster {
         }))))
     }
 
+    /// The console's input: once for the writer thread, and for replies that need no wait.
+    pub(super) fn input_writer(&self) -> Result<super::pty_writer_file::InputWriter> {
+        let input = self.0.lock().input.take().context("the console's input was already taken")?;
+        let input = Arc::new(input);
+        Ok(super::pty_writer_file::InputWriter {
+            write_now: write_now_to(Arc::clone(&input)),
+            writer: Box::new(ConsoleInput(input)),
+        })
+    }
+
     /// Start `builder`'s program with this console as its terminal.
     pub(super) fn spawn(&self, builder: &CommandBuilder) -> Result<ConsoleChild> {
         let inner = self.0.lock();
@@ -183,9 +200,55 @@ impl MasterPty for ConsoleMaster {
     }
 
     fn take_writer(&self) -> Result<Box<dyn Write + Send>> {
-        let input = self.0.lock().input.take().context("the console's input was already taken")?;
-        Ok(Box::new(input))
+        Ok(self.input_writer()?.writer)
     }
+}
+
+/// The writing end of the input pipe.
+struct ConsoleInput(Arc<File>);
+
+impl Write for ConsoleInput {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        (&*self.0).write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Writes to `pipe` that never wait: one that fits the free room returns at once, and a larger one
+/// is refused whole. Only the holder of the input's lock writes, so the room cannot shrink between.
+fn write_now_to(pipe: Arc<File>) -> crate::reply_spool::WriteNow {
+    Box::new(move |bytes| {
+        if free_room(&pipe)? < bytes.len() {
+            // When: free_room is short, the writer thread waits instead.
+            return Ok(0);
+        }
+        (&*pipe).write(bytes)
+    })
+}
+
+/// How many bytes `pipe` takes before a write waits for its reader.
+fn free_room(pipe: &File) -> io::Result<usize> {
+    let mut status = IO_STATUS_BLOCK::default();
+    let mut facts = FILE_PIPE_LOCAL_INFORMATION::default();
+    let result =
+        // SAFETY: the handle is open for the call, and both out-parameters are live locals of the size given.
+        unsafe {
+            NtQueryInformationFile(
+                HANDLE(pipe.as_raw_handle()),
+                &mut status,
+                (&raw mut facts).cast::<c_void>(),
+                size_of::<FILE_PIPE_LOCAL_INFORMATION>() as u32,
+                FilePipeLocalInformation,
+            )
+        };
+    if result.is_err() {
+        // When: `result` is a failure, the caller lets the writer thread wait instead.
+        return Ok(0);
+    }
+    Ok(facts.WriteQuotaAvailable as usize)
 }
 
 /// A duplicate of the output pipe. A closed console ends the output instead of failing the read.
@@ -208,6 +271,43 @@ impl ConsoleChild {
     fn handle(&self) -> HANDLE {
         HANDLE(self.0.as_raw_handle())
     }
+
+    /// The program's exit code, or `None` while it runs. The code is set a moment before the handle is
+    /// signaled, so any other code than the one of a running program settles it. That one may also be
+    /// a program's own, and then the handle decides.
+    fn exit_code(&self) -> io::Result<Option<u32>> {
+        let code = self.current_code()?;
+        if code != STILL_ACTIVE.0 as u32 {
+            // When: `code` is not STILL_ACTIVE, only an ended program has it.
+            return Ok(Some(code));
+        }
+        if !self.ended_within(0)? {
+            // When: ended_within is false, the program runs.
+            return Ok(None);
+        }
+        // It may have ended after `code` was read, so read again what it ended with.
+        self.current_code().map(Some)
+    }
+
+    /// The code Windows holds for the program now.
+    fn current_code(&self) -> io::Result<u32> {
+        let mut code = 0;
+        // SAFETY: the process handle is open for as long as `self`, and `code` is a live local.
+        unsafe { GetExitCodeProcess(self.handle(), &mut code) }.map_err(io::Error::from)?;
+        Ok(code)
+    }
+
+    /// Whether the process handle is signaled within `timeout_ms`.
+    fn ended_within(&self, timeout_ms: u32) -> io::Result<bool> {
+        let waited =
+            // SAFETY: the process handle is open for as long as `self`.
+            unsafe { WaitForSingleObject(self.handle(), timeout_ms) };
+        if waited != WAIT_OBJECT_0 && waited != WAIT_TIMEOUT {
+            // When: `waited` is neither WAIT_OBJECT_0 nor WAIT_TIMEOUT, the wait itself failed.
+            return Err(io::Error::last_os_error());
+        }
+        Ok(waited == WAIT_OBJECT_0)
+    }
 }
 
 impl ChildKiller for ConsoleChild {
@@ -224,23 +324,12 @@ impl ChildKiller for ConsoleChild {
 
 impl Child for ConsoleChild {
     fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        let mut code = 0;
-        // SAFETY: the process handle is open, and `code` is a live local.
-        unsafe { GetExitCodeProcess(self.handle(), &mut code) }.map_err(io::Error::from)?;
-        Ok((code != STILL_ACTIVE.0 as u32).then(|| ExitStatus::with_exit_code(code)))
+        Ok(self.exit_code()?.map(ExitStatus::with_exit_code))
     }
 
     fn wait(&mut self) -> io::Result<ExitStatus> {
-        let waited =
-            // SAFETY: the process handle is open for as long as `self`.
-            unsafe { WaitForSingleObject(self.handle(), INFINITE) };
-        if waited != WAIT_OBJECT_0 {
-            // When: `waited` is not WAIT_OBJECT_0, the exit code would not be final.
-            return Err(io::Error::last_os_error());
-        }
-        let mut code = 0;
-        // SAFETY: the process handle is open, and `code` is a live local.
-        unsafe { GetExitCodeProcess(self.handle(), &mut code) }.map_err(io::Error::from)?;
+        self.ended_within(INFINITE)?;
+        let code = self.exit_code()?.ok_or(io::ErrorKind::TimedOut)?;
         Ok(ExitStatus::with_exit_code(code))
     }
 
@@ -316,14 +405,20 @@ fn resolve_program(builder: &CommandBuilder) -> OsString {
         // When: `search` is absent, the child has no `PATH` and Windows resolves `program` itself.
         return program.clone();
     };
-    let extensions = builder.get_env("PATHEXT").unwrap_or(OsStr::new(".EXE")).to_string_lossy();
+    // A list like `PATH`, in which an entry may be quoted.
+    let extensions = builder.get_env("PATHEXT").unwrap_or(OsStr::new(".EXE"));
     for folder in std::env::split_paths(search) {
         let candidate = folder.join(program);
         if candidate.exists() {
             // When: `candidate` exists as written, no extension is tried.
             return candidate.into_os_string();
         }
-        for extension in extensions.split(';').filter_map(|entry| entry.strip_prefix('.')) {
+        for entry in std::env::split_paths(extensions) {
+            let entry = entry.to_string_lossy();
+            let Some(extension) = entry.strip_prefix('.') else {
+                // When: `entry` has no dot, it is not an extension.
+                continue;
+            };
             let candidate = candidate.with_extension(extension);
             if candidate.exists() {
                 // When: `candidate` exists with this extension, later folders cannot win.

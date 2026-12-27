@@ -104,14 +104,16 @@ fn the_environment_is_the_builders() {
     assert_eq!(entries, ["ONE=1", "TWO=zwei ü"]);
 }
 
-/// A program runs in the console with its arguments, prints to it, sees a resize, and ends with its own code.
+/// A program runs in the console with its arguments, prints to it, sees a resize, and ends with its
+/// own code. Nothing answers the console here: a pane's program can start before its window can, so
+/// the console must not ask for the cursor and wait.
 #[test]
 fn a_program_runs_in_the_console_and_ends() {
     let master = ConsoleMaster::open(SIZE).unwrap();
     master.resize(PtySize { cols: 100, ..SIZE }).unwrap();
     assert_eq!(master.get_size().unwrap().cols, 100);
     let mut reader = master.try_clone_reader().unwrap();
-    let mut writer = master.take_writer().unwrap();
+    let _writer = master.take_writer().unwrap();
     assert!(master.take_writer().is_err(), "the input has one owner");
     let mut child = master.spawn(&builder(&["cmd.exe", "/c", "echo con-sole& exit 7"])).unwrap();
     assert!(child.process_id().is_some());
@@ -121,13 +123,6 @@ fn a_program_runs_in_the_console_and_ends() {
             match reader.read(&mut buffer).unwrap() {
                 0 => return String::from_utf8_lossy(&seen).into_owned(),
                 count => {
-                    // The console asks who it talks to before it lets a program start.
-                    if buffer[..count].windows(3).any(|window| window == b"\x1b[c") {
-                        writer.write_all(b"\x1b[?62c").unwrap();
-                    }
-                    if buffer[..count].windows(4).any(|window| window == b"\x1b[6n") {
-                        writer.write_all(b"\x1b[1;1R").unwrap();
-                    }
                     seen.extend_from_slice(&buffer[..count]);
                 }
             }
@@ -145,7 +140,9 @@ fn a_program_runs_in_the_console_and_ends() {
     assert_eq!(child.wait().unwrap().exit_code(), 7);
     // Closing the console ends its output, so the reader returns instead of waiting forever.
     drop(master);
-    assert!(output.join().unwrap().contains("con-sole"));
+    let output = output.join().unwrap();
+    assert!(output.contains("con-sole"));
+    assert!(!output.contains("\x1b[6n"), "the console waits for a cursor position: {output:?}");
 }
 
 /// A killed program ends, and a program that does not exist is reported as missing.
@@ -161,4 +158,57 @@ fn a_program_is_killed_or_reported_missing() {
     assert!(child.try_wait().unwrap().is_none());
     child.clone_killer().kill().unwrap();
     assert_eq!(child.wait().unwrap().exit_code(), 1);
+}
+
+/// A write that must not wait is refused whole by a pipe without the room for it, and taken once
+/// the reader has made room.
+#[test]
+fn a_write_now_is_refused_by_a_full_pipe() {
+    let (reading, writing) = pipe().unwrap();
+    let mut reading = File::from(reading);
+    let writing = Arc::new(File::from(writing));
+    let mut write_now = write_now_to(Arc::clone(&writing));
+    let room = CONSOLE_PIPE_BYTES as usize;
+    (&*writing).write_all(&vec![7; room - 8]).unwrap();
+    assert_eq!(write_now(b"12345678").unwrap(), 8);
+    let (done, refused) = std::sync::mpsc::channel();
+    let full = std::thread::spawn(move || {
+        done.send(write_now(b"x").unwrap()).unwrap();
+        write_now
+    });
+    let refused = refused.recv_timeout(Duration::from_secs(10));
+    reading.read_exact(&mut vec![0; room]).unwrap();
+    let mut write_now = full.join().unwrap();
+    assert_eq!(refused, Ok(0), "the write waited for the reader");
+    assert_eq!(write_now(b"x").unwrap(), 1);
+}
+
+/// A process that ends with the code Windows also uses for a running one has still ended.
+#[test]
+fn an_exit_code_that_means_running_still_ends_the_child() {
+    let master = ConsoleMaster::open(SIZE).unwrap();
+    let mut child = master.spawn(&builder(&["cmd.exe", "/d", "/c", "exit 259"])).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the program never ended");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(status.exit_code(), 259);
+}
+
+/// An extension in quotes is one extension, as Windows reads the list.
+#[test]
+fn a_quoted_extension_is_tried() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("tool.com"), b"").unwrap();
+    let mut builder = builder(&["tool"]);
+    builder.env("PATH", root.path());
+    builder.env("PATHEXT", "\".COM\";.EXE");
+    let found = std::path::PathBuf::from(resolve_program(&builder));
+    assert!(found
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&root.path().join("tool.com").to_string_lossy()));
 }

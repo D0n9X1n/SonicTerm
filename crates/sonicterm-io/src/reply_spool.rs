@@ -10,7 +10,7 @@ use std::{
     fs::File,
     io::{self, Read, Seek, SeekFrom, Write},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc,
     },
     time::{Duration, Instant},
@@ -52,6 +52,65 @@ pub struct PtyReplySender {
     stats: Arc<SpoolCounters>,
     /// Read only when a send finds the lock taken; the spool's compactions read the same clock.
     clock: SpoolClock,
+    /// The writer's turn at the native input, and the way past it when nothing is queued.
+    direct: Arc<Mutex<DirectInput>>,
+}
+
+/// Writes what the native input takes at once, without waiting, and returns how much that was.
+pub(crate) type WriteNow = Box<dyn FnMut(&[u8]) -> io::Result<usize> + Send>;
+
+/// The native input as replies share it. Whoever writes holds the lock, so no message is split by
+/// another. The writer takes it before it empties the spool, so an empty spool under this lock
+/// means every earlier reply is written.
+#[derive(Default)]
+pub(crate) struct DirectInput {
+    /// Absent until the PTY is wired, after the writer ended, and in tests without one.
+    write_now: Option<WriteNow>,
+    /// What else waits for the writer: admitted input bytes, and the sensitive-reply slot.
+    waiting: Option<(Arc<AtomicUsize>, Receiver<crate::pty::SensitiveReply>)>,
+    /// The writer's own count of messages, which a reply written whole joins.
+    progress: Option<Arc<crate::pty::PtyWriterProgress>>,
+    /// The end of a reply the input took only in part. It goes before anything else.
+    rest: Vec<u8>,
+}
+
+impl DirectInput {
+    /// Whether the writer owes a turn to something other than a queued reply, or the pane retired:
+    /// then the writer decides, as for every other message.
+    // Ordering: input_bytes Relaxed; input admitted after this check goes after this reply.
+    fn owes_turn(&self) -> bool {
+        !self.rest.is_empty()
+            || self.progress.as_ref().is_some_and(|progress| progress.is_closing())
+            || self.waiting.as_ref().is_some_and(|(input_bytes, sensitive)| {
+                input_bytes.load(Ordering::Relaxed) > 0 || !sensitive.is_empty()
+            })
+    }
+
+    /// Write `bytes` if the input takes them now. False leaves them to the writer thread, which
+    /// also sees and reports any failure.
+    fn write(&mut self, bytes: &[u8]) -> bool {
+        if self.owes_turn() {
+            // When: owes_turn holds, a key or the end of a reply goes first.
+            return false;
+        }
+        let Some(write_now) = self.write_now.as_mut() else {
+            // When: write_now is absent, only the writer thread reaches the input.
+            return false;
+        };
+        let taken = write_now(bytes).unwrap_or(0);
+        if taken > 0 {
+            self.rest.extend_from_slice(&bytes[taken..]);
+            if let Some(progress) = self.progress.as_ref().filter(|_| self.rest.is_empty()) {
+                progress.count_message();
+            }
+        }
+        taken > 0
+    }
+
+    /// Whether the end of a reply is still owed to the input.
+    pub(crate) fn owes_rest(&self) -> bool {
+        !self.rest.is_empty()
+    }
 }
 
 impl std::fmt::Debug for PtyReplySender {
@@ -83,6 +142,8 @@ struct SpoolCounters {
     /// Bytes the resident tier holds allocated after the last operation (its capacity, which
     /// outlives a drain), published like `live_bytes`.
     resident_bytes: AtomicU64,
+    /// Bytes of a direct reply the input has not taken yet, stored under the `direct` lock.
+    owed_bytes: AtomicU64,
     /// Compactions run, their summed and longest duration in microseconds.
     compactions: AtomicU64,
     compact_us_total: AtomicU64,
@@ -130,7 +191,8 @@ pub struct ReplySpoolStats {
     /// Live spilled bytes now, on disk.
     pub live_bytes: u64,
     /// Bytes the resident tier holds allocated now, in memory: its capacity, which a drain does not
-    /// return, so it can exceed the records it holds.
+    /// return, so it can exceed the records it holds. The end of a reply the input took in part is
+    /// added.
     pub resident_bytes: u64,
     /// Compactions run so far.
     pub compactions: u64,
@@ -206,6 +268,14 @@ impl PtyReplySender {
             }
         };
         let observer = self.observer.current();
+        if self.write_directly(&state, &bytes) {
+            // When: write_directly took the reply, no thread needs to wake for it.
+            let result = state.finish_operation(Ok(()));
+            if let (Ok(()), Some(observe)) = (&result, observer) {
+                observe(&bytes);
+            }
+            return result;
+        }
         let result = state.append(&bytes);
         let result = state.finish_operation(result);
         // The spool lock fixes the order seen by every sender clone. A failed append
@@ -228,16 +298,41 @@ impl PtyReplySender {
         result
     }
 
+    /// Hand a small reply to the native input on this thread when nothing is queued ahead of it. A
+    /// hand-off to the writer thread would add its wake-up to every answer a program waits for.
+    // Ordering: owed_bytes Relaxed; a sampled gauge.
+    fn write_directly(&self, state: &SpoolState, bytes: &[u8]) -> bool {
+        const MAX_DIRECT_BYTES: usize = 4096;
+        // The spool is locked, and the writer locks `direct` first, so this may only try to.
+        let queued = !state.is_empty() || state.check_open().is_err();
+        if bytes.is_empty() || bytes.len() > MAX_DIRECT_BYTES || queued {
+            // When: queued is true, older replies go first or the writer closed, which append reports.
+            return false;
+        }
+        let Some(mut direct) = self.direct.try_lock() else {
+            // When: direct is taken, the writer is busy and will find this reply in the spool.
+            return false;
+        };
+        let written = direct.write(bytes);
+        if direct.owes_rest() {
+            // When: owes_rest holds, the input took only a part and the writer waits for more room.
+            self.stats.owed_bytes.store(direct.rest.len() as u64, Ordering::Relaxed);
+            let _ = self.wake.try_send(());
+        }
+        written
+    }
+
     /// The backlog counters as of the last send or pop. Read without the spool lock, so a sampler
     /// on the event loop never waits on a send or pop blocked in file I/O.
-    // Ordering: dropped_replies, peak_live_bytes, live_bytes, resident_bytes, compactions,
-    // compact_us_total, compact_us_max and send_lock_wait_us_max load Relaxed; gauges only.
+    // Ordering: dropped_replies, peak_live_bytes, live_bytes, resident_bytes, owed_bytes, compactions,
+    // compact_us_total, compact_us_max, send_lock_wait_us_max Relaxed gauges.
     pub fn stats(&self) -> ReplySpoolStats {
         ReplySpoolStats {
             dropped_replies: self.stats.dropped_replies.load(Ordering::Relaxed),
             peak_live_bytes: self.stats.peak_live_bytes.load(Ordering::Relaxed),
             live_bytes: self.stats.live_bytes.load(Ordering::Relaxed),
-            resident_bytes: self.stats.resident_bytes.load(Ordering::Relaxed),
+            resident_bytes: self.stats.resident_bytes.load(Ordering::Relaxed)
+                + self.stats.owed_bytes.load(Ordering::Relaxed),
             compactions: self.stats.compactions.load(Ordering::Relaxed),
             compact_us_total: self.stats.compact_us_total.load(Ordering::Relaxed),
             compact_us_max: self.stats.compact_us_max.load(Ordering::Relaxed),
@@ -315,6 +410,11 @@ impl Spill {
 }
 
 impl SpoolState {
+    /// Whether no reply waits and none failed.
+    fn is_empty(&self) -> bool {
+        self.ram.is_empty() && self.spill.is_none() && self.failure.is_none()
+    }
+
     fn check_open(&self) -> io::Result<()> {
         if let Some(error) = &self.failure {
             // When: failure is latched, preserve its cause for subsequent admissions and reads.
@@ -545,12 +645,52 @@ pub(crate) fn reply_spool_with(
         wake,
         stats: Arc::default(),
         clock,
+        direct: Arc::default(),
     };
     let (sensitive_tx, sensitive) = crate::pty::sensitive_reply_channel();
     (sender.clone(), ReplyReader { sender, wake: rx, sensitive, sensitive_tx })
 }
 
 impl ReplyReader {
+    /// Let small replies go straight to the native input through `write_now` while the writer owes
+    /// nothing else a turn: `input_bytes` counts the input admitted and not yet taken. `progress`
+    /// counts these replies with the writer's own messages.
+    pub(crate) fn set_write_now(
+        &self,
+        write_now: WriteNow,
+        input_bytes: Arc<AtomicUsize>,
+        progress: Arc<crate::pty::PtyWriterProgress>,
+    ) {
+        let mut direct = self.sender.direct.lock();
+        direct.write_now = Some(write_now);
+        direct.waiting = Some((input_bytes, self.sensitive.clone()));
+        direct.progress = Some(progress);
+    }
+
+    /// Take the end of a reply that is still owed to the input, before anything else is written.
+    // Ordering: owed_bytes Relaxed; the writer counts the bytes as in flight from here.
+    pub(crate) fn take_rest(&self, direct: &mut DirectInput) -> Vec<u8> {
+        self.sender.stats.owed_bytes.store(0, Ordering::Relaxed);
+        std::mem::take(&mut direct.rest)
+    }
+
+    /// Give up the native input and whatever was still owed to it.
+    fn release_input(&self) {
+        let mut direct = self.sender.direct.lock();
+        self.take_rest(&mut direct);
+        *direct = DirectInput::default();
+    }
+
+    /// Ask for another writer turn.
+    pub(crate) fn wake_again(&self) {
+        let _ = self.sender.wake.try_send(());
+    }
+
+    /// The native input's lock, which the writer holds while it takes and writes a message.
+    pub(crate) fn direct(&self) -> Arc<Mutex<DirectInput>> {
+        Arc::clone(&self.sender.direct)
+    }
+
     /// The sender of this reader's sensitive-reply slot, for the PTY handle.
     pub(crate) fn sensitive_sender(&self) -> Sender<crate::pty::SensitiveReply> {
         self.sensitive_tx.clone()
@@ -583,6 +723,8 @@ impl Drop for ReplyReader {
     fn drop(&mut self) {
         while self.sensitive.try_recv().is_ok() {}
         self.sender.close();
+        // The native input closes with its writer, not with the last sender clone.
+        self.release_input();
         let mut state = self.sender.state.lock();
         state.clear();
         self.sender.stats.publish(&state);
@@ -618,6 +760,10 @@ pub fn reply_spool_for_test(spill_budget_bytes: u64) -> (PtyReplySender, ReplyDr
 #[cfg(test)]
 #[path = "reply_spool_tests.rs"]
 mod reply_spool_tests;
+
+#[cfg(test)]
+#[path = "reply_spool_direct_tests.rs"]
+mod reply_spool_direct_tests;
 
 #[cfg(test)]
 #[path = "reply_spool_pool_tests.rs"]

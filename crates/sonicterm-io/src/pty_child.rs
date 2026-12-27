@@ -338,8 +338,8 @@ pub(super) fn terminate_child_without_reap(child: &mut ChildState) -> std::io::R
     #[cfg(windows)]
     {
         use windows::Win32::{
-            Foundation::HANDLE,
-            System::Threading::{GetExitCodeProcess, TerminateProcess},
+            Foundation::{HANDLE, STILL_ACTIVE, WAIT_OBJECT_0},
+            System::Threading::{GetExitCodeProcess, TerminateProcess, WaitForSingleObject},
         };
         let raw = native.as_raw_handle().ok_or_else(|| {
             std::io::Error::new(
@@ -348,16 +348,28 @@ pub(super) fn terminate_child_without_reap(child: &mut ChildState) -> std::io::R
             )
         })?;
         let handle = HANDLE(raw);
-        let mut status = 0u32;
-        let observed =
-            // SAFETY: native retains this exact process handle under child custody; no PID lookup substitutes another process.
-            unsafe { GetExitCodeProcess(handle, &mut status) };
-        if observed.is_err() {
-            // When: observed fails, report the native query error instead of guessing whether the child exited.
-            return Err(std::io::Error::last_os_error());
-        }
-        if status != 259 {
-            // When: status is not STILL_ACTIVE, natural exit already completed without reaping the retained child.
+        // The exit code is set a moment before the handle is signaled. Only the code of a running
+        // process is ambiguous, because a program may exit with it, and then the handle decides.
+        let ended = || {
+            let mut status = 0u32;
+            let observed =
+                // SAFETY: native retains this exact process handle under child custody; no PID lookup substitutes another process.
+                unsafe { GetExitCodeProcess(handle, &mut status) };
+            if observed.is_err() {
+                // When: observed fails, report the native query error instead of guessing whether the child exited.
+                return Err(std::io::Error::last_os_error());
+            }
+            if status != STILL_ACTIVE.0 as u32 {
+                // When: status is not STILL_ACTIVE, only an ended process has it.
+                return Ok(true);
+            }
+            let waited =
+                // SAFETY: handle is the same retained child, and a zero timeout never waits.
+                unsafe { WaitForSingleObject(handle, 0) };
+            Ok(waited == WAIT_OBJECT_0)
+        };
+        if ended()? {
+            // When: ended holds, natural exit already completed without reaping the retained child.
             return Ok(());
         }
         let terminated =
@@ -366,14 +378,7 @@ pub(super) fn terminate_child_without_reap(child: &mut ChildState) -> std::io::R
         if terminated.is_err() {
             // When: terminated fails, only a confirmed concurrent natural exit can turn that failure into success.
             let error = std::io::Error::last_os_error();
-            let observed =
-                // SAFETY: native still retains handle while checking whether exit raced the failed termination.
-                unsafe { GetExitCodeProcess(handle, &mut status) };
-            if observed.is_ok() && status != 259 {
-                // When: observed sees a terminal status on the same handle, termination has nothing left to stop.
-                return Ok(());
-            }
-            return Err(error);
+            return ended().unwrap_or(false).then_some(()).ok_or(error);
         }
         Ok(())
     }

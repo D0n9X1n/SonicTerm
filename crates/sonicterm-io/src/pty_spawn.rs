@@ -213,7 +213,8 @@ impl PtyHandle {
         {
             drain_reader.phase = Some((completion.clone(), DRAIN_PHASE));
         }
-        let (mut writer, writer_permit) = NativeValue::new(pty_writer(&*master)?);
+        let input = pty_writer(&*master)?;
+        let (mut writer, writer_permit) = NativeValue::new(input.writer);
         writer.phase = Some((completion.clone(), WRITER_PHASE));
         let (mut master, master_permit) = NativeValue::new(master);
         master.phase = Some((completion.clone(), MASTER_PHASE));
@@ -260,6 +261,11 @@ impl PtyHandle {
         let queued_input_bytes = Arc::new(AtomicUsize::new(0));
         let writer_progress = Arc::new(PtyWriterProgress::with_input_seen(opts.input_seen.clone()));
         let (replies, reply_reader) = reply_spool();
+        reply_reader.set_write_now(
+            input.write_now,
+            queued_input_bytes.clone(),
+            writer_progress.clone(),
+        );
         let sensitive_tx = reply_reader.sensitive_sender();
         let writer_thread = spawn_writer_thread(
             Box::new(writer),

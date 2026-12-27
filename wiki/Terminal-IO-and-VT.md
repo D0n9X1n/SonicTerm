@@ -95,6 +95,15 @@ Complete dispatches are batched up to 32 KiB and flushed at each output-batch en
 small replies do not require a file write per query. Admission may perform synchronous file I/O but never waits for native input
 capacity, so a finite output-before-input query burst can continue draining.
 
+A reply of at most 4 KiB skips the FIFO when nothing waits for the writer: no queued reply, no
+admitted UI input, no sensitive reply and no write in progress. The VT worker then writes it to the
+native input itself, so a program that asks a question does not also wait for the writer thread to
+wake. The write never waits. On Unix the descriptor is nonblocking; on Windows the worker first asks
+the pipe for its free room and leaves a larger reply to the writer. If the input takes only a part,
+the writer thread writes the rest before anything else, also when the spool has failed since, and the
+rest counts as resident reply bytes until then. The writer holds the input's lock from the moment it
+takes a message until that message is written, so no message is split and no reply passes an older one.
+
 The existing native writer selects between UI input and complete reply submissions
 fitting a 32 KiB turn; length framing prevents keyboard bytes from splitting a reply.
 Ready UI input gets a turn after each reply turn. Each stream preserves its own
@@ -249,8 +258,8 @@ because replies are legitimate input the terminal itself produces.
 `portable-pty`'s own Unix writer instead ends its life by writing a newline and
 `VEOF` whenever the line discipline reports one, so teardown delivered an
 unsolicited newline and Ctrl+D to the child. A Unix master that exposes no
-descriptor is an error rather than a fall back to that writer. Windows keeps
-`portable-pty`'s writer, whose ConPTY destructor writes nothing to the child.
+descriptor is an error rather than a fall back to that writer. On Windows the input is a pipe,
+whose end writes nothing to the child when it closes.
 
 The master, the reader's duplicate and the writer's duplicate share one open file
 description, which SonicTerm makes `O_NONBLOCK`. Any read or write of them can
@@ -915,7 +924,7 @@ SHA-256 digests against pinned values, keeps the folder and both files open so
 they cannot be replaced or removed while the process runs, and loads
 `conpty.dll` from that absolute path. A `conpty` folder that is present but
 invalid fails pane startup; it never falls back to the system ConPTY. When the
-folder is absent, as in a source build, portable-pty uses the system ConPTY
+folder is absent, as in a source build, SonicTerm uses the system ConPTY
 unless a `conpty.dll` is on the DLL search path. The log records the choice as
 `Windows console runtime selected` with `kind="packaged"` and the version, or
 `kind="development-discovery"`. `SONICTERM_REQUIRE_CONPTY=1` makes an absent
@@ -923,6 +932,11 @@ folder an error; the Windows CI and release smokes set it, enable the record wit
 `RUST_LOG=warn,sonicterm_io::conpty_runtime=info` (the default `warn` level hides
 it), and then require the `packaged` record. A source build stages the same files with
 `python scripts/setup-windows-conpty.py --destination target/debug`.
+
+SonicTerm creates each pseudoconsole and starts its program itself. Both of its pipes hold 128 KiB,
+as in Windows Terminal, so a program that prints a lot rarely waits for SonicTerm to read; Windows'
+default is 4 KiB. The console is not asked to inherit the cursor position. It would hold the first
+program back until the terminal had answered, and a new pane's cursor is always at the top left.
 
 Forwarding is evidenced by a real-ConPTY protocol fixture that the `windows-conpty-forms`
 gate step runs on Windows. Two `#[ignore]` test binaries, `windows_conpty_protocol_forms`
@@ -1727,7 +1741,8 @@ any other character. Combining
 characters attach to the previous lead cell. With autowrap off, a mark that follows a
 character written in the last column joins that character, although the cursor stays on it.
 
-A row the parser writes is a flat `Vec<Cell>`. A row in history can be packed text,
+A row the parser writes is a flat `Vec<Cell>`, except that plain text on the bottom row of a
+screen with history is written as packed text from its first character. A row in history can be packed text,
 runs of equal cells, or a trimmed prefix; [Memory](Memory) gives the rules. Every form
 iterates and hashes identically.
 A column shrink checks only the new rightmost cell and replaces a clipped

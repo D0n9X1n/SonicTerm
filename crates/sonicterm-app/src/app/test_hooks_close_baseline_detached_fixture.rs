@@ -327,13 +327,6 @@ pub(super) fn run_detached_preservation() -> Result<()> {
         let pane_state =
             app.main().and_then(|window| window.panes.get(&pane)).context("fixture pane")?;
         ensure!(pane_state.reap_slot.is_some(), "fixture pane lacks reserved teardown capacity");
-        // INHERIT_CURSOR requires a startup response; queuing it does not claim native consumption.
-        pane_state
-            .pty
-            .as_ref()
-            .context("fixture PTY")?
-            .send_input_nonblocking(b"\x1b[1;1R".to_vec())
-            .map_err(|error| anyhow::anyhow!("queue initial cursor response: {error:?}"))?;
         let root = (root_pid, processes[0].created, std::process::id());
         root_connection = Some(detached_accept(&listener, config.setup_end)?);
         let root_stream = root_connection.as_mut().unwrap();

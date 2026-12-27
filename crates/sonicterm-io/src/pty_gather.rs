@@ -9,6 +9,7 @@
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
+use std::sync::Arc;
 use std::time::Instant;
 
 use super::pty_reader::ArrivalTime;
@@ -145,12 +146,21 @@ impl<Source: Read + AsRawFd> Read for GatherReader<Source> {
 }
 
 /// Writes the master, waiting for room as a blocking descriptor would. Closing it writes nothing.
-pub(super) struct WaitingWriter(File);
+pub(super) struct WaitingWriter(Arc<File>);
 
 impl WaitingWriter {
     /// A writer over a duplicate of `master`.
     pub(super) fn of(master: &dyn portable_pty::MasterPty) -> io::Result<Self> {
-        Ok(Self(nonblocking_duplicate(master)?))
+        Ok(Self(Arc::new(nonblocking_duplicate(master)?)))
+    }
+
+    /// Writes through the same descriptor that take what the terminal has room for and never wait.
+    pub(super) fn write_now(&self) -> crate::reply_spool::WriteNow {
+        let file = Arc::clone(&self.0);
+        Box::new(move |bytes| match (&*file).write(bytes) {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(0),
+            result => result,
+        })
     }
 }
 
@@ -158,14 +168,14 @@ impl Write for WaitingWriter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let mut hung_up = false;
         loop {
-            match self.0.write(bytes) {
+            match (&*self.0).write(bytes) {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     // When: error is WouldBlock, the terminal is full; room or a hangup ends the wait.
                     if hung_up {
                         // When: hung_up is set and there is still no room, no one is left to make any.
                         return Err(io::Error::from_raw_os_error(libc::EIO));
                     }
-                    let reported = wait_for(&self.0, libc::POLLOUT)?;
+                    let reported = wait_for(&*self.0, libc::POLLOUT)?;
                     hung_up = reported & libc::POLLOUT == 0;
                 }
                 result => {

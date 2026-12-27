@@ -653,7 +653,7 @@ OSC 5522 读取文本以外的类型时经过同一系统层，每个类型上�
 | 能力 | macOS | Windows | Linux |
 | --- | --- | --- | --- |
 | 窗口后端 | winit + AppKit hook | winit + Win32 hook | winit + X11 或 Wayland |
-| 本地 PTY | portable-pty Unix PTY | portable-pty ConPTY | portable-pty Unix PTY |
+| 本地 PTY | portable-pty Unix PTY | ConPTY | portable-pty Unix PTY |
 | 默认字形光栅器 | FreeType | DirectWrite，FreeType fallback | FreeType |
 | 字体发现 | CoreText | DirectWrite/GDI | 打包字体目录 + Fontconfig |
 | 标签页操作系统交接 | NSPasteboard 发布，无 `NSDraggingSession` | OLE/COM 拖放 | 仅进程内 |

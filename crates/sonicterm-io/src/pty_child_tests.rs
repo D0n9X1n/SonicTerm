@@ -462,7 +462,8 @@ fn spawn_live_shell() -> PtyHandle {
 }
 
 /// A running shell is not exited; `kill`, `into_teardown` and a direct drop each publish
-/// exit before the child's identity can be released.
+/// exit before the child's identity can be released. A reply sender can outlive the pane, so
+/// `into_teardown` refuses its replies at once, before any reaper runs.
 #[cfg(any(unix, windows))]
 #[test]
 fn kill_teardown_and_drop_publish_exit_for_a_live_child() {
@@ -479,8 +480,10 @@ fn kill_teardown_and_drop_publish_exit_for_a_live_child() {
                 drop(pty);
             }
             "teardown" => {
+                let replies = pty.reply_sender();
                 let teardown = pty.into_teardown();
                 assert!(observed.is_exited(), "into_teardown publishes before custody moves");
+                assert!(replies.send(b"late".to_vec()).is_err(), "a retired pane takes no reply");
                 drop(teardown);
             }
             _ => {

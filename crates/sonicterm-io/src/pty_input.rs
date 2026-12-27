@@ -20,7 +20,7 @@ impl PtyWriterProgress {
         Self { input_seen, ..Self::new() }
     }
 
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             closing: std::sync::atomic::AtomicBool::new(false),
             epoch: Instant::now(),
@@ -117,8 +117,26 @@ impl PtyWriterProgress {
         }
     }
 
+    /// Whether the pane was handed over for teardown.
+    // Ordering: closing SeqCst; paired with the store that starts the teardown.
+    pub(crate) fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::SeqCst)
+    }
+
+    /// Mark the pane as handed over, as its teardown does.
+    #[cfg(test)]
+    pub(crate) fn close_for_test(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+    }
+
+    /// Count a message written whole, by the writer thread or by a reply that skipped it.
+    // Ordering: completed_messages Relaxed; a diagnostic count.
+    pub(crate) fn count_message(&self) {
+        self.completed_messages.fetch_add(1, Ordering::Relaxed);
+    }
+
     // Ordering: `operation`, `in_flight_bytes`, and `completed_messages` use `Relaxed` for independent observations.
-    pub(super) fn observe(
+    pub(crate) fn observe(
         &self,
         queued_messages: usize,
         queued_bytes: usize,

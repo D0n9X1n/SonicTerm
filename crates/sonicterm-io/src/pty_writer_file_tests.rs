@@ -236,7 +236,7 @@ fn require_writer_exited(thread: &mut PtyIoThread) {
 #[cfg(unix)]
 fn writer_teardown_residue(mode: TeardownMode) -> Vec<u8> {
     let mut fixture = RawPtyFixture::open();
-    let production_writer = pty_writer(fixture.master()).expect("production writer factory");
+    let production_writer = pty_writer(fixture.master()).expect("production writer factory").writer;
     let faults = Arc::new(InjectedWriterFaults::default());
     let writer: Box<dyn Write + Send> =
         Box::new(FaultInjectingWriter { inner: production_writer, faults: faults.clone() });
