@@ -27,6 +27,31 @@ fn first_launch(queued: &[LaunchRequest]) -> Option<PaneLaunch> {
     }
 }
 
+/// Whether a window of the configured grid fits `screen` in any usual monospace font. The early
+/// program is told that grid before the real cells are measured, so when the window may have to
+/// open smaller, the program must wait for its true size.
+fn configured_grid_fits(config: &Config, screen: Option<winit::dpi::LogicalSize<f64>>) -> bool {
+    /// A cell is no wider or taller than this many font sizes, before the line height is applied.
+    const WIDEST_CELL: f32 = 0.72;
+    const TALLEST_CELL: f32 = 1.35;
+    /// The share of a screen's height left by a menu bar, a dock or a taskbar.
+    const FREE_HEIGHT: f64 = 0.85;
+    let Some(screen) = screen else {
+        // When: screen is None, the display server names none, and its window manager decides.
+        return true;
+    };
+    let (cols, rows) = window_setup::configured_grid(config);
+    let (window, font) = (&config.window, &config.font);
+    let width =
+        f32::from(cols) * font.size * WIDEST_CELL + window.padding_left + window.padding_right;
+    let height = f32::from(rows) * font.size * font.line_height * TALLEST_CELL
+        + window.padding_top
+        + window.padding_bottom
+        + sonicterm_ui::tabbar_view::TAB_BAR_HEIGHT
+        + window_setup::top_chrome_height(config);
+    f64::from(width) <= screen.width && f64::from(height) <= screen.height * FREE_HEIGHT
+}
+
 impl App {
     /// Start a main-window pane at `size` cells, or the main renderer's whole-window size when `size`
     /// is `None`, and parse its output; an agent's helper starts at the size its split will give it.
@@ -51,8 +76,16 @@ impl App {
 
     /// Start the first tab's program now. The caller started the control server, so its shell gets
     /// `SONICTERM_CONTROL` like every later one. By now the platform delivered what this launch
-    /// should open, so a document gets one shell, not a default one as well.
-    pub(in crate::app) fn prestart_first_pane(&mut self) {
+    /// should open, so a document gets one shell, not a default one as well. On a `screen` that may
+    /// not hold the configured grid nothing starts early, so a program never reads a wrong size.
+    pub(in crate::app) fn prestart_first_pane(
+        &mut self,
+        screen: Option<winit::dpi::LogicalSize<f64>>,
+    ) {
+        if !configured_grid_fits(&self.config, screen) {
+            // When: configured_grid_fits is false, the first tab starts its pane at the real size.
+            return;
+        }
         let Some(launch) = first_launch(&crate::launch_queue::queued()) else {
             // When: first_launch is None, the first tab starts its own pane.
             return;

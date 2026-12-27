@@ -22,6 +22,28 @@ fn the_early_pane_serves_the_first_request_that_opens_a_tab() {
     assert_eq!(first_launch(&[LaunchRequest::Script(script)]), None);
 }
 
+/// The early program reads the configured size, so it starts early only on a screen that surely holds
+/// that window. Where it may not fit, or a large font makes it so, the program waits.
+#[test]
+fn nothing_starts_early_on_a_screen_the_window_may_not_fit() {
+    let screen = |width: f64, height: f64| Some(winit::dpi::LogicalSize::new(width, height));
+    let mut config = Config::default();
+    (config.window.cols, config.window.rows) = (120, 32);
+    (config.font.size, config.font.line_height) = (13.0, 1.0);
+    assert!(configured_grid_fits(&config, None), "no screen to compare with");
+    assert!(configured_grid_fits(&config, screen(1920.0, 1080.0)));
+    assert!(!configured_grid_fits(&config, screen(1920.0, 600.0)));
+    assert!(!configured_grid_fits(&config, screen(1000.0, 1080.0)));
+    config.font.size = 30.0;
+    assert!(!configured_grid_fits(&config, screen(1920.0, 1080.0)));
+    (config.window.cols, config.window.rows) = (300, 100);
+    config.font.size = 13.0;
+    assert!(!configured_grid_fits(&config, screen(1920.0, 1080.0)));
+    let mut app = App::new(Theme::default(), config, Keymap::default());
+    app.prestart_first_pane(screen(1920.0, 1080.0));
+    assert!(app.services.prestarted.is_none());
+}
+
 /// An app whose shell appends one line to `starts` each time it starts.
 #[cfg(unix)]
 fn app_counting_starts(directory: &std::path::Path) -> (App, std::path::PathBuf) {
@@ -60,7 +82,7 @@ fn the_first_tab_adopts_the_early_pane_and_the_next_starts_its_own() {
     let _ = crate::launch_queue::drain();
     let directory = tempfile::tempdir().unwrap();
     let (mut app, starts) = app_counting_starts(directory.path());
-    app.prestart_first_pane();
+    app.prestart_first_pane(None);
     let early = app.services.prestarted.as_ref().expect("a pane waits for the first tab");
     let early_id = early.id;
     let grid_size = {
@@ -100,7 +122,7 @@ fn early_output_waits_for_the_tab_and_is_then_read_whole() {
     let shell = app.config.terminal.shell.clone().unwrap();
     let body = std::fs::read_to_string(&shell).unwrap();
     std::fs::write(&shell, body.replace("exec cat", "printf 'early text'\nexec cat")).unwrap();
-    app.prestart_first_pane();
+    app.prestart_first_pane(None);
     wait_for_starts(&starts, 1);
     let early = app.services.prestarted.as_ref().unwrap();
     let parser = Arc::clone(&early.state.parser);
@@ -139,7 +161,7 @@ fn a_document_opened_at_launch_starts_one_shell() {
     let script =
         sonicterm_types::OpenScriptRequest::resolve("draft.sh".into(), directory.path()).unwrap();
     crate::launch_queue::push_scripts(vec![script]);
-    app.prestart_first_pane();
+    app.prestart_first_pane(None);
     assert!(app.services.prestarted.is_none());
     app.__test_synthetic_main();
     app.seed_initial_tabs();
@@ -150,7 +172,7 @@ fn a_document_opened_at_launch_starts_one_shell() {
     // The early start comes after the platform's launch events, and before the window.
     let event_loop = include_str!("event_loop.rs");
     let resumed = event_loop.split_once("fn do_resumed(").unwrap().1;
-    let early = resumed.find("self.prestart_first_pane();").unwrap();
+    let early = resumed.find("self.prestart_first_pane(screen);").unwrap();
     assert!(resumed.find("self.reconcile_mcp();").unwrap() < early);
     assert!(early < resumed.find("event_loop.create_window(").unwrap());
     drop(app);
@@ -168,7 +190,7 @@ fn the_startup_counters_time_the_early_launch_once() {
     let directory = tempfile::tempdir().unwrap();
     let (mut app, _starts) = app_counting_starts(directory.path());
     app.force_frame_counters_on().unwrap();
-    app.prestart_first_pane();
+    app.prestart_first_pane(None);
     let counted = |app: &App| {
         let counters = app.frame_counters.as_ref().unwrap();
         (counters.startup.pane_spawn_ns, counters.pane_create.count())
@@ -195,7 +217,7 @@ fn an_early_pane_no_tab_asks_for_is_retired() {
     let _ = crate::launch_queue::drain();
     let directory = tempfile::tempdir().unwrap();
     let (mut app, _starts) = app_counting_starts(directory.path());
-    app.prestart_first_pane();
+    app.prestart_first_pane(None);
     let early_id = app.services.prestarted.as_ref().expect("a pane waits").id;
     // This request arrives after the pane started, before the window exists.
     let folder = sonicterm_types::TerminalLaunch {

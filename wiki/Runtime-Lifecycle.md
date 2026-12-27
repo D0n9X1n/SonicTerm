@@ -138,6 +138,8 @@ window before drag cleanup scans the live window map.
 
 `do_resumed` starts the first pane's program before it builds the window, on every platform. A
 shell's startup needs neither the window nor the renderer, and its size is the configured grid.
+If the primary screen may be too small for that grid, in any usual font, the program starts with
+its tab instead, so it never reads a size the window does not have.
 The agent control server starts first, when it is enabled, so this shell gets `SONICTERM_CONTROL`
 like every other one. The platform has delivered what the launch should open by then, so opening a
 file from Finder starts one shell, not a default one as well.

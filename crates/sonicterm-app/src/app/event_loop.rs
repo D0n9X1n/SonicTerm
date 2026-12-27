@@ -516,7 +516,10 @@ impl App {
         self.reconcile_mcp();
         if self.services.runtime_smoke.is_none() {
             // A smoke enrolls the pane it starts itself.
-            self.prestart_first_pane();
+            let screen = event_loop
+                .primary_monitor()
+                .map(|monitor| monitor.size().to_logical(monitor.scale_factor()));
+            self.prestart_first_pane(screen);
         }
 
         let request = self.window_request(None);

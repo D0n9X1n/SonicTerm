@@ -63,7 +63,7 @@ drag/tear-out, and the platform shell abstractions.
 - `src/app/live_font.rs` - live font size and family changes in every window and the
   `LiveFontRequest` each renderer receives.
 - `src/app/prestart.rs` - the first pane, whose program `do_resumed` starts at the configured grid before it
-  builds the window. `RuntimeServices::prestarted` holds it, its output unread, until the first main-window tab
+  builds the window, unless the screen may not hold that grid. `RuntimeServices::prestarted` holds it, its output unread, until the first main-window tab
   that asks for the same launch adopts and sizes it, which starts its workers; `seed_initial_tabs` retires it
   otherwise. A queued script draft and runtime smoke start none.
 - `src/app/window_setup/opening.rs` - a new window's opening size: every creation path calls
