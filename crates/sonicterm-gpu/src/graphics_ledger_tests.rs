@@ -371,21 +371,22 @@ fn hook_violations(sources: [&str; 5]) -> Vec<String> {
         "the drop logs its teardown before releasing the ledger",
     );
 
-    let configure = "self.surface.configure(&self.device, &self.config);";
-    let mut configures = 0;
-    for (name, source) in [("core.rs", core), ("present.rs", present), ("rebind.rs", rebind)] {
-        for (offset, _) in source.match_indices(configure) {
-            if !source[offset + configure.len()..]
-                .trim_start()
-                .starts_with("self.record_surface_request();")
-            {
-                violations.push(format!("{name}: a configure at byte {offset} is not recorded"));
-            }
-            configures += 1;
-        }
+    // One method configures the surface and records it, and every site goes through that method.
+    let configure = core
+        .find("fn configure_surface(")
+        .and_then(|offset| function_body(core, offset))
+        .unwrap_or_default();
+    require(configure.contains("self.record_surface_request();"), "a configure is recorded");
+    let sources = [core, present, rebind];
+    let count =
+        |text: &str| sources.iter().map(|source| source.matches(text).count()).sum::<usize>();
+    let configures = count("self.surface.configure(");
+    if configures != 1 {
+        violations.push(format!("{configures} direct surface configures, expected 1"));
     }
-    if configures != 8 {
-        violations.push(format!("{configures} surface configures, expected 8"));
+    let sites = count("self.configure_surface();");
+    if sites != 8 {
+        violations.push(format!("{sites} surface configures, expected 8"));
     }
     let frame = "self.frame_texture = frame_texture;";
     let frame_record = "record_frame_texture_request()";
@@ -440,7 +441,7 @@ fn hook_violations(sources: [&str; 5]) -> Vec<String> {
 }
 
 /// Contract: every production site that installs a GPU resource records it in the ledger: each
-/// `surface.configure` is followed at once by `record_surface_request`; each frame-texture,
+/// configure goes through `configure_surface`, which records it; each frame-texture,
 /// atlas-upload and present-buffer install reaches its record call in the same method; the
 /// constructor and the recovery commit attach the present pipeline, which reports its buffers;
 /// the constructor records its frame texture and atlases; and the drop logs its teardown before
@@ -454,8 +455,9 @@ fn every_production_install_site_records_in_the_ledger() {
 /// Each pinned hook: its source's index in [`SOURCES`], the unique text that opens the function
 /// holding it, and the call. The function anchor names the occurrence, so a call that appears in
 /// two functions is deleted where this case pins it, not wherever the text first appears.
-const PINNED_HOOKS: [(usize, &str, &str); 26] = [
-    (0, "fn activate_warm_surface(", "self.record_surface_request();"),
+const PINNED_HOOKS: [(usize, &str, &str); 27] = [
+    (0, "fn configure_surface(", "self.record_surface_request();"),
+    (0, "fn activate_warm_surface(", "self.configure_surface();"),
     (0, "fn new_async(", "present_pipeline.attach_graphics_ledger(graphics_ledger.clone());"),
     (0, "fn new_async(", "renderer.record_surface_request();"),
     (0, "fn new_async(", "renderer.record_frame_texture_request();"),
@@ -463,18 +465,18 @@ const PINNED_HOOKS: [(usize, &str, &str); 26] = [
     (0, "fn new_async(", "renderer.record_image_atlas_request();"),
     (0, "fn rebuild_frame_texture(", "self.record_frame_texture_request();"),
     (0, "fn release_frame_texture(", "self.record_frame_texture_request();"),
-    (0, "fn try_resize_outcome(", "self.record_surface_request();"),
-    (0, "fn set_software_render_degrade(", "self.record_surface_request();"),
+    (0, "fn try_resize_outcome(", "self.configure_surface();"),
+    (0, "fn set_software_render_degrade(", "self.configure_surface();"),
     (0, "impl Drop for GpuRenderer", "\"renderer graphics teardown\""),
     (0, "impl Drop for GpuRenderer", "self.graphics_ledger.release_all();"),
-    (1, "fn present_wgpu_frame(", "self.record_surface_request();"),
-    (1, "fn probe_surface_availability(", "self.record_surface_request();"),
+    (1, "fn present_wgpu_frame(", "self.configure_surface();"),
+    (1, "fn probe_surface_availability(", "self.configure_surface();"),
     (
         2,
         "fn commit_rebind(",
         "self.present_pipeline.attach_graphics_ledger(self.graphics_ledger.clone());",
     ),
-    (2, "fn commit_rebind(", "self.record_surface_request();"),
+    (2, "fn commit_rebind(", "self.configure_surface();"),
     (2, "fn commit_rebind(", "self.record_frame_texture_request();"),
     (2, "fn commit_rebind(", "self.record_glyph_atlas_request();"),
     (2, "fn commit_rebind(", "self.record_image_atlas_request();"),

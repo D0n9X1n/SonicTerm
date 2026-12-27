@@ -742,7 +742,7 @@ fn try_resize_outcome_returns_unchanged_before_any_reconfiguration() {
     let unchanged =
         body.find("return ResizeOutcome::Unchanged;").expect("an unchanged early return");
     assert!(body[..unchanged].contains("classify_resize("), "{body}");
-    let configure = body.find("self.surface.configure(").expect("the surface is configured");
+    let configure = body.find("self.configure_surface(").expect("the surface is configured");
     let key = body.find("self.last_frame_key = None;").expect("the retained key is cleared");
     assert!(unchanged < configure && unchanged < key, "{body}");
     assert!(body.trim_end().ends_with("ResizeOutcome::Changed"), "{body}");

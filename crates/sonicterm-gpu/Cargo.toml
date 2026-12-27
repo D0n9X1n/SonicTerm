@@ -31,13 +31,19 @@ smallvec = "1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 raw-window-handle.workspace = true
+# A window drawn by the CPU keeps a device with nothing behind it.
+wgpu = { workspace = true, features = ["noop"] }
 windows = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]
+# The CPU-drawn window's device is tested on every host.
+wgpu = { workspace = true, features = ["noop"] }
 # The frame-font tests drive a real fallback worker through a test locator.
 config.workspace = true
 sonicterm-font.workspace = true

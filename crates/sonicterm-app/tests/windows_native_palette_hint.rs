@@ -212,6 +212,16 @@ impl ApplicationHandler for Probe {
     }
 }
 
+/// Bind `renderer` to a device that draws, as the app's recovery does after a loss.
+fn open_a_device(renderer: &mut GpuRenderer, active: &ActiveEventLoop) {
+    let mode = SoftwareRenderMode::Off;
+    let request = renderer.recovery_request(active, mode).expect("a recovery request");
+    let recovered = request.run(|_generation| Arc::new(|| {})).expect("a device that draws");
+    let (context, surface) = recovered.into_parts();
+    let prepared = renderer.prepare_rebind(&context, Some(surface), mode).expect("a rebind");
+    renderer.commit_rebind(prepared).expect("the new device draws this window");
+}
+
 fn render(app: &mut App, active: &ActiveEventLoop, id: WindowId) {
     app.__test_install_local_views(id).expect("install palette view");
     assert!(app.__test_set_window_last_render(id, Instant::now() - Duration::from_secs(1)));
@@ -624,7 +634,12 @@ fn run_probe(active: &ActiveEventLoop) -> Result<NativeKeys, String> {
     app.__test_command_palette_handle_key(&Key::Named(NamedKey::Escape));
     app.__test_command_palette_handle_key(&Key::Named(NamedKey::Escape));
     // Normal wgpu presentation consumes the same selector geometry and tab identity after leaving degrade mode.
-    app.main_renderer_mut().unwrap().set_software_render_degrade(false);
+    let renderer = app.main_renderer_mut().unwrap();
+    renderer.set_software_render_degrade(false);
+    if !renderer.device_accepts_gpu_work() {
+        // Without a GPU the window had no real device, and leaving GDI retired the one it had.
+        open_a_device(renderer, active);
+    }
     app.__test_set_software_render_degrade(false);
     render(&mut app, active, id);
     assert!(!app.main_renderer().unwrap().is_software_render_degraded());

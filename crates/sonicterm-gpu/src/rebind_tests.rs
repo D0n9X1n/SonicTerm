@@ -184,12 +184,15 @@ fn commit_drops_the_old_surface_before_configuring_the_new_one() {
     let replace = at("self.surface = surface.surface;");
     let device = at("self.device = context.device;");
     let geometry = at("self.config.width = width;");
-    let configure = at("self.surface.configure(&self.device, &self.config);");
+    let configure = at("self.configure_surface();");
     let reading = at("Ok(self.device_errors.gate())");
     assert!(gate < replace && replace < device && device < geometry);
     assert!(geometry < configure && configure < reading);
     assert!(commit.contains("self.hardware_alpha_mode"));
-    assert!(!commit.contains("self.hardware_alpha_mode =") && !commit.contains(".poll("));
+    assert!(
+        commit.contains("self.hardware_alpha_mode = hardware_alpha_mode;")
+            && !commit.contains(".poll(")
+    );
 }
 
 /// The candidate names that `body` uses before its prepare gate.
@@ -218,7 +221,7 @@ fn prepare_builds_on_the_candidate_after_its_gate_without_mutation() {
         "AtlasBindingKind::Image",
         "self.window.inner_size()",
         "software_render_degrade_from(",
-        "alpha_mode: self.hardware_alpha_mode",
+        "alpha_mode: hardware_alpha_mode",
         "format: self.config.format",
     ] {
         assert!(prepare.contains(build), "prepare misses `{build}`");
@@ -240,4 +243,15 @@ fn prepare_builds_on_the_candidate_after_its_gate_without_mutation() {
         1,
     );
     assert!(!candidate_work_before_gate(&seeded).is_empty());
+}
+
+/// Only a window that had no device before may turn opaque when its first surface cannot be
+/// transparent. A window that lost a device keeps its look or refuses the candidate.
+#[test]
+fn a_first_surface_may_be_opaque_and_a_replacement_may_not_change_the_look() {
+    use CompositeAlphaMode::{Opaque, PreMultiplied};
+    assert_eq!(offered_alpha_mode(PreMultiplied, true, &[Opaque]), Opaque);
+    assert_eq!(offered_alpha_mode(PreMultiplied, true, &[Opaque, PreMultiplied]), PreMultiplied);
+    assert_eq!(offered_alpha_mode(PreMultiplied, false, &[Opaque]), PreMultiplied);
+    assert_eq!(offered_alpha_mode(Opaque, true, &[]), Opaque);
 }

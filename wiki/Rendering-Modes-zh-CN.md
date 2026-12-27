@@ -17,6 +17,11 @@ Windows 上，降级还会把最终绘制切换为 CPU BGRA 帧，并通过 GDI 
 窗口仍打开时，主窗口只会隐藏并保留其渲染器，所以该设备保持存活。各窗口各自拥有表面和
 绘制状态。任何呈现器都不能绕过 wgpu 启动失败。
 
+在 Windows 上，同时满足以下条件的窗口不需要图形设备：Windows 没有列出硬件适配器、`software_render_mode` 不是 `off`，并且没有设置
+`WGPU_BACKEND`。此时每一帧都由 CPU 绘制、由 GDI 呈现，因此 SonicTerm 先向 Windows 查询适配器，然后打开 wgpu 的空操作设备，而不是
+Direct3D 的软件光栅器。驱动、着色器编译器和交换链都不会加载，窗口因此更早出现，进程也不占用它们的内存。启动日志中的适配器此时为
+`noop wgpu backend`，后端为 `Noop`。程序运行时把该模式改为 `off`，会弃用这个设备，并由普通的设备恢复流程为所有窗口打开真实设备。如果窗口的真实表面无法合成其透明 backdrop，该窗口就以不透明方式绘制。
+
 软件分类是只依赖 `wgpu::AdapterInfo` 的纯函数。`device_type == Cpu` 时返回 true；
 否则把适配器名称转成小写，并检查是否包含：
 
@@ -45,7 +50,8 @@ software adapter
 
 ```mermaid
 flowchart TD
-    adapter["wgpu 适配器"] --> cpu{"设备类型是 Cpu？"}
+    alone{"Windows、没有硬件适配器、模式不是 off 且未设 WGPU_BACKEND？"} -- 是 --> noop["空操作设备"] --> gdi
+    alone -- 否 --> adapter["wgpu 适配器"] --> cpu{"设备类型是 Cpu？"}
     cpu -- 是 --> detected["检测为软件"]
     cpu -- 否 --> name{"名称匹配已知软件光栅器？"}
     name -- 是 --> detected

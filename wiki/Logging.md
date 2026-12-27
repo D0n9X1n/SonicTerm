@@ -393,7 +393,8 @@ engaged` and compare it with `[appearance].software_render_mode` on
 selected` line, or else its first `wgpu adapter reused` line, for `backend`,
 `name`, `driver`, `device_type`, and `software_rendering`; a comparison names
 that adapter in its presenter row, and a run on another adapter than its set's
-first valid run makes the pair invalid. At `level = "debug"`, each renderer also writes
+first valid run makes the pair invalid. Under Windows GDI, which reads no adapter, only
+`software_rendering` must match. At `level = "debug"`, each renderer also writes
 `renderer LCD subpixel policy` at startup and whenever mode, opacity, theme, or
 presenter state changes. Its `requested`, `effective`, `windows_host`,
 `opaque_target`, `software_presenter`, and `dual_source_supported` fields explain

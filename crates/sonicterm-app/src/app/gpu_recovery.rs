@@ -317,6 +317,7 @@ impl App {
             Err(anyhow::anyhow!("GPU recovery worker is unavailable"))
         } else {
             // When: `disconnected` is false, choose a surviving native surface without opening a per-window device.
+            let mode = self.config.appearance.software_render_mode;
             self.main_renderer()
                 .or_else(|| {
                     self.registry
@@ -330,7 +331,7 @@ impl App {
                 })
                 .or_else(|| self.registry.warm_window_pool.first().map(|warm| &warm.renderer))
                 .ok_or_else(|| anyhow::anyhow!("no window remains for GPU recovery"))
-                .and_then(|renderer| renderer.recovery_request(event_loop))
+                .and_then(|renderer| renderer.recovery_request(event_loop, mode))
         };
         let admitted = request.and_then(|request| {
             let id = request.window().id();

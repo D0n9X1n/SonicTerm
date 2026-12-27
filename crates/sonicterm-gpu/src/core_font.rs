@@ -9,6 +9,27 @@ pub(crate) struct RendererFontStacks {
     pub(crate) status_line: Option<sonicterm_engine::FontStack>,
 }
 
+/// The width and natural height in raster pixels of a cell of this font at `scale`, as a renderer
+/// built with the same settings measures it. `None` when no such font loads.
+#[must_use]
+pub fn measure_font_cell(
+    family: &str,
+    size: f32,
+    scale: f32,
+    weight_scale: f32,
+    font_dirs: &[PathBuf],
+) -> Option<(f32, f32)> {
+    let stack = sonicterm_engine::FontStack::try_new_full_with_weight_and_font_dirs(
+        family,
+        f64::from(size),
+        (72.0 * scale).round() as usize,
+        effective_font_weight_scale(weight_scale),
+        font_dirs,
+    );
+    let cell = stack.ok()?.cell_metrics_raster_px().ok()?;
+    Some((cell.cell_w as f32, cell.cell_h as f32))
+}
+
 pub(crate) fn renderer_font_stacks(
     family: &str,
     body_size: f32,

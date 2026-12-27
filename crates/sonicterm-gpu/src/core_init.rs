@@ -6,10 +6,24 @@ use super::*;
 ///
 /// Startup and GPU recovery both call this, so a rebuilt device is requested from
 /// an instance configured exactly like the first one.
-pub(super) fn new_instance(event_loop: &ActiveEventLoop) -> Instance {
-    Instance::new(InstanceDescriptor::new_with_display_handle_from_env(Box::new(
-        event_loop.owned_display_handle(),
-    )))
+///
+/// A window in software `mode` on a Windows host without a GPU needs no device, so its instance
+/// offers only the one that does nothing.
+pub(super) fn new_instance(event_loop: &ActiveEventLoop, mode: SoftwareRenderMode) -> Instance {
+    if cpu_device::cpu_draws_alone(mode) {
+        // When: cpu_draws_alone holds, no driver, rasterizer or shader compiler is loaded.
+        return cpu_device::cpu_instance();
+    }
+    let display = Box::new(event_loop.owned_display_handle());
+    Instance::new(drawing_descriptor(InstanceDescriptor::new_with_display_handle_from_env(display)))
+}
+
+/// `descriptor` without the backend that draws nothing, which the environment can enable. Only
+/// [`cpu_device::cpu_instance`] may offer it.
+pub(super) fn drawing_descriptor(mut descriptor: InstanceDescriptor) -> InstanceDescriptor {
+    descriptor.backends.remove(wgpu::Backends::NOOP);
+    descriptor.backend_options.noop.enable = false;
+    descriptor
 }
 
 /// Overlap the blocking driver request with thread-affine font work. The scoped borrow keeps
@@ -277,7 +291,7 @@ impl GpuRenderer {
                 RendererBootstrap::Fresh(event_loop) => {
                     // Fresh has no device, so negotiation precedes the common renderer gate.
                     let timing = InitTiming::begin("instance_new");
-                    let instance = new_instance(event_loop);
+                    let instance = new_instance(event_loop, appearance.software_render_mode);
                     InitTiming::finish(timing, InitOutcome::Returned);
                     let timing = InitTiming::begin("create_surface");
                     let surface_result = instance.create_surface(window.clone());
@@ -404,8 +418,11 @@ impl GpuRenderer {
         } else {
             CompositeAlphaMode::PreMultiplied
         };
+        let hardware_alpha_mode =
+            rebind::offered_alpha_mode(hardware_alpha_mode, true, &surface_caps.alpha_modes);
         let software_render_degrade =
             software_render_degrade_from(appearance.software_render_mode, software_rendering);
+        cpu_device::check_presenter(&adapter, software_render_degrade)?;
         let present_mode =
             if software_render_degrade { PresentMode::Fifo } else { hardware_present_mode };
         let alpha_mode =
@@ -429,7 +446,9 @@ impl GpuRenderer {
             && adapter.get_info().backend == wgpu::Backend::Metal;
         let configured = surface_start.configure_initial(metal, || {
             let timing = InitTiming::begin("surface_configure");
-            surface.configure(&device, &config);
+            if !cpu_device::is_cpu_adapter(&adapter) {
+                surface.configure(&device, &config);
+            }
             InitTiming::finish(timing, InitOutcome::Returned);
         });
         let accepted = errors.accepts_gpu_work();

@@ -149,9 +149,16 @@ def grid_text(size: tuple[int, int] | None) -> str:
     return "unknown" if size is None else f"{size[0]}x{size[1]}"
 
 
-def renderer_identity(renderer: Mapping | None) -> dict | None:
-    """The adapter fields a pair must share; whether the adapter was selected or reused is not identity."""
-    return None if renderer is None else {key: value for key, value in renderer.items() if key != "event"}
+def renderer_identity(renderer: Mapping | None, presenter: Mapping | None = None) -> dict | None:
+    """The adapter fields a pair must share; whether the adapter was selected or reused is not identity.
+
+    A run that presented through Windows GDI drew on the CPU, so the adapter it opened, if any, drew
+    nothing. Two builds may open different ones, and only the software classification must match."""
+    if renderer is None:
+        return None
+    if isinstance(presenter, Mapping) and presenter.get("windows_gdi") is True:
+        return {"software_rendering": renderer.get("software_rendering")}
+    return {key: value for key, value in renderer.items() if key != "event"}
 
 
 def run_set(label: str, plans: Mapping[str, perf_outcomes.RunPlan], base_blocked: str | None, runs: int,
@@ -164,7 +171,7 @@ def run_set(label: str, plans: Mapping[str, perf_outcomes.RunPlan], base_blocked
     `display`, the comparison's reference, in any field both reported: name, refresh rate or
     scale. Only a field a run did not report goes unchecked. On Windows, where the window opens at
     whatever grid its display allows, an adapter or presenter that differs from the first valid
-    run's makes the pair invalid too. A base that cannot build or run is
+    run's makes the pair invalid too; under GDI, which reads no adapter, only its kind counts. A base that cannot build or run is
     `blocked` and the head still runs; a head that cannot is blocked, and one that exhausts
     its retries fails.
 
@@ -210,8 +217,8 @@ def run_set(label: str, plans: Mapping[str, perf_outcomes.RunPlan], base_blocked
         if kind == "valid":
             grid = (outcome.result or {}).get("grid")
             measured = display_of(outcome.result)
-            renderer = renderer_identity(outcome.renderer)
             presenter = (outcome.result or {}).get("presenter")
+            renderer = renderer_identity(outcome.renderer, presenter)
             if reference_grid is not None and grid != reference_grid:
                 kind, why = "grid", [f"grid {grid} differs from the pair's {reference_grid}"]
             elif (measured is not None and display.monitor is not None

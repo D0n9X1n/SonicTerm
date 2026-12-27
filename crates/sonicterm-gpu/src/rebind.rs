@@ -26,6 +26,7 @@ pub struct PreparedRebind {
     software_rendering: bool,
     software_render_degrade: bool,
     hardware_present_mode: PresentMode,
+    hardware_alpha_mode: CompositeAlphaMode,
     width: u32,
     height: u32,
     present_pipeline: WeztermPipeline,
@@ -81,6 +82,22 @@ fn supported_present_mode(
         return Err(anyhow!("recovery candidate surface lacks a supported present mode"));
     }
     Ok(hardware)
+}
+
+/// The alpha mode a window asks its surface for. A window that has drawn on a surface keeps the one it
+/// was given. On its `first_surface` that mode was never checked, and an opaque window is better than
+/// one no surface can satisfy, because a refused mode stops the device every window shares.
+pub(super) fn offered_alpha_mode(
+    wanted: CompositeAlphaMode,
+    first_surface: bool,
+    offered: &[CompositeAlphaMode],
+) -> CompositeAlphaMode {
+    if first_surface && !offered.contains(&wanted) {
+        CompositeAlphaMode::Opaque
+    } else {
+        // When: first_surface is false or offered holds the mode, the window's look does not change.
+        wanted
+    }
 }
 
 /// Refuse a candidate surface made on another instance or for another window, before
@@ -145,7 +162,8 @@ impl GpuRenderer {
             surface.window.id(),
             self.window.id(),
         )?;
-        if !context.adapter.is_surface_supported(&surface.surface) {
+        let cpu_draws = cpu_device::is_cpu_adapter(&context.adapter);
+        if !cpu_draws && !context.adapter.is_surface_supported(&surface.surface) {
             // When: `is_surface_supported` is false, the candidate adapter cannot present here.
             return Err(anyhow!("recovery candidate adapter cannot present to this window"));
         }
@@ -153,18 +171,30 @@ impl GpuRenderer {
         let software_rendering = detect_software_rendering(&context.adapter.get_info());
         let software_render_degrade =
             software_render_degrade_from(software_render_mode, software_rendering);
+        cpu_device::check_presenter(&context.adapter, software_render_degrade)?;
+        let hardware_alpha_mode = offered_alpha_mode(
+            self.hardware_alpha_mode,
+            cpu_device::is_cpu_adapter(&self.adapter) && !cpu_draws,
+            &capabilities.alpha_modes,
+        );
         let needs = SurfaceNeeds {
             format: self.config.format,
-            alpha_mode: self.hardware_alpha_mode,
+            alpha_mode: hardware_alpha_mode,
             degrade: software_render_degrade,
         };
-        let hardware_present_mode = supported_present_mode(
-            needs,
-            &capabilities.formats,
-            &capabilities.present_modes,
-            &capabilities.alpha_modes,
-            capabilities.usages,
-        )?;
+        let hardware_present_mode = if cpu_draws {
+            // No swapchain exists to refuse a mode, and a real device replaces this one before it needs one.
+            PresentMode::Fifo
+        } else {
+            // When: cpu_draws is false, the candidate surface must keep the window's colors.
+            supported_present_mode(
+                needs,
+                &capabilities.formats,
+                &capabilities.present_modes,
+                &capabilities.alpha_modes,
+                capabilities.usages,
+            )?
+        };
         let size = self.window.inner_size();
         let max_dimension =
             context.device.limits().max_texture_dimension_2d.min(MAX_SURFACE_DIMENSION);
@@ -213,6 +243,7 @@ impl GpuRenderer {
             software_rendering,
             software_render_degrade,
             hardware_present_mode,
+            hardware_alpha_mode,
             width: validated.width,
             height: validated.height,
             present_pipeline,
@@ -245,6 +276,7 @@ impl GpuRenderer {
             software_rendering,
             software_render_degrade,
             hardware_present_mode,
+            hardware_alpha_mode,
             width,
             height,
             present_pipeline,
@@ -280,6 +312,7 @@ impl GpuRenderer {
         self.software_rendering = software_rendering;
         self.software_render_degrade = software_render_degrade;
         self.hardware_present_mode = hardware_present_mode;
+        self.hardware_alpha_mode = hardware_alpha_mode;
         self.present_pipeline = present_pipeline;
         self.frame_texture = frame_texture;
         self.frame_view = frame_view;
@@ -306,8 +339,7 @@ impl GpuRenderer {
         self.config.desired_maximum_frame_latency = if software_render_degrade { 1 } else { 2 };
         self.reset_after_rebind();
         commit_scope.set_operation("recovery.configure");
-        self.surface.configure(&self.device, &self.config);
-        self.record_surface_request();
+        self.configure_surface();
         // Recovery commits every surface, including an unadopted spare on the replacement device.
         self.warm_surface_pending = false;
         Ok(self.device_errors.gate())

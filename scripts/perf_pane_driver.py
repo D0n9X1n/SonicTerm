@@ -365,7 +365,7 @@ def _trial(evidence: Path, identity: dict, cell: str, slot: int, binary: PurePat
     else:
         _foreground(evidence / "front-samples.log", platform == "windows", outcome)
     matrix.measured_facts(trial, cell, side)
-    return trial, (perf_sets.renderer_identity(renderer), raw.get("monitor"), raw.get("presenter"))
+    return trial, (perf_sets.renderer_identity(renderer, raw.get("presenter")), raw.get("monitor"), raw.get("presenter"))
 
 
 def _finish(entries, identity, owned):

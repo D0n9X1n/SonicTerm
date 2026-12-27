@@ -222,8 +222,7 @@ impl GpuRenderer {
             // When: enter_gpu_work refuses activation, the destination must remain hidden.
             return false;
         };
-        self.surface.configure(&self.device, &self.config);
-        self.record_surface_request();
+        self.configure_surface();
         self.warm_surface_pending = false;
         self.device_accepts_gpu_work()
     }
@@ -301,8 +300,7 @@ impl GpuRenderer {
             // A stopped device records the size only; the surface is not reconfigured.
             if !self.warm_surface_pending {
                 // A dormant spare carries the final settings into its first configure at adoption.
-                self.surface.configure(&self.device, &self.config);
-                self.record_surface_request();
+                self.configure_surface();
             }
             self.rebuild_frame_texture();
         }
@@ -361,8 +359,7 @@ impl GpuRenderer {
             // A stopped device records the flag only; the surface is not reconfigured.
             if !self.warm_surface_pending {
                 // A dormant spare carries the final settings into its first configure at adoption.
-                self.surface.configure(&self.device, &self.config);
-                self.record_surface_request();
+                self.configure_surface();
             }
         }
         let uses_software_presenter = self.uses_windows_software_presenter();
@@ -409,6 +406,10 @@ impl GpuRenderer {
         }
         self.last_frame_key = None;
         self.log_subpixel_aa_policy();
+        if !uses_software_presenter {
+            // Frames now need a device that draws.
+            self.retire_cpu_device();
+        }
         self.request_window_redraw();
     }
 }
@@ -445,10 +446,34 @@ impl GpuRenderer {
 }
 
 impl GpuRenderer {
+    /// Configure this window's surface for its device and record what it asks for. A window the CPU
+    /// draws has no swapchain to configure.
+    pub(super) fn configure_surface(&self) {
+        let Some(_scope) = self.device_errors.enter_gpu_work("surface.configure") else {
+            // When: enter_gpu_work refuses, the stopped device keeps its surface until recovery.
+            return;
+        };
+        if !cpu_device::is_cpu_adapter(&self.adapter) {
+            // Frames reach the window through a swapchain.
+            self.surface.configure(&self.device, &self.config);
+        }
+        self.record_surface_request();
+    }
+
     /// Record the configured surface in the graphics ledger: one drawable's requested bytes times
     /// the drawables the backend keeps for the configured latency, marked as an estimate where the
     /// backend does not fix that count (Vulkan, GL). Follows every `configure`.
     pub(crate) fn record_surface_request(&self) {
+        if cpu_device::is_cpu_adapter(&self.adapter) {
+            // When: is_cpu_adapter holds, the window has no swapchain.
+            self.graphics_ledger.replace_request(
+                crate::graphics_ledger::GraphicsSlot::Surface,
+                0,
+                0,
+                false,
+            );
+            return;
+        }
         let drawables = crate::graphics_ledger::surface_drawables(
             self.adapter.get_info().backend,
             self.config.desired_maximum_frame_latency,

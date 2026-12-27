@@ -522,13 +522,11 @@ impl GpuRenderer {
                         // When: `Keep` — a timed-out or occluded surface stays configured as it is.
                     }
                     SurfaceRecovery::Reconfigure => {
-                        self.surface.configure(&self.device, &self.config);
-                        self.record_surface_request();
+                        self.configure_surface();
                     }
                     SurfaceRecovery::Recreate => {
                         self.surface = self.instance.create_surface(self.window.clone())?;
-                        self.surface.configure(&self.device, &self.config);
-                        self.record_surface_request();
+                        self.configure_surface();
                     }
                 }
                 return Ok(self.finish_surface_retry(reason));
@@ -662,13 +660,11 @@ impl GpuRenderer {
                     // When: `Keep` selects timeout or occlusion, no reconfiguration is needed.
                 }
                 SurfaceRecovery::Reconfigure => {
-                    self.surface.configure(&self.device, &self.config);
-                    self.record_surface_request();
+                    self.configure_surface();
                 }
                 SurfaceRecovery::Recreate => {
                     self.surface = self.instance.create_surface(self.window.clone())?;
-                    self.surface.configure(&self.device, &self.config);
-                    self.record_surface_request();
+                    self.configure_surface();
                 }
             }
         }

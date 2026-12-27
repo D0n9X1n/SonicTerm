@@ -731,8 +731,11 @@ use theme::cursor_text_color_from_theme;
 use theme::effective_font_weight_scale;
 pub(crate) use theme::glyph_flags;
 
+#[path = "cpu_device.rs"]
+mod cpu_device;
 #[path = "core_font.rs"]
 mod font;
+pub use font::measure_font_cell;
 pub(crate) use font::renderer_font_stacks;
 #[cfg(test)]
 pub(crate) use font::renderer_font_views;

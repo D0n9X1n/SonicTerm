@@ -159,15 +159,14 @@ fn startup_warm_surface_activation_precedes_acquire_and_is_recorded_once() {
     let surface = compact(include_str!("core_surface.rs"));
     let activate = surface.split_once("fnactivate_warm_surface(").unwrap().1;
     let activate = activate.split_once("pubfntry_resize(").unwrap().0;
-    let configured = "self.surface.configure(&self.device,&self.config);";
-    let ledger = "self.record_surface_request();";
+    let configured = "self.configure_surface();";
     let done = "self.warm_surface_pending=false;";
     let gate = activate.find(".enter_gpu_work(").unwrap();
     assert!(activate.find("if!self.warm_surface_pending{").unwrap() < gate);
     assert!(gate < activate.find(configured).unwrap());
-    let activation = format!("{configured}{ledger}{done}self.device_accepts_gpu_work()");
+    let activation = format!("{configured}{done}self.device_accepts_gpu_work()");
     assert!(activate.contains(&activation));
-    assert_eq!(surface.matches("if!self.warm_surface_pending{self.surface.configure(").count(), 2);
+    assert_eq!(surface.matches("if!self.warm_surface_pending{self.configure_surface(").count(), 2);
     let present = compact(include_str!("present.rs"));
     let draw = present.split_once("fnpresent_wgpu_frame(").unwrap().1;
     let acquire = "self.surface.get_current_texture()";
@@ -175,5 +174,5 @@ fn startup_warm_surface_activation_precedes_acquire_and_is_recorded_once() {
     let probe = present.split_once("fnprobe_surface_availability(").unwrap().1;
     assert!(probe.find("ifself.warm_surface_pending{").unwrap() < probe.find(acquire).unwrap());
     let rebind = compact(include_str!("rebind.rs"));
-    assert!(rebind.find(ledger).unwrap() < rebind.find(done).unwrap());
+    assert!(rebind.find(configured).unwrap() < rebind.find(done).unwrap());
 }
