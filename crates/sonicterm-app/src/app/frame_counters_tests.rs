@@ -340,6 +340,8 @@ pub(super) const NON_PARSER_LOCKS: &[(&str, &str, usize)] = &[
     ("os_drag_bridge.rs", "file_queue()", 2),
     ("taskbar_progress.rs", "slot", 2),
     ("taskbar_progress.rs", "thread_slot", 1),
+    // The pane's VT worker, which its thread and the PTY reader take turns to run.
+    ("app/spawn_pane_worker.rs", "shared", 1),
     // A posted clipboard job's one-shot slot: `take` and the length-only `Debug`.
     ("app/osc52_stream.rs", "0", 2),
     // The VT workers' policy wakeups: registration and the wake on a policy change.

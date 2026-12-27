@@ -349,121 +349,6 @@ impl PaneVtHandles {
     }
 }
 
-/// Start the VT worker with handles cloned from its completed pane.
-pub(super) fn spawn_pane_workers(
-    pane_id: u64,
-    pane: &PaneState,
-    proxy: Option<EventLoopProxy<UserEvent>>,
-    vt_thread_name: &'static str,
-) {
-    let pty = pane.pty.as_ref().expect("pane worker requires a PTY");
-    let out_rx = pty.out_rx.clone();
-    let exit_probe = pty.child_exit_probe();
-    let input_state = pty.input_sender();
-    let in_tx_reply = pty.reply_sender();
-    // Every clipboard read this worker admits binds the PTY it reads.
-    pane.read_identity.set_incarnation(pty.incarnation());
-    let worker_handles = PaneVtHandles::from_pane_state(pane).with_pane_id(pane_id);
-    // The staging keeps this receiver's sender while the worker lives, so it never disconnects.
-    let policy_wakeups = worker_handles.kitty_clipboard.borrow().staging().register_policy_waker();
-    let redraw_proxy = proxy.clone();
-    let mut views = snapshot::SnapshotWorker::start(pane);
-
-    std::thread::Builder::new()
-        .name(vt_thread_name.into())
-        .spawn(move || {
-            sonicterm_io::enter_interactive_thread();
-            let mut command_started: Option<Instant> = None;
-            let mut send_reply = vt::reply_sink(pane_id, input_state, in_tx_reply);
-            let mut flush = OutputFlush::new(pane_id, &worker_handles);
-            let send_output = || {
-                if let Some(proxy) = redraw_proxy.as_ref() {
-                    // redraw_proxy is Some(proxy): send the output event through its current target.
-                    send_pane_output(&worker_handles, proxy, pane_id);
-                }
-            };
-            let mut history = HistoryBacklog::default();
-            loop {
-                let now = Instant::now();
-                let wait = history.wait(now, worker_handles.clipboard_wait(now, flush.wait(now)));
-                let received = views.wait_for_input(
-                    &out_rx,
-                    &policy_wakeups,
-                    wait,
-                    &worker_handles,
-                    &flush,
-                    send_output,
-                );
-                let Some(received) = received else {
-                    // When: received is None, a policy or display wake also rechecks clipboard deadlines.
-                    worker_handles.settle_clipboard_intake(Instant::now(), &mut send_reply);
-                    continue;
-                };
-                let mut publish = || {
-                    views.flush_with_input(
-                        &worker_handles,
-                        || !out_rx.is_empty() || !policy_wakeups.is_empty(),
-                        send_output,
-                    );
-                };
-                match received {
-                    Ok(bytes) => output::turn(
-                        bytes,
-                        &out_rx,
-                        &policy_wakeups,
-                        &worker_handles,
-                        Instant::now,
-                        |bytes, received_at| {
-                            let read_at = bytes.read_at();
-                            worker_handles.count_output(bytes.len());
-                            history.receive(received_at);
-                            flush.receive(bytes.len(), received_at);
-                            worker_handles.take_ready_output(
-                                Instant::now(),
-                                &mut send_reply,
-                                |send_reply| {
-                                    process_pane_vt_batch_and_publish(
-                                        &worker_handles,
-                                        bytes,
-                                        read_at,
-                                        &mut command_started,
-                                        &mut flush.sync_latch,
-                                        redraw_proxy.as_ref(),
-                                        send_reply,
-                                    );
-                                },
-                            );
-                            flush.after_batch(&worker_handles, Instant::now(), &mut publish);
-                        },
-                    ),
-                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
-                        // When: recv_timeout returns Timeout, flush any trailing pending redraw.
-                        flush.on_quiet(&worker_handles, Instant::now(), publish);
-                        worker_handles.settle_clipboard_intake(Instant::now(), &mut send_reply);
-                        history
-                            .on_quiet(&worker_handles.parser, Instant::now(), || out_rx.is_empty());
-                        #[cfg(windows)]
-                        if exit_probe.has_exited().unwrap_or(false) {
-                            // When: exit_probe reports the child exited on Windows, report it and stop polling.
-                            flush.on_disconnect(|| views.flush(&worker_handles, send_output));
-                            views.finish();
-                            report_pane_exit(redraw_proxy.as_ref(), &exit_probe, pane_id);
-                            break;
-                        }
-                    }
-                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
-                        // When: recv_timeout returns Disconnected, flush output and report exit.
-                        flush.on_disconnect(publish);
-                        views.finish();
-                        report_pane_exit(redraw_proxy.as_ref(), &exit_probe, pane_id);
-                        break;
-                    }
-                }
-            }
-        })
-        .expect("spawn pane VT loop");
-}
-
 /// The VT worker's flush decision: coalesce parsed output and send one output event per flush.
 pub(in crate::app) struct OutputFlush {
     /// The pane whose worker owns this decision.
@@ -734,6 +619,9 @@ mod commands;
 mod media_batch;
 #[path = "spawn_pane_snapshot.rs"]
 mod snapshot;
+#[path = "spawn_pane_worker.rs"]
+mod worker;
+pub(super) use worker::spawn_pane_workers;
 
 // Lock order: parser -> echo slot; then, one at a time after the parser releases: clipboard,
 // inline_images -> inline_media_charge, command_events.

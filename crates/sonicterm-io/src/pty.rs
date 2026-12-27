@@ -462,21 +462,16 @@ pub struct PtyHandle {
     pub out_rx: Receiver<Incoming>,
     /// Channel for bytes / control messages to send to the child.
     ///
-    /// **Private deliberately.** This is the raw bounded seam: sending on it
-    /// directly skips the message-size cap and blocks the calling thread when
-    /// the queue is full. Measured — typed refuses an oversized message, raw
-    /// accepts it; typed refuses a full queue, raw blocks on it.
-    ///
+    /// **Private deliberately.** Sending on it directly skips the message-size cap
+    /// and blocks the calling thread when the queue is full.
     /// Use [`PtyHandle::send_input_nonblocking`] for terminal input, or
     /// [`PtyHandle::reply_sender`] for a thread that forwards parser replies.
     in_tx: Sender<Outgoing>,
     /// Bytes currently waiting in `in_tx`, maintained exactly.
     ///
-    /// The queue holds `Vec<u8>` messages of any size up to the per-message
-    /// cap, so a slot count says nothing about bytes held. Incremented when a
-    /// message enters the queue and decremented when the writer thread takes
-    /// it out, both inside this crate — there is no consumer that could forget
-    /// to account for one.
+    /// Messages have any size up to the per-message cap, so a slot count says
+    /// nothing about bytes held. Added when a message enters the queue and
+    /// subtracted when the writer thread takes it out.
     queued_input_bytes: Arc<AtomicUsize>,
     writer_progress: Arc<PtyWriterProgress>,
     replies: PtyReplySender,
@@ -491,6 +486,7 @@ pub struct PtyHandle {
     shell_program_path: String,
     /// Live ring/payload totals for `out_rx`, maintained by the chunks in it.
     output_meter: Arc<QueuedOutputMeter>,
+    direct_output: DirectOutput,
     /// Pid and start token captured at spawn, while the child was unreaped.
     process_identity: Option<crate::proc_info::ProcessIdentity>,
 }
@@ -894,8 +890,12 @@ mod pty_reader;
 #[path = "pty_writer.rs"]
 mod pty_writer;
 
+#[path = "pty_direct_output.rs"]
+mod pty_direct_output;
 #[path = "pty_sensitive_reply.rs"]
 mod pty_sensitive_reply;
+use pty_direct_output::DirectOutput;
+pub use pty_direct_output::OutputTaker;
 
 #[path = "pty_shell.rs"]
 mod pty_shell;
@@ -909,7 +909,7 @@ use pty_input::{pty_input_channel, try_queue_pty_input};
 use pty_native::{cancel_io_within, cancel_owned_target};
 use pty_output::pty_output_channel;
 pub use pty_output::{
-    max_queued_output_ring_bytes, queued_output_bytes, queued_output_payload_bytes,
+    max_queued_output_ring_bytes, queued_output_bytes, queued_output_payload_bytes, PtyOutputProbe,
     PTY_READ_RING_BYTES,
 };
 #[cfg(test)]

@@ -112,6 +112,30 @@ pub fn queued_output_payload_bytes(handle: &PtyHandle) -> usize {
     handle.output_meter.payload_bytes.load(Ordering::Acquire)
 }
 
+/// Tells whether output that was read is still held somewhere: by the reader, in the queue or in a turn of the
+/// parser.
+#[derive(Debug, Clone)]
+pub struct PtyOutputProbe {
+    meter: Arc<QueuedOutputMeter>,
+}
+
+impl PtyOutputProbe {
+    /// Whether every byte read so far has been parsed and let go of.
+    // Ordering: `payload_bytes` uses `Acquire` to sample the atomic accounting value, not to guard payload data.
+    #[must_use]
+    pub fn is_drained(&self) -> bool {
+        self.meter.payload_bytes.load(Ordering::Acquire) == 0
+    }
+}
+
+impl PtyHandle {
+    /// A probe for this PTY's output, for a thread that does not own the handle.
+    #[must_use]
+    pub fn output_probe(&self) -> PtyOutputProbe {
+        PtyOutputProbe { meter: self.output_meter.clone() }
+    }
+}
+
 /// Reader ring size, and the granularity of [`queued_output_bytes`].
 ///
 /// The reader fills one allocation of this size and splits views out of it

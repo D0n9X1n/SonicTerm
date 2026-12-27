@@ -41,6 +41,7 @@ fn pump_script(
         cancel_rx,
         meter,
         if stamp_reads { ReadStamp::Returned } else { ReadStamp::Off },
+        DirectOutput::default(),
         after_read,
         || {},
     );
@@ -138,7 +139,14 @@ fn pumped_bytes(reader: impl Read + Send + 'static) -> Vec<u8> {
     let (tx, rx) = crossbeam_channel::unbounded();
     let (_cancel_tx, cancel_rx) = crossbeam_channel::bounded(1);
     let meter = Arc::new(QueuedOutputMeter::default());
-    let mut thread = spawn_reader_thread(Box::new(reader), tx, cancel_rx, meter, ReadStamp::Off);
+    let mut thread = spawn_reader_thread(
+        Box::new(reader),
+        tx,
+        cancel_rx,
+        meter,
+        ReadStamp::Off,
+        DirectOutput::default(),
+    );
     let chunks: Vec<PtyOutputChunk> = rx.iter().collect();
     thread.handle.take().expect("reader handle").join().expect("reader thread");
     chunks.iter().flat_map(|chunk| chunk.bytes().to_vec()).collect()
@@ -176,8 +184,14 @@ fn cancellation_ends_a_pump_that_keeps_being_interrupted() {
     let (tx, rx) = crossbeam_channel::unbounded();
     let (cancel_tx, cancel_rx) = crossbeam_channel::bounded(1);
     let meter = Arc::new(QueuedOutputMeter::default());
-    let mut thread =
-        spawn_reader_thread(Box::new(AlwaysInterrupted), tx, cancel_rx, meter, ReadStamp::Off);
+    let mut thread = spawn_reader_thread(
+        Box::new(AlwaysInterrupted),
+        tx,
+        cancel_rx,
+        meter,
+        ReadStamp::Off,
+        DirectOutput::default(),
+    );
     std::thread::sleep(Duration::from_millis(20));
     cancel_tx.send(()).expect("the pump is still running");
     let handle = thread.handle.take().expect("reader handle");
@@ -275,7 +289,14 @@ fn pump_probe(sizes: &[usize]) -> ProbeRun {
     let (tx, rx) = crossbeam_channel::unbounded();
     let (_cancel_tx, cancel_rx) = crossbeam_channel::bounded(1);
     let meter = Arc::new(QueuedOutputMeter::default());
-    let mut thread = spawn_reader_thread(Box::new(reader), tx, cancel_rx, meter, ReadStamp::Off);
+    let mut thread = spawn_reader_thread(
+        Box::new(reader),
+        tx,
+        cancel_rx,
+        meter,
+        ReadStamp::Off,
+        DirectOutput::default(),
+    );
     let chunks: Vec<PtyOutputChunk> = rx.iter().collect();
     thread.handle.take().expect("reader handle").join().expect("reader thread");
     let bytes = chunks.iter().flat_map(|chunk| chunk.bytes().to_vec()).collect();
@@ -405,6 +426,7 @@ fn a_freed_ring_is_reclaimed_in_place_and_charged_once() {
         cancel_rx,
         meter.clone(),
         ReadStamp::Off,
+        DirectOutput::default(),
         move || {
             sent_by_pump.fetch_add(1, Ordering::SeqCst);
         },
@@ -455,8 +477,14 @@ fn a_held_view_makes_the_refill_allocate_and_charge_a_second_ring() {
     let (tx, rx) = crossbeam_channel::unbounded();
     let (_cancel_tx, cancel_rx) = crossbeam_channel::bounded(1);
     let meter = Arc::new(QueuedOutputMeter::default());
-    let mut thread =
-        spawn_reader_thread(Box::new(reader), tx, cancel_rx, meter.clone(), ReadStamp::Off);
+    let mut thread = spawn_reader_thread(
+        Box::new(reader),
+        tx,
+        cancel_rx,
+        meter.clone(),
+        ReadStamp::Off,
+        DirectOutput::default(),
+    );
     // Every chunk is kept, so the first ring still has live views when the pump refills.
     let held: Vec<PtyOutputChunk> = rx.iter().collect();
     thread.handle.take().expect("reader handle").join().expect("reader thread");
@@ -473,4 +501,28 @@ fn a_held_view_makes_the_refill_allocate_and_charge_a_second_ring() {
     );
     held.clear();
     assert_eq!(meter.ring_bytes.load(Ordering::Relaxed), 0, "every ring is released");
+}
+
+/// Teardown cancels the reader's native read, and does so once. If that comes while the reader runs a turn of
+/// the parser, there is no read to cancel, so the reader must stop by itself instead of starting another.
+#[test]
+fn a_reader_cancelled_during_its_own_turn_starts_no_further_read() {
+    let returned_at = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let reader = ScriptedReader {
+        chunks: [&b"first"[..], b"second"].into_iter().collect(),
+        returned_at: returned_at.clone(),
+    };
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let (cancel_tx, cancel_rx) = crossbeam_channel::bounded(1);
+    let direct = DirectOutput::default();
+    direct.set(Box::new(move |_, _| {
+        cancel_tx.try_send(()).expect("teardown cancels once");
+        None
+    }));
+    let meter = Arc::new(QueuedOutputMeter::default());
+    let mut thread =
+        spawn_reader_thread(Box::new(reader), tx, cancel_rx, meter, ReadStamp::Off, direct);
+    thread.handle.take().expect("reader handle").join().expect("reader thread");
+    assert_eq!(returned_at.lock().len(), 1, "only the first read ran");
+    assert!(rx.try_recv().is_err());
 }

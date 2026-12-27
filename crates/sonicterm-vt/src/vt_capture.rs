@@ -376,6 +376,13 @@ impl Parser {
             + usize::from(self.performer.dcs_capture.is_some())
             + usize::from(matches!(self.raw_osc, Some(RawOsc::Iterm2 { .. })))
     }
+
+    /// Whether an image or an OSC payload, such as a clipboard packet, is still arriving. A few more bytes can
+    /// complete it, and then the caller decodes all of it.
+    #[must_use]
+    pub fn payload_open(&self) -> bool {
+        self.raw_osc.is_some() || self.live_capture_count() > 0
+    }
 }
 
 #[cfg(test)]

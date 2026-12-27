@@ -165,6 +165,12 @@ impl PaneVtHandles {
         }
     }
 
+    /// Whether a clipboard write is open, which the next packet may complete whatever its own size.
+    pub(in crate::app) fn clipboard_open(&self) -> bool {
+        self.clipboard.borrow().deadline().is_some()
+            || self.kitty_clipboard.borrow().deadline().is_some()
+    }
+
     /// Finish an open OSC 5522 write whose deadline passed (`EBUSY`) or whose policy is now `deny`
     /// (`EPERM`), sending its status through `send_reply`; runs on every worker wake.
     pub(in crate::app) fn service_kitty_clipboard(
