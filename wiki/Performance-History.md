@@ -2,9 +2,8 @@
 
 [简体中文](Performance-History-zh-CN)
 
-How fast SonicTerm is next to other terminals: Windows Terminal on a GitHub-hosted Windows machine,
-and three terminals on a GitHub-hosted Mac. On each machine every terminal got the same bytes, the same
-grid and the same font.
+How fast SonicTerm is next to other terminals: three on a GitHub-hosted Windows machine and three on a
+GitHub-hosted Mac. On each machine every terminal got the same bytes, the same grid and the same font.
 
 ## Results
 
@@ -13,31 +12,33 @@ table only, because the machines differ.
 
 ### On Windows, without a GPU
 
-| | SonicTerm 1.6.5 | Windows Terminal 1.25 |
-| --- | ---: | ---: |
-| Start to program running (ms) | 🟢 **190** (185–359) | 356 (333–422) |
-| Idle query reply, p50 (ms) | 0.227 (0.223–0.238) | 🟢 **0.21** (0.199–0.212) |
-| Idle query reply, p99 (ms) | 🟢 **0.409** (0.386–0.461) | 0.424 (0.32–0.64) |
-| Output speed, plain (MiB/s) | 🟢 **118** (113–124) | 107 (87.8–115) |
-| Output speed, color (MiB/s) | 🟢 **53.8** (40.1–56.2) | 40.4 (29.3–42.8) |
-| Output speed, unicode (MiB/s) | 🟢 **104** (78–117) | 102 (70.9–107) |
-| Output speed, wrapped (MiB/s) | 🟢 **196** (184–201) | 194 (182–210) |
-| Output speed, screen (MiB/s) | 🟢 **105** (74.2–109) | 86.7 (64.6–96.5) |
-| CPU per MiB of output (ms) | 🟢 **11.1** (8.77–14.6) | 18.8 (18.1–22.2) |
-| Idle CPU (%) | 🟢 **0** (0–0.0781) | 4.3 (3.9–5) |
-| Memory after the run (MiB) | 24.5 (23.3–35.4) | 🟢 **24.5** (24.3–26.5) |
-| Lifetime peak memory (MiB) | 42 (35.4–44.6) | 🟢 **26.2** (25.7–26.7) |
+| | SonicTerm 1.6.5 | Windows Terminal 1.25 | WezTerm 20240203 | Rio 0.6.0 |
+| --- | ---: | ---: | ---: | ---: |
+| Start to program running (ms) | 🟢 **184** (179–328) | 357 (347–401) | 330 (301–336) | 322 (312–514) |
+| Idle query reply, p50 (ms) | 0.228 (0.22–0.242) | 🟢 **0.21** (0.196–0.226) | 0.26 (0.23–0.297) | 0.78 (0.259–4.82) |
+| Idle query reply, p99 (ms) | 0.476 (0.283–0.689) | 🟢 **0.361** (0.301–0.505) | 21.6 (20.3–24) | 12.1 (11.9–12.3) |
+| Output speed, plain (MiB/s) | 🟢 **130** (125–137) | 118 (98.8–124) | 1.32 (1.25–1.37) | 70.2 (57.3–93.9) |
+| Output speed, color (MiB/s) | 🟢 **62.2** (59.6–64.2) | 45.8 (42.1–46.8) | 1.53 (1.4–1.62) | 29.7 (24.5–39) |
+| Output speed, unicode (MiB/s) | 🟢 **118** (101–124) | 115 (101–119) | 1.62 (1.54–1.66) | 58.7 (50.5–113) |
+| Output speed, wrapped (MiB/s) | 🟢 **214** (208–222) | 212 (186–223) | 1.89 (1.78–2) | 124 (69.9–236) |
+| Output speed, screen (MiB/s) | 🟢 **119** (112–124) | 100 (86.3–109) | 4.59 (4.3–4.81) | 55.3 (40.2–118) |
+| CPU per MiB of output (ms) | 🟢 **10** (8.96–11.3) | 17.3 (16.4–18.1) | 1,935 (1,859–1,953) | 48 (29.2–60.4) |
+| Idle CPU (%) | 🟢 **0** (0–0.0781) | 4.18 (3.67–4.53) | 1.64 (1.33–1.88) | 0.664 (0.312–0.781) |
+| Memory after the run (MiB) | 24.6 (22.6–36.4) | 🟢 **24.4** (24.2–25.9) | 469 (454–483) | 364 (362–365) |
+| Lifetime peak memory (MiB) | 41.7 (35.3–44.5) | 🟢 **26.3** (25.7–28.4) | 482 (476–487) | 373 (372–373) |
 
-**SonicTerm is ahead in 9 of the 12 rows.** It starts a program in about half the time, prints colored
-output 33% and full screens 22% faster, and uses less CPU both while printing and while idle.
+**SonicTerm is best in 8 of the 12 rows.** It starts a program in little more than half the time of the
+next terminal, prints fastest in all five cases, and uses the least CPU both while printing and while idle.
 
-- **Close rows:** wrapped and Unicode output, the slowest answers and memory after the run are level: the
-  ranges overlap and the medians differ by less than 4%.
-- **Ranges:** a single slow run widens a range. Of the rows SonicTerm leads, only the two CPU rows have
-  ranges that do not meet.
-- **Typical answers:** Windows Terminal is ahead by 0.02 ms.
+- **Close rows:** Unicode and wrapped output, and memory after the run, are level with Windows Terminal: the
+  ranges overlap and the medians differ by less than 3%.
+- **Ranges:** a single slow run widens a range. Plain and colored output and the two CPU rows are the
+  rows SonicTerm leads in which its range meets no other.
+- **Answers:** Windows Terminal is ahead by 0.02 ms at p50 and 0.11 ms at p99.
 - **Peak memory:** Windows Terminal is clearly ahead. During sustained colored output, packing
   history can fall behind, and until it catches up those rows take more room.
+- **WezTerm and Rio:** here the processor stands in for the missing GPU, which is a likely reason for their
+  low output speed. These numbers do not show how they do on a computer with a GPU.
 
 ### On a Mac
 
@@ -106,8 +107,10 @@ five cases, uses the least CPU for it, and gives the quickest typical answer.
 - **Runs:** 10 rounds in one session on each machine. Every terminal ran once in each round, and the
   order rotated. SonicTerm is the published release and the others are their official builds. A run
   counts only if the grid never changed and every question was answered; all did.
-- **Drawing:** WezTerm drew through Metal instead of its default, OpenGL. A hosted Mac has no accelerated
-  OpenGL, and kitty, which draws with nothing else, was left out.
+- **Drawing on the Mac:** WezTerm drew through Metal instead of its default, OpenGL. A hosted Mac has no
+  accelerated OpenGL, and kitty, which draws with nothing else, was left out.
+- **Drawing on Windows:** every terminal drew in software. WezTerm used WebGpu instead of its default,
+  because the machine has only an old OpenGL. Alacritty as released needs a newer one and was left out.
 - **CPU and memory:** the terminal's own process, without helper processes or the window server.
 
 [Development and Release](Development-and-Release#comparing-with-other-terminals) has the commands
