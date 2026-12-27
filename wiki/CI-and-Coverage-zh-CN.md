@@ -15,8 +15,8 @@ SHA 区分的 group，且不会在运行中被取消，因此后续合并不能�
 重跑通过的失败属于偶发，pull request 记录两次结果。只有能复现、且原因追溯到代码缺陷的失败才修复并提
 issue；仅因 runner 负载或时序失败的测试不算代码缺陷。
 
-`.github/workflows/perf.yml`（`Performance comparison`）单独运行，且不是必需的 job。给 pull request 添加 `perf` 标签会启动它；
-push 从不启动它。它在从运行创建起的 25 分钟内（包含排队时间），在 GitHub 托管的 macOS 与 Windows runner 上给出 merge base 与
+`.github/workflows/perf.yml`（`Performance comparison`）单独运行，且不是必需的 job。只有给 pull request 添加 `perf` 标签才会启动它；
+push 或版本 tag 从不启动它。它在从运行创建起的 25 分钟内（包含排队时间），在 GitHub 托管的 macOS 与 Windows runner 上给出 merge base 与
 head 的前后对比表，两个平台都运行帧计数器组。`plan` 只解析一次 base 与 head，并从 `scripts/perf-shards.json` 输出两个矩阵。
 每个对比 job 在自己的 runner 上构建两个 ref，并传入 `--require-base`，因此无法构建或测量的 base 会让该 job 失败。
 
@@ -25,8 +25,11 @@ head 的前后对比表，两个平台都运行帧计数器组。`plan` 只解�
 job 在确切 head 上那次符合条件的运行中的 SUCCESS，按 run id 读取，绝不只按检查名称读取；被取代的运行从不算作成功。各变体、job
 布局与 concurrency 详见[开发与发布](Development-and-Release-zh-CN#ci-能测量什么)。
 
-`.github/workflows/terminal-comparison.yml`（`Terminal comparison`）将已发布的版本与其他终端对比。它只能由人启动，从不作为
-pull request 证据（见[与其他终端对比](Development-and-Release-zh-CN#与其他终端对比)）。
+`.github/workflows/terminal-comparison.yml`（`Terminal comparison`）将 SonicTerm 与其他终端对比。Release workflow 对每个
+版本 tag 都用该 tag 构建的安装包运行它，只有 SonicTerm 在 macOS 与 Windows 上都领先才发布（见
+[发布流程](Release-Process-zh-CN#与其他终端对比)）。人也可以为已发布的版本启动它（见
+[与其他终端对比](Development-and-Release-zh-CN#与其他终端对比)）。pull request 或 push 从不启动它，它也从不作为
+pull request 证据。
 
 只要任一必需的 pull-request job 仍在排队、运行、缺失、被取消、意外跳过或失败，就绝不能
 合并，也不能启用 auto-merge。macOS、Windows 与 Ubuntu job 必须都在完全相同的已审核 head

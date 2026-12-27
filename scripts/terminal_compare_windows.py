@@ -179,7 +179,7 @@ def download(url, archive):
 
 
 def release_pin(tag, sha256):
-    """The pin of a published SonicTerm release's MSI."""
+    """The pin of a SonicTerm version's MSI."""
     core.check_release(tag, sha256, "MSI")
     return {"version": tag, "sha256": sha256, "app": EXECUTABLES["SonicTerm"],
             "url": f"{core.RELEASES}/{tag}/SonicTerm-{tag}-windows-x86_64.msi"}

@@ -629,10 +629,30 @@ jobs:
             dist/linux-x86_64-deb.asset.json
           if-no-files-found: error
 
+  # The exact files that would be published, next to other terminals. A comparison SonicTerm does not
+  # lead fails its job, and then nothing is published.
+  compare-macos:
+    name: Compare the macOS package
+    needs: [build-mac-aarch64]
+    uses: ./.github/workflows/terminal-comparison.yml
+    with:
+      release: ${{ github.ref_name }}
+      system: macos
+      package: macos-packaged-aarch64
+
+  compare-windows:
+    name: Compare the Windows package
+    needs: [build-windows]
+    uses: ./.github/workflows/terminal-comparison.yml
+    with:
+      release: ${{ github.ref_name }}
+      system: windows
+      package: release-assets-windows
+
   publish:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
-    needs: [package-mac, build-windows, package-linux]
+    needs: [package-mac, build-windows, package-linux, compare-macos, compare-windows]
     # The single write boundary of the release: it uploads the consolidated,
     # checksum-validated asset set. Every job that produced those bytes ran
     # with a read-only token, so this is the only step that can publish them.

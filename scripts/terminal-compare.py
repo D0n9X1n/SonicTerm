@@ -4,7 +4,8 @@
 `fetch` downloads the pinned builds in `terminal-compare.json` and unpacks them into a folder; nothing
 is installed. `run` opens each terminal in turn with the same grid, font and requested history, runs
 `probe` inside it, and records the terminal's own CPU time and memory from outside. `report` turns the
-records into a Markdown table. A block is one run of every terminal; the order rotates from block to
+records into a Markdown table, and with `--require-lead` fails unless SonicTerm is best in the most
+rows. A block is one run of every terminal; the order rotates from block to
 block, so no terminal always goes first. The first word of an app's name says which terminal it is, so
 two builds of one can run together, as `SonicTerm` and `SonicTerm candidate`.
 
@@ -309,7 +310,7 @@ def unpack(archive, app, target):
 
 def check_release(tag, sha256, archive):
     """Refuse a release that is not named exactly, or without the hash its download must have."""
-    if not re.fullmatch(r"v\d+\.\d+\.\d+", tag) or not re.fullmatch(r"[0-9a-f]{64}", sha256 or ""):
+    if not re.fullmatch(r"v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?", tag) or not re.fullmatch(r"[0-9a-f]{64}", sha256 or ""):
         raise Failed(f"a release needs a tag such as v1.6.3 and the SHA-256 of its {archive}")
 
 
@@ -318,24 +319,46 @@ def target_of(into, name):
 
 
 def release_pin(tag, sha256):
-    """The pin of a published SonicTerm release's Apple Silicon DMG."""
+    """The pin of a SonicTerm version's Apple Silicon DMG."""
     check_release(tag, sha256, "Apple Silicon DMG")
     return {"version": tag, "sha256": sha256, "app": "SonicTerm.app",
             "url": f"{RELEASES}/{tag}/SonicTerm-{tag}-mac-aarch64.dmg"}
 
 
+def recorded_sha256(folder, tag):
+    """The SHA-256 that the build of version `tag` recorded beside the package it left in `folder`."""
+    records = list(folder.glob("*.asset.json"))
+    if len(records) != 1:
+        raise Failed(f"{folder} holds {len(records)} build records (*.asset.json), not one")
+    record = json.loads(records[0].read_text(encoding="utf-8"))
+    if record.get("tag") != tag:
+        raise Failed(f"{records[0].name} is a record of {record.get('tag')}, not of {tag}")
+    return record.get("asset", {}).get("sha256")
+
+
 def fetch(args):
-    """Download each pinned build, refuse one whose bytes changed, and unpack its app."""
-    pins = json.loads(host().PINS.read_text())
+    """Get each pinned build, refuse one whose bytes changed, and unpack its app. SonicTerm's package comes
+    from its published release, or from the folder `args.package`, which then also states its hash."""
+    pins, packages = json.loads(host().PINS.read_text()), {}
+    if args.package and not args.release:
+        raise Failed("--package needs --release, the version of that package")
     if args.release:
-        pins["SonicTerm"] = host().release_pin(args.release, args.release_sha256)
+        sha256 = recorded_sha256(args.package, args.release) if args.package else args.release_sha256
+        pin = pins["SonicTerm"] = host().release_pin(args.release, sha256)
+        if args.package:
+            packages["SonicTerm"] = args.package / Path(pin["url"]).name
+            if not packages["SonicTerm"].is_file():
+                raise Failed(f"{args.package} has no {packages['SonicTerm'].name}")
     if args.into.exists() and any(args.into.iterdir()):
         raise Failed(f"{args.into} is not empty; an older build there could be measured instead")
     args.into.mkdir(parents=True, exist_ok=True)
     for name, pin in pins.items():
         with tempfile.TemporaryDirectory(prefix="terminal-fetch-") as folder:
             archive = Path(folder, Path(pin["url"]).name)
-            host().download(pin["url"], archive)
+            if name in packages:
+                shutil.copyfile(packages[name], archive)
+            else:
+                host().download(pin["url"], archive)
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             if digest != pin["sha256"]:
                 raise Failed(f"{name}: expected SHA-256 {pin['sha256']}, got {digest}")
@@ -768,6 +791,27 @@ def shared_blocks(data):
     return {block for block, names in finished.items() if names == set(data["terminals"])}
 
 
+def require_lead(rows):
+    """Print how many rows each terminal is best in and where SonicTerm is not, and refuse the comparison
+    unless SonicTerm is best in more rows than every other terminal. `rows` maps a label to each terminal's
+    median and to the terminals with the best one. Terminals that share the best median all count, as in
+    the table."""
+    names = list(next(iter(rows.values()))[0])
+    if "SonicTerm" not in names or len(names) < 2:
+        raise Failed("a lead needs SonicTerm and another terminal")
+    counts = {name: sum(name in best for _, best in rows.values()) for name in names}
+    print(f"\nBest rows out of {len(rows)}: " + ", ".join(f"{name} {count}" for name, count in counts.items()) + ".")
+    for label, (medians, best) in rows.items():
+        if "SonicTerm" not in best:
+            print(f"- {label}: SonicTerm {medians['SonicTerm']:.3g}, "
+                  + " and ".join(f"{name} {medians[name]:.3g}" for name in best))
+    ahead = [name for name in names if name != "SonicTerm" and counts[name] >= counts["SonicTerm"]]
+    if ahead:
+        print(f"\n**SonicTerm does not lead:** it must be best in more rows than {' and '.join(ahead)}.")
+        raise Failed("SonicTerm does not lead")
+    print("\n**SonicTerm leads.**")
+
+
 def report(args):
     data = json.loads(args.file.read_text())
     versions = check_document(data)
@@ -797,9 +841,11 @@ def report(args):
     if shared:
         print("| | " + " | ".join(f"{name} {versions[name]}" for name in names) + " |")
         print("|---" * (len(names) + 1) + "|")
+    rows = {}
     for (label, smaller), values in groups.items():
         medians = {name: statistics.median(numbers) for name, numbers in values.items()}
         best = (min if smaller else max)(medians.values())
+        rows[label] = medians, [name for name in names if medians[name] == best]
         cells = []
         for name in names:
             text = f"{medians[name]:.3g}"
@@ -826,6 +872,10 @@ def report(args):
         raise Failed("no valid run of " + ", ".join(absent))
     if not shared:
         raise Failed("no block has a valid run of every terminal")
+    if args.require_lead:
+        if 2 * len(shared) <= data["blocks"]:
+            raise Failed(f"only {len(shared)} of {data['blocks']} blocks count, too few to show a lead")
+        require_lead(rows)
 
 
 def at_least(least):
@@ -872,10 +922,16 @@ def main():
     outside.add_argument("--timeout-s", type=positive, default=180.0)
     pinned = commands.add_parser("fetch", help="download and unpack the pinned terminals")
     pinned.add_argument("--into", type=Path, required=True)
-    pinned.add_argument("--release", metavar="TAG", help="also fetch this SonicTerm release")
-    pinned.add_argument("--release-sha256", metavar="HASH", help="the hash its Apple Silicon DMG, or on Windows its MSI, must have")
+    pinned.add_argument("--release", metavar="TAG", help="also fetch this SonicTerm version")
+    source = pinned.add_mutually_exclusive_group()
+    source.add_argument("--package", type=Path, metavar="FOLDER",
+                        help="take that version from this folder instead of its published release; the folder holds "
+                             "the package and the *.asset.json in which its build recorded the hash")
+    source.add_argument("--release-sha256", metavar="HASH", help="the hash its Apple Silicon DMG, or on Windows its MSI, must have")
     table = commands.add_parser("report", help="print the Markdown table of a `run` file")
     table.add_argument("file", type=Path)
+    table.add_argument("--require-lead", action="store_true",
+                       help="fail unless SonicTerm is best in more rows than every other terminal")
     args = parser.parse_args()
     try:
         {"probe": probe, "run": run, "report": report, "fetch": fetch}[args.command](args)

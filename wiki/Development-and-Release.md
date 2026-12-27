@@ -49,7 +49,7 @@ python3 scripts/local-gate.py
 | `window-owner` | `bash scripts/check-window-owner-registration.sh` | macOS, Windows, Linux | `local` | `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `workflow-supply-chain` | `bash scripts/check-workflow-supply-chain.sh` | macOS, Windows, Linux | `local` | `rust`, `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `macos-gate-custody` | `python3 scripts/local-gate_tests.py RunnerTests.test_a_zombie_only_group_kill_is_refused_on_macos_and_the_step_is_still_reaped` | macOS | `local` | `bash` | `macos-core` |
-| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/terminal-comparison.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
+| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/release.yml .github/workflows/terminal-comparison.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
 | `native-dependency-delta` | `python3 scripts/native-dependency-delta.py --with-tests` | macOS, Windows, Linux | `local` | `python`, `network` | `tooling` |
 | `cargo-deny` | `cargo deny --locked check` | macOS, Windows, Linux | `local` | `rust`, `cargo-deny` | `linux-core` |
 | `workspace-crates` | `bash scripts/check-workspace-crates.sh` | macOS, Windows, Linux | `local` | `rust`, `native`, `bash` | `macos-core`, `windows-tests-workspace`, `linux-core` |
@@ -156,7 +156,9 @@ WezTerm on one Mac. `fetch` downloads the builds pinned in
 `scripts/terminal-compare.json`, refuses one whose SHA-256 differs, and unpacks them
 into an empty folder without installing them. `run` opens each terminal in turn with the
 same grid, font and requested history and runs a small program in it. The order rotates
-from round to round. `report` prints a Markdown table of medians and ranges.
+from round to round. `report` prints a Markdown table of medians and ranges. With `--require-lead` it
+also counts the best rows of each terminal, lists the rows SonicTerm lost, and fails unless SonicTerm
+has more best rows than every other terminal.
 
 ```bash
 python3 scripts/terminal-compare.py fetch --into /tmp/terminals
@@ -180,7 +182,13 @@ the common grid and the font's own line height, which is what the others use. v1
 starts its program as their shell, with settings that open the common grid, and the report names them.
 
 The `Terminal comparison` workflow (`.github/workflows/terminal-comparison.yml`) runs the
-same steps for a published release on a GitHub-hosted Mac. Only a person starts it:
+same steps on GitHub-hosted machines and always requires the lead. The Release workflow calls it for every
+version tag, before anything is published
+([Release Process](Release-Process#comparison-with-other-terminals)). There `fetch --package <folder>`
+takes the package from the folder its build filled, and the hash from the `*.asset.json` record beside it.
+README and the [Performance](Performance-History) page show the numbers of the release's own run.
+
+A person can also start it for a published release, here on a Mac:
 
 ```bash
 gh workflow run terminal-comparison.yml -f release=v<version> -f sha256=<hash> -f blocks=10

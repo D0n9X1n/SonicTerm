@@ -118,7 +118,8 @@ STEPS = (
                               "RunnerTests.test_a_zombie_only_group_kill_is_refused_on_macos_and_the_step_is_still_reaped"),
          ("macos",), 60, "local", ("bash",), ("macos-core",)),
     gate_model.Step("workflow-syntax", ("actionlint", "-shellcheck=", "-pyflakes=", ".github/workflows/ci.yml",
-                             ".github/workflows/perf.yml", ".github/workflows/terminal-comparison.yml"),
+                             ".github/workflows/perf.yml", ".github/workflows/release.yml",
+                             ".github/workflows/terminal-comparison.yml"),
          gate_model.HOSTS, 60, "local", ("actionlint",), ("tooling",)),
     # The vendored trees' delta from their pinned archives is platform independent, so CI runs it once, in
     # tooling; it downloads those archives, so it needs the network as cargo-deny does.

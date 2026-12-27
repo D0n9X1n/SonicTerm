@@ -22,7 +22,7 @@ reproduces and is traced to a defect in the code gets a fix and an issue; a test
 that fails only from a runner's load or timing is not one.
 
 `.github/workflows/perf.yml` (`Performance comparison`) runs separately and is
-not a required job. Adding `perf` to a pull request starts it; a push never does.
+not a required job. Only adding `perf` to a pull request starts it; a push or a version tag never does.
 It gives a before/after table of the merge base and the head within 25 minutes of
 the run's creation, queue included, on GitHub-hosted macOS and Windows runners,
 with frame counters on both. `plan` resolves the base and head once and emits the
@@ -39,10 +39,13 @@ superseded run is never counted as success. [Development and
 Release](Development-and-Release#what-ci-measures) describes the variants, the job
 layout and the concurrency.
 
-`.github/workflows/terminal-comparison.yml` (`Terminal comparison`) compares a
-published release with other terminals. Only a person starts it, and it is never
-pull-request evidence ([Comparing with other
-terminals](Development-and-Release#comparing-with-other-terminals)).
+`.github/workflows/terminal-comparison.yml` (`Terminal comparison`) compares
+SonicTerm with other terminals. The Release workflow runs it for every version tag, on
+the packages that tag built, and publishes only when SonicTerm leads on macOS and on
+Windows ([Release Process](Release-Process#comparison-with-other-terminals)). A person
+can also start it for a published release ([Comparing with other
+terminals](Development-and-Release#comparing-with-other-terminals)). A pull request or a
+push never starts it, and it is never pull-request evidence.
 
 Never merge or enable auto-merge while a required pull-request job is queued,
 in progress, missing, cancelled, unexpectedly skipped, or failed. The macOS,

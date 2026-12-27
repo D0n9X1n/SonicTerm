@@ -32,6 +32,10 @@ flowchart TD
     dmg["collect and verify two DMGs"]
     msi["build, validate, and register x64 MSI"]
     linux["build, validate, smoke, and register deb + tar.gz"]
+    cmpmac["compare the aarch64 DMG with other terminals<br/>on a hosted Mac"]
+    cmpwin["compare the MSI with Windows Terminal<br/>on hosted Windows"]
+    leads{"SonicTerm leads on both?"}
+    stop["nothing is published"]
     manifest["consolidate fragments<br/>verify five required tuples and hashes"]
     notes["generate manifest-driven notes"]
     publish["publish exact validated paths"]
@@ -43,13 +47,17 @@ flowchart TD
     validate --> linux
     macx --> dmg
     maca --> dmg
+    maca --> cmpmac --> leads
+    msi --> cmpwin --> leads
+    leads -- no --> stop
+    leads -- yes --> manifest
     dmg --> manifest
     msi --> manifest
     linux --> manifest
     manifest --> notes --> publish
 ```
 
-All three packaging chains block publication. Each macOS architecture and the
+All three packaging chains and both comparisons block publication. Each macOS architecture and the
 Windows release job run the exact built shipping binary's native smoke, in the
 default, `frame-validation` and `device-recovery` scenarios, before its artifact can advance;
 Windows does not rerun the GDI test because the release
@@ -60,6 +68,37 @@ Release Rust target builds are cache-independent, so tag-specific cache entries
 cannot displace the bounded CI dependency caches. The Linux chain runs default,
 frame-validation and device-recovery package smokes on X11 and Wayland in separate
 steps with native process deadlines before its artifacts can reach publication.
+
+### Comparison with other terminals
+
+Every version is compared with other terminals before it is published. The `compare-macos` and
+`compare-windows` jobs call `.github/workflows/terminal-comparison.yml`. Each takes the package its
+build job uploaded in the same run, refuses it unless its SHA-256 is the one the build recorded, and
+measures ten rounds:
+
+| Job | Package | Other terminals |
+| --- | --- | --- |
+| `compare-macos` | the `mac-aarch64` DMG | Ghostty, Alacritty and WezTerm on a hosted Mac |
+| `compare-windows` | the MSI | Windows Terminal on a hosted Windows machine without a GPU |
+
+SonicTerm leads on a system when it has the best median in more rows than every other terminal there.
+A shared best median counts for each terminal that has it. A tie for the most rows fails, and so does a
+comparison in which a terminal has no valid run, or in which half the rounds or fewer count. If SonicTerm does not lead on both systems, `publish`
+is skipped and nothing is published.
+
+The job summary shows the table, the count of best rows and each row SonicTerm lost, whether the job
+passes or fails. The raw results stay with the run as `terminal-comparison-<system>-<tag>-<attempt>`.
+
+Hosted machines vary, so rerun a failed comparison once. The same packages are measured again, and
+publishing continues when it passes:
+
+```sh
+gh run rerun <run-id> --failed
+```
+
+The workflow never repeats a comparison by itself. If it fails again, fix the cause and release under a
+new version. [Development and Release](Development-and-Release#comparing-with-other-terminals)
+describes what the comparison measures and how to start one by hand.
 
 ### Published assets
 
@@ -174,4 +213,6 @@ Before pushing a tag:
   panes, tab tear-out and child cleanup, and inspect adapter logs where relevant.
 
 After pushing, verify every release job and the exact uploaded assets and
-checksums. A local package build is not publication.
+checksums. A local package build is not publication. Then update README and the
+[Performance](Performance-History) page, in both languages, from the comparison tables of that release
+run.
