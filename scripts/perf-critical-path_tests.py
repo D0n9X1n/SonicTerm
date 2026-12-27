@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Contracts of the performance comparison's critical-path accounting, driven by recorded and synthetic runs.
+"""Contracts of the performance comparison's critical-path accounting, driven by synthetic runs.
 
-No test calls GitHub: the recorded fixture run (two attempts, its Windows S9-S10 shard rerun) is a
-fixture copied from `gh api`, with steps kept for the jobs its critical paths use, and every other run
-is built here.
+No test calls GitHub: every run is built here. The recorded run keeps a real rerun's job times: two attempts, the
+second rerunning one Windows shard.
 """
 
 from __future__ import annotations
@@ -30,15 +29,12 @@ accounting = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = accounting
 SPEC.loader.exec_module(accounting)
 
-FIXTURE = Path(__file__).with_name("perf-critical-path_fixture.json")
 # Synthetic runs start here; every synthetic time below is seconds after it.
 ORIGIN_S = calendar.timegm((2026, 10, 3, 12, 0, 0))
 RUN_ID = 99
 SHA = "c" * 40
-PRODUCER = "macOS perf binaries (base and head)"
 PLAN = "Plan the comparison"
 RESULT = "Performance comparison result"
-LINUX = "Linux before/after comparison (full-software)"
 
 
 def stamp(offset_s):
@@ -81,39 +77,54 @@ def artifact(name, created):
     return {"id": abs(hash(name)) % 10_000_000, "name": name, "created_at": stamp(created), "size_in_bytes": 1}
 
 
+# The recorded run's shards: each one's start and finish in attempt 1, in seconds after the run's creation.
+RECORDED_JOBS = {
+    "Windows before/after comparison (S2-S10sync)": (11, 1213), "macOS before/after comparison (S7)": (22, 1269),
+    "macOS before/after comparison (S4-S5-S11)": (23, 688), "macOS before/after comparison (S9-S10)": (23, 911),
+    "Windows before/after comparison (S7)": (13, 1412), "Windows before/after comparison (S9-S10)": (12, 921),
+    "macOS before/after comparison (S1-S3-S6-S8-S12)": (24, 943),
+    "Windows before/after comparison (S4-S5-S11)": (13, 1134),
+    "Windows before/after comparison (S1-S3-S6-S8-S12)": (12, 1343),
+    "macOS before/after comparison (S2-S10sync)": (20, 1183)}
+RERUN_JOB = "Windows before/after comparison (S9-S10)"
+
+
+def compared_steps(started, completed):
+    """A shard that spent its whole time comparing."""
+    return [step("Compare the base and the head", started, completed, 1)]
+
+
 def recorded():
-    """A fresh copy of the recorded two-attempt run."""
-    return json.loads(FIXTURE.read_text(encoding="utf-8"))
+    """Two attempts: the first ran every shard, the second only RERUN_JOB, inheriting the others' rows."""
+    first = [job(name, 0, started, completed, steps=compared_steps(started, completed))
+             for name, (started, completed) in RECORDED_JOBS.items()]
+    record = synthetic(first, 1413)
+    record["attempts"]["2"] = dict(record["attempts"]["1"], run_attempt=2, run_started_at=stamp(1461),
+                                   updated_at=stamp(2524))
+    record["jobs"]["2"] = [job(RERUN_JOB, 1463, 1467, 2523, attempt=2, steps=compared_steps(1467, 2523))]
+    record["jobs"]["2"] += [dict(copy.deepcopy(row), id=row["id"] + 1000, run_attempt=2, created_at=stamp(1463))
+                            for row in first if row["name"] != RERUN_JOB]
+    return record
 
 
 def no_timing(name):
-    """A historical run never reads timing.json; reaching this fails the test."""
+    """These runs keep no artifact; reaching this fails the test."""
     raise AssertionError(f"read timing.json of {name}")
 
 
 def three_attempts():
     """The recorded run plus a synthetic attempt 3 that reruns macOS S7 alone.
 
-    Attempt 3 starts at 12:00:00 and ends at 12:20:00; S7 runs 12:00:05-12:18:40 on a new runner. The
-    other nine rows are copied with new ids, attempt 3 and creation 12:00:02, keeping their executed
-    origin's times, runner and steps, as GitHub lists them.
+    The other nine rows are copied with new ids and a new creation time, keeping their executed origin's times,
+    runner and steps, as GitHub lists them.
     """
     record = recorded()
-    attempt = dict(record["attempts"]["2"], run_attempt=3, created_at="2026-10-03T12:00:01Z",
-                   run_started_at="2026-10-03T12:00:00Z", updated_at="2026-10-03T12:20:00Z")
-    record["attempts"]["3"] = attempt
-    record["run"].update(run_attempt=3, run_started_at=attempt["run_started_at"], updated_at=attempt["updated_at"])
-    rows = []
-    for row in record["jobs"]["2"]:
-        copied = dict(copy.deepcopy(row), id=row["id"] + 1_000_000, run_attempt=3, created_at="2026-10-03T12:00:02Z")
-        if row["name"] == "macOS before/after comparison (S7)":
-            copied.update(started_at="2026-10-03T12:00:05Z", completed_at="2026-10-03T12:18:40Z", runner_id=1000099,
-                          steps=[{"name": "Set up job", "status": "completed", "conclusion": "success", "number": 1,
-                                  "started_at": "2026-10-03T12:00:05Z", "completed_at": "2026-10-03T12:18:40Z"}])
-        rows.append(copied)
-    record["jobs"]["3"] = rows
-    record["artifacts"].append({"id": 1, "name": "perf-comparison-1569-0e83fc0993bfcb2c4add474c5850484d08d1a8ce-macOS-S7",
-                                "created_at": "2026-10-03T12:18:30Z", "size_in_bytes": 1})
+    record["attempts"]["3"] = dict(record["attempts"]["2"], run_attempt=3, run_started_at=stamp(3801),
+                                   updated_at=stamp(5001))
+    name = "macOS before/after comparison (S7)"
+    record["jobs"]["3"] = [job(name, 3803, 3806, 4921, attempt=3, steps=compared_steps(3806, 4921))]
+    record["jobs"]["3"] += [dict(copy.deepcopy(row), id=row["id"] + 1000, run_attempt=3, created_at=stamp(3803))
+                            for row in record["jobs"]["2"] if row["name"] != name]
     return record
 
 
@@ -158,16 +169,6 @@ class PathAccountingTests(unittest.TestCase):
         with self.assertRaisesRegex(accounting.AccountingError, "runner_queue"):
             self.two_needs(result_started=90)
 
-    def test_delayed_producer_is_producer_queue_not_consumer_queue(self):
-        # A producer that waited 300 s for a runner shows that wait; the shard queued only after it finished.
-        rows = [job(PRODUCER, 0, 300, 600), job("macOS before/after comparison (S7)", 0, 610, 1000),
-                job(RESULT, 0, 1005, 1010)]
-        path = accounting.account(synthetic(rows, 1011), no_timing).attempts[0].critical
-        self.assertEqual(path.names, [PRODUCER, "macOS before/after comparison (S7)", RESULT])
-        self.assertEqual(segment(path, PRODUCER).runner_queue_s, 300)
-        shard = segment(path, "macOS before/after comparison (S7)")
-        self.assertEqual((shard.sibling_wait_s, shard.creation_wait_s, shard.runner_queue_s), (0, 0, 10))
-
     def evidence_run(self, marks=None, timing_overrides=None, read=None):
         """A Windows shard whose compare step runs 10-500 and whose evidence upload takes 300 s."""
         name = "Windows before/after comparison (S7)"
@@ -196,40 +197,39 @@ class PathAccountingTests(unittest.TestCase):
 
     def test_every_path_reconciles_and_zero_slack_path_is_critical(self):
         # Every chain sums to the terminal's finish less A_k, and the walk back through the latest need has no slack.
-        rows = [job(PRODUCER, 0, 5, 300), job("macOS before/after comparison (S7)", 0, 320, 1100),
+        rows = [job(PLAN, 0, 5, 300), job("macOS before/after comparison (S7)", 0, 320, 1100),
                 job("macOS before/after comparison (S9-S10)", 0, 310, 900),
-                job("Windows before/after comparison (S7)", 0, 3, 1000), job(RESULT, 0, 1110, 1115)]
+                job("Windows before/after comparison (S7)", 0, 303, 1000), job(RESULT, 0, 1110, 1115)]
         attempt = accounting.account(synthetic(rows, 1120), no_timing).attempts[0]
-        # perf-result needs the producer directly too, so producer→result is a fourth chain.
+        # perf-result needs the plan directly too, so plan→result is a fourth chain.
         self.assertEqual(len(attempt.paths), 4)
         for path in attempt.paths:
             self.assertEqual(path.total_s, 1115)
             self.assertEqual(path.total_s + attempt.tail_s, 1120)
         self.assertEqual(attempt.critical.slack_s, 0)
-        self.assertEqual(attempt.critical.names, [PRODUCER, "macOS before/after comparison (S7)", RESULT])
-        # Slack is each chain's waits on later siblings: Windows S7 100, macOS S9-S10 200, producer→result 800.
+        self.assertEqual(attempt.critical.names, [PLAN, "macOS before/after comparison (S7)", RESULT])
+        # Slack is each chain's waits on later siblings: Windows S7 100, macOS S9-S10 200, plan→result 800.
         self.assertEqual(sorted(path.slack_s for path in attempt.paths), [0, 100, 200, 800])
 
 
     def test_every_executed_job_prints_its_breakdown_once(self):
-        # Producer, two macOS shards, a Windows shard and the result: each job's ready time, queue, runtime and
+        # The plan, two macOS shards, a Windows shard and the result: each job's ready time, queue, runtime and
         # classes print once, including the Windows shard that is off the critical path.
-        rows = [job(PRODUCER, 0, 5, 300, steps=[step("Set up job", 5, 100, 1), step("Build both refs once", 100, 300, 2)]),
+        rows = [job(PLAN, 0, 5, 300, steps=[step("Set up job", 5, 100, 1), step("Choose the refs", 100, 300, 2)]),
                 job("macOS before/after comparison (S7)", 0, 320, 1100, steps=[
-                    step("Set up job", 320, 330, 1), step("Download the binaries", 330, 340, 2),
-                    step("Unpack the binaries", 340, 345, 3),
-                    step("Compare the base and the head", 1100, 1100, 4, "skipped")]),
+                    step("Set up job", 320, 330, 1), step("Upload the comparison evidence", 330, 345, 2),
+                    step("Compare the base and the head", 1100, 1100, 3, "skipped")]),
                 job("macOS before/after comparison (S9-S10)", 0, 310, 900),
-                job("Windows before/after comparison (S7)", 0, 3, 1000), job(RESULT, 0, 1110, 1115)]
+                job("Windows before/after comparison (S7)", 0, 303, 1000), job(RESULT, 0, 1110, 1115)]
         report = accounting.account(synthetic(rows, 1120), no_timing)
         self.assertEqual(sorted(report.attempts[0].jobs), sorted(row["name"] for row in rows))
         text = accounting.render(report)
         for row in rows:
             self.assertEqual(text.count(f"{row['name']}: ready +"), 1, row["name"])
-        self.assertIn("Windows before/after comparison (S7): ready +0 s, creation_wait 0 s, runner_queue 3 s, "
-                      "runtime 997 s", text)
-        self.assertIn("build 200 s", text)
-        self.assertIn("download+extract 15 s", text)
+        self.assertIn("Windows before/after comparison (S7): ready +300 s, creation_wait 0 s, runner_queue 3 s, "
+                      "runtime 697 s", text)
+        self.assertIn("setup 295 s", text)
+        self.assertIn("evidence 15 s", text)
         self.assertIn("macOS before/after comparison (S9-S10): ready +300 s, creation_wait 0 s, runner_queue 10 s", text)
 
 
@@ -238,12 +238,13 @@ class AttemptResolutionTests(unittest.TestCase):
 
     def test_inherited_rows_map_to_their_attempt_1_origin(self):
         # Attempt 2 reran Windows S9-S10 only; its nine other rows carry attempt 1's times, runner and steps.
-        rows = accounting.resolve_rows(recorded())[2]
+        record = recorded()
+        rows = accounting.resolve_rows(record)[2]
         executed = [row.name for row in rows if row.kind == "executed"]
         self.assertEqual(executed, ["Windows before/after comparison (S9-S10)"])
         inherited = [row for row in rows if row.kind == "inherited"]
         self.assertEqual(len(inherited), 9)
-        attempt_1_ids = {row["id"] for row in recorded()["jobs"]["1"]}
+        attempt_1_ids = {row["id"] for row in record["jobs"]["1"]}
         for row in inherited:
             self.assertEqual(row.origin.attempt, 1)
             self.assertIn(row.origin.data["id"], attempt_1_ids)
@@ -272,7 +273,7 @@ class AttemptResolutionTests(unittest.TestCase):
         # No executed match, or two, is an error; the report never falls back to a guess.
         record = recorded()
         moved = next(row for row in record["jobs"]["2"] if row["name"] == "Windows before/after comparison (S7)")
-        moved["started_at"] = "2026-10-03T10:56:40Z"
+        moved["started_at"] = stamp(1)
         with self.assertRaisesRegex(accounting.AccountingError, "no executed origin"):
             accounting.resolve_rows(record)
         record = recorded()
@@ -284,15 +285,14 @@ class AttemptResolutionTests(unittest.TestCase):
     def test_skipped_row_is_outside_paths_and_ordering(self):
         # A skipped row lists a start one second after its completion; it is neither checked nor on any path.
         record = recorded()
-        record["jobs"]["1"].append({"id": 1, "name": PRODUCER, "run_attempt": 1, "conclusion": "skipped",
-                                    "status": "completed", "created_at": "2026-10-03T10:56:39Z",
-                                    "started_at": "2026-10-03T10:56:41Z", "completed_at": "2026-10-03T10:56:40Z",
-                                    "runner_id": 0, "steps": [], "labels": []})
+        record["jobs"]["1"].append({"id": 1, "name": RESULT, "run_attempt": 1, "conclusion": "skipped",
+                                    "status": "completed", "created_at": stamp(0), "started_at": stamp(2),
+                                    "completed_at": stamp(1), "runner_id": 0, "steps": [], "labels": []})
         report = accounting.account(record, no_timing)
-        self.assertIn(("skipped", PRODUCER), [(row.kind, row.name) for row in accounting.resolve_rows(record)[1]])
+        self.assertIn(("skipped", RESULT), [(row.kind, row.name) for row in accounting.resolve_rows(record)[1]])
         for attempt in report.attempts:
             for path in attempt.paths:
-                self.assertNotIn(PRODUCER, path.names)
+                self.assertNotIn(RESULT, path.names)
 
     def test_inherited_created_after_completed_is_accepted(self):
         # An inherited row is created by its rerun but keeps its origin's times, so its creation is not checked.
@@ -303,8 +303,7 @@ class AttemptResolutionTests(unittest.TestCase):
 
 
 class BudgetTests(unittest.TestCase):
-    """A run's elapsed time runs from its creation to its last attempt's finish, reruns included; the budget is
-    the comparison profile's."""
+    """A run's elapsed time runs from its creation to its last attempt's finish, reruns included."""
 
     def test_budget_from_original_creation_to_final_finish(self):
         # Two attempts: 2524 s = 1413 + 48 + 1063; three: 5001 s = 1413 + 48 + 1063 + 1277 + 1200.
@@ -312,125 +311,26 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual((two.elapsed_s, two.spans_s, two.rerun_waits_s, two.first_wait_s), (2524, [1413, 1063], [48], 0))
         three = accounting.budget(three_attempts())
         self.assertEqual((three.elapsed_s, three.spans_s, three.rerun_waits_s), (5001, [1413, 1063, 1200], [48, 1277]))
-        self.assertGreater(two.elapsed_s, accounting.PROFILE_BUDGETS_S["core"])
-
-    def test_each_profile_has_its_budget_and_a_manual_run_is_a_release(self):
-        # Only core has a reporting budget. Full is unbounded, since its macOS partitions take turns; a manual run,
-        # or a recorded tag push, defaults to the unbounded release profile.
-        pull_request = {"run": {"event": "pull_request"}, "jobs": {}}
-        self.assertEqual(accounting.report_budget_s(pull_request, "core"), 25 * 60)
-        self.assertIsNone(accounting.report_budget_s(pull_request, "full"))
-        for event in ("workflow_dispatch", "push"):
-            self.assertIsNone(accounting.report_budget_s({"run": {"event": event}}, None))
-
-
-    @staticmethod
-    def comparison(elapsed_s, *partitions):
-        """A pull request's run whose comparison jobs, the last one ending near `elapsed_s`, are `partitions`."""
-        rows = [job(PLAN, 0, 1, 20)]
-        rows += [job(LINUX if name == "full-software" else f"Windows before/after comparison ({name})", 20, 25, 1000)
-                 for name in partitions]
-        record = synthetic([*rows, job(RESULT, 1000, 1001, 1005)], elapsed_s)
-        record["run"]["event"] = "pull_request"
-        return record
-
-    def exit_code(self, record, *arguments):
-        """`main`'s exit code for `record`, with its report discarded."""
-        with mock.patch.object(accounting, "fetch_record", return_value=record), \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            return accounting.main(["--run", str(RUN_ID), *arguments])
-
-    def test_a_pull_requests_own_jobs_choose_its_budget(self):
-        # The core limit is inclusive. A full run has none, also when a rerun lists only some of its jobs.
-        for elapsed_s, partitions, expected in ((1500, ["core-1"], 0), (1501, ["core-1", "core-2"], 1),
-                                                (2702, ["full-1", "full-software"], 0), (2702, ["full-software"], 0)):
-            with self.subTest(elapsed_s=elapsed_s, partitions=partitions):
-                self.assertEqual(self.exit_code(self.comparison(elapsed_s, *partitions)), expected)
-        # A core run also lists the full profile's Linux job, skipped, and is still held to the core budget.
-        core = self.comparison(1501, "core-1", "full-software")
-        for rows in core["jobs"].values():
-            for row in rows:
-                if row["name"] == LINUX:
-                    row["conclusion"] = "skipped"
-        self.assertEqual(self.exit_code(core), 1)
-        # An explicit profile wins over the jobs' names.
-        self.assertEqual(self.exit_code(self.comparison(2702, "full-1"), "--profile", "core"), 1)
-
-    def test_an_unclear_profile_asks_for_one(self):
-        # No comparison job, one from an older naming, or two profiles in one run identify no budget.
-        for partitions in ((), ("S7",), ("core-1", "full-1")):
-            record = self.comparison(1500, *partitions)
-            with self.subTest(partitions=partitions):
-                with self.assertRaisesRegex(accounting.AccountingError, "pass --profile"):
-                    accounting.report_budget_s(record, None)
-                self.assertEqual(self.exit_code(record), 2)
+        self.assertGreater(two.elapsed_s, accounting.BUDGET_S)
 
 
 class EvidenceTests(unittest.TestCase):
     """Which artifact is a job's evidence, and when its timing.json is required."""
 
-    def test_historical_run_reconciles_without_timing_json(self):
-        # The recorded run predates timing.json: it reconciles from the rows alone and says the split is unavailable.
+    def test_a_rerun_reports_each_attempts_own_shard_and_the_wait_between_them(self):
+        # Without its artifacts the run still reconciles from the rows alone and says the split is unavailable.
         report = accounting.account(recorded(), no_timing)
-        self.assertEqual(report.mode, "historical")
         first, second = report.attempts
         self.assertEqual(first.critical.names, ["Windows before/after comparison (S7)"])
         windows_s7 = first.critical.segments[0]
         self.assertEqual((windows_s7.creation_wait_s, windows_s7.runner_queue_s, windows_s7.runtime_s, first.tail_s),
                          (0, 13, 1399, 1))
-        self.assertEqual(second.critical.names, ["Windows before/after comparison (S9-S10)"])
+        self.assertEqual(second.critical.names, [RERUN_JOB])
         rerun = second.critical.segments[0]
         self.assertEqual((rerun.creation_wait_s, rerun.runner_queue_s, rerun.runtime_s, second.tail_s), (2, 4, 1056, 1))
         text = accounting.render(report)
-        for expected in ("2524 s", "rerun_wait 1→2: 48 s", "attempt_tail: 1 s",
-                         "unavailable (historical run: no timing.json)"):
+        for expected in ("2524 s", "rerun_wait 1→2: 48 s", "attempt_tail: 1 s", "scenario split unavailable"):
             self.assertIn(expected, text)
-
-    def test_historical_evidence_binds_by_window(self):
-        # Both attempts' Windows S9-S10 artifacts share a name; each binds to the one created inside its row.
-        report = accounting.account(recorded(), no_timing)
-        names = {(attempt, name): evidence["created_at"] for (attempt, name), evidence in report.evidence.items()}
-        self.assertEqual(names[(1, "Windows before/after comparison (S9-S10)")], "2026-10-03T11:11:56Z")
-        self.assertEqual(names[(2, "Windows before/after comparison (S9-S10)")], "2026-10-03T11:38:37Z")
-
-    def test_mode_is_new_design_when_result_row_listed(self):
-        # The result job's row, even skipped, marks the new layout.
-        record = recorded()
-        record["jobs"]["1"].append({"id": 2, "name": RESULT, "run_attempt": 1, "conclusion": "skipped",
-                                    "status": "completed", "steps": []})
-        self.assertEqual(accounting.evidence_mode(record), "new-design")
-
-    def test_mode_is_new_design_when_the_not_run_result_row_is_listed(self):
-        # An ineligible run names its skipped result job "(not run)"; that row marks the new layout too.
-        record = recorded()
-        record["jobs"]["1"].append({"id": 4, "name": f"{RESULT} (not run)", "run_attempt": 1,
-                                    "conclusion": "skipped", "status": "completed", "steps": []})
-        self.assertEqual(accounting.evidence_mode(record), "new-design")
-
-    def test_mode_is_new_design_when_the_skipped_result_row_shows_its_name_expression(self):
-        # GitHub never evaluates a skipped job's name, so an ineligible run lists the raw expression; it still marks the new layout.
-        record = recorded()
-        raw_name = ("(github.event_name == 'push' || (contains(github.event.pull_request.labels.*.name, 'perf') && "
-                    "(github.event.action != 'labeled' || github.event.label.name == 'perf'))) && "
-                    "'Performance comparison result' || 'Performance comparison result (not run)'")
-        record["jobs"]["1"].append({"id": 5, "name": raw_name, "run_attempt": 1,
-                                    "conclusion": "skipped", "status": "completed", "steps": []})
-        self.assertEqual(accounting.evidence_mode(record), "new-design")
-
-    def test_unrelated_row_naming_the_result_in_prose_does_not_mark_the_new_layout(self):
-        # Only the result job's own names count; a job that merely mentions the result elsewhere does not.
-        record = recorded()
-        record["jobs"]["1"].append({"id": 6, "name": "Summarize Performance comparison result notes", "run_attempt": 1,
-                                    "conclusion": "success", "status": "completed", "steps": []})
-        self.assertEqual(accounting.evidence_mode(record), "historical")
-
-    def test_mode_is_new_design_when_attempt_suffixed_artifact_exists(self):
-        # An evidence name ending in its attempt marks the new layout too.
-        record = recorded()
-        self.assertEqual(accounting.evidence_mode(record), "historical")
-        record["artifacts"].append({"id": 3, "name": f"perf-comparison-1-{SHA}-macOS-S7-1",
-                                    "created_at": "2026-10-03T11:00:00Z"})
-        self.assertEqual(accounting.evidence_mode(record), "new-design")
 
     def test_a_stopped_comparison_without_timing_json_reports_one_compare_class(self):
         # A stopped comparison uploads its partial table but no timing.json: the job is still accounted, its compare
@@ -440,14 +340,14 @@ class EvidenceTests(unittest.TestCase):
         self.assertIsNone(segment_part.compare)
         self.assertIn("stopped before writing timing.json", segment_part.compare_note)
 
-    def test_new_design_timing_json_wrong_run_attempt_or_shard_fails(self):
+    def test_timing_json_wrong_run_attempt_or_shard_fails(self):
         # timing.json must name this run, this attempt and this shard (and its job).
         for override in ({"run_id": "98"}, {"run_attempt": "2"}, {"shard": "S9-S10"},
                          {"job": "macOS before/after comparison (S7)"}):
             with self.subTest(override=override), self.assertRaisesRegex(accounting.AccountingError, "timing.json"):
                 PathAccountingTests.evidence_run(PathAccountingTests(), timing_overrides=override)
 
-    def test_new_design_timing_marks_outside_compare_step_fail(self):
+    def test_timing_marks_outside_compare_step_fail(self):
         # Marks outside the compare step, or out of order, describe another step's time.
         for marks in ({"start": 5, "listed": 20, "measure_start": 22, "measure_end": 499, "report_written": 500},
                       {"start": 12, "listed": 20, "measure_start": 22, "measure_end": 499, "report_written": 520},
@@ -673,7 +573,7 @@ class CurrentLayoutTests(unittest.TestCase):
 class UnassignedComparisonTests(unittest.TestCase):
     """A cancelled comparison can have a clock interval but no runner, steps or timing evidence."""
 
-    mac = "macOS before/after comparison (full-1)"
+    mac = "macOS before/after comparison (core-1)"
 
     def unassigned(self, name, created, finished):
         """GitHub stamps the apparent start at creation even though no runner acquired the job."""
@@ -705,9 +605,9 @@ class UnassignedComparisonTests(unittest.TestCase):
         record["jobs"]["2"] = [dict(plan, run_attempt=2, created_at=stamp(111)),
                                job(self.mac, 112, 120, 200, attempt=2, steps=[compare]),
                                job(RESULT, 200, 201, 210, attempt=2)]
-        evidence = f"perf-comparison-1-{SHA}-macOS-full-1-2"
+        evidence = f"perf-comparison-1-{SHA}-macOS-core-1-2"
         record["artifacts"].append(artifact(evidence, 195))
-        timing = {"run_id": str(RUN_ID), "run_attempt": "2", "job": self.mac, "shard": "full-1",
+        timing = {"run_id": str(RUN_ID), "run_attempt": "2", "job": self.mac, "shard": "core-1",
                   "marks": {mark: ORIGIN_S + offset for mark, offset in zip(accounting.TIMING_MARKS, (130, 132, 135, 185, 190))}}
         report = accounting.account(record, {evidence: timing}.__getitem__)
         first, retry = report.attempts
@@ -729,15 +629,6 @@ class UnassignedComparisonTests(unittest.TestCase):
         record["jobs"] = dict(reversed(record["jobs"].items()))
         self.assertEqual(accounting.macos_timeline([record]), [])
 
-    def test_unassigned_independent_job_keeps_its_note_off_the_path(self):
-        # Linux need not be a dependency of the aggregate for its queue interval to matter.
-        rows = [job(PLAN, 0, 1, 10), self.unassigned(LINUX, 15, 35), job(RESULT, 10, 11, 40)]
-        attempt = accounting.account(synthetic(rows, 41), no_timing).attempts[0]
-        self.assertEqual(attempt.critical.names, [PLAN, RESULT])
-        part = attempt.jobs[LINUX]
-        self.assertEqual((part.creation_wait_s, part.runner_queue_s, part.runtime_s), (5, 20, 0))
-        self.assertIn("cancelled before runner assignment", part.compare_note)
-
     def test_ambiguous_rows_and_contradictory_artifacts_still_fail(self):
         # Falsy IDs, incomplete metadata and an actual setup step are not evidence of nonexecution.
         waiting = self.unassigned(self.mac, 10, 90)
@@ -752,134 +643,40 @@ class UnassignedComparisonTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(accounting.AccountingError):
                 accounting.account(synthetic([incomplete, job(RESULT, 90, 92, 100)], 101), no_timing)
         with self.assertRaisesRegex(accounting.AccountingError, "artifact"):
-            accounting.account(synthetic([waiting], 91, [artifact(f"perf-comparison-1-{SHA}-macOS-full-1-1", 89)]), no_timing)
-        # A historical job still needs its window-bound evidence; a cancellation cannot predate a need.
-        with self.assertRaisesRegex(accounting.AccountingError, "artifacts"):
-            accounting.account(synthetic([waiting], 91), no_timing)
+            accounting.account(synthetic([waiting], 91, [artifact(f"perf-comparison-1-{SHA}-macOS-core-1-1", 89)]), no_timing)
+        # A cancellation cannot predate a need.
         with self.assertRaisesRegex(accounting.AccountingError, "runner_queue"):
             accounting.account(synthetic([job(PLAN, 0, 1, 95), waiting, job(RESULT, 95, 96, 100)], 101), no_timing)
 
     def test_exit_code_measures_the_budget_not_workflow_success(self):
         # Cancellation cannot reset the clock or silently convert an over-budget run to a pass.
-        for profile, elapsed, expected in (("core", 1500, 0), ("core", 1501, 1), ("full", 1501, 0), ("full", 90000, 0)):
+        for elapsed, expected in ((1500, 0), (1501, 1)):
             # Keep a genuine runner queue in every case; even one second over the inclusive limit fails.
             finish = min(elapsed, 1500)
             record = synthetic([self.unassigned(self.mac, 0, finish - 10),
                                 job(RESULT, finish - 10, finish - 9, finish, conclusion="failure")], elapsed)
             output = io.StringIO()
             with mock.patch.object(accounting, "fetch_record", return_value=record), contextlib.redirect_stdout(output):
-                self.assertEqual(accounting.main(["--run", str(RUN_ID), "--profile", profile]), expected)
+                self.assertEqual(accounting.main(["--run", str(RUN_ID)]), expected)
             self.assertIn("cancelled before runner assignment", output.getvalue())
-
-
-class LinuxComparisonTests(unittest.TestCase):
-    """The independent Linux job shares the plan and the elapsed budget, not the result's dependency chain."""
-
-    def test_later_terminal_wins_and_ties_favor_result(self):
-        # Linux can finish during the result's queue or after it runs; neither changes the result's readiness.
-        windows = "Windows before/after comparison (full-1)"
-        for finish, terminal in ((95, RESULT), (110, RESULT), (2701, LINUX), (3599, LINUX), (3600, LINUX)):
-            with self.subTest(finish=finish):
-                rows = [job(PLAN, 5, 8, 20), job(windows, 20, 24, 90), job(LINUX, 22, 30, finish),
-                        job(RESULT, 90, 100, 110)]
-                record = synthetic(rows, max(finish, 110) + 1)
-                record["attempts"]["1"]["run_started_at"] = stamp(5)
-                report = accounting.account(record, no_timing)
-                attempt = report.attempts[0]
-                self.assertEqual(attempt.critical.names, [PLAN, LINUX] if terminal == LINUX else [PLAN, windows, RESULT])
-                self.assertFalse(any(LINUX in path.names and RESULT in path.names for path in attempt.paths))
-                self.assertEqual(attempt.jobs[RESULT].runner_queue_s, 10)
-                self.assertEqual(attempt.jobs[LINUX].runner_queue_s, 8)
-                self.assertEqual(attempt.tail_s, 1)
-                self.assertEqual(report.budget.elapsed_s, 5 + attempt.critical.total_s + 1)
-                self.assertEqual(accounting.report_budget_s(record, "core"), 1500)
-                self.assertIsNone(accounting.report_budget_s(record, "full"))
-
-    def test_without_result_the_last_executed_shard_can_finish_after_linux(self):
-        # A rerun can omit the aggregate. A longer matrix job is elapsed work, not a tail after Linux.
-        windows = "Windows before/after comparison (full-1)"
-        rows = [job(PLAN, 0, 1, 20), job(LINUX, 20, 22, 300), job(windows, 20, 25, 1800)]
-        report = accounting.account(synthetic(rows, 1801), no_timing)
-        attempt = report.attempts[0]
-        self.assertEqual(attempt.critical.names, [PLAN, windows])
-        self.assertEqual((attempt.critical.total_s, attempt.tail_s), (1800, 1))
-        self.assertIn("finished 1500 s before the terminal job", accounting.render(report))
-
-    def test_skipped_linux_is_off_the_graph_and_no_other_linux_shard_is_valid(self):
-        # The fixed name alone is recognized. Skips have no clock and cannot count as an executed terminal.
-        rows = [job(PLAN, 0, 1, 5), job(RESULT, 5, 6, 10), {"name": LINUX, "conclusion": "skipped"}]
-        attempt = accounting.account(synthetic(rows, 11), no_timing).attempts[0]
-        self.assertEqual(attempt.critical.names, [PLAN, RESULT])
-        self.assertNotIn(LINUX, attempt.jobs)
-        self.assertEqual(accounting.needs_of(LINUX, "new-design"), ("plan",))
-        with self.assertRaisesRegex(accounting.AccountingError, "unknown job"):
-            accounting.needs_of("Linux before/after comparison (full-1)", "new-design")
-
-    def test_rerunning_either_terminal_does_not_reexecute_the_other(self):
-        # Inherited jobs retain their timestamps, but only this attempt's executed jobs contribute to its paths.
-        for rerun, inherited in ((LINUX, RESULT), (RESULT, LINUX)):
-            with self.subTest(rerun=rerun):
-                rows = [job(PLAN, 0, 2, 10), job(inherited, 10, 12, 50), job(rerun, 10, 15, 40, conclusion="failure")]
-                record = synthetic(rows, 51)
-                record["attempts"]["2"] = {"run_started_at": stamp(60), "updated_at": stamp(101)}
-                record["jobs"]["2"] = [dict(row, run_attempt=2, created_at=stamp(61)) for row in rows[:2]]
-                record["jobs"]["2"].append(job(rerun, 61, 65, 100, attempt=2))
-                report = accounting.account(record, no_timing)
-                self.assertEqual(report.attempts[1].critical.names, [rerun])
-                self.assertEqual(report.attempts[1].jobs[rerun].runner_queue_s, 4)
-                self.assertEqual(report.budget.elapsed_s, 101)
-
-    def test_linux_timing_is_bound_even_when_the_result_finishes_later(self):
-        # The off-path step still needs its own attempt's unique artifact, exact identity and in-step marks.
-        evidence = f"perf-comparison-1-{SHA}-Linux-full-software-1"
-        timing = {"run_id": str(RUN_ID), "run_attempt": "1", "job": LINUX, "shard": "full-software",
-                  "marks": {mark: ORIGIN_S + offset for mark, offset in (
-                      ("start", 12), ("listed", 20), ("measure_start", 22), ("measure_end", 49), ("report_written", 50))}}
-        compare = step("Compare the base and the head", 10, 50, 1)
-        rows = [job(LINUX, 0, 5, 55, steps=[compare]), job(RESULT, 0, 35, 60)]
-        record = synthetic(rows, 61, [artifact(evidence, 51)], {evidence: timing})
-        report = accounting.account(record, record["timing"].get)
-        self.assertEqual(report.attempts[0].jobs[LINUX].compare["scenarios"], 27)
-        for override in ({"run_attempt": "2"}, {"shard": "full-1"}, {"job": RESULT},
-                         {"marks": dict(timing["marks"], start=ORIGIN_S)}):
-            with self.subTest(override=override), self.assertRaisesRegex(accounting.AccountingError, "timing.json"):
-                accounting.account(record, {evidence: dict(timing, **override)}.get)
-        record["artifacts"].append(artifact(evidence, 52))
-        with self.assertRaisesRegex(accounting.AccountingError, "2 evidence artifacts"):
-            accounting.account(record, no_timing)
-        rows[0]["steps"].append(step("Compare the base and the head", 51, 53, 2))
-        with self.assertRaisesRegex(accounting.AccountingError, "2 compare steps"):
-            accounting.account(record, no_timing)
-
-    def test_linux_only_attempt_with_missing_evidence_keeps_the_compare_time(self):
-        # A stopped Linux run cannot be a historical comparison, even without a result row or artifact.
-        row = job(LINUX, 0, 2, 30, steps=[step("Compare the base and the head", 5, 25, 1)])
-        report = accounting.account(synthetic([row], 31), no_timing)
-        part = report.attempts[0].jobs[LINUX]
-        self.assertEqual(part.classes["compare"], 20)
-        self.assertIn("scenario split unavailable", part.compare_note)
-
-    def test_duplicate_linux_rows_cannot_silently_replace_a_terminal(self):
-        # Indexing two jobs under one fixed name would lose one job's times.
-        rows = [job(RESULT, 0, 1, 10), job(LINUX, 0, 2, 30), job(LINUX, 0, 3, 20)]
-        with self.assertRaisesRegex(accounting.AccountingError, "duplicate.*Linux"):
-            accounting.account(synthetic(rows, 31), no_timing)
 
 
 class CommandLineTests(unittest.TestCase):
     """The command's exit codes, its GitHub reads and its bounded child process."""
 
     def test_the_recorded_run_is_over_budget(self):
-        # Exit 1 when the pull request run took longer than its profile's budget; the report still prints.
+        # Exit 1 when the run took longer than the budget; the report still prints.
         printed = io.StringIO()
-        with contextlib.redirect_stdout(printed):
-            self.assertEqual(accounting.main(["--fixture", str(FIXTURE), "--profile", "core"]), 1)
+        with tempfile.TemporaryDirectory() as temp, contextlib.redirect_stdout(printed):
+            path = Path(temp) / "run.json"
+            path.write_text(json.dumps(recorded()), encoding="utf-8")
+            self.assertEqual(accounting.main(["--fixture", str(path)]), 1)
         self.assertIn("OVER", printed.getvalue())
 
     def test_an_unreconciled_run_exits_2(self):
         # An accounting error prints the reason and exits 2, never a partial report.
         record = recorded()
-        record["jobs"]["2"][0]["started_at"] = "2026-10-03T10:56:40Z"
+        record["jobs"]["2"][1]["started_at"] = stamp(1)
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "run.json"
             path.write_text(json.dumps(record), encoding="utf-8")

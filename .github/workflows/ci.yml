@@ -56,7 +56,7 @@ jobs:
         run: bash scripts/install-pinned-tool.sh actionlint
 
       - name: Validate workflow syntax and contexts
-        run: actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/pane-snapshot.yml .github/workflows/perf-adjacent.yml .github/workflows/terminal-comparison.yml
+        run: actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/terminal-comparison.yml
 
       # Downloads each vendored library's pinned archive and holds the tree's delta to its local_modifications.
       - name: Check vendored native trees against their upstream archives
@@ -129,9 +129,6 @@ jobs:
       SONICTERM_REQUIRE_PWSH: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        # The previous-release check resolves the last release tag, so it needs every tag and commit.
-        with:
-          fetch-depth: 0
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
@@ -199,11 +196,6 @@ jobs:
       - name: Check public Rustdoc
         shell: bash
         run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
-
-      # The head harness overlaid on the previous release tag must still compile; a comparison builds it there.
-      - name: Check the perf harness against the previous release
-        shell: bash
-        run: python3 scripts/perf-compare.py --check-previous-release
 
       - name: Run workspace unit and integration tests
         shell: bash
@@ -466,9 +458,6 @@ jobs:
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/vcpkg-binary-cache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        # The previous-release check resolves the last release tag, so it needs every tag and commit.
-        with:
-          fetch-depth: 0
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
@@ -577,11 +566,6 @@ jobs:
       - name: Check public Rustdoc
         shell: bash
         run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
-
-      # The head harness overlaid on the previous release tag must still compile; a comparison builds it there.
-      - name: Check the perf harness against the previous release
-        shell: bash
-        run: python scripts/perf-compare.py --check-previous-release
 
   windows-tests-workspace:
     name: Windows workspace tests

@@ -120,7 +120,7 @@ class RunCapCompareTests(perf_driver_tests.CompareHarness, unittest.TestCase):
                                  and plan.binary.name.startswith(perf_settings.ALLOC_EXAMPLE)), 1, side)
 
     def test_release_mode_ignores_the_cap(self):
-        # A release comparison runs every requested run.
+        # A full-length comparison runs every requested run.
         _code, _gate, _calls, plans, _work, _out = self.compare(
             listing=CAPPED_LISTING, scenarios=("S4",), options=("--runs", "3"))
         self.assertEqual(self.per_side(plans), [3, 3])

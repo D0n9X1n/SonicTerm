@@ -340,7 +340,7 @@ class CounterColumnTests(unittest.TestCase):
 
 
 class WideScalingTests(unittest.TestCase):
-    """The release-only scaling rule over S13's wide layouts."""
+    """The scaling rule over S13's wide layouts."""
 
     def wide(self, p95s=(10.0, 10.5, 11.0), failed=(0, 0, 0), grid=(30, 5), collections=(1_000,) * 3):
         return {label: [run([value] * 300, parser=miss, grids=(grid,) * panes, collections=count)]

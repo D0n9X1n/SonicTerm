@@ -37,8 +37,6 @@ from typing import Callable, Iterable, Mapping, NamedTuple, Sequence
 
 import perf_cli
 import perf_echo_analysis
-import perf_pane_matrix
-import perf_report
 import perf_result_schema
 import perf_settings
 
@@ -49,13 +47,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--smoke", action="store_true",
                         help="run the macos-perf-smoke gate step: a debug build of this tree, short S1 and S3 "
                              "runs and S1 ended as a step deadline ends it")
-    parser.add_argument("--check-previous-release", action="store_true",
-                        help="check that the head's harness, overlaid on the previous release tag, still builds "
-                             "(the perf-previous-release gate step); takes only --out")
     parser.add_argument("--base", help="the baseline ref, usually the merge-base")
     parser.add_argument("--head", help="the ref under test")
-    parser.add_argument("--pane-matrix", action="append", metavar="N:LOAD",
-                        help="hosted full pane matrix cell; repeat only for the same pane count")
     parser.add_argument("--scenario", action="extend", nargs="+", metavar="ID[/VARIANT]",
                         help="`all` (every scenario's default variant), an ID or an ID/variant; several values "
                              "or repeated flags run in the order given, without repeats (default: all)")
@@ -100,23 +93,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                         help="with --echo-attribution: the platform whose S2/flood counters set is read "
                              "(default: macos)")
     args = parser.parse_args(argv)
-    if args.pane_matrix:
-        cells = args.pane_matrix
-        if (args.base != perf_pane_matrix.BASE_SHA or not args.head or len(args.head) != 40
-                or not perf_report._SHA.fullmatch(args.head) or args.head == args.base
-                or not args.require_base or args.runs != 3 or args.short or args.smoke or args.check_previous_release
-                or args.scenario or args.alloc or args.keep or args.laps or args.laps_runs or args.laps_scenario
-                or args.counters or args.counters_runs or args.counters_scenario or args.echo_attribution
-                or args.echo_control or args.echo_platform or len(set(cells)) != len(cells)
-                or any(cell not in perf_pane_matrix.CELLS for cell in cells)
-                or len({cell.partition(":")[0] for cell in cells}) != 1):
-            parser.error("--pane-matrix needs distinct same-count cells, pinned --base, exact --head, "
-                         "--require-base --runs 3 and no other mode")
-        return args
     if args.echo_attribution is not None:
         options = (args.base, args.head, args.scenario, args.runs, args.counters_runs, args.laps_runs, args.out,
                    args.counters_scenario)
-        if any(value is not None for value in options) or args.smoke or args.check_previous_release or args.short \
+        if any(value is not None for value in options) or args.smoke or args.short \
                 or args.laps or args.alloc or args.keep or args.counters or args.require_base or args.laps_scenario:
             parser.error("--echo-attribution is analysis only: it takes no comparison, build, smoke or --out option")
         for name, _artifact in args.echo_control or []:
@@ -125,13 +105,6 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         return args
     if args.echo_control or args.echo_platform:
         parser.error("--echo-control and --echo-platform need --echo-attribution")
-    if args.check_previous_release:
-        options = (args.base, args.head, args.scenario, args.runs, args.counters_runs, args.laps_runs,
-                   args.counters_scenario)
-        if any(value is not None for value in options) or args.smoke or args.short or args.laps or args.alloc \
-                or args.keep or args.counters or args.require_base or args.laps_scenario:
-            parser.error("--check-previous-release takes only --out")
-        return args
     if args.smoke:
         options = (args.base, args.head, args.scenario, args.runs, args.out, args.counters_runs, args.counters_scenario)
         if any(value is not None for value in options) or args.short or args.laps or args.alloc \

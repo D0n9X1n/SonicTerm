@@ -49,7 +49,7 @@ python3 scripts/local-gate.py
 | `window-owner` | `bash scripts/check-window-owner-registration.sh` | macOS, Windows, Linux | `local` | `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `workflow-supply-chain` | `bash scripts/check-workflow-supply-chain.sh` | macOS, Windows, Linux | `local` | `rust`, `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `macos-gate-custody` | `python3 scripts/local-gate_tests.py RunnerTests.test_a_zombie_only_group_kill_is_refused_on_macos_and_the_step_is_still_reaped` | macOS | `local` | `bash` | `macos-core` |
-| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/pane-snapshot.yml .github/workflows/perf-adjacent.yml .github/workflows/terminal-comparison.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
+| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/terminal-comparison.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
 | `native-dependency-delta` | `python3 scripts/native-dependency-delta.py --with-tests` | macOS, Windows, Linux | `local` | `python`, `network` | `tooling` |
 | `cargo-deny` | `cargo deny --locked check` | macOS, Windows, Linux | `local` | `rust`, `cargo-deny` | `linux-core` |
 | `workspace-crates` | `bash scripts/check-workspace-crates.sh` | macOS, Windows, Linux | `local` | `rust`, `native`, `bash` | `macos-core`, `windows-tests-workspace`, `linux-core` |
@@ -84,8 +84,6 @@ python3 scripts/local-gate.py
 | `macos-perf-smoke` | `python3 scripts/perf-compare.py --smoke` | macOS | `local` | `rust`, `native` | `macos-core` |
 | `mcp-smoke` | `python3 scripts/mcp-smoke.py` | macOS, Linux | `local` | `rust`, `native`, `display` | `macos-core`, `linux-packages` |
 | `windows-mcp-smoke` | `python scripts/mcp-smoke.py` | Windows | `local` | `rust`, `native`, `display` | `windows-smoke` |
-| `perf-previous-release` | `python3 scripts/perf-compare.py --check-previous-release` | macOS | `local` | `rust`, `native` | `macos-core` |
-| `windows-perf-previous-release` | `python scripts/perf-compare.py --check-previous-release` | Windows | `local` | `rust`, `native` | `windows-checks` |
 | `release-macos` | `cargo build --release -p sonicterm-mac` | macOS | `release` | `rust`, `native` | `macos-core` |
 | `release-windows` | `cargo build --release -p sonicterm-windows` | Windows | `release` | `rust`, `native` | `windows-smoke` |
 | `release-linux` | `cargo build --release -p sonicterm-linux` | Linux | `release` | `rust`, `native` | `linux-packages` |
@@ -146,62 +144,10 @@ substitutes for it. The table is measured in CI, by the `Performance comparison`
 workflow on a GitHub-hosted runner ([What CI measures](#what-ci-measures)), never
 on a developer's Mac: a desk is in use, and its input, focus changes and load
 invalidate runs or widen the noise. A local run only shows that the tooling
-builds and works. Linux measurements run only on hosted runners,
-never a local timing run or a launch on a user's desktop. CI's Windows table measures the
+builds and works. Comparisons run on macOS and Windows only; on any other host
+the script reports `BLOCKED` (exit 3). CI's Windows table measures the
 software-rendering path; numbers for a hardware GPU come from a local
 comparison ([Windows comparisons](#windows-comparisons)).
-
-### Comparing adjacent commits
-
-To isolate one change on a same-repository pull request, put exactly one line
-in its description, without indentation or backticks:
-
-`perf-adjacent: <campaign> <parent> <candidate>`
-
-Replace each placeholder with a full 40-character lowercase commit SHA. The
-campaign is the current pull request head. The candidate must be on its
-first-parent chain after the pinned `v1.5.8` commit. The parent must be the
-candidate's first parent and may be `v1.5.8` itself. Add `perf-adjacent` **after**
-editing the description. The label event fixes the selection. A push or body
-edit alone does not start a run. For another pair, wait for the run to finish,
-remove the label, update the line and add the label again.
-
-`Adjacent commit comparison` overlays the campaign's scenario sources and two
-example entries on both revisions. Each retains its own application code and
-features. Each job interleaves both builds' trials on one hosted runner. The
-six macOS and Windows jobs use the `full` profile. Linux runs two timed trials
-per side for S2, S3 and S7 on the private software display. Read `comparison.md`
-in each artifact. The aggregate verifies all seven sets of raw evidence in one
-run and attempt, not the direction of the performance change. If a job fails,
-rerun the **whole** workflow. A changed head needs a fresh selection. This is
-separate from `perf-full` and `perf-pane-snapshot` and replaces neither.
-
-The adjacent macOS `full-2` job keeps the full S2 control. It adds `S2/spawn`
-and a private `S1/startup` checkpoint, each with five timed and two counters
-runs per side. Only startup adds two debug laps runs and five allocation runs
-per side. These are separate datasets, not timing samples. The seven jobs
-require 119 sets and 630 accepted trials. Ordinary PR and release profiles and
-budgets do not change.
-
-`S1/startup` starts a fresh example process, not a cold OS cache or the packaged
-application. The driver reads the live session leader's creation time from
-`libproc`. It samples WindowServer's on-screen list by PID and native window
-number, checking the same process before and after each sample. Visibility is
-the first observation, not scanout. `outcome.json` holds that evidence;
-`scratch/result.json` holds the Unix origin and monotonic offsets in ns.
-A clock mismatch, missing observation or incomplete shell invalidates the run.
-
-The four rows start at process creation, `NewTab`, `NewTab` followed by tear-out
-into a verified prewarmed window, and `NewWindow`, respectively. Prewarming is
-outside the warm interval. A tab reuses its window. Each role starts `/bin/zsh -f`
-after recording its anchored session. The first content is a guarded redraw of
-its role and nonce banner. The shell's own nonce prompt is observed separately
-in the grid. Neither waits for the driver to poll. Input waits for both and for
-session acknowledgement. The harness checks the first IME echo and a second
-input in the original pane after the other launches. Check prompt, injection,
-echo and retained-window latency alongside content, and S2 versus `S2/spawn`
-coverage, p95 and p99 alongside `pane_create_ms`. A faster blank frame or work
-shifted to input is not a gain. The aggregate checks evidence, not speed.
 
 ### Comparing with other terminals
 
@@ -456,7 +402,7 @@ inherits the head's API. None is a Cargo feature, and the feature
 selection does not change. The gate validates inherited compiler flags at launch: `CARGO_ENCODED_RUSTFLAGS` when
 set, otherwise `RUSTFLAGS` split on spaces (never both). Unrelated inherited flags stay unchanged; agreeing inherited API cfgs move to the final target;
 `--check-cfg cfg(<name>)` for every entry and `--cfg <name>` for each enabled entry
-are additional final-target arguments, including comparison and previous-release builds. An inherited flag that sets an entry the decision leaves off, or sets it
+are additional final-target arguments, including comparison builds. An inherited flag that sets an entry the decision leaves off, or sets it
 to a value, refuses the build; the cfg spec is read as rustc reads it, so
 `--cfg X` and `--cfg=X`, whitespace around the spec, a raw identifier and a
 `X="v"` form are all recognized, in either source. The decision and the composed flags are in the
@@ -467,15 +413,6 @@ table.
 A diagnostic whose cfg is off is unavailable on both sides: S1/atlas-retry
 then runs no set, and the table shows `unavailable` with the reason. Run
 directly without the cfg, its harness ends `blocked` (exit 5), never invalid.
-
-The head's harness must still build on the previous release tag, the base a
-release comparison uses. `perf-compare.py --check-previous-release` (the
-`perf-previous-release` gate step, in the `macos-core` and `windows-checks` CI
-jobs) needs a full clone. It picks that tag with the release workflow's rule
-applied to HEAD's parent, overlays the head's harness, derives the features and
-cfgs a comparison would, and checks both harness examples there in its own
-target directory, which it removes with its worktree. Ubuntu's example roots
-exclude the probe, so Ubuntu does not run it.
 
 S10 counters runs also attribute each presented frame to the update it shows.
 The App's watch methods are the table entry `perf_s10_attribution_api`,
@@ -511,7 +448,7 @@ different perf features gives no attribution verdict.
 Under `--short`, a variant whose harness `--list` entry declares a cap
 (`run_caps`) takes min(requested, cap) valid runs per side in every set (timed,
 laps, counters and alloc); its rows read `(runs N of M)`, and `comparison.md`
-lists the capped variants. A release comparison is uncapped. Each tree builds
+lists the capped variants. A run without `--short` is uncapped. Each tree builds
 with exactly the perf features it supports, and each build is the local gate's own reviewed
 step for that feature set: `perf-counters` when the tree declares it and has the
 filtered logging API, `perf-frame-texture` when declared, and
@@ -524,73 +461,8 @@ normal and the allocation-counting example): 32 subsets, 128 steps. A comparison
 builds only the subset each side supports, and only the examples its run asks
 for. `run-identity.json` records each side's features.
 
-The pane matrix has one extra reviewed build. Only the timed head example adds
-`perf-presented-echo` to all five ordinary features with all harness API cfgs.
-The pinned base, allocation example, ordinary comparisons and previous-release
-checks do not request it. The local gate and CI lint and test the App library
-and `perf_scenarios` together with `perf-presented-echo` on all three platforms.
-The App supplies `arm_pane_matrix_echo` and `pane_matrix_presented`; the harness
-uses them to check which echo a frame actually presented.
-
-**Pane matrix (GitHub-hosted runners only).** `scripts/perf-compare.py` accepts
-`--pane-matrix N:LOAD --base SHA --head SHA --require-base --runs 3`. Use the
-commit of `v1.5.8` as the base and a distinct, full head SHA. Repeat
-`--pane-matrix` for different loads at the same pane count. The driver builds
-each side once and runs each cell in base, head, head, base, base, head order.
-A missing or invalid trial cannot be replaced. This mode does not accept
-`--short`, allocation counting, counters, laps or ordinary scenario selectors.
-
-Counts are 1, 2, 4, 8, 16 and 32. `quiet` has no writers. `one` needs one
-background pane; `multiple` needs two. `all` also loads the input pane, with
-indexed PTY echoes above the scrolling output. Each typing cell injects 600
-characters into role 1 in a split or role 0 alone. `1:control-S2` uses the
-ordinary 200-character workload; `1:control-S3` uses the full output workload.
-
-`legacy-guarded` requires stable observations of the target cell around one
-successful main-window redraw. `committed` also checks the displayed row stamp,
-cell position and matching presentation receipt. A cached reblit or a parser
-observation alone does not count. The harness records omissions, writer
-progress, process CPU time and peak resident bytes, not physical GPU memory.
-The driver reconstructs `pane-matrix.json` from each trial's raw evidence,
-including the matched builds, foreground samples and process cleanup. The
-inventory check requires 63 workload cells and six controls across macOS,
-Windows and Linux. It compares medians of per-trial results, not pooled inputs.
-
-Each matrix shard writes a `comparison.md` efficiency table. The aggregate
-replays the raw receipts and can also compare adjacent counts. GO uses a
-machine-wide monotonic clock so sequential launches share an epoch. The
-following diagnostics are `INFO`, never gates:
-
-- `isolation_p95_ratio` and `isolation_p99_ratio`: on each side separately,
-  divide the median foreground percentile under `one` or `multiple` by that
-  side's median percentile under `quiet` on the same platform, count and layout.
-  A ratio of 1 means no change. `all` also loads the foreground, so it cannot
-  isolate background traffic.
-- On macOS, `phys_footprint_end_bytes` measures the harness at the end of
-  quiet typing. The aggregate pairs the same trial slot and revision across
-  1→2, 2→4, 4→8, 8→16 and 16→32 panes. `marginal_phys_footprint_bytes_per_pane`
-  is the signed difference in bytes divided by the number of added panes,
-  summarized as median [min, max] over three pairs. This includes layout and
-  window-size changes across hosted jobs, not just pane storage. Missing or
-  mismatched PID, creation token, role IDs or trial data leaves the affected
-  side `n/a`. RSS and private commit are not physical footprint.
-- The macOS `1:control-S3` rows use the same recovery calculation as ordinary
-  S3 below, with the full idle hold.
-
-- `cpu_s_per_mb`: for each trial, divide the measured process's user plus
-  system CPU seconds from GO to workload end (excluding child processes) by
-  the sum of verified parsed load bytes across all loaded roles divided by
-  1,000,000. Count the foreground writer in `all`, but not typing echoes.
-  Include S3; omit `quiet` and S2. Report the median, minimum and maximum of
-  the three ratios on each side. If any ratio is not finite and positive,
-  mark the row `MISSING` and leave only the affected side blank. Raw CPU and
-  peak RSS remain separate gates.
-- `loaded_p95_change_pct`: for `one`, `multiple` and `all`, compare the head's
-  median foreground p95 with the quiet head's median p95 on the same platform
-  and layout. Show `100 × (loaded − quiet) / quiet` with its sign. Negative
-  means faster. The `loaded_p95_ns` gate uses the unrounded medians: up to
-  and including 115% of quiet passes. A zero quiet p95, missing evidence or
-  an incomparable pair invalidates the comparison; the table shows `MISSING`.
+No comparison builds `perf-presented-echo`. The local gate and CI lint and test
+the App library and `perf_scenarios` together with it on all three platforms.
 
 A full comparison runs for hours with measurement windows on screen. To run one
 locally, keep the host idle, on AC power, with the display awake and the screen unlocked, for
@@ -1189,12 +1061,7 @@ the columns Scenario, Metric (unit), Baseline, PR, and Change.
   through a symbolic link, and a healthy side accepts exactly its attempts
   classified valid. Each accepted attempt needs a valid, exit-0 outcome of its
   scenario and variant and a `result.json` that passes perf-compare's own result
-  validator under the recorded capabilities. For Linux, `perf-flags.py` requires
-  the latest Linux attempt alone to supply all three timed sets, two accepted
-  runs per side. It checks `linux-display.json` and rechecks each run's
-  `linux-focus.json`, `cleanup.json` and `scratch/linux-{window,go,end}.json`
-  against `scratch/result.json` and `outcome.json`. Missing or conflicting
-  evidence, reused measurement windows or a mismatched renderer fail validation.
+  validator under the recorded capabilities.
   An identity written before `guard_correlation_schema` existed decodes with
   only that capability, and
   `guard_api`, read as null; an unknown or malformed capability is still refused.
@@ -1311,11 +1178,11 @@ display with its refresh rate and scale.
 | `S2/flood` | S3's flood runs in the first pane while S2's typing goes to a split pane's shell. |
 | `S2/glide` | macOS only, one short run a side. S2's typing with `cursor_animation = "smooth"` in the scratch config, so every echo glides the cursor to its new cell. The counters set's `damage_permille_sum` over `damaged_frames` is the share of the surface a glide frame repaints. |
 | `S2/keys` | Windows only, two short runs a side. S2's typing with a `WM_KEYDOWN` and `WM_KEYUP` posted to the measurement window for each character instead of committed text, so the message queue, winit's translation and the App's key handler run as for a pressed key. It does not measure the keyboard or the display. |
-| `S2/spawn` | Release and adjacent comparisons on macOS only. S2's typing with a tab opened through `Action::NewTab` after every tenth character, then `Action::ActivateTab(0)` back to the typing pane, so each pane is created on the event loop while that character's echo is pending. The counters set reports each creation as `pane_create_ms`; the echo p95 and p99 against `S2`'s are what creating panes cost typing. |
+| `S2/spawn` | macOS only. S2's typing with a tab opened through `Action::NewTab` after every tenth character, then `Action::ActivateTab(0)` back to the typing pane, so each pane is created on the event loop while that character's echo is pending. The counters set reports each creation as `pane_create_ms`; the echo p95 and p99 against `S2`'s are what creating panes cost typing. |
 | `S6/flood` | S6's pointer sweep during an S3 flood. |
 | `S6/selection-drag` | On a screen of static dense text, a repeated press, move across the grid, and release for 10 s, inside the grid area only. |
 | `S6/rest` | The role prints a URL and the absolute path of a file it creates, then streams `date` lines inside a scroll region (DECSTBM) that starts below those rows. The pointer rests on the path row for a 1 s `warmup` and a 10 s `rest` phase, so the hovered rows stay unchanged while other rows stream, then on a streaming row for a 10 s `tail` phase. Each parked phase starts only when the fixture is displayed on the live primary screen and the pointer resolves to its own cell (a path cell for `warmup` and `rest`, a streaming-region cell for `tail`). Each must present frames and see the streamed rows advance while its screen, viewport and fixture rows stay the ones it started on; a repaint of a fixture row, even with the same text, makes the run invalid. `tail`'s pointed row must change. With counters on, `rest` must hit the hover cache and run no detection and submit no probe after warm-up, and `tail` must run detections. The hover counters are App counters a base older than them lacks, so the comparison gives head-side counter evidence and a both-sides timing and CPU comparison, not a before/after detection delta. |
-| `S8/history`, `S8/dense-stream` | On both hosts, `full` runs the head harness on both refs with timed and counters sets, capped at two short runs per side and set; `release` also runs the timed set. The dense single-edit `S8/default` stays separate. |
+| `S8/history`, `S8/dense-stream` | Search over a seeded history that output keeps changing, described below; two short runs a side. The dense single-edit `S8/default` stays separate. |
 | `S10/sync` | S10's redraw streams with each frame wrapped in `ESC[?2026h` … `ESC[?2026l`. |
 | `S1/gdi`, `S5/gdi`, `S11/gdi` | Windows only: the scenario with `[appearance].software_render_mode = "force"`, presenting through GDI. |
 | `S1/wgpu`, `S5/wgpu`, `S11/wgpu` | Windows only: the scenario with `software_render_mode = "off"`, presenting through wgpu without degrading. |
@@ -1324,11 +1191,11 @@ display with its refresh rate and scale.
 | `S1/atlas-retry` | Counters set only: selected without the counters set (no `--counters`, or a `--counters-scenario` that leaves it out) it is refused at the command line, and on a head without `perf-counters` before measuring. After 70 static rows settle, 8 recovery episodes of four forced frames each: A retries an injected glyph-atlas change, B is the first presented recovery, C and D redraw the unchanged scene. `result.json` records each frame's counter deltas as `atlas_recovery`, and the comparison adds an "Atlas retry recovery" table that sums each frame's row-cache misses and hits, shaping requests and attempts over the accepted counters runs. A scene change after settling invalidates the run with a reason that names the changed field with its settled and read values (titles escaped to ASCII), or, for row text, the first differing row. Settling also waits until the App has applied two foreground samples that each name a process and were taken strictly after the final process was observed (the sentinel on Windows, a completed harness lookup naming `sleep` on macOS), the latest naming that process and the read title equal to the one it gives. A missing or cleared sample restarts the count, an unmet barrier expires the attempt at the 10 s settle bound with a reason naming the unmet condition, and a custom tab title makes the attempt invalid at once. The harness log gets one `atlas-retry evidence` line at settle and one at failure, each taken from the reading the judge saw: the compared titles and the App's applied foreground sample captured with that reading, the role's leader pid, the cumulative title and foreground counters, and the harness's own foreground lookup, labelled separately with its own time, plus the final-process lookups' count and total time and the instant the final process was observed. |
 | `S1/status-line`, `S12/status-line` | The scenario's default plan with `[status_line] enabled = true` in the scratch config; `S1/status-line` instead starts with `print`, which prints 5,000 lines of 250 columns (1,443,893 bytes), one OSC 8 link per line, with `history` and `size` listed and 10,000 history rows requested. Each numbered prefix is followed by the printable ASCII range in two foreground colors. Even after cold packing, the linked cells exceed the 24 MiB byte budget before the grid reaches its cell limit. The sentinel marks `print` completion. With history counters enabled and supported, the probe allows up to 1 s from that sentinel for normal strip sync, without forcing a redraw or shortening `idle`. `History: trimmed` must appear exactly once in the strip state (`status_line_history_shows`). Strip redraws must not exceed samples plus appearances plus one. After `idle` it adds `select`, a drag that selects text, and `selected`, a hold on that selection (2 s each under `--short`, 10 s otherwise). With counters on, `select` must count the selection at least once and read at most 200,000 cells per count (`status_line_sel_counts`, `status_line_sel_cells`), and `selected` must not count again. Last, `input` types 10 characters into the shell at 10 per second and settles 1 s; with counters on, `Input: held` must never appear (`status_line_held_shows`) and the strip may redraw only for a sample, so the outstanding-work checks typing arms present nothing. Then `glyphs` clears the line and, on a POSIX role, prints U+0378 (unassigned, so no font covers it) with `printf`; a Windows role types the character. With counters on, `Glyphs:` must appear at most once (exactly once on a POSIX role, `status_line_glyph_shows`) and the strip may redraw only for a sample or that appearance. Then `held` clears the line and, on a POSIX role, runs `stty raw -echo; sleep 1; head -c 262144 >/dev/null; stty sane` and pastes 256 KiB 0.3 s later (the scratch config sets `held_after_ms = 250`), so the writer blocks behind the stalled reader; with counters on, `Input: held` must appear exactly once there and hide once `head` reads the paste. A Windows role, whose shell cannot stall its reader, only presses Enter, and any side requires `held` to appear at most once. A base without the status line ignores the table and runs the plain plan. `S12/status-line` ends with `program`, after `uncovered`: a POSIX role prints an `OSC 9;4` set to 40, then a burst of 50 and 70 printed 100 ms apart inside the 250 ms taskbar interval, then an OSC 9 and an OSC 777 notification in one write, then the clear, each step 300 ms or more after the last, and settles 0.7 s; a Windows role, whose `cmd` cannot print ESC, only presses Enter. With counters on, the strip may redraw only for a sample, each notification batch at most one toast redraw (`program_notify_events`, `program_toast_redraws`) and each progress change at most one surface delivery (`program_progress_events`, `taskbar_progress_deliveries`); on every role the windows may present at most one frame per strip redraw, strip sample and toast redraw plus six per committed step (its echo, output and prompt), with cursor blink turned off in a status-line run's config; on a POSIX role the set, the burst and the clear must reach the App, every batch must be redrawn once, and the windows must present at least as many frames as toast redraws. With `perf_taskbar_progress_api` on, the counting surface's record must hold 40, the burst's 70 (50 may be absent when the PTY merged the burst into one read), then the clear last, no two deliveries closer than the interval, and as many values as `taskbar_progress_deliveries`; with it off the phase still runs without these delivery checks. A side whose App has no program counters is checked only for the strip. With counters on, each hold phase is checked against the strip's idle contract from the App's `status_line_samples`, `status_line_wakes` and `status_line_redraws`: in `idle` and `uncovered` at most one sample per 2 s interval plus one, no wake without a sample, and no more strip redraws than samples plus one; `uncovered` takes at least one sample; `covered`, when the App received `Occluded(true)`, at most one sample and one wake. A broken contract makes the run invalid. A side whose App has no status line counters is not checked. |
 | `S13/default`, `S13/sustained-4` | Multi-pane contention: role 0 runs `SustainedFlood` (`exec yes`, or the Windows program's unpaused `y` writer), which never sleeps, so its parser is busy for the whole run. Every pane spans the window's full width, stacked: `default` is that pane above one idle pane in a window two panes tall, `sustained-4` four equal rows in a window four panes tall (split down, then split each half), so the panes differ only in count. Both type 300 characters (600 full length) at 10 per second into idle role 1, then hold `tail` 5 s (10 s full) and idle to GO + 60 s. Every S13 layout, wide ones included, delays character n's deadline by (23 × n mod 53) ms past the 10 per second grid anchored at the first injection: each run of 53 characters visits every offset from 0 to 52 ms once, consecutive deadlines are 70 or 123 ms apart, and typing ends at most 52 ms later, so injections spread across presentation phases instead of repeating one phase of a frame period that divides 100 ms. Other scenarios keep the plain grid. S13 types in input order: a character due by the end of the App's `new_events` forward is typed in that turn's `new_events`, before the turn's redraw, as native input precedes it. A prompt the turn's own scan finds, a sample still open as the turn starts, or a character that comes due later is typed by `about_to_wait` as before, and S13 types at most one character per loop turn, so a late loop catches up one character per turn. Other scenarios type only in `about_to_wait`. Each S13 latency sample also records `inject_phase_ms`, the injection's ms from the typing phase's start, the same origin as `first_present_ms` and `last_present_ms`, on credited and uncredited samples alike; other scenarios' samples omit it. `result.json`'s `contention` records every role pane's actual grid as typing ended and, for `typing` and `tail`, the flooding pane's own progress: every 100 ms the harness reads its scrolled-line count, waiting at most 2 ms for the parser, and from each phase's start to its end the longest stretch with no reading that advanced (an unobserved start or end, busy-only looks and a stall all count). The comparison's S13 section reads each variant's head counters runs, and gives no verdict unless each has at least 200 samples, the miss attribution, `vt.parse_bytes` of at least 1 MiB in `typing` and in `tail`, both phases watched with no stretch over 1 s without progress, and flooding and typing panes of the same grid within one cell per axis (a split's rounding: stacked panes in a 17-row window get 8 and 7 rows). Each `typing` run needs whole-window collections. The public native adapter uses guards: count one `window.parser_lock_wait_us` sample per collection, including failures. The failure count is the sum of `contention_parser`, `contention_images` and `contention_budget_expired`. For snapshot evidence, use `snapshot_collections` instead. Failures are the sum of `snapshot_pending` (missing a compatible committed view, including a media boundary mismatch) and `snapshot_image_misses` (busy visible image store). They are disjoint subsets, not extra attempts. Older bases without the snapshot counters report them as unavailable, not zero. Snapshot runs require a complete, empty window wait histogram and zero guarded misses. Missing counts, no collections or mixed methods within a run, across runs or across variants give `no verdict`. Pool counts per variant. With valid evidence the result is `unchanged` when the 4-pane p95 is at most 110% of the 2-pane p95 and `100 × failures < collections` for four panes; otherwise it is `not unchanged`. Exactly 1% fails, regardless of display rounding. |
-| `S13/wide-8`, `S13/wide-16`, `S13/wide-32` | Release comparisons only (the macOS smoke also opens `wide-8`, as a functional check). Every S13 layout's row also reports the typing phase's VT `parser_lock_wait_us` and `parse_us` p95 as bucket bounds, `n/a` for a base older than them; neither enters a verdict. Spill disk use is not sampled here: the harness also builds on the previous release, which has no spill pool; the Memory Usage report and the `pty queues` log line carry it. On macOS, role 1 sets raw mode with terminal echo off, prints `perf$ ` and runs `/bin/cat -u` so each key echoes once at the predicted cell. A shell editor can fold the line and move the echo. Both refs use this role. Compare these latencies only with other raw-echo runs, not shell runs. Windows and stacked layouts use the shell. The same flood, typing cadence and phases as `S13/default` run in an equal grid four panes wide and 2, 4 or 8 rows tall, each pane 30 columns by 5 rows in a 120-column window (40 rows at most, below the macOS runner's clamp), built only from splits and directional focus moves that end on role 1. The S13 table adds a `Scaling` row. All layouts in the report must use the same collection method or the result is `no verdict`. With valid evidence the result is `scales` unless any layout fails at least 1% of its collections by exact count or its p95 grows more than 10% per doubling; a layout that recorded other than its 8, 16 or 32 panes, panes that differ by more than one cell from any other pane of any layout (a host may size the window differently, as long as every layout gets the same pane; one macOS host gave 31x3), fewer than 200 samples or a stopped flood gives `no verdict`, so pane count is the only thing that doubles. The result is reported, never a release gate. |
-| `S3/history` | Release comparisons only, on macOS. S3's flood with `[terminal] scrollback = 100000`, more than the per-pane cell budget holds, so the budget alone bounds history and every budget trim runs during the flood. Its result records `scrollback_rows_retained`, the history depth the pane kept when the flood ended. |
-| `S3/resize` | Release comparisons only, on macOS. S3's flood with `[terminal] scrollback = 10000`, which the per-pane cell budget clamps (`scrollback_rows_retained` records the depth kept), then a `resize` phase: 20 native window resizes at 10 Hz, alternately 80 px narrower and back, each a real `request_inner_size` the window answers with `Resized`, so every grid resize passes over the flooded history. The counters set reports each resize's parser hold as `resize_hold_us`. |
+| `S13/wide-8`, `S13/wide-16`, `S13/wide-32` | Named runs only (the macOS smoke opens `wide-8`, as a functional check). Every S13 layout's row also reports the typing phase's VT `parser_lock_wait_us` and `parse_us` p95 as bucket bounds, `n/a` for a base older than them; neither enters a verdict. Spill disk use is not sampled here; the Memory Usage report and the `pty queues` log line carry it. On macOS, role 1 sets raw mode with terminal echo off, prints `perf$ ` and runs `/bin/cat -u` so each key echoes once at the predicted cell. A shell editor can fold the line and move the echo. Both refs use this role. Compare these latencies only with other raw-echo runs, not shell runs. Windows and stacked layouts use the shell. The same flood, typing cadence and phases as `S13/default` run in an equal grid four panes wide and 2, 4 or 8 rows tall, each pane 30 columns by 5 rows in a 120-column window (40 rows at most, below the macOS runner's clamp), built only from splits and directional focus moves that end on role 1. The S13 table adds a `Scaling` row. All layouts in the report must use the same collection method or the result is `no verdict`. With valid evidence the result is `scales` unless any layout fails at least 1% of its collections by exact count or its p95 grows more than 10% per doubling; a layout that recorded other than its 8, 16 or 32 panes, panes that differ by more than one cell from any other pane of any layout (a host may size the window differently, as long as every layout gets the same pane; one macOS host gave 31x3), fewer than 200 samples or a stopped flood gives `no verdict`, so pane count is the only thing that doubles. The result is reported, never a release gate. |
+| `S3/history` | macOS only. S3's flood with `[terminal] scrollback = 100000`, more than the per-pane cell budget holds, so the budget alone bounds history and every budget trim runs during the flood. Its result records `scrollback_rows_retained`, the history depth the pane kept when the flood ended. |
+| `S3/resize` | macOS only. S3's flood with `[terminal] scrollback = 10000`, which the per-pane cell budget clamps (`scrollback_rows_retained` records the depth kept), then a `resize` phase: 20 native window resizes at 10 Hz, alternately 80 px narrower and back, each a real `request_inner_size` the window answers with `Resized`, so every grid resize passes over the flooded history. The counters set reports each resize's parser hold as `resize_hold_us`. |
 | `S11/kitty-placeholders` | macOS only, two short runs a side. `print`: one pane transmits 128 8×8 kitty images, places each virtually four times and draws those 512 placements as four-cell Unicode placeholder runs, 24 to a row over 22 rows, so with the lines around them all fit a 125×30 grid, the smallest a macOS host clamps this window to (every command quiet). `typing`: 50 characters typed below the rows, so each typing frame decodes the rows and resolves every run against 512 placements. `cap`: a shell line adds placements 5 to 8 of every image, filling the pane's 1,024-placement cap, and one more, which the cap refuses. At the end of `print` and `cap` the run records `kitty_receipt` (images, placements, resolved runs, and whether the placements are exactly the planned pairs) and is invalid unless it holds 128, 512, 512 and then 128, 1,024, 512, all exact. On a head that times the kitty store, the counters set's `kitty_store_hold` must also count 640 commands in `print` and 513 in `cap`, the refused one included. `kitty_store_hold` exists only on a head with that instrumentation; a base before it compares `cap` by its duration and CPU. |
-| `S11/burst`, `S11/burst-text` | Release comparisons only, on macOS. `burst` prints ten OSC 1337 inline PNGs of about 2.2 MiB, each followed by 100 numbered lines, on one pane; the first is 2,048 pixels wide, past the 1,024-pixel render cap, so its decode also resizes. `burst-text` prints the same lines alone. The counters set reports `media_decode_dus` and the decode counts; its print phase against `burst-text`'s mostly measures payload size (about 29.8 MB against 80 KB), so decode cost is read from `media_decode_dus`. Decoding stays on the pane's VT worker, which keeps image and text in stream order. An image past the cap pays a Lanczos3 resize there, during which only that pane parses no text; the cost grows with the source's pixels. Over ten attempts the nearest-rank p95 is the slowest one, so the oversized image always sets it. |
+| `S11/burst`, `S11/burst-text` | macOS only. `burst` prints ten OSC 1337 inline PNGs of about 2.2 MiB, each followed by 100 numbered lines, on one pane; the first is 2,048 pixels wide, past the 1,024-pixel render cap, so its decode also resizes. `burst-text` prints the same lines alone. The counters set reports `media_decode_dus` and the decode counts; its print phase against `burst-text`'s mostly measures payload size (about 29.8 MB against 80 KB), so decode cost is read from `media_decode_dus`. Decoding stays on the pane's VT worker, which keeps image and text in stream order. An image past the cap pays a Lanczos3 resize there, during which only that pane parses no text; the cost grows with the source's pixels. Over ten attempts the nearest-rank p95 is the slowest one, so the oversized image always sets it. |
 
 `S8/history` requests 80×24 cells and retains a seeded 2,048-line PTY fixture. `edit-only` extends a primed query at rest. `revision-only` releases a fixed five-line output burst without editing. After re-priming the same starting query, `revision-edit` commits the same extension after the cursor moves past the second burst’s final marker line but before a redraw can refresh the old query. The marker text alone is not enough: its newline can arrive separately and scroll the grid again. These are bounded bursts, not a continuous flood. Each case waits at most five seconds for a fresh main-window present whose painted search field matches the query and current/total badge and whose ordered row/column spans and selected match agree with the fixture. A missing result invalidates the run.
 
@@ -1336,8 +1203,9 @@ display with its refresh rate and scale.
 
 The `edit to first correct present` rows start at the IME commit; the revision-only row starts at the PTY trigger, so it includes output delivery. Phase completion also includes setup and, for `revision-edit`, waiting for output before the edit. The table shows milliseconds, sample counts and per-run ranges, plus full scans and rows scanned on **both** refs. Counters separate parser acquisition wait, lock hold, old-query preparation, new-query application, and preparation for redraw including off-lock matcher turns; p95/max are histogram bounds with event counts. A missing base counter is `n/a`, not zero. Search receipts contain only counts, a frame sequence and relative elapsed time. The comparison records presenter, hardware and compared SHAs separately.
 
-The pull-request perf pipeline runs `S2/flood`, `S6/flood`, `S6/selection-drag`,
-`S6/rest`, `S1/atlas-retry`, `S1/status-line`, `S8/history`, `S8/dense-stream`, `S12/status-line` and `S13/sustained-4` by name on macOS and Windows: the `full` and `release` profiles run every one, and `core` runs `S2/flood`, `S6/rest` and `S13/sustained-4`; [What CI measures](#what-ci-measures) describes the profiles.
+A bare scenario ID selects only its default variant. CI runs the variants that
+[What CI measures](#what-ci-measures) lists; every other variant runs only when a
+comparison names it.
 
 Every scenario's final memory checkpoint comes at least 60 s after GO, when the
 harness releases the workloads (5 s with `--short`, which the smoke uses). Most
@@ -1443,103 +1311,53 @@ allocator and reports allocations per frame. An allocator is fixed when a binary
 is built, so timed runs never use it: they use `perf_scenarios`, which, like
 every shipping binary, declares no global allocator.
 
-**Hosted Linux only.** The native POSIX harness accepts only managed, short
-`S2/default`, `S3/default` and `S7/default` timing runs with the harness hash.
-The driver requires full base and head SHAs and
-`--require-base --short --runs 2 --scenario S2 S3 S7`. Unsupported run modes
-(including `--smoke` and `--check-previous-release`) exit 2; unavailable host
-or display prerequisites exit 3. Rust refuses unsupported runs with exit 2
-before startup. There is no substitute workload.
-
-- Both sides must use the same Mesa lavapipe software adapter (Vulkan on CPU,
-  not GDI or hardware) on a private scale-1 X11 display with Xvfb and Openbox.
-  Config and logs stay separate; `HOME` is unchanged. Both session and display
-  cleanup must settle.
-- Before GO the main window must have native focus and pass `has_focus()`.
-  Any focus loss invalidates the run. At least one external X11 sample must
-  fall wholly inside the monotonic GO-to-end interval. Every overlapping sample
-  must identify the exact focused main window XID and harness PID, even on CI.
-- Only fresh presentations in the measured phases count, never startup, idle
-  or settling frames. S2 reconciles 200 `typing` samples with at least one
-  attributed echo. S3 checks `flood` delivery: the exact wrapped row count
-  between ready and sentinel, 5,642,880 bytes and the retained output tail.
-  S7 must present `print`, then show retained history and return to live output
-  in that order during `scroll`, with a presentation sequence for each.
-
 ### What CI measures
 
-The `Performance comparison` workflow (`.github/workflows/perf.yml`) runs one
-job graph for three profiles. `scripts/perf-shards.json` defines the macOS and
-Windows matrices; the Linux job is fixed in the workflow:
+The `Performance comparison` workflow (`.github/workflows/perf.yml`) compares a
+pull request's merge base with its head on GitHub-hosted macOS and Windows
+runners. Adding the `perf` label starts it. A push starts nothing, so remove the
+label and add it again to measure a new head.
 
 ```mermaid
 flowchart LR
-  plan["plan<br/>Plan the comparison"] -->|"base, head, length, matrices"| macos["compare-macos<br/>one job per partition, each builds"]
-  plan -->|"base, head, length, matrices"| windows["compare-windows<br/>one job per partition, each builds"]
-  plan -->|"full PR with base: base, head"| linux["compare-linux<br/>one full-software job"]
+  plan["plan<br/>Plan the comparison"] -->|"base, head, matrix"| macos["compare-macos<br/>one job per partition, each builds"]
+  plan -->|"base, head, matrix"| windows["compare-windows<br/>one job per partition, each builds"]
   plan --> result["perf-result<br/>Performance comparison result"]
   macos --> result
   windows --> result
 ```
 
-- `plan` (`Plan the comparison`, `ubuntu-latest`) runs only for an eligible
-  event: a manual run, or `perf` or `perf-full` being added to a pull request.
-  A push starts nothing, because each comparison takes hours of runner time: to
-  measure a new head, remove the label and add it again. It resolves the base and head
-  SHAs once: a pull request's merge base with its head, in short runs, or the
-  previous release tag with the selected one, at full length. A manual run on
-  anything but a `v*` tag fails here, before any build. A manual run chooses the
-  `release` profile, a pull request carrying `perf-full` chooses `full`, and any
-  other eligible pull request `core`. `python3 scripts/perf_shards.py <profile>`
-  checks the whole partition file and prints both matrices; a file
-  that breaks a rule fails the plan, so no runner builds anything.
+- `plan` (`Plan the comparison`, `ubuntu-latest`) resolves the base and head SHAs
+  once. `python3 scripts/perf_shards.py` checks `scripts/perf-shards.json` and
+  prints both matrices; a file that breaks a rule fails the plan, so no runner
+  builds anything.
 - Each `compare-macos` (`macos-15`) and `compare-windows` (`windows-latest`) job
   is one partition, named `<platform> before/after comparison (<partition>)`. It
-  needs the plan and reads its SHAs, run length and partition from the plan's
-  outputs, so a job that starts late never re-resolves a moving base. It builds
-  both refs itself through the gate's reviewed build steps and runs them
-  interleaved on its own runner, each from its own worktree, with
-  `--require-base`. Windows installs Cairo from vcpkg, restoring CI's cache
-  without writing it, and runs the same bash steps under Git Bash.
-- `compare-linux` (`Linux before/after comparison (full-software)`,
-  `ubuntu-latest`) needs only `plan`. It runs only for a `perf-full` pull request
-  with a base, never for `core` or `release`. It uses the exact planned SHAs, overlays
-  the head harness on the base and builds both examples on each side. Only
-  `perf_scenarios` runs, in ABBA order (base, head, head, base). No allocation, counter or laps runs.
-  Check this job's SUCCESS separately on the same head. Its measurements are
-  informational; `perf-result` neither waits for it nor proves it passed.
-- `perf-result` needs only `plan`, `compare-macos` and `compare-windows`. It runs with
-  `always()` under the same eligibility, which it reads itself, so a skipped
-  plan never lets it pass. It checks out nothing and uses no action: one inline
-  step passes only when all three dependencies succeeded. Only an
-  eligible run names it `Performance comparison result`. An ineligible run, such as any other label being added, skips every job. GitHub never
-  evaluates a skipped job's `name:`, so its result check shows the raw name
-  expression (which quotes both `Performance comparison result` and
-  `Performance comparison result (not run)`), never the real name.
-- A first release has no earlier tag: the plan resolves no base but still emits
-  the release matrices. Their jobs skip comparison, summary and evidence but
-  succeed, as do the plan and result. Linux is skipped.
+  reads its SHAs and partition from the plan, so a job that starts late never
+  re-resolves a moving base. It builds both refs itself through the gate's
+  reviewed build steps and runs them interleaved on its own runner, each from its
+  own worktree, with `--require-base`. Windows installs Cairo from vcpkg,
+  restoring CI's cache without writing it, and runs the same bash steps under Git
+  Bash.
+- `perf-result` needs `plan` and both comparisons. It runs with `always()` and
+  reads the label itself, so a skipped plan never lets it pass. It checks out
+  nothing: one inline step passes only when all three succeeded. Only an eligible
+  run names it `Performance comparison result`. Adding any other label skips every
+  job. GitHub never evaluates a skipped job's `name:`, so that run's result check
+  shows the raw name expression, never the real name.
 
-Eligible runs of one pull request, or one release tag, share a workflow-level
-concurrency group. A newer eligible pull-request run cancels the older run
-whole; the older run's result job still runs under `always()` and fails, so a
-superseded run never reads as success. Adding `perf-full` to a `perf` pull
-request is such a run, so the full comparison replaces a running core one. Each
-ineligible run has a group of its own, keyed by its run id, and cancels nothing.
-A running release comparison is never cancelled: a newer run of the same tag
-waits, and GitHub keeps one waiting run per group. Re-running an older eligible
-run rejoins the group and cancels a newer one, so re-run only the newest
-eligible run.
+Eligible runs of one pull request share a workflow-level concurrency group. A
+newer one cancels the older run whole; the older run's result job still runs
+under `always()` and fails, so a superseded run never reads as success. Each
+ineligible run has a group of its own and cancels nothing. Re-running an older
+eligible run rejoins the group and cancels a newer one, so re-run only the newest.
 
 Merge evidence is the exact eligible run's `Performance comparison result` job:
 SUCCESS, in the run whose head SHA is the pull request's exact head, read by
 that run's id (`gh run view <run-id> --json headSha,jobs`). Never read it by
 check name alone, as `gh pr checks` does: that view keeps the latest started
 check of each name, so a superseded or unrelated run can stand in for the one
-that counts. While a newer eligible run is in progress, for example, `gh pr
-checks` lists the cancelled older run's result as `fail` until the live run's
-result job finishes. A superseded, cancelled or skipped run is never counted as
-success.
+that counts. A superseded, cancelled or skipped run is never counted as success.
 
 `--require-base` holds the base to the head's standard in every CI comparison:
 a base that cannot build, list or fill a set's valid runs fails the job, and
@@ -1551,57 +1369,42 @@ diagnostic declared unavailable on both sides because its harness API cfg is
 off, which runs nothing. Any other blocked side still fails, and a selection
 with nothing runnable never passes.
 
-| Profile | When | Compares | Comparison jobs | Runs | Release profile | Time |
-| --- | --- | --- | --- | --- | --- | --- |
-| `core` | `perf` is added to a pull request | the merge base with the head | 2 macOS, 3 Windows | `--short --runs 5 --counters --counters-runs 1`, no laps | LTO off, 16 codegen units, for both refs | within 25 minutes of the run's creation, queue included |
-| `full` | `perf-full` is added to a pull request, or `perf` to one that carries `perf-full` | the merge base with the head | 3 macOS, 3 Windows, 1 Linux (`full-software` with base) | macOS/Windows: `--short --runs 5 --counters --counters-runs 2`, S9's laps with `--laps-runs 2`; Linux: `--short --runs 2 --scenario S2 S3 S7` | LTO off, 16 codegen units, for both refs | no budget |
-| `release` | a manual run on a release tag | the previous release tag with the tag | 4 macOS, 4 Windows | full length, `--runs 3`, `--counters-scenario <listed variants> --counters-runs 2`, S9's laps with `--laps-runs 2` | the shipping profile | may take hours; each job stays under GitHub's 6-hour limit |
+| Platform | Comparison jobs | Variants |
+| --- | --- | --- |
+| macOS | 2 | S1, S2, S2/flood, S3, S6/rest, S9, S10/sync, S11, S12, S13, S13/sustained-4 |
+| Windows | 3 | the same, and S2/keys |
 
-A pushed tag never starts the release comparison, because its jobs hold the
-macOS runners the release needs. Start it after the release is published, when
-a change needs full-length numbers:
+Every job runs `--short --runs 5 --counters --counters-runs 1`: five timed runs
+and one counters run a side, with every hold at 5 s and smaller floods. The
+counters set runs on the head and on a base that declares `perf-counters`. Both
+refs build with LTO off and 16 codegen units. `scripts/perf-shards.json` balances
+the partitions from measured per-variant times. S13 and S13/sustained-4 share one,
+because the contention verdict reads both. `scripts/perf_shards_tests.py` holds the
+reviewed layout, and `scripts/perf_workflow_identity_tests.py` checks that every
+variant is in the harness catalogue and that both platforms measure the same ones.
 
-```bash
-gh workflow run perf.yml --ref v<version>
-```
+A large regression in what these variants run shows in this table: idling, typing
+alone and beside a flood, throughput, hover, first glyphs, full-screen redraw,
+images, occlusion and several busy panes each have rows for time, CPU and memory.
+[Reading the table](#reading-the-table) describes how a candidate is flagged.
+Scrolling (S7), search (S8) and background tabs (S5) are not among them, so
+compare those by name when a change touches them.
 
-The selected tag must contain a `perf.yml` with the manual trigger.
+A regression never fails the run by itself: read the table and its candidates. The
+Windows runner has no GPU and no user session: its table measures the
+software-rendering path, and a foreground change there is recorded, not judged. A
+shared runner is noisier than an idle desk, so read a small change against an A/A
+comparison from the same runner type.
 
-In the macOS and Windows matrices, `core` runs the reviewed core variants: S1, S2, S2/flood, S3,
-S6/rest, S9, S10/sync, S11, S12, S13 and S13/sustained-4, and S2/keys on Windows. `full` runs every
-pull-request variant: the catalogue's variants except the release-only ones and
-S1/gdi, S1/wgpu, S1/role-exit, S5/gdi and S5/wgpu, which no profile compares;
-S2/glide and S11/kitty-placeholders run only on macOS, S2/keys, S11/gdi and S11/wgpu only
-on Windows. `release` adds the release-only variants: S13's wide layouts on both
-platforms, and on macOS `S2/spawn`, `S3/history`, `S3/resize`, `S11/burst` and
-`S11/burst-text`. A release runs the counters set only for S1, S1/atlas-retry,
-S2, S2/flood, S3, S6/rest, S10, S10/sync, S12 and every S13 variant on both
-platforms, plus `S2/spawn`, `S3/resize` and `S11/burst` on macOS. These three
-measure pane creation, resize lock holds and image decoding. `S11/burst-text`
-is a timed control only. Each partition's `counters` list becomes
-`--counters-scenario`. Its four
-partitions a platform are each sized to about three hours from measured
-per-variant release times. `scripts/perf-shards.json` lists each partition's variants,
-balanced from measured per-variant times. Variants one report reads together
-share a partition: S13 and S13/sustained-4 (the contention verdict), S13's
-three wide layouts (its scaling rule), and S11/burst with S11/burst-text. In
-`full` and `release` the partition holding S9 also runs its laps set, and each
-platform's table gives its own `fallback_receive` verdict. A bare scenario ID
-selects only its default variant, so every variant is named explicitly.
-`scripts/perf_workflow_identity_tests.py` checks these rules on the file itself:
-every variant is in the harness catalogue and runs once per platform per
-profile, `release` holds `full` and `full` holds `core`, laps run only where
-declared, and every variant has a set it may run (S1/atlas-retry runs only the
-counters set, so its partition must give it one).
+Under `--short`, a harness cap can lower a variant's runs. Each set takes
+min(requested, cap): `S2/flood`, `S2/keys`, `S6/rest` and `S13/sustained-4` get
+two timed runs a side and `S13/default` one; every set still gets its counters
+run. A short S13 run types 300 characters, above the contention verdict's
+200-sample floor. Among the variants CI does not run, the cap is 3 for `S7`, 2 for
+`S11/gdi`, `S11/wgpu`, `S1/atlas-retry`, `S8/history` and `S8/dense-stream`, and 1
+for `S11/release`, `S1/status-line` and `S12/status-line`.
 
-Under `--short`, `S7` is capped at 3 runs per side, `S2/flood` at 2,
-`S11/release`, `S1/status-line`, `S12/status-line` and `S13/default` at 1,
-and `S13/sustained-4`, `S2/keys`, `S11/gdi`, `S11/wgpu`, `S1/atlas-retry`,
-`S6/rest`, `S8/history` and `S8/dense-stream` at 2. Each set takes min(requested, cap):
-`S13/sustained-4` gets two timed runs and one counters run per side in `core`,
-and two of each in `full`. Its repeated timed processes expose a per-run range,
-not a confidence guarantee. The caps keep a pull-request profile within its budget;
-a release comparison runs every variant in full. With `perf-frame-texture`, S11's
+With `perf-frame-texture`, S11's
 `end` checkpoint records `frame_texture_bytes`: 4 B under GDI on the head, `n/a`
 on a base without the feature. S9's and S12's `end` checkpoints record the
 renderer's glyph completeness: at each presented `Full` frame, and each narrow
@@ -1621,62 +1424,39 @@ run's attempt directory, measured SHA, side, platform, fixture, set and scale)
 and lists them in `comparison.md`. These are perf-end rows only; helper and
 real-renderer rows come from the working-set test. The combined gate steps
 `perf-scenarios-harness-api-clippy` and `perf-scenarios-harness-api-tests` lint
-and test the harness with this cfg on, together with every other entry. On macOS and Windows, every
-profile adds the counters set, on the head and on a base that declares
-`perf-counters`: `core` takes one counters run per scenario and side (a short
-S13 run types 300 characters, above the contention verdict's 200-sample floor),
-`full` two, and a release two for the variants whose counters it reads (a
-full-length S13 run types 600 characters, so the verdict's floor still holds). The Windows runner has no GPU and no user session: its table
-measures the software-rendering path, and a foreground change there is
-recorded, not judged.
+and test the harness with this cfg on, together with every other entry.
 
 Each comparison job writes its `comparison.md` to the job summary and uploads
 it, its `timing.json` and each run's logs and records as an artifact named for
 the platform, the partition and the run attempt, so a rerun's evidence never
-replaces the first attempt's. The table's details record the run length, any
-release-profile override and the build command. The workflow is not one of the
-required CI jobs; its table is the pull request's evidence. A pull request's
-short runs, on a relaxed profile, are a quick check; the release comparison
-measures the shipped profile at full length. A shared runner is noisier than an
-idle desk, so read a change against an A/A comparison from the same runner type
-and profile.
+replaces the first attempt's. The table's details record the run length, the
+release-profile overrides and the build command. The workflow is not one of the
+required CI jobs; its table is the pull request's evidence.
 
-The `core` budget is 25 minutes, from the run's creation to its last job's
-finish, queue time and reruns included; job time alone does not count.
-`perf-full` has no budget. At most two macOS partitions of a run execute at once.
+The run has 25 minutes from its creation to its last job's finish, queue time and
+reruns included. At most two macOS partitions run at once.
 `python3 scripts/perf-critical-path.py --run <id>` accounts for it (`--fixture
 <file>` reads a recorded run). It partitions the elapsed time into each attempt
 and the waits between reruns, maps each rerun's inherited job rows to the one
 attempt that executed them, and splits each attempt's chains of needs into
-sibling wait, creation wait, runner queue and runtime classes (setup, build,
-compare, evidence, check, teardown and gap; runs of the earlier layout also
-show package and upload, download and extract), naming the zero-slack critical
-path. In a run with `timing.json` the compare step splits further into prepare,
-scenarios and report. A job whose attempt's artifact GitHub no longer keeps (it
-keeps only the newest attempt's), or whose artifact has no `timing.json`
-because the comparison stopped, keeps its compare step as one class with a
-note; a `timing.json` that disagrees with the run still stops the report. An
-older run without it is read in historical mode: each job's evidence is the
-same-name artifact created inside its window, and its compare step stays one
-class. A pull request's own comparison jobs name the profile whose budget applies, and
-any other run is a `release`, which has none; `full` has none either.
-`--profile core|full|release` overrides that. When the jobs name no profile or
-more than one, the report asks for `--profile` and exits 2. The last job to finish in an attempt determines the critical
-path (ties favor `perf-result`). Linux queue time counts even though the
-aggregate does not wait for Linux. A skipped Linux job adds no time.
+sibling wait, creation wait, runner queue and runtime classes (setup, compare,
+evidence, check, teardown and gap), naming the zero-slack critical path.
+`timing.json` splits the compare step further into prepare, scenarios and report.
+A job whose attempt's artifact GitHub no longer keeps (it keeps only the newest
+attempt's), or whose artifact has no `timing.json` because the comparison stopped,
+keeps its compare step as one class with a note; a `timing.json` that disagrees
+with the run stops the report.
 
-In the current layout, the report counts a comparison cancelled before runner
-assignment as queue time from the later of job creation and dependency readiness
-through cancellation, with zero runtime. It requires a completed cancellation,
-integer runner ID zero, an empty runner name and step list, and identical creation
-and start timestamps. The job stays on the dependency graph but adds no running
-macOS job to the concurrency view. A matching artifact for that attempt stops
-the report. The budget includes the final attempt’s `updated_at` tail after the
-last job. A timing result never establishes that the workflow succeeded.
-`--ci-run <id>` adds the macOS jobs' concurrency across the perf and CI runs, as
-evidence of contention, not of a quota. It exits 0 within budget, 1 over it,
-and 2 when the rows do not reconcile. The author runs it for a pull request's
-evidence; the workflow does not.
+The report counts a comparison cancelled before runner assignment as queue time
+from the later of job creation and dependency readiness through cancellation, with
+zero runtime. It requires a completed cancellation, integer runner ID zero, an
+empty runner name and step list, and identical creation and start timestamps. A
+matching artifact for that attempt stops the report. The budget includes the final
+attempt’s `updated_at` tail after the last job. A timing result never establishes
+that the workflow succeeded. `--ci-run <id>` adds the macOS jobs' concurrency
+across the perf and CI runs, as evidence of contention, not of a quota. It exits 0
+within budget, 1 over it, and 2 when the rows do not reconcile. The author runs it
+for a pull request's evidence; the workflow does not.
 
 The `macos-perf-smoke` gate step runs
 `python3 scripts/perf-compare.py --smoke` in `macos-core` (Apple Silicon). It builds

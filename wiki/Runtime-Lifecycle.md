@@ -196,13 +196,7 @@ The performance harness starts `startup` just before building the App. First
 present ends when the first successful main redraw returns. Startup wall time
 also includes the first `about_to_wait` after that presentation, including any
 warm-pool work in that pass. That barrier does not prove
-usable content or warm reuse. The hosted macOS [launch checkpoint](Development-and-Release#comparing-adjacent-commits)
-records process creation, native visibility, terminal content, shell readiness
-and echo separately. Content and echo require the same active pane, parser,
-row stamp and geometry around one successful native redraw, with the row emitted
-and the target cell inside the presented damage. This is a guarded observation,
-not a pixel readback. A new window creates its own renderer; warm tear-out must
-adopt the specific pooled window and transfer the same pane.
+usable content or warm reuse.
 
 ### Window, tab, and pane ownership
 

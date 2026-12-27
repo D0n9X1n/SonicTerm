@@ -472,8 +472,8 @@ Before measuring the tab bar, both roles save its displayed widths and limits.
 A single tab's record fits inline. If the frame does not present, the bar
 restores the saved geometry by tab ID and keeps the latest measurements.
 
-S13 release comparisons include 8, 16 and 32 panes beside one flood. The `Scaling`
-row reports how the cost grows with the panes that stand still beside it.
+S13's wide variants place 8, 16 and 32 panes beside one flood. The `Scaling` row
+reports how the cost grows with the panes that stand still beside it.
 
 ### Windows CPU presentation
 

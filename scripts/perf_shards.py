@@ -1,17 +1,13 @@
 """The Performance comparison workflow's partitions: which variants each comparison job measures, and how.
 
-`scripts/perf-shards.json` holds three profiles. `core` is a pull request labelled `perf`, `full` one labelled
-`perf-full`, and `release` a manual run. Each profile names its sampling (timed runs a side, counters runs a side
-and, when a partition declares laps, laps runs a side) and, per platform, a list of partitions: a name, the
-variants it runs, the variants that also run the separate laps set and, optionally, the only variants that run the
-counters set (without that list every variant does). A bare scenario ID is its default variant. Every variant must
-have a dataset it may run: a counters-only variant runs nothing outside the counters set, so its partition must
-give it that set and may not ask laps of it.
+`scripts/perf-shards.json` names the sampling (timed runs and counters runs a side) and, per platform, a list of
+partitions: a name and the variants it runs. A bare scenario ID is its default variant. Every variant runs its
+timed set and the counters set.
 
-perf.yml's plan job runs `python3 scripts/perf_shards.py <profile>`, which checks the whole file and prints
-`macos=<json>` and `windows=<json>` for GITHUB_OUTPUT: each a list of matrix entries holding the platform, the
-partition name and `selection`, the perf-compare.py options that select and sample that partition. A file that
-breaks a rule exits 1, so no runner builds anything for a layout that cannot run.
+perf.yml's plan job runs `python3 scripts/perf_shards.py`, which checks the whole file and prints `macos=<json>` and
+`windows=<json>` for GITHUB_OUTPUT: each a list of matrix entries holding the platform, the partition name and
+`selection`, the perf-compare.py options that select and sample that partition. A file that breaks a rule exits 1,
+so no runner builds anything for a layout that cannot run.
 """
 
 from __future__ import annotations
@@ -22,11 +18,8 @@ import re
 import sys
 from typing import NamedTuple, Sequence
 
-import perf_result_schema
-
 SHARDS_FILE = Path(__file__).with_name("perf-shards.json")
-SCHEMA_VERSION = 1
-PROFILES = ("core", "full", "release")
+SCHEMA_VERSION = 2
 PLATFORMS = ("macOS", "Windows")
 # The GITHUB_OUTPUT key each platform's matrix is published under.
 OUTPUT_KEYS = {"macOS": "macos", "Windows": "windows"}
@@ -34,56 +27,31 @@ OUTPUT_KEYS = {"macOS": "macos", "Windows": "windows"}
 _PARTITION_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 # `S<n>` or `S<n>/<variant>`, the spelling perf-compare.py's --scenario takes.
 _VARIANT = re.compile(r"S[0-9]+(?:/[a-z0-9]+(?:-[a-z0-9]+)*)?")
-_PROFILE_KEYS = frozenset({"description", "runs", "counters_runs", "laps_runs", "partitions"})
-_PARTITION_KEYS = frozenset({"name", "variants", "laps", "counters"})
+_LAYOUT_KEYS = ("schema_version", "runs", "counters_runs", "partitions")
 
 
 class ShardError(ValueError):
-    """perf-shards.json breaks a rule; the message names the profile, platform and partition."""
+    """perf-shards.json breaks a rule; the message names the platform and partition."""
 
 
 class Partition(NamedTuple):
-    """One comparison job's share of a platform: its name, its variants in run order, its laps variants and the
-    variants that run the counters set, None when every variant does."""
+    """One comparison job's share of a platform: its name and its variants in run order."""
 
     name: str
     variants: tuple[str, ...]
-    laps: tuple[str, ...]
-    counters: tuple[str, ...] | None = None
 
 
-class Profile(NamedTuple):
-    """One profile's sampling and its partitions per platform."""
+class Layout(NamedTuple):
+    """The comparison's sampling and its partitions per platform."""
 
-    name: str
-    description: str
     runs: int
     counters_runs: int
-    laps_runs: int | None
     partitions: dict[str, tuple[Partition, ...]]
 
 
 def variant_label(variant: str) -> str:
     """The `ID/variant` label of a selection; a bare ID is its default variant."""
     return variant if "/" in variant else f"{variant}/default"
-
-
-def permitted_datasets(partition: Partition, variant: str) -> tuple[str, ...]:
-    """The sets one of a partition's variants runs: timed, laps and counters, as perf-compare.py plans them.
-
-    A counters-only variant (`perf_result_schema.COUNTERS_ONLY_VARIANTS`) runs only the counters set, and only when
-    the partition gives it one.
-    """
-    label = variant_label(variant)
-    counters_only = tuple(label.split("/", 1)) in perf_result_schema.COUNTERS_ONLY_VARIANTS
-    datasets = []
-    if not counters_only:
-        datasets.append("timed")
-        if label in {variant_label(item) for item in partition.laps}:
-            datasets.append("laps")
-    if partition.counters is None or label in {variant_label(item) for item in partition.counters}:
-        datasets.append("counters")
-    return tuple(datasets)
 
 
 def _positive(value: object, where: str) -> int:
@@ -93,147 +61,79 @@ def _positive(value: object, where: str) -> int:
     return value
 
 
-def _variant_list(value: object, where: str) -> tuple[str, ...]:
-    """A nonempty list of distinct variant spellings."""
-    if not isinstance(value, list) or not value:
-        raise ShardError(f"{where} is not a nonempty list")
-    for item in value:
-        if not isinstance(item, str) or not _VARIANT.fullmatch(item):
-            raise ShardError(f"{where} holds {item!r}, which is not S<n> or S<n>/<variant>")
-    labels = [variant_label(item) for item in value]
-    if len(set(labels)) != len(labels):
-        raise ShardError(f"{where} names a variant twice")
-    return tuple(value)
-
-
 def _partition(entry: object, where: str) -> Partition:
-    """Read one partition: its name, its variants and the laps variants, which it must also run."""
-    if not isinstance(entry, dict) or not {"name", "variants"} <= set(entry) or not set(entry) <= _PARTITION_KEYS:
-        raise ShardError(f"{where} needs name and variants, and takes only laps and counters besides")
-    name = entry["name"]
+    """Read one partition: its name and its distinct variant spellings."""
+    if not isinstance(entry, dict) or set(entry) != {"name", "variants"}:
+        raise ShardError(f"{where} must hold exactly name and variants")
+    name, variants = entry["name"], entry["variants"]
     if not isinstance(name, str) or not _PARTITION_NAME.fullmatch(name):
         raise ShardError(f"{where} has name {name!r}, not a lowercase word with hyphens")
-    variants = _variant_list(entry["variants"], f"{where} ({name}) variants")
-    runs = {variant_label(run) for run in variants}
-    laps: tuple[str, ...] = ()
-    if "laps" in entry:
-        laps = _variant_list(entry["laps"], f"{where} ({name}) laps")
-        missing = [item for item in laps if variant_label(item) not in runs]
-        if missing:
-            raise ShardError(f"{where} ({name}) runs laps for {', '.join(missing)}, which it does not run")
-    counters: tuple[str, ...] | None = None
-    if "counters" in entry:
-        # Nonempty: every partition of a profile requests the counters set, so each artifact's run-identity.json
-        # records the same settings and perf-flags.py pools them.
-        counters = _variant_list(entry["counters"], f"{where} ({name}) counters")
-        missing = [item for item in counters if variant_label(item) not in runs]
-        if missing:
-            raise ShardError(f"{where} ({name}) runs counters for {', '.join(missing)}, which it does not run")
-    partition = Partition(name, variants, laps, counters)
-    for variant in variants:
-        label = variant_label(variant)
-        counters_only = tuple(label.split("/", 1)) in perf_result_schema.COUNTERS_ONLY_VARIANTS
-        # When: a counters-only variant is asked for laps, the laps set would be dropped without a word.
-        if counters_only and label in {variant_label(item) for item in laps}:
-            raise ShardError(f"{where} ({name}) asks laps of {label}, which runs only the counters set")
-        if not permitted_datasets(partition, variant):
-            raise ShardError(f"{where} ({name}) gives {label} no set to run: it runs only the counters set, so "
-                             "name it in counters")
-    return partition
+    if not isinstance(variants, list) or not variants:
+        raise ShardError(f"{where} ({name}) variants is not a nonempty list")
+    for item in variants:
+        if not isinstance(item, str) or not _VARIANT.fullmatch(item):
+            raise ShardError(f"{where} ({name}) holds {item!r}, which is not S<n> or S<n>/<variant>")
+    return Partition(name, tuple(variants))
 
 
-def _profile(name: str, entry: object) -> Profile:
-    """Read one profile; every variant runs once per platform, in a partition with a unique name."""
-    if not isinstance(entry, dict) or not set(entry) <= _PROFILE_KEYS:
-        raise ShardError(f"profile {name} takes only {', '.join(sorted(_PROFILE_KEYS))}")
-    for key in ("description", "runs", "counters_runs", "partitions"):
-        if key not in entry:
-            raise ShardError(f"profile {name} has no {key}")
-    if not isinstance(entry["description"], str) or not entry["description"].strip():
-        raise ShardError(f"profile {name} has no description")
-    runs = _positive(entry["runs"], f"profile {name} runs")
-    counters_runs = _positive(entry["counters_runs"], f"profile {name} counters_runs")
-    laps_runs = _positive(entry["laps_runs"], f"profile {name} laps_runs") if "laps_runs" in entry else None
-    platforms = entry["partitions"]
-    if not isinstance(platforms, dict) or set(platforms) != set(PLATFORMS):
-        raise ShardError(f"profile {name} partitions must name exactly {', '.join(PLATFORMS)}")
-    partitions: dict[str, tuple[Partition, ...]] = {}
-    for platform in PLATFORMS:
-        entries = platforms[platform]
-        if not isinstance(entries, list) or not entries:
-            raise ShardError(f"profile {name} {platform} has no partitions")
-        read = tuple(_partition(item, f"profile {name} {platform} partition {index + 1}")
-                     for index, item in enumerate(entries))
-        names = [partition.name for partition in read]
-        if len(set(names)) != len(names):
-            raise ShardError(f"profile {name} {platform} names a partition twice")
-        seen: dict[str, str] = {}
-        for partition in read:
-            for variant in partition.variants:
-                label = variant_label(variant)
-                if label in seen:
-                    raise ShardError(f"profile {name} {platform} runs {label} in both {seen[label]} and "
-                                     f"{partition.name}")
-                seen[label] = partition.name
-        partitions[platform] = read
-    declares_laps = any(partition.laps for read in partitions.values() for partition in read)
-    # When: laps_runs and the laps declarations disagree, one of them would be silently ignored.
-    if declares_laps != (laps_runs is not None):
-        raise ShardError(f"profile {name} needs laps_runs exactly when a partition declares laps")
-    return Profile(name, entry["description"], runs, counters_runs, laps_runs, partitions)
+def _platform_partitions(entries: object, platform: str) -> tuple[Partition, ...]:
+    """Read a platform's partitions: unique names, and every variant in exactly one of them."""
+    if not isinstance(entries, list) or not entries:
+        raise ShardError(f"{platform} has no partitions")
+    read = tuple(_partition(item, f"{platform} partition {index}") for index, item in enumerate(entries, 1))
+    if len({partition.name for partition in read}) != len(read):
+        raise ShardError(f"{platform} names a partition twice")
+    seen: dict[str, str] = {}
+    for partition in read:
+        for label in map(variant_label, partition.variants):
+            if label in seen:
+                raise ShardError(f"{platform} runs {label} in both {seen[label]} and {partition.name}")
+            seen[label] = partition.name
+    return read
 
 
-def load_profiles(path: Path = SHARDS_FILE) -> dict[str, Profile]:
+def load_layout(path: Path = SHARDS_FILE) -> Layout:
     """Read and check perf-shards.json; any broken rule raises ShardError."""
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise ShardError(f"cannot read {path}: {error}") from error
-    if not isinstance(document, dict) or set(document) != {"schema_version", "profiles"}:
-        raise ShardError(f"{path.name} must hold exactly schema_version and profiles")
+    if not isinstance(document, dict) or set(document) != set(_LAYOUT_KEYS):
+        raise ShardError(f"{path.name} must hold exactly {', '.join(_LAYOUT_KEYS)}")
     if document["schema_version"] != SCHEMA_VERSION:
         raise ShardError(f"{path.name} schema_version {document['schema_version']!r} is not {SCHEMA_VERSION}")
-    profiles = document["profiles"]
-    if not isinstance(profiles, dict) or set(profiles) != set(PROFILES):
-        raise ShardError(f"{path.name} profiles must be exactly {', '.join(PROFILES)}")
-    return {name: _profile(name, profiles[name]) for name in PROFILES}
+    platforms = document["partitions"]
+    if not isinstance(platforms, dict) or set(platforms) != set(PLATFORMS):
+        raise ShardError(f"partitions must name exactly {', '.join(PLATFORMS)}")
+    return Layout(_positive(document["runs"], "runs"), _positive(document["counters_runs"], "counters_runs"),
+                  {platform: _platform_partitions(platforms[platform], platform) for platform in PLATFORMS})
 
 
-def partition_arguments(profile: Profile, partition: Partition) -> list[str]:
+def partition_arguments(layout: Layout, partition: Partition) -> list[str]:
     """The perf-compare.py options that select and sample one partition; the run length is the workflow's."""
-    arguments = ["--scenario", *partition.variants, "--runs", str(profile.runs)]
-    if partition.counters is None:
-        arguments += ["--counters"]
-    else:
-        arguments += ["--counters-scenario", *partition.counters]
-    arguments += ["--counters-runs", str(profile.counters_runs)]
-    for variant in partition.laps:
-        arguments += ["--laps-scenario", variant]
-    if partition.laps:
-        arguments += ["--laps-runs", str(profile.laps_runs)]
-    return arguments
+    return ["--scenario", *partition.variants, "--runs", str(layout.runs),
+            "--counters", "--counters-runs", str(layout.counters_runs)]
 
 
-def matrix(profile: Profile, platform: str) -> list[dict[str, str]]:
+def matrix(layout: Layout, platform: str) -> list[dict[str, str]]:
     """A platform's matrix entries; `selection` splits on spaces, since no variant or option holds one."""
     return [{"platform": platform, "partition": partition.name,
-             "selection": " ".join(partition_arguments(profile, partition))}
-            for partition in profile.partitions[platform]]
+             "selection": " ".join(partition_arguments(layout, partition))}
+            for partition in layout.partitions[platform]]
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Print the chosen profile's matrix per platform as GITHUB_OUTPUT lines; 1 when the file breaks a rule."""
+    """Print the matrix per platform as GITHUB_OUTPUT lines; 1 when the file breaks a rule."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("profile", choices=PROFILES, help="the profile whose partitions the comparison jobs run")
     parser.add_argument("--shards", type=Path, default=SHARDS_FILE, help="the partition file (default: %(default)s)")
     args = parser.parse_args(argv)
     try:
-        profiles = load_profiles(args.shards)
+        layout = load_layout(args.shards)
     except ShardError as error:
         print(f"perf-shards: {error}", file=sys.stderr)
         return 1
     for platform in PLATFORMS:
-        print(f"{OUTPUT_KEYS[platform]}={json.dumps(matrix(profiles[args.profile], platform), separators=(',', ':'))}")
+        print(f"{OUTPUT_KEYS[platform]}={json.dumps(matrix(layout, platform), separators=(',', ':'))}")
     return 0
 
 

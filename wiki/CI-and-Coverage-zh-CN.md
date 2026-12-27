@@ -15,44 +15,18 @@ SHA 区分的 group，且不会在运行中被取消，因此后续合并不能�
 重跑通过的失败属于偶发，pull request 记录两次结果。只有能复现、且原因追溯到代码缺陷的失败才修复并提
 issue；仅因 runner 负载或时序失败的测试不算代码缺陷。
 
-`.github/workflows/perf.yml`（`Performance comparison`）单独运行，且不是必需的 job。push 从不启动它。给 pull request 添加 `perf` 标签会
-运行 `core` 配置，在从运行创建起的 25 分钟内（包含排队时间）测量一张快速的前后对比表；添加 `perf-full` 标签，
-或给已带 `perf-full` 的 pull request 添加 `perf` 标签，则运行每个 pull request 变体，没有时间预算；发布对比只在有人手动启动时运行。三个配置都在 GitHub 托管的
-macOS 与 Windows runner 上运行，两个平台都运行帧计数器组。`plan` 只解析一次 base 与 head，并从
-`scripts/perf-shards.json` 输出这两个矩阵。每个对比 job 在自己的 runner 上构建两个 ref，并传入
-`--require-base`，因此无法构建或测量的 base 会让该 job 失败。
+`.github/workflows/perf.yml`（`Performance comparison`）单独运行，且不是必需的 job。给 pull request 添加 `perf` 标签会启动它；
+push 从不启动它。它在从运行创建起的 25 分钟内（包含排队时间），在 GitHub 托管的 macOS 与 Windows runner 上给出 merge base 与
+head 的前后对比表，两个平台都运行帧计数器组。`plan` 只解析一次 base 与 head，并从 `scripts/perf-shards.json` 输出两个矩阵。
+每个对比 job 在自己的 runner 上构建两个 ref，并传入 `--require-base`，因此无法构建或测量的 base 会让该 job 失败。
 
-只有带 `perf-full` 标签且有 base 的 pull request 才增加 `compare-linux`，即在 `ubuntu-latest` 上运行的固定 job
-`Linux before/after comparison (full-software)`。它使用 Mesa lavapipe（在 CPU 上运行 Vulkan），只对 S2、S3、S7
-的默认变体每侧做两次短计时。数字仅供参考；须单独检查该 job 是否为 SUCCESS。`perf-result` 不 checkout，
-只依赖 `plan`、`compare-macos` 与 `compare-windows`，三者都必须成功。只有符合条件的运行把它命名为
-`Performance comparison result`；不符合条件的运行被跳过的结果显示未求值的名称表达式，从不显示真正的名称。
-合并证据是该 job 在确切 head 上那次符合条件的运行中的 SUCCESS，按 run id 读取，绝不只按检查名称读取；
-被取代的运行从不算作成功。各配置、job 布局与 concurrency 详见
-[开发与发布](Development-and-Release-zh-CN#ci-能测量什么)。
+`perf-result` 不 checkout 任何内容，只有 `plan`、`compare-macos` 与 `compare-windows` 都成功时才通过。只有符合条件的运行把它
+命名为 `Performance comparison result`；不符合条件的运行被跳过的结果显示未求值的名称表达式，从不显示真正的名称。合并证据是该
+job 在确切 head 上那次符合条件的运行中的 SUCCESS，按 run id 读取，绝不只按检查名称读取；被取代的运行从不算作成功。各变体、job
+布局与 concurrency 详见[开发与发布](Development-and-Release-zh-CN#ci-能测量什么)。
 
-`.github/workflows/pane-snapshot.yml`（`Pane snapshot comparison`）是单独按需启用的检查。
-只在给同仓库的 pull request 添加 `perf-pane-snapshot` 标签时运行；要测量新的 head，请移除该标签再重新添加。
-push、来自 fork 的 pull request、无关标签事件和发布 tag 不触发测量。规划步骤核对 pull request 的 head
-和固定的 `v1.5.8` 基准。18 个测量任务各自在一个平台上测量一种窗格数，最多同时运行三个。
-每个任务都上传本次尝试的证据，包括失败的尝试。汇总任务再次核对 head，仅读取同一次运行、同一次
-尝试的证据。证据缺失或无效、任务失败或指标未达标都不能通过。该工作流不替代两个常规对比配置。
-
-每个分片写入 `comparison.md`。汇总任务还计算 macOS 上相邻窗格数之间每增加一个窗格的物理内存占用差。
-前台 p95/p99 比值分别比较两侧后台输出与空闲窗格的延迟。这些行和 macOS S3 内存回收采样仅供参考，
-`n/a` 表示证据不足。
-汇总表将 `cpu_s_per_mb`（每解析 1 十进制 MB 负载所用的进程 CPU 秒数）和
-`loaded_p95_change_pct`（前台 p95 相对相同窗格数下 `quiet` 的 head 值的带符号变化百分比）
-标为 `INFO`，不作为门槛。仅诊断值为 `MISSING` 不会使有效试验失败。CPU、峰值 RSS 和延迟的
-判定见各自的原始指标行。负载、回显验证方法和计算方式见[开发与发布](Development-and-Release-zh-CN)。
-
-`.github/workflows/perf-adjacent.yml`（`Adjacent commit comparison`）只在给同仓库的 pull request
-添加 `perf-adjacent` 标签时运行。它在 `v1.5.8` 到该 pull request 的 head 之间，沿第一父提交链
-选取两个相邻提交，用 head 的测试工具测量两者。七个任务覆盖 macOS 与 Windows 的全部 `full`
-分区以及固定的 Linux 软件渲染对比。仅相邻提交对比的 macOS S2 分区另测启动与创建标签页时的输入。
-汇总任务核对当前 head，重新验证同一次尝试的全部证据，
-包括 Linux 的结果。通过只表示证据完整，不表示某个版本更快。
-选择方式与结果解读见[开发与发布](Development-and-Release-zh-CN#对比相邻提交)。
+`.github/workflows/terminal-comparison.yml`（`Terminal comparison`）将已发布的版本与其他终端对比。它只能由人启动，从不作为
+pull request 证据（见[与其他终端对比](Development-and-Release-zh-CN#与其他终端对比)）。
 
 只要任一必需的 pull-request job 仍在排队、运行、缺失、被取消、意外跳过或失败，就绝不能
 合并，也不能启用 auto-merge。macOS、Windows 与 Ubuntu job 必须都在完全相同的已审核 head
@@ -192,12 +166,10 @@ Windows 缓存分为 `check-windows-latest`（`windows-checks` 写入）、`test
 缓存策略不变。编译器及环境哈希仍启用；静态检查归档不能再占据测试 codegen key。
 重叠的 main run 仍可能竞争保存同一不可变 key。
 
-每个配置的 macOS 与 Windows 分区列在 `scripts/perf-shards.json` 中，在每个平台上恰好运行该配置的每个变体一次，并按各变体的实测时间均衡，
-使任何分区都不决定关键路径：`core` 有两个 macOS 与三个 Windows 分区，`full` 各有三个，`release` 各有四个，按实测的发布时间均衡到每个 job 约三小时，
-远低于 GitHub 的 6 小时 job 上限。每个对比 job 自行构建两个 ref，因此分区从不等待其他 job 的二进制。
-本仓库同时最多运行五个 macOS job，常规 CI 的 `macos-core` 只占用一个 macOS 槽位。每次对比最多同时运行两个 macOS 分区，其余排队。`core` 的 25 分钟预算包含排队时间；`perf-full` 没有预算，运行到 `perf-result` 与 `compare-linux` 中较晚结束的 job 为止。
-余量由 exact-head CI 计时验证，而不是本地估算。release 每侧
-运行三次计时运行，只为其读取计数器的变体每侧运行两次计数器运行。
+Performance comparison 的分区列在 `scripts/perf-shards.json` 中，macOS 两个、Windows 三个，按各变体的实测时间均衡，使任何分区
+都不决定关键路径。每个对比 job 自行构建两个 ref，因此分区从不等待其他 job 的二进制。本仓库同时最多运行五个 macOS job，常规 CI 的
+`macos-core` 只占用一个 macOS 槽位，对比的两个 macOS 分区与它并行。25 分钟预算包含排队时间。余量由 exact-head CI 计时验证，而不是
+本地估算。
 
 兼容且成功的 `main` job 必须先填充 key，后续 run 才可能命中；编译器或依赖变化仍可能
 导致 miss。缓存复用可减少依赖编译，不能缩短托管 runner 的排队时间。冷缓存构建以及

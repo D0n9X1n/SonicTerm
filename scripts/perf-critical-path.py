@@ -1,30 +1,24 @@
 #!/usr/bin/env python3
 """Account for a Performance comparison run's time, from its creation to its last attempt's finish.
 
-A pull request's `core` comparison has 25 minutes measured that way, queue included; a `perf-full` one and
-a release have no budget. A pull request's profile is read from its comparison jobs' names, any other run
-is a release, and `--profile` overrides both. This report reads the run, each
-attempt and each attempt's job rows and artifacts with `gh api` (or a recorded `--fixture`), and splits
-the time into the attempts and the waits between them, then, inside each attempt, each chain of needs
-into sibling wait, creation wait, runner queue and runtime classes. A comparison job's compare step is
-split further by the `timing.json` perf-compare.py writes, in runs that have it.
+The comparison has 25 minutes measured that way, queue included. This report reads the run, each attempt and
+each attempt's job rows and artifacts with `gh api` (or a recorded `--fixture`), and splits the time into the
+attempts and the waits between them, then, inside each attempt, each chain of needs into sibling wait, creation
+wait, runner queue and runtime classes. A comparison job's compare step is split further by the `timing.json`
+perf-compare.py writes.
 
 Rerun rows. GitHub lists every job in every attempt. A row that started before its attempt did was
 inherited: it keeps its executed origin's times, runner and steps under a new id and creation time.
 Each inherited row maps to the one executed row of an earlier attempt with the same name, start,
 finish, runner and conclusion; no match, or two, stops the report. Skipped rows are on no path.
 
-Evidence. A run whose rows include the Linux job or the result (including a skipped name expression), or whose
-evidence artifacts end in `-<attempt>`, is new-design: each comparison job that ran its compare step must have that attempt's
-artifact with a `timing.json` naming this run, attempt, job and shard, its marks inside the step. GitHub keeps
-only the newest attempt's artifacts, and a stopped comparison uploads its partial table without timing.json, so
-a job with no artifact of its attempt, or an artifact without timing.json, reports its compare step as one
-class, "scenario split unavailable"; a timing.json that is there but disagrees still stops the report. Any
-other run is historical: the evidence is the one same-name artifact created inside the job's window,
-and the compare step stays one class.
+Evidence. Each comparison job that ran its compare step must have that attempt's artifact with a `timing.json`
+naming this run, attempt, job and shard, its marks inside the step. GitHub keeps only the newest attempt's
+artifacts, and a stopped comparison uploads its partial table without timing.json, so a job with no artifact of
+its attempt, or an artifact without timing.json, reports its compare step as one class, "scenario split
+unavailable"; a timing.json that is there but disagrees still stops the report.
 
-Jobs. The current layout's `plan` job comes first and every comparison and the result need it; the earlier
-layout's macOS producer job came before its macOS comparisons. A role a run does not have needs nothing.
+Jobs. `plan` comes first; every comparison needs it, and the result needs the plan and every comparison.
 
 Exit 0 within budget, 1 over it, 2 when the rows do not reconcile or cannot be read. The author runs
 this for the PR's evidence; perf.yml does not.
@@ -49,43 +43,27 @@ from typing import Callable, Mapping, Sequence
 import zipfile
 
 DEFAULT_REPOSITORY = "D0n9X1n/SonicTerm"
-# Seconds from a run's creation to its last finish, by comparison profile; only core has a budget.
-PROFILE_BUDGETS_S = {"core": 25 * 60, "full": None, "release": None}
+# Seconds a comparison has from its run's creation to its last finish.
+BUDGET_S = 25 * 60
 # Timestamps are whole seconds, so sums and window checks allow one second of rounding.
 TOLERANCE_S = 1
 GH_TIMEOUT_S = 120
 PAGE_SIZE = 100
-PRODUCER = "macOS perf binaries (base and head)"
 PLAN = "Plan the comparison"
-LINUX = "Linux before/after comparison (full-software)"
 RESULT = "Performance comparison result"
-# The name an ineligible run's result job would take. GitHub never evaluates a skipped job's `name:`, so an
-# ineligible run actually lists the raw expression, which quotes both names; either way it is never `RESULT`.
-RESULT_NOT_RUN = "Performance comparison result (not run)"
 COMPARE_STEP = "Compare the base and the head"
 TIMING_FILE = "timing.json"
 TIMING_MARKS = ("start", "listed", "measure_start", "measure_end", "report_written")
 _COMPARISON = re.compile(r"(macOS|Windows) before/after comparison \((.+)\)")
-# Every partition is named for its profile, such as `core-1` or `full-software`.
-_COMPARISON_PROFILE = re.compile(r" before/after comparison \((core|full|release)-[^)]*\)$")
 _STAMP = re.compile(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?Z")
-# A new-design evidence name ends in its attempt; a shard name never ends in bare digits after a dash.
-_ATTEMPT_SUFFIX = re.compile(r"perf-comparison-.+-\d+")
-
 # The runtime classes, in report order; together they are a job's start-to-finish time.
-CLASSES = ("setup", "build", "package+upload", "download+extract", "compare", "evidence", "check", "teardown",
-           "gap")
+CLASSES = ("setup", "compare", "evidence", "check", "teardown", "gap")
 STEP_CLASSES = {
     "Set up job": "setup", "Install Rust": "setup", "Install native dependencies": "setup",
     "Resolve vcpkg commit": "setup", "Restore vcpkg binaries (Cairo)": "setup", "Install Cairo for Windows": "setup",
-    "Choose the refs and the run length": "setup", "Relax the release profile for a pull request": "setup",
-    "Check the producer's refs": "setup",
-    "Build both refs once": "build",
-    "Package the binaries": "package+upload", "Upload the binaries": "package+upload",
-    "Download the binaries": "download+extract", "Unpack the binaries": "download+extract",
+    "Choose the refs": "setup", "List the partitions": "setup",
     COMPARE_STEP: "compare",
     "Publish the table in the job summary": "evidence", "Upload the comparison evidence": "evidence",
-    "Upload the build evidence": "evidence",
     "Require every comparison job to succeed": "check",
     "Complete job": "teardown",
 }
@@ -174,10 +152,7 @@ def resolve_rows(record: Mapping) -> dict[int, list[Row]]:
     for number in attempt_numbers(record):
         attempt_start_s = parse_time(record["attempts"][str(number)]["run_started_at"])
         rows = []
-        jobs = record["jobs"][str(number)]
-        if sum(data.get("name") == LINUX for data in jobs) > 1:
-            raise AccountingError(f"attempt {number}: duplicate job {LINUX}")
-        for data in jobs:
+        for data in record["jobs"][str(number)]:
             if data.get("conclusion") == "skipped":
                 rows.append(Row("skipped", number, data))
                 continue
@@ -200,70 +175,35 @@ def resolve_rows(record: Mapping) -> dict[int, list[Row]]:
     return resolved
 
 
-def is_result_row(name: object) -> bool:
-    """Whether a job row is the result job, under its real name, its `(not run)` name, or its unevaluated expression."""
-    if not isinstance(name, str):
-        return False
-    if name in (RESULT, RESULT_NOT_RUN):
-        return True
-    # When: a skipped result job shows its name expression, which names both outcomes as quoted literals.
-    return f"'{RESULT}'" in name and f"'{RESULT_NOT_RUN}'" in name
-
-
-def evidence_mode(record: Mapping) -> str:
-    """`new-design` when an attempt lists either terminal or an evidence name carries its attempt."""
-    for rows in record["jobs"].values():
-        if any(data.get("name") == LINUX or is_result_row(data.get("name")) for data in rows):
-            return "new-design"
-    if any(_ATTEMPT_SUFFIX.fullmatch(item["name"]) for item in record["artifacts"]):
-        return "new-design"
-    return "historical"
-
-
 def _comparison(name: str) -> tuple[str, str] | None:
-    """Platform and shard for evidence binding; Linux has one fixed job, not a matrix."""
-    if name == LINUX:
-        return "Linux", "full-software"
+    """A comparison job's platform and shard, for evidence binding; None for any other job."""
     match = _COMPARISON.fullmatch(name)
     return match.groups() if match else None
 
 
-def _unassigned_comparison(data: Mapping, mode: str) -> bool:
+def _unassigned_comparison(data: Mapping) -> bool:
     """Recognize a cancellation before runner assignment, not a truncated list of steps.
 
     The apparent start is the row's creation stamp. Keep both raw stamps for ordering and
     inherited-origin checks; only the accounting segment uses cancellation as the end of queueing.
     """
     runner = data.get("runner_id")
-    return (mode == "new-design" and data.get("status") == "completed" and data.get("conclusion") == "cancelled"
+    return (data.get("status") == "completed" and data.get("conclusion") == "cancelled"
             and type(runner) is int and runner == 0 and data.get("runner_name") == "" and data.get("steps") == []
             and data.get("created_at") == data.get("started_at") and _comparison(data["name"]) is not None)
 
 
-def needs_of(name: str, mode: str) -> tuple[str, ...]:
-    """Which job roles a job needs; a role the run has no job for needs nothing. Unknown jobs are errors."""
-    if name == RESULT:
-        return ("plan", "producer", "comparison")
-    if name in (PLAN, PRODUCER):
-        return ()
-    comparison = _comparison(name)
-    if comparison is None:
-        raise AccountingError(f"unknown job {name!r}")
-    producer = ("producer",) if comparison[0] == "macOS" and mode == "new-design" else ()
-    return ("plan",) + producer
-
-
 def _role(name: str) -> str:
-    """Linux runs alongside the matrix comparisons but is not a need of the result."""
-    if name == LINUX:
-        return "linux"
-    if name == PRODUCER:
-        return "producer"
-    if name == PLAN:
-        return "plan"
-    if name == RESULT:
-        return "result"
+    """A job's role: `plan`, `comparison` or `result`. Unknown jobs are errors."""
+    if name in (PLAN, RESULT):
+        return "plan" if name == PLAN else "result"
+    if _comparison(name) is None:
+        raise AccountingError(f"unknown job {name!r}")
     return "comparison"
+
+
+# The roles each role needs.
+NEEDS = {"plan": (), "comparison": ("plan",), "result": ("plan", "comparison")}
 
 
 def _compare_step(row: Row) -> dict | None:
@@ -276,7 +216,7 @@ def _compare_step(row: Row) -> dict | None:
 
 @dataclass
 class Evidence:
-    """A comparison job's evidence artifact, with its timing.json in new-design runs."""
+    """A comparison job's evidence artifact, with its timing.json when it holds one."""
 
     artifact: dict
     timing: dict | None
@@ -285,7 +225,7 @@ class Evidence:
         return self.artifact[key]
 
 
-def bind_evidence(record: Mapping, rows: Mapping[int, list[Row]], mode: str,
+def bind_evidence(record: Mapping, rows: Mapping[int, list[Row]],
                   read_timing: Callable[[str], dict | None]) -> dict[tuple[int, str], Evidence]:
     """Bind each executed comparison row that ran its compare step to its one evidence artifact."""
     run_id = str(record["run"]["id"])
@@ -297,44 +237,35 @@ def bind_evidence(record: Mapping, rows: Mapping[int, list[Row]], mode: str,
                 continue
             platform_name, shard = comparison
             compare = _compare_step(row)
-            # When: the shard skipped its comparison (a first release), it produced no evidence to bind.
+            # When: an earlier step failed, the comparison was skipped and produced no evidence to bind.
             if compare is not None and compare.get("conclusion") == "skipped":
                 continue
             where = f"attempt {number} {row.name}"
-            if mode == "new-design":
-                suffix = f"-{platform_name}-{shard}-{number}"
-                found = [item for item in record["artifacts"]
-                         if item["name"].startswith("perf-comparison-") and item["name"].endswith(suffix)]
-                if _unassigned_comparison(row.data, mode):
-                    # A job without a runner cannot have uploaded evidence for its own attempt.
-                    if found:
-                        raise AccountingError(f"{where}: unassigned job has an evidence artifact")
-                    continue
-                if compare is None:
-                    raise AccountingError(f"{where}: no compare step for timing.json's marks")
-                if not found:
-                    # When: `found` is empty, GitHub dropped this attempt's artifact, as it does for every attempt
-                    # but the newest; the job is still accounted, with its compare step as one class.
-                    continue
-                if len(found) != 1:
-                    raise AccountingError(f"{where}: {len(found)} evidence artifacts end {suffix}")
-                timing = read_timing(found[0]["name"])
-                if timing is None:
-                    # When: `timing` is None, the comparison stopped before it finished: perf-compare writes a
-                    # partial table on every stop but timing.json only once every mark exists, so the job is
-                    # accounted with its compare step as one class. Timing that is there is still checked.
-                    bound[(number, row.name)] = Evidence(found[0], None)
-                    continue
-                _check_timing(timing, run_id, number, row.name, shard, compare, where)
-                bound[(number, row.name)] = Evidence(found[0], timing)
-            else:
-                suffix = f"-{platform_name}-{shard}"
-                found = [item for item in record["artifacts"]
-                         if item["name"].startswith("perf-comparison-") and item["name"].endswith(suffix)
-                         and row.started_s <= parse_time(item["created_at"]) <= row.finished_s + TOLERANCE_S]
-                if len(found) != 1:
-                    raise AccountingError(f"{where}: {len(found)} artifacts ending {suffix} inside its window")
+            suffix = f"-{platform_name}-{shard}-{number}"
+            found = [item for item in record["artifacts"]
+                     if item["name"].startswith("perf-comparison-") and item["name"].endswith(suffix)]
+            if _unassigned_comparison(row.data):
+                # A job without a runner cannot have uploaded evidence for its own attempt.
+                if found:
+                    raise AccountingError(f"{where}: unassigned job has an evidence artifact")
+                continue
+            if compare is None:
+                raise AccountingError(f"{where}: no compare step for timing.json's marks")
+            if not found:
+                # When: `found` is empty, GitHub dropped this attempt's artifact, as it does for every attempt
+                # but the newest; the job is still accounted, with its compare step as one class.
+                continue
+            if len(found) != 1:
+                raise AccountingError(f"{where}: {len(found)} evidence artifacts end {suffix}")
+            timing = read_timing(found[0]["name"])
+            if timing is None:
+                # When: `timing` is None, the comparison stopped before it finished: perf-compare writes a
+                # partial table on every stop but timing.json only once every mark exists, so the job is
+                # accounted with its compare step as one class. Timing that is there is still checked.
                 bound[(number, row.name)] = Evidence(found[0], None)
+                continue
+            _check_timing(timing, run_id, number, row.name, shard, compare, where)
+            bound[(number, row.name)] = Evidence(found[0], timing)
     return bound
 
 
@@ -437,12 +368,12 @@ class AttemptAccount:
     jobs: dict = field(default_factory=dict)
 
 
-def classify(row: Row, evidence: Evidence | None, mode: str, required: bool = True) -> tuple[dict, dict | None, str]:
+def classify(row: Row, evidence: Evidence | None, required: bool = True) -> tuple[dict, dict | None, str]:
     """Split a job's runtime into classes, and its compare step by timing.json when it has one.
 
     An assigned job on a path must list its steps; one off every path that lists none gets no classes.
     """
-    if _unassigned_comparison(row.data, mode):
+    if _unassigned_comparison(row.data):
         return {}, None, "cancelled before runner assignment; no comparison ran"
     steps = row.data.get("steps") or []
     if not steps and not required:
@@ -478,16 +409,14 @@ def classify(row: Row, evidence: Evidence | None, mode: str, required: bool = Tr
         compare["other"] = classes["compare"] - sum(compare.values())
         compare = {key: round(value) for key, value in compare.items()}
     elif _comparison(row.name):
-        if mode == "historical":
-            note = "unavailable (historical run: no timing.json)"
-        elif evidence is not None:
+        if evidence is not None:
             note = "scenario split unavailable (the comparison stopped before writing timing.json)"
         else:
             note = "scenario split unavailable (GitHub keeps only the newest attempt's artifacts)"
     return classes, compare, note
 
 
-def account_attempt(number: int, start_s: int, end_s: int, rows: list[Row], mode: str,
+def account_attempt(number: int, start_s: int, end_s: int, rows: list[Row],
                     evidence: Mapping[tuple[int, str], Evidence]) -> AttemptAccount:
     """Chains of needs among the jobs executed in one attempt; inherited needs count as done at A_k."""
     executed = {row.name: row for row in rows if row.kind == "executed"}
@@ -496,14 +425,14 @@ def account_attempt(number: int, start_s: int, end_s: int, rows: list[Row], mode
         return AttemptAccount(number, start_s, end_s, [], None, end_s - start_s, [])
 
     def executed_needs(name: str) -> list[Row]:
-        roles = needs_of(name, mode)
+        roles = NEEDS[_role(name)]
         return [executed[other] for other in sorted(executed) if other != name and _role(other) in roles]
 
     def ready_s(name: str) -> int:
         return max([start_s] + [need.finished_s for need in executed_needs(name)])
 
     for name in present:
-        needs_of(name, mode)
+        _role(name)
     # A rerun can omit the result. Count every executed job, preferring the result on a tied finish.
     latest_s = max(row.finished_s for row in executed.values())
     latest = [name for name, row in executed.items() if row.finished_s == latest_s]
@@ -521,11 +450,11 @@ def account_attempt(number: int, start_s: int, end_s: int, rows: list[Row], mode
     jobs = {}
     for name, row in executed.items():
         # An unassigned job waits through cancellation. Its dependents still wait for that finish.
-        start_on_runner_s = row.finished_s if _unassigned_comparison(row.data, mode) else row.started_s
+        start_on_runner_s = row.finished_s if _unassigned_comparison(row.data) else row.started_s
         part = Segment(name, ready_s(name), ready_s(name), row.created_s, start_on_runner_s, row.finished_s)
         if part.runner_queue_s < 0:
             raise AccountingError(f"attempt {number} {name}: runner_queue {part.runner_queue_s} s is negative")
-        part.classes, part.compare, part.compare_note = classify(row, evidence.get((number, name)), mode,
+        part.classes, part.compare, part.compare_note = classify(row, evidence.get((number, name)),
                                                                  required=name in on_path)
         jobs[name] = part
 
@@ -589,7 +518,6 @@ class Report:
     """Everything the text report prints."""
 
     run_id: str
-    mode: str
     budget: Budget
     attempts: list
     evidence: dict
@@ -598,44 +526,22 @@ class Report:
 def account(record: Mapping, read_timing: Callable[[str], dict | None]) -> Report:
     """Resolve the rows, bind the evidence and account for every attempt; raise if anything disagrees."""
     rows = resolve_rows(record)
-    mode = evidence_mode(record)
-    evidence = bind_evidence(record, rows, mode, read_timing)
+    evidence = bind_evidence(record, rows, read_timing)
     totals = budget(record)
     attempts = []
     for number in sorted(rows):
         attempt = record["attempts"][str(number)]
         attempts.append(account_attempt(number, parse_time(attempt["run_started_at"]),
-                                        parse_time(attempt["updated_at"]), rows[number], mode, evidence))
-    return Report(str(record["run"]["id"]), mode, totals, attempts, evidence)
+                                        parse_time(attempt["updated_at"]), rows[number], evidence))
+    return Report(str(record["run"]["id"]), totals, attempts, evidence)
 
 
-def report_budget_s(record: Mapping, profile: str | None) -> int | None:
-    """The budget for `profile`, or for the run's own: the one its comparison jobs name for a pull request, and
-    `release` for any other run."""
-    if profile is None and record["run"].get("event") != "pull_request":
-        profile = "release"
-    if profile is None:
-        # Every run lists the full profile's Linux job, skipped unless that profile runs.
-        names = [row["name"] for rows in record["jobs"].values() for row in rows if row.get("conclusion") != "skipped"]
-        named = sorted({match[1] for match in map(_COMPARISON_PROFILE.search, names) if match})
-        if len(named) != 1:
-            found = f"the jobs name {', '.join(named)}" if named else "no comparison job names one"
-            raise AccountingError(f"the run's profile is unclear ({found}); pass --profile")
-        profile = named[0]
-    return PROFILE_BUDGETS_S[profile]
-
-
-def render(report: Report, limit_s: int | None = PROFILE_BUDGETS_S["core"]) -> str:
+def render(report: Report) -> str:
     """The report as text: the budget line, each attempt's critical path and runtime classes, other paths."""
     totals = report.budget
-    if limit_s is None:
-        budget_note = "this profile has no budget"
-    else:
-        # When: `limit_s` is set, the elapsed time is judged against it.
-        verdict = "within" if totals.elapsed_s <= limit_s else "OVER"
-        budget_note = f"{verdict} the {limit_s} s budget"
-    lines = [f"Run {report.run_id} ({report.mode} evidence)",
-             f"Elapsed, creation to last finish: {totals.elapsed_s} s ({budget_note})",
+    verdict = "within" if totals.elapsed_s <= BUDGET_S else "OVER"
+    lines = [f"Run {report.run_id}",
+             f"Elapsed, creation to last finish: {totals.elapsed_s} s ({verdict} the {BUDGET_S} s budget)",
              f"  queue before attempt 1: {totals.first_wait_s} s"]
     for index, span_s in enumerate(totals.spans_s):
         lines.append(f"  attempt {index + 1}: {span_s} s")
@@ -665,8 +571,7 @@ def render(report: Report, limit_s: int | None = PROFILE_BUDGETS_S["core"]) -> s
             if part.compare is not None:
                 lines.append("      compare: " + ", ".join(f"{name} {value} s" for name, value in part.compare.items()))
             elif part.compare_note:
-                lines.append(f"      compare prepare/scenarios/report: {part.compare_note}"
-                             if part.compare_note.startswith("unavailable") else f"      {part.compare_note}")
+                lines.append(f"      {part.compare_note}")
 
         def chain_line(label: str, path: ChainPath) -> str:
             waits = ", ".join(f"{part.name} {part.sibling_wait_s} s" for part in path.segments)
@@ -686,7 +591,6 @@ def macos_timeline(records: Sequence[Mapping]) -> list[tuple[int, int, str]]:
     """
     seen, events = set(), []
     for record in records:
-        mode = evidence_mode(record)
         # Visit the origin first: an inherited copy has a new creation stamp even if no runner ran.
         for number in sorted(record["jobs"], key=int):
             for data in record["jobs"][number]:
@@ -699,7 +603,7 @@ def macos_timeline(records: Sequence[Mapping]) -> list[tuple[int, int, str]]:
                 if key in seen:
                     continue
                 seen.add(key)
-                if _unassigned_comparison(data, mode):
+                if _unassigned_comparison(data):
                     continue
                 events.append((parse_time(data["started_at"]), 1, f"start {data['name']}"))
                 events.append((parse_time(data["completed_at"]), -1, f"end {data['name']}"))
@@ -862,9 +766,6 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     source.add_argument("--fixture", type=Path, metavar="FILE",
                         help="a recorded run: run, attempts, jobs per attempt, artifacts and timing by artifact name")
     parser.add_argument("--repo", default=DEFAULT_REPOSITORY, help=f"owner/name (default: {DEFAULT_REPOSITORY})")
-    parser.add_argument("--profile", choices=sorted(PROFILE_BUDGETS_S),
-                        help="the comparison profile whose budget applies (default: the one a pull request's "
-                             "comparison jobs name, release for any other run)")
     parser.add_argument("--ci-run", metavar="ID",
                         help="also print the macOS jobs' concurrency across this CI run and the perf run")
     return parser.parse_args(argv)
@@ -882,15 +783,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             record = fetch_record(args.repo, args.run)
             read_timing = live_timing(args.repo, record)
         report = account(record, read_timing)
-        print(render(report, report_budget_s(record, args.profile)), end="")
+        print(render(report), end="")
         if args.ci_run:
             print()
             print(render_timeline(macos_timeline([record, fetch_record(args.repo, args.ci_run)])), end="")
     except (AccountingError, OSError, ValueError, KeyError) as error:
         print(f"perf-critical-path: {error}", file=sys.stderr)
         return 2
-    limit_s = report_budget_s(record, args.profile)
-    return 0 if limit_s is None or report.budget.elapsed_s <= limit_s else 1
+    return 0 if report.budget.elapsed_s <= BUDGET_S else 1
 
 
 if __name__ == "__main__":

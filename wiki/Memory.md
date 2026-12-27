@@ -1012,14 +1012,13 @@ Replace the example identity with the one recorded at launch:
 
 ```sh
 python3 -I -B - <<'PY'
-import sys
+import json, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path('scripts').resolve()))
 from perf_memory import footprint_recovery
-from perf_pane_driver import read_object
 
-trace = read_object(Path('target.json'))
+trace = json.loads(Path('target.json').read_text(encoding='utf-8'))
 print(footprint_recovery(trace, expected_pid=4321, expected_start="1700000000.000042",
                          workload_start_ms=130000, workload_end_ms=160000))
 PY
@@ -1066,12 +1065,11 @@ verified values for the two launches:
 
 ```sh
 python3 -I -B - <<'PY'
-import sys
+import json, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path('scripts').resolve()))
 from perf_memory import marginal_footprint
-from perf_pane_driver import read_object
 
 smaller = dict(expected_pid=4321, expected_start="1700000000.000042", pane_count=2,
                workload_start_ms=130000, workload_end_ms=160000, window_count=1, trial=1,
@@ -1079,8 +1077,8 @@ smaller = dict(expected_pid=4321, expected_start="1700000000.000042", pane_count
 larger = dict(expected_pid=5432, expected_start="1700000500.000043", pane_count=4,
               workload_start_ms=130000, workload_end_ms=160000, window_count=1, trial=1,
               revision="a" * 40, runner="mac-host", workload="typing", config="fixed-grid", attested=True)
-print(marginal_footprint(read_object(Path('two.json')), read_object(Path('four.json')),
-                         smaller=smaller, larger=larger))
+two, four = (json.loads(Path(name).read_text(encoding='utf-8')) for name in ('two.json', 'four.json'))
+print(marginal_footprint(two, four, smaller=smaller, larger=larger))
 PY
 ```
 

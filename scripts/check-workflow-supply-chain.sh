@@ -35,14 +35,6 @@ fi
   "$ROOT/scripts/mcp_smoke_process_tests.py" \
   "$ROOT/scripts/perf-compare.py" \
   "$ROOT/scripts/perf-compare_tests.py" \
-  "$ROOT/scripts/perf_adjacent.py" \
-  "$ROOT/scripts/perf_adjacent_tests.py" \
-  "$ROOT/scripts/perf_adjacent_evidence.py" \
-  "$ROOT/scripts/perf_adjacent_evidence_tests.py" \
-  "$ROOT/scripts/perf_adjacent_workflow.py" \
-  "$ROOT/scripts/perf_adjacent_workflow_tests.py" \
-  "$ROOT/scripts/perf_pane_workflow.py" \
-  "$ROOT/scripts/perf_pane_workflow_tests.py" \
   "$ROOT/scripts/terminal-compare.py" \
   "$ROOT/scripts/terminal-compare_tests.py" \
   "$ROOT/scripts/terminal_compare_windows.py" \
@@ -50,15 +42,11 @@ fi
   "$ROOT/scripts/perf-critical-path_tests.py" \
   "$ROOT/scripts/perf-flags.py" \
   "$ROOT/scripts/perf-flags_tests.py" \
-  "$ROOT/scripts/perf_linux_display.py" \
-  "$ROOT/scripts/perf_linux_display_tests.py" \
-  "$ROOT/scripts/perf_linux_focus.py" \
-  "$ROOT/scripts/perf_linux_focus_tests.py" \
-  "$ROOT/scripts/perf_linux_validation.py" \
-  "$ROOT/scripts/perf_linux_validation_tests.py" \
   "$ROOT/scripts/install-pinned-tool_tests.py" \
   "$ROOT/scripts/setup-windows-conpty.py" \
-  "$ROOT/scripts/setup-windows-conpty_tests.py"   "$ROOT/scripts/setup-macos-native.py"   "$ROOT/scripts/setup-macos-native_tests.py" \
+  "$ROOT/scripts/setup-windows-conpty_tests.py" \
+  "$ROOT/scripts/setup-macos-native.py" \
+  "$ROOT/scripts/setup-macos-native_tests.py" \
   "$ROOT/scripts/verify-windows-conpty.py" \
   "$ROOT/scripts/verify-windows-conpty_tests.py" \
   "$ROOT/scripts/windows_conpty_contract_tests.py"
@@ -87,7 +75,6 @@ fi
 # available locally or on another host, without requiring a second platform-specific installer.
 if command -v actionlint >/dev/null 2>&1; then
   actionlint -shellcheck= -pyflakes= "$ROOT/.github/workflows/ci.yml" "$ROOT/.github/workflows/perf.yml" \
-    "$ROOT/.github/workflows/pane-snapshot.yml" "$ROOT/.github/workflows/perf-adjacent.yml" \
     "$ROOT/.github/workflows/terminal-comparison.yml"
 fi
 

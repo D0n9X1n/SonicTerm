@@ -118,8 +118,7 @@ STEPS = (
                               "RunnerTests.test_a_zombie_only_group_kill_is_refused_on_macos_and_the_step_is_still_reaped"),
          ("macos",), 60, "local", ("bash",), ("macos-core",)),
     gate_model.Step("workflow-syntax", ("actionlint", "-shellcheck=", "-pyflakes=", ".github/workflows/ci.yml",
-                             ".github/workflows/perf.yml", ".github/workflows/pane-snapshot.yml",
-                             ".github/workflows/perf-adjacent.yml", ".github/workflows/terminal-comparison.yml"),
+                             ".github/workflows/perf.yml", ".github/workflows/terminal-comparison.yml"),
          gate_model.HOSTS, 60, "local", ("actionlint",), ("tooling",)),
     # The vendored trees' delta from their pinned archives is platform independent, so CI runs it once, in
     # tooling; it downloads those archives, so it needs the network as cargo-deny does.
@@ -257,13 +256,6 @@ STEPS = (
          ("rust", "native", "display"), ("macos-core", "linux-packages")),
     gate_model.Step("windows-mcp-smoke", ("python", "scripts/mcp-smoke.py"), ("windows",), 2400, "local",
          ("rust", "native", "display"), ("windows-smoke",)),
-    # The head harness overlaid on the previous release tag, checked (not built) in an isolated target with
-    # the features and harness cfgs a comparison would derive: a cold check of the workspace (3600 s) plus
-    # the worktree and overlay. Ubuntu's example roots exclude the probe, so only macOS and Windows run it.
-    gate_model.Step("perf-previous-release", ("python3", "scripts/perf-compare.py", "--check-previous-release"),
-         ("macos",), 4200, "local", ("rust", "native"), ("macos-core",)),
-    gate_model.Step("windows-perf-previous-release", ("python", "scripts/perf-compare.py", "--check-previous-release"),
-         ("windows",), 4200, "local", ("rust", "native"), ("windows-checks",)),
     gate_model.Step("release-macos", ("cargo", "build", "--release", "-p", "sonicterm-mac"), ("macos",), 1500,
          "release", ("rust", "native"), ("macos-core",)),
     gate_model.Step("release-windows", ("cargo", "build", "--release", "-p", "sonicterm-windows"),

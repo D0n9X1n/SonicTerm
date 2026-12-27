@@ -377,8 +377,7 @@ harness 自身的单元测试 `cargo test --locked -p sonicterm-app --example pe
 
 `perf-scenarios-presented-echo-clippy` 和 `perf-scenarios-presented-echo-tests`
 启用 `perf-presented-echo`，同时检查和测试 App 库与 `perf_scenarios`。
-性能测量中，只有窗格矩阵的 head 计时构建启用此 feature。
-固定的 base、分配计数示例、常规对比和上一版本检查均不启用。
+没有对比会构建它。
 
 S2 回显时间线的 App 访问器只在同时具备 `perf-echo-trace` 与 `perf_echo_timeline_api` 时才被调用，其他构建
 编译的都是报告 `cfg-off` 的一侧。四种组合各有一个持续维护的检查步骤与测试步骤：两者皆无

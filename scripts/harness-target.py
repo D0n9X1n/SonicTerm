@@ -14,7 +14,7 @@ import local_gate as gate
 
 def canonical_step(command, cfgs):
     """Accept only a maintained gate command and its exact cfg decision."""
-    candidates = [*gate.STEPS, *gate.PREVIOUS_RELEASE_CHECKS.values(),
+    candidates = [*gate.STEPS,
                   *(step for catalog in gate.PERF_CFG_BUILDS.values() for step in catalog.values())]
     for step in candidates:
         if step.argv == tuple(command) and step.harness_cfgs == tuple(cfgs):

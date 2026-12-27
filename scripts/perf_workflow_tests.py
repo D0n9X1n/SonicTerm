@@ -1,7 +1,6 @@
 """Perf workflow tests."""
 
 from __future__ import annotations
-import copy
 import os
 import shutil
 from pathlib import Path
@@ -18,11 +17,9 @@ import perf_workflow_fixture
 
 # A fake command that records its argv under RUNNER_TEMP and succeeds.
 RECORD_ARGV = '#!/usr/bin/env bash\nprintf \'%s\\n\' "$@" >>"$RUNNER_TEMP/argv"\n'
-# A fake command that must never run: reaching it fails the step.
-UNEXPECTED_COMMAND = '#!/usr/bin/env bash\necho "unexpected $(basename "$0") $*" >&2\nexit 97\n'
 # The simulator's python3 and python: the plan's partition script runs for real from this checkout (or fails when
 # FAKE_SHARDS=fail); perf-compare.py records the release LTO it inherited and its argv per runner and partition,
-# or, with FAKE_COMPARE=refuse, fails like any command a first release must never reach.
+# or fails on the runner FAKE_COMPARE_FAIL names.
 FAKE_PYTHON = """#!/usr/bin/env bash
 case "$1" in
   */perf_shards.py)
@@ -30,8 +27,7 @@ case "$1" in
     shift
     exec "$REAL_PYTHON" -B "$SCRIPTS_DIR/perf_shards.py" "$@" ;;
   */perf-compare.py)
-    if [ "$FAKE_COMPARE" = refuse ]; then echo "unexpected perf-compare.py $*" >&2; exit 97; fi
-    if [ "$FAKE_COMPARE" = fail-linux ] && [ "$RUNNER_OS" = Linux ]; then exit 1; fi
+    if [ "$FAKE_COMPARE_FAIL" = "$RUNNER_OS" ]; then exit 1; fi
     shift
     # A second invocation for one partition must fail, not overwrite the first one's arguments.
     set -C
@@ -74,32 +70,28 @@ def run_bash_step(script, environ, fakes=None):
 
 
 class PushSimulator:
-    """Runs perf.yml's jobs for one event (a manual run on a tag by default) in file order; bash steps really run.
+    """Runs perf.yml's jobs for one event (the `perf` label being added by default) in file order; bash steps really run.
 
     Checkout, the toolchain and the cache restore succeed; an upload records its artifact name; pwsh steps succeed
     without running. Git is FAKE_GIT in `git_mode`, brew succeeds, and python is FAKE_PYTHON: the plan's partition
-    script really runs, and each comparison's argv is kept in `compares` under (platform, partition) unless
-    `compare` is "refuse". A matrix that reads the plan's output is expanded from that output, as GitHub does.
+    script really runs, and each comparison's argv is kept in `compares` under (platform, partition), except on the
+    runner `failing` names, where it fails. A matrix that reads the plan's output is expanded from that output, as GitHub does.
     """
 
-    RUNNER_OS = {"plan": "Linux", "compare-macos": "macOS", "compare-windows": "Windows",
-                 "compare-linux": "Linux", "perf-result": "Linux"}
+    RUNNER_OS = {"plan": "Linux", "compare-macos": "macOS", "compare-windows": "Windows", "perf-result": "Linux"}
 
-    def __init__(self, workflow, root, git_mode, github=None, compare="record", shards="real"):
+    def __init__(self, workflow, root, github=None, git_mode="merge-base", failing="", shards="real"):
         self.workflow, self.root, self.git_mode = workflow, root, git_mode
-        self.compare_mode, self.shards_mode = compare, shards
+        self.failing, self.shards_mode = failing, shards
         self.fake_bin = root / "bin"
         self.fake_bin.mkdir()
         self.records = root / "compare-records"
         self.records.mkdir()
         for name, body in (("git", perf_workflow_fixture.FAKE_GIT), ("python3", FAKE_PYTHON), ("python", FAKE_PYTHON),
-                           ("brew", "#!/usr/bin/env bash\nexit 0\n"), ("sudo", RECORD_ARGV),
-                           ("apt-get", UNEXPECTED_COMMAND), ("dpkg-query", '#!/usr/bin/env bash\necho "$@"\n')):
+                           ("brew", "#!/usr/bin/env bash\nexit 0\n")):
             (self.fake_bin / name).write_text(body, encoding="utf-8")
             (self.fake_bin / name).chmod(0o755)
-        self.github = github or {"event_name": "workflow_dispatch", "run_id": "7", "run_attempt": "1", "sha": "tag-commit",
-                                 "ref_name": "v1.4.0", "ref": "refs/tags/v1.4.0",
-                                 "workspace": str(root / "workspace"), "event": {}}
+        self.github = github or perf_workflow_fixture.pull_request_github("labeled", ["perf"], "perf")["github"]
         self.results, self.outputs, self.traces, self.artifacts, self.names = {}, {}, {}, {}, {}
         self.compares = {}
 
@@ -189,10 +181,9 @@ class PushSimulator:
                        GITHUB_OUTPUT=str(outputs), GITHUB_ENV=str(env_file), GITHUB_STEP_SUMMARY=str(summary),
                        RUNNER_TEMP=str(temp), RUNNER_OS=context["runner"]["os"], GITHUB_RUN_ID=self.github["run_id"],
                        GITHUB_RUN_ATTEMPT=self.github["run_attempt"], GITHUB_SHA=self.github["sha"],
-                       GITHUB_REF=self.github.get("ref", ""),
                        FAKE_GIT_MODE=self.git_mode, REAL_PYTHON=sys.executable,
                        SCRIPTS_DIR=str(Path(__file__).resolve().parent), COMPARE_RECORDS=str(self.records),
-                       FAKE_COMPARE=self.compare_mode, FAKE_SHARDS=self.shards_mode)
+                       FAKE_COMPARE_FAIL=self.failing, FAKE_SHARDS=self.shards_mode)
         completed = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)], cwd=workspace,
                                    env=environ, capture_output=True, text=True, timeout=30, check=False)
         env.update(perf_expression_fixture.read_key_values(env_file))
@@ -226,14 +217,12 @@ class WorkflowModelTests(unittest.TestCase):
             perf_workflow_fixture.WorkflowYaml.parse("a: 1\n   b: 2\n")
 
     def test_the_evaluator_short_circuits_and_refuses_what_it_does_not_model(self):
-        # A manual run makes the eligibility true without reading the pull request's labels; anything else raises.
-        context = {"github": {"event_name": "workflow_dispatch"}}
+        # The label being added decides the eligibility; an expression form perf.yml does not use raises.
+        context = perf_workflow_fixture.pull_request_github("labeled", ["perf"], "perf")
         eligibility = perf_workflow_fixture.ELIGIBILITY
         self.assertTrue(perf_expression_fixture.condition_holds(eligibility, context, True))
         self.assertFalse(perf_expression_fixture.condition_holds(eligibility, context, False))
         self.assertTrue(perf_expression_fixture.condition_holds(f"always() && ({eligibility})", context, False))
-        labelled = perf_workflow_fixture.pull_request_github("labeled", ["perf-full"], "perf-full")
-        self.assertTrue(perf_expression_fixture.condition_holds(eligibility, labelled, True))
         with self.assertRaises(perf_expression_fixture.UnsupportedExpression):
             perf_expression_fixture.condition_holds("startsWith(github.event_name, 'p')", context, True)
         with self.assertRaises(perf_expression_fixture.UnsupportedExpression):
@@ -255,107 +244,48 @@ class WorkflowModelTests(unittest.TestCase):
 
 
 @unittest.skipIf(os.name == "nt" or shutil.which("bash") is None, "runs the workflow's bash steps with fake tools")
-class FirstReleaseWorkflowTests(unittest.TestCase):
-    """A first release resolves no base: the result succeeds without building or comparing."""
-
-    def simulate(self, workflow, **options):
-        with tempfile.TemporaryDirectory() as temp:
-            return PushSimulator(workflow, Path(temp), "first", **options).run()
-
-    def test_the_first_release_path_skips_every_comparison(self):
-        # The plan resolves base='' and still emits the release matrices; each partition skips its comparison,
-        # nothing is uploaded, and perf-result's real step passes on three successes.
-        simulator = self.simulate(perf_workflow_fixture.load_perf_workflow(), compare="refuse")
-        self.assertEqual(simulator.results, {"plan": "success", "compare-macos": "success", "compare-windows": "success",
-                                             "compare-linux": "skipped", "perf-result": "success"})
-        self.assertEqual((simulator.outputs["plan"]["base"], simulator.outputs["plan"]["profile"]), ("", "release"))
-        release = perf_shards.load_profiles()["release"]
-        for job_id, platform_name in perf_workflow_fixture.COMPARISON_PLATFORMS.items():
-            with self.subTest(job=job_id):
-                self.assertEqual(len(simulator.traces[job_id]), len(release.partitions[platform_name]))
-                states = step_states(simulator, job_id)
-                for name in (perf_workflow_fixture.COMPARE_STEP, perf_workflow_fixture.SUMMARY_STEP,
-                             perf_workflow_fixture.EVIDENCE_STEP):
-                    self.assertEqual(states[name], {"skipped"}, name)
-        self.assertEqual(step_states(simulator, "perf-result")[perf_workflow_fixture.RESULT_STEP], {"success"})
-        self.assertEqual((simulator.artifacts, simulator.compares), ({}, {}))
-
-    def test_without_the_base_guard_a_first_release_fails(self):
-        # The mutation the simulator must catch: an unguarded comparison runs with no base and fails the result.
-        workflow = copy.deepcopy(perf_workflow_fixture.load_perf_workflow())
-        del perf_expression_fixture.job_step(workflow, "compare-macos", perf_workflow_fixture.COMPARE_STEP)["if"]
-        simulator = self.simulate(workflow, compare="refuse")
-        self.assertEqual(step_states(simulator, "compare-macos")[perf_workflow_fixture.COMPARE_STEP], {"failure"})
-        self.assertEqual((simulator.results["compare-macos"], simulator.results["perf-result"]), ("failure", "failure"))
-
-    def test_a_plan_that_fails_skips_every_comparison_and_fails_the_result(self):
-        # A partition file that breaks a rule fails the plan: nothing builds, and the result never reads success.
-        simulator = self.simulate(perf_workflow_fixture.load_perf_workflow(), shards="fail")
-        self.assertEqual(simulator.results, {"plan": "failure", "compare-macos": "skipped",
-                                             "compare-windows": "skipped", "compare-linux": "skipped", "perf-result": "failure"})
-
-
-@unittest.skipIf(os.name == "nt" or shutil.which("bash") is None, "runs the workflow's bash steps with fake tools")
 class ComparisonRunTests(unittest.TestCase):
-    """Each event's plan chooses a profile, and every partition compares the plan's SHAs with its own selection."""
+    """Every partition compares the plan's SHAs with its own selection, and any failure fails the result."""
 
-    def simulate(self, git_mode, github=None):
+    def simulate(self, **options):
         with tempfile.TemporaryDirectory() as temp:
-            return PushSimulator(perf_workflow_fixture.load_perf_workflow(), Path(temp), git_mode, github=github).run()
+            return PushSimulator(perf_workflow_fixture.load_perf_workflow(), Path(temp), **options).run()
 
-    def check(self, simulator, profile_name, base, head, short, lto):
-        """Every partition of the profile ran once, on the plan's refs, with its selection and the run length."""
-        results = {job: "success" for job in perf_workflow_fixture.PERF_JOBS}
-        expected = {}
-        if profile_name == "full":
-            expected[("Linux", "full-software")] = (lto, ["--base", base, "--head", head, "--require-base", "--short",
-                                                         "--runs", "2", "--scenario", "S2", "S3", "S7", "--out"])
-            self.assertIn(f"perf-comparison-1575-{head}-Linux-full-software-1", simulator.artifacts)
-        else:
-            results["compare-linux"] = "skipped"
-        self.assertEqual(simulator.results, results)
-        self.assertEqual(simulator.outputs["plan"]["profile"], profile_name)
-        profile = perf_shards.load_profiles()[profile_name]
-        for platform_name in perf_shards.PLATFORMS:
-            for partition in profile.partitions[platform_name]:
-                argv = ["--base", base, "--head", head, "--require-base",
-                        *perf_shards.partition_arguments(profile, partition), *(["--short"] if short else []), "--out"]
-                expected[(platform_name, partition.name)] = (lto, argv)
-        found = {key: (recorded_lto, argv[:-1]) for key, (recorded_lto, argv) in simulator.compares.items()}
-        self.assertEqual(found, expected)
+    def test_a_perf_pull_request_runs_every_partition_short_on_the_relaxed_profile(self):
+        # The merge base against the pull request's head, `--short`, LTO off, once in every partition.
+        simulator = self.simulate()
+        self.assertEqual(simulator.results, {job: "success" for job in perf_workflow_fixture.PERF_JOBS})
+        layout = perf_shards.load_layout()
+        expected = {(platform_name, partition.name): ("off", [
+            "--base", "merge-base-commit", "--head", perf_workflow_fixture.PR_HEAD_SHA, "--require-base", "--short",
+            *perf_shards.partition_arguments(layout, partition), "--out"])
+            for platform_name in perf_shards.PLATFORMS for partition in layout.partitions[platform_name]}
+        self.assertEqual({key: (lto, argv[:-1]) for key, (lto, argv) in simulator.compares.items()}, expected)
         for _lto, argv in simulator.compares.values():
             self.assertTrue(argv[-1].endswith("perf-comparison"), argv[-1])
+        self.assertEqual(set(simulator.artifacts), {
+            f"perf-comparison-1575-{perf_workflow_fixture.PR_HEAD_SHA}-{platform_name}-{partition}-1"
+            for platform_name, partition in expected})
 
-    def test_a_perf_pull_request_runs_the_core_partitions_short_on_the_relaxed_profile(self):
-        # The merge base against the pull request's head, `--short`, LTO off in every partition.
-        github = perf_workflow_fixture.pull_request_github("labeled", ["perf"], "perf")["github"]
-        self.check(self.simulate("previous", github), "core", "merge-base-commit", perf_workflow_fixture.PR_HEAD_SHA,
-                   short=True, lto="off")
+    def test_a_plan_that_fails_skips_every_comparison_and_fails_the_result(self):
+        # A partition file that breaks a rule, or a merge base Git cannot find, fails the plan: nothing builds.
+        for options in ({"shards": "fail"}, {"git_mode": "broken"}):
+            with self.subTest(**options):
+                simulator = self.simulate(**options)
+                self.assertEqual(simulator.results, {"plan": "failure", "compare-macos": "skipped",
+                                                     "compare-windows": "skipped", "perf-result": "failure"})
+                self.assertEqual((simulator.artifacts, simulator.compares), ({}, {}))
 
-    def test_a_perf_full_pull_request_runs_the_full_partitions(self):
-        # perf-full chooses `full`, also when `perf` is set too.
-        github = perf_workflow_fixture.pull_request_github("labeled", ["perf", "perf-full"], "perf-full")["github"]
-        self.check(self.simulate("previous", github), "full", "merge-base-commit", perf_workflow_fixture.PR_HEAD_SHA,
-                   short=True, lto="off")
-
-    def test_linux_failure_publishes_evidence_without_failing_the_aggregate(self):
-        # A failed comparison must fail its own job, but the aggregate still reads only the two matrices and plan.
-        github = perf_workflow_fixture.pull_request_github("labeled", ["perf-full"], "perf-full")["github"]
-        github["run_attempt"] = "2"
-        with tempfile.TemporaryDirectory() as temp:
-            simulator = PushSimulator(perf_workflow_fixture.load_perf_workflow(), Path(temp), "previous",
-                                      github=github, compare="fail-linux").run()
-        self.assertEqual(simulator.results.get("compare-linux"), "failure")
-        self.assertEqual(simulator.results["perf-result"], "success")
-        states = step_states(simulator, "compare-linux")
-        self.assertEqual(states[perf_workflow_fixture.COMPARE_STEP], {"failure"})
-        for name in (perf_workflow_fixture.SUMMARY_STEP, perf_workflow_fixture.EVIDENCE_STEP):
-            self.assertEqual(states[name], {"success"})
-        self.assertIn(f"perf-comparison-1575-{perf_workflow_fixture.PR_HEAD_SHA}-Linux-full-software-2", simulator.artifacts)
-
-    def test_a_release_tag_runs_the_release_partitions_at_full_length_on_the_shipping_profile(self):
-        # The previous release tag's commit against the tag, no `--short`, and no release-profile override.
-        self.check(self.simulate("previous"), "release", "base-commit", "tag-commit", short=False, lto="")
+    def test_a_failed_comparison_publishes_its_evidence_and_fails_the_result(self):
+        # Either platform's failure reaches the one check a merge reads, and its summary and upload steps still run.
+        for job_id, platform_name in perf_workflow_fixture.COMPARISON_PLATFORMS.items():
+            with self.subTest(platform=platform_name):
+                simulator = self.simulate(failing=platform_name)
+                self.assertEqual((simulator.results[job_id], simulator.results["perf-result"]), ("failure", "failure"))
+                states = step_states(simulator, job_id)
+                self.assertEqual(states[perf_workflow_fixture.COMPARE_STEP], {"failure"})
+                for name in (perf_workflow_fixture.SUMMARY_STEP, perf_workflow_fixture.EVIDENCE_STEP):
+                    self.assertEqual(states[name], {"success"}, name)
 
 
 @unittest.skipIf(os.name == "nt" or shutil.which("bash") is None, "runs the workflow's bash step with fake tools")
@@ -369,11 +299,11 @@ class PerfResultJobTests(unittest.TestCase):
         # Nothing from the pull request's tree runs here, so the head cannot change what the check accepts.
         job = self.job()
         self.assertEqual(" ".join(job["name"].split()),
-                         f"${{{{ ({perf_workflow_fixture.ELIGIBILITY}) && '{perf_workflow_fixture.RESULT_NAME}' || "
+                         f"${{{{ {perf_workflow_fixture.ELIGIBILITY} && '{perf_workflow_fixture.RESULT_NAME}' || "
                          f"'{perf_workflow_fixture.RESULT_NOT_RUN}' }}}}")
         self.assertEqual(job["runs-on"], "ubuntu-latest")
         self.assertEqual(job["needs"], ["plan", *perf_workflow_fixture.COMPARISON_JOBS])
-        self.assertEqual(" ".join(job["if"].split()), f"always() && ({perf_workflow_fixture.ELIGIBILITY})")
+        self.assertEqual(" ".join(job["if"].split()), f"always() && {perf_workflow_fixture.ELIGIBILITY}")
         self.assertEqual(len(job["steps"]), 1)
         step = job["steps"][0]
         self.assertNotIn("uses", step)
@@ -416,7 +346,7 @@ class EligibilityTests(unittest.TestCase):
         for job_id in perf_workflow_fixture.COMPARISON_JOBS:
             self.assertNotIn("if", jobs[job_id], job_id)
             self.assertEqual(jobs[job_id]["needs"], "plan", job_id)
-        self.assertEqual(" ".join(jobs["perf-result"]["if"].split()), f"always() && ({perf_workflow_fixture.ELIGIBILITY})")
+        self.assertEqual(" ".join(jobs["perf-result"]["if"].split()), f"always() && {perf_workflow_fixture.ELIGIBILITY}")
 
     def test_no_job_keeps_its_own_concurrency_group(self):
         # The workflow-level group cancels a whole superseded eligible run, so per-job groups would be redundant.

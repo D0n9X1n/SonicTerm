@@ -22,60 +22,27 @@ reproduces and is traced to a defect in the code gets a fix and an issue; a test
 that fails only from a runner's load or timing is not one.
 
 `.github/workflows/perf.yml` (`Performance comparison`) runs separately and is
-not a required job. A push never starts it. Adding `perf` to a pull request runs the `core` profile, a
-quick before/after table within 25 minutes of the run's creation, queue
-included; adding `perf-full`, or `perf` to a pull request that carries `perf-full`, runs every
-pull-request variant, with no time budget; the release comparison runs only when someone starts it. All three profiles run
-on GitHub-hosted macOS and Windows runners, with frame counters on both.
-`plan` resolves the base and head once and emits the two matrices from
-`scripts/perf-shards.json`. Each comparison builds both refs on its own runner
-and passes `--require-base`, so a base that cannot build or measure fails its job.
+not a required job. Adding `perf` to a pull request starts it; a push never does.
+It gives a before/after table of the merge base and the head within 25 minutes of
+the run's creation, queue included, on GitHub-hosted macOS and Windows runners,
+with frame counters on both. `plan` resolves the base and head once and emits the
+two matrices from `scripts/perf-shards.json`. Each comparison builds both refs on
+its own runner and passes `--require-base`, so a base that cannot build or measure
+fails its job.
 
-Only a `perf-full` pull request with a base adds `compare-linux`, a fixed
-`Linux before/after comparison (full-software)` job on `ubuntu-latest`.
-It takes two short timed runs per side for default S2, S3 and S7 on Mesa
-lavapipe (Vulkan on CPU). Its numbers are informational; check its SUCCESS
-separately. `perf-result` checks out nothing and depends only on `plan`,
-`compare-macos` and `compare-windows`. All three must succeed. Only an
-eligible run names it `Performance comparison result`; an ineligible run's skipped result shows its unevaluated
-name expression, never the real name. Merge evidence is that job's SUCCESS in the exact
+`perf-result` checks out nothing and passes only when `plan`, `compare-macos` and
+`compare-windows` all succeeded. Only an eligible run names it
+`Performance comparison result`; an ineligible run's skipped result shows its
+unevaluated name expression, never the real name. Merge evidence is that job's SUCCESS in the exact
 eligible run on the exact head, read by run id, never by check name alone; a
 superseded run is never counted as success. [Development and
-Release](Development-and-Release#what-ci-measures) describes the profiles, the job
+Release](Development-and-Release#what-ci-measures) describes the variants, the job
 layout and the concurrency.
 
-`.github/workflows/pane-snapshot.yml` (`Pane snapshot comparison`) is a separate
-opt-in check. It runs only when `perf-pane-snapshot` is added to a same-repository
-pull request; to measure a new head, remove the label and add it again. It does
-not run on pushes, forks, unrelated label events or release tags. The plan checks the
-pull request head and the pinned `v1.5.8` base. Each of 18 jobs measures one
-pane count on one platform. At most three run at once. Each job uploads its
-own attempt, including failures. The aggregate checks the head again and reads
-only that run and attempt. Missing or invalid evidence, a failed job or a missed
-metric threshold prevents a pass. This workflow does not replace either
-ordinary comparison profile.
-
-Each shard writes `comparison.md`. The aggregate adds adjacent-count macOS
-physical footprint per added pane. Foreground p95/p99 ratios compare background
-writers with quiet panes on each side. These rows and the macOS S3 footprint
-recovery samples are informational; `n/a` means insufficient evidence.
-The summary marks `cpu_s_per_mb` (process CPU seconds per decimal MB of parsed
-load) and `loaded_p95_change_pct` (signed foreground p95 change from the
-same-count quiet head) as `INFO`, not gates. A `MISSING` diagnostic alone does
-not fail valid trials. Read the raw CPU, peak RSS and latency rows for their
-verdicts. See [Development and Release](Development-and-Release) for the
-workloads, echo checks and calculations.
-
-`.github/workflows/perf-adjacent.yml` (`Adjacent commit comparison`) runs only
-when `perf-adjacent` is added to a same-repository pull request. It checks one
-first-parent pair between `v1.5.8` and that pull request's head, using the
-head's harness on both revisions. The seven jobs run the full macOS and
-Windows partitions and the fixed Linux software comparison. Only the adjacent
-macOS S2 partition also measures startup and typing during tab creation. The aggregate
-checks the current head and replays one complete attempt, including Linux.
-A pass means the evidence is complete, not that either revision is faster.
-See [Development and Release](Development-and-Release#comparing-adjacent-commits)
-for the selector and how to read the results.
+`.github/workflows/terminal-comparison.yml` (`Terminal comparison`) compares a
+published release with other terminals. Only a person starts it, and it is never
+pull-request evidence ([Comparing with other
+terminals](Development-and-Release#comparing-with-other-terminals)).
 
 Never merge or enable auto-merge while a required pull-request job is queued,
 in progress, missing, cancelled, unexpectedly skipped, or failed. The macOS,
@@ -279,18 +246,14 @@ other macOS and Linux cache policies are unchanged. Compiler/environment hashing
 enabled; a static-check archive can no longer occupy the test-codegen cache key.
 Overlapping main runs can still race to save an immutable key.
 
-Each profile's macOS and Windows partitions are listed in `scripts/perf-shards.json` and run
-every variant of the profile exactly once per platform, balanced from measured
-per-variant times so that no partition sets the critical path: two macOS and three
-Windows partitions for `core`, three each for `full`, and four each for `release`,
-balanced from measured release times to about three hours a job, well under
-GitHub's 6-hour job limit. Every comparison job builds both refs itself, so a partition never waits
-for another job's binaries. This repository runs at most five macOS jobs at once,
-and ordinary CI uses one macOS slot for `macos-core`. A comparison runs at most two macOS partitions at
-once and queues the rest. The 25-minute `core` budget includes queues; `perf-full` has no budget, and runs until
-the later of `perf-result` and `compare-linux`. Exact-head CI timing, not local estimates, verifies the
-remaining margin. A release takes three timed runs a side, and two counters runs
-a side only for the variants whose counters it reads.
+The Performance comparison's partitions are listed in `scripts/perf-shards.json`,
+two for macOS and three for Windows, balanced from measured per-variant times so
+that no partition sets the critical path. Every comparison job builds both refs
+itself, so a partition never waits for another job's binaries. This repository
+runs at most five macOS jobs at once, and ordinary CI uses one macOS slot for
+`macos-core`. A comparison runs its two macOS partitions beside it. The 25-minute
+budget includes queues. Exact-head CI timing, not local estimates, verifies the
+remaining margin.
 
 A compatible successful `main` job must populate a key before a later run can
 hit it; compiler or dependency changes can still cause a miss. Cache reuse can
