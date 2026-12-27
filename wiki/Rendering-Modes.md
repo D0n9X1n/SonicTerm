@@ -88,7 +88,10 @@ The hardware path follows the monitor period. A missing or zero monitor refresh
 rate keeps the 60 Hz default. Surface presentation prefers `Mailbox` when the
 backend offers it and otherwise uses `Fifo`. Opaque backdrops use
 `CompositeAlphaMode::Opaque`; transparent backdrops use
-`CompositeAlphaMode::PreMultiplied`. The desired maximum frame latency is 2.
+`CompositeAlphaMode::PreMultiplied` when the window's surface offers it. On macOS they use
+`PostMultiplied`, Metal's name for its only transparent mode. A surface with neither draws the window
+opaque; the font's antialiasing still follows the configured backdrop. The desired maximum frame
+latency is 2.
 On macOS, wgpu's Metal backend offers only `Fifo` and `Immediate`, so macOS
 always presents `Fifo`. There, a window whose streaming output is deferred is
 admitted on a display-link tick rather than one period after its last render

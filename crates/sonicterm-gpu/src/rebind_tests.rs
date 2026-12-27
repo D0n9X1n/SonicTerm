@@ -59,6 +59,8 @@ fn candidate_that_cannot_keep_the_window_look_is_refused() {
     let opaque = [CompositeAlphaMode::Opaque];
     assert!(supported_present_mode(needs(false), FORMATS, BOTH, &opaque, DRAW).is_err());
     assert!(supported_present_mode(needs(true), FORMATS, BOTH, &opaque, DRAW).is_ok());
+    let inherit = [CompositeAlphaMode::Inherit];
+    assert!(supported_present_mode(needs(true), FORMATS, BOTH, &inherit, DRAW).is_ok());
     let native = [CompositeAlphaMode::PreMultiplied];
     assert!(supported_present_mode(needs(true), FORMATS, BOTH, &native, DRAW).is_err());
     let copy = TextureUsages::COPY_SRC;
@@ -245,13 +247,47 @@ fn prepare_builds_on_the_candidate_after_its_gate_without_mutation() {
     assert!(!candidate_work_before_gate(&seeded).is_empty());
 }
 
-/// Only a window that had no device before may turn opaque when its first surface cannot be
-/// transparent. A window that lost a device keeps its look or refuses the candidate.
+/// A first surface takes the wanted mode when it offers it. Otherwise it takes one it does offer:
+/// Metal's own transparent mode on macOS, else opaque, else the inherited one. A window drawn
+/// without a device, whose surface offers nothing real, keeps its wish for the first real surface.
+/// No path hands a surface `Opaque` unasked.
 #[test]
-fn a_first_surface_may_be_opaque_and_a_replacement_may_not_change_the_look() {
-    use CompositeAlphaMode::{Opaque, PreMultiplied};
-    assert_eq!(offered_alpha_mode(PreMultiplied, true, &[Opaque]), Opaque);
-    assert_eq!(offered_alpha_mode(PreMultiplied, true, &[Opaque, PreMultiplied]), PreMultiplied);
-    assert_eq!(offered_alpha_mode(PreMultiplied, false, &[Opaque]), PreMultiplied);
-    assert_eq!(offered_alpha_mode(Opaque, true, &[]), Opaque);
+fn a_first_surface_takes_only_a_mode_it_offers() {
+    use CompositeAlphaMode::{Inherit, Opaque, PostMultiplied, PreMultiplied};
+    assert_eq!(offered_alpha_mode(PreMultiplied, &[Opaque, PreMultiplied]), PreMultiplied);
+    assert_eq!(offered_alpha_mode(PreMultiplied, &[Opaque]), Opaque);
+    let metal = if cfg!(target_os = "macos") { PostMultiplied } else { Opaque };
+    assert_eq!(offered_alpha_mode(PreMultiplied, &[Opaque, PostMultiplied]), metal);
+    assert_eq!(offered_alpha_mode(Opaque, &[Opaque, PostMultiplied]), Opaque);
+    assert_eq!(offered_alpha_mode(PreMultiplied, &[Inherit]), Inherit);
+    assert_eq!(offered_alpha_mode(Opaque, &[Inherit]), Inherit);
+    assert_eq!(offered_alpha_mode(PreMultiplied, &[]), Opaque);
+    for source in
+        [include_str!("core_surface.rs"), include_str!("core_init.rs"), include_str!("rebind.rs")]
+    {
+        assert!(!source.contains("alpha_mode = CompositeAlphaMode::Opaque"));
+        assert!(!source.contains("degrade { CompositeAlphaMode::Opaque"));
+    }
+}
+
+/// A window whose native mode is not on screen takes only a mode the replacement surface offers, so
+/// leaving degraded rendering there never applies the old surface's. One that shows its mode keeps it.
+#[test]
+fn a_replacement_surface_answers_again_for_a_mode_not_on_screen() {
+    use CompositeAlphaMode::{Inherit, Opaque, PreMultiplied};
+    assert_eq!(rebound_alpha_mode(Opaque, Opaque, true, &[Inherit]), Inherit);
+    assert_eq!(rebound_alpha_mode(PreMultiplied, Opaque, true, &[PreMultiplied]), PreMultiplied);
+    assert_eq!(rebound_alpha_mode(PreMultiplied, PreMultiplied, true, &[Opaque]), Opaque);
+    assert_eq!(rebound_alpha_mode(PreMultiplied, PreMultiplied, false, &[Opaque]), PreMultiplied);
+    // From a transparent surface to a degraded one that has no transparency, and on to a third.
+    let through_degraded = |last: &[CompositeAlphaMode]| {
+        let degraded = rebound_alpha_mode(PreMultiplied, PreMultiplied, true, &[Opaque]);
+        rebound_alpha_mode(PreMultiplied, degraded, true, last)
+    };
+    assert_eq!(through_degraded(&[Opaque, PreMultiplied]), PreMultiplied);
+    assert_eq!(through_degraded(&[Inherit, PreMultiplied]), PreMultiplied);
+    let prepare: String = method("prepare_rebind").split_whitespace().collect();
+    let unseen =
+        "is_cpu_adapter(&self.adapter)||self.software_render_degrade||software_render_degrade,";
+    assert!(prepare.contains(unseen), "both ends of the change count");
 }

@@ -342,7 +342,7 @@ impl GpuRenderer {
             // Fifo, opaque compositing, and one frame of latency trade
             // smoothness for the lowest CPU cost per presented frame.
             self.config.present_mode = PresentMode::Fifo;
-            self.config.alpha_mode = CompositeAlphaMode::Opaque;
+            self.config.alpha_mode = self.degraded_alpha_mode;
             self.config.desired_maximum_frame_latency = 1;
         } else {
             // When: leaving degrade. The modes captured at construction are

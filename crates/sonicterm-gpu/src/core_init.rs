@@ -413,20 +413,22 @@ impl GpuRenderer {
         } else {
             PresentMode::Fifo
         };
-        let hardware_alpha_mode = if appearance.backdrop == BackdropKind::Opaque {
+        let requested_alpha_mode = if appearance.backdrop == BackdropKind::Opaque {
             CompositeAlphaMode::Opaque
         } else {
             CompositeAlphaMode::PreMultiplied
         };
         let hardware_alpha_mode =
-            rebind::offered_alpha_mode(hardware_alpha_mode, true, &surface_caps.alpha_modes);
+            rebind::offered_alpha_mode(requested_alpha_mode, &surface_caps.alpha_modes);
+        let degraded_alpha_mode =
+            rebind::offered_alpha_mode(CompositeAlphaMode::Opaque, &surface_caps.alpha_modes);
         let software_render_degrade =
             software_render_degrade_from(appearance.software_render_mode, software_rendering);
         cpu_device::check_presenter(&adapter, software_render_degrade)?;
         let present_mode =
             if software_render_degrade { PresentMode::Fifo } else { hardware_present_mode };
         let alpha_mode =
-            if software_render_degrade { CompositeAlphaMode::Opaque } else { hardware_alpha_mode };
+            if software_render_degrade { degraded_alpha_mode } else { hardware_alpha_mode };
         let config = SurfaceConfiguration {
             usage: TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -635,7 +637,9 @@ impl GpuRenderer {
             surface,
             config,
             hardware_present_mode,
+            requested_alpha_mode,
             hardware_alpha_mode,
+            degraded_alpha_mode,
             window,
             present_pipeline,
             frame_texture,

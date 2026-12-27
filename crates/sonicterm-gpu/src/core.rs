@@ -212,7 +212,12 @@ pub struct GpuRenderer {
     surface: wgpu::Surface<'static>,
     config: SurfaceConfiguration,
     hardware_present_mode: PresentMode,
+    /// What the configured backdrop asks for. Text policy follows it, whatever the surface offers.
+    requested_alpha_mode: CompositeAlphaMode,
+    /// What this window's surface takes for it.
     hardware_alpha_mode: CompositeAlphaMode,
+    /// What it takes for an opaque window, in effect while software rendering is degraded.
+    degraded_alpha_mode: CompositeAlphaMode,
     window: Arc<Window>,
 
     /// WezTerm-style final presentation pipeline. It consumes every glyph and

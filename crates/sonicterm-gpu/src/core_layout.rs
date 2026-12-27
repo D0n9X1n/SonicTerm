@@ -170,7 +170,7 @@ impl GpuRenderer {
         effective_subpixel_aa_mode(
             self.subpixel_aa,
             cfg!(windows),
-            self.hardware_alpha_mode == CompositeAlphaMode::Opaque
+            self.requested_alpha_mode == CompositeAlphaMode::Opaque
                 && self.bg_opacity >= 1.0 - f32::EPSILON,
             self.uses_windows_software_presenter(),
             self.device.features().contains(wgpu::Features::DUAL_SOURCE_BLENDING),
@@ -180,7 +180,7 @@ impl GpuRenderer {
 
 impl GpuRenderer {
     pub(super) fn log_subpixel_aa_policy(&self) {
-        let opaque_target = self.hardware_alpha_mode == CompositeAlphaMode::Opaque
+        let opaque_target = self.requested_alpha_mode == CompositeAlphaMode::Opaque
             && self.bg_opacity >= 1.0 - f32::EPSILON;
         let software_presenter = self.uses_windows_software_presenter();
         let dual_source_supported =

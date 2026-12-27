@@ -74,7 +74,8 @@ flowchart TD
 硬件路径跟随显示器周期。无法取得刷新率或刷新率为零时，保留 60 Hz 默认值。表面呈现
 优先选择后端支持的 `Mailbox`，否则使用 `Fifo`。不透明 backdrop 使用
 `CompositeAlphaMode::Opaque`，透明 backdrop 使用
-`CompositeAlphaMode::PreMultiplied`。期望最大帧延迟为 2。
+`CompositeAlphaMode::PreMultiplied`（窗口的表面提供该模式时）。在 macOS 上使用 `PostMultiplied`，这是 Metal
+对其唯一透明模式的叫法。两者都不提供的表面以不透明方式绘制窗口；字体抗锯齿仍按配置的 backdrop 决定。期望最大帧延迟为 2。
 在 macOS 上，wgpu 的 Metal 后端只提供 `Fifo` 和 `Immediate`，因此 macOS 始终以 `Fifo` 呈现。
 在那里，流式输出被推迟的窗口在显示链接（display link）的 tick 上准入，而不是在上次渲染一个
 周期之后（见按窗口归属的帧调度）。
