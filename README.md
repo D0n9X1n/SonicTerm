@@ -25,7 +25,7 @@
 ## Why SonicTerm
 
 - **Native, not a web page.** One small app per platform, every cell, glyph and overlay drawn on the GPU (Metal, D3D12, Vulkan), with a full software path on Windows when there is no GPU.
-- **Fast.** Ahead in 9 of 12 measurements against Windows Terminal on Windows, and in 7 of 12 against Ghostty, Alacritty and WezTerm on a Mac. It uses the least CPU for output on both. [See the numbers](wiki/Performance-History.md).
+- **Fast.** Best in 8 of 12 measurements against Windows Terminal, WezTerm and Rio on Windows, and in 7 of 12 against Ghostty, Alacritty and WezTerm on a Mac. It uses the least CPU for output on both. [See the numbers](wiki/Performance-History.md).
 - **Built for agents.** Kitty, Sixel and iTerm2 images inline, Mermaid diagrams as pictures, agents in split panes, and an [MCP server](wiki/MCP-Server.md) that lets an agent drive the terminal.
 - **Modern comforts.** A command palette for every action, tabs you drag between windows, broadcast input, READONLY mode, and clickable file paths.
 - **Bounded memory.** Grids, images, captures and PTY queues each keep their own limits; **Memory Usage** opens a copyable report of what each subsystem holds.
@@ -35,17 +35,17 @@
 
 🟢 marks the best result in each row.
 
-| Median on a GitHub-hosted Windows machine without a GPU | SonicTerm 1.6.5 | Windows Terminal 1.25 |
-| --- | ---: | ---: |
-| Start to program running | 🟢 **190 ms** | 356 ms |
-| Plain text output | 🟢 **118 MiB/s** | 107 MiB/s |
-| Colored output | 🟢 **54 MiB/s** | 40 MiB/s |
-| Full-screen output | 🟢 **105 MiB/s** | 87 MiB/s |
-| CPU per MiB of output | 🟢 **11.1 ms** | 18.8 ms |
-| CPU while idle | 🟢 **0%** | 4.3% |
-| Reply to a program, p50 | 0.23 ms | 🟢 **0.21 ms** |
-| Memory after 80 MiB of output | 24.5 MiB | 🟢 **24.5 MiB** |
-| Peak memory | 42 MiB | 🟢 **26 MiB** |
+| Median on a GitHub-hosted Windows machine without a GPU | SonicTerm 1.6.5 | Windows Terminal | WezTerm | Rio |
+| --- | ---: | ---: | ---: | ---: |
+| Start to program running | 🟢 **184 ms** | 357 ms | 330 ms | 322 ms |
+| Plain text output | 🟢 **130 MiB/s** | 118 MiB/s | 1.3 MiB/s | 70 MiB/s |
+| Colored output | 🟢 **62 MiB/s** | 46 MiB/s | 1.5 MiB/s | 30 MiB/s |
+| Full-screen output | 🟢 **119 MiB/s** | 100 MiB/s | 4.6 MiB/s | 55 MiB/s |
+| CPU per MiB of output | 🟢 **10.0 ms** | 17.3 ms | 1,935 ms | 48.0 ms |
+| CPU while idle | 🟢 **0%** | 4.2% | 1.6% | 0.7% |
+| Reply to a program, p50 | 0.23 ms | 🟢 **0.21 ms** | 0.26 ms | 0.78 ms |
+| Memory after 80 MiB of output | 24.6 MiB | 🟢 **24.4 MiB** | 469 MiB | 364 MiB |
+| Peak memory | 42 MiB | 🟢 **26 MiB** | 482 MiB | 373 MiB |
 
 | Median on a GitHub-hosted Mac | SonicTerm 1.6.5 | Ghostty | Alacritty | WezTerm |
 | --- | ---: | ---: | ---: | ---: |
@@ -59,7 +59,7 @@
 | Memory after 80 MiB of output | 51 MiB | 🟢 **44 MiB** | 55 MiB | 72 MiB |
 | Peak memory | 58 MiB | 61 MiB | 🟢 **55 MiB** | 85 MiB |
 
-Same bytes, grid, font and rounds for every terminal on a machine. The full tables, every row SonicTerm does not win and how it was measured are on the [Performance](wiki/Performance-History.md) page.
+Same bytes, grid, font and rounds for every terminal on a machine. The Windows machine has no GPU, so its numbers do not show how a terminal does with one. The full tables, every row SonicTerm does not win and how it was measured are on the [Performance](wiki/Performance-History.md) page.
 
 ## A closer look
 
