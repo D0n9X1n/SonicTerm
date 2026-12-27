@@ -167,3 +167,23 @@ fn face_replacement_sites_clear_both_caches() {
     let seam = item_body(&source, "pub fn __test_adopt_body_font_stack(");
     assert!(seam.contains("self.adopt_font_stacks("), "the test seam shares the clear");
 }
+
+/// The font measured for an early launch is the one the next renderer draws with, so the launch
+/// loads it once. A renderer with other settings loads its own, and later ones never find it.
+#[test]
+fn a_measured_font_is_handed_to_the_renderer_built_next() {
+    let _font_lock = crate::lib_tests::TRACKED_FONT_STACK_LOCK.lock().expect("font fixture lock");
+    let directories = [std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../sonicterm-harfbuzz/harfbuzz/src/wasm/sample/c")];
+    let measure = || measure_font_cell("Roboto", 13.0, 2.0, 1.0, &directories).expect("the font");
+    let build = |size: f32| renderer_font_stacks("Roboto", size, 144, 1.0, &directories);
+    let (cell_w, cell_h) = measure();
+    let built = build(13.0);
+    let metrics = built.body.expect("a body font").cell_metrics_raster_px().expect("its metrics");
+    assert_eq!((metrics.cell_w as f32, metrics.cell_h as f32), (cell_w, cell_h));
+    assert!(MEASURED.take().is_none(), "the renderer took it");
+    measure();
+    let larger = build(26.0).body.expect("a body font").cell_metrics_raster_px().expect("metrics");
+    assert!(larger.cell_h as f32 > cell_h, "another size is loaded, not borrowed");
+    assert!(MEASURED.take().is_none(), "and the measured font is let go");
+}

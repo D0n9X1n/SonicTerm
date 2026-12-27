@@ -22,30 +22,59 @@ fn the_early_pane_serves_the_first_request_that_opens_a_tab() {
     assert_eq!(first_launch(&[LaunchRequest::Script(script)]), None);
 }
 
-/// The early program reads the configured size, so it starts early only on a screen that surely holds
-/// that window. Where the window may open at another size, for its font, its minimum or a window
-/// manager, the program waits.
+/// The early program reads the configured size, so it starts early only on a screen that holds that
+/// window. Where the window may open at another size, for its minimum or a window manager, the program
+/// waits, and no font is loaded to find that out.
 #[test]
 fn nothing_starts_early_on_a_screen_the_window_may_not_fit() {
     let screen = |width: f64, height: f64| Some(winit::dpi::LogicalSize::new(width, height));
     let mut config = Config::default();
     (config.window.cols, config.window.rows) = (120, 32);
     (config.font.size, config.font.line_height) = (13.0, 1.0);
-    assert!(!configured_grid_fits(&config, None), "a window manager may tile the window");
-    assert!(configured_grid_fits(&config, screen(1920.0, 1080.0)));
-    assert!(!configured_grid_fits(&config, screen(1920.0, 600.0)));
-    assert!(!configured_grid_fits(&config, screen(1500.0, 1080.0)), "a full-width font");
-    config.font.size = 30.0;
-    assert!(!configured_grid_fits(&config, screen(1920.0, 1080.0)));
-    config.font.size = 13.0;
+    let unread = || panic!("the font was measured");
+    assert!(!configured_grid_fits(&config, None, unread), "a window manager may tile the window");
     (config.window.cols, config.window.rows) = (20, 6);
-    assert!(!configured_grid_fits(&config, screen(1920.0, 1080.0)), "below the minimum");
+    assert!(!configured_grid_fits(&config, screen(1920.0, 1080.0), unread), "below the minimum");
     (config.window.cols, config.window.rows) = (300, 100);
-    assert!(!configured_grid_fits(&config, screen(1920.0, 1080.0)));
-    assert!(configured_grid_fits(&Config::default(), screen(1512.0, 982.0)), "a small laptop");
+    assert!(!configured_grid_fits(&config, screen(1920.0, 1080.0), || Some((8.0, 16.0))));
     let mut app = App::new(Theme::default(), config, Keymap::default());
-    app.prestart_first_pane(screen(1920.0, 1080.0));
+    app.prestart_first_pane(screen(1920.0, 1080.0), 1.0);
     assert!(app.services.prestarted.is_none());
+}
+
+/// The font decides whether the window fits: an ordinary one lets the program start early; a wide or
+/// tall one, or none at all, makes it wait, also on a large screen when its cells are far taller than
+/// its size.
+#[test]
+fn the_fonts_own_cell_decides_whether_the_window_fits() {
+    let screen = |width: f64, height: f64| Some(winit::dpi::LogicalSize::new(width, height));
+    let mut config = Config::default();
+    (config.window.cols, config.window.rows) = (120, 32);
+    (config.font.size, config.font.line_height) = (14.0, 1.0);
+    // Room for the grid at 16 pixels a row, whatever the platform draws above it, but not at 22.
+    let chrome = f64::from(
+        window_setup::top_chrome_height(&config)
+            + sonicterm_ui::tabbar_view::TAB_BAR_HEIGHT
+            + config.window.padding_top
+            + config.window.padding_bottom,
+    );
+    let small = screen(1024.0, 32.0 * 18.0 + chrome);
+    assert!(configured_grid_fits(&config, small, || Some((8.0, 16.0))));
+    assert!(!configured_grid_fits(&config, small, || Some((14.0, 16.0))), "too wide");
+    assert!(!configured_grid_fits(&config, small, || Some((8.0, 22.0))), "too tall");
+    assert!(!configured_grid_fits(&config, small, || None), "no font");
+    config.font.line_height = 1.4;
+    assert!(!configured_grid_fits(&config, small, || Some((8.0, 16.0))), "a tall line");
+    config.font.line_height = 1.0;
+    (config.window.cols, config.window.rows) = (100, 52);
+    config.font.size = 13.0;
+    let large = screen(1920.0, 1000.0);
+    assert!(!configured_grid_fits(&config, large, || Some((8.0, 19.5))), "a tall font");
+    let fonts = [sonicterm_cfg::assets::asset_dir().join("fonts")];
+    let measured = |scale| measured_cell(&config, &fonts, scale).expect("the default font loads");
+    let ((width, height), (double_width, _)) = (measured(1.0), measured(2.0));
+    assert!((6.0..14.0).contains(&width) && (12.0..24.0).contains(&height), "{width} x {height}");
+    assert!((width - double_width).abs() <= 1.0, "logical pixels do not depend on the scale");
 }
 
 /// A screen any window these tests configure fits.
@@ -91,7 +120,7 @@ fn the_first_tab_adopts_the_early_pane_and_the_next_starts_its_own() {
     let _ = crate::launch_queue::drain();
     let directory = tempfile::tempdir().unwrap();
     let (mut app, starts) = app_counting_starts(directory.path());
-    app.prestart_first_pane(SCREEN);
+    app.prestart_first_pane(SCREEN, 1.0);
     let early = app.services.prestarted.as_ref().expect("a pane waits for the first tab");
     let early_id = early.id;
     let grid_size = {
@@ -152,7 +181,7 @@ fn early_output_waits_for_the_tab_and_is_then_read_whole() {
     let shell = app.config.terminal.shell.clone().unwrap();
     let body = std::fs::read_to_string(&shell).unwrap();
     std::fs::write(&shell, body.replace("exec cat", "printf 'early text'\nexec cat")).unwrap();
-    app.prestart_first_pane(SCREEN);
+    app.prestart_first_pane(SCREEN, 1.0);
     wait_for_starts(&starts, 1);
     let early = app.services.prestarted.as_ref().unwrap();
     let parser = Arc::clone(&early.state.parser);
@@ -191,7 +220,7 @@ fn a_document_opened_at_launch_starts_one_shell() {
     let script =
         sonicterm_types::OpenScriptRequest::resolve("draft.sh".into(), directory.path()).unwrap();
     crate::launch_queue::push_scripts(vec![script]);
-    app.prestart_first_pane(SCREEN);
+    app.prestart_first_pane(SCREEN, 1.0);
     assert!(app.services.prestarted.is_none());
     app.__test_synthetic_main();
     app.seed_initial_tabs();
@@ -202,7 +231,7 @@ fn a_document_opened_at_launch_starts_one_shell() {
     // The early start comes after the platform's launch events, and before the window.
     let event_loop = include_str!("event_loop.rs");
     let resumed = event_loop.split_once("fn do_resumed(").unwrap().1;
-    let early = resumed.find("self.prestart_first_pane(screen);").unwrap();
+    let early = resumed.find("self.prestart_first_pane(area, scale);").unwrap();
     assert!(resumed.find("self.reconcile_mcp();").unwrap() < early);
     assert!(early < resumed.find("event_loop.create_window(").unwrap());
     drop(app);
@@ -220,7 +249,7 @@ fn the_startup_counters_time_the_early_launch_once() {
     let directory = tempfile::tempdir().unwrap();
     let (mut app, _starts) = app_counting_starts(directory.path());
     app.force_frame_counters_on().unwrap();
-    app.prestart_first_pane(SCREEN);
+    app.prestart_first_pane(SCREEN, 1.0);
     let counted = |app: &App| {
         let counters = app.frame_counters.as_ref().unwrap();
         (counters.startup.pane_spawn_ns, counters.pane_create.count())
@@ -247,7 +276,7 @@ fn an_early_pane_no_tab_asks_for_is_retired() {
     let _ = crate::launch_queue::drain();
     let directory = tempfile::tempdir().unwrap();
     let (mut app, _starts) = app_counting_starts(directory.path());
-    app.prestart_first_pane(SCREEN);
+    app.prestart_first_pane(SCREEN, 1.0);
     let early_id = app.services.prestarted.as_ref().expect("a pane waits").id;
     // This request arrives after the pane started, before the window exists.
     let folder = sonicterm_types::TerminalLaunch {

@@ -122,6 +122,12 @@ pub(crate) fn sync_fullscreen_shadow(window: &Window, mode: TitlebarMode) {
     let _ = (window, mode);
 }
 
+/// The most a window's content can take on the main screen before any window exists, logical px.
+#[cfg(target_os = "macos")]
+pub(super) fn main_screen_content() -> Option<winit::dpi::LogicalSize<f64>> {
+    macos::main_screen_content()
+}
+
 /// The content size a window like `window` has when it fills the free part of its screen, logical
 /// px; `None` when AppKit cannot be asked.
 #[cfg(target_os = "macos")]

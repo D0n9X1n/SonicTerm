@@ -81,6 +81,15 @@ pub(super) fn visible_screen_content(window: &Window) -> Option<winit::dpi::Logi
         .then(|| winit::dpi::LogicalSize::new(content.width, content.height))
 }
 
+/// The most a window's content can take on the main screen before any window exists, logical px: its
+/// visible part less a titlebar. `None` off the main thread or without a screen.
+pub(super) fn main_screen_content() -> Option<winit::dpi::LogicalSize<f64>> {
+    let visible = NSScreen::mainScreen(MainThreadMarker::new()?)?.visibleFrame().size;
+    let height = visible.height - f64::from(titlebar_height_estimate());
+    (visible.width > 0.0 && height > 0.0)
+        .then(|| winit::dpi::LogicalSize::new(visible.width, height))
+}
+
 /// Centre `window` on its screen, as AppKit places a new window.
 pub(super) fn recenter(window: &Window) {
     if let Some(ns_window) = ns_window(window) {

@@ -139,9 +139,10 @@ window before drag cleanup scans the live window map.
 On macOS and Windows `do_resumed` starts the first pane's program before it builds the window. A
 shell's startup needs neither the window nor the renderer, and its size is the configured grid.
 If the window may open at another size, the program starts with its tab instead, so it never reads
-a size the window does not have. That is so when the primary screen may be too small for the grid
-in some font, when the grid is below the window's 30x10 minimum, and on Linux, where a window
-manager may tile the window.
+a size the window does not have. That is so when the grid does not fit the primary screen's free
+area (without the taskbar, menu bar or Dock, and less the window's own frame), when it is below the
+window's 30x10 minimum, and on Linux, where a window manager may tile the window. The
+configured font is measured to find out, and the renderer then uses the font loaded here.
 The agent control server starts first, when it is enabled, so this shell gets `SONICTERM_CONTROL`
 like every other one. The platform has delivered what the launch should open by then, so opening a
 file from Finder starts one shell, not a default one as well.
