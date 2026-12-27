@@ -406,8 +406,8 @@ a reproduction.
   local comparison: a developer's input, focus changes and load invalidate runs
   or widen the noise.
   - **Other terminals:** `Terminal comparison` (`.github/workflows/terminal-comparison.yml`)
-    compares a published release with other terminals on a Mac. Only a person starts it, and
-    only when asked; it is never pull-request evidence. The run measures every terminal in one
+    compares a published release with other terminals on a Mac, or with Windows Terminal on a
+    Windows runner without a GPU (`system=windows`). Only a person starts it, and only when asked; it is never pull-request evidence. The run measures every terminal in one
     environment, so published comparison numbers come from it. Until a release has such a run, a
     page may show the local result, and must say which runs were made separately. While tuning
     locally, measure SonicTerm alone and reuse the saved results of the other terminals for as

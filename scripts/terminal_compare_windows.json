@@ -1,0 +1,8 @@
+{
+  "WindowsTerminal": {
+    "version": "1.25.3551.0",
+    "url": "https://github.com/microsoft/terminal/releases/download/v1.25.3551.0/Microsoft.WindowsTerminal_1.25.3551.0_x64.zip",
+    "sha256": "46ec9ce3b2a5ab413bd16136302b8213fd56a2ea7d5f94a9f6a3866ff31ede52",
+    "app": "terminal-1.25.3551.0"
+  }
+}

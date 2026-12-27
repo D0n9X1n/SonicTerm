@@ -45,6 +45,7 @@ fi
   "$ROOT/scripts/perf_pane_workflow_tests.py" \
   "$ROOT/scripts/terminal-compare.py" \
   "$ROOT/scripts/terminal-compare_tests.py" \
+  "$ROOT/scripts/terminal_compare_windows.py" \
   "$ROOT/scripts/perf-critical-path.py" \
   "$ROOT/scripts/perf-critical-path_tests.py" \
   "$ROOT/scripts/perf-flags.py" \
