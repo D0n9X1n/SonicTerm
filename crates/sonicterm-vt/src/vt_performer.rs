@@ -235,6 +235,14 @@ impl Performer {
             && self.underline_color.is_none();
         let mut rest = bytes;
         while let Some(&first) = rest.first() {
+            if plain
+                && self.grid.pending_wrap()
+                && self.scroll_top.is_none()
+                && self.scroll_bottom.is_none()
+            {
+                // Without margins the wrap needs only the fill, and then the run goes on in bulk.
+                self.grid.wrap_pending_line(self.erase_fill_cell());
+            }
             let room = usize::from(self.grid.cols.saturating_sub(self.grid.cursor.col));
             if self.grid.pending_wrap() || room == 0 {
                 // When: pending_wrap or a cursor sentinel left by a mode change can scroll, preserve the full wrap rendition.
@@ -244,7 +252,7 @@ impl Performer {
             }
             let (segment, after) = rest.split_at(room.min(rest.len()));
             rest = after;
-            if plain && segment.len() > 1 && self.put_ascii_segment(segment) {
+            if plain && self.put_ascii_segment(segment) {
                 // When: put_ascii_segment took the whole segment, nothing in it is left to print.
                 continue;
             }

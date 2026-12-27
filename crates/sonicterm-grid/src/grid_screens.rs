@@ -50,6 +50,7 @@ impl Grid {
             budget_trimmed_rows: 0,
             budget_trimmed_cleared: 0,
             row_storage_allocs: 0,
+            row_buffers: std::mem::take(&mut self.row_buffers),
             rows_since_budget_check: 0,
             dirty_rows: vec![true; rows as usize],
             dirty_generation: 0,
@@ -98,6 +99,7 @@ impl Grid {
             self.budget_trimmed_rows.saturating_add(saved.budget_trimmed_rows);
         let content_seq = self.content_seq.max(saved.content_seq);
         self.visible = saved.visible;
+        self.row_buffers = saved.row_buffers;
         self.scrollback = saved.scrollback;
         self.prompts = saved.prompts;
         self.alt_semantic_floor = self.semantic.generation;
@@ -192,6 +194,8 @@ impl Grid {
         self.cols = cols;
         self.rows = rows;
         self.size_generation = self.size_generation.saturating_add(1);
+        // Waiting buffers have the old width.
+        self.row_buffers = RowBuffers::default();
         self.cursor.row = self.cursor.row.min(rows.saturating_sub(1));
         self.cursor.col = self.cursor.col.min(cols.saturating_sub(1));
         // Re-size the row metadata to the new row count, then mark everything:

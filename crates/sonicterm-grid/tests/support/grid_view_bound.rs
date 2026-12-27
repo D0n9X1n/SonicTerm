@@ -168,7 +168,9 @@ fn edit_fixture() -> Grid {
 
 /// Count only the operation itself. An unpinned flat oracle pays for the combining
 /// mark's string and rare box, but never for a row buffer. ED1 and ED2 also detach
-/// the full-width predecessor when pinned. Compare every cell and incoming wrap bit.
+/// the full-width predecessor when pinned. EL0 and EL2 blank a row of text codes in place, and
+/// copy the codes of a pinned one: their header and their bytes. Compare every cell and incoming
+/// wrap bit.
 pub(super) fn packed_edits() {
     use sonicterm_grid::line::LineStorage;
     type Edit = fn(&mut Grid);
@@ -185,10 +187,10 @@ pub(super) fn packed_edits() {
             1,
             false,
         ),
-        ("EL0", Grid::erase_line_to_end, 1, false),
+        ("EL0", Grid::erase_line_to_end, 0, false),
         ("EL1", Grid::erase_line_to_start, 1, false),
-        ("EL2", Grid::erase_line, 1, false),
-        ("ED0", Grid::erase_below, 2, false),
+        ("EL2", Grid::erase_line, 0, false),
+        ("ED0", Grid::erase_below, 1, false),
         ("ED1", Grid::erase_above, 2, true),
         ("ED2", Grid::erase_screen, 3, true),
         ("ECH", |grid| grid.erase_cells(2, 4, 3), 1, false),
@@ -215,9 +217,12 @@ pub(super) fn packed_edits() {
             let before = alloc_events();
             edit(&mut grid);
             let actual = alloc_events() - before;
-            let expected = payload + expansions + usize::from(pinned && touches_predecessor);
+            let blanks_codes = ["EL0", "EL2", "ED0"].contains(&name);
+            let copies = usize::from(pinned && touches_predecessor)
+                + 2 * usize::from(pinned && blanks_codes);
+            let expected = payload + expansions + copies;
             assert_eq!(actual, expected, "{name} pinned={pinned} payload={payload}");
-            assert!(grid.row(2).storage().is_flat());
+            assert_eq!(grid.row(2).storage().is_flat(), !blanks_codes, "{name}");
             assert!(grid.rows_iter().eq(oracle.rows_iter()), "{name} pinned={pinned}");
             assert!(grid.dirty_rows().eq(oracle.dirty_rows()));
             assert_eq!(grid.cursor, oracle.cursor);

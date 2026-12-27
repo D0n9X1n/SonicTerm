@@ -9,6 +9,7 @@ tracking, wide-character handling, and hyperlink references.
 - `line.rs` - row storage (flat, cluster, trimmed or packed) and cell/span helpers.
 - `line_tail.rs` - the private owner of a row's storage: its stamp word and what it remembers about the cells.
 - `line_packed.rs` - byte-coded rows: packing at eject, the cold pass, and their resizes.
+- `line_text.rs` - the bottom row written as codes from its first character, and its copy into history.
 - `line_fill.rs` - bitwise comparing, writing and releasing of fill copies.
 - `hyperlink.rs` - hyperlink metadata.
 - `lib.rs` - public exports.
@@ -65,6 +66,9 @@ cargo test -p sonicterm-grid
   encoding that a constant-time check already refuses. Full history evicts first, and the arriving packed row takes the evicted one's buffers only when they fit without much waste.
   Cold history packing runs separately at VT batch boundaries. Keep its byte codes
   and exact styled cells row-local so readers never need a decoded cache.
+- The bottom row of a screen with history is written as codes (`line_text.rs`) until anything but plain text
+  reaches it. It must leave the screen exactly as packing its cells would store it: the same codes, palette
+  and reserved bytes, whatever way the output was split. Otherwise the budget gives up different rows.
 - A flat row remembers where its uniform end starts (`StampedStorage`), so an eject or a display snapshot reads its text,
   not the window's width. It also remembers a plain ASCII start, and `UNBOXED`: no cell owns a rare-attribute box. Drops,
   refills and prices skip the cells of an `UNBOXED` row, so a wrong claim leaks. Write known columns through `Line::cells_mut`, which keeps that column

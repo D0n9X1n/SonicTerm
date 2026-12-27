@@ -19,12 +19,32 @@ impl Grid {
         let end = self.cols as usize;
         let (clear_start, clear_end) =
             self.wide_expanded_range(row, start, end.saturating_sub(start));
-        self.visible[row].edit_cells().fill_range(clear_start, clear_end, fill);
+        if !self.blank_text_row(row, clear_start, &fill) {
+            self.visible[row].edit_cells().fill_range(clear_start, clear_end, fill);
+        }
         self.mark_row(row as u16);
         self.content_changed_row(row as u16);
         // EL0 always erases the last column, so it revokes the outgoing wrap but never this row's incoming one.
         self.revoke_successor_wrap(row as u16);
         self.bump();
+    }
+
+    /// Blank text row `row` from column `start` on without giving up its codes. Otherwise nothing is
+    /// blanked: the row is no text row, `fill` is styled, or a code there is not plain ASCII.
+    fn blank_text_row(&mut self, row: usize, start: usize, fill: &Cell) -> bool {
+        if !self.visible[row].read().packed() {
+            // When: `row` is not packed, the caller blanks its cells.
+            return false;
+        }
+        let blanks = *fill == Cell::default()
+            && self.visible[row].read().takes_ascii(start, usize::from(self.cols));
+        if blanks {
+            self.visible[row].edit().blank_text_from(start);
+        } else {
+            // When: `blanks` is false, the caller blanks the cells the row becomes.
+            self.expand_text_row(row as u16);
+        }
+        blanks
     }
 
     /// Erase from beginning of line to cursor inclusive (CSI 1 K).
@@ -56,7 +76,9 @@ impl Grid {
     /// Erase the entire current line using `fill`, keeping a pending wrap.
     pub fn erase_line_with(&mut self, fill: Cell) {
         let row = self.cursor.row as usize;
-        self.visible[row].edit_cells().fill_all(fill);
+        if !self.blank_text_row(row, 0, &fill) {
+            self.visible[row].edit_cells().fill_all(fill);
+        }
         self.mark_row(row as u16);
         self.content_changed_row(row as u16);
         // EL2 erases the last column, so it revokes the outgoing wrap but never this row's incoming one.

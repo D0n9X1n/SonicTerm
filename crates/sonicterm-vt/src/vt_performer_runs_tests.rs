@@ -8,15 +8,18 @@ fn parser(cols: u16, rows: u16, history: usize) -> Parser {
     Parser::new_with_staging_pool(grid, None, CaptureStagingPool::new())
 }
 
-/// A run that wraps is written row by row: only the character that starts each new row is printed
-/// alone. One that fits needs no single write, and one byte past the margin needs one.
+/// A run that wraps is written row by row, with no character alone. Under margins only the scalar
+/// writer knows which rows a wrap scrolls, so there the first character of each row is.
 #[test]
-fn wrapped_runs_print_one_character_per_wrap() {
-    for (length, single_writes) in [(80, 0), (81, 1), (160, 1), (161, 2), (4096, 51)] {
-        let mut parser = parser(80, 24, 100);
-        SCALAR_GRAPHICS.set(0);
-        parser.advance(&vec![b'x'; length]);
-        assert_eq!(SCALAR_GRAPHICS.get(), single_writes, "{length} bytes at 80 columns");
+fn wrapped_runs_print_no_character_alone_without_margins() {
+    for (length, wraps) in [(80, 0), (81, 1), (160, 1), (161, 2), (4096, 51)] {
+        for (margins, single_writes) in [("", 0), ("\x1b[1;20r", wraps)] {
+            let mut parser = parser(80, 24, 100);
+            parser.advance(margins.as_bytes());
+            SCALAR_GRAPHICS.set(0);
+            parser.advance(&vec![b'x'; length]);
+            assert_eq!(SCALAR_GRAPHICS.get(), single_writes, "{length} bytes, margins {margins:?}");
+        }
     }
 }
 
@@ -28,7 +31,7 @@ fn a_refusing_row_does_not_slow_the_rows_after_it() {
     parser.advance("\x1b[1;40H界\x1b[1;1H".as_bytes());
     SCALAR_GRAPHICS.set(0);
     parser.advance(&[b'x'; 800]);
-    assert_eq!(SCALAR_GRAPHICS.get(), 80 + 9, "one refusing row, then nine wraps");
+    assert_eq!(SCALAR_GRAPHICS.get(), 80, "only the refusing row");
 }
 
 /// Whatever is on screen and whatever modes are set, a run written in pieces of any size leaves

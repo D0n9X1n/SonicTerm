@@ -118,6 +118,12 @@ bit into one 64-bit integer. The dirty bit and a separate 64-bit dirty stamp ref
 live row at the same index, even when it is offscreen. The shared line keeps
 its own soft-wrap flag.
 
+Plain text on the bottom row of a screen with history is not written as cells first. That row starts
+as packed text in one buffer with room for a whole row, and becomes cells as soon as anything else
+reaches it: a style, a link, an edit of a wide character or a display view's own copy. History gets an
+exact copy of the text, stored and charged as packing the same cells would be, so how a program splits
+its output never changes how much history is kept. The buffer is used again for the next row.
+
 An unpinned row compacts as it scrolls into history. It takes the first of these
 forms that applies:
 
@@ -782,6 +788,11 @@ Software adapters use wgpu 30 `MemoryHints::MemoryUsage`; hardware adapters use
 allocator blocks from 128 MiB device / 64 MiB host to 8 MiB device / 4 MiB host.
 Those are placement and block-sizing hints, not allocation caps; larger
 resources still allocate.
+
+Direct3D 12 reserves a descriptor for every binding a device may have, when the device is created.
+SonicTerm asks for 16,384 (1 MiB on the software rasterizer) instead of wgpu's default of a million.
+A Windows window the CPU draws on a host without a GPU opens no graphics device at all; see
+[Rendering Modes](Rendering-Modes#adapter-classification-and-selection).
 
 ### Memory Usage report
 

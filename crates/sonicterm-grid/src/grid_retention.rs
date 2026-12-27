@@ -88,6 +88,7 @@ impl Grid {
                 .saturating_add(content_stamps)
                 .saturating_add(prompts)
                 .saturating_add(screen.semantic_bytes())
+                .saturating_add(screen.row_buffers.capacity_bytes())
                 .saturating_add(std::mem::size_of::<Grid>())
         });
         let dirty = self.dirty_rows.capacity() * std::mem::size_of::<bool>()
@@ -98,6 +99,7 @@ impl Grid {
             .saturating_add(dirty)
             .saturating_add(content_stamps)
             .saturating_add(self.semantic_bytes())
+            .saturating_add(self.row_buffers.capacity_bytes())
     }
 
     /// Rows retained across primary and alternate screens.
@@ -206,6 +208,35 @@ impl Grid {
         self.retained_amount().bytes.saturating_add(self.views.retained_amount().bytes)
     }
 
+    /// Whether this grid is over `budget_bytes`, now or once its text rows are cells. Which rows are
+    /// text depends on how output arrived, and the rows a budget gives up must not.
+    fn over_budget(&self, budget_bytes: usize) -> bool {
+        let mut saved = 0;
+        let mut added = 0;
+        for screen in std::iter::once(self).chain(self.alt_screen.as_deref()) {
+            saved += screen.row_buffers.capacity_bytes();
+            for row in screen.rows_iter() {
+                saved += row.approx_capacity_byte_size();
+                added += row.settled_capacity_bytes();
+            }
+        }
+        let retained = self.retained_with_views();
+        retained.max((retained + added).saturating_sub(saved)) > budget_bytes
+    }
+
+    /// Turn the text rows of both screens into cells and release the writer's buffers.
+    fn settle_text_rows(&mut self) {
+        for row in &mut self.visible {
+            if let Some(line) = row.unique() {
+                line.settle_text(&mut self.row_buffers);
+            }
+        }
+        self.row_buffers = Default::default();
+        if let Some(primary) = self.alt_screen.as_mut() {
+            primary.settle_text_rows();
+        }
+    }
+
     pub(super) fn enforce_retained_capacity_budget(&mut self) {
         let visible_bytes = self.rows_iter().map(Line::approx_capacity_byte_size).sum::<usize>();
         let visible_budget_bytes = MAX_VISIBLE_GRID_CELLS as usize * std::mem::size_of::<Cell>();
@@ -226,8 +257,8 @@ impl Grid {
         // at one column with hyperlinks, 63 MiB at eighty. Reported tracked
         // held exactly, so the reporting was honest and the comparison was not.
         let budget_bytes = MAX_GRID_CELLS as usize * std::mem::size_of::<Cell>();
-        if self.retained_with_views() <= budget_bytes && !self.capacity_excess_is_material() {
-            // When: retained_with_views fits budget_bytes and excess is immaterial, skip compaction.
+        if !self.over_budget(budget_bytes) && !self.capacity_excess_is_material() {
+            // When: over_budget is false and excess is immaterial, skip compaction.
             return;
         }
         for row in &mut self.visible {
@@ -274,11 +305,11 @@ impl Grid {
     /// history's running totals and walks only the visible rows, so a block
     /// costs the rows it drops.
     pub(super) fn trim_scrollback_to_reported_budget(&mut self, budget_bytes: usize) {
-        if self.primary_screen().scrollback.is_empty() || self.retained_with_views() <= budget_bytes
-        {
-            // When: primary_screen has no scrollback or retained_with_views fits, no eviction is needed.
+        if self.primary_screen().scrollback.is_empty() || !self.over_budget(budget_bytes) {
+            // When: primary_screen has no scrollback or over_budget is false, no eviction is needed.
             return;
         }
+        self.settle_text_rows();
         self.primary_history_mut().pack_skipped();
         while self.retained_with_views() > budget_bytes && self.primary_history_mut().compact_cold()
         {

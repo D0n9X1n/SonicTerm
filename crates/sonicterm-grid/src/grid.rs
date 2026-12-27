@@ -16,7 +16,7 @@ use sonicterm_types::ResourceAmount;
 
 use crate::history::History;
 use crate::hyperlink::HyperlinkId;
-use crate::line::{Line, MAX_LINE_CONTENT_SEQ};
+use crate::line::{Line, RowBuffers, MAX_LINE_CONTENT_SEQ};
 
 /// A row of cells.
 ///
@@ -532,6 +532,8 @@ pub struct Grid {
     budget_trimmed_cleared: u64,
     /// Row-storage buffers the scroll path created or grew; see [`Grid::row_storage_allocs`].
     row_storage_allocs: u64,
+    /// Emptied buffers for the next row the bottom of the screen needs.
+    row_buffers: RowBuffers,
     /// Per-row dirty bitset. `true` means the row has been mutated since
     /// the last `clear_dirty()` and the renderer must re-shape it; `false`
     /// means the renderer may reuse its cached span data for that row.
@@ -615,6 +617,7 @@ impl Grid {
             budget_trimmed_rows: 0,
             budget_trimmed_cleared: 0,
             row_storage_allocs: 0,
+            row_buffers: RowBuffers::default(),
             rows_since_budget_check: 0,
             // A freshly created grid is fully dirty: the renderer has
             // never seen it. Once it does its first walk and calls
@@ -871,6 +874,7 @@ mod grid_screens;
 
 #[path = "grid_write.rs"]
 mod grid_write;
+pub(crate) use grid_write::append_mark;
 pub use grid_write::printable_ascii_len;
 
 #[path = "grid_scroll.rs"]

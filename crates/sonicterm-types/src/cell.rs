@@ -82,6 +82,10 @@ bitflags::bitflags! {
     }
 }
 
+/// What a cell owns for one combining mark: a box, with the mark inside it.
+#[doc(hidden)]
+pub const MARK_BOX_BYTES: usize = size_of::<FatAttributes>();
+
 /// Rare per-cell attributes externalized behind a `Box` to keep the
 /// hot [`Cell`] at 24 bytes.
 ///
@@ -322,6 +326,17 @@ impl Cell {
             Some(cluster) => cluster.push(character),
             None => fat.extras = Some(ClusterText::from(character)),
         }
+    }
+
+    /// Become `plain` with `mark` as its only rare attribute, in the box this cell already owns.
+    #[doc(hidden)]
+    pub fn reuse_with_mark(&mut self, plain: &Self, mark: char) {
+        let marks = FatAttributes { extras: Some(ClusterText::from(mark)), ..Default::default() };
+        match &mut self.fat {
+            Some(fat) => **fat = marks,
+            None => self.fat = Some(Box::new(marks)),
+        }
+        (self.ch, self.fg, self.bg, self.flags) = (plain.ch, plain.fg, plain.bg, plain.flags);
     }
 
     /// Heap bytes this cell owns for rare attributes: the box and any cluster text outside it.

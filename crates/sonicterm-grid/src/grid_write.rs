@@ -1,4 +1,5 @@
 use super::*;
+use crate::line::{character_columns, TextRun};
 
 /// The length of the leading run of printable ASCII (`0x20` to `0x7e`) in `bytes`.
 #[must_use]
@@ -51,8 +52,16 @@ fn overwrite_kind(line: &Line, cells: &[Cell], start: usize, end: usize) -> Over
     }
 }
 
+/// Whether a run has the default colors and no attributes.
+#[inline]
+fn is_default_style(fg: Color, bg: Color, flags: CellFlags) -> bool {
+    fg == Color::Default
+        && bg == Color::Default
+        && flags.difference(CellFlags::WIDE | CellFlags::WIDE_CONT).is_empty()
+}
+
 /// Append a zero-width character to the cluster of `cell`, or return false when it is full.
-fn append_mark(cell: &mut Cell, mark: char) -> bool {
+pub(crate) fn append_mark(cell: &mut Cell, mark: char) -> bool {
     let held = cell.extras().map_or(0, str::len);
     if held + mark.len_utf8() > MAX_CELL_EXTRAS_BYTES {
         // When: `held` leaves no room under MAX_CELL_EXTRAS_BYTES, the scalar writer drops the mark.
@@ -83,6 +92,20 @@ impl Grid {
         let row = self.cursor.row;
         let start = usize::from(self.cursor.col);
         let end = start + bytes.len();
+        let default_style = is_default_style(fg, bg, flags);
+        if self.holds_text(row, default_style) {
+            // When: holds_text is true, the row is codes, and stays so only for text like it.
+            if default_style && self.visible[usize::from(row)].read().takes_ascii(start, end) {
+                // When: takes_ascii allows the run, only its codes are written.
+                let stamp = self.stamp_after(bytes.len() as u64);
+                let line = self.visible[usize::from(row)].edit();
+                line.write_ascii(start, bytes);
+                line.set_content_seq(stamp);
+                self.finish_run(row, end, bytes.len() as u64);
+                return true;
+            }
+            self.expand_text_row(row);
+        }
         let line = self.visible[usize::from(row)].read();
         let crate::line::LineStorage::Flat(cells) = line.storage() else {
             // When: the line is not Flat, let the scalar writer expand it on demand.
@@ -90,13 +113,14 @@ impl Grid {
         };
         let wide = CellFlags::WIDE | CellFlags::WIDE_CONT;
         let flags = flags.difference(wide);
-        let plain = fg == Color::Default && bg == Color::Default && flags.is_empty();
+        let plain = default_style;
         let known_plain = line.plain();
         let overwrite = overwrite_kind(line, cells, start, end);
         if overwrite == Overwrite::Repair {
             // When: `overwrite` is Repair, a wide pair in the run can need a neighboring column.
             return false;
         }
+        let stamp = self.stamp_after(bytes.len() as u64);
         let line = self.visible[usize::from(row)].edit();
         let (cells, facts) = line.run_cells_mut(start, end);
         if known_plain && plain {
@@ -119,17 +143,84 @@ impl Grid {
             }
         }
         line.restore_facts(facts, start, end, plain);
+        line.set_content_seq(stamp);
+        self.finish_run(row, end, bytes.len() as u64);
+        true
+    }
+
+    /// Whether `row` is written as text codes. The bottom row of a screen with history becomes
+    /// one when it is blank and its first run has the default style: it is about to scroll away.
+    #[inline(always)]
+    fn holds_text(&mut self, row: u16, default_style: bool) -> bool {
+        self.visible[usize::from(row)].read().packed()
+            || (default_style
+                && self.cursor.col == 0
+                && row + 1 == self.rows
+                && self.scrollback_limit > 0
+                && self.start_text_row(row))
+    }
+
+    /// Make a blank `row` an empty text row, or return false for any other row.
+    fn start_text_row(&mut self, row: u16) -> bool {
+        let slot = &mut self.visible[usize::from(row)];
+        if !slot.read().starts_text() {
+            // When: starts_text is false, the row has cells to keep.
+            return false;
+        }
+        match slot.unique() {
+            Some(line) => line.start_text(&mut self.row_buffers),
+            // A view still reads the blank row, so the text gets a row of its own.
+            None => *slot = RowSlot::Owned(slot.read().text_like(&mut self.row_buffers)),
+        }
+        true
+    }
+
+    /// Turn text row `row` into cells before a write that codes cannot hold.
+    pub(super) fn expand_text_row(&mut self, row: u16) {
+        let slot = &mut self.visible[usize::from(row)];
+        if !slot.read().packed() {
+            // When: `slot` is not packed, it can already be written in place.
+            return;
+        }
+        if let Some(line) = slot.unique() {
+            // When: unique holds, no view reads the row and its buffers can be reused.
+            line.expand_text(&mut self.row_buffers);
+            return;
+        }
+        // A view still reads the row, so the write gets a copy of its cells.
+        *slot = RowSlot::Owned(slot.read().clone_for_write());
+    }
+
+    /// The content stamp of a row after `writes` more characters.
+    #[inline]
+    fn stamp_after(&self, writes: u64) -> u64 {
+        self.content_seq.saturating_add(writes).min(MAX_LINE_CONTENT_SEQ)
+    }
+
+    /// Account for `writes` characters on `row`, whose line already holds [`Self::stamp_after`]
+    /// them, and rest the cursor at column `end`.
+    #[inline]
+    fn finish_run(&mut self, row: u16, end: usize, writes: u64) {
         // Each graphic advances all three counters. Only the final stamp can
         // be observed, because this span never yields or changes rows.
-        let writes = bytes.len() as u64;
         self.revision = self.revision.wrapping_add(writes);
-        self.content_seq = self.content_seq.saturating_add(writes).min(MAX_LINE_CONTENT_SEQ);
+        self.content_seq = self.stamp_after(writes);
         self.row_content_seq[usize::from(row)] = self.content_seq;
-        line.set_content_seq(self.content_seq);
         self.mark_row_writes(row, writes);
         self.cursor.col = end as u16;
         self.settle_after_run(row);
-        true
+    }
+
+    /// Start the next row as the wrap a full row owes, so the character after it can join a run.
+    /// `fill` blanks a row this exposes. Only for a screen without margins.
+    pub fn wrap_pending_line(&mut self, fill: Cell) {
+        if self.pending_wrap {
+            self.pending_wrap = false;
+            if self.autowrap {
+                self.wrap_linefeed_with(None, fill);
+                self.cursor.col = 0;
+            }
+        }
     }
 
     /// Write the leading characters of `text` that fit on this row without wrapping, combining or
@@ -147,6 +238,34 @@ impl Grid {
         if self.pending_wrap || start >= cols {
             // When: pending_wrap is set or `start` is past the row, only the scalar writer may wrap.
             return (0, None);
+        }
+        let margin_marks = !self.owes_successor_stamp(row);
+        let default_style = is_default_style(fg, bg, flags);
+        if self.holds_text(row as u16, default_style) {
+            // When: holds_text is true, the row is codes, and stays so only for text like it.
+            let mut run = TextRun::default();
+            if default_style && self.visible[row].read().takes_text_at(start) {
+                // When: takes_text_at allows it, the run is appended as codes.
+                let line = self.visible[row].edit();
+                run = line.write_text(start, text, margin_marks, &mut self.row_buffers);
+                if !run.full && run.characters == 0 {
+                    // When: `run` took no character, the scalar writer owns the next one.
+                    return (0, None);
+                }
+            }
+            if run.characters > 0 {
+                let stamp = self.stamp_after(run.characters);
+                self.visible[row].edit().set_content_seq(stamp);
+                self.finish_run(row as u16, start + run.columns, run.characters);
+            }
+            if run.full || !default_style || run.characters == 0 {
+                // The rest of the row needs cells.
+                self.expand_text_row(row as u16);
+            }
+            if run.characters > 0 {
+                // When: `run` took characters, the caller asks again for the rest.
+                return (run.bytes, run.last);
+            }
         }
         let line = self.visible[row].read();
         let crate::line::LineStorage::Flat(cells) = line.storage() else {
@@ -181,18 +300,13 @@ impl Grid {
         let mut last = None;
         let mut boxed = false;
         for character in text.chars() {
-            let width = match character {
-                ' '..='~' => 1,
-                '\u{2500}'..='\u{259f}' => 1,
-                '\u{3041}'..='\u{3096}'
-                | '\u{30a1}'..='\u{30fa}'
-                | '\u{4e00}'..='\u{9fff}'
-                | '\u{ac00}'..='\u{d7a3}' => 2,
-                // A control character has no width, and only the scalar writer gives it a cell.
-                _ => unicode_width::UnicodeWidthChar::width(character).unwrap_or(usize::MAX),
-            };
+            let width = character_columns(character);
             if width == 0 && column > 0 {
                 // When: `width` is zero, the mark joins the cell this run just wrote.
+                if start + column == cols && !margin_marks {
+                    // When: `margin_marks` is false, only the scalar writer keeps the stamps in order.
+                    break;
+                }
                 let mut lead = column - 1;
                 if cells[lead].flags.contains(CellFlags::WIDE_CONT) {
                     lead -= 1;
@@ -229,14 +343,16 @@ impl Grid {
             // When: `writes` is zero, no cell changed and nothing needs a new stamp.
             return (0, None);
         }
-        self.revision = self.revision.wrapping_add(writes);
-        self.content_seq = self.content_seq.saturating_add(writes).min(MAX_LINE_CONTENT_SEQ);
-        self.row_content_seq[row] = self.content_seq;
-        line.set_content_seq(self.content_seq);
-        self.mark_row_writes(row as u16, writes);
-        self.cursor.col = (start + column) as u16;
-        self.settle_after_run(row as u16);
+        let stamp = self.stamp_after(writes);
+        self.visible[row].edit().set_content_seq(stamp);
+        self.finish_run(row as u16, start + column, writes);
         (taken, last)
+    }
+
+    /// Whether filling `row` ends the next row's wrap, and so stamps it. A combining mark after that
+    /// must stamp `row` later still, which a run that stamps once cannot do.
+    fn owes_successor_stamp(&self, row: usize) -> bool {
+        self.visible.get(row + 1).is_some_and(|slot| slot.read().soft_wrapped_from_previous())
     }
 
     /// Rest the cursor after a run on `row`: past a filled row while wrapping, else on its last cell.
@@ -396,6 +512,7 @@ impl Grid {
         clean_flags.remove(CellFlags::WIDE | CellFlags::WIDE_CONT);
         let (repair_start, repair_end) =
             self.wide_expanded_range(row, column, usize::from(effective_width));
+        self.expand_text_row(row as u16);
         let line = self.visible[row].edit_cells();
         // Skip only cells replaced below: the lead and, for width two, its continuation.
         // A wider cursor advance still needs blanks in any remaining columns.

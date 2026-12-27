@@ -123,6 +123,23 @@ impl StampedStorage {
         &mut self.storage
     }
 
+    /// Store `cells`, blank from `tail` on. `plain` says that all are plain ASCII in the default
+    /// colors, and `unboxed` that none owns rare attributes.
+    pub(super) fn set_text_cells(
+        &mut self,
+        cells: Vec<Cell>,
+        tail: usize,
+        plain: bool,
+        unboxed: bool,
+    ) {
+        let plain_columns = usize::from(plain) * cells.len();
+        let steps = plain_columns.div_ceil(TAIL_STEP_COLUMNS) as u64;
+        *self.storage_mut() = LineStorage::Flat(cells);
+        self.stamp |= (steps.min(TAIL_CODES) << PLAIN_SHIFT) | (UNBOXED * u64::from(unboxed));
+        self.set_tail(tail);
+        debug_assert!(self.facts_hold());
+    }
+
     /// Borrow columns `[start, end)` of the row, expanding it to flat first. Only these cells can
     /// change, so a known tail still holds from `end` on.
     #[inline]

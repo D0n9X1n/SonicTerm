@@ -119,6 +119,7 @@ impl Grid {
         self.cols = cols;
         self.rows = rows;
         self.size_generation = self.size_generation.saturating_add(1);
+        self.row_buffers = RowBuffers::default();
         self.cursor.row = self.cursor.row.min(rows.saturating_sub(1));
         self.cursor.col = self.cursor.col.min(cols.saturating_sub(1));
         // Re-size the row metadata to the new row count, then mark everything:
