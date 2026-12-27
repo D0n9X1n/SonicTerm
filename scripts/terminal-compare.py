@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare SonicTerm with other terminals on one macOS machine.
+"""Compare SonicTerm with other terminals on one macOS or Windows machine.
 
 `fetch` downloads the pinned builds in `terminal-compare.json` and unpacks them into a folder; nothing
 is installed. `run` opens each terminal in turn with the same grid, font and requested history, runs
@@ -11,11 +11,14 @@ two builds of one can run together, as `SonicTerm` and `SonicTerm candidate`.
 What the numbers mean: a probe time ends when the terminal answers a cursor-position query sent after
 the output, so it covers reading and interpreting that output. It is not the time until the picture is
 on the screen, and no key is pressed.
+
+What only Windows does differently is in `terminal_compare_windows.py`; see `host`.
 """
 import argparse
 import ctypes
 import functools
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -34,10 +37,13 @@ import time
 from pathlib import Path
 
 SCHEMA = "terminal-compare-2"
+SYSTEM = "macOS"
 PINS = Path(__file__).with_suffix(".json")
 RELEASES = "https://github.com/D0n9X1n/SonicTerm/releases/download"
 # SonicTerm caps a pane's cells, which at this grid leaves room for more history rows than these.
 COLS, ROWS, HISTORY_ROWS, FONT, FONT_PT = 120, 32, 8_000, "Menlo", 13
+# What a file states for the system it was measured on; `report` may run on another one.
+FONT_LABELS = {"macOS": f"{FONT} {FONT_PT}", "Windows": "Consolas 14 px"}
 # Ghostty limits history by bytes and has no row setting; this is far more than the rows need.
 GHOSTTY_HISTORY_BYTES = 20_000_000
 QUERY = b"\x1b[6n"
@@ -51,6 +57,19 @@ MIN_SAMPLES = 100
 
 class Failed(Exception):
     """A run or a file that cannot be compared."""
+
+
+@functools.lru_cache(maxsize=None)
+def host():
+    """The module whose names fit this system: this one, or its Windows half."""
+    if sys.platform != "win32":
+        return sys.modules[__name__]
+    path = Path(__file__).with_name("terminal_compare_windows.py")
+    spec = importlib.util.spec_from_file_location("terminal_compare_windows", path)
+    windows = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(windows)
+    windows.core = sys.modules[__name__]
+    return windows
 
 
 def percentile(values, percent):
@@ -100,35 +119,73 @@ def payload_facts(case, mib):
 # --- inside a terminal ---------------------------------------------------------------------------
 
 
-def write_all(data):
-    view = memoryview(data)
-    while view:
-        view = view[os.write(1, view[:65536]):]
+class Console:
+    """The terminal device the probe runs in, raw while entered."""
+    resizes = 0
+
+    def __enter__(self):
+        import termios
+        import tty
+        self.saved = termios.tcgetattr(0)
+        tty.setraw(0)
+        return self
+
+    def __exit__(self, *_failure):
+        import termios
+        termios.tcsetattr(0, termios.TCSANOW, self.saved)
+
+    def write(self, data):
+        view = memoryview(data)
+        while view:
+            view = view[os.write(1, view[:65536]):]
+
+    def read(self, left_s):
+        """The bytes that arrive within `left_s` seconds, or nothing."""
+        return os.read(0, 256) if select.select([0], [], [], left_s)[0] else b""
+
+    def drop_input(self):
+        import termios
+        termios.tcflush(0, termios.TCIFLUSH)
+
+    def size(self):
+        return tuple(os.get_terminal_size(1))
+
+    def request_grid(self):
+        self.write(f"\x1b[8;{ROWS};{COLS}t".encode())
+
+    def watch_resizes(self):
+        def note(_number, _frame):
+            self.resizes += 1
+        signal.signal(signal.SIGWINCH, note)
+
+    def resized(self):
+        """Whether the window was resized since `watch_resizes`, even if it was put back."""
+        return self.resizes > 0
 
 
 class Queries:
     """Cursor queries whose answers cannot be confused: each asks at a cell the last one did not."""
 
-    def __init__(self):
-        self.count = 0
+    def __init__(self, console):
+        self.console, self.count = console, 0
 
     def answered(self, payload):
         """Nanoseconds from the first byte of `payload` to the terminal's report of the cell after it."""
-        import termios
         self.count += 1
         cell = (self.count % 23 + 2, self.count % 67 + 3)
         # Assembled first, so the copy is not timed.
         message = payload + f"\x1b[{cell[0]};{cell[1]}H".encode() + QUERY
         # An answer that arrives late must not count for this query.
-        termios.tcflush(0, termios.TCIFLUSH)
+        self.console.drop_input()
         started = time.perf_counter_ns()
-        write_all(message)
+        self.console.write(message)
         reply = b""
         while not reply.endswith(b"R"):
             left_s = REPLY_TIMEOUT_S - (time.perf_counter_ns() - started) / 1e9
-            if left_s <= 0 or not select.select([0], [], [], left_s)[0]:
+            arrived = self.console.read(left_s) if left_s > 0 else b""
+            if not arrived:
                 raise Failed("the terminal did not answer")
-            reply += os.read(0, 256)
+            reply += arrived
         elapsed_ns = time.perf_counter_ns() - started
         match = REPLY.fullmatch(reply)
         if not match or tuple(map(int, match.groups())) != cell:
@@ -136,30 +193,20 @@ class Queries:
         return elapsed_ns
 
 
-class Resizes:
-    """Whether the window was resized since the measurement began, even if it was put back."""
-    seen = False
-
-    @classmethod
-    def note(cls, _number, _frame):
-        cls.seen = True
-
-
-def check_grid():
-    size = os.get_terminal_size(1)
-    if Resizes.seen:
-        raise Failed(f"the grid changed during the run; it is now {size.columns}x{size.lines}")
-    if size != (COLS, ROWS):
-        raise Failed(f"the grid is {size.columns}x{size.lines}, not {COLS}x{ROWS}")
+def check_grid(console):
+    columns, lines = console.size()
+    if console.resized():
+        raise Failed(f"the grid changed during the run; it is now {columns}x{lines}")
+    if (columns, lines) != (COLS, ROWS):
+        raise Failed(f"the grid is {columns}x{lines}, not {COLS}x{ROWS}")
 
 
-def wait_for_grid():
+def wait_for_grid(console):
     """Ask for the common grid and wait until the window has it."""
-    write_all(f"\x1b[8;{ROWS};{COLS}t".encode())
+    console.request_grid()
     deadline = time.monotonic() + 5
-    while os.get_terminal_size(1) != (COLS, ROWS) and time.monotonic() < deadline:
+    while console.size() != (COLS, ROWS) and time.monotonic() < deadline:
         time.sleep(0.05)
-    check_grid()
 
 
 def mark(out, name):
@@ -172,67 +219,62 @@ def mark(out, name):
         time.sleep(0.002)
 
 
-def measure(args):
+def measure(args, console):
     """The probe's work, once the terminal is raw. The grid is checked after every stage."""
     began_unix_s = time.time()
-    queries = Queries()
-    wait_for_grid()
+    queries = Queries(console)
+    wait_for_grid(console)
     time.sleep(args.settle_s)
     # A window may still settle before this; from here on, any resize spoils the run.
-    signal.signal(signal.SIGWINCH, Resizes.note)
-    check_grid()
+    console.watch_resizes()
+    check_grid(console)
     queries.answered(b"warm up\r\n")
     replies_ns = []
     for _ in range(args.samples):
         replies_ns.append(queries.answered(b"."))
         time.sleep(0.004)
-    check_grid()
-    write_all(b"\x1b[2J\x1b[H")
+    check_grid(console)
+    console.write(b"\x1b[2J\x1b[H")
     mark(args.out, "idle-start")
     time.sleep(args.idle_s)
     mark(args.out, "idle-end")
-    check_grid()
+    check_grid(console)
     cases = {}
     # The order differs between blocks and is the same for every terminal in one.
     turn = args.block % len(CASES)
     for case in CASES[turn:] + CASES[:turn]:
         data = workload(case, args.mib << 20)
         alternate = case == "screen"
-        write_all(b"\x1b[?1049h" if alternate else b"\x1b[2J\x1b[H")
+        console.write(b"\x1b[?1049h" if alternate else b"\x1b[2J\x1b[H")
         queries.answered(workload(case, 1))
-        write_all(b"\x1b[H")
+        console.write(b"\x1b[H")
         mark(args.out, f"{case}-start")
         elapsed_ns = queries.answered(data)
         mark(args.out, f"{case}-end")
-        write_all(b"\x1b[?1049l" if alternate else b"\x1b[0m")
-        check_grid()
+        console.write(b"\x1b[?1049l" if alternate else b"\x1b[0m")
+        check_grid(console)
         cases[case] = {"bytes": len(data), "elapsed_ns": elapsed_ns,
                        "sha256": hashlib.sha256(data).hexdigest()}
         time.sleep(args.settle_s * 0.4)
     time.sleep(args.settle_s)
     # The launcher reads the memory of the whole run here, so a resize until then spoils it too.
     mark(args.out, "memory-end")
-    check_grid()
-    size = os.get_terminal_size(1)
+    check_grid(console)
     return {"schema": SCHEMA, "began_unix_s": began_unix_s, "replies_ns": replies_ns, "cases": cases,
-            "grid": [size.columns, size.lines]}
+            "grid": list(console.size())}
 
 
 def probe(args):
-    import termios
-    import tty
     hello = Path(f"{args.out}.hello")
     hello.write_text(str(os.getpid()))
     hello.rename(f"{args.out}.pid")
     result = {"schema": SCHEMA, "error": "the probe stopped early"}
-    saved = termios.tcgetattr(0)
     try:
-        tty.setraw(0)
-        result = measure(args)
+        with host().Console() as console:
+            result = measure(args, console)
     except (Failed, OSError) as error:
         result = {"schema": SCHEMA, "error": str(error)}
     finally:
-        termios.tcsetattr(0, termios.TCSANOW, saved)
         partial = Path(f"{args.out}.partial")
         partial.write_text(json.dumps(result))
         partial.rename(args.out)
@@ -265,30 +307,39 @@ def unpack(archive, app, target):
         helper(["/usr/bin/hdiutil", "detach", "-quiet", "-force", str(folder)])
 
 
-def release_pin(tag, sha256):
-    """The pin of a published SonicTerm release: the caller supplies the hash the download must have."""
+def check_release(tag, sha256, archive):
+    """Refuse a release that is not named exactly, or without the hash its download must have."""
     if not re.fullmatch(r"v\d+\.\d+\.\d+", tag) or not re.fullmatch(r"[0-9a-f]{64}", sha256 or ""):
-        raise Failed("a release needs a tag such as v1.6.3 and the SHA-256 of its Apple Silicon DMG")
+        raise Failed(f"a release needs a tag such as v1.6.3 and the SHA-256 of its {archive}")
+
+
+def target_of(into, name):
+    return into / f"{name}.app"
+
+
+def release_pin(tag, sha256):
+    """The pin of a published SonicTerm release's Apple Silicon DMG."""
+    check_release(tag, sha256, "Apple Silicon DMG")
     return {"version": tag, "sha256": sha256, "app": "SonicTerm.app",
             "url": f"{RELEASES}/{tag}/SonicTerm-{tag}-mac-aarch64.dmg"}
 
 
 def fetch(args):
     """Download each pinned build, refuse one whose bytes changed, and unpack its app."""
-    pins = json.loads(PINS.read_text())
+    pins = json.loads(host().PINS.read_text())
     if args.release:
-        pins["SonicTerm"] = release_pin(args.release, args.release_sha256)
+        pins["SonicTerm"] = host().release_pin(args.release, args.release_sha256)
     if args.into.exists() and any(args.into.iterdir()):
         raise Failed(f"{args.into} is not empty; an older build there could be measured instead")
     args.into.mkdir(parents=True, exist_ok=True)
     for name, pin in pins.items():
         with tempfile.TemporaryDirectory(prefix="terminal-fetch-") as folder:
             archive = Path(folder, Path(pin["url"]).name)
-            download(pin["url"], archive)
+            host().download(pin["url"], archive)
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             if digest != pin["sha256"]:
                 raise Failed(f"{name}: expected SHA-256 {pin['sha256']}, got {digest}")
-            unpack(archive, pin["app"], args.into / f"{name}.app")
+            host().unpack(archive, pin["app"], host().target_of(args.into, name))
         print(name, pin["version"], "ready", flush=True)
 
 
@@ -328,7 +379,7 @@ def usage(pid):
 
 def sample(pid, started):
     """`usage` of the process that began at `started`; another one may hold its number by now."""
-    values = usage(pid)
+    values = host().usage(pid)
     if values["started"] != started:
         raise Failed("the terminal ended during the run")
     return values
@@ -354,7 +405,7 @@ def owner_of(probe_pid, binary, table, before):
         parent, executable = table[pid]
         if pid in before:
             break
-        if executable == str(binary):
+        if os.path.normcase(executable) == os.path.normcase(binary):
             return pid
         pid = parent
     raise Failed(f"the probe does not run inside {binary}")
@@ -509,8 +560,8 @@ def watch_probe(out, binary, process, before, timeout_s):
     while True:
         finished = out.exists()
         if pid is None and pid_file.exists():
-            pid = owner_of(int(pid_file.read_text()), binary, processes(), before)
-            started = usage(pid)["started"]
+            pid = owner_of(int(pid_file.read_text()), binary, host().processes(), before)
+            started = host().usage(pid)["started"]
             yield pid, started, stages
         if pid is not None:
             for marker in out.parent.glob(f"{out.name}.*-*"):
@@ -545,9 +596,9 @@ def run_one(name, app, block, args):
         command = [sys.executable, "-I", str(Path(__file__).resolve()), "probe", "--out", str(out),
                    "--block", str(block), "--samples", str(args.samples), "--mib", str(args.mib),
                    "--idle-s", str(args.idle_s)]
-        argv, extra, binary = launch_plan(name, app, scratch, command, args.wezterm_front_end)
-        version = app_version(name, app)
-        before = set(processes())
+        argv, extra, binary = host().launch_plan(name, app, scratch, command, args.wezterm_front_end)
+        version = host().app_version(name, app)
+        before = set(host().processes())
         launched_unix_s = time.time()
         said = scratch / "terminal.log"
         with said.open("wb") as log:
@@ -575,7 +626,7 @@ def run_one(name, app, block, args):
             raise Failed(f"{error}{last_words(said)}") from error
         finally:
             if pid is not None:
-                end_process(pid, started)
+                host().end_process(pid, started)
             # A terminal started directly is this child even when its probe never spoke.
             if process.poll() is None:
                 process.kill()
@@ -609,9 +660,9 @@ def check_record(record, samples, mib):
         raise Failed("invalid record: " + "; ".join(problems))
 
 
-def setup_of(samples, mib):
-    """The experiment as the file states it; `report` refuses a file that states another."""
-    return {"grid": [COLS, ROWS], "font": f"{FONT} {FONT_PT}", "history_rows": HISTORY_ROWS, "mib": mib,
+def setup_of(samples, mib, system):
+    """The experiment on `system` as the file states it; `report` refuses a file that states another."""
+    return {"grid": [COLS, ROWS], "font": FONT_LABELS[system], "history_rows": HISTORY_ROWS, "mib": mib,
             "samples": samples}
 
 
@@ -634,9 +685,9 @@ def run(args):
             raise Failed(f"--app takes one NAME=PATH per terminal, not {entry}")
         apps[name] = Path(path).resolve()
     names = list(apps)
-    data = {"schema": SCHEMA, "machine": helper(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"]).strip(),
-            "system": platform.mac_ver()[0], "terminals": names, "blocks": args.blocks,
-            "setup": setup_of(args.samples, args.mib), "wezterm_front_end": args.wezterm_front_end,
+    data = {"schema": SCHEMA, "machine": host().machine(), "os": host().SYSTEM,
+            "system": host().system_version(), "terminals": names, "blocks": args.blocks,
+            "setup": setup_of(args.samples, args.mib, host().SYSTEM), "wezterm_front_end": args.wezterm_front_end,
             "left_out": left_out(args.left_out, names),
             "records": [], "problems": []}
     # Written before the first run, so an older file is never mistaken for this comparison.
@@ -656,6 +707,14 @@ def run(args):
             time.sleep(args.pause_s)
 
 
+def machine():
+    return helper(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"]).strip()
+
+
+def system_version():
+    return platform.mac_ver()[0]
+
+
 # --- the table -----------------------------------------------------------------------------------
 
 
@@ -663,7 +722,7 @@ def check_document(data):
     """Refuse a file that is not the whole requested comparison; return each terminal's version."""
     try:
         samples, mib = data["setup"]["samples"], data["setup"]["mib"]
-        if data["setup"] != setup_of(samples, mib) or samples < MIN_SAMPLES or mib < 1:
+        if data["setup"] != setup_of(samples, mib, data.get("os", "macOS")) or samples < MIN_SAMPLES or mib < 1:
             raise Failed("the file states another setup than this version measures")
         if len(data["terminals"]) != len(set(data["terminals"])):
             raise Failed("the file lists a terminal twice")
@@ -720,6 +779,8 @@ def report(args):
         for label, (value, smaller) in figures(record).items():
             groups.setdefault((label, smaller), {}).setdefault(record["terminal"], []).append(value)
     setup = data["setup"]
+    ghostty = (f"; Ghostty, which counts bytes, for {GHOSTTY_HISTORY_BYTES}"
+               if any(kind_of(name) == "Ghostty" for name in names) else "")
     if len(shared) == data["blocks"]:
         basis = "Median of all blocks, with the range."
     elif shared:
@@ -727,9 +788,9 @@ def report(args):
                  "with the range.")
     else:
         basis = "No block has a valid run of every terminal, so there is nothing to compare."
-    print(f"{data['machine']}, macOS {data['system']}, {setup['grid'][0]}x{setup['grid'][1]} cells, "
+    print(f"{data['machine']}, {data.get('os', 'macOS')} {data['system']}, {setup['grid'][0]}x{setup['grid'][1]} cells, "
           f"{setup['font']}, {setup['mib']} MiB per output case. Each terminal was asked for "
-          f"{setup['history_rows']} history rows; Ghostty, which counts bytes, for {GHOSTTY_HISTORY_BYTES}. "
+          f"{setup['history_rows']} history rows{ghostty}. "
           f"{basis}\n")
     if shared:
         print("| | " + " | ".join(f"{name} {versions[name]}" for name in names) + " |")
@@ -799,7 +860,7 @@ def main():
     inside.add_argument("--settle-s", type=float, default=1.0)
     inside.add_argument("--linger-s", type=float, default=30.0)
     outside.add_argument("--app", action="append", required=True, metavar="NAME=PATH",
-                         help='a terminal and its bundle; "SonicTerm candidate=PATH" adds a second build')
+                         help='a terminal and its bundle, or on Windows its folder; "SonicTerm candidate=PATH" adds a second build')
     outside.add_argument("--left-out", action="append", default=[], metavar="NAME=REASON",
                          help="name a terminal that cannot run here and why, for the report")
     outside.add_argument("--wezterm-front-end", choices=("WebGpu", "OpenGL", "Software"),
@@ -810,7 +871,7 @@ def main():
     pinned = commands.add_parser("fetch", help="download and unpack the pinned terminals")
     pinned.add_argument("--into", type=Path, required=True)
     pinned.add_argument("--release", metavar="TAG", help="also fetch this SonicTerm release")
-    pinned.add_argument("--release-sha256", metavar="HASH", help="the hash its Apple Silicon DMG must have")
+    pinned.add_argument("--release-sha256", metavar="HASH", help="the hash its Apple Silicon DMG, or on Windows its MSI, must have")
     table = commands.add_parser("report", help="print the Markdown table of a `run` file")
     table.add_argument("file", type=Path)
     args = parser.parse_args()
