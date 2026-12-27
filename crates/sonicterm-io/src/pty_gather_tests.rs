@@ -44,6 +44,7 @@ impl Scripted {
         let steps = steps.to_vec();
         GatherReader {
             source: Self { steps: steps.into_iter(), next_byte: 0, reads: 0, ready, _peer: peer },
+            arrival: None,
         }
     }
 }
@@ -103,6 +104,49 @@ fn output_ending_on_a_full_read_is_returned_once_the_stream_is_quiet() {
     assert_eq!(reader.read(&mut buf).unwrap(), FULL_READ_BYTES);
     assert_eq!(reader.source.reads, 1 + MAX_EMPTY_READS + 1);
     assert!(in_sequence(&buf[..FULL_READ_BYTES], 0));
+}
+
+/// A chunk is as old as its newest byte, not as the reads that found nothing after it. A key pressed
+/// during those must stay later than output the program had already printed, and output read after
+/// the key later than the key.
+#[test]
+fn a_chunk_carries_the_time_of_its_last_byte() {
+    /// A source whose every native read is timed, so a key press can fall between two of them.
+    struct Timed {
+        script: Scripted,
+        reads_at: Arc<parking_lot::Mutex<Vec<(bool, Instant)>>>,
+    }
+    impl AsRawFd for Timed {
+        fn as_raw_fd(&self) -> std::os::fd::RawFd {
+            self.script.as_raw_fd()
+        }
+    }
+    impl Read for Timed {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let result = self.script.read(buf);
+            self.reads_at.lock().push((result.is_ok(), Instant::now()));
+            // Each read ends at a later instant than the one before it, on any clock.
+            std::thread::sleep(Duration::from_micros(100));
+            result
+        }
+    }
+    for steps in [
+        vec![Step::Ready(FULL_READ_BYTES)],
+        vec![Step::Ready(FULL_READ_BYTES), Step::Empty, Step::Empty, Step::Ready(FULL_READ_BYTES)],
+    ] {
+        let reads_at = Arc::<parking_lot::Mutex<Vec<(bool, Instant)>>>::default();
+        let arrival = ArrivalTime::default();
+        let mut reader = GatherReader {
+            source: Timed { script: Scripted::reader(&steps).source, reads_at: reads_at.clone() },
+            arrival: Some(arrival.clone()),
+        };
+        assert!(reader.read(&mut vec![0; MAX_GATHER_BYTES]).unwrap() > 0);
+        let arrived_at = arrival.lock().expect("the chunk's time");
+        let reads_at = reads_at.lock();
+        let last_byte = reads_at.iter().rposition(|(found, _)| *found).unwrap();
+        assert!(arrived_at >= reads_at[last_byte].1);
+        assert!(arrived_at < reads_at[last_byte + 1].1, "an empty read made the chunk newer");
+    }
 }
 
 /// A flood whose writer lags behind the reader by a few empty reads is still one chunk, and the
@@ -233,7 +277,7 @@ impl Read for Counted {
 fn counted_reader(master: &dyn MasterPty) -> (GatherReader<Counted>, Arc<AtomicUsize>) {
     let reads = Arc::new(AtomicUsize::new(0));
     let file = nonblocking_duplicate(master).expect("duplicate the master");
-    (GatherReader { source: Counted { file, reads: reads.clone() } }, reads)
+    (GatherReader { source: Counted { file, reads: reads.clone() }, arrival: None }, reads)
 }
 
 /// Wait until the reader has asked the terminal once and found nothing.
@@ -323,7 +367,7 @@ fn a_hangup_ends_a_waiting_read_without_polling() {
 fn a_flood_through_a_real_pty_is_delivered_intact() {
     const FLOOD_BYTES: usize = 1024 * 1024;
     let (master, mut child_side) = raw_pty();
-    let mut reader = GatherReader::of(&*master).expect("a reader");
+    let mut reader = GatherReader::of(&*master, None).expect("a reader");
     let flood = on_thread(move || child_side.write_all(&pattern(FLOOD_BYTES)));
     let output = on_thread(move || {
         let mut output = Vec::new();

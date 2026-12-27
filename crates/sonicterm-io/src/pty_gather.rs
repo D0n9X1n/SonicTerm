@@ -9,6 +9,9 @@
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
+use std::time::Instant;
+
+use super::pty_reader::ArrivalTime;
 
 /// A read of at least this many bytes was probably cut by the kernel, not by the program.
 const FULL_READ_BYTES: usize = 1024;
@@ -71,12 +74,18 @@ pub(super) fn nonblocking_duplicate(master: &dyn portable_pty::MasterPty) -> io:
 /// Reads the master, gathering a flood into larger chunks.
 pub(super) struct GatherReader<Source> {
     source: Source,
+    /// When the newest byte of the last chunk was read. Gathering goes on after that, and a key
+    /// pressed meanwhile must not look older than output the program had already printed.
+    arrival: Option<ArrivalTime>,
 }
 
 impl GatherReader<File> {
-    /// A reader over a duplicate of `master`.
-    pub(super) fn of(master: &dyn portable_pty::MasterPty) -> io::Result<Self> {
-        Ok(Self { source: nonblocking_duplicate(master)? })
+    /// A reader over a duplicate of `master` that keeps `arrival`, if any, up to date.
+    pub(super) fn of(
+        master: &dyn portable_pty::MasterPty,
+        arrival: Option<ArrivalTime>,
+    ) -> io::Result<Self> {
+        Ok(Self { source: nonblocking_duplicate(master)?, arrival })
     }
 }
 
@@ -93,6 +102,9 @@ impl<Source: Read + AsRawFd> Read for GatherReader<Source> {
                 }
                 Ok(count) => {
                     // When: count is positive, the stream is live, so its gaps are counted afresh.
+                    if let Some(arrival) = &self.arrival {
+                        *arrival.lock() = Some(Instant::now());
+                    }
                     filled += count;
                     empty_reads = 0;
                     if count < FULL_READ_BYTES {

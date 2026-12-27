@@ -912,7 +912,7 @@ pub use pty_output::{
 };
 #[cfg(test)]
 use pty_reader::send_pty_output;
-use pty_reader::spawn_reader_thread;
+use pty_reader::{spawn_reader_thread, ReadStamp};
 use pty_resize::resize_callback;
 use pty_sensitive_reply::next_pty_incarnation;
 pub(crate) use pty_sensitive_reply::sensitive_reply_channel;
