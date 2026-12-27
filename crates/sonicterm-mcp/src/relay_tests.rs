@@ -185,9 +185,9 @@ fn a_closed_stdout_ends_the_relay() {
     let (mut server_out, from_server) = pipe();
     let (to_server, _server_in) = pipe();
     server_out.write_all(b"reply\n").unwrap();
-    let started = Instant::now();
-    assert_eq!(relay("{}\n", input, Closed, from_server, to_server), Ended::OutputClosed);
-    assert!(started.elapsed() < Duration::from_secs(1));
+    let limits = Limits { stall: Duration::from_secs(60), drain: Duration::from_secs(60) };
+    let ended = relay_with(limits, "{}\n", input, Closed, from_server, to_server);
+    assert_eq!(ended, Ended::OutputClosed);
     drop(server_out);
 }
 
@@ -209,23 +209,40 @@ fn a_closed_endpoint_behind_a_full_queue_ends_as_a_stall() {
     assert_eq!(ended, Ended::Stalled, "queued output was never written");
 }
 
-/// A stdout that takes the first `allowed` bytes, then refuses every write, as a client that
-/// closes its end partway through a long reply.
-struct ClosesAfter {
-    /// Bytes still accepted.
-    allowed: usize,
+/// The endpoint's output, with a sender that lives exactly as long as the relay reads from it. The
+/// relay's reader thread reports the endpoint's end before it drops this.
+struct WatchedEndpoint {
+    /// The endpoint's output.
+    reader: PipeReader,
+    /// Dropped with `reader`, which closes the channel a [`ClosesInDrain`] waits on.
+    _reading: Sender<()>,
 }
 
-impl Write for ClosesAfter {
+impl Read for WatchedEndpoint {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.reader.read(buffer)
+    }
+}
+
+/// A stdout that takes one write and refuses the next, as a client that closes its end partway
+/// through a long reply. The refusal waits until the relay has reported the endpoint's end, so it
+/// always arrives during the drain, whatever the host's load.
+struct ClosesInDrain {
+    /// Whether the one accepted write has happened.
+    took_one: bool,
+    /// Closes once the relay has reported the endpoint's end.
+    endpoint_reading: Receiver<()>,
+}
+
+impl Write for ClosesInDrain {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        if self.allowed == 0 {
-            return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+        if !self.took_one {
+            self.took_one = true;
+            return Ok(buffer.len());
         }
-        let count = buffer.len().min(self.allowed);
-        // Taken at about 1 MiB/s, so 128 KiB lasts past the endpoint's close.
-        std::thread::sleep(Duration::from_micros(count as u64));
-        self.allowed -= count;
-        Ok(count)
+        // Nothing is ever sent, so this returns only when the endpoint's reader is dropped.
+        let _ = self.endpoint_reading.recv();
+        Err(io::Error::from(io::ErrorKind::BrokenPipe))
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -234,18 +251,22 @@ impl Write for ClosesAfter {
 }
 
 /// stdout closing while the relay drains after the endpoint closed is a normal end, never a
-/// stall: the relay ends at once as closed.
+/// stall. The result alone proves it: the reply is never fully written, so a relay that ignored
+/// the close could only end as a stall. The limits are far longer than the test needs, so a slow
+/// host cannot reach them and turn the normal end into a stall.
 #[test]
 fn stdout_closing_during_the_drain_is_a_normal_end() {
     let (_agent_in, input) = pipe();
-    let (mut server_out, from_server) = pipe();
+    let (mut server_out, reader) = pipe();
     let (to_server, _server_in) = pipe();
     server_out.write_all(&[vec![b'z'; 512 * 1024 - 1], vec![b'\n']].concat()).unwrap();
     drop(server_out);
-    let started = Instant::now();
-    let output = ClosesAfter { allowed: 128 * 1024 };
-    assert_eq!(relay("{}\n", input, output, from_server, to_server), Ended::EndpointClosed);
-    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    let (reading, endpoint_reading) = channel();
+    let from_server = WatchedEndpoint { reader, _reading: reading };
+    let output = ClosesInDrain { took_one: false, endpoint_reading };
+    let limits = Limits { stall: Duration::from_secs(60), drain: Duration::from_secs(60) };
+    let ended = relay_with(limits, "{}\n", input, output, from_server, to_server);
+    assert_eq!(ended, Ended::EndpointClosed);
 }
 
 /// A client that keeps reading, however slowly, is never cut off: stdout taking a capped write
