@@ -8,7 +8,6 @@ use crate::locator::{FontDataHandle, FontDataSource};
 use crate::rasterizer::colr::{ColorLine, ColorStop, DrawOp};
 use anyhow::{ensure, Context, Error};
 use cairo::Extend;
-use std::io::Read;
 use std::mem;
 use std::ops::Range;
 use std::os::raw::{c_char, c_int, c_uint, c_void};
@@ -102,67 +101,23 @@ impl Blob {
         }
     }
 
-    /// Wrap the font bytes of face `face_index` of `source` as a read-only blob.
+    /// Wrap the font bytes of `source` as a read-only blob.
     ///
-    /// An on-disk face that lists an `SVG `, `COLR` or `hvgl` table wraps the file's shared buffer from
-    /// [`crate::font_bytes`]; any other on-disk face reads the file into a blob of its own.
-    pub fn from_source(source: &FontDataSource, face_index: u32) -> anyhow::Result<Self> {
-        let source = crate::font_bytes::pin_whole_table_face(source, face_index);
-        let blob = match source.as_ref() {
-            FontDataSource::OnDisk(path) => {
-                // When: `source` is `OnDisk`, load the blob from the named font file.
-                let mut file = std::fs::File::open(path)
-                    .with_context(|| format!("opening file {}", path.display()))?;
-
-                let meta = file
-                    .metadata()
-                    .with_context(|| format!("querying metadata for {}", path.display()))?;
-
-                if !meta.is_file() {
-                    anyhow::bail!("{} is not a file", path.display());
-                }
-
-                let len = meta.len();
-                if len as usize > c_uint::MAX as usize {
-                    anyhow::bail!(
-                        "{} is too large to pass to harfbuzz! (len={})",
-                        path.display(),
-                        len
-                    );
-                }
-
-                let mut data = vec![];
-                file.read_to_end(&mut data)
-                    .with_context(|| format!("reading font file {}", path.display()))?;
-                let data_len = checked_blob_len(data.len()).with_context(|| {
-                    format!("font file grew too large while reading {}", path.display())
-                })?;
-                let data = Arc::new(data);
-
-                let data_ptr = data.as_ptr();
-                let user_data: *const Vec<u8> = Arc::into_raw(data);
-
-                extern "C" fn release_arc_vec(user_data: *mut c_void) {
-                    let user_data = user_data as *mut Vec<u8>;
-                    let user_data: Arc<Vec<u8>> =
-                        // SAFETY: HarfBuzz passes the unreclaimed pointer produced by the
-                        // matching `Arc::into_raw`, and invokes this callback at most once.
-                        unsafe { Arc::from_raw(user_data) };
-                    drop(user_data);
-                }
-
-                // SAFETY: `data_ptr` names `data_len` readable owned bytes; the raw Arc keeps
-                // them alive until HarfBuzz invokes the callback.
-                unsafe {
-                    hb_blob_create_or_fail(
-                        data_ptr as *const _,
-                        data_len,
-                        hb_memory_mode_t::HB_MEMORY_MODE_READONLY,
-                        user_data as *mut _,
-                        Some(release_arc_vec),
-                    )
-                }
-            }
+    /// HarfBuzz needs the whole file, so an on-disk font wraps the file's shared buffer from
+    /// [`crate::font_bytes`]. Every face of a collection has the same bytes.
+    pub fn from_source(source: &FontDataSource) -> anyhow::Result<Self> {
+        let shared;
+        let source = if let FontDataSource::OnDisk(path) = source {
+            let data =
+                crate::font_bytes::shared_file_bytes(path, c_uint::MAX as usize, "harfbuzz")?;
+            shared = FontDataSource::Memory { name: path.to_string_lossy().into_owned(), data };
+            &shared
+        } else {
+            // When: `source` is not `OnDisk`, its bytes are already in memory.
+            source
+        };
+        let blob = match source {
+            FontDataSource::OnDisk(_) => unreachable!("replaced by its bytes above"),
             FontDataSource::BuiltIn { data, .. } => {
                 // When: `source` is `BuiltIn`, borrow its static bytes without a release callback.
                 let data_len = checked_blob_len(data.len())?;
@@ -235,7 +190,7 @@ impl Face {
         if handle.variation != 0 {
             index |= handle.variation << 16;
         }
-        let blob = Blob::from_source(&handle.source, index)?;
+        let blob = Blob::from_source(&handle.source)?;
 
         let face =
             // SAFETY: `blob.blob` is live for the call; HarfBuzz takes its own reference and

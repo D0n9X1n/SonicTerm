@@ -17,10 +17,11 @@
 //! The directory is read with a bounded read of the header and table records; a
 //! malformed or unreadable one counts as no whole-kept table.
 //!
-//! On macOS a large file is mapped instead of read, so its pages are the kernel's to
-//! drop: a font on the read-only system volume directly, any other through a private
-//! clone that nothing else can change. A smaller file, and every file elsewhere, is read into
-//! memory once.
+//! On macOS and Windows a large file is mapped instead of read, so its pages are the system's to
+//! drop. macOS maps a font on the read-only system volume directly, and any other through a private
+//! clone that nothing else can change. Windows maps an installed font through a handle that refuses
+//! every writer. A smaller file, and every file elsewhere, is read into memory once. A HarfBuzz blob
+//! needs a whole font, so it uses the shared buffer whatever tables the font has.
 //!
 //! The cache holds only `Weak` references, so the buffer lives exactly as long
 //! as some face or blob uses it. Faces are not shared; only bytes are.
@@ -52,6 +53,9 @@ pub enum FontBuffer {
     /// Pages of the file, which the kernel reads and drops as needed.
     #[cfg(target_os = "macos")]
     Mapped(memmap2::Mmap),
+    /// The same, with the open file that keeps every writer out until the mapping is gone.
+    #[cfg(windows)]
+    Mapped(memmap2::Mmap, File),
 }
 
 impl std::ops::Deref for FontBuffer {
@@ -63,6 +67,8 @@ impl std::ops::Deref for FontBuffer {
             Self::Heap(bytes) => bytes,
             #[cfg(target_os = "macos")]
             Self::Mapped(bytes) => bytes,
+            #[cfg(windows)]
+            Self::Mapped(bytes, _) => bytes,
         }
     }
 }
@@ -82,7 +88,7 @@ pub type FontBytes = Arc<FontBuffer>;
 /// space and dies with the mapping. Where a font's path leads says nothing: writable files have
 /// paths under `/System` too.
 #[cfg(target_os = "macos")]
-fn map_unchanging(file: &File) -> Option<FontBuffer> {
+fn map_unchanging(file: &File, _path: &Path) -> Option<FontBuffer> {
     let clone;
     let source = if on_read_only_volume(file) {
         file
@@ -141,9 +147,57 @@ fn private_clone(file: &File) -> Option<File> {
     clone.ok().filter(|_| removed.is_ok())
 }
 
+/// Map an installed font. Any other font belongs to a program that may want to rewrite it, or is on a disk
+/// that can go away, and a page that cannot be read any more would end the process; those are read.
+#[cfg(windows)]
+fn map_unchanging(file: &File, path: &Path) -> Option<FontBuffer> {
+    is_installed_font(path).then(|| map_guarded(file, path)).flatten()
+}
+
+/// Whether `path` leads into one of the two folders Windows installs fonts in, on the system's own disk.
+#[cfg(windows)]
+fn is_installed_font(path: &Path) -> bool {
+    let folder = |variable: &str, below: &str| {
+        let root = std::fs::canonicalize(std::env::var_os(variable)?).ok()?;
+        std::fs::canonicalize(root.join(below)).ok()
+    };
+    let (Ok(font), Some(system)) = (std::fs::canonicalize(path), folder("SystemRoot", "Fonts"))
+    else {
+        // When: `font` or `system` cannot be resolved, nothing is known about where the bytes are.
+        return false;
+    };
+    // The first component names the disk.
+    font.components().next() == system.components().next()
+        && (font.starts_with(&system)
+            || folder("LOCALAPPDATA", r"Microsoft\Windows\Fonts")
+                .is_some_and(|user| font.starts_with(user)))
+}
+
+/// Map the font at `path`, which `file` has open, when its pages cannot change afterwards. The handle the
+/// mapping keeps is refused while a writer has the file open, and refuses every later writer. It still lets
+/// the file be renamed or deleted, which changes no byte. `None` when that fails.
+#[cfg(windows)]
+fn map_guarded(file: &File, path: &Path) -> Option<FontBuffer> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    const FILE_SHARE_DELETE: u32 = 4;
+    let sharing = FILE_SHARE_READ | FILE_SHARE_DELETE;
+    let guarded = File::options().read(true).share_mode(sharing).open(path).ok()?;
+    let same = Generation::of(&guarded.metadata().ok()?) == Generation::of(&file.metadata().ok()?);
+    if !same {
+        // When: `same` is false, the path names another file by now, which has its own buffer.
+        return None;
+    }
+    let mapping =
+        // SAFETY: `guarded` lives as long as the mapping and keeps every writer out, and Windows does not
+        // truncate or delete a mapped file, so the mapped bytes stay as they are.
+        unsafe { memmap2::Mmap::map(&guarded) };
+    Some(FontBuffer::Mapped(mapping.ok()?, guarded))
+}
+
 /// Other platforms read the font into memory.
-#[cfg(not(target_os = "macos"))]
-fn map_unchanging(_file: &File) -> Option<FontBuffer> {
+#[cfg(not(any(target_os = "macos", windows)))]
+fn map_unchanging(_file: &File, _path: &Path) -> Option<FontBuffer> {
     None
 }
 
@@ -263,7 +317,7 @@ fn shared_file_bytes_with(
     }
     let unchanged_since = |file: &File| current(file).as_ref() == Some(&key.generation);
     let mapped = (matches_key && meta.len() >= MIN_MAPPED_BYTES)
-        .then(|| map_unchanging(&file))
+        .then(|| map_unchanging(&file, path))
         .flatten()
         .filter(|_| unchanged_since(&file));
     if let Some(mapped) = mapped {

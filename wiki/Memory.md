@@ -621,12 +621,14 @@ unchanged.
 Font files are not a counted class. Ordinary fonts stream from disk and are not
 held whole. A font with an `SVG `, `COLR` or `hvgl` table is opened whole once, as one
 shared buffer, while any FreeType face or HarfBuzz blob uses it; faces and
-blobs on it share that buffer instead of FreeType copying those tables per face.
-On macOS a buffer of at least 1 MiB is mapped from the file. A font on the
-read-only system volume is mapped directly. Any other font is mapped from a private copy-on-write clone that no
-path names, so a later change to the font cannot reach it. The kernel reads a mapping's pages
+blobs on it share that buffer instead of FreeType copying those tables per face. A HarfBuzz blob on any
+other font uses such a buffer too.
+On macOS and Windows a buffer of at least 1 MiB is mapped from the file. On macOS a font on the
+read-only system volume is mapped directly, and any other font from a private copy-on-write clone that no
+path names, so a later change to the font cannot reach it. Windows maps an installed font and lets no
+program write it meanwhile. The system reads a mapping's pages
 as needed and can drop them again. Every other buffer, including one whose font
-cannot be cloned or mapped, is heap memory and lands in `DIFFERENCE`. See
+cannot be mapped, is heap memory and lands in `DIFFERENCE`. See
 [Rendering and Fonts](Rendering-and-Fonts).
 
 ### Graphics memory

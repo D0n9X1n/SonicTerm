@@ -568,26 +568,29 @@ reopens the base face so a partial instance change cannot affect its metadata.
 
 Ordinary fonts stream from disk. The FreeType callback serves a requested range
 from that stream’s read-ahead buffer only when the whole range fits. Otherwise
-it seeks to the requested offset and reads from there. A HarfBuzz blob reads
-the file into its own buffer. A font face whose table directory lists an `SVG `, `COLR`
+it seeks to the requested offset and reads from there. A font face whose table directory lists an `SVG `, `COLR`
 or `hvgl` table is different, because FreeType extracts those tables (and
 `CPAL`) whole and keeps them for the face's life; on a callback stream every face
 would hold its own copy of tables that can be tens of megabytes. Such a file is opened once,
 whole, as one shared, immutable buffer per file generation (canonical
 path, length, modification time and, on Unix, device and inode; Windows uses
 path, length and modification time). Every FreeType face on it opens as a memory
-stream, so the colour tables point into that buffer instead of being copied, and
-every HarfBuzz blob, including the lazy SVG/COLRv1 painter, wraps the same
-buffer. The painter uses exactly the bytes its FreeType face opened, even if the
+stream, so the colour tables point into that buffer instead of being copied. A HarfBuzz blob
+needs a whole font, so every blob, including the lazy SVG/COLRv1 painter, wraps the shared
+buffer, whatever tables the font has. The painter uses exactly the bytes its FreeType face opened, even if the
 file is replaced or deleted on disk afterwards.
 
-On macOS a file of at least 1 MiB is mapped instead of read, so its pages cost memory only
-while they are used. The mapping must never change while a face reads it. Nothing can
+On macOS and Windows a file of at least 1 MiB is mapped instead of read, so its pages cost memory
+only while they are used. The mapping must never change while a face reads it. On macOS nothing can
 write to the read-only system volume, so its fonts are mapped directly. Any other font may
 be rewritten or truncated by its owner. SonicTerm maps a private copy-on-write
 clone of it, made in the temporary folder and unlinked at once. If the file system
-cannot clone the font, or the mapping fails, the font is read into memory. A smaller
-file, and every font on Windows and Linux, is read into memory.
+cannot clone the font, or the mapping fails, the font is read into memory. Windows maps an installed
+font, one in `%SystemRoot%\Fonts` or `%LOCALAPPDATA%\Microsoft\Windows\Fonts` on the system's disk. It keeps
+the file open so that no program can write it until the last face closes; it can still be renamed or
+deleted. Every other font, and one someone is writing, is read into memory: holding it could block the
+update of the program it belongs to, and a removed disk or a lost network would end the process. A smaller file, and every font on
+Linux, is read into memory.
 
 The decision is made per face from a bounded read of the sfnt table directory
 (the `ttcf` header and the requested face's offset for a collection, then at most
@@ -595,8 +598,8 @@ The decision is made per face from a bounded read of the sfnt table directory
 tables and keeps the callback stream. The cache holds only weak references: the
 buffer is freed when the last face and blob using it close, and a file changed on
 disk is a new generation with a fresh buffer. Faces themselves are not shared.
-Ordinary fonts are not shared, because holding every font file whole, large CJK
-collections included, costs more memory than the whole-kept tables would save.
+FreeType does not open ordinary fonts on a shared buffer, because holding every font file whole, large
+CJK collections included, costs more memory than the whole-kept tables would save.
 
 ### Native source versions and configuration
 
