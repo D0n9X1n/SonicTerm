@@ -36,13 +36,21 @@ fn expected_retained_bytes(atlas: &GlyphAtlas) -> usize {
     atlas.retained_pixel_bytes() + atlas.dirty_capacity() * std::mem::size_of::<DirtyRect>()
 }
 
+/// Whether `atlas` holds its size's pixels: exactly, or from a first step where a heap buffer grows.
+fn holds_its_own_pixels(atlas: &GlyphAtlas) -> bool {
+    let whole = (atlas.width() * atlas.height() * BYTES_PER_PIXEL) as usize;
+    let least = whole.min(crate::glyph_atlas::buffer::HEAP_STEP_BYTES);
+    (least..=whole).contains(&atlas.retained_pixel_bytes())
+}
+
 /// A growable atlas starts square at its start size and charges only that size's pixels.
 #[test]
 fn a_growable_atlas_starts_at_its_start_size() {
     for start in [MIN_ATLAS_DIM, START_ATLAS_DIM_1X, START_ATLAS_DIM_2X] {
         let atlas = GlyphAtlas::growable(start, ATLAS_DIM);
         assert_eq!((atlas.width(), atlas.height()), (start, start));
-        assert_eq!(atlas.retained_pixel_bytes(), (start * start * 4) as usize);
+        assert!(holds_its_own_pixels(&atlas), "{start}");
+        assert_eq!(atlas.sample(0, start - 1), 0, "a row no tile has reached reads blank");
         assert_eq!(atlas.retained_amount().bytes, expected_retained_bytes(&atlas));
         assert_eq!(atlas.growth_policy(), GrowthPolicy::Growable { max: ATLAS_DIM });
         assert_eq!(atlas.growths(), 0);
@@ -213,7 +221,6 @@ fn fixed_atlases_never_grow() {
     ];
     for mut atlas in fixed {
         let (width, height) = (atlas.width(), atlas.height());
-        let pixel_bytes = atlas.retained_pixel_bytes();
         assert_eq!(atlas.growth_policy(), GrowthPolicy::Fixed);
         // The 2048 atlas uses 32 px tiles so its 4,100 inserts take the dirty list past the
         // 1,024-rect shrink threshold; the smaller atlases never reach 64 pending rects.
@@ -226,7 +233,7 @@ fn fixed_atlases_never_grow() {
         }
         assert!(atlas.evictions() > 0, "{width}x{height} must evict once full");
         assert_eq!((atlas.width(), atlas.height(), atlas.growths()), (width, height, 0));
-        assert_eq!(atlas.retained_pixel_bytes(), pixel_bytes, "{width}x{height} pixels never grow");
+        assert!(holds_its_own_pixels(&atlas), "{width}x{height} pixels never outgrow the atlas");
         let mut drained = Vec::new();
         atlas.drain_dirty_rects_into(&mut drained);
         assert!(atlas.dirty_capacity() <= DIRTY_LIST_RETAINED, "{width}x{height} dirty list");
@@ -326,10 +333,9 @@ fn a_large_reupload_is_counted_and_released_by_the_drain() {
         atlas.get_or_insert(numbered_key(index), &mut rasterizer);
     }
     assert!(atlas.growths() > 0, "5,000 tiles of 64 px outgrow 256");
-    let dim = atlas.width() as usize;
     let before = atlas.retained_amount().bytes;
-    assert!(atlas.dirty_capacity() >= 5000);
-    assert_eq!(before, dim * dim * 4 + atlas.dirty_capacity() * std::mem::size_of::<DirtyRect>());
+    assert!(atlas.dirty_capacity() >= 5000 && holds_its_own_pixels(&atlas));
+    assert_eq!(before, expected_retained_bytes(&atlas));
     let mut drained = Vec::new();
     atlas.drain_dirty_rects_into(&mut drained);
     assert_eq!(drained.len(), 5000);
@@ -502,7 +508,7 @@ fn a_shrunk_atlas_grows_again_from_its_new_size() {
     grow_by_inserting(&mut atlas, START_ATLAS_DIM_2X * 2);
     assert_eq!(atlas.width(), START_ATLAS_DIM_2X * 2);
     assert_eq!(atlas.growths(), growths + 1, "one doubling from the shrunk size");
-    assert_eq!(atlas.retained_pixel_bytes(), ((START_ATLAS_DIM_2X * 2).pow(2) * 4) as usize);
+    assert!(holds_its_own_pixels(&atlas), "and holds the larger size's pixels");
 }
 
 /// Only a smaller power-of-two size at or above the floor shrinks a growable atlas; anything else,

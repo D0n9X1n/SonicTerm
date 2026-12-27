@@ -59,13 +59,25 @@ fn image_key(id: u32) -> GlyphKey {
 const SIDE_PX: u32 = 1024;
 const IMAGE_BYTES: usize = (SIDE_PX * SIDE_PX * 4) as usize;
 
+/// An empty atlas whose buffer already reaches the rows an image needs, so an insert allocates only
+/// for its own work: a heap buffer gets longer the first time a tile reaches its later rows.
+fn atlas_with_its_pixels() -> GlyphAtlas {
+    let mut atlas = GlyphAtlas::new(2048, 2048);
+    let blank = vec![0_u8; IMAGE_BYTES];
+    let info =
+        atlas.get_or_insert_color_pixels_without_eviction(image_key(0), SIDE_PX, SIDE_PX, &blank);
+    assert!(info.is_some(), "the blank image fits");
+    atlas.reset_in_place();
+    atlas
+}
+
 #[test]
 fn a_first_image_insert_does_not_copy_the_image_on_the_heap() {
     // The borrowed insert copies the image's pixels straight into the atlas, allocating only
     // bookkeeping (the entry and its dirty rect), far below one image; the owned-tile path,
     // counted the same way, allocates the whole image for its tile first.
     let pixels = vec![0x5a_u8; IMAGE_BYTES];
-    let mut borrowed = GlyphAtlas::new(2048, 2048);
+    let mut borrowed = atlas_with_its_pixels();
     let borrowed_bytes = allocated_during(|| {
         let info = borrowed.get_or_insert_color_pixels_without_eviction(
             image_key(1),
@@ -80,7 +92,7 @@ fn a_first_image_insert_does_not_copy_the_image_on_the_heap() {
         "the borrowed insert allocated {borrowed_bytes} bytes for a {IMAGE_BYTES}-byte image"
     );
 
-    let mut owned = GlyphAtlas::new(2048, 2048);
+    let mut owned = atlas_with_its_pixels();
     let owned_bytes = allocated_during(|| {
         let info =
             owned.get_or_insert_lazy_without_eviction(image_key(1), SIDE_PX, SIDE_PX, || {

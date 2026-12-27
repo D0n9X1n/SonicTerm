@@ -105,6 +105,7 @@ impl GlyphAtlas {
         // bytes already premultiplied in sRGB-encoded space; subpixel text tiles arrive as
         // `width*height*4` BGRA coverage. Copy both through verbatim.
         let bpp = BYTES_PER_PIXEL as usize;
+        self.pixels.cover((y + tile.height) as usize * self.width as usize * bpp);
         for row in 0..tile.height {
             let dst_off = ((y + row) * self.width + x) as usize * bpp;
             if tile.is_color || tile.is_subpixel {

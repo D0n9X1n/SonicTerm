@@ -122,7 +122,9 @@ Plain text on the bottom row of a screen with history is not written as cells fi
 as packed text in one buffer with room for a whole row, and becomes cells as soon as anything else
 reaches it: a style, a link, an edit of a wide character or a display view's own copy. History gets an
 exact copy of the text, stored and charged as packing the same cells would be, so how a program splits
-its output never changes how much history is kept. The buffer is used again for the next row.
+its output never changes how much history is kept. The buffer is used again for the next row. When
+a display view is taken, or when history is over its budget, the visible rows still held this way are
+packed like the others first, so a view pins no spare room and the budget counts the same bytes.
 
 An unpinned row compacts as it scrolls into history. It takes the first of these
 forms that applies:
@@ -604,8 +606,8 @@ written the process holds the take's buffers, the App's replacements and one
 64 KiB write buffer, with no copy of the records.
 
 Renderer retention is charged to no ledger owner. When the idle image atlas is
-released, the renderer's `retained_amounts().image_atlas` drops from 16 MiB to
-4 B at once; the aggregate `renderer_total_bytes` shows the drop at the next
+released, the renderer's `retained_amounts().image_atlas` drops from what it held (16 MiB on macOS, 1
+to 16 MiB elsewhere) to 4 B at once; the aggregate `renderer_total_bytes` shows the drop at the next
 memory sample, every 30 s, and each pane's `InlineMediaRetained` charge is
 unchanged.
 
@@ -903,7 +905,9 @@ The next frame rasterizes
 only what it shows. On macOS an atlas buffer of 1 MiB or more is an anonymous
 memory mapping that is unmapped when the atlas grows or shrinks, because the
 system allocator keeps a freed large block's pages in the footprint as
-"Malloc Large (empty)". The atlas is kept while an atlas retry or a growth's timing
+"Malloc Large (empty)". On other platforms the buffer starts with at most 1 MiB and gets longer in
+1 MiB steps as tiles reach its later rows, because Windows charges a process for all of a buffer when
+it is made. The atlas is kept while an atlas retry or a growth's timing
 is still pending, and is never grown toward the start. The trim keeps a pending
 atlas retry and its eviction state, the Windows software frame and the preedit
 composition. A device that refuses the work changes nothing. The next frame

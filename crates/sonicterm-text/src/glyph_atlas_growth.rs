@@ -82,9 +82,11 @@ impl GlyphAtlas {
         let old_row_bytes = self.width as usize * bpp;
         let new_row_bytes = dim as usize * bpp;
         let mut grown = super::buffer::AtlasPixels::zeroed(new_row_bytes * dim as usize);
-        for (row_index, old_row) in self.pixels.chunks_exact(old_row_bytes).enumerate() {
+        // The old buffer can end early, even inside a row, so only the bytes it has are copied.
+        grown.cover(self.pixels.len().div_ceil(old_row_bytes) * new_row_bytes);
+        for (row_index, old_row) in self.pixels.chunks(old_row_bytes).enumerate() {
             let start = row_index * new_row_bytes;
-            grown[start..start + old_row_bytes].copy_from_slice(old_row);
+            grown[start..start + old_row.len()].copy_from_slice(old_row);
         }
         // The old buffer drops here, so peak memory is both buffers for this call only.
         self.pixels = grown;
@@ -208,7 +210,7 @@ impl GlyphAtlas {
         self.map.iter().filter(|(_, entry)| entry.rect.is_some()).map(|(key, _)| *key).collect()
     }
 
-    /// Reserved capacity of the CPU pixel buffer alone.
+    /// Reserved capacity of the CPU pixel buffer alone; a heap buffer holds only the rows reached.
     #[must_use]
     pub fn retained_pixel_bytes(&self) -> usize {
         self.pixels.capacity()

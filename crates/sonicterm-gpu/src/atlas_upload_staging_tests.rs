@@ -482,9 +482,9 @@ fn a_large_sync_reports_its_work_then_releases_both_lists() {
         for index in 0..5000 {
             atlas.get_or_insert(list_key(index), &mut rasterizer);
         }
-        let dim = atlas.width() as usize;
         let atlas_before = atlas.retained_amount().bytes;
-        assert_eq!(atlas_before, dim * dim * 4 + atlas.dirty_capacity() * 20, "{name}");
+        let pixel_bytes = atlas.retained_pixel_bytes();
+        assert_eq!(atlas_before, pixel_bytes + atlas.dirty_capacity() * 20, "{name}");
         let mut lists = UploadLists::default();
         // Reserve the whole batch to compare list capacity before and after release.
         lists.dirty_rects.reserve(5000);

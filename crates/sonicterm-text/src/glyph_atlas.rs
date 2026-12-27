@@ -401,7 +401,8 @@ impl GlyphAtlas {
         self.eviction_enabled = true;
     }
 
-    /// Borrow the CPU-side alpha buffer. Used by `AtlasUpload` to push
+    /// The CPU-side pixels, which can end after the last row a tile has reached, before the atlas
+    /// itself does; every resident tile and every dirty rect is inside. Used by `AtlasUpload` to push
     /// the initial empty texture; the upload path normally uses
     /// `take_dirty_rects` + subregion writes.
     pub fn pixels(&self) -> &[u8] {
@@ -412,8 +413,8 @@ impl GlyphAtlas {
     ///
     /// Bytes are the pixel buffer's reserved capacity plus the pending dirty
     /// list's reserved capacity. Items count resident
-    /// glyph entries rather than pages: a page is a fixed 16 MiB allocation
-    /// that says nothing about occupancy, while the entry count is what
+    /// glyph entries rather than pages: the size of a page
+    /// says little about occupancy, while the entry count is what
     /// eviction actually acts on.
     ///
     /// Note this reports live storage, not live *glyphs* — a recycled slot
@@ -425,7 +426,7 @@ impl GlyphAtlas {
         ResourceAmount { bytes: self.pixels.capacity() + dirty_bytes, items: self.map.len() }
     }
 
-    /// Borrow the CPU-side atlas pixels without draining dirty rects.
+    /// Borrow the CPU-side atlas pixels without draining dirty rects, as far as [`Self::pixels`] goes.
     /// Windows software fallback rendering samples this buffer directly.
     pub fn pixels_bgra(&self) -> &[u8] {
         &self.pixels
@@ -759,11 +760,11 @@ impl GlyphAtlas {
     /// channel specifically because (a) for monochrome glyphs all four
     /// channels equal the original coverage, and (b) for color emoji
     /// the alpha channel is the meaningful "is this pixel painted"
-    /// signal even when an RGB component happens to be zero.
+    /// signal even when an RGB component happens to be zero. A row no tile has reached reads zero.
     pub fn sample(&self, x: u32, y: u32) -> u8 {
         let bpp = BYTES_PER_PIXEL as usize;
         let off = (y * self.width + x) as usize * bpp;
-        self.pixels[off + 3]
+        self.pixels.get(off + 3).copied().unwrap_or(0)
     }
 }
 
