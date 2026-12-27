@@ -12,17 +12,14 @@ pub(in crate::app) struct HistoryBacklog {
 }
 
 impl HistoryBacklog {
-    /// A batch no longer than this scrolls no more rows than its own pass packs, because each line
-    /// takes at least one byte. A longer one may leave rows behind.
-    const PACKED_BATCH_BYTES: usize = 32;
     /// How long output must pause first, so packing never competes with a flood or an echo.
     const QUIET: Duration = Duration::from_millis(50);
 
-    /// Note a batch of `byte_count` bytes that arrived at `now`.
-    pub(in crate::app) fn receive(&mut self, byte_count: usize, now: Instant) {
-        if self.pending_since.is_some() || byte_count > Self::PACKED_BATCH_BYTES {
-            self.pending_since = Some(now);
-        }
+    /// Note output that arrived at `now`. Its length says nothing about the rows it scrolled: a few
+    /// bytes can repeat a character across many. The grid knows, and answers a pass with nothing to
+    /// pack at once.
+    pub(in crate::app) fn receive(&mut self, now: Instant) {
+        self.pending_since = Some(now);
     }
 
     /// Shorten an idle wait at `now` while rows may be left to pack.

@@ -416,7 +416,7 @@ pub(super) fn spawn_pane_workers(
                         |bytes, received_at| {
                             let read_at = bytes.read_at();
                             worker_handles.count_output(bytes.len());
-                            history.receive(bytes.len(), received_at);
+                            history.receive(received_at);
                             flush.receive(bytes.len(), received_at);
                             worker_handles.take_ready_output(
                                 Instant::now(),
@@ -656,6 +656,10 @@ impl App {
         {
             let mut parser_guard = crate::app::frame_counters::lock_parser(&parser);
             super::seed_parser_theme_colors(&mut parser_guard, &self.theme);
+            if let Some((cell_w, cell_h)) = self.main_cell_size() {
+                // An image, which moves the cursor by cells, can be printed before the layout runs.
+                parser_guard.set_cell_pixel_size(cell_w, cell_h);
+            }
         }
         let redraw_target = Arc::new(Mutex::new(self.registry.main_window_id));
         let frame_counters = self.pane_frame_counters();

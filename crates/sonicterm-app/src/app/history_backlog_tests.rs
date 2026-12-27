@@ -23,19 +23,16 @@ fn unpacked_rows(parser: &Mutex<Parser>) -> usize {
     parser.lock().grid().scrollback_trimmed_rows()
 }
 
-// A batch that may scroll more rows than its own pass packs arms the backlog. An echo never does,
-// and it does not disarm one either; it only restarts the pause packing waits for.
+// Every batch may leave rows to pack, and restarts the pause that packing waits for.
 #[test]
-fn a_batch_of_lines_arms_the_backlog_and_an_echo_does_not() {
+fn each_batch_restarts_the_pause() {
     let start = Instant::now();
     let later = start + HistoryBacklog::QUIET / 2;
     let mut backlog = HistoryBacklog::default();
-    backlog.receive(1, start);
-    backlog.receive(HistoryBacklog::PACKED_BATCH_BYTES, start);
     assert_eq!(backlog.pending_since, None);
-    backlog.receive(HistoryBacklog::PACKED_BATCH_BYTES + 1, start);
+    backlog.receive(start);
     assert_eq!(backlog.pending_since, Some(start));
-    backlog.receive(1, later);
+    backlog.receive(later);
     assert_eq!(backlog.pending_since, Some(later));
 }
 
@@ -47,7 +44,7 @@ fn the_wait_is_shortened_only_while_armed() {
     let near = HistoryBacklog::QUIET / 2;
     let mut backlog = HistoryBacklog::default();
     assert_eq!(backlog.wait(start, IDLE), IDLE);
-    backlog.receive(usize::MAX, start);
+    backlog.receive(start);
     assert_eq!(backlog.wait(start, IDLE), HistoryBacklog::QUIET);
     assert_eq!(backlog.wait(start + near, IDLE), HistoryBacklog::QUIET - near);
     assert_eq!(backlog.wait(start, near), near);
@@ -63,7 +60,7 @@ fn packing_stops_for_output_and_clears_when_done() {
     let flooded = unpacked_rows(&parser);
     assert!(flooded > 500, "the flood left its rows unpacked");
     let mut backlog = HistoryBacklog::default();
-    backlog.receive(usize::MAX, start);
+    backlog.receive(start);
     // A redraw's own short wait ends first; that is not the pause packing needs.
     backlog.on_quiet(&parser, start + Duration::from_millis(3), || true);
     assert_eq!(unpacked_rows(&parser), flooded, "packing started before output paused");
@@ -82,26 +79,30 @@ fn packing_stops_for_output_and_clears_when_done() {
     assert_eq!(backlog.wait(paused, IDLE), IDLE);
 }
 
-// Many small batches of colored lines leave as many rows behind as one large batch, so they must
-// arm the backlog too, or those rows stay unpacked until the next output.
+// Small batches can leave as many rows behind as a large one: ten batches of short colored lines, or
+// a few bytes that repeat one character over thousands of cells. Both must be packed after the pause,
+// not at the next output.
 #[test]
-fn small_batches_of_colored_lines_are_packed_after_the_pause() {
+fn small_batches_are_packed_after_the_pause() {
     let start = Instant::now();
-    let parser = Mutex::new(Parser::new_with_staging_pool(
-        Grid::new(120, 10),
-        None,
-        CaptureStagingPool::new(),
-    ));
-    let batch = format!("\x1b[31m{}", format!("{}\r\n", "abcd".repeat(5)).repeat(44));
-    assert!(batch.len() < 1024);
-    let mut backlog = HistoryBacklog::default();
-    for _ in 0..10 {
-        backlog.receive(batch.len(), start);
-        parser.lock().advance(batch.as_bytes());
+    let colored_lines = format!("\x1b[31m{}", format!("{}\r\n", "abcd".repeat(5)).repeat(44));
+    for (batch, times) in [(colored_lines.as_str(), 10), ("\x1b[31m界\x1b[65534b", 6)] {
+        assert!(batch.len() < 1024);
+        let mut parser =
+            Parser::new_with_staging_pool(Grid::new(120, 10), None, CaptureStagingPool::new());
+        parser.grid_mut().set_scrollback_limit(8_000);
+        let parser = Mutex::new(parser);
+        let mut backlog = HistoryBacklog::default();
+        for _ in 0..times {
+            backlog.receive(start);
+            parser.lock().advance(batch.as_bytes());
+        }
+        let before = parser.lock().grid().retained_amount().bytes;
+        backlog.on_quiet(&parser, start + HistoryBacklog::QUIET, || true);
+        assert_eq!(backlog.wait(start, IDLE), IDLE, "nothing is left to pack");
+        assert!(!parser.lock().grid_mut().compact_cold_history());
+        assert!(parser.lock().grid().retained_amount().bytes < before, "{batch:?}");
     }
-    backlog.on_quiet(&parser, start + HistoryBacklog::QUIET, || true);
-    assert_eq!(backlog.wait(start, IDLE), IDLE, "nothing is left to pack");
-    assert!(!parser.lock().grid_mut().compact_cold_history());
 }
 
 // An unarmed backlog neither checks for output nor takes the parser, so a quiet wake costs an idle

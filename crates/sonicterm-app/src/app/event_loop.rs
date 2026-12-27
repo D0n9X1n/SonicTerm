@@ -516,8 +516,10 @@ impl App {
         self.reconcile_mcp();
         if self.services.runtime_smoke.is_none() {
             // A smoke enrolls the pane it starts itself.
+            // Only these systems open a window at the size it asks for; elsewhere it may be tiled.
             let screen = event_loop
                 .primary_monitor()
+                .filter(|_| cfg!(any(target_os = "macos", windows)))
                 .map(|monitor| monitor.size().to_logical(monitor.scale_factor()));
             self.prestart_first_pane(screen);
         }

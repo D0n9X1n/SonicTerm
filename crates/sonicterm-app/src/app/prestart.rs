@@ -27,20 +27,25 @@ fn first_launch(queued: &[LaunchRequest]) -> Option<PaneLaunch> {
     }
 }
 
-/// Whether a window of the configured grid fits `screen` in any usual monospace font. The early
-/// program is told that grid before the real cells are measured, so when the window may have to
-/// open smaller, the program must wait for its true size.
+/// Whether a window opens at exactly the configured grid on `screen`, whatever the font measures.
+/// The early program is told that grid before the real cells are known, so when the window may open
+/// at another size, the program must wait for the true one.
 fn configured_grid_fits(config: &Config, screen: Option<winit::dpi::LogicalSize<f64>>) -> bool {
     /// A cell is no wider or taller than this many font sizes, before the line height is applied.
-    const WIDEST_CELL: f32 = 0.72;
+    /// The widest cell is a full-width font's, one font size.
+    const WIDEST_CELL: f32 = 1.0;
     const TALLEST_CELL: f32 = 1.35;
     /// The share of a screen's height left by a menu bar, a dock or a taskbar.
     const FREE_HEIGHT: f64 = 0.85;
     let Some(screen) = screen else {
-        // When: screen is None, the display server names none, and its window manager decides.
-        return true;
+        // When: screen is None, a window manager may tile the window at a size of its own.
+        return false;
     };
     let (cols, rows) = window_setup::configured_grid(config);
+    if cols < MIN_WINDOW_COLS || rows < MIN_WINDOW_ROWS {
+        // When: cols or rows is below the window's minimum grid, the window opens larger.
+        return false;
+    }
     let (window, font) = (&config.window, &config.font);
     let width =
         f32::from(cols) * font.size * WIDEST_CELL + window.padding_left + window.padding_right;
@@ -64,6 +69,13 @@ impl App {
         let state = self.start_pane_program(pane_id, launch, size);
         self.start_pane_workers(pane_id, &state);
         state
+    }
+
+    /// The main window's cell in pixels, once its renderer measured one.
+    pub(in crate::app) fn main_cell_size(&self) -> Option<(f32, f32)> {
+        let test_cell =
+            self.testing.test_viewport_override.map(|(_, cell_w, cell_h)| (cell_w, cell_h));
+        test_cell.or_else(|| self.main_renderer().map(|renderer| renderer.cell_size()))
     }
 
     /// Parse the output of a pane whose program runs.
