@@ -172,14 +172,17 @@ gh workflow run terminal-comparison.yml -f release=v<version> -f sha256=<hash> -
 该哈希是此版本 `mac-aarch64` DMG 的哈希，取自其 `SHA256SUMS.txt`。下载内容不符时会被拒绝。
 
 加上 `-f system=windows` 并给出此版本 MSI 的哈希时，该工作流改为在 GitHub 托管的 Windows 机器上把 SonicTerm 与
-Windows Terminal 作对比。工具在那里的工作方式相同，区别如下：
+Windows Terminal、WezTerm 和 Rio 作对比。工具在那里的工作方式相同，区别如下：
 
-- `scripts/terminal_compare_windows.json` 固定 Windows Terminal 的便携版本。Windows Installer 只解包 MSI，不安装。
+- `scripts/terminal_compare_windows.json` 固定其他每个终端的便携版本。Windows Installer 只解包 MSI，不安装。
   `--app` 是一个文件夹。
-- 两个终端都以 14 像素高绘制 Consolas。SonicTerm 按每英寸 72 点计算，Windows Terminal 按 96 点，因此两者设置中的数字不同。
+- 每个终端都以 14 像素高绘制 Consolas。SonicTerm 按每英寸 72 点计算，Windows Terminal 和 WezTerm 按 96 点，Rio 按像素计算，
+  因此它们设置中的数字不同。
+- WezTerm 和 Rio 的版本取自其固定信息，因为 WezTerm 的程序在每个版本中都报告同一个版本号。
 - 程序的输出经过 ConPTY，它把光标位置查询留给终端回答。每个输出与回复时间都包含它的开销，CPU 与内存不包含它的辅助进程。
 - 内存是该进程的专用内存。
-- 托管的 Windows 机器没有 GPU，因此两个终端都用软件绘制。
+- 托管的 Windows 机器没有 GPU，因此每个终端都用软件绘制。WezTerm 在那里使用 WebGpu 的软件适配器，耗时远高于使用 GPU 时。
+  Alacritty 的发布版本在那里无法绘制，因此该工作流不包含它。Ghostty 和 kitty 没有 Windows 版本。
 
 托管的 Mac 没有硬件加速的 OpenGL。kitty 只能用它绘制，因此该工作流不包含 kitty（`--left-out kitty=<原因>`）。WezTerm 在那里通过
 Metal 绘制（`--wezterm-front-end WebGpu`）。报告中会注明这两点。失败的运行会附上该终端自己输出内容的结尾。

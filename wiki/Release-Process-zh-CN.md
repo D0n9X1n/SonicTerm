@@ -27,7 +27,7 @@ flowchart TD
     msi["构建、验证并登记 x64 MSI"]
     linux["构建、验证、smoke 并登记 deb + tar.gz"]
     cmpmac["在托管的 Mac 上<br/>将 aarch64 DMG 与其他终端对比"]
-    cmpwin["在托管的 Windows 上<br/>将 MSI 与 Windows Terminal 对比"]
+    cmpwin["在托管的 Windows 上<br/>将 MSI 与其他终端对比"]
     leads{"SonicTerm 在两个系统上都领先？"}
     stop["不发布任何内容"]
     manifest["合并 fragment<br/>验证五个必需 tuple 与 hash"]
@@ -69,7 +69,7 @@ Rust target build 均独立于 cache，避免 tag 专属 cache 条目挤出有�
 | Job | 安装包 | 其他终端 |
 | --- | --- | --- |
 | `compare-macos` | `mac-aarch64` DMG | 托管 Mac 上的 Ghostty、Alacritty 和 WezTerm |
-| `compare-windows` | MSI | 没有 GPU 的托管 Windows 机器上的 Windows Terminal |
+| `compare-windows` | MSI | 没有 GPU 的托管 Windows 机器上的 Windows Terminal、WezTerm 和 Rio |
 
 在一个系统上，SonicTerm 取得最佳中位数的行数多于那里的每个其他终端，才算领先。并列的最佳中位数为每个
 取得它的终端各计一行。最多行数并列算失败，某个终端没有任何有效运行，或计入的轮次不超过一半，也算失败。只要 SonicTerm 没有在两个系统上

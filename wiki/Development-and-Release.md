@@ -198,17 +198,21 @@ The hash is that of the release's `mac-aarch64` DMG, from its `SHA256SUMS.txt`. 
 is refused when it differs.
 
 With `-f system=windows` and the hash of the release's MSI, the workflow compares SonicTerm with
-Windows Terminal on a GitHub-hosted Windows machine instead. The tool works the same way there,
-with these differences:
+Windows Terminal, WezTerm and Rio on a GitHub-hosted Windows machine instead. The tool works the same
+way there, with these differences:
 
-- `scripts/terminal_compare_windows.json` pins the portable build of Windows Terminal. Windows
+- `scripts/terminal_compare_windows.json` pins the portable build of each other terminal. Windows
   Installer unpacks the MSI without installing it. An `--app` is a folder.
-- Both terminals draw Consolas 14 pixels tall. SonicTerm counts 72 points to the inch and Windows
-  Terminal 96, so their settings hold different numbers.
+- Every terminal draws Consolas 14 pixels tall. SonicTerm counts 72 points to the inch, Windows
+  Terminal and WezTerm 96, and Rio counts pixels, so their settings hold different numbers.
+- The versions of WezTerm and Rio come from their pins, because WezTerm's program states the same
+  version in every release.
 - A program's output passes through ConPTY, which leaves the cursor-position query to the terminal.
   Its cost is part of every output and reply time. Its helper process is not part of CPU and memory.
 - Memory is the process's private memory.
-- A hosted Windows machine has no GPU, so both terminals draw in software.
+- A hosted Windows machine has no GPU, so every terminal draws in software. WezTerm uses WebGpu's software
+  adapter there, which costs it far more time than a GPU would. Alacritty as released cannot draw there, so
+  the workflow leaves it out. Ghostty and kitty have no Windows version.
 
 A hosted Mac has no accelerated OpenGL. kitty draws with nothing else, so the workflow leaves
 it out (`--left-out kitty=<reason>`). WezTerm draws through Metal there (`--wezterm-front-end WebGpu`).

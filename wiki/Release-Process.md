@@ -33,7 +33,7 @@ flowchart TD
     msi["build, validate, and register x64 MSI"]
     linux["build, validate, smoke, and register deb + tar.gz"]
     cmpmac["compare the aarch64 DMG with other terminals<br/>on a hosted Mac"]
-    cmpwin["compare the MSI with Windows Terminal<br/>on hosted Windows"]
+    cmpwin["compare the MSI with other terminals<br/>on hosted Windows"]
     leads{"SonicTerm leads on both?"}
     stop["nothing is published"]
     manifest["consolidate fragments<br/>verify five required tuples and hashes"]
@@ -79,7 +79,7 @@ measures ten rounds:
 | Job | Package | Other terminals |
 | --- | --- | --- |
 | `compare-macos` | the `mac-aarch64` DMG | Ghostty, Alacritty and WezTerm on a hosted Mac |
-| `compare-windows` | the MSI | Windows Terminal on a hosted Windows machine without a GPU |
+| `compare-windows` | the MSI | Windows Terminal, WezTerm and Rio on a hosted Windows machine without a GPU |
 
 SonicTerm leads on a system when it has the best median in more rows than every other terminal there.
 A shared best median counts for each terminal that has it. A tie for the most rows fails, and so does a

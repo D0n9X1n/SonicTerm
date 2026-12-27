@@ -25,7 +25,7 @@ on:
         required: true
         type: string
       system:
-        description: Where to compare; on Windows with Windows Terminal, drawing in software
+        description: Where to compare; on Windows every terminal draws in software
         default: macos
         required: true
         type: choice
@@ -89,9 +89,13 @@ jobs:
         run: |
           if [ "$SYSTEM" = windows ]; then
             # Windows counts CPU time in steps of 1/64 second, so idling lasts longer here.
-            setup=(--idle-s 20
-              --app "SonicTerm=$RUNNER_TEMP/apps/SonicTerm"
-              --app "WindowsTerminal=$RUNNER_TEMP/apps/WindowsTerminal")
+            # That machine has no GPU and only OpenGL 1.1. Alacritty draws with nothing but a later OpenGL.
+            # WezTerm's default needs one too, so it draws with WebGpu's software adapter.
+            setup=(--idle-s 20 --wezterm-front-end WebGpu
+              --left-out "Alacritty=as released it needs a later OpenGL than a hosted Windows machine has")
+            for name in SonicTerm WindowsTerminal WezTerm Rio; do
+              setup+=(--app "$name=$RUNNER_TEMP/apps/$name")
+            done
           else
             # kitty draws only with accelerated OpenGL, which a hosted Mac does not have. WezTerm's
             # default needs it too, so it draws through Metal here.

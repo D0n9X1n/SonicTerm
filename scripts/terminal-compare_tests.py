@@ -706,7 +706,7 @@ class WindowsTests(unittest.TestCase):
         console.drop_input()
         self.assertTrue(console.resized())
 
-    def test_both_terminals_get_the_common_setup_and_the_probe(self):
+    def test_every_terminal_gets_the_common_setup_and_the_probe(self):
         """Another font, size, grid or history would be other work. Sizes count different inches."""
         with tempfile.TemporaryDirectory() as folder:
             app = self.folder_of(folder, *windows.EXECUTABLES.values())
@@ -729,6 +729,23 @@ class WindowsTests(unittest.TestCase):
             self.assertEqual(settings["profiles"]["defaults"]["historySize"], 8000)
             self.assertEqual(settings["profiles"]["defaults"]["font"], {"face": "Consolas", "size": 10.5})
             self.assertEqual(compare.FONT_LABELS["Windows"], f"{windows.FONT} {windows.FONT_PX} px")
+            argv, extra, binary = windows.launch_plan("Rio", app, Path(folder), command)
+            self.assertEqual((argv[1:], extra), (["-e", *command], {"RIO_CONFIG_HOME": folder}))
+            settings = Path(folder, "config.toml").read_text()
+            # Rio opens one column more than it is asked for.
+            for line in ("columns = 119", "rows = 32", "scrollback-history-limit = 8000", "size = 14.0",
+                         'family = "Consolas"'):
+                self.assertIn(line, settings)
+            for front_end in (None, "WebGpu"):
+                argv, extra, binary = windows.launch_plan("WezTerm", app, Path(folder), command, front_end)
+                self.assertEqual(argv[-3:], ["--", *command])
+                settings = Path(folder, "wezterm.lua").read_text()
+                for part in ("initial_cols = 120", "initial_rows = 32", "scrollback_lines = 8000",
+                             'font("Consolas")', "font_size = 10.5"):
+                    self.assertIn(part, settings)
+                # Only a run that asks for WebGpu may take the software adapter: the default is WezTerm's own.
+                self.assertEqual("webgpu_force_fallback_adapter = true" in settings, front_end is not None)
+                self.assertEqual('front_end = "WebGpu"' in settings, front_end is not None)
             with self.assertRaisesRegex(compare.Failed, "no launch plan"):
                 windows.launch_plan("kitty", app, Path(folder), command)
         with tempfile.TemporaryDirectory() as folder, self.assertRaisesRegex(compare.Failed, "sonicterm-windows"):
@@ -744,6 +761,13 @@ class WindowsTests(unittest.TestCase):
             self.assertRegex(pin["url"], r"^https://.*\.zip$")
             self.assertRegex(pin["sha256"], r"^[0-9a-f]{64}$")
             self.assertIn(pin["version"], pin["url"])
+
+    def test_a_program_that_misstates_its_version_gets_the_pinned_one(self):
+        """WezTerm's executable says 1.0.0.0 in every release, which would name no build at all."""
+        with tempfile.TemporaryDirectory() as folder:
+            app = self.folder_of(folder, *windows.EXECUTABLES.values())
+            for name, version in (("WezTerm", "20240203"), ("Rio", "0.6.0")):
+                self.assertEqual(windows.app_version(name, app), version)
 
     def test_an_archive_is_unpacked_to_the_terminals_own_folder(self):
         """An MSI puts the program somewhere below the target; more or less than one is not guessed at."""
@@ -859,11 +883,13 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("${{ github.run_attempt }}", self.text, "a repeated job must not replace the first result")
 
     def test_every_pinned_terminal_runs_or_is_named_as_left_out(self):
-        for name in (*json.loads(windows.PINS.read_text()), "SonicTerm"):
-            self.assertIn(f'--app "{name}=$RUNNER_TEMP/apps/{name}"', self.text)
-        for name in json.loads(compare.PINS.read_text()):
-            loop = self.text.split("for name in ", 1)[1].split(";", 1)[0].split()
-            self.assertNotEqual(name in loop, f'--left-out "{name}=' in self.text, name)
+        branch = self.text.split('if [ "$SYSTEM" = windows ]; then\n            #', 1)[1]
+        on_windows, on_a_mac = branch.split("          fi\n", 1)[0].split("          else\n")
+        for lines, pins, others in ((on_windows, windows.PINS, ["Alacritty"]), (on_a_mac, compare.PINS, [])):
+            loop = lines.split("for name in ", 1)[1].split(";", 1)[0].split()
+            self.assertIn("SonicTerm", loop)
+            for name in (*json.loads(pins.read_text()), *others):
+                self.assertNotEqual(name in loop, f'--left-out "{name}=' in lines, name)
 
     def test_a_release_is_published_only_after_it_leads_on_both_systems(self):
         """Each comparison takes the package its build uploaded, and publishing waits for both."""

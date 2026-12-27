@@ -400,8 +400,8 @@ a reproduction.
   local comparison: a developer's input, focus changes and load invalidate runs
   or widen the noise.
   - **Other terminals:** `Terminal comparison` (`.github/workflows/terminal-comparison.yml`)
-    compares SonicTerm with other terminals on a Mac, and with Windows Terminal on a
-    Windows runner without a GPU. It runs on every version tag, on the packages that tag
+    compares SonicTerm with other terminals on a Mac, and with Windows Terminal, WezTerm and Rio on
+    a Windows runner without a GPU. It runs on every version tag, on the packages that tag
     built, and gates publishing (see [Release](#release)). A person can also start it by hand for a
     published release, only when asked. No pull request or push starts it, and it is never pull-request
     evidence. The run measures every terminal in one environment, so the numbers in README and on

@@ -21,10 +21,11 @@ core = None  # `terminal-compare.py`, set by it right after loading.
 
 SYSTEM = "Windows"
 PINS = Path(__file__).with_suffix(".json")
-# A face of every Windows. It is 14 pixels tall in both terminals at 96 dots per inch, and 120 columns of
+# A face of every Windows. It is 14 pixels tall in every terminal at 96 dots per inch, and 120 columns of
 # it fit the 1024-pixel screen of a hosted machine.
 FONT, FONT_PX = "Consolas", 14
-EXECUTABLES = {"SonicTerm": "sonicterm-windows.exe", "WindowsTerminal": "WindowsTerminal.exe"}
+EXECUTABLES = {"SonicTerm": "sonicterm-windows.exe", "WindowsTerminal": "WindowsTerminal.exe",
+               "WezTerm": "wezterm-gui.exe", "Rio": "rio.exe"}
 
 INVALID_HANDLE = ctypes.c_void_p(-1).value
 QUERY_LIMITED, TERMINATE, STILL_ACTIVE = 0x1000, 0x1, 259
@@ -343,17 +344,46 @@ def windows_terminal_plan(app, binary, command):
     return [str(binary), "new-tab", "--", *command], {}, binary
 
 
-def launch_plan(name, app, scratch, command, _wezterm_front_end=None):
-    """The argument list, extra environment and executable of one terminal with the common setup."""
-    binary = executable(name, app)
-    if core.kind_of(name) == "SonicTerm":
+def wezterm_plan(binary, scratch, command, front_end):
+    # A machine without a GPU has only a software adapter, which the WebGpu front end refuses unless told
+    # to take it. The default front end keeps its own choice.
+    config = scratch / "wezterm.lua"
+    front_end = f'front_end = "{front_end}", webgpu_force_fallback_adapter = true, ' if front_end else ""
+    config.write_text(f'local wezterm = require "wezterm"\nreturn {{ initial_cols = {core.COLS}, '
+                      f'initial_rows = {core.ROWS}, scrollback_lines = {core.HISTORY_ROWS}, '
+                      f'font = wezterm.font("{FONT}"), font_size = {FONT_PX * 72 / 96}, '
+                      f'{front_end}check_for_updates = false }}\n')
+    return [str(binary), "--config-file", str(config), "start", "--always-new-process", "--", *command], {}, binary
+
+
+def rio_plan(binary, scratch, command):
+    # Rio counts its font size in pixels, and opens one column more than `columns` says.
+    (scratch / "config.toml").write_text(
+        f'confirm-before-quit = false\nscrollback-history-limit = {core.HISTORY_ROWS}\n'
+        f'[window]\ncolumns = {core.COLS - 1}\nrows = {core.ROWS}\n[fonts]\nsize = {FONT_PX}.0\nfamily = "{FONT}"\n')
+    return [str(binary), "-e", *command], {"RIO_CONFIG_HOME": str(scratch)}, binary
+
+
+def launch_plan(name, app, scratch, command, wezterm_front_end=None):
+    """The argument list, extra environment and executable of one terminal with the common setup.
+
+    `wezterm_front_end` replaces WezTerm's default drawing API, for a machine without a GPU."""
+    binary, kind = executable(name, app), core.kind_of(name)
+    if kind == "SonicTerm":
         return sonicterm_plan(binary, scratch, command)
+    if kind == "WezTerm":
+        return wezterm_plan(binary, scratch, command, wezterm_front_end)
+    if kind == "Rio":
+        return rio_plan(binary, scratch, command)
     return windows_terminal_plan(app, binary, command)
 
 
 def app_version(name, app):
-    """The version the measured executable itself reports."""
+    """The version the measured executable itself reports. WezTerm's always says 1.0.0.0 and Rio's adds a
+    fourth number, so theirs is the pinned one, whose hash the download had."""
     path = str(executable(name, app))
+    if core.kind_of(name) in ("WezTerm", "Rio"):
+        return json.loads(PINS.read_text())[core.kind_of(name)]["version"]
     library = ctypes.WinDLL("version", use_last_error=True)
     size = library.GetFileVersionInfoSizeW(ctypes.c_wchar_p(path), None)
     data = ctypes.create_string_buffer(size or 1)
