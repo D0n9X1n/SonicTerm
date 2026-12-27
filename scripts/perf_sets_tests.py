@@ -11,7 +11,6 @@ import unittest
 import perf_comparison_rows
 import perf_foreground_tests
 import perf_inventory
-import perf_linux_validation_tests as linux
 import perf_memory_tests
 import perf_metrics
 import perf_outcomes
@@ -44,34 +43,6 @@ class RunSetTests(unittest.TestCase):
         # What the comparison printed, for tests that check its run lines.
         self.printed = printed.getvalue()
         return result, calls
-
-    def test_linux_comparison_shares_adapter_presenter_and_display_across_sets(self):
-        # A different first run of the next variant must not seed an incompatible comparison.
-        reference = perf_sets.DisplayReference()
-
-        def measure(scenario, changes):
-            plans = {side: linux.linux_plan(scenario, side) for side in perf_settings.SIDES}
-
-            def run_case(plan, evidence):
-                outcome = linux.linux_outcome(plan)
-                if changes:
-                    changes.pop(0)(outcome)
-                return outcome
-
-            with contextlib.redirect_stdout(io.StringIO()):
-                return perf_sets.run_set(f"{scenario}/default", plans, None, 1, run_case, Path("/e"), display=reference)
-
-        self.assertEqual(len(measure("S3", []).head.outcomes), 1)
-        for change in (lambda run: run.renderer.update(driver="Mesa 24"),
-                       lambda run: run.result["presenter"].update(software_render_mode="off"),
-                       lambda run: run.result["linux"]["window"].update(display=":92"),
-                       lambda run: setattr(run, "linux_icd", "/other/lvp_icd.json")):
-            with self.subTest(change=change):
-                result = measure("S2", [change])
-                self.assertNotEqual(result.attempts[0][2], "valid")
-                self.assertEqual(len(result.base.outcomes), 1)
-        result = measure("S7", [lambda run: run.renderer.update(event="reused")])
-        self.assertEqual(result.attempts[0][2], "valid")
 
     def test_a_run_line_names_a_suspected_occlusion(self):
         # A retried run's line names the harness's reason first, so the log says why the run was retried.
@@ -205,6 +176,21 @@ class RunSetTests(unittest.TestCase):
                 self.assertEqual(calls, ["base", "head", "head"])
                 self.assertEqual(result.attempts[1][2], case.split()[-1])
                 self.assertEqual(len(result.head.outcomes), 1)
+
+    def test_a_gdi_pair_may_open_different_software_adapters(self):
+        # GDI reads no adapter, so a build that opens none still pairs with one that opens Windows' rasterizer.
+        # A run classified as hardware still does not.
+        warp = dict(perf_foreground_tests.HARDWARE_RENDERER, name="Microsoft Basic Render Driver", device_type="Cpu",
+                    software_rendering=True)
+        noop = dict(warp, backend="Noop", name="noop wgpu backend", driver="wgpu")
+        gdi = dict(windows_gdi=True, software_render_degraded=True)
+        def run(renderer):
+            return perf_foreground_tests.windows_run(renderer=renderer, **gdi)
+        result, calls = self.run_set({"base": [run(warp)], "head": [run(noop)]}, runs=1)
+        self.assertEqual((calls, len(result.head.outcomes)), (["base", "head"], 1))
+        hardware = run(perf_foreground_tests.HARDWARE_RENDERER)
+        result, _calls = self.run_set({"base": [run(warp)], "head": [hardware, run(noop)]}, runs=1)
+        self.assertEqual(result.attempts[1][2], "renderer")
 
     def test_a_windows_run_without_an_adapter_never_pairs(self):
         # A run that logged no adapter beside one that did may compare two renderers, so it is not valid,

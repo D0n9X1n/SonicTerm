@@ -1,25 +1,17 @@
 """Perf cfg tests."""
 
 from __future__ import annotations
-import contextlib
-import io
 import json
-import shutil
 from pathlib import Path
 import tempfile
 import unittest
 
-import perf_arguments
 import perf_build_tests
-import perf_cli
 import perf_counter_schema_tests
 import perf_driver_tests
-import perf_focus_tests
 import perf_harness_sources
-import perf_home_tests
 import perf_metrics
 import perf_outcomes_tests
-import perf_scenarios
 import perf_sets
 import perf_settings
 import perf_trim_tests
@@ -134,8 +126,8 @@ class TaskbarProgressCfgTests(unittest.TestCase):
 class AtlasRetryAvailabilityTests(perf_driver_tests.CompareHarness, unittest.TestCase):
     """S1/atlas-retry is a declared diagnostic: unavailable on both sides when its harness cfg is off."""
 
-    def test_a_previous_release_base_leaves_the_ordinary_sets_and_marks_atlas_retry_unavailable(self):
-        # A base without the methods (as v1.3.8) turns the cfg off for both sides: S1/default still runs both its
+    def test_an_older_base_leaves_the_ordinary_sets_and_marks_atlas_retry_unavailable(self):
+        # A base without the methods turns the cfg off for both sides: S1/default still runs both its
         # sets strictly, and S1/atlas-retry runs nothing, with its reason in the table and the details.
         code, gate, _calls, plans, _work, out = self.compare(
             listing=perf_trim_tests.ATLAS_RETRY_LIST, scenarios=("S1", "S1/atlas-retry"), api_trees=("head",),
@@ -183,80 +175,3 @@ class AtlasRetryAvailabilityTests(perf_driver_tests.CompareHarness, unittest.Tes
         blocked = [perf_sets.SetResult("S1/default", "timed", perf_metrics.SideRuns(blocked="the base cannot build"),
                                   perf_metrics.SideRuns([perf_outcomes_tests.make_outcome()]), target_runs=1)]
         self.assertEqual(perf_sets.comparison_exit(blocked, require_base=True), perf_settings.EXIT_FAIL)
-
-
-class PreviousReleaseCheckTests(unittest.TestCase):
-    """The head's harness overlaid on the previous release tag must still build."""
-
-    HEAD, PARENT, BASE = "a" * 40, "b" * 40, "c" * 40
-
-    def check(self, *, shallow="false", tags="v1.3.8\n", status="PASS", base_api=False):
-        """Run the check against a fake repository; return its exit code, the gate and the git calls."""
-        scratch = tempfile.TemporaryDirectory()
-        self.addCleanup(scratch.cleanup)
-        root = Path(scratch.name)
-        head = root / "head"
-        (head / perf_settings.APP_MANIFEST).parent.mkdir(parents=True)
-        (head / perf_settings.APP_MANIFEST).write_text(perf_home_tests.HEAD_MANIFEST, encoding="utf-8")
-        (head / perf_settings.HARNESS_DIRECTORY).mkdir(parents=True)
-        (head / perf_settings.HARNESS_DIRECTORY / "main.rs").write_text("fn main() {}\n", encoding="utf-8")
-        perf_watcher_tests.write_atlas_retry_api(head)
-        calls = []
-
-        def host_run(argv, timeout_s=perf_scenarios.GIT_TIMEOUT_S):
-            calls.append(tuple(argv))
-            words = tuple(argv[3:]) if tuple(argv[:2]) == ("git", "-C") else tuple(argv[1:])
-            answers = {("rev-parse", "--is-shallow-repository"): shallow,
-                       ("rev-parse", "--verify", "HEAD^{commit}"): self.HEAD,
-                       ("rev-list", "--parents", "-n", "1", self.HEAD): f"{self.HEAD} {self.PARENT}",
-                       ("tag", "--list", "v[0-9]*", "--merged", self.PARENT): tags,
-                       ("describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", self.PARENT): "v1.3.8",
-                       ("rev-parse", "--verify", "v1.3.8^{commit}"): self.BASE}
-            if words[:2] == ("worktree", "add"):
-                tree = Path(words[-2])
-                (tree / perf_settings.APP_MANIFEST).parent.mkdir(parents=True)
-                (tree / perf_settings.APP_MANIFEST).write_text(perf_home_tests.BASE_MANIFEST, encoding="utf-8")
-                if base_api:
-                    perf_watcher_tests.write_atlas_retry_api(tree)
-                return perf_focus_tests.command(argv, "")
-            if words[:2] == ("worktree", "remove"):
-                shutil.rmtree(words[-1], ignore_errors=True)
-                return perf_focus_tests.command(argv, "")
-            return perf_focus_tests.command(argv, answers.get(words, "") + "\n")
-        gate = perf_watcher_tests.FakeGate(lambda step: (status, 0 if status == "PASS" else 101,
-                                      "" if status == "PASS" else "error[E0599]: no method named `x`\n"))
-        work = root / "work"
-        code = perf_cli.check_previous_release(gate, host_run, root / "out", work, {}, head_root=head)
-        self.assertFalse(work.exists(), "the check removes only, and all, the scratch state it created")
-        return code, gate, calls
-
-    def test_the_previous_tag_is_checked_with_the_derived_cfgs_in_an_isolated_target(self):
-        # The previous tag of HEAD's parent is checked with the base's features and the decision (off for a base
-        # without the methods, on for one with them), in the check's own target directory.
-        code, gate, calls = self.check()
-        self.assertEqual(code, perf_settings.EXIT_PASS)
-        self.assertIs(gate.steps[0], perf_build_tests.REAL_GATE.PREVIOUS_RELEASE_CHECKS[((), ())])
-        # Compared by components: a Windows host writes the path with backslashes.
-        self.assertEqual(Path(gate.environs[0]["CARGO_TARGET_DIR"]).parts[-2:], ("work", "target"))
-        self.assertIn(("git", "worktree", "add", "--detach", str(gate.roots[0]), self.BASE), calls)
-        code, gate, _calls = self.check(base_api=True)
-        self.assertIs(gate.steps[0], perf_build_tests.REAL_GATE.PREVIOUS_RELEASE_CHECKS[(("perf_atlas_retry_api",), ())])
-
-    def test_a_failed_check_fails_and_a_shallow_clone_is_refused(self):
-        # A harness that does not build on the tag fails the step; a shallow checkout cannot select the tag.
-        self.assertEqual(self.check(status="FAIL")[0], perf_settings.EXIT_FAIL)
-        with self.assertRaisesRegex(ValueError, "shallow"):
-            self.check(shallow="true")
-
-    def test_no_earlier_tag_has_nothing_to_check(self):
-        # Before the first release there is no tag to build against, so nothing is built.
-        code, gate, _calls = self.check(tags="")
-        self.assertEqual((code, gate.steps), (perf_settings.EXIT_PASS, []))
-
-    def test_the_mode_takes_only_out(self):
-        # The check is its own gate step; a comparison option with it is a usage error.
-        self.assertTrue(perf_arguments.parse_args(["--check-previous-release"]).check_previous_release)
-        for extra in (["--base", "main"], ["--smoke"], ["--counters"], ["--keep"]):
-            with self.subTest(extra=extra), self.assertRaises(SystemExit), \
-                    contextlib.redirect_stderr(io.StringIO()):
-                perf_arguments.parse_args(["--check-previous-release", *extra])

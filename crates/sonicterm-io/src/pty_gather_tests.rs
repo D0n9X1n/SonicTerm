@@ -2,13 +2,12 @@
 //!
 //! Every wait here is a bound on a hang, never a measure of speed.
 use super::*;
-use crate::pty::{native_pty_system, PtyHandle, PtySize};
+use crate::pty::{PtyHandle, PtySize};
 use portable_pty::MasterPty;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver};
-use std::sync::Arc;
 use std::time::Duration;
 
 /// Long enough that only a hang reaches it, on any runner.
@@ -210,7 +209,7 @@ fn an_interrupted_read_loses_nothing() {
 /// A real PTY in raw mode, and its child side as a blocking file.
 fn raw_pty() -> (Box<dyn MasterPty + Send>, File) {
     let size = PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 };
-    let pair = native_pty_system().openpty(size).expect("open a pty");
+    let pair = portable_pty::native_pty_system().openpty(size).expect("open a pty");
     let child_side = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -459,4 +458,27 @@ fn a_write_to_a_closed_peer_ends_instead_of_waiting() {
             assert!(result.is_err(), "closed_first={closed_first}");
         }
     }
+}
+
+/// A write that must not wait takes what a full terminal has room for, then nothing, and works
+/// again once the program has read.
+#[test]
+fn a_write_now_never_waits_for_the_program() {
+    let (master, mut child_side) = raw_pty();
+    let writer = WaitingWriter::of(&*master).expect("a writer");
+    let mut write_now = writer.write_now();
+    let filled = on_thread(move || {
+        let bytes = pattern(4096);
+        let mut total = 0;
+        loop {
+            match write_now(&bytes).expect("write what fits") {
+                0 => return (total, write_now),
+                taken => total += taken,
+            }
+        }
+    });
+    let (total, mut write_now) = filled.recv_timeout(HANG_LIMIT).expect("a full terminal waited");
+    assert!(total > 0);
+    child_side.read_exact(&mut vec![0; total]).expect("read all of it");
+    assert_eq!(write_now(b"more").expect("room again"), 4);
 }

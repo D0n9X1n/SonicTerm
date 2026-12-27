@@ -225,7 +225,7 @@ A raw-mode editor can consume `A` and send a larger redraw. A password prompt
 can send no visible output. A program can send different text. SonicTerm parses
 only the bytes that return through the PTY master.
 
-On Unix, `portable-pty` supplies a native PTY. On Windows it supplies ConPTY.
+On Unix, `portable-pty` supplies a native PTY. On Windows SonicTerm opens a ConPTY itself.
 The shared byte, VT, grid, font, and renderer path starts after this platform
 boundary.
 

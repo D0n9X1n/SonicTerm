@@ -45,7 +45,7 @@ class SmokeCase:
 
 # S1 and S3, then S1 ended exactly as a step deadline ends a run.
 SMOKE_CASES = (SmokeCase("S1"), SmokeCase("S3"), SmokeCase("S1", kill_at_go=True))
-# macOS also opens S13's 8-pane layout, so a broken wide layout fails every PR, not only a release run.
+# macOS also opens S13's 8-pane layout, so a broken wide layout fails every PR, though CI compares none.
 WIDE_CASE = SmokeCase("S13", "wide-8")
 MACOS_SMOKE_CASES = SMOKE_CASES + (WIDE_CASE,)
 # The wide layout's pane count, the phases its flood is watched through, and the split rounding its grids may differ by.
@@ -264,9 +264,6 @@ def smoke_main(environ: Mapping[str, str] = os.environ, runner: Callable[[Path],
     A pass also keeps it when a delivery replay was retried, and exports REPLAY_RETRIED_ENV so CI uploads every
     attempt's record, text and log; only an unretried pass removes the evidence.
     """
-    if sys.platform == "linux":
-        print("[perf-smoke] --smoke is unsupported on Linux", file=sys.stderr)
-        return perf_report.EXIT_USAGE
     if sys.platform not in perf_report.RUN_PLATFORMS:
         print("[perf-smoke] BLOCKED: the harness runs only on macOS and Windows", flush=True)
         return perf_settings.EXIT_BLOCKED

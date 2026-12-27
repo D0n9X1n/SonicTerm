@@ -146,3 +146,49 @@ pub(super) fn opening_available_inner_size(window: &Window) -> winit::dpi::Physi
     let scale = window.scale_factor();
     destination_available_inner_size(window, scale, scale, winit::dpi::PhysicalSize::new(1, 1))
 }
+
+/// The most a window's content can take on `monitor` before any window exists, logical px: its work
+/// area less an ordinary window's frame. `None` when Windows cannot say.
+#[cfg(target_os = "windows")]
+pub(in crate::app) fn opening_area(
+    monitor: &winit::monitor::MonitorHandle,
+) -> Option<winit::dpi::LogicalSize<f64>> {
+    use windows::Win32::{
+        Foundation::RECT,
+        Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO},
+        UI::{
+            HiDpi::AdjustWindowRectExForDpi,
+            WindowsAndMessaging::{WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW},
+        },
+    };
+    use winit::platform::windows::MonitorHandleExtWindows;
+    let scale = monitor.scale_factor();
+    let handle = HMONITOR(monitor.hmonitor() as *mut _);
+    let mut info =
+        MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let known =
+        // SAFETY: handle names a monitor winit listed, and info is writable storage with cbSize set.
+        unsafe { GetMonitorInfoW(handle, &mut info) }.as_bool();
+    let mut frame = RECT::default();
+    let framed =
+        // SAFETY: frame is writable storage, and the other arguments are plain values.
+        unsafe {
+            AdjustWindowRectExForDpi(
+                &mut frame,
+                WS_OVERLAPPEDWINDOW,
+                false,
+                WINDOW_EX_STYLE::default(),
+                (scale * 96.0).round() as u32,
+            )
+        };
+    if !known || framed.is_err() {
+        // When: known or framed fails, no size is certain before the window exists.
+        return None;
+    }
+    let work = info.rcWork;
+    // An empty content rect grew by the frame, so its extent is the frame's.
+    let width = (work.right - work.left) - (frame.right - frame.left);
+    let height = (work.bottom - work.top) - (frame.bottom - frame.top);
+    (width > 0 && height > 0)
+        .then(|| winit::dpi::PhysicalSize::new(width, height).to_logical(scale))
+}

@@ -63,6 +63,8 @@ pub(crate) const SOURCE: &str = concat!(
     "\n",
     include_str!("core_surface.rs"),
     "\n",
+    include_str!("cpu_device.rs"),
+    "\n",
     include_str!("core_inspection_types.rs"),
     "\n",
     include_str!("core_init.rs"),

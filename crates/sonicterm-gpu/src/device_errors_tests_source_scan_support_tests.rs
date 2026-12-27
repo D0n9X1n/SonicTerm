@@ -761,7 +761,7 @@ pub(super) fn is_borrowed(code: &[u8], at: usize) -> bool {
 
 /// The comment-free, chain-joined body of `negotiate_device` in `source`.
 pub(super) fn negotiation_body(source: &str) -> String {
-    join_chains(&block_after(&code_only(source), "pub(super) async fn negotiate_device("))
+    join_chains(&block_after(&code_only(source), "pub(super) async fn open_device("))
 }
 
 /// Normalize checkout line endings before literal mutation anchors and gate scanning.

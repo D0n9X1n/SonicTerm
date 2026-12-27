@@ -117,8 +117,6 @@ from gate_preparations import (
     _feature_subsets,
     PERF_FEATURE_BUILDS,
     PERF_CFG_BUILDS,
-    _previous_release_check,
-    PREVIOUS_RELEASE_CHECKS,
     PERF_BUILD_CATALOG,
     _reviewed_step,
     _PREPARATION_SCRIPTS,

@@ -27,18 +27,17 @@ fn first_launch(queued: &[LaunchRequest]) -> Option<PaneLaunch> {
     }
 }
 
-/// Whether a window opens at exactly the configured grid on `screen`, whatever the font measures.
-/// The early program is told that grid before the real cells are known, so when the window may open
-/// at another size, the program must wait for the true one.
-fn configured_grid_fits(config: &Config, screen: Option<winit::dpi::LogicalSize<f64>>) -> bool {
-    /// A cell is no wider or taller than this many font sizes, before the line height is applied.
-    /// The widest cell is a full-width font's, one font size.
-    const WIDEST_CELL: f32 = 1.0;
-    const TALLEST_CELL: f32 = 1.35;
-    /// The share of a screen's height left by a menu bar, a dock or a taskbar.
-    const FREE_HEIGHT: f64 = 0.85;
-    let Some(screen) = screen else {
-        // When: screen is None, a window manager may tile the window at a size of its own.
+/// Whether a window opens at exactly the configured grid when its content can take up to `area`. The
+/// early program is told that grid before the window exists, so when the window may open at another
+/// size, the program must wait for the true one. `measure` reads the font's cell, its line height not
+/// applied. No size can stand in for it: some fonts are much taller than their size says.
+fn configured_grid_fits(
+    config: &Config,
+    area: Option<winit::dpi::LogicalSize<f64>>,
+    measure: impl FnOnce() -> Option<(f32, f32)>,
+) -> bool {
+    let Some(area) = area else {
+        // When: area is None, a window manager may tile the window at a size of its own.
         return false;
     };
     let (cols, rows) = window_setup::configured_grid(config);
@@ -47,14 +46,34 @@ fn configured_grid_fits(config: &Config, screen: Option<winit::dpi::LogicalSize<
         return false;
     }
     let (window, font) = (&config.window, &config.font);
-    let width =
-        f32::from(cols) * font.size * WIDEST_CELL + window.padding_left + window.padding_right;
-    let height = f32::from(rows) * font.size * font.line_height * TALLEST_CELL
-        + window.padding_top
-        + window.padding_bottom
-        + sonicterm_ui::tabbar_view::TAB_BAR_HEIGHT
-        + window_setup::top_chrome_height(config);
-    f64::from(width) <= screen.width && f64::from(height) <= screen.height * FREE_HEIGHT
+    let fits = |(cell_w, cell_h): (f32, f32)| {
+        let width = f32::from(cols) * cell_w + window.padding_left + window.padding_right;
+        let height = f32::from(rows) * cell_h * font.line_height
+            + window.padding_top
+            + window.padding_bottom
+            + sonicterm_ui::tabbar_view::TAB_BAR_HEIGHT
+            + window_setup::top_chrome_height(config);
+        f64::from(width) <= area.width && f64::from(height) <= area.height
+    };
+    measure().is_some_and(fits)
+}
+
+/// The configured font's cell in logical pixels at `scale`, rounded up to whole device pixels. The
+/// renderer built next takes the font loaded here, so this moves that work rather than adds it.
+fn measured_cell(
+    config: &Config,
+    font_dirs: &[std::path::PathBuf],
+    scale: f64,
+) -> Option<(f32, f32)> {
+    let font = &config.font;
+    let (cell_w, cell_h) = sonicterm_gpu::core::measure_font_cell(
+        &font.family,
+        font.size,
+        scale as f32,
+        font.effective_weight_scale(),
+        font_dirs,
+    )?;
+    Some((cell_w.ceil() / scale as f32, cell_h.ceil() / scale as f32))
 }
 
 impl App {
@@ -88,13 +107,17 @@ impl App {
 
     /// Start the first tab's program now. The caller started the control server, so its shell gets
     /// `SONICTERM_CONTROL` like every later one. By now the platform delivered what this launch
-    /// should open, so a document gets one shell, not a default one as well. On a `screen` that may
-    /// not hold the configured grid nothing starts early, so a program never reads a wrong size.
+    /// should open, so a document gets one shell, not a default one as well. When `area`, the most a
+    /// window's content can take, may not hold the configured grid, nothing starts early, so a program
+    /// never reads a wrong size.
     pub(in crate::app) fn prestart_first_pane(
         &mut self,
-        screen: Option<winit::dpi::LogicalSize<f64>>,
+        area: Option<winit::dpi::LogicalSize<f64>>,
+        scale: f64,
     ) {
-        if !configured_grid_fits(&self.config, screen) {
+        if !configured_grid_fits(&self.config, area, || {
+            measured_cell(&self.config, &self.fonts.font_dirs, scale)
+        }) {
             // When: configured_grid_fits is false, the first tab starts its pane at the real size.
             return;
         }

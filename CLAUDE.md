@@ -142,7 +142,7 @@ python3 scripts/local-gate.py
 | `window-owner` | `bash scripts/check-window-owner-registration.sh` | macOS, Windows, Linux | `local` | `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `workflow-supply-chain` | `bash scripts/check-workflow-supply-chain.sh` | macOS, Windows, Linux | `local` | `rust`, `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `macos-gate-custody` | `python3 scripts/local-gate_tests.py RunnerTests.test_a_zombie_only_group_kill_is_refused_on_macos_and_the_step_is_still_reaped` | macOS | `local` | `bash` | `macos-core` |
-| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/pane-snapshot.yml .github/workflows/perf-adjacent.yml .github/workflows/terminal-comparison.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
+| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/terminal-comparison.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
 | `native-dependency-delta` | `python3 scripts/native-dependency-delta.py --with-tests` | macOS, Windows, Linux | `local` | `python`, `network` | `tooling` |
 | `cargo-deny` | `cargo deny --locked check` | macOS, Windows, Linux | `local` | `rust`, `cargo-deny` | `linux-core` |
 | `workspace-crates` | `bash scripts/check-workspace-crates.sh` | macOS, Windows, Linux | `local` | `rust`, `native`, `bash` | `macos-core`, `windows-tests-workspace`, `linux-core` |
@@ -177,8 +177,6 @@ python3 scripts/local-gate.py
 | `macos-perf-smoke` | `python3 scripts/perf-compare.py --smoke` | macOS | `local` | `rust`, `native` | `macos-core` |
 | `mcp-smoke` | `python3 scripts/mcp-smoke.py` | macOS, Linux | `local` | `rust`, `native`, `display` | `macos-core`, `linux-packages` |
 | `windows-mcp-smoke` | `python scripts/mcp-smoke.py` | Windows | `local` | `rust`, `native`, `display` | `windows-smoke` |
-| `perf-previous-release` | `python3 scripts/perf-compare.py --check-previous-release` | macOS | `local` | `rust`, `native` | `macos-core` |
-| `windows-perf-previous-release` | `python scripts/perf-compare.py --check-previous-release` | Windows | `local` | `rust`, `native` | `windows-checks` |
 | `release-macos` | `cargo build --release -p sonicterm-mac` | macOS | `release` | `rust`, `native` | `macos-core` |
 | `release-windows` | `cargo build --release -p sonicterm-windows` | Windows | `release` | `rust`, `native` | `windows-smoke` |
 | `release-linux` | `cargo build --release -p sonicterm-linux` | Linux | `release` | `rust`, `native` | `linux-packages` |
@@ -215,8 +213,7 @@ not prove, and the workflow supply chain are on
 
 The `perf-scenarios-presented-echo-clippy` and `perf-scenarios-presented-echo-tests`
 steps check both the App library and the scenario harness on all three hosts.
-`perf-presented-echo` is a pane-matrix head feature, not an ordinary comparison
-or previous-release build requirement.
+No comparison builds `perf-presented-echo`.
 
 **Run the gate to the end, and read its final summary before concluding
 anything.** Later steps still run after a failure, a timeout, or a launch error.
@@ -393,16 +390,13 @@ a reproduction.
   was opened without them.
 - **Workflows use GitHub Actions platform limits without job or step
   `timeout-minutes` overrides.** This applies to CI, Performance comparison,
-  Pane snapshot comparison, Adjacent commit comparison, Terminal comparison, Release and Wiki publication.
+  Terminal comparison, Release and Wiki publication.
   Local and native process deadlines are independent and remain required. Scripts that capture child-process output must bound and reap the
   child process tree so timeout evidence and checksums survive. Keep the timeout
   policy tests green when adding or renaming workflow jobs and steps.
-- **Performance is measured in CI: a 25-minute PR pipeline, and unbounded
-  `perf-full` and release pipelines. Local runs only make
-  sure it works.** Before/after numbers come from `Performance comparison`
-  (`.github/workflows/perf.yml`) or the separate opt-in `Pane snapshot comparison`
-  (`.github/workflows/pane-snapshot.yml`) and `Adjacent commit comparison`
-  (`.github/workflows/perf-adjacent.yml`) on GitHub-hosted runners, never from a
+- **Performance is measured in CI by one 25-minute pull-request comparison. Local
+  runs only make sure it works.** Before/after numbers come from `Performance comparison`
+  (`.github/workflows/perf.yml`) on GitHub-hosted runners, never from a
   local comparison: a developer's input, focus changes and load invalidate runs
   or widen the noise.
   - **Other terminals:** `Terminal comparison` (`.github/workflows/terminal-comparison.yml`)
@@ -412,110 +406,39 @@ a reproduction.
     page may show the local result, and must say which runs were made separately. While tuning
     locally, measure SonicTerm alone and reuse the saved results of the other terminals for as
     long as their versions and the workload stay the same. See `wiki/Development-and-Release.md`.
-  - **Adjacent commits:** Add `perf-adjacent` after selecting one exact first-parent
-    pair in the same-repository PR body. Both sides use the PR head's harness.
-    Require all seven shards and the aggregate in one attempt. This does not
-    replace ordinary PR or pane evidence. See `wiki/Development-and-Release.md`.
-  - **Pane matrix:** `perf-pane-snapshot` on a same-repository PR compares its
-    head with the pinned v1.5.8 commit. Require all 18 platform/count jobs and
-    their aggregate in one attempt. It does not replace `perf` or `perf-full`. It too starts only when its
-    label is added.
-  - **Layout:** `scripts/perf-shards.json` holds three profiles, `core`, `full`
-    and `release`, each with macOS and Windows partitions (a name, its variants,
-    the variants that also run S9's laps set and, optionally, the only variants
-    that run the counters set). One `plan` job (`Plan the
-    comparison`, on Ubuntu) decides eligibility, resolves the base and head SHAs
-    once and emits the two matrices through `scripts/perf_shards.py`, which
-    refuses a layout that breaks a rule. Every comparison job
-    (`<platform> before/after comparison (<partition>)`) builds both refs itself
-    and runs them interleaved on its own runner; every comparison passes
-    `--require-base`. The `Performance comparison result` job reads the
-    eligibility itself and passes only when `plan`, `compare-macos` and
-    `compare-windows` succeed, so a skipped plan never passes. Only an eligible
-    run publishes that name (an ineligible run's skipped result shows its unevaluated name
-    expression), and eligible runs share one workflow-level concurrency group.
-    Merge evidence is that job's SUCCESS in the exact eligible run on the exact
-    head, read by run id (`gh run view <run-id>`), never by check name alone as
-    `gh pr checks` reads it; a superseded run never counts.
-    `scripts/perf_workflow_identity_tests.py` checks the file's invariants: every
-    variant is in the harness catalogue, runs once per platform per profile and
-    stays on its platform when only one runner measures it, `release` ⊇ `full`
-    ⊇ `core`, laps run only where declared, every variant has a set it may run,
-    and variants one report reads together share a partition.
-  - **PR pipeline (`perf` label, `core` profile):** adding the label starts it and a push
-    does not; for merge evidence on a new head, remove and add the label again.
-    A PR that also carries `perf-full` runs `full` instead. It must finish within
-    25 minutes of the run's creation, queue time included. Two macOS and three
-    Windows partitions compare the merge base with the head on the reviewed core
-    variants (S1, S2, S2/flood, S3, S6/rest, S9, S10/sync, S11, S12, S13,
-    S13/sustained-4, and S2/keys on Windows) using `--short --runs 5 --counters --counters-runs 1`, no
-    laps, and a release profile without LTO (16 codegen units, the same for both
-    refs). Under `--short` a variant whose `--list` entry declares `run_caps`
-    takes min(requested, cap) runs per side in every set (`S7` 3, `S2/flood` 2,
-    `S1/atlas-retry` 2, `S6/rest` 2, `S8/history` 2, `S8/dense-stream` 2, `S11/release` 1, `S1/status-line` 1,
-    `S12/status-line` 1, `S13/default` 1 and `S13/sustained-4` 2 on both
-    platforms, `S2/keys`, `S11/gdi` and `S11/wgpu` 2 on Windows, `S2/glide` 1 and
-    `S11/kitty-placeholders` 2 on macOS), its rows read `(runs N of M)`, and
-    release runs are uncapped. The counters set runs with the frame counters
-    forced on, on the head and on the base when it declares `perf-counters`,
-    giving a counters table and a head counters-on vs counters-off overhead
-    table. Its table is the PR's before/after evidence.
-  - **`perf-full` label (`full` profile):** every pull-request variant with
-    `--counters-runs 2` and S9's laps set (`--laps-scenario S9 --laps-runs 2`,
-    and its `fallback_receive` verdict) in three macOS and three Windows
-    partitions, with no time budget. At most two macOS partitions of any
-    profile run at once, which leaves macOS runners for CI. Adding `perf-full` to a `perf` pull request
-    replaces the running core comparison. Keep the 25-minute core budget, from the run's
-    creation to its last job's finish with queue time included
-    (`scripts/perf-critical-path.py` accounts for it), when you add scenarios or
-    change the workflow: rebalance the partitions from measured per-variant
-    times or shorten the runs, never drop the budget.
-  - **Linux (`perf-full` PR with a base only):** `compare-linux` runs one fixed
-    `Linux before/after comparison (full-software)` job on `ubuntu-latest`,
-    outside the matrices. Use the planned SHAs and head harness with
-    `--require-base --short --runs 2 --scenario S2 S3 S7`: defaults only, timed
-    sets only, no fallback. Require matching Mesa lavapipe (Vulkan on CPU),
-    isolated Xvfb/Openbox at scale 1, main-window focus, workload presentations
-    and settled cleanup. Never run it on a user’s Linux desktop. Check this job's
-    SUCCESS separately: its numbers are informational and `perf-result` does
-    not depend on it. `scripts/perf-critical-path.py` accounts for
-    its queue and finish. No Linux core or release run.
-  - **Release pipeline (`release` profile):** runs only on request, with
-    `gh workflow run perf.yml --ref v<version>`, and may take hours. A pushed
-    tag never starts it, because its jobs hold the macOS runners the release
-    needs. Start it after the release is published, and only when a change needs
-    full-length numbers. It compares the previous release tag with the new one
-    using full-length runs and the shipping release profile: three timed runs a
-    side, S9's laps set, and two counters runs a side only for the variants whose
-    counters a release reads (S1, S1/atlas-retry, S2, S2/flood, S3, S6/rest,
-    S10, S10/sync, S12 and every S13 variant on both platforms, plus
-    S2/spawn, S3/resize and S11/burst on macOS),
-    which each partition's `counters` list passes as `--counters-scenario`.
-    Selecting a counters-only variant (S1/atlas-retry) without the counters set
-    is refused at planning time. Every job must stay under GitHub's 6-hour job
-    limit, so four macOS and four Windows partitions are each sized to about
-    three hours from measured per-variant release times, a partitioning target
-    rather than an enforced bound; rebalance them when you add a release scenario. Put any long or exhaustive perf
-    measurement here, not in a PR profile: S13's release-only wide layouts
-    (`S13/wide-8`, `S13/wide-16`, `S13/wide-32`) report a `Scaling` row that is
-    not a gate; macOS also runs `S3/history`, a flood into budget-filling
-    history, `S3/resize`, twenty window resizes over a flooded history,
-    `S11/burst` against `S11/burst-text`, ten inline PNGs between text against
-    the same text alone, and `S2/spawn`, typing while a tab opens after every
-    tenth character.
+  - **When:** adding the `perf` label starts it and a push does not; for merge
+    evidence on a new head, remove and add the label again. It compares the merge
+    base with the head and must finish within 25 minutes of the run's creation,
+    queue time included (`scripts/perf-critical-path.py` accounts for it). When you
+    add scenarios or change the workflow, rebalance the partitions from measured
+    per-variant times or shorten the runs, never drop the budget.
+  - **Layout:** `scripts/perf-shards.json` lists two macOS and three Windows
+    partitions. One `plan` job resolves the base and head SHAs once and emits both
+    matrices through `scripts/perf_shards.py`, which refuses a layout that breaks
+    a rule. Every comparison job builds both refs itself with `--require-base` and
+    runs them interleaved on its own runner; at most two macOS partitions run at
+    once, which leaves macOS runners for CI. Merge evidence is the
+    `Performance comparison result` job's SUCCESS in the exact eligible run on the
+    exact head, read by run id (`gh run view <run-id>`), never by check name alone
+    as `gh pr checks` reads it; a superseded run never counts.
+  - **Runs:** the reviewed variants (S1, S2, S2/flood, S3, S6/rest, S9, S10/sync,
+    S11, S12, S13, S13/sustained-4, and S2/keys on Windows) with
+    `--short --runs 5 --counters --counters-runs 1` and a release profile without
+    LTO (16 codegen units, the same for both refs). A variant whose `--list` entry declares
+    `run_caps` takes min(requested, cap) runs per side in every set, and its rows
+    read `(runs N of M)`. The counters set runs on the head, and on the base when it
+    declares `perf-counters`. CI compares no other variant of the harness
+    catalogue; those run only when a comparison names them.
   - **Locally:** build and run the functional checks only. The local gate,
     including `macos-perf-smoke` and `windows-perf-smoke`, proves the tooling
     works and asserts no timing.
-  - **Windows:** `perf.yml` runs each profile's Windows partitions on
-    `windows-latest`. That runner has no GPU, so its table measures the
-    software-rendering path (GDI by default; the `wgpu` variants measure wgpu on
-    its software adapter). Numbers for a hardware GPU come from a comparison on
-    an idle Windows host with no user input during the runs, and the PR names
-    that host. The Windows CI smoke checks the tooling, the wgpu presenter and
-    role-exit handling, never timing. The counters set and its tables run on
-    Windows too: under GDI a frame counts as `software_frames`, and the
-    comparison names any run whose frame counts contradict the presenter its
-    `result.json` records.
+  - **Windows:** the partitions run on `windows-latest`. That runner has no GPU, so
+    its table measures the software-rendering path (GDI by default). Numbers for a
+    hardware GPU come from a comparison on an idle Windows host with no user input
+    during the runs, and the PR names that host. The Windows CI smoke checks the tooling, the wgpu presenter and
+    role-exit handling, never timing. Under GDI a frame counts as
+    `software_frames`, and the comparison names any run whose frame counts
+    contradict the presenter its `result.json` records.
 - **Flowcharts and data-flow diagrams in markdown are `mermaid` fenced blocks.**
 
   Hand-drawn ASCII loses alignment across fonts and cannot be edited without

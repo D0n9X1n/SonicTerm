@@ -26,20 +26,47 @@ pub(super) fn plain_ascii(cell: &Cell) -> bool {
 }
 
 /// Codes below this select a plain ASCII cell in a row whose palette starts above them.
-const FIRST_PALETTE_CODE: u8 = 128;
+pub(super) const FIRST_PALETTE_CODE: u8 = 128;
+/// A larger palette would save little over the cells themselves.
+pub(super) const MAX_PALETTE_CELLS: usize = 64;
+/// Room a reused palette may leave unused, so rows of similar text keep one buffer.
+pub(super) const SPARE_PALETTE_CELLS: usize = 8;
 
 /// Each byte selects one exact styled cell. The last code repeats to the logical width.
 /// Private slices keep all indices valid and let every reader borrow the same representatives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackedRow {
-    cells: Vec<Cell>,
-    codes: Vec<u8>,
+    pub(super) cells: Vec<Cell>,
+    pub(super) codes: Vec<u8>,
     // The code of `cells[0]`: zero for a palette of every cell, else FIRST_PALETTE_CODE, below
     // which a code is a plain ASCII character.
-    palette_start: u8,
+    pub(super) palette_start: u8,
+    // What `cells` own for rare attributes. A row is priced when it enters history and again when it
+    // leaves, and reading a whole palette for that would cost more than storing it.
+    pub(super) fat: u32,
 }
 
 impl PackedRow {
+    /// No text and no buffers. A reader needs at least one code, so the caller adds the text.
+    pub(super) fn empty() -> Self {
+        Self { cells: Vec::new(), codes: Vec::new(), palette_start: FIRST_PALETTE_CODE, fat: 0 }
+    }
+
+    /// Forget the row and keep its buffers.
+    pub(super) fn restart(&mut self) {
+        if self.fat == 0 {
+            // When: `fat` is zero, no cell owns anything, so none needs reading to be dropped.
+            // SAFETY: zero is within capacity, and cells without rare attributes own no box that would leak.
+            unsafe { self.cells.set_len(0) };
+        } else {
+            // When: `fat` is not zero, the palette drops what its cells own.
+            self.cells.clear();
+        }
+        self.palette_start = FIRST_PALETTE_CODE;
+        self.fat = 0;
+        self.codes.clear();
+    }
+
     pub(super) fn bytes(&self) -> usize {
         size_of::<Self>() + self.cells.len() * size_of::<Cell>() + self.codes.len()
     }
@@ -65,13 +92,11 @@ impl PackedRow {
                 // When: `spare` holds no Packed row, leave it for the caller and allocate.
                 *spare = other;
                 let codes = Vec::with_capacity(stored);
-                let row = Self { cells: Vec::new(), codes, palette_start: FIRST_PALETTE_CODE };
+                let row = Self { codes, ..Self::empty() };
                 return (Box::new(row), true);
             }
         };
-        row.palette_start = FIRST_PALETTE_CODE;
-        row.cells.clear();
-        row.codes.clear();
+        row.restart();
         let fits = (stored..=stored * 2 + SPARE_CODES).contains(&row.codes.capacity());
         if !fits {
             row.codes = Vec::with_capacity(stored);
@@ -80,7 +105,13 @@ impl PackedRow {
     }
 
     pub(super) fn fat_bytes(&self) -> usize {
-        self.cells.iter().map(cell_fat_bytes).sum()
+        debug_assert_eq!(self.fat as usize, self.cells.iter().map(cell_fat_bytes).sum::<usize>());
+        self.fat as usize
+    }
+
+    /// Read what the palette owns after a change to it.
+    fn recount_fat(&mut self) {
+        self.fat = self.cells.iter().map(cell_fat_bytes).sum::<usize>() as u32;
     }
 
     #[inline]
@@ -94,7 +125,7 @@ impl PackedRow {
 
     fn ascii(cells: &[Cell]) -> Box<Self> {
         let codes = cells.iter().map(|cell| cell.ch as u8).collect();
-        Box::new(Self { cells: Vec::new(), codes, palette_start: FIRST_PALETTE_CODE })
+        Box::new(Self { codes, ..Self::empty() })
     }
 
     /// Encode mostly plain text into this empty row in one pass: its ASCII directly, and each other
@@ -102,10 +133,6 @@ impl PackedRow {
     /// cells out of `cells` bitwise, so on success the caller must overwrite all of `cells` without
     /// dropping them. Returns whether the palette needed a new buffer; on `None` it moved nothing.
     fn take_text(&mut self, cells: &[Cell], plain_until: usize) -> Option<bool> {
-        // A larger palette would save little over the cells themselves.
-        const MAX_PALETTE_CELLS: usize = 64;
-        // Room a reused palette may leave unused, so rows of similar text keep one buffer.
-        const SPARE_PALETTE_CELLS: usize = 8;
         let (plain, rest) = cells.split_at(plain_until.min(cells.len()));
         self.codes.extend(plain.iter().map(|cell| cell.ch as u8));
         self.codes.extend(rest.iter().map(|cell| cell.ch as u8));
@@ -144,18 +171,39 @@ impl PackedRow {
             // When: `saved` cannot pay for the header and codes, the cells themselves are smaller.
             return None;
         }
+        let allocates = self.reserve_palette(count);
+        self.cells.extend(columns[..count].iter().map(|&column| {
+            // SAFETY: each column is within `rest` and listed once, and the caller overwrites it without a
+            // drop, so the box it may own has one owner.
+            unsafe { std::ptr::read(&rest[usize::from(column)]) }
+        }));
+        self.recount_fat();
+        Some(allocates)
+    }
+
+    /// Make room for `count` palette cells in this empty row. Returns whether it allocated.
+    fn reserve_palette(&mut self, count: usize) -> bool {
         if self.cells.capacity() > count * 2 + SPARE_PALETTE_CELLS {
             // The evicted row's palette is far larger, and history would hold it for this whole row.
             self.cells = Vec::new();
         }
         let allocates = self.cells.capacity() < count;
         self.cells.reserve_exact(count);
-        self.cells.extend(columns[..count].iter().map(|&column| {
-            // SAFETY: each column is within `rest` and listed once, and the caller overwrites it without a
-            // drop, so the box it may own has one owner.
-            unsafe { std::ptr::read(&rest[usize::from(column)]) }
-        }));
-        Some(allocates)
+        allocates
+    }
+
+    /// Copy this text row into `spare`'s buffers when they fit, moving its palette. Returns whether
+    /// it allocated.
+    pub(super) fn copy_for_history(
+        &mut self,
+        spare: &mut Option<LineStorage>,
+    ) -> (Box<Self>, bool) {
+        let (mut copy, allocated) = Self::reuse(spare, self.codes.len());
+        copy.codes.extend_from_slice(&self.codes);
+        let palette_allocated = copy.reserve_palette(self.cells.len());
+        copy.cells.append(&mut self.cells);
+        copy.fat = std::mem::take(&mut self.fat);
+        (copy, allocated || palette_allocated)
     }
 
     /// Price the exact payload on the stack. Full equality, including prompt provenance,
@@ -203,7 +251,9 @@ impl PackedRow {
         for &column in &representatives[..unique] {
             cells.push(std::mem::take(&mut input[column]));
         }
-        Some(Box::new(Self { cells, codes, palette_start: 0 }))
+        let mut row = Box::new(Self { cells, codes, palette_start: 0, fat: 0 });
+        row.recount_fat();
+        Some(row)
     }
 
     /// Clip codes first and discard unreachable representatives, including removed links.
@@ -254,6 +304,7 @@ impl PackedRow {
         }
         self.codes = codes;
         self.cells = cells;
+        self.recount_fat();
     }
 
     /// A matching pad extends the implicit tail. A different pad makes the old tail explicit
@@ -281,6 +332,7 @@ impl PackedRow {
                     None => {
                         self.cells.reserve_exact(1);
                         self.cells.push(fill.clone());
+                        self.fat += cell_fat_bytes(fill) as u32;
                         self.cells.len() - 1
                     }
                 }

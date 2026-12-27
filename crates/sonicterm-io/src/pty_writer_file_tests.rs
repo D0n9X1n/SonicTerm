@@ -33,7 +33,7 @@ impl RawPtyFixture {
     fn open() -> Self {
         use std::os::unix::fs::OpenOptionsExt;
 
-        let pair = native_pty_system()
+        let pair = portable_pty::native_pty_system()
             .openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })
             .expect("open a real pty pair");
         let tty_name = pair.master.tty_name().expect("master exposes its tty path");
@@ -236,7 +236,7 @@ fn require_writer_exited(thread: &mut PtyIoThread) {
 #[cfg(unix)]
 fn writer_teardown_residue(mode: TeardownMode) -> Vec<u8> {
     let mut fixture = RawPtyFixture::open();
-    let production_writer = pty_writer(fixture.master()).expect("production writer factory");
+    let production_writer = pty_writer(fixture.master()).expect("production writer factory").writer;
     let faults = Arc::new(InjectedWriterFaults::default());
     let writer: Box<dyn Write + Send> =
         Box::new(FaultInjectingWriter { inner: production_writer, faults: faults.clone() });

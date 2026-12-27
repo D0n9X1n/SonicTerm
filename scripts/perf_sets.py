@@ -50,15 +50,6 @@ class DisplayReference:
     """
 
     monitor: dict | None = None
-    linux_identity: dict | None = None
-
-    def linux_difference(self, result: dict, renderer: dict, icd: str) -> str | None:
-        """Bind all Linux sets to one display and software renderer, excluding per-process IDs."""
-        identity = dict(display=result["linux"]["window"]["display"], monitor=result["monitor"],
-                        presenter=result["presenter"], renderer=renderer_identity(renderer), icd=icd)
-        if self.linux_identity is None:
-            self.linux_identity = identity
-        return next((key for key in identity if identity[key] != self.linux_identity[key]), None)
 
     def learn(self, measured: Mapping | None) -> None:
         """Adopt a passing run's display, filling in only the fields the reference did not know yet."""
@@ -149,9 +140,16 @@ def grid_text(size: tuple[int, int] | None) -> str:
     return "unknown" if size is None else f"{size[0]}x{size[1]}"
 
 
-def renderer_identity(renderer: Mapping | None) -> dict | None:
-    """The adapter fields a pair must share; whether the adapter was selected or reused is not identity."""
-    return None if renderer is None else {key: value for key, value in renderer.items() if key != "event"}
+def renderer_identity(renderer: Mapping | None, presenter: Mapping | None = None) -> dict | None:
+    """The adapter fields a pair must share; whether the adapter was selected or reused is not identity.
+
+    A run that presented through Windows GDI drew on the CPU, so the adapter it opened, if any, drew
+    nothing. Two builds may open different ones, and only the software classification must match."""
+    if renderer is None:
+        return None
+    if isinstance(presenter, Mapping) and presenter.get("windows_gdi") is True:
+        return {"software_rendering": renderer.get("software_rendering")}
+    return {key: value for key, value in renderer.items() if key != "event"}
 
 
 def run_set(label: str, plans: Mapping[str, perf_outcomes.RunPlan], base_blocked: str | None, runs: int,
@@ -164,7 +162,7 @@ def run_set(label: str, plans: Mapping[str, perf_outcomes.RunPlan], base_blocked
     `display`, the comparison's reference, in any field both reported: name, refresh rate or
     scale. Only a field a run did not report goes unchecked. On Windows, where the window opens at
     whatever grid its display allows, an adapter or presenter that differs from the first valid
-    run's makes the pair invalid too. A base that cannot build or run is
+    run's makes the pair invalid too; under GDI, which reads no adapter, only its kind counts. A base that cannot build or run is
     `blocked` and the head still runs; a head that cannot is blocked, and one that exhausts
     its retries fails.
 
@@ -210,8 +208,8 @@ def run_set(label: str, plans: Mapping[str, perf_outcomes.RunPlan], base_blocked
         if kind == "valid":
             grid = (outcome.result or {}).get("grid")
             measured = display_of(outcome.result)
-            renderer = renderer_identity(outcome.renderer)
             presenter = (outcome.result or {}).get("presenter")
+            renderer = renderer_identity(outcome.renderer, presenter)
             if reference_grid is not None and grid != reference_grid:
                 kind, why = "grid", [f"grid {grid} differs from the pair's {reference_grid}"]
             elif (measured is not None and display.monitor is not None
@@ -224,9 +222,6 @@ def run_set(label: str, plans: Mapping[str, perf_outcomes.RunPlan], base_blocked
                                          f"{perf_font_diagnostics.describe_renderer(reference_renderer)}"]
             elif presenter is not None and reference_presenter is not None and presenter != reference_presenter:
                 kind, why = "presenter", [f"presenter {presenter} differs from the pair's {reference_presenter}"]
-            elif outcome.platform == "linux" and (difference := display.linux_difference(
-                    outcome.result, outcome.renderer, outcome.linux_icd)):
-                kind, why = "display", [f"Linux {difference} differs from the comparison's first accepted run"]
             else:
                 # Only a run that passed every check sets the grid, adapter and presenter or teaches the display.
                 if reference_grid is None:

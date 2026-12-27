@@ -53,6 +53,10 @@ pub struct Cluster {
 mod line_packed;
 pub use line_packed::PackedRow;
 
+#[path = "line_text.rs"]
+mod line_text;
+pub(crate) use line_text::{character_columns, RowBuffers, TextRun};
+
 #[path = "line_tail.rs"]
 mod line_tail;
 use line_tail::{uniform_before, StampedStorage};

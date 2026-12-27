@@ -129,8 +129,20 @@ pub fn device_descriptor_for(
         DeviceMemoryPolicy::MemoryUsage => wgpu::MemoryHints::MemoryUsage,
         DeviceMemoryPolicy::Performance => wgpu::MemoryHints::Performance,
     };
-    DeviceDescriptor { memory_hints, required_features, ..DeviceDescriptor::default() }
+    let required_limits =
+        wgpu::Limits { max_non_sampler_bindings: MAX_LIVE_BINDINGS, ..wgpu::Limits::default() };
+    DeviceDescriptor {
+        memory_hints,
+        required_features,
+        required_limits,
+        ..DeviceDescriptor::default()
+    }
 }
+
+/// Bindings that may live at once on one device. Direct3D 12 reserves a descriptor for each when the
+/// device is created, and wgpu's default of a million commits tens of megabytes. A window keeps a few
+/// bind groups and an upload adds one for as long as it is in flight.
+const MAX_LIVE_BINDINGS: u32 = 16_384;
 
 /// Aggregate allocator usage without retaining allocation labels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

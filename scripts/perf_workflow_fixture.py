@@ -10,23 +10,20 @@ from pathlib import Path
 # --- perf.yml as a job graph: a YAML reader, an `if:` evaluator and a run simulator ---------------
 
 PERF_WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "perf.yml"
-# The harness's scenario catalogue, the source `--list` prints; every variant a profile names must be in it.
+# The harness's scenario catalogue, the source `--list` prints; every variant a partition names must be in it.
 SCENARIO_CATALOGUE = (Path(__file__).resolve().parent.parent / "crates" / "sonicterm-app" / "examples"
                       / "perf_scenarios" / "scenarios.rs")
-# The plan's and the result's eligibility: a manual run, or the `perf` or `perf-full` label being added.
-ELIGIBILITY = ("github.event_name == 'workflow_dispatch' || github.event.label.name == 'perf' || "
-               "github.event.label.name == 'perf-full'")
-PERF_JOBS = ("plan", "compare-macos", "compare-windows", "compare-linux", "perf-result")
-# Only these matrix jobs feed the aggregate; the fixed Linux comparison reports independently.
+# The plan's and the result's eligibility: the `perf` label being added.
+ELIGIBILITY = "github.event.label.name == 'perf'"
+PERF_JOBS = ("plan", "compare-macos", "compare-windows", "perf-result")
 COMPARISON_JOBS = ("compare-macos", "compare-windows")
 # Each comparison job's platform, its fixed runner and the plan output its matrix reads.
 COMPARISON_PLATFORMS = {"compare-macos": "macOS", "compare-windows": "Windows"}
 COMPARISON_RUNNERS = {"compare-macos": "macos-15", "compare-windows": "windows-latest"}
 COMPARISON_OUTPUTS = {"compare-macos": "macos", "compare-windows": "windows"}
 PLAN_NAME = "Plan the comparison"
-REF_STEP = "Choose the refs and the run length"
-PARTITION_STEP = "Choose the profile and its partitions"
-PROFILE_STEP = "Relax the release profile for a pull request"
+REF_STEP = "Choose the refs"
+PARTITION_STEP = "List the partitions"
 COMPARE_STEP = "Compare the base and the head"
 SUMMARY_STEP = "Publish the table in the job summary"
 EVIDENCE_STEP = "Upload the comparison evidence"
@@ -34,58 +31,19 @@ RESULT_STEP = "Require every comparison job to succeed"
 RESULT_NAME = "Performance comparison result"
 RESULT_NOT_RUN = "Performance comparison result (not run)"
 JOB_RESULTS = ("success", "failure", "cancelled", "skipped", "")
-# Variants only one platform measures. The Windows runner presents in software, where the cursor never glides,
-# and kitty graphics do not pass through ConPTY there; S11/gdi and S11/wgpu are Windows' presenter controls,
-# and S2/keys posts Windows key messages. The
-# other macOS-only variants are release-only workloads the Windows partitions never ran.
-PLATFORM_ONLY = {"S2/glide": "macOS", "S11/kitty-placeholders": "macOS", "S2/spawn": "macOS",
-                 "S3/history": "macOS", "S3/resize": "macOS", "S11/burst": "macOS", "S11/burst-text": "macOS",
-                 "S2/keys": "Windows", "S11/gdi": "Windows", "S11/wgpu": "Windows"}
-# Variants only a release tag measures: full-length workloads a pull request's budget cannot hold.
-RELEASE_ONLY = ("S2/spawn", "S3/history", "S3/resize", "S11/burst", "S11/burst-text", "S13/wide-8", "S13/wide-16",
-                "S13/wide-32")
-# Catalogue variants no profile compares: the Windows smoke's presenter and role-exit cases, and S5's presenter runs.
-NOT_COMPARED = ("S1/gdi", "S1/wgpu", "S1/role-exit", "S5/gdi", "S5/wgpu")
-# The pull-request core set, as reviewed: the variants the PR default must keep measuring.
-CORE_VARIANTS = ("S1/default", "S2/default", "S2/flood", "S2/keys", "S3/default", "S6/rest", "S9/default", "S10/sync",
-                 "S11/default", "S12/default", "S13/default", "S13/sustained-4")
-# The variants a release runs the counters set for, where a platform measures them: the counters-derived figures a
-# release reads include pane creation, resize holds and burst image decoding on macOS.
-# S11/burst-text is a timed control only; S9 also runs its laps set.
-RELEASE_COUNTERS = ("S1/default", "S1/atlas-retry", "S2/default", "S2/flood", "S2/spawn", "S3/default", "S3/resize",
-                    "S6/rest", "S10/default", "S10/sync", "S11/burst", "S12/default", "S13/default", "S13/sustained-4",
-                    "S13/wide-8", "S13/wide-16", "S13/wide-32")
+# Variants only one platform measures: S2/keys posts Windows key messages.
+PLATFORM_ONLY = {"S2/keys": "Windows"}
 # Variants one report reads together, so each group shares a partition: S13's contention verdict reads both two-
-# and four-pane runs, its scaling rule all three wide layouts, and S11/burst is read against S11/burst-text.
-SHARED_PARTITION = (("S13/default", "S13/sustained-4"), ("S13/wide-8", "S13/wide-16", "S13/wide-32"),
-                    ("S11/burst", "S11/burst-text"))
+# and four-pane runs.
+SHARED_PARTITION = (("S13/default", "S13/sustained-4"),)
 
 FAKE_GIT = """#!/usr/bin/env bash
-# Answers the ref step's Git calls for one mode: previous, first, root, broken or unreadable for a manual run; a pull
-# request's fetch and merge-base in every mode.
-mode=$FAKE_GIT_MODE
+# Answers the ref step's Git calls; in `broken` mode the merge base cannot be found.
 case "$1" in
   fetch) exit 0 ;;
-  merge-base) echo merge-base-commit ;;
-  rev-list)
-    # `rev-list --parents -n 1 <sha>` prints the commit, then its parents.
-    case "$mode" in
-      root) echo tag-commit ;;
-      unreadable) echo "fatal: unable to read commit object" >&2; exit 128 ;;
-      *) echo "tag-commit parent-commit" ;;
-    esac ;;
-  rev-parse)
-    if [[ "$*" == *"{commit}"* ]]; then echo base-commit; exit 0; fi
-    if [ "$mode" = root ]; then exit 1; fi
-    if [ "$mode" = unreadable ]; then echo "fatal: unable to read commit object" >&2; exit 128; fi
-    echo parent-commit ;;
-  tag)
-    case "$mode" in
-      previous) echo v1.3.8 ;;
-      broken) echo "fatal: unable to read tree: object missing" >&2; exit 128 ;;
-    esac ;;
-  describe)
-    if [ "$mode" = previous ]; then echo v1.3.8; else echo "fatal: No names found" >&2; exit 128; fi ;;
+  merge-base)
+    if [ "$FAKE_GIT_MODE" = broken ]; then echo "fatal: no merge base" >&2; exit 1; fi
+    echo merge-base-commit ;;
   *) echo "unexpected git $*" >&2; exit 2 ;;
 esac
 """
@@ -100,13 +58,6 @@ def pull_request_github(action, labels, label=None, run_id="70"):
         event["label"] = {"name": label}
     return {"github": {"event_name": "pull_request", "event": event, "run_id": run_id, "ref_name": "1575/merge",
                        "run_attempt": "1", "sha": "merge-commit", "workspace": "/w"}}
-
-
-def manual_github(run_id="71"):
-    """The context of a manual run on a release tag."""
-    return {"github": {"event_name": "workflow_dispatch", "event": {}, "run_id": run_id, "ref_name": "v1.4.0",
-                       "ref": "refs/tags/v1.4.0",
-                       "run_attempt": "1", "sha": "tag-commit", "workspace": "/w"}}
 
 
 _CATALOGUE_ENTRY = re.compile(r'spec\(\s*"(?P<id>S[0-9]+)",\s*"[^"]*",\s*&\[(?P<variants>[^\]]*)\]', re.S)

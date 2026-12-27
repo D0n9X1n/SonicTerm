@@ -39,19 +39,27 @@ pub(super) async fn negotiate_device(
     surface: &wgpu::Surface<'_>,
 ) -> Result<NegotiatedDevice> {
     let timing = InitTiming::begin("request_adapter");
-    let adapter_result = instance
-        .request_adapter(&RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: Some(surface),
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        })
-        .await;
+    let options = RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface: Some(surface),
+        force_fallback_adapter: false,
+        apply_limit_buckets: false,
+    };
+    let adapter_result = match cpu_device::cpu_adapter(instance).await {
+        Some(adapter) => Ok(adapter),
+        None => instance.request_adapter(&options).await,
+    };
     InitTiming::finish(
         timing,
         if adapter_result.is_ok() { InitOutcome::Ok } else { InitOutcome::Error },
     );
     let adapter = adapter_result.map_err(|e| anyhow!("no suitable GPU adapter: {e}"))?;
+    open_device(adapter).await
+}
+
+/// Open a device on `adapter` with the features and memory policy its kind gets, and install the
+/// error handlers before any work reaches it.
+pub(super) async fn open_device(adapter: wgpu::Adapter) -> Result<NegotiatedDevice> {
     let info = adapter.get_info();
     let software_rendering = detect_software_rendering(&info);
     let device_memory_policy = device_memory_policy_from(software_rendering);
@@ -64,7 +72,11 @@ pub(super) async fn negotiate_device(
         device_memory_policy = ?device_memory_policy,
         "wgpu adapter selected"
     );
-    if software_rendering {
+    let cpu_draws = cpu_device::is_cpu_adapter(&adapter);
+    if cpu_draws {
+        tracing::info!("No hardware GPU — windows are drawn by the CPU, without a graphics device");
+    } else if software_rendering {
+        // When: software_rendering holds with a real device, wgpu draws on the CPU.
         tracing::warn!(
             adapter = %info.name,
             "No hardware GPU — wgpu fell back to a software rasterizer (CPU). \
@@ -118,11 +130,15 @@ const _: fn() = || {
 
 impl ContextRequest {
     /// Prepare one startup surface on its window's event-loop thread without requesting a device.
-    pub fn startup(window: Arc<Window>, event_loop: &ActiveEventLoop) -> Result<Self> {
+    pub fn startup(
+        window: Arc<Window>,
+        event_loop: &ActiveEventLoop,
+        mode: SoftwareRenderMode,
+    ) -> Result<Self> {
         let span = tracing::debug_span!(target: "render_timing", "startup_prepare", window_id = ?window.id());
         let _entered = span.enter();
         let timing = InitTiming::begin("instance_new");
-        let instance = new_instance(event_loop);
+        let instance = new_instance(event_loop, mode);
         InitTiming::finish(timing, InitOutcome::Returned);
         let timing = InitTiming::begin("create_surface");
         let result = instance.create_surface(window.clone());
@@ -358,13 +374,17 @@ impl GpuSharedContext {
 impl GpuRenderer {
     /// Build the owned request for a new GPU context on the event-loop thread: an
     /// unconfigured surface for this renderer's window on a new instance configured
-    /// like startup's. It issues no device work.
+    /// like startup's for software `mode`. It issues no device work.
     ///
     /// # Errors
     ///
     /// Returns an error when the new instance cannot create a surface for the window.
-    pub fn recovery_request(&self, event_loop: &ActiveEventLoop) -> Result<ContextRequest> {
-        let surface = self.candidate_surface(&new_instance(event_loop))?;
+    pub fn recovery_request(
+        &self,
+        event_loop: &ActiveEventLoop,
+        mode: SoftwareRenderMode,
+    ) -> Result<ContextRequest> {
+        let surface = self.candidate_surface(&new_instance(event_loop, mode))?;
         Ok(ContextRequest { surface })
     }
 

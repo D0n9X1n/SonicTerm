@@ -21,6 +21,17 @@ pub(super) fn destination_available_inner_size(
     winit::dpi::PhysicalSize::new(u32::MAX, u32::MAX)
 }
 
+/// The most a window's content can take before any window exists, logical px. On Linux a window
+/// manager may tile the window, so no size is certain.
+pub(in crate::app) fn opening_area(
+    _monitor: &winit::monitor::MonitorHandle,
+) -> Option<winit::dpi::LogicalSize<f64>> {
+    #[cfg(target_os = "macos")]
+    return titlebar::main_screen_content();
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
 /// The largest inner size `window` can open at: the part of its screen free of the menu bar and
 /// the Dock, less the window's own frame.
 #[cfg(target_os = "macos")]

@@ -132,7 +132,7 @@ fn request_failure_keeps_the_surface_and_formats_only_the_error() {
 #[test]
 fn startup_request_prepares_surface_without_device_negotiation() {
     let startup = method("startup");
-    assert_eq!(startup.matches("new_instance(event_loop)").count(), 1);
+    assert_eq!(startup.matches("new_instance(event_loop, mode)").count(), 1);
     assert_eq!(startup.matches("instance.create_surface(").count(), 1);
     for forbidden in
         ["negotiate_device", "request_adapter", "request_device", "block_on", ".configure("]

@@ -798,12 +798,8 @@ from perf_driver import (
     prepare_trees,
     build_sides,
     _compare,
-    PREVIOUS_RELEASE_TIMEOUT_S,
 )
 from perf_cli import (
-    previous_release,
-    check_previous_release,
-    previous_release_main,
     compare_main,
     positive_int,
 )

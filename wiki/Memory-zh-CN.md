@@ -91,6 +91,11 @@
 每个视口行槽把显示行的 46 位内容戳和一个脏位合存在一个 64 位整数中。脏位和单独保存的 64 位脏戳
 都对应相同索引的实时行，即使该行不在视口内。软换行标记仍保存在共享行上。
 
+有历史的屏幕上，最底行的普通文本不会先写成单元格。该行一开始就是打包文本，写在一个能容纳整行的缓冲中；一旦出现其他内容（样式、链接、
+对宽字符的编辑，或显示视图需要自己的副本），就转换为单元格。历史得到该文本的精确副本，其存储与计费方式与打包相同的单元格一致，因此程序如何拆分输出
+不会改变保留的历史行数。该缓冲随后用于下一行。取显示视图时，或历史超出预算时，会先把仍以这种方式保存的可见行像其他行一样打包，
+因此视图不会占住多余的空间，预算统计的字节也相同。
+
 未被视图引用的行滚入历史时会压缩，并采用下列形式中第一个适用的：
 
 - **打包文本。**该行首尾都使用默认颜色且没有属性，内容以普通文本为主。每个存储列占一个字节。小于 128 的
@@ -413,7 +418,7 @@ worker 线程最多一个，以 `live_fg_probe_workers` 报告。
 因此写入旁路文件期间，进程持有提取的缓冲区、App 的替换缓冲区和一个 64 KiB 写入缓冲区，不复制任何记录。
 
 渲染器的保留量不计入任何账本所有者。空闲图像图集被释放时，渲染器的
-`retained_amounts().image_atlas` 立即从 16 MiB 降到 4 B；聚合的 `renderer_total_bytes` 在下一次
+`retained_amounts().image_atlas` 立即从当时的占用（macOS 上为 16 MiB，其他平台为 1 到 16 MiB）降到 4 B；聚合的 `renderer_total_bytes` 在下一次
 内存采样（每 30 秒一次）时显示这一下降，每个窗格的 `InlineMediaRetained` 计费保持不变。
 
 字体文件不是被统计的类别。普通字体从磁盘流式读取，不会被整份保留。带有 `SVG `、`COLR` 或
@@ -556,6 +561,10 @@ allocator_largest_block_bytes
 设备 8 MiB / 主机 4 MiB。这些只是放置与块大小提示，不是分配上限；
 更大的资源仍可分配。
 
+Direct3D 12 在创建设备时，会为该设备可能拥有的每个绑定预留一个描述符。SonicTerm 只请求 16,384 个（在软件光栅器上为 1 MiB），
+而不是 wgpu 默认的一百万个。在没有 GPU 的 Windows 主机上，由 CPU 绘制的窗口完全不打开图形设备，见
+[渲染模式](Rendering-Modes-zh-CN)。
+
 ### 内存占用报告
 
 命令面板中的 **内存占用** 命令（`show_memory_usage`，默认未绑定）会打开报告窗口；
@@ -634,7 +643,8 @@ Windows 读取一份全系统进程快照（查找父进程需要它），每个
 25% 的最小尺寸。没有这种尺寸、发生过淘汰或仍有待上传内容时不再收缩。收缩会丢弃所有 CPU 图块，
 并替换 GPU 呈现器的纹理。下一帧只光栅化它显示的字形。在 macOS 上，
 1 MiB 及以上的图集缓冲是匿名内存映射，图集增长或收缩时即解除映射，因为系统分配器会让已释放大块的页
-仍以 "Malloc Large (empty)" 计入占用。图集重试或
+仍以 "Malloc Large (empty)" 计入占用。在其他平台上，该缓冲开始时最多 1 MiB，图块到达靠后的行时再以 1 MiB 为步长加长，
+因为 Windows 在建立缓冲时就把整个缓冲计入进程。图集重试或
 某次增长的计时仍待处理时保留图集，也从不向起始尺寸增长。裁剪保留待处理的图集重试及其淘汰状态、
 Windows 软件帧和预编辑组合内容。拒绝该工作的设备不发生任何变化。下一帧是完整的首帧，其余内容按正常
 路径重新增长；恢复可见会清除裁剪标记。
@@ -716,14 +726,13 @@ macOS 与 Linux 报告常驻字节数和线程数。Windows 报告工作集、�
 
 ```sh
 python3 -I -B - <<'PY'
-import sys
+import json, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path('scripts').resolve()))
 from perf_memory import footprint_recovery
-from perf_pane_driver import read_object
 
-trace = read_object(Path('target.json'))
+trace = json.loads(Path('target.json').read_text(encoding='utf-8'))
 print(footprint_recovery(trace, expected_pid=4321, expected_start="1700000000.000042",
                          workload_start_ms=130000, workload_end_ms=160000))
 PY
@@ -762,12 +771,11 @@ PY
 
 ```sh
 python3 -I -B - <<'PY'
-import sys
+import json, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path('scripts').resolve()))
 from perf_memory import marginal_footprint
-from perf_pane_driver import read_object
 
 smaller = dict(expected_pid=4321, expected_start="1700000000.000042", pane_count=2,
                workload_start_ms=130000, workload_end_ms=160000, window_count=1, trial=1,
@@ -775,8 +783,8 @@ smaller = dict(expected_pid=4321, expected_start="1700000000.000042", pane_count
 larger = dict(expected_pid=5432, expected_start="1700000500.000043", pane_count=4,
               workload_start_ms=130000, workload_end_ms=160000, window_count=1, trial=1,
               revision="a" * 40, runner="mac-host", workload="typing", config="fixed-grid", attested=True)
-print(marginal_footprint(read_object(Path('two.json')), read_object(Path('four.json')),
-                         smaller=smaller, larger=larger))
+two, four = (json.loads(Path(name).read_text(encoding='utf-8')) for name in ('two.json', 'four.json'))
+print(marginal_footprint(two, four, smaller=smaller, larger=larger))
 PY
 ```
 

@@ -263,12 +263,10 @@ class SmokeTests(unittest.TestCase):
                     perf.shutil.rmtree(evidence)
 
     def test_a_host_that_cannot_run_the_smoke_is_blocked(self):
-        # Linux supports comparisons only, including for callers bypassing the CLI parser.
-        with mock.patch.object(perf.sys, "platform", "linux"), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(perf_smoke.smoke_main({}, lambda evidence: self.fail("ran")), 2)
-            self.assertEqual(perf_smoke.smoke_main(), 2)
-        with mock.patch.object(perf.sys, "platform", "freebsd"), contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(perf_smoke.smoke_main({}, lambda evidence: self.fail("ran")), 3)
+        for platform_name in ("linux", "freebsd"):
+            with self.subTest(platform=platform_name), mock.patch.object(perf.sys, "platform", platform_name), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(perf_smoke.smoke_main({}, lambda evidence: self.fail("ran")), 3)
 
     def test_gate_problem_ignores_leader_watches_on_windows(self):
         # On Windows the gate's job owns every process, so no process-group id needs to stay reserved.

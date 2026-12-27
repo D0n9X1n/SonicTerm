@@ -1,4 +1,4 @@
-//! Validate and retain the executable-adjacent Windows console runtime before portable-pty initializes.
+//! Validate and retain the executable-adjacent Windows console runtime, and look up its calls.
 
 use std::{
     fs::{File, OpenOptions},
@@ -10,16 +10,19 @@ use std::{
 
 use anyhow::{bail, ensure, Context, Result};
 use windows::{
-    core::{s, HSTRING, PCSTR},
+    core::{s, w, HRESULT, HSTRING, PCSTR},
     Win32::{
-        Foundation::{FreeLibrary, HMODULE},
+        Foundation::{FreeLibrary, HANDLE, HMODULE},
         Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE},
         Storage::FileSystem::{
             FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
         },
-        System::LibraryLoader::{
-            GetModuleFileNameW, GetModuleHandleW, GetProcAddress, LoadLibraryExW,
-            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
+        System::{
+            Console::{COORD, HPCON},
+            LibraryLoader::{
+                GetModuleFileNameW, GetModuleHandleW, GetProcAddress, LoadLibraryExW, LoadLibraryW,
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
+            },
         },
     },
 };
@@ -32,15 +35,26 @@ const HOST_SIZE: u64 = 1_089_376;
 const DLL_SHA256: &str = "feeef341d891643c62d30b6b07800bc70f0bc148f44cb8c3bee84aa557ae805a";
 const HOST_SHA256: &str = "3d66b23d0a71bb8eed2b77edc8b9df9bf54ce6c8fb74c863a30e760997f80586";
 
-/// Handles prevent replacement of the verified pair for as long as portable-pty may call its cached exports.
+/// The console calls, all from one module that stays loaded.
+pub(crate) struct ConsoleApi {
+    /// Open a pseudoconsole of a size over an input and an output pipe.
+    pub(crate) create: unsafe extern "system" fn(COORD, HANDLE, HANDLE, u32, *mut HPCON) -> HRESULT,
+    /// Change a pseudoconsole's size.
+    pub(crate) resize: unsafe extern "system" fn(HPCON, COORD) -> HRESULT,
+    /// Close a pseudoconsole.
+    pub(crate) close: unsafe extern "system" fn(HPCON),
+}
+
+/// Handles prevent replacement of the verified pair for as long as its exports may be called.
 struct Runtime {
     _directory: File,
     _library_file: File,
     _host_file: File,
-    _module: usize,
+    module: usize,
 }
 
 static RUNTIME: OnceLock<Result<Option<Runtime>, String>> = OnceLock::new();
+static CONSOLE_API: OnceLock<Result<ConsoleApi, String>> = OnceLock::new();
 
 /// Prepare the pinned private runtime once, or preserve development discovery when no package is present.
 pub(crate) fn ensure_ready() -> Result<()> {
@@ -49,6 +63,68 @@ pub(crate) fn ensure_ready() -> Result<()> {
         Ok(_) => Ok(()),
         Err(reason) => bail!("Windows console runtime initialization failed: {reason}"),
     }
+}
+
+/// The console calls of the verified runtime. A source build without one takes a `conpty.dll` on the
+/// library search path, else the system's own.
+pub(crate) fn console_api() -> Result<&'static ConsoleApi> {
+    ensure_ready()?;
+    let api = CONSOLE_API.get_or_init(|| {
+        let packaged = RUNTIME.get().and_then(|state| state.as_ref().ok()?.as_ref());
+        let found = match packaged {
+            Some(runtime) => find_console_api(HMODULE(runtime.module as *mut _)),
+            None => discover_console_api(),
+        };
+        found.map_err(|error| format!("{error:#}"))
+    });
+    match api {
+        Ok(api) => Ok(api),
+        Err(reason) => bail!("Windows console calls are unavailable: {reason}"),
+    }
+}
+
+fn discover_console_api() -> Result<ConsoleApi> {
+    let beside =
+        // SAFETY: the name is a static NUL-terminated string, and the module is never freed.
+        unsafe { LoadLibraryW(w!("conpty.dll")) }.ok();
+    if let Some(api) = beside.and_then(|module| find_console_api(module).ok()) {
+        // When: beside holds every call of find_console_api, a developer's own console host is used.
+        return Ok(api);
+    }
+    let system =
+        // SAFETY: kernel32 is loaded in every process and stays loaded.
+        unsafe { GetModuleHandleW(w!("kernel32.dll")) }?;
+    find_console_api(system).context("Windows 10 October 2018 or newer is required")
+}
+
+/// The calls of `module`, which must stay loaded for the life of the process.
+fn find_console_api(module: HMODULE) -> Result<ConsoleApi> {
+    let find = |name: PCSTR| {
+        // SAFETY: `module` is loaded, and `name` is a static NUL-terminated string.
+        unsafe { GetProcAddress(module, name) }.context("a console call is missing")
+    };
+    let create = find(s!("CreatePseudoConsole"))?;
+    let resize = find(s!("ResizePseudoConsole"))?;
+    let close = find(s!("ClosePseudoConsole"))?;
+    let api =
+        // SAFETY: these are the documented signatures of the three exports just found by name.
+        unsafe {
+        ConsoleApi {
+            create: std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                unsafe extern "system" fn(COORD, HANDLE, HANDLE, u32, *mut HPCON) -> HRESULT,
+            >(create),
+            resize: std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                unsafe extern "system" fn(HPCON, COORD) -> HRESULT,
+            >(resize),
+            close: std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                unsafe extern "system" fn(HPCON),
+            >(close),
+        }
+    };
+    Ok(api)
 }
 
 fn initialize() -> Result<Option<Runtime>> {
@@ -91,7 +167,7 @@ fn initialize() -> Result<Option<Runtime>> {
         _directory: directory_handle,
         _library_file: library_file,
         _host_file: host_file,
-        _module: module.0 as usize,
+        module: module.0 as usize,
     }))
 }
 
@@ -100,7 +176,7 @@ fn ensure_no_foreign_module(module_name: &HSTRING, expected_path: &Path) -> Resu
     let previous =
         // SAFETY: module_name is a live NUL-terminated wide string; this call only queries an existing module.
         unsafe { GetModuleHandleW(module_name) }.ok();
-    // A module already loaded by name would be reused by portable-pty, so it must be this exact file.
+    // Another library in this process may look the module up by name, so it must be this exact file.
     if let Some(previous) = previous {
         ensure!(
             module_path(previous)? == expected_path,

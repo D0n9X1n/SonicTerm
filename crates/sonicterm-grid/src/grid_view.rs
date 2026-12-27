@@ -188,8 +188,9 @@ impl Grid {
                 let slot = &mut self.visible[index];
                 // A published row can enter history still pinned, or survive a console repaint.
                 // A batch may end before the line feed. Never detach an existing reader to save space.
-                if pack_text {
-                    if let Some(line) = slot.unique() {
+                if let Some(line) = slot.unique() {
+                    line.settle_text(&mut self.row_buffers);
+                    if pack_text {
                         line.pack_display_text();
                     }
                 }
@@ -398,6 +399,9 @@ impl Grid {
             } else {
                 // When: index names a live row, trim only its unique storage, never copy a pinned row.
                 let live = first + index - self.scrollback_len();
+                if let Some(line) = self.visible[live].unique() {
+                    line.settle_text(&mut self.row_buffers);
+                }
                 self.visible[live].compact_for_view();
             }
             *stamp = self.row_content_seq_at_abs(absolute)?;

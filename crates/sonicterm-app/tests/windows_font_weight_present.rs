@@ -175,7 +175,7 @@ impl Probe {
             Phase::Setup => {
                 self.renderer_baseline = Some(sonicterm_gpu::core::live_renderer_count());
                 let request = timed_setup(window.id(), scale, "startup_prepare", || {
-                    ContextRequest::startup(window.clone(), active)
+                    ContextRequest::startup(window.clone(), active, SoftwareRenderMode::Off)
                 })
                 .map_err(|error| error.to_string())?;
                 let hold = if !self.held_verified {

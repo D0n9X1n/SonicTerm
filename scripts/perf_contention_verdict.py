@@ -31,7 +31,7 @@ from perf_attribution_schema import _is_count
 SCENARIO = "S13"
 TWO_PANES = "S13/default"
 FOUR_PANES = "S13/sustained-4"
-# The release-only equal grids, in doubling order, with each layout's pane count. Every layout asks
+# The equal wide grids, in doubling order, with each layout's pane count. Every layout asks
 # for 30x5 panes; a host may size the window differently (a macOS host gave 31x3), so the rule needs
 # every pane of every layout and run to match the others, which keeps the per-pane workload equal.
 WIDE = ("S13/wide-8", "S13/wide-16", "S13/wide-32")
@@ -65,7 +65,7 @@ NOTE = (f"Head counters runs only. Verdict rule, fixed before CI: at least {MIN_
         "`snapshot_collections`; failures are missing views (`snapshot_pending`) plus busy image stores "
         "(`snapshot_image_misses`), counted once per window attempt. "
         f"Mixed methods, missing attribution, too few samples or a stopped flood give `{NO_VERDICT}`. "
-        f"A release run adds the wide layouts: `{SCALES}` unless one fails {FAILURE_LIMIT:.0%} or more of its "
+        f"A run that names the wide layouts adds them: `{SCALES}` unless one fails {FAILURE_LIMIT:.0%} or more of its "
         f"collections or its p95 grows more than {P95_TOLERANCE:.0%} per doubling; this is reported, not a gate.")
 
 
@@ -321,7 +321,7 @@ def scaling_verdict(wide: Sequence[dict]) -> tuple[str, str]:
 
 def verdict_rows(heads: dict[str, Sequence[dict]]) -> list[list[str]]:
     """The S13 section's rows from each variant's head counters results; empty when S13 did not run.
-    The wide layouts, which only a release run measures, add their rows and the scaling rule."""
+    The wide layouts, when a comparison names them, add their rows and the scaling rule."""
     rows = []
     groups = [(title, labels) for title, labels in (("Verdict", (TWO_PANES, FOUR_PANES)), ("Scaling", WIDE))
               if any(label in heads for label in labels)]

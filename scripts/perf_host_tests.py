@@ -217,40 +217,10 @@ class CliTests(unittest.TestCase):
         with mock.patch.object(perf.sys, "platform", "darwin"), mock.patch.object(perf_smoke, "smoke_main", return_value=7) as smoke:
             self.assertEqual(perf_main.main(["--smoke"]), 7)
         smoke.assert_called_once()
-        with mock.patch.object(perf.sys, "platform", "freebsd"), contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(perf_main.main(["--base", "main", "--head", "HEAD"]), 3)
-
-    linux_args = ["--base", "a" * 40, "--head", "b" * 40, "--require-base", "--short", "--runs", "2",
-                  "--scenario", "S2", "S3", "S7"]
-
-    def test_linux_accepts_only_the_exact_short_comparison_before_loading_the_gate(self):
-        # Unsupported invocations are usage errors even where no hosted display is available.
-        valid = self.linux_args
-        invalid = [["--smoke"], ["--check-previous-release"], ["--base", "main", *valid[2:]],
-                   [*valid[:3], "g" * 40, *valid[4:]], valid[:4] + valid[5:], valid[:5] + valid[6:],
-                   valid[:7] + ["3"] + valid[8:], valid[:-1], valid[:-1] + ["S7/other"], valid + ["S2"]]
-        invalid.extend(valid + [flag] for flag in ("--keep", "--laps", "--counters", "--alloc"))
-        invalid.extend(valid + [flag, "S2"] for flag in ("--laps-scenario", "--counters-scenario"))
-        with mock.patch.object(perf.sys, "platform", "linux"), mock.patch.object(os, "environ", {}), \
-                mock.patch.object(perf_settings, "load_gate", side_effect=AssertionError("loaded gate")), \
-                contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(output):
-            for argv in invalid:
-                with self.subTest(argv=argv):
-                    self.assertEqual(perf_main.main(argv), perf_report.EXIT_USAGE)
-            self.assertEqual(perf_main.main(valid), perf_settings.EXIT_BLOCKED)
-            self.assertIn("unavailable", output.getvalue())
-
-    def test_linux_echo_attribution_stays_offline_without_hosted_preflight(self):
-        # Real replay artifacts must be readable on a desk with neither a gate nor a display.
-        import perf_echo_loader_tests
-        with tempfile.TemporaryDirectory(prefix="linux-display-fix-") as temporary:
-            roots = [perf_echo_loader_tests.write_echo_artifact(Path(temporary) / run_id,
-                     perf_echo_loader_tests.ECHO_ATTEMPTS, run_id=run_id) for run_id in ("700", "701")]
-            with mock.patch.object(perf.sys, "platform", "linux"), mock.patch.object(os, "environ", {}), \
-                    mock.patch.object(perf_settings, "load_gate", side_effect=AssertionError("loaded gate")), \
-                    contextlib.redirect_stdout(io.StringIO()) as output:
-                self.assertEqual(perf_main.main(["--echo-attribution", *map(str, roots)]), perf_settings.EXIT_PASS)
-            self.assertIn("- outcome:", output.getvalue())
+        for platform_name in ("linux", "freebsd"):
+            with self.subTest(platform=platform_name), mock.patch.object(perf.sys, "platform", platform_name), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(perf_main.main(["--base", "main", "--head", "HEAD"]), 3)
 
     def test_a_legacy_console_encoding_still_prints_the_counters_table(self):
         # Windows runners give Python a cp1252 console, which cannot encode the `≤` of a histogram bucket bound.

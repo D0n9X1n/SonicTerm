@@ -547,8 +547,7 @@ features' tests exactly once per platform rather than in the plain tests' job.
 
 `perf-scenarios-presented-echo-clippy` and `perf-scenarios-presented-echo-tests`
 lint and test both the App library and `perf_scenarios` with `perf-presented-echo`.
-Among performance workloads, only the pane matrix's timed head build enables it.
-The pinned base, allocation example, ordinary comparisons and previous-release checks do not.
+No comparison builds it.
 
 The S2 echo timeline's App accessor is named only with both `perf-echo-trace` and
 `perf_echo_timeline_api`, and every other build compiles the side that reports

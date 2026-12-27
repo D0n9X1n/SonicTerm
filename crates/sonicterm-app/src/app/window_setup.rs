@@ -19,6 +19,11 @@ mod opening;
 pub(super) use opening::{configured_grid, configured_window_request};
 
 #[cfg(not(target_os = "windows"))]
+pub(super) use unix::opening_area;
+#[cfg(target_os = "windows")]
+pub(super) use windows_os::opening_area;
+
+#[cfg(not(target_os = "windows"))]
 pub use unix::install_native_window_background;
 #[cfg(not(target_os = "windows"))]
 use unix::{destination_available_inner_size, opening_available_inner_size};

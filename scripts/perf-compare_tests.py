@@ -47,15 +47,6 @@ from perf_focus_tests import (
     reading,
     FocusTheftTests,
 )
-from perf_linux_display_tests import LinuxDisplayTests
-from perf_linux_focus_tests import LinuxFocusTests
-from perf_linux_validation_tests import LinuxValidationTests
-from perf_adjacent_tests import AdjacentTests
-from perf_adjacent_evidence_tests import AdjacentEvidenceTests
-from perf_adjacent_workflow_tests import AdjacentWorkflowTests
-from perf_pane_matrix_tests import PaneMatrixTests
-from perf_pane_driver_tests import PaneDriverTests
-from perf_pane_workflow_tests import PaneWorkflowTests
 from perf_processes_tests import (
     FakeProcess,
     FakeTable,
@@ -154,7 +145,6 @@ from perf_driver_tests import (
 from perf_shards_tests import (
     minimal_document,
     ShardLoaderTests,
-    PartitionArgumentTests,
     ShardCommandTests,
 )
 from perf_display_tests import (
@@ -177,7 +167,6 @@ from perf_workflow_fixture import (
     PLAN_NAME,
     REF_STEP,
     PARTITION_STEP,
-    PROFILE_STEP,
     COMPARE_STEP,
     SUMMARY_STEP,
     EVIDENCE_STEP,
@@ -186,15 +175,10 @@ from perf_workflow_fixture import (
     RESULT_NOT_RUN,
     JOB_RESULTS,
     PLATFORM_ONLY,
-    RELEASE_ONLY,
-    NOT_COMPARED,
-    CORE_VARIANTS,
-    RELEASE_COUNTERS,
     SHARED_PARTITION,
     FAKE_GIT,
     PR_HEAD_SHA,
     pull_request_github,
-    manual_github,
     harness_catalogue,
     _YAML_ENTRY,
     _indent,
@@ -223,13 +207,11 @@ from perf_expression_fixture import (
 )
 from perf_workflow_tests import (
     RECORD_ARGV,
-    UNEXPECTED_COMMAND,
     FAKE_PYTHON,
     run_bash_step,
     PushSimulator,
     step_states,
     WorkflowModelTests,
-    FirstReleaseWorkflowTests,
     ComparisonRunTests,
     PerfResultJobTests,
     EligibilityTests,
@@ -237,12 +219,10 @@ from perf_workflow_tests import (
 from perf_workflow_identity_tests import (
     ELIGIBILITY_CASES,
     ResultIdentityTests,
-    ProfileStepTests,
     PlanJobTests,
     ComparisonJobTests,
     EvidenceArtifactTests,
-    ReleaseRefSelectionTests,
-    ShardProfileTests,
+    ShardLayoutTests,
 )
 from perf_counter_schema_tests import (
     COUNTER_CONTRACT,
@@ -409,7 +389,6 @@ from perf_cfg_tests import (
     HarnessCfgDetectionTests,
     TaskbarProgressCfgTests,
     AtlasRetryAvailabilityTests,
-    PreviousReleaseCheckTests,
 )
 from perf_attribution_tests import (
     present_line,

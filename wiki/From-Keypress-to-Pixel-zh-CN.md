@@ -184,7 +184,7 @@ flowchart LR
 原始模式编辑器可以消费 `A`，再发送更大的重画。密码提示可以不发送任何可见输出。
 程序也可以发送不同内容。SonicTerm 只解析 PTY 主端实际返回的字节。
 
-Unix 上由 `portable-pty` 提供原生 PTY。Windows 上由它提供 ConPTY。经过这个平台边界后，
+Unix 上由 `portable-pty` 提供原生 PTY。Windows 上由 SonicTerm 自己打开 ConPTY。经过这个平台边界后，
 字节、VT、网格、字体和渲染路径都是共享的。
 
 ### 6. PTY reader 施加有界背压

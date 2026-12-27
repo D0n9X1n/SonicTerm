@@ -26,6 +26,8 @@ pub struct PreparedRebind {
     software_rendering: bool,
     software_render_degrade: bool,
     hardware_present_mode: PresentMode,
+    hardware_alpha_mode: CompositeAlphaMode,
+    degraded_alpha_mode: CompositeAlphaMode,
     width: u32,
     height: u32,
     present_pipeline: WeztermPipeline,
@@ -61,7 +63,12 @@ fn supported_present_mode(
         // When: `formats` lacks the window's format, its colors cannot be kept.
         return Err(anyhow!("recovery candidate surface lacks the window's format"));
     }
-    let alpha = if needs.degrade { CompositeAlphaMode::Opaque } else { needs.alpha_mode };
+    let alpha = if needs.degrade {
+        offered_alpha_mode(CompositeAlphaMode::Opaque, alpha_modes)
+    } else {
+        // When: needs.degrade is false, the window keeps its native alpha.
+        needs.alpha_mode
+    };
     if !alpha_modes.contains(&alpha) {
         // When: `alpha_modes` lacks the effective `alpha`, the window's backdrop would change.
         return Err(anyhow!("recovery candidate surface lacks the window's alpha mode"));
@@ -81,6 +88,44 @@ fn supported_present_mode(
         return Err(anyhow!("recovery candidate surface lacks a supported present mode"));
     }
     Ok(hardware)
+}
+
+/// The alpha mode to give a window's first surface, for the `wanted` one of its backdrop. A mode the
+/// surface does not offer would stop the device every window shares, so an opaque window is better.
+/// Every surface offers `Opaque` or `Inherit`.
+///
+/// Metal calls its only transparent mode `PostMultiplied`, but Core Animation reads the layer as
+/// premultiplied, which is what the renderer draws.
+pub(super) fn offered_alpha_mode(
+    wanted: CompositeAlphaMode,
+    offered: &[CompositeAlphaMode],
+) -> CompositeAlphaMode {
+    let metal = (cfg!(target_os = "macos") && wanted == CompositeAlphaMode::PreMultiplied)
+        .then_some(CompositeAlphaMode::PostMultiplied);
+    [Some(wanted), metal, Some(CompositeAlphaMode::Opaque), Some(CompositeAlphaMode::Inherit)]
+        .into_iter()
+        .flatten()
+        .find(|mode| offered.contains(mode))
+        .unwrap_or(CompositeAlphaMode::Opaque)
+}
+
+/// The native alpha mode a window takes to a replacement surface. One that shows its `current` mode
+/// keeps it, or the candidate is refused. One that is `unseen`, because the window drew without a
+/// device, or draws opaque while degraded before or after the change, asks this surface for the
+/// `wanted` mode anew: `current` was another surface's answer, so it may be refused here, or be less
+/// than this surface offers.
+fn rebound_alpha_mode(
+    wanted: CompositeAlphaMode,
+    current: CompositeAlphaMode,
+    unseen: bool,
+    offered: &[CompositeAlphaMode],
+) -> CompositeAlphaMode {
+    if unseen {
+        offered_alpha_mode(wanted, offered)
+    } else {
+        // When: unseen is false, the window's look must not change.
+        current
+    }
 }
 
 /// Refuse a candidate surface made on another instance or for another window, before
@@ -145,7 +190,8 @@ impl GpuRenderer {
             surface.window.id(),
             self.window.id(),
         )?;
-        if !context.adapter.is_surface_supported(&surface.surface) {
+        let cpu_draws = cpu_device::is_cpu_adapter(&context.adapter);
+        if !cpu_draws && !context.adapter.is_surface_supported(&surface.surface) {
             // When: `is_surface_supported` is false, the candidate adapter cannot present here.
             return Err(anyhow!("recovery candidate adapter cannot present to this window"));
         }
@@ -153,18 +199,33 @@ impl GpuRenderer {
         let software_rendering = detect_software_rendering(&context.adapter.get_info());
         let software_render_degrade =
             software_render_degrade_from(software_render_mode, software_rendering);
+        cpu_device::check_presenter(&context.adapter, software_render_degrade)?;
+        let hardware_alpha_mode = rebound_alpha_mode(
+            self.requested_alpha_mode,
+            self.hardware_alpha_mode,
+            cpu_device::is_cpu_adapter(&self.adapter)
+                || self.software_render_degrade
+                || software_render_degrade,
+            &capabilities.alpha_modes,
+        );
         let needs = SurfaceNeeds {
             format: self.config.format,
-            alpha_mode: self.hardware_alpha_mode,
+            alpha_mode: hardware_alpha_mode,
             degrade: software_render_degrade,
         };
-        let hardware_present_mode = supported_present_mode(
-            needs,
-            &capabilities.formats,
-            &capabilities.present_modes,
-            &capabilities.alpha_modes,
-            capabilities.usages,
-        )?;
+        let hardware_present_mode = if cpu_draws {
+            // No swapchain exists to refuse a mode, and a real device replaces this one before it needs one.
+            PresentMode::Fifo
+        } else {
+            // When: cpu_draws is false, the candidate surface must keep the window's colors.
+            supported_present_mode(
+                needs,
+                &capabilities.formats,
+                &capabilities.present_modes,
+                &capabilities.alpha_modes,
+                capabilities.usages,
+            )?
+        };
         let size = self.window.inner_size();
         let max_dimension =
             context.device.limits().max_texture_dimension_2d.min(MAX_SURFACE_DIMENSION);
@@ -213,6 +274,11 @@ impl GpuRenderer {
             software_rendering,
             software_render_degrade,
             hardware_present_mode,
+            hardware_alpha_mode,
+            degraded_alpha_mode: offered_alpha_mode(
+                CompositeAlphaMode::Opaque,
+                &capabilities.alpha_modes,
+            ),
             width: validated.width,
             height: validated.height,
             present_pipeline,
@@ -245,6 +311,8 @@ impl GpuRenderer {
             software_rendering,
             software_render_degrade,
             hardware_present_mode,
+            hardware_alpha_mode,
+            degraded_alpha_mode,
             width,
             height,
             present_pipeline,
@@ -280,6 +348,8 @@ impl GpuRenderer {
         self.software_rendering = software_rendering;
         self.software_render_degrade = software_render_degrade;
         self.hardware_present_mode = hardware_present_mode;
+        self.hardware_alpha_mode = hardware_alpha_mode;
+        self.degraded_alpha_mode = degraded_alpha_mode;
         self.present_pipeline = present_pipeline;
         self.frame_texture = frame_texture;
         self.frame_view = frame_view;
@@ -299,15 +369,14 @@ impl GpuRenderer {
         self.config.present_mode =
             if software_render_degrade { PresentMode::Fifo } else { hardware_present_mode };
         self.config.alpha_mode = if software_render_degrade {
-            CompositeAlphaMode::Opaque
+            self.degraded_alpha_mode
         } else {
             self.hardware_alpha_mode
         };
         self.config.desired_maximum_frame_latency = if software_render_degrade { 1 } else { 2 };
         self.reset_after_rebind();
         commit_scope.set_operation("recovery.configure");
-        self.surface.configure(&self.device, &self.config);
-        self.record_surface_request();
+        self.configure_surface();
         // Recovery commits every surface, including an unadopted spare on the replacement device.
         self.warm_surface_pending = false;
         Ok(self.device_errors.gate())

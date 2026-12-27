@@ -22,6 +22,15 @@ one device. Closing the main window while another window stays open hides it and
 keeps its renderer, so that device stays live. Each window owns its surface and
 rendering state; no presenter can bypass failed wgpu startup.
 
+On Windows a window needs no graphics device when all of these hold: Windows lists no hardware
+adapter, `software_render_mode` is not `off`, and `WGPU_BACKEND` is not set. The CPU then draws every
+frame and GDI presents it, so SonicTerm asks Windows for its adapters first and opens wgpu's no-op
+device instead of Direct3D's software rasterizer. No driver, shader compiler or swapchain is loaded,
+which makes the window appear sooner and keeps their memory out of the process. The startup log then
+names the adapter `noop wgpu backend` on backend `Noop`. Turning the mode `off` while the program runs
+retires that device, and the ordinary device recovery opens a real one for every window. A window
+whose real surface cannot blend its transparent backdrop is then drawn opaque.
+
 Software classification is a pure function over `wgpu::AdapterInfo`. It returns
 true when `device_type == Cpu`, or when the lowercased adapter name contains one
 of:
@@ -54,7 +63,8 @@ backdrop at platform startup.
 
 ```mermaid
 flowchart TD
-    adapter["wgpu adapter"] --> cpu{"device type is Cpu?"}
+    alone{"Windows, no hardware adapter, mode not off, no WGPU_BACKEND?"} -- yes --> noop["no-op device"] --> gdi
+    alone -- no --> adapter["wgpu adapter"] --> cpu{"device type is Cpu?"}
     cpu -- yes --> detected["software detected"]
     cpu -- no --> name{"name matches known software rasterizer?"}
     name -- yes --> detected
@@ -78,7 +88,10 @@ The hardware path follows the monitor period. A missing or zero monitor refresh
 rate keeps the 60 Hz default. Surface presentation prefers `Mailbox` when the
 backend offers it and otherwise uses `Fifo`. Opaque backdrops use
 `CompositeAlphaMode::Opaque`; transparent backdrops use
-`CompositeAlphaMode::PreMultiplied`. The desired maximum frame latency is 2.
+`CompositeAlphaMode::PreMultiplied` when the window's surface offers it. On macOS they use
+`PostMultiplied`, Metal's name for its only transparent mode. A surface with neither draws the window
+opaque; the font's antialiasing still follows the configured backdrop. The desired maximum frame
+latency is 2.
 On macOS, wgpu's Metal backend offers only `Fifo` and `Immediate`, so macOS
 always presents `Fifo`. There, a window whose streaming output is deferred is
 admitted on a display-link tick rather than one period after its last render
@@ -462,8 +475,8 @@ Before measuring the tab bar, both roles save its displayed widths and limits.
 A single tab's record fits inline. If the frame does not present, the bar
 restores the saved geometry by tab ID and keeps the latest measurements.
 
-S13 release comparisons include 8, 16 and 32 panes beside one flood. The `Scaling`
-row reports how the cost grows with the panes that stand still beside it.
+S13's wide variants place 8, 16 and 32 panes beside one flood. The `Scaling` row
+reports how the cost grows with the panes that stand still beside it.
 
 ### Windows CPU presentation
 

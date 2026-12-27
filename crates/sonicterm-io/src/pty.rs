@@ -19,7 +19,7 @@ use anyhow::Result;
 use bytes::{Bytes, BytesMut};
 use crossbeam_channel::{Receiver, Sender};
 use parking_lot::Mutex;
-use portable_pty::{native_pty_system, Child, CommandBuilder, PtySize};
+use portable_pty::{Child, CommandBuilder, PtySize};
 pub use sonicterm_types::PaneExitStatus;
 
 pub use crate::command_resolve::CommandSpawnError;
@@ -175,7 +175,7 @@ pub enum PtyInputProgress {
 }
 
 #[derive(Debug)]
-struct PtyWriterProgress {
+pub(crate) struct PtyWriterProgress {
     closing: std::sync::atomic::AtomicBool,
     epoch: Instant,
     operation: AtomicU64,
@@ -546,9 +546,8 @@ pub struct ShellSpawnOpts {
     /// Working-directory override. `None` preserves the existing `$HOME` fallback.
     pub cwd: Option<PathBuf>,
     /// Stamp each output chunk with the instant its native read returned
-    /// ([`PtyOutputChunk::read_at`]). Diagnostic only: it changes nothing about the shell, its
-    /// arguments, environment, working directory, geometry or teardown. Fixed for the reader's
-    /// life; defaults to `false`.
+    /// ([`PtyOutputChunk::read_at`]). Diagnostic only: it changes nothing about the shell or its
+    /// teardown. Fixed for the reader's life; defaults to `false`.
     pub diagnostic_timestamps: bool,
     /// Variables added to the child's environment after the terminal identity, on both the shell
     /// and the direct-command path; a later entry overrides an earlier one. Empty by default.
@@ -621,10 +620,11 @@ impl PtyHandle {
 
     /// Publish intentional closure and move native custody without making native calls or joining workers.
     pub fn into_teardown(mut self) -> PtyTeardown {
-        // Retirement stops the child: publish before closing and before custody moves to the reaper.
+        // Publish before custody moves to the reaper, which may start later; then refuse replies.
         publish_exit(&self.teardown.as_ref().expect("live PTY custody").exit_observed);
         self.writer_progress.closing.store(true, Ordering::SeqCst);
         let mut teardown = self.teardown.take().expect("live PTY custody");
+        teardown.replies.close();
         teardown.resize = Some(std::mem::replace(&mut self.resize, Box::new(|_, _| Ok(()))));
         teardown
     }
@@ -879,7 +879,9 @@ mod pty_writer_file;
 #[cfg(unix)]
 #[path = "pty_gather.rs"]
 mod gather;
-
+#[cfg(windows)]
+#[path = "pty_console.rs"]
+mod pty_console;
 #[cfg(unix)]
 #[path = "pty_direct.rs"]
 mod pty_direct;

@@ -51,7 +51,11 @@ cargo build -p sonicterm-io
   replies are unaffected. `FD_CLOEXEC` is per-descriptor and set on the
   duplicate alone. A Unix master exposing no
   descriptor is an error — never fall back to a writer that injects bytes.
-  Windows keeps `take_writer`.
+  On Windows it is the console's input pipe, whose end closes silently.
+- On Windows `pty_console` opens the pseudoconsole and starts its program; `portable-pty` supplies only the
+  traits, `CommandBuilder` and the Unix PTY. Keep both pipes at `CONSOLE_PIPE_BYTES`, get the console calls
+  only from `conpty_runtime::console_api`, which checks the packaged runtime first, and never pass
+  `PSEUDOCONSOLE_INHERIT_CURSOR`: the console would hold the first program back until the terminal answers.
 - On Unix the master, the reader's duplicate and the writer's duplicate share one
   open file, and `pty_gather` makes it `O_NONBLOCK`. Every read or write of any of
   them can therefore return `EAGAIN`: go through `GatherReader` or `WaitingWriter`,
@@ -66,10 +70,13 @@ cargo build -p sonicterm-io
 - `WaitingWriter` sleeps in `poll` while the PTY is full and retries, so a large paste
   waits for its reader; a hangup wakes it and ends the write, which
   fails except where the kernel accepts and drops it (Linux).
+- A small reply is written by its sender when nothing waits for the writer (`write_directly`). Whoever writes
+  holds the `DirectInput` lock, the writer from before it empties the spool until its message is written.
+  The sender only tries that lock, because it already holds the spool's. `WriteNow` must never wait. The rest
+  of a partial write goes before anything else and in a writer turn of its own, so a failed spool cannot keep it.
 - Never hold parser/grid locks while writing to the PTY.
 - The writer flushes after every message. That costs nothing on either platform: the Unix
-  writer wraps a `std::fs::File`, whose `flush` is a no-op, and the pinned Windows writer
-  (`filedescriptor` 0.8.3, `windows.rs`) returns `Ok(())` without a call. The flush only marks a
+  and Windows writers wrap a `std::fs::File`, whose `flush` is a no-op. The flush only marks a
   user-input message complete (`input_completed`), so keep it per message.
 - The reply spool caps live spilled bytes at `SPILL_BUDGET_BYTES` (16 MiB). A reply past it fails
   with a `ReplyBudgetExceeded` error (`is_budget_refusal`), is dropped alone and counted (`PtyReplySender::stats`), and

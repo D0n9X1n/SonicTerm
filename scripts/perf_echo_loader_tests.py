@@ -317,7 +317,7 @@ class EchoAttributionLoaderTests(unittest.TestCase):
 
     def test_the_mode_takes_no_comparison_option_and_names_its_controls(self):
         for argv in (["--echo-attribution", "a", "--base", "main"], ["--echo-attribution", "a", "--smoke"],
-                     ["--echo-attribution", "a", "--check-previous-release"], ["--echo-attribution", "a", "--out", "o"],
+                     ["--echo-attribution", "a", "--out", "o"],
                      ["--echo-control", "C1", "a"], ["--echo-platform", "macos"],
                      ["--echo-attribution", "a", "--echo-control", "C6", "b"]):
             with self.subTest(argv=argv), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):

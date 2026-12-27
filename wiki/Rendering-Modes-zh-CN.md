@@ -17,6 +17,11 @@ Windows 上，降级还会把最终绘制切换为 CPU BGRA 帧，并通过 GDI 
 窗口仍打开时，主窗口只会隐藏并保留其渲染器，所以该设备保持存活。各窗口各自拥有表面和
 绘制状态。任何呈现器都不能绕过 wgpu 启动失败。
 
+在 Windows 上，同时满足以下条件的窗口不需要图形设备：Windows 没有列出硬件适配器、`software_render_mode` 不是 `off`，并且没有设置
+`WGPU_BACKEND`。此时每一帧都由 CPU 绘制、由 GDI 呈现，因此 SonicTerm 先向 Windows 查询适配器，然后打开 wgpu 的空操作设备，而不是
+Direct3D 的软件光栅器。驱动、着色器编译器和交换链都不会加载，窗口因此更早出现，进程也不占用它们的内存。启动日志中的适配器此时为
+`noop wgpu backend`，后端为 `Noop`。程序运行时把该模式改为 `off`，会弃用这个设备，并由普通的设备恢复流程为所有窗口打开真实设备。如果窗口的真实表面无法合成其透明 backdrop，该窗口就以不透明方式绘制。
+
 软件分类是只依赖 `wgpu::AdapterInfo` 的纯函数。`device_type == Cpu` 时返回 true；
 否则把适配器名称转成小写，并检查是否包含：
 
@@ -45,7 +50,8 @@ software adapter
 
 ```mermaid
 flowchart TD
-    adapter["wgpu 适配器"] --> cpu{"设备类型是 Cpu？"}
+    alone{"Windows、没有硬件适配器、模式不是 off 且未设 WGPU_BACKEND？"} -- 是 --> noop["空操作设备"] --> gdi
+    alone -- 否 --> adapter["wgpu 适配器"] --> cpu{"设备类型是 Cpu？"}
     cpu -- 是 --> detected["检测为软件"]
     cpu -- 否 --> name{"名称匹配已知软件光栅器？"}
     name -- 是 --> detected
@@ -68,7 +74,8 @@ flowchart TD
 硬件路径跟随显示器周期。无法取得刷新率或刷新率为零时，保留 60 Hz 默认值。表面呈现
 优先选择后端支持的 `Mailbox`，否则使用 `Fifo`。不透明 backdrop 使用
 `CompositeAlphaMode::Opaque`，透明 backdrop 使用
-`CompositeAlphaMode::PreMultiplied`。期望最大帧延迟为 2。
+`CompositeAlphaMode::PreMultiplied`（窗口的表面提供该模式时）。在 macOS 上使用 `PostMultiplied`，这是 Metal
+对其唯一透明模式的叫法。两者都不提供的表面以不透明方式绘制窗口；字体抗锯齿仍按配置的 backdrop 决定。期望最大帧延迟为 2。
 在 macOS 上，wgpu 的 Metal 后端只提供 `Fifo` 和 `Immediate`，因此 macOS 始终以 `Fifo` 呈现。
 在那里，流式输出被推迟的窗口在显示链接（display link）的 tick 上准入，而不是在上次渲染一个
 周期之后（见按窗口归属的帧调度）。
@@ -327,7 +334,7 @@ GPU 和 GDI 路径都在组帧时一起借用所有可见窗格，呈现前释�
 两种窗口都在测量标签栏前保存当前显示的宽度和上下限。只有一个标签页时，记录内联存放。
 若该帧未呈现，标签栏按标签页编号恢复已保存的几何信息，同时保留最新测量值。
 
-S13 发布对比会在一个洪泛窗格旁测量 8、16 和 32 个窗格。`Scaling` 行报告组帧开销随旁边静止窗格数量的增长。
+S13 的宽布局变体在一个洪泛窗格旁放置 8、16 和 32 个窗格。`Scaling` 行报告组帧开销随旁边静止窗格数量的增长。
 
 ### Windows CPU 呈现
 

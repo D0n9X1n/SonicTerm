@@ -130,7 +130,7 @@ fn recover_checked(
     mode: SoftwareRenderMode,
     between: impl FnOnce(&GpuRenderer) -> Result<(), String>,
 ) -> Result<(), String> {
-    let request = renderer.recovery_request(active).map_err(|error| error.to_string())?;
+    let request = renderer.recovery_request(active, mode).map_err(|error| error.to_string())?;
     let recovered = request
         .run(|_generation| -> DeviceStateWaker { Arc::new(|| {}) })
         .map_err(|failure| failure.error().to_string())?;
@@ -421,6 +421,15 @@ fn frame_texture(active: &ActiveEventLoop) -> Result<(), String> {
             || renderer.frame_texture_extent() == (size.width, size.height),
         "the texture covers the configured surface",
     )?;
+    // Without a GPU the window had no real device. Leaving GDI retires the one it had, and recovery,
+    // which the app starts on that loss, brings one that draws.
+    let had_no_device = renderer.adapter_summary().1.is_empty();
+    check(renderer.device_accepts_gpu_work() != had_no_device, "only a device that draws stays")?;
+    if had_no_device {
+        recover(&mut renderer, active, SoftwareRenderMode::Off)?;
+        check(!renderer.adapter_summary().1.is_empty(), "recovery opens a device that draws")?;
+        check(renderer.frame_texture_extent() != (1, 1), "its frame texture covers the window")?;
+    }
     render(&mut renderer, false)?;
     check(renderer.successful_frame_count() == frames + 1, "a full frame follows the switch")?;
     check(renderer.device_accepts_gpu_work(), "no invalid copy stopped the shared device")?;

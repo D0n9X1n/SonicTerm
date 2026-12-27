@@ -60,7 +60,7 @@ def capped_runs(scenario: Scenario, variant: str, requested: int, short: bool) -
     """Valid runs a set takes: min(requested, cap) under --short (the PR budget), else every requested run."""
     cap = scenario.cap(variant)
     if not short or cap is None:
-        # When: a release comparison, or an uncapped variant, runs everything it asked for.
+        # When: a full-length run, or an uncapped variant, runs everything it asked for.
         return requested
     return min(requested, cap)
 

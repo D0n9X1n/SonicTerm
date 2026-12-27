@@ -189,24 +189,6 @@ class RunWatcher:
                 and (self.context.scratch / "go" / "0").exists()):
             self._deadline_kill()
 
-    def sample_startup(self, visible: dict, windows: Callable, clock_ns: Callable) -> None:
-        """Retain first on-screen observations only for the live session leader, never a reused PID."""
-        pid, start = self.harness_pid, self.harness_start
-        if pid is None:
-            return
-        context = self.context
-
-        def verify():
-            if not start or validate_harness_leader(context.table, pid, context.launch_unix_s,
-                                                   context.harness_command, start):
-                raise ValueError("startup observer lost the live harness leader")
-        verify()
-        observed = [window for owner, window in windows() if owner == pid]
-        stamp = clock_ns()
-        verify()
-        for window in observed:
-            visible.setdefault(str(window), stamp)
-
     def final_scan(self) -> None:
         """After the run: read the records once more; one that never parsed, or was never acknowledged, fails the run."""
         if self.harness_pid is None:

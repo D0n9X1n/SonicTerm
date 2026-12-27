@@ -309,6 +309,7 @@ impl GpuRenderer {
     fn release_image_atlas(&mut self, reason: &'static str) {
         let released_width = self.image_atlas.width();
         let released_height = self.image_atlas.height();
+        let released_cpu_bytes = self.image_atlas.retained_pixel_bytes();
         self.image_atlas = GlyphAtlas::new(PLACEHOLDER_ATLAS_DIM, PLACEHOLDER_ATLAS_DIM);
         // The GPU mirror shrinks with the CPU atlas once no parser guard is held: after `lend`
         // returns for a frame, or at once for the interval trigger, which runs outside any frame.
@@ -322,7 +323,7 @@ impl GpuRenderer {
             atlas = "image",
             released_width,
             released_height,
-            released_cpu_bytes = atlas_payload_bytes(released_width, released_height),
+            released_cpu_bytes,
             gpu_width = self.image_upload.width(),
             gpu_height = self.image_upload.height(),
             idle_frames = IMAGE_ATLAS_IDLE_FRAMES,

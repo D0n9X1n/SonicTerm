@@ -9,6 +9,52 @@ pub(crate) struct RendererFontStacks {
     pub(crate) status_line: Option<sonicterm_engine::FontStack>,
 }
 
+/// What a body font stack is built from: family, size bits, DPI, weight bits and font directories.
+type BodyIdentity = (String, u64, usize, u32, Vec<PathBuf>);
+
+thread_local! {
+    /// The stack [`measure_font_cell`] loaded, until the renderer built next on this thread takes it.
+    static MEASURED: std::cell::RefCell<Option<(BodyIdentity, sonicterm_engine::FontStack)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn body_identity(
+    family: &str,
+    size: f64,
+    dpi: usize,
+    weight_scale: f32,
+    font_dirs: &[PathBuf],
+) -> BodyIdentity {
+    (family.to_owned(), size.to_bits(), dpi, weight_scale.to_bits(), font_dirs.to_vec())
+}
+
+/// The width and natural height in raster pixels of a cell of this font at `scale`, as a renderer
+/// built with the same settings measures it. `None` when no such font loads. The font stays loaded
+/// for that renderer.
+#[must_use]
+pub fn measure_font_cell(
+    family: &str,
+    size: f32,
+    scale: f32,
+    weight_scale: f32,
+    font_dirs: &[PathBuf],
+) -> Option<(f32, f32)> {
+    let (size, dpi) = (f64::from(size), (72.0 * scale).round() as usize);
+    let weight_scale = effective_font_weight_scale(weight_scale);
+    let stack = sonicterm_engine::FontStack::try_new_full_with_weight_and_font_dirs(
+        family,
+        size,
+        dpi,
+        weight_scale,
+        font_dirs,
+    )
+    .ok()?;
+    let cell = stack.cell_metrics_raster_px().ok()?;
+    let identity = body_identity(family, size, dpi, weight_scale, font_dirs);
+    MEASURED.set(Some((identity, stack)));
+    Some((cell.cell_w as f32, cell.cell_h as f32))
+}
+
 pub(crate) fn renderer_font_stacks(
     family: &str,
     body_size: f32,
@@ -16,14 +62,20 @@ pub(crate) fn renderer_font_stacks(
     weight_scale: f32,
     font_dirs: &[PathBuf],
 ) -> RendererFontStacks {
-    let body = sonicterm_engine::FontStack::try_new_full_with_weight_and_font_dirs(
-        family,
-        f64::from(body_size),
-        dpi,
-        weight_scale,
-        font_dirs,
-    )
-    .ok();
+    let size = f64::from(body_size);
+    let wanted = body_identity(family, size, dpi, weight_scale, font_dirs);
+    // Taken whether it fits or not: no later renderer should find a font measured for this launch.
+    let measured = MEASURED.take().filter(|(identity, _)| *identity == wanted);
+    let body = measured.map(|(_, stack)| stack).or_else(|| {
+        sonicterm_engine::FontStack::try_new_full_with_weight_and_font_dirs(
+            family,
+            size,
+            dpi,
+            weight_scale,
+            font_dirs,
+        )
+        .ok()
+    });
     renderer_font_views(body, body_size)
 }
 

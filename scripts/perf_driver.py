@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 import argparse
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import sys
@@ -64,28 +64,14 @@ def stop_reason(error: BaseException, signals: perf_signals.StopSignals) -> str:
 
 def prepare_trees(args: argparse.Namespace, worktrees: perf_worktrees.Worktrees,
                   host_run: Callable) -> tuple[dict[str, str], dict[str, Path], str]:
-    """Resolve the production refs and overlay the head harness, or the pinned campaign's for adjacent pairs."""
-    edge = getattr(args, "adjacent", None)
-    if edge is not None and (args.base, args.head) != (edge.parent, edge.candidate):
-        raise ValueError("comparison arguments differ from the planned edge")
+    """Resolve the production refs and overlay the head's harness on the base."""
     shas = {side: perf_build_policy._resolve_sha(host_run, ref) for side, ref in (("base", args.base), ("head", args.head))}
-    if edge is not None:
-        if (shas != {"base": edge.parent, "head": edge.candidate}
-                or perf_build_policy._resolve_sha(host_run, "HEAD") != edge.campaign
-                or perf_harness_sources.tree_harness_hash(perf_settings.ROOT) != edge.harness_hash):
-            raise ValueError("adjacent comparison refs or campaign harness changed after planning")
     trees = {"head": worktrees.create("head", shas["head"])}
     trees["base"] = worktrees.create("base", shas["base"])
-    if edge is not None:
-        # A child may predate the campaign harness. Replace only its example sources and tables;
-        # the ordinary child-to-parent overlay then gives both builds exactly that harness.
-        perf_harness_sources.overlay_harness(perf_settings.ROOT, trees["head"])
     perf_harness_sources.overlay_harness(trees["head"], trees["base"])
     hashes = {side: perf_harness_sources.tree_harness_hash(trees[side]) for side in perf_settings.SIDES}
     if hashes["base"] != hashes["head"]:
         raise ValueError(f"harness hashes differ after the overlay: base {hashes['base']}, head {hashes['head']}")
-    if edge is not None and hashes["head"] != edge.harness_hash:
-        raise ValueError("overlaid harness differs from the planned campaign")
     print(f"[perf-compare] base={shas['base']} head={shas['head']} harness_hash={hashes['head']}", flush=True)
     return shas, trees, hashes["head"]
 
@@ -188,7 +174,7 @@ def finalize_report(args: argparse.Namespace, out: Path, progress: ComparisonPro
 
 
 def _compare(args: argparse.Namespace, gate, out: Path, work: Path, worktrees: perf_worktrees.Worktrees,
-             host_run: Callable, *, linux_environ: Mapping[str, str] | None = None) -> int:
+             host_run: Callable) -> int:
     """Run the comparison's steps under the stop signals, so every exit path leaves comparison.md.
 
     comparison.md reads `preparing` with the step in flight from the start; a failed step, a stop or a cancel
@@ -200,7 +186,7 @@ def _compare(args: argparse.Namespace, gate, out: Path, work: Path, worktrees: p
         try:
             progress.on_step = lambda step: write_preparing(args, out, step)
             progress.on_step(progress.step)
-            return _compare_steps(args, gate, out, work, worktrees, host_run, progress, linux_environ=linux_environ)
+            return _compare_steps(args, gate, out, work, worktrees, host_run, progress)
         except BaseException as error:
             # From here a later signal is only recorded, so a second one cannot cut the partial report short.
             progress.signals.hold()
@@ -214,23 +200,16 @@ def _compare(args: argparse.Namespace, gate, out: Path, work: Path, worktrees: p
 
 
 def _compare_steps(args: argparse.Namespace, gate, out: Path, work: Path, worktrees: perf_worktrees.Worktrees,
-                   host_run: Callable, progress: ComparisonProgress, *, linux_environ: Mapping[str, str] | None = None) -> int:
+                   host_run: Callable, progress: ComparisonProgress) -> int:
     """Build both refs with the head's harness, run every selected set and write comparison.md.
 
     compare_main owns the worktrees' removal, which runs whatever this raises.
     """
     marks = {"start": time.time()}
     runs = args.runs or perf_settings.DEFAULT_RUNS
-    linux = linux_environ is not None
-    if linux and (not args.require_base or not args.short or args.runs != 2 or args.scenario != ["S2", "S3", "S7"]
-                  or args.alloc or args.laps or args.laps_scenario or args.counters or args.counters_scenario):
-        raise ValueError("Linux requires --require-base --short --runs 2 --scenario S2 S3 S7 without extra sets")
     shas, trees, digest = prepare_trees(args, worktrees, host_run)
-    if linux and (shas["base"], shas["head"]) != (args.base, args.head):
-        raise ValueError("Linux must compare the exact planned base and head SHAs")
     progress.advance("building and listing both refs")
-    # Linux verifies both example roots compile, but only --alloc adds an allocation set.
-    examples = (perf_settings.HARNESS_EXAMPLE,) + ((perf_settings.ALLOC_EXAMPLE,) if args.alloc or linux else ())
+    examples = (perf_settings.HARNESS_EXAMPLE,) + ((perf_settings.ALLOC_EXAMPLE,) if args.alloc else ())
     # A tree builds every harness with the perf features it declares, and only with those.
     features = {side: perf_harness_sources.tree_features(trees[side]) for side in perf_settings.SIDES}
     supports = {side: perf_harness_sources.COUNTERS_FEATURE in features[side] for side in perf_settings.SIDES}
@@ -244,25 +223,12 @@ def _compare_steps(args: argparse.Namespace, gate, out: Path, work: Path, worktr
     if args.require_base:
         # The base must load and list too, so a binary that cannot start fails before anything is measured.
         index += 1
-        base_scenarios = perf_smoke.list_scenarios(gate, builds["base"][perf_settings.HARNESS_EXAMPLE], out, index)
-        if linux and base_scenarios != scenarios:
-            raise ValueError("Linux base and head scenario catalogues differ")
+        perf_smoke.list_scenarios(gate, builds["base"][perf_settings.HARNESS_EXAMPLE], out, index)
     marks["listed"] = time.time()
     progress.advance("selecting the variants and reading the host")
-    edge = getattr(args, "adjacent", None)
-    startup = edge is not None and (edge.platform, edge.partition) == ("macOS", "full-2")
-    if startup:
-        # Private to the verified checkpoint: inherit S1's timeouts and capabilities, not a catalogue entry.
-        scenarios = [replace(spec, variants=(*spec.variants, "startup")) if spec.id == "S1" else spec
-                     for spec in scenarios]
     by_id = {scenario.id: scenario for scenario in scenarios}
     selected = perf_scenarios.select_scenarios(args.scenario or ["all"], scenarios)
-    if linux and any(perf_scenarios.capped_runs(by_id[name], variant, runs, args.short) < runs for name, variant in selected):
-        raise ValueError("Linux short run cap would reduce the required two runs per side")
     host = perf_smoke.production_host(gate)
-    if linux_environ is not None:
-        # Only the measured processes and their observer use the owned display, never the parent process.
-        host.environ = linux_environ
     # Only these variants run the laps set; every selected one with --laps, none without a laps selection.
     laps_selection = (perf_scenarios.select_laps_scenarios(args.laps_scenario, scenarios, selected) if args.laps_scenario
                       else selected if args.laps else [])
@@ -299,9 +265,7 @@ def _compare_steps(args: argparse.Namespace, gate, out: Path, work: Path, worktr
                 f"tree{'s lack' if len(lacking) > 1 else ' lacks'} its App and renderer methods")
     marks["measure_start"] = time.time()
     # The host's figures, read once before measuring, so every report, even one written after a stop, names the host.
-    if linux_environ is not None:
-        host_outputs = perf_host_info.linux_host_outputs(linux_environ)
-    elif sys.platform == "win32":
+    if sys.platform == "win32":
         host_outputs = perf_host_info.windows_host_outputs(host_run)
     else:
         host_outputs = {}
@@ -351,8 +315,6 @@ def _compare_steps(args: argparse.Namespace, gate, out: Path, work: Path, worktr
                 # An older harness's rows cannot be read by kind, so they leave the main table for their own block.
                 destination = unclassified_rows if perf_comparison_rows.unclassified_result(result) else timed_rows
                 destination.extend(perf_comparison_rows.comparison_rows(shown, result.base, result.head))
-                if startup and result.label in ("S2/default", "S2/spawn"):
-                    destination.append(perf_metrics.checkpoint_p99(shown, result.base, result.head))
                 timed_heads[result.label] = result.head
                 timed_results[result.label] = result
                 if result.label in deliveries:
@@ -407,9 +369,7 @@ def _compare_steps(args: argparse.Namespace, gate, out: Path, work: Path, worktr
                              "reading is inconclusive and shows the snapshot's and its phases' sums.")
             # A run whose frame counts contradict its recorded presenter is named, never passed silently.
             counters_text += "".join(f" Presenter mismatch: {note}." for note in presenter_notes)
-        if linux:
-            host_lines = perf_host_info.host_block_linux(host_outputs, display.monitor, perf_build_policy.comparison_renderer(results))
-        elif sys.platform == "win32":
+        if sys.platform == "win32":
             host_lines = perf_host_info.host_block_windows(host_outputs, display.monitor, perf_build_policy.comparison_renderer(results))
         else:
             host_lines = perf_host_info.host_block(host_outputs, display.monitor)
@@ -430,7 +390,6 @@ def _compare_steps(args: argparse.Namespace, gate, out: Path, work: Path, worktr
                    f"- Run length: {'short (--short: every hold 5 s, smaller floods)' if args.short else 'full'}",
                    f"- Release profile overrides (both refs): {perf_build_policy.release_profile_overrides(os.environ)}",
                    builds_line(args, work),
-                   *([f"- Also built on both refs, not run: `{perf_settings.ALLOC_EXAMPLE}`"] if linux else []),
                    f"- Runs: `{' '.join(run_template)}`",
                    f"- Built with `--features {perf_harness_sources.COUNTERS_FEATURE}`: "
                    f"{', '.join(side for side in perf_settings.SIDES if supports[side]) or 'neither ref'}",
@@ -510,9 +469,6 @@ def _compare_steps(args: argparse.Namespace, gate, out: Path, work: Path, worktr
                 and (set_name != "counters" or (scenario_id, variant) in counters_selection)]))
             return
         for set_name, example, laps, counters, requested_runs in perf_result_schema.variant_sets(scenario_id, variant, sets):
-            if startup and set_name == "alloc" and label != "S1/startup":
-                # The checkpoint profiles allocations only for launch, never the other full workloads.
-                continue
             if laps and (scenario_id, variant) not in laps_selection:
                 # When: --laps-scenario does not name this variant, it runs no laps set.
                 continue
@@ -579,8 +535,3 @@ def _compare_steps(args: argparse.Namespace, gate, out: Path, work: Path, worktr
     write_timing(out, marks, os.environ)
     print(document, flush=True)
     return perf_sets.comparison_exit(results, args.require_base)
-
-
-# --- The previous release tag must still build the head's harness --------------------------------------------
-
-PREVIOUS_RELEASE_TIMEOUT_S = perf_scenarios.GIT_TIMEOUT_S

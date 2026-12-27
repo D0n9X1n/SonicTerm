@@ -152,7 +152,9 @@ pub(super) fn submission_failure(
 /// Rebind `renderer` onto a newly requested device, in production's order: request, run,
 /// prepare, commit.
 pub(super) fn recover(renderer: &mut GpuRenderer, active: &ActiveEventLoop) -> Result<(), String> {
-    let request = renderer.recovery_request(active).map_err(|error| error.to_string())?;
+    let request = renderer
+        .recovery_request(active, SoftwareRenderMode::Off)
+        .map_err(|error| error.to_string())?;
     let recovered = request
         .run(|_generation| -> DeviceStateWaker { Arc::new(|| {}) })
         .map_err(|failure| failure.error().to_string())?;

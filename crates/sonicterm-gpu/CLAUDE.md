@@ -121,7 +121,10 @@ cargo build -p sonicterm-gpu
   Production code pushes no error scopes, never polls the device or instance,
   and uses no render bundles or `wgpu::util` buffer-init helpers: wgpu treats
   poll and bundle errors as fatal, and `create_buffer_init` panics on an
-  invalid buffer. Only the test fault hook scopes or polls.
+  invalid buffer. Only the test fault hook scopes; it and `retire_cpu_device`, whose device has nothing
+  behind it, poll.
+- A Windows window the CPU draws on a host without a GPU has wgpu's no-op device (`cpu_device.rs`). Configure a
+  surface only through `configure_surface`, which skips it there, and never read pixels back from that device.
 
 ## Cross-references
 - Consumes: `sonicterm-render-model`, `sonicterm-text`, `sonicterm-types`,

@@ -76,28 +76,6 @@ PERF_CFG_BUILDS = {
 }
 
 
-# Only the timed matrix head uses committed echoes. The pinned pair supports all ordinary
-# features and API cfgs, so this one reviewed entry does not expand either power set.
-_MATRIX_FEATURES = (*PERF_FEATURES, "perf-presented-echo")
-PERF_CFG_BUILDS[gate_harness.HARNESS_API_CFG_NAMES, _MATRIX_FEATURES] = {
-    "build-head-perf_scenarios": _perf_build("build-head-perf_scenarios", "perf_scenarios", release=True,
-                                            timeout_s=3600, features=_MATRIX_FEATURES,
-                                            harness_cfgs=gate_harness.HARNESS_API_CFG_NAMES),
-}
-
-
-def _previous_release_check(cfgs: tuple[str, ...], features: tuple[str, ...]) -> gate_model.Step:
-    """The compile-only check of both harness examples on the previous release tag's tree."""
-    chosen = ("--features", ",".join(features)) if features else ()
-    return gate_model.Step("check-previous-release", ("cargo", "check", "--locked", "-p", "sonicterm-app", "--example",
-                                           "perf_scenarios", "--example", "perf_scenarios_alloc", *chosen),
-                gate_model.HOSTS, 3600, "local", ("rust", "native"), (), windows_policy=gate_model.WindowsPolicy.COMPILE_ONLY,
-                harness_cfgs=cfgs)
-
-
-# The previous-release check, keyed like PERF_CFG_BUILDS.
-PREVIOUS_RELEASE_CHECKS = {(cfgs, features): _previous_release_check(cfgs, features)
-                           for cfgs in _cfg_subsets() for features in _feature_subsets(PERF_FEATURES)}
 # The same catalog flattened to `(step id, features)`, for a lookup by both halves of a build's identity.
 PERF_BUILD_CATALOG = {(step_id, features): built
                       for features, catalog in PERF_FEATURE_BUILDS.items() for step_id, built in catalog.items()}
@@ -107,7 +85,7 @@ def _reviewed_step(step: gate_model.Step) -> bool:
     """Whether `step` is one of the gate's own step objects, not a copy that could claim their authority."""
     # Resolve this runtime-only dependency after module initialization.
     import gate_catalog
-    reviewed = (*gate_catalog.STEPS, *PERF_BUILDS.values(), *PERF_BUILD_CATALOG.values(), *PREVIOUS_RELEASE_CHECKS.values(),
+    reviewed = (*gate_catalog.STEPS, *PERF_BUILDS.values(), *PERF_BUILD_CATALOG.values(),
                 *(step for catalog in PERF_CFG_BUILDS.values() for step in catalog.values()))
     return any(step is canonical for canonical in (*reviewed, *gate_harness._TARGET_COMPILE_STEPS))
 

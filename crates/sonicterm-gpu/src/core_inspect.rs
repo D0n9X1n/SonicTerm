@@ -266,9 +266,14 @@ impl GpuRenderer {
 
 impl GpuRenderer {
     /// The adapter this renderer selected and its graphics API, as `(name, API)`, such as
-    /// `("Apple M4 Max", "Metal")`. The name is empty when the platform reports none.
+    /// `("Apple M4 Max", "Metal")`. The name is empty when the platform reports none, and both are
+    /// for a window the CPU draws without a graphics device.
     #[must_use]
     pub fn adapter_summary(&self) -> (String, &'static str) {
+        if cpu_device::is_cpu_adapter(&self.adapter) {
+            // When: is_cpu_adapter holds, no adapter or graphics API draws this window.
+            return (String::new(), "");
+        }
         let info = self.adapter.get_info();
         (info.name, backend_display_name(info.backend))
     }

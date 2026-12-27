@@ -74,7 +74,11 @@ impl Grid {
                 // A row a view still reads keeps its buffers.
                 spare = oldest.and_then(|mut slot| slot.unique().map(Line::take_emptied));
             }
-            let ejected = row.unique().and_then(|line| line.compact_for_history(&mut spare));
+            let buffers = &mut self.row_buffers;
+            let ejected = row.unique().and_then(|line| {
+                line.pack_text_for_history(&mut spare, buffers)
+                    .or_else(|| line.compact_for_history(&mut spare))
+            });
             let mut cells = match ejected {
                 Some(ejected) => {
                     self.row_storage_allocs += u64::from(ejected.allocated);
@@ -83,7 +87,8 @@ impl Grid {
                 None => match spare {
                     // The arriving row stays as it is, so the evicted one's buffer becomes the blank.
                     Some(LineStorage::Flat(cells) | LineStorage::Trimmed { cells, .. }) => cells,
-                    _ => Vec::new(),
+                    // The evicted row has no cells either, so a waiting row of blanks can be the new row.
+                    _ => self.row_buffers.take_blank().unwrap_or_default(),
                 },
             };
             // Trims and runs leave only copies of the ejected fill, so a matching scroll fill needs
