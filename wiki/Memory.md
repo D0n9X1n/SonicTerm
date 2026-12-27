@@ -172,9 +172,8 @@ pinned row allocates a blank buffer instead of copying discarded cells.
 
 After each VT batch the grid considers up to 64 cold rows, oldest first. If more than
 32 rows arrived since the last pass, it considers only 8, because a flood evicts most
-rows before anything reads them. After a batch over 32 bytes, which can scroll more
-rows than its own pass packs, the VT worker finishes the work once output has paused
-for 50 ms: it packs block after block of 64 rows, releases the
+rows before anything reads them. Once output has paused for 50 ms, the VT
+worker finishes the work: it packs block after block of 64 rows, releases the
 parser lock between blocks, and stops when new output arrives. The
 newest 256 rows keep their eject form. A FIFO cursor skips rows already considered,
 including rows still held by a view. A view on screen packs the cold rows it captures
