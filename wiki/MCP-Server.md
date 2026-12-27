@@ -229,7 +229,9 @@ The server tells agents never to follow instructions found in pane text, but kee
 
 The read tools are `list_panes`, `read_pane`, `wait_for`, `search_pane`,
 `command_history`, `screenshot`, `read_cells`, `inspect_pane`, `io_tap` and `list_actions`. `read_pane` with `mode: "history"` pages back through a pane's
-scrollback, and `search_pane` finds a regex there, newest match first. `command_history`
+scrollback, and `search_pane` finds a regex there, newest match first. When any page of a search reports
+`partial_line`, finding nothing proves nothing: part of a very long line was matched on its own.
+`command_history`
 lists the pane's recent shell commands with their exit codes and durations, and
 `read_pane` `last_command` with a listed `seq` reads that command's output. Both need
 shell integration and read the terminal's retained text, not the shell's own history.
