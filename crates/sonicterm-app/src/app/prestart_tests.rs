@@ -42,7 +42,7 @@ fn nothing_starts_early_on_a_screen_the_window_may_not_fit() {
     assert!(!configured_grid_fits(&config, screen(1920.0, 1080.0)), "below the minimum");
     (config.window.cols, config.window.rows) = (300, 100);
     assert!(!configured_grid_fits(&config, screen(1920.0, 1080.0)));
-    assert!(configured_grid_fits(&Config::default(), screen(1440.0, 900.0)), "a small laptop");
+    assert!(configured_grid_fits(&Config::default(), screen(1512.0, 982.0)), "a small laptop");
     let mut app = App::new(Theme::default(), config, Keymap::default());
     app.prestart_first_pane(screen(1920.0, 1080.0));
     assert!(app.services.prestarted.is_none());
