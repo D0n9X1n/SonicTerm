@@ -25,7 +25,7 @@
 ## Why SonicTerm
 
 - **Native, not a web page.** One small app per platform, every cell, glyph and overlay drawn on the GPU (Metal, D3D12, Vulkan), with a full software path on Windows when there is no GPU.
-- **Fast.** Best in 9 of 12 measurements against Ghostty, kitty, Alacritty and WezTerm on one Mac: it starts a program first, answers first and reads output fastest. [See the numbers](wiki/Performance-History.md).
+- **Fast.** Best in 7 of 12 measurements against Ghostty, Alacritty and WezTerm on a GitHub-hosted Mac: it reads every kind of output fastest, with the least CPU. [See the numbers](wiki/Performance-History.md).
 - **Built for agents.** Kitty, Sixel and iTerm2 images inline, Mermaid diagrams as pictures, agents in split panes, and an [MCP server](wiki/MCP-Server.md) that lets an agent drive the terminal.
 - **Modern comforts.** A command palette for every action, tabs you drag between windows, broadcast input, READONLY mode, and clickable file paths.
 - **Bounded memory.** Grids, images, captures and PTY queues each keep their own limits; **Memory Usage** opens a copyable report of what each subsystem holds.
@@ -33,16 +33,16 @@
 
 ## How fast
 
-| Median on an Apple M3 Pro | SonicTerm | Ghostty | kitty | Alacritty | WezTerm |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Start to program running | **150 ms** | 282 ms | 439 ms | 262 ms | 190 ms |
-| Reply to a program, p99 | **0.18 ms** | 0.26 ms | 0.54 ms | 0.57 ms | 4.7 ms |
-| Plain text output | **260 MiB/s** | 239 MiB/s | 104 MiB/s | 121 MiB/s | 35 MiB/s |
-| Colored output | **232 MiB/s** | 174 MiB/s | 99 MiB/s | 136 MiB/s | 49 MiB/s |
-| CPU per MiB of output | 8.2 ms | 10.5 ms | 10.5 ms | **8.1 ms** | 37.9 ms |
-| Memory after 80 MiB of output | **91 MiB** | 193 MiB | 250 MiB | 105 MiB | 263 MiB |
+| Median on a GitHub-hosted Mac | SonicTerm | Ghostty | Alacritty | WezTerm |
+| --- | ---: | ---: | ---: | ---: |
+| Plain text output | **103 MiB/s** | 74 MiB/s | 61 MiB/s | 21 MiB/s |
+| Colored output | **97 MiB/s** | 68 MiB/s | 62 MiB/s | 29 MiB/s |
+| CPU per MiB of output | **17.9 ms** | 26.7 ms | 24.7 ms | 65.7 ms |
+| Reply to a program, p50 | **0.17 ms** | 0.18 ms | 0.22 ms | 23.2 ms |
+| Start to program running | 434 ms | 437 ms | 337 ms | **300 ms** |
+| Memory after 80 MiB of output | 53 MiB | **44 MiB** | 55 MiB | 74 MiB |
 
-Same bytes, grid and font for every terminal; SonicTerm ran on its own after the others. The full table, the three rows SonicTerm does not win and how it was measured are on the [Performance](wiki/Performance-History.md) page.
+Same bytes, grid, font and rounds for every terminal. The full table, the five rows SonicTerm does not win and how it was measured are on the [Performance](wiki/Performance-History.md) page.
 
 ## A closer look
 

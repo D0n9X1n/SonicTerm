@@ -2,36 +2,37 @@
 
 [简体中文](Performance-History-zh-CN)
 
-How fast SonicTerm is next to four other terminals, measured with the same bytes, the same grid
-and the same font on one Mac.
+How fast SonicTerm is next to three other terminals, measured with the same bytes, the same grid
+and the same font on one GitHub-hosted Mac.
 
 ## Results
 
-| | SonicTerm 1.6.4 | Ghostty 1.4.0 | kitty 0.51.1 | Alacritty 0.17.0 | WezTerm 20240203 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Start to program running (ms) | **150** (141–166) | 282 (265–295) | 439 (415–521) | 262 (237–281) | 190 (176–221) |
-| Idle query reply, p50 (ms) | **0.0461** (0.043–0.0489) | 0.16 (0.111–0.173) | 0.0651 (0.0543–0.0823) | 0.0572 (0.0535–0.071) | 4.57 (3.81–4.59) |
-| Idle query reply, p99 (ms) | **0.177** (0.157–0.234) | 0.259 (0.232–0.283) | 0.543 (0.339–1.07) | 0.571 (0.251–2.12) | 4.7 (3.91–4.79) |
-| Output speed, plain (MiB/s) | **260** (194–310) | 239 (166–268) | 104 (97.3–109) | 121 (96.8–128) | 34.9 (34.6–35.2) |
-| Output speed, color (MiB/s) | **232** (177–251) | 174 (146–180) | 99.1 (92.1–101) | 136 (117–145) | 49.4 (48.2–51.2) |
-| Output speed, unicode (MiB/s) | **237** (190–288) | 226 (171–295) | 106 (93.4–111) | 132 (128–136) | 34.8 (33.7–35.3) |
-| Output speed, wrapped (MiB/s) | **281** (246–318) | 246 (197–271) | 132 (109–143) | 137 (117–149) | 37.1 (34.9–37.4) |
-| Output speed, screen (MiB/s) | **267** (229–310) | 245 (160–276) | 134 (116–140) | 131 (113–139) | 20.6 (20.4–21) |
-| CPU per MiB of output (ms) | 8.15 (7.43–9.48) | 10.5 (8.97–12.4) | 10.5 (9.89–10.8) | **8.06** (7.79–8.41) | 37.9 (36.7–38.6) |
-| Idle CPU (%) | 0.117 (0.0828–0.142) | 0.396 (0.334–0.453) | 0.227 (0.194–0.314) | **0.0445** (0.0318–0.0547) | 0.354 (0.339–0.792) |
-| Memory after the run (MiB) | **90.9** (89.2–110) | 193 (192–193) | 250 (248–252) | 105 (104–107) | 263 (254–272) |
-| Lifetime peak memory (MiB) | 268 (267–271) | **210** (208–211) | 250 (248–252) | 286 (284–290) | 269 (261–278) |
+| | SonicTerm 1.6.4 | Ghostty 1.4.0 | Alacritty 0.17.0 | WezTerm 20240203 |
+| --- | ---: | ---: | ---: | ---: |
+| Start to program running (ms) | 434 (306–1380) | 437 (260–637) | 337 (211–655) | **300** (180–544) |
+| Idle query reply, p50 (ms) | **0.169** (0.0994–0.202) | 0.179 (0.097–0.211) | 0.221 (0.133–0.251) | 23.2 (12.7–23.9) |
+| Idle query reply, p99 (ms) | 0.574 (0.344–1.32) | **0.532** (0.196–1.71) | 1.52 (0.693–2.47) | 31.8 (18.3–32.9) |
+| Output speed, plain (MiB/s) | **103** (61.1–141) | 73.7 (58.3–123) | 61.1 (43–68) | 20.7 (18.9–25.3) |
+| Output speed, color (MiB/s) | **96.7** (79.2–129) | 68.3 (46.6–108) | 61.9 (39.6–83.1) | 28.6 (23–36.5) |
+| Output speed, unicode (MiB/s) | **82.4** (42.4–112) | 73.6 (40.2–122) | 64.8 (43.7–70.3) | 23.5 (16.8–25.6) |
+| Output speed, wrapped (MiB/s) | **112** (86.9–133) | 82.8 (56.9–124) | 62.3 (39.1–94.4) | 22.6 (16.3–26.6) |
+| Output speed, screen (MiB/s) | **115** (79.8–141) | 82 (61.2–122) | 58.5 (46–71.4) | 13.3 (9.94–15.2) |
+| CPU per MiB of output (ms) | **17.9** (13.5–24) | 26.7 (17.2–36.9) | 24.7 (19.1–36.3) | 65.7 (55.3–77.4) |
+| Idle CPU (%) | 0.658 (0.0587–1.32) | **0.26** (0.158–0.408) | 0.501 (0.0032–0.607) | 0.949 (0.53–1.52) |
+| Memory after the run (MiB) | 53.2 (42.6–63.1) | **43.9** (42.5–46.2) | 54.6 (54.3–55) | 74.4 (66–79.5) |
+| Lifetime peak memory (MiB) | 59.8 (55.7–67.2) | 61.2 (60.4–63) | **54.8** (54.6–55.3) | 85.1 (78.4–91.3) |
 
 Bold is the best median in its row. The range of all runs is in brackets.
 
-**SonicTerm is best in 9 of the 12 rows.** It starts a program first, answers first, prints fastest in
-all five cases and holds the least memory afterwards.
+**SonicTerm is best in 7 of the 12 rows.** It prints fastest in all five cases, uses the least CPU
+for it, and gives the quickest typical answer.
 
-- **Output speed:** Ghostty is close, most of all with plain and Unicode text. Their ranges overlap, so
-  either can win a single run.
-- **CPU:** second in both rows, behind Alacritty. For output the two are about equal.
-- **Peak memory:** third. The graphics driver sets aside memory for a window's first frames, and
-  gives it back about a second later. Ghostty and kitty peak lower.
+- **Ranges:** a hosted Mac is a small, shared virtual machine, so runs differ a lot and most ranges
+  overlap. A close row can turn out the other way in a single run.
+- **Start:** third. WezTerm and Alacritty start a program sooner, and Ghostty takes as long as SonicTerm.
+- **Slowest answers:** Ghostty is slightly ahead at p99.
+- **Idle CPU:** third, behind Ghostty and Alacritty.
+- **Memory:** second in both rows. Ghostty holds less afterwards, and Alacritty peaks lower.
 
 ## What the rows mean
 
@@ -64,15 +65,16 @@ all five cases and holds the least memory afterwards.
 
 ## How it was measured
 
-- **Machine:** Apple M3 Pro, macOS 27.2.1, plugged in, with its usual background apps running.
+- **Machine:** a GitHub-hosted Mac, macOS 15.8.3 on a virtual Apple M1 with a virtual display adapter.
 - **Setup:** 120×32 cells, Menlo 13 with the font's own line height, 8,000 history rows, and each
   terminal's defaults otherwise.
 - **Work:** 300 questions, 4 seconds of idling and five kinds of output of 16 MiB each. Every
   terminal got the same bytes.
-- **Runs:** 10 for each terminal, on the same day. SonicTerm ran on its own
-  after the others, with a newer version of the tool, which no longer counts its own copy of
-  the data, about 1% of the fastest result. The others are their official builds. A run counts only if the
-  grid never changed and every question was answered.
+- **Runs:** 10 rounds in one session. Every terminal ran once in each round, and the order rotated.
+  SonicTerm is the published release and the others are their official builds. A run counts only if the
+  grid never changed and every question was answered; all 40 did.
+- **Drawing:** WezTerm drew through Metal instead of its default, OpenGL. A hosted Mac has no accelerated
+  OpenGL, and kitty, which draws with nothing else, was left out.
 - **CPU and memory:** the terminal's own process, without helper processes or the window server.
 
 [Development and Release](Development-and-Release#comparing-with-other-terminals) has the commands
@@ -82,7 +84,8 @@ and the exact setup.
 
 - **A key press to the screen.** A result ends when the terminal answers a program. It covers
   reading and interpreting output, not drawing it.
-- **Other computers.** The order can differ on another Mac, and Windows and Linux were not compared.
+- **Other computers.** The order can differ on another Mac, most of all on one with a real GPU. Windows
+  and Linux are not covered here.
 - **Equal history.** Each terminal was asked for 8,000 rows. Ghostty counts bytes, so it can keep more.
 - **A difference you will notice every day.** Few programs print faster than any of these terminals
   can read.
