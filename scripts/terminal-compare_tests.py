@@ -675,6 +675,7 @@ class WindowsTests(unittest.TestCase):
                 time.sleep(0.05)
             self.assertTrue(0.4 <= values["cpu_s"] < 5, values)
             self.assertTrue(1 << 20 < values["footprint_bytes"] <= values["peak_bytes"] < 1 << 30, values)
+            self.assertEqual(values["memory_detail"]["private"], values["footprint_bytes"])
             parent, image = windows.processes()[child.pid]
             self.assertEqual((parent, Path(image).suffix), (os.getpid(), ".exe"))
             windows.end_process(child.pid, values["started"] + 1)

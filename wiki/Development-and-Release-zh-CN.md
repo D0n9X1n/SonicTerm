@@ -209,6 +209,16 @@ gh workflow run terminal-comparison.yml -f release=v<version> -f sha256=<hash> -
 
 该哈希是此版本 `mac-aarch64` DMG 的哈希，取自其 `SHA256SUMS.txt`。下载内容不符时会被拒绝。
 
+加上 `-f system=windows` 并给出此版本 MSI 的哈希时，该工作流改为在 GitHub 托管的 Windows 机器上把 SonicTerm 与
+Windows Terminal 作对比。工具在那里的工作方式相同，区别如下：
+
+- `scripts/terminal_compare_windows.json` 固定 Windows Terminal 的便携版本。Windows Installer 只解包 MSI，不安装。
+  `--app` 是一个文件夹。
+- 两个终端都以 14 像素高绘制 Consolas。SonicTerm 按每英寸 72 点计算，Windows Terminal 按 96 点，因此两者设置中的数字不同。
+- 程序的输出经过 ConPTY，它把光标位置查询留给终端回答。每个输出与回复时间都包含它的开销，CPU 与内存不包含它的辅助进程。
+- 内存是该进程的专用内存。
+- 托管的 Windows 机器没有 GPU，因此两个终端都用软件绘制。
+
 托管的 Mac 没有硬件加速的 OpenGL。kitty 只能用它绘制，因此该工作流不包含 kitty（`--left-out kitty=<原因>`）。WezTerm 在那里通过
 Metal 绘制（`--wezterm-front-end WebGpu`）。报告中会注明这两点。失败的运行会附上该终端自己输出内容的结尾。
 

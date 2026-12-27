@@ -259,7 +259,9 @@ def usage(pid):
     # Process times count 100 ns.
     return {"cpu_s": (in_kernel.value + in_user.value) / 1e7, "at_s": time.monotonic(),
             "footprint_bytes": memory.private, "peak_bytes": max(memory.peak_pagefile, memory.private),
-            "started": created.value}
+            "started": created.value,
+            # Private memory leaves out sections shared with the window manager; the raw file keeps the rest.
+            "memory_detail": {name: getattr(memory, name) for name, _ in MemoryCounters._fields_[2:]}}
 
 
 def image_of(pid):

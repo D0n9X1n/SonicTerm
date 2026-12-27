@@ -619,6 +619,8 @@ def run_one(name, app, block, args):
             record |= {"terminal": name, "version": version, "block": block,
                        "end_footprint_bytes": last["footprint_bytes"], "peak_footprint_bytes": last["peak_bytes"],
                        "startup_ms": 1000 * (record.pop("began_unix_s") - launched_unix_s)}
+            if "memory_detail" in last:
+                record["memory_detail"] = last["memory_detail"]
             add_cpu(record, stages)
             check_record(record, args.samples, args.mib)
             return record
