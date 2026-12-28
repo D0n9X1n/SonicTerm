@@ -38,7 +38,9 @@ drag/tear-out, and the platform shell abstractions.
 - `src/app/keymap_dispatch.rs` - action execution and READONLY whitelist.
 - `src/app/event_loop.rs` - window creation and window-ready hooks; `event_loop_wait.rs` owns
   due-work deadlines and wait servicing.
-- `src/app/spawn_pane.rs` - PTY thread pump and redraw coalescing.
+- `src/app/spawn_pane.rs` - pane launch, the VT batch and redraw coalescing. `spawn_pane_worker.rs` owns the
+  VT worker: one locked owner whose turns run on its thread, or on the PTY reader for a short chunk. Take a
+  chunk from the queue only while holding it, or output is parsed out of order.
 - `src/app/history_backlog.rs` - when the VT worker packs history rows a flood left unpacked.
 - `src/app/echo_watch.rs` - the per-pane S2 echo watch the perf harness arms and takes.
 - `src/app/reaper_driver.rs` - one App-owned native PTY teardown driver and retained transport custody.

@@ -246,6 +246,7 @@ impl PtyHandle {
 
         // Reader thread: pty -> out_rx.
         let output_meter = Arc::new(QueuedOutputMeter::default());
+        let direct_output = DirectOutput::default();
         #[cfg(unix)]
         let stamp = arrival.map_or(ReadStamp::Off, ReadStamp::Arrived);
         #[cfg(not(unix))]
@@ -256,6 +257,7 @@ impl PtyHandle {
             reader_cancel_rx,
             output_meter.clone(),
             stamp,
+            direct_output.clone(),
         );
         // Writer thread: in_rx -> pty.
         let queued_input_bytes = Arc::new(AtomicUsize::new(0));
@@ -328,6 +330,7 @@ impl PtyHandle {
             }),
             shell_program_path: program_path,
             output_meter,
+            direct_output,
             process_identity,
         })
     }

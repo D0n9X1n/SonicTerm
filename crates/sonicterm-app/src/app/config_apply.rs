@@ -9,7 +9,9 @@ use anyhow::Context;
 #[cfg(test)]
 use sonicterm_cfg::keymap::Action;
 use sonicterm_cfg::{config::Config, keymap::Keymap, theme::Theme};
+use sonicterm_gpu::core::GpuRenderer;
 
+use super::live_font::LiveFontRequest;
 use super::{mark_all_panes_dirty, resize_panes_to_rects, App};
 
 #[cfg(test)]
@@ -126,6 +128,24 @@ pub struct StartupLoads {
 }
 
 impl App {
+    /// Apply one setting to the renderer of every window, once each. The main window is one of
+    /// `registry.windows`, so it needs no call of its own.
+    fn each_renderer(&mut self, mut apply: impl FnMut(&mut GpuRenderer)) {
+        for renderer in
+            self.registry.windows.values_mut().filter_map(|child| child.renderer.as_mut())
+        {
+            apply(renderer);
+        }
+    }
+
+    /// Ask each window for a frame, unless this dispatch already asked it. The main window is one of
+    /// `registry.windows`, so it needs no request of its own.
+    pub(super) fn request_redraw_of_every_window(&mut self) {
+        for (id, window) in &self.registry.windows {
+            self.dispatch_redraws.request(*id, window);
+        }
+    }
+
     pub(super) fn refresh_all_window_minimums(&mut self) {
         for window in self.registry.windows.values_mut() {
             super::apply_window_state_minimum(window);
@@ -152,6 +172,8 @@ impl App {
         // its contents can change while `[theme]` in sonicterm.toml still
         // names the same theme. Comparing names would make an explicit reload
         // silently skip an edited theme file.
+        let mut theme_changed =
+            (new_cfg.appearance.opacity - self.config.appearance.opacity).abs() > f32::EPSILON;
         {
             let theme_path = resolve_runtime_asset_path(
                 &new_cfg.theme,
@@ -168,14 +190,7 @@ impl App {
                     theme.apply_accessibility(&new_cfg.accessibility);
                     tracing::info!("reload: theme -> {}", theme.name);
                     self.set_theme_reload_error(None);
-                    if let Some(renderer) = self.main_renderer_mut() {
-                        renderer.set_theme(&theme);
-                    }
-                    for child in self.registry.windows.values_mut() {
-                        if let Some(renderer) = child.renderer.as_mut() {
-                            renderer.set_theme(&theme);
-                        }
-                    }
+                    theme_changed = true;
                     self.theme = theme;
                     self.reseed_pane_themes();
                     // Theme swap changes presentation (colors) without
@@ -194,61 +209,36 @@ impl App {
                 }
             }
         }
+        if theme_changed {
+            // When: theme_changed is set, colors and opacity go together: a renderer drops its cached rows
+            // for each call. A theme file that failed to load leaves the live theme.
+
+            for (window_id, window) in self.registry.windows.iter_mut() {
+                #[cfg(not(test))]
+                let _ = window_id;
+                #[cfg(test)]
+                self.testing.theme_deliveries.push((
+                    *window_id,
+                    self.theme.name.clone(),
+                    new_cfg.appearance.opacity,
+                ));
+                if let Some(renderer) = window.renderer.as_mut() {
+                    renderer.set_theme_with_opacity(&self.theme, new_cfg.appearance.opacity);
+                }
+            }
+            tracing::info!(opacity = new_cfg.appearance.opacity, "live-reload: theme and opacity");
+        }
 
         // Font
         let font_changed = config_diff_needs_font_apply(&self.config, &new_cfg);
         if font_changed {
-            // When: font_changed means family, size, line_height, or weight_scale
-            // differs; push the new font so the reload applies without a restart.
-            let metrics_changed = config_diff_changes_font_metrics(&self.config, &new_cfg);
-            let weight_scale = new_cfg.font.effective_weight_scale();
-            if let Some(renderer) = self.main_renderer_mut() {
-                renderer.set_font(
-                    &new_cfg.font.family,
-                    new_cfg.font.size,
-                    new_cfg.font.line_height,
-                    weight_scale,
-                );
-            }
-            // Cell metrics changed → resize each pane to its own PaneRect,
-            // never to the whole window's dimensions.
-            // main is in self.registry.windows so the loop below
-            // covers main + every torn-out child. Each owns its own
-            // GpuRenderer + pane rects.
-            for child in self.registry.windows.values_mut() {
-                {
-                    let Some(renderer) = child.renderer.as_mut() else {
-                        // When: child.renderer is None for test-seeded entries; skip so
-                        // set_font only runs where a live renderer can apply it.
-                        continue;
-                    };
-                    renderer.set_font(
-                        &new_cfg.font.family,
-                        new_cfg.font.size,
-                        new_cfg.font.line_height,
-                        weight_scale,
-                    );
-                }
-                if metrics_changed {
-                    // When: metrics_changed means cell size moved because family, size,
-                    // or line_height changed; refit each pane to its own rect.
-                    let Some(renderer) = child.renderer.as_ref() else {
-                        // When: child.renderer is None for test-seeded entries, so the
-                        // cell_size and inset needed to compute pane rects are absent.
-                        continue;
-                    };
-                    let rects = App::compute_pane_rects_for(child);
-                    let (cell_width, cell_height) = renderer.cell_size();
-                    let inset = [
-                        renderer.padding_left_px(),
-                        renderer.padding_right_px(),
-                        renderer.padding_top_px(),
-                        renderer.padding_bottom_px(),
-                    ];
-                    resize_panes_to_rects(&child.panes, &rects, cell_width, cell_height, inset);
-                    child.reconcile_display_views();
-                }
-            }
+            // The family, size, line height or weight differs, so every window needs the new font.
+            self.deliver_font(&LiveFontRequest {
+                family: new_cfg.font.family.clone(),
+                size: new_cfg.font.size,
+                line_height: new_cfg.font.line_height,
+                weight_scale: new_cfg.font.effective_weight_scale(),
+            });
             tracing::info!(
                 "live-reload: font -> {} @ {}px x{}",
                 new_cfg.font.family,
@@ -270,24 +260,11 @@ impl App {
         // Cursor visuals — cheap to apply; the setters short-circuit
         // when nothing changed, so an unrelated config edit (e.g. a
         // theme swap) doesn't reset the blink phase.
-        if let Some(renderer) = self.main_renderer_mut() {
+        self.each_renderer(|renderer| {
             renderer.set_cursor_shape(new_cfg.terminal.cursor_shape);
             renderer.set_cursor_blink(new_cfg.terminal.cursor_blink);
-        }
-        for child in self.registry.windows.values_mut() {
-            if let Some(renderer) = child.renderer.as_mut() {
-                renderer.set_cursor_shape(new_cfg.terminal.cursor_shape);
-                renderer.set_cursor_blink(new_cfg.terminal.cursor_blink);
-            }
-        }
+        });
 
-        // Padding (per-side). A change to any of the four window-padding
-        // values shrinks/grows the inner cell area, so after pushing the
-        // new padding into each live renderer we must resize every pane's
-        // grid + PTY to match the renderer's new (cols, rows). Without the
-        // resize the shell keeps reporting stale `stty size` and the grid
-        // draws clipped against the old inner rect until a manual window
-        // resize. Mirrors the font-live-reload path above.
         let padding_changed = (new_cfg.window.padding_left - self.config.window.padding_left).abs()
             > f32::EPSILON
             || (new_cfg.window.padding_right - self.config.window.padding_right).abs()
@@ -296,43 +273,13 @@ impl App {
             || (new_cfg.window.padding_bottom - self.config.window.padding_bottom).abs()
                 > f32::EPSILON;
         if padding_changed {
-            // When: padding_changed means one of the four window.padding values moved;
-            // resize every pane grid and PTY or the shell keeps a stale stty size.
             let pad = [
                 new_cfg.window.padding_left,
                 new_cfg.window.padding_right,
                 new_cfg.window.padding_top,
                 new_cfg.window.padding_bottom,
             ];
-            if let Some(renderer) = self.main_renderer_mut() {
-                renderer.set_padding(pad);
-            }
-            // the loop below covers main + every child.
-            for child in self.registry.windows.values_mut() {
-                {
-                    let Some(renderer) = child.renderer.as_mut() else {
-                        // When: child.renderer is None for test-seeded entries; skip so
-                        // the new padding reaches only windows that own a surface.
-                        continue;
-                    };
-                    renderer.set_padding(pad);
-                }
-                let Some(renderer) = child.renderer.as_ref() else {
-                    // When: child.renderer is None for test-seeded entries, so cell_size
-                    // and the padding inset needed to resize panes are unavailable.
-                    continue;
-                };
-                let rects = App::compute_pane_rects_for(child);
-                let (cell_width, cell_height) = renderer.cell_size();
-                let inset = [
-                    renderer.padding_left_px(),
-                    renderer.padding_right_px(),
-                    renderer.padding_top_px(),
-                    renderer.padding_bottom_px(),
-                ];
-                resize_panes_to_rects(&child.panes, &rects, cell_width, cell_height, inset);
-                child.reconcile_display_views();
-            }
+            self.each_renderer(|renderer| renderer.set_padding(pad));
             tracing::info!(
                 "live-reload: padding -> l={} r={} t={} b={}",
                 pad[0],
@@ -342,60 +289,27 @@ impl App {
             );
         }
 
-        if (font_changed && config_diff_changes_font_metrics(&self.config, &new_cfg))
-            || padding_changed
-        {
-            self.refresh_all_window_minimums();
-        }
-
-        if (new_cfg.appearance.opacity - self.config.appearance.opacity).abs() > f32::EPSILON {
-            // Clone the theme before borrowing the renderer: `main_renderer_mut`
-            // takes `&mut self`, so a live borrow of `self.theme` would conflict.
-            let theme_snapshot = self.theme.clone();
-            if let Some(renderer) = self.main_renderer_mut() {
-                renderer.set_theme_with_opacity(&theme_snapshot, new_cfg.appearance.opacity);
-            }
-            for child in self.registry.windows.values_mut() {
-                if let Some(renderer) = child.renderer.as_mut() {
-                    renderer.set_theme_with_opacity(&theme_snapshot, new_cfg.appearance.opacity);
-                }
-            }
-            tracing::info!(opacity = new_cfg.appearance.opacity, "live-reload: appearance opacity");
-        }
+        let insets_changed =
+            config_diff_changes_font_metrics(&self.config, &new_cfg) || padding_changed;
 
         if renderer_scrollbar_mode_differs(&self.config, &new_cfg) {
-            if let Some(renderer) = self.main_renderer_mut() {
+            self.each_renderer(|renderer| {
                 renderer.set_scrollbar_mode(new_cfg.appearance.scrollbar);
-            }
-            for child in self.registry.windows.values_mut() {
-                if let Some(renderer) = child.renderer.as_mut() {
-                    renderer.set_scrollbar_mode(new_cfg.appearance.scrollbar);
-                }
-            }
+            });
             tracing::info!(?new_cfg.appearance.scrollbar, "live-reload: appearance scrollbar");
         }
 
         if renderer_subpixel_aa_mode_differs(&self.config, &new_cfg) {
-            if let Some(renderer) = self.main_renderer_mut() {
+            self.each_renderer(|renderer| {
                 renderer.set_subpixel_aa_mode(new_cfg.font.subpixel_aa);
-            }
-            for child in self.registry.windows.values_mut() {
-                if let Some(renderer) = child.renderer.as_mut() {
-                    renderer.set_subpixel_aa_mode(new_cfg.font.subpixel_aa);
-                }
-            }
+            });
             tracing::info!(?new_cfg.font.subpixel_aa, "live-reload: font subpixel_aa");
         }
 
         if renderer_panel_padding_differs(&self.config, &new_cfg) {
-            if let Some(renderer) = self.main_renderer_mut() {
+            self.each_renderer(|renderer| {
                 renderer.set_panel_padding(new_cfg.appearance.panel_padding);
-            }
-            for child in self.registry.windows.values_mut() {
-                if let Some(renderer) = child.renderer.as_mut() {
-                    renderer.set_panel_padding(new_cfg.appearance.panel_padding);
-                }
-            }
+            });
             tracing::info!(
                 panel_padding = new_cfg.appearance.panel_padding,
                 "live-reload: appearance panel padding"
@@ -410,22 +324,13 @@ impl App {
                 )
             });
             self.set_software_render_degrade(degrade);
-            if let Some(renderer) = self.main_renderer_mut() {
+            self.each_renderer(|renderer| {
                 let degrade = super::should_degrade_for_software_render(
                     new_cfg.appearance.software_render_mode,
                     renderer.is_software_rendering(),
                 );
                 renderer.set_software_render_degrade(degrade);
-            }
-            for child in self.registry.windows.values_mut() {
-                if let Some(renderer) = child.renderer.as_mut() {
-                    let degrade = super::should_degrade_for_software_render(
-                        new_cfg.appearance.software_render_mode,
-                        renderer.is_software_rendering(),
-                    );
-                    renderer.set_software_render_degrade(degrade);
-                }
-            }
+            });
             // Resolved from the monitor's own period, never from
             // `frame_period`: that field already holds the software cap when
             // degrade was previously engaged, so resolving from it would make
@@ -465,14 +370,9 @@ impl App {
         // renderer drops its cached frame consistently; the close button is no
         // longer drawn and the renderer setter intentionally has no visual effect.
         if new_cfg.tab_close_button_color != self.config.tab_close_button_color {
-            if let Some(renderer) = self.main_renderer_mut() {
+            self.each_renderer(|renderer| {
                 renderer.set_tab_close_override(new_cfg.tab_close_button_color.as_deref());
-            }
-            for child in self.registry.windows.values_mut() {
-                if let Some(renderer) = child.renderer.as_mut() {
-                    renderer.set_tab_close_override(new_cfg.tab_close_button_color.as_deref());
-                }
-            }
+            });
             tracing::info!(
                 "live-reload: tab_close_button_color -> {:?}",
                 new_cfg.tab_close_button_color
@@ -587,6 +487,16 @@ impl App {
             .staging
             .set_stream_limit(new_cfg.terminal.effective_clipboard_write_limit_bytes());
         self.config = new_cfg;
+        // The cell size, the padding and the status line together decide how many cells a pane holds.
+        // Without a resize the shell keeps a stale `stty size`, and one after each setting would tell it a
+        // size that never applies.
+        if self.place_status_strips() | insets_changed {
+            self.refit_panes();
+            for window in self.registry.windows.values_mut() {
+                window.reconcile_display_views();
+            }
+            self.refresh_all_window_minimums();
+        }
         // Open windows take a changed Option-as-Alt at once; the warm pool was emptied above, so
         // every later window is created with it.
         for window in self.registry.windows.values().filter_map(|window| window.window.as_deref()) {
@@ -599,17 +509,7 @@ impl App {
         self.reconcile_mcp();
         // A focused segment's ring follows a changed `strong_focus` at once.
         self.refresh_status_focus_rings();
-        if let Some(window) = self.main_window() {
-            crate::app::frame_counters::request_native_redraw(window);
-        }
-        for child in self.registry.windows.values() {
-            // When: child.renderer is None for test-seeded entries, which carry no
-            // window either, so child.request_redraw would already do nothing.
-            if child.renderer.is_none() {
-                continue;
-            }
-            child.request_window_redraw();
-        }
+        self.request_redraw_of_every_window();
     }
 }
 
@@ -663,14 +563,9 @@ impl App {
     }
 
     pub(super) fn install_theme(&mut self, theme: Theme, name: &str) {
-        if let Some(renderer) = self.main_renderer_mut() {
+        self.each_renderer(|renderer| {
             renderer.set_theme(&theme);
-        }
-        for child in self.registry.windows.values_mut() {
-            if let Some(renderer) = child.renderer.as_mut() {
-                renderer.set_theme(&theme);
-            }
-        }
+        });
         self.theme = theme;
         self.config.theme = name.to_string();
         self.reseed_pane_themes();
@@ -683,17 +578,7 @@ impl App {
             }
             child.display_style_changed();
         }
-        if let Some(window) = self.main_window() {
-            crate::app::frame_counters::request_native_redraw(window);
-        }
-        for child in self.registry.windows.values() {
-            // When: child.renderer is None for test-seeded entries, whose window is
-            // None too, so skipping keeps this sweep to windows that present frames.
-            if child.renderer.is_none() {
-                continue;
-            }
-            child.request_window_redraw();
-        }
+        self.request_redraw_of_every_window();
     }
 
     pub(super) fn change_font_size(&mut self, delta: f32) {
@@ -746,18 +631,9 @@ impl App {
 
     pub(super) fn set_font_weight(&mut self, weight_scale: f32) {
         self.config.font.weight_scale = weight_scale;
-        let family = self.config.font.family.clone();
-        let size = self.config.font.size;
-        let line_h = self.config.font.line_height;
-        let weight_scale = self.config.font.effective_weight_scale();
-        if let Some(renderer) = self.main_renderer_mut() {
-            renderer.set_font(&family, size, line_h, weight_scale);
-        }
-        for child in self.registry.windows.values_mut() {
-            if let Some(renderer) = child.renderer.as_mut() {
-                renderer.set_font(&family, size, line_h, weight_scale);
-            }
-        }
+        let request = self.live_font_request();
+        let weight_scale = request.weight_scale;
+        self.deliver_font(&request);
         self.mark_all_window_inputs();
         for child in self.registry.windows.values_mut() {
             if child.renderer.is_some() {
@@ -858,17 +734,7 @@ impl App {
             }
         }
         self.refresh_all_window_minimums();
-        if let Some(window) = self.main_window() {
-            crate::app::frame_counters::request_native_redraw(window);
-        }
-        for child in self.registry.windows.values() {
-            // When: renderer is None only for test-seeded entries, which also carry
-            // no window, so child.request_redraw would already be a no-op.
-            if child.renderer.is_none() {
-                continue;
-            }
-            child.request_window_redraw();
-        }
+        self.request_redraw_of_every_window();
     }
     /// Record the startup config, theme and keymap load failures the shell passed in, once.
     ///
@@ -944,6 +810,9 @@ impl App {
     }
 }
 
+#[cfg(test)]
+#[path = "config_apply_reload_tests.rs"]
+mod config_apply_reload_tests;
 #[cfg(test)]
 #[path = "config_apply_tests.rs"]
 mod config_apply_tests;

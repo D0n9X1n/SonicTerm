@@ -28,7 +28,7 @@ flowchart TD
     linux["构建、验证、smoke 并登记 deb + tar.gz"]
     cmpmac["在托管的 Mac 上<br/>将 aarch64 DMG 与其他终端对比"]
     cmpwin["在托管的 Windows 上<br/>将 MSI 与其他终端对比"]
-    leads{"SonicTerm 在两个系统上都领先？"}
+    leads{"SonicTerm 在两个系统上都领先，<br/>且没有退步？"}
     stop["不发布任何内容"]
     manifest["合并 fragment<br/>验证五个必需 tuple 与 hash"]
     notes["生成 manifest 驱动的 release note"]
@@ -71,9 +71,28 @@ Rust target build 均独立于 cache，避免 tag 专属 cache 条目挤出有�
 | `compare-macos` | `mac-aarch64` DMG | 托管 Mac 上的 Ghostty、Alacritty 和 WezTerm |
 | `compare-windows` | MSI | 没有 GPU 的托管 Windows 机器上的 Windows Terminal、WezTerm 和 Rio |
 
+SonicTerm 的上一个发布版本在同样的轮次中运行。它不算作其他终端。
+
 在一个系统上，SonicTerm 取得最佳中位数的行数多于那里的每个其他终端，才算领先。并列的最佳中位数为每个
-取得它的终端各计一行。最多行数并列算失败，上述某个终端缺失或没有任何有效运行，或计入的轮次不超过一半，也算失败。只要 SonicTerm 没有在两个系统上
-都领先，`publish` 就会被跳过，不发布任何内容。
+取得它的终端各计一行。最多行数并列算失败，上述某个终端缺失或没有任何有效运行，或计入的轮次不超过一半，也算失败。
+
+只领先还不够，因为 SonicTerm 本来就落后的一行可以继续变差而不改变行数。当一行的中位数比上一个发布版本差出超过其限度，
+并且除至多一轮外每一轮也都如此时，这一行就是明显退步。超过限度两倍的退步可以少一轮。这里使用两个 SonicTerm 版本都完成的每一轮，即使其他终端在该轮失败；
+缺少超过一轮时拒绝发布：
+
+| 行 | 限度 |
+| --- | --- |
+| 启动、回复 p99 | 25% |
+| 回复 p50 | 15% |
+| 输出速度、每 MiB 的 CPU 时间、两行内存 | 10% |
+| 空闲 CPU | 25% 且 0.25 个百分点 |
+
+只要 SonicTerm 没有在两个系统上都领先，或在其中一个系统上有一行明显退步，`publish` 就会被跳过，不发布任何内容。
+只在较少轮次中超出限度的行可能出于偶然：summary 会列出它，发布继续进行。
+
+`scripts/terminal-compare.json` 与 `scripts/terminal_compare_windows.json` 把上一个发布版本固定为 `SonicTerm previous`。
+只要它们写的或下载的不是 GitHub 上最新的正式版本，第一个 job 就会拒绝该 tag，因此每次正式发布之后都要更新固定的版本，
+但绝不固定预发布版本。如果某个应用自身的版本不是其所在列代表的版本，对比也会拒绝。
 
 无论 SonicTerm 是否领先，job summary 都会显示表格、最佳行数以及 SonicTerm 落后的每一行。没有任何一轮包含每个终端的有效运行时，就没有表格。原始结果以
 `terminal-comparison-<system>-<tag>-<attempt>` 保留在该次运行中。

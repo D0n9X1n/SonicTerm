@@ -27,15 +27,15 @@ fn eject_comparisons(cols: u16, text_columns: usize, color: Color) -> usize {
     }
     let ejected = grid.scrollback_iter().last().unwrap();
     assert_eq!(ejected.iter().filter(|cell| cell.ch != ' ').count(), text_columns);
-    assert_eq!(ejected.packed(), color == Color::Default);
+    assert_eq!(ejected.packed(), !matches!(color, Color::Rgb(..)));
     comparisons
 }
 
-/// A row leaving the screen is read as far as its text, however wide the window is, whether it packs
-/// or is trimmed.
+/// A row leaving the screen is read as far as its text, however wide the window is, whether it is stored
+/// as codes or trimmed.
 #[test]
 fn an_eject_reads_text_columns_not_the_window_width() {
-    let colors = [Color::Default, Color::Indexed(2)];
+    let colors = [Color::Default, Color::Indexed(2), Color::Rgb(1, 2, 3)];
     for (text_columns, color) in
         [1, 5, 40].into_iter().flat_map(|text| colors.map(|color| (text, color)))
     {

@@ -21,6 +21,7 @@ flowchart TD
     child["child process"] --> reader["sonic-pty-reader"]
     reader --> output["bounded Receiver&lt;PtyOutputChunk&gt;"]
     output --> worker["per-pane VT worker"]
+    reader -- "short chunk, nothing queued, worker idle" --> worker
     worker --> parser["Parser: whole-unit paths and vte<br/>+ Performer"]
     parser --> grid["Grid + VtEvent"]
     grid --> redraw["typed redraw event"]
@@ -47,6 +48,19 @@ ends the chunk at once, so a key's echo or a query's answer is never held for mo
 output. With nothing gathered, the reader sleeps until output arrives; it uses no
 timer. Bytes read before the end of the output or an error are delivered first. Windows
 hands on each native read as it is.
+
+A chunk of at most 512 bytes skips the queue when nothing is queued and the VT worker is idle. The reader
+then runs the worker's turn on its own thread, so a program's question is answered, and a key's echo
+parsed, without waking a second thread. Whoever runs a turn holds the worker, and a chunk leaves the queue
+only under that hold, so the reader never overtakes older output. It only tries to take the worker; if a
+turn is running, the chunk goes to the queue. So it does while someone else holds the parser, and while an
+image, an OSC payload or a clipboard write is open, because a few bytes can then complete a large one.
+Afterwards the reader wakes the worker's thread, which keeps every deadline.
+
+Windows keeps the PTY open after the program has ended, so there the worker asks for the exit while output
+is silent. It reports the exit once the program has been gone for 20 ms without output, or for 250 ms in
+all, because another program in the same console may keep printing. In both cases it first parses every
+chunk that the reader has handed on or still holds, so that the exit message does not land inside it.
 
 Terminal input is non-blocking. Its channel holds four `Vec<u8>` messages, each
 at most 16 MiB. Oversize, full-queue, and disconnected-writer failures return a
@@ -96,9 +110,9 @@ small replies do not require a file write per query. Admission may perform synch
 capacity, so a finite output-before-input query burst can continue draining.
 
 A reply of at most 4 KiB skips the FIFO when nothing waits for the writer: no queued reply, no
-admitted UI input, no sensitive reply and no write in progress. The VT worker then writes it to the
+admitted UI input, no sensitive reply and no write in progress. The turn that parsed the question then writes it to the
 native input itself, so a program that asks a question does not also wait for the writer thread to
-wake. The write never waits. On Unix the descriptor is nonblocking; on Windows the worker first asks
+wake. The write never waits. On Unix the descriptor is nonblocking; on Windows it first asks
 the pipe for its free room and leaves a larger reply to the writer. If the input takes only a part,
 the writer thread writes the rest before anything else, also when the spool has failed since, and the
 rest counts as resident reply bytes until then. The writer holds the input's lock from the moment it

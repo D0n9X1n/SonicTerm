@@ -1,11 +1,11 @@
-//! Row storage in four forms, read through one transparent API.
+//! Row storage in five forms, read through one transparent API.
 //!
 //! A terminal row frequently ends in a long run of identical cells (the
 //! blanks after a short prompt), and is sometimes uniform throughout (an empty
 //! alt-screen page). Storing every column as a 24-byte `Cell` wastes memory
 //! once the row has left the screen.
 //!
-//! `LineStorage` has four forms:
+//! `LineStorage` has five forms:
 //!
 //! * `Flat(Vec<Cell>)` — the dense form. Every row is Flat while the parser
 //!   writes it, and any in-place edit of another form expands it to Flat first.
@@ -18,6 +18,7 @@
 //!   width. `Grid` stores other ejected rows this way when that saves at least
 //!   a quarter of the row and 256 bytes.
 //! * `Packed` — a cold row of byte indices into exact styled cells, with an implicit tail.
+//! * `Colored` — a cold row of colored ASCII text: two-byte indices into shared tables of cells.
 //!
 //! `Line` exposes a transparent `iter`/`get`/`len`/`set` API, and equality,
 //! hashing and debug output that ignore the form, so callers never see which
@@ -52,6 +53,10 @@ pub struct Cluster {
 #[path = "line_packed.rs"]
 mod line_packed;
 pub use line_packed::PackedRow;
+
+#[path = "line_colored.rs"]
+mod line_colored;
+pub use line_colored::ColoredRow;
 
 #[path = "line_text.rs"]
 mod line_text;
@@ -91,6 +96,8 @@ pub enum LineStorage {
         /// The logical width.
         len: usize,
     },
+    /// Cold colored text; each two-byte code selects a cell of a table every row shares.
+    Colored(ColoredRow),
 }
 
 /// What a row leaving the screen handed back when it was stored compactly.
@@ -266,6 +273,8 @@ impl Line {
     /// See [`LineStorage::fat_attribute_bytes`]. Separate from
     /// [`Self::approx_capacity_byte_size`] rather than folded into it because
     /// that function is `capacity`-based and O(1); this one walks the row.
+    // History prices every row as it arrives and as it leaves, so a call here slows all output.
+    #[inline(always)]
     pub fn fat_attribute_bytes(&self) -> usize {
         if self.row.unboxed() {
             // When: the row is known to be unboxed, no cell needs reading.
@@ -280,12 +289,13 @@ impl Line {
             LineStorage::Flat(cells) | LineStorage::Trimmed { cells, .. } => cells.shrink_to_fit(),
             LineStorage::Cluster(clusters) => clusters.shrink_to_fit(),
             LineStorage::Packed { row, .. } => row.shrink_to_fit(),
+            LineStorage::Colored(row) => row.shrink_to_fit(),
         }
     }
 
-    /// Whether the row is already stored as byte codes.
+    /// Whether the row is already stored as codes.
     pub(crate) fn packed(&self) -> bool {
-        matches!(self.row.storage(), LineStorage::Packed { .. })
+        matches!(self.row.storage(), LineStorage::Packed { .. } | LineStorage::Colored(_))
     }
 
     /// Returns `true` if the line is currently in cluster form.
@@ -316,10 +326,15 @@ impl Line {
         &mut self,
         spare: &mut Option<LineStorage>,
     ) -> Option<Ejected> {
-        self.pack_for_history(spare).or_else(|| {
-            let cells = self.compress_uniform(true).or_else(|| self.trim_releasing(true))?;
-            Some(Ejected { cells, allocated: true })
-        })
+        let mut few_repeats = true;
+        self.color_for_history(&mut few_repeats, spare)
+            .or_else(|| self.pack_for_history(spare))
+            .or_else(|| {
+                let cells = self.compress_uniform(true).or_else(|| self.trim_releasing(true))?;
+                Some(Ejected { cells, allocated: true })
+            })
+            // A few repeats that reach the row's end have no fill to trim, so they were not made runs.
+            .or_else(|| few_repeats.then(|| self.color_for_history(&mut false, spare)).flatten())
     }
 
     /// See [`StampedStorage::take_emptied`].
@@ -381,6 +396,7 @@ impl Line {
         match self.row.storage() {
             LineStorage::Flat(cells) => cells.get(idx),
             LineStorage::Packed { row, len } => (idx < *len).then(|| row.cell(idx)),
+            LineStorage::Colored(row) => (idx < row.width()).then(|| row.cell(idx)),
             LineStorage::Trimmed { cells, len } => {
                 // storage is `Trimmed`, columns past the prefix read as its fill.
                 (idx < *len).then(|| &cells[idx.min(cells.len() - 1)])
@@ -583,6 +599,7 @@ impl Line {
         match self.row.storage() {
             LineStorage::Flat(cells) => LineIter::Flat(cells.iter()),
             LineStorage::Packed { row, len } => LineIter::Packed(row, 0..*len),
+            LineStorage::Colored(row) => LineIter::Colored(row, 0..row.width()),
             LineStorage::Cluster(clusters) => {
                 let total: usize = clusters.iter().map(|cluster| cluster.count).sum();
                 LineIter::new_cluster(clusters, total)
@@ -613,6 +630,7 @@ impl Line {
         match self.row.storage() {
             LineStorage::Flat(cells) => LineIter::Flat(cells[start..end].iter()),
             LineStorage::Packed { row, .. } => LineIter::Packed(row, start..end),
+            LineStorage::Colored(row) => LineIter::Colored(row, start..end),
             LineStorage::Cluster(clusters) => LineIter::cluster_range(clusters, start, take),
             LineStorage::Trimmed { cells, .. } => {
                 let (prefix, fill, fill_remaining) = trimmed_window(cells, start, end);
@@ -662,7 +680,7 @@ impl Line {
     pub fn as_vec(&self) -> &Vec<Cell> {
         match self.row.storage() {
             LineStorage::Flat(cells) => cells,
-            LineStorage::Cluster(_) | LineStorage::Trimmed { .. } | LineStorage::Packed { .. } => {
+            _ => {
                 unreachable!(
                     "Line::as_vec()/as_flat_slice() requires Flat storage; \
                      call iter()/get()/get_range() for transparent access"
@@ -705,12 +723,21 @@ impl Line {
                 return;
             }
         }
+        if let LineStorage::Colored(_) = self.row.storage() {
+            // When: Colored codes hold no wide pair, a resize never needs an edge repaired.
+            if self.row.storage_mut().resize_colored(new_len, &fill) {
+                // When: resize_colored succeeds, the codes already describe the resized row.
+                return;
+            }
+        }
         if new_len < cur {
             // When: `new_len < cur`, truncation may remove the continuation of the new trailing cell.
             self.truncate(new_len);
             match self.row.storage_mut() {
-                LineStorage::Trimmed { .. } | LineStorage::Packed { .. } => {
-                    // When: Trimmed ends at a safe fill and Packed repairs its own edge, no flat repair is needed.
+                LineStorage::Trimmed { .. }
+                | LineStorage::Packed { .. }
+                | LineStorage::Colored(_) => {
+                    // When: Trimmed ends at a safe fill and a coded row repairs its own edge, no flat repair is needed.
                 }
                 LineStorage::Flat(cells) => {
                     if let Some(edge) =
@@ -755,7 +782,9 @@ impl Line {
                 }
             }
             LineStorage::Trimmed { .. } => self.row.storage_mut().grow_trimmed(new_len, fill),
-            LineStorage::Packed { .. } => unreachable!("packed resize handles growth or flattens"),
+            LineStorage::Packed { .. } | LineStorage::Colored(_) => {
+                unreachable!("a coded row's resize handles growth or flattens")
+            }
         }
     }
 
@@ -779,7 +808,9 @@ impl Line {
                 shrink_vec_if_excessive(cells);
             }
             LineStorage::Trimmed { .. } => self.row.storage_mut().truncate_trimmed(new_len),
-            LineStorage::Packed { .. } => self.row.storage_mut().truncate(new_len),
+            LineStorage::Packed { .. } | LineStorage::Colored(_) => {
+                self.row.storage_mut().truncate(new_len)
+            }
             LineStorage::Cluster(clusters) => {
                 // When: storage is `Cluster`, trim whole runs and then the boundary run.
                 let mut remaining = new_len;
@@ -872,7 +903,7 @@ impl Line {
                 *self.row.storage_mut() = LineStorage::Flat(cells);
                 true
             }
-            LineStorage::Cluster(_) | LineStorage::Packed { .. } => {
+            LineStorage::Cluster(_) | LineStorage::Packed { .. } | LineStorage::Colored(_) => {
                 *self.row.storage_mut() = LineStorage::Flat(Vec::with_capacity(cols));
                 true
             }

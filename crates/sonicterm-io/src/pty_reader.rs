@@ -38,26 +38,30 @@ impl ReadStamp {
     }
 }
 
-/// Pump `reader` into `tx` on a dedicated thread, giving each chunk the time `stamp` names.
+/// Pump `reader` into `tx` on a dedicated thread, giving each chunk the time `stamp` names. A short
+/// chunk with none queued before it is offered to `direct` first.
 pub(super) fn spawn_reader_thread(
     reader: Box<dyn Read + Send>,
     tx: Sender<Incoming>,
     cancel: Receiver<()>,
     meter: Arc<QueuedOutputMeter>,
     stamp: ReadStamp,
+    direct: DirectOutput,
 ) -> PtyIoThread {
-    spawn_reader_thread_with(reader, tx, cancel, meter, stamp, || {}, || {})
+    spawn_reader_thread_with(reader, tx, cancel, meter, stamp, direct, || {}, || {})
 }
 
 /// As [`spawn_reader_thread`], with `after_read` run right after each successful nonempty read is
 /// stamped and before the bytes are split, charged or sent, and `before_refill` run right before a
 /// refill reserves its ring; tests delay construction, or release every view, through them.
+#[allow(clippy::too_many_arguments)]
 fn spawn_reader_thread_with(
     mut reader: Box<dyn Read + Send>,
     tx: Sender<Incoming>,
     cancel: Receiver<()>,
     meter: Arc<QueuedOutputMeter>,
     stamp: ReadStamp,
+    direct: DirectOutput,
     mut after_read: impl FnMut() + Send + 'static,
     mut before_refill: impl FnMut() + Send + 'static,
 ) -> PtyIoThread {
@@ -94,6 +98,11 @@ fn spawn_reader_thread_with(
             // on; upgrading tells us whether this ring is already charged.
             let mut ring_charge: std::sync::Weak<RingCharge> = std::sync::Weak::new();
             loop {
+                if cancel.try_recv().is_ok() {
+                    // When: `cancel` fired during a turn on this thread, teardown found no read to interrupt,
+                    // and the next one could block for good.
+                    break;
+                }
                 // `buf`'s length is the initialized window the next read fills: every byte of it
                 // was zeroed once at a refill or written by an earlier read, and none was handed
                 // out. Refill only when that window is shorter than one PTY chunk.
@@ -136,6 +145,10 @@ fn spawn_reader_thread_with(
                             }
                         };
                         let chunk = PtyOutputChunk::new(chunk, charge, &meter, read_at);
+                        let Some(chunk) = direct.offer(chunk, &|| tx.is_empty()) else {
+                            // When: offer took the chunk, it is parsed and nothing is left to queue.
+                            continue;
+                        };
                         if !send_pty_output(&tx, &cancel, chunk) {
                             // When: `send_pty_output` reports cancellation or disconnection, stop the reader pump.
                             break;
@@ -157,6 +170,7 @@ fn spawn_reader_thread_with(
                     }
                 }
             }
+            direct.clear();
             let _ = done_tx.send(());
         })
         // PANIC: thread::Builder::spawn only fails on OS-level resource

@@ -37,7 +37,10 @@ fi
   "$ROOT/scripts/perf-compare_tests.py" \
   "$ROOT/scripts/terminal-compare.py" \
   "$ROOT/scripts/terminal-compare_tests.py" \
+  "$ROOT/scripts/terminal_compare_release.py" \
   "$ROOT/scripts/terminal_compare_windows.py" \
+  "$ROOT/scripts/terminal_compare_windows_tests.py" \
+  "$ROOT/scripts/terminal_compare_workflow_tests.py" \
   "$ROOT/scripts/perf-critical-path.py" \
   "$ROOT/scripts/perf-critical-path_tests.py" \
   "$ROOT/scripts/perf-flags.py" \
@@ -63,6 +66,8 @@ fi
   "$PY" perf-compare_tests.py
   "$PY" perf-critical-path_tests.py
   "$PY" terminal-compare_tests.py
+  "$PY" terminal_compare_windows_tests.py
+  "$PY" terminal_compare_workflow_tests.py
   "$PY" perf-flags_tests.py
   "$PY" install-pinned-tool_tests.py
   "$PY" -I setup-windows-conpty_tests.py

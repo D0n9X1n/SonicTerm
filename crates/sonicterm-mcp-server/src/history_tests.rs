@@ -89,6 +89,8 @@ fn a_line_straddling_two_calls_is_examined_once_and_whole() {
     assert!(pages[0].matches.is_empty());
     assert_eq!(matched(&pages), vec![wrapped]);
     assert!(!pages[1].matches[0].cut);
+    // Every line was examined whole, although a call ended beside the wrapped one.
+    assert!(pages.iter().all(|page| !page.partial_line));
 }
 
 /// A line longer than one call's budget is matched on each part a call copies, each reported cut,
@@ -103,6 +105,23 @@ fn a_line_longer_than_one_call_is_matched_on_its_parts_cut() {
     assert_eq!(found.len(), 2, "{:?}", matched(&pages));
     assert!(found[0].line.ends_with("TAIL") && found[1].line.starts_with("HEAD"));
     assert!(found.iter().all(|part| part.cut && part.line.len() <= MAX_MATCH_LINE_BYTES));
+}
+
+/// A pattern that needs both ends of a line longer than one call matches nowhere, and every call
+/// that held only a part says so: a complete search alone would claim the text is not there.
+#[test]
+fn a_search_over_parts_of_a_line_says_so_when_nothing_matches() {
+    let entry = test_entry(100, 5, 10_000);
+    emit(&entry, b"short\r\n");
+    emit(&entry, format!("HEAD{}TAIL\r\n$ ", "x".repeat(39_992)).as_bytes());
+    let pages = every_call(&entry, "HEAD.*TAIL", DEFAULT_RESULTS);
+    assert!(pages.iter().all(|page| page.matches.is_empty()));
+    // The first call ends before the long line, so it holds only the whole prompt line.
+    let partial: Vec<bool> = pages.iter().map(|page| page.partial_line).collect();
+    assert_eq!(partial, [false, true, true]);
+    let before = pages[0].next_before_row.map(encode_token);
+    let reply = search_reply(&entry, &json!({ "regex": "HEAD.*TAIL", "before_row": before }));
+    assert_eq!(reply["structuredContent"]["partial_line"], json!(true));
 }
 
 /// Matches crossing either edge of the reread row stay visible, while a match wholly inside it

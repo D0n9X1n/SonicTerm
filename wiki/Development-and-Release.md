@@ -156,9 +156,10 @@ WezTerm on one Mac. `fetch` downloads the builds pinned in
 `scripts/terminal-compare.json`, refuses one whose SHA-256 differs, and unpacks them
 into an empty folder without installing them. `run` opens each terminal in turn with the
 same grid, font and requested history and runs a small program in it. The order rotates
-from round to round. `report` prints a Markdown table of medians and ranges. With `--require-lead` it
+from round to round, and turns around once every terminal has gone first. `report` prints a Markdown table of medians and ranges. With `--require-lead TAG` it checks that SonicTerm is that version. It
 also counts the best rows of each terminal, lists the rows SonicTerm lost, and fails unless SonicTerm
-has more best rows than every other terminal. That needs the ten rounds and every terminal a release is
+has more best rows than every other terminal and no row is clearly worse than in the previous release
+([Release Process](Release-Process#comparison-with-other-terminals)). That needs the ten rounds and every terminal a release is
 compared with, so a shorter comparison never shows a lead.
 
 ```bash

@@ -89,6 +89,28 @@ fn has_strip_renderer(window: &WindowState) -> bool {
 }
 
 impl App {
+    /// Give every window's strip its configured place, and say whether that changed the room of any
+    /// pane. The caller then refits the panes; the next sync finds the strip in place and only fills it.
+    pub(in crate::app) fn place_status_strips(&mut self) -> bool {
+        self.apply_status_line_config();
+        let state = &mut self.status_line;
+        let mut room_changed = false;
+        for (window_id, window) in self.registry.windows.iter_mut() {
+            let shown = state.visible && window.role == super::super::WindowRole::Terminal;
+            let Some(strip) = strip_settings(window) else {
+                // When: strip_settings finds no renderer (a test-seeded entry), there is no strip.
+                continue;
+            };
+            if strip.set_position(state.resolved.position) | strip.set_visible(shown) {
+                // The strip was built for its old place, so the next sync builds and draws it again.
+                state.built.remove(window_id);
+                window.mark_redraw(RedrawCause::Topology);
+                room_changed = true;
+            }
+        }
+        room_changed
+    }
+
     /// Apply visibility and content to every terminal window, sampling memory
     /// when due. Returns the next wake: the next sample, or the moment a
     /// pending path check becomes worth showing. Requests a redraw only for a

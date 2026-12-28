@@ -85,9 +85,10 @@ fn reload_changes_the_strip_font_scale_in_every_window() {
         assert!(strip.visible, "the strip is shown in every window");
         assert!((strip.font_scale - 1.0).abs() < 1e-6, "{strip:?}");
     }
-    let before = windows.map(|id| asks(&app.registry.windows[&id]));
     std::fs::write(&path, "[status_line]\nenabled = true\nfont_scale = 0.6\n").unwrap();
     app.force_reload_config();
+    // The reload asks for a frame of its own.
+    let before = windows.map(|id| asks(&app.registry.windows[&id]));
     {
         let _dispatch = app.frame_dispatch_scope();
         let _ = app.sync_status_line(Instant::now());

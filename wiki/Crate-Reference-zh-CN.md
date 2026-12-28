@@ -175,7 +175,7 @@ grant 可以接纳。接纳关闭后，不再走这条正常重试路径。
 
 **第一方依赖：** `sonicterm-types`。
 
-`Line` 把一行存为平铺单元格、打包文本、游程或截短的前缀，只有 `line_tail.rs` 能接触这份存储。`history.rs`
+`Line` 把一行存为平铺单元格、打包或彩色文本、游程或截短的前缀，只有 `line_tail.rs` 能接触这份存储。`history.rs`
 打包冷历史行，并维护历史的累计总量。规则见[内存](Memory-zh-CN)。
 
 `Grid::freeze_view` 只共享显示的行。`GridView` 保留这些行的绝对坐标和内容戳。
@@ -184,7 +184,7 @@ grant 可以接纳。接纳关闭后，不再走这条正常重试路径。
 计算网格各区域的总量时只加一次这些字节，不能按视图重复相加。
 `Grid::view_allocation_bytes` 计算同一次网格借用期间下一次冻结所需的额外字节，不为后续写入预留空间。
 
-**阅读：** `src/{grid,grid_view,history,line,line_tail,line_packed,hyperlink}.rs`。
+**阅读：** `src/{grid,grid_view,history,line,line_tail,line_packed,line_colored,hyperlink}.rs`。
 
 ### `sonicterm-vt`
 

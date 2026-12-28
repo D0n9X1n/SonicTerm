@@ -216,8 +216,8 @@ fn an_eject_leaves_other_evicted_forms_to_the_caller() {
             let mut spare = Some(evicted.take_emptied());
             let mut source = padded([plain('b')], 80);
             if colored {
-                source[0].fg = Color::Indexed(3);
-                source[79].fg = Color::Indexed(3);
+                source[0].fg = Color::Rgb(1, 2, 3);
+                source[79].fg = Color::Rgb(1, 2, 3);
             }
             let mut line = Line::from_flat(source.clone());
             assert_eq!(line.compact_for_history(&mut spare).is_none(), colored);
@@ -228,7 +228,9 @@ fn an_eject_leaves_other_evicted_forms_to_the_caller() {
                 }
                 LineStorage::Trimmed { cells, .. } => assert_eq!((index, cells.len()), (1, 0)),
                 LineStorage::Cluster(_) => assert_eq!(index, 2),
-                LineStorage::Packed { .. } => panic!("no evicted row was packed"),
+                LineStorage::Packed { .. } | LineStorage::Colored(_) => {
+                    panic!("no evicted row was stored as codes")
+                }
             }
         }
     }

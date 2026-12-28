@@ -21,8 +21,9 @@ keys. New font behavior should land here instead of depending on
 - `rasterizer/freetype_surface.rs` - COLR recording bounds, clip boxes and Cairo replay.
 - `font_bytes.rs` - one shared, immutable buffer per generation of an on-disk font whose face
   lists `SVG `, `COLR` or `hvgl`; its FreeType memory streams and HarfBuzz blobs hold it.
-  Ordinary fonts keep the callback stream. Share bytes, never faces. On macOS a file of at least
-  1 MiB is mapped (`FontBuffer::Mapped`); every other buffer is on the heap.
+  Ordinary fonts keep FreeType's callback stream; a HarfBuzz blob takes the shared buffer of any font.
+  Share bytes, never faces. On macOS and Windows a file of at least 1 MiB is mapped
+  (`FontBuffer::Mapped`); every other buffer is on the heap.
 
 ## Local gate
 ```bash
@@ -35,7 +36,8 @@ cargo build -p sonicterm-font
 - Keep platform discovery behind `locator/`; callers should not branch on
   CoreText/GDI/Fontconfig details.
 - Do not introduce direct dependencies on vendor font modules.
-- Map only bytes nothing can change: a font on a volume mounted read-only, or a private, unlinked copy-on-write
+- Map only bytes nothing can change. Windows maps only an installed font, through a
+  handle that refuses writers but not a rename or delete. macOS maps a font on a volume mounted read-only, or a private, unlinked copy-on-write
   clone of any other. A path under `/System` proves nothing. Truncating a mapped file kills the process, so never map a user's font in place; when it
   cannot be cloned, read it.
 - `FontConfiguration::face_epoch` moves whenever `fonts` is cleared:

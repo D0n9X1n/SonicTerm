@@ -230,8 +230,8 @@ impl SnapshotWorker {
         }
     }
 
-    /// Flush without competing input, including the final batch on disconnect.
-    #[cfg(any(test, windows))]
+    /// Flush without competing input.
+    #[cfg(test)]
     pub(super) fn flush(&mut self, handles: &PaneVtHandles, notify: impl FnOnce()) {
         self.flush_with_input(handles, || false, notify);
     }

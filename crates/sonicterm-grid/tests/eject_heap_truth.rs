@@ -32,9 +32,11 @@ fn plain(character: char) -> Cell {
     Cell::plain(character, Color::Default, Color::Default, CellFlags::empty())
 }
 
-/// A colored cell. A row that starts or ends with one never packs as it leaves the screen.
+/// A colored cell whose letter is `character` moved beyond ASCII, so that no shared table has it. A row that
+/// starts or ends with one never packs as it leaves the screen.
 fn tinted(character: char) -> Cell {
-    Cell::plain(character, Color::Indexed(2), Color::Default, CellFlags::empty())
+    let letter = char::from_u32(character as u32 + 0x100).expect("a letter of Latin Extended-A");
+    Cell::plain(letter, Color::Indexed(1), Color::Default, CellFlags::empty())
 }
 
 /// Whether `line` is stored as byte codes.
@@ -334,21 +336,32 @@ fn every_arriving_form_replaces_every_evicted_one_without_a_stale_payload() {
 
 /// Random output, edits, pins, evictions and resizes leave both grids charged exactly what they
 /// hold, and dropping them returns every byte. A row that wrongly believed its cells own nothing
-/// would leak them here.
+/// would leak them here. A style that keeps coming back gets a block of cells that all rows share and no
+/// grid is charged for, so whole blocks may be left, and never fewer than before.
 #[test]
 fn random_output_is_charged_and_released_to_the_byte() {
+    const SHARED_BLOCK_BYTES: isize = (95 * size_of::<Cell>()) as isize;
+    let mut shared = 0;
+    let mut check = |uncharged: isize, context: &str| {
+        assert!(
+            uncharged >= shared && uncharged % SHARED_BLOCK_BYTES == 0,
+            "{context}: {uncharged}"
+        );
+        shared = uncharged;
+    };
+    let start = live();
     for seed in 1..=24u64 {
-        let baseline = live();
         let mut pair = GridPair::new(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         for step in 0..400 {
             pair.step();
             let bytes = charged(&pair.fast) + charged(&pair.scalar) + pair.list_bytes();
-            assert_eq!(live() - baseline, bytes as isize, "seed {seed} step {step}");
+            check(live() - start - bytes as isize, &format!("seed {seed} step {step}"));
         }
         pair.assert_equal(true, &format!("seed {seed}"));
         pair.release_views();
-        assert_eq!(live() - baseline, (charged(&pair.fast) + charged(&pair.scalar)) as isize);
+        let bytes = charged(&pair.fast) + charged(&pair.scalar);
+        check(live() - start - bytes as isize, &format!("seed {seed}: views released"));
         drop(pair);
-        assert_eq!(live(), baseline, "seed {seed}: residual allocation");
+        check(live() - start, &format!("seed {seed}: residual allocation"));
     }
 }

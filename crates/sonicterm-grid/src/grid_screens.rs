@@ -158,11 +158,12 @@ impl Grid {
     /// padded with default cells.
     pub fn resize(&mut self, cols: u16, rows: u16) {
         let (cols, rows) = bounded_grid_size(u64::from(cols), u64::from(rows));
-        self.clear_pending_wrap();
         if cols == self.cols && rows == self.rows {
-            // When: dimensions are unchanged, preserve storage and revision without reflowing rows.
+            // When: `cols` and `rows` are unchanged, a pending wrap stands too: the next character still
+            // belongs on the next row, and a combining mark on the last one written.
             return;
         }
+        self.clear_pending_wrap();
         self.invalidate_input_on_clip(cols, rows);
         self.scrollback_limit = if self.is_alt() {
             0

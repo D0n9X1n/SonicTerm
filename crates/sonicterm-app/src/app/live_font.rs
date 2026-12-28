@@ -32,6 +32,14 @@ impl App {
     /// to the new cell size.
     fn apply_live_font(&mut self) {
         let request = self.live_font_request();
+        self.deliver_font(&request);
+        self.refit_panes();
+        self.refresh_all_window_minimums();
+        self.request_redraw_of_every_window();
+    }
+
+    /// Hand every window's renderer `request`. Loading a font reads its files, so each window is asked once.
+    pub(super) fn deliver_font(&mut self, request: &LiveFontRequest) {
         // `self.registry.windows` holds the main window and every child, so each renderer is rebuilt once.
         for (window_id, child) in self.registry.windows.iter_mut() {
             #[cfg(not(test))]
@@ -53,7 +61,15 @@ impl App {
                 }
             };
             // Every window's new font is delivered here, and only here.
-            target.deliver(&request);
+            target.deliver(request);
+        }
+    }
+
+    /// Resize every pane in the visible tab of each window to its own rect, at the renderer's cell
+    /// size and padding. A program in a pane is told of each new size, so call this once, after every
+    /// setting that changes either is in place.
+    pub(super) fn refit_panes(&mut self) {
+        for child in self.registry.windows.values_mut() {
             let metrics = child.renderer.as_ref().map(|renderer| {
                 let (width, height) = renderer.cell_size();
                 let inset = [
@@ -75,18 +91,6 @@ impl App {
             let rects = App::compute_pane_rects_for(child);
             resize_panes_to_rects(&child.panes, &rects, cell_width, cell_height, inset);
             child.adopt_display_changes();
-        }
-        self.refresh_all_window_minimums();
-        if let Some(window) = self.main_window() {
-            crate::app::frame_counters::request_native_redraw(window);
-        }
-        for child in self.registry.windows.values() {
-            // When: child.renderer is None only for test-seeded entries, which carry
-            // no window either, so child.request_redraw would already do nothing.
-            if child.renderer.is_none() {
-                continue;
-            }
-            child.request_window_redraw();
         }
     }
 }

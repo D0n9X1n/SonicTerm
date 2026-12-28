@@ -149,7 +149,8 @@ See [Runtime Lifecycle](Runtime-Lifecycle) for input routing and pane teardown.
 #### Terminal
 
 A `PtyHandle` owns the child process boundary, input/output channels, and native
-reader and writer threads. A pane VT worker owns parser advancement. It holds the
+reader and writer threads. A pane VT worker owns parser advancement; for a short chunk with nothing queued,
+the PTY reader runs its turn. It holds the
 pane parser lock while applying a batch, then releases it before sending
 `UserEvent::PaneOutput`, at most one outstanding per pane.
 

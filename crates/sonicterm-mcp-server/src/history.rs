@@ -46,6 +46,9 @@ pub(crate) struct SearchPage {
     pub(crate) next_before_row: Option<RowToken>,
     /// Every retained row before the cursor was examined.
     pub(crate) scan_complete: bool,
+    /// Some examined line was only part of its logical line, so a pattern that needs the rest of it
+    /// can be missed. Without this a caller would read an empty complete search as proof.
+    pub(crate) partial_line: bool,
     /// The copy reached the oldest retained row.
     pub(crate) at_start: bool,
     /// The parser could not be taken; nothing was examined and the cursor is unchanged.
@@ -80,6 +83,9 @@ pub(crate) fn search_history(
         ..SearchPage::default()
     };
     for line in snapshot.lines.iter().rev() {
+        // The reread row is context only, and shows that its line goes on past this call.
+        let overlap = before == Some(line.row);
+        page.partial_line |= line.cut || overlap;
         if line.text.is_empty() {
             // When: the line's text is empty, it is never matched, as in `wait_for`.
             continue;
@@ -89,12 +95,11 @@ pub(crate) fn search_history(
             continue;
         };
         // shortcut: one-row context covers boundary matches, not regexes needing still newer rows.
-        if before == Some(line.row) && found.start() >= line.newest_row_start {
-            // When: the match starts in the reread row, its owning call already examined it.
+        if overlap && found.start() >= line.newest_row_start {
+            // When: overlap holds and the match starts in the reread row, its owning call already examined it.
             continue;
         }
-        // The reread row is context only: include its prefix only when the match reaches into it.
-        let overlap = before == Some(line.row);
+        // Include the reread row's prefix only when the match reaches into it.
         let end = if overlap {
             line.newest_row_start.max(found.end())
         } else {
@@ -207,6 +212,7 @@ pub(crate) fn search_reply(entry: &PaneEntry, arguments: &Value) -> Value {
             "matches": matches,
             "next_before_row": page.next_before_row.map(encode_token),
             "scan_complete": page.scan_complete,
+            "partial_line": page.partial_line,
             "at_start": page.at_start,
             "busy": page.busy,
         }),

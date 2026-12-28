@@ -580,11 +580,15 @@ workspace package. The tag workflow builds:
 
 Before it publishes, the workflow compares those exact packages with other terminals: the Apple
 Silicon `.dmg` on a hosted Mac and the `.msi` on hosted Windows, ten rounds each. SonicTerm must
-have more best rows than every other terminal on both systems; a tie for first fails. If it does
-not lead, nothing is published. Rerun a failed comparison job once
+have more best rows than every other terminal on both systems; a tie for first fails. The previous
+release runs in the same rounds, and no row may be clearly worse than there. If either fails, nothing
+is published. Rerun a failed comparison job once
 (`gh run rerun <run-id> --failed`), because hosted machines vary. If it fails again, fix the cause
 and release under a new version. The job summary shows the numbers and the lost rows either way.
-After publishing, update README and `wiki/Performance-History.md` in both languages from that run.
+After publishing, update README and `wiki/Performance-History.md` in both languages from that run, and
+in the same pull request pin the new release as `SonicTerm previous` in `scripts/terminal-compare.json`
+and `scripts/terminal_compare_windows.json`. Pin full releases only, never a prerelease: the next tag is
+refused unless GitHub's latest full release is pinned.
 
 Release notes also list deduplicated resolved issues proven by GitHub closure
 metadata and exact base-exclusive/head-inclusive ancestry, including merge

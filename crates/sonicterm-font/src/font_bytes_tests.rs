@@ -81,7 +81,7 @@ fn the_buffer_expires_after_the_last_face_and_blob() {
     let key = test_key(&font.0);
     let lib = crate::ftwrap::Library::new().unwrap();
     let face = lib.face_from_locator(&font.handle()).unwrap();
-    let blob = crate::hbwrap::Blob::from_source(&font.handle().source, 0).unwrap();
+    let blob = crate::hbwrap::Blob::from_source(&font.handle().source).unwrap();
     assert!(test_is_live(&key));
     drop(face);
     assert!(test_is_live(&key), "the blob still holds the buffer");
@@ -158,10 +158,8 @@ fn rec_mono_path() -> PathBuf {
         .join("test-fonts/rec-mono/RecMonoSt.Helens-Regular.ttf")
 }
 
-/// Contract: an ordinary font is never read whole. Its FreeType face opens on the callback
-/// stream (`read` is Some), its HarfBuzz blob reads the file itself, and neither
-/// leaves a slot in the shared-buffer cache. Sharing every font file raised memory, so only
-/// colour fonts are shared.
+/// Contract: FreeType never needs an ordinary font whole, so its face opens on the callback stream
+/// (`read` is Some) and leaves no slot in the shared-buffer cache.
 #[test]
 fn an_ordinary_font_streams_from_disk_and_leaves_no_cache_entry() {
     let path = rec_mono_path();
@@ -177,7 +175,6 @@ fn an_ordinary_font_streams_from_disk_and_leaves_no_cache_entry() {
     let face = lib.face_from_locator(&handle).unwrap();
     let (has_read, _) = stream_of(&face);
     assert!(has_read, "an ordinary font must keep the callback stream");
-    let _blob = crate::hbwrap::Blob::from_source(&handle.source, 0).unwrap();
     assert!(!test_has_slot(&key), "an ordinary font must not enter the shared cache");
     assert!(matches!(
         pin_whole_table_face(&handle.source, 0),
@@ -373,4 +370,63 @@ fn a_large_user_font_is_mapped_from_a_clone_its_owner_cannot_reach() {
         left.filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix)).count(),
         0
     );
+}
+
+/// Windows maps a font only while nothing can write it, so a reader never meets changed bytes. A font
+/// someone is writing is not mapped.
+#[cfg(windows)]
+#[test]
+fn a_mapped_font_refuses_writers() {
+    let font = TempFont::new();
+    let original = vec![7u8; MIN_MAPPED_BYTES as usize + 5];
+    std::fs::write(&font.0, &original).unwrap();
+    let open_for_writing = || File::options().write(true).open(&font.0);
+    let map = || map_guarded(&File::open(&font.0).unwrap(), &font.0);
+
+    let writer = open_for_writing().unwrap();
+    assert!(map().is_none(), "a font open for writing may change");
+    drop(writer);
+
+    let bytes = map().expect("no one writes it");
+    assert!(open_for_writing().is_err(), "a mapped font must not change");
+    assert!(bytes[..] == original[..]);
+    drop(bytes);
+    assert!(open_for_writing().is_ok(), "the last reader lets go of the file");
+}
+
+/// Only an installed font is mapped. Holding a font of another program would block that program's update.
+#[cfg(windows)]
+#[test]
+fn only_installed_fonts_are_mapped() {
+    let font = TempFont::new();
+    std::fs::write(&font.0, vec![7u8; MIN_MAPPED_BYTES as usize + 5]).unwrap();
+    assert!(!is_installed_font(&font.0));
+    let read = shared_file_bytes(&font.0, usize::MAX, "a test").unwrap();
+    assert!(matches!(*read, FontBuffer::Heap(_)));
+
+    let fonts = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("Fonts");
+    let installed = std::fs::read_dir(&fonts).unwrap().filter_map(Result::ok).find(|entry| {
+        entry.metadata().is_ok_and(|meta| meta.is_file() && meta.len() >= MIN_MAPPED_BYTES)
+    });
+    if let Some(installed) = installed {
+        assert!(is_installed_font(&installed.path()));
+        let bytes = shared_file_bytes(&installed.path(), usize::MAX, "a test").unwrap();
+        assert!(matches!(*bytes, FontBuffer::Mapped(..)), "{:?}", installed.path());
+    }
+}
+
+/// A HarfBuzz blob needs the whole font, so two of them on one large collection share one buffer instead
+/// of holding a private copy each.
+#[test]
+fn blobs_of_a_large_ordinary_font_share_one_buffer() {
+    let font = TempFont::new();
+    let mut bytes = collection(&[&[b"cmap", b"glyf"], &[b"cmap", b"glyf"]]);
+    bytes.resize(MIN_MAPPED_BYTES as usize + 5, 0);
+    std::fs::write(&font.0, &bytes).unwrap();
+    let source = font.handle().source;
+    let blobs = [(); 2].map(|()| crate::hbwrap::Blob::from_source(&source).unwrap());
+    let shared = shared_file_bytes(&font.0, usize::MAX, "a test").unwrap();
+    for blob in &blobs {
+        assert_eq!(blob.as_slice().as_ptr(), shared.as_ptr());
+    }
 }

@@ -34,7 +34,7 @@ flowchart TD
     linux["build, validate, smoke, and register deb + tar.gz"]
     cmpmac["compare the aarch64 DMG with other terminals<br/>on a hosted Mac"]
     cmpwin["compare the MSI with other terminals<br/>on hosted Windows"]
-    leads{"SonicTerm leads on both?"}
+    leads{"SonicTerm leads on both<br/>and lost nothing?"}
     stop["nothing is published"]
     manifest["consolidate fragments<br/>verify five required tuples and hashes"]
     notes["generate manifest-driven notes"]
@@ -81,10 +81,34 @@ measures ten rounds:
 | `compare-macos` | the `mac-aarch64` DMG | Ghostty, Alacritty and WezTerm on a hosted Mac |
 | `compare-windows` | the MSI | Windows Terminal, WezTerm and Rio on a hosted Windows machine without a GPU |
 
+The previous release of SonicTerm runs in the same rounds. It is not one of the other terminals.
+
 SonicTerm leads on a system when it has the best median in more rows than every other terminal there.
 A shared best median counts for each terminal that has it. A tie for the most rows fails, and so does a
-comparison in which one of these terminals is missing or has no valid run, or in which half the rounds or fewer count. If SonicTerm does not lead on both systems, `publish`
-is skipped and nothing is published.
+comparison in which one of these terminals is missing or has no valid run, or in which half the
+rounds or fewer count.
+
+Leading is not enough, because a row that SonicTerm already loses could get worse without changing the
+count. A row is clearly worse when its median is worse than the previous release's by more than its
+limit, and so is each round but at most one. A loss of more than twice the limit needs one round less.
+This uses every round both builds of SonicTerm finished,
+also when another terminal failed it, and refuses the release when more than one is missing:
+
+| Row | Limit |
+| --- | --- |
+| Start, reply p99 | 25% |
+| Reply p50 | 15% |
+| Output speed, CPU per MiB, both memory rows | 10% |
+| Idle CPU | 25% and 0.25 percentage points |
+
+If SonicTerm does not lead on both systems, or a row is clearly worse on one, `publish` is skipped and
+nothing is published. A row past its limit in fewer rounds can be chance: the summary names it and the
+release goes on.
+
+`scripts/terminal-compare.json` and `scripts/terminal_compare_windows.json` pin the previous release as
+`SonicTerm previous`. The first job refuses a tag while they name or download another version than the
+newest full release on GitHub, so pin each full release after it is published, and never a prerelease. The
+comparison also refuses an app whose own version is not the one its column stands for.
 
 The job summary shows the table, the count of best rows and each row SonicTerm lost, whether SonicTerm
 leads or not. There is no table when no round has a valid run of every terminal. The raw results stay with the run as `terminal-comparison-<system>-<tag>-<attempt>`.

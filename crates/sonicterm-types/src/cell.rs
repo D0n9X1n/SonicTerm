@@ -174,7 +174,7 @@ impl Cell {
     /// to `Cell { ch: character, fg, bg, flags, fat: None }`. Does **not**
     /// allocate.
     #[inline]
-    pub fn plain(character: char, fg: Color, bg: Color, flags: CellFlags) -> Self {
+    pub const fn plain(character: char, fg: Color, bg: Color, flags: CellFlags) -> Self {
         Cell { ch: character, fg, bg, flags, fat: None }
     }
 

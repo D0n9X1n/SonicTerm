@@ -1,4 +1,10 @@
 {
+  "SonicTerm previous": {
+    "version": "v1.6.5",
+    "url": "https://github.com/D0n9X1n/SonicTerm/releases/download/v1.6.5/SonicTerm-v1.6.5-mac-aarch64.dmg",
+    "sha256": "1808abe61572ff659d089b3df616b1018e674c2772a671246893541bf23ddabd",
+    "app": "SonicTerm.app"
+  },
   "Ghostty": {
     "version": "1.4.0",
     "url": "https://release.files.ghostty.org/1.4.0/Ghostty.dmg",

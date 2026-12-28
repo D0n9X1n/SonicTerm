@@ -28,6 +28,7 @@ impl LineStorage {
             LineStorage::Flat(cells) => cells.len(),
             LineStorage::Cluster(clusters) => clusters.iter().map(|cluster| cluster.count).sum(),
             LineStorage::Trimmed { len, .. } | LineStorage::Packed { len, .. } => *len,
+            LineStorage::Colored(row) => row.width(),
         }
     }
 
@@ -45,6 +46,7 @@ impl LineStorage {
             }
             LineStorage::Cluster(clusters) => clusters.len() * std::mem::size_of::<Cluster>(),
             LineStorage::Packed { row, .. } => row.bytes(),
+            LineStorage::Colored(row) => row.bytes(),
         }
     }
 
@@ -58,6 +60,7 @@ impl LineStorage {
             }
             LineStorage::Cluster(clusters) => clusters.capacity() * std::mem::size_of::<Cluster>(),
             LineStorage::Packed { row, .. } => row.capacity_bytes(),
+            LineStorage::Colored(row) => row.capacity_bytes(),
         }
     }
 
@@ -91,6 +94,8 @@ impl LineStorage {
     pub fn fat_attribute_bytes(&self) -> usize {
         match self {
             LineStorage::Packed { row, .. } => row.fat_bytes(),
+            // A code stands for a cell without rare attributes.
+            LineStorage::Colored(_) => 0,
             // A trimmed row stores its fill once, so a rare-attribute fill counts once.
             LineStorage::Flat(cells) | LineStorage::Trimmed { cells, .. } => {
                 cells.iter().map(cell_fat_bytes).sum()
@@ -207,6 +212,9 @@ impl LineStorage {
         if let LineStorage::Packed { row, len } = self {
             *self = LineStorage::Flat(LineIter::Packed(row, 0..*len).cloned().collect());
         }
+        if let LineStorage::Colored(row) = self {
+            *self = LineStorage::Flat(LineIter::Colored(row, 0..row.width()).cloned().collect());
+        }
         self.expand_trimmed();
         if let LineStorage::Cluster(clusters) = self {
             let total: usize = clusters.iter().map(|cluster| cluster.count).sum();
@@ -225,6 +233,7 @@ impl LineStorage {
         match self {
             LineStorage::Flat(cells) => cells.get(idx).cloned(),
             LineStorage::Packed { row, len } => (idx < *len).then(|| row.cell(idx).clone()),
+            LineStorage::Colored(row) => (idx < row.width()).then(|| row.cell(idx).clone()),
             LineStorage::Trimmed { cells, len } => {
                 // storage is `Trimmed`, columns past the prefix read as its fill.
                 (idx < *len).then(|| cells[idx.min(cells.len() - 1)].clone())
@@ -259,6 +268,9 @@ impl LineStorage {
             LineStorage::Flat(cells) => StorageRangeIter::Flat(cells[start..end].iter()),
             LineStorage::Packed { row, .. } => {
                 StorageRangeIter::Packed(LineIter::Packed(row, start..end))
+            }
+            LineStorage::Colored(row) => {
+                StorageRangeIter::Packed(LineIter::Colored(row, start..end))
             }
             LineStorage::Cluster(clusters) => StorageRangeIter::cluster(clusters, start, end),
             LineStorage::Trimmed { cells, .. } => {
@@ -313,6 +325,10 @@ impl LineStorage {
             LineStorage::Packed { row, len } => {
                 row.clip(new_len, None);
                 *len = new_len;
+            }
+            LineStorage::Colored(_) => {
+                // Shortening writes no fill, so any cell will do.
+                self.resize_colored(new_len, &Cell::default());
             }
             LineStorage::Flat(cells) => {
                 cells.truncate(new_len);
@@ -369,6 +385,11 @@ impl LineStorage {
                     self.resize(new_len, fill);
                 }
             }
+            LineStorage::Colored(_) => {
+                if !self.resize_colored(new_len, &fill) {
+                    self.resize(new_len, fill);
+                }
+            }
         }
     }
 
@@ -382,6 +403,9 @@ impl LineStorage {
         match self {
             LineStorage::Flat(cells) => StorageIter::Flat(cells.iter()),
             LineStorage::Packed { row, len } => StorageIter::Packed(LineIter::Packed(row, 0..*len)),
+            LineStorage::Colored(row) => {
+                StorageIter::Packed(LineIter::Colored(row, 0..row.width()))
+            }
             LineStorage::Cluster(clusters) => {
                 StorageIter::Cluster { clusters: clusters.iter(), current: None, remaining: 0 }
             }
@@ -447,8 +471,8 @@ impl LineStorage {
     pub fn try_compress(&mut self) -> bool {
         let flat = match self {
             LineStorage::Flat(cells) => cells,
-            LineStorage::Cluster(_) | LineStorage::Trimmed { .. } | LineStorage::Packed { .. } => {
-                // When: storage is already `Cluster` or `Trimmed`, compression does not apply.
+            _ => {
+                // When: storage is not `Flat`, it is compact already, so compression does not apply.
                 return false;
             }
         };

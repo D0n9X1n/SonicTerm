@@ -13,7 +13,8 @@ fn palette(count: usize) -> Vec<Cell> {
         .map(|index| {
             Cell::plain(
                 'x',
-                Color::Indexed((index % count) as u8),
+                // Not a palette color: rows of those have a form of their own.
+                Color::Rgb((index % count) as u8, 0, 0),
                 Color::Default,
                 CellFlags::empty(),
             )
@@ -28,7 +29,7 @@ fn cold_history_pack_rejects_the_next_style_after_255_without_mutating_input() {
     let mut accepted = palette(255);
     let packed = PackedRow::pack(&mut accepted, 510).unwrap();
     assert_eq!(packed.cells.len(), 255);
-    assert_eq!(packed.cell(509).fg, Color::Indexed(254));
+    assert_eq!(packed.cell(509).fg, Color::Rgb(254, 0, 0));
     let mut input = palette(256);
     input[0].set_extras(Some("\u{301}".into()));
     input[256] = input[0].clone();

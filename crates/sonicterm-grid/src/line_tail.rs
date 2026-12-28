@@ -223,7 +223,7 @@ impl StampedStorage {
     pub(super) fn facts_hold(&self) -> bool {
         let cells = match &self.storage {
             LineStorage::Flat(cells) | LineStorage::Trimmed { cells, .. } => cells.as_slice(),
-            LineStorage::Cluster(_) | LineStorage::Packed { .. } => &[],
+            LineStorage::Cluster(_) | LineStorage::Packed { .. } | LineStorage::Colored(_) => &[],
         };
         self.tail_holds()
             && (!self.unboxed() || self.storage.fat_attribute_bytes() == 0)

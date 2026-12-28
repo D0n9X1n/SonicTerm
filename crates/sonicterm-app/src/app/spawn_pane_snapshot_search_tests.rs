@@ -889,11 +889,15 @@ fn history_search_inline_policy_preempts_demand_and_flush() {
 /// in addition to exercising the injected predicate against actual matcher loans above.
 #[test]
 fn history_search_inline_flush_wires_output_and_policy() {
-    let source = include_str!("spawn_pane.rs");
-    let (_, call) = source.split_once("views.flush_with_input(").unwrap();
-    let (arguments, _) = call.split_once("send_output,").unwrap();
-    let compact: String = arguments.split_whitespace().collect();
-    assert!(compact.contains("||!out_rx.is_empty()||!policy_wakeups.is_empty()"));
+    let source = include_str!("spawn_pane_worker.rs");
+    let compact: String = source.split_whitespace().collect();
+    // A turn on the reader thread leaves the search at once, because the reader has its pipe to serve.
+    let after_output = "input_ready=||inline||!output.is_empty()||!policy.is_empty();views.flush_with_input(handles,input_ready,notify)";
+    let after_quiet = "input_ready=||!output.is_empty()||!policy.is_empty();views.flush_with_input(handles,input_ready,notify)";
+    assert_eq!(
+        (compact.matches(after_output).count(), compact.matches(after_quiet).count()),
+        (1, 1)
+    );
 }
 
 /// Revoke the exact active request while the first loan is off-lock. The worker cannot

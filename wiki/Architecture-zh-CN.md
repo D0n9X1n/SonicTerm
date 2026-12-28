@@ -126,7 +126,7 @@ governor owner；`scripts/check-window-owner-registration.sh` 强制这一点。
 #### 终端
 
 `PtyHandle` 持有子进程边界、输入输出通道以及原生读写线程。每个窗格的 VT 工作线程
-推进解析器。它在处理一批数据时持有该窗格的解析器锁，随后先释放锁，再发送
+推进解析器；队列为空时到达的短数据块由 PTY 读取线程执行它的一轮处理。它在处理一批数据时持有该窗格的解析器锁，随后先释放锁，再发送
 `UserEvent::PaneOutput`，每个窗格最多一个未处理事件。
 
 工作线程不会解析 `WindowId`，也不会调用原生窗口 API。winit 线程查找该窗格当前所在的

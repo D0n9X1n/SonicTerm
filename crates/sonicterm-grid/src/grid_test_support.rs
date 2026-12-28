@@ -10,15 +10,20 @@ pub(super) fn plain(character: char) -> Cell {
     Cell::plain(character, Color::Default, Color::Default, CellFlags::empty())
 }
 
-/// A colored cell. A row that starts or ends with one leaves the screen as runs, trimmed or flat,
-/// because packing at eject is for text in the default rendition.
+/// A cell in a color no code has. A row that starts or ends with one leaves the screen as runs, trimmed
+/// or flat, because packing at eject is for text in the default rendition.
 pub(super) fn tinted(character: char) -> Cell {
-    Cell::plain(character, Color::Indexed(2), Color::Default, CellFlags::empty())
+    Cell::plain(character, Color::Rgb(1, 2, 3), Color::Default, CellFlags::empty())
 }
 
 /// Whether `line` is stored as byte codes.
 pub(super) fn is_packed(line: &Line) -> bool {
     matches!(line.storage(), LineStorage::Packed { .. })
+}
+
+/// Whether `line` is stored as codes of colored text.
+pub(super) fn is_colored(line: &Line) -> bool {
+    matches!(line.storage(), LineStorage::Colored(_))
 }
 
 pub(super) fn dirty_rows_vec(grid: &Grid) -> Vec<usize> {

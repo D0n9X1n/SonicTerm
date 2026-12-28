@@ -476,7 +476,7 @@ fn plain(character: char) -> Cell {
 
 /// A colored cell. A row that starts or ends with one never packs as it leaves the screen.
 fn tinted(character: char) -> Cell {
-    Cell::plain(character, Color::Indexed(2), Color::Default, CellFlags::empty())
+    Cell::plain(character, Color::Rgb(1, 2, 3), Color::Default, CellFlags::empty())
 }
 
 /// Trimming moves cells: a row whose prefix holds 40 hyperlinked cells is trimmed with exactly one
@@ -506,17 +506,20 @@ fn trimming_moves_hyperlinked_cells_without_cloning_them() {
     drop(released);
 }
 
-/// Compact history is charged what it holds: after short rows fill history, trimmed or packed, its
+/// Compact history is charged what it holds: after short rows fill history, packed or as codes, its
 /// reported figure tracks the real heap, and history retains at most half its flat figure.
 #[test]
 fn trimmed_history_is_charged_what_it_holds() {
     let _serialised = MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    for color in [Color::Indexed(2), Color::Default] {
+    for color in [Color::Rgb(1, 2, 3), Color::Default, Color::Indexed(2)] {
         check_short_history(color);
     }
 }
 
 fn check_short_history(color: Color) {
+    if matches!(color, Color::Rgb(..)) {
+        history_rows::share_style(&Cell::plain('x', color, Color::Default, CellFlags::empty()));
+    }
     let before = held();
     let exact = LOCAL_BYTES.with(CountCell::get);
     let mut grid = Grid::new(200, 24);
@@ -533,8 +536,10 @@ fn check_short_history(color: Color) {
     let reported = grid.retained_amount().bytes;
 
     let history = grid.retained_amount_by_region().history;
-    let packs = color == Color::Default;
-    let compact = |row: &&Line| if packs { is_packed(row) } else { row.is_trimmed() };
+    let compact = |row: &&Line| match color {
+        Color::Default => is_packed(row),
+        Color::Indexed(_) | Color::Rgb(..) => matches!(row.storage(), LineStorage::Colored(_)),
+    };
     let stored = grid.scrollback_iter().filter(compact).count();
     assert!(stored >= 2_900, "precondition: history must be compact in {color:?}");
     let flat_history = history.items * 200 * std::mem::size_of::<Cell>();

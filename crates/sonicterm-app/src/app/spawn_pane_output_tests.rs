@@ -775,7 +775,9 @@ fn threshold_and_quiet_flushes_sit_behind_the_hold_and_disconnect_does_not() {
         "\n",
         include_str!("spawn_pane_output.rs"),
         "\n",
-        include_str!("spawn_pane_vt.rs")
+        include_str!("spawn_pane_vt.rs"),
+        "\n",
+        include_str!("spawn_pane_worker.rs")
     )
     .replace("\r\n", "\n");
     let after_batch = item_body(&source, "pub(in crate::app) fn after_batch(");
@@ -789,19 +791,21 @@ fn threshold_and_quiet_flushes_sit_behind_the_hold_and_disconnect_does_not() {
     let disconnect = item_body(&source, "pub(in crate::app) fn on_disconnect(");
     assert!(disconnect.contains("send()"), "{disconnect}");
     assert!(!disconnect.contains("held") && !disconnect.contains("sync"), "{disconnect}");
-    let arm_start =
-        source.find("Err(crossbeam_channel::RecvTimeoutError::Disconnected) =>").unwrap();
-    let arm = &source[arm_start..arm_start + source[arm_start..].find("break;").unwrap()];
-    assert!(arm.contains("flush.on_disconnect(") && !arm.contains("held"), "{arm}");
-    // The shell's final output is sent before its exit is reported, so the last frame is not lost.
-    let final_output = arm.find("flush.on_disconnect(").unwrap();
-    let exit = arm.find("report_pane_exit(").expect("the disconnect arm reports the exit");
-    assert!(final_output < exit, "{arm}");
-    // The worker loop decides only after the batch is published, so a release sees its generation.
-    let ok_arm = &source[source.find("Ok(bytes) =>").unwrap()..arm_start];
-    let publish = ok_arm.find("process_pane_vt_batch_and_publish(").expect("loop publishes");
-    let decide = ok_arm.find("flush.after_batch(").expect("loop decides");
-    assert!(publish < decide, "{ok_arm}");
+    let arm_start = source.find("Some(Err(RecvTimeoutError::Disconnected)) =>").unwrap();
+    let arm = &source[arm_start..arm_start + source[arm_start..].find("Next::Exit;").unwrap()];
+    assert!(arm.contains("self.flush_last()") && !arm.contains("held"), "{arm}");
+    let last = item_body(&source, "    fn flush_last(&mut self) {");
+    assert!(last.contains("flush.on_disconnect("), "{last}");
+    // The shell's final output is sent before its exit is reported, so the last frame is not lost:
+    // only `finish` reports, and the loop calls it once a turn returned `Exit`.
+    let finish = item_body(&source, "    fn finish(self) {");
+    assert!(finish.contains("report_pane_exit("), "{finish}");
+    assert_eq!(source.matches("report_pane_exit(self.").count(), 1);
+    // A turn decides only after the batch is published, so a release sees its generation.
+    let turn = item_body(&source, "    fn parse(&mut self, first: PtyOutputChunk, inline: bool) {");
+    let publish = turn.find("process_pane_vt_batch_and_publish(").expect("the turn publishes");
+    let decide = turn.find("flush.after_batch(").expect("the turn decides");
+    assert!(publish < decide, "{turn}");
 }
 
 /// A lock-free reader that loads the pane between a new epoch's deadline store and its word store

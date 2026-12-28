@@ -43,21 +43,12 @@ fn raw_pointer_ownership_constructors_remain_unsafe() {
 }
 
 #[test]
-fn on_disk_blobs_copy_bytes_instead_of_mapping_mutable_files() {
-    const SOURCE: &str = include_str!("hbwrap.rs");
-
-    assert!(!SOURCE.contains("MmapOptions"));
-    assert!(!SOURCE.contains("release_arc_mmap"));
-    assert!(SOURCE.contains("file.read_to_end(&mut data)"));
-}
-
-#[test]
 fn on_disk_blob_survives_source_file_replacement() {
     let original = b"owned harfbuzz blob bytes";
     let path =
         std::env::temp_dir().join(format!("sonicterm-hbwrap-blob-{}.bin", std::process::id()));
     std::fs::write(&path, original).unwrap();
-    let blob = Blob::from_source(&FontDataSource::OnDisk(path.clone()), 0).unwrap();
+    let blob = Blob::from_source(&FontDataSource::OnDisk(path.clone())).unwrap();
 
     std::fs::write(&path, b"replacement").unwrap();
     assert_eq!(blob.as_slice(), original);
@@ -76,14 +67,14 @@ fn blob_lengths_are_checked() {
 }
 
 /// A mapped font that its owner truncates would crash the process. Only `font_bytes.rs` may map
-/// one, because it maps nothing another program can change, and only macOS needs it to.
+/// one, because it maps nothing another program can change, which it can prove on macOS and Windows.
 #[test]
 fn only_the_shared_font_buffer_maps_files() {
     let manifest = include_str!("../Cargo.toml").replace("\r\n", "\n");
     assert_eq!(manifest.matches("memmap2").count(), 1);
-    let macos =
-        manifest.split_once("[target.'cfg(target_os = \"macos\")'.dependencies]\n").unwrap().1;
-    assert!(macos.split("\n[").next().unwrap().contains("\nmemmap2 ="));
+    let mapping_hosts =
+        "[target.'cfg(any(target_os = \"macos\", windows))'.dependencies]\nmemmap2 =";
+    assert!(manifest.contains(mapping_hosts));
     let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut pending = vec![sources];
     let mut mapping = Vec::new();
@@ -106,7 +97,6 @@ fn only_the_shared_font_buffer_maps_files() {
 fn blob_creation_failure_cleanup_is_left_to_harfbuzz() {
     const SOURCE: &str = include_str!("hbwrap.rs");
 
-    assert_eq!(SOURCE.matches("release_arc_vec(user_data").count(), 1);
     assert_eq!(SOURCE.matches("release_arc(user_data").count(), 1);
 }
 

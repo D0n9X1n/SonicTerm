@@ -8,6 +8,7 @@ process information.
 - `pty.rs` - PTY handle and platform process boundary, including `spawn_command`.
 - `pty_gather.rs` - Unix master IO: the gathering reader and the waiting writer over one nonblocking
   open file.
+- `pty_direct_output.rs` - short output the reader offers to the queue's consumer on its own thread.
 - `pty_direct.rs` - Unix direct launches: own PTY pair, `execve`-only child, descriptor sweep.
 - `command_resolve.rs` - program resolution for direct command launches.
 - `foreground_proc.rs` - foreground command detection.

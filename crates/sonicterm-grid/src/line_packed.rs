@@ -17,6 +17,12 @@ static ASCII_CELLS: LazyLock<[Cell; 128]> = LazyLock::new(|| {
     })
 });
 
+/// The plain cell of an ASCII character.
+#[inline]
+pub(super) fn ascii_cell(code: u8) -> &'static Cell {
+    &ASCII_CELLS[usize::from(code)]
+}
+
 pub(super) fn plain_ascii(cell: &Cell) -> bool {
     cell.ch.is_ascii()
         & matches!(cell.fg, Color::Default)
@@ -119,7 +125,7 @@ impl PackedRow {
         let code = self.codes[column.min(self.codes.len() - 1)];
         match code.checked_sub(self.palette_start) {
             Some(index) => &self.cells[usize::from(index)],
-            None => &ASCII_CELLS[usize::from(code)],
+            None => ascii_cell(code),
         }
     }
 
@@ -408,10 +414,10 @@ impl Line {
 
     /// A cell edit needs a writable buffer, not a second copy of the packed codes.
     pub(crate) fn clone_for_write(&self) -> Self {
-        if matches!(self.row.storage(), LineStorage::Packed { .. }) {
+        if self.packed() {
             Self { row: self.row.with_storage(LineStorage::Flat(self.to_vec())) }
         } else {
-            // When: matches! excludes Packed, preserve the ordinary copy-on-write representation.
+            // When: the row is not packed, preserve the ordinary copy-on-write representation.
             self.clone()
         }
     }
@@ -475,14 +481,18 @@ impl Line {
 
     /// Keep each row separately addressable. A rejected encoding has not moved any cells.
     pub(crate) fn pack_cold(&mut self) -> bool {
+        if self.color_cold() {
+            // When: color_cold stored the row, its codes are all it needs.
+            return true;
+        }
         let (cells, len) = match self.row.storage_mut() {
             LineStorage::Flat(cells) => {
                 let len = cells.len();
                 (cells, len)
             }
             LineStorage::Trimmed { cells, len } => (cells, *len),
-            LineStorage::Cluster(_) | LineStorage::Packed { .. } => {
-                // When: Cluster runs or Packed codes already share representatives, skip this row.
+            LineStorage::Cluster(_) | LineStorage::Packed { .. } | LineStorage::Colored(_) => {
+                // When: Cluster runs or codes already share representatives, skip this row.
                 return false;
             }
         };

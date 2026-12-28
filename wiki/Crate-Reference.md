@@ -195,7 +195,7 @@ and line storage.
 
 **First-party dependencies:** `sonicterm-types`.
 
-`Line` stores a row flat, as packed text, as runs or as a trimmed prefix; `line_tail.rs`
+`Line` stores a row flat, as packed or colored text, as runs or as a trimmed prefix; `line_tail.rs`
 alone reaches that storage. `history.rs` packs cold rows and keeps the history totals.
 [Memory](Memory) gives the rules.
 
@@ -207,7 +207,7 @@ rows held only by views. Add its byte count once to the grid region totals,
 not once per view. `Grid::view_allocation_bytes` prices the next freeze under
 the same grid borrow; it does not reserve space for later writes.
 
-**Read:** `src/{grid,grid_view,history,line,line_tail,line_packed,hyperlink}.rs`.
+**Read:** `src/{grid,grid_view,history,line,line_tail,line_packed,line_colored,hyperlink}.rs`.
 
 ### `sonicterm-vt`
 

@@ -193,6 +193,7 @@ agent 对话的任何东西）都能用它认领，其能力与以你的身份�
 
 读取类工具是 `list_panes`、`read_pane`、`wait_for`、`search_pane`、`command_history`、`screenshot`、`read_cells`、`inspect_pane`、`io_tap` 和 `list_actions`。`read_pane` 使用
 `mode: "history"` 时可逐页向前翻阅窗格的回滚缓冲区，`search_pane` 在其中查找正则，最新的匹配在前。
+只要一次搜索的任何一页报告 `partial_line`，没有找到就不能证明什么：某个很长的行只有一部分被单独匹配。
 `command_history` 列出窗格最近的 shell 命令及其退出码和耗时，`read_pane` 的 `last_command` 带上列出的
 `seq` 即可读取该命令的输出。两者都需要 shell 集成，读取的是终端保留的文本，而不是 shell 自己的历史。它们的参数、上限和加锁方式见
 [平台集成](Platform-Integration-zh-CN)。

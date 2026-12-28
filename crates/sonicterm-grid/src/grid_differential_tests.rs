@@ -32,7 +32,7 @@ fn assert_rows_and_ledger(grid: &Grid, context: &str) {
 #[test]
 fn random_output_in_runs_equals_the_same_output_in_characters() {
     // Each compact form seen in history, so a change to the mix cannot leave one unexercised.
-    let mut forms = [0usize; 4];
+    let mut forms = [0usize; 5];
     for seed in 1..=40u64 {
         let mut pair = GridPair::new(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         for step in 0..400 {
@@ -56,6 +56,7 @@ fn random_output_in_runs_equals_the_same_output_in_characters() {
                         LineStorage::Cluster(_) => 1,
                         LineStorage::Trimmed { .. } => 2,
                         LineStorage::Packed { .. } => 3,
+                        LineStorage::Colored(_) => 4,
                     };
                     forms[form] += 1;
                 }
@@ -64,5 +65,8 @@ fn random_output_in_runs_equals_the_same_output_in_characters() {
         pair.release_views();
         pair.assert_equal(true, &format!("seed {seed} without views"));
     }
-    assert!(forms.iter().all(|rows| *rows > 100), "flat, runs, trimmed, packed: {forms:?}");
+    assert!(
+        forms.iter().all(|rows| *rows > 100),
+        "flat, runs, trimmed, packed, colored: {forms:?}"
+    );
 }
